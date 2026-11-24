@@ -37,6 +37,7 @@ impl Quantities for Material {
             pvt,
             phase_change,
             temperature_dependent,
+            fatigue,
         } = self;
         match elastic {
             Some(Elastic::Isotropic { young, poisson: _ }) => f(Q::Pressure, young),
@@ -158,6 +159,20 @@ impl Quantities for Material {
             for [t, v] in &mut table.0 {
                 f(Q::Temperature, t);
                 f(q, v);
+            }
+        }
+        if let Some(Fatigue { curve, endurance_limit, ultimate_strength, yield_strength }) = fatigue {
+            // The exponent and the cycle counts are dimensionless.
+            match curve {
+                SnCurve::Basquin { coefficient, exponent: _ } => f(Q::Pressure, coefficient),
+                SnCurve::Table { points } => {
+                    for SnPoint { cycles: _, amplitude } in points {
+                        f(Q::Pressure, amplitude);
+                    }
+                }
+            }
+            for v in [endurance_limit, ultimate_strength, yield_strength].into_iter().flatten() {
+                f(Q::Pressure, v);
             }
         }
     }
@@ -826,6 +841,8 @@ impl Model {
             face_splits: _,
             defeatures: _,
             instances,
+            // Load factors and choices only: dimensionless.
+            fatigue: _,
         } = self;
         for n in nodes.values_mut() {
             each(&mut n.xyz, Q::Length, f);
