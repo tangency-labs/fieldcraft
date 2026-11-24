@@ -2141,12 +2141,16 @@ dependencies = [
 name = "fieldcraft-io"
 version = "0.9.1"
 dependencies = [
+ "base64 0.22.1",
  "fieldcraft-explicit",
  "fieldcraft-lbm",
  "fieldcraft-mesh",
  "fieldcraft-model",
  "fieldcraft-solver",
+ "flate2",
  "log",
+ "quick-xml 0.42.0",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2 0.11.2",
