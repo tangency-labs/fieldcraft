@@ -433,10 +433,18 @@ pub enum Field {
     Magnetic(MagneticField),
     /// The magnitude of the frictional slip over the last increment (secondary surfaces' nodes).
     ContactSlip,
+    /// log₁₀ of the fatigue life: cycles of a constant amplitude loading, blocks of a history
+    /// (linear static steps with a fatigue assessment, [`crate::fatigue`]); infinite below the
+    /// endurance limit.
+    FatigueLogLife,
+    /// Palmgren–Miner fatigue damage of one cycle, or one block of a history.
+    FatigueDamage,
+    /// The fatigue safety factor against the endurance limit.
+    FatigueSafetyFactor,
 }
 
 impl Field {
-    pub const ALL: [Field; 48] = [
+    pub const ALL: [Field; 51] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -485,6 +493,9 @@ impl Field {
         Field::Magnetic(MagneticField::X),
         Field::Magnetic(MagneticField::Y),
         Field::Magnetic(MagneticField::Z),
+        Field::FatigueLogLife,
+        Field::FatigueDamage,
+        Field::FatigueSafetyFactor,
     ];
 
     /// The id commands take (`von_mises`…).
@@ -522,6 +533,9 @@ impl Field {
             Field::Electric(e) => e.id(),
             Field::Harmonic(h) => h.id(),
             Field::Magnetic(m) => m.id(),
+            Field::FatigueLogLife => "fatigue_log_life",
+            Field::FatigueDamage => "fatigue_damage",
+            Field::FatigueSafetyFactor => "fatigue_safety_factor",
         }
     }
 
@@ -559,10 +573,14 @@ impl Field {
             Field::Electric(e) => e.label(),
             Field::Harmonic(h) => h.label(),
             Field::Magnetic(m) => m.label(),
+            Field::FatigueLogLife => "Fatigue life, log₁₀ of cycles (blocks of a repeating history)",
+            Field::FatigueDamage => "Fatigue damage per cycle (per block of a history)",
+            Field::FatigueSafetyFactor => "Fatigue safety factor against the endurance limit",
         }
     }
 
-    /// What it measures; `None` for a code (a contact status).
+    /// What it measures; `None` for a code (a contact status) or a pure number (the fatigue
+    /// fields: shown as they are, an infinite life or safety factor in the top band).
     pub fn quantity(self) -> Option<Quantity> {
         Some(match self {
             Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ | Field::ContactSlip | Field::ContactGap => {
@@ -573,9 +591,15 @@ impl Field {
             Field::Pressure => Quantity::Pressure,
             Field::Temperature => Quantity::Temperature,
             Field::HeatFlux | Field::WallHeatFlux => Quantity::HeatFlux,
-            // A status code; a cavity mode's field, normalised; magnetostatic A_z and B in SI
+            // A status code; the fatigue fields are pure numbers; a cavity mode's field, normalised; magnetostatic A_z and B in SI
             // (the units system has no current dimension).
-            Field::ContactStatus | Field::SafetyFactor | Field::Electric(_) | Field::Magnetic(_) => return None,
+            Field::ContactStatus
+            | Field::SafetyFactor
+            | Field::Electric(_)
+            | Field::Magnetic(_)
+            | Field::FatigueLogLife
+            | Field::FatigueDamage
+            | Field::FatigueSafetyFactor => return None,
             Field::Harmonic(h) => h.quantity(),
             Field::ContactPressure
             | Field::ContactShear
@@ -665,6 +689,7 @@ impl Field {
             && !self.is_contact()
             && !self.is_electromagnetic()
             && !self.is_harmonic()
+            && !self.is_fatigue()
     }
 
     /// Whether it changes sign by nature, so its bands are symmetric about zero and drawn with the diverging map
@@ -686,6 +711,12 @@ impl Field {
     /// Whether it is an electromagnetic quantity.
     pub fn is_electromagnetic(self) -> bool {
         matches!(self, Field::Electric(_) | Field::Magnetic(_))
+    }
+
+    /// Whether it is a fatigue quantity (computed from a linear static step's stress and its
+    /// fatigue assessment, [`crate::fatigue`]).
+    pub fn is_fatigue(self) -> bool {
+        matches!(self, Field::FatigueLogLife | Field::FatigueDamage | Field::FatigueSafetyFactor)
     }
 
     /// Whether it is a contact quantity.
@@ -753,6 +784,7 @@ impl Field {
         Field::ALL
             .into_iter()
             .filter(move |f| match f {
+                f if f.is_fatigue() => false,
                 Field::Velocity => velocity,
                 Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if !s.stress.is_empty()) && r.grid().is_none(),
                 Field::Pressure => false,
@@ -779,6 +811,23 @@ pub fn plot_units(r: &StepResult, display: &DisplaySystem) -> DisplaySystem {
     };
     let largest = modes.chain(frames).filter(|f| f.is_finite()).fold(0.0, |m: f64, f| m.max(f.abs()));
     display.settled(Quantity::Frequency, largest)
+}
+
+/// The fields `r` has in `model`: [`Field::available`] and, for a linear static step with a
+/// fatigue assessment, the fatigue fields (the safety factor when a material in use has an
+/// endurance limit).
+pub fn available_in(model: &Model, r: &StepResult) -> Vec<Field> {
+    let mut fields: Vec<Field> = Field::available(r).collect();
+    if let Ok(e) = crate::fatigue::evaluate(model, r, Some(&[])) {
+        if !e.once {
+            fields.push(Field::FatigueLogLife);
+        }
+        fields.push(Field::FatigueDamage);
+        if e.endurance {
+            fields.push(Field::FatigueSafetyFactor);
+        }
+    }
+    fields
 }
 
 /// The unit of `q` in `display`: `None` for a number without one.
@@ -1177,6 +1226,9 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         Field::StressXy => each(&|t| t[3]),
         Field::StressXz => each(&|t| t[4]),
         Field::StressYz => each(&|t| t[5]),
+        Field::FatigueLogLife => crate::fatigue::field(model, r, crate::fatigue::Quantity::LogLife),
+        Field::FatigueDamage => crate::fatigue::field(model, r, crate::fatigue::Quantity::Damage),
+        Field::FatigueSafetyFactor => crate::fatigue::field(model, r, crate::fatigue::Quantity::SafetyFactor),
     }
 }
 
@@ -1841,8 +1893,8 @@ mod tests {
         assert_eq!(Field::available(modes).count(), 4);
         assert_eq!(
             Field::available(bend).count(),
-            Field::ALL.len() - 33,
-            "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic and the finite-volume fields"
+            Field::ALL.len() - 36,
+            "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic, the finite-volume and the fatigue fields"
         );
         assert!(field_values(&s.model, modes, Field::VonMises, Pick { mode: 1, frame: None }).is_err());
         assert!(field_values(&s.model, modes, Field::Displacement, Pick { mode: 9, frame: None }).is_err());

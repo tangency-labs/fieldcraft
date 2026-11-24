@@ -39,6 +39,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("diagnostics.bug_report", "bug_report", ""),
     ("model.material.create", "material", ""),
     ("model.material.strength", "material", ""),
+    ("model.material.fatigue", "graph", ""),
+    ("results.fatigue", "inspect", ""),
     ("results.cut", "section", ""),
     ("view.section", "section", ""),
     ("geometry.datum", "plane", ""),
