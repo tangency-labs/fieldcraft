@@ -383,12 +383,18 @@ fn probe(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, legen
 
 /// Results panel body inside the hosted card: vertical scroll area with shared card padding.
 pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
-    let Some(plot) = app.plot() else { return };
+    let plot = app.plot();
+    if plot.is_none() && fieldcraft_engine::external_view::visible(&app.session).is_none() {
+        return;
+    }
     let k = solidcraft_theme::Tokens::get();
     egui::ScrollArea::vertical().id_salt("fc_results_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(crate::context::panel_body_margin(&k)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = k.form_gap_y;
-            controls(app, &plot, ui, t);
+            match plot {
+                Some(plot) => controls(app, &plot, ui, t),
+                None => crate::external_results::controls(app, ui),
+            }
         });
     });
 }

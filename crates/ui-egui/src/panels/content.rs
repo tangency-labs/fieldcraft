@@ -254,7 +254,9 @@ pub(crate) fn execute_commands(app: &mut ModelApp, commands: Vec<PanelCommand>) 
                 app.ui.show_timeline = open;
             }
             PanelCommand::ClearResults => {
-                let _ = app.run("results.clear", serde_json::json!({}));
+                let command = if app.plot().is_some() { "results.clear" } else { "results.external.view" };
+                let params = if app.plot().is_some() { serde_json::json!({}) } else { serde_json::json!({"show": false}) };
+                let _ = app.run(command, params);
             }
             PanelCommand::ClearInspectorTop => {
                 crate::context::clear_inspector_top(app);

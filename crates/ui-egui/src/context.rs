@@ -91,7 +91,7 @@ fn inspector_selection(app: &ModelApp) -> Option<Info> {
 /// example, clicking Show on a Check Model row keeps the report open and shows the selected
 /// definition's properties beneath it).
 fn inspector_secondary(app: &ModelApp) -> Option<Info> {
-    if app.reply.is_some() && crate::results::shown(&app.session).is_none() { inspector_selection(app) } else { None }
+    if app.reply.is_some() && !crate::results::panel_active(&app.session) { inspector_selection(app) } else { None }
 }
 
 /// Whether the persistent `inspector` panel currently splits into a primary report and secondary

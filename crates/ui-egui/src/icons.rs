@@ -68,6 +68,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("mesh.export.vol", "export", ""),
     ("results.read", "import", ""),
     ("results.openfoam", "import", ""),
+    ("results.import.vtu", "import", ""),
     ("results.export.vtu", "export", ""),
     ("results.animate", "play", ""),
     ("solve.probe", "measure", ""),
