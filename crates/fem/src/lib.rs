@@ -38,6 +38,8 @@
 //!   points on the overlap, over [`dual`]'s automatic differentiation for the exact tangent;
 //! - [`nedelec`]: Nédélec edge elements on tetrahedra (orders 1 and 2) for the electric field,
 //!   their curl–curl and mass matrices (docs/rfc/0001-electromagnetics.md);
+//! - [`fatigue`]: stress-life (S-N) fatigue at a material point: signed stress measures, rainflow
+//!   counting, mean stress corrections, Palmgren–Miner damage;
 //! - [`heat`]: heat conduction (conductivity, capacity, sources, surface flux and convection,
 //!   heat flux); thermal strain loads and stresses are in [`element`];
 //! - [`magnetostatic`]: 2D magnetostatics (reluctivity, current, magnetization, \(\mathbf{B}=\nabla\times A_z\),
@@ -78,6 +80,7 @@ pub mod dual;
 pub mod elastoplastic;
 pub mod element;
 pub mod face;
+pub mod fatigue;
 pub mod finite;
 pub mod frame;
 pub mod heat;
