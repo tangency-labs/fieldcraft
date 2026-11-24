@@ -170,6 +170,11 @@ pub fn shown(session: &Session) -> Option<(&ResultsView, &Arc<StepResult>, bool)
     Some((view, result, current))
 }
 
+/// Whether the Results panel has content: a native plot or a visible imported result.
+pub fn panel_active(session: &Session) -> bool {
+    shown(session).is_some() || fieldcraft_engine::external_view::visible(session).is_some()
+}
+
 /// The animation frame shown at time `now` (seconds), when something in the plot animates.
 /// Mechanical deformation and proportional contours animate independently; recorded fluid,
 /// explicit and nonlinear frames keep playing. Heat-only plots do not advance frames.
