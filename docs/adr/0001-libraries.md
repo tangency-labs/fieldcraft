@@ -28,7 +28,9 @@ SolidCraft's chrome) and keeps what is its own: the viewport, mesh, element, res
 colours. `fieldcraft-ui-egui` is the only crate that may use them (`cargo xtask layers`); it uses
 nothing else of SolidCraft's. The kit builds for `wasm32-unknown-unknown`, so the browser app keeps
 the same UI. craft-ui (storytold/craft-libs), used before for tabs, icon buttons and widget states,
-is no longer a dependency.
+is no longer a dependency. *Updated 2026-11-29 (owner approval, #1164):* `fieldcraft-ui-egui` may
+also use `solidcraft-panel-layout` (MIT OR Apache-2.0, same pinned commit) for workspace panel
+layout and persistence alongside `solidcraft-ui-kit::panel_runtime`.
 
 **SolidCraft's UI code is MIT OR Apache-2.0; its brand artwork is used by written permission.**
 From SolidCraft 615a4adc1f (2026-11-26) on, `solidcraft-ui-kit`, `solidcraft-theme` and
