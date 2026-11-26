@@ -209,6 +209,7 @@ fn probe_series(sigma: Option<f64>) -> Result<Vec<f64>> {
         baffles: vec![],
         free_surface: None,
         layers: Vec::new(),
+        refinement: Vec::new(),
     };
     let mut model = Model::default();
     let fluid = Material { density: Some(1.0), fluid: Some(Fluid::Newtonian { viscosity: (TAU - 0.5) / 3.0 }), ..Material::default() };
