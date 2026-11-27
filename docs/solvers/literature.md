@@ -1796,3 +1796,93 @@ API, Crossref, Open Library).
   through its depth bends stress-free to the curvature α dT₀/dz, a linear residual stress
   s (2z/H − 1) is released into the curvature 2 s/(E H), and a self-equilibrated residual stress
   held by the supports moves nothing.
+
+## Part T: Finite cell method on a background grid, as implemented
+
+The sources `fieldcraft-fcm` and `fieldcraft_solver::ordering::element_dissection` are written
+from (cited again in the module docs); docs/architecture.md ("Finite cell solver") describes the
+pipeline. Every DOI below resolved at Crossref on 2026-11-27 and its first author, year, title
+and venue were checked against the metadata there; the books have no DOI and are cited by title,
+edition and publisher.
+
+- **The method.** Embed the part in a Cartesian grid of cells, put higher-order shape functions
+  on the cells that hold material and integrate the weak form over the part only, with a small
+  stiffness in the rest of a cut cell: J. Parvizian, A. Düster, E. Rank, *Finite cell method: h-
+  and p-extension for embedded domain problems in solid mechanics*, Comput. Mech.
+  41(1):121–133, 2007, DOI [10.1007/s00466-007-0173-y](https://doi.org/10.1007/s00466-007-0173-y);
+  in three dimensions, with the octree of a cut cell, A. Düster, J. Parvizian, Z. Yang, E. Rank,
+  *The finite cell method for three-dimensional problems of solid mechanics*, Comput. Methods
+  Appl. Mech. Engrg. 197(45–48):3768–3782, 2008,
+  DOI [10.1016/j.cma.2008.02.036](https://doi.org/10.1016/j.cma.2008.02.036).
+- **Shape functions.** Integrated Legendre polynomials, the tensor product and the trunk space
+  of the hexahedron: B. Szabó, I. Babuška, *Finite Element Analysis*, Wiley 1991. Cell matrices
+  from the Legendre moments of the material by sum factorisation: S. A. Orszag, *Spectral
+  methods for problems in complex geometries*, J. Comput. Phys. 37(1):70–92, 1980,
+  DOI [10.1016/0021-9991(80)90005-4](https://doi.org/10.1016/0021-9991(80)90005-4);
+  J. M. Melenk, K. Gerdes, C. Schwab, *Fully discrete hp-finite elements: fast quadrature*,
+  Comput. Methods Appl. Mech. Engrg. 190(32–33):4339–4364, 2001,
+  DOI [10.1016/S0045-7825(00)00322-4](https://doi.org/10.1016/S0045-7825(00)00322-4).
+- **Cut cells integrated from their triangles.** The moments of a polyhedron reduced to its
+  faces and their edges by the divergence theorem: B. Mirtich, *Fast and accurate computation
+  of polyhedral mass properties*, J. Graphics Tools 1(2):31–50, 1996,
+  DOI [10.1080/10867651.1996.10487458](https://doi.org/10.1080/10867651.1996.10487458); for
+  cells cut by an interface, Y. Sudhakar, J. P. Moitinho de Almeida, W. A. Wall, *An accurate,
+  robust, and easy-to-implement method for integration over arbitrary polyhedra: application to
+  embedded interface methods*, J. Comput. Phys. 273:393–415, 2014,
+  DOI [10.1016/j.jcp.2014.05.019](https://doi.org/10.1016/j.jcp.2014.05.019). Coincidences
+  (a face of the part in a grid plane, a corner on a plane) by symbolic perturbation:
+  H. Edelsbrunner, E. P. Mücke, *Simulation of simplicity: a technique to cope with degenerate
+  cases in geometric algorithms*, ACM Trans. Graph. 9(1):66–104, 1990,
+  DOI [10.1145/77635.77639](https://doi.org/10.1145/77635.77639).
+- **Which cells are cut.** A triangle and the inside of a box by the separating axis theorem
+  (S. Gottschalk, M. C. Lin, D. Manocha, *OBBTree: a hierarchical structure for rapid
+  interference detection*, SIGGRAPH 1996, pp. 171–180,
+  DOI [10.1145/237170.237244](https://doi.org/10.1145/237170.237244); T. Akenine-Möller, *Fast 3D
+  triangle-box overlap testing*, J. Graphics Tools 6(1):29–33, 2001,
+  DOI [10.1080/10867651.2001.10487535](https://doi.org/10.1080/10867651.2001.10487535)), each of
+  its thirteen directions decided by a comparison of coordinates or the sign of an adaptive
+  precision predicate (J. R. Shewchuk, *Adaptive precision floating-point arithmetic and fast
+  robust geometric predicates*, Discrete Comput. Geom. 18(3):305–363, 1997,
+  DOI [10.1007/PL00009321](https://doi.org/10.1007/PL00009321)). The pieces of a triangle in the
+  cells by I. E. Sutherland, G. W. Hodgman, *Reentrant polygon clipping*, Commun. ACM
+  17(1):32–42, 1974, DOI [10.1145/360767.360802](https://doi.org/10.1145/360767.360802).
+- **Supports.** Imposed weakly: J. Nitsche, *Über ein Variationsprinzip zur Lösung von
+  Dirichlet-Problemen bei Verwendung von Teilräumen, die keinen Randbedingungen unterworfen
+  sind*, Abh. Math. Sem. Univ. Hamburg 36(1):9–15, 1971,
+  DOI [10.1007/BF02995904](https://doi.org/10.1007/BF02995904); for finite cells, M. Ruess,
+  D. Schillinger, Y. Bazilevs, V. Varduhn, E. Rank, *Weakly enforced essential boundary
+  conditions for NURBS-embedded and trimmed NURBS geometries on the basis of the finite cell
+  method*, Int. J. Numer. Meth. Engng 95(10):811–846, 2013,
+  DOI [10.1002/nme.4522](https://doi.org/10.1002/nme.4522). The parameter of a cell is twice the
+  largest eigenvalue of the cell's traction matrix against its stiffness, computed and not
+  chosen: A. Embar, J. Dolbow, I. Harari, *Imposing Dirichlet boundary conditions with Nitsche's
+  method and spline-based finite elements*, Int. J. Numer. Meth. Engng 83(7):877–898, 2010,
+  DOI [10.1002/nme.2863](https://doi.org/10.1002/nme.2863); that it grows without bound in a
+  cell that holds a sliver of the face, F. de Prenter, C. Lehrenfeld, A. Massing, *A note on the
+  stability parameter in Nitsche's method for unfitted boundary value problems*, Comput. Math.
+  Appl. 75(12):4322–4336, 2018,
+  DOI [10.1016/j.camwa.2018.03.032](https://doi.org/10.1016/j.camwa.2018.03.032). The surface
+  quadrature of a triangle: M. G. Duffy, *Quadrature over a pyramid or cube of integrands with a
+  singularity at a vertex*, SIAM J. Numer. Anal. 19(6):1260–1262, 1982,
+  DOI [10.1137/0719090](https://doi.org/10.1137/0719090).
+- **Ordering.** Nested dissection of the cells, the separator the unknowns two halves share:
+  A. George, *Nested dissection of a regular finite element mesh*, SIAM J. Numer. Anal.
+  10(2):345–363, 1973, DOI [10.1137/0710032](https://doi.org/10.1137/0710032); from the elements
+  upward, as the direct solvers of hp finite elements order, M. Paszyński, D. Pardo,
+  C. Torres-Verdín, L. Demkowicz, V. Calo, *A parallel direct solver for the self-adaptive hp
+  Finite Element Method*, J. Parallel Distrib. Comput. 70(3):270–281, 2010,
+  DOI [10.1016/j.jpdc.2009.09.007](https://doi.org/10.1016/j.jpdc.2009.09.007); the balance of
+  a cut, R. J. Lipton, R. E. Tarjan, *A separator theorem for planar graphs*, SIAM J. Appl.
+  Math. 36(2):177–189, 1979, DOI [10.1137/0136016](https://doi.org/10.1137/0136016), and
+  R. J. Lipton, D. J. Rose, R. E. Tarjan, *Generalized nested dissection*, SIAM J. Numer. Anal.
+  16(2):346–358, 1979, DOI [10.1137/0716027](https://doi.org/10.1137/0716027).
+- **Verification** (`crates/fcm/tests`). The orders of convergence the tests measure on Lamé's
+  cylinder, h^(p+1) in the displacement and h^p in the stress, are those of halving the cells
+  at a fixed degree p on a smooth solution (Szabó & Babuška 1991) and hold on cut cells: M. Dauge, A. Düster, E. Rank,
+  *Theoretical and numerical investigation of the finite cell method*, J. Sci. Comput.
+  65(3):1039–1064, 2015, DOI [10.1007/s10915-015-9997-3](https://doi.org/10.1007/s10915-015-9997-3);
+  with supports by Nitsche's method, E. Burman, P. Hansbo, *Fictitious domain finite element
+  methods using cut elements: II. A stabilized Nitsche method*, Appl. Numer. Math.
+  62(4):328–341, 2012, DOI [10.1016/j.apnum.2011.01.008](https://doi.org/10.1016/j.apnum.2011.01.008).
+  The targets of the standard problems are those of the oracle's cases (docs/verification.md):
+  Lamé's and Kirsch's closed forms, NAFEMS LE1, MacNeal–Harder.

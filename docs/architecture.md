@@ -26,6 +26,7 @@ crates in strictly lower layers.
 | L1 | `fieldcraft-decks` | Abaqus input, Nastran bulk data and LS-DYNA keyword readers and writers, to and from `model`. Text out, no file system; `deck.write` saves it. | started |
 | L1 | `fieldcraft-render` | Display data without a GPU dependency: the visible faces, element edges and nodes of a model, the orbit camera, a CPU rasterizer for headless snapshots, geometry surfaces with their face boundaries, deformed shapes and banded contour plots of nodal results, slices, surface values and streamlines of flow fields on grids of cells, picking. | started |
 | L2 | `fieldcraft-solver` | Implicit solver: assembly from the resolved model, boundary conditions, sparse direct solution, linear static and modal analysis, stresses and reactions. | started |
+| L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated exactly from the surface's triangles, supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization. A library so far: no command reaches it yet. | started |
 | L2 | `fieldcraft-explicit` | Explicit dynamics: central-difference time integration with lumped mass, one-point hex8 with hourglass control, nodal-pressure tet4, bulk viscosity, rigid walls, large deformation with objective rates, plasticity, damage and erosion, energy account, histories and field frames. | started |
 | L2 | `fieldcraft-lbm` | Lattice Boltzmann flow solver on the CPU: D3Q19 two-relaxation-time or recursive regularized scheme, bounce-back and slip walls, Zou–He inlets and outlets, convective outlets, obstacles voxelised from the face-tagged surface with exact predicates, momentum-exchange forces per face; a D3Q7 temperature lattice carried by the flow (held temperatures, heat fluxes, adiabatic faces, Boussinesq buoyancy, the heat into every face) and conjugate heat transfer: conduction through the obstacles that conduct, coupled to it at their faces. Uses `mesh` for the predicates and the boundary surface. | started |
 | L3 | `fieldcraft-fsi` | Fluid–structure coupling between the L2 solvers (later). | planned |
@@ -329,6 +330,53 @@ and first frequency), cantilever beams against Timoshenko (exact) and Euler–Be
 frequencies, a portal frame against slope-deflection, solids continued by rods and skinned by
 shells. `crates/solver/tests/benchmarks.rs` (published reference values, tagged with their
 source, separate from the analytic gate): the Scordelis–Lo roof and the pinched cylinder.
+
+## Finite cell solver
+
+`fieldcraft-fcm` solves a linear static step of one body on a Cartesian grid laid over it, with
+no volume mesh (the finite cell method of Parvizian, Düster and Rank; papers in the module docs
+and in docs/solvers/literature.md, Part T). It takes the welded, watertight, face-tagged
+boundary surface the meshers take, a material, supports and loads by face tag, a cell size and a
+degree, and gives displacement and stress at any point of the part, the reactions of the
+supported faces and the strain energy. It is a library so far: no command reaches it, and it
+keeps no unit, only a consistent set.
+
+1. **Grid** (`grid`, `reach`). Cubic cells over the bounding box. A cell a triangle reaches into
+   is cut; a triangle in the plane between two cells belongs to the one on the material side.
+   Both are signs of exact predicates (`fieldcraft_mesh::predicates`). Any other cell is inside
+   or outside by its centre (`inside`: the winding number along a ray, with exact predicates
+   and symbolic perturbation).
+2. **Basis** (`legendre`, `space`). Integrated Legendre polynomials of degree p, as the tensor
+   product or the trunk space; the modes on a shared vertex, edge or face of the grid are one
+   unknown. Cells outside the part carry none.
+3. **Cut cells** (`exact`, `moments`). The material in a cut cell is a polyhedron. Its Legendre
+   moments are integrated over the triangles in the cell by the divergence theorem, exact for
+   the triangulated body to rounding, and every cell matrix follows from the moments by sum
+   factorisation. A cell whose highest corner lies on the surface is left to a quadrature that
+   splits the cell where the surface and its edges cross, with an octree where the surface is
+   curved (`grid`); `Stats::exact_cells` counts the others. The volume outside the part is
+   given a small fraction of the material's stiffness, raised and reported
+   (`Stats::fictitious`) when a nearly incompressible material needs more.
+4. **Supports and loads** (`cell`). A cell face is not a face of the part, so a prescribed
+   displacement is imposed weakly by Nitsche's method on the face's own triangles, with the
+   parameter of each cell from that cell's eigenvalue problem. Pressures, tractions and forces
+   are integrated over the face's triangles, gravity over the material.
+5. **Solution** (`solve`). Assembled cell by cell in a fixed order into `fieldcraft-solver`'s
+   sparse matrix, ordered by its nested dissection of the cells
+   (`ordering::element_dissection`) and factored by its Cholesky; the caps on cells, matrix
+   entries and factor entries refuse a model that would not fit.
+
+The grid is uniform, so a stressed feature needs cells of its own size everywhere, and the
+stress is the derivative of a cell's polynomial, least accurate on the boundary of the part.
+
+Verification (`crates/fcm/tests`): patch tests, exact but for the fictitious stiffness
+(`patch.rs`, `hydrostatic.rs`);
+Lamé's cylinder with the measured orders of convergence, h^(p+1) in the displacement and h^p in
+the stress (`lame.rs`); NAFEMS LE1, MacNeal–Harder's cantilevers and thick cylinder and
+Kirsch's plate against their published targets, within the tolerances the oracle's cases of the
+same problems have (`benchmarks.rs`); the stress at a hole and at the fillet of the oracle's
+bracket over six positions of the grid (`hole.rs`, `bracket.rs`); every part of the meshing
+corpus under its own weight, for the volume and the reaction (`corpus.rs`).
 
 ## Explicit solver
 
