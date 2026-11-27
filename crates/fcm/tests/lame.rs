@@ -1,0 +1,258 @@
+//! Theory: Lamé's thick-walled cylinder under internal pressure, in plane strain.
+//!
+//! A tube with inner radius a and outer radius b under the internal pressure p has
+//! σ_r = A (1 − b²/r²), σ_θ = A (1 + b²/r²) with A = p a² / (b² − a²), and in plane strain the
+//! radial displacement u_r = (1 + ν)/E · A ((1 − 2ν) r + b²/r) (S. P. Timoshenko, J. N. Goodier,
+//! *Theory of Elasticity*, 3rd ed., McGraw-Hill 1970, the thick-walled cylinder).
+//!
+//! The model is a quarter of the tube with sliding supports on its two cuts and on both ends.
+//! Its curved faces cut the cells at every angle, so this is the case the quadrature of cut cells
+//! and the Nitsche supports on them have to get right. The surface is a tessellation, 32 flat
+//! strips to the quarter circle, whose own error (a sagitta of 3e-4 of the radius) is below the
+//! tolerances here.
+
+mod common;
+
+use common::{AT_X0, AT_Y0, AT_Z0, AT_Z1, INNER, quarter_tube};
+use fieldcraft_fcm::{Load, Material, Options, Solution, Support, solve};
+use fieldcraft_solver::Limits;
+
+const STEEL: Material = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
+const INNER_RADIUS: f64 = 0.1;
+const OUTER_RADIUS: f64 = 0.2;
+const LENGTH: f64 = 0.05;
+const PRESSURE: f64 = 100e6;
+
+fn tube(options: &Options) -> Solution {
+    let supports = [
+        Support { face: AT_X0, fixed: [true, false, false], value: [0.0; 3] },
+        Support { face: AT_Y0, fixed: [false, true, false], value: [0.0; 3] },
+        Support { face: AT_Z0, fixed: [false, false, true], value: [0.0; 3] },
+        Support { face: AT_Z1, fixed: [false, false, true], value: [0.0; 3] },
+    ];
+    let loads = [Load::Pressure { face: INNER, pressure: PRESSURE }];
+    solve(&quarter_tube(INNER_RADIUS, OUTER_RADIUS, LENGTH, 32), &STEEL, &supports, &loads, options, &Limits::default()).unwrap()
+}
+
+/// The largest errors of the radial displacement (relative to its value at the bore) and of the
+/// hoop and radial stress (relative to the hoop stress at the bore) over points in the wall.
+fn errors(solution: &Solution) -> (f64, f64) {
+    let (a, b) = (INNER_RADIUS, OUTER_RADIUS);
+    let scale = PRESSURE * a * a / (b * b - a * a);
+    let radial = |r: f64| (1.0 + STEEL.poisson) / STEEL.young * scale * ((1.0 - 2.0 * STEEL.poisson) * r + b * b / r);
+    let hoop_at_bore = scale * (1.0 + b * b / (a * a));
+    let (mut displacement, mut stress) = (0.0f64, 0.0f64);
+    for fraction in [0.02, 0.25, 0.5, 0.75, 0.98] {
+        let r = a + fraction * (b - a);
+        for degrees in [5.0f64, 30.0, 45.0, 70.0, 85.0] {
+            let (sin, cos) = (libm::sin(degrees.to_radians()), libm::cos(degrees.to_radians()));
+            let x = [r * cos, r * sin, 0.4 * LENGTH];
+            let u = solution.displacement(x).unwrap();
+            let s = solution.stress(x).unwrap();
+            displacement = displacement.max((u[0] * cos + u[1] * sin - radial(r)).abs() / radial(a));
+            // The stress in the polar axes: σ_r = n·σ·n, σ_θ = t·σ·t.
+            let sigma_r = s[0] * cos * cos + s[1] * sin * sin + 2.0 * s[3] * sin * cos;
+            let sigma_t = s[0] * sin * sin + s[1] * cos * cos - 2.0 * s[3] * sin * cos;
+            stress = stress.max((sigma_r - scale * (1.0 - b * b / (r * r))).abs() / hoop_at_bore);
+            stress = stress.max((sigma_t - scale * (1.0 + b * b / (r * r))).abs() / hoop_at_bore);
+        }
+    }
+    (displacement, stress)
+}
+
+fn report(name: &str, solution: &Solution) -> (f64, f64) {
+    let volume = std::f64::consts::FRAC_PI_4 * (OUTER_RADIUS * OUTER_RADIUS - INNER_RADIUS * INNER_RADIUS) * LENGTH;
+    let (displacement, stress) = errors(solution);
+    let stats = &solution.stats;
+    // The pressure on the bore pushes the quarter outward: p a L along each of x and y, which
+    // the two cuts take.
+    let force = PRESSURE * INNER_RADIUS * LENGTH;
+    let reaction = |face: u32, i: usize| solution.reactions.iter().find(|r| r.face == face).unwrap().force[i];
+    println!(
+        "{name}: cells {:?} ({} inside, {} cut), {} unknowns, {} points, volume error {:.2e}, smallest fraction {:.2e}, displacement error {displacement:.2e}, stress error {stress:.2e}, reactions {:.4} {:.4} of p a L",
+        stats.cells,
+        stats.inside_cells,
+        stats.cut_cells,
+        stats.unknowns,
+        stats.quadrature_points,
+        (stats.volume - volume).abs() / volume,
+        stats.smallest_fraction,
+        -reaction(AT_X0, 0) / force,
+        -reaction(AT_Y0, 1) / force
+    );
+    (displacement, stress)
+}
+
+/// Four cells of degree 2 across the quarter: a coarse check that stays in the trunk gate.
+#[test]
+fn a_coarse_grid_is_within_a_few_per_cent() {
+    let options = Options { degree: 2, depth: 1, ..Options::new(0.1) };
+    let solution = tube(&options);
+    let (displacement, stress) = report("degree 2", &solution);
+    assert!(displacement < 0.05, "displacement error {displacement:.3e}");
+    assert!(stress < 0.25, "stress error {stress:.3e}");
+}
+
+/// The change between two degrees on the same cells is the convergence indicator: it falls as
+/// the degree rises, and its energy part tracks the error to the closed form.
+#[test]
+fn the_change_between_degrees_falls_as_the_solution_converges() {
+    let solve_at = |degree: usize| tube(&Options { degree, ..Options::new(0.1) });
+    let solutions = [solve_at(1), solve_at(2), solve_at(3), solve_at(4)];
+    // Points through the wall, off the supports.
+    let mut points = Vec::new();
+    for fraction in [0.02, 0.25, 0.5, 0.75, 0.98] {
+        for degrees in [5.0f64, 30.0, 45.0, 70.0, 85.0] {
+            let r = INNER_RADIUS + fraction * (OUTER_RADIUS - INNER_RADIUS);
+            points.push([r * libm::cos(degrees.to_radians()), r * libm::sin(degrees.to_radians()), 0.4 * LENGTH]);
+        }
+    }
+    let same = solutions[2].change_from(&solutions[2], &points);
+    assert_eq!((same.strain_energy, same.peak_von_mises, same.von_mises, same.points), (0.0, 0.0, 0.0, points.len()));
+    // A point outside the part counts for nothing.
+    assert_eq!(solutions[2].change_from(&solutions[1], &[[10.0, 10.0, 10.0]]).points, 0);
+    let mut previous = (f64::INFINITY, f64::INFINITY);
+    for pair in solutions.windows(2) {
+        let change = pair[1].change_from(&pair[0], &points);
+        let (_, stress) = errors(&pair[1]);
+        println!(
+            "change to the next degree: strain energy {:+.2e}, peak von Mises {:+.2e}, von Mises anywhere {:.2e}; stress error to Lamé {stress:.2e}",
+            change.strain_energy, change.peak_von_mises, change.von_mises
+        );
+        assert_eq!(change.points, points.len());
+        assert!(change.strain_energy.abs() < previous.0 && change.von_mises < previous.1, "{change:?} after {previous:?}");
+        previous = (change.strain_energy.abs(), change.von_mises);
+    }
+    assert!(previous.0 < 5e-3 && previous.1 < 0.05, "degree 3 to 4: {previous:?}");
+}
+
+/// Raising the degree on the same four cells: the error falls by about a decade from degree 1
+/// to 2 and from 2 to 3, to a few tenths of a per cent at degree 4.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn the_error_falls_with_the_degree() {
+    let mut previous = f64::INFINITY;
+    for degree in 1..=4 {
+        let options = Options { degree, depth: 1, ..Options::new(0.1) };
+        let (displacement, stress) = report(&format!("degree {degree}"), &tube(&options));
+        assert!(displacement < previous, "degree {degree}: displacement error {displacement:.3e} after {previous:.3e}");
+        previous = displacement;
+        if degree == 4 {
+            assert!(displacement < 0.005, "displacement error {displacement:.3e}");
+            assert!(stress < 0.02, "stress error {stress:.3e}");
+        }
+    }
+}
+
+/// The trunk space on the same four cells: degree for degree it has fewer unknowns and a larger
+/// error than the tensor product, and reaches the tensor product's accuracy at degree 4 with
+/// two more degrees and fewer unknowns.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn the_trunk_space_converges_with_fewer_unknowns() {
+    let tensor = tube(&Options { degree: 4, depth: 1, ..Options::new(0.1) });
+    let (tensor_displacement, tensor_stress) = report("tensor product, degree 4", &tensor);
+    let mut previous = f64::INFINITY;
+    for degree in 2..=6 {
+        let solution = tube(&Options { degree, depth: 1, basis: fieldcraft_fcm::Basis::Trunk, ..Options::new(0.1) });
+        let (displacement, stress) = report(&format!("trunk, degree {degree}"), &solution);
+        assert!(displacement < previous, "degree {degree}: displacement error {displacement:.3e} after {previous:.3e}");
+        previous = displacement;
+        if degree == 6 {
+            assert!(solution.stats.unknowns < tensor.stats.unknowns);
+            assert!(displacement < 2.0 * tensor_displacement && stress < 2.0 * tensor_stress, "{displacement:.3e}, {stress:.3e}");
+        }
+    }
+}
+
+/// A finer grid at degree 3, with the grid moved off the part's corner.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn a_finer_grid_at_degree_three() {
+    let options = Options { degree: 3, depth: 1, offset: [0.37, 0.21, 0.43], ..Options::new(0.05) };
+    let (displacement, stress) = report("degree 3, cell 0.05", &tube(&options));
+    assert!(displacement < 0.005, "displacement error {displacement:.3e}");
+    assert!(stress < 0.03, "stress error {stress:.3e}");
+}
+
+/// The root mean squares of the errors of the displacement (of the bore's radial displacement)
+/// and of the stress (of the bore's hoop stress) over a lattice of 24 × 36 points of the wall
+/// at mid-length: their L2 norms, to which the orders of convergence refer.
+fn mean_errors(solution: &Solution) -> (f64, f64) {
+    let (a, b) = (INNER_RADIUS, OUTER_RADIUS);
+    let scale = PRESSURE * a * a / (b * b - a * a);
+    let radial = |r: f64| (1.0 + STEEL.poisson) / STEEL.young * scale * ((1.0 - 2.0 * STEEL.poisson) * r + b * b / r);
+    let hoop_at_bore = scale * (1.0 + b * b / (a * a));
+    let (mut displacement, mut stress, mut count) = (0.0f64, 0.0f64, 0usize);
+    for i in 0..24 {
+        let r = a + (i as f64 + 0.5) / 24.0 * (b - a);
+        for j in 0..36 {
+            let angle = (j as f64 + 0.5) / 36.0 * std::f64::consts::FRAC_PI_2;
+            let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+            let x = [r * cos, r * sin, 0.5 * LENGTH];
+            let (u, s) = (solution.displacement(x).unwrap(), solution.stress(x).unwrap());
+            let (along, across) = (u[0] * cos + u[1] * sin - radial(r), u[1] * cos - u[0] * sin);
+            displacement += (along * along + across * across) / (radial(a) * radial(a));
+            let sigma_r = s[0] * cos * cos + s[1] * sin * sin + 2.0 * s[3] * sin * cos - scale * (1.0 - b * b / (r * r));
+            let sigma_t = s[0] * sin * sin + s[1] * cos * cos - 2.0 * s[3] * sin * cos - scale * (1.0 + b * b / (r * r));
+            let shear = (s[1] - s[0]) * sin * cos + s[3] * (cos * cos - sin * sin);
+            stress += (sigma_r * sigma_r + sigma_t * sigma_t + 2.0 * shear * shear) / (hoop_at_bore * hoop_at_bore);
+            count += 1;
+        }
+    }
+    ((displacement / count as f64).sqrt(), (stress / count as f64).sqrt())
+}
+
+/// The orders of convergence as the cells are halved, at degrees 1 to 3.
+///
+/// For a smooth solution the error of a finite element solution of degree p falls as h^(p + 1)
+/// in the displacement and as h^p in the stress, both in the mean square (B. Szabó,
+/// I. Babuška, *Finite Element Analysis*, Wiley 1991, chapter 4). That the cells are cut does
+/// not lower them: M. Dauge, A. Düster, E. Rank, *Theoretical and numerical investigation of
+/// the finite cell method*, J. Sci. Comput. 65(3):1039–1064, 2015, analyse the finite cell
+/// method's convergence, and E. Burman, P. Hansbo, *Fictitious domain finite element methods
+/// using cut elements: II. A stabilized Nitsche method*, Appl. Numer. Math. 62(4):328–341,
+/// 2012, prove both orders for supports imposed by Nitsche's method on cut elements (with a
+/// stabilisation of their own, where this solver has the fictitious stiffness). Lamé's
+/// solution is smooth, so the orders observed between two cell
+/// sizes, log(e₁ / e₂) / log(h₁ / h₂), must come to those. They are asserted to within half an
+/// order below, between the two finest cell sizes at which the error is still that of the
+/// grid: the surface is a tessellation of 512 flat strips to the quarter circle, whose own
+/// error, a sagitta of 1.2e-6 of the radius, the displacement at degree 3 reaches on cells of
+/// an eighth of the wall. The grid is off the part's faces, so every cell is cut at another
+/// position each time the cells are halved, and the orders are those of cut cells.
+///
+/// Measured (displacement, stress): degree 1: 1.98, 0.98; degree 2: 2.87, 1.87; degree 3:
+/// 3.57, 2.78.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn the_error_falls_at_the_order_of_the_degree() {
+    const SEGMENTS: usize = 512;
+    const MARGIN: f64 = 0.5;
+    let supports = [
+        Support { face: AT_X0, fixed: [true, false, false], value: [0.0; 3] },
+        Support { face: AT_Y0, fixed: [false, true, false], value: [0.0; 3] },
+        Support { face: AT_Z0, fixed: [false, false, true], value: [0.0; 3] },
+        Support { face: AT_Z1, fixed: [false, false, true], value: [0.0; 3] },
+    ];
+    let loads = [Load::Pressure { face: INNER, pressure: PRESSURE }];
+    let surface = quarter_tube(INNER_RADIUS, OUTER_RADIUS, LENGTH, SEGMENTS);
+    // The cell sizes whose last two give the order of the displacement, and of the stress.
+    for (degree, for_displacement, for_stress) in
+        [(1, [0.025, 0.0125], [0.025, 0.0125]), (2, [0.025, 0.0125], [0.025, 0.0125]), (3, [0.05, 0.025], [0.025, 0.0125])]
+    {
+        let errors = |cell: f64| {
+            let options = Options { degree, offset: [0.37, 0.21, 0.43], ..Options::new(cell) };
+            let solution = solve(&surface, &STEEL, &supports, &loads, &options, &Limits::default()).unwrap();
+            assert_eq!(solution.stats.exact_cells, solution.stats.cut_cells, "every cut cell is integrated from its triangles");
+            mean_errors(&solution)
+        };
+        let order = |cells: [f64; 2], errors: [f64; 2]| (errors[0] / errors[1]).ln() / (cells[0] / cells[1]).ln();
+        let displacement = order(for_displacement, for_displacement.map(|cell| errors(cell).0));
+        let stress = order(for_stress, for_stress.map(|cell| errors(cell).1));
+        println!("degree {degree}: order {displacement:.2} of the displacement, {stress:.2} of the stress");
+        let (expected_displacement, expected_stress) = (degree as f64 + 1.0, degree as f64);
+        assert!(displacement > expected_displacement - MARGIN, "degree {degree}: the displacement converges at order {displacement:.2}");
+        assert!(stress > expected_stress - MARGIN, "degree {degree}: the stress converges at order {stress:.2}");
+    }
+}
