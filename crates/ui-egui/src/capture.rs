@@ -80,6 +80,9 @@ impl ModelApp {
         // The UI pass draws with the offscreen context's own textures and a viewport with no GPU
         // target, which renders the model on the CPU into an offscreen texture.
         std::mem::swap(&mut self.viewport, &mut off.viewport);
+        let mut capture_panels = self.panels.as_ref().and_then(|p| p.headless_snapshot(&self.prefs).ok());
+        std::mem::swap(&mut self.panels, &mut capture_panels);
+        let shell = std::mem::take(&mut self.shell);
         let toolbar = std::mem::take(&mut self.toolbar_rects);
         let layout = std::mem::take(&mut self.layout);
         let panels = std::mem::take(&mut self.panel_rects);
@@ -96,36 +99,48 @@ impl ModelApp {
         }
         // A capture is one still frame: windows and menus appear without fading in.
         off.ctx.global_style_mut(|s| s.animation_time = 0.0);
-        let mut shapes = Vec::new();
-        let mut ppp = size.scale;
-        // Textures freed by the frame painted, released after it is painted.
-        let mut free = Vec::new();
-        for _ in 0..WARMUP_FRAMES {
-            let mut raw = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(size.width, size.height))),
-                time: Some(self.now),
-                ..Default::default()
-            };
-            raw.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(size.scale), ..Default::default() });
-            let mut out = off.ctx.run_ui(raw, |ui| self.ui(ui));
-            off.free(free.drain(..));
-            let mut delta = std::mem::take(&mut out.textures_delta);
-            for (id, deltas) in &delta.set {
-                for d in deltas {
-                    off.set_texture(*id, d);
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut shapes = Vec::new();
+            let mut ppp = size.scale;
+            // Textures freed by the frame painted, released after it is painted.
+            let mut free = Vec::new();
+            for _ in 0..WARMUP_FRAMES {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(size.width, size.height))),
+                    time: Some(self.now),
+                    ..Default::default()
+                };
+                raw.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(size.scale), ..Default::default() });
+                let mut out = off.ctx.run_ui(raw, |ui| self.ui(ui));
+                off.free(free.drain(..));
+                let mut delta = std::mem::take(&mut out.textures_delta);
+                for (id, deltas) in &delta.set {
+                    for d in deltas {
+                        off.set_texture(*id, d);
+                    }
                 }
+                free.extend(delta.free.iter().copied());
+                // Every delta is applied (egui checks that none is dropped unhandled).
+                delta.clear();
+                shapes = out.shapes;
+                ppp = out.pixels_per_point;
             }
-            free.extend(delta.free.iter().copied());
-            // Every delta is applied (egui checks that none is dropped unhandled).
-            delta.clear();
-            shapes = out.shapes;
-            ppp = out.pixels_per_point;
-        }
+            (shapes, ppp, free)
+        }));
         std::mem::swap(&mut self.viewport, &mut off.viewport);
+        std::mem::swap(&mut self.panels, &mut capture_panels);
         self.capturing = false;
+        self.shell = shell;
         self.toolbar_rects = toolbar;
         self.layout = layout;
         self.panel_rects = panels;
+        let (shapes, ppp, mut free) = match rendered {
+            Ok(out) => out,
+            Err(payload) => {
+                self.offscreen = Some(off);
+                std::panic::resume_unwind(payload);
+            }
+        };
         let primitives = off.ctx.tessellate(shapes, ppp);
         let mut canvas = Canvas::new(w, h, Tokens::get(self.ui.dark).panel)?;
         for p in &primitives {
@@ -358,6 +373,94 @@ mod tests {
         // A second capture reuses the offscreen context; at scale 2 it doubles the pixels.
         let twice = app.capture(CaptureSize { width: 450.0, height: 300.0, scale: 2.0 }).unwrap();
         assert_eq!(twice.size, [900, 600]);
+    }
+
+    #[test]
+    fn offscreen_capture_at_different_size_preserves_live_panel_host() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        }
+        let browser_rect_before = app.layout.get("browser").copied();
+        let timeline_rect_before = app.layout.get("timeline").copied();
+        let prefs_before = app.panels.as_ref().and_then(|p| p.to_prefs_value());
+
+        let image = app.capture(size(640.0, 420.0)).unwrap();
+        assert_eq!(image.size, [640, 420]);
+        assert!(!app.capturing);
+        assert_eq!(app.layout.get("browser").copied(), browser_rect_before);
+        assert_eq!(app.layout.get("timeline").copied(), timeline_rect_before);
+        assert_eq!(app.panels.as_ref().and_then(|p| p.to_prefs_value()), prefs_before);
+        assert!(!app.panels.as_ref().unwrap().is_dirty());
+    }
+
+    #[test]
+    fn the_captured_window_shows_the_hosted_panels() {
+        let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
+        app.run("results.deformed", serde_json::json!({"step": "Load"})).unwrap();
+        app.run("model.info", serde_json::json!({})).unwrap();
+        crate::context::mark_selected(&mut app, Some((crate::browser::Def::Material, "Steel".into())));
+        let ctx = egui::Context::default();
+        let settle = |app: &mut ModelApp| {
+            for _ in 0..4 {
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+                out.textures_delta.clear();
+            }
+        };
+        settle(&mut app);
+        let region = |app: &ModelApp, key: &str| app.layout.get(key).copied().unwrap_or_else(|| panic!("{key} is drawn: {:?}", app.layout.keys()));
+        let (browser, header, collapse, history) =
+            (region(&app, "browser"), region(&app, "browser:header"), region(&app, "browser:collapse"), region(&app, "timeline"));
+        let (reply, results, view) = (region(&app, "context:reply"), region(&app, "context:results"), region(&app, "viewport"));
+        assert!(browser.center().x < view.center().x && browser.right() < view.center().x, "Browser docks left: {browser:?} {view:?}");
+        assert!(history.top() >= browser.bottom() - 1.0 || history.left() >= browser.right(), "History docks at the bottom: {history:?} {browser:?}");
+        assert!(reply.left() > view.center().x && results.left() > view.center().x, "Inspector and Results dock right: {reply:?} {results:?}");
+        let image = app.capture(size(1280.0, 800.0)).unwrap();
+        // The count sits in the header between its title and the fold control.
+        let fill = pixel(&image, header.left() as usize + 1, header.center().y as usize);
+        let count_zone = Rect::from_min_max(header.center(), egui::pos2(collapse.left(), header.bottom()));
+        let inked = (count_zone.left() as usize..count_zone.right() as usize)
+            .any(|x| (count_zone.top() as usize..count_zone.bottom() as usize).any(|y| pixel(&image, x, y) != fill));
+        assert!(inked, "the Browser header shows its count: {header:?}");
+        app.run("results.clear", serde_json::json!({})).unwrap();
+        settle(&mut app);
+        let (reply, properties) = (region(&app, "context:reply"), region(&app, "context:properties"));
+        assert!(
+            properties.top() > reply.top() && properties.left() >= reply.left() && properties.right() <= reply.right(),
+            "the properties card sits in the Inspector beside the report: {properties:?} {reply:?}"
+        );
+    }
+
+    /// Hosted History and Browser paint with the kit's toolbar fill (`panel_host_frame`).
+    #[test]
+    fn hosted_history_and_browser_paint_with_the_toolbar_fill() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        for _ in 0..4 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        }
+        let (browser, history) = (app.layout["browser"], app.layout["timeline"]);
+        let image = app.capture(size(1280.0, 800.0)).unwrap();
+        let t = Tokens::get(app.ui.dark);
+        // A card's fill is the colour most of its pixels have.
+        let covers = |r: Rect, c: Color32| {
+            let (mut hit, mut all) = (0usize, 0usize);
+            for y in r.top() as usize..r.bottom() as usize {
+                for x in r.left() as usize..r.right() as usize {
+                    all += 1;
+                    hit += usize::from(pixel(&image, x, y) == c);
+                }
+            }
+            hit * 3 > all
+        };
+        assert!(covers(history, t.toolbar), "History paints with the toolbar fill");
+        assert!(covers(browser, t.toolbar), "the Browser paints with the toolbar fill");
     }
 
     #[test]
