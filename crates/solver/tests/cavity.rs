@@ -313,13 +313,16 @@ fn a_half_filled_cavity_follows_its_transverse_resonance() {
     let (sides, t, eps) = ([1.0, 0.5, 1.0], 0.5, 2.25);
     let kc2 = (PI / sides[0]) * (PI / sides[0]);
     // The lowest root in k₀², by bisection on the condition written with sines and cosines, so
-    // that it has no poles: β₁ sin(β₂ l₂) cos(β₁ t) + β₂ sin(β₁ t) cos(β₂ l₂).
+    // that it has no poles: β₁ sin(β₂ l₂) cos(β₁ t) + β₂ sin(β₁ t) cos(β₂ l₂). Both terms carry
+    // β₂, which is zero at k₀² = k_c² (no field), so it is divided out, sin(β₂ l₂)/β₂ taken as l₂
+    // there: the bracket then starts at k_c² itself.
     let condition = |k0sq: f64| {
         let (b1, b2) = ((eps * k0sq - kc2).sqrt(), (k0sq - kc2).sqrt());
         let l2 = sides[2] - t;
-        b1 * (b2 * l2).sin() * (b1 * t).cos() + b2 * (b1 * t).sin() * (b2 * l2).cos()
+        let sinc = if b2 > 0.0 { (b2 * l2).sin() / b2 } else { l2 };
+        b1 * sinc * (b1 * t).cos() + (b1 * t).sin() * (b2 * l2).cos()
     };
-    let (mut lo, mut hi) = (kc2 * 1.000_001, kc2 + (PI / sides[2]) * (PI / sides[2]));
+    let (mut lo, mut hi) = (kc2, kc2 + (PI / sides[2]) * (PI / sides[2]));
     assert!(condition(lo) * condition(hi) < 0.0);
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
