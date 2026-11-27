@@ -19,9 +19,9 @@ pub const MAX_STEPS: usize = 1000;
 /// Most modes a frequency step extracts.
 pub const MAX_MODES: u32 = 100_000;
 
-/// The highest frequency a frequency or cavity step may name: below c₀ · f64::MAX^¼ / (2π)
-/// (about 1.8e76 Hz), so (2π f)² and k₀² = (2π f / c₀)² stay below the square root of the
-/// largest f64, and a shift of that size times a matrix entry of the same range is finite.
+/// The highest frequency a frequency or cavity step may name: below f64::MAX^¼ / (2π) (about
+/// 1.8e76 Hz), so (2π f)² stays below the square root of the largest f64, and k₀² = (2π f / c₀)²
+/// further still; a shift of that size times a matrix entry of the same range is finite.
 pub const MAX_HZ: f64 = 1e76;
 
 /// Most time increments an explicit dynamic step may ask for.
