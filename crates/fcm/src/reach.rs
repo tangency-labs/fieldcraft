@@ -94,6 +94,26 @@ impl Corners {
     }
 }
 
+/// Whether the point `x` lies in the triangle or on its boundary, both seen along `axis`: for a
+/// triangle and a point in one plane across that axis, whether the triangle holds the point. A
+/// triangle of no area seen that way holds nothing.
+pub(crate) fn holds_seen_along(triangle: &Corners, axis: usize, x: [f64; 3]) -> Result<bool> {
+    let (Some(&drop), Some(facing)) = (Axis::ALL.get(axis), triangle.facing.get(axis)) else { return Ok(false) };
+    if facing.is_zero() {
+        return Ok(false);
+    }
+    let at = point(x)?;
+    let (mut left, mut right) = (false, false);
+    for edge in 0..3 {
+        match orient2d_projected(&triangle.points[edge], &triangle.points[(edge + 1) % 3], &at, drop) {
+            Sign::Positive => left = true,
+            Sign::Negative => right = true,
+            Sign::Zero => {}
+        }
+    }
+    Ok(!(left && right))
+}
+
 /// The two axes after `axis` in cyclic order: the plane [`orient2d_projected`] projects onto
 /// when it drops `axis`.
 fn others(axis: usize) -> (usize, usize) {

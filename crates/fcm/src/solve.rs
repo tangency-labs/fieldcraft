@@ -1,6 +1,7 @@
 //! The linear static step on the grid: from a face-tagged surface, a material, supports and
 //! loads to the displacement and stress anywhere in the part.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use fieldcraft_fem::{DofLayout, DofSet};
@@ -12,18 +13,20 @@ use fieldcraft_solver::sparse::{NodeGraph, add_block};
 
 use crate::cell::{self, Face, Lame, Shapes, Surface};
 use crate::dense::Estimate;
-use crate::exact;
 use crate::gauss::gauss_legendre;
 use crate::grid::{self, Grid, MAX_DEPTH, MAX_REFINE, Piece, QuadPoint, Triangles, cross, dot, sub};
 use crate::inside::Solid;
+use crate::islands::{self, CutLeaf, Held};
 use crate::legendre::MAX_DEGREE;
-use crate::moments::{Moments, Scratch};
+use crate::moments::Scratch;
 use crate::refine::{Node, Tree};
 use crate::space::{Kind, NONE, Space, local_modes};
 use crate::{Error, Result};
 
-/// Cells of the grid, at most (most of them outside the part), and as many again of the
-/// refined levels.
+/// Cells of the grid, at most (most of them outside the part). The cells made by dividing for
+/// the surface's curvature and for the rounds that follow the solution are as many again at
+/// most, and dividing where gaps end stops before the cells of the tree (the grid's cells that
+/// hold material and all they were divided into) are more than twice as many.
 const MAX_CELLS: usize = 4_000_000;
 /// Entries of the sparse stiffness, at most (8 bytes each for the values and the column
 /// indices: 2.9 GB).
@@ -44,6 +47,12 @@ const BLOCK_BYTES: usize = 1 << 30;
 const MOST_BLOCK: usize = 256;
 /// Cells classified per parallel task.
 const GRAIN: usize = 4096;
+/// Cells that dividing the ends of gaps may always add ([`Options::gaps`]); beyond these, as
+/// many as the cells that hold material. A gap that closes to nothing (two faces that touch
+/// along a line, a sphere on a plate) has no width to stop at, and a part of many slits has
+/// many roots: the ends of gaps are then resolved as far as this pays for, and
+/// [`Stats::holding`] says what is left.
+const GAP_CELLS: usize = 512;
 /// A point this close to a grid plane, as a fraction of the cell size, may be evaluated in the
 /// cell on either side.
 const NEAR: f64 = 1e-6; // unit-factors: relative to the cell size
@@ -194,9 +203,52 @@ pub struct Options {
     /// cells a radius is to have. `None` is the limit of the degree and the basis
     /// ([`Options::TURN`], [`Options::TURN_TRUNK`]).
     pub turn: Option<f64>,
+    /// Whether material that one cell holds in separate pieces has unknowns of its own in each
+    /// piece ([`crate::islands`]): the two flanges of a sheet metal corner, the two jaws of a
+    /// slit clamp, the two sides of a gap narrower than a cell. Two neighbouring cells that
+    /// hold the two sides of a gap between them, with no material through the face they share,
+    /// are told apart as well. Off, a cell is one polynomial
+    /// whatever it holds, and such a gap is solved as if it were welded shut wherever a cell
+    /// reaches across it: on the fork of `tests/gap.rs` the prong that is not pulled takes
+    /// more than 8 % of the load, and the sheet metal tray of `tests/tray.rs`, hung by one
+    /// wall, sags less than a tenth of what it does with the pieces told apart, and less than
+    /// a twentieth of what it does with the cells divided where the gaps end as well
+    /// ([`Options::gaps`]).
+    ///
+    /// The sheets of surface in every cut cell and the faces between cells are looked at
+    /// either way. Where no cell holds several pieces and material goes on through every face
+    /// that two cells that hold material share, the unknowns and their numbering are those of
+    /// the option off; on the quarter tube of `tests/gap.rs`, which asserts it, so are the bits
+    /// of the result (a cell that holds several sheets of surface around one piece of material
+    /// adds its integrals up sheet by sheet, `exact.rs`). A cell that cuts through a hole can
+    /// hold the material on its two sides as two pieces; that is told apart too, and adds
+    /// unknowns there. A
+    /// piece of material that is connected to nothing else leaves the system singular; the step
+    /// is then solved with the pieces joined, and [`Stats::joined`] says so.
+    pub separate: bool,
+    /// The levels of refinement at the root of a gap, 0..=[`MAX_REFINE`]; 0 for none.
+    ///
+    /// Where a gap ends inside a cell (a slit, the relief at a sheet metal corner), the cell
+    /// holds one piece of material and its polynomial joins the two sides of the gap for as far
+    /// as the cell reaches along it: nothing tells them apart there ([`Options::separate`]
+    /// does where a cell holds the two sides and not the root). So the cells whose functions hold
+    /// the two sides of a gap together are divided while they are more than [`Options::GAP`]
+    /// widths of the gap across, up to this many levels: the stretch along which the sides are
+    /// joined shrinks to that, and nothing else is divided for it. The cells this may add are bounded
+    /// (as many again as hold material, 2048 at least), and when the system is too large with
+    /// them the step is solved with a level less, down to none; [`Stats::holding`] counts the
+    /// cells that are left holding the sides of a gap together.
+    pub gaps: usize,
 }
 
 impl Options {
+    /// A cell that holds the root of a gap is divided while it is more than this many widths
+    /// of the gap across ([`Options::gaps`]): a gap at least half as wide as a cell is taken as
+    /// resolved by the cell, at every level, which is also how far apart the sides of a gap are
+    /// looked for (half a cell of the grid, `islands.rs`). It is a choice of resolution and was
+    /// not fitted to a result; what dividing those cells buys is measured on a fork pulled by
+    /// one prong (`tests/gap.rs`).
+    pub const GAP: f64 = 2.0;
     /// The default degree, a starting point and no constant of the method: degree 2 stiffens as
     /// Poisson's ratio approaches one half (MacNeal–Harder's thick cylinder is 5 to 8.5 % short
     /// there and within 0.3 % from degree 3 on, `tests/benchmarks.rs`), and every degree more
@@ -247,6 +299,8 @@ impl Options {
             basis: Basis::Tensor,
             refine: 0,
             turn: None,
+            separate: true,
+            gaps: 0,
         }
     }
 
@@ -272,8 +326,8 @@ impl Options {
         if self.turn.is_some_and(|turn| !(turn > 0.0 && turn.is_finite())) {
             return Err(Error::Invalid(format!("a turning of {:?} radians a cell is no limit", self.turn)));
         }
-        if self.refine > MAX_REFINE {
-            return Err(Error::Invalid(format!("{} levels of refinement are above {MAX_REFINE}", self.refine)));
+        if self.refine > MAX_REFINE || self.gaps > MAX_REFINE {
+            return Err(Error::Invalid(format!("{} levels of refinement are above {MAX_REFINE}", self.refine.max(self.gaps))));
         }
         if !(1..=MAX_DEGREE).contains(&self.degree) {
             return Err(Error::Invalid(format!("degree {} is not in 1..={MAX_DEGREE}", self.degree)));
@@ -334,7 +388,8 @@ pub struct Stats {
     /// Supported cells whose Nitsche parameter comes from an eigenvalue iteration that used its
     /// steps up before it settled (`dense.rs`): the parameter is then a little smaller than
     /// twice the eigenvalue, by about a hundredth of it as a rule, and it is shown to exceed the
-    /// eigenvalue, as every parameter is.
+    /// eigenvalue, as every parameter is. A cell that holds several pieces of material has a
+    /// parameter for each, and each is counted, here and in the next.
     pub unsettled_parameters: usize,
     /// Supported cells whose eigenvalue iteration stopped below half the eigenvalue (its start
     /// held next to nothing of the largest eigenvector), so that the parameter is twice an
@@ -348,6 +403,23 @@ pub struct Stats {
     /// ([`Options::refine`]): `levels[0]` are cells of the grid, `levels[1]` cells of half
     /// their size, and so on. Their sum is `inside_cells + cut_cells`.
     pub levels: [usize; MAX_REFINE + 1],
+    /// The cells that hold material in separate pieces, each of which has unknowns of its own
+    /// there ([`Options::separate`]): the two sides of a gap narrower than the cell.
+    pub split_cells: usize,
+    /// The unknowns that are there because pieces are told apart: three for every function
+    /// and every group of cells that has it as an unknown of its own, after the first. They are
+    /// in such cells, and where two neighbouring cells hold the two sides of a gap between
+    /// them.
+    pub separated: usize,
+    /// The cells that still hold the two sides of a gap together where it ends, over more than
+    /// twice [`Options::GAP`] widths of the gap: [`Options::gaps`] had no level left for them,
+    /// or the cells it may add were used up. 0 when the pieces are not told apart. Twice, so
+    /// that the count is of the cells one more level would not have resolved either: a cell
+    /// between one and two times those widths across is not counted.
+    pub holding: usize,
+    /// Whether the pieces were joined after all: told apart, the system was singular (a piece
+    /// that nothing holds), and the step was solved as with [`Options::separate`] off.
+    pub joined: bool,
 }
 
 /// How far two solutions of the same step are apart ([`Solution::change_from`]): an indicator
@@ -373,7 +445,11 @@ pub struct Solution {
     lame: Lame,
     tree: Tree,
     space: Space,
-    /// The fraction of each element's cell that holds material.
+    /// The cells that hold several islands, by node: the pieces of surface each owns and the
+    /// island of each piece ([`islands::island_at`]).
+    split: BTreeMap<u32, (Vec<Piece>, Vec<u16>)>,
+    /// The fraction of its cell's volume that each element's material holds: the cell's, or
+    /// that of the element's island where the cell holds several.
     fractions: Vec<f64>,
     /// Three displacement coefficients per mode.
     u: Vec<f64>,
@@ -385,30 +461,36 @@ pub struct Solution {
 }
 
 impl Solution {
-    /// The leaf under `node` that holds a point and holds material: its element, the point's
-    /// natural coordinates in it and its size. `within` is the point from the lowest corner of
-    /// the cell of `node`, in cells of its level. A point within [`NEAR`] of the plane between
-    /// two children may be in either.
-    fn descend(&self, node: usize, within: [f64; 3]) -> Option<(usize, [f64; 3], f64)> {
+    /// The leaf under `node` that holds the point `x` and holds material: its element, the
+    /// point's natural coordinates in it and its size. A point within [`NEAR`] of a child's
+    /// size of the plane between two children may be in either: the plane is the one the
+    /// children have ([`Grid::fine_plane`]), as [`Grid::holding`] reads the grid's own.
+    fn descend(&self, node: usize, x: [f64; 3]) -> Option<(usize, [f64; 3], f64)> {
         let cell = self.tree.nodes.get(node)?;
+        let (level, at) = (usize::from(cell.level), cell.position());
         if cell.is_leaf() {
-            let element = self.space.element_of.get(node).copied().filter(|element| *element != NONE && cell.material())?;
-            return Some((element as usize, within.map(|s| 2.0 * s - 1.0), self.grid.step(usize::from(cell.level))));
+            let first = self.space.element_of.get(node).copied().filter(|element| *element != NONE && cell.material())? as usize;
+            // In a cell of several islands, the one the point is in.
+            let island = u32::try_from(node)
+                .ok()
+                .and_then(|node| self.split.get(&node))
+                .map_or(0, |(pieces, of_piece)| islands::island_at(pieces, of_piece, x));
+            // From the cell's own corner, as its surface pieces and its quadrature are.
+            let (lo, size) = (self.grid.fine_lo(level, at), self.grid.step(level));
+            return Some((first + island, [0, 1, 2].map(|a| 2.0 * (x[a] - lo[a]) / size - 1.0), size));
         }
+        let near = NEAR * self.grid.step(level + 1);
         let mut halves = [[None; 2]; 3];
         for a in 0..3 {
-            // In cells of the children's level from the plane between them.
-            let from_middle = 2.0 * within[a] - 1.0;
+            // From the plane between the children.
+            let from_middle = x[a] - self.grid.fine_plane(a, level + 1, 2 * at[a] + 1);
             let upper = usize::from(from_middle >= 0.0);
-            halves[a] = [Some(upper), (from_middle.abs() < NEAR).then_some(1 - upper)];
+            halves[a] = [Some(upper), (from_middle.abs() < near).then_some(1 - upper)];
         }
         for k in halves[2].into_iter().flatten() {
             for j in halves[1].into_iter().flatten() {
                 for i in halves[0].into_iter().flatten() {
-                    // From the child's lowest corner, in cells of its level: doubling and
-                    // taking a half away are exact, so the point is where the grid cell had it.
-                    let child = [2.0 * within[0] - i as f64, 2.0 * within[1] - j as f64, 2.0 * within[2] - k as f64];
-                    if let Some(found) = self.descend(cell.children as usize + i + 2 * j + 4 * k, child) {
+                    if let Some(found) = self.descend(cell.children as usize + i + 2 * j + 4 * k, x) {
                         return Some(found);
                     }
                 }
@@ -419,7 +501,6 @@ impl Solution {
 
     /// The element that holds `x`, its natural coordinates there and the size of its cell.
     fn locate(&self, x: [f64; 3]) -> Option<(usize, [f64; 3], f64)> {
-        let h = self.grid.spacing;
         let candidates = [0, 1, 2].map(|a| self.grid.holding(a, x[a], NEAR));
         for k in candidates[2].into_iter().flatten() {
             for j in candidates[1].into_iter().flatten() {
@@ -428,9 +509,7 @@ impl Solution {
                     if root == NONE {
                         continue;
                     }
-                    // From the cell's own corner, as its surface pieces and its quadrature are.
-                    let lo = self.grid.lo([i, j, k]);
-                    if let Some(found) = self.descend(root as usize, [0, 1, 2].map(|a| (x[a] - lo[a]) / h)) {
+                    if let Some(found) = self.descend(root as usize, x) {
                         return Some(found);
                     }
                 }
@@ -644,11 +723,8 @@ struct Integrated {
     cut: Option<Cut>,
 }
 
-/// What the quadrature of a cut cell leaves behind.
+/// What an element of a cut cell leaves behind.
 struct Cut {
-    /// The moments of the part in the cell: its stiffness alone, with no fictitious stiffness
-    /// and no support terms, is computed from them again for the strain energy.
-    inside: Moments,
     nitsche: f64,
     /// What the eigenvalue of the parameter is ([`Stats::unsettled_parameters`],
     /// [`Stats::bounded_parameters`]).
@@ -712,12 +788,36 @@ fn solve_marked(
     // and the default is at most four steps from the largest, so the loop ends after at most
     // six solves.
     let most = margin_fraction(&lame).min(1.0);
-    let mut fictitious = options.fictitious;
-    loop {
-        match solve_at(surface, material, &lame, supports, loads, options, limits, fictitious, marker) {
-            Err(Error::Singular(_)) if fictitious < most => fictitious = (fictitious * FICTITIOUS_STEP).max(Options::FICTITIOUS).min(most),
-            result => return result,
+    let attempt = |options: &Options| {
+        let mut fictitious = options.fictitious;
+        loop {
+            match solve_at(surface, material, &lame, supports, loads, options, limits, fictitious, marker) {
+                Err(Error::Singular(_)) if fictitious < most => fictitious = (fictitious * FICTITIOUS_STEP).max(Options::FICTITIOUS).min(most),
+                result => return result,
+            }
         }
+    };
+    // The cells divided where gaps end may make the system too large ([`Options::gaps`]): then
+    // with a level less of them, down to none.
+    let mut fewer = *options;
+    let first = loop {
+        match attempt(&fewer) {
+            Err(Error::Limit(_)) if fewer.separate && fewer.gaps > 0 => fewer.gaps -= 1,
+            result => break result,
+        }
+    };
+    match first {
+        // Told apart, a piece of material may be held by nothing ([`Options::separate`]): the
+        // step with the pieces joined, when that one can be solved.
+        Err(Error::Singular(message)) if options.separate => match attempt(&Options { separate: false, ..*options }) {
+            Ok(mut solution) => {
+                solution.stats.joined = true;
+                Ok(solution)
+            }
+            Err(Error::Singular(_)) => Err(Error::Singular(message)),
+            Err(other) => Err(other),
+        },
+        result => result,
     }
 }
 
@@ -789,53 +889,69 @@ fn divide_cells(
                 "refinement would make more than {MAX_CELLS} cells (use fewer levels of refinement or a larger cell size)"
             )));
         }
-        let children = fieldcraft_parallel::map(divided.len(), |i| -> Result<Vec<(Kind, Vec<u32>, Vec<Piece>)>> {
-            let broken = || Error::Internal("a cell to divide is missing".into());
-            let node = *divided.get(i).ok_or_else(broken)?;
-            let cell = tree.nodes.get(node).ok_or_else(broken)?;
-            let reach = touching.get(node).ok_or_else(broken)?;
-            let at = cell.position();
-            (0..8usize)
-                .map(|child| {
-                    let at = [2 * at[0] + (child & 1), 2 * at[1] + ((child >> 1) & 1), 2 * at[2] + ((child >> 2) & 1)];
-                    let (lo, hi) = (grid.fine_lo(level + 1, at), grid.fine_hi(level + 1, at));
-                    let found = grid::sort_into_box(surface.corners, reach, lo, hi)?;
-                    // A cell the surface cuts is cut; a part of a cell wholly inside is inside;
-                    // any other lies on one side of the surface, which its centre decides.
-                    let kind = if found.cut {
-                        Kind::Cut
-                    } else if cell.kind == Kind::Inside || solid.contains([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])])? {
-                        Kind::Inside
-                    } else {
-                        Kind::Outside
-                    };
-                    Ok((kind, found.touching, found.pieces))
-                })
-                .collect()
-        });
-        for (node, children) in divided.into_iter().zip(children) {
-            let children = children?;
-            let mut kinds = [Kind::Outside; 8];
-            for (kind, child) in kinds.iter_mut().zip(&children) {
-                *kind = child.0;
-            }
-            if children.len() != kinds.len() {
-                return Err(Error::Internal("a divided cell has not eight children".into()));
-            }
-            tree.divide(node, kinds)?;
-            for (_, reach, owned) in children {
-                touching.push(reach);
-                pieces.push(owned);
-            }
-            // The surface in a divided cell is its children's.
-            if let Some(list) = touching.get_mut(node) {
-                *list = Vec::new();
-            }
-            if let Some(list) = pieces.get_mut(node) {
-                *list = Vec::new();
-            }
-        }
+        divide_nodes(grid, tree, surface, solid, touching, pieces, &divided)?;
         first = end;
+    }
+    Ok(())
+}
+
+/// Divide the leaves `divided` of `tree` into eight each, sorting the surface each holds
+/// (`touching`, `pieces`) into the new cells by the exact decisions the cells of the grid are
+/// sorted by ([`grid::sort_into_box`]).
+fn divide_nodes(
+    grid: &Grid,
+    tree: &mut Tree,
+    surface: &Triangles,
+    solid: &Solid,
+    touching: &mut Vec<Vec<u32>>,
+    pieces: &mut Vec<Vec<Piece>>,
+    divided: &[usize],
+) -> Result<()> {
+    let children = fieldcraft_parallel::map(divided.len(), |i| -> Result<Vec<(Kind, Vec<u32>, Vec<Piece>)>> {
+        let broken = || Error::Internal("a cell to divide is missing".into());
+        let node = *divided.get(i).ok_or_else(broken)?;
+        let cell = tree.nodes.get(node).ok_or_else(broken)?;
+        let reach = touching.get(node).ok_or_else(broken)?;
+        let (level, at) = (usize::from(cell.level), cell.position());
+        (0..8usize)
+            .map(|child| {
+                let at = [2 * at[0] + (child & 1), 2 * at[1] + ((child >> 1) & 1), 2 * at[2] + ((child >> 2) & 1)];
+                let (lo, hi) = (grid.fine_lo(level + 1, at), grid.fine_hi(level + 1, at));
+                let found = grid::sort_into_box(surface.corners, reach, lo, hi)?;
+                // A cell the surface cuts is cut; a part of a cell wholly inside is inside; any
+                // other lies on one side of the surface, which its centre decides.
+                let kind = if found.cut {
+                    Kind::Cut
+                } else if cell.kind == Kind::Inside || solid.contains([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])])? {
+                    Kind::Inside
+                } else {
+                    Kind::Outside
+                };
+                Ok((kind, found.touching, found.pieces))
+            })
+            .collect()
+    });
+    for (node, children) in divided.iter().zip(children) {
+        let children = children?;
+        let mut kinds = [Kind::Outside; 8];
+        for (kind, child) in kinds.iter_mut().zip(&children) {
+            *kind = child.0;
+        }
+        if children.len() != kinds.len() {
+            return Err(Error::Internal("a divided cell has not eight children".into()));
+        }
+        tree.divide(*node, kinds)?;
+        for (_, reach, owned) in children {
+            touching.push(reach);
+            pieces.push(owned);
+        }
+        // The surface in a divided cell is its children's.
+        if let Some(list) = touching.get_mut(*node) {
+            *list = Vec::new();
+        }
+        if let Some(list) = pieces.get_mut(*node) {
+            *list = Vec::new();
+        }
     }
     Ok(())
 }
@@ -876,6 +992,8 @@ fn solve_at(
     }
     let grid = Grid::over(lo, hi, options.cell_size, options.offset, MAX_CELLS)?;
     let mut triangles = Vec::with_capacity(surface.triangles().len());
+    // The finest cells there can be: divided for the surface's curvature, then where gaps end.
+    let finest = (options.refine + if options.separate { options.gaps } else { 0 }).min(MAX_REFINE);
     for t in surface.triangles() {
         // On the planes of the finest cells the options allow, where a vertex is within
         // [`grid::SNAP`] of the size of those cells from one: a face of the part that lies on
@@ -884,7 +1002,7 @@ fn solve_at(
         let corner = |v: u32| {
             vertices
                 .get(v as usize)
-                .map(|x| grid.snap_to(*x, options.refine))
+                .map(|x| grid.snap_to(*x, finest))
                 .ok_or_else(|| Error::Internal("a surface triangle names a missing vertex".into()))
         };
         triangles.push([corner(t[0])?, corner(t[1])?, corner(t[2])?]);
@@ -960,8 +1078,119 @@ fn solve_at(
         divide_cells(&grid, &mut tree, &on_grid, &solid, &mut touching, &mut pieces, options.refine, options.turn_limit(), marker)?;
     }
 
-    // The unknowns, numbered in a fill-reducing order.
-    let mut space = Space::new(&tree, &shapes.modes, p);
+    // The cut cells: their quadrature, and the separate pieces of material each holds. Where
+    // a gap between such pieces ends, the cells are divided and the new ones integrated
+    // ([`Options::gaps`]), round by round.
+    let rule = gauss_legendre(p + 1);
+    // 2p + 1 points: the second of a cut cell's three rules, and the rule of the reactions.
+    let surface_rule = gauss_legendre(2 * p + 1);
+    let third_rule = gauss_legendre(3 * p + 2);
+    // The rule of a supported or loaded piece of surface, exact on an inclined one.
+    let piece_rule = cell::piece_rule(p);
+    let mut cuts: Vec<Option<CutLeaf>> = Vec::new();
+    let mut links: Vec<[u32; 4]> = Vec::new();
+    // What the ends of gaps may cost: as many cells again as hold material, or [`GAP_CELLS`]
+    // where that is more.
+    let allowed = tree.nodes.iter().filter(|cell| cell.is_leaf() && cell.material()).count().max(GAP_CELLS);
+    let (mut added, mut holding) = (0usize, 0usize);
+    // A round divides the cells that hold a gap's sides together, the largest first, so cells
+    // that are already small beside larger ones take a round more for every level between
+    // them: as many rounds as the levels asked for and the levels there are.
+    let rounds = if options.gaps == 0 { 0 } else { (options.gaps + tree.deepest()).min(2 * MAX_REFINE) };
+    for round in 0..=rounds {
+        cuts.resize(tree.nodes.len(), None);
+        let todo: Vec<usize> = (0..tree.nodes.len())
+            .filter(|node| {
+                tree.nodes.get(*node).is_some_and(|cell| cell.is_leaf() && cell.kind == Kind::Cut) && cuts.get(*node).is_some_and(Option::is_none)
+            })
+            .collect();
+        let integrated = fieldcraft_parallel::map(todo.len(), |index| -> Result<CutLeaf> {
+            let broken = || Error::Internal("a cut cell is missing".into());
+            let node = *todo.get(index).ok_or_else(broken)?;
+            let cell = tree.nodes.get(node).ok_or_else(broken)?;
+            let level = usize::from(cell.level);
+            let rules = [&rule[..], &surface_rule[..], &third_rule[..]];
+            islands::integrate(
+                &shapes.tables,
+                grid.fine_lo(level, cell.position()),
+                grid.fine_hi(level, cell.position()),
+                grid.step(level),
+                touching.get(node).map(Vec::as_slice).unwrap_or_default(),
+                pieces.get(node).map(Vec::as_slice).unwrap_or_default(),
+                &on_grid,
+                &solid,
+                rules,
+                // The octree is as much shallower as the cell is smaller.
+                options.depth.saturating_sub(level),
+                MAX_CELL_POINTS,
+                options.separate,
+            )
+        });
+        for (node, leaf) in todo.iter().zip(integrated) {
+            if let Some(slot) = cuts.get_mut(*node) {
+                *slot = Some(leaf?);
+            }
+        }
+        if !options.separate {
+            break;
+        }
+        let held = |node: usize| -> Option<Held> {
+            let cell = tree.nodes.get(node)?;
+            let level = usize::from(cell.level);
+            Some(Held {
+                lo: grid.fine_lo(level, cell.position()),
+                hi: grid.fine_hi(level, cell.position()),
+                pieces: pieces.get(node).map(Vec::as_slice).unwrap_or_default(),
+                of_piece: cuts.get(node).and_then(Option::as_ref).map(|leaf| leaf.of_piece.as_slice()).unwrap_or_default(),
+            })
+        };
+        links = islands::links(&tree, &solid, &on_grid, &held)?;
+        // A gap wider than half a cell of the grid is none that a cell is divided for: the
+        // largest cell is more than [`Options::GAP`] widths across only of a narrower one.
+        const _: () = assert!(Options::GAP >= 2.0);
+        let sides = islands::sides(&tree, &links, &held, 0.5 * grid.spacing);
+        let islands_of = |node: u32| cuts.get(node as usize).and_then(Option::as_ref).map_or(1, CutLeaf::islands);
+        let divided = crate::space::holding(&tree, &islands_of, &links, &sides, Options::GAP, &|level| grid.step(level));
+        if divided.is_empty() {
+            break;
+        }
+        // Each divided cell is seven cells more at most. Past the levels allowed, or past what
+        // the ends of gaps may cost, the cells that are left hold their gaps' sides together:
+        // the ones that do so over more than twice the widths asked for are counted.
+        let more = 7 * divided.len();
+        if round == rounds || added + more > allowed || tree.nodes.len() + 8 * divided.len() > 2 * MAX_CELLS {
+            holding = crate::space::holding(&tree, &islands_of, &links, &sides, 2.0 * Options::GAP, &|level| grid.step(level)).len();
+            break;
+        }
+        added += more;
+        divide_nodes(&grid, &mut tree, &on_grid, &solid, &mut touching, &mut pieces, &divided)?;
+        for node in divided {
+            if let Some(slot) = cuts.get_mut(node) {
+                *slot = None;
+            }
+        }
+    }
+    cuts.resize(tree.nodes.len(), None);
+    let cut_of = |node: usize| cuts.get(node).and_then(Option::as_ref);
+    // The pieces of surface an island of a cell owns: all of the cell's where it has one island.
+    let pieces_of = |node: usize, island: usize| -> Cow<[Piece]> {
+        let all = pieces.get(node).map(Vec::as_slice).unwrap_or_default();
+        match cut_of(node).map(|leaf| leaf.of_piece.as_slice()).filter(|of_piece| !of_piece.is_empty()) {
+            Some(of_piece) => Cow::Owned(all.iter().zip(of_piece).filter(|(_, of)| usize::from(**of) == island).map(|(piece, _)| *piece).collect()),
+            None => Cow::Borrowed(all),
+        }
+    };
+
+    // The unknowns, numbered in a fill-reducing order: every island of a cell an element, and
+    // the functions told apart that material does not join.
+    let mut space = Space::with_islands(
+        &tree,
+        &shapes.modes,
+        p,
+        &|node| cut_of(node as usize).map_or(1, CutLeaf::islands),
+        options.separate.then_some(&links[..]),
+    );
+    let separated = space.told_apart;
     let elements = space.elements.len();
     if elements == 0 {
         return Err(Error::Invalid("no cell holds material: the surface must be closed and oriented outward".into()));
@@ -995,12 +1224,6 @@ fn solve_at(
     let mut load = vec![0.0; unknowns];
 
     // A cell the surface does not cut: every one of a level has the same matrices.
-    let rule = gauss_legendre(p + 1);
-    // 2p + 1 points: the second of a cut cell's three rules, and the rule of the reactions.
-    let surface_rule = gauss_legendre(2 * p + 1);
-    let third_rule = gauss_legendre(3 * p + 2);
-    // The rule of a supported or loaded piece of surface, exact on an inclined one.
-    let piece_rule = cell::piece_rule(p);
     let mut whole = Vec::with_capacity(m);
     for (z, wz) in &rule {
         for (y, wy) in &rule {
@@ -1050,35 +1273,30 @@ fn solve_at(
         let level = usize::from(cell.level);
         let size = grid.step(level);
         let corner = grid.fine_lo(level, cell.position());
-        let touching = touching.get(node).map(Vec::as_slice).unwrap_or_default();
-        let pieces = pieces.get(node).map(Vec::as_slice).unwrap_or_default();
-        // From its triangles, exactly; by quadrature where its position does not decide that
-        // with certainty.
-        let upper = grid.fine_hi(level, cell.position());
-        let from_triangles = exact::integrate(&shapes.tables, corner, upper, touching, &on_grid, &solid, [&surface_rule[..], &third_rule[..]])?;
-        let exact = from_triangles.is_some();
-        let (volume, points, depth_limited) = match from_triangles {
-            Some((volume, points)) => (volume, points, false),
-            None => {
-                let mut volume = cell::Volume::new(&shapes);
-                let rules = [&rule[..], &surface_rule[..], &third_rule[..]];
-                // The octree is as much shallower as the cell is smaller.
-                let depth = options.depth.saturating_sub(level);
-                let (points, depth_limited) =
-                    grid::visit_cut_quadrature(corner, size, touching, &on_grid, &solid, rules, depth, MAX_CELL_POINTS, |point| volume.add(&point))?;
-                (volume, points, depth_limited)
-            }
-        };
+        let island = space.island(element);
+        let leaf = cut_of(node).ok_or_else(missing)?;
+        let inside = leaf.inside.get(island).ok_or_else(missing)?;
+        let pieces = pieces_of(node, island);
         let mut scratch = Scratch::default();
-        let mut stiffness = cell::stiffness(&shapes, size, &volume.inside, &lame, &mut scratch);
-        if !volume.outside.is_zero() {
-            let outside = cell::stiffness(&shapes, size, &volume.outside, &outside_material, &mut scratch);
+        let mut stiffness = cell::stiffness(&shapes, size, inside, &lame, &mut scratch);
+        // To an island the rest of the cell is outside it: the other islands too.
+        let rest;
+        let outside = if leaf.inside.len() > 1 {
+            let mut sum = leaf.outside.clone();
+            leaf.inside.iter().enumerate().filter(|(other, _)| *other != island).for_each(|(_, other)| sum.absorb(other));
+            rest = sum;
+            &rest
+        } else {
+            &leaf.outside
+        };
+        if !outside.is_zero() {
+            let outside = cell::stiffness(&shapes, size, outside, &outside_material, &mut scratch);
             for (total, fictitious) in stiffness.iter_mut().zip(&outside) {
                 *total += fictitious;
             }
         }
-        let mut load = body_load(&cell::body(&shapes, size, &volume.inside, &mut scratch));
-        let boundary = cell::boundary(&shapes, corner, size, pieces, &on_surface, &lame, &piece_rule, &mut scratch);
+        let mut load = body_load(&cell::body(&shapes, size, inside, &mut scratch));
+        let boundary = cell::boundary(&shapes, corner, size, &pieces, &on_surface, &lame, &piece_rule, &mut scratch);
         for (total, surface_load) in load.iter_mut().zip(&boundary.load) {
             *total += surface_load;
         }
@@ -1103,14 +1321,15 @@ fn solve_at(
             stiffness = map.matrix(m, &stiffness);
             load = map.vector(m, &load);
         }
+        // The points of a cell are counted with its first island, and so is how it was
+        // integrated.
         let cut = Cut {
             nitsche,
             estimate,
-            volume: 0.125 * size * size * size * volume.inside.total(),
-            points,
-            exact,
-            depth_limited,
-            inside: volume.inside,
+            volume: 0.125 * size * size * size * inside.total(),
+            points: if island == 0 { leaf.points } else { 0 },
+            exact: leaf.exact,
+            depth_limited: island == 0 && leaf.depth_limited,
         };
         Ok(Integrated { stiffness: Some(stiffness), load: Some(load), cut: Some(cut) })
     };
@@ -1133,10 +1352,13 @@ fn solve_at(
         bounded_parameters: 0,
         fictitious,
         levels: [0; MAX_REFINE + 1],
+        split_cells: cuts.iter().flatten().filter(|leaf| leaf.islands() > 1).count(),
+        separated: 3 * separated,
+        holding,
+        joined: false,
     };
     let mut nitsche = vec![0.0; elements];
     let mut fractions = vec![1.0; elements];
-    let mut inside: Vec<Option<Moments>> = vec![None; elements];
     for block in fieldcraft_parallel::blocks(elements, block_size) {
         let first = block.start;
         let cells = fieldcraft_parallel::map(block.len(), |i| integrate(first + i));
@@ -1144,6 +1366,7 @@ fn solve_at(
             let integrated = integrated?;
             let element = first + i;
             let (_, cell, whole) = cell_of(element)?;
+            let island = space.island(element);
             let nodes = space.functions(element);
             let (cell_stiffness, cell_load) =
                 (integrated.stiffness.as_ref().unwrap_or(&whole.stiffness), integrated.load.as_ref().unwrap_or(&whole.load));
@@ -1156,13 +1379,16 @@ fn solve_at(
                 }
             }
             let size = grid.step(usize::from(cell.level));
-            if let Some(count) = stats.levels.get_mut(usize::from(cell.level)) {
+            // A cell is counted with its first island.
+            if island == 0
+                && let Some(count) = stats.levels.get_mut(usize::from(cell.level))
+            {
                 *count += 1;
             }
             match integrated.cut {
                 Some(cut) => {
-                    stats.cut_cells += 1;
-                    stats.exact_cells += usize::from(cut.exact);
+                    stats.cut_cells += usize::from(island == 0);
+                    stats.exact_cells += usize::from(island == 0 && cut.exact);
                     stats.depth_limited_cells += usize::from(cut.depth_limited);
                     stats.quadrature_points += cut.points;
                     stats.volume += cut.volume;
@@ -1175,9 +1401,6 @@ fn solve_at(
                     stats.bounded_parameters += usize::from(cut.estimate == Estimate::Bound);
                     if let Some(parameter) = nitsche.get_mut(element) {
                         *parameter = cut.nitsche;
-                    }
-                    if let Some(moments) = inside.get_mut(element) {
-                        *moments = Some(cut.inside);
                     }
                 }
                 None => {
@@ -1210,10 +1433,10 @@ fn solve_at(
         let first = block.start;
         let energies = fieldcraft_parallel::map(block.len(), |i| {
             let element = first + i;
-            let Ok((_, cell, whole)) = cell_of(element) else { return 0.0 };
+            let Ok((node, cell, whole)) = cell_of(element) else { return 0.0 };
             let local = space.local(element, &u);
             let own;
-            let k = match inside.get(element).and_then(Option::as_ref) {
+            let k = match cut_of(node).and_then(|leaf| leaf.inside.get(space.island(element))) {
                 Some(moments) => {
                     own = cell::stiffness(&shapes, grid.step(usize::from(cell.level)), moments, &lame, &mut Scratch::default());
                     &own
@@ -1230,11 +1453,10 @@ fn solve_at(
             strain_energy += energy;
         }
     }
-    drop(inside);
 
     // The reactions of the supported faces.
-    let pieces_of = |element: usize| space.elements.get(element).and_then(|node| pieces.get(*node as usize)).map(Vec::as_slice).unwrap_or_default();
-    let supported: Vec<usize> = (0..elements).filter(|element| on_surface.supports(pieces_of(*element))).collect();
+    let pieces_of = |element: usize| pieces_of(space.elements.get(element).map_or(usize::MAX, |node| *node as usize), space.island(element));
+    let supported: Vec<usize> = (0..elements).filter(|element| on_surface.supports(&pieces_of(*element))).collect();
     let mut reactions: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
     for block in fieldcraft_parallel::blocks(supported.len(), block_size) {
         let first = block.start;
@@ -1246,7 +1468,7 @@ fn solve_at(
             let local = space.local(element, &u);
             let parameter = nitsche.get(element).copied().unwrap_or(0.0);
             let corner = grid.fine_lo(level, cell.position());
-            cell::reaction(&shapes, corner, grid.step(level), pieces_of(element), &on_surface, &lame, &surface_rule, parameter, &local, &mut own);
+            cell::reaction(&shapes, corner, grid.step(level), &pieces_of(element), &on_surface, &lame, &surface_rule, parameter, &local, &mut own);
             own
         });
         // Element by element, in order.
@@ -1261,7 +1483,15 @@ fn solve_at(
     }
     let reactions = reactions.into_iter().map(|(face, force)| Reaction { face, force }).collect();
 
-    Ok(Solution { grid, shapes, lame, tree, space, fractions, u, stats, strain_energy, reactions })
+    // The cells of several islands, for reading the solution: which island a point is in.
+    let mut split = BTreeMap::new();
+    for (node, leaf) in cuts.iter().enumerate() {
+        if let (Some(leaf), Some(owned), Ok(node)) = (leaf.as_ref().filter(|leaf| !leaf.of_piece.is_empty()), pieces.get(node), u32::try_from(node)) {
+            split.insert(node, (owned.clone(), leaf.of_piece.clone()));
+        }
+    }
+    drop(cuts);
+    Ok(Solution { grid, shapes, lame, tree, space, split, fractions, u, stats, strain_energy, reactions })
 }
 
 #[cfg(test)]
