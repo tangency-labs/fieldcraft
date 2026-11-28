@@ -26,7 +26,7 @@ crates in strictly lower layers.
 | L1 | `fieldcraft-decks` | Abaqus input, Nastran bulk data and LS-DYNA keyword readers and writers, to and from `model`. Text out, no file system; `deck.write` saves it. | started |
 | L1 | `fieldcraft-render` | Display data without a GPU dependency: the visible faces, element edges and nodes of a model, the orbit camera, a CPU rasterizer for headless snapshots, geometry surfaces with their face boundaries, deformed shapes and banded contour plots of nodal results, slices, surface values and streamlines of flow fields on grids of cells, picking. | started |
 | L2 | `fieldcraft-solver` | Implicit solver: assembly from the resolved model, boundary conditions, sparse direct solution, linear static and modal analysis, stresses and reactions. | started |
-| L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated exactly from the surface's triangles, supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization. A library so far: no command reaches it yet. | started |
+| L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated from the surface's triangles (exactly for the triangulated body, to rounding, where that decides the cell; by quadrature otherwise), supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Cells divided where the surface is curved and where the solution is least resolved, in one conforming basis over all levels; material a cell holds in separate pieces has unknowns of its own in each. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization. A library so far: no command reaches it yet. | started |
 | L2 | `fieldcraft-explicit` | Explicit dynamics: central-difference time integration with lumped mass, one-point hex8 with hourglass control, nodal-pressure tet4, bulk viscosity, rigid walls, large deformation with objective rates, plasticity, damage and erosion, energy account, histories and field frames. | started |
 | L2 | `fieldcraft-lbm` | Lattice Boltzmann flow solver on the CPU: D3Q19 two-relaxation-time or recursive regularized scheme, bounce-back and slip walls, Zou–He inlets and outlets, convective outlets, obstacles voxelised from the face-tagged surface with exact predicates, momentum-exchange forces per face; a D3Q7 temperature lattice carried by the flow (held temperatures, heat fluxes, adiabatic faces, Boussinesq buoyancy, the heat into every face) and conjugate heat transfer: conduction through the obstacles that conduct, coupled to it at their faces. Uses `mesh` for the predicates and the boundary surface. | started |
 | L3 | `fieldcraft-fsi` | Fluid–structure coupling between the L2 solvers (later). | planned |
@@ -346,30 +346,84 @@ keeps no unit, only a consistent set.
    Both are signs of exact predicates (`fieldcraft_mesh::predicates`). Any other cell is inside
    or outside by its centre (`inside`: the winding number along a ray, with exact predicates
    and symbolic perturbation).
-2. **Basis** (`legendre`, `space`). Integrated Legendre polynomials of degree p, as the tensor
-   product or the trunk space; the modes on a shared vertex, edge or face of the grid are one
-   unknown. Cells outside the part carry none.
-3. **Cut cells** (`exact`, `moments`). The material in a cut cell is a polyhedron. Its Legendre
+2. **Refinement** (`refine`, `space`; `Options::refine`, off by default). A cut cell across which
+   the surface turns more than its degree resolves is divided into eight, with the cells across
+   its faces, level by level. The cells of all levels carry one conforming basis by the
+   multi-level hp method: a divided cell stays, its children are laid over it, and which
+   functions are unknowns follows two rules that need no constraint at a hanging face. The
+   degree is the same on every level. The limits, in cells a radius of curvature, are by degree
+   and basis the coarsest at which the stress on a spherical cavity in tension is within 2 %
+   of its closed form (`Options::TURN`, `Options::TURN_TRUNK`), asserted for the tensor
+   product at degrees 1 to 5 and the trunk space at degrees 2 to 6 (`tests/turning.rs`);
+   higher degrees take the limit of the highest of those.
+   The cut cells the levels ran out on are counted (`Stats::turning_cells`).
+3. **Basis** (`legendre`, `space`). Integrated Legendre polynomials of degree p, as the tensor
+   product or the trunk space; the modes on a shared vertex, edge or face of the cells of a
+   level are one unknown. Cells outside the part carry none.
+4. **Cut cells** (`exact`, `moments`). The material in a cut cell is a polyhedron. Its Legendre
    moments are integrated over the triangles in the cell by the divergence theorem, exact for
    the triangulated body to rounding, and every cell matrix follows from the moments by sum
-   factorisation. A cell whose highest corner lies on the surface is left to a quadrature that
-   splits the cell where the surface and its edges cross, with an octree where the surface is
-   curved (`grid`); `Stats::exact_cells` counts the others, and `Stats::depth_limited_cells`
+   factorisation. A cell that this does not decide with certainty (its highest corner on the
+   surface, a volume that comes out below nothing or above the cell's, pieces of material that
+   cannot be told apart, or a triangle that owns no piece of the cell and adds to its sums) is
+   left to a quadrature that splits the cell where the surface and its edges cross, with an
+   octree where the surface is curved, of depth `Options::depth` less the cell's level
+   (`grid`); `Stats::exact_cells` counts the others, and `Stats::depth_limited_cells`
    the cells whose octree stopped at its depth with the surface still curved. The volume
    outside the part is given a small fraction of the material's stiffness, raised and
    reported (`Stats::fictitious`) when a nearly incompressible material needs more.
-4. **Supports and loads** (`cell`). A cell face is not a face of the part, so a prescribed
+5. **Islands** (`islands`, `space`; `Options::separate`). A cell that holds material in separate
+   pieces (the two sides of a gap narrower than the cell) is laid over itself once per piece,
+   each with shape functions of its own, and two cells share the functions of the face between
+   them only where material goes on through it, so two neighbouring cells that hold the two
+   sides of a gap between them are told apart as well. Whether it does is decided exactly at a
+   point of the face: that the point is one of the face, lies on no triangle of the surface
+   and is inside the part. The point is looked for from the edges in which the surface meets
+   the face, in rounded arithmetic that decides nothing; that search has a cap on its work in
+   each face and refuses the solve when it is used up. Where a gap ends, the cells that still
+   hold its two sides together are divided (`Options::gaps`, `Stats::gap_cells`), no further
+   than the finest level the options allow; when a limit is reached with those cells, the step
+   is solved with a level less, and `Stats::dropped_gap_levels` counts the levels given up. A
+   piece connected to nothing leaves the system singular: the step is then solved with the
+   pieces joined, and `Stats::joined` says so. A piece of surface that bounds no material its
+   cell can tell goes with the cell's largest piece, or with its only one, and is counted
+   (`Stats::unplaced_pieces`), and a support or a load on it is refused; the search for the
+   widths of gaps has a cap on its work in each cell (`Stats::unmeasured_cells`), and a cell
+   with more sheets of surface than the sums of one cell are kept for is refused (a cap on
+   memory, by the degree), as is one in which the quadrature's lines between the sheets use up
+   the cap on their work.
+6. **Supports and loads** (`cell`). A cell face is not a face of the part, so a prescribed
    displacement is imposed weakly by Nitsche's method on the face's own triangles, with the
    parameter of each cell from that cell's eigenvalue problem, and checked by a factorization
    to exceed the eigenvalue. Pressures, tractions and forces are integrated over the face's
    triangles, gravity over the material.
-5. **Solution** (`solve`). Assembled cell by cell in a fixed order into `fieldcraft-solver`'s
+7. **Solution** (`solve`). Assembled cell by cell in a fixed order into `fieldcraft-solver`'s
    sparse matrix, ordered by its nested dissection of the cells
    (`ordering::element_dissection`) and factored by its Cholesky; the caps on cells, matrix
    entries and factor entries refuse a model that would not fit.
+8. **Rounds that follow the solution** (`solve`; `Options::adapt`, off by default). Each round
+   divides the cells that carry a share of the indicator's sum (the strain energy of what the
+   functions of the highest degree alone carry in a cell, or the cell's whole strain energy
+   where that is less, and at degree 1; Dörfler's marking with the share one half) and solves
+   again, taking the integrals of the cut cells it leaves from the round before. A round that
+   would be too large or could not be solved is left out and the solution before it stands
+   (`Stats::left_out`); the rounds also end when no cell is left to divide, and when one has
+   changed the strain energy U by so little that √|ΔU / U|, the change in the energy norm
+   relative to the solution, is no more than `Options::settle`. `Stats::rounds` says how many
+   were solved and `Stats::settled` is ΔU / U of the last one.
 
-The grid is uniform, so a stressed feature needs cells of its own size everywhere, and the
-stress is the derivative of a cell's polynomial, least accurate on the boundary of the part.
+The stress at a point is the derivative of the polynomial of the cell that holds it (a point
+on the plane between two cells is read in the first of them whose material reaches it, and in
+the first that holds it where the material of neither does), least
+accurate on the boundary of the part and in a cell that holds little material
+(`Solution::material_fraction` tells how full the cell at a point is, or the piece of material
+the point is in where the cell holds several). The statistics of every solution tell of a
+raised fictitious stiffness, pieces joined, a round left out, the cells that still hold a gap's
+sides together over more than twice the widths asked for, the levels where gaps end that were
+given up for size, the pieces of surface put with a piece of material on a guess, the cells
+whose gaps were not all measured, the cut cells the levels of `Options::refine` ran out on,
+and the cells whose octree stopped at its depth. They do not tell of split points merged in a
+cell left to the quadrature.
 
 Verification (`crates/fcm/tests`): patch tests, exact but for the fictitious stiffness
 (`patch.rs`, `hydrostatic.rs`);
@@ -378,7 +432,14 @@ the stress (`lame.rs`); NAFEMS LE1, MacNeal–Harder's cantilevers and thick cyl
 Kirsch's plate against their published targets, within the tolerances the oracle's cases of the
 same problems have (`benchmarks.rs`); the stress at a hole and at the fillet of the oracle's
 bracket over six positions of the grid (`hole.rs`, `bracket.rs`); every part of the meshing
-corpus under its own weight, for the volume and the reaction (`corpus.rs`).
+corpus under its own weight, for the volume and the reaction (`corpus.rs`). With divided cells:
+the cells a radius a degree needs, on a spherical cavity in tension against Goodier's closed
+form (the tensor product at degrees 1 to 5, the trunk space at 2 to 6) and, at degrees 3 and 4,
+on Lamé's tube and hollow sphere (`turning.rs`); the orders at which the levels at curved faces
+and the rounds that follow the solution converge, by their unknowns (`lame.rs`); Kirsch's plate, LE1 and the bracket's fillet within the oracle's
+tolerances on coarse grids divided at the curved faces; a fork pulled by one prong, whose
+other prong stays free (`gap.rs`); and a sheet metal tray with open corners, which has no
+reference and is checked for what must hold without one (`tray.rs`).
 
 ## Explicit solver
 
