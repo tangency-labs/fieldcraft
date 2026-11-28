@@ -204,6 +204,10 @@ struct LossyFace {
 
 fn walls(model: &Model, resolved: &Resolved, bcs: &BTreeSet<String>, corners: &BTreeMap<u32, [u32; 4]>) -> Result<Walls> {
     let (mut edges, mut faces, mut lossy) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    // Each lossy face and the conductor holding it: a face counts its loss once (a perfect
+    // conductor over it too takes nothing away), and two conductors of different metals on one
+    // face are refused rather than one chosen in silence.
+    let mut metals: BTreeMap<[u32; 3], (&str, (f64, f64))> = BTreeMap::new();
     for name in bcs {
         let (target, metal) = match model.boundary_condition(name) {
             Some(BoundaryCondition::PerfectConductor { target }) => (target, None),
@@ -229,9 +233,19 @@ fn walls(model: &Model, resolved: &Resolved, bcs: &BTreeSet<String>, corners: &B
             };
             faces.insert([a, b, d]);
             edges.extend([[a, b], [a, d], [b, d]]);
-            if let Some((conductivity, permeability)) = metal {
-                lossy.push(LossyFace { element: f.element, nodes: [a, b, d], conductivity, permeability });
+            let Some((conductivity, permeability)) = metal else { continue };
+            match metals.get(&[a, b, d]) {
+                Some((_, held)) if *held == (conductivity, permeability) => continue,
+                Some((other, _)) => {
+                    return Err(Error::Invalid(format!(
+                        "boundary conditions `{other}` and `{name}` put different metals on element {} face {}",
+                        f.element, f.face
+                    )));
+                }
+                None => {}
             }
+            metals.insert([a, b, d], (name.as_str(), (conductivity, permeability)));
+            lossy.push(LossyFace { element: f.element, nodes: [a, b, d], conductivity, permeability });
         }
     }
     // Conductors: the nodes of the held edges, joined by them.
