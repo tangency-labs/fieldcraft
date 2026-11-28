@@ -14,22 +14,27 @@ use crate::cell::{self, Face, Lame, Shapes, Surface};
 use crate::dense::Estimate;
 use crate::exact;
 use crate::gauss::gauss_legendre;
-use crate::grid::{self, Grid, MAX_DEPTH, QuadPoint, cross, dot, sub};
+use crate::grid::{self, Grid, MAX_DEPTH, MAX_REFINE, Piece, QuadPoint, Triangles, cross, dot, sub};
 use crate::inside::Solid;
 use crate::legendre::MAX_DEGREE;
 use crate::moments::{Moments, Scratch};
+use crate::refine::{Node, Tree};
 use crate::space::{Kind, NONE, Space, local_modes};
 use crate::{Error, Result};
 
-/// Cells of the grid, at most (most of them outside the part).
+/// Cells of the grid, at most (most of them outside the part), and as many again of the
+/// refined levels.
 const MAX_CELLS: usize = 4_000_000;
 /// Entries of the sparse stiffness, at most (8 bytes each for the values and the column
 /// indices: 2.9 GB).
 const MAX_MATRIX_ENTRIES: usize = 180_000_000;
 /// Quadrature points of one cut cell left to the octree, at most: its points grow eightfold with
 /// every level. A cell integrated from its triangles (`exact.rs`) is not counted against this:
-/// it takes a fixed number of points for each triangle that touches it, so its work is bounded
-/// by the surface, as sorting the surface into the cells is.
+/// it takes a fixed number of points for each triangle that touches it, so its points are
+/// bounded by the surface, as sorting the surface into the cells is. Telling the pieces of
+/// material in a cell apart is work besides, bounded by the cell's own sheets and pieces of
+/// surface and more than linear in the number of sheets (`exact.rs`, `islands.rs`), of which a
+/// cell of a part has few.
 const MAX_CELL_POINTS: usize = 4_000_000;
 /// Bytes of cell matrices in memory together: the cells are integrated in blocks of as many as
 /// fit (a cell's stiffness and its three support matrices), at least one and at most
@@ -42,6 +47,10 @@ const GRAIN: usize = 4096;
 /// A point this close to a grid plane, as a fraction of the cell size, may be evaluated in the
 /// cell on either side.
 const NEAR: f64 = 1e-6; // unit-factors: relative to the cell size
+/// A cell whose surface turns by the limit ([`Options::turn_limit`]) to within this fraction
+/// resolves it: whether a fillet of exactly two cells to the radius is divided is not left to
+/// rounding. It is not divided.
+const AT_LIMIT: f64 = 1e-6; // unit-factors: relative to the limit
 
 /// A linear elastic, isotropic material, in SI units.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -151,6 +160,40 @@ pub struct Options {
     pub offset: [f64; 3],
     /// The shape functions of a cell.
     pub basis: Basis,
+    /// The levels of local refinement, 0..=[`MAX_REFINE`]; 0 is the grid alone.
+    ///
+    /// A cell is divided into eight of half its size where the part's surface in it is curved
+    /// more tightly than the cell resolves, and the cells around it with it, level by level up
+    /// to this number (the multi-level hp method of the crate's documentation: the cells of all
+    /// levels carry one conforming basis, with no constraints at the hanging faces). A coarse
+    /// grid then resolves a small fillet or hole without fine cells everywhere.
+    ///
+    /// **Which cells.** The measure is the turning of the surface across one cell: the cell's
+    /// size times the largest curvature of the pieces of the surface it holds
+    /// ([`grid::curvatures`]), which is the angle the surface's normal turns by over the length
+    /// of the cell, or the cell's size over the radius of a fillet or a hole. A cut cell across
+    /// which the surface turns more than the limit of its degree ([`Options::TURN`], or
+    /// [`Options::turn`]) is divided. A sharp edge is no curvature and divides nothing, and
+    /// neither does a flat face, so `refine` costs nothing where it is not needed and stops by
+    /// itself once the cells resolve every face, whatever the number of levels allowed. The
+    /// cells that share a face with such a cell are divided with it: the finer functions vanish
+    /// on the boundary of the cells that are divided, so the cell that holds the surface would
+    /// otherwise be held there, right at the surface wherever the surface meets one of its
+    /// faces.
+    ///
+    /// A divided cut cell that is left to the quadrature has an octree as much shallower as
+    /// the cell is smaller ([`Options::depth`] less its level), so its smallest boxes are those
+    /// of the grid's cell; from the level of the depth on it has no octree.
+    ///
+    /// Levels whose cells the coordinates do not resolve are refused: the levels of this, of
+    /// [`Options::adapt`] and, with [`Options::separate`], of [`Options::gaps`] together,
+    /// [`MAX_REFINE`] at most.
+    pub refine: usize,
+    /// The turning of the surface across one cell, in radians, above which [`Options::refine`]
+    /// divides the cell: the cell's size over the radius of a fillet or a hole, so one over the
+    /// cells a radius is to have. `None` is the limit of the degree and the basis
+    /// ([`Options::TURN`], [`Options::TURN_TRUNK`]).
+    pub turn: Option<f64>,
 }
 
 impl Options {
@@ -159,6 +202,24 @@ impl Options {
     /// there and within 0.3 % from degree 3 on, `tests/benchmarks.rs`), and every degree more
     /// adds to the modes of a cell (27, 64 and 125 at degrees 2, 3 and 4).
     pub const DEGREE: usize = 3;
+    /// The turning of the surface across one cell, in radians, that a cell of the tensor
+    /// product resolves, by its degree: 1 to 5, and 6 or more. It is one over the cells a radius
+    /// of curvature needs: 32, 16, 4 and, from degree 4 on, 2.
+    ///
+    /// Each is the coarsest of 1, 2, 4, … cells a radius at which the stress on a spherical
+    /// cavity in a body pulled along one axis is within 2 % of its closed form wherever the
+    /// grid lies (J. N. Goodier, *Concentration of stress around spherical and cylindrical
+    /// inclusions and flaws*, J. Appl. Mech. 1(2):39–44, 1933); 2 % is the tolerance the
+    /// oracle's stress concentrations have (`tests/oracle/kirsch-plate`). `tests/turning.rs`
+    /// is that case and asserts the table at degrees 1 to 5; higher degrees take the limit of
+    /// degree 5 and are not checked.
+    pub const TURN: [f64; 6] = [1.0 / 32.0, 1.0 / 16.0, 0.25, 0.5, 0.5, 0.5];
+    /// The same for the trunk space ([`Basis::Trunk`]), by its degree: 1 to 5, and 6 or more.
+    /// It needs more cells a radius than the tensor product at degrees 4 and 5: 32, 16, 4, 4, 4
+    /// and, from degree 6 on, 2. `tests/turning.rs` asserts the table at degrees 2 to 6;
+    /// higher degrees take the limit of degree 6 and are not checked, and at degree 1 the two
+    /// spaces are one.
+    pub const TURN_TRUNK: [f64; 6] = [1.0 / 32.0, 1.0 / 16.0, 0.25, 0.25, 0.25, 0.5];
     /// The octree serves only the cut cells that are not integrated from their triangles
     /// ([`Stats::exact_cells`] counts those that are), and of them only where the surface is
     /// curved: flat faces are integrated without it, exactly unless so many edges cross a leaf
@@ -177,10 +238,43 @@ impl Options {
 
     /// The defaults with this cell size.
     pub fn new(cell_size: f64) -> Options {
-        Options { cell_size, degree: Options::DEGREE, depth: Options::DEPTH, fictitious: Options::FICTITIOUS, offset: [0.0; 3], basis: Basis::Tensor }
+        Options {
+            cell_size,
+            degree: Options::DEGREE,
+            depth: Options::DEPTH,
+            fictitious: Options::FICTITIOUS,
+            offset: [0.0; 3],
+            basis: Basis::Tensor,
+            refine: 0,
+            turn: None,
+        }
+    }
+
+    /// The turning of the surface across a cell above which [`Options::refine`] divides the
+    /// cell: [`Options::turn`], or the limit of the degree and the basis ([`Options::TURN`],
+    /// [`Options::TURN_TRUNK`]).
+    pub fn turn_limit(&self) -> f64 {
+        let [one, two, three, four, five, more] = match self.basis {
+            Basis::Tensor => Options::TURN,
+            Basis::Trunk => Options::TURN_TRUNK,
+        };
+        self.turn.unwrap_or(match self.degree {
+            0 | 1 => one,
+            2 => two,
+            3 => three,
+            4 => four,
+            5 => five,
+            _ => more,
+        })
     }
 
     fn check(&self) -> Result<()> {
+        if self.turn.is_some_and(|turn| !(turn > 0.0 && turn.is_finite())) {
+            return Err(Error::Invalid(format!("a turning of {:?} radians a cell is no limit", self.turn)));
+        }
+        if self.refine > MAX_REFINE {
+            return Err(Error::Invalid(format!("{} levels of refinement are above {MAX_REFINE}", self.refine)));
+        }
         if !(1..=MAX_DEGREE).contains(&self.degree) {
             return Err(Error::Invalid(format!("degree {} is not in 1..={MAX_DEGREE}", self.degree)));
         }
@@ -206,14 +300,14 @@ pub struct Reaction {
 pub struct Stats {
     /// Cells of the grid along each axis.
     pub cells: [usize; 3],
-    /// Cells wholly inside the part.
+    /// Cells wholly inside the part (with refinement, of any level and not divided: [`Stats::levels`]).
     pub inside_cells: usize,
-    /// Cells the surface cuts.
+    /// Cells the surface cuts (with refinement, of any level and not divided).
     pub cut_cells: usize,
     /// Unknowns of the system.
     pub unknowns: usize,
-    /// Cut cells integrated from their triangles (`exact.rs`); the others are in a position
-    /// that leaves them to the quadrature of [`crate::grid`].
+    /// Cut cells integrated from their triangles (`exact.rs`); the others are left to the
+    /// quadrature of [`crate::grid`], for one of the reasons `exact.rs` gives.
     pub exact_cells: usize,
     /// Of the cut cells left to that quadrature, those whose octree stopped at its depth
     /// ([`Options::depth`]) where the surface is still curved: their matrices are approximate,
@@ -231,7 +325,8 @@ pub struct Stats {
     /// The volume the surface encloses: the difference to `volume` is the error of the cells'
     /// integration.
     pub surface_volume: f64,
-    /// The smallest fraction of a cut cell that holds material (the conditioning of the system
+    /// The smallest fraction of a cut cell's own volume that it holds in material; in a cell
+    /// that holds several pieces, that one of its pieces holds (the conditioning of the system
     /// degrades as it falls).
     pub smallest_fraction: f64,
     /// The largest Nitsche parameter of a supported cell, a stiffness per area.
@@ -249,6 +344,10 @@ pub struct Stats {
     /// The fictitious stiffness the solution was computed with: [`Options::fictitious`], or a
     /// larger fraction when the system was singular to working precision at that one.
     pub fictitious: f64,
+    /// The cells that hold material and are not divided, by level of refinement
+    /// ([`Options::refine`]): `levels[0]` are cells of the grid, `levels[1]` cells of half
+    /// their size, and so on. Their sum is `inside_cells + cut_cells`.
+    pub levels: [usize; MAX_REFINE + 1],
 }
 
 /// How far two solutions of the same step are apart ([`Solution::change_from`]): an indicator
@@ -272,8 +371,10 @@ pub struct Solution {
     grid: Grid,
     shapes: Shapes,
     lame: Lame,
-    slot: Vec<u32>,
-    cell_modes: Vec<usize>,
+    tree: Tree,
+    space: Space,
+    /// The fraction of each element's cell that holds material.
+    fractions: Vec<f64>,
     /// Three displacement coefficients per mode.
     u: Vec<f64>,
     pub stats: Stats,
@@ -284,18 +385,31 @@ pub struct Solution {
 }
 
 impl Solution {
-    /// The active cell that holds `x` and its natural coordinates there.
-    fn locate(&self, x: [f64; 3]) -> Option<(usize, [f64; 3])> {
-        let h = self.grid.spacing;
-        let candidates = [0, 1, 2].map(|a| self.grid.holding(a, x[a], NEAR));
-        for k in candidates[2].into_iter().flatten() {
-            for j in candidates[1].into_iter().flatten() {
-                for i in candidates[0].into_iter().flatten() {
-                    let Some(&slot) = self.slot.get(self.grid.index([i, j, k])) else { continue };
-                    if slot != NONE {
-                        // From the cell's own corner, as its surface pieces and its quadrature are.
-                        let lo = self.grid.lo([i, j, k]);
-                        return Some((slot as usize, [0, 1, 2].map(|a| 2.0 * (x[a] - lo[a]) / h - 1.0)));
+    /// The leaf under `node` that holds a point and holds material: its element, the point's
+    /// natural coordinates in it and its size. `within` is the point from the lowest corner of
+    /// the cell of `node`, in cells of its level. A point within [`NEAR`] of the plane between
+    /// two children may be in either.
+    fn descend(&self, node: usize, within: [f64; 3]) -> Option<(usize, [f64; 3], f64)> {
+        let cell = self.tree.nodes.get(node)?;
+        if cell.is_leaf() {
+            let element = self.space.element_of.get(node).copied().filter(|element| *element != NONE && cell.material())?;
+            return Some((element as usize, within.map(|s| 2.0 * s - 1.0), self.grid.step(usize::from(cell.level))));
+        }
+        let mut halves = [[None; 2]; 3];
+        for a in 0..3 {
+            // In cells of the children's level from the plane between them.
+            let from_middle = 2.0 * within[a] - 1.0;
+            let upper = usize::from(from_middle >= 0.0);
+            halves[a] = [Some(upper), (from_middle.abs() < NEAR).then_some(1 - upper)];
+        }
+        for k in halves[2].into_iter().flatten() {
+            for j in halves[1].into_iter().flatten() {
+                for i in halves[0].into_iter().flatten() {
+                    // From the child's lowest corner, in cells of its level: doubling and
+                    // taking a half away are exact, so the point is where the grid cell had it.
+                    let child = [2.0 * within[0] - i as f64, 2.0 * within[1] - j as f64, 2.0 * within[2] - k as f64];
+                    if let Some(found) = self.descend(cell.children as usize + i + 2 * j + 4 * k, child) {
+                        return Some(found);
                     }
                 }
             }
@@ -303,34 +417,88 @@ impl Solution {
         None
     }
 
-    /// The displacement and its gradient ∂uᵢ/∂xⱼ at `x`.
-    fn field(&self, x: [f64; 3]) -> Option<([f64; 3], [[f64; 3]; 3])> {
-        let (slot, xi) = self.locate(x)?;
-        let modes = self.shapes.len();
-        let cell = self.cell_modes.get(slot * modes..(slot + 1) * modes)?;
-        let local = local_unknowns(cell, &self.u);
-        Some(cell::field(&self.shapes, xi, self.grid.spacing, &local))
+    /// The element that holds `x`, its natural coordinates there and the size of its cell.
+    fn locate(&self, x: [f64; 3]) -> Option<(usize, [f64; 3], f64)> {
+        let h = self.grid.spacing;
+        let candidates = [0, 1, 2].map(|a| self.grid.holding(a, x[a], NEAR));
+        for k in candidates[2].into_iter().flatten() {
+            for j in candidates[1].into_iter().flatten() {
+                for i in candidates[0].into_iter().flatten() {
+                    let Some(&root) = self.tree.root.get(self.grid.index([i, j, k])) else { continue };
+                    if root == NONE {
+                        continue;
+                    }
+                    // From the cell's own corner, as its surface pieces and its quadrature are.
+                    let lo = self.grid.lo([i, j, k]);
+                    if let Some(found) = self.descend(root as usize, [0, 1, 2].map(|a| (x[a] - lo[a]) / h)) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
     }
 
-    /// The displacement at a point of the part; `None` outside the cells that hold material. In
-    /// the part of a cut cell outside the material it is the cell's polynomial continued.
+    /// The displacement and its gradient ∂uᵢ/∂xⱼ at `x`, from the polynomial of the cell that
+    /// holds the point.
+    fn field(&self, x: [f64; 3]) -> Option<([f64; 3], [[f64; 3]; 3])> {
+        let (element, xi, size) = self.locate(x)?;
+        Some(cell::field(&self.shapes, xi, size, &self.space.local(element, &self.u)))
+    }
+
+    /// The fraction of its volume that the cell that holds a point of the part holds in material
+    /// (with refinement, the cell that is not divided): 1 for a cell wholly inside the part.
+    /// The polynomial of a cell that holds little is fitted to little, and its stress is the
+    /// least accurate of the solution ([`Solution::stress`]): a caller that reports a peak can
+    /// say how full the cell it was read in is.
+    pub fn material_fraction(&self, x: [f64; 3]) -> Option<f64> {
+        let (element, _, _) = self.locate(x)?;
+        self.fractions.get(element).copied()
+    }
+
+    /// The size of the cell that holds a point of the part (with refinement, the cell that is
+    /// not divided). The solution is one polynomial over that length, so its stress is read
+    /// well at points this far apart over the degree.
+    pub fn cell_size(&self, x: [f64; 3]) -> Option<f64> {
+        self.locate(x).map(|(_, _, size)| size)
+    }
+
+    /// The displacement at a point of the part; `None` outside the cells that hold material
+    /// (with refinement, the cells that are not divided). In the part of a cut cell outside the
+    /// material it is the cell's polynomial continued.
     pub fn displacement(&self, x: [f64; 3]) -> Option<[f64; 3]> {
         self.field(x).map(|(u, _)| u)
     }
 
-    /// The stress at a point of the part, in the order xx, yy, zz, xy, xz, yz.
+    /// The stress at a point of the part, in the order xx, yy, zz, xy, xz, yz: the derivative of
+    /// the polynomial of the cell that holds the point.
+    ///
+    /// The polynomial of a cut cell is fitted to the material the cell holds, so the stress in
+    /// a cell that holds little is the least accurate ([`Solution::material_fraction`]). It is
+    /// read as it is all the same: no other cell's polynomial is mixed into it.
     pub fn stress(&self, x: [f64; 3]) -> Option<[f64; 6]> {
-        let (_, g) = self.field(x)?;
+        self.at(x).map(|(_, stress)| stress)
+    }
+
+    /// The displacement and the stress at a point of the part ([`Solution::displacement`],
+    /// [`Solution::stress`]), read together: half the work of asking for each.
+    pub fn at(&self, x: [f64; 3]) -> Option<([f64; 3], [f64; 6])> {
+        let (u, g) = self.field(x)?;
+        Some((u, self.stress_of(&g)))
+    }
+
+    /// The stress of the displacement gradient `g`, in the order xx, yy, zz, xy, xz, yz.
+    fn stress_of(&self, g: &[[f64; 3]; 3]) -> [f64; 6] {
         let (lambda, mu) = (self.lame.lambda, self.lame.mu);
         let dilatation = lambda * (g[0][0] + g[1][1] + g[2][2]);
-        Some([
+        [
             dilatation + 2.0 * mu * g[0][0],
             dilatation + 2.0 * mu * g[1][1],
             dilatation + 2.0 * mu * g[2][2],
             mu * (g[0][1] + g[1][0]),
             mu * (g[0][2] + g[2][0]),
             mu * (g[1][2] + g[2][1]),
-        ])
+        ]
     }
 
     /// The von Mises stress at a point of the part.
@@ -382,11 +550,6 @@ impl Solution {
             points: count,
         }
     }
-}
-
-/// The unknowns of a cell's modes, three per mode.
-fn local_unknowns(cell: &[usize], u: &[f64]) -> Vec<f64> {
-    cell.iter().flat_map(|mode| (0..3).map(move |i| u.get(3 * mode + i).copied().unwrap_or(0.0))).collect()
 }
 
 /// What each face carries, and the body force per volume.
@@ -453,13 +616,18 @@ fn conditions(supports: &[Support], loads: &[Load], areas: &BTreeMap<u32, f64>, 
     Ok((faces, body))
 }
 
-fn factor_error(e: FactorError) -> Error {
+/// What makes a model smaller, for the message of a limit.
+fn smaller(refine: usize) -> &'static str {
+    if refine > 0 { "use a larger cell size, a lower degree or fewer levels of refinement" } else { "use a larger cell size or a lower degree" }
+}
+
+fn factor_error(e: FactorError, refine: usize) -> Error {
     match e {
         FactorError::NotPositiveDefinite { column } | FactorError::Singular { column } => Error::Singular(format!(
             "the stiffness is singular to working precision (equation {column}): the supports leave a rigid motion of the part free, or a cell holds so little material that the fictitious stiffness no longer determines its unknowns"
         )),
         FactorError::TooLarge { entries, limit } => {
-            Error::Limit(format!("the factorization needs {entries} entries; the limit is {limit} (use a larger cell size or a lower degree)"))
+            Error::Limit(format!("the factorization needs {entries} entries; the limit is {limit} ({})", smaller(refine)))
         }
         FactorError::OutOfMemory { entries } => Error::Limit(format!("no memory for a factorization of {entries} entries")),
         FactorError::Internal(message) => Error::Internal(message),
@@ -467,13 +635,20 @@ fn factor_error(e: FactorError) -> Error {
     }
 }
 
-/// What a cut cell contributes.
-struct CutCell {
-    stiffness: Vec<f64>,
+/// What an element contributes.
+struct Integrated {
+    /// Its stiffness and load on its functions; `None` for a cell wholly inside the part with
+    /// its own modes, which has the matrices of its level ([`Whole`]).
+    stiffness: Option<Vec<f64>>,
+    load: Option<Vec<f64>>,
+    cut: Option<Cut>,
+}
+
+/// What the quadrature of a cut cell leaves behind.
+struct Cut {
     /// The moments of the part in the cell: its stiffness alone, with no fictitious stiffness
     /// and no support terms, is computed from them again for the strain energy.
     inside: Moments,
-    load: Vec<f64>,
     nitsche: f64,
     /// What the eigenvalue of the parameter is ([`Stats::unsettled_parameters`],
     /// [`Stats::bounded_parameters`]).
@@ -486,12 +661,27 @@ struct CutCell {
     depth_limited: bool,
 }
 
+/// The stiffness and the body load of the cells of one level that are wholly inside the part,
+/// on their own modes.
+struct Whole {
+    stiffness: Vec<f64>,
+    load: Vec<f64>,
+}
+
+/// Which cells a test divides, in place of the surface's curvature: asked for every cell that
+/// holds material with its level, its lowest corner and its size.
+type Marker<'a> = &'a (dyn Fn(usize, [f64; 3], f64) -> bool + Sync);
+
 /// Solve one linear static step of the part bounded by `surface` (closed, outward-oriented, in
 /// SI units, its triangles tagged with their faces).
 ///
-/// Fails with [`Error::Invalid`] on unusable input, [`Error::Limit`] when the grid, the system or
-/// its factorization would be too large, and [`Error::Singular`] when the supports do not hold
-/// the part.
+/// Fails with [`Error::Invalid`] on unusable input (which includes levels of refinement whose
+/// finest cells the coordinates do not resolve), [`Error::Limit`] when the grid, the
+/// system or its factorization would be too large, and [`Error::Singular`] when the supports do
+/// not hold the part. Before it fails for size or for a singular system it falls back: on fewer
+/// levels where gaps end ([`Options::gaps`]), on the pieces joined ([`Stats::joined`]), on a
+/// larger fictitious stiffness ([`Stats::fictitious`]), and on the solution before a round
+/// that is too large or cannot be solved ([`Stats::left_out`]).
 pub fn solve(
     surface: &BoundarySurface,
     material: &Material,
@@ -499,6 +689,20 @@ pub fn solve(
     loads: &[Load],
     options: &Options,
     limits: &Limits,
+) -> Result<Solution> {
+    solve_marked(surface, material, supports, loads, options, limits, None)
+}
+
+/// [`solve`], dividing the cells `marker` names (up to [`Options::refine`] levels) when there is
+/// one.
+fn solve_marked(
+    surface: &BoundarySurface,
+    material: &Material,
+    supports: &[Support],
+    loads: &[Load],
+    options: &Options,
+    limits: &Limits,
+    marker: Option<Marker>,
 ) -> Result<Solution> {
     let lame = material.lame()?;
     options.check()?;
@@ -510,7 +714,7 @@ pub fn solve(
     let most = margin_fraction(&lame).min(1.0);
     let mut fictitious = options.fictitious;
     loop {
-        match solve_at(surface, material, &lame, supports, loads, options, limits, fictitious) {
+        match solve_at(surface, material, &lame, supports, loads, options, limits, fictitious, marker) {
             Err(Error::Singular(_)) if fictitious < most => fictitious = (fictitious * FICTITIOUS_STEP).max(Options::FICTITIOUS).min(most),
             result => return result,
         }
@@ -520,6 +724,121 @@ pub fn solve(
 /// How much the fictitious stiffness is raised at a time when the system is singular to working
 /// precision: the two decades of margin [`Options::FICTITIOUS`] has over the pivot tolerance.
 const FICTITIOUS_STEP: f64 = 100.0;
+
+/// Divide the cells of `tree` that are too coarse, level by level up to `levels`
+/// ([`Options::refine`]): the cut cells across which the surface turns by more than `turn` and
+/// the cells around them, or the cells `marker` names. `touching` and `pieces` hold the surface
+/// in every cell of the tree ([`grid::Sorted`]) and get those of the new cells, which are sorted
+/// by the exact decisions the cells of the grid are sorted by ([`grid::sort_into_box`]).
+#[allow(clippy::too_many_arguments)]
+fn divide_cells(
+    grid: &Grid,
+    tree: &mut Tree,
+    surface: &Triangles,
+    solid: &Solid,
+    touching: &mut Vec<Vec<u32>>,
+    pieces: &mut Vec<Vec<Piece>>,
+    levels: usize,
+    turn: f64,
+    marker: Option<Marker>,
+) -> Result<()> {
+    let curvature = if marker.is_none() { grid::curvatures(surface) } else { Vec::new() };
+    let base = tree.nodes.len();
+    // The cells of the level being looked at: the ones the level before made.
+    let mut first = 0;
+    for level in 0..levels.min(MAX_REFINE) {
+        let end = tree.nodes.len();
+        let size = grid.step(level);
+        let leaf = |node: usize| tree.nodes.get(node).filter(|cell| cell.is_leaf() && cell.material());
+        let marked: Vec<bool> = (first..end)
+            .map(|node| {
+                let Some(cell) = leaf(node) else { return false };
+                match marker {
+                    Some(marker) => marker(level, grid.fine_lo(level, cell.position()), size),
+                    None => {
+                        let curved = |piece: &Piece| curvature.get(piece.triangle as usize).copied().unwrap_or(0.0);
+                        cell.kind == Kind::Cut
+                            && size * pieces.get(node).map_or(0.0, |owned| owned.iter().map(curved).fold(0.0, f64::max)) > turn * (1.0 + AT_LIMIT)
+                    }
+                }
+            })
+            .collect();
+        let is_marked = |node: usize| node >= first && marked.get(node - first).copied().unwrap_or(false);
+        let divided: Vec<usize> = (first..end)
+            .filter(|&node| {
+                let Some(cell) = leaf(node) else { return false };
+                if is_marked(node) || marker.is_some() {
+                    return is_marked(node);
+                }
+                // The cells across the faces of a marked one are divided with it.
+                let at = cell.ijk.map(i64::from);
+                (0..3).any(|axis| {
+                    [-1, 1].into_iter().any(|step| {
+                        let mut beside = at;
+                        beside[axis] += step;
+                        tree.find(level, beside).is_some_and(is_marked)
+                    })
+                })
+            })
+            .collect();
+        if divided.is_empty() {
+            break;
+        }
+        if end - base + 8 * divided.len() > MAX_CELLS {
+            return Err(Error::Limit(format!(
+                "refinement would make more than {MAX_CELLS} cells (use fewer levels of refinement or a larger cell size)"
+            )));
+        }
+        let children = fieldcraft_parallel::map(divided.len(), |i| -> Result<Vec<(Kind, Vec<u32>, Vec<Piece>)>> {
+            let broken = || Error::Internal("a cell to divide is missing".into());
+            let node = *divided.get(i).ok_or_else(broken)?;
+            let cell = tree.nodes.get(node).ok_or_else(broken)?;
+            let reach = touching.get(node).ok_or_else(broken)?;
+            let at = cell.position();
+            (0..8usize)
+                .map(|child| {
+                    let at = [2 * at[0] + (child & 1), 2 * at[1] + ((child >> 1) & 1), 2 * at[2] + ((child >> 2) & 1)];
+                    let (lo, hi) = (grid.fine_lo(level + 1, at), grid.fine_hi(level + 1, at));
+                    let found = grid::sort_into_box(surface.corners, reach, lo, hi)?;
+                    // A cell the surface cuts is cut; a part of a cell wholly inside is inside;
+                    // any other lies on one side of the surface, which its centre decides.
+                    let kind = if found.cut {
+                        Kind::Cut
+                    } else if cell.kind == Kind::Inside || solid.contains([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])])? {
+                        Kind::Inside
+                    } else {
+                        Kind::Outside
+                    };
+                    Ok((kind, found.touching, found.pieces))
+                })
+                .collect()
+        });
+        for (node, children) in divided.into_iter().zip(children) {
+            let children = children?;
+            let mut kinds = [Kind::Outside; 8];
+            for (kind, child) in kinds.iter_mut().zip(&children) {
+                *kind = child.0;
+            }
+            if children.len() != kinds.len() {
+                return Err(Error::Internal("a divided cell has not eight children".into()));
+            }
+            tree.divide(node, kinds)?;
+            for (_, reach, owned) in children {
+                touching.push(reach);
+                pieces.push(owned);
+            }
+            // The surface in a divided cell is its children's.
+            if let Some(list) = touching.get_mut(node) {
+                *list = Vec::new();
+            }
+            if let Some(list) = pieces.get_mut(node) {
+                *list = Vec::new();
+            }
+        }
+        first = end;
+    }
+    Ok(())
+}
 
 /// [`solve`] with the fictitious stiffness `fictitious` in place of the options', for options
 /// that are checked and the material's Lamé constants `lame`.
@@ -533,6 +852,7 @@ fn solve_at(
     options: &Options,
     limits: &Limits,
     fictitious: f64,
+    marker: Option<Marker>,
 ) -> Result<Solution> {
     let lame = *lame;
     let p = options.degree;
@@ -555,11 +875,17 @@ fn solve_at(
         }
     }
     let grid = Grid::over(lo, hi, options.cell_size, options.offset, MAX_CELLS)?;
-    let h = grid.spacing;
     let mut triangles = Vec::with_capacity(surface.triangles().len());
     for t in surface.triangles() {
+        // On the planes of the finest cells the options allow, where a vertex is within
+        // [`grid::SNAP`] of the size of those cells from one: a face of the part that lies on
+        // one lies on it exactly. So the surface that is solved depends on those options, by
+        // that little.
         let corner = |v: u32| {
-            vertices.get(v as usize).map(|x| grid.snap(*x)).ok_or_else(|| Error::Internal("a surface triangle names a missing vertex".into()))
+            vertices
+                .get(v as usize)
+                .map(|x| grid.snap_to(*x, options.refine))
+                .ok_or_else(|| Error::Internal("a surface triangle names a missing vertex".into()))
         };
         triangles.push([corner(t[0])?, corner(t[1])?, corner(t[2])?]);
     }
@@ -575,13 +901,13 @@ fn solve_at(
     let (faces, body) = conditions(supports, loads, &areas, material.density)?;
     let on_surface = Surface { normals: &normals, tags: &tags, faces: &faces };
     let feature = grid::feature_flags(surface);
-    let on_grid = grid::Triangles { corners: &triangles, normals: &normals, across: surface.neighbors(), feature: &feature };
+    let on_grid = Triangles { corners: &triangles, normals: &normals, across: surface.neighbors(), feature: &feature };
 
     // The cells: cut where they own a piece of the surface, else by their centre. The inside
-    // test reads the triangles the grid sorts and the cells integrate, moved onto the grid
-    // planes they are close to: one geometry for every decision.
+    // test reads the triangles the grid sorts and the cells integrate, moved onto the planes of
+    // the finest cells they are close to: one geometry for every decision.
     let solid = Solid::new(&triangles)?;
-    let sorted = grid::sort_surface(&grid, &triangles)?;
+    let mut sorted = grid::sort_surface(&grid, &triangles)?;
     // What a face carries is integrated over its pieces, so a triangle no cell owns
     // ([`grid::Sorted::unowned`]) would drop its share of a support or a load without a word.
     // (Two sides of the part moved onto one plane inside the grid are both owned, by the cells
@@ -602,14 +928,13 @@ fn solve_at(
 
     // The limits, before anything is sized by the cells that carry unknowns. A mode is shared by
     // eight cells at most and a pair of modes too, so `active` cells have at least active · m / 8
-    // modes of three unknowns, and their stiffness at least 9 · active · m² / 8 entries.
+    // modes of three unknowns, and their stiffness at least 9 · active · m² / 8 entries. Dividing
+    // cells adds functions and takes none away (the spaces are nested), so the bounds hold for
+    // the refined cells as well.
     let active = kinds.iter().filter(|kind| **kind != Kind::Outside).count();
-    let too_many =
-        |unknowns: usize| Error::Limit(format!("{unknowns} unknowns; the limit is {} (use a larger cell size or a lower degree)", limits.max_dofs));
+    let too_many = |unknowns: usize| Error::Limit(format!("{unknowns} unknowns; the limit is {} ({})", limits.max_dofs, smaller(options.refine)));
     let too_large = |entries: usize| {
-        Error::Limit(format!(
-            "the stiffness would have {entries} entries or more; the limit is {MAX_MATRIX_ENTRIES} (use a larger cell size or a lower degree)"
-        ))
+        Error::Limit(format!("the stiffness would have {entries} entries or more; the limit is {MAX_MATRIX_ENTRIES} ({})", smaller(options.refine)))
     };
     let at_least = active.saturating_mul(m) / 8;
     if at_least.saturating_mul(3) > limits.max_dofs {
@@ -619,9 +944,26 @@ fn solve_at(
         return Err(too_large((active.saturating_mul(m * m) / 8).saturating_mul(9)));
     }
 
+    // The cells that hold material, divided where they are too coarse, each with the surface
+    // in it.
+    let mut tree = Tree::new(&grid, &kinds);
+    let (mut touching, mut pieces): (Vec<Vec<u32>>, Vec<Vec<Piece>>) = (Vec::with_capacity(tree.nodes.len()), Vec::with_capacity(tree.nodes.len()));
+    for (cell, root) in tree.root.iter().enumerate() {
+        if *root != NONE {
+            touching.push(sorted.touching.get_mut(cell).map(std::mem::take).unwrap_or_default());
+            pieces.push(sorted.pieces.get_mut(cell).map(std::mem::take).unwrap_or_default());
+        }
+    }
+    drop(sorted);
+    drop(kinds);
+    if options.refine > 0 {
+        divide_cells(&grid, &mut tree, &on_grid, &solid, &mut touching, &mut pieces, options.refine, options.turn_limit(), marker)?;
+    }
+
     // The unknowns, numbered in a fill-reducing order.
-    let mut space = Space::new(&grid, &kinds, &shapes.modes);
-    if space.active.is_empty() {
+    let mut space = Space::new(&tree, &shapes.modes, p);
+    let elements = space.elements.len();
+    if elements == 0 {
         return Err(Error::Invalid("no cell holds material: the surface must be closed and oriented outward".into()));
     }
     let unknowns = 3 * space.count;
@@ -631,8 +973,12 @@ fn solve_at(
     // Nested dissection by elements: the functions of a cell all couple, so a separator is
     // the functions two groups of cells share, not a layer of functions through the cells.
     let order = {
-        let lists: Vec<&[usize]> = space.cell_modes.chunks(m).collect();
-        let centres: Vec<[f64; 3]> = space.active.iter().map(|index| grid.centre(grid.coords(*index))).collect();
+        let lists: Vec<&[usize]> = (0..elements).map(|element| space.functions(element)).collect();
+        let centres: Vec<[f64; 3]> = space
+            .elements
+            .iter()
+            .map(|node| tree.nodes.get(*node as usize).map_or([0.0; 3], |cell| grid.fine_centre(usize::from(cell.level), cell.position())))
+            .collect();
         element_dissection(space.count, &lists, &centres)
     };
     space.renumber(&order)?;
@@ -641,14 +987,14 @@ fn solve_at(
         return Err(Error::Internal("the layout does not hold three unknowns per mode".into()));
     }
     let mut stiffness = {
-        // Nine entries for each pair of modes that share a cell.
-        let lists: Vec<&[usize]> = space.cell_modes.chunks(m).collect();
+        // Nine entries for each pair of functions that share a cell.
+        let lists: Vec<&[usize]> = (0..elements).map(|element| space.functions(element)).collect();
         let graph = NodeGraph::bounded(space.count, &lists, MAX_MATRIX_ENTRIES / 9).map_err(|pairs| too_large(pairs.saturating_mul(9)))?;
         graph.zero_matrix(&layout)
     };
     let mut load = vec![0.0; unknowns];
 
-    // A cell wholly inside the part: every one has this matrix.
+    // A cell the surface does not cut: every one of a level has the same matrices.
     let rule = gauss_legendre(p + 1);
     // 2p + 1 points: the second of a cut cell's three rules, and the rule of the reactions.
     let surface_rule = gauss_legendre(2 * p + 1);
@@ -665,58 +1011,85 @@ fn solve_at(
     }
     let body_load =
         |shape_integrals: &[f64]| -> Vec<f64> { (0..n).map(|row| body[row % 3] * shape_integrals.get(row / 3).copied().unwrap_or(0.0)).collect() };
-    let (reference_stiffness, reference_load) = {
+    let outside_material = fictitious_material(&lame, fictitious);
+    let wholes: Vec<Whole> = {
         let mut scratch = Scratch::default();
         let reference = cell::integrate(&shapes, &whole);
-        (cell::stiffness(&shapes, h, &reference.inside, &lame, &mut scratch), body_load(&cell::body(&shapes, h, &reference.inside, &mut scratch)))
+        (0..=tree.deepest())
+            .map(|level| {
+                let size = grid.step(level);
+                Whole {
+                    stiffness: cell::stiffness(&shapes, size, &reference.inside, &lame, &mut scratch),
+                    load: body_load(&cell::body(&shapes, size, &reference.inside, &mut scratch)),
+                }
+            })
+            .collect()
     };
 
-    let outside_material = fictitious_material(&lame, fictitious);
-    let cut_cell = |slot: usize| -> Result<Option<CutCell>> {
-        let Some(&index) = space.active.get(slot) else { return Err(Error::Internal("an active cell is missing".into())) };
-        if kinds.get(index) != Some(&Kind::Cut) {
-            return Ok(None);
+    let missing = || Error::Internal("an element is missing".into());
+    let cell_of = |element: usize| -> Result<(usize, &Node, &Whole)> {
+        let node = space.elements.get(element).copied().ok_or_else(missing)? as usize;
+        let cell = tree.nodes.get(node).ok_or_else(missing)?;
+        Ok((node, cell, wholes.get(usize::from(cell.level)).ok_or_else(missing)?))
+    };
+    let integrate = |element: usize| -> Result<Integrated> {
+        let (node, cell, whole) = cell_of(element)?;
+        let map = space.map(element);
+        match cell.kind {
+            Kind::Inside => {
+                return Ok(Integrated {
+                    stiffness: map.map(|map| map.matrix(m, &whole.stiffness)),
+                    load: map.map(|map| map.vector(m, &whole.load)),
+                    cut: None,
+                });
+            }
+            // No element holds no material ([`Space`]).
+            Kind::Outside => return Err(missing()),
+            Kind::Cut => {}
         }
-        let ijk = grid.coords(index);
-        let corner = grid.lo(ijk);
-        let touching = sorted.touching.get(index).map(Vec::as_slice).unwrap_or_default();
-        let pieces = sorted.pieces.get(index).map(Vec::as_slice).unwrap_or_default();
+        let level = usize::from(cell.level);
+        let size = grid.step(level);
+        let corner = grid.fine_lo(level, cell.position());
+        let touching = touching.get(node).map(Vec::as_slice).unwrap_or_default();
+        let pieces = pieces.get(node).map(Vec::as_slice).unwrap_or_default();
         // From its triangles, exactly; by quadrature where its position does not decide that
         // with certainty.
-        let from_triangles =
-            exact::integrate(&shapes.tables, corner, grid.hi(ijk), touching, &on_grid, &solid, [&surface_rule[..], &third_rule[..]])?;
+        let upper = grid.fine_hi(level, cell.position());
+        let from_triangles = exact::integrate(&shapes.tables, corner, upper, touching, &on_grid, &solid, [&surface_rule[..], &third_rule[..]])?;
         let exact = from_triangles.is_some();
         let (volume, points, depth_limited) = match from_triangles {
             Some((volume, points)) => (volume, points, false),
             None => {
                 let mut volume = cell::Volume::new(&shapes);
                 let rules = [&rule[..], &surface_rule[..], &third_rule[..]];
+                // The octree is as much shallower as the cell is smaller.
+                let depth = options.depth.saturating_sub(level);
                 let (points, depth_limited) =
-                    grid::visit_cut_quadrature(corner, h, touching, &on_grid, &solid, rules, options.depth, MAX_CELL_POINTS, |point| {
-                        volume.add(&point)
-                    })?;
+                    grid::visit_cut_quadrature(corner, size, touching, &on_grid, &solid, rules, depth, MAX_CELL_POINTS, |point| volume.add(&point))?;
                 (volume, points, depth_limited)
             }
         };
         let mut scratch = Scratch::default();
-        let mut stiffness = cell::stiffness(&shapes, h, &volume.inside, &lame, &mut scratch);
+        let mut stiffness = cell::stiffness(&shapes, size, &volume.inside, &lame, &mut scratch);
         if !volume.outside.is_zero() {
-            let outside = cell::stiffness(&shapes, h, &volume.outside, &outside_material, &mut scratch);
+            let outside = cell::stiffness(&shapes, size, &volume.outside, &outside_material, &mut scratch);
             for (total, fictitious) in stiffness.iter_mut().zip(&outside) {
                 *total += fictitious;
             }
         }
-        let mut load = body_load(&cell::body(&shapes, h, &volume.inside, &mut scratch));
-        let boundary = cell::boundary(&shapes, corner, h, pieces, &on_surface, &lame, &piece_rule, &mut scratch);
+        let mut load = body_load(&cell::body(&shapes, size, &volume.inside, &mut scratch));
+        let boundary = cell::boundary(&shapes, corner, size, pieces, &on_surface, &lame, &piece_rule, &mut scratch);
         for (total, surface_load) in load.iter_mut().zip(&boundary.load) {
             *total += surface_load;
         }
         let (mut nitsche, mut estimate) = (0.0, Estimate::Settled);
         if !boundary.traction.is_empty() {
+            // On the cell's own modes: the functions that reach it span no more
+            // ([`crate::refine`]).
             (nitsche, estimate) = cell::nitsche_parameter(&shapes, &stiffness, &boundary.traction).ok_or_else(|| {
                 Error::Singular(format!(
-                    "cell ({}, {}, {}) holds so little material that its stiffness is singular to working precision (move the grid with the offset, or raise the fictitious stiffness)",
-                    ijk[0], ijk[1], ijk[2]
+                    "cell ({}, {}, {}) of level {level} holds so little material that its stiffness is singular to working precision (move the grid with the offset, or raise the fictitious stiffness)",
+                    cell.ijk[0], cell.ijk[1], cell.ijk[2]
                 ))
             })?;
             for ((total, consistency), penalty) in stiffness.iter_mut().zip(&boundary.consistency).zip(&boundary.penalty) {
@@ -726,20 +1099,23 @@ fn solve_at(
                 *total += consistency + nitsche * penalty;
             }
         }
-        Ok(Some(CutCell {
-            stiffness,
-            load,
+        if let Some(map) = map {
+            stiffness = map.matrix(m, &stiffness);
+            load = map.vector(m, &load);
+        }
+        let cut = Cut {
             nitsche,
             estimate,
-            volume: 0.125 * h * h * h * volume.inside.total(),
+            volume: 0.125 * size * size * size * volume.inside.total(),
             points,
             exact,
             depth_limited,
             inside: volume.inside,
-        }))
+        };
+        Ok(Integrated { stiffness: Some(stiffness), load: Some(load), cut: Some(cut) })
     };
 
-    // Assembly, cells in order.
+    // Assembly, elements in order.
     let mut stats = Stats {
         cells: grid.cells,
         inside_cells: 0,
@@ -756,20 +1132,21 @@ fn solve_at(
         unsettled_parameters: 0,
         bounded_parameters: 0,
         fictitious,
+        levels: [0; MAX_REFINE + 1],
     };
-    let mut nitsche = vec![0.0; space.active.len()];
-    let mut inside: Vec<Option<Moments>> = vec![None; space.active.len()];
-    for block in fieldcraft_parallel::blocks(space.active.len(), block_size) {
+    let mut nitsche = vec![0.0; elements];
+    let mut fractions = vec![1.0; elements];
+    let mut inside: Vec<Option<Moments>> = vec![None; elements];
+    for block in fieldcraft_parallel::blocks(elements, block_size) {
         let first = block.start;
-        let cells = fieldcraft_parallel::map(block.len(), |i| cut_cell(first + i));
-        for (i, cut) in cells.into_iter().enumerate() {
-            let cut = cut?;
-            let slot = first + i;
-            let nodes = space.cell(slot);
-            let (cell_stiffness, cell_load) = match &cut {
-                Some(cut) => (&cut.stiffness, &cut.load),
-                None => (&reference_stiffness, &reference_load),
-            };
+        let cells = fieldcraft_parallel::map(block.len(), |i| integrate(first + i));
+        for (i, integrated) in cells.into_iter().enumerate() {
+            let integrated = integrated?;
+            let element = first + i;
+            let (_, cell, whole) = cell_of(element)?;
+            let nodes = space.functions(element);
+            let (cell_stiffness, cell_load) =
+                (integrated.stiffness.as_ref().unwrap_or(&whole.stiffness), integrated.load.as_ref().unwrap_or(&whole.load));
             add_block(&mut stiffness, &layout, nodes, DofSet::TRANSLATIONS, cell_stiffness)?;
             for (a, mode) in nodes.iter().enumerate() {
                 for i in 0..3 {
@@ -778,27 +1155,34 @@ fn solve_at(
                     }
                 }
             }
-            match cut {
+            let size = grid.step(usize::from(cell.level));
+            if let Some(count) = stats.levels.get_mut(usize::from(cell.level)) {
+                *count += 1;
+            }
+            match integrated.cut {
                 Some(cut) => {
                     stats.cut_cells += 1;
                     stats.exact_cells += usize::from(cut.exact);
                     stats.depth_limited_cells += usize::from(cut.depth_limited);
                     stats.quadrature_points += cut.points;
                     stats.volume += cut.volume;
-                    stats.smallest_fraction = stats.smallest_fraction.min(cut.volume / (h * h * h));
+                    stats.smallest_fraction = stats.smallest_fraction.min(cut.volume / (size * size * size));
+                    if let Some(fraction) = fractions.get_mut(element) {
+                        *fraction = cut.volume / (size * size * size);
+                    }
                     stats.largest_nitsche = stats.largest_nitsche.max(cut.nitsche);
                     stats.unsettled_parameters += usize::from(cut.estimate == Estimate::Unsettled);
                     stats.bounded_parameters += usize::from(cut.estimate == Estimate::Bound);
-                    if let Some(parameter) = nitsche.get_mut(slot) {
+                    if let Some(parameter) = nitsche.get_mut(element) {
                         *parameter = cut.nitsche;
                     }
-                    if let Some(moments) = inside.get_mut(slot) {
+                    if let Some(moments) = inside.get_mut(element) {
                         *moments = Some(cut.inside);
                     }
                 }
                 None => {
                     stats.inside_cells += 1;
-                    stats.volume += h * h * h;
+                    stats.volume += size * size * size;
                 }
             }
         }
@@ -809,7 +1193,7 @@ fn solve_at(
     // copied there.
     let columns = UpperColumns::from_symmetric(&stiffness);
     drop(stiffness);
-    let factor = Factor::new(&columns, limits.max_factor_entries).map_err(factor_error)?;
+    let factor = Factor::new(&columns, limits.max_factor_entries).map_err(|e| factor_error(e, options.refine))?;
     drop(columns);
     stats.factor_entries = factor.entries();
     let mut u = load;
@@ -819,20 +1203,22 @@ fn solve_at(
         return Err(Error::Singular("the solution is not finite: the stiffness is singular to working precision".into()));
     }
 
-    // The strain energy of the part: ½ uᵀ K u cell by cell, with the stiffness of the part alone.
+    // The strain energy of the part: ½ uᵀ K u element by element, in the modes of its cell, with
+    // the stiffness of the part alone.
     let mut strain_energy = 0.0;
-    for block in fieldcraft_parallel::blocks(space.active.len(), block_size) {
+    for block in fieldcraft_parallel::blocks(elements, block_size) {
         let first = block.start;
         let energies = fieldcraft_parallel::map(block.len(), |i| {
-            let slot = first + i;
-            let local = local_unknowns(space.cell(slot), &u);
+            let element = first + i;
+            let Ok((_, cell, whole)) = cell_of(element) else { return 0.0 };
+            let local = space.local(element, &u);
             let own;
-            let k = match inside.get(slot).and_then(Option::as_ref) {
+            let k = match inside.get(element).and_then(Option::as_ref) {
                 Some(moments) => {
-                    own = cell::stiffness(&shapes, h, moments, &lame, &mut Scratch::default());
+                    own = cell::stiffness(&shapes, grid.step(usize::from(cell.level)), moments, &lame, &mut Scratch::default());
                     &own
                 }
-                None => &reference_stiffness,
+                None => &whole.stiffness,
             };
             let mut energy = 0.0;
             for (row, x) in k.chunks_exact(n).zip(&local) {
@@ -847,21 +1233,23 @@ fn solve_at(
     drop(inside);
 
     // The reactions of the supported faces.
-    let pieces_of = |slot: usize| space.active.get(slot).and_then(|index| sorted.pieces.get(*index)).map(Vec::as_slice).unwrap_or_default();
-    let supported: Vec<usize> = (0..space.active.len()).filter(|slot| on_surface.supports(pieces_of(*slot))).collect();
+    let pieces_of = |element: usize| space.elements.get(element).and_then(|node| pieces.get(*node as usize)).map(Vec::as_slice).unwrap_or_default();
+    let supported: Vec<usize> = (0..elements).filter(|element| on_surface.supports(pieces_of(*element))).collect();
     let mut reactions: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
     for block in fieldcraft_parallel::blocks(supported.len(), block_size) {
         let first = block.start;
         let cells = fieldcraft_parallel::map(block.len(), |i| {
             let mut own: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
-            let Some(&slot) = supported.get(first + i) else { return own };
-            let Some(&index) = space.active.get(slot) else { return own };
-            let local = local_unknowns(space.cell(slot), &u);
-            let parameter = nitsche.get(slot).copied().unwrap_or(0.0);
-            cell::reaction(&shapes, grid.lo(grid.coords(index)), h, pieces_of(slot), &on_surface, &lame, &surface_rule, parameter, &local, &mut own);
+            let Some(&element) = supported.get(first + i) else { return own };
+            let Ok((_, cell, _)) = cell_of(element) else { return own };
+            let level = usize::from(cell.level);
+            let local = space.local(element, &u);
+            let parameter = nitsche.get(element).copied().unwrap_or(0.0);
+            let corner = grid.fine_lo(level, cell.position());
+            cell::reaction(&shapes, corner, grid.step(level), pieces_of(element), &on_surface, &lame, &surface_rule, parameter, &local, &mut own);
             own
         });
-        // Cell by cell, in order.
+        // Element by element, in order.
         for own in cells {
             for (face, force) in own {
                 let total = reactions.entry(face).or_insert([0.0; 3]);
@@ -873,5 +1261,246 @@ fn solve_at(
     }
     let reactions = reactions.into_iter().map(|(face, force)| Reaction { face, force }).collect();
 
-    Ok(Solution { grid, shapes, lame, slot: space.slot, cell_modes: space.cell_modes, u, stats, strain_energy, reactions })
+    Ok(Solution { grid, shapes, lame, tree, space, fractions, u, stats, strain_energy, reactions })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Patch tests with cells divided as a test asks, whatever the surface: the constant stress
+    //! of a block in tension and the linear stress of a bar hanging under its own weight
+    //! (S. P. Timoshenko, J. N. Goodier, *Theory of Elasticity*, 3rd ed., McGraw-Hill 1970). Both
+    //! fields are polynomials of the cells' degree, so a conforming, linearly independent basis
+    //! gives them exactly however the cells are divided.
+
+    use super::*;
+    use fieldcraft_mesh::surface::SurfaceOptions;
+
+    /// A box from the origin to `size`, the face at the lower end of axis a tagged 2a and the
+    /// one at its upper end 2a + 1.
+    fn block(size: [f64; 3]) -> BoundarySurface {
+        let (mut positions, mut triangles, mut tags) = (Vec::new(), Vec::new(), Vec::new());
+        for axis in 0..3 {
+            let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
+            for side in 0..2 {
+                let corner = |tb: f64, tc: f64| {
+                    let mut p = [0.0; 3];
+                    p[axis] = side as f64 * size[axis];
+                    p[b] = tb * size[b];
+                    p[c] = tc * size[c];
+                    p
+                };
+                let base = positions.len() as u32;
+                positions.extend([corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)]);
+                // Counter-clockwise seen from outside.
+                triangles.extend(if side == 1 {
+                    [[base, base + 1, base + 2], [base, base + 2, base + 3]]
+                } else {
+                    [[base, base + 2, base + 1], [base, base + 3, base + 2]]
+                });
+                tags.extend([(2 * axis + side) as u32; 2]);
+            }
+        }
+        BoundarySurface::new(&positions, &triangles, &tags, &SurfaceOptions::default()).unwrap()
+    }
+
+    const STEEL: Material = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
+    const SIZE: [f64; 3] = [0.75, 0.5, 0.25];
+    const STRESS: f64 = 100e6;
+
+    /// About a third of the cells of every level, by where they are: divided cells next to
+    /// undivided ones of the same and of other levels.
+    fn scattered(level: usize, lo: [f64; 3], size: f64) -> bool {
+        let at = lo.map(|x| (x / size).floor() as i64);
+        (at[0] + 2 * at[1] + 3 * at[2] + level as i64).rem_euclid(3) == 0
+    }
+
+    /// The block in tension along x with sliding supports on its three lower faces: the largest
+    /// errors of the displacement (over the elongation) and the stress (over σ₀), and the
+    /// solution.
+    fn tension(options: &Options, marker: Marker) -> (f64, f64, Solution) {
+        let supports = [
+            Support { face: 0, fixed: [true, false, false], value: [0.0; 3] },
+            Support { face: 2, fixed: [false, true, false], value: [0.0; 3] },
+            Support { face: 4, fixed: [false, false, true], value: [0.0; 3] },
+        ];
+        let loads = [Load::Traction { face: 1, traction: [STRESS, 0.0, 0.0] }];
+        let solution = solve_marked(&block(SIZE), &STEEL, &supports, &loads, options, &Limits::default(), Some(marker)).unwrap();
+        let elongation = STRESS * SIZE[0] / STEEL.young;
+        let (mut displacement, mut stress) = (0.0f64, 0.0f64);
+        for fx in [0.0, 0.07, 0.31, 0.5, 0.88, 1.0] {
+            for fy in [0.0, 0.23, 0.6, 1.0] {
+                for fz in [0.0, 0.41, 1.0] {
+                    let x = [fx * SIZE[0], fy * SIZE[1], fz * SIZE[2]];
+                    let exact =
+                        [STRESS * x[0] / STEEL.young, -STEEL.poisson * STRESS * x[1] / STEEL.young, -STEEL.poisson * STRESS * x[2] / STEEL.young];
+                    let (u, s) = (solution.displacement(x).unwrap(), solution.stress(x).unwrap());
+                    // A maximum passes over what is no number.
+                    assert!(u.iter().chain(&s).all(|value| value.is_finite()), "{x:?}: {u:?}, {s:?}");
+                    for i in 0..3 {
+                        displacement = displacement.max((u[i] - exact[i]).abs() / elongation);
+                    }
+                    stress = stress.max((s[0] - STRESS).abs() / STRESS);
+                    for component in &s[1..] {
+                        stress = stress.max(component.abs() / STRESS);
+                    }
+                }
+            }
+        }
+        (displacement, stress, solution)
+    }
+
+    fn check_tension(name: &str, options: &Options, marker: Marker, tolerance: f64) -> Solution {
+        let (displacement, stress, solution) = tension(options, marker);
+        let stats = &solution.stats;
+        let volume = SIZE[0] * SIZE[1] * SIZE[2];
+        println!(
+            "{name}: leaves by level {:?}, {} unknowns, volume error {:.1e}, smallest fraction {:.1e}, displacement error {displacement:.1e}, stress error {stress:.1e}",
+            &stats.levels[..=options.refine],
+            stats.unknowns,
+            (stats.volume - volume).abs() / volume,
+            stats.smallest_fraction
+        );
+        assert!(stats.levels[1..].iter().sum::<usize>() > 0, "{name}: no cell is divided");
+        assert_eq!(stats.levels.iter().sum::<usize>(), stats.inside_cells + stats.cut_cells);
+        assert!((stats.volume - volume).abs() < 1e-12 * volume, "{name}: volume {}", stats.volume);
+        assert!(displacement < tolerance && stress < tolerance, "{name}: displacement error {displacement:.3e}, stress error {stress:.3e}");
+        let force = STRESS * SIZE[1] * SIZE[2];
+        let reaction = |face: u32| solution.reactions.iter().find(|r| r.face == face).unwrap().force;
+        assert!((reaction(0)[0] + force).abs() < 1e-6 * force, "{name}: reaction {:?}", reaction(0));
+        assert!(reaction(2)[1].abs() < tolerance * force && reaction(4)[2].abs() < tolerance * force);
+        let energy = 0.5 * STRESS * STRESS / STEEL.young * volume;
+        assert!((solution.strain_energy - energy).abs() < 2.0 * tolerance * energy, "{name}: energy {} vs {energy}", solution.strain_energy);
+        solution
+    }
+
+    /// Every face on a plane of the grid, so nothing is fictitious: the constant stress is found
+    /// to rounding with one cell divided, with cells of three levels scattered through the
+    /// block, in the tensor product and in the trunk space.
+    #[test]
+    fn constant_stress_with_divided_cells_is_exact() {
+        let first: Marker = &|level, lo, _| level == 0 && lo == [0.0; 3];
+        for degree in [1, 2, 3] {
+            let options = Options { degree, refine: 1, ..Options::new(0.25) };
+            let solution = check_tension(&format!("one cell divided, degree {degree}"), &options, first, 1e-9);
+            assert_eq!(solution.stats.levels[..2], [5, 8]);
+            // The unknowns by hand. The grid's 3 × 2 × 1 cells have (3p + 1)(2p + 1)(p + 1)
+            // functions; those of the divided cell that no other cell shares are handed down
+            // to its children: all but the ones on its two faces to its neighbours, p² (p + 1).
+            // The children, a grid of 2 × 2 × 2, have (2p + 1)³ less the ones on those two
+            // faces, where the finer functions vanish: 2p · 2p · (2p + 1).
+            let p = degree;
+            let coarse = (3 * p + 1) * (2 * p + 1) * (p + 1) - p * p * (p + 1);
+            assert_eq!(solution.stats.unknowns, 3 * (coarse + 2 * p * 2 * p * (2 * p + 1)), "degree {degree}");
+        }
+        for (degree, basis, refine) in
+            [(2, Basis::Tensor, 2), (3, Basis::Tensor, 2), (3, Basis::Trunk, 2), (4, Basis::Trunk, 2), (2, Basis::Tensor, 3)]
+        {
+            let options = Options { degree, basis, refine, ..Options::new(0.25) };
+            let solution = check_tension(&format!("scattered, degree {degree}, {basis:?}, {refine} levels"), &options, &scattered, 1e-9);
+            assert!(solution.stats.levels[refine] > 0, "cells of level {refine}: {:?}", solution.stats.levels);
+            assert!((solution.stats.smallest_fraction - 1.0).abs() < 1e-12);
+        }
+    }
+
+    /// The faces anywhere in their cells: cut cells are divided too, and what is left is the
+    /// fictitious stiffness, as without refinement (`tests/patch.rs`).
+    #[test]
+    fn constant_stress_with_divided_cut_cells() {
+        for (degree, basis) in [(2, Basis::Tensor), (3, Basis::Tensor), (3, Basis::Trunk)] {
+            let options = Options { degree, basis, refine: 2, offset: [0.31, 0.62, 0.13], ..Options::new(0.25) };
+            let solution = check_tension(&format!("cut cells, degree {degree}, {basis:?}"), &options, &scattered, 5e-3);
+            assert!(solution.stats.levels[2] > 0 && solution.stats.smallest_fraction < 0.1);
+        }
+    }
+
+    /// A bar hanging from its upper face under its own weight, with Poisson's ratio zero: the
+    /// stress σ_zz = ρ g z grows linearly from the free lower end and the displacement
+    /// u_z = ρ g (z² − L²) / 2E is quadratic, which degree 2 holds.
+    fn hanging(options: &Options, marker: Marker, tolerance: f64) {
+        let material = Material { young: 70e9, poisson: 0.0, density: 2700.0 };
+        let (size, gravity) = ([0.5, 0.25, 1.0], 9.81);
+        let supports = [Support { face: 5, fixed: [true; 3], value: [0.0; 3] }];
+        let loads = [Load::Gravity { acceleration: [0.0, 0.0, -gravity] }];
+        let solution = solve_marked(&block(size), &material, &supports, &loads, options, &Limits::default(), Some(marker)).unwrap();
+        let weight = material.density * gravity;
+        let scale = weight * size[2] * size[2] / (2.0 * material.young);
+        let (mut displacement, mut stress) = (0.0f64, 0.0f64);
+        for fx in [0.0, 0.3, 0.5, 1.0] {
+            for fy in [0.0, 0.45, 1.0] {
+                for fz in [0.0, 0.07, 0.25, 0.5, 0.62, 0.875, 1.0] {
+                    let x = [fx * size[0], fy * size[1], fz * size[2]];
+                    let exact = weight * (x[2] * x[2] - size[2] * size[2]) / (2.0 * material.young);
+                    let (u, s) = (solution.displacement(x).unwrap(), solution.stress(x).unwrap());
+                    // A maximum passes over what is no number.
+                    assert!(u.iter().chain(&s).all(|value| value.is_finite()), "{x:?}: {u:?}, {s:?}");
+                    displacement = displacement.max((u[2] - exact).abs() / scale).max(u[0].abs() / scale).max(u[1].abs() / scale);
+                    stress = stress.max((s[2] - weight * x[2]).abs() / (weight * size[2]));
+                    for component in [s[0], s[1], s[3], s[4], s[5]] {
+                        stress = stress.max(component.abs() / (weight * size[2]));
+                    }
+                }
+            }
+        }
+        let stats = &solution.stats;
+        let volume = size[0] * size[1] * size[2];
+        println!(
+            "hanging bar, degree {}, {:?}: leaves by level {:?}, {} unknowns, smallest fraction {:.1e}, displacement error {displacement:.1e}, stress error {stress:.1e}",
+            options.degree,
+            options.basis,
+            &stats.levels[..=options.refine],
+            stats.unknowns,
+            stats.smallest_fraction
+        );
+        assert!(stats.levels[options.refine] > 0, "{:?}", stats.levels);
+        assert!(displacement < tolerance && stress < tolerance, "displacement error {displacement:.3e}, stress error {stress:.3e}");
+        // The support carries the weight, and the energy is ½ ∫ σ² / E.
+        let reaction = solution.reactions.iter().find(|r| r.face == 5).unwrap().force;
+        assert!((reaction[2] - weight * volume).abs() < 1e-6 * weight * volume, "{reaction:?}");
+        assert!(reaction[0].abs() + reaction[1].abs() < tolerance.max(1e-6) * weight * volume, "{reaction:?}");
+        let energy = weight * weight * volume * size[2] * size[2] / (6.0 * material.young);
+        assert!((solution.strain_energy - energy).abs() < 2.0 * tolerance * energy, "energy {} vs {energy}", solution.strain_energy);
+    }
+
+    #[test]
+    fn linear_stress_with_divided_cells() {
+        for (degree, basis) in [(2, Basis::Tensor), (3, Basis::Tensor), (2, Basis::Trunk), (4, Basis::Trunk)] {
+            // Faces on planes of the grid: exact to rounding.
+            hanging(&Options { degree, basis, refine: 2, ..Options::new(0.25) }, &scattered, 1e-9);
+        }
+        // Cut cells divided: to the fictitious stiffness.
+        hanging(&Options { degree: 2, refine: 2, offset: [0.31, 0.62, 0.13], ..Options::new(0.25) }, &scattered, 5e-3);
+        hanging(&Options { degree: 3, refine: 2, offset: [0.31, 0.62, 0.13], ..Options::new(0.25) }, &scattered, 5e-3);
+    }
+
+    /// A solution tells how full the cell at a point is, and how large: in a block in tension
+    /// whose first cells hold a millionth of their volume.
+    #[test]
+    fn a_solution_tells_how_full_and_how_large_the_cell_at_a_point_is() {
+        let options = Options { degree: 2, offset: [1.0 - 1e-6, 0.0, 0.0], ..Options::new(0.25) };
+        let (_, _, solution) = tension(&options, &scattered);
+        assert_eq!(solution.stats.levels[0], solution.stats.cut_cells);
+        for x in [[1e-7, 0.2, 0.1], [0.0, 0.0, 0.0], [2e-7, 0.5, 0.25]] {
+            let fraction = solution.material_fraction(x).unwrap();
+            assert!((fraction - 1e-6).abs() < 1e-9, "{x:?}: {fraction}");
+        }
+        // The cells beside them are full, and a point outside the cells has no fraction.
+        assert!((solution.material_fraction([0.1, 0.2, 0.1]).unwrap() - 1.0).abs() < 1e-12);
+        assert!(solution.material_fraction([5.0, 0.2, 0.1]).is_none());
+        assert_eq!((solution.cell_size([0.1, 0.2, 0.1]), solution.cell_size([5.0, 0.2, 0.1])), (Some(0.25), None));
+    }
+
+    /// A point on the plane between a divided cell and its neighbour, or between two cells of a
+    /// divided one, is found in a cell that holds material, and levels above the limit are
+    /// refused.
+    #[test]
+    fn points_between_cells_of_different_levels_are_located() {
+        let options = Options { degree: 2, refine: 2, offset: [0.31, 0.62, 0.13], ..Options::new(0.25) };
+        let (_, _, solution) = tension(&options, &scattered);
+        for x in [[0.0; 3], SIZE, [0.19, 0.13, 0.12], [0.065, 0.005, 0.245], [0.75, 0.25, 0.0]] {
+            assert!(solution.displacement(x).is_some(), "{x:?}");
+        }
+        assert!(solution.displacement([5.0, 0.2, 0.1]).is_none() && solution.displacement([f64::NAN; 3]).is_none());
+        let too_deep = Options { refine: MAX_REFINE + 1, ..options };
+        assert!(matches!(solve(&block(SIZE), &STEEL, &[], &[], &too_deep, &Limits::default()), Err(Error::Invalid(_))));
+    }
 }
