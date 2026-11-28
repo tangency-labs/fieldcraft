@@ -12,7 +12,9 @@
 //! so is which triangles the integration of a cell reads: those that touch the cell.
 //! Vertices within [`SNAP`] of a cell size from a grid plane are moved onto it first, so a face
 //! of the part that lies on a grid plane lies on it exactly and is never split between the two
-//! cells by rounding.
+//! cells by rounding. Where cells may be divided, the planes and the cell size are those of the
+//! finest level the options allow ([`Grid::snap_to`]), so the surface that is solved depends
+//! on those options by that much.
 //!
 //! # Cut cells
 //! A cell that has a piece is cut. Any other cell lies wholly on one side of the surface (the
@@ -20,8 +22,8 @@
 //!
 //! # Quadrature of a cut cell
 //! The solve integrates a cut cell from its triangles, with no quadrature (`exact.rs`), and
-//! comes here for the cells whose position leaves that undecided. This quadrature integrates
-//! any cell.
+//! comes here for the cells that leaves undecided (`exact.rs` gives the reasons). This
+//! quadrature integrates any cell.
 //!
 //! The integrand of a cut cell jumps at the surface, which Gauss quadrature over the whole cell
 //! would integrate badly. A box the surface reaches is integrated one axis at a time instead
@@ -60,7 +62,9 @@
 //! overlap testing*, J. Graphics Tools 6(1):29–33, 2001) in floating point, with the box grown
 //! slightly: it decides where the octree refines and which triangles a box's lines are split
 //! at (a box none of them reaches takes the one rule, by its centre), so it bears on how
-//! accurate the integral is, never on which side a point is on. With too
+//! accurate the integral is and, where the pieces of material in a cell are told apart, on
+//! which triangles a segment is taken to end (`islands.rs`), never on which side a point is
+//! on. With too
 //! shallow an octree the matrices of a cell cut by a curved face are inexact, the more so the
 //! higher the degree, and the stress there moves erratically from degree to degree.
 
@@ -95,6 +99,11 @@ const RESOLVED: f64 = 4.0;
 const IN_DOMAIN: f64 = 8.0;
 /// The deepest octree under a cut cell.
 pub const MAX_DEPTH: usize = 8;
+/// The most levels of refinement under a cell of the grid (`Options::refine`, `Options::adapt`
+/// and `Options::gaps` together): the finest cells are a 64th of the grid's in size. It is a
+/// cap on work, chosen and derived from nothing: a level more halves the finest cells, and
+/// `Stats::levels` and the tables of `refine::Transfer` are sized by it.
+pub const MAX_REFINE: usize = 6;
 
 pub(crate) use fieldcraft_fem::frame::{cross, dot, sub};
 
@@ -167,33 +176,67 @@ impl Grid {
 
     /// The coordinate of grid plane `i` along `axis`.
     pub fn plane(&self, axis: usize, i: usize) -> f64 {
-        self.origin[axis] + i as f64 * self.spacing
+        self.fine_plane(axis, 0, i)
     }
 
     /// The lowest corner of a cell.
-    pub fn lo(&self, [i, j, k]: [usize; 3]) -> [f64; 3] {
-        [self.plane(0, i), self.plane(1, j), self.plane(2, k)]
+    pub fn lo(&self, ijk: [usize; 3]) -> [f64; 3] {
+        self.fine_lo(0, ijk)
     }
 
     /// The highest corner of a cell.
-    pub fn hi(&self, [i, j, k]: [usize; 3]) -> [f64; 3] {
-        [self.plane(0, i + 1), self.plane(1, j + 1), self.plane(2, k + 1)]
+    pub fn hi(&self, ijk: [usize; 3]) -> [f64; 3] {
+        self.fine_hi(0, ijk)
     }
 
     /// The centre of a cell.
     pub fn centre(&self, ijk: [usize; 3]) -> [f64; 3] {
-        let (lo, hi) = (self.lo(ijk), self.hi(ijk));
+        self.fine_centre(0, ijk)
+    }
+
+    /// The cells of level 0 are the grid's; a cell of level l + 1 is an eighth of one of level
+    /// l. This is the size of a cell of `level`; a level above [`MAX_REFINE`] is read as
+    /// [`MAX_REFINE`].
+    pub fn step(&self, level: usize) -> f64 {
+        self.spacing / (1u64 << level.min(MAX_REFINE)) as f64
+    }
+
+    /// The coordinate of plane `i` of the cells of `level` along `axis`. The steps are halves,
+    /// so a plane that several levels share has the same coordinate on each of them, bit for
+    /// bit, and plane `i` of level 0 is the grid's (a division by one changes no bit). A level
+    /// above [`MAX_REFINE`] is read as [`MAX_REFINE`].
+    pub fn fine_plane(&self, axis: usize, level: usize, i: usize) -> f64 {
+        self.origin[axis] + i as f64 / (1u64 << level.min(MAX_REFINE)) as f64 * self.spacing
+    }
+
+    /// The lowest corner of cell `(i, j, k)` of `level`.
+    pub fn fine_lo(&self, level: usize, [i, j, k]: [usize; 3]) -> [f64; 3] {
+        [self.fine_plane(0, level, i), self.fine_plane(1, level, j), self.fine_plane(2, level, k)]
+    }
+
+    /// The highest corner of cell `(i, j, k)` of `level`.
+    pub fn fine_hi(&self, level: usize, [i, j, k]: [usize; 3]) -> [f64; 3] {
+        [self.fine_plane(0, level, i + 1), self.fine_plane(1, level, j + 1), self.fine_plane(2, level, k + 1)]
+    }
+
+    /// The centre of cell `ijk` of `level`.
+    pub fn fine_centre(&self, level: usize, ijk: [usize; 3]) -> [f64; 3] {
+        let (lo, hi) = (self.fine_lo(level, ijk), self.fine_hi(level, ijk));
         [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])]
     }
 
-    /// `p` with every coordinate within [`SNAP`] cells of a grid plane moved onto that plane.
-    pub fn snap(&self, p: [f64; 3]) -> [f64; 3] {
+    /// `p` with every coordinate within [`SNAP`] cells of `level` of a plane of that level moved
+    /// onto the plane: level 0 for the grid alone, the finest level there may be where cells are
+    /// divided. A level above [`MAX_REFINE`] is read as [`MAX_REFINE`]. A coordinate outside
+    /// the grid's planes is left as it is.
+    pub fn snap_to(&self, p: [f64; 3], level: usize) -> [f64; 3] {
+        let steps = (1u64 << level.min(MAX_REFINE)) as f64;
         let mut q = p;
         for a in 0..3 {
-            let t = (p[a] - self.origin[a]) / self.spacing;
+            let t = (p[a] - self.origin[a]) / self.spacing * steps;
             let r = t.round();
-            if (t - r).abs() < SNAP && r >= 0.0 && r <= self.cells[a] as f64 {
-                q[a] = self.plane(a, r as usize);
+            if (t - r).abs() < SNAP && r >= 0.0 && r <= self.cells[a] as f64 * steps {
+                q[a] = self.origin[a] + r / steps * self.spacing;
             }
         }
         q
@@ -325,7 +368,7 @@ pub struct Sorted {
     pub unowned: Vec<u32>,
 }
 
-/// Sort triangles (already snapped to the grid, [`Grid::snap`]) into the grid's cells. Fails
+/// Sort triangles (already snapped to the grid, [`Grid::snap_to`]) into the grid's cells. Fails
 /// when a coordinate is outside the domain of the exact predicates.
 pub fn sort_surface(grid: &Grid, triangles: &[[[f64; 3]; 3]]) -> Result<Sorted> {
     let mut sorted =
@@ -344,31 +387,11 @@ pub fn sort_surface(grid: &Grid, triangles: &[[[f64; 3]; 3]]) -> Result<Sorted> 
                     let ijk = [i, j, k];
                     let (lo, hi) = (grid.lo(ijk), grid.hi(ijk));
                     let cell = grid.index(ijk);
-                    // The triangles a cell's integration reads are those that touch it, and
-                    // whether the cell has a piece of one is a decision: both exact. A triangle
-                    // that does not touch the cell has no piece in it.
-                    if !touches(&exact, lo, hi)? {
-                        continue;
-                    }
-                    if let Some(list) = sorted.touching.get_mut(cell) {
-                        list.push(t as u32);
-                    }
-                    if !(reaches_into(&exact, lo, hi)? || owns_in_plane(&exact, lo, hi)?) {
-                        continue;
-                    }
-                    owned = true;
-                    if let Some(cut) = sorted.cut.get_mut(cell) {
-                        *cut = true;
-                    }
-                    // The piece itself is a quantity: the clipped polygon, rounded, without the
-                    // triangles of its fan that rounding leaves no area.
-                    let polygon: Vec<[f64; 3]> = clip(triangle, lo, hi).into_iter().map(|(corner, _)| corner).collect();
-                    let Some(pieces) = sorted.pieces.get_mut(cell) else { continue };
-                    for pair in polygon.get(1..).unwrap_or_default().windows(2) {
-                        let corners = [polygon[0], pair[0], pair[1]];
-                        let area = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
-                        if dot(area, area) > 0.0 {
-                            pieces.push(Piece { corners, triangle: t as u32 });
+                    let (Some(touching), Some(pieces)) = (sorted.touching.get_mut(cell), sorted.pieces.get_mut(cell)) else { continue };
+                    if sort_into(triangle, &exact, t as u32, lo, hi, touching, pieces)? {
+                        owned = true;
+                        if let Some(cut) = sorted.cut.get_mut(cell) {
+                            *cut = true;
                         }
                     }
                 }
@@ -379,6 +402,115 @@ pub fn sort_surface(grid: &Grid, triangles: &[[[f64; 3]; 3]]) -> Result<Sorted> 
         }
     }
     Ok(sorted)
+}
+
+/// Sort one triangle into the box `lo`–`hi`: add it to `touching` when it touches the box, its
+/// boundary included, and its pieces to `pieces` when the box owns any. Whether the surface cuts
+/// the box with this triangle is returned: whether the triangle reaches into it, or lies in one
+/// of its faces with the material on the box's side. Both are decisions and exact (`reach.rs`);
+/// a triangle that does not touch the box has no piece in it.
+fn sort_into(
+    triangle: &[[f64; 3]; 3],
+    exact: &Corners,
+    t: u32,
+    lo: [f64; 3],
+    hi: [f64; 3],
+    touching: &mut Vec<u32>,
+    pieces: &mut Vec<Piece>,
+) -> Result<bool> {
+    if !touches(exact, lo, hi)? {
+        return Ok(false);
+    }
+    touching.push(t);
+    if !(reaches_into(exact, lo, hi)? || owns_in_plane(exact, lo, hi)?) {
+        return Ok(false);
+    }
+    // The piece itself is a quantity: the clipped polygon, rounded, without the triangles of
+    // its fan that rounding leaves no area.
+    let polygon: Vec<[f64; 3]> = clip(triangle, lo, hi).into_iter().map(|(corner, _)| corner).collect();
+    for pair in polygon.get(1..).unwrap_or_default().windows(2) {
+        let corners = [polygon[0], pair[0], pair[1]];
+        let area = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+        if dot(area, area) > 0.0 {
+            pieces.push(Piece { corners, triangle: t });
+        }
+    }
+    Ok(true)
+}
+
+/// The surface in a cell of a refined level.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InBox {
+    /// The triangles that touch the cell, in increasing order.
+    pub touching: Vec<u32>,
+    /// The pieces of the surface the cell owns.
+    pub pieces: Vec<Piece>,
+    /// Whether the surface cuts the cell ([`Sorted::cut`]).
+    pub cut: bool,
+}
+
+/// Sort the triangles `candidates` (indices into `triangles`, in increasing order) into the box
+/// from `lo` to `hi`, a cell of a refined level, as [`sort_surface`] does for the cells of the
+/// grid and by the same exact decisions.
+pub fn sort_into_box(triangles: &[[[f64; 3]; 3]], candidates: &[u32], lo: [f64; 3], hi: [f64; 3]) -> Result<InBox> {
+    let mut found = InBox::default();
+    for &t in candidates {
+        let Some(triangle) = triangles.get(t as usize) else { continue };
+        found.cut |= sort_into(triangle, &Corners::new(triangle)?, t, lo, hi, &mut found.touching, &mut found.pieces)?;
+    }
+    Ok(found)
+}
+
+/// The curvature of the surface at each of its triangles, one over a length, estimated from
+/// the facets: the largest over
+/// the triangle's smooth edges (the ones that are no feature edges, so a sharp crease is no
+/// curvature). Two triangles that meet in a smooth edge are two flat facets of one curved face,
+/// and the normal turns from the one's to the other's from the middle of the one to the middle
+/// of the other, half the sum of their heights over the edge apart. Facets whose corners lie on
+/// a circle of radius r and whose normals differ by the vector d are |d| r wide, so the
+/// curvature across the edge is taken as 2 |n₁ − n₂| / (h₁ + h₂). That is one over the radius
+/// for the strips of equal width that a cylinder or a fillet of constant radius is made of,
+/// whichever way a strip's quads are split (the tests check the facets of a cylinder). On any
+/// other triangulation it is an estimate, and how far off it can be is not worked out. An edge
+/// across which the two normals point the same way and differ by no more than the octree's
+/// flat test allows ([`FLAT`]) adds none, and neither does an edge beside a facet without
+/// area, which has no normal to turn from.
+pub fn curvatures(surface: &Triangles) -> Vec<f64> {
+    let doubled_area = |t: &[[f64; 3]; 3]| {
+        let area = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        dot(area, area).sqrt()
+    };
+    let mut curvature = vec![0.0; surface.corners.len()];
+    for (index, (triangle, value)) in surface.corners.iter().zip(&mut curvature).enumerate() {
+        let (Some(normal), Some(across), Some(feature)) = (surface.normals.get(index), surface.across.get(index), surface.feature.get(index)) else {
+            continue;
+        };
+        let own = doubled_area(triangle);
+        for edge in 0..3 {
+            let (Some(other), Some(other_normal)) = (surface.corners.get(across[edge] as usize), surface.normals.get(across[edge] as usize)) else {
+                continue;
+            };
+            if feature[edge] {
+                continue;
+            }
+            let turn = cross(*normal, *other_normal);
+            let (sine, cosine) = (dot(turn, turn).sqrt(), dot(*normal, *other_normal));
+            let along = sub(triangle[(edge + 1) % 3], triangle[edge]);
+            // The two heights over the edge, times the edge's length.
+            let beside = doubled_area(other);
+            let heights = own + beside;
+            // A facet without an area has no normal to turn from.
+            if (sine * sine <= FLAT && cosine > 0.0) || !(own > 0.0 && beside > 0.0) {
+                continue;
+            }
+            let apart = sub(*normal, *other_normal);
+            let found = 2.0 * dot(apart, apart).sqrt() * dot(along, along).sqrt() / heights;
+            if found.is_finite() && found > *value {
+                *value = found;
+            }
+        }
+    }
+    curvature
 }
 
 /// A quadrature point of a cell: natural coordinates in [−1, 1]³, its weight there (the weights
@@ -393,7 +525,7 @@ pub struct QuadPoint {
 /// The surface as the quadrature of cut cells reads it, triangle by triangle.
 #[derive(Debug, Clone, Copy)]
 pub struct Triangles<'a> {
-    /// The corners, snapped to the grid ([`Grid::snap`]).
+    /// The corners, snapped to the grid ([`Grid::snap_to`]).
     pub corners: &'a [[[f64; 3]; 3]],
     /// The outward unit normals.
     pub normals: &'a [[f64; 3]],
@@ -731,7 +863,7 @@ mod tests {
         assert_eq!(grid.cells, [4, 9, 3]);
         assert_eq!(grid.origin, [0.0, -1.125, 1.9375]);
         assert_eq!(grid.coords(grid.index([3, 8, 2])), [3, 8, 2]);
-        assert_eq!(grid.snap([0.25 + 1e-12, 0.3, 2.5]), [0.25, 0.3, 2.5]);
+        assert_eq!(grid.snap_to([0.25 + 1e-12, 0.3, 2.5], 0), [0.25, 0.3, 2.5]);
         assert!(matches!(Grid::over([0.0; 3], [1.0; 3], 0.001, [0.0; 3], 1000), Err(Error::Limit(_))));
         assert!(matches!(Grid::over([0.0; 3], [1.0; 3], f64::NAN, [0.0; 3], 1000), Err(Error::Invalid(_))));
         assert!(matches!(Grid::over([0.0; 3], [1.0; 3], 0.5, [1.0, 0.0, 0.0], 1000), Err(Error::Invalid(_))));
@@ -857,19 +989,7 @@ mod tests {
     fn the_octree_refines_where_the_surface_is_curved() {
         const SIDES: usize = 48;
         let (radius, height) = (0.8, 0.5);
-        let mut points = vec![[0.0, 0.0, 0.0], [0.0, 0.0, height]];
-        for i in 0..SIDES {
-            let angle = 2.0 * std::f64::consts::PI * i as f64 / SIDES as f64;
-            points.push([radius * libm::cos(angle), radius * libm::sin(angle), 0.0]);
-            points.push([radius * libm::cos(angle), radius * libm::sin(angle), height]);
-        }
-        let (mut triangles, mut tags) = (Vec::new(), Vec::new());
-        for i in 0..SIDES as u32 {
-            let (a, b) = (2 + 2 * i, 2 + 2 * ((i + 1) % SIDES as u32));
-            triangles.extend([[0, b, a], [1, a + 1, b + 1], [a, b, b + 1], [a, b + 1, a + 1]]);
-            tags.extend([0, 1, 2, 2]);
-        }
-        let surface = BoundarySurface::new(&points, &triangles, &tags, &fieldcraft_mesh::surface::SurfaceOptions::default()).unwrap();
+        let surface = prism(SIDES, radius, height);
         // The regular polygon's x² over its area: A (R² / 12)(2 + cos(2π/n)), A its area.
         let turn = 2.0 * std::f64::consts::PI / SIDES as f64;
         let area = 0.5 * SIDES as f64 * radius * radius * libm::sin(turn);
@@ -926,5 +1046,137 @@ mod tests {
         assert!((owned.iter().sum::<f64>() - 1.0).abs() < 1e-14, "{owned:?}");
         assert_eq!(owned[grid.index([0, 0, 0])], 0.0);
         assert_eq!(turned.cut, [false, true, false, true]);
+    }
+
+    /// A prism of `sides` sides about the z axis, its side one smooth face (tag 2) between two
+    /// caps.
+    fn prism(sides: usize, radius: f64, height: f64) -> BoundarySurface {
+        let mut points = vec![[0.0, 0.0, 0.0], [0.0, 0.0, height]];
+        for i in 0..sides {
+            let angle = 2.0 * std::f64::consts::PI * i as f64 / sides as f64;
+            points.push([radius * libm::cos(angle), radius * libm::sin(angle), 0.0]);
+            points.push([radius * libm::cos(angle), radius * libm::sin(angle), height]);
+        }
+        let (mut triangles, mut tags) = (Vec::new(), Vec::new());
+        for i in 0..sides as u32 {
+            let (a, b) = (2 + 2 * i, 2 + 2 * ((i + 1) % sides as u32));
+            triangles.extend([[0, b, a], [1, a + 1, b + 1], [a, b, b + 1], [a, b + 1, a + 1]]);
+            tags.extend([0, 1, 2, 2]);
+        }
+        BoundarySurface::new(&points, &triangles, &tags, &fieldcraft_mesh::surface::SurfaceOptions::default()).unwrap()
+    }
+
+    /// The corners and unit normals of a surface's triangles.
+    fn facets(surface: &BoundarySurface) -> (Vec<[[f64; 3]; 3]>, Vec<[f64; 3]>) {
+        let corners: Vec<[[f64; 3]; 3]> = surface.triangles().iter().map(|t| t.map(|v| surface.points()[v as usize])).collect();
+        let normals = corners
+            .iter()
+            .map(|t| {
+                let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                let length = dot(n, n).sqrt();
+                n.map(|x| x / length)
+            })
+            .collect();
+        (corners, normals)
+    }
+
+    /// The facets of a cylinder have its curvature, one over its radius, however finely it is
+    /// tessellated; its flat caps and a block, all of whose edges are sharp, have none.
+    #[test]
+    fn the_curvature_of_a_tessellated_cylinder_is_one_over_its_radius() {
+        for (sides, radius) in [(12, 0.8), (48, 0.8), (512, 3.0)] {
+            let surface = prism(sides, radius, 0.5);
+            let (corners, normals) = facets(&surface);
+            let feature = feature_flags(&surface);
+            let curvature = curvatures(&Triangles { corners: &corners, normals: &normals, across: surface.neighbors(), feature: &feature });
+            assert_eq!(curvature.len(), corners.len());
+            for (found, tag) in curvature.iter().zip(surface.tri_face()) {
+                let exact = if *tag == 2 { 1.0 / radius } else { 0.0 };
+                assert!((found - exact).abs() < 1e-9 * (1.0 / radius), "{sides} sides, face {tag}: {found} against {exact}");
+            }
+        }
+        let surface = corner([0.7, 0.6, 0.5]);
+        let (corners, normals) = facets(&surface);
+        let feature = feature_flags(&surface);
+        let curvature = curvatures(&Triangles { corners: &corners, normals: &normals, across: surface.neighbors(), feature: &feature });
+        assert!(curvature.iter().all(|c| *c == 0.0), "{curvature:?}");
+    }
+
+    /// The cells of a refined level: their planes are the grid's where they coincide, a vertex
+    /// near one is moved onto it, and the eight parts of a cell own the pieces the cell owns.
+    #[test]
+    fn the_parts_of_a_cell_own_its_pieces() {
+        let grid = Grid::over([0.0; 3], [2.0, 2.0, 1.0], 1.0, [0.0; 3], 100).unwrap();
+        assert_eq!((grid.step(0), grid.step(2)), (1.0, 0.25));
+        for i in 0..=2 {
+            assert_eq!(grid.fine_plane(0, 0, i).to_bits(), (grid.origin[0] + i as f64 * grid.spacing).to_bits());
+            assert_eq!(grid.fine_plane(1, 3, 8 * i).to_bits(), grid.fine_plane(1, 0, i).to_bits());
+        }
+        assert_eq!((grid.fine_lo(1, [1, 2, 0]), grid.fine_hi(1, [1, 2, 0])), ([0.5, 1.0, 0.0], [1.0, 1.5, 0.5]));
+        // The same on a grid whose planes are no round numbers, where a corner plus a step is
+        // not the next plane: a plane is the same number on every level that has it, a cell's
+        // highest corner is the lowest of the next, the children's corners are their parent's,
+        // and a point beside a plane is moved onto that very number.
+        let odd = Grid::over([0.03; 3], [0.93, 0.63, 0.33], 0.1, [0.37, 0.21, 0.43], 1000).unwrap();
+        let mut apart = 0;
+        for axis in 0..3 {
+            for i in 0..odd.cells[axis] {
+                for level in 0..MAX_REFINE {
+                    let plane = odd.fine_plane(axis, level, i << level);
+                    assert_eq!(plane.to_bits(), odd.fine_plane(axis, 0, i).to_bits());
+                    assert_eq!(plane.to_bits(), odd.fine_plane(axis, level + 1, i << (level + 1)).to_bits());
+                    let mut at = [0; 3];
+                    at[axis] = i << level;
+                    assert_eq!(odd.fine_lo(level, at)[axis].to_bits(), plane.to_bits());
+                    let mut before = at;
+                    before[axis] = (i << level).wrapping_sub(1);
+                    if i > 0 {
+                        assert_eq!(odd.fine_hi(level, before)[axis].to_bits(), plane.to_bits());
+                    }
+                    let mut beside = [0.5; 3];
+                    beside[axis] = plane + 1e-13 * odd.step(level);
+                    assert_eq!(odd.snap_to(beside, level)[axis].to_bits(), plane.to_bits());
+                    apart += usize::from(plane + odd.step(level) != odd.fine_plane(axis, level, (i << level) + 1));
+                }
+            }
+        }
+        assert!(apart > 0, "on this grid a corner plus a step is the next plane everywhere: it tests nothing");
+        // Onto a plane of the level, and not onto one of a finer level.
+        assert_eq!(grid.snap_to([0.5 + 1e-11, 0.25 + 1e-11, 1.0], 1), [0.5, 0.25 + 1e-11, 1.0]);
+        assert_eq!(grid.snap_to([0.5 + 1e-11, 0.3, 2.5], 0), [0.5 + 1e-11, 0.3, 2.5]);
+
+        let area = |pieces: &[Piece]| -> f64 {
+            pieces
+                .iter()
+                .map(|p| 0.5 * dot(cross(sub(p.corners[1], p.corners[0]), sub(p.corners[2], p.corners[0])), [1.0, 1.0, 1.0]).abs() / 3f64.sqrt())
+                .sum()
+        };
+        // An inclined triangle through the first cell, and one in the plane x = 0.5 between its
+        // parts, with the material at lower x.
+        let triangles = [[[0.9, 0.0, 0.0], [0.0, 0.9, 0.0], [0.0, 0.0, 0.9]], [[0.5, 0.0, 0.0], [0.5, 1.0, 0.0], [0.5, 0.0, 1.0]]];
+        let sorted = sort_surface(&grid, &triangles).unwrap();
+        let cell = grid.index([0, 0, 0]);
+        // As a box, a cell of the grid owns what the grid gives it.
+        let whole = sort_into_box(&triangles, &[0, 1], grid.lo([0, 0, 0]), grid.hi([0, 0, 0])).unwrap();
+        assert_eq!((whole.touching, whole.pieces, whole.cut), (sorted.touching[cell].clone(), sorted.pieces[cell].clone(), sorted.cut[cell]));
+        let (mut inclined, mut between) = (0.0, [0.0; 2]);
+        for child in 0..8usize {
+            let at = [child & 1, (child >> 1) & 1, (child >> 2) & 1];
+            let InBox { touching, pieces, cut } =
+                sort_into_box(&triangles, &sorted.touching[cell], grid.fine_lo(1, at), grid.fine_hi(1, at)).unwrap();
+            assert!(pieces.iter().all(|piece| touching.contains(&piece.triangle)));
+            assert_eq!(cut, !pieces.is_empty());
+            inclined += area(&pieces.iter().filter(|piece| piece.triangle == 0).copied().collect::<Vec<_>>());
+            // The triangle in the plane: the doubled areas of its pieces along x.
+            between[at[0]] += pieces
+                .iter()
+                .filter(|p| p.triangle == 1)
+                .map(|p| cross(sub(p.corners[1], p.corners[0]), sub(p.corners[2], p.corners[0]))[0].abs())
+                .sum::<f64>();
+        }
+        let whole = area(&sorted.pieces[cell].iter().filter(|piece| piece.triangle == 0).copied().collect::<Vec<_>>());
+        assert!((inclined - whole).abs() < 1e-14 && whole > 0.5, "{inclined} of {whole}");
+        // The parts at lower x own all of it: its normal points along +x.
+        assert!((between[0] - 1.0).abs() < 1e-14 && between[1] == 0.0, "{between:?}");
     }
 }

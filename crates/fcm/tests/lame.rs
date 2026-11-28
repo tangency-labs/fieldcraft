@@ -256,3 +256,71 @@ fn the_error_falls_at_the_order_of_the_degree() {
         assert!(stress > expected_stress - MARGIN, "degree {degree}: the stress converges at order {stress:.2}");
     }
 }
+
+/// The relative error the reactions may have. Equilibrium holds for the discrete solution
+/// whatever the cells, divided or not, so this is the rounding of the solve, with the bound
+/// `tests/corpus.rs` has for it: 5e-15 at most over the tests here.
+const REACTION: f64 = 1e-9;
+
+/// How far the reactions of the two cuts are from the pressure on the bore, p a L along each of
+/// x and y (the facets of the bore project onto the cuts exactly), as a fraction of it: the
+/// larger of the two.
+fn unbalanced(solution: &Solution) -> f64 {
+    let force = PRESSURE * INNER_RADIUS * LENGTH;
+    let off = |face: u32, axis: usize| (solution.reactions.iter().find(|r| r.face == face).unwrap().force[axis] + force).abs() / force;
+    off(AT_X0, 0).max(off(AT_Y0, 1))
+}
+
+/// Local refinement on the tube: the bore has the radius of one cell, so its cells and those
+/// around them are divided, and the coarse grid's error falls.
+#[test]
+fn refinement_at_the_bore_lowers_the_error() {
+    let coarse_solution = tube(&Options { degree: 2, depth: 1, ..Options::new(0.1) });
+    let coarse = report("degree 2, no refinement", &coarse_solution);
+    let solution = tube(&Options { degree: 2, depth: 1, refine: 1, ..Options::new(0.1) });
+    let refined = report("degree 2, one level", &solution);
+    assert!(solution.stats.levels[1] > 0, "{:?}", solution.stats.levels);
+    assert_eq!(solution.stats.levels.iter().sum::<usize>(), solution.stats.inside_cells + solution.stats.cut_cells);
+    assert!(refined.0 < 0.25 * coarse.0 && refined.1 < 0.6 * coarse.1, "{refined:?} after {coarse:?}");
+    // The cuts still carry the pressure on the bore.
+    println!(
+        "the reactions are {:.1e} of the pressure's force off it, {:.1e} without refinement",
+        unbalanced(&solution),
+        unbalanced(&coarse_solution)
+    );
+    assert!(unbalanced(&solution) < REACTION && unbalanced(&coarse_solution) < REACTION, "{:?}", solution.reactions);
+}
+
+/// The tube with one and two levels of refinement at degrees 3 and 4, printed beside the
+/// uniform grids: errors, unknowns and time. Asserted: both errors are below those of the grid
+/// the refinement starts from.
+///
+/// Measured against the uniform grid of the same finest cells (displacement error, stress
+/// error, unknowns): at degree 3, cells of 0.1 divided twice 3.7e-4, 1.3e-3 and 10 722, cells of
+/// 0.025 3.8e-4, 1.2e-3 and 15 960; at degree 4, cells of 0.1 divided once 3.9e-4, 9.9e-4 and
+/// 8 700, cells of 0.05 3.8e-4, 1.4e-3 and 8 451. The tube's wall is one cell of 0.1 thick and
+/// nearly every cell of the grid is divided (the test prints the cells by level), so on this
+/// part there are few unknowns to save.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn refinement_lowers_the_error_at_degrees_three_and_four() {
+    let mut errors = Vec::new();
+    for (cell, degree, refine) in
+        [(0.1, 3, 0), (0.1, 3, 1), (0.1, 3, 2), (0.05, 3, 0), (0.025, 3, 0), (0.1, 4, 0), (0.1, 4, 1), (0.1, 4, 2), (0.05, 4, 0), (0.2, 4, 2)]
+    {
+        let started = std::time::Instant::now();
+        let solution = tube(&Options { degree, refine, offset: [0.37, 0.21, 0.43], ..Options::new(cell) });
+        let seconds = started.elapsed().as_secs_f64();
+        let found = report(
+            &format!("cell {cell}, degree {degree}, {refine} levels, {seconds:.1} s, cells by level {:?}", &solution.stats.levels[..=refine]),
+            &solution,
+        );
+        errors.push(found);
+    }
+    // Refinement is better than the grid it starts from, in the displacement and in the stress.
+    for (start, degree) in [(0, 3), (5, 4)] {
+        for refined in [start + 1, start + 2] {
+            assert!(errors[refined].0 < errors[start].0 && errors[refined].1 < errors[start].1, "degree {degree}: {errors:?}");
+        }
+    }
+}

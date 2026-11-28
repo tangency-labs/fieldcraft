@@ -15,39 +15,62 @@
 //!    triangle is cut into pieces, one cell each; a cell a triangle reaches into is *cut*, which
 //!    exact predicates decide, and any other is inside or outside by its centre ([`inside`]: the
 //!    winding number with exact predicates).
-//! 2. **Basis** ([`legendre`]): the tensor product of integrated Legendre polynomials of degree
+//! 2. **Refinement** ([`Options::refine`], off by default): a cut cell across which the surface
+//!    turns more than its degree resolves is divided into eight, with the cells across its
+//!    faces, level by level. The cells of all levels carry one conforming basis by the
+//!    multi-level hp method: a divided cell stays and its children are laid over it, the finer
+//!    functions vanish on the boundary of the cells that are divided, and a function a divided
+//!    cell's children can represent is handed down to them, so there are no hanging nodes to
+//!    constrain (N. Zander, T. Bog, S. Kollmannsberger, D. Schillinger, E. Rank, *Multi-level
+//!    hp-adaptivity: high-order mesh adaptivity without the difficulties of constraining hanging
+//!    nodes*, Comput. Mech. 55(3):499–517, 2015). Every cell that is not divided is integrated
+//!    like a cell of the grid, in its own shape functions; the functions of the cells above it
+//!    are combinations of those.
+//! 3. **Basis** ([`legendre`]): the tensor product of integrated Legendre polynomials of degree
 //!    p on every cell, or its trunk space ([`Options::basis`]). Modes on a shared vertex, edge
-//!    or face of the grid are one unknown.
-//! 3. **Cut cells** (`exact.rs`, [`grid`]): the material in a cut cell is a polyhedron, and
+//!    or face of the cells of a level are one unknown.
+//! 4. **Cut cells** (`exact.rs`, [`grid`]): the material in a cut cell is a polyhedron, and
 //!    its Legendre moments are integrated from the surface's triangles in the cell by the
-//!    divergence theorem: exactly for the triangulated body, with no quadrature point inside
-//!    the cell. A cell whose position leaves that undecided (its highest corner on the surface)
-//!    is integrated by quadrature instead, one axis at a time, split where the surface and its
-//!    edges cross, with an octree of depth [`Options::depth`] where the surface is curved
-//!    ([`Stats::exact_cells`] counts the others, [`Stats::depth_limited_cells`] the cells whose
+//!    divergence theorem: exactly for the triangulated body, to rounding, with no quadrature
+//!    point inside the cell. A cell that this does not decide with certainty (its highest corner
+//!    on the surface, a volume that comes out below nothing or above the cell's, pieces of
+//!    material that cannot be told apart, or a triangle that owns no piece of the cell and
+//!    adds to its sums) is integrated by quadrature instead, one axis at a time, split where
+//!    the surface and its edges cross, with an octree where the surface is curved, of depth
+//!    [`Options::depth`] less the cell's level ([`Stats::exact_cells`] counts the others,
+//!    [`Stats::depth_limited_cells`] the cells whose
 //!    octree stopped at its depth with the surface still curved). The volume outside the part
 //!    is weighted with [`Options::fictitious`]. Every cell matrix follows from the moments by
 //!    sum factorisation.
-//! 4. **Supports**: prescribed displacement components of a face, imposed weakly by Nitsche's
+//! 5. **Supports**: prescribed displacement components of a face, imposed weakly by Nitsche's
 //!    method on the face's own triangles, with the stabilisation parameter of each cell from that
 //!    cell's eigenvalue problem (no penalty number to choose), and checked by a factorization
 //!    to exceed the eigenvalue.
-//! 5. **Loads**: pressures, tractions and forces integrated over the face's triangles, gravity
+//! 6. **Loads**: pressures, tractions and forces integrated over the face's triangles, gravity
 //!    over the material of every cell.
-//! 6. **Solution**: assembled into [`fieldcraft_solver`]'s sparse matrix, ordered by its nested
+//! 7. **Solution**: assembled into [`fieldcraft_solver`]'s sparse matrix, ordered by its nested
 //!    dissection of the cells and factored by its Cholesky. Displacement and stress are
 //!    evaluated anywhere in the part from the cell's polynomial.
 //!
 //! This is a first version: one body, linear elastic, isotropic, static. Its accuracy is
 //! bounded by the tessellation of curved faces, by the fictitious stiffness, which shows in the
-//! stress of a cell that holds very little material, and by the grid, which is uniform: there is
-//! no local refinement, so a feature needs cells of its own size everywhere (on cells as large
-//! as a hole's radius the stress at the hole still moves by ± 3 % with the position of the grid
-//! at degree 5, `tests/hole.rs`). The stress is the derivative of the cell's polynomial and is least
-//! accurate on the boundary of the part, most of all where a supported face ends. The system is
-//! factored directly, so memory grows quickly with the degree: the caps in [`solve()`] refuse a
-//! model that would not fit. [`Solution::change_from`] compares two solutions as an indicator of
-//! convergence.
+//! stress of a cell that holds very little material, and by the grid: on cells as large as a
+//! hole's radius the stress at the hole still moves by ± 3 % with the position of the grid at
+//! degree 5 (`tests/hole.rs`), unless the cells are refined there ([`Options::refine`]). That
+//! refinement follows the curvature of the surface and does not look at the solution, so a
+//! stress that peaks at a sharp re-entrant edge or where a support ends is not refined
+//! towards, and it divides a cell along all three axes, also where a plate or an extrusion
+//! would need it along two. The stress is the derivative of the cell's polynomial and
+//! is least accurate on the boundary of the part, most of all where a supported face ends. In a
+//! cell that holds little material that polynomial is fitted to very little, and its stress is
+//! the least accurate there is: [`Solution::material_fraction`] tells how full the cell at a
+//! point is. The unknowns of such a cell are determined by little material, which costs
+//! conditioning and not accuracy elsewhere. The part is known by the triangles of its surface
+//! alone, so cells as small as the facets of a curved face see the facets: the surface is to be
+//! triangulated more finely than the smallest cell (the bracket of `tests/bracket.rs` is, to a
+//! two-hundredth of it). The system is factored directly, so memory grows quickly with the
+//! degree: the caps in [`solve()`] refuse a model that would not fit.
+//! [`Solution::change_from`] compares two solutions as an indicator of convergence.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 // Matrix kernels read as the textbook formulas with index loops.
@@ -62,6 +85,7 @@ mod inside;
 mod legendre;
 mod moments;
 mod reach;
+mod refine;
 mod solve;
 mod space;
 

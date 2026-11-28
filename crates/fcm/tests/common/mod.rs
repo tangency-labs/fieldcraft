@@ -127,6 +127,103 @@ pub fn quarter_tube(inner: f64, outer: f64, length: f64, segments: usize) -> Bou
     quads.surface()
 }
 
+/// An eighth of a hollow sphere about the origin, in x, y, z ≥ 0: its curved faces ([`INNER`],
+/// [`OUTER`]) are the faces of an octahedron divided `n` times along each edge and pushed out
+/// onto the spheres, and its three cuts lie exactly in the coordinate planes ([`AT_X0`],
+/// [`AT_Y0`], [`AT_Z0`]).
+pub fn eighth_shell(inner: f64, outer: f64, n: usize) -> BoundarySurface {
+    // The same expression for a point wherever it is used, so shared vertices are identical;
+    // a point with an index of zero lies exactly in that plane.
+    let point = |r: f64, i: usize, j: usize| {
+        let d = [i as f64, j as f64, (n - i - j) as f64];
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        d.map(|x| r * x / length)
+    };
+    let mut faces = Quads::default();
+    for (r, sign, tag) in [(inner, -1.0, INNER), (outer, 1.0, OUTER)] {
+        for i in 0..n {
+            for j in 0..n - i {
+                let (a, b, c) = (point(r, i, j), point(r, i + 1, j), point(r, i, j + 1));
+                let outward = [0, 1, 2].map(|k| sign * (a[k] + b[k] + c[k]));
+                faces.triangle([a, b, c], outward, tag);
+                if i + j + 2 <= n {
+                    let d = point(r, i + 1, j + 1);
+                    faces.triangle([b, d, c], [0, 1, 2].map(|k| sign * (b[k] + c[k] + d[k])), tag);
+                }
+            }
+        }
+    }
+    // The cuts: the strip between the two arcs in each coordinate plane.
+    for s in 0..n {
+        faces.add([point(inner, 0, s), point(outer, 0, s), point(outer, 0, s + 1), point(inner, 0, s + 1)], [-1.0, 0.0, 0.0], AT_X0);
+        faces.add([point(inner, s, 0), point(outer, s, 0), point(outer, s + 1, 0), point(inner, s + 1, 0)], [0.0, -1.0, 0.0], AT_Y0);
+        faces.add(
+            [point(inner, s, n - s), point(outer, s, n - s), point(outer, s + 1, n - s - 1), point(inner, s + 1, n - s - 1)],
+            [0.0, 0.0, -1.0],
+            AT_Z0,
+        );
+    }
+    faces.surface()
+}
+
+/// The faces of [`cavity_block`] at the upper end of each axis.
+pub const BLOCK_X1: u32 = 6;
+pub const BLOCK_Y1: u32 = 7;
+pub const BLOCK_Z1: u32 = 8;
+
+/// An eighth of a cube of half width `half` about the origin with a spherical cavity of radius
+/// `radius` at its centre, in x, y, z ≥ 0: the cavity ([`INNER`]) as in [`eighth_shell`], with
+/// `n` divisions (even), the three cuts in the coordinate planes ([`AT_X0`], [`AT_Y0`],
+/// [`AT_Z0`]) and the three outer faces ([`BLOCK_X1`], [`BLOCK_Y1`], [`BLOCK_Z1`]).
+pub fn cavity_block(radius: f64, half: f64, n: usize) -> BoundarySurface {
+    let n = 2 * (n / 2).max(1);
+    // A point of the cavity, and the point of the cube's surface on the same ray: the same
+    // expression wherever a point is used, and an index of zero puts it exactly in that plane.
+    let on_sphere = |i: usize, j: usize| {
+        let d = [i as f64, j as f64, (n - i - j) as f64];
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        d.map(|x| radius * x / length)
+    };
+    let on_cube = |i: usize, j: usize| {
+        let d = [i, j, n - i - j];
+        let most = d[0].max(d[1]).max(d[2]);
+        d.map(|x| if x == most { half } else { half * x as f64 / most as f64 })
+    };
+    let mut faces = Quads::default();
+    for i in 0..n {
+        for j in 0..n - i {
+            let (a, b, c) = (on_sphere(i, j), on_sphere(i + 1, j), on_sphere(i, j + 1));
+            faces.triangle([a, b, c], [0, 1, 2].map(|k| -(a[k] + b[k] + c[k])), INNER);
+            if i + j + 2 <= n {
+                let d = on_sphere(i + 1, j + 1);
+                faces.triangle([b, d, c], [0, 1, 2].map(|k| -(b[k] + c[k] + d[k])), INNER);
+            }
+        }
+    }
+    // The cuts: the strip between the cavity's arc and the cube's edges in each coordinate
+    // plane, ray by ray.
+    for s in 0..n {
+        faces.add([on_sphere(0, s), on_cube(0, s), on_cube(0, s + 1), on_sphere(0, s + 1)], [-1.0, 0.0, 0.0], AT_X0);
+        faces.add([on_sphere(s, 0), on_cube(s, 0), on_cube(s + 1, 0), on_sphere(s + 1, 0)], [0.0, -1.0, 0.0], AT_Y0);
+        faces.add([on_sphere(s, n - s), on_cube(s, n - s), on_cube(s + 1, n - s - 1), on_sphere(s + 1, n - s - 1)], [0.0, 0.0, -1.0], AT_Z0);
+    }
+    // The outer faces: a fan from the cube's far corner over the rays' ends on the two edges
+    // each shares with a cut.
+    let far = [half; 3];
+    for s in 0..n / 2 {
+        // z = half: the rays of the cut x = 0 with j ≤ n − j, and of the cut y = 0 with i ≤ n − i.
+        faces.triangle([far, on_cube(0, s), on_cube(0, s + 1)], [0.0, 0.0, 1.0], BLOCK_Z1);
+        faces.triangle([far, on_cube(s, 0), on_cube(s + 1, 0)], [0.0, 0.0, 1.0], BLOCK_Z1);
+        // y = half: of the cut x = 0 with j ≥ n − j, and of the cut z = 0 with j ≥ i.
+        faces.triangle([far, on_cube(0, n / 2 + s), on_cube(0, n / 2 + s + 1)], [0.0, 1.0, 0.0], BLOCK_Y1);
+        faces.triangle([far, on_cube(s, n - s), on_cube(s + 1, n - s - 1)], [0.0, 1.0, 0.0], BLOCK_Y1);
+        // x = half: of the cut y = 0 with i ≥ n − i, and of the cut z = 0 with i ≥ j.
+        faces.triangle([far, on_cube(n / 2 + s, 0), on_cube(n / 2 + s + 1, 0)], [1.0, 0.0, 0.0], BLOCK_X1);
+        faces.triangle([far, on_cube(n / 2 + s, n / 2 - s), on_cube(n / 2 + s + 1, n / 2 - s - 1)], [1.0, 0.0, 0.0], BLOCK_X1);
+    }
+    faces.surface()
+}
+
 /// The inclined face of [`corner`]; its faces in the planes x = 0, y = 0 and z = 0 are
 /// [`X_LO`], [`Y_LO`] and [`Z_LO`].
 pub const INCLINED: u32 = 6;
