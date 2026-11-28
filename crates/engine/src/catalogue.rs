@@ -610,7 +610,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Cavity",
         Steps,
         "Procedures",
-        "The resonant modes of an electromagnetic cavity inside its conductors, with their quality factors",
+        "The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity",
         "model.step.create",
         r#"{"procedure": {"type": "cavity"}}"#,
     ),

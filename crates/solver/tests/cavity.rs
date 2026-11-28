@@ -555,6 +555,21 @@ fn the_walls_losses_add() {
 }
 
 #[test]
+fn a_face_two_conductors_hold_loses_once() {
+    // The same metal twice on every wall: the losses of one, not of two.
+    let mut g = conducting(cavity([2, 1, 2], SIDES, 1, 1, vacuum, every_wall), COPPER, 1.0);
+    let once = quality(&g);
+    let twice = BoundaryCondition::Conductor { target: Target::Set("walls".into()), conductivity: COPPER, permeability: 1.0 };
+    g.bc("again", twice);
+    assert_eq!(quality(&g), once);
+    // Another metal on the same faces is refused, not one of the two taken in silence.
+    let mut g = conducting(cavity([2, 1, 2], SIDES, 1, 1, vacuum, every_wall), COPPER, 1.0);
+    g.bc("brass", BoundaryCondition::Conductor { target: Target::Set("walls".into()), conductivity: COPPER / 2.0, permeability: 1.0 });
+    let refused = solve_cavity(&g.model, None, &Limits::default()).map(|_| ()).unwrap_err().to_string();
+    assert!(refused.contains("different metals"), "{refused}");
+}
+
+#[test]
 fn a_filled_cavitys_quality_factor_scales_with_its_medium() {
     let q = |eps, mu| quality(&conducting(cavity([2, 1, 2], SIDES, 2, 1, |_| (eps, mu), every_wall), COPPER, 1.0));
     let (empty, filled) = (q(1.0, 1.0), q(2.0, 3.0));
