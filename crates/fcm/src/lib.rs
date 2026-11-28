@@ -26,6 +26,13 @@
 //!    nodes*, Comput. Mech. 55(3):499–517, 2015). Every cell that is not divided is integrated
 //!    like a cell of the grid, in its own shape functions; the functions of the cells above it
 //!    are combinations of those.
+//!    The cells the solution is least resolved in can be divided as well, in rounds of solving
+//!    and dividing ([`Options::adapt`], off by default): the indicator is the strain energy of
+//!    what the functions of the highest degree alone carry in a cell (B. Szabó, I. Babuška,
+//!    *Finite Element Analysis*, Wiley 1991), the cells that carry a fixed share of its sum are
+//!    divided (W. Dörfler, *A convergent adaptive algorithm for Poisson's equation*, SIAM J.
+//!    Numer. Anal. 33(3):1106–1124, 1996), and the rounds end when one no longer moves the
+//!    solution ([`Options::settle`]).
 //! 3. **Basis** ([`legendre`]): the tensor product of integrated Legendre polynomials of degree
 //!    p on every cell, or its trunk space ([`Options::basis`]). Modes on a shared vertex, edge
 //!    or face of the cells of a level are one unknown.
@@ -57,6 +64,15 @@
 //! 7. **Solution**: assembled into [`fieldcraft_solver`]'s sparse matrix, ordered by its nested
 //!    dissection of the cells and factored by its Cholesky. Displacement and stress are
 //!    evaluated anywhere in the part from the cell's polynomial.
+//! 8. **Rounds that follow the solution** ([`Options::adapt`], off by default): the cells the
+//!    solution is least resolved in are divided as well, in rounds of solving and dividing. The
+//!    indicator is the strain energy of what the functions of the highest degree alone carry in
+//!    a cell (B. Szabó, I. Babuška, *Finite Element Analysis*, Wiley 1991), or the cell's whole
+//!    strain energy where that is less, and at degree 1. The cells that carry a fixed share of
+//!    its sum are divided (W. Dörfler, *A convergent adaptive algorithm for Poisson's
+//!    equation*, SIAM J. Numer. Anal. 33(3):1106–1124, 1996). The rounds end when those asked
+//!    for are done, when one moves the solution by no more than [`Options::settle`], when no
+//!    cell is left to divide, or when one would be too large or could not be solved.
 //!
 //! This is a first version: one body, linear elastic, isotropic, static. Thin sheet is costly:
 //! every cell carries the full degree through the thickness, where a plate needs two, and
@@ -65,9 +81,10 @@
 //! stress of a cell that holds very little material, and by the grid: on cells as large as a
 //! hole's radius the stress at the hole still moves by ± 3 % with the position of the grid at
 //! degree 5 (`tests/hole.rs`), unless the cells are refined there ([`Options::refine`]). That
-//! refinement follows the curvature of the surface and does not look at the solution, so a
-//! stress that peaks at a sharp re-entrant edge or where a support ends is not refined
-//! towards, and it divides a cell along all three axes, also where a plate or an extrusion
+//! refinement follows the curvature of the surface and does not look at the solution: a stress
+//! that peaks at a sharp re-entrant edge or where a support ends is refined towards only by
+//! the rounds that follow the solution ([`Options::adapt`]), which follow its energy and not
+//! its peaks. Either divides a cell along all three axes, also where a plate or an extrusion
 //! would need it along two. The stress is the derivative of the cell's polynomial and
 //! is least accurate on the boundary of the part, most of all where a supported face ends. In a
 //! cell that holds little material that polynomial is fitted to very little, and its stress is

@@ -22,7 +22,7 @@
 mod common;
 
 use common::{AT_Z0, AT_Z1, OUTER_A, OUTER_B, ring, slide};
-use fieldcraft_fcm::{Load, Material, Options, solve};
+use fieldcraft_fcm::{Basis, Load, Material, Options, solve};
 use fieldcraft_solver::Limits;
 
 /// A whole plate of half width 8 with a hole of radius 1 (no support near the hole) on grids
@@ -107,19 +107,25 @@ fn where_the_refined_grid_sits() {
     let material = Material { young: 1000.0, poisson: 0.3, density: 0.0 };
     let mut spreads = Vec::new();
     let cases = [
-        (1.0, 3, 0),
-        (1.0, 3, 1),
-        (1.0, 3, 2),
-        (0.5, 3, 0),
-        (0.25, 3, 0),
-        (1.0, 4, 0),
-        (1.0, 4, 1),
-        (1.0, 4, 2),
-        (0.5, 4, 0),
-        (2.0, 4, 2),
-        (2.0, 3, 3),
+        (1.0, 3, 0, 0, Basis::Tensor),
+        (1.0, 3, 1, 0, Basis::Tensor),
+        (1.0, 3, 2, 0, Basis::Tensor),
+        (0.5, 3, 0, 0, Basis::Tensor),
+        (0.25, 3, 0, 0, Basis::Tensor),
+        (1.0, 4, 0, 0, Basis::Tensor),
+        (1.0, 4, 1, 0, Basis::Tensor),
+        (1.0, 4, 2, 0, Basis::Tensor),
+        (0.5, 4, 0, 0, Basis::Tensor),
+        (2.0, 4, 2, 0, Basis::Tensor),
+        (2.0, 3, 3, 0, Basis::Tensor),
+        // Rounds that follow the solution in place of the levels at the hole.
+        (1.0, 3, 0, 2, Basis::Tensor),
+        (1.0, 3, 0, 3, Basis::Tensor),
+        // The trunk space on the cells divided at the hole.
+        (1.0, 3, 2, 0, Basis::Trunk),
+        (1.0, 4, 2, 0, Basis::Trunk),
     ];
-    for (cell, degree, refine) in cases {
+    for (cell, degree, refine, adapt, basis) in cases {
         // One cell of the grid thick, whatever the cells at the hole.
         let surface = ring(
             N,
@@ -154,9 +160,9 @@ fn where_the_refined_grid_sits() {
             .sum();
         let (mut lowest, mut highest) = (f64::INFINITY, 0.0f64);
         let (mut fewest, mut most, mut seconds) = (usize::MAX, 0usize, 0.0f64);
-        let mut levels = [0usize; 4];
+        let mut levels = [0usize; 5];
         for offset in [[0.0, 0.0, 0.0], [0.0, 0.21, 0.0], [0.37, 0.21, 0.0], [0.37, 0.9, 0.0], [0.9, 0.1, 0.0], [0.9, 0.5, 0.0]] {
-            let options = Options { degree, offset, refine, ..Options::new(cell) };
+            let options = Options { degree, offset, refine, adapt, basis, ..Options::new(cell) };
             let started = std::time::Instant::now();
             let s = solve(&surface, &material, &supports, &loads, &options, &Limits::default()).unwrap();
             seconds += started.elapsed().as_secs_f64() / 6.0;
@@ -173,18 +179,39 @@ fn where_the_refined_grid_sits() {
             }
             for y in [1.0, -1.0] {
                 let stress = s.stress([0.0, y, 0.5 * cell]).unwrap()[0];
+                // The spread below means nothing for a stress that is not the tension it is.
+                assert!(
+                    stress.is_finite() && stress > 0.0,
+                    "cell {cell}, degree {degree} ({basis:?}), {refine} levels, {adapt} rounds, grid at {offset:?}: σ_xx {stress} at the hole"
+                );
                 (lowest, highest) = (lowest.min(stress), highest.max(stress));
             }
         }
         let spread = (highest - lowest) / (highest + lowest);
         println!(
-            "cell {cell}, degree {degree}, {refine} levels: σ_xx at the hole from {lowest:.3} to {highest:.3} over six grid positions (± {:.1} %); {fewest} to {most} unknowns, at most {levels:?} cells by level, {seconds:.1} s a solve",
+            "cell {cell}, degree {degree} ({basis:?}), {refine} levels, {adapt} rounds: σ_xx at the hole from {lowest:.3} to {highest:.3} over six grid positions (± {:.1} %); {fewest} to {most} unknowns, at most {levels:?} cells by level, {seconds:.1} s a solve",
             100.0 * spread
         );
         spreads.push((spread, most));
     }
-    // Divided twice at the hole, cells of the radius are as good as a uniform grid of four cells
-    // a radius at degree 3 and of two at degree 4, with fewer unknowns.
-    assert!(spreads[2].0 < 0.03 && spreads[2].1 < spreads[4].1 / 4, "{spreads:?}");
-    assert!(spreads[7].0 < 0.02 && spreads[7].1 < spreads[8].1, "{spreads:?}");
+    // Divided at the hole as far as the degree asks (twice at degree 3; at degree 4 once, also
+    // when two levels are allowed), cells of the radius are within the tolerance of the oracle's
+    // plate (2 %, `tests/oracle/kirsch-plate`), and so is the uniform grid of the same finest
+    // cells: four cells a radius at degree 3, two at degree 4. Measured: ± 0.7 % against
+    // ± 0.8 % at degree 3, with a sixth of the unknowns (a quarter is asserted, a loose bound on
+    // that), and ± 0.6 % against ± 0.7 % at degree 4, with a third of them (fewer is asserted).
+    assert!(spreads[2].0 < 0.02 && spreads[4].0 < 0.02 && spreads[2].1 < spreads[4].1 / 4, "{spreads:?}");
+    assert!(spreads[7].0 < 0.02 && spreads[8].0 < 0.02 && spreads[7].1 < spreads[8].1, "{spreads:?}");
+    // Rounds that follow the solution ([`Options::adapt`]) follow the strain energy, of which a
+    // stress peak holds little. Measured: two of them leave the stress at the hole within
+    // ± 8.4 % and three within ± 4.2 %, where two levels at the hole leave it within ± 0.7 %.
+    // Asserted: the third round narrows the spread.
+    assert!(spreads[12].0 < spreads[11].0, "{spreads:?}");
+    // On cells divided at the hole as far as its degree asks (four cells a radius at degrees 3
+    // and 4), the trunk space is within the tolerance of the oracle's plate with fewer unknowns
+    // than the tensor product of degree 3 on the same cells. Measured: ± 1.1 % at degree 3 and
+    // ± 0.5 % at degree 4, where the tensor product of degree 3 has ± 0.7 %, with 0.30 and
+    // 0.54 of its unknowns. Asserted: fewer.
+    assert!(spreads[13].0 < 0.02 && spreads[13].1 < spreads[2].1, "{spreads:?}");
+    assert!(spreads[14].0 < 0.02 && spreads[14].1 < spreads[2].1, "{spreads:?}");
 }
