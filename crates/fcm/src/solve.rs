@@ -2,7 +2,9 @@
 //! loads to the displacement and stress anywhere in the part.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use fieldcraft_fem::{DofLayout, DofSet};
 use fieldcraft_mesh::surface::BoundarySurface;
@@ -20,7 +22,7 @@ use crate::islands::{self, CutLeaf, Held};
 use crate::legendre::MAX_DEGREE;
 use crate::moments::Scratch;
 use crate::refine::{Node, Tree};
-use crate::space::{Kind, NONE, Space, local_modes};
+use crate::space::{Kind, NONE, Space, highest, local_modes};
 use crate::{Error, Result};
 
 /// Cells of the grid, at most (most of them outside the part). The cells made by dividing for
@@ -47,12 +49,14 @@ const BLOCK_BYTES: usize = 1 << 30;
 const MOST_BLOCK: usize = 256;
 /// Cells classified per parallel task.
 const GRAIN: usize = 4096;
-/// Cells that dividing the ends of gaps may always add ([`Options::gaps`]); beyond these, as
-/// many as the cells that hold material. A gap that closes to nothing (two faces that touch
-/// along a line, a sphere on a plate) has no width to stop at, and a part of many slits has
-/// many roots: the ends of gaps are then resolved as far as this pays for, and
-/// [`Stats::holding`] says what is left.
-const GAP_CELLS: usize = 512;
+/// Cells that dividing the ends of gaps may add ([`Options::gaps`]): as many as the cells that
+/// hold material and are not divided, or this many where those are fewer. A gap that closes to
+/// nothing (two faces that touch along a line, a sphere on a plate) has no width to stop at,
+/// and a part of many slits has many roots: the ends of gaps are then resolved as far as this
+/// pays for, and [`Stats::holding`] says what is left. The number is a cap on work and a
+/// choice, derived from nothing: a larger one divides more cells at the ends of gaps of a
+/// small part, a smaller one leaves more of them to [`Stats::holding`].
+const GAP_CELLS: usize = 2048;
 /// A point this close to a grid plane, as a fraction of the cell size, may be evaluated in the
 /// cell on either side.
 const NEAR: f64 = 1e-6; // unit-factors: relative to the cell size
@@ -239,9 +243,67 @@ pub struct Options {
     /// them the step is solved with a level less, down to none; [`Stats::holding`] counts the
     /// cells that are left holding the sides of a gap together.
     pub gaps: usize,
+    /// Rounds of refinement that follow the solution, 0..=[`MAX_REFINE`]; 0 for none.
+    ///
+    /// [`Options::refine`] divides cells where the surface is curved, whether or not anything
+    /// happens there: every bend of a sheet metal part and every hole, when one bend carries
+    /// the load. A round of this divides the cells the *solution* is least resolved in, and
+    /// solves again. How well a cell resolves the solution is read from the solution itself:
+    /// the strain energy of the part of it that only the functions of the highest degree carry
+    /// in that cell, those the degree below lacks in the same basis (the hierarchic indicator of the p-version: B. Szabó, I. Babuška, *Finite
+    /// Element Analysis*, Wiley 1991; a field the lower degrees represent has none), or the
+    /// cell's whole strain energy where that is less: both bound what the lower degrees leave
+    /// of the solution in the cell, by dropping the highest functions or all of them. The
+    /// second, which is added here to the indicator of the book, keeps a cell that holds a
+    /// sliver of material, where the highest functions and the
+    /// lower ones carry large parts that cancel, from taking a round's share alone and ending
+    /// the rounds as settled when dividing it changes nothing. At degree 1 there is no degree
+    /// below the highest, and the indicator is the cell's whole strain energy. The indicator
+    /// chooses cells to divide; the degree stays the same in all of them. The cells that carry
+    /// [`Options::share`] of the sum, largest first, are divided (W. Dörfler, *A convergent
+    /// adaptive algorithm for Poisson's equation*, SIAM J. Numer. Anal. 33(3):1106–1124, 1996),
+    /// each round at most one level deeper than the last, so a stress that is singular (a sharp
+    /// re-entrant edge, the end of a support) takes a round's share and no more. A cell of
+    /// level [`MAX_REFINE`] is not divided again and takes no part in the sum. A round whose
+    /// system would be too large, or could not be solved, is left out, and the solution before
+    /// it is the result ([`Stats::left_out`]). The rounds also end when no cell is left to
+    /// divide, and when one has settled ([`Options::settle`]). [`Stats::rounds`] counts the
+    /// rounds that were solved, and [`Stats::settled`] is how much the last one still changed
+    /// the strain energy.
+    ///
+    /// The indicator ranks the cells of one solution; it is not a measure of the error. Summed
+    /// over the part it is no fraction of the strain energy: in a cell that holds a thin slab
+    /// of material the functions of the highest degree and the lower ones carry large parts
+    /// that cancel. And it follows the energy, not a stress peak: what resolves the stress at a
+    /// hole or a fillet is dividing the cells there ([`Options::refine`]). The two work
+    /// together: `refine` for what the surface shows, the rounds for what only the solution
+    /// does.
+    pub adapt: usize,
+    /// The rounds of [`Options::adapt`] end once one has moved the solution by no more than
+    /// this, in the energy norm and relative to the solution: √|ΔU / U| with the strain
+    /// energies of the two solutions ([`Solution::change_from`]). At 0 only a round that leaves
+    /// the strain energy as it was ends them for this; the rounds then run until all asked for
+    /// are done, no cell is left to divide or one is left out ([`Options::adapt`]).
+    /// What a round moves the solution by is not what is left of the error: a round that
+    /// divides few cells moves it little, and the next may move it more (`tests/lame.rs`).
+    pub settle: f64,
+    /// The share of the indicator's sum whose cells a round of [`Options::adapt`] divides, in
+    /// (0, 1) ([`Options::SHARE`]).
+    pub share: f64,
 }
 
 impl Options {
+    /// The share of the indicator's sum whose cells a round of [`Options::adapt`] divides
+    /// ([`Options::share`]): the bulk parameter θ of W. Dörfler, *A convergent adaptive
+    /// algorithm for Poisson's equation*, SIAM J. Numer. Anal. 33(3):1106–1124, 1996. A small
+    /// share divides few cells a round and needs many rounds, each a whole solve; a large one
+    /// divides cells that did not need it. One half is the largest share for which optimal rates
+    /// are reported as observed: "each adaptivity parameter 0 < θ ≤ 0.5 yields optimal
+    /// convergence rates in the asymptotic regime" (C. Carstensen, M. Feischl, M. Page,
+    /// D. Praetorius, *Axioms of adaptivity*, Comput. Math. Appl. 67(6):1195–1253, 2014, as
+    /// quoted by L. Diening, C. Kreuzer, *On the threshold condition for Dörfler marking*,
+    /// arXiv:2003.10940, 2020). The value is taken from there and from no result of this solver.
+    pub const SHARE: f64 = 0.5;
     /// A cell that holds the root of a gap is divided while it is more than this many widths
     /// of the gap across ([`Options::gaps`]): a gap at least half as wide as a cell is taken as
     /// resolved by the cell, at every level, which is also how far apart the sides of a gap are
@@ -301,6 +363,9 @@ impl Options {
             turn: None,
             separate: true,
             gaps: 0,
+            adapt: 0,
+            settle: 0.0,
+            share: Options::SHARE,
         }
     }
 
@@ -323,11 +388,17 @@ impl Options {
     }
 
     fn check(&self) -> Result<()> {
+        if !(self.share > 0.0 && self.share < 1.0) {
+            return Err(Error::Invalid(format!("a share of {} of the indicator is not in (0, 1)", self.share)));
+        }
         if self.turn.is_some_and(|turn| !(turn > 0.0 && turn.is_finite())) {
             return Err(Error::Invalid(format!("a turning of {:?} radians a cell is no limit", self.turn)));
         }
-        if self.refine > MAX_REFINE || self.gaps > MAX_REFINE {
-            return Err(Error::Invalid(format!("{} levels of refinement are above {MAX_REFINE}", self.refine.max(self.gaps))));
+        if self.refine > MAX_REFINE || self.gaps > MAX_REFINE || self.adapt > MAX_REFINE {
+            return Err(Error::Invalid(format!("{} levels of refinement are above {MAX_REFINE}", self.refine.max(self.gaps).max(self.adapt))));
+        }
+        if !(self.settle >= 0.0 && self.settle.is_finite()) {
+            return Err(Error::Invalid(format!("the change that ends the rounds of refinement, {}, is not a number from 0 on", self.settle)));
         }
         if !(1..=MAX_DEGREE).contains(&self.degree) {
             return Err(Error::Invalid(format!("degree {} is not in 1..={MAX_DEGREE}", self.degree)));
@@ -372,6 +443,8 @@ pub struct Stats {
     pub depth_limited_cells: usize,
     /// Quadrature points of the cut cells.
     pub quadrature_points: usize,
+    /// Entries of the stiffness, as the factorization counts them.
+    pub stiffness_entries: usize,
     /// Entries of the Cholesky factor.
     pub factor_entries: usize,
     /// The volume of the part as the cells hold it.
@@ -420,6 +493,14 @@ pub struct Stats {
     /// Whether the pieces were joined after all: told apart, the system was singular (a piece
     /// that nothing holds), and the step was solved as with [`Options::separate`] off.
     pub joined: bool,
+    /// The rounds of refinement that followed the solution ([`Options::adapt`]).
+    pub rounds: usize,
+    /// The change of the strain energy in the last of those rounds, (U − U_before) / U: how
+    /// far the solution still moved. 0 without a round.
+    pub settled: f64,
+    /// Whether a round of [`Options::adapt`] was left out: with its cells the system would have
+    /// been too large, or could not be solved.
+    pub left_out: bool,
 }
 
 /// How far two solutions of the same step are apart ([`Solution::change_from`]): an indicator
@@ -454,6 +535,10 @@ pub struct Solution {
     /// Three displacement coefficients per mode.
     u: Vec<f64>,
     pub stats: Stats,
+    /// For each element, the indicator of [`Options::adapt`]: the strain energy of what only
+    /// the functions of the highest degree carry in its cell, or the cell's whole strain energy
+    /// where that is less, and at degree 1.
+    surplus: Vec<f64>,
     /// The strain energy of the part, ½ ∫ σ : ε dV.
     pub strain_energy: f64,
     /// The reaction of every supported face, by face tag.
@@ -461,6 +546,35 @@ pub struct Solution {
 }
 
 impl Solution {
+    /// The cells to divide next ([`Options::adapt`]): the leaves whose elements carry the share
+    /// `share` of the indicator's sum, largest first, each by its level and its place, with
+    /// the cells above it (a cell is divided only when the cells above it are).
+    fn least_resolved(&self, share: f64) -> BTreeSet<(u8, [u32; 3])> {
+        let mut order: Vec<usize> = (0..self.surplus.len()).collect();
+        // Largest first, the lower element first among equals.
+        order.sort_by(|a, b| self.surplus[*b].total_cmp(&self.surplus[*a]).then(a.cmp(b)));
+        // A cell that cannot be divided again takes no part: the share is of what the others
+        // carry.
+        let cell_of = |element: usize| {
+            self.space.elements.get(element).and_then(|node| self.tree.nodes.get(*node as usize)).filter(|cell| usize::from(cell.level) < MAX_REFINE)
+        };
+        let total: f64 = self.surplus.iter().enumerate().filter(|(element, s)| s.is_finite() && cell_of(*element).is_some()).map(|(_, s)| *s).sum();
+        let mut marked = BTreeSet::new();
+        let mut sum = 0.0;
+        for element in order {
+            let Some(surplus) = self.surplus.get(element).copied().filter(|s| s.is_finite() && *s > 0.0) else { continue };
+            let Some(cell) = cell_of(element) else { continue };
+            if !(sum < share * total) {
+                break;
+            }
+            sum += surplus;
+            for up in 0..=cell.level {
+                marked.insert((cell.level - up, cell.ijk.map(|i| i >> up)));
+            }
+        }
+        marked
+    }
+
     /// The leaf under `node` that holds the point `x` and holds material: its element, the
     /// point's natural coordinates in it and its size. A point within [`NEAR`] of a child's
     /// size of the plane between two children may be in either: the plane is the one the
@@ -526,7 +640,9 @@ impl Solution {
     }
 
     /// The fraction of its volume that the cell that holds a point of the part holds in material
-    /// (with refinement, the cell that is not divided): 1 for a cell wholly inside the part.
+    /// (with refinement, the cell that is not divided): 1 for a cell wholly inside the part. In
+    /// a cell that holds several pieces of material it is the fraction that the piece the point
+    /// is in holds, which has a polynomial of its own.
     /// The polynomial of a cell that holds little is fitted to little, and its stress is the
     /// least accurate of the solution ([`Solution::stress`]): a caller that reports a peak can
     /// say how full the cell it was read in is.
@@ -766,11 +882,137 @@ pub fn solve(
     options: &Options,
     limits: &Limits,
 ) -> Result<Solution> {
-    solve_marked(surface, material, supports, loads, options, limits, None)
+    solve_rounds(surface, material, supports, loads, options, limits, false)
 }
 
-/// [`solve`], dividing the cells `marker` names (up to [`Options::refine`] levels) when there is
-/// one.
+/// [`solve`]. A round takes the integrals of the cut cells it leaves as they are from the round
+/// before: integrating a cut cell is the most work a cell takes, and a round leaves most cells
+/// as they were. With `again` every round integrates them again, which must give the same bits
+/// (the unit tests compare the two).
+fn solve_rounds(
+    surface: &BoundarySurface,
+    material: &Material,
+    supports: &[Support],
+    loads: &[Load],
+    options: &Options,
+    limits: &Limits,
+    again: bool,
+) -> Result<Solution> {
+    let mut next = Round { again, ..Round::default() };
+    let (mut solution, used) = solve_marked(surface, material, supports, loads, options, limits, None, &next)?;
+    // The rounds that follow the solution ([`Options::adapt`]): each divides the cells the last
+    // solution is least resolved in and solves again, as the first solve was solved in the end
+    // (with the levels where gaps end that fitted, with the pieces joined if they had to be).
+    for round in 0..options.adapt.min(MAX_REFINE) {
+        let before = next.asked.len();
+        next.asked.extend(solution.least_resolved(options.share));
+        if next.asked.len() == before {
+            break;
+        }
+        next.before = Some((solution.stats.stiffness_entries, solution.stats.factor_entries));
+        match solve_raising(surface, material, supports, loads, &used, limits, None, &next) {
+            Ok(mut finer) => {
+                finer.stats.rounds = round + 1;
+                finer.stats.joined = solution.stats.joined;
+                finer.stats.settled =
+                    if finer.strain_energy != 0.0 { (finer.strain_energy - solution.strain_energy) / finer.strain_energy } else { 0.0 };
+                let settled = finer.stats.settled.abs().sqrt() <= options.settle;
+                solution = finer;
+                if settled {
+                    break;
+                }
+            }
+            // Too large with this round's cells, or not to be solved with them: the solution
+            // before it stands.
+            Err(Error::Limit(_) | Error::Singular(_)) => {
+                solution.stats.left_out = true;
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(solution)
+}
+
+/// The modes of the highest degree among `modes`, those of degree `p` in the tensor product or
+/// the trunk space: the ones that degree p − 1 of the same basis lacks ([`highest`]). At degree
+/// 1 there is no degree below the highest: every mode counts there, and the indicator of a
+/// round is the cell's strain energy.
+fn top_modes(modes: &[[u8; 3]], p: usize, trunk: bool) -> Vec<bool> {
+    modes.iter().map(|mode| p == 1 || highest(*mode, p, trunk)).collect()
+}
+
+/// The strain energy ½ uᵀ K u of an element with the stiffness `k` and the unknowns `local`,
+/// and of what the functions of its modes marked in `top` alone carry ([`Options::adapt`]), or
+/// the whole energy where that is less: both bound what the lower degrees leave of the solution
+/// in the cell (dropping the highest, or dropping all), and in a sliver of material the highest
+/// and the lower ones carry large parts that cancel.
+fn element_energies(k: &[f64], local: &[f64], top: &[bool]) -> (f64, f64) {
+    let n = local.len().max(1);
+    let mut energy = 0.0;
+    for (row, x) in k.chunks_exact(n).zip(local) {
+        energy += x * row.iter().zip(local).map(|(a, b)| a * b).sum::<f64>();
+    }
+    let in_top = |unknown: usize| top.get(unknown / 3).copied().unwrap_or(false);
+    let mut surplus = 0.0;
+    for (r, (row, x)) in k.chunks_exact(n).zip(local).enumerate() {
+        if in_top(r) {
+            surplus += x * row.iter().zip(local).enumerate().filter(|(c, _)| in_top(*c)).map(|(_, (a, b))| a * b).sum::<f64>();
+        }
+    }
+    (0.5 * energy, 0.5 * surplus.min(energy.max(0.0)))
+}
+
+/// What a solve of [`solve`] takes from the solves before it ([`Options::adapt`]).
+#[derive(Default)]
+struct Round {
+    /// The cells to divide besides those the surface's curvature names, by level and place.
+    asked: BTreeSet<(u8, [u32; 3])>,
+    /// The entries of the stiffness and of its factor in the solve before, when there was one.
+    before: Option<(usize, usize)>,
+    /// The cut cells of the solve before that were not divided, by level and place, each with
+    /// its integrals; and what those depend on besides the cell: the level the surface was
+    /// moved onto the planes of, and whether the pieces of material were told apart
+    /// ([`Options::separate`]). A solve that differs in either integrates its cells itself.
+    cuts: RefCell<((usize, bool), BTreeMap<(u8, [u32; 3]), Arc<CutLeaf>>)>,
+    /// Whether the cut cells are integrated again whatever the solve before left
+    /// ([`solve_rounds`]).
+    again: bool,
+}
+
+/// One solve of [`solve`] with exactly these options: dividing the cells `marker` names (up to
+/// [`Options::refine`] levels) when there is one, and the cells `round` asks for besides. The
+/// fictitious stiffness is as small as the factorization allows ([`Options::fictitious`]): the
+/// fraction asked for, then a hundred times more at a time, and no less than the default, up to
+/// the one that keeps the margin for this material.
+#[allow(clippy::too_many_arguments)]
+fn solve_raising(
+    surface: &BoundarySurface,
+    material: &Material,
+    supports: &[Support],
+    loads: &[Load],
+    options: &Options,
+    limits: &Limits,
+    marker: Option<Marker>,
+    round: &Round,
+) -> Result<Solution> {
+    let lame = material.lame()?;
+    options.check()?;
+    let most = margin_fraction(&lame).min(1.0);
+    let mut fictitious = options.fictitious;
+    // Each step multiplies the fraction and the default is at most four steps from the largest,
+    // so the loop ends after at most six solves.
+    loop {
+        match solve_at(surface, material, &lame, supports, loads, options, limits, fictitious, marker, round) {
+            Err(Error::Singular(_)) if fictitious < most => fictitious = (fictitious * FICTITIOUS_STEP).max(Options::FICTITIOUS).min(most),
+            result => return result,
+        }
+    }
+}
+
+/// The first solve of [`solve`], with what it falls back on when the step cannot be solved as
+/// asked, and the options it was solved with in the end.
+#[allow(clippy::too_many_arguments)]
 fn solve_marked(
     surface: &BoundarySurface,
     material: &Material,
@@ -779,24 +1021,9 @@ fn solve_marked(
     options: &Options,
     limits: &Limits,
     marker: Option<Marker>,
-) -> Result<Solution> {
-    let lame = material.lame()?;
-    options.check()?;
-    // The fictitious stiffness is as small as the factorization allows ([`Options::fictitious`]):
-    // the fraction asked for, then a hundred times more at a time, and no less than the default,
-    // up to the one that keeps the margin for this material. Each step multiplies the fraction
-    // and the default is at most four steps from the largest, so the loop ends after at most
-    // six solves.
-    let most = margin_fraction(&lame).min(1.0);
-    let attempt = |options: &Options| {
-        let mut fictitious = options.fictitious;
-        loop {
-            match solve_at(surface, material, &lame, supports, loads, options, limits, fictitious, marker) {
-                Err(Error::Singular(_)) if fictitious < most => fictitious = (fictitious * FICTITIOUS_STEP).max(Options::FICTITIOUS).min(most),
-                result => return result,
-            }
-        }
-    };
+    round: &Round,
+) -> Result<(Solution, Options)> {
+    let attempt = |options: &Options| solve_raising(surface, material, supports, loads, options, limits, marker, round);
     // The cells divided where gaps end may make the system too large ([`Options::gaps`]): then
     // with a level less of them, down to none.
     let mut fewer = *options;
@@ -809,15 +1036,18 @@ fn solve_marked(
     match first {
         // Told apart, a piece of material may be held by nothing ([`Options::separate`]): the
         // step with the pieces joined, when that one can be solved.
-        Err(Error::Singular(message)) if options.separate => match attempt(&Options { separate: false, ..*options }) {
-            Ok(mut solution) => {
-                solution.stats.joined = true;
-                Ok(solution)
+        Err(Error::Singular(message)) if options.separate => {
+            let joined = Options { separate: false, ..*options };
+            match attempt(&joined) {
+                Ok(mut solution) => {
+                    solution.stats.joined = true;
+                    Ok((solution, joined))
+                }
+                Err(Error::Singular(_)) => Err(Error::Singular(message)),
+                Err(other) => Err(other),
             }
-            Err(Error::Singular(_)) => Err(Error::Singular(message)),
-            Err(other) => Err(other),
-        },
-        result => result,
+        }
+        result => result.map(|solution| (solution, fewer)),
     }
 }
 
@@ -827,9 +1057,12 @@ const FICTITIOUS_STEP: f64 = 100.0;
 
 /// Divide the cells of `tree` that are too coarse, level by level up to `levels`
 /// ([`Options::refine`]): the cut cells across which the surface turns by more than `turn` and
-/// the cells around them, or the cells `marker` names. `touching` and `pieces` hold the surface
-/// in every cell of the tree ([`grid::Sorted`]) and get those of the new cells, which are sorted
-/// by the exact decisions the cells of the grid are sorted by ([`grid::sort_into_box`]).
+/// the cells around them, or the cells `marker` names; and, to any level up to [`MAX_REFINE`],
+/// the cells `asked` for by level and place ([`Options::adapt`]), without the cells around
+/// them. `touching` and
+/// `pieces` hold the surface in every cell of the tree ([`grid::Sorted`]) and get those of the
+/// new cells, which are sorted by the exact decisions the cells of the grid are sorted by
+/// ([`grid::sort_into_box`]).
 #[allow(clippy::too_many_arguments)]
 fn divide_cells(
     grid: &Grid,
@@ -841,12 +1074,14 @@ fn divide_cells(
     levels: usize,
     turn: f64,
     marker: Option<Marker>,
+    asked: &BTreeSet<(u8, [u32; 3])>,
 ) -> Result<()> {
     let curvature = if marker.is_none() { grid::curvatures(surface) } else { Vec::new() };
     let base = tree.nodes.len();
     // The cells of the level being looked at: the ones the level before made.
     let mut first = 0;
-    for level in 0..levels.min(MAX_REFINE) {
+    let deepest_asked = asked.iter().map(|(level, _)| usize::from(*level) + 1).max().unwrap_or(0);
+    for level in 0..levels.max(deepest_asked).min(MAX_REFINE) {
         let end = tree.nodes.len();
         let size = grid.step(level);
         let leaf = |node: usize| tree.nodes.get(node).filter(|cell| cell.is_leaf() && cell.material());
@@ -857,7 +1092,8 @@ fn divide_cells(
                     Some(marker) => marker(level, grid.fine_lo(level, cell.position()), size),
                     None => {
                         let curved = |piece: &Piece| curvature.get(piece.triangle as usize).copied().unwrap_or(0.0);
-                        cell.kind == Kind::Cut
+                        level < levels
+                            && cell.kind == Kind::Cut
                             && size * pieces.get(node).map_or(0.0, |owned| owned.iter().map(curved).fold(0.0, f64::max)) > turn * (1.0 + AT_LIMIT)
                     }
                 }
@@ -867,8 +1103,11 @@ fn divide_cells(
         let divided: Vec<usize> = (first..end)
             .filter(|&node| {
                 let Some(cell) = leaf(node) else { return false };
-                if is_marked(node) || marker.is_some() {
-                    return is_marked(node);
+                if is_marked(node) || asked.contains(&(cell.level, cell.ijk)) {
+                    return true;
+                }
+                if marker.is_some() {
+                    return false;
                 }
                 // The cells across the faces of a marked one are divided with it.
                 let at = cell.ijk.map(i64::from);
@@ -969,11 +1208,13 @@ fn solve_at(
     limits: &Limits,
     fictitious: f64,
     marker: Option<Marker>,
+    round: &Round,
 ) -> Result<Solution> {
+    let asked = &round.asked;
     let lame = *lame;
     let p = options.degree;
-    let shapes =
-        Shapes::new(p, local_modes(p, options.basis == Basis::Trunk)).ok_or_else(|| Error::Internal("the cell's modes lack a vertex mode".into()))?;
+    let trunk = options.basis == Basis::Trunk;
+    let shapes = Shapes::new(p, local_modes(p, trunk)).ok_or_else(|| Error::Internal("the cell's modes lack a vertex mode".into()))?;
     let m = shapes.len();
     let n = 3 * m;
     let block_size = (BLOCK_BYTES / (4 * 8 * n * n)).clamp(1, MOST_BLOCK);
@@ -992,8 +1233,10 @@ fn solve_at(
     }
     let grid = Grid::over(lo, hi, options.cell_size, options.offset, MAX_CELLS)?;
     let mut triangles = Vec::with_capacity(surface.triangles().len());
-    // The finest cells there can be: divided for the surface's curvature, then where gaps end.
-    let finest = (options.refine + if options.separate { options.gaps } else { 0 }).min(MAX_REFINE);
+    // The finest cells there can be: divided for the surface's curvature, then by the rounds
+    // that follow the solution (each a level at most), then where gaps end. The same in every
+    // round, so a cell is the same cell in each.
+    let finest = (options.refine + options.adapt + if options.separate { options.gaps } else { 0 }).min(MAX_REFINE);
     for t in surface.triangles() {
         // On the planes of the finest cells the options allow, where a vertex is within
         // [`grid::SNAP`] of the size of those cells from one: a face of the part that lies on
@@ -1074,8 +1317,8 @@ fn solve_at(
     }
     drop(sorted);
     drop(kinds);
-    if options.refine > 0 {
-        divide_cells(&grid, &mut tree, &on_grid, &solid, &mut touching, &mut pieces, options.refine, options.turn_limit(), marker)?;
+    if options.refine > 0 || !asked.is_empty() {
+        divide_cells(&grid, &mut tree, &on_grid, &solid, &mut touching, &mut pieces, options.refine, options.turn_limit(), marker, asked)?;
     }
 
     // The cut cells: their quadrature, and the separate pieces of material each holds. Where
@@ -1087,7 +1330,11 @@ fn solve_at(
     let third_rule = gauss_legendre(3 * p + 2);
     // The rule of a supported or loaded piece of surface, exact on an inclined one.
     let piece_rule = cell::piece_rule(p);
-    let mut cuts: Vec<Option<CutLeaf>> = Vec::new();
+    let mut cuts: Vec<Option<Arc<CutLeaf>>> = Vec::new();
+    // The cut cells of the solve before, when they were integrated as this one's are: on the
+    // same surface, told apart or not as here.
+    let before = round.cuts.take();
+    let reused = (!round.again && before.0 == (finest, options.separate)).then_some(&before.1);
     let mut links: Vec<[u32; 4]> = Vec::new();
     // What the ends of gaps may cost: as many cells again as hold material, or [`GAP_CELLS`]
     // where that is more.
@@ -1099,11 +1346,14 @@ fn solve_at(
     let rounds = if options.gaps == 0 { 0 } else { (options.gaps + tree.deepest()).min(2 * MAX_REFINE) };
     for round in 0..=rounds {
         cuts.resize(tree.nodes.len(), None);
-        let todo: Vec<usize> = (0..tree.nodes.len())
-            .filter(|node| {
-                tree.nodes.get(*node).is_some_and(|cell| cell.is_leaf() && cell.kind == Kind::Cut) && cuts.get(*node).is_some_and(Option::is_none)
-            })
-            .collect();
+        let mut todo = Vec::new();
+        for (node, cell) in tree.nodes.iter().enumerate() {
+            let Some(slot) = cuts.get_mut(node).filter(|slot| slot.is_none() && cell.is_leaf() && cell.kind == Kind::Cut) else { continue };
+            match reused.and_then(|cells| cells.get(&(cell.level, cell.ijk))) {
+                Some(leaf) => *slot = Some(Arc::clone(leaf)),
+                None => todo.push(node),
+            }
+        }
         let integrated = fieldcraft_parallel::map(todo.len(), |index| -> Result<CutLeaf> {
             let broken = || Error::Internal("a cut cell is missing".into());
             let node = *todo.get(index).ok_or_else(broken)?;
@@ -1128,7 +1378,7 @@ fn solve_at(
         });
         for (node, leaf) in todo.iter().zip(integrated) {
             if let Some(slot) = cuts.get_mut(*node) {
-                *slot = Some(leaf?);
+                *slot = Some(Arc::new(leaf?));
             }
         }
         if !options.separate {
@@ -1141,7 +1391,7 @@ fn solve_at(
                 lo: grid.fine_lo(level, cell.position()),
                 hi: grid.fine_hi(level, cell.position()),
                 pieces: pieces.get(node).map(Vec::as_slice).unwrap_or_default(),
-                of_piece: cuts.get(node).and_then(Option::as_ref).map(|leaf| leaf.of_piece.as_slice()).unwrap_or_default(),
+                of_piece: cuts.get(node).and_then(|slot| slot.as_deref()).map(|leaf| leaf.of_piece.as_slice()).unwrap_or_default(),
             })
         };
         links = islands::links(&tree, &solid, &on_grid, &held)?;
@@ -1149,7 +1399,7 @@ fn solve_at(
         // largest cell is more than [`Options::GAP`] widths across only of a narrower one.
         const _: () = assert!(Options::GAP >= 2.0);
         let sides = islands::sides(&tree, &links, &held, 0.5 * grid.spacing);
-        let islands_of = |node: u32| cuts.get(node as usize).and_then(Option::as_ref).map_or(1, CutLeaf::islands);
+        let islands_of = |node: u32| cuts.get(node as usize).and_then(|slot| slot.as_deref()).map_or(1, CutLeaf::islands);
         let divided = crate::space::holding(&tree, &islands_of, &links, &sides, Options::GAP, &|level| grid.step(level));
         if divided.is_empty() {
             break;
@@ -1171,7 +1421,12 @@ fn solve_at(
         }
     }
     cuts.resize(tree.nodes.len(), None);
-    let cut_of = |node: usize| cuts.get(node).and_then(Option::as_ref);
+    drop(before);
+    // For the solve after this one: the next round, or this one again with more fictitious
+    // stiffness.
+    let kept = (tree.nodes.iter().zip(&cuts)).filter_map(|(cell, leaf)| Some(((cell.level, cell.ijk), Arc::clone(leaf.as_ref()?)))).collect();
+    round.cuts.replace(((finest, options.separate), kept));
+    let cut_of = |node: usize| cuts.get(node).and_then(|slot| slot.as_deref());
     // The pieces of surface an island of a cell owns: all of the cell's where it has one island.
     let pieces_of = |node: usize, island: usize| -> Cow<[Piece]> {
         let all = pieces.get(node).map(Vec::as_slice).unwrap_or_default();
@@ -1215,11 +1470,27 @@ fn solve_at(
     if layout.dofs() != unknowns {
         return Err(Error::Internal("the layout does not hold three unknowns per mode".into()));
     }
-    let mut stiffness = {
+    let (mut stiffness, stiffness_entries) = {
         // Nine entries for each pair of functions that share a cell.
         let lists: Vec<&[usize]> = (0..elements).map(|element| space.functions(element)).collect();
         let graph = NodeGraph::bounded(space.count, &lists, MAX_MATRIX_ENTRIES / 9).map_err(|pairs| too_large(pairs.saturating_mul(9)))?;
-        graph.zero_matrix(&layout)
+        let entries = graph.entries(&layout);
+        // A round of [`Options::adapt`] is refused here, after its cut cells are integrated and
+        // before the cell matrices are formed and the system is factored, when its factor
+        // cannot fit: the larger system of the same part is taken to have no fewer
+        // entries of the factor for each of the stiffness than the solve before it had (the
+        // fill of a nested dissection grows with the system).
+        if let Some((stiffness, factor)) = round.before.filter(|(stiffness, _)| *stiffness > 0 && entries >= *stiffness) {
+            let least = entries as f64 * factor as f64 / stiffness as f64;
+            if least > limits.max_factor_entries as f64 {
+                return Err(Error::Limit(format!(
+                    "the factorization would need {least:.0} entries or more; the limit is {} ({})",
+                    limits.max_factor_entries,
+                    smaller(options.refine)
+                )));
+            }
+        }
+        (graph.zero_matrix(&layout), entries)
     };
     let mut load = vec![0.0; unknowns];
 
@@ -1343,6 +1614,7 @@ fn solve_at(
         exact_cells: 0,
         depth_limited_cells: 0,
         quadrature_points: 0,
+        stiffness_entries,
         factor_entries: 0,
         volume: 0.0,
         surface_volume: surface.volume(),
@@ -1356,6 +1628,9 @@ fn solve_at(
         separated: 3 * separated,
         holding,
         joined: false,
+        rounds: 0,
+        settled: 0.0,
+        left_out: false,
     };
     let mut nitsche = vec![0.0; elements];
     let mut fractions = vec![1.0; elements];
@@ -1429,11 +1704,13 @@ fn solve_at(
     // The strain energy of the part: ½ uᵀ K u element by element, in the modes of its cell, with
     // the stiffness of the part alone.
     let mut strain_energy = 0.0;
+    let top = top_modes(&shapes.modes, p, trunk);
+    let mut surplus = Vec::with_capacity(elements);
     for block in fieldcraft_parallel::blocks(elements, block_size) {
         let first = block.start;
         let energies = fieldcraft_parallel::map(block.len(), |i| {
             let element = first + i;
-            let Ok((node, cell, whole)) = cell_of(element) else { return 0.0 };
+            let Ok((node, cell, whole)) = cell_of(element) else { return (0.0, 0.0) };
             let local = space.local(element, &u);
             let own;
             let k = match cut_of(node).and_then(|leaf| leaf.inside.get(space.island(element))) {
@@ -1443,14 +1720,11 @@ fn solve_at(
                 }
                 None => &whole.stiffness,
             };
-            let mut energy = 0.0;
-            for (row, x) in k.chunks_exact(n).zip(&local) {
-                energy += x * row.iter().zip(&local).map(|(a, b)| a * b).sum::<f64>();
-            }
-            0.5 * energy
+            element_energies(k, &local, &top)
         });
-        for energy in energies {
+        for (energy, most) in energies {
             strain_energy += energy;
+            surplus.push(most);
         }
     }
 
@@ -1491,7 +1765,7 @@ fn solve_at(
         }
     }
     drop(cuts);
-    Ok(Solution { grid, shapes, lame, tree, space, split, fractions, u, stats, strain_energy, reactions })
+    Ok(Solution { grid, shapes, lame, tree, space, split, fractions, u, stats, surplus, strain_energy, reactions })
 }
 
 #[cfg(test)]
@@ -1554,7 +1828,7 @@ mod tests {
             Support { face: 4, fixed: [false, false, true], value: [0.0; 3] },
         ];
         let loads = [Load::Traction { face: 1, traction: [STRESS, 0.0, 0.0] }];
-        let solution = solve_marked(&block(SIZE), &STEEL, &supports, &loads, options, &Limits::default(), Some(marker)).unwrap();
+        let solution = solve_marked(&block(SIZE), &STEEL, &supports, &loads, options, &Limits::default(), Some(marker), &Round::default()).unwrap().0;
         let elongation = STRESS * SIZE[0] / STEEL.young;
         let (mut displacement, mut stress) = (0.0f64, 0.0f64);
         for fx in [0.0, 0.07, 0.31, 0.5, 0.88, 1.0] {
@@ -1651,7 +1925,8 @@ mod tests {
         let (size, gravity) = ([0.5, 0.25, 1.0], 9.81);
         let supports = [Support { face: 5, fixed: [true; 3], value: [0.0; 3] }];
         let loads = [Load::Gravity { acceleration: [0.0, 0.0, -gravity] }];
-        let solution = solve_marked(&block(size), &material, &supports, &loads, options, &Limits::default(), Some(marker)).unwrap();
+        let solution =
+            solve_marked(&block(size), &material, &supports, &loads, options, &Limits::default(), Some(marker), &Round::default()).unwrap().0;
         let weight = material.density * gravity;
         let scale = weight * size[2] * size[2] / (2.0 * material.young);
         let (mut displacement, mut stress) = (0.0f64, 0.0f64);
@@ -1732,5 +2007,71 @@ mod tests {
         assert!(solution.displacement([5.0, 0.2, 0.1]).is_none() && solution.displacement([f64::NAN; 3]).is_none());
         let too_deep = Options { refine: MAX_REFINE + 1, ..options };
         assert!(matches!(solve(&block(SIZE), &STEEL, &[], &[], &too_deep, &Limits::default()), Err(Error::Invalid(_))));
+    }
+
+    /// A round that takes the cut cells it leaves as they are from the round before gives the
+    /// bits of one that integrates them again: a block bent by a force across its end, every
+    /// cell cut.
+    #[test]
+    fn a_round_that_keeps_its_cut_cells_gives_the_bits_of_one_that_integrates_them_again() {
+        let supports = [Support { face: 0, fixed: [true; 3], value: [0.0; 3] }];
+        let loads = [Load::Traction { face: 1, traction: [0.0, 0.0, STRESS] }];
+        let options = Options { degree: 2, adapt: 2, offset: [0.31, 0.62, 0.13], ..Options::new(0.25) };
+        let run = |again: bool| {
+            let solution = solve_rounds(&block(SIZE), &STEEL, &supports, &loads, &options, &Limits::default(), again).unwrap();
+            assert!(solution.stats.rounds >= 1, "{:?}", solution.stats);
+            let mut bits = vec![solution.strain_energy.to_bits(), solution.stats.unknowns as u64];
+            for x in [[0.1, 0.2, 0.1], [0.7, 0.4, 0.2], [0.0, 0.0, 0.0]] {
+                bits.extend(solution.displacement(x).unwrap().map(f64::to_bits));
+                bits.extend(solution.stress(x).unwrap().map(f64::to_bits));
+            }
+            bits
+        };
+        assert_eq!(run(false), run(true));
+    }
+
+    /// A round's indicator counts every function that the degree below lacks. In the trunk
+    /// space of degree 4 that is also the mode (2, 2, 0), which has no index of that degree: a
+    /// cell whose solution is that mode alone has all its strain energy in the indicator, as
+    /// one of the mode (4, 0, 0) has, and one of the mode (2, 0, 0), which degree 3 has, none.
+    #[test]
+    fn the_indicator_counts_the_trunk_modes_the_degree_below_lacks() {
+        let p = 4;
+        let shapes = Shapes::new(p, local_modes(p, true)).unwrap();
+        let lame = Lame { lambda: 1.2, mu: 0.8 };
+        let k = cell::stiffness(&shapes, 0.5, &cell::integrate(&shapes, &cell::whole(p)).inside, &lame, &mut Scratch::default());
+        let top = top_modes(&shapes.modes, p, true);
+        let at = |mode: [u8; 3]| 3 * shapes.modes.iter().position(|other| *other == mode).unwrap();
+        let of = |mode: [u8; 3]| {
+            let mut local = vec![0.0; 3 * shapes.len()];
+            local[at(mode)] = 1.0;
+            element_energies(&k, &local, &top)
+        };
+        for mode in [[2, 2, 0], [0, 2, 2], [2, 2, 1], [4, 0, 0]] {
+            let (energy, indicator) = of(mode);
+            assert!(energy > 0.0 && indicator == energy, "{mode:?}: {indicator} of {energy}");
+        }
+        for mode in [[2, 0, 0], [3, 1, 0], [1, 1, 1]] {
+            let (energy, indicator) = of(mode);
+            assert!(energy > 0.0 && indicator == 0.0, "{mode:?}: {indicator} of {energy}");
+        }
+        // With a lower mode beside one of the highest, the indicator is what the highest alone
+        // carries, without what the two carry together, and the whole energy where that is
+        // less: the lower mode sized to take the most from it.
+        let (high, low) = (at([4, 0, 0]), at([2, 0, 0]));
+        let n = 3 * shapes.len();
+        let (own, shared, lower) = (k[high * n + high], k[high * n + low], k[low * n + low]);
+        assert!(shared != 0.0 && own > 0.0 && lower > 0.0, "{own}, {shared}, {lower}");
+        let with = |amount: f64| {
+            let mut local = vec![0.0; n];
+            (local[high], local[low]) = (1.0, amount);
+            element_energies(&k, &local, &top)
+        };
+        let (energy, indicator) = with(shared.signum());
+        assert!(energy > 0.5 * own && indicator == 0.5 * own, "{indicator} of {energy}, {own}");
+        let (energy, indicator) = with(-shared / lower);
+        assert!(energy > 0.0 && energy < 0.5 * own && indicator == energy, "{indicator} of {energy}, {own}");
+        // At degree 1 every mode counts.
+        assert!(top_modes(&local_modes(1, true), 1, true).iter().all(|top| *top));
     }
 }

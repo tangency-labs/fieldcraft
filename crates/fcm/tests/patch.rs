@@ -248,6 +248,18 @@ fn unusable_input_is_refused() {
         Options { degree: 99, ..options },
         Options { depth: 99, ..options },
         Options { refine: 99, ..options },
+        Options { gaps: 99, ..options },
+        Options { adapt: 99, ..options },
+        Options { share: 0.0, ..options },
+        Options { share: 1.0, ..options },
+        Options { share: f64::NAN, ..options },
+        Options { turn: Some(0.0), ..options },
+        Options { turn: Some(-0.25), ..options },
+        Options { turn: Some(f64::NAN), ..options },
+        Options { turn: Some(f64::INFINITY), ..options },
+        Options { settle: -1.0, ..options },
+        Options { settle: f64::NAN, ..options },
+        Options { settle: f64::INFINITY, ..options },
         Options { fictitious: 0.0, ..options },
     ] {
         assert!(matches!(run(&STEEL, &fixed, &loads, &bad), Err(Error::Invalid(_))), "{bad:?}");

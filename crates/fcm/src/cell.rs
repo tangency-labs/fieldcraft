@@ -641,24 +641,25 @@ pub(crate) fn field(shapes: &Shapes, xi: [f64; 3], h: f64, u: &[f64]) -> ([f64; 
     (displacement, gradient)
 }
 
+/// The Gauss points of a whole cell of degree `p`, all inside.
+#[cfg(test)]
+pub(crate) fn whole(p: usize) -> Vec<QuadPoint> {
+    let rule = gauss_legendre(p + 1);
+    let mut points = Vec::new();
+    for (z, wz) in &rule {
+        for (y, wy) in &rule {
+            for (x, wx) in &rule {
+                points.push(QuadPoint { xi: [*x, *y, *z], weight: wx * wy * wz, inside: true });
+            }
+        }
+    }
+    points
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::space::local_modes;
-
-    /// The Gauss points of a whole cell, all inside.
-    fn whole(p: usize) -> Vec<QuadPoint> {
-        let rule = gauss_legendre(p + 1);
-        let mut points = Vec::new();
-        for (z, wz) in &rule {
-            for (y, wy) in &rule {
-                for (x, wx) in &rule {
-                    points.push(QuadPoint { xi: [*x, *y, *z], weight: wx * wy * wz, inside: true });
-                }
-            }
-        }
-        points
-    }
 
     fn shapes(p: usize, trunk: bool) -> Shapes {
         Shapes::new(p, local_modes(p, trunk)).unwrap()

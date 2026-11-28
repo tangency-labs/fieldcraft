@@ -77,7 +77,9 @@ use crate::inside::Solid;
 use crate::reach::{Corners, owns_in_plane, reaches_into, touches};
 use crate::{Error, Result};
 
-/// Vertices this close to a grid plane, as a fraction of the cell size, are moved onto it.
+/// Vertices this close to a plane of the finest cells the options allow, as a fraction of the
+/// size of those cells, are moved onto it ([`Grid::snap_to`]). Without refinement those are the
+/// grid's planes and the grid's cell size.
 pub const SNAP: f64 = 1e-9; // unit-factors: relative to the cell size
 /// How much a box is grown for the overlap test, as a fraction of its size.
 const GROW: f64 = 1e-9; // unit-factors: relative to the box

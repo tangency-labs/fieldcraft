@@ -95,17 +95,31 @@ pub(crate) struct Space {
     pub told_apart: usize,
 }
 
+/// The degree of a mode in the trunk space: the sum of its indices along the three axes, the
+/// linear functions (the indices 0 and 1) counting for none.
+fn trunk_degree(mode: [usize; 3]) -> usize {
+    mode.into_iter().filter(|index| *index >= 2).sum()
+}
+
+/// Whether a mode of degree `p` is one that degree `p − 1` of the same basis lacks: in the
+/// tensor product a mode with the index `p` along an axis, in the trunk space one whose degrees
+/// sum to `p` or more, which the modes of one index `p` are and, from degree 4 on, modes of
+/// lower indices as well (2, 2, 0 at degree 4). At degree 1 it is none: the eight linear
+/// functions have no degree below them.
+pub(crate) fn highest(mode: [u8; 3], p: usize, trunk: bool) -> bool {
+    let mode = mode.map(usize::from);
+    p >= 2 && if trunk { trunk_degree(mode) >= p } else { mode.into_iter().any(|index| index >= p) }
+}
+
 /// The modes of a cell of degree `p`, each by its index along the three axes: the full tensor
 /// product in the order `a + (p + 1)(b + (p + 1) c)`, or its trunk space in the same order.
 pub(crate) fn local_modes(p: usize, trunk: bool) -> Vec<[u8; 3]> {
     let q = p.min(MAX_DEGREE) + 1;
-    // The linear functions do not count towards the degree of a mode.
-    let degree = |a: usize| if a < 2 { 0 } else { a };
     let mut modes = Vec::with_capacity(q * q * q);
     for c in 0..q {
         for b in 0..q {
             for a in 0..q {
-                if !trunk || degree(a) + degree(b) + degree(c) <= p {
+                if !trunk || trunk_degree([a, b, c]) <= p {
                     modes.push([a as u8, b as u8, c as u8]);
                 }
             }
@@ -604,6 +618,20 @@ impl Space {
 mod tests {
     use super::*;
     use crate::grid::Grid;
+
+    /// The modes of the highest degree are the ones the degree below lacks, in both bases. In
+    /// the trunk space, from degree 4 on, some of them have no index of that degree.
+    #[test]
+    fn the_modes_of_the_highest_degree_are_those_the_degree_below_lacks() {
+        for trunk in [false, true] {
+            for p in 2..=MAX_DEGREE {
+                let lower: Vec<[u8; 3]> = local_modes(p, trunk).into_iter().filter(|mode| !highest(*mode, p, trunk)).collect();
+                assert_eq!(lower, local_modes(p - 1, trunk), "degree {p}, trunk {trunk}");
+            }
+            assert!(local_modes(1, trunk).into_iter().all(|mode| !highest(mode, 1, trunk)));
+        }
+        assert!(highest([2, 2, 0], 4, true) && !highest([2, 2, 0], 4, false) && !highest([2, 2, 0], 5, true));
+    }
 
     /// Two cells share the functions of the face between them where material goes on through
     /// it, and have their own where it does not: the two sides of a gap that lies in the face.

@@ -206,6 +206,22 @@ fn the_result_with_islands_does_not_depend_on_the_threads() {
     assert_eq!(one, run(7));
 }
 
+/// Rounds that follow the solution ([`Options::adapt`]) on a part with a gap: both rounds are
+/// done, and the prong that is not pulled stays free (measured at 0.8 of the prongs: 1.4e-7 off
+/// the load in the pulled prong and 8.5e-10 of it in the other, asserted a decade above the
+/// larger). Two seconds.
+#[test]
+fn rounds_keep_the_pieces_apart() {
+    let started = std::time::Instant::now();
+    let solution = pulled(&Options { adapt: 2, ..options(1) });
+    let stats = &solution.stats;
+    println!("{} rounds in {:.1} s, cells by level {:?}, left out {}", stats.rounds, started.elapsed().as_secs_f64(), stats.levels, stats.left_out);
+    assert!(stats.rounds == 2 && !stats.left_out && stats.split_cells > 0 && stats.separated > 0 && !stats.joined, "{stats:?}");
+    let [pulled, free] = shares(&solution, 0.8);
+    println!("at 0.8 of the prongs, after the rounds: the pulled prong is {:+.1e} off the load, the other has {free:+.1e} of it", pulled - 1.0);
+    assert!((pulled - 1.0).abs() < 2e-6 && free.abs() < 2e-6, "{pulled} and {free}");
+}
+
 /// Where no cell holds a gap, telling pieces apart changes nothing: the same unknowns and the
 /// same bits, on cells of several levels too.
 #[test]
