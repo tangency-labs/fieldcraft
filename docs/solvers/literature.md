@@ -1804,7 +1804,8 @@ API, Crossref, Open Library).
 
 The sources `fieldcraft-fcm` and `fieldcraft_solver::ordering::element_dissection` are written
 from (cited again in the module docs); docs/architecture.md ("Finite cell solver") describes the
-pipeline. Every DOI below resolved at Crossref on 2026-11-27 and its first author, year, title
+pipeline. Every DOI below resolved at Crossref on 2026-11-27 (the eleven named at the end of
+the list on 2026-11-28) and its first author, year, title
 and venue were checked against the metadata there; the books have no DOI and are cited by title,
 edition and publisher.
 
@@ -1874,6 +1875,62 @@ edition and publisher.
   quadrature of a triangle: M. G. Duffy, *Quadrature over a pyramid or cube of integrands with a
   singularity at a vertex*, SIAM J. Numer. Anal. 19(6):1260–1262, 1982,
   DOI [10.1137/0719090](https://doi.org/10.1137/0719090).
+- **Cells of several levels.** The multi-level hp method: a divided cell stays, its children
+  are laid over it, and there are no hanging nodes to constrain. Here the cells are divided and
+  the degree is the same on every level. N. Zander, T. Bog,
+  S. Kollmannsberger, D. Schillinger, E. Rank, *Multi-level hp-adaptivity: high-order mesh
+  adaptivity without the difficulties of constraining hanging nodes*, Comput. Mech.
+  55(3):499–517, 2015, DOI [10.1007/s00466-014-1118-x](https://doi.org/10.1007/s00466-014-1118-x);
+  in three dimensions, N. Zander, T. Bog, M. Elhaddad, F. Frischmann, S. Kollmannsberger,
+  E. Rank, *The multi-level hp-method for three-dimensional problems: dynamically changing
+  high-order mesh refinement with arbitrary hanging nodes*, Comput. Methods Appl. Mech. Engrg.
+  310:252–277, 2016, DOI [10.1016/j.cma.2016.07.007](https://doi.org/10.1016/j.cma.2016.07.007);
+  the rules of which functions are unknowns, P. Kopp, E. Rank, V. M. Calo, S. Kollmannsberger,
+  *Efficient multi-level hp-finite elements in arbitrary dimensions*, Comput. Methods Appl.
+  Mech. Engrg. 401:115575, 2022,
+  DOI [10.1016/j.cma.2022.115575](https://doi.org/10.1016/j.cma.2022.115575); an earlier
+  unfitted hp-adaptive method, on hierarchical B-splines, D. Schillinger, E. Rank, *An unfitted
+  hp-adaptive finite element
+  method based on hierarchical B-splines for interface problems of complex geometry*, Comput.
+  Methods Appl. Mech. Engrg. 200(47–48):3358–3380, 2011,
+  DOI [10.1016/j.cma.2011.08.002](https://doi.org/10.1016/j.cma.2011.08.002).
+- **Rounds that follow the solution.** The indicator is the strain energy of what the functions
+  of the highest degree alone carry in a cell, the hierarchic indicator of the p-version (Szabó
+  & Babuška 1991). Here it is capped by the cell's whole strain energy, which bounds the same
+  thing (what is left of the solution in the cell when all its functions are dropped, not the
+  highest alone) and is the indicator at degree 1, where no degree lies below the highest; the
+  cap is this solver's own. The indicator chooses cells to divide, at one degree throughout.
+  The cells that carry a share of its sum are divided: W. Dörfler, *A
+  convergent adaptive algorithm for Poisson's equation*, SIAM J. Numer. Anal.
+  33(3):1106–1124, 1996, DOI [10.1137/0733054](https://doi.org/10.1137/0733054). The share is
+  one half, the largest for which optimal rates are reported as observed: C. Carstensen,
+  M. Feischl, M. Page, D. Praetorius, *Axioms of adaptivity*, Comput. Math. Appl.
+  67(6):1195–1253, 2014,
+  DOI [10.1016/j.camwa.2013.12.003](https://doi.org/10.1016/j.camwa.2013.12.003), as quoted by
+  L. Diening, C. Kreuzer, *On the threshold condition for Dörfler marking*,
+  [arXiv:2003.10940](https://arxiv.org/abs/2003.10940), 2020 (a preprint with no journal
+  reference on its arXiv page). What the rounds are held against (`tests/lame.rs`) is the rate
+  such a method is proved to reach, the best a mesh of as many cells has, N^(−p/d) in the
+  energy norm for a smooth solution in d dimensions: J. M. Cascón, C. Kreuzer, R. H. Nochetto,
+  K. G. Siebert, *Quasi-optimal convergence rate for an adaptive finite element method*, SIAM
+  J. Numer. Anal. 46(5):2524–2550, 2008,
+  DOI [10.1137/07069047X](https://doi.org/10.1137/07069047X) (proved for conforming meshes of
+  simplices and a residual estimator).
+- **Separate pieces of material in one cell.** The cell is laid over itself once per piece, each
+  copy integrated over its piece alone: A. Hansbo, P. Hansbo, *A finite element method for the
+  simulation of strong and weak discontinuities in solid mechanics*, Comput. Methods Appl. Mech.
+  Engrg. 193(33–35):3523–3540, 2004,
+  DOI [10.1016/j.cma.2003.12.041](https://doi.org/10.1016/j.cma.2003.12.041); the same space
+  as the phantom nodes of J.-H. Song, P. M. A. Areias, T. Belytschko, *A method for dynamic
+  crack and shear band propagation with phantom nodes*, Int. J. Numer. Meth. Engng
+  67(6):868–893, 2006, DOI [10.1002/nme.1652](https://doi.org/10.1002/nme.1652). The geometry
+  it needs: a segment against a triangle by T. Möller, B. Trumbore, *Fast, minimum storage
+  ray-triangle intersection*, J. Graphics Tools 2(1):21–28, 1997,
+  DOI [10.1080/10867651.1997.10487468](https://doi.org/10.1080/10867651.1997.10487468); the point
+  of a triangle closest to a point by C. Ericson, *Real-Time Collision Detection*, Morgan
+  Kaufmann 2005, section 5.1.5; a segment clipped to a rectangle by Y.-D. Liang, B. A. Barsky,
+  *A new concept and method for line clipping*, ACM Trans. Graph. 3(1):1–22, 1984,
+  DOI [10.1145/357332.357333](https://doi.org/10.1145/357332.357333).
 - **Ordering.** Nested dissection of the cells, the separator the unknowns two halves share:
   A. George, *Nested dissection of a regular finite element mesh*, SIAM J. Numer. Anal.
   10(2):345–363, 1973, DOI [10.1137/0710032](https://doi.org/10.1137/0710032); from the elements
@@ -1894,4 +1951,17 @@ edition and publisher.
   methods using cut elements: II. A stabilized Nitsche method*, Appl. Numer. Math.
   62(4):328–341, 2012, DOI [10.1016/j.apnum.2011.01.008](https://doi.org/10.1016/j.apnum.2011.01.008).
   The targets of the standard problems are those of the oracle's cases (docs/verification.md):
-  Lamé's and Kirsch's closed forms, NAFEMS LE1, MacNeal–Harder.
+  Lamé's and Kirsch's closed forms, NAFEMS LE1, MacNeal–Harder. The cells a radius of curvature
+  needs are, by degree and basis, the coarsest at which the stress on the equator of a
+  spherical cavity in a body in tension is within 2 % of its closed form,
+  (27 − 15ν) / (2 (7 − 5ν)) times the pull (asserted for the tensor product at degrees 1 to 5
+  and for the trunk space at degrees 2 to 6; higher degrees take the limit of the highest of
+  those): J. N. Goodier, *Concentration of stress around spherical
+  and cylindrical inclusions and flaws*, J. Appl. Mech. 1(2):39–44, 1933,
+  DOI [10.1115/1.4012173](https://doi.org/10.1115/1.4012173), and checked at degrees 3 and 4 on
+  Lamé's tube and
+  hollow sphere under pressure (S. P. Timoshenko, J. N. Goodier, *Theory of Elasticity*, 3rd
+  ed., McGraw-Hill 1970). The eleven DOIs of the cells of several levels, the rounds, the
+  separate pieces and the cavity resolved at Crossref on 2026-11-28, and that of Cascón and
+  others on 2026-12-01, with their first author, year, title and venue checked against the
+  metadata there.
