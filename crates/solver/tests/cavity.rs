@@ -570,6 +570,29 @@ fn a_face_two_conductors_hold_loses_once() {
 }
 
 #[test]
+fn an_inner_sheet_loses_on_each_side_it_is_named_from() {
+    // A sheet across the middle of the box (x = ½), its two sides each the face of a tetrahedron,
+    // held as a perfect conductor; copper on either side or on both: the field is the same in
+    // each (the sheet is held either way), so both sides lose what each loses alone, added.
+    let loss = |pick: &dyn Fn(f64) -> bool| {
+        let mut g = conducting(cavity([2, 1, 2], SIDES, 1, 1, vacuum, every_wall), COPPER, 1.0);
+        let centre = |e: u32| g.model.element(e).map_or(0.0, |el| el.nodes.iter().map(|n| g.model.nodes()[n].xyz[0]).sum::<f64>() / 4.0);
+        let sheet = g.faces_where(|p| p[0] == 0.5);
+        let copper: Vec<ElementFace> = sheet.iter().copied().filter(|f| pick(centre(f.element))).collect();
+        g.model.add_set("sheet", Set { faces: sheet, ..Set::default() }).unwrap();
+        g.bc("sheet", BoundaryCondition::PerfectConductor { target: Target::Set("sheet".into()) });
+        if !copper.is_empty() {
+            g.model.add_set("copper", Set { faces: copper, ..Set::default() }).unwrap();
+            g.bc("copper", BoundaryCondition::Conductor { target: Target::Set("copper".into()), conductivity: COPPER, permeability: 1.0 });
+        }
+        1.0 / quality(&g)
+    };
+    let walls = loss(&|_| false);
+    let (left, right, both) = (loss(&|x| x < 0.5) - walls, loss(&|x| x > 0.5) - walls, loss(&|_| true) - walls);
+    assert!(left + right > 0.0 && (both / (left + right) - 1.0).abs() < 1e-9, "left {left}, right {right}, both {both}");
+}
+
+#[test]
 fn a_filled_cavitys_quality_factor_scales_with_its_medium() {
     let q = |eps, mu| quality(&conducting(cavity([2, 1, 2], SIDES, 2, 1, |_| (eps, mu), every_wall), COPPER, 1.0));
     let (empty, filled) = (q(1.0, 1.0), q(2.0, 3.0));
