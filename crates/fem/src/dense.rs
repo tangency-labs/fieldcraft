@@ -31,6 +31,13 @@ impl Matrix {
     }
 }
 
+/// A square complex matrix, row-major: the element matrices of a perfectly matched layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComplexMatrix {
+    pub n: usize,
+    pub data: Vec<num_complex::Complex64>,
+}
+
 /// The Cholesky factor of a small symmetric positive definite matrix (lower triangle, row-major).
 #[derive(Debug, Clone)]
 pub struct Cholesky {

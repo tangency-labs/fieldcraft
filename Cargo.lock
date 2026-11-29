@@ -2182,6 +2182,7 @@ version = "0.9.1"
 dependencies = [
  "fieldcraft-model",
  "libm",
+ "num-complex",
  "serde",
  "thiserror 2.0.21",
 ]

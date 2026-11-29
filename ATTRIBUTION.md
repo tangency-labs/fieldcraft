@@ -308,6 +308,7 @@ is committed and listed here with its exports.
 | crates/fem/src/nedelec.rs (the Nédélec tetrahedron `EdgeTet`: its basis as barycentric terms, the exact integration of their products, the curls, the tests) | EMCraft `crates/fem/src/nedelec.rs` and `crates/fem/src/poly.rs` (https://github.com/jijinbei/emcraft, by the same author; porting it was approved in #971) | MIT OR Apache-2.0 |
 | crates/solver/src/radiation.rs (the Huygens surface's far field, power and directivity, the polarisation of a far field, the dipole test) and crates/solver/tests/theory/open.rs (the dipoles' closed forms, the sine and cosine integrals, the Mie series) with crates/solver/tests/open_theory.rs | EMCraft `crates/theory/src/radiation.rs` and `crates/solver/src/radiation.rs` (https://github.com/jijinbei/emcraft, by the same author; porting it was approved in #971) | MIT OR Apache-2.0 |
 | crates/ui-egui/src/panels/native.rs, apps/fieldcraft/src/main.rs (desktop native panel viewport coordination, drag-out drop preview bridge, and winit monitor probing) | SolidCraft `crates/ui-egui/src/panel_runtime/app.rs`, `apps/solidcraft/src/main.rs` | MIT OR Apache-2.0 |
+| crates/fem/src/pml.rs (the perfectly matched layer's stretch, profile and tensors for a box's slabs and a sphere's shell, the tests) and the complex and point-by-point element matrices in crates/fem/src/nedelec.rs | EMCraft `crates/solver/src/driven/pml.rs` (https://github.com/jijinbei/emcraft, by the same author; porting it was approved in #971) | MIT OR Apache-2.0 |
 
 ## Dependencies under permission
 
