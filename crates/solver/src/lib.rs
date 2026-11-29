@@ -48,7 +48,7 @@ pub use analysis::{
     ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, Stats, StepResult, solve_frequency,
     solve_static,
 };
-pub use buckle::{Buckling, solve_buckle};
+pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
 pub use heat::{HeatResult, solve_heat};
 pub use nonlinear::solve_nonlinear;

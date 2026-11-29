@@ -8,7 +8,7 @@ mod common;
 
 use common::*;
 use fieldcraft_model::*;
-use fieldcraft_solver::{Limits, solve_buckle};
+use fieldcraft_solver::{Limits, Location, StepResult, solve_buckle};
 
 const E: f64 = 1000.0;
 const B: f64 = 1.0;
@@ -51,7 +51,7 @@ fn euler_columns() {
     eprintln!("pinned: λ = {got:.6} (Engesser {want:.6}, {:+.3} %), second {:.6}", 100.0 * (got / want - 1.0), r.modes[1].eigenvalue);
     assert!((got / want - 1.0).abs() < 5e-3);
     assert!((r.modes[1].eigenvalue / got - 1.0).abs() < 1e-6, "the square section's two planes");
-    assert!(r.buckling.as_ref().unwrap().negative.is_empty() || r.buckling.as_ref().unwrap().negative[0] < -got);
+    assert!(r.found.negative.is_empty() || r.found.negative[0] < -got);
 
     // Clamped–free: the base held, the top free: le = 2L.
     let mut g = column(L / 2.0, 10, None);
@@ -70,10 +70,29 @@ fn euler_columns() {
     let mut s = column(L / 2.0, 10, Some(2.0 * got));
     s.fixed("base", |x| near(x[2], 0.0));
     let shifted = solve_buckle(&s.model, Some("Step"), &Limits::default()).unwrap();
-    let info = shifted.buckling.as_ref().unwrap();
+    let info = &shifted.found;
     assert_eq!(info.below_shift, Some(2));
     let third = r.modes[2].eigenvalue;
     assert!((shifted.modes[0].eigenvalue / third - 1.0).abs() < 1e-7, "{} vs {third}", shifted.modes[0].eigenvalue);
+}
+
+/// A buckling step's result is its own kind of step result, with the step's name, its nodes and
+/// the load factors as the modes' eigenvalues (a buckling mode has no frequency).
+#[test]
+fn a_buckling_result_is_a_step_result_of_its_own() {
+    let mut g = column(L / 2.0, 4, None);
+    g.fixed("base", |x| near(x[2], 0.0));
+    let r = solve_buckle(&g.model, Some("Step"), &Limits::default()).unwrap();
+    assert_eq!(r.step, "Step");
+    assert!(!r.modes.is_empty() && r.found.shift.is_none() && r.found.below_shift.is_none());
+    assert!(r.modes.iter().all(|m| m.frequency == 0.0 && m.participation == [0.0; 3] && m.effective_mass == [0.0; 3]));
+    assert!(r.modes.windows(2).all(|w| w[0].eigenvalue <= w[1].eigenvalue), "ascending load factors");
+    let nodes = r.nodes.clone();
+    let wrapped = StepResult::Buckling(r);
+    assert_eq!(wrapped.step(), "Step");
+    assert_eq!(wrapped.nodes(), nodes.as_slice());
+    assert_eq!(wrapped.locate(nodes[0]), Some(Location::Node(0)));
+    assert_eq!(wrapped.locate(u32::MAX), None);
 }
 
 #[test]

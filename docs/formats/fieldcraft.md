@@ -154,9 +154,17 @@ results without solving again (`results.contour`, `results.frame`, `results.slic
 u32 steps
 steps × { u64 length, step name (UTF-8),
           32 bytes: SHA-256 of the definition it was solved from,
-          u8 kind (0 static, 1 frequency, 2 heat transfer, 3 explicit dynamic, 4 fluid),
+          u8 kind (0 static, 1 frequency or buckling, 2 heat transfer, 3 explicit dynamic, 4 fluid,
+                   5 cavity),
           u64 length, the result }                                     names ascending
 ```
+
+Kind 1 holds a frequency step's result with a last field, `buckling`, that is empty for a
+frequency step and holds what the eigenproblem found (negative load factors, shift) for a buckling
+step, whose modes' eigenvalues are load factors. In memory they are two result types, a frequency
+result and a buckling result: reading splits kind 1 by that field, so a file written before the
+buckling result had a type of its own opens its buckling steps as buckling results, and a file
+written now keeps the layout older versions read (the version in the magic did not change).
 
 The result is the solver's own, every number in SI and every bit kept: a static step's
 displacements, rotations, reactions, nodal, element and integration point stresses, shell and
@@ -170,7 +178,7 @@ statistics and steady-state monitors. It is written in a compact binary encoding
 (`fieldcraft_io::codec`): fixed-width numbers, a `u64` count before a list or text, one byte before
 an optional value and before each field of a structure, a `u32` before a variant. The encoding
 follows the order of the solvers' result types, so it has a version of its own in the magic: a
-change to those types is a new version. A file whose results are of another version opens without
+change to the bytes they encode to is a new version. A file whose results are of another version opens without
 them, with a warning to solve again: results are what solving gives again, the definition is not.
 Fluid results include their solve-time density and optional specific heat as regular fields.
 Port mass and sensible-heat transport therefore use the properties of the saved run even if the

@@ -156,7 +156,8 @@ pub(super) enum Want {
 impl Want {
     fn fits(self, s: &Session, step: &str) -> bool {
         s.latest_result(step).is_some_and(|(r, _)| match (self, r.kind()) {
-            (Want::Any, _) | (Want::Modes, Kind::Frequency(_) | Kind::Cavity(_)) | (Want::Frames | Want::Fluid, Kind::Fluid(_)) => true,
+            (Want::Any, _) | (Want::Frames | Want::Fluid, Kind::Fluid(_)) => true,
+            (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
             (Want::Frames, Kind::Explicit(_)) => true,
             (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
             (Want::Modes | Want::Frames | Want::Fluid, _) => false,
@@ -326,7 +327,7 @@ fn modes(s: &mut Session, p: &Value) -> Result<Value> {
     let step = step_for(s, p, Want::Modes)?;
     let count = s.latest_result(&step).and_then(|(r, _)| r.kind().modes()).unwrap_or(0);
     // A mode shape is a deformation; a cavity mode is a field.
-    let shape = matches!(s.latest_result(&step).map(|(r, _)| r.kind()), Some(Kind::Frequency(_)));
+    let shape = s.latest_result(&step).is_some_and(|(r, _)| r.kind().modal().is_some());
     let mode = match p.get("mode") {
         None => s.results_view.as_ref().filter(|v| v.step == step).map_or(1, |v| v.mode),
         Some(m) => m
@@ -775,7 +776,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         let last = n.checked_sub(1).ok_or_else(|| EngineError::Params(format!("step `{step}` has no {what}")))?;
         Ok(if series && !last_only { (0..n).map(State::Frame).collect() } else { vec![State::Frame(last)] })
     };
-    if mode.is_some() && !matches!(r.kind(), Kind::Frequency(_)) {
+    if mode.is_some() && r.kind().modal().is_none() {
         return Err(EngineError::invalid("mode", "is for frequency and buckling steps"));
     }
     let states: Vec<State> = match r.kind() {
@@ -785,15 +786,18 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
             Some(h) if !h.frames.is_empty() => frames(h.frames.len(), "frames")?,
             _ => vec![State::Final],
         },
-        Kind::Frequency(f) => match mode {
-            Some(m) if m == 0 || m > f.modes.len() => {
-                return Err(EngineError::invalid("mode", format!("step `{step}` has modes 1 to {}", f.modes.len())));
+        Kind::Frequency(_) | Kind::Buckling(_) => {
+            let count = r.kind().modes().unwrap_or(0);
+            match mode {
+                Some(m) if m == 0 || m > count => {
+                    return Err(EngineError::invalid("mode", format!("step `{step}` has modes 1 to {count}")));
+                }
+                Some(m) => vec![State::Mode(m)],
+                None if series && !last_only => (1..=count).map(State::Mode).collect(),
+                None if count == 0 => return Err(EngineError::Params(format!("step `{step}` has no modes"))),
+                None => vec![State::Mode(1)],
             }
-            Some(m) => vec![State::Mode(m)],
-            None if series && !last_only => (1..=f.modes.len()).map(State::Mode).collect(),
-            None if f.modes.is_empty() => return Err(EngineError::Params(format!("step `{step}` has no modes"))),
-            None => vec![State::Mode(1)],
-        },
+        }
         Kind::Explicit(e) => frames(e.frames.len(), "field frames")?,
         Kind::Heat(h) => frames(h.frames.len(), "temperatures")?,
     };
@@ -975,14 +979,22 @@ fn vtu_fields(
             }
             time
         }
-        (Kind::Frequency(f), State::Mode(m)) => {
-            if let Some(mode) = m.checked_sub(1).and_then(|k| f.modes.get(k)) {
-                add("mode_shape", point, 3, spread(nodes, &f.nodes, &mode.shape), false);
-                data.extend([
-                    ("mode", m as f64),
-                    ("frequency", crate::results::shown(Q::Frequency, mode.frequency, display)),
-                    ("eigenvalue", crate::results::shown(Q::Eigenvalue, mode.eigenvalue, display)),
-                ]);
+        (kind @ (Kind::Frequency(_) | Kind::Buckling(_)), State::Mode(m)) => {
+            if let Some(modal) = kind.modal()
+                && let Some(mode) = m.checked_sub(1).and_then(|k| modal.modes.get(k))
+            {
+                add("mode_shape", point, 3, spread(nodes, modal.nodes, &mode.shape), false);
+                data.push(("mode", m as f64));
+                if modal.buckling {
+                    // The eigenvalue of a buckling mode is the dimensionless load factor λ: no unit,
+                    // and no frequency (zero for a buckling mode).
+                    data.push(("load_factor", mode.eigenvalue));
+                } else {
+                    data.extend([
+                        ("frequency", crate::results::shown(Q::Frequency, mode.frequency, display)),
+                        ("eigenvalue", crate::results::shown(Q::Eigenvalue, mode.eigenvalue, display)),
+                    ]);
+                }
             }
             m as f64
         }
@@ -1314,6 +1326,32 @@ mod tests {
         let e = s.execute("results.export.vtu", &json!({"step": "Load", "path": none})).unwrap_err().to_string();
         assert!(e.contains("the model changed since step `Load` was solved"), "{e}");
         assert!(!dir.join("none.vtu").exists() && !dir.join("x.vtk").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A buckling mode's eigenvalue is the dimensionless load factor: written as `load_factor`
+    /// as it is, with no unit and no frequency; a frequency mode keeps `frequency` and `eigenvalue`.
+    #[test]
+    fn export_vtu_writes_a_buckling_mode_with_its_load_factor() {
+        let dir = scratch("buckling");
+        let out = dir.join("buckle.vtu").to_string_lossy().into_owned();
+        let mut s = Session::default();
+        cantilever(&mut s);
+        s.run_script(&json!([
+            {"command": "model.section.edit", "params": {"name": "bar", "set": "all", "material": "Mat", "kind": {"type": "solid"}, "formulation": {}}},
+            {"command": "model.load.create", "params": {"name": "compress", "type": "force", "target": {"set": "tip"}, "vector": [-1, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Buckle", "procedure": {"type": "buckle", "modes": 2}, "boundary_conditions": ["clamp"], "loads": ["compress"]}},
+        ]))
+        .unwrap();
+        let reply = s.execute("solve.buckle", &json!({"step": "Buckle"})).unwrap();
+        let lambda = reply["modes"][0]["load_factor"].as_f64().unwrap();
+        s.execute("results.export.vtu", &json!({"step": "Buckle", "path": out})).unwrap();
+        let xml = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(vtu_array(&xml, "mode"), [1.0]);
+        assert_eq!(vtu_array(&xml, "load_factor"), [lambda], "the load factor as the solve found it, in no unit");
+        assert!(!xml.contains("eigenvalue") && !xml.contains("Name=\"frequency\""), "{}", &xml[..300]);
+        let units = xml.lines().find(|l| l.contains("<!-- units:")).unwrap_or_default();
+        assert!(!units.contains("load_factor"), "{units}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

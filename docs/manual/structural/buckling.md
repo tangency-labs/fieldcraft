@@ -117,9 +117,10 @@ Modes are scaled to a largest component of 1 (positive).
 | `buckling` | `negative`: converged negative load factors, nearest to zero first (without a shift only); `shift` and `below_shift` (the count of load factors between 0 and the shift) with a shift |
 | `warnings` | the preload's warnings and those above |
 
-The result is stored as a frequency result whose eigenvalues are load factors (frequency,
-participation and total mass zero): `solve.probe` with `mode` gives the shape, and the modes
-display like frequency modes.
+The result is a buckling result (`BucklingResult`): its modes' eigenvalues are load factors
+(frequency and participation zero); `solve.probe` with `mode` gives the shape, and the modes
+display like frequency modes. `results.export.vtu` writes `mode_shape` with the mode and its
+`load_factor`, dimensionless (no unit conversion, no `frequency` or `eigenvalue`).
 
 A buckling mode can seed a geometric imperfection of a nonlinear static step:
 `"imperfection": {"step": "Buckle", "mode": 1, "scale": 0.01}` solves this step first and adds
@@ -220,7 +221,7 @@ the column slightly. The verification case `buckle-euler-cantilever` uses ν = 0
 | File | Contents |
 |---|---|
 | `crates/engine/src/cmd/solve.rs` | `BUCKLE` spec, `run_buckle` |
-| `crates/solver/src/buckle.rs` | `solve_buckle`, the `Plain` and `Shifted` operators, `Buckling` |
+| `crates/solver/src/buckle.rs` | `solve_buckle`, the `Plain` and `Shifted` operators, `Buckling`, `BucklingResult` |
 | `crates/solver/src/analysis.rs` | `static_on` (the preload), `assemble`, `reduction`, `factor_symmetric`, `lanczos_basis` |
 | `crates/solver/src/eigen.rs` | `lanczos` with the operator's `operand` and `eigenvalue` |
 | `crates/solver/src/ldlt.rs` | `Symmetric`, `Kind`, inertia, `solve_refined` |

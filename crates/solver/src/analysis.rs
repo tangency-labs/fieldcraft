@@ -160,9 +160,6 @@ pub struct FrequencyResult {
     pub total_mass: f64,
     pub stats: Stats,
     pub warnings: Vec<String>,
-    /// For a buckling step: its modes' eigenvalues are load factors (`frequency`, participation
-    /// and total mass are zero) and this says what else the eigenproblem found.
-    pub buckling: Option<crate::buckle::Buckling>,
 }
 
 /// Mass matrix choice for a frequency analysis.
@@ -764,7 +761,6 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
         total_mass,
         stats: Stats { dofs: mesh.dofs(), equations: neq, factor_entries: chol.entries(), lanczos_vectors: pairs.basis },
         warnings,
-        buckling: None,
     })
 }
 
@@ -784,6 +780,7 @@ pub enum StepResult {
     Frequency(FrequencyResult),
     Heat(crate::heat::HeatResult),
     Cavity(crate::cavity::CavityResult),
+    Buckling(crate::buckle::BucklingResult),
 }
 
 impl StepResult {
@@ -793,6 +790,7 @@ impl StepResult {
             StepResult::Frequency(r) => &r.step,
             StepResult::Heat(r) => &r.step,
             StepResult::Cavity(r) => &r.step,
+            StepResult::Buckling(r) => &r.step,
         }
     }
 
@@ -802,6 +800,7 @@ impl StepResult {
             StepResult::Frequency(r) => &r.nodes,
             StepResult::Heat(r) => &r.nodes,
             StepResult::Cavity(r) => &r.nodes,
+            StepResult::Buckling(r) => &r.nodes,
         }
     }
 
@@ -814,6 +813,7 @@ impl StepResult {
         match self {
             StepResult::Static(r) => r.reference_points.iter().position(|p| p.label == label),
             StepResult::Frequency(r) => r.reference_points.iter().position(|p| p.1 == label),
+            StepResult::Buckling(r) => r.reference_points.iter().position(|p| p.1 == label),
             StepResult::Heat(_) | StepResult::Cavity(_) => None,
         }
         .map(Location::Point)

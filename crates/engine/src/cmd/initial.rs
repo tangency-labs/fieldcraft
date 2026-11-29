@@ -219,7 +219,7 @@ fn values(r: &Implicit, stress: bool, frame: Option<usize>) -> Result<InitialFie
             Ok(InitialField::Stress { values: st.nodes.iter().copied().zip(st.stress.iter().copied()).collect(), source })
         }
         (_, Implicit::Heat(_)) => Err(wrong("a heat transfer step")),
-        (_, Implicit::Frequency(_)) => Err(wrong("a frequency or buckling step")),
+        (_, Implicit::Frequency(_) | Implicit::Buckling(_)) => Err(wrong("a frequency or buckling step")),
         (_, Implicit::Cavity(_)) => Err(wrong("a cavity step")),
     }
 }
