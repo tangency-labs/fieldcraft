@@ -248,6 +248,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::NONLINEAR,
     solve::FREQUENCY,
     solve::CAVITY,
+    solve::DRIVEN,
     solve::BUCKLE,
     solve::HEAT,
     solve::EXPLICIT,

@@ -80,6 +80,16 @@ pub const CAVITY: CommandSpec = CommandSpec {
     run: run_cavity,
 };
 
+pub const DRIVEN: CommandSpec = CommandSpec {
+    id: "solve.driven",
+    label: "Solve Driven Step",
+    params: r#"{"step": "Sweep", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its TE₁₀ mode with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's; the result is not stored yet; `max_factor_entries` and `threads` as for solve.static"#,
+    form: Some(super::forms::SOLVE_DRIVEN),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
+    run: run_driven,
+};
+
 pub const BUCKLE: CommandSpec = CommandSpec {
     id: "solve.buckle",
     label: "Solve Buckling Step",
@@ -483,10 +493,21 @@ fn run_cavity(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(summary)
 }
 
-/// A driven step is defined and checked, and not solved yet: its solver follows (docs/rfc/0001-phase3-driven.md).
-fn run_driven(_: &mut Session, p: &Value) -> Result<Value> {
-    let step = opt::<String>(p, "step")?.unwrap_or_default();
-    Err(EngineError::Params(format!("step `{step}`: driven steps cannot be solved yet; their solver is the next part of phase 3")))
+fn run_driven(s: &mut Session, p: &Value) -> Result<Value> {
+    let limits = limits(p)?;
+    let step = opt::<String>(p, "step")?;
+    let model = &s.model;
+    let r = with_threads(threads(s, p)?, || fieldcraft_solver::solve_driven(model, step.as_deref(), &limits))?;
+    Ok(json!({
+        "step": r.step,
+        "order": r.order,
+        "dofs": r.stats.dofs,
+        "equations": r.stats.equations,
+        "factor_entries": r.stats.factor_entries,
+        "ports": r.ports,
+        "points": r.points,
+        "warnings": r.warnings,
+    }))
 }
 
 fn run_buckle(s: &mut Session, p: &Value) -> Result<Value> {
@@ -4484,7 +4505,7 @@ pub(crate) mod tests {
         let check = s.execute("model.check", &json!({})).unwrap().to_string();
         assert!(check.contains("needs a waveguide port"), "{check}");
         let refused = s.execute("solve.run", &json!({})).unwrap_err().to_string();
-        assert!(refused.contains("waveguide port") || refused.contains("cannot be solved yet"), "{refused}");
+        assert!(refused.contains("waveguide port"), "{refused}");
         for bad in [
             json!({"name": "q", "type": "waveguide_port", "target": {"set": "in"}, "port": 0}),
             json!({"name": "q", "type": "waveguide_port", "target": {"set": "in"}, "port": 65}),
@@ -4500,6 +4521,102 @@ pub(crate) mod tests {
             json!({"type": "driven", "start_hz": 1e9, "stop_hz": 2e9, "points": 3, "order": 3}),
         ] {
             assert!(s.execute("model.step.create", &json!({"name": "Bad", "procedure": bad})).is_err(), "{bad}");
+        }
+    }
+
+    /// A straight guide through the commands: a block of tetrahedra, copper on its sides, a
+    /// waveguide port on each end and a driven step `Sweep` at 1.5 times the cutoff.
+    fn copper_guide(s: &mut Session) {
+        // In the session's millimetres: a 1 m × 0.5 m guide, 2 m long.
+        let corners = json!([[0, 0, 0], [1000, 0, 0], [1000, 500, 0], [0, 500, 0], [0, 0, 2000], [1000, 0, 2000], [1000, 500, 2000], [0, 500, 2000]]);
+        let faces = json!({"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"});
+        let sides: Vec<Value> = ["x0", "x1", "y0", "y1"].iter().map(|f| json!({"body": "Box", "face": f})).collect();
+        let f = 1.5 * fieldcraft_solver::cavity::SPEED_OF_LIGHT / 2.0;
+        for (cmd, params) in [
+            ("mesh.block", json!({"body": "Box", "kind": "tet4", "corners": corners, "divisions": [3, 1, 6], "faces": faces})),
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Box"}]})),
+            ("model.set.create", json!({"name": "sides", "geometry": sides})),
+            ("model.set.create", json!({"name": "in", "geometry": [{"body": "Box", "face": "z0"}]})),
+            ("model.set.create", json!({"name": "out", "geometry": [{"body": "Box", "face": "z1"}]})),
+            ("model.material.create", json!({"name": "Air", "electromagnetic": {}})),
+            ("model.section.create", json!({"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}})),
+            ("model.boundary_condition.create", json!({"name": "copper", "type": "conductor", "target": {"set": "sides"}, "conductivity": 5.8e7})),
+            ("model.boundary_condition.create", json!({"name": "p1", "type": "waveguide_port", "target": {"set": "in"}, "port": 1})),
+            ("model.boundary_condition.create", json!({"name": "p2", "type": "waveguide_port", "target": {"set": "out"}, "port": 2})),
+            (
+                "model.step.create",
+                json!({"name": "Sweep", "procedure": {"type": "driven", "start_hz": f, "stop_hz": f, "order": 2}, "boundary_conditions": ["copper", "p1", "p2"]}),
+            ),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+    }
+
+    /// The guide through solve.driven: nearly all of the mode passes.
+    #[test]
+    fn a_driven_step_gives_the_ports_s_matrix() {
+        let mut s = Session::default();
+        copper_guide(&mut s);
+        let reply = s.execute("solve.driven", &json!({})).unwrap();
+        assert_eq!(reply["ports"].as_array().map(Vec::len), Some(2), "{reply}");
+        let s21 = &reply["points"][0]["s"][1][0];
+        let magnitude = s21[0].as_f64().unwrap().hypot(s21[1].as_f64().unwrap());
+        // Copper over 2 m of a 1 m guide loses a few parts in 10⁵; the mesh reflects less than 10⁻³.
+        assert!(magnitude < 1.0 && magnitude > 0.999, "|S21| {magnitude}: {reply}");
+        // solve.run solves it too.
+        let all = s.execute("solve.run", &json!({})).unwrap();
+        assert_eq!(all["steps"][0]["procedure"], "driven", "{all}");
+        let absorbed = reply["points"][0]["absorbed"][0].as_f64().unwrap();
+        assert!(absorbed > 0.0 && absorbed < 1e-3, "{absorbed}");
+        // In the session's millimetres every length is in mm, β in 1/mm: TE₁₀'s β = k₀√(1 − (f_c/f)²)
+        // with f = 1.5 f_c, where k₀ = 2πf/c in 1/m.
+        assert_eq!((reply["units"]["length"].as_str(), reply["units"]["inverse_length"].as_str()), (Some("mm"), Some("1/mm")), "{reply}");
+        assert_eq!(reply["ports"][0]["width"].as_f64(), Some(1000.0), "{reply}");
+        let f = 1.5 * fieldcraft_solver::cavity::SPEED_OF_LIGHT / 2.0;
+        let exact = 2.0 * std::f64::consts::PI * f / fieldcraft_solver::cavity::SPEED_OF_LIGHT * (1.0 - 1.0 / 2.25_f64).sqrt() / 1000.0;
+        let beta = reply["points"][0]["beta"][0][0].as_f64().unwrap();
+        assert!((beta / exact - 1.0).abs() < 1e-2, "β {beta} 1/mm against {exact}");
+    }
+
+    #[test]
+    fn driven_hostile_params_never_panic() {
+        let mut s = Session::default();
+        copper_guide(&mut s);
+        // A stored result each refusal must leave as it is: solve.driven stores none of its own.
+        s.execute("model.step.create", &json!({"name": "Modes", "procedure": {"type": "cavity", "modes": 1}, "boundary_conditions": ["copper"]}))
+            .unwrap();
+        s.execute("solve.cavity", &json!({"step": "Modes"})).unwrap();
+        s.execute("solve.driven", &json!({"step": "Sweep"})).unwrap();
+        let refused = [
+            json!({"step": "Nope"}),
+            json!({"step": 7}),
+            json!({"max_dofs": 0}),
+            json!({"max_dofs": 3}),
+            json!({"max_dofs": 1e300}),
+            json!({"max_factor_entries": -1}),
+            json!({"max_factor_entries": 10}),
+            json!({"threads": -3}),
+            json!({"threads": 0}),
+            json!({"threads": 257}),
+            json!({"threads": 1e300}),
+            json!({"threads": "all"}),
+            json!({"threads": 2.5}),
+        ];
+        // No parameters at all are the defaults, as for the other solves.
+        let tolerated = [json!(null)];
+        for (p, must) in refused.iter().map(|p| (p, true)).chain(tolerated.iter().map(|p| (p, false))) {
+            let mut t = s.clone();
+            let before = t.model.clone();
+            let results = t.results.clone();
+            assert_eq!(t.solved_steps().collect::<Vec<_>>(), ["Modes"]);
+            match t.execute("solve.driven", p) {
+                Err(_) => {
+                    assert_eq!(t.model, before, "{p}");
+                    assert_eq!(t.results, results, "{p}");
+                    assert_eq!(t.solved_steps().collect::<Vec<_>>(), ["Modes"], "{p}");
+                }
+                Ok(reply) => assert!(!must, "solve.driven {p} was accepted: {reply}"),
+            }
         }
     }
 

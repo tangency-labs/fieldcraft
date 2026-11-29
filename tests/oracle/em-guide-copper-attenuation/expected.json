@@ -1,0 +1,20 @@
+{
+ "title": "Attenuation of a copper WR-90 waveguide",
+ "kind": "theory",
+ "source": "TE10 of a rectangular waveguide with lossy conducting walls: α_c = Rₛ / (a³ b β k η) · (2bπ² + a³k²), Rₛ = √(ω μ₀ / (2σ)); D. M. Pozar, Microwave Engineering, 4th ed., Wiley 2012, §3.3, eq. 3.96, and §1.7, eq. 1.131",
+ "quantities": [
+  {
+   "id": "absorbed",
+   "quantity": "share of TE10's power the copper walls absorb over 100 mm at 10 GHz",
+   "measure": {
+    "from": "sweep",
+    "pointer": "/points/0/absorbed/0"
+   },
+   "value": 0.002489767804650711,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "mesh: the walls' losses take the tangential H on them; at order 2 the error is 0.74 % on 3 × 2 × 10 cells and 0.096 % on these 6 × 3 × 20 (README), falling faster than h²; 0.5 % is above it with room for the rounding of a small difference (1 − Σ|S|² ≈ 2.5e-3)"
+  }
+ ]
+}

@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-107 ready, 25 coming soon.
+108 ready, 25 coming soon.
 
 ## Geometry
 
@@ -146,6 +146,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Implicit | Static — Linear static (or coupled temperature–displacement) solve of a step with FieldCraft's own solver; nonlinear static, buckling and heat transfer in the drop-down | ready | `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat` |
 | Implicit | Frequency — Natural frequencies and mode shapes of a frequency step | ready | `solve.frequency` |
 | Implicit | Cavity — Resonant modes of an electromagnetic cavity step on Nédélec edge elements | ready | `solve.cavity` |
+| Implicit | Driven — S-parameters of an electromagnetic driven step's waveguide ports over a frequency sweep | ready | `solve.driven` |
 | Explicit | Explicit — Transient dynamics of an explicit step by central differences (contact and erosion coming in M10) | ready | `solve.explicit` |
 | Explicit | Blast & Impact — EOS-driven fluids with fluid–structure contact (ALE or SPH) | coming soon (M14) |  |
 | Fluids | Lattice Boltzmann — Lattice Boltzmann flow of a fluid step on the CPU or a GPU, with wall forces, and the heat it carries | ready | `solve.fluid`, `solve.settings`, `solve.outlet_reflection` |

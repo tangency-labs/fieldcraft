@@ -3155,6 +3155,7 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
 ];
 pub const SOLVE_CAVITY: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
+pub const SOLVE_DRIVEN: &[Field] = &[STEP, MAX_DOFS, MAX_FACTOR, THREADS];
 pub const SOLVE_BUCKLE: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
 pub const SOLVE_EXPLICIT: &[Field] = &[

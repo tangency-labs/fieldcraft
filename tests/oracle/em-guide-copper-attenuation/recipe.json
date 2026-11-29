@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Guide", "kind": "tet4", "corners": [[0, 0, 0], [22.86, 0, 0], [22.86, 10.16, 0], [0, 10.16, 0], [0, 0, 100], [22.86, 0, 100], [22.86, 10.16, 100], [0, 10.16, 100]], "divisions": [6, 3, 20], "faces": {"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Guide"}]}},
+ {"command": "model.set.create", "params": {"name": "walls", "geometry": [{"body": "Guide", "face": "x0"}, {"body": "Guide", "face": "x1"}, {"body": "Guide", "face": "y0"}, {"body": "Guide", "face": "y1"}]}},
+ {"command": "model.set.create", "params": {"name": "in", "geometry": [{"body": "Guide", "face": "z0"}]}},
+ {"command": "model.set.create", "params": {"name": "out", "geometry": [{"body": "Guide", "face": "z1"}]}},
+ {"command": "model.material.create", "params": {"name": "Air", "electromagnetic": {"permittivity": 1.0, "permeability": 1.0}}},
+ {"command": "model.section.create", "params": {"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "copper", "type": "conductor", "target": {"set": "walls"}, "conductivity": 5.813e7}},
+ {"command": "model.boundary_condition.create", "params": {"name": "port1", "type": "waveguide_port", "target": {"set": "in"}, "port": 1}},
+ {"command": "model.boundary_condition.create", "params": {"name": "port2", "type": "waveguide_port", "target": {"set": "out"}, "port": 2}},
+ {"command": "model.step.create", "params": {"name": "Sweep", "procedure": {"type": "driven", "start_hz": 1e10, "stop_hz": 1e10, "points": 1, "order": 2}, "boundary_conditions": ["copper", "port1", "port2"]}},
+ {"command": "solve.driven", "params": {"step": "Sweep"}, "id": "sweep"}
+]
