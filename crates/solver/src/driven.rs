@@ -33,7 +33,13 @@
 //! **S-parameters.** A mode carries the power |a|² / (2 Z_TE), Z_TE = ω μ₀ μᵣ / β (Pozar
 //! eq. 3.86), so with port p driven by a_p = 1, S_qp = b_q √Z_p / √Z_q: the waves normalised to
 //! unit power, the reference planes at the ports' faces. Below a port's cutoff Z_TE is imaginary
-//! and S is no power ratio; the step warns.
+//! and S is no power ratio; the step warns. The share of a driven port's power the model absorbs
+//! is 1 − Σ |S_qp|² over the ports whose mode propagates; it has none when the driven port's own
+//! mode is evanescent.
+//!
+//! **Faces of ports and conductors.** A port's faces are faces of the model's boundary (each a
+//! triangle of one tetrahedron) and belong to one port. A conductor's faces, left free here for
+//! their surface impedance, may not be held by a perfect conductor too.
 //!
 //! **Faces.** Both B_c and c_p are integrated on each face with the collapsed product rule of
 //! `fieldcraft_fem::quadrature` (`Rule::TriConical(3)`, exact for polynomials of degree 4), so
@@ -85,8 +91,9 @@ pub struct DrivenPoint {
     /// negative imaginary below it.
     pub beta: Vec<[f64; 2]>,
     /// For each driven port p, the share of its incident power the model absorbs:
-    /// 1 − Σ_q |S_qp|² (the conductors' and the materials' losses).
-    pub absorbed: Vec<f64>,
+    /// 1 − Σ_q |S_qp|² over the ports q whose mode propagates (an evanescent mode carries no
+    /// power away). `None` when p's own mode is below cutoff: it brings no power in.
+    pub absorbed: Vec<Option<f64>>,
 }
 
 /// A port's mode.
@@ -379,7 +386,18 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         .map(|t| EdgeTet::of_labels(order, t.corners.map(xyz), t.corners).map(|(e, _)| e).map_err(|e| Error::Element { label: t.label, source: e }))
         .collect::<Result<_>>()?;
 
-    // The ports, by number.
+    // The ports, by number. A port's faces are on the model's boundary (a triangle of one
+    // tetrahedron only: inside, the mode would not leave the model there), and no face is two
+    // ports'.
+    let mut sides: BTreeMap<[u32; 3], u32> = BTreeMap::new();
+    for t in &tets {
+        let [a, b, c, d] = t.corners;
+        for mut f in [[a, b, c], [a, b, d], [a, c, d], [b, c, d]] {
+            f.sort_unstable();
+            *sides.entry(f).or_default() += 1;
+        }
+    }
+    let mut taken: BTreeMap<[u32; 3], u32> = BTreeMap::new();
     let mut ports: Vec<Port> = Vec::new();
     for name in &step.boundary_conditions {
         if let Some(BoundaryCondition::WaveguidePort { target, port: number }) = model.boundary_condition(name) {
@@ -387,6 +405,24 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
                 return Err(Error::Invalid(format!("port {number} is given twice (boundary condition `{name}`)")));
             }
             let faces = faces_of(model, &resolved, name, target, &index, &tets)?;
+            for face in &faces {
+                let key = tets.get(face.tet).map(|t| {
+                    let mut sorted = t.corners;
+                    sorted.sort_unstable();
+                    let mut key = face.corners.map(|k| sorted.get(k).copied().unwrap_or(0));
+                    key.sort_unstable();
+                    key
+                });
+                let Some(key) = key else { return Err(Error::Internal("a port face's element out of range".into())) };
+                if sides.get(&key).copied().unwrap_or(0) != 1 {
+                    return Err(Error::Invalid(format!(
+                        "port `{name}`: element faces inside the model (on two tetrahedra); a port is a face of the model's boundary"
+                    )));
+                }
+                if let Some(other) = taken.insert(key, *number) {
+                    return Err(Error::Invalid(format!("ports {other} and {number} share a face (boundary condition `{name}`)")));
+                }
+            }
             ports.push(port(*number, name, faces, &tets, &elements)?);
         }
     }
@@ -618,8 +654,16 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
                 }
             }
         }
-        let absorbed =
-            (0..ports.len()).map(|pi| 1.0 - s.iter().filter_map(|row| row.get(pi)).map(|[re, im]| re * re + im * im).sum::<f64>()).collect();
+        let propagating: Vec<bool> = betas.iter().map(|b| b.im == 0.0).collect();
+        let absorbed = (0..ports.len())
+            .map(|pi| {
+                propagating.get(pi).copied().unwrap_or(false).then(|| {
+                    let out: f64 =
+                        s.iter().zip(&propagating).filter(|(_, p)| **p).filter_map(|(row, _)| row.get(pi)).map(|[re, im]| re * re + im * im).sum();
+                    1.0 - out
+                })
+            })
+            .collect();
         out.push(DrivenPoint { frequency: f, s, beta: betas.iter().map(|b| [b.re, b.im]).collect(), absorbed });
     }
     for number in evanescent {
