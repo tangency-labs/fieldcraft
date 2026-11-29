@@ -114,12 +114,12 @@ pub struct CavityResult {
 
 /// One tetrahedron: label, corner labels, a tet10's mid-side nodes (each with its edge's
 /// corners), 1/μᵣ and εᵣ.
-struct Tet {
-    label: u32,
-    corners: [u32; 4],
+pub(crate) struct Tet {
+    pub(crate) label: u32,
+    pub(crate) corners: [u32; 4],
     midsides: Vec<(u32, [u32; 2])>,
-    nu: f64,
-    eps: f64,
+    pub(crate) nu: f64,
+    pub(crate) eps: f64,
 }
 
 impl Tet {
@@ -141,7 +141,7 @@ impl Tet {
 }
 
 /// The tetrahedra of every section, by label.
-fn tetrahedra(model: &Model, resolved: &Resolved, warnings: &mut Vec<String>) -> Result<Vec<Tet>> {
+pub(crate) fn tetrahedra(model: &Model, resolved: &Resolved, warnings: &mut Vec<String>) -> Result<Vec<Tet>> {
     let mut out = Vec::new();
     let mut curved = false;
     for (name, section) in model.sections() {
@@ -187,22 +187,30 @@ fn tetrahedra(model: &Model, resolved: &Resolved, warnings: &mut Vec<String>) ->
 
 /// The edges and faces the active conductors hold, the nodes on them grouped into connected
 /// conductors (by the held edges), and the faces that absorb power.
-struct Walls {
-    edges: BTreeSet<[u32; 2]>,
-    faces: BTreeSet<[u32; 3]>,
+pub(crate) struct Walls {
+    pub(crate) edges: BTreeSet<[u32; 2]>,
+    pub(crate) faces: BTreeSet<[u32; 3]>,
     conductors: Vec<Vec<u32>>,
-    lossy: Vec<LossyFace>,
+    pub(crate) lossy: Vec<LossyFace>,
 }
 
 /// A face of a good conductor: the tetrahedron behind it, its corners and the metal's σ and μᵣ.
-struct LossyFace {
-    element: u32,
-    nodes: [u32; 3],
-    conductivity: f64,
-    permeability: f64,
+pub(crate) struct LossyFace {
+    pub(crate) element: u32,
+    pub(crate) nodes: [u32; 3],
+    pub(crate) conductivity: f64,
+    pub(crate) permeability: f64,
 }
 
-fn walls(model: &Model, resolved: &Resolved, bcs: &BTreeSet<String>, corners: &BTreeMap<u32, [u32; 4]>) -> Result<Walls> {
+/// `hold_conductors`: whether a good conductor's faces are held as a perfect conductor's (the
+/// cavity step's perturbation) or left free for their surface impedance (the driven step).
+pub(crate) fn walls(
+    model: &Model,
+    resolved: &Resolved,
+    bcs: &BTreeSet<String>,
+    corners: &BTreeMap<u32, [u32; 4]>,
+    hold_conductors: bool,
+) -> Result<Walls> {
     let (mut edges, mut faces, mut lossy) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
     // Each lossy face and the conductor holding it: a face counts its loss once (a perfect
     // conductor over it too takes nothing away), and two conductors of different metals on one
@@ -231,8 +239,10 @@ fn walls(model: &Model, resolved: &Resolved, bcs: &BTreeSet<String>, corners: &B
             let [a, b, d] = key[..] else {
                 return Err(Error::Invalid(format!("boundary condition `{name}`: element {} face {} is not a triangle", f.element, f.face)));
             };
-            faces.insert([a, b, d]);
-            edges.extend([[a, b], [a, d], [b, d]]);
+            if metal.is_none() || hold_conductors {
+                faces.insert([a, b, d]);
+                edges.extend([[a, b], [a, d], [b, d]]);
+            }
             let Some((conductivity, permeability)) = metal else { continue };
             match metals.get(&[a, b, d]) {
                 Some((_, held)) if *held == (conductivity, permeability) => continue,
@@ -387,7 +397,7 @@ impl Rows {
 }
 
 /// The rows and columns `keep` of `a`, in that order.
-fn restrict(a: &Csr, keep: &[usize]) -> Csr {
+pub(crate) fn restrict(a: &Csr, keep: &[usize]) -> Csr {
     let mut new = vec![usize::MAX; a.n];
     for (k, d) in keep.iter().enumerate() {
         if let Some(x) = new.get_mut(*d) {
@@ -434,14 +444,14 @@ impl Ordered {
     }
 }
 
-fn factor_error(e: FactorError) -> Error {
+pub(crate) fn factor_error(e: FactorError) -> Error {
     match e {
         FactorError::TooLarge { entries, limit } => Error::factor_limit(entries, limit),
         FactorError::OutOfMemory { entries } => Error::Limit(format!("not enough memory for the factorization ({entries} entries)")),
         FactorError::Cancelled => Error::Model(fieldcraft_model::Error::Cancelled),
         FactorError::Internal(what) => Error::Internal(what),
         FactorError::NotPositiveDefinite { .. } | FactorError::Singular { .. } => {
-            Error::Singular("the cavity's matrices are singular: a region no element reaches, or elements that are flat to working precision".into())
+            Error::Singular("the field's matrices are singular: a region no element reaches, or elements that are flat to working precision".into())
         }
     }
 }
@@ -523,7 +533,7 @@ pub fn solve_cavity(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         return Err(Error::Invalid("the model has no tetrahedra for the field".into()));
     }
     let corners: BTreeMap<u32, [u32; 4]> = tets.iter().map(|t| (t.label, t.corners)).collect();
-    let walls = walls(model, &resolved, &step.boundary_conditions, &corners)?;
+    let walls = walls(model, &resolved, &step.boundary_conditions, &corners, true)?;
     if walls.faces.is_empty() {
         warnings.push("no conductor is active: every boundary is a magnetic wall (n × H = 0)".into());
     }
