@@ -395,6 +395,19 @@ fn factor_error(e: FactorError) -> Error {
     }
 }
 
+/// [`factor_error`], for the factor of K − σM: with a `min_hz` as the shift, a singular pivot is
+/// most likely that frequency on a resonance of the discrete cavity (σ an eigenvalue), which a
+/// shift slightly away from it avoids.
+fn shift_error(e: FactorError, min_hz: Option<f64>) -> Error {
+    match (e, min_hz) {
+        (FactorError::NotPositiveDefinite { .. } | FactorError::Singular { .. }, Some(hz)) => Error::Singular(format!(
+            "the cavity's matrices less the shift of min_hz are singular: min_hz {hz} Hz lies on a resonance of the cavity (move it slightly), \
+             or a region no element reaches, or elements that are flat to working precision"
+        )),
+        (e, _) => factor_error(e),
+    }
+}
+
 /// Shift-invert with the null space projected out.
 struct Projected<'a> {
     m: &'a Csr,
@@ -603,7 +616,7 @@ pub fn solve_cavity(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     if !sigma.is_finite() {
         return Err(Error::Invalid(format!("the shift {sigma} of the cavity's eigenproblem is not finite")));
     }
-    let shifted = factor_symmetric(&kf.add_scaled(-sigma, &mf)?, limits, Kind::Auto).map_err(factor_error)?;
+    let shifted = factor_symmetric(&kf.add_scaled(-sigma, &mf)?, limits, Kind::Auto).map_err(|e| shift_error(e, lower))?;
     // Below the lower bound: the null space and every mode under it (the check's baseline).
     let below_lower = lower.map(|_| shifted.inertia().negative);
     let factor_entries = shifted.entries();
@@ -711,4 +724,18 @@ pub fn solve_cavity(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     fieldcraft_model::progress::check()?;
     let stats = Stats { dofs: layout.dofs(), equations: n, factor_entries, lanczos_vectors: pairs.basis };
     Ok(CavityResult { step: step.name.clone(), nodes, modes: result_modes, order: degree, null_space, stats, warnings })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_singular_shift_at_min_hz_names_the_resonance() {
+        let at = shift_error(FactorError::Singular { column: 0 }, Some(1.5e9)).to_string();
+        assert!(at.contains("min_hz 1500000000 Hz lies on a resonance") && at.contains("move it slightly"), "{at}");
+        // Without a min_hz the shift is below zero and no resonance: the plain message.
+        let below = shift_error(FactorError::Singular { column: 0 }, None).to_string();
+        assert!(!below.contains("resonance") && below.contains("flat to working precision"), "{below}");
+    }
 }
