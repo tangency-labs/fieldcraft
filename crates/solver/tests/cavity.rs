@@ -40,8 +40,8 @@ use fieldcraft_solver::cavity::SPEED_OF_LIGHT;
 use fieldcraft_solver::sparse::{NodeGraph, add_block};
 use fieldcraft_solver::{CavityResult, Limits, solve_cavity};
 
-/// The cavity's sides along x, y and z (metres).
-const SIDES: [f64; 3] = [1.0, 0.5, 0.75];
+// The frozen cavity, shared with the engine's test of the cavity commands.
+include!("frozen/cavity.rs");
 
 /// A box of `cells` cubes per axis, each six tetrahedra, with sides `sides`; the material of each
 /// element by its centroid (`material(centroid)` is (εᵣ, μᵣ)); a cavity step of `order` asking
@@ -108,26 +108,6 @@ fn k2(hz: f64) -> f64 {
     k * k
 }
 
-/// The closed form's k² of an empty box, ascending, each as often as its multiplicity.
-fn resonances(sides: [f64; 3], count: usize) -> Vec<f64> {
-    let mut out = Vec::new();
-    for m in 0..6usize {
-        for n in 0..6usize {
-            for l in 0..6usize {
-                let zeros = [m, n, l].iter().filter(|i| **i == 0).count();
-                if zeros > 1 {
-                    continue;
-                }
-                let k2: f64 = [m, n, l].iter().zip(sides).map(|(i, s)| (*i as f64 * PI / s) * (*i as f64 * PI / s)).sum();
-                out.extend(std::iter::repeat_n(k2, if zeros == 0 { 2 } else { 1 }));
-            }
-        }
-    }
-    out.sort_by(f64::total_cmp);
-    out.truncate(count);
-    out
-}
-
 /// The largest relative error of the computed k² against `exact`.
 fn error(r: &CavityResult, exact: &[f64]) -> f64 {
     let k: Vec<f64> = r.modes.iter().map(|m| k2(m.frequency)).collect();
@@ -167,25 +147,6 @@ fn shift(sides: [f64; 3], nu: f64, eps: f64) -> f64 {
 fn solver_bound(k2: f64, sigma: f64) -> f64 {
     TOLERANCE * (k2 - sigma) / k2
 }
-
-/// The largest relative error against the closed form of the frozen k² of [`SIDES`] on its
-/// `[4, 2, 3]` mesh at `order` (5.5 % at order 1, 0.81 % at order 2). The error of a mode falls
-/// with (k h)^2k, so on that mesh a mode no higher than the sixth, of a cavity whose cells are no
-/// larger, is that close to its closed form: the bound of the tests below on that mesh.
-fn mesh_error(order: u8) -> f64 {
-    let exact = resonances(SIDES, 6);
-    let frozen = FROZEN[usize::from(order - 1)];
-    frozen.iter().zip(&exact).map(|(k, e)| ((k - e) / e).abs()).fold(0.0, f64::max)
-}
-
-/// The six lowest k² of [`SIDES`] on its mesh of `[4, 2, 3]` cells, at orders 1 and 2: our
-/// result, frozen once it matched the closed form (largest errors 5.5 % and 0.81 %, falling at
-/// the rates of `the_eigenvalue_error_falls_as_h_to_twice_the_degree`). A change that moves one is
-/// a change to the elements or the eigen solver, and must refreeze it on purpose.
-const FROZEN: [[f64; 6]; 2] = [
-    [27.028759694956854, 46.74075182797379, 53.8648364667258, 55.203004064064295, 65.66686752107692, 67.22310359797497],
-    [27.451712295502478, 49.48044527307019, 57.28320538214481, 57.292894461233175, 67.36601280397865, 67.43677661134991],
-];
 
 /// How far a frozen k² may move: twice the eigen solver's bound ([`solver_bound`]) at the step's
 /// shift, as the frozen value and a new one may each be that far, on opposite sides. With

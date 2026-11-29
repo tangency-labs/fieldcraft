@@ -4216,6 +4216,12 @@ pub(crate) mod tests {
         assert!(e.contains("tie `back`") && e.contains("tie `chip`"), "{e}");
     }
 
+    /// The solver's frozen cavity (its sides and its k² on `[4, 2, 3]` cells), so that the bound
+    /// below follows a refreeze.
+    mod frozen_cavity {
+        include!("../../../solver/tests/frozen/cavity.rs");
+    }
+
     /// A 1 × 0.5 × 0.75 box of tetrahedra in air, its walls perfect conductors, and a cavity
     /// step `Modes` of 3 modes at order 2 (`divisions` cells per axis, elements of `kind`).
     fn cavity_box(s: &mut Session, kind: &str, divisions: [u32; 3]) {
@@ -4253,9 +4259,10 @@ pub(crate) mod tests {
             Some(crate::results::Kind::Cavity(c)) => c.modes[0].frequency,
             _ => panic!("a cavity result"),
         };
-        // The same cells and order as the solver's frozen cavity (crates/solver/tests/cavity.rs),
-        // whose six lowest k² are within 0.81 % of the closed form: TE101's frequency within half.
-        assert!((first / exact - 1.0).abs() < 0.0081 / 2.0, "{first} against {exact}");
+        // The same box, cells and order as the solver's frozen cavity, whose six lowest k² are
+        // within its mesh error of the closed form: TE101's frequency within half of it.
+        let bound = frozen_cavity::mesh_error(2) / 2.0;
+        assert!((first / exact - 1.0).abs() < bound, "{first} against {exact}, bound {bound}");
         // And it is the solver's result for the model the session holds.
         let direct = fieldcraft_solver::solve_cavity(&s.model, Some("Modes"), &fieldcraft_solver::Limits::default()).unwrap();
         assert_eq!(direct.modes.first().map(|m| m.frequency), Some(first));
