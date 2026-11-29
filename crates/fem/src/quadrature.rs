@@ -1,14 +1,20 @@
 //! Numerical integration rules on the reference elements.
 //!
 //! - Gauss–Legendre rules on [−1, 1] with 1 to 4 points (exact for polynomials of degree
-//!   2n − 1), and their tensor products on the reference hexahedron [−1, 1]³.
+//!   2n − 1), and their tensor products on the reference hexahedron [−1, 1]³; with any number
+//!   up to [`MAX_LEGENDRE`] from [`legendre`], for integrands whose degree is set at run time
+//!   (an oscillating wave's Taylor polynomial): the nodes, the roots of Pₙ, by Newton's method
+//!   from F. G. Tricomi's estimate cos(π(i − ¼)/(n + ½)) (Abramowitz and Stegun, *Handbook of
+//!   Mathematical Functions*, 1964, eq. 22.16.6), Pₙ and P′ₙ by the recurrence
+//!   (k + 1)P_{k+1} = (2k + 1)x P_k − k P_{k−1} and (x² − 1)P′ₙ = n(x Pₙ − P_{n−1}) (eqs. 22.7.10
+//!   and 22.8.5), the weights 2/((1 − x²)P′ₙ(x)²) (eq. 25.4.29).
 //! - On the reference tetrahedron {ξ, η, ζ ≥ 0, ξ + η + ζ ≤ 1} (volume 1/6): the centroid rule
 //!   (degree 1), the symmetric four-point rule (degree 2), and the conical product rule of Stroud
 //!   (A. H. Stroud, *Approximate Calculation of Multiple Integrals*, Prentice-Hall 1971, §2.7):
 //!   the collapsed map ξ = u, η = v(1 − u), ζ = w(1 − u)(1 − v) from the unit cube, with
 //!   Jacobian (1 − u)²(1 − v), integrated by Gauss–Legendre in u, v and w. With n points per
 //!   direction it is exact for polynomials of degree 2n − 3 on the tetrahedron, with positive
-//!   weights only.
+//!   weights only ([`Rule::TetConical`] to 4 points, [`tet_conical`] to [`MAX_LEGENDRE`]).
 //! - On the reference triangle {ξ, η ≥ 0, ξ + η ≤ 1}: the same collapsed product in two
 //!   dimensions (Jacobian 1 − u), exact for degree 2n − 2.
 //!   Also the centroid rule (degree 1) and the symmetric three-point rule (degree 2).
@@ -16,6 +22,8 @@
 //! - On the reference wedge (triangle × [−1, 1]): the symmetric three-point triangle rule
 //!   (points at area coordinates (⅔, ⅙, ⅙) and permutations, degree 2; Zienkiewicz, Taylor &
 //!   Zhu 2013, table 6.3) times two-point Gauss–Legendre in ζ (degree 3).
+
+use crate::{Error, Result};
 
 /// A quadrature point: natural coordinates and weight.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +51,93 @@ pub fn gauss_legendre(n: usize) -> &'static [(f64, f64)] {
         3 => &G3,
         _ => &G4,
     }
+}
+
+/// The most points [`legendre`] builds.
+pub const MAX_LEGENDRE: usize = 64;
+
+/// Newton steps per node: from Tricomi's estimate, within O(n⁻⁴) of the root, quadratic
+/// convergence reaches rounding (a step within 4ε, the nodes lying in [−1, 1]) in a few; this
+/// only bounds the loop.
+const NEWTON_STEPS: usize = 100;
+
+/// Gauss–Legendre abscissae (ascending) and weights on [−1, 1] with `n` points, 1 ≤ n ≤
+/// [`MAX_LEGENDRE`], exact for polynomials of degree 2n − 1 (module notes). The rule is
+/// symmetric bit for bit: the positive nodes are computed and mirrored.
+pub fn legendre(n: usize) -> Result<Vec<(f64, f64)>> {
+    if !(1..=MAX_LEGENDRE).contains(&n) {
+        return Err(Error::Invalid(format!("a Gauss–Legendre rule has 1 to {MAX_LEGENDRE} points (asked for {n})")));
+    }
+    let f = n as f64;
+    // Pₙ(x) and P_{n−1}(x).
+    let legendre_pair = |x: f64| {
+        let (mut p0, mut p1) = (1.0, x);
+        for k in 1..n {
+            let k = k as f64;
+            (p0, p1) = (p1, ((2.0 * k + 1.0) * x * p1 - k * p0) / (k + 1.0));
+        }
+        (p1, p0)
+    };
+    let mut half = Vec::with_capacity(n.div_ceil(2));
+    // Node i = 1 … ⌈n/2⌉, descending from the largest; the middle one of an odd n is 0.
+    for i in 1..=n.div_ceil(2) {
+        if 2 * i == n + 1 {
+            let (_, p) = legendre_pair(0.0);
+            half.push((0.0, 2.0 / (f * p).powi(2)));
+            continue;
+        }
+        let mut x = libm::cos(std::f64::consts::PI * (i as f64 - 0.25) / (f + 0.5));
+        // P′ₙ = n(x Pₙ − P_{n−1})/(x² − 1).
+        let derivative = |x: f64| {
+            let (p, q) = legendre_pair(x);
+            (p, f * (x * p - q) / (x * x - 1.0))
+        };
+        let mut converged = false;
+        for _ in 0..NEWTON_STEPS {
+            let (p, dp) = derivative(x);
+            let dx = p / dp;
+            x -= dx;
+            if dx.abs() <= 4.0 * f64::EPSILON {
+                converged = true;
+                break;
+            }
+        }
+        // The weight takes P′ₙ at the converged node, not at the last step's start: P′ₙ's error
+        // there is of the order of that step, which the weight would keep.
+        let (_, dp) = derivative(x);
+        let w = 2.0 / ((1.0 - x * x) * dp * dp);
+        if !(converged && w.is_finite() && w > 0.0) {
+            return Err(Error::Invalid(format!("the {n}-point Gauss–Legendre node {i} did not converge")));
+        }
+        half.push((x, w));
+    }
+    let negative = half.iter().filter(|(x, _)| *x > 0.0).map(|&(x, w)| (-x, w));
+    Ok(negative.chain(half.iter().rev().copied()).collect())
+}
+
+/// Stroud's conical product on the reference tetrahedron with `n` points per direction (module
+/// notes), 2 ≤ n ≤ [`MAX_LEGENDRE`]: exact to degree 2n − 3. One point per direction is exact
+/// for nothing, not even a constant, and is refused.
+pub fn tet_conical(n: usize) -> Result<Vec<Point>> {
+    if n < 2 {
+        return Err(Error::Invalid(format!("a conical product of {n} point(s) per direction integrates no polynomial exactly; at least 2")));
+    }
+    Ok(conical(&legendre(n)?))
+}
+
+/// The conical product of a Gauss–Legendre rule on [−1, 1].
+fn conical(g: &[(f64, f64)]) -> Vec<Point> {
+    let g: Vec<(f64, f64)> = g.iter().map(|&(x, w)| ((x + 1.0) / 2.0, w / 2.0)).collect();
+    let mut out = Vec::with_capacity(g.len().pow(3));
+    for &(u, wu) in &g {
+        for &(v, wv) in &g {
+            for &(w, ww) in &g {
+                let xi = [u, v * (1.0 - u), w * (1.0 - u) * (1.0 - v)];
+                out.push(Point { xi, weight: wu * wv * ww * (1.0 - u) * (1.0 - u) * (1.0 - v) });
+            }
+        }
+    }
+    out
 }
 
 /// An integration rule on a reference element.
@@ -98,19 +193,7 @@ impl Rule {
                 // Point k sits near corner k (barycentric a there, b elsewhere).
                 [[b, b, b], [a, b, b], [b, a, b], [b, b, a]].into_iter().map(|xi| Point { xi, weight: 1.0 / 24.0 }).collect()
             }
-            Rule::TetConical(n) => {
-                let g: Vec<(f64, f64)> = gauss_legendre(usize::from(n)).iter().map(|&(x, w)| ((x + 1.0) / 2.0, w / 2.0)).collect();
-                let mut out = Vec::with_capacity(g.len().pow(3));
-                for &(u, wu) in &g {
-                    for &(v, wv) in &g {
-                        for &(w, ww) in &g {
-                            let xi = [u, v * (1.0 - u), w * (1.0 - u) * (1.0 - v)];
-                            out.push(Point { xi, weight: wu * wv * ww * (1.0 - u) * (1.0 - u) * (1.0 - v) });
-                        }
-                    }
-                }
-                out
-            }
+            Rule::TetConical(n) => conical(gauss_legendre(usize::from(n))),
             Rule::Quad(n) => {
                 let g = gauss_legendre(usize::from(n));
                 g.iter().flat_map(|&(y, wy)| g.iter().map(move |&(x, wx)| Point { xi: [x, y, 0.0], weight: wx * wy })).collect()
@@ -151,6 +234,43 @@ impl Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legendre_rules_of_any_order() {
+        // The tabulated rules, and every rule's exactness to degree 2n − 1: ∫ x^{2k} = 2/(2k + 1)
+        // (the odd powers vanish by the mirrored nodes). The sums have n terms of one sign, each
+        // within a few roundings of its own size (Higham, *Accuracy and Stability of Numerical
+        // Algorithms*, 2nd ed., SIAM 2002, §4.2), and the nodes are good to rounding.
+        for n in 1..=4 {
+            for (&(x, w), &(gx, gw)) in legendre(n).unwrap().iter().zip(gauss_legendre(n)) {
+                assert!((x - gx).abs() <= 4.0 * f64::EPSILON && (w - gw).abs() <= 4.0 * f64::EPSILON, "{n}: {x} {w} vs {gx} {gw}");
+            }
+        }
+        for n in 1..=MAX_LEGENDRE {
+            let g = legendre(n).unwrap();
+            assert_eq!(g.len(), n);
+            assert!(g.windows(2).all(|p| p[0].0 < p[1].0) && g.iter().zip(g.iter().rev()).all(|(a, b)| a.0 == -b.0 && a.1 == b.1));
+            let tol = 16.0 * n as f64 * f64::EPSILON;
+            for k in 0..n {
+                let got: f64 = g.iter().map(|&(x, w)| w * x.powi(2 * k as i32)).sum();
+                let exact = 2.0 / (2 * k + 1) as f64;
+                assert!((got - exact).abs() <= tol * 2.0, "{n} x^{}: {got} vs {exact}", 2 * k);
+            }
+        }
+        assert!(legendre(0).is_err() && legendre(MAX_LEGENDRE + 1).is_err());
+        assert!(tet_conical(0).is_err() && tet_conical(1).is_err() && tet_conical(MAX_LEGENDRE + 1).is_err());
+        // Two points per direction: exact for degree 1, the volume 1/6 among it.
+        let two = tet_conical(2).unwrap();
+        assert!((two.iter().map(|p| p.weight).sum::<f64>() * 6.0 - 1.0).abs() < 8.0 * f64::EPSILON);
+        // The conical product to 12 points: degree 21, a sum of 12³ positive terms.
+        let rule = tet_conical(12).unwrap();
+        let tol = 16.0 * rule.len() as f64 * f64::EPSILON;
+        for (a, b, c) in [(21, 0, 0), (0, 21, 0), (0, 0, 21), (7, 7, 7), (10, 5, 6)] {
+            let got: f64 = rule.iter().map(|p| p.weight * p.xi[0].powi(a) * p.xi[1].powi(b) * p.xi[2].powi(c)).sum();
+            let exact = tet_monomial(a as u32, b as u32, c as u32);
+            assert!((got / exact - 1.0).abs() < tol, "ξ^{a} η^{b} ζ^{c}: {got} vs {exact}");
+        }
+    }
 
     /// ∫ ξ^a η^b ζ^c over the reference tetrahedron = a! b! c! / (a + b + c + 3)!.
     fn tet_monomial(a: u32, b: u32, c: u32) -> f64 {
