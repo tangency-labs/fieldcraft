@@ -14,7 +14,7 @@
 //! - An enum: `u32` variant index, then the variant's content as above.
 //!
 //! The encoding follows the types' field and variant order: a part encoded this way carries a
-//! version of its own, which changes with any change to those types.
+//! version of its own, which changes with any change to the bytes they encode to.
 //!
 //! Reading treats the bytes as hostile: every count is checked against the bytes left before
 //! anything is read for it (each element takes at least one byte), so nothing is allocated

@@ -12,7 +12,7 @@ use fieldcraft_explicit::{ExplicitResult, Frame};
 use fieldcraft_model::Model;
 use fieldcraft_model::units::DisplaySystem;
 pub use fieldcraft_model::units::Quantity;
-use fieldcraft_solver::{CavityResult, FrequencyResult, HeatResult, StaticResult};
+use fieldcraft_solver::{BucklingResult, CavityResult, FrequencyResult, HeatResult, Mode, StaticResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -45,6 +45,8 @@ impl TryFrom<String> for Field {
 pub enum Kind<'a> {
     Static(&'a StaticResult),
     Frequency(&'a FrequencyResult),
+    /// A buckling step's load factors (the modes' eigenvalues) and mode shapes.
+    Buckling(&'a BucklingResult),
     Explicit(&'a ExplicitResult),
     /// Per cell, not per node: drawn by [`crate::flow`].
     Fluid(&'a fieldcraft_lbm::FluidResult),
@@ -53,14 +55,33 @@ pub enum Kind<'a> {
     Cavity(&'a CavityResult),
 }
 
-impl Kind<'_> {
-    /// How many modes it has (frequency and cavity steps, a mode picked from 1); `None` for a
-    /// result of frames or of one state.
+/// What a frequency result and a buckling result share: the modes' shapes at the nodes.
+#[derive(Clone, Copy)]
+pub struct Modal<'a> {
+    pub nodes: &'a [u32],
+    pub modes: &'a [Mode],
+    /// Whether the modes' eigenvalues are buckling load factors (not λ = ω²).
+    pub buckling: bool,
+}
+
+impl<'a> Kind<'a> {
+    /// How many modes it has (frequency, buckling and cavity steps, a mode picked from 1); `None`
+    /// for a result of frames or of one state.
     pub fn modes(&self) -> Option<usize> {
         match self {
             Kind::Frequency(f) => Some(f.modes.len()),
+            Kind::Buckling(b) => Some(b.modes.len()),
             Kind::Cavity(c) => Some(c.modes.len()),
             Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) => None,
+        }
+    }
+
+    /// The mode shapes of a frequency or buckling result.
+    pub fn modal(&self) -> Option<Modal<'a>> {
+        match *self {
+            Kind::Frequency(f) => Some(Modal { nodes: &f.nodes, modes: &f.modes, buckling: false }),
+            Kind::Buckling(b) => Some(Modal { nodes: &b.nodes, modes: &b.modes, buckling: true }),
+            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => None,
         }
     }
 }
@@ -70,6 +91,7 @@ impl StepResult {
         match self {
             StepResult::Implicit(fieldcraft_solver::StepResult::Static(r)) => Kind::Static(r),
             StepResult::Implicit(fieldcraft_solver::StepResult::Frequency(r)) => Kind::Frequency(r),
+            StepResult::Implicit(fieldcraft_solver::StepResult::Buckling(r)) => Kind::Buckling(r),
             StepResult::Implicit(fieldcraft_solver::StepResult::Heat(r)) => Kind::Heat(r),
             StepResult::Implicit(fieldcraft_solver::StepResult::Cavity(r)) => Kind::Cavity(r),
             StepResult::Explicit(r) => Kind::Explicit(r),
@@ -270,7 +292,7 @@ impl Field {
 
     /// Whether `r` holds it as a mode shape: normalised, with no unit.
     pub fn is_mode_shape(self, r: &StepResult) -> bool {
-        matches!(r.kind(), Kind::Frequency(_)) && self.quantity() == Some(Quantity::Length)
+        r.kind().modal().is_some() && self.quantity() == Some(Quantity::Length)
     }
 
     /// Its unit for result `r` in `display`: none for a mode shape (it is normalised).
@@ -359,7 +381,7 @@ impl Field {
         let contact = matches!(r.kind(), Kind::Static(s) if !s.contacts.is_empty());
         let (stress, velocity, temperature, flux) = match r.kind() {
             Kind::Static(s) => (true, false, s.temperature.is_some(), false),
-            Kind::Frequency(_) => (false, false, false, false),
+            Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false, false),
             Kind::Explicit(e) => {
                 e.frames.last().map_or((false, false, false, false), |f| (!f.stress.is_empty(), !f.velocity.is_empty(), false, false))
             }
@@ -417,7 +439,7 @@ pub fn shown_all<const N: usize>(q: Quantity, si: [f64; N], display: &DisplaySys
 /// buckling mode is scaled to a largest component of 1 and needs neither.
 pub fn mode_scale(r: &StepResult, display: &DisplaySystem) -> (f64, f64) {
     match r.kind() {
-        Kind::Frequency(f) if f.buckling.is_none() => {
+        Kind::Frequency(_) => {
             let mass = display.unit_ref(Quantity::Mass).factor().sqrt();
             (mass, display.unit_ref(Quantity::Length).factor() * mass)
         }
@@ -432,8 +454,8 @@ pub fn mode_scale(r: &StepResult, display: &DisplaySystem) -> (f64, f64) {
 /// length unit), so a scale of 5 draws it as large in every system as before SI storage.
 pub fn deformation_unit(r: &StepResult, display: &DisplaySystem) -> f64 {
     match r.kind() {
-        Kind::Frequency(f) if f.buckling.is_none() => mode_scale(r, display).1,
-        Kind::Frequency(_) => display.unit_ref(Quantity::Length).factor(),
+        Kind::Frequency(_) => mode_scale(r, display).1,
+        Kind::Buckling(_) => display.unit_ref(Quantity::Length).factor(),
         Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => 1.0,
     }
 }
@@ -523,7 +545,7 @@ impl ResultsView {
         let true_scale = true_scale(r);
         ResultsView {
             step: r.step().to_string(),
-            deformed: true_scale || matches!(r.kind(), Kind::Frequency(_)),
+            deformed: true_scale || r.kind().modal().is_some(),
             scale: true_scale.then_some(1.0),
             contour: Some(contour),
             bands: DEFAULT_BANDS,
@@ -558,7 +580,7 @@ pub fn true_scale(r: &StepResult) -> bool {
     match r.kind() {
         Kind::Explicit(_) => true,
         Kind::Static(s) => s.nonlinear.is_some(),
-        Kind::Frequency(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => false,
+        Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => false,
     }
 }
 
@@ -573,6 +595,12 @@ pub fn auto_scale(r: &StepResult, pick: Pick, size: f64) -> f64 {
     if largest > 0.0 && size.is_finite() && size > 0.0 { AUTO_FRACTION * size / largest } else { 0.0 }
 }
 
+/// The shape of the mode `pick` asks for (from 1) of a frequency or buckling step's `modes`.
+fn mode_shape<'a>(step: &str, modes: &'a [Mode], pick: Pick) -> Result<&'a [[f64; 3]]> {
+    let shape = pick.mode.checked_sub(1).and_then(|k| modes.get(k)).map(|m| m.shape.as_slice());
+    shape.ok_or_else(|| EngineError::Params(format!("step `{step}` has modes 1 to {}; there is no mode {}", modes.len(), pick.mode)))
+}
+
 /// The nodal displacements a result's deformed shape uses: the static displacement, the shape
 /// of the picked mode or the picked frame's displacement, in [`StepResult::nodes`] order.
 pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
@@ -583,12 +611,8 @@ pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
             }),
             _ => Ok(&s.displacement),
         },
-        Kind::Frequency(f) => pick
-            .mode
-            .checked_sub(1)
-            .and_then(|k| f.modes.get(k))
-            .map(|m| m.shape.as_slice())
-            .ok_or_else(|| EngineError::Params(format!("step `{}` has modes 1 to {}; there is no mode {}", f.step, f.modes.len(), pick.mode))),
+        Kind::Frequency(f) => mode_shape(&f.step, &f.modes, pick),
+        Kind::Buckling(b) => mode_shape(&b.step, &b.modes, pick),
         Kind::Explicit(e) => {
             let f = frame(e, pick)?;
             if f.displacement.is_empty() {
@@ -635,7 +659,7 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
     let stresses = || -> Result<std::borrow::Cow<'_, [[f64; 6]]>> {
         match r.kind() {
             Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
-            Kind::Frequency(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => Err(unavailable()),
+            Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => Err(unavailable()),
             Kind::Explicit(e) => {
                 let f = frame(e, pick)?;
                 if f.stress.is_empty() {
@@ -657,7 +681,7 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
                 let f = frame(e, pick)?;
                 if f.velocity.is_empty() { Err(unavailable()) } else { Ok(f.velocity.iter().map(|v| magnitude(*v)).collect()) }
             }
-            Kind::Static(_) | Kind::Frequency(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => Err(unavailable()),
+            Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => Err(unavailable()),
         },
         // Per cell (crate::flow::cell_values), not per node.
         Field::Pressure | Field::WallHeatFlux => Err(unavailable()),
@@ -822,9 +846,8 @@ impl Session {
                     })
                     .collect();
             }
-            Kind::Frequency(fr) => {
-                out["modes"] = fr
-                    .modes
+            Kind::Frequency(FrequencyResult { modes, .. }) | Kind::Buckling(BucklingResult { modes, .. }) => {
+                out["modes"] = modes
                     .iter()
                     .enumerate()
                     .map(|(i, m)| json!({"mode": i + 1, "frequency": shown(Quantity::Frequency, m.frequency, display)}))

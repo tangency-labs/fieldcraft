@@ -1630,6 +1630,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A buckling step's result is a buckling result (#174): the solve's reply keeps its shape, its
+    /// modes plot as load factors, and it reopens from a file bit for bit, as a buckling result.
+    #[test]
+    fn buckling_results_reopen_as_buckling_results() {
+        use crate::results::Kind;
+        let d = dir("buckling");
+        let mut s = Session::default();
+        crate::cmd::solve::tests::cantilever(&mut s);
+        s.run_script(&json!([
+            {"command": "model.section.edit", "params": {"name": "bar", "set": "all", "material": "Mat", "kind": {"type": "solid"}, "formulation": {}}},
+            {"command": "model.load.create", "params": {"name": "compress", "type": "force", "target": {"set": "tip"}, "vector": [-1, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Buckle", "procedure": {"type": "buckle", "modes": 2}, "boundary_conditions": ["clamp"], "loads": ["compress"]}},
+        ])).unwrap();
+        let reply = s.execute("solve.buckle", &json!({"step": "Buckle"})).unwrap();
+        let mut keys: Vec<&str> = reply.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["buckling", "dofs", "equations", "lanczos_vectors", "modes", "step", "warnings"], "{reply}");
+        let first = &reply["modes"][0];
+        assert_eq!(first["mode"], 1);
+        assert!(first["load_factor"].as_f64().is_some_and(|l| l > 0.0), "{reply}");
+        assert_eq!(first.as_object().map(|m| m.len()), Some(2), "{reply}");
+        assert!(reply["buckling"]["negative"].is_array(), "{reply}");
+        assert!(matches!(s.latest_result("Buckle").map(|(r, _)| r.kind()), Some(Kind::Buckling(_))));
+        let modes = s.execute("results.modes", &json!({"step": "Buckle", "mode": 1})).unwrap();
+        let xy = s.execute("results.xy", &json!({"step": "Buckle", "y": "load_factor"})).unwrap();
+        assert_eq!(xy["y"]["values"][0], first["load_factor"], "{xy}");
+        assert!(s.execute("results.xy", &json!({"step": "Buckle", "y": "frequency"})).is_err());
+        let probe = s.execute("solve.probe", &json!({"step": "Buckle", "nodes": [6], "mode": 1})).unwrap();
+
+        let path = d.join("column.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut t = Session::default();
+        let r = t.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(r["results"], json!([{"step": "Buckle", "stale": false}]), "{r}");
+        assert!(matches!(t.latest_result("Buckle").map(|(r, _)| r.kind()), Some(Kind::Buckling(_))));
+        assert_eq!(bits(&t, "Buckle"), bits(&s, "Buckle"));
+        assert_eq!(t.execute("results.modes", &json!({"step": "Buckle", "mode": 1})).unwrap(), modes);
+        assert_eq!(t.execute("results.xy", &json!({"step": "Buckle", "y": "load_factor"})).unwrap(), xy);
+        assert_eq!(t.execute("solve.probe", &json!({"step": "Buckle", "nodes": [6], "mode": 1})).unwrap(), probe);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// The results fixtures: files whose results.bin this version's encoding wrote, one per kind
     /// of result (crates/engine/tests/results/).
     fn results_fixtures() -> std::path::PathBuf {

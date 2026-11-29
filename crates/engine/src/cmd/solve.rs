@@ -493,10 +493,10 @@ fn run_buckle(s: &mut Session, p: &Value) -> Result<Value> {
         "equations": r.stats.equations,
         "lanczos_vectors": r.stats.lanczos_vectors,
         "modes": r.modes.iter().enumerate().map(|(i, m)| json!({"mode": i + 1, "load_factor": m.eigenvalue})).collect::<Vec<_>>(),
-        "buckling": r.buckling,
+        "buckling": r.found,
         "warnings": r.warnings,
     });
-    s.store_result(StepResult::Implicit(ImplicitResult::Frequency(r)));
+    s.store_result(StepResult::Implicit(ImplicitResult::Buckling(r)));
     Ok(summary)
 }
 
@@ -1623,7 +1623,7 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
     let q = match key {
         // A natural mode, mass-normalised: translations (and a reference point's rotations).
         "shape" => return Some(Show::Factor(if index < 3 { translation } else { rotation })),
-        "rotation" if matches!(r.kind(), crate::results::Kind::Frequency(_)) => return Some(Show::Factor(rotation)),
+        "rotation" if r.kind().modal().is_some() => return Some(Show::Factor(rotation)),
         "displacement" if len == 6 && index >= 3 => Q::Angle,
         "displacement" | "xyz" | "distance" | "gap" | "slip" | "point" | "at" | "max_penetration" => Q::Length,
         "rotation" => Q::Angle,
@@ -1686,6 +1686,15 @@ fn nearest_nodes(model: &fieldcraft_model::Model, with_result: &[u32], at: &[[f6
         .collect()
 }
 
+/// The modes and coupled reference points of a frequency or buckling result (none for another).
+fn modal_parts(r: &ImplicitResult) -> (&[fieldcraft_solver::Mode], &[(String, u32)]) {
+    match r {
+        ImplicitResult::Frequency(f) => (&f.modes, &f.reference_points),
+        ImplicitResult::Buckling(b) => (&b.modes, &b.reference_points),
+        ImplicitResult::Static(_) | ImplicitResult::Heat(_) | ImplicitResult::Cavity(_) => (&[], &[]),
+    }
+}
+
 /// The result of an implicit step at nodes.
 fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step: &str, nodes: &[u32], p: &Value) -> Result<Value> {
     let elements = if p.get("elements").is_some() { labels(p, "elements", MAX_PROBE)? } else { Vec::new() };
@@ -1737,22 +1746,21 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                 })
             })
             .collect::<Result<_>>()?,
-        ImplicitResult::Frequency(r) => {
+        ImplicitResult::Frequency(_) | ImplicitResult::Buckling(_) => {
             if !elements.is_empty() {
                 return Err(EngineError::Params("element results are kept for static and explicit steps".into()));
             }
+            let (modes, points) = modal_parts(result);
             let mode = opt::<usize>(p, "mode")?.unwrap_or(1);
             let m = mode
                 .checked_sub(1)
-                .and_then(|k| r.modes.get(k))
-                .ok_or_else(|| EngineError::Params(format!("`mode` must be from 1 to {}", r.modes.len())))?;
+                .and_then(|k| modes.get(k))
+                .ok_or_else(|| EngineError::Params(format!("`mode` must be from 1 to {}", modes.len())))?;
             nodes
                 .iter()
                 .map(|&l| {
                     Ok(match locate(l)? {
-                        Location::Point(k) => {
-                            json!({"node": l, "reference_point": r.reference_points.get(k).map(|p| &p.0), "shape": m.point_shape.get(k)})
-                        }
+                        Location::Point(k) => json!({"node": l, "reference_point": points.get(k).map(|p| &p.0), "shape": m.point_shape.get(k)}),
                         Location::Node(i) => json!({"node": l, "shape": m.shape.get(i), "rotation": m.rotation.get(i)}),
                     })
                 })

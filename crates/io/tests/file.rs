@@ -463,6 +463,156 @@ fn results_round_trip_and_hostile_results_are_refused() {
     assert!(read(&unknown).unwrap_err().to_string().contains("unexpected part"));
 }
 
+/// A mode of load factor `lambda`: a buckling mode has no frequency, participation or mass.
+fn buckling_mode(lambda: f64) -> fieldcraft_solver::Mode {
+    fieldcraft_solver::Mode {
+        eigenvalue: lambda,
+        frequency: 0.0,
+        shape: vec![[0.0, 0.0, 0.0], [1.0, 0.0, -0.5], [0.25, 0.0, 0.0]],
+        rotation: Vec::new(),
+        participation: [0.0; 3],
+        effective_mass: [0.0; 3],
+        point_shape: vec![[0.0; 6]],
+    }
+}
+
+/// A small buckling result of step `Buckle` on nodes 1 to 3, with one reference point.
+fn buckling_result() -> fieldcraft_solver::BucklingResult {
+    fieldcraft_solver::BucklingResult {
+        step: "Buckle".into(),
+        nodes: vec![1, 2, 3],
+        reference_points: vec![("Ref".into(), 99)],
+        modes: vec![buckling_mode(12.5), buckling_mode(40.25)],
+        stats: fieldcraft_solver::Stats { dofs: 9, equations: 6, factor_entries: 21, lanczos_vectors: 8 },
+        warnings: vec!["a note".into()],
+        found: fieldcraft_solver::Buckling { negative: vec![-30.0], shift: Some(2.0), below_shift: Some(1) },
+    }
+}
+
+/// Kind 1 as the results encoding wrote it before buckling results had a type of their own: a
+/// frequency result whose last field says what a buckling step found.
+#[derive(serde::Serialize)]
+struct LegacyFrequency {
+    step: String,
+    nodes: Vec<u32>,
+    reference_points: Vec<(String, u32)>,
+    modes: Vec<fieldcraft_solver::Mode>,
+    total_mass: f64,
+    stats: fieldcraft_solver::Stats,
+    warnings: Vec<String>,
+    buckling: Option<fieldcraft_solver::Buckling>,
+}
+
+/// The legacy kind 1 payload of `r`'s fields, with the given last field and total mass.
+fn legacy_payload(r: &fieldcraft_solver::BucklingResult, buckling: Option<fieldcraft_solver::Buckling>, total_mass: f64) -> Vec<u8> {
+    let legacy = LegacyFrequency {
+        step: r.step.clone(),
+        nodes: r.nodes.clone(),
+        reference_points: r.reference_points.clone(),
+        modes: r.modes.clone(),
+        total_mass,
+        stats: r.stats.clone(),
+        warnings: r.warnings.clone(),
+        buckling,
+    };
+    fieldcraft_io::codec::encode(&legacy).unwrap()
+}
+
+/// A results part of one step whose result of `kind` is `payload`.
+fn results_part(name: &str, kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = fieldcraft_io::results::MAGIC.to_vec();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u64).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&[0; 32]);
+    out.push(kind);
+    out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// A buckling step's result has a type of its own (#174) and is saved in the results encoding older
+/// versions read: kind 1, the frequency layout with its last field set. Files written before the
+/// type existed open their buckling steps as buckling results, and frequency results stay frequency.
+#[test]
+fn buckling_results_round_trip_and_old_files_open_as_buckling_results() {
+    use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
+    use fieldcraft_solver::{FrequencyResult, StepResult};
+    let want = buckling_result();
+    let result = StepResult::Buckling(want.clone());
+    let hash = [3u8; 32];
+    let f = sample();
+    // Written and read back as the same type, bit for bit, in the same bytes.
+    let bytes = with_results(&f, &[("Buckle", StoredRef { definition: hash, result: SolvedRef::Implicit(&result) })]);
+    let back = read(&bytes).unwrap();
+    assert_eq!(back.results.len(), 1);
+    assert_eq!(back.results[0].result, Solved::Implicit(result.clone()));
+    let again: Vec<(&str, StoredRef<'_>)> =
+        back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
+    assert_eq!(with_results(&back, &again), bytes);
+    // The version of the encoding did not change, and the payload is what older versions wrote.
+    let part = parts(&bytes)[4].1.clone();
+    assert_eq!(&part[..8], results::MAGIC);
+    let kind_at = 12 + 8 + "Buckle".len() + 32;
+    assert_eq!(part[kind_at], 1, "a buckling result is kind 1");
+    let payload = part[kind_at + 9..].to_vec();
+    assert_eq!(payload, legacy_payload(&want, Some(want.found.clone()), 0.0));
+
+    // A part an older version wrote for a buckling step opens as a buckling result.
+    let old = results_part("Buckle", 1, &legacy_payload(&want, Some(want.found.clone()), 0.0));
+    let Decoded::Results(opened) = results::decode(&old).unwrap() else { panic!("results") };
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].result, Solved::Implicit(result.clone()));
+    // With the last field empty it is a frequency result, as before.
+    let frequency = FrequencyResult {
+        step: "Buckle".into(),
+        nodes: want.nodes.clone(),
+        reference_points: want.reference_points.clone(),
+        modes: want.modes.clone(),
+        total_mass: 7.5,
+        stats: want.stats.clone(),
+        warnings: want.warnings.clone(),
+    };
+    let old = results_part("Buckle", 1, &legacy_payload(&want, None, 7.5));
+    let Decoded::Results(opened) = results::decode(&old).unwrap() else { panic!("results") };
+    let frequency = StepResult::Frequency(frequency);
+    assert_eq!(opened[0].result, Solved::Implicit(frequency.clone()));
+    // ... and a frequency result is still written in the bytes it always had.
+    let written = results::encode(&[("Buckle", StoredRef { definition: [0; 32], result: SolvedRef::Implicit(&frequency) })]).unwrap();
+    assert_eq!(written, old);
+
+    // Hostile: a part cut anywhere is an error; damaged bytes are an error or a result, never a panic.
+    let whole = results_part("Buckle", 1, &payload);
+    for cut in 0..whole.len() {
+        assert!(results::decode(&whole[..cut]).is_err(), "cut at {cut}");
+    }
+    for at in 0..payload.len() {
+        for byte in [0x00u8, 0x02, 0x7F, 0xFF] {
+            let mut damaged = payload.clone();
+            damaged[at] = byte;
+            let _ = results::decode(&results_part("Buckle", 1, &damaged));
+        }
+    }
+    let mut extra = payload.clone();
+    extra.push(0);
+    assert!(results::decode(&results_part("Buckle", 1, &extra)).unwrap_err().to_string().contains("damaged"));
+    // What reading relies on is checked for a buckling result as for a frequency one.
+    let mut short = want.clone();
+    short.modes[1].shape.pop();
+    let short = StepResult::Buckling(short);
+    let b = results::encode(&[("Buckle", StoredRef { definition: hash, result: SolvedRef::Implicit(&short) })]).unwrap();
+    assert!(results::decode(&b).unwrap_err().to_string().contains("2 values for 3"));
+    let mut unsorted = want.clone();
+    unsorted.nodes = vec![3, 2, 1];
+    let unsorted = StepResult::Buckling(unsorted);
+    let b = results::encode(&[("Buckle", StoredRef { definition: hash, result: SolvedRef::Implicit(&unsorted) })]).unwrap();
+    assert!(results::decode(&b).unwrap_err().to_string().contains("do not ascend"));
+    // In a model file, a damaged buckling result is a refused file, not a panic.
+    let mut cut = part.clone();
+    cut.truncate(part.len() - 5);
+    assert!(matches!(read(&with_part(&bytes, "results.bin", cut)), Err(Error::Invalid(_))));
+}
+
 /// Saved views, the current one and renders round trip in the manifest's `view`, in the commands'
 /// parameter shapes, outside the model part; references and names are checked.
 #[test]

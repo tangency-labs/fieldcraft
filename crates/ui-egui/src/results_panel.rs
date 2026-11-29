@@ -160,7 +160,7 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, b
         step.push_str(&frame_text(increments, k, n, at, unit_of(Quantity::Time, &plot.units).as_deref()));
     }
     if let Some(a) = plot.amplitude {
-        let what = if matches!(plot.result.kind(), Kind::Frequency(_)) { "Mode amplitude" } else { "Proportional load" };
+        let what = if plot.result.kind().modal().is_some() { "Mode amplitude" } else { "Proportional load" };
         lines.push((format!("{what} × {} (display interpolation)", number(a)), t.text_dim));
     }
     lines.push((step, t.overlay_text));
@@ -510,8 +510,8 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             }
         });
         kit::status_line(ui, &format!("load factor {}", number(factor)), kit::StatusTone::Dim);
-    } else if let Kind::Frequency(f) = plot.result.kind() {
-        let labels = f.modes.iter().map(|m| crate::results::mode_value(f.buckling.is_some(), m.eigenvalue, m.frequency, &plot.units));
+    } else if let Some(modal) = plot.result.kind().modal() {
+        let labels = modal.modes.iter().map(|m| crate::results::mode_value(modal.buckling, m.eigenvalue, m.frequency, &plot.units));
         modes(ui, plot, labels, &mut run);
     } else if let Kind::Cavity(c) = plot.result.kind() {
         // With conductors, each mode's quality factor beside its frequency.
@@ -933,8 +933,8 @@ fn line_plot(ui: &mut egui::Ui, lines: &[Line], x_name: &str, x_unit: Option<&st
 pub fn xy_options(s: &fieldcraft_engine::Session, r: &fieldcraft_engine::StepResult) -> Vec<(String, Value, Option<Value>)> {
     use fieldcraft_engine::cmd::xy;
     let mut out = Vec::new();
-    if let Kind::Frequency(f) = r.kind() {
-        out.push(if f.buckling.is_some() {
+    if let Some(modal) = r.kind().modal() {
+        out.push(if modal.buckling {
             ("Buckling load factor".to_string(), json!("load_factor"), None)
         } else {
             ("Frequency".to_string(), json!("frequency"), None)

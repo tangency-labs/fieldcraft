@@ -99,10 +99,11 @@ impl Plot {
     /// A frequency or buckling step's mode shown, and its frequency (Hz) or load factor.
     pub fn mode(&self) -> Option<(usize, String)> {
         match self.result.kind() {
-            Kind::Frequency(f) => f
-                .modes
-                .get(self.pick.mode.checked_sub(1)?)
-                .map(|m| (self.pick.mode, mode_value(f.buckling.is_some(), m.eigenvalue, m.frequency, &self.units))),
+            Kind::Frequency(_) | Kind::Buckling(_) => {
+                let modal = self.result.kind().modal()?;
+                let m = modal.modes.get(self.pick.mode.checked_sub(1)?)?;
+                Some((self.pick.mode, mode_value(modal.buckling, m.eigenvalue, m.frequency, &self.units)))
+            }
             Kind::Cavity(c) => {
                 c.modes.get(self.pick.mode.checked_sub(1)?).map(|m| (self.pick.mode, mode_value(false, 0.0, m.frequency, &self.units)))
             }
@@ -179,7 +180,7 @@ pub fn frame(view: &ResultsView, result: &StepResult, now: f64) -> Option<u64> {
         Kind::Fluid(_) => true,
         Kind::Explicit(_) => view.deformed || view.contour.is_some(),
         Kind::Static(r) if r.nonlinear.is_some() => view.deformed || view.contour.is_some(),
-        Kind::Static(_) | Kind::Frequency(_) => view.deformed || view.contour.is_some_and(|f| !f.is_thermal()),
+        Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) => view.deformed || view.contour.is_some_and(|f| !f.is_thermal()),
     };
     (view.animate && plays && now.is_finite()).then(|| ((now.max(0.0) / PERIOD * FRAMES as f64).floor() as u64) % FRAMES)
 }
@@ -190,7 +191,7 @@ pub fn swing(result: &StepResult, frame: Option<u64>) -> f64 {
     let Some(k) = frame else { return 1.0 };
     let a = std::f64::consts::TAU * k as f64 / FRAMES as f64;
     match result.kind() {
-        Kind::Frequency(_) => a.sin(),
+        Kind::Frequency(_) | Kind::Buckling(_) => a.sin(),
         // A nonlinear step plays its increments' frames.
         Kind::Static(r) if r.nonlinear.is_some() => 1.0,
         Kind::Static(_) => 0.5 * (1.0 - a.cos()),
@@ -204,7 +205,7 @@ fn amplitude(result: &StepResult, frame: Option<u64>) -> Option<f64> {
     frame?;
     match result.kind() {
         Kind::Static(r) if r.nonlinear.is_none() => Some(swing(result, frame)),
-        Kind::Frequency(_) => Some(swing(result, frame)),
+        Kind::Frequency(_) | Kind::Buckling(_) => Some(swing(result, frame)),
         _ => None,
     }
 }
@@ -274,7 +275,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         // Keep one colour scale throughout a proportional animation. Rescaling each frame
         // to its current extremes would make a growing stress field look constant again.
         let (lo, hi) = if view.animate && !field.is_thermal() && amplitude(result, Some(0)).is_some() {
-            if matches!(result.kind(), Kind::Frequency(_)) && !matches!(field, Field::Displacement | Field::VonMises) {
+            if result.kind().modal().is_some() && !matches!(field, Field::Displacement | Field::VonMises) {
                 let peak = min.1.abs().max(max.1.abs());
                 (-peak, peak)
             } else {
@@ -685,6 +686,36 @@ pub(crate) mod tests {
         assert_eq!(swing(bend, Some(0)), 0.0);
         assert!((swing(bend, Some(FRAMES / 2)) - 1.0).abs() < 1e-12);
         assert_eq!(swing(bend, None), 1.0);
+    }
+
+    /// A buckling step's result is a result of its own (#174), drawn as a mode is (it swings when
+    /// animated) and listed by its load factor, not by a frequency.
+    #[test]
+    fn a_buckling_mode_swings_and_is_listed_by_its_load_factor() {
+        let mut s = Session::default();
+        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&json!([
+            {"command": "model.section.edit", "params": {"name": "Beam", "set": "beam", "material": "Steel", "kind": {"type": "solid"}, "formulation": {}}},
+            {"command": "model.load.create", "params": {"name": "Squeeze", "type": "force", "target": {"set": "tip"}, "vector": [-1000, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Buckle", "procedure": {"type": "buckle", "modes": 2}, "boundary_conditions": ["Clamp"], "loads": ["Squeeze"]}},
+        ])).unwrap();
+        s.execute("solve.buckle", &json!({"step": "Buckle"})).unwrap();
+        s.execute("results.modes", &json!({"step": "Buckle", "mode": 1})).unwrap();
+        s.execute("results.animate", &json!({})).unwrap();
+        let base = DisplayMesh::from_model(&s.model);
+        let view = s.results_view.clone().unwrap();
+        let result = s.latest_result(&view.step).unwrap().0;
+        assert!(matches!(result.kind(), Kind::Buckling(_)));
+        assert!(view.deformed);
+        assert_eq!(frame(&view, result, PERIOD * 0.25), Some(FRAMES / 4));
+        assert!((swing(result, Some(FRAMES / 4)) - 1.0).abs() < 1e-12);
+        let p0 = plot_at(&s, &base, Some(0)).unwrap();
+        let p1 = plot_at(&s, &base, Some(FRAMES / 4)).unwrap();
+        assert_eq!(p0.display.tris, base.tris);
+        assert_ne!(p1.display.tris, base.tris);
+        let (mode, label) = p1.mode().unwrap();
+        assert_eq!(mode, 1);
+        assert!(label.starts_with("λ = "), "{label}");
     }
 
     #[test]

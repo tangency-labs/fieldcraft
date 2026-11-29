@@ -32,8 +32,7 @@ use fieldcraft_model::{Model, Procedure};
 use serde::Serialize;
 
 use crate::analysis::{
-    BLOCK, FrequencyResult, Mode, Setup, Stats, TOLERANCE, assemble, budget, factor_error, factor_symmetric, lanczos_basis, pattern, reduction,
-    split, static_on,
+    BLOCK, Mode, Setup, Stats, TOLERANCE, assemble, budget, factor_error, factor_symmetric, lanczos_basis, pattern, reduction, split, static_on,
 };
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
@@ -52,6 +51,24 @@ pub struct Buckling {
     pub shift: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub below_shift: Option<usize>,
+}
+
+/// The result of a buckling step: the lowest load factors and their mode shapes.
+///
+/// Each [`Mode`]'s `eigenvalue` is the load factor λ and its `shape` is scaled to a largest
+/// component of 1; `frequency`, `participation` and `effective_mass` are zero (a buckling mode
+/// has none), so the shape consumers and the file encoding are shared with [`crate::FrequencyResult`].
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct BucklingResult {
+    pub step: String,
+    pub nodes: Vec<u32>,
+    /// The coupled reference points' names and labels.
+    pub reference_points: Vec<(String, u32)>,
+    pub modes: Vec<Mode>,
+    pub stats: Stats,
+    pub warnings: Vec<String>,
+    /// What else the eigenproblem found: the negative load factors, the shift.
+    pub found: Buckling,
 }
 
 /// K⁻¹(−K_σ) in the K inner product: θ = 1/λ.
@@ -109,7 +126,7 @@ impl Operator for Shifted<'_> {
 }
 
 /// Solve a buckling step (the step named `step`, or the model's only buckling step).
-pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Result<FrequencyResult> {
+pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Result<BucklingResult> {
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
     let step = model.select_step(step, |p| matches!(p, Procedure::Buckle { .. }), "buckling")?;
@@ -169,13 +186,13 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     let max_basis = lanczos_basis(limits, neq);
     let count = usize::try_from(modes).unwrap_or(usize::MAX).min(neq);
     let sigma = shift.unwrap_or(0.0);
-    let (pairs, entries, buckling) = if sigma == 0.0 {
+    let (pairs, entries, found) = if sigma == 0.0 {
         let factor = factor_symmetric(&kff, limits, Kind::Definite).map_err(|e| factor_error(e, &mesh, &red))?;
         let minus = Csr { val: gff.val.iter().map(|v| -v).collect(), ..gff.clone() };
         let op = Plain { k: &kff, g: &minus, factor: &factor };
         let pairs = lanczos(&op, 0.0, Wanted { count, min: 0.0, max: f64::INFINITY }, BLOCK, max_basis, TOLERANCE)?;
-        let buckling = Buckling { negative: pairs.negative.clone(), shift: None, below_shift: None };
-        (pairs, factor.entries(), buckling)
+        let found = Buckling { negative: pairs.negative.clone(), shift: None, below_shift: None };
+        (pairs, factor.entries(), found)
     } else {
         let shifted = kff.add_scaled(sigma, &gff)?;
         let factor = factor_symmetric(&shifted, limits, Kind::Indefinite).map_err(|e| match e {
@@ -193,8 +210,8 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         let pairs = lanczos(&op, sigma, Wanted { count, min, max }, BLOCK, max_basis, TOLERANCE)?;
         (pairs, factor.entries(), Buckling { negative: Vec::new(), shift: Some(sigma), below_shift: Some(below) })
     };
-    if let Some(first) = buckling.negative.first() {
-        warnings.push(format!("the reversed load buckles too: negative load factor {first:.6e} (and {} more found)", buckling.negative.len() - 1));
+    if let Some(first) = found.negative.first() {
+        warnings.push(format!("the reversed load buckles too: negative load factor {first:.6e} (and {} more found)", found.negative.len() - 1));
     }
     let mut out = Vec::with_capacity(pairs.values.len());
     for (lambda, phi) in pairs.values.iter().zip(&pairs.vectors) {
@@ -207,14 +224,13 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     if out.len() < count {
         warnings.push(format!("found {} of the {modes} buckling modes asked for", out.len()));
     }
-    Ok(FrequencyResult {
+    Ok(BucklingResult {
         step: step.name.clone(),
         nodes: mesh.labels.clone(),
         reference_points: mesh.points.iter().map(|p| (p.name.clone(), p.label)).collect(),
         modes: out,
-        total_mass: 0.0,
         stats: Stats { dofs: mesh.dofs(), equations: neq, factor_entries: entries, lanczos_vectors: pairs.basis },
         warnings,
-        buckling: Some(buckling),
+        found,
     })
 }
