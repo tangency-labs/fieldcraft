@@ -508,6 +508,25 @@ impl EdgeTet {
     pub fn point(&self, l: Barycentric) -> Vec3 {
         combine(l.into_iter().zip(self.corners))
     }
+
+    /// The barycentric coordinates of `p` when the element holds it, to
+    /// [`crate::locate::INSIDE`].
+    pub fn holds(&self, p: Vec3) -> Option<Barycentric> {
+        let l = self.barycentric(p);
+        l.iter().all(|x| *x >= -crate::locate::INSIDE).then_some(l)
+    }
+
+    /// Stroud's conical product with `n` points per direction (exact to degree 2n − 3,
+    /// [`crate::quadrature::tet_conical`]) as barycentric coordinates and weights summing to the
+    /// volume.
+    pub fn rule(&self, n: usize) -> Result<Vec<(Barycentric, f64)>> {
+        let w = 6.0 * self.volume;
+        let point = |q: crate::quadrature::Point| {
+            let [a, b, c] = q.xi;
+            ([1.0 - a - b - c, a, b, c], w * q.weight)
+        };
+        Ok(crate::quadrature::tet_conical(n)?.into_iter().map(point).collect())
+    }
 }
 
 /// [∫ pᵢ · diag(w) pⱼ dV]: the upper triangle computed once, row by row, and mirrored. Refused
@@ -533,8 +552,7 @@ mod tests {
     use super::*;
     use crate::dense::{Cholesky, det3};
     use crate::frame::sub;
-    use crate::quadrature::{Rule, gauss_legendre};
-    use crate::shape::tet4;
+    use crate::quadrature::gauss_legendre;
 
     const ONE: Vec3 = [1.0; 3];
 
@@ -543,15 +561,8 @@ mod tests {
     }
 
     /// Barycentric coordinates and weights summing to the volume, `n` points per direction.
-    fn rule(e: &EdgeTet, n: u8) -> Vec<(Barycentric, f64)> {
-        Rule::TetConical(n)
-            .points()
-            .into_iter()
-            .map(|p| {
-                let s = tet4(p.xi);
-                ([s.n[0], s.n[1], s.n[2], s.n[3]], 6.0 * e.volume() * p.weight)
-            })
-            .collect()
+    fn rule(e: &EdgeTet, n: usize) -> Vec<(Barycentric, f64)> {
+        e.rule(n).unwrap()
     }
 
     fn close(a: Vec3, b: Vec3, tol: f64) -> bool {
@@ -673,6 +684,12 @@ mod tests {
     fn order_two_matrices_agree_with_quadrature() {
         // The mass integrand has degree 4: four points per direction integrate degree 5.
         let e = EdgeTet::new(Order::Two, tet()).unwrap();
+        // Every rule's weights sum to the volume; one point per direction is refused.
+        for points in 2..6 {
+            let sum: f64 = rule(&e, points).iter().map(|(_, w)| w).sum();
+            assert!((sum / e.volume - 1.0).abs() < 64.0 * f64::EPSILON, "{points}: {sum} vs {}", e.volume);
+        }
+        assert!(e.rule(1).is_err());
         let (s, m) = (e.curl_curl(ONE).unwrap(), e.mass(ONE).unwrap());
         let n = Order::Two.functions();
         let (mut sq, mut mq) = (vec![0.0; n * n], vec![0.0; n * n]);

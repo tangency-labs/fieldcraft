@@ -21,7 +21,9 @@ use crate::{Basis, Error, Result, dense::positive_inverse, shape::Shape};
 use fieldcraft_model::ElementKind;
 
 const RESIDUAL: f64 = 64.0 * f64::EPSILON;
-const INSIDE: f64 = 256.0 * f64::EPSILON;
+/// How far outside its reference element, in natural (or barycentric) coordinates, a point may
+/// be rounded and still count as inside.
+pub const INSIDE: f64 = 256.0 * f64::EPSILON;
 const ITERATIONS: usize = 32;
 const LINE_SEARCH: usize = 12;
 const EXCLUSION_BOXES: usize = 2048;
