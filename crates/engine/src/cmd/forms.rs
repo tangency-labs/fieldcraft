@@ -641,9 +641,19 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                     positive("permeability", "Relative permeability", D::None).help("The metal's relative permeability: 1 for copper, aluminium, silver and gold.").hint("1"),
                 ],
             ),
+            variant(
+                "waveguide_port",
+                "Waveguide port",
+                &[
+                    target("target", "Faces")
+                        .help("A set of element faces across a waveguide, in one coordinate plane and filling a rectangle: its TE₁₀ mode enters and leaves there (driven steps).")
+                        .req(),
+                    int("port", "Port", 1, 64).help("The port's number in the S-matrix.").req().def("1"),
+                ],
+            ),
         ],
     )
-    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a perfect conductor or a conductor.")
+    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a perfect conductor, a conductor or a waveguide port.")
     .req()
     .def("\"fixed\""),
 ];
@@ -1285,6 +1295,18 @@ const PROCEDURE: Field = variants(
                 int("modes", "Modes", 1, 10_000).help("How many resonant modes to find.").req().def("10"),
                 positive("min_hz", "Min frequency", D::Hertz).help("Lowest frequency of interest."),
                 positive("max_hz", "Max frequency", D::Hertz).help("Highest frequency of interest."),
+                int("order", "Element order", 1, 2)
+                    .help("The Nédélec edge elements' order: 1 (6 unknowns per tetrahedron) or 2 (20), far more accurate on the same mesh.")
+                    .def("2"),
+            ],
+        ),
+        variant(
+            "driven",
+            "Electromagnetic driven (S-parameters)",
+            &[
+                positive("start_hz", "Start frequency", D::Hertz).help("The sweep's first frequency.").req(),
+                positive("stop_hz", "Stop frequency", D::Hertz).help("The sweep's last frequency.").req(),
+                int("points", "Points", 1, 10_000).help("Frequencies, spaced evenly from start to stop; each is one factorization.").def("1"),
                 int("order", "Element order", 1, 2)
                     .help("The Nédélec edge elements' order: 1 (6 unknowns per tetrahedron) or 2 (20), far more accurate on the same mesh.")
                     .def("2"),

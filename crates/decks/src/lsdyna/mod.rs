@@ -1046,7 +1046,8 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
         | Procedure::HeatTransfer { .. }
         | Procedure::CoupledTemperatureDisplacement {}
         | Procedure::Buckle { .. }
-        | Procedure::Cavity { .. } => {
+        | Procedure::Cavity { .. }
+        | Procedure::Driven { .. } => {
             return Err(Error::Unsupported { format: FORMAT, what: format!("step `{}`: {} steps", step.name, step.procedure.name()) });
         }
     }

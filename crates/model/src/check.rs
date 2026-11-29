@@ -370,7 +370,8 @@ impl Model {
                     | Procedure::Fluid { .. }
                     | Procedure::HeatTransfer { transient: None }
                     | Procedure::CoupledTemperatureDisplacement {}
-                    | Procedure::Cavity { .. } => {
+                    | Procedure::Cavity { .. }
+                    | Procedure::Driven { .. } => {
                         return None;
                     }
                 };
@@ -654,6 +655,24 @@ impl Model {
                     }
                     for b in s.boundary_conditions.iter().filter(|b| self.boundary_conditions.get(*b).is_some_and(|c| !c.is_electromagnetic())) {
                         d.warning(&subject, format!("boundary condition `{b}` holds no electric field, so it has no effect in a cavity step"));
+                    }
+                    continue;
+                }
+                // The ports drive the field; loads and the conditions that hold no field do not act.
+                Procedure::Driven { .. } => {
+                    if !s.loads.is_empty() {
+                        d.warning(&subject, "loads have no effect on a driven electromagnetic step; its ports drive it");
+                    }
+                    for b in s.boundary_conditions.iter().filter(|b| self.boundary_conditions.get(*b).is_some_and(|c| !c.is_electromagnetic())) {
+                        d.warning(&subject, format!("boundary condition `{b}` holds no electric field, so it has no effect in a driven step"));
+                    }
+                    let ports = s
+                        .boundary_conditions
+                        .iter()
+                        .filter(|b| matches!(self.boundary_conditions.get(*b), Some(BoundaryCondition::WaveguidePort { .. })))
+                        .count();
+                    if ports == 0 {
+                        d.error(&subject, "a driven step needs a waveguide port (a waveguide_port boundary condition) to drive it");
                     }
                     continue;
                 }

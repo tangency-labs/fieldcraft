@@ -42,6 +42,13 @@ pub const MAX_FLUID_STEPS: u64 = 1_000_000_000;
 /// Most output frames a fluid step writes.
 pub const MAX_FLUID_FRAMES: u32 = 1000;
 
+fn one_point() -> u32 {
+    1
+}
+
+/// The most frequencies a driven step's sweep takes: each is a factorization of the model.
+pub const MAX_DRIVEN_POINTS: u32 = 10_000;
+
 fn second_order() -> u8 {
     2
 }
@@ -138,6 +145,20 @@ pub enum Procedure {
         min_hz: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_hz: Option<f64>,
+        #[serde(default = "second_order")]
+        order: u8,
+    },
+    /// The electromagnetic response to the modes its waveguide ports send in: at `points`
+    /// frequencies spaced evenly from `start_hz` to `stop_hz`, the field with
+    /// curl (1/μᵣ) curl E − k₀² εᵣ E = 0 inside, each port driven in turn and the others matched,
+    /// and the S-matrix of the ports, on Nédélec edge elements of `order` 1 or 2
+    /// (docs/rfc/0001-phase3-driven.md). The elements are tetrahedra; every material in use has
+    /// electromagnetic properties.
+    Driven {
+        start_hz: f64,
+        stop_hz: f64,
+        #[serde(default = "one_point")]
+        points: u32,
         #[serde(default = "second_order")]
         order: u8,
     },
@@ -1200,6 +1221,7 @@ impl Procedure {
             Procedure::Fluid { .. } => "fluid",
             Procedure::NonlinearStatic(_) => "nonlinear_static",
             Procedure::Cavity { .. } => "cavity",
+            Procedure::Driven { .. } => "driven",
         }
     }
 
@@ -1214,12 +1236,12 @@ impl Procedure {
     /// Whether the procedure solves for the motion of the solids (not pure heat transfer or
     /// fluid flow).
     pub fn is_structural(&self) -> bool {
-        !matches!(self, Procedure::HeatTransfer { .. } | Procedure::Fluid { .. } | Procedure::Cavity { .. })
+        !matches!(self, Procedure::HeatTransfer { .. } | Procedure::Fluid { .. } | Procedure::Cavity { .. } | Procedure::Driven { .. })
     }
 
     /// Whether the procedure solves for the electric field.
     pub fn is_electromagnetic(&self) -> bool {
-        matches!(self, Procedure::Cavity { .. })
+        matches!(self, Procedure::Cavity { .. } | Procedure::Driven { .. })
     }
 
     /// Whether the procedure solves for temperatures.
@@ -1289,7 +1311,20 @@ impl Procedure {
                 finite("buckling shift", s)?;
             }
         }
-        if let Procedure::Cavity { order, .. } = *self
+        if let Procedure::Driven { start_hz, stop_hz, points, .. } = *self {
+            for f in [start_hz, stop_hz] {
+                if !(finite("frequency", f)? > 0.0 && f <= MAX_HZ) {
+                    return Err(Error::Invalid(format!("a driven step's frequencies are above 0 and at most {MAX_HZ:e} Hz, got {f}")));
+                }
+            }
+            if !(1..=MAX_DRIVEN_POINTS).contains(&points) {
+                return Err(Error::Invalid(format!("a driven step takes 1 to {MAX_DRIVEN_POINTS} frequencies, got {points}")));
+            }
+            if start_hz > stop_hz || (points > 1 && start_hz == stop_hz) {
+                return Err(Error::Invalid(format!("the frequency sweep {start_hz}..{stop_hz} with {points} points is empty or reversed")));
+            }
+        }
+        if let Procedure::Cavity { order, .. } | Procedure::Driven { order, .. } = *self
             && !(1..=2).contains(&order)
         {
             return Err(Error::Invalid(format!("edge elements are of order 1 or 2, got {order}")));
@@ -1324,7 +1359,7 @@ impl Procedure {
             // Velocity, pressure and wall forces, always.
             Procedure::Fluid { .. } => BTreeSet::new(),
             Procedure::HeatTransfer { .. } => [OutputVariable::Temperature, OutputVariable::HeatFlux].into_iter().collect(),
-            Procedure::Cavity { .. } => [OutputVariable::ElectricField].into_iter().collect(),
+            Procedure::Cavity { .. } | Procedure::Driven { .. } => [OutputVariable::ElectricField].into_iter().collect(),
             Procedure::CoupledTemperatureDisplacement {} => {
                 OutputVariable::ALL.into_iter().chain([OutputVariable::Temperature, OutputVariable::HeatFlux]).collect()
             }
@@ -1625,6 +1660,41 @@ mod tests {
         for p in [cavity(Some(6.4e161), None), cavity(None, Some(2.0 * MAX_HZ)), frequency(Some(1e300), None)] {
             assert!(matches!(p.validate(), Err(Error::Invalid(_))), "{p:?}");
         }
+    }
+
+    #[test]
+    fn a_driven_sweep_is_bounded() {
+        let driven = |start_hz, stop_hz, points, order| Procedure::Driven { start_hz, stop_hz, points, order };
+        for p in [driven(1e9, 1e9, 1, 1), driven(1e9, 2e9, 11, 2), driven(1e9, MAX_HZ, MAX_DRIVEN_POINTS, 2)] {
+            assert!(p.validate().is_ok(), "{p:?}");
+        }
+        for p in [
+            driven(0.0, 1e9, 3, 2),
+            driven(-1.0, 1e9, 3, 2),
+            driven(1e9, f64::NAN, 3, 2),
+            driven(1e9, 2.0 * MAX_HZ, 3, 2),
+            driven(2e9, 1e9, 3, 2),
+            driven(1e9, 1e9, 3, 2),
+            driven(1e9, 2e9, 0, 2),
+            driven(1e9, 2e9, MAX_DRIVEN_POINTS + 1, 2),
+            driven(1e9, 2e9, 3, 3),
+        ] {
+            assert!(matches!(p.validate(), Err(Error::Invalid(_))), "{p:?}");
+        }
+        assert!(driven(1e9, 2e9, 3, 2).is_electromagnetic() && !driven(1e9, 2e9, 3, 2).is_structural());
+    }
+
+    #[test]
+    fn a_waveguide_port_is_a_numbered_set_of_faces() {
+        let port = |target: Target, port| BoundaryCondition::WaveguidePort { target, port };
+        assert!(port(Target::Set("in".into()), 1).validate().is_ok());
+        assert!(port(Target::Set("in".into()), crate::MAX_PORTS).validate().is_ok());
+        for bad in
+            [port(Target::Set("in".into()), 0), port(Target::Set("in".into()), crate::MAX_PORTS + 1), port(Target::ReferencePoint("RP".into()), 1)]
+        {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert!(port(Target::Set("in".into()), 1).is_electromagnetic());
     }
 
     #[test]
