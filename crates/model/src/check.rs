@@ -398,7 +398,10 @@ impl Model {
         if let Some(s) = self.steps.iter().find(|s| s.procedure.is_electromagnetic()) {
             for m in self.sections.values().map(|s| s.material.as_str()).collect::<BTreeSet<_>>() {
                 if self.materials.get(m).is_some_and(|m| m.electromagnetic.is_none()) {
-                    d.error(format!("material `{m}`"), format!("has no electromagnetic properties, and step `{}` is a cavity", s.name));
+                    d.error(
+                        format!("material `{m}`"),
+                        format!("has no electromagnetic properties, and step `{}` is electromagnetic ({})", s.name, s.procedure.name()),
+                    );
                 }
             }
         }
@@ -406,12 +409,12 @@ impl Model {
             if let Some(set) = b.target().set()
                 && resolved.sets.get(set).is_some_and(|r| r.faces.is_empty())
             {
-                d.error(format!("boundary condition `{n}`"), format!("set `{set}` has no element faces for the conductor to lie on"));
+                d.error(format!("boundary condition `{n}`"), format!("set `{set}` has no element faces for the {} to lie on", em_kind(b)));
             }
             for s in self.steps.iter().filter(|s| s.boundary_conditions.contains(n) && !s.procedure.is_electromagnetic()) {
                 d.warning(
                     format!("boundary condition `{n}`"),
-                    format!("is a conductor, which has no effect in {} step `{}`", s.procedure.name(), s.name),
+                    format!("is a {}, which has no effect in {} step `{}`", em_kind(b), s.procedure.name(), s.name),
                 );
             }
         }
@@ -1087,5 +1090,14 @@ impl Model {
         let c = [t[1] * v[2] - t[2] * v[1], t[2] * v[0] - t[0] * v[2], t[0] * v[1] - t[1] * v[0]];
         let norm = |x: [f64; 3]| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
         !(norm(c) > PARALLEL * norm(t) * norm(v))
+    }
+}
+
+/// What an electromagnetic boundary condition is, for the check's messages.
+fn em_kind(b: &BoundaryCondition) -> &'static str {
+    match b {
+        BoundaryCondition::WaveguidePort { .. } => "waveguide port",
+        BoundaryCondition::PerfectConductor { .. } => "perfect conductor",
+        _ => "conductor",
     }
 }

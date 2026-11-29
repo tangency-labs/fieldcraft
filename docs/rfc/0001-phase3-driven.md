@@ -77,9 +77,10 @@ exists:
 - the medium behind every port face is the same (εᵣ, μᵣ);
 - the mode is TE₁₀: E along the short side, e = √(2/(ab)) sin(π u / a), u across the broad
   side a from its edge (Pozar eq. 3.79 with eq. 3.84);
-- the condition holds that one mode: above the next mode's cutoff (TE₂₀ at 2a, or TE₀₁ when
-  b > a/2) the step warns, and a square port, where TE₁₀ and TE₀₁ coincide, is refused; a
-  frequency at the cutoff itself (β = 0, Z_TE infinite) is refused.
+- the condition holds that one mode: above the next mode's cutoff (TE₂₀ at twice TE₁₀'s
+  cutoff frequency, or TE₀₁ when b > a/2) the step warns, and a square port, where TE₁₀ and
+  TE₀₁ coincide, is refused; a frequency at the cutoff itself (β = 0, Z_TE infinite) is
+  refused.
 
 Each port adds a dense block c cᵀ over its unknowns to the matrix; its entries count against
 the factor's cap, so a large port face is refused with the other limits rather than growing the

@@ -4363,6 +4363,16 @@ pub(crate) mod tests {
         }
         let step = s.model.steps().iter().find(|st| st.name == "Sweep").map(|st| st.procedure.clone());
         assert_eq!(step, Some(fieldcraft_model::Procedure::Driven { start_hz: 2e11, stop_hz: 3e11, points: 3, order: 2 }));
+        // A port on a set without faces is named as a port, not as a conductor.
+        let first = s.model.elements().keys().next().copied().unwrap();
+        s.execute("model.set.create", &json!({"name": "cell", "elements": [first]})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "loose", "type": "waveguide_port", "target": {"set": "cell"}, "port": 2}))
+            .unwrap();
+        s.execute("model.step.activate", &json!({"step": "Sweep", "boundary_conditions": ["loose"]})).unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap().to_string();
+        assert!(check.contains("no element faces for the waveguide port"), "{check}");
+        s.execute("model.step.activate", &json!({"step": "Sweep", "boundary_conditions": ["loose"], "active": false})).unwrap();
+        s.execute("model.boundary_condition.delete", &json!({"name": "loose"})).unwrap();
         // Without a port the check says what is missing.
         s.execute("model.step.create", &json!({"name": "Bare", "procedure": {"type": "driven", "start_hz": 2e11, "stop_hz": 3e11}})).unwrap();
         let check = s.execute("model.check", &json!({})).unwrap().to_string();
