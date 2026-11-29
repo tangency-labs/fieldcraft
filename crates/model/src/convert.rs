@@ -245,6 +245,7 @@ impl Quantities for BoundaryCondition {
             // Conductivity has no quantity of its own (the units carry no electric current): it is
             // given and stored in S/m; the permeability is a ratio.
             BoundaryCondition::Conductor { target: _, conductivity: _, permeability: _ } => {}
+            BoundaryCondition::WaveguidePort { target: _, port: _ } => {}
             // Three displacements, then three rotations.
             BoundaryCondition::Displacement { target: _, values } => {
                 for (i, v) in values.iter_mut().enumerate() {
@@ -423,6 +424,10 @@ impl Quantities for Step {
                 for v in [min_hz, max_hz].into_iter().flatten() {
                     f(Q::Frequency, v);
                 }
+            }
+            Procedure::Driven { start_hz, stop_hz, points: _, order: _ } => {
+                f(Q::Frequency, start_hz);
+                f(Q::Frequency, stop_hz);
             }
             // The shift is a load factor.
             Procedure::Buckle { modes: _, shift: _ } => {}

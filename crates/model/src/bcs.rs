@@ -243,11 +243,21 @@ pub enum BoundaryCondition {
         #[serde(default = "one")]
         permeability: f64,
     },
+    /// A waveguide port on the faces of the target set, in driven electromagnetic steps: the
+    /// faces are a cross-section where a mode enters and leaves the model, `port` its number
+    /// (1, 2, … in the S-matrix). The faces lie in one plane; their mode is found from the
+    /// cross-section (a rectangle's TE₁₀: D. M. Pozar, *Microwave Engineering*, 4th ed., Wiley
+    /// 2012, §3.3). Other steps ignore it.
+    WaveguidePort { target: Target, port: u32 },
 }
 
 fn one() -> f64 {
     1.0
 }
+
+/// The largest port number: an S-matrix of this many ports is far beyond what a direct factor
+/// of the model would hold anyway.
+pub const MAX_PORTS: u32 = 64;
 
 /// The model's number of the temperature degree of freedom (the deck formats' convention).
 pub const TEMPERATURE_DOF: u8 = 11;
@@ -260,14 +270,18 @@ impl BoundaryCondition {
             | BoundaryCondition::Symmetry { target, .. }
             | BoundaryCondition::Temperature { target, .. }
             | BoundaryCondition::PerfectConductor { target }
-            | BoundaryCondition::Conductor { target, .. } => target,
+            | BoundaryCondition::Conductor { target, .. }
+            | BoundaryCondition::WaveguidePort { target, .. } => target,
         }
     }
 
     /// The constrained structural degrees of freedom (1–6); none for a temperature.
     pub fn dofs(&self) -> Dofs {
         match self {
-            BoundaryCondition::Temperature { .. } | BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. } => Dofs::none(),
+            BoundaryCondition::Temperature { .. }
+            | BoundaryCondition::PerfectConductor { .. }
+            | BoundaryCondition::Conductor { .. }
+            | BoundaryCondition::WaveguidePort { .. } => Dofs::none(),
             BoundaryCondition::Fixed { .. } => Dofs::all(),
             BoundaryCondition::Displacement { values, .. } => {
                 Dofs(values.iter().enumerate().filter(|(_, v)| v.is_some()).fold(0, |m, (i, _)| m | (1 << i)))
@@ -285,7 +299,8 @@ impl BoundaryCondition {
             BoundaryCondition::Fixed { .. }
             | BoundaryCondition::Symmetry { .. }
             | BoundaryCondition::PerfectConductor { .. }
-            | BoundaryCondition::Conductor { .. } => false,
+            | BoundaryCondition::Conductor { .. }
+            | BoundaryCondition::WaveguidePort { .. } => false,
         }
     }
 
@@ -296,7 +311,7 @@ impl BoundaryCondition {
 
     /// Whether it holds the electric field (rather than motion or temperature).
     pub fn is_electromagnetic(&self) -> bool {
-        matches!(self, BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. })
+        matches!(self, BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. } | BoundaryCondition::WaveguidePort { .. })
     }
 
     /// The prescribed value of a constrained degree of freedom (1–6, or [`TEMPERATURE_DOF`]);
@@ -304,7 +319,7 @@ impl BoundaryCondition {
     pub fn value(&self, dof: u8) -> Option<f64> {
         match self {
             BoundaryCondition::Temperature { value, .. } => (dof == TEMPERATURE_DOF).then_some(*value),
-            BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. } => None,
+            BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. } | BoundaryCondition::WaveguidePort { .. } => None,
             BoundaryCondition::Displacement { values, .. } => values.get(usize::from(dof).checked_sub(1)?).copied().flatten(),
             _ => self.dofs().contains(dof).then_some(0.0),
         }
@@ -315,6 +330,14 @@ impl BoundaryCondition {
         | BoundaryCondition::Conductor { target: Target::ReferencePoint(r), .. } = self
         {
             return Err(Error::Invalid(format!("a conductor is a set of faces, not a reference point (`{r}`)")));
+        }
+        if let BoundaryCondition::WaveguidePort { target, port } = self {
+            if let Target::ReferencePoint(r) = target {
+                return Err(Error::Invalid(format!("a waveguide port is a set of faces, not a reference point (`{r}`)")));
+            }
+            if !(1..=MAX_PORTS).contains(port) {
+                return Err(Error::Invalid(format!("ports are numbered 1 to {MAX_PORTS}, got {port}")));
+            }
         }
         if let BoundaryCondition::Conductor { conductivity, permeability, .. } = self {
             crate::positive("conductivity", *conductivity)?;

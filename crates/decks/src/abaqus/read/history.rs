@@ -554,6 +554,7 @@ fn boundary_identity(boundary: &BoundaryCondition) -> String {
         BoundaryCondition::Conductor { target, conductivity, permeability } => {
             format!("conductor:{}:{conductivity:?}:{permeability:?}", target_key(target))
         }
+        BoundaryCondition::WaveguidePort { target, port } => format!("waveguide_port:{}:{port}", target_key(target)),
         BoundaryCondition::Symmetry { target, plane } => {
             let plane = match plane {
                 Symmetry::X => "x".to_string(),
@@ -1328,6 +1329,7 @@ mod tests {
                 BoundaryCondition::Conductor { target, conductivity, permeability } => {
                     format!("conductor:{:?}:{conductivity:?}:{permeability:?}", roundtrip_target_nodes(model, target))
                 }
+                BoundaryCondition::WaveguidePort { target, port } => format!("waveguide_port:{:?}:{port}", roundtrip_target_nodes(model, target)),
             })
             .collect()
     }
@@ -2183,7 +2185,9 @@ mod tests {
                     }
                     BoundaryCondition::Displacement { target, values } => (target, *values),
                     BoundaryCondition::Temperature { target, value } => (target, [Some(*value), None, None, None, None, None]),
-                    BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. } => continue,
+                    BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. } | BoundaryCondition::WaveguidePort { .. } => {
+                        continue;
+                    }
                 };
                 for node in roundtrip_target_nodes(model, target) {
                     for (index, value) in values.into_iter().enumerate() {

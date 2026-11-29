@@ -277,6 +277,7 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
                 Procedure::Fluid { .. } => (run_fluid, "solve.fluid"),
                 Procedure::NonlinearStatic(_) => (run_nonlinear, "solve.nonlinear"),
                 Procedure::Cavity { .. } => (run_cavity, "solve.cavity"),
+                Procedure::Driven { .. } => (run_driven, "solve.driven"),
             };
             (st.name.clone(), st.procedure.name(), solve, id)
         })
@@ -480,6 +481,12 @@ fn run_cavity(s: &mut Session, p: &Value) -> Result<Value> {
     });
     s.store_result(StepResult::Implicit(ImplicitResult::Cavity(r)));
     Ok(summary)
+}
+
+/// A driven step is defined and checked, and not solved yet: its solver follows (docs/rfc/0001-phase3-driven.md).
+fn run_driven(_: &mut Session, p: &Value) -> Result<Value> {
+    let step = opt::<String>(p, "step")?.unwrap_or_default();
+    Err(EngineError::Params(format!("step `{step}`: driven steps cannot be solved yet; their solver is the next part of phase 3")))
 }
 
 fn run_buckle(s: &mut Session, p: &Value) -> Result<Value> {
@@ -4335,6 +4342,48 @@ pub(crate) mod tests {
             json!({"name": "c", "type": "conductor", "target": {"reference_point": "RP"}, "conductivity": 5.8e7}),
         ] {
             assert!(s.execute("model.boundary_condition.create", &bad).is_err(), "{bad}");
+        }
+    }
+
+    /// A driven step and its waveguide ports through the commands: defined, checked, refused when
+    /// they are wrong, and not solved yet.
+    #[test]
+    fn a_driven_step_is_defined_through_the_commands() {
+        let mut s = Session::default();
+        cavity_box(&mut s, "tet4", [2, 1, 2]);
+        for (cmd, params) in [
+            ("model.set.create", json!({"name": "in", "geometry": [{"body": "Box", "face": "z0"}]})),
+            ("model.boundary_condition.create", json!({"name": "p1", "type": "waveguide_port", "target": {"set": "in"}, "port": 1})),
+            (
+                "model.step.create",
+                json!({"name": "Sweep", "procedure": {"type": "driven", "start_hz": 2e11, "stop_hz": 3e11, "points": 3}, "boundary_conditions": ["p1"]}),
+            ),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+        let step = s.model.steps().iter().find(|st| st.name == "Sweep").map(|st| st.procedure.clone());
+        assert_eq!(step, Some(fieldcraft_model::Procedure::Driven { start_hz: 2e11, stop_hz: 3e11, points: 3, order: 2 }));
+        // Without a port the check says what is missing.
+        s.execute("model.step.create", &json!({"name": "Bare", "procedure": {"type": "driven", "start_hz": 2e11, "stop_hz": 3e11}})).unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap().to_string();
+        assert!(check.contains("needs a waveguide port"), "{check}");
+        let refused = s.execute("solve.run", &json!({})).unwrap_err().to_string();
+        assert!(refused.contains("waveguide port") || refused.contains("cannot be solved yet"), "{refused}");
+        for bad in [
+            json!({"name": "q", "type": "waveguide_port", "target": {"set": "in"}, "port": 0}),
+            json!({"name": "q", "type": "waveguide_port", "target": {"set": "in"}, "port": 65}),
+            json!({"name": "q", "type": "waveguide_port", "target": {"set": "in"}}),
+            json!({"name": "q", "type": "waveguide_port", "target": {"reference_point": "RP"}, "port": 1}),
+        ] {
+            assert!(s.execute("model.boundary_condition.create", &bad).is_err(), "{bad}");
+        }
+        for bad in [
+            json!({"type": "driven", "start_hz": 0, "stop_hz": 1e9}),
+            json!({"type": "driven", "start_hz": 2e9, "stop_hz": 1e9, "points": 3}),
+            json!({"type": "driven", "start_hz": 1e9, "stop_hz": 2e9, "points": 0}),
+            json!({"type": "driven", "start_hz": 1e9, "stop_hz": 2e9, "points": 3, "order": 3}),
+        ] {
+            assert!(s.execute("model.step.create", &json!({"name": "Bad", "procedure": bad})).is_err(), "{bad}");
         }
     }
 
