@@ -132,7 +132,7 @@ fn a_matched_guide_passes_its_mode_with_the_phase_of_its_length() {
     let (s11, s21, s12) = (s(&r, 0, 0, 0), s(&r, 0, 1, 0), s(&r, 0, 0, 1));
     // No walls lose power: |S11|² + |S21|² = 1, and nothing is absorbed, to rounding.
     assert!((s11.norm_sqr() + s21.norm_sqr() - 1.0).abs() <= TOLERANCE, "{s11} {s21}");
-    assert!(r.points[0].absorbed.iter().all(|a| a.abs() <= TOLERANCE), "{:?}", r.points[0].absorbed);
+    assert!(r.points[0].absorbed.iter().all(|a| a.is_some_and(|a| a.abs() <= TOLERANCE)), "{:?}", r.points[0].absorbed);
     // Reciprocal, as a complex symmetric system is: S12 = S21.
     assert!((s12 - s21).norm() <= TOLERANCE, "{s12} against {s21}");
     // Matched: nothing reflects but the mesh's dispersion, and S21 = e^{−jβL} (Pozar §3.3).
@@ -149,7 +149,7 @@ fn a_matched_guide_passes_its_mode_with_the_phase_of_its_length() {
 fn lossy_walls_absorb_what_pozars_attenuation_gives() {
     let r = solve(&guide([3, 1, 6], 2, vacuum, metal(POOR_METAL), (F, F, 1)));
     let (s11, s21) = (s(&r, 0, 0, 0), s(&r, 0, 1, 0));
-    let absorbed = r.points[0].absorbed[0];
+    let absorbed = r.points[0].absorbed[0].unwrap();
     assert!((absorbed - (1.0 - s11.norm_sqr() - s21.norm_sqr())).abs() <= TOLERANCE);
     frozen(absorbed, 3.900_312_980_184_872e-2);
     // The losses take the tangential H on the walls, whose error falls as h²: 2.6 % here.
@@ -181,6 +181,8 @@ fn below_cutoff_the_mode_is_reflected_and_the_step_warns() {
     let r = solve(&guide([3, 1, 6], 1, vacuum, pec(), (0.5 * F, 0.5 * F, 1)));
     assert!(r.warnings.iter().any(|w| w.contains("below cutoff")), "{:?}", r.warnings);
     assert!(r.points[0].beta[0][1] < 0.0 && r.points[0].beta[0][0] == 0.0);
+    // An evanescent mode brings no power in: no absorbed share.
+    assert_eq!(r.points[0].absorbed, vec![None, None]);
     // The field decays as e^{−αL}, α = √(k_c² − k₀²); this coarse first-order mesh lets 1.51 times
     // that through.
     let k = PI * F / SPEED_OF_LIGHT;
@@ -201,7 +203,7 @@ fn the_errors_fall_with_the_mesh() {
         let r = solve(&guide([3 * n, n, 6 * n], 2, vacuum, pec(), (F, F, 1)));
         let phase_error = (phase(s(&r, 0, 1, 0), exact_phase) / exact_phase - 1.0).abs();
         let r = solve(&guide([3 * n, n, 6 * n], 2, vacuum, metal(POOR_METAL), (F, F, 1)));
-        (phase_error, (r.points[0].absorbed[0] / exact_loss - 1.0).abs())
+        (phase_error, (r.points[0].absorbed[0].unwrap() / exact_loss - 1.0).abs())
     };
     let ((p1, l1), (p2, l2)) = (errors(1), errors(2));
     assert!(p2 < p1 / 4.0 && l2 < l1 / 4.0, "phase {p1:e} → {p2:e}, loss {l1:e} → {l2:e}");
@@ -264,6 +266,23 @@ fn ports_that_do_not_fit_are_refused() {
     g.model.replace_set("port1", Set { faces, ..Set::default() }).unwrap();
     let refused = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
     assert!(refused.contains("rectangle"), "{refused}");
+    // A port inside the model: its faces are on two tetrahedra.
+    let mut g = guide([2, 1, 2], 1, vacuum, pec(), (F, F, 1));
+    let faces = g.faces_where(|p| p[2] == 0.5);
+    g.model.replace_set("port2", Set { faces, ..Set::default() }).unwrap();
+    let refused = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(refused.contains("inside the model"), "{refused}");
+    // Two ports on the same faces.
+    let mut g = guide([2, 1, 2], 1, vacuum, pec(), (F, F, 1));
+    let faces = g.faces_where(|p| p[2] == 0.0);
+    g.model.replace_set("port2", Set { faces, ..Set::default() }).unwrap();
+    let refused = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(refused.contains("share a face"), "{refused}");
+    // A perfect conductor over a conductor's faces would leave the copper no field: refused.
+    let mut g = guide([2, 1, 2], 1, vacuum, metal(POOR_METAL), (F, F, 1));
+    g.bc("pec", pec());
+    let refused = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(refused.contains("held by a perfect conductor too"), "{refused}");
     // No port at all: the model check says so first.
     let mut g = guide([2, 1, 2], 1, vacuum, pec(), (F, F, 1));
     for name in ["port1", "port2"] {

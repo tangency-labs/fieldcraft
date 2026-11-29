@@ -258,6 +258,13 @@ pub(crate) fn walls(
             lossy.push(LossyFace { element: f.element, nodes: [a, b, d], conductivity, permeability });
         }
     }
+    // With the conductors left free, a face that a perfect conductor holds too would lose its
+    // surface impedance in silence: refused, naming the conductor.
+    if !hold_conductors && let Some((_, (name, _))) = metals.iter().find(|(f, _)| faces.contains(*f)) {
+        return Err(Error::Invalid(format!(
+            "boundary condition `{name}`: its faces are held by a perfect conductor too, which leaves no field for the surface impedance; give each face one"
+        )));
+    }
     // Conductors: the nodes of the held edges, joined by them.
     let conductors = connected(edges.iter().map(|[a, b]| (*a, *b))).into_values().collect();
     Ok(Walls { edges, faces, conductors, lossy })
