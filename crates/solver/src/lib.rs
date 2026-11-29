@@ -37,6 +37,7 @@ pub mod discrete;
 pub mod driven;
 pub(crate) mod edges;
 pub mod eigen;
+pub mod excitation;
 pub mod heat;
 pub mod ldlt;
 pub mod nonlinear;

@@ -22,6 +22,21 @@ use crate::{Error, Model, Result, context, finite, insert_new, nonnegative, not_
 /// of 2019): the model is stored in SI, so it applies as it is.
 pub const STEFAN_BOLTZMANN: f64 = 5.670_374_419e-8;
 
+/// How far a plane wave's direction k̂ and field Ê that are exactly transverse can lean once
+/// rounded, relative to Σ |k̂ₐ| |Êₐ|: the model and the solver refuse |k̂ · Ê| beyond it. With the
+/// unit roundoff u = ε/2 and γₙ = nu/(1 − nu) (N. J. Higham, *Accuracy and Stability of
+/// Numerical Algorithms*, 2nd ed., SIAM 2002, §3.1 and eq. 3.5):
+/// - making a vector a unit vector rounds each component by at most γ₅ relative (the sum of
+///   three squares γ₃, halved by the square root, which adds u, and the division or a
+///   reciprocal and a product, 2u), and scaling the products k̂ₐ Êₐ by their largest part by u;
+/// - the dot product of three terms is within γ₃ Σ |xₐ| |yₐ| of its rounded factors' (eq. 3.5);
+/// - a complex field takes that for its real and its imaginary part, so its modulus within √2.
+///
+/// So a transverse pair leans at most √2 (2γ₅ + γ₃) Σ |k̂ₐ| |Êₐ| ≈ 18.4u ≈ 9.2ε, to first order
+/// in u, and 16ε leaves the bound's second-order terms and the rounding of the comparison's
+/// own sum room while refusing any field that leans further than rounding explains.
+pub const TRANSVERSE_ROUNDING: f64 = 16.0 * f64::EPSILON;
+
 /// Radiation from a surface to its surroundings: a heat flux ε σ (T⁴ − T_amb⁴) out of it
 /// ([`STEFAN_BOLTZMANN`]). The surface sees only the surroundings: radiation between
 /// surfaces (view factors) is not modelled.

@@ -138,10 +138,9 @@ impl Huygens {
                 *l -= m * phase;
             }
         }
-        let along = |v: &Phasor, a: Vec3| v.iter().zip(a).map(|(v, a)| v * a).sum::<Complex64>();
         let c = Complex64::new(0.0, k / (4.0 * PI));
-        let e_theta = -c * (along(&l, ph) + FREE_SPACE_IMPEDANCE * along(&n, th));
-        let e_phi = c * (along(&l, th) - FREE_SPACE_IMPEDANCE * along(&n, ph));
+        let e_theta = -c * (along(ph, &l) + FREE_SPACE_IMPEDANCE * along(th, &n));
+        let e_phi = c * (along(th, &l) - FREE_SPACE_IMPEDANCE * along(ph, &n));
         if !(e_theta.is_finite() && e_phi.is_finite()) {
             return Err(Error::Invalid("the far field overflows: the surface's fields are too large".into()));
         }
@@ -172,8 +171,19 @@ fn polar(rho: f64, alpha: f64) -> Complex64 {
     Complex64::new(rho * c, rho * s)
 }
 
+/// a · v for a real a and a phasor v.
+pub(crate) fn along(a: Vec3, v: &Phasor) -> Complex64 {
+    v.iter().zip(a).map(|(v, a)| v * a).sum()
+}
+
+/// diag(d) v, component by component.
+pub(crate) fn diagonal(d: [Complex64; 3], v: Phasor) -> Phasor {
+    let ([d0, d1, d2], [v0, v1, v2]) = (d, v);
+    [d0 * v0, d1 * v1, d2 * v2]
+}
+
 /// n̂ × v for a real n̂ and a phasor v.
-fn cross(n: Vec3, v: Phasor) -> Phasor {
+pub(crate) fn cross(n: Vec3, v: Phasor) -> Phasor {
     [v[2] * n[1] - v[1] * n[2], v[0] * n[2] - v[2] * n[0], v[1] * n[0] - v[0] * n[1]]
 }
 
