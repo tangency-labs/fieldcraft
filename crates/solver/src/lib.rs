@@ -35,6 +35,7 @@ pub mod constraints;
 pub mod contact;
 pub mod discrete;
 pub mod driven;
+pub(crate) mod edges;
 pub mod eigen;
 pub mod heat;
 pub mod ldlt;

@@ -272,23 +272,39 @@ fn one_mode_only() {
 
 #[test]
 fn a_port_too_large_for_the_factor_is_refused() {
-    let g = guide([3, 1, 6], 2, vacuum, pec(), (F, F, 1));
     let limits = Limits { max_factor_entries: 100, ..Limits::default() };
-    let refused = solve_driven(&g.model, None, &limits).unwrap_err().to_string();
-    assert!(refused.contains("dense blocks"), "{refused}");
+    // The check counts every unknown on the edges a mode reaches: at order 2 two an edge, so
+    // more entries than pairs of edges; at order 1 as many.
+    let counts = |order: u8, walls: BoundaryCondition| {
+        let g = guide([3, 1, 6], order, vacuum, walls, (F, F, 1));
+        let refused = solve_driven(&g.model, None, &limits).unwrap_err().to_string();
+        assert!(refused.contains("dense blocks"), "{refused}");
+        let words: Vec<&str> = refused.split(' ').collect();
+        let at = |word: &str| words.iter().position(|w| *w == word).and_then(|i| words.get(i - 1)).unwrap().parse::<usize>().unwrap();
+        (at("entries"), at("pairs"))
+    };
+    let (entries, pairs) = counts(2, pec());
+    assert_eq!(entries, 4 * pairs);
+    let (entries, pairs) = counts(1, pec());
+    assert_eq!(entries, pairs);
+    // The edges on a perfect conductor are no unknowns, so the check leaves them out: fewer
+    // pairs than with the same walls of metal, whose edges stay free.
+    let (_, metal_pairs) = counts(1, metal(POOR_METAL));
+    assert!(pairs < metal_pairs, "{pairs} pairs with perfect conductors, {metal_pairs} with metal");
 }
 
 #[test]
 fn a_complex_factor_counts_two_units_an_entry() {
-    let g = guide([2, 1, 2], 1, vacuum, pec(), (F, F, 1));
+    // A guide long enough that its factor, not its ports' dense blocks, meets the cap first.
+    let g = guide([2, 1, 40], 1, vacuum, pec(), (F, F, 1));
     let r = solve(&g);
     let e = r.stats.factor_entries;
     // Room for the entries as 8-byte units is not room for them as 16-byte complex values.
     let tight = Limits { max_factor_entries: e * 2 - 2, ..Limits::default() };
     let refused = solve_driven(&g.model, None, &tight).unwrap_err().to_string();
-    assert!(refused.contains(&format!("{}", e * 2 - 2)), "{refused}");
+    assert!(refused.contains(&format!("{}", e * 2 - 2)) && !refused.contains("dense"), "{refused}");
     let enough = Limits { max_factor_entries: e * 2, ..Limits::default() };
-    assert!(solve_driven(&g.model, None, &enough).is_ok());
+    solve_driven(&g.model, None, &enough).unwrap();
 }
 
 #[test]
