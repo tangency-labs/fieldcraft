@@ -361,6 +361,18 @@ fn hostile_numbers_continuations_and_every_prefix_never_panic() {
 }
 
 #[test]
+fn the_deck_size_cap_refuses_above_it_and_accepts_up_to_it() {
+    assert_eq!(MAX_INPUT_BYTES, 512 << 20);
+    // A deck of 95 MiB (the size reported in #1187) is under the cap; the previous cap was 64 MiB.
+    assert!(check_input_size(95 << 20, MAX_INPUT_BYTES).is_ok());
+    assert!(check_input_size(MAX_INPUT_BYTES, MAX_INPUT_BYTES).is_ok());
+    let message = check_input_size(MAX_INPUT_BYTES + 1, MAX_INPUT_BYTES).unwrap_err().to_string();
+    assert!(message.contains("line 1") && message.contains("input exceeds 512 MiB"), "{message}");
+    let message = check_input_size(65 << 20, 64 << 20).unwrap_err().to_string();
+    assert!(message.contains("input exceeds 64 MiB"), "{message}");
+}
+
+#[test]
 fn caller_limits_refuse_nodes_elements_and_members_at_their_line() {
     let limited = |nodes, elements, members| read_limited(TET, Preset::MmTonneS, Limits { nodes, elements, members });
     assert!(limited(4, 1, 16).is_ok());

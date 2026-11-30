@@ -23,10 +23,15 @@ use lex::{Block, canonical, error, fields, unquote};
 use std::collections::{BTreeMap, BTreeSet};
 use types::{Family, Type};
 
-/// Maximum accepted source size and number of keyword and data records, bounding the lexer
-/// before any model data is built.
-pub const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
-pub const MAX_RECORDS: usize = 1_000_000;
+/// Maximum accepted deck size (512 MiB, the hard cap for hostile input): a finite-element model
+/// of a few million elements is a deck of this order. The text is read once and the lexer
+/// borrows its lines, so the peak is roughly two to three times this before the model is built.
+/// Only decks use it: other readers keep their own caps.
+pub const MAX_INPUT_BYTES: usize = 512 * 1024 * 1024;
+/// Maximum number of keyword and data records, bounding the lexer before any model data is
+/// built. A mesh line is about 40 bytes, so a deck at [`MAX_INPUT_BYTES`] holds about 13 million
+/// records; each costs 24 bytes of borrowed row.
+pub const MAX_RECORDS: usize = 16_000_000;
 pub const MAX_UNKNOWN_SHOWN: usize = 100;
 const MAX_SET_DEPTH: usize = 128;
 /// Constant properties/sections need at most ten entries today; bound before collecting data.
@@ -297,11 +302,18 @@ fn material_behavior(keyword: &str) -> bool {
     )
 }
 
+/// Refuse a deck of `len` bytes when it is larger than `max` (a parameter, so tests need no
+/// huge text).
+fn check_input_size(len: usize, max: usize) -> Result<()> {
+    if len > max {
+        return Err(error(1, format!("input exceeds {} MiB", max >> 20)));
+    }
+    Ok(())
+}
+
 fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
     let member_limit = limits.members;
-    if text.len() > MAX_INPUT_BYTES {
-        return Err(error(1, "input exceeds 64 MiB"));
-    }
+    check_input_size(text.len(), MAX_INPUT_BYTES)?;
     let blocks = lex::blocks(text, MAX_RECORDS)?;
     let units = DisplaySystem::new(preset);
     let mut model = Model::default();

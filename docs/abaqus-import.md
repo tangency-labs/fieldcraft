@@ -195,7 +195,10 @@ reader preserves the values instead of guessing a total-load intent.
 
 ## Bounds and automation
 
-Files are checked against the session's read roots and capped at 64 MiB. Nodes, elements and
+Files are checked against the session's read roots and capped at 512 MiB (`MAX_INPUT_BYTES`;
+the text is read once and the parser borrows its lines, so a deck at the cap needs roughly two to
+three times that in memory before the model is built) and at 16 million keyword and data
+records. Nodes, elements and
 set and surface memberships are capped by the session's import limits, the same ones the
 orphan-mesh import uses, so a host or test with a smaller budget is refused at once. Physical
 lines are capped at 256 bytes; logical keyword continuation, total record count, property-value collection,
