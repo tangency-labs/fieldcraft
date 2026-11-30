@@ -592,7 +592,7 @@ fn solve_at(
         |unknowns: usize| Error::Limit(format!("{unknowns} unknowns; the limit is {} (use a larger cell size or a lower degree)", limits.max_dofs));
     let too_large = |entries: usize| {
         Error::Limit(format!(
-            "the stiffness would have {entries} entries; the limit is {MAX_MATRIX_ENTRIES} (use a larger cell size or a lower degree)"
+            "the stiffness would have {entries} entries or more; the limit is {MAX_MATRIX_ENTRIES} (use a larger cell size or a lower degree)"
         ))
     };
     let at_least = active.saturating_mul(m) / 8;
@@ -625,11 +625,9 @@ fn solve_at(
         return Err(Error::Internal("the layout does not hold three unknowns per mode".into()));
     }
     let mut stiffness = {
-        let graph = NodeGraph::new(space.count, space.cell_modes.chunks(m));
-        let entries = graph.entries(&layout);
-        if entries > MAX_MATRIX_ENTRIES {
-            return Err(too_large(entries));
-        }
+        // Nine entries for each pair of modes that share a cell.
+        let lists: Vec<&[usize]> = space.cell_modes.chunks(m).collect();
+        let graph = NodeGraph::bounded(space.count, &lists, MAX_MATRIX_ENTRIES / 9).map_err(|pairs| too_large(pairs.saturating_mul(9)))?;
         graph.zero_matrix(&layout)
     };
     let mut load = vec![0.0; unknowns];
