@@ -49,6 +49,8 @@ const ANALYSES: &[(&str, &str)] = &[
     ("implicit_dynamic", "solve.implicit_dynamic"),
     ("fluid", "solve.fluid"),
     ("heat", "solve.heat"),
+    ("cavity", "solve.cavity"),
+    ("magnetostatic", "solve.magnetostatic"),
 ];
 
 const VIEWS: &[&str] = &["iso", "home", "fit", "front", "back", "top", "bottom", "left", "right"];

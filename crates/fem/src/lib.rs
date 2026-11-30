@@ -40,6 +40,8 @@
 //!   their curl–curl and mass matrices (docs/rfc/0001-electromagnetics.md);
 //! - [`heat`]: heat conduction (conductivity, capacity, sources, surface flux and convection,
 //!   heat flux); thermal strain loads and stresses are in [`element`];
+//! - [`magnetostatic`]: 2D magnetostatics (reluctivity, current, magnetization, \(\mathbf{B}=\nabla\times A_z\),
+//!   Maxwell stress; docs/rfc/0004-magnetostatics.md);
 //! - [`uniform`]: uniform-strain (one-point) hexahedron and tetrahedron kinematics, hourglass
 //!   shape vectors and element frequency bounds for explicit dynamics;
 //! - [`rotation`]: incrementally objective stress updates (Hughes–Winget Jaumann, Flanagan–Taylor
@@ -82,6 +84,7 @@ pub mod heat;
 pub mod hybrid;
 pub mod jet;
 pub mod locate;
+pub mod magnetostatic;
 pub mod material;
 pub mod mortar;
 pub mod nedelec;

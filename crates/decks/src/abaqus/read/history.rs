@@ -836,6 +836,9 @@ fn boundary_identity(boundary: &BoundaryCondition) -> String {
             format!("displacement:{values}:{}", target_key(target))
         }
         BoundaryCondition::Temperature { target, value } => format!("temperature:{:016x}:{}", value.to_bits(), target_key(target)),
+        BoundaryCondition::MagneticPotential { target, value } => {
+            format!("magnetic_potential:{:016x}:{}", value.to_bits(), target_key(target))
+        }
     }
 }
 
@@ -1804,6 +1807,9 @@ mod tests {
                 BoundaryCondition::MatchedLayer { target, reflection } => {
                     format!("matched_layer:{:?}:{reflection:?}", roundtrip_target_nodes(model, target))
                 }
+                BoundaryCondition::MagneticPotential { target, value } => {
+                    format!("magnetic_potential:{:?}:{value:?}", roundtrip_target_nodes(model, target))
+                }
             })
             .collect()
     }
@@ -2744,7 +2750,8 @@ mod tests {
                     }
                     BoundaryCondition::Displacement { target, values } => (target, *values),
                     BoundaryCondition::Temperature { target, value } => (target, [Some(*value), None, None, None, None, None]),
-                    BoundaryCondition::PerfectConductor { .. }
+                    BoundaryCondition::MagneticPotential { .. }
+                    | BoundaryCondition::PerfectConductor { .. }
                     | BoundaryCondition::Conductor { .. }
                     | BoundaryCondition::WaveguidePort { .. }
                     | BoundaryCondition::Frictionless { .. }

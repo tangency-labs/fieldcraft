@@ -414,7 +414,12 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                     ));
                 }
                 // In thermal_items.
-                Load::SurfaceFlux { .. } | Load::Convection { .. } | Load::Radiation { .. } | Load::HeatSource { .. } | Load::Temperature { .. } => {}
+                Load::SurfaceFlux { .. }
+                | Load::Convection { .. }
+                | Load::Radiation { .. }
+                | Load::HeatSource { .. }
+                | Load::CurrentDensity { .. }
+                | Load::Temperature { .. } => {}
                 // Refused above.
                 Load::Dipole { .. } | Load::PlaneWave { .. } => {}
             }
@@ -1094,7 +1099,8 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
         | Procedure::Buckle { .. }
         | Procedure::Cavity { .. }
         | Procedure::Driven { .. }
-        | Procedure::Harmonic(_) => {
+        | Procedure::Harmonic(_)
+        | Procedure::Magnetostatic {} => {
             return Err(Error::Unsupported { format: FORMAT, what: format!("step `{}`: {} steps", step.name, step.procedure.name()) });
         }
     }
@@ -1167,7 +1173,12 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
                 Load::Centrifugal { .. } => return Err(broken(format!("load `{name}`: a centrifugal load"))),
                 Load::PipePressure { .. } => return Err(broken(format!("load `{name}`: a pipe pressure"))),
                 Load::Dipole { .. } | Load::PlaneWave { .. } => return Err(broken(format!("load `{name}`: an electromagnetic source"))),
-                Load::SurfaceFlux { .. } | Load::Convection { .. } | Load::Radiation { .. } | Load::HeatSource { .. } | Load::Temperature { .. } => {
+                Load::SurfaceFlux { .. }
+                | Load::Convection { .. }
+                | Load::Radiation { .. }
+                | Load::HeatSource { .. }
+                | Load::CurrentDensity { .. }
+                | Load::Temperature { .. } => {
                     return Err(broken(format!("load `{name}`: a {} load", load.kind())));
                 }
             }

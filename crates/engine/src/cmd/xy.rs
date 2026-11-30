@@ -142,6 +142,8 @@ pub fn plottable(r: &StepResult) -> Vec<Field> {
         Kind::Explicit(_) => Field::available(r).collect(),
         Kind::Heat(_) => vec![Field::Temperature],
         Kind::Cavity(_) | Kind::Harmonic(_) => Field::available(r).collect(),
+        // One state: nothing to plot against.
+        Kind::Magnetostatic(_) => Vec::new(),
         Kind::Fluid(_) => Vec::new(),
     }
 }
@@ -221,6 +223,9 @@ fn series<'a>(s: &'a Session, step: &str, r: &'a StepResult, axis: Axis, y: &Val
             }
             Kind::Cavity(c) => (c.modes.len(), false, Box::new(|i| i as f64 + 1.0)),
             Kind::Harmonic(h) => (h.frames.len(), true, Box::new(move |i| h.frames.get(i).map_or(f64::NAN, |f| f.frequency))),
+            Kind::Magnetostatic(_) => {
+                return Err(y_error(format!("step `{step}` is a magnetostatic step: one state, nothing to plot against")));
+            }
             Kind::Fluid(_) => return Err(y_error(format!("step `{step}` is a fluid step: its fields are per cell (solve.probe)"))),
         };
         let point = move |i: usize| -> Result<(f64, f64)> {
@@ -433,6 +438,7 @@ fn natural(step: &str, r: &StepResult) -> Result<Axis> {
         Kind::Explicit(_) | Kind::Heat(_) => Ok(Axis::Time),
         Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_) => Ok(Axis::Mode),
         Kind::Harmonic(_) => Ok(Axis::Frequency),
+        Kind::Magnetostatic(_) => Err(EngineError::Params(format!("step `{step}` is a magnetostatic step: one state, nothing to plot against"))),
         Kind::Fluid(_) => Err(EngineError::Params(format!("step `{step}` is a fluid step: it has no series to plot yet"))),
     }
 }

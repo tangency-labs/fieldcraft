@@ -161,6 +161,7 @@ impl Model {
                     | B::Displacement { target, .. }
                     | B::Symmetry { target, .. }
                     | B::Temperature { target, .. }
+                    | B::MagneticPotential { target, .. }
                     | B::PerfectConductor { target }
                     | B::Conductor { target, .. }
                     | B::WaveguidePort { target, .. }
@@ -181,6 +182,7 @@ impl Model {
                         | L::Convection { set: s, .. }
                         | L::Radiation { set: s, .. }
                         | L::HeatSource { set: s, .. }
+                        | L::CurrentDensity { set: s, .. }
                         | L::PipePressure { set: s, .. }
                         | L::HydrostaticPressure { set: s, .. }
                         | L::BearingLoad { set: s, .. }

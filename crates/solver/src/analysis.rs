@@ -796,6 +796,7 @@ pub enum StepResult {
     Cavity(crate::cavity::CavityResult),
     Buckling(crate::buckle::BucklingResult),
     Harmonic(crate::harmonic::HarmonicResult),
+    Magnetostatic(crate::magnetostatic::MagnetostaticResult),
 }
 
 impl StepResult {
@@ -807,6 +808,7 @@ impl StepResult {
             StepResult::Cavity(r) => &r.step,
             StepResult::Buckling(r) => &r.step,
             StepResult::Harmonic(r) => &r.step,
+            StepResult::Magnetostatic(r) => &r.step,
         }
     }
 
@@ -818,6 +820,7 @@ impl StepResult {
             StepResult::Cavity(r) => &r.nodes,
             StepResult::Buckling(r) => &r.nodes,
             StepResult::Harmonic(r) => &r.nodes,
+            StepResult::Magnetostatic(r) => &r.nodes,
         }
     }
 
@@ -832,7 +835,7 @@ impl StepResult {
             StepResult::Frequency(r) => r.reference_points.iter().position(|p| p.1 == label),
             StepResult::Buckling(r) => r.reference_points.iter().position(|p| p.1 == label),
             StepResult::Harmonic(r) => r.reference_points.iter().position(|p| p.1 == label),
-            StepResult::Heat(_) | StepResult::Cavity(_) => None,
+            StepResult::Heat(_) | StepResult::Cavity(_) | StepResult::Magnetostatic(_) => None,
         }
         .map(Location::Point)
     }

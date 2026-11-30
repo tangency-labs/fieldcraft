@@ -1,0 +1,235 @@
+//! 2D magnetostatic kernels: reluctivity, coil current, magnetization, \(\mathbf{B}=\nabla\times A_z\).
+//!
+//! The Galerkin form of linear magnetostatics \(\nabla\times(\nu\nabla\times\mathbf{A})=\mathbf{J}_f+\nabla\times\mathbf{M}\)
+//! with \(\mathbf{A}=A_z\,\hat{\mathbf{z}}\) in the XY plane (J.-M. Jin, *The Finite Element Method
+//! in Electromagnetics*, 3rd ed., Wiley 2014, §8.2) gives, element by element, with one potential
+//! per node ([`ElementDofs`] `MAGNETIC_POTENTIAL`):
+//! - reluctivity \(K=\int\nu\,\nabla N^T\nabla N\,dA\), \(\nu=1/(\mu_0\mu_r)\), the same Poisson
+//!   matrix as heat conduction with isotropic \(k=\nu\);
+//! - current \(f=\int J_z N\,dA\);
+//! - magnetization \(f=\int(m_x\partial N/\partial y-m_y\partial N/\partial x)\,dA\), the weak form
+//!   of \(\mathbf{m}\cdot(\nabla\times v\,\hat{\mathbf{z}})\) with \(\mathbf{m}=\mathbf{M}/\mu_r\): from
+//!   \(\mathbf{B}=\mu_0\mu_r\mathbf{H}+\mu_0\mathbf{M}\) the source is \(\nabla\times(\mathbf{M}/\mu_r)\);
+//! - \(\mathbf{B}=(\partial A_z/\partial y,\;-\partial A_z/\partial x,\;0)\) at the integration points.
+//!
+//! Force and torque are the vacuum Maxwell stress (Griffiths, *Introduction to Electrodynamics*,
+//! 4th ed., Pearson 2013, §8.2.2) integrated over the layer of air elements around the body
+//! ([`Magnetostatic::shell_force`]), the virtual-work form of Coulomb (J. L. Coulomb, *IEEE Trans.
+//! Magn.* 19(6), 1983, 2514–2519; Coulomb and G. Meunier, *IEEE Trans. Magn.* 20(5), 1984,
+//! 1894–1896), its eggshell equivalence with the stress on the body's surface (F. Henrotte,
+//! G. Deliége, K. Hameyer, *COMPEL* 23(4), 2004, 996–1005), and the discrete energy (S. McFee,
+//! J. P. Webb, D. A. Lowther, *IEEE Trans. Magn.* 24(1), 1988, 439–442; A. Bossavit, *J. Appl.
+//! Phys.* 67(9), 1990, 5812–5814).
+
+use fieldcraft_model::{ElementKind, VACUUM_PERMEABILITY};
+
+use crate::basis::Basis;
+use crate::dense::Matrix;
+use crate::dof::{DofSet, ElementDofs};
+use crate::element::ElementType;
+use crate::plane::plane_type;
+use crate::quadrature::Rule;
+use crate::{Error, Result};
+
+/// What a 2D magnetostatic element carries: one \(A_z\) per node.
+pub const MAGNETOSTATIC_DOFS: ElementDofs = ElementDofs::new(DofSet::MAGNETIC_POTENTIAL);
+
+/// \(\mathbf{B}\) at one integration point.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PointB {
+    pub xyz: [f64; 3],
+    pub b: [f64; 3],
+}
+
+/// A plane element of a 2D magnetostatic mesh.
+#[derive(Debug, Clone, Copy)]
+pub struct Magnetostatic<'a> {
+    pub ty: &'static ElementType,
+    basis: Basis,
+    xyz: &'a [[f64; 3]],
+}
+
+impl<'a> Magnetostatic<'a> {
+    pub fn new(kind: ElementKind, xyz: &'a [[f64; 3]]) -> Result<Magnetostatic<'a>> {
+        let ty = plane_type(kind)?;
+        if xyz.len() != ty.nodes {
+            return Err(Error::Invalid(format!("a {} element has {} nodes, got {}", kind.name(), ty.nodes, xyz.len())));
+        }
+        fieldcraft_model::check_coordinates(xyz.as_flattened()).map_err(|e| Error::Invalid(e.to_string()))?;
+        Ok(Magnetostatic { ty, basis: Basis::of(kind), xyz })
+    }
+
+    /// Visit the points of `rule`: shape values, physical gradients and the weight w det J.
+    fn each(&self, rule: Rule, mut visit: impl FnMut(&[f64], &[[f64; 3]], f64)) -> Result<()> {
+        for p in rule.points() {
+            let s = self.basis.eval(p.xi);
+            let g = self.basis.gradients(&s, self.xyz)?;
+            visit(s.values(), g.gradients(), g.det * p.weight);
+        }
+        Ok(())
+    }
+
+    /// \(K=\int\nu\,\nabla N^T\nabla N\,dA\), n × n. Reluctivity is isotropic in the plane.
+    pub fn reluctivity(&self, nu: f64) -> Result<Matrix> {
+        let mut m = Matrix::zeros(self.ty.nodes);
+        self.each(self.ty.full, |_, g, w| {
+            for (i, gi) in g.iter().enumerate() {
+                for (j, gj) in g.iter().enumerate() {
+                    m.add(i, j, w * nu * (gi[0] * gj[0] + gi[1] * gj[1]));
+                }
+            }
+        })?;
+        Ok(m)
+    }
+
+    /// \(f=\int J_z N\,dA\) for a uniform current density.
+    pub fn current(&self, jz: f64) -> Result<Vec<f64>> {
+        let mut f = vec![0.0; self.ty.nodes];
+        self.each(self.ty.mass, |n, _, w| {
+            for (fi, ni) in f.iter_mut().zip(n) {
+                *fi += w * jz * ni;
+            }
+        })?;
+        Ok(f)
+    }
+
+    /// \(f=\int(m_x\partial N/\partial y-m_y\partial N/\partial x)\,dA\) for \(\mathbf{m}=\mathbf{M}/\mu_r\).
+    pub fn magnetization(&self, m: [f64; 2]) -> Result<Vec<f64>> {
+        let mut f = vec![0.0; self.ty.nodes];
+        self.each(self.ty.full, |_, g, w| {
+            for (fi, gi) in f.iter_mut().zip(g) {
+                *fi += w * (m[0] * gi[1] - m[1] * gi[0]);
+            }
+        })?;
+        Ok(f)
+    }
+
+    /// Force and torque about the origin, per unit depth, that this air element passes to its nodes
+    /// flagged in `moved`: \(-\int\mathbf{T}\nabla g\,dA\) and its moment, with \(g=\sum N_i\) over
+    /// those nodes and \(\mathbf{T}\) the vacuum Maxwell stress. On the reluctivity's rule, so the sum
+    /// over the elements around a body is the virtual-work force of the discrete energy (Coulomb 1983).
+    pub fn shell_force(&self, a: &[f64], moved: &[bool]) -> Result<([f64; 2], f64)> {
+        if a.len() != self.ty.nodes || moved.len() != self.ty.nodes {
+            return Err(Error::Invalid(format!("{} potentials and {} flags for a {}-node element", a.len(), moved.len(), self.ty.nodes)));
+        }
+        let (mut force, mut torque) = ([0.0; 2], 0.0);
+        self.each(self.ty.full, |n, g, w| {
+            let (mut grad_a, mut grad_g, mut x) = ([0.0; 2], [0.0; 2], [0.0; 2]);
+            for (i, gi) in g.iter().enumerate() {
+                let (Some(ai), Some(ni), Some(xi), Some(mi)) = (a.get(i), n.get(i), self.xyz.get(i), moved.get(i)) else { continue };
+                for c in 0..2 {
+                    grad_a[c] += gi[c] * ai;
+                    x[c] += ni * xi[c];
+                    if *mi {
+                        grad_g[c] += gi[c];
+                    }
+                }
+            }
+            let b = [grad_a[1], -grad_a[0]];
+            let (bg, b2) = (b[0] * grad_g[0] + b[1] * grad_g[1], b[0] * b[0] + b[1] * b[1]);
+            let t = [(b[0] * bg - 0.5 * b2 * grad_g[0]) / VACUUM_PERMEABILITY, (b[1] * bg - 0.5 * b2 * grad_g[1]) / VACUUM_PERMEABILITY];
+            force[0] -= w * t[0];
+            force[1] -= w * t[1];
+            torque -= w * (x[0] * t[1] - x[1] * t[0]);
+        })?;
+        Ok((force, torque))
+    }
+
+    /// \(\mathbf{B}=(\partial A_z/\partial y,\;-\partial A_z/\partial x,\;0)\) at the full rule's points.
+    pub fn b(&self, a: &[f64]) -> Result<Vec<PointB>> {
+        if a.len() != self.ty.nodes {
+            return Err(Error::Invalid(format!("{} potentials for a {}-node element", a.len(), self.ty.nodes)));
+        }
+        let mut out = Vec::new();
+        self.each(self.ty.full, |n, g, _| {
+            let (mut grad, mut xyz) = ([0.0; 3], [0.0; 3]);
+            for ((gi, ai), (ni, xi)) in g.iter().zip(a).zip(n.iter().zip(self.xyz)) {
+                for c in 0..3 {
+                    grad[c] += gi[c] * ai;
+                    xyz[c] += ni * xi[c];
+                }
+            }
+            out.push(PointB { xyz, b: [grad[1], -grad[0], 0.0] });
+        })?;
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fieldcraft_model::VACUUM_PERMEABILITY;
+
+    fn unit_quad() -> Vec<[f64; 3]> {
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
+    }
+
+    #[test]
+    fn a_linear_az_gives_uniform_b() {
+        // A_z = c y on the unit square: B = (c, 0, 0).
+        let xyz = unit_quad();
+        let e = Magnetostatic::new(ElementKind::Quad4, &xyz).unwrap();
+        let c = 0.4;
+        let a: Vec<f64> = xyz.iter().map(|x| c * x[1]).collect();
+        let k = e.reluctivity(2.0).unwrap();
+        let ones = vec![1.0; 4];
+        assert!(k.mul_vec(&ones).iter().all(|v| v.abs() < 1e-12));
+        let ka = k.mul_vec(&a);
+        let energy: f64 = ka.iter().zip(&a).map(|(x, y)| x * y).sum();
+        // ∫ ν |B|² dA = 2 c² · 1.
+        assert!((energy - 2.0 * c * c).abs() < 1e-12);
+        for p in e.b(&a).unwrap() {
+            assert!((p.b[0] - c).abs() < 1e-13 && p.b[1].abs() < 1e-13 && p.b[2].abs() < 1e-15);
+        }
+    }
+
+    #[test]
+    fn current_integrates_the_area() {
+        let xyz = unit_quad();
+        let e = Magnetostatic::new(ElementKind::Quad4, &xyz).unwrap();
+        let f = e.current(3.0).unwrap();
+        assert!((f.iter().sum::<f64>() - 3.0).abs() < 1e-12);
+        let m = e.magnetization([0.0, 1.0]).unwrap();
+        // M = (0, 1): f_i = ∫ −∂N_i/∂x dA. On the unit square, Σ f_i = 0 (closed).
+        assert!(m.iter().sum::<f64>().abs() < 1e-12);
+    }
+
+    #[test]
+    fn shell_force_of_a_uniform_field_pulls_the_moved_nodes_along_b() {
+        // A_z = c y gives B = (c, 0). With g = x on the unit quad (∇g = (1, 0)) the traction
+        // T∇g = (c²/(2μ₀), 0) is uniform, so the force is −c²/(2μ₀) and the torque −∫(x t_y − y t_x) dA
+        // = ∫ y t_x dA = c²/(4μ₀).
+        let xyz = unit_quad();
+        let e = Magnetostatic::new(ElementKind::Quad4, &xyz).unwrap();
+        let c = 2.0;
+        let a: Vec<f64> = xyz.iter().map(|x| c * x[1]).collect();
+        let (force, torque) = e.shell_force(&a, &[false, true, true, false]).unwrap();
+        let want = -c * c / (2.0 * VACUUM_PERMEABILITY);
+        assert!((force[0] - want).abs() < 1e-12 * want.abs() && force[1].abs() < 1e-12 * want.abs(), "{force:?}");
+        let want_torque = c * c / (4.0 * VACUUM_PERMEABILITY);
+        assert!((torque - want_torque).abs() < 1e-12 * want_torque, "{torque}");
+    }
+
+    #[test]
+    fn shell_force_of_no_moved_node_or_all_of_them_is_zero() {
+        let xyz = unit_quad();
+        let e = Magnetostatic::new(ElementKind::Quad4, &xyz).unwrap();
+        let a: Vec<f64> = xyz.iter().map(|x| 3.0 * x[1]).collect();
+        // The traction's scale is B²/μ₀ = 9/μ₀; the rounding of an exact zero is a relative 1e-12 of it.
+        let scale = 9.0 / VACUUM_PERMEABILITY;
+        for moved in [[false; 4], [true; 4]] {
+            let (force, torque) = e.shell_force(&a, &moved).unwrap();
+            assert!(force.iter().all(|f| f.abs() < 1e-12 * scale) && torque.abs() < 1e-12 * scale, "{moved:?}: {force:?} {torque}");
+        }
+    }
+
+    #[test]
+    fn a_magnetostatic_element_refuses_mismatched_lengths() {
+        assert!(Magnetostatic::new(ElementKind::Quad4, &unit_quad()[..3]).is_err());
+        let xyz = unit_quad();
+        let e = Magnetostatic::new(ElementKind::Quad4, &xyz).unwrap();
+        assert!(e.b(&[0.0; 3]).is_err());
+        assert!(e.shell_force(&[0.0; 4], &[true; 3]).is_err());
+        assert!(e.shell_force(&[0.0; 3], &[true; 4]).is_err());
+    }
+}

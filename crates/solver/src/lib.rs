@@ -44,6 +44,7 @@ pub mod harmonic;
 pub mod heat;
 pub mod implicit_dynamic;
 pub mod ldlt;
+pub mod magnetostatic;
 pub mod nonlinear;
 pub mod ordering;
 pub mod radiation;
@@ -66,6 +67,7 @@ pub use driven::{
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};
 pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic};
+pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetostatic};
 pub use nonlinear::solve_nonlinear;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

@@ -1894,9 +1894,18 @@ mod tests {
         let mut harmonic = Session::default();
         shaken_cantilever(&mut harmonic);
         harmonic.execute("solve.harmonic", &json!({"step": "Shake"})).unwrap();
-        for (s, name) in
-            [(&mut implicit, "cantilever"), (&mut fluid, "couette"), (&mut explicit, "impact"), (&mut contact, "blocks"), (&mut harmonic, "harmonic")]
-        {
+        // A magnetostatic step (since MCRSLT11).
+        let mut magnetic = Session::default();
+        crate::cmd::solve::tests::magnetostatic_plate(&mut magnetic);
+        magnetic.execute("solve.magnetostatic", &json!({"step": "Motor"})).unwrap();
+        for (s, name) in [
+            (&mut implicit, "cantilever"),
+            (&mut fluid, "couette"),
+            (&mut explicit, "impact"),
+            (&mut contact, "blocks"),
+            (&mut harmonic, "harmonic"),
+            (&mut magnetic, "magnetostatic"),
+        ] {
             s.execute("file.save_as", &json!({"path": d.join(format!("{name}.fieldcraft"))})).unwrap();
         }
     }
@@ -1912,6 +1921,7 @@ mod tests {
             ("impact", &["Impact"]),
             ("blocks", &["Squeeze"]),
             ("harmonic", &["Modes", "Shake"]),
+            ("magnetostatic", &["Motor"]),
         ] {
             let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
             let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1932,12 +1942,18 @@ mod tests {
         }
     }
 
-    /// The previous results encoding (MCRSLT09, before harmonic results) is read as it was: its
+    /// The previous results encoding (MCRSLT10, before magnetostatic results) is read as it was: its
     /// files open with their results and no note.
     #[test]
     fn results_of_the_previous_encoding_still_open() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT09");
-        for (name, steps) in [("cantilever", &["Bend", "Modes"][..]), ("couette", &["Shear"]), ("impact", &["Impact"]), ("blocks", &["Squeeze"])] {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT10");
+        for (name, steps) in [
+            ("cantilever", &["Bend", "Modes"][..]),
+            ("couette", &["Shear"]),
+            ("impact", &["Impact"]),
+            ("blocks", &["Squeeze"]),
+            ("harmonic", &["Modes", "Shake"]),
+        ] {
             let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
             let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(file.results_note.is_none(), "{name}: {:?}", file.results_note);
@@ -1991,7 +2007,7 @@ mod tests {
     #[test]
     fn older_result_encodings_open_without_their_results() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results");
-        for encoding in ["MCRSLT01", "MCRSLT02", "MCRSLT03", "MCRSLT04", "MCRSLT05", "MCRSLT06", "MCRSLT07", "MCRSLT08"] {
+        for encoding in ["MCRSLT01", "MCRSLT02", "MCRSLT03", "MCRSLT04", "MCRSLT05", "MCRSLT06", "MCRSLT07", "MCRSLT08", "MCRSLT09"] {
             for (name, step) in [("cantilever", "Bend"), ("couette", "Shear"), ("impact", "Impact")] {
                 let bytes = std::fs::read(fixtures.join(encoding).join(format!("{name}.fieldcraft"))).unwrap();
                 let file = fieldcraft_io::read(&bytes).unwrap();

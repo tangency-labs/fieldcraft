@@ -292,3 +292,26 @@ fn electrical_conductivity_is_siemens_per_metre_in_every_preset() {
     assert!(q.parse("inf S/m", &d).is_err());
     assert!(Unit::parse("A").is_ok_and(|u| u.dimension() == Dimension::CURRENT));
 }
+
+#[test]
+fn the_magnetic_quantities_are_si_in_every_preset() {
+    // A bare number is SI and a typed value converts to SI: 1 kA/mm² = 1e9 A/m², 1 mT = 1e-3 T.
+    use Quantity as Q;
+    let cases = [
+        (Q::ElectricCurrentDensity, "electric_current_density", "A/m²", "1 kA/mm²", 1e9),
+        (Q::Magnetization, "magnetization", "A/m", "1 kA/m", 1e3),
+        (Q::MagneticFluxDensity, "magnetic_flux_density", "T", "1 mT", 1e-3),
+        (Q::MagneticVectorPotential, "magnetic_vector_potential", "T·m", "1 T·m", 1.0),
+    ];
+    for (q, name, symbol, typed, si) in cases {
+        assert_eq!((q.name(), q.si_symbol()), (name, symbol));
+        assert_eq!(Q::from_name(name), Some(q));
+        for preset in Preset::ALL {
+            let d = DisplaySystem::new(preset);
+            assert_eq!(d.symbol(q), symbol, "{preset:?}");
+            assert_eq!(d.to_si(q, 5.0).unwrap(), 5.0, "{preset:?}");
+            assert_eq!(q.parse("5", &d).unwrap(), 5.0, "{preset:?}");
+        }
+        assert!(close(q.parse(typed, &DisplaySystem::default()).unwrap(), si), "{typed}");
+    }
+}

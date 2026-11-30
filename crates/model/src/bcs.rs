@@ -233,6 +233,10 @@ pub enum BoundaryCondition {
     /// A prescribed temperature (degree of freedom [`TEMPERATURE_DOF`]) at the target's nodes,
     /// in heat transfer and coupled temperature–displacement steps.
     Temperature { target: Target, value: f64 },
+    /// A prescribed magnetic vector potential \(A_z\) (degree of freedom [`MAGNETIC_POTENTIAL_DOF`])
+    /// at the target's nodes, in magnetostatic steps: the far-field box holds \(A_z=0\)
+    /// (docs/rfc/0004-magnetostatics.md).
+    MagneticPotential { target: Target, value: f64 },
     /// A perfect electric conductor on the faces of the target set, in electromagnetic steps: the
     /// tangential electric field vanishes there, E × n = 0, so every edge and face unknown on
     /// those faces is held at zero (an edge is held because a face that holds it is, never
@@ -584,6 +588,9 @@ pub const MAX_PORTS: u32 = 64;
 /// The model's number of the temperature degree of freedom (the deck formats' convention).
 pub const TEMPERATURE_DOF: u8 = 11;
 
+/// The model's number of the 2D magnetic vector potential \(A_z\) (docs/rfc/0004-magnetostatics.md).
+pub const MAGNETIC_POTENTIAL_DOF: u8 = 12;
+
 impl BoundaryCondition {
     pub fn target(&self) -> &Target {
         match self {
@@ -591,6 +598,7 @@ impl BoundaryCondition {
             | BoundaryCondition::Displacement { target, .. }
             | BoundaryCondition::Symmetry { target, .. }
             | BoundaryCondition::Temperature { target, .. }
+            | BoundaryCondition::MagneticPotential { target, .. }
             | BoundaryCondition::PerfectConductor { target }
             | BoundaryCondition::Conductor { target, .. }
             | BoundaryCondition::WaveguidePort { target, .. }
@@ -607,6 +615,7 @@ impl BoundaryCondition {
     pub fn dofs(&self) -> Dofs {
         match self {
             BoundaryCondition::Temperature { .. }
+            | BoundaryCondition::MagneticPotential { .. }
             | BoundaryCondition::PerfectConductor { .. }
             | BoundaryCondition::Conductor { .. }
             | BoundaryCondition::WaveguidePort { .. }
@@ -629,7 +638,7 @@ impl BoundaryCondition {
         match self {
             BoundaryCondition::Displacement { values, .. } => values.iter().flatten().any(|v| *v != 0.0),
             BoundaryCondition::Cylindrical { radial, axial, tangential, .. } => [radial, axial, tangential].into_iter().flatten().any(|v| *v != 0.0),
-            BoundaryCondition::Temperature { value, .. } => *value != 0.0,
+            BoundaryCondition::Temperature { value, .. } | BoundaryCondition::MagneticPotential { value, .. } => *value != 0.0,
             BoundaryCondition::Fixed { .. }
             | BoundaryCondition::Frictionless { .. }
             | BoundaryCondition::Symmetry { .. }
@@ -691,11 +700,17 @@ impl BoundaryCondition {
         })
     }
 
+    /// Whether it prescribes the magnetic vector potential (rather than motion, temperature or E).
+    pub fn is_magnetostatic(&self) -> bool {
+        matches!(self, BoundaryCondition::MagneticPotential { .. })
+    }
+
     /// The prescribed value of a constrained degree of freedom (1–6, or [`TEMPERATURE_DOF`]);
     /// `None` when it is free.
     pub fn value(&self, dof: u8) -> Option<f64> {
         match self {
             BoundaryCondition::Temperature { value, .. } => (dof == TEMPERATURE_DOF).then_some(*value),
+            BoundaryCondition::MagneticPotential { value, .. } => (dof == MAGNETIC_POTENTIAL_DOF).then_some(*value),
             BoundaryCondition::PerfectConductor { .. }
             | BoundaryCondition::Conductor { .. }
             | BoundaryCondition::WaveguidePort { .. }
@@ -725,7 +740,7 @@ impl BoundaryCondition {
         }
         if let BoundaryCondition::Conductor { conductivity, permeability, .. } = self {
             crate::positive("conductivity", *conductivity)?;
-            crate::Electromagnetic { permittivity: 1.0, permeability: *permeability }.validate()?;
+            crate::Electromagnetic { permittivity: 1.0, permeability: *permeability, magnetization: [0.0, 0.0] }.validate()?;
         }
         if let BoundaryCondition::Symmetry { plane, .. } = self {
             plane.validate()?;
@@ -752,6 +767,12 @@ impl BoundaryCondition {
             finite("temperature", *value)?;
             if let Target::ReferencePoint(r) = target {
                 return Err(Error::Invalid(format!("reference points have no temperature (`{r}`); prescribe it on a set")));
+            }
+        }
+        if let BoundaryCondition::MagneticPotential { target, value } = self {
+            finite("magnetic potential", *value)?;
+            if let Target::ReferencePoint(r) = target {
+                return Err(Error::Invalid(format!("reference points have no magnetic potential (`{r}`); prescribe it on a set")));
             }
         }
         if let BoundaryCondition::Displacement { values, .. } = self {

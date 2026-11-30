@@ -1130,3 +1130,45 @@ fn an_implicit_dynamic_step_is_checked() {
     let Some(Procedure::ImplicitDynamic(d)) = m.step("Shake").map(|s| &s.procedure) else { panic!("step") };
     assert_eq!(d.history_nodes.as_deref(), Some("face"));
 }
+
+#[test]
+fn a_current_density_needs_elements_and_a_magnetic_potential_drives_the_field() {
+    // A current density on a node-only set has nothing to carry it; a magnetic potential alone is a drive, so no
+    // "field is zero" warning.
+    let mut m = Model::default();
+    for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0])] {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+    m.add_set("nodes", Set { nodes: vec![1, 2], ..Set::default() }).unwrap();
+    m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m.add_material(
+        "Air",
+        Material {
+            electromagnetic: Some(Electromagnetic { permittivity: 1.0, permeability: 1.0, magnetization: [0.0, 0.0] }),
+            ..Material::default()
+        },
+    )
+    .unwrap();
+    m.add_section(
+        "air",
+        Section {
+            set: "all".into(),
+            material: "Air".into(),
+            kind: SectionKind::PlaneStrain { thickness: 1.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_load("j", Load::CurrentDensity { set: "nodes".into(), density: 1.0 }).unwrap();
+    m.add_set("fixed", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    m.add_boundary_condition("a", BoundaryCondition::MagneticPotential { target: Target::Set("fixed".into()), value: 1.0 }).unwrap();
+    let mut step = Step::new("Magnetic", Procedure::Magnetostatic {});
+    step.loads.insert("j".into());
+    step.boundary_conditions.insert("a".into());
+    m.add_step(step, None).unwrap();
+    let text: Vec<String> = m.check().iter().map(ToString::to_string).collect();
+    assert!(text.iter().any(|t| t.contains("has no elements to carry the current")), "{text:?}");
+    assert!(text.iter().all(|t| !t.contains("field is zero")), "{text:?}");
+}

@@ -47,11 +47,14 @@ pub enum DofKind {
     E1,
     /// The second (an edge's gradient function, a face's second function).
     E2,
+    /// The out-of-plane magnetic vector potential \(A_z\) of a 2D magnetostatic step
+    /// (docs/rfc/0004-magnetostatics.md). Appended so the edge-field indices stay bit-for-bit.
+    Az,
 }
 
 impl DofKind {
-    pub const ALL: [DofKind; 10] =
-        [DofKind::Ux, DofKind::Uy, DofKind::Uz, DofKind::Rx, DofKind::Ry, DofKind::Rz, DofKind::T, DofKind::P, DofKind::E1, DofKind::E2];
+    pub const ALL: [DofKind; 11] =
+        [DofKind::Ux, DofKind::Uy, DofKind::Uz, DofKind::Rx, DofKind::Ry, DofKind::Rz, DofKind::T, DofKind::P, DofKind::E1, DofKind::E2, DofKind::Az];
 
     /// Position in [`DofKind::ALL`].
     pub const fn index(self) -> usize {
@@ -84,6 +87,7 @@ impl DofKind {
         match self {
             DofKind::T => Some(11),
             DofKind::P => Some(8),
+            DofKind::Az => Some(12),
             DofKind::E1 | DofKind::E2 => None,
             k => Some(k.index() as u8 + 1),
         }
@@ -107,6 +111,7 @@ impl DofKind {
             DofKind::P => "pressure",
             DofKind::E1 => "its first field unknown",
             DofKind::E2 => "its second field unknown",
+            DofKind::Az => "magnetic potential Az",
         }
     }
 
@@ -132,6 +137,7 @@ impl DofSet {
     /// Translations and rotations: shells, beams, reference points.
     pub const STRUCTURAL: DofSet = DofSet(0b0011_1111);
     pub const TEMPERATURE: DofSet = DofSet(DofKind::T.bit());
+    pub const MAGNETIC_POTENTIAL: DofSet = DofSet(DofKind::Az.bit());
     pub const PRESSURE: DofSet = DofSet(DofKind::P.bit());
     /// E1: an edge of a first-order edge element.
     pub const FIELD: DofSet = DofSet(DofKind::E1.bit());
@@ -507,6 +513,7 @@ mod tests {
         assert_eq!(DofKind::from_number(1), Some(DofKind::Ux));
         assert_eq!(DofKind::from_number(6), Some(DofKind::Rz));
         assert_eq!(DofKind::from_number(11), Some(DofKind::T));
+        assert_eq!(DofKind::from_number(12), Some(DofKind::Az));
         assert_eq!(DofKind::from_number(0), None);
         assert_eq!(DofKind::from_number(7), None);
         assert_eq!(DofKind::from_direction(4), Some(DofKind::Ry));

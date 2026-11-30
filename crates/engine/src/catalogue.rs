@@ -550,7 +550,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Electromagnetic",
         Properties,
         "Materials",
-        "A material's relative permittivity and permeability, for cavity steps",
+        "A material's relative permittivity, permeability and in-plane magnetization, for cavity and magnetostatic steps",
         "model.material.create",
         // No elastic constants: a cavity's materials need none.
         r#"{"elastic": null, "electromagnetic": {}}"#,
@@ -669,6 +669,15 @@ pub static CATALOGUE: &[Capability] = &[
         "A steady or transient heat transfer step",
         "model.step.create",
         r#"{"procedure": {"type": "heat_transfer"}}"#,
+    ),
+    variant(
+        "model.step.magnetostatic",
+        "Magnetostatic",
+        Steps,
+        "Procedures",
+        "Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force",
+        "model.step.create",
+        r#"{"procedure": {"type": "magnetostatic"}}"#,
     ),
     // ---- Loads & BCs ----
     ready_more(
@@ -833,6 +842,13 @@ pub static CATALOGUE: &[Capability] = &[
         Solve,
         "Implicit",
         "Linear transient response of an implicit dynamic step by Newmark's average acceleration or HHT-α, on one factorization",
+    ),
+    ready(
+        "solve.magnetostatic",
+        "Magnetostatic",
+        Solve,
+        "Implicit",
+        "Linear 2D magnetostatics of a magnetostatic step: nodal A_z, B and Maxwell-stress force per unit depth",
     ),
     ready(
         "solve.explicit",
@@ -1192,6 +1208,7 @@ mod tests {
             ("model.step.heat", "model.step.create", "procedure", serde_json::json!({})),
             // A harmonic step's frequencies are typed.
             ("model.step.harmonic", "model.step.create", "procedure", serde_json::json!({"procedure": {"start_hz": 10, "stop_hz": 10}})),
+            ("model.step.magnetostatic", "model.step.create", "procedure", serde_json::json!({})),
         ];
         for (id, command, key, typed) in cases {
             let c = find(id).unwrap_or_else(|| panic!("{id} is in the catalogue"));
@@ -1220,6 +1237,7 @@ mod tests {
         assert_eq!(tag("model.step.explicit"), Some(serde_json::json!("explicit_dynamic")));
         assert_eq!(tag("model.step.heat"), Some(serde_json::json!("heat_transfer")));
         assert_eq!(tag("model.step.harmonic"), Some(serde_json::json!("harmonic")));
+        assert_eq!(tag("model.step.magnetostatic"), Some(serde_json::json!("magnetostatic")));
         // Every preset is an object that parses (it is JSON text in the table).
         for c in CATALOGUE {
             if let Status::Variant { preset, .. } = c.status {

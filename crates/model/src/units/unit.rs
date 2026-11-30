@@ -30,6 +30,8 @@ const ENERGY: Dimension = Dimension::new(2, 1, -2, 0);
 const POWER: Dimension = Dimension::new(2, 1, -3, 0);
 const FREQUENCY: Dimension = Dimension::new(0, 0, -1, 0);
 const CURRENT: Dimension = Dimension::CURRENT;
+/// Tesla: kg/(A·s²).
+const FLUX_DENSITY: Dimension = Dimension::new(0, 1, -2, 0).with_current(-1);
 /// Electrical conductance, A²·s³/(kg·m²).
 const CONDUCTANCE: Dimension = Dimension::new(-2, -1, 3, 0).with_current(2);
 
@@ -119,6 +121,9 @@ const ATOMS: &[Atom] = &[
     ten(&["mS"], CONDUCTANCE, -3),
     ten(&["kS"], CONDUCTANCE, 3),
     ten(&["MS"], CONDUCTANCE, 6),
+    // Magnetic flux density (tesla): the magnetic vector potential is T·m.
+    ten(&["T"], FLUX_DENSITY, 0),
+    ten(&["mT"], FLUX_DENSITY, -3),
     // Dimensionless: angles and ratios.
     angle(&["rad"], ONE, 1.0),
     angle(&["deg", "°"], ONE, std::f64::consts::PI / 180.0),

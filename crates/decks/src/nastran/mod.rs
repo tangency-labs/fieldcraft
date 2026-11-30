@@ -319,6 +319,9 @@ fn solution(steps: &[&Step]) -> std::result::Result<u32, String> {
     if let Some(s) = steps.iter().find(|s| matches!(s.procedure, Procedure::Harmonic(_))) {
         return Err(format!("step `{}`: harmonic steps (Nastran's SOL 108; this writer writes SOL 101 and 103 so far)", s.name));
     }
+    if let Some(s) = steps.iter().find(|s| s.procedure.is_electromagnetic() || s.procedure.is_thermal()) {
+        return Err(format!("step `{}`: {} steps (not written to Nastran decks yet)", s.name, s.procedure.name()));
+    }
     let statics = steps.iter().find(|s| matches!(s.procedure, Procedure::Static {}));
     let modes = steps.iter().find(|s| matches!(s.procedure, Procedure::Frequency { .. }));
     match (statics, modes) {
@@ -818,7 +821,11 @@ impl<'m> Deck<'m> {
                     OutputVariable::Stress => "STRESS",
                     OutputVariable::Strain => "STRAIN",
                     // Heat transfer and electromagnetic steps are refused (thermal_items).
-                    OutputVariable::Temperature | OutputVariable::HeatFlux | OutputVariable::ElectricField => continue,
+                    OutputVariable::Temperature
+                    | OutputVariable::HeatFlux
+                    | OutputVariable::ElectricField
+                    | OutputVariable::MagneticPotential
+                    | OutputVariable::MagneticField => continue,
                 };
                 let _ = writeln!(out, "  {request} = ALL");
             }
@@ -1093,6 +1100,7 @@ impl<'m> Deck<'m> {
                 | Load::Convection { .. }
                 | Load::Radiation { .. }
                 | Load::HeatSource { .. }
+                | Load::CurrentDensity { .. }
                 | Load::Temperature { .. }
                 | Load::Dipole { .. }
                 | Load::PlaneWave { .. } => {}

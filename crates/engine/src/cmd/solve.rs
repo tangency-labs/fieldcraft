@@ -12,7 +12,7 @@ use fieldcraft_model::{BoxFace, DisplaySystem};
 use fieldcraft_parallel as parallel;
 use fieldcraft_solver::{
     FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity,
-    solve_frequency, solve_harmonic, solve_heat, solve_nonlinear, solve_static,
+    solve_frequency, solve_harmonic, solve_heat, solve_magnetostatic, solve_nonlinear, solve_static,
 };
 use serde_json::{Value, json};
 
@@ -78,6 +78,16 @@ pub const HARMONIC: CommandSpec = CommandSpec {
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
     run: run_harmonic,
+};
+
+pub const MAGNETOSTATIC: CommandSpec = CommandSpec {
+    id: "solve.magnetostatic",
+    label: "Solve Magnetostatic Step",
+    params: r#"{"step": "Motor", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — linear 2D magnetostatics of a magnetostatic step (the only one when `step` is left out): nodal A_z, B and Maxwell-stress force and torque per unit depth on named element sets, kept in the session; `max_dofs` may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
+    form: Some(super::forms::SOLVE_STATIC),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
+    run: run_magnetostatic,
 };
 
 pub const CAVITY: CommandSpec = CommandSpec {
@@ -300,6 +310,7 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
                 Procedure::Fluid { .. } => (run_fluid, "solve.fluid"),
                 Procedure::NonlinearStatic(_) => (run_nonlinear, "solve.nonlinear"),
                 Procedure::Cavity { .. } => (run_cavity, "solve.cavity"),
+                Procedure::Magnetostatic {} => (run_magnetostatic, "solve.magnetostatic"),
                 Procedure::Driven { .. } => (run_driven, "solve.driven"),
             };
             (st.name.clone(), st.procedure.name(), solve, id)
@@ -532,6 +543,29 @@ fn run_cavity(s: &mut Session, p: &Value) -> Result<Value> {
         "warnings": r.warnings,
     });
     s.store_result(StepResult::Implicit(ImplicitResult::Cavity(r)));
+    Ok(summary)
+}
+
+fn run_magnetostatic(s: &mut Session, p: &Value) -> Result<Value> {
+    let limits = limits(p)?;
+    let step = opt::<String>(p, "step")?;
+    let model = &s.model;
+    let r = with_threads(threads(s, p)?, || solve_magnetostatic(model, step.as_deref(), &limits))?;
+    let b_mag = r.b.iter().map(|b| crate::results::magnitude(*b));
+    let summary = json!({
+        "step": r.step,
+        "dofs": r.stats.dofs,
+        "equations": r.stats.equations,
+        "factor_entries": r.stats.factor_entries,
+        "max_b": largest(r.nodes.iter().copied().zip(b_mag)),
+        "bodies": r.bodies.iter().map(|b| json!({
+            "name": b.name,
+            "force": b.force,
+            "torque": b.torque,
+        })).collect::<Vec<_>>(),
+        "warnings": r.warnings,
+    });
+    s.store_result(StepResult::Implicit(ImplicitResult::Magnetostatic(r)));
     Ok(summary)
 }
 
@@ -1719,8 +1753,14 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
     use crate::units::Show;
     use fieldcraft_model::units::Quantity as Q;
     let heat = matches!(r.kind(), crate::results::Kind::Heat(_));
+    let magnetostatic = matches!(r.kind(), crate::results::Kind::Magnetostatic(_));
     let (translation, rotation) = crate::results::mode_scale(r, display);
     let q = match key {
+        // A magnetostatic step's body forces are per unit depth, its torques about the origin per unit depth.
+        "force" if magnetostatic => Q::ForcePerLength,
+        "torque" if magnetostatic => Q::Force,
+        "potential" if magnetostatic => Q::MagneticVectorPotential,
+        "magnetic_field" | "b" if magnetostatic => Q::MagneticFluxDensity,
         // A natural mode, mass-normalised: translations (and a reference point's rotations).
         "shape" => return Some(Show::Factor(if index < 3 { translation } else { rotation })),
         // A harmonic step's frequency, and its response's phases (radians).
@@ -1796,7 +1836,11 @@ fn modal_parts(r: &ImplicitResult) -> (&[fieldcraft_solver::Mode], &[(String, u3
     match r {
         ImplicitResult::Frequency(f) => (&f.modes, &f.reference_points),
         ImplicitResult::Buckling(b) => (&b.modes, &b.reference_points),
-        ImplicitResult::Static(_) | ImplicitResult::Heat(_) | ImplicitResult::Cavity(_) | ImplicitResult::Harmonic(_) => (&[], &[]),
+        ImplicitResult::Static(_)
+        | ImplicitResult::Heat(_)
+        | ImplicitResult::Cavity(_)
+        | ImplicitResult::Harmonic(_)
+        | ImplicitResult::Magnetostatic(_) => (&[], &[]),
     }
 }
 
@@ -1938,6 +1982,33 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                 })
                 .collect::<Result<Vec<Value>>>()?;
             return Ok(json!({"step": step, "time": time, "nodes": out}));
+        }
+        ImplicitResult::Magnetostatic(r) => {
+            let out = nodes
+                .iter()
+                .map(|&l| {
+                    let i = r
+                        .nodes
+                        .binary_search(&l)
+                        .map_err(|_| EngineError::Params(format!("node {l} has no magnetic potential (it belongs to no plane element)")))?;
+                    Ok(json!({"node": l, "potential": r.potential.get(i), "magnetic_field": r.b.get(i)}))
+                })
+                .collect::<Result<Vec<Value>>>()?;
+            let mut response = json!({"step": step, "nodes": out, "bodies": r.bodies});
+            if !elements.is_empty() {
+                let found: Vec<Value> = elements
+                    .iter()
+                    .map(|&l| {
+                        r.elements
+                            .iter()
+                            .find(|e| e.label == l)
+                            .map(|e| json!({"element": l, "kind": e.kind.name(), "b": e.points.iter().map(|p| p.b).collect::<Vec<_>>()}))
+                            .ok_or_else(|| EngineError::Params(format!("element {l} has no result in step `{step}`")))
+                    })
+                    .collect::<Result<_>>()?;
+                response["elements"] = Value::Array(found);
+            }
+            return Ok(response);
         }
     };
     let mut response = json!({"step": step, "nodes": out});
@@ -2170,7 +2241,7 @@ pub(crate) mod tests {
         ] {
             assert!(limits(&params).is_err(), "{params}");
         }
-        for id in ["solve.static", "solve.nonlinear", "solve.heat", "solve.frequency", "solve.buckle"] {
+        for id in ["solve.static", "solve.nonlinear", "solve.heat", "solve.magnetostatic", "solve.frequency", "solve.buckle"] {
             let schema = crate::schema::json_schema(crate::find_command(id).unwrap().form.unwrap());
             let factor = &schema["properties"]["max_factor_entries"];
             assert_eq!(factor["minimum"], 1, "{id}: {factor}");
@@ -5039,5 +5110,83 @@ pub(crate) mod tests {
         s.execute("model.coupling.edit", &json!({"name": "end", "reference_point": "Tip", "set": "x10", "kind": "distributing"})).unwrap();
         let err = s.execute("solve.nonlinear", &json!({"step": "Roll"})).unwrap_err().to_string();
         assert!(err.contains("distributing"), "expected distributing refusal, got: {err}");
+    }
+
+    /// A 2D plate of quad4, air, uniform \(J_z\), \(A_z=0\) on the outer edges, a magnetostatic
+    /// step, solve.magnetostatic (and solve.run), the field's contours and a probe.
+    pub(crate) fn magnetostatic_plate(s: &mut Session) {
+        let corners = json!([[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]]);
+        let edges = json!([
+            {"corners": [1, 2], "name": "south"},
+            {"corners": [2, 3], "name": "east"},
+            {"corners": [3, 4], "name": "north"},
+            {"corners": [4, 1], "name": "west"},
+        ]);
+        let outer: Vec<Value> = ["south", "east", "north", "west"].iter().map(|e| json!({"body": "Plate", "edge": e})).collect();
+        for (cmd, params) in [
+            ("mesh.block", json!({"body": "Plate", "kind": "quad4", "corners": corners, "divisions": [8, 8], "edges": edges})),
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Plate", "face": "area"}]})),
+            ("model.set.create", json!({"name": "outer", "geometry": outer})),
+            ("model.material.create", json!({"name": "Air", "electromagnetic": {}})),
+            ("model.section.create", json!({"name": "air", "set": "all", "material": "Air", "kind": {"type": "plane_strain"}})),
+            ("model.boundary_condition.create", json!({"name": "far", "type": "magnetic_potential", "target": {"set": "outer"}, "value": 0.0})),
+            ("model.load.create", json!({"name": "coil", "type": "current_density", "set": "all", "density": 1.0})),
+            (
+                "model.step.create",
+                json!({"name": "Motor", "procedure": {"type": "magnetostatic"}, "boundary_conditions": ["far"], "loads": ["coil"]}),
+            ),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+    }
+
+    #[test]
+    fn a_magnetostatic_plate_is_built_and_solved_through_the_commands() {
+        let mut s = Session::default();
+        magnetostatic_plate(&mut s);
+        let reply = s.execute("solve.magnetostatic", &json!({})).unwrap();
+        assert_eq!(reply["step"], "Motor", "{reply}");
+        assert!(reply["max_b"]["value"].as_f64().is_some_and(|b| b > 0.0 && b.is_finite()), "{reply}");
+        assert_eq!(reply["warnings"], json!([]), "{reply}");
+        let Some(crate::results::Kind::Magnetostatic(m)) = s.latest_result("Motor").map(|(r, _)| r.kind()) else { panic!("a magnetostatic result") };
+        let direct = fieldcraft_solver::solve_magnetostatic(&s.model, Some("Motor"), &fieldcraft_solver::Limits::default()).unwrap();
+        assert_eq!(direct.potential, m.potential);
+        let contour = s.execute("results.contour", &json!({"field": "magnetic_field"})).unwrap();
+        assert!(contour.to_string().contains("magnetic_field"), "{contour}");
+        let probe = s.execute("solve.probe", &json!({"step": "Motor", "nodes": [1]})).unwrap();
+        assert!(probe.to_string().contains("potential") && probe.to_string().contains("magnetic_field"), "{probe}");
+        assert!(s.execute("results.contour", &json!({"field": "von_mises"})).is_err());
+        let all = s.execute("solve.run", &json!({})).unwrap();
+        assert_eq!(all["steps"][0]["procedure"], "magnetostatic", "{all}");
+    }
+
+    #[test]
+    fn magnetostatic_hostile_params_never_panic() {
+        let mut s = Session::default();
+        magnetostatic_plate(&mut s);
+        s.execute("mesh.node.add", &json!({"label": 9999, "xyz": [5, 5, 5]})).unwrap();
+        s.execute("solve.magnetostatic", &json!({})).unwrap();
+        let refused = [
+            ("solve.magnetostatic", json!({"max_dofs": 0})),
+            ("solve.magnetostatic", json!({"max_dofs": 3})),
+            ("solve.magnetostatic", json!({"max_factor_entries": 10})),
+            ("solve.magnetostatic", json!({"step": "Nope"})),
+            ("solve.magnetostatic", json!({"step": 7})),
+            ("solve.magnetostatic", json!({"threads": -3})),
+            ("solve.magnetostatic", json!({"threads": 0})),
+            ("solve.probe", json!({"step": "Motor", "nodes": [9999]})),
+        ];
+        for (id, p) in refused {
+            let mut t = s.clone();
+            let before = t.model.clone();
+            let results = t.solved_steps().count();
+            match t.execute(id, &p) {
+                Err(_) => {
+                    assert_eq!(t.model, before, "{id} {p}");
+                    assert_eq!(t.solved_steps().count(), results, "{id} {p}");
+                }
+                Ok(reply) => panic!("{id} {p} was accepted: {reply}"),
+            }
+        }
     }
 }

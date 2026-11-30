@@ -249,6 +249,7 @@ pub fn is_long(command: &str) -> bool {
                 | "solve.buckle"
                 | "solve.explicit"
                 | "solve.implicit_dynamic"
+                | "solve.magnetostatic"
                 | "solve.fluid"
         )
 }

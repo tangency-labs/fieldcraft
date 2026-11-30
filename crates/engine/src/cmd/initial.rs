@@ -222,6 +222,7 @@ fn values(r: &Implicit, stress: bool, frame: Option<usize>) -> Result<InitialFie
         (_, Implicit::Frequency(_) | Implicit::Buckling(_)) => Err(wrong("a frequency or buckling step")),
         (_, Implicit::Cavity(_)) => Err(wrong("a cavity step")),
         (_, Implicit::Harmonic(_)) => Err(wrong("a harmonic step")),
+        (_, Implicit::Magnetostatic(_)) => Err(wrong("a magnetostatic step")),
     }
 }
 

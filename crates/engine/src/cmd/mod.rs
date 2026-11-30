@@ -263,6 +263,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::HARMONIC,
     solve::CAVITY,
     solve::DRIVEN,
+    solve::MAGNETOSTATIC,
     solve::BUCKLE,
     solve::HEAT,
     solve::EXPLICIT,
