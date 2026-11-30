@@ -14,19 +14,25 @@
 //! give the weak form's boundary term j k₀ η₀ / Z ∮ E_t · W_t dS (docs/rfc/0001-phase3-driven.md
 //! §1.2). Each [`FaceTerm`] keeps the entries ∮ W_t,i · W_t,j dS its faces touch and its own
 //! [`Impedance`], so the sweep adds j k₀ η₀ / Z(ω) times them at each frequency.
+//!
+//! **Complex media.** A tetrahedron may carry a complex diagonal ν and ε that vary over it, such
+//! as a perfectly matched layer's ν Λ⁻¹ and ε Λ (docs/rfc/0001-phase4-open.md):
+//! [`EdgeSystem::add_medium`] integrates its K − k₀² M with them ([`EdgeTet::weighted`]) and adds
+//! it to a frequency's matrix in place, so such elements are left out of [`EdgeSystem::volume`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::dof::{DofLayout, Entity};
 use fieldcraft_fem::frame::{Vec3, cross, dot, sub};
 use fieldcraft_fem::nedelec::{Barycentric, EdgeTet, Order, declare, slots};
+use fieldcraft_fem::pml::diagonal;
 use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_model::{Model, Resolved};
 use num_complex::Complex64;
 
 use crate::cavity::{SPEED_OF_LIGHT, Tet, VACUUM_PERMEABILITY, Walls, restrict, tetrahedra, walls};
 use crate::ordering::fill_reducing_order;
-use crate::sparse::{Csr, NodeGraph, add_block};
+use crate::sparse::{Csr, NodeGraph, add_block, add_entry};
 use crate::{Error, Limits, Result};
 
 /// The order of edge elements of a step's `order` (1 or 2).
@@ -117,6 +123,11 @@ pub(crate) enum Impedance {
     /// A good conductor of conductivity σ (S/m) and relative permeability μ_c:
     /// Z_s = (1 + j) R_s, R_s = √(ω μ₀ μ_c / (2σ)) (Pozar eq. 1.131).
     Metal { conductivity: f64, permeability: f64 },
+    /// An open boundary in a medium of ν = 1/μᵣ and ε = εᵣ, absorbing an outgoing wave by the
+    /// medium's wave impedance Z = η₀ √(μᵣ/εᵣ): the first-order condition
+    /// n × curl E + j k n × (n × E) = 0 (A. F. Peterson, Microwave Opt. Technol. Lett.
+    /// 1(2):62–64, 1988), whose coefficient is j k₀ √(εᵣ/μᵣ).
+    Open { nu: f64, eps: f64 },
 }
 
 impl Impedance {
@@ -129,6 +140,7 @@ impl Impedance {
                 let rs = (omega * VACUUM_PERMEABILITY * permeability / (2.0 * conductivity)).sqrt();
                 Complex64::new(rs, rs)
             }
+            Impedance::Open { nu, eps } => Complex64::new(eta0 / (eps * nu).sqrt(), 0.0),
         };
         Complex64::new(0.0, k0 * eta0) / z
     }
@@ -198,6 +210,8 @@ pub(crate) struct EdgeSystem {
     pub(crate) slots: Vec<Vec<usize>>,
     /// The number of tetrahedra on each face (sorted corner labels): 1 on the boundary.
     pub(crate) sides: BTreeMap<[u32; 3], u32>,
+    /// The good conductors' faces (sorted corner labels).
+    lossy: BTreeSet<[u32; 3]>,
     /// Each slot's point (an edge's or a face's centre), for the fill-reducing order.
     pub(crate) points: Vec<Vec3>,
     /// The corners of every tetrahedron, by place.
@@ -260,7 +274,8 @@ impl EdgeSystem {
             })
             .collect();
         let xyz = tets.iter().map(|t| t.corners.map(node)).collect();
-        Ok(EdgeSystem { order, tets, index, walls, layout, slots, sides, points, xyz })
+        let lossy = walls.lossy.iter().map(|f| f.nodes).collect();
+        Ok(EdgeSystem { order, tets, index, walls, layout, slots, sides, lossy, points, xyz })
     }
 
     /// The edge element at place `i` of the tetrahedra.
@@ -317,13 +332,14 @@ impl EdgeSystem {
         free.iter().enumerate().map(|(r, d)| (*d, r)).collect()
     }
 
-    /// The curl–curl and mass matrices K and M of the tetrahedra (their edge elements
-    /// `elements`, [`EdgeSystem::elements`]), on `graph`'s pattern, restricted to the `free`
-    /// unknowns (one full matrix at a time beside them).
-    pub(crate) fn volume(&self, elements: &[EdgeTet], graph: &NodeGraph, free: &[usize]) -> Result<(Csr, Csr)> {
+    /// The curl–curl and mass matrices K and M of the tetrahedra `included` takes (their edge
+    /// elements `elements`, [`EdgeSystem::elements`]), on `graph`'s pattern, restricted to the
+    /// `free` unknowns (one full matrix at a time beside them). A matched layer's are left out:
+    /// they are integrated point by point.
+    pub(crate) fn volume(&self, elements: &[EdgeTet], graph: &NodeGraph, free: &[usize], included: impl Fn(usize) -> bool) -> Result<(Csr, Csr)> {
         let kinds = self.order.kinds();
         let mut k = graph.zero_matrix(&self.layout);
-        for (i, (t, s)) in self.tets.iter().zip(&self.slots).enumerate() {
+        for (i, (t, s)) in self.tets.iter().zip(&self.slots).enumerate().filter(|(i, _)| included(*i)) {
             fieldcraft_model::progress::check()?;
             let e = elements.get(i).ok_or_else(|| Error::Internal(format!("no edge element {i}")))?;
             add_block(&mut k, &self.layout, s, kinds, &e.curl_curl([t.nu; 3]).map_err(|source| Error::Element { label: t.label, source })?.data)?;
@@ -331,7 +347,7 @@ impl EdgeSystem {
         let kf = restrict(&k, free);
         drop(k);
         let mut m = graph.zero_matrix(&self.layout);
-        for (i, (t, s)) in self.tets.iter().zip(&self.slots).enumerate() {
+        for (i, (t, s)) in self.tets.iter().zip(&self.slots).enumerate().filter(|(i, _)| included(*i)) {
             fieldcraft_model::progress::check()?;
             let e = elements.get(i).ok_or_else(|| Error::Internal(format!("no edge element {i}")))?;
             add_block(&mut m, &self.layout, s, kinds, &e.mass([t.eps; 3]).map_err(|source| Error::Element { label: t.label, source })?.data)?;
@@ -339,12 +355,41 @@ impl EdgeSystem {
         Ok((kf, restrict(&m, free)))
     }
 
+    /// Adds the K − k₀² M at `k0` of tetrahedron `i` (its edge element `e`) to the complex matrix
+    /// `a` of the free unknowns (`row_of` each one's row), with the complex diagonal ν and ε that
+    /// `medium` gives at a point, integrated by [`EdgeTet::weighted`]. Its entries are in the
+    /// pattern already, so they are added in place.
+    pub(crate) fn add_medium(
+        &self,
+        a: &mut Csr<Complex64>,
+        row_of: &BTreeMap<usize, usize>,
+        i: usize,
+        e: &EdgeTet,
+        k0: f64,
+        mut medium: impl FnMut(Vec3) -> fieldcraft_fem::Result<([Complex64; 3], [Complex64; 3])>,
+    ) -> Result<()> {
+        let t = self.tets.get(i).ok_or_else(|| Error::Internal(format!("no tetrahedron {i}")))?;
+        let (k, m) =
+            e.weighted(|p| medium(p).map(|(nu, eps)| (diagonal(nu), diagonal(eps)))).map_err(|source| Error::Element { label: t.label, source })?;
+        let rows: Vec<Option<usize>> = self.dofs(i)?.iter().map(|d| row_of.get(d).copied()).collect();
+        let n = rows.len();
+        if n == 0 {
+            return Ok(());
+        }
+        for (r, (kr, mr)) in rows.iter().zip(k.data.chunks(n).zip(m.data.chunks(n))) {
+            let Some(r) = r else { continue };
+            for (c, (kv, mv)) in rows.iter().zip(kr.iter().zip(mr)) {
+                if let Some(c) = c {
+                    add_entry(a, *r, *c, kv - k0 * k0 * mv)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The faces of a boundary condition's set, each with its tetrahedron and its corners there.
     pub(crate) fn faces_of(&self, model: &Model, resolved: &Resolved, name: &str, target: &fieldcraft_model::Target) -> Result<Vec<Face>> {
-        let set = target
-            .set()
-            .and_then(|s| resolved.sets.get(s))
-            .ok_or_else(|| Error::Invalid(format!("boundary condition `{name}`: its set is not resolved")))?;
+        let set = set_of(resolved, name, target)?;
         let mut out = Vec::new();
         for f in &set.faces {
             let nodes = model
@@ -368,6 +413,61 @@ impl EdgeSystem {
             out.push(Face { tet: t, corners: [a, b, c] });
         }
         Ok(out)
+    }
+
+    /// The tetrahedra of a boundary condition's element set, by place.
+    pub(crate) fn elements_of(&self, resolved: &Resolved, name: &str, target: &fieldcraft_model::Target) -> Result<BTreeSet<usize>> {
+        set_of(resolved, name, target)?
+            .elements
+            .iter()
+            .map(|l| {
+                self.index
+                    .get(l)
+                    .copied()
+                    .ok_or_else(|| Error::Invalid(format!("boundary condition `{name}`: element {l} is no tetrahedron of a section")))
+            })
+            .collect()
+    }
+
+    /// Whether a face (sorted corner labels) is on the model's boundary: a face of one
+    /// tetrahedron only.
+    pub(crate) fn on_boundary(&self, key: &[u32; 3]) -> bool {
+        self.sides.get(key).copied() == Some(1)
+    }
+
+    /// Whether a face (sorted corner labels) is a perfect or a good conductor's.
+    pub(crate) fn conductor_face(&self, key: &[u32; 3]) -> bool {
+        self.walls.faces.contains(key) || self.lossy.contains(key)
+    }
+
+    /// The corners (m) of tetrahedron `i`'s face `key` (its node labels, [`faces_of_tet`]).
+    pub(crate) fn face_points(&self, i: usize, key: &[u32; 3]) -> Result<[Vec3; 3]> {
+        let (Some(t), Some(xyz)) = (self.tets.get(i), self.xyz.get(i)) else {
+            return Err(Error::Internal(format!("no tetrahedron {i}")));
+        };
+        let at = |n: u32| t.corners.iter().position(|c| *c == n).and_then(|k| xyz.get(k)).copied();
+        let [a, b, c] = *key;
+        match (at(a), at(b), at(c)) {
+            (Some(a), Some(b), Some(c)) => Ok([a, b, c]),
+            _ => Err(Error::Internal(format!("element {}: a face's corner is not one of its own", t.label))),
+        }
+    }
+
+    /// The corners (m) of tetrahedron `i`'s faces on a conductor ([`EdgeSystem::conductor_face`]).
+    pub(crate) fn conductor_faces(&self, i: usize) -> Result<Vec<[Vec3; 3]>> {
+        let t = self.tets.get(i).ok_or_else(|| Error::Internal(format!("no tetrahedron {i}")))?;
+        faces_of_tet(t.corners).iter().filter(|f| self.conductor_face(f)).map(|f| self.face_points(i, f)).collect()
+    }
+
+    /// Adds `face`'s ∮ W_t,i · W_t,j dS to `terms` under `impedance`, from the edge elements
+    /// `elements` ([`EdgeSystem::elements`]).
+    pub(crate) fn add_face(&self, terms: &mut FaceTerms, impedance: Impedance, face: &Face, elements: &[EdgeTet]) -> Result<()> {
+        let (Some(t), Some(e)) = (self.tets.get(face.tet), elements.get(face.tet)) else {
+            return Err(Error::Internal("a face's tetrahedron out of range".into()));
+        };
+        let block = tangential_block(e, face, t.label)?;
+        terms.add(impedance, &self.dofs(face.tet)?, &block);
+        Ok(())
     }
 
     /// A face's sorted corner labels, the key of the face maps.
@@ -403,12 +503,15 @@ impl EdgeSystem {
         for f in &self.walls.lossy {
             fieldcraft_model::progress::check()?;
             let face = self.face_on(f.element, f.nodes)?;
-            let e = elements.get(face.tet).ok_or_else(|| Error::Internal(format!("no edge element {}", face.tet)))?;
-            let block = tangential_block(e, &face, f.element)?;
-            terms.add(Impedance::Metal { conductivity: f.conductivity, permeability: f.permeability }, &self.dofs(face.tet)?, &block);
+            self.add_face(&mut terms, Impedance::Metal { conductivity: f.conductivity, permeability: f.permeability }, &face, elements)?;
         }
         Ok(terms)
     }
+}
+
+/// The resolved set a boundary condition names.
+fn set_of<'a>(resolved: &'a Resolved, name: &str, target: &fieldcraft_model::Target) -> Result<&'a fieldcraft_model::ResolvedSet> {
+    target.set().and_then(|s| resolved.sets.get(s)).ok_or_else(|| Error::Invalid(format!("boundary condition `{name}`: its set is not resolved")))
 }
 
 /// The four faces of a tetrahedron, each by its sorted corner labels.

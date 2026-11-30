@@ -123,6 +123,11 @@ pub(crate) struct Tet {
 }
 
 impl Tet {
+    /// Whether the tetrahedron is vacuum (ν = ε = 1).
+    pub(crate) fn is_vacuum(&self) -> bool {
+        self.nu == 1.0 && self.eps == 1.0
+    }
+
     /// The nodes the field is given at, with their barycentric coordinates in the element on
     /// its sorted corners: the corners, and a tet10's mid-side nodes halfway along their (straight)
     /// edges.
@@ -552,7 +557,7 @@ pub fn solve_cavity(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     if free.is_empty() {
         return Err(Error::Invalid("every edge lies on a perfect conductor; there is no field to resonate".into()));
     }
-    let (kf, mf) = system.volume(&elements, &graph, &free)?;
+    let (kf, mf) = system.volume(&elements, &graph, &free, |_| true)?;
 
     // The discrete gradient on the free unknowns, a column per potential: the free nodes, a
     // conductor beyond the first (the sum of its nodes' potentials), the free edges (order 2).

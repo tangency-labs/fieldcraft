@@ -205,13 +205,6 @@ pub(crate) fn cross(n: Vec3, v: Phasor) -> Phasor {
     [v[2] * n[1] - v[1] * n[2], v[0] * n[2] - v[2] * n[0], v[1] * n[0] - v[0] * n[1]]
 }
 
-impl FarField {
-    /// |r E|², V².
-    pub fn magnitude_squared(&self) -> f64 {
-        self.e_theta.norm_sqr() + self.e_phi.norm_sqr()
-    }
-}
-
 /// E and H at barycentric coordinates `l` of the edge element `tet` whose functions carry
 /// `coefficients` (its local unknowns, [`fieldcraft_fem::nedelec::Order::role`]) at `frequency`
 /// (Hz), in a material of `nu` (1/μᵣ, diagonal in the global axes): E = Σ cᵢ Nᵢ and, by

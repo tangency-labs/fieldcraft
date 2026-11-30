@@ -55,7 +55,10 @@ pub use analysis::{
 };
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
-pub use driven::{DrivenField, DrivenPoint, DrivenResult, PortMode, solve_driven, solve_driven_fields};
+pub use driven::{
+    DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, PatternPoint, PortMode, solve_driven, solve_driven_fields,
+    solve_driven_with,
+};
 pub use heat::{HeatResult, solve_heat};
 pub use nonlinear::solve_nonlinear;
 
