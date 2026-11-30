@@ -64,19 +64,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fieldcraft_fem::dof::{DofLayout, Entity};
-use fieldcraft_fem::frame::{Vec3, cross, dot, sub};
-use fieldcraft_fem::nedelec::{Barycentric, EdgeTet, Order, declare, slots};
-use fieldcraft_fem::quadrature::Rule;
-use fieldcraft_model::{BoundaryCondition, Model, Procedure, Resolved};
+use fieldcraft_fem::frame::{Vec3, dot};
+use fieldcraft_fem::nedelec::EdgeTet;
+use fieldcraft_model::{BoundaryCondition, Model, Procedure};
 use num_complex::Complex64;
 
 use crate::analysis::{Stats, TOLERANCE};
-use crate::cavity::{LossyFace, SPEED_OF_LIGHT, Tet, VACUUM_PERMEABILITY, element_dofs, factor_error, restrict, tetrahedra, walls};
+use crate::cavity::{SPEED_OF_LIGHT, Tet, VACUUM_PERMEABILITY, factor_error};
 use crate::cholesky::{FactorError, UpperColumns};
+use crate::edges::{EdgeSystem, Face, geometry};
 use crate::ldlt::LdltFactor;
-use crate::ordering::fill_reducing_order;
-use crate::sparse::{Csr, NodeGraph, add_block, add_entry};
+use crate::sparse::{Csr, add_entry};
 use crate::{Error, Limits, Result};
 
 /// One frequency of the sweep.
@@ -126,60 +124,13 @@ pub struct DrivenResult {
     pub warnings: Vec<String>,
 }
 
-/// What a port's dense entry weighs against the factor's cap (see the sweep's size checks).
-const DENSE_WEIGHT: usize = 9;
-
-/// A boundary face: the tetrahedron behind it (its place in the step's tetrahedra) and its
-/// corners' places in that element's sorted corners.
-struct Face {
-    tet: usize,
-    corners: [usize; 3],
-}
-
-/// A face's geometry in its element: unit outward normal, area and the rule's points.
-struct FaceGeometry {
-    normal: Vec3,
-    area: f64,
-    /// Each rule point's barycentric coordinates in the element, its position and its weight.
-    points: Vec<(Barycentric, Vec3, f64)>,
-}
-
-fn geometry(e: &EdgeTet, face: &Face, label: u32) -> Result<FaceGeometry> {
-    let corners = e.corners();
-    let [ia, ib, ic] = face.corners;
-    let opposite = (0..4).find(|k| !face.corners.contains(k));
-    let (Some(pa), Some(pb), Some(pc), Some(po)) = (corners.get(ia), corners.get(ib), corners.get(ic), opposite.and_then(|k| corners.get(k))) else {
-        return Err(Error::Internal(format!("element {label}: a boundary face is not one of its faces")));
-    };
-    let c = cross(sub(*pb, *pa), sub(*pc, *pa));
-    let twice = dot(c, c).sqrt();
-    if twice.is_nan() || twice <= 0.0 {
-        return Err(Error::Invalid(format!("element {label}: a boundary face has no area")));
-    }
-    let mut normal = c.map(|x| x / twice);
-    // Outward: away from the corner the face leaves out.
-    if dot(normal, sub(*po, *pa)) > 0.0 {
-        normal = normal.map(|x| -x);
-    }
-    // The rule's points on the reference triangle (ξ, η), area coordinates (1 − ξ − η, ξ, η); its
-    // weights sum to the reference area 1/2, so twice each is the point's share of the area.
-    let points = Rule::TriConical(3)
-        .points()
-        .into_iter()
-        .map(|q| {
-            let l = [1.0 - q.xi[0] - q.xi[1], q.xi[0], q.xi[1]];
-            let mut bary = [0.0; 4];
-            for (k, v) in face.corners.iter().zip(l) {
-                if let Some(b) = bary.get_mut(*k) {
-                    *b = v;
-                }
-            }
-            let p = [0, 1, 2].map(|d| l[0] * pa[d] + l[1] * pb[d] + l[2] * pc[d]);
-            (bary, p, 2.0 * q.weight)
-        })
-        .collect();
-    Ok(FaceGeometry { normal, area: twice / 2.0, points })
-}
+/// What a port's dense entry weighs against the factor's cap, which counts entries of 8 bytes.
+/// A port couples every unknown on the slots its mode reaches (all of a slot's, two an edge at
+/// order 2), and each such entry is held four times before the factor checks its own size: in K
+/// and M (a column index and a real value, 16 bytes each), and in the sweep's complex matrix and
+/// its upper columns (a column index and a complex value, 24 bytes each), 80 bytes in all. The
+/// pattern keeps each pair of those slots for the whole sweep too (an index, one unit).
+const DENSE_WEIGHT: usize = 10;
 
 /// A waveguide port: its faces and its TE₁₀ mode.
 struct Port {
@@ -225,44 +176,6 @@ impl Port {
         let d = k0 * k0 * self.eps / self.nu - self.cutoff2();
         if d >= 0.0 { Complex64::new(d.sqrt(), 0.0) } else { Complex64::new(0.0, -(-d).sqrt()) }
     }
-}
-
-/// The faces of a boundary condition's set: each with its tetrahedron and its corners there.
-fn faces_of(
-    model: &Model,
-    resolved: &Resolved,
-    name: &str,
-    target: &fieldcraft_model::Target,
-    tets: &BTreeMap<u32, usize>,
-    all: &[Tet],
-) -> Result<Vec<Face>> {
-    let set = target
-        .set()
-        .and_then(|s| resolved.sets.get(s))
-        .ok_or_else(|| Error::Invalid(format!("boundary condition `{name}`: its set is not resolved")))?;
-    let mut out = Vec::new();
-    for f in &set.faces {
-        let nodes = model
-            .face_nodes(*f)
-            .ok_or_else(|| Error::Invalid(format!("boundary condition `{name}`: element {} has no face {}", f.element, f.face)))?;
-        let Some(&t) = tets.get(&f.element) else {
-            return Err(Error::Invalid(format!(
-                "boundary condition `{name}`: element {} face {} is on no tetrahedron of a section",
-                f.element, f.face
-            )));
-        };
-        let tet = all.get(t).ok_or_else(|| Error::Internal("a tetrahedron out of range".into()))?;
-        let mut sorted = tet.corners;
-        sorted.sort_unstable();
-        let mut corners: Vec<usize> = nodes.iter().filter_map(|n| sorted.iter().position(|c| c == n)).collect();
-        corners.sort_unstable();
-        corners.dedup();
-        let [a, b, c] = corners[..] else {
-            return Err(Error::Invalid(format!("boundary condition `{name}`: element {} face {} is not a triangle", f.element, f.face)));
-        };
-        out.push(Face { tet: t, corners: [a, b, c] });
-    }
-    Ok(out)
 }
 
 /// A port's rectangle and medium from its faces.
@@ -345,46 +258,6 @@ fn port(number: u32, name: &str, faces: Vec<Face>, tets: &[Tet], elements: &[Edg
     Ok(Port { number, faces, across, along, start, width, height, nu, eps })
 }
 
-/// Rows of a sum: each row of `a` with `extra`'s entries (sorted by column) merged in.
-fn merged(a: &Csr<Complex64>, extra: &BTreeMap<usize, Vec<(usize, Complex64)>>) -> Csr<Complex64> {
-    let (mut ptr, mut idx, mut val) = (vec![0], Vec::with_capacity(a.idx.len()), Vec::with_capacity(a.val.len()));
-    for r in 0..a.n {
-        let (cols, vals) = a.row(r);
-        let more = extra.get(&r).map(Vec::as_slice).unwrap_or_default();
-        let (mut i, mut j) = (0, 0);
-        loop {
-            let left = cols.get(i).zip(vals.get(i));
-            let right = more.get(j);
-            match (left, right) {
-                (Some((c, v)), Some((d, w))) if c == d => {
-                    idx.push(*c);
-                    val.push(*v + *w);
-                    i += 1;
-                    j += 1;
-                }
-                (Some((c, v)), Some((d, _))) if c < d => {
-                    idx.push(*c);
-                    val.push(*v);
-                    i += 1;
-                }
-                (Some((c, v)), None) => {
-                    idx.push(*c);
-                    val.push(*v);
-                    i += 1;
-                }
-                (_, Some((d, w))) => {
-                    idx.push(*d);
-                    val.push(*w);
-                    j += 1;
-                }
-                (None, None) => break,
-            }
-        }
-        ptr.push(idx.len());
-    }
-    Csr { n: a.n, ptr, idx, val }
-}
-
 /// The field of one frequency of the sweep: for each port driven in turn (a = 1, the others
 /// matched), the coefficients of E on the whole layout, held unknowns 0, as (real, imaginary).
 /// The layout is the one [`declare`] builds over the step's tetrahedra in label order, so a
@@ -414,50 +287,19 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
     fieldcraft_model::progress::check()?;
     let resolved = model.resolve()?;
     let step = model.select_step(step, |p| matches!(p, Procedure::Driven { .. }), "driven")?;
-    let Procedure::Driven { start_hz, stop_hz, points, order } = step.procedure else {
+    let Procedure::Driven { start_hz, stop_hz, points, order: degree } = step.procedure else {
         return Err(Error::Invalid(format!("step `{}` is a {} step, not a driven one", step.name, step.procedure.name())));
     };
     step.procedure.validate()?;
-    let degree = order;
-    let order = match degree {
-        1 => Order::One,
-        2 => Order::Two,
-        d => return Err(Error::Invalid(format!("edge elements are of order 1 or 2, got {d}"))),
-    };
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).collect();
-    let tets = tetrahedra(model, &resolved, &mut warnings)?;
-    if tets.is_empty() {
-        return Err(Error::Invalid("the model has no tetrahedra for the field".into()));
-    }
-    let corners: BTreeMap<u32, [u32; 4]> = tets.iter().map(|t| (t.label, t.corners)).collect();
-    let walls = walls(model, &resolved, &step.boundary_conditions, &corners, false)?;
-    let index: BTreeMap<u32, usize> = tets.iter().enumerate().map(|(i, t)| (t.label, i)).collect();
-    let xyz = |l: u32| model.nodes().get(&l).map(|n| n.xyz).unwrap_or_default();
     // The layout first: its size is checked before any element's basis is built.
-    let mut builder = DofLayout::builder();
-    for t in &tets {
-        declare(&mut builder, t.corners, order).map_err(|e| Error::Element { label: t.label, source: e })?;
-    }
-    let layout = builder.build();
-    if layout.dofs() > limits.max_dofs {
-        return Err(Error::Limit(format!("the model has {} unknowns; the limit is {}", layout.dofs(), limits.max_dofs)));
-    }
-    let elements: Vec<EdgeTet> = tets
-        .iter()
-        .map(|t| EdgeTet::of_labels(order, t.corners.map(xyz), t.corners).map(|(e, _)| e).map_err(|e| Error::Element { label: t.label, source: e }))
-        .collect::<Result<_>>()?;
+    let system = EdgeSystem::new(model, &resolved, &step.boundary_conditions, degree, false, limits, &mut warnings)?;
+    let (tets, layout, walls) = (&system.tets, &system.layout, &system.walls);
+    let elements = system.elements()?;
 
     // The ports, by number. A port's faces are on the model's boundary (a triangle of one
     // tetrahedron only: inside, the mode would not leave the model there), no face is two
     // ports', and none is a conductor's.
-    let mut sides: BTreeMap<[u32; 3], u32> = BTreeMap::new();
-    for t in &tets {
-        let [a, b, c, d] = t.corners;
-        for mut f in [[a, b, c], [a, b, d], [a, c, d], [b, c, d]] {
-            f.sort_unstable();
-            *sides.entry(f).or_default() += 1;
-        }
-    }
     let mut taken: BTreeMap<[u32; 3], u32> = BTreeMap::new();
     // A wall's faces: a port face on one would be part wall, part aperture.
     let lossy: BTreeSet<[u32; 3]> = walls.lossy.iter().map(|f| f.nodes).collect();
@@ -467,17 +309,10 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
             if ports.iter().any(|p| p.number == *number) {
                 return Err(Error::Invalid(format!("port {number} is given twice (boundary condition `{name}`)")));
             }
-            let faces = faces_of(model, &resolved, name, target, &index, &tets)?;
+            let faces = system.faces_of(model, &resolved, name, target)?;
             for face in &faces {
-                let key = tets.get(face.tet).map(|t| {
-                    let mut sorted = t.corners;
-                    sorted.sort_unstable();
-                    let mut key = face.corners.map(|k| sorted.get(k).copied().unwrap_or(0));
-                    key.sort_unstable();
-                    key
-                });
-                let Some(key) = key else { return Err(Error::Internal("a port face's element out of range".into())) };
-                if sides.get(&key).copied().unwrap_or(0) != 1 {
+                let key = system.key(face)?;
+                if system.sides.get(&key).copied().unwrap_or(0) != 1 {
                     return Err(Error::Invalid(format!(
                         "port `{name}`: element faces inside the model (on two tetrahedra); a port is a face of the model's boundary"
                     )));
@@ -491,7 +326,7 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
                     return Err(Error::Invalid(format!("ports {other} and {number} share a face (boundary condition `{name}`)")));
                 }
             }
-            ports.push(port(*number, name, faces, &tets, &elements)?);
+            ports.push(port(*number, name, faces, tets, &elements)?);
         }
     }
     ports.sort_by_key(|p| p.number);
@@ -499,79 +334,19 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
         return Err(Error::Invalid(format!("step `{}` has no waveguide port to drive it", step.name)));
     }
 
-    // The volume matrices, as the cavity step builds them.
-    let element_slots: Vec<Vec<usize>> = tets
-        .iter()
-        .map(|t| slots(&layout, t.corners, order).ok_or_else(|| Error::Internal(format!("element {}: an edge the layout lacks", t.label))))
-        .collect::<Result<_>>()?;
-    let graph = NodeGraph::new(layout.slots(), element_slots.iter());
-    let (mut k, mut m) = (graph.zero_matrix(&layout), graph.zero_matrix(&layout));
-    for ((t, s), e) in tets.iter().zip(&element_slots).zip(&elements) {
-        fieldcraft_model::progress::check()?;
-        let element_error = |source| Error::Element { label: t.label, source };
-        add_block(&mut k, &layout, s, order.kinds(), &e.curl_curl([t.nu; 3]).map_err(element_error)?.data)?;
-        add_block(&mut m, &layout, s, order.kinds(), &e.mass([t.eps; 3]).map_err(element_error)?.data)?;
-    }
-
-    // The conductors' face matrices, one per metal (σ, μ_c), in the order the walls list them:
-    // only the entries the faces touch, summed by (row, column) of the layout.
-    let mut metals: Vec<((f64, f64), BTreeMap<(usize, usize), f64>)> = Vec::new();
-    for LossyFace { element, nodes, conductivity, permeability } in &walls.lossy {
-        fieldcraft_model::progress::check()?;
-        let t =
-            index.get(element).copied().ok_or_else(|| Error::Internal(format!("conductor face on element {element}, which is no tetrahedron")))?;
-        let (Some(tet), Some(e), Some(s)) = (tets.get(t), elements.get(t), element_slots.get(t)) else {
-            return Err(Error::Internal(format!("element {element}: out of range")));
-        };
-        let mut sorted = tet.corners;
-        sorted.sort_unstable();
-        let [Some(a), Some(b), Some(c)] = nodes.map(|n| sorted.iter().position(|x| *x == n)) else {
-            return Err(Error::Internal(format!("element {element}: a conductor face is not one of its faces")));
-        };
-        let g = geometry(e, &Face { tet: t, corners: [a, b, c] }, *element)?;
-        let width = e.values([0.25; 4]).len();
-        let mut block = vec![0.0; width * width];
-        for (l, _, w) in &g.points {
-            let tangential: Vec<Vec3> = e.values(*l).into_iter().map(|v| sub(v, g.normal.map(|n| n * dot(v, g.normal)))).collect();
-            for (i, vi) in tangential.iter().enumerate() {
-                for (j, vj) in tangential.iter().enumerate() {
-                    if let Some(x) = block.get_mut(i * width + j) {
-                        *x += w * g.area * dot(*vi, *vj);
-                    }
-                }
-            }
-        }
-        let key = (*conductivity, *permeability);
-        let at = match metals.iter().position(|(m, _)| *m == key) {
-            Some(at) => at,
-            None => {
-                metals.push((key, BTreeMap::new()));
-                metals.len() - 1
-            }
-        };
-        let dofs = element_dofs(&layout, s, order.kinds(), *element)?;
-        if let Some((_, b)) = metals.get_mut(at) {
-            for (i, di) in dofs.iter().enumerate() {
-                for (jj, dj) in dofs.iter().enumerate() {
-                    let v = block.get(i * width + jj).copied().unwrap_or(0.0);
-                    if v != 0.0 {
-                        *b.entry((*di, *dj)).or_default() += v;
-                    }
-                }
-            }
-        }
-    }
+    // The conductors' face terms, one per metal (σ, μ_c), in the order the walls list them.
+    let metals = system.conductor_terms(&elements)?;
 
     // Each port's projection c_p,i = ∫ e_p · W_i dS on the layout's unknowns.
     let mut projections: Vec<BTreeMap<usize, f64>> = Vec::new();
     for p in &ports {
         let mut c: BTreeMap<usize, f64> = BTreeMap::new();
         for face in &p.faces {
-            let (Some(t), Some(e), Some(s)) = (tets.get(face.tet), elements.get(face.tet), element_slots.get(face.tet)) else {
+            let (Some(t), Some(e)) = (tets.get(face.tet), elements.get(face.tet)) else {
                 return Err(Error::Internal("a port face's element out of range".into()));
             };
             let g = geometry(e, face, t.label)?;
-            let dofs = element_dofs(&layout, s, order.kinds(), t.label)?;
+            let dofs = system.dofs(face.tet)?;
             for (l, x, w) in &g.points {
                 let mode = p.mode(*x);
                 for (d, v) in dofs.iter().zip(e.values(*l)) {
@@ -579,52 +354,27 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
                 }
             }
         }
+        c.retain(|_, v| *v != 0.0);
         projections.push(c);
     }
 
-    // The free unknowns in a fill-reducing order: all but the perfect conductors' faces.
-    let centre = |ls: &[u32]| {
-        let w = 1.0 / ls.len() as f64;
-        ls.iter().fold([0.0; 3], |p, l| [0, 1, 2].map(|a| p[a] + w * xyz(*l)[a]))
-    };
-    let slot_points: Vec<Vec3> = (0..layout.slots())
-        .map(|s| match layout.entity(s) {
-            Some(Entity::Edge(e)) => centre(&e),
-            Some(Entity::Face(f)) => centre(&f),
-            Some(Entity::Node(l) | Entity::Point(l)) => xyz(l),
-            None => [0.0; 3],
-        })
-        .collect();
-    let held = |s: usize| match layout.entity(s) {
-        Some(Entity::Edge(e)) => walls.edges.contains(&e),
-        Some(Entity::Face(f)) => walls.faces.contains(&f),
-        _ => true,
-    };
-    let free: Vec<usize> =
-        fill_reducing_order(&slot_points, &graph.adjacency).into_iter().filter(|s| !held(*s)).flat_map(|s| layout.range(s)).collect();
-    if free.is_empty() {
-        return Err(Error::Invalid("every edge lies on a perfect conductor; there is no field".into()));
+    // The pattern: the elements', and each port's dense coupling c_p c_pᵀ over the slots its
+    // mode reaches, so the sweep adds the port terms in place.
+    let mut slot_of = vec![0; layout.dofs()];
+    for s in 0..layout.slots() {
+        for d in layout.range(s) {
+            if let Some(x) = slot_of.get_mut(d) {
+                *x = s;
+            }
+        }
     }
-    let kf = restrict(&k, &free);
-    drop(k);
-    let mf = restrict(&m, &free);
-    drop(m);
-    let mut row_of: BTreeMap<usize, usize> = BTreeMap::new();
-    for (r, d) in free.iter().enumerate() {
-        row_of.insert(*d, r);
+    // The free unknowns are the slots off the perfect conductors: the projections, and so the
+    // couplings the pattern keeps and the dense check counts, take those alone.
+    for c in &mut projections {
+        c.retain(|d, _| slot_of.get(*d).is_some_and(|s| !system.held(*s)));
     }
-    let metals: Vec<((f64, f64), Vec<(usize, usize, f64)>)> = metals
-        .into_iter()
-        .map(|(key, b)| (key, b.into_iter().filter_map(|((i, jj), v)| Some((*row_of.get(&i)?, *row_of.get(&jj)?, v))).collect()))
-        .collect();
-    let projections: Vec<Vec<(usize, f64)>> = projections
-        .iter()
-        .map(|c| {
-            let mut out: Vec<(usize, f64)> = c.iter().filter(|(_, v)| **v != 0.0).filter_map(|(d, v)| Some((*row_of.get(d)?, *v))).collect();
-            out.sort_unstable_by_key(|e| e.0);
-            out
-        })
-        .collect();
+    let couplings: Vec<Vec<usize>> =
+        projections.iter().map(|c| c.keys().filter_map(|d| slot_of.get(*d).copied()).collect::<BTreeSet<usize>>().into_iter().collect()).collect();
     for (p, c) in ports.iter().zip(&projections) {
         if c.is_empty() {
             return Err(Error::Invalid(format!("port {}: its mode reaches no free unknown (are its faces on a perfect conductor?)", p.number)));
@@ -641,17 +391,35 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
             limits.max_factor_entries
         )));
     }
-    // The ports' dense blocks against the factor's cap (the module's **Size**). The cap counts
-    // factor entries of 8 bytes; a dense entry is held three times before the factor checks
-    // its own size, at 24 bytes each (a column index and a complex value: the list of port
-    // entries, the merged matrix and its upper columns), so it counts as 9.
-    let dense: usize = projections.iter().map(|c| c.len().saturating_mul(c.len())).fold(0, usize::saturating_add);
-    if dense.saturating_mul(DENSE_WEIGHT) > limits.max_factor_entries {
+    // The ports' dense blocks against the factor's cap ([`DENSE_WEIGHT`]), before the pattern or
+    // any matrix holds them: every pair of unknowns on the slots a mode reaches, and of the slots.
+    let (mut slot_pairs, mut dof_pairs) = (0usize, 0usize);
+    for c in &couplings {
+        let dofs = c.iter().map(|s| layout.range(*s).len()).fold(0, usize::saturating_add);
+        slot_pairs = slot_pairs.saturating_add(c.len().saturating_mul(c.len()));
+        dof_pairs = dof_pairs.saturating_add(dofs.saturating_mul(dofs));
+    }
+    let dense = dof_pairs.saturating_mul(DENSE_WEIGHT).saturating_add(slot_pairs);
+    if dense > limits.max_factor_entries {
         return Err(Error::Limit(format!(
-            "the ports' dense blocks hold {dense} entries, which with their copies exceed the factor's limit of {}; mesh the port faces coarser",
+            "the ports' dense blocks hold {dof_pairs} entries over {slot_pairs} pairs of edges, which with their copies exceed the factor's limit of {}; mesh the port faces coarser",
             limits.max_factor_entries
         )));
     }
+    let graph = system.pattern(couplings.iter().map(Vec::as_slice));
+    let free = system.free(&graph);
+    if free.is_empty() {
+        return Err(Error::Invalid("every edge lies on a perfect conductor; there is no field".into()));
+    }
+    let row_of = EdgeSystem::rows(&free);
+    let projections: Vec<Vec<(usize, f64)>> = projections
+        .iter()
+        .map(|c| {
+            let mut out: Vec<(usize, f64)> = c.iter().filter_map(|(d, v)| Some((*row_of.get(d)?, *v))).collect();
+            out.sort_unstable_by_key(|e| e.0);
+            out
+        })
+        .collect();
     // Each port's complex right-hand side (16 bytes a value, two factor entries) beside the
     // factor, against the same cap.
     if ports.len().saturating_mul(free.len()).saturating_mul(2) > limits.max_factor_entries {
@@ -662,6 +430,8 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
             limits.max_factor_entries
         )));
     }
+    let (kf, mf) = system.volume(&elements, &graph, &free)?;
+    let metals = metals.restricted(&row_of);
 
     // The sweep.
     let frequencies: Vec<f64> = (0..points)
@@ -672,7 +442,6 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
             i => start_hz + (stop_hz - start_hz) * f64::from(i) / f64::from(points - 1),
         })
         .collect();
-    let eta0 = VACUUM_PERMEABILITY * SPEED_OF_LIGHT;
     let j = Complex64::new(0.0, 1.0);
     if keep_fields {
         let values = frequencies.len().saturating_mul(ports.len()).saturating_mul(layout.dofs()).saturating_mul(2);
@@ -695,10 +464,9 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
         let omega = 2.0 * std::f64::consts::PI * f;
         let k0 = omega / SPEED_OF_LIGHT;
         let mut a: Csr<Complex64> = kf.add_scaled(-k0 * k0, &mf)?.map_values(|v| Complex64::new(v, 0.0));
-        for ((sigma, mu_c), b) in &metals {
-            let rs = (omega * VACUUM_PERMEABILITY * mu_c / (2.0 * sigma)).sqrt();
-            let coefficient = j * k0 * eta0 / Complex64::new(rs, rs);
-            for (row, col, v) in b {
+        for term in &metals {
+            let coefficient = term.impedance.coefficient(omega);
+            for (row, col, v) in &term.entries {
                 add_entry(&mut a, *row, *col, coefficient * *v)?;
             }
         }
@@ -715,29 +483,17 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
             }
         }
         let betas: Vec<Complex64> = ports.iter().map(|p| p.beta(k0)).collect();
-        let mut extra: BTreeMap<usize, Vec<(usize, Complex64)>> = BTreeMap::new();
         for ((p, c), beta) in ports.iter().zip(&projections).zip(&betas) {
             if beta.im != 0.0 {
                 evanescent.insert(p.number);
             }
             let coefficient = j * beta * p.nu;
             for (r, cr) in c {
-                let row = extra.entry(*r).or_default();
-                row.extend(c.iter().map(|(s, cs)| (*s, coefficient * cr * cs)));
+                for (col, cs) in c {
+                    add_entry(&mut a, *r, *col, coefficient * cr * cs)?;
+                }
             }
         }
-        for row in extra.values_mut() {
-            row.sort_by_key(|e| e.0);
-            row.dedup_by(|later, kept| {
-                if later.0 == kept.0 {
-                    kept.1 += later.1;
-                    true
-                } else {
-                    false
-                }
-            });
-        }
-        let a = merged(&a, &extra);
         // A complex value is 16 bytes, two of the cap's 8-byte entries: the factor gets half the
         // cap, and a refusal reports the cap as given.
         let factor = LdltFactor::<Complex64>::new(&UpperColumns::from_symmetric(&a), limits.max_factor_entries / 2).map_err(|e| match e {
