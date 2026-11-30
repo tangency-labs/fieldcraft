@@ -157,7 +157,9 @@ impl Model {
                     | B::Temperature { target, .. }
                     | B::PerfectConductor { target }
                     | B::Conductor { target, .. }
-                    | B::WaveguidePort { target, .. }) = b;
+                    | B::WaveguidePort { target, .. }
+                    | B::Frictionless { target }
+                    | B::Cylindrical { target, .. }) = b;
                     swap_target(target, kind, from, to);
                 }
                 for l in self.loads.values_mut() {

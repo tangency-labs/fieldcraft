@@ -162,3 +162,23 @@ fn a_prescribed_motion_off_the_plane_is_refused() {
     let e = solve_explicit(&m, None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("moves off a symmetry plane"), "{e}");
 }
+
+/// A frictionless support (#980) on the faces of the half bar's cut holds them as the symmetry
+/// plane does (the motion along the faces' normal removed, translations only at solid nodes):
+/// the turned half bar moves the same, to round-off.
+#[test]
+fn a_frictionless_support_holds_the_cut_as_the_symmetry_plane_does() {
+    let turn = rotation([1.0, 2.0, 3.0], 0.7);
+    let (model, symmetric) = bar([false, true], [0.0, 0.0, -1.0], &turn);
+    let mut m = model.clone();
+    // Hex8 face 3 is the cell's j = 0 side: with one cell across y, every element's.
+    let faces = m.elements().keys().map(|&element| ElementFace { element, face: 3 }).collect();
+    m.add_set("y0_faces", Set { faces, ..Set::default() }).unwrap();
+    m.replace_boundary_condition("y0", BoundaryCondition::Frictionless { target: Target::Set("y0_faces".into()) }).unwrap();
+    let frictionless = solve_explicit(&m, None, &Limits::default()).unwrap();
+    let (a, b) = (&symmetric.frames.last().unwrap().displacement, &frictionless.frames.last().unwrap().displacement);
+    let size = a.iter().fold(0.0f64, |m, u| m.max(norm(*u)));
+    let worst = a.iter().zip(b).map(|(x, y)| norm([0, 1, 2].map(|k| x[k] - y[k]))).fold(0.0, f64::max);
+    eprintln!("frictionless against symmetry, explicit: {worst:.1e} of {size:.3e}");
+    assert!(size > 0.0 && worst < 1e-9 * size, "{worst} of {size}");
+}

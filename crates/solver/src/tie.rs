@@ -249,7 +249,7 @@ where
             for (j, w) in terms {
                 row.push((dof(*j, kind)?, -w));
             }
-            out.push(Row { terms: row, pivot, coupling: name, source: Source::Tie });
+            out.push(Row { terms: row, pivot, value: 0.0, coupling: name, source: Source::Tie });
         }
     }
     for (name, list) in &free {

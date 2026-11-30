@@ -152,6 +152,7 @@ pub(crate) fn unsupported(format: &'static str, items: BTreeSet<String>) -> Resu
 /// Heat transfer in a model, which no writer expresses yet: heat transfer and coupled
 /// temperature–displacement steps, temperature boundary conditions, heat loads, temperature
 /// fields and initial (temperature or stress) fields. Thermal material properties alone are left out of the decks (nothing uses them).
+/// Frictionless and cylindrical supports, which no writer expresses yet either.
 /// Electromagnetics, which no deck format describes: its steps, perfect conductors and the
 /// materials with electromagnetic properties.
 pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
@@ -169,6 +170,12 @@ pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
     }
     for name in model.boundary_conditions().iter().filter(|(_, b)| b.is_electromagnetic()).map(|(n, _)| n) {
         out.insert(format!("boundary condition `{name}`: conductors (no deck format describes them)"));
+    }
+    // Frictionless and cylindrical supports hold each node along directions of its own: written
+    // as per-node equations or local coordinate systems later; refused rather than dropped.
+    for (name, bc) in model.boundary_conditions().iter().filter(|(_, b)| b.holds_directions()) {
+        let kind = if matches!(bc, BoundaryCondition::Frictionless { .. }) { "frictionless" } else { "cylindrical" };
+        out.insert(format!("boundary condition `{name}`: {kind} supports (not written to decks yet; FieldCraft's own solvers take them)"));
     }
     // A material's permittivity and permeability too: left out, a deck would drop them unsaid.
     for name in model.materials().iter().filter(|(_, m)| m.electromagnetic.is_some()).map(|(n, _)| n) {

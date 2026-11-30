@@ -5,7 +5,8 @@ nodes, ties bond non-matching meshes by dual mortar conditions, and symmetry con
 motion normal to a plane of any orientation. The implicit solvers eliminate every linear
 constraint by transformation, so the reduced matrix stays symmetric positive definite with no
 penalty numbers and no Lagrange multipliers. Connectors add discrete stiffness, damping and mass:
-springs, dashpots and point masses with rotary inertia.
+springs, dashpots and point masses with rotary inertia. Frictionless and cylindrical supports and
+remote displacements, built on the same constraints, have [a page of their own](supports.md).
 
 | | |
 |---|---|

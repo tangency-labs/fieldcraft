@@ -1392,7 +1392,9 @@ impl Deck {
                 BoundaryCondition::Temperature { .. }
                 | BoundaryCondition::PerfectConductor { .. }
                 | BoundaryCondition::Conductor { .. }
-                | BoundaryCondition::WaveguidePort { .. } => {}
+                | BoundaryCondition::WaveguidePort { .. }
+                | BoundaryCondition::Frictionless { .. }
+                | BoundaryCondition::Cylindrical { .. } => {}
                 BoundaryCondition::Displacement { values, .. } => {
                     for (dof, v) in (1u8..).zip(values) {
                         if let Some(v) = v {

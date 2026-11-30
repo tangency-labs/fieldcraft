@@ -255,6 +255,14 @@ impl Quantities for BoundaryCondition {
                 }
             }
             BoundaryCondition::Temperature { target: _, value } => f(Q::Temperature, value),
+            BoundaryCondition::Frictionless { target: _ } => {}
+            // The axis's direction is a ratio; its point and the held displacements are lengths.
+            BoundaryCondition::Cylindrical { target: _, origin, axis: _, radial, axial, tangential } => {
+                each(origin, Q::Length, f);
+                for v in [radial, axial, tangential].into_iter().flatten() {
+                    f(Q::Length, v);
+                }
+            }
         }
     }
 }

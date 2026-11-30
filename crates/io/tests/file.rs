@@ -869,3 +869,42 @@ fn run_settings_round_trip_and_are_checked() {
     };
     assert!(fieldcraft_io::write_with(&f.model, &f.geometry, &f.journal, &f.journal_header, &f.view, &bad).is_err());
 }
+
+/// Frictionless and cylindrical supports and a remote displacement (a reference point, its
+/// coupling and a displacement on it) round trip; a cylindrical component left free is not
+/// written, and the boundary conditions a file held before them are written as they were, so
+/// such files still read.
+#[test]
+fn supports_and_remote_displacements_round_trip() {
+    use fieldcraft_model::{BoundaryCondition, Coupling, CouplingKind, Dofs, ReferencePoint, Target};
+    let mut f = sample();
+    let m = &mut f.model;
+    m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("all".into()) }).unwrap();
+    let before = String::from_utf8(parts(&bytes_of(&f))[1].1.clone()).unwrap();
+    assert!(before.contains(r#""type": "fixed""#) && !before.contains("frictionless"), "{before}");
+    assert_eq!(read(&bytes_of(&f)).unwrap(), f, "a file without the new supports reads as before");
+
+    let m = &mut f.model;
+    m.add_boundary_condition("slide", BoundaryCondition::Frictionless { target: Target::Set("all".into()) }).unwrap();
+    let pin = BoundaryCondition::Cylindrical {
+        target: Target::Set("all".into()),
+        origin: [0.5, 0.5, 0.0],
+        axis: [0.0, 0.0, 1.0],
+        radial: Some(1e-4),
+        axial: None,
+        tangential: Some(0.0),
+    };
+    m.add_boundary_condition("pin", pin).unwrap();
+    m.add_reference_point("Remote", ReferencePoint { xyz: [2.0, 0.5, 0.5], label: 0 }).unwrap();
+    m.add_coupling("Remote", Coupling { reference_point: "Remote".into(), set: "all".into(), kind: CouplingKind::Distributing, dofs: Dofs::all() })
+        .unwrap();
+    let values = [Some(1e-3), None, None, None, None, Some(0.01)];
+    m.add_boundary_condition("Remote", BoundaryCondition::Displacement { target: Target::ReferencePoint("Remote".into()), values }).unwrap();
+    let bytes = bytes_of(&f);
+    let back = read(&bytes).unwrap();
+    assert_eq!(back, f);
+    assert_eq!(bytes_of(&back), bytes, "the same model gives the same bytes");
+    let text = String::from_utf8(parts(&bytes)[1].1.clone()).unwrap();
+    assert!(text.contains("frictionless") && text.contains("cylindrical") && text.contains("radial"), "{text}");
+    assert!(!text.contains("axial"), "a free component is left out: {text}");
+}

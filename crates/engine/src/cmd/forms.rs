@@ -651,11 +651,50 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                     int("port", "Port", 1, 64).help("The port's number in the S-matrix.").req().def("1"),
                 ],
             ),
+            variant(
+                "frictionless",
+                "Frictionless support",
+                &[target("target", "Faces")
+                    .help("A set of element faces, flat or curved (in a 2D model, element edges): the motion normal to them is held at zero, the motion along them is free.")
+                    .req()],
+            ),
+            variant(
+                "cylindrical",
+                "Cylindrical support",
+                &[
+                    target("target", "Nodes").help("The set whose nodes are held about the axis, such as a bore's or a pin's faces.").req(),
+                    xyz("origin", "Axis point", D::Length).help("A point on the axis.").req().def("[0, 0, 0]"),
+                    xyz("axis", "Axis direction", D::None).help("The axis's direction; its length does not matter.").req().def("[0, 0, 1]"),
+                    num("radial", "Radial", D::Length).help("The displacement away from the axis; empty leaves it free.").def("0").hint("empty: free"),
+                    num("axial", "Axial", D::Length).help("The displacement along the axis; empty leaves it free.").hint("empty: free"),
+                    num("tangential", "Tangential", D::Length)
+                        .help("The displacement around the axis, along the axis direction × radial; empty leaves it free.")
+                        .hint("empty: free"),
+                ],
+            ),
         ],
     )
-    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a perfect conductor, a conductor or a waveguide port.")
+    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a perfect conductor, a conductor, a waveguide port, a frictionless support or a cylindrical support.")
     .req()
     .def("\"fixed\""),
+];
+
+/// `model.boundary_condition.remote`: a region that follows a remote point's prescribed motion.
+pub const REMOTE: &[Field] = &[
+    NAME,
+    reference("set", "Region", C::Set).help("The faces or nodes that follow the remote point.").req(),
+    free_vector("values", "Values", D::Motion, &["u1", "u2", "u3", "ur1", "ur2", "ur3"])
+        .help("Translations u1–u3 along X, Y, Z and rotations ur1–ur3 about them, of the remote point; empty entries stay free.")
+        .req()
+        .def("[0, 0, 0, null, null, null]")
+        .hint("empty: free"),
+    xyz("xyz", "Remote point", D::Length).help("Where the remote point is; the centroid of the region's nodes when empty.").hint("the region's centroid"),
+    reference("reference_point", "Reference point", C::ReferencePoint)
+        .help("An existing reference point to use as the remote point, instead of a position.")
+        .hint("a new point"),
+    choice("behavior", "Behavior", &[("rigid", "Rigid"), ("deformable", "Deformable")])
+        .help("Rigid: the region moves as a rigid body with the point (kinematic coupling). Deformable: the point moves with the region's best rigid fit and the region stays free to deform (distributing coupling).")
+        .def("\"rigid\""),
 ];
 
 const DISTRIBUTION: Field = choice("distribution", "Distribution", &[("total", "Total"), ("per_node", "Per node")])
