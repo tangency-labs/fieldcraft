@@ -185,7 +185,7 @@ fn open_sample(s: &mut Session, p: &Value) -> Result<Value> {
 /// A file of at most `max` bytes, through FieldCraft's file edge ([`fieldcraft_io::fs`]: the disk,
 /// or the page's files in the browser).
 pub(crate) fn read_file(path: &str, max: u64) -> Result<Vec<u8>> {
-    Ok(fieldcraft_io::fs::read_capped(Path::new(path), max)?)
+    fieldcraft_io::fs::read_capped(Path::new(path), max).map_err(|e| super::typed_path::explain_missing(path, e).into())
 }
 
 /// `path` made absolute against the working folder (as given where there is none).

@@ -101,7 +101,8 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(EngineError::Params(r#"`model` must be "keep" or "new""#.into())),
         },
     };
-    let path = super::path_param(p, "path")?;
+    let path = super::typed_path::resolve(super::path_param(p, "path")?);
+    let path = path.as_str();
     let checked = s.checked_path(path, Access::Read)?;
     // A symlink's name selects the reader, including when the saved model reopens its source.
     let bytes = super::file::read_file(&checked, design_file_limit(path) as u64)?;
