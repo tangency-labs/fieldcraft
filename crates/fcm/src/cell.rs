@@ -61,7 +61,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::dense;
+use crate::dense::{self, Estimate};
 use crate::gauss::gauss_legendre;
 use crate::grid::{Piece, QuadPoint, cross, dot, sub};
 use crate::legendre::shape;
@@ -522,12 +522,11 @@ pub(crate) fn boundary(
 }
 
 /// The Nitsche parameter β = 2Λ of a cell with stiffness `k` and traction matrix `h` (both
-/// 3m × 3m), and whether the iteration for the eigenvalue Λ settled
-/// ([`dense::largest_eigenvalue`]; where it did not, Λ is a little below the eigenvalue, far
-/// inside the factor of two). `None` when the stiffness is not positive definite on the cell's
-/// deformations (a fictitious stiffness too small for the cut) or the eigenvalue is no finite
-/// number.
-pub(crate) fn nitsche_parameter(shapes: &Shapes, k: &[f64], h: &[f64]) -> Option<(f64, bool)> {
+/// 3m × 3m), and what the value taken for the eigenvalue Λ is ([`Estimate`]): β is shown to
+/// exceed the eigenvalue either way. `None` when the stiffness is not positive definite on the
+/// cell's deformations (a fictitious stiffness too small for the cut) or the eigenvalue is no
+/// finite number.
+pub(crate) fn nitsche_parameter(shapes: &Shapes, k: &[f64], h: &[f64]) -> Option<(f64, Estimate)> {
     let n = 3 * shapes.len();
     if k.len() != n * n || h.len() != n * n {
         return None;
@@ -566,8 +565,9 @@ pub(crate) fn nitsche_parameter(shapes: &Shapes, k: &[f64], h: &[f64]) -> Option
     if !dense::cholesky(&mut shifted, n) {
         return None;
     }
-    let (eigenvalue, settled) = dense::largest_eigenvalue(h, &shifted, n)?;
-    Some((2.0 * eigenvalue, settled))
+    let (eigenvalue, estimate) = dense::largest_eigenvalue(h, &shifted, n)?;
+    let beta = 2.0 * eigenvalue;
+    beta.is_finite().then_some((beta, estimate))
 }
 
 /// Add the force the supports of a cell exert on the part to `reactions`, by face:
@@ -879,8 +879,8 @@ mod tests {
             let vertex = |corner: usize| 3 * shapes.vertex(corner);
             let area: f64 = (0..8).map(|c| (0..8).map(|d| b.penalty[vertex(c) * n + vertex(d)]).sum::<f64>()).sum();
             assert!((area - h * h).abs() < 1e-13 * h * h, "degree {p}: {area}");
-            let (parameter, settled) = nitsche_parameter(&shapes, &k, &b.traction).unwrap();
-            assert!(settled, "degree {p}: the eigenvalue of a whole cell settles");
+            let (parameter, estimate) = nitsche_parameter(&shapes, &k, &b.traction).unwrap();
+            assert_eq!(estimate, Estimate::Settled, "degree {p}: the eigenvalue of a whole cell settles");
             parameter
         };
         let lame = Lame { lambda: 1.2, mu: 0.8 };

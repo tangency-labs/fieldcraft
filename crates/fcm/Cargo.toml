@@ -13,7 +13,8 @@ fieldcraft-mesh = { workspace = true }
 fieldcraft-fem = { workspace = true }
 fieldcraft-solver = { workspace = true }
 fieldcraft-parallel = { workspace = true }
-# Portable cos for the Gauss-Legendre abscissae (the same bits on every platform).
+# Portable cos for the Gauss-Legendre abscissae (the same bits on every platform), and the
+# binary exponent of a number.
 libm = { workspace = true }
 thiserror = { workspace = true }
 

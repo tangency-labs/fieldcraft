@@ -14,10 +14,23 @@
 /// whatever the eigenvalues are (J. Kuczyński, H. Woźniakowski, *Estimating the largest
 /// eigenvalue by the power and Lanczos algorithms with a random start*, SIAM J. Matrix Anal.
 /// Appl. 13(4):1094–1122, 1992), about a hundredth here, where the Nitsche parameter leaves a
-/// factor of two.
+/// factor of two. That is an average over the starts and no promise for the one start used, so
+/// the factor of two is checked for every value ([`largest_eigenvalue`]).
 const MAX_ITERATIONS: usize = 1000;
 /// The iteration stops when the Rayleigh quotient changes by less than this fraction.
 const CONVERGED: f64 = 1e-9; // unit-factors: a relative change of the eigenvalue
+
+/// What the value of [`largest_eigenvalue`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Estimate {
+    /// The Rayleigh quotient the iteration settled on: it moved by no more than [`CONVERGED`]
+    /// in its last step.
+    Settled,
+    /// The Rayleigh quotient of an iteration that used its steps up ([`MAX_ITERATIONS`]).
+    Unsettled,
+    /// An upper bound of the eigenvalue: the quotient was found to be less than half of it.
+    Bound,
+}
 
 /// Factor the symmetric positive definite `a` (n × n) in place: its lower triangle becomes L
 /// with A = L Lᵀ (the upper triangle is left as it was). False when a pivot is not positive.
@@ -130,20 +143,15 @@ pub(crate) fn low_rank_factor(h: &[f64], n: usize) -> Vec<f64> {
 /// The largest eigenvalue λ of H x = λ (L Lᵀ) x for a symmetric positive semidefinite `h` and
 /// the Cholesky factor `l` of a positive definite matrix (both n × n). With H = FᵀF
 /// ([`low_rank_factor`]) it is the largest eigenvalue of Y Yᵀ, Y = F L⁻ᵀ, a matrix of the size of
-/// H's rank: power iteration on it from a fixed start vector.
-///
-/// The value is a Rayleigh quotient, so it never exceeds the eigenvalue. It comes with whether
-/// the iteration settled: whether the quotient moved by no more than [`CONVERGED`] in its last
-/// step, or the iterations were used up first ([`MAX_ITERATIONS`], with what the quotient is
-/// worth then). `None` when a number of the iteration is not finite.
-pub(crate) fn largest_eigenvalue(h: &[f64], l: &[f64], n: usize) -> Option<(f64, bool)> {
+/// H's rank ([`largest_of`]). `None` when a number on the way is not finite.
+pub(crate) fn largest_eigenvalue(h: &[f64], l: &[f64], n: usize) -> Option<(f64, Estimate)> {
     if n == 0 || h.len() != n * n || l.len() != n * n {
-        return Some((0.0, true));
+        return Some((0.0, Estimate::Settled));
     }
     let mut rows = low_rank_factor(h, n);
     let r = rows.len() / n;
     if r == 0 {
-        return Some((0.0, true));
+        return Some((0.0, Estimate::Settled));
     }
     for row in rows.chunks_exact_mut(n) {
         forward(l, n, row);
@@ -157,8 +165,12 @@ pub(crate) fn largest_eigenvalue(h: &[f64], l: &[f64], n: usize) -> Option<(f64,
         }
     }
     drop(rows);
-    // A fixed pseudo-random start (a linear congruential sequence), so no eigenvector is
-    // orthogonal to it by construction and the result is the same on every run.
+    largest_of(small, r, start(r))
+}
+
+/// The start of the power iteration on a matrix of size `r`: a fixed pseudo-random vector (a
+/// linear congruential sequence) of unit length, the same on every run.
+fn start(r: usize) -> Vec<f64> {
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     let mut y: Vec<f64> = (0..r)
         .map(|_| {
@@ -168,10 +180,56 @@ pub(crate) fn largest_eigenvalue(h: &[f64], l: &[f64], n: usize) -> Option<(f64,
         .collect();
     let norm = dot(&y, &y).sqrt();
     y.iter_mut().for_each(|x| *x /= norm);
+    y
+}
+
+/// A power of two that takes a finite `x` other than zero to between 1 and 2 in magnitude, or
+/// as close to it as a normal number can: scaling by it is exact. (Some power of two for zero
+/// and for what is not finite, which no scaling helps.)
+fn to_unit_binade(x: f64) -> f64 {
+    // 2¹⁰²² is the largest power of two whose reciprocal is a normal number too.
+    libm::scalbn(1.0, -libm::ilogb(x).clamp(-1022, 1022))
+}
+
+/// The largest eigenvalue of the symmetric positive semidefinite `s` (r × r, row-major), by
+/// power iteration from the unit vector `y` (the solver's is [`start`]), and what the value is
+/// ([`Estimate`]).
+///
+/// A Rayleigh quotient never exceeds the eigenvalue, and nothing keeps it from stopping far
+/// below: the iterations can be used up first, and a start that holds next to nothing of the
+/// largest eigenvector lets the quotient settle on a lower eigenvalue. What the Nitsche
+/// parameter needs of the value λ is that 2λ exceeds every eigenvalue (`cell.rs`), and that is
+/// checked: 2λ I − S is factored, which succeeds when it is positive definite and fails when
+/// an eigenvalue of S exceeds 2λ (the Cholesky factorization is backward stable, N. J. Higham,
+/// *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM 2002, §10.1; the matrix has
+/// a condition number of 2 when λ is the largest eigenvalue). Where it fails, the value is an
+/// upper bound instead: the Frobenius norm, the root of the sum of the squared eigenvalues.
+/// The bound can be well above the eigenvalue (up to √r times), so it is the last resort and
+/// never the value of an iteration that only ran out of steps. `None` when a number on the
+/// way is not finite.
+fn largest_of(mut s: Vec<f64>, r: usize, mut y: Vec<f64>) -> Option<(f64, Estimate)> {
+    if r == 0 || s.len() != r * r || y.len() != r {
+        return Some((0.0, Estimate::Settled));
+    }
+    // S is scaled by the power of two that takes its largest entry to between 1 and 2. That is
+    // exact, so the iteration takes the steps it would take on S itself, and no square or sum
+    // on the way overflows or underflows whatever the size of the eigenvalue.
+    let scale = to_unit_binade(s.iter().fold(0.0, |largest: f64, x| largest.max(x.abs())));
+    s.iter_mut().for_each(|x| *x *= scale);
+    let unscaled = |value: f64, estimate: Estimate| {
+        let value = value / scale;
+        value.is_finite().then_some((value, estimate))
+    };
+    // The Frobenius norm: the upper bound, and zero for the matrix of zeros alone.
+    let bound = |s: &[f64]| {
+        let norm = dot(s, s).sqrt();
+        unscaled(norm, if norm > 0.0 { Estimate::Bound } else { Estimate::Settled })
+    };
     let mut lambda = 0.0;
+    let mut estimate = Estimate::Unsettled;
     let mut z = vec![0.0; r];
     for _ in 0..MAX_ITERATIONS {
-        for (zi, row) in z.iter_mut().zip(small.chunks_exact(r)) {
+        for (zi, row) in z.iter_mut().zip(s.chunks_exact(r)) {
             *zi = dot(row, &y);
         }
         let next = dot(&y, &z);
@@ -180,8 +238,9 @@ pub(crate) fn largest_eigenvalue(h: &[f64], l: &[f64], n: usize) -> Option<(f64,
             return None;
         }
         if !(norm > 0.0) {
-            // The matrix takes the vector to nothing: it is zero to rounding.
-            return Some((next.max(0.0), true));
+            // The matrix takes the vector to nothing: it is zero, or the vector holds nothing
+            // of what it is not.
+            return bound(&s);
         }
         for (yi, zi) in y.iter_mut().zip(&z) {
             *yi = zi / norm;
@@ -189,10 +248,16 @@ pub(crate) fn largest_eigenvalue(h: &[f64], l: &[f64], n: usize) -> Option<(f64,
         let converged = (next - lambda).abs() <= CONVERGED * next.abs();
         lambda = next;
         if converged {
-            return Some((lambda.max(0.0), true));
+            estimate = Estimate::Settled;
+            break;
         }
     }
-    Some((lambda.max(0.0), false))
+    let lambda = lambda.max(0.0);
+    let mut above: Vec<f64> = s.iter().map(|x| -x).collect();
+    for i in 0..r {
+        above[i * r + i] += 2.0 * lambda;
+    }
+    if cholesky(&mut above, r) { unscaled(lambda, estimate) } else { bound(&s) }
 }
 
 #[cfg(test)]
@@ -206,8 +271,8 @@ mod tests {
         let h = vec![2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 27.0];
         assert!(cholesky(&mut b, 3));
         let eigenvalue = |h: &[f64], l: &[f64]| {
-            let (value, settled) = largest_eigenvalue(h, l, 3).unwrap();
-            assert!(settled);
+            let (value, estimate) = largest_eigenvalue(h, l, 3).unwrap();
+            assert_eq!(estimate, Estimate::Settled);
             value
         };
         assert!((eigenvalue(&h, &b) - 3.0).abs() < 1e-7);
@@ -239,9 +304,14 @@ mod tests {
         // Not positive definite, a zero pencil and wrong sizes are refused without a panic.
         assert!(!cholesky(&mut [1.0, 2.0, 2.0, 1.0], 2));
         assert!(!cholesky(&mut [1.0, 2.0, 2.0], 2));
-        assert_eq!(largest_eigenvalue(&[0.0; 9], &l, 3), Some((0.0, true)));
-        assert_eq!(largest_eigenvalue(&[1.0], &l, 3), Some((0.0, true)));
-        assert_eq!(largest_eigenvalue(&[f64::MAX, 0.0, 0.0, 0.0, f64::MAX, 0.0, 0.0, 0.0, f64::MAX], &identity, 3), None);
+        assert_eq!(largest_eigenvalue(&[0.0; 9], &l, 3), Some((0.0, Estimate::Settled)));
+        assert_eq!(largest_eigenvalue(&[1.0], &l, 3), Some((0.0, Estimate::Settled)));
+        // The largest numbers there are: the eigenvalue, or none where it is past them.
+        let huge = largest_eigenvalue(&[f64::MAX, 0.0, 0.0, 0.0, f64::MAX, 0.0, 0.0, 0.0, f64::MAX], &identity, 3);
+        assert!(huge.is_none_or(|(value, _)| value > 1e308 && value.is_finite()), "{huge:?}");
+        assert_eq!(largest_of(vec![f64::NAN, 0.0, 0.0, 1.0], 2, start(2)), None);
+        assert_eq!(largest_of(vec![f64::INFINITY, 0.0, 0.0, 1.0], 2, start(2)), None);
+        assert_eq!(largest_of(vec![0.0; 4], 2, start(2)), Some((0.0, Estimate::Settled)));
     }
 
     /// Two eigenvalues a thousandth apart: the quotient is still moving when the iterations are
@@ -253,9 +323,55 @@ mod tests {
         assert!(cholesky(&mut identity, 2));
         // The eigenvalues 1 and 0.999, and 2 and 1.998.
         for (h, largest) in [(vec![1.0, 0.0, 0.0, 0.999], 1.0), (vec![1.999, 0.001, 0.001, 1.999], 2.0)] {
-            let (value, settled) = largest_eigenvalue(&h, &identity, 2).unwrap();
-            assert!(!settled);
+            let (value, estimate) = largest_eigenvalue(&h, &identity, 2).unwrap();
+            assert_eq!(estimate, Estimate::Unsettled);
             assert!(value <= largest * (1.0 + 1e-12) && value > 0.999 * largest, "{value} of {largest}");
+        }
+    }
+
+    /// A start that holds nothing of the largest eigenvector, here the first axis for a diagonal
+    /// matrix: the quotient is the first entry at once. Where twice that is below the largest
+    /// eigenvalue, the value is the upper bound instead, the Frobenius norm.
+    #[test]
+    fn a_quotient_below_half_the_eigenvalue_is_replaced_by_a_bound() {
+        let along_first = || vec![1.0, 0.0];
+        let (value, estimate) = largest_of(vec![1.0, 0.0, 0.0, 4.0], 2, along_first()).unwrap();
+        assert_eq!(estimate, Estimate::Bound);
+        assert!((value - 17f64.sqrt()).abs() < 1e-12, "{value}");
+        // The matrix takes the start to nothing and is not zero: the quotient would be zero.
+        assert_eq!(largest_of(vec![0.0, 0.0, 0.0, 4.0], 2, along_first()), Some((4.0, Estimate::Bound)));
+        // A quotient that is more than half the largest eigenvalue stays: twice it exceeds
+        // the eigenvalue, which is what is asked of it, also where it is a lower eigenvalue.
+        assert_eq!(largest_of(vec![3.0, 0.0, 0.0, 4.0], 2, along_first()), Some((3.0, Estimate::Settled)));
+        // From the solver's start the same matrices have their eigenvalue.
+        for first in [0.0, 1.0, 3.0] {
+            let (value, estimate) = largest_of(vec![first, 0.0, 0.0, 4.0], 2, start(2)).unwrap();
+            assert_eq!(estimate, Estimate::Settled);
+            assert!((value - 4.0).abs() < 1e-7, "{value}");
+        }
+        assert_eq!(largest_of(vec![1.0], 1, Vec::new()), Some((0.0, Estimate::Settled)));
+    }
+
+    /// Eigenvalues whose squares no number holds: the matrix is scaled before the iteration,
+    /// so the value is found and the pencil is not taken for a singular one.
+    #[test]
+    fn the_eigenvalue_of_a_very_large_or_very_small_pencil_is_found() {
+        for size in [1e160, 1e-160, 1e-300] {
+            let (value, estimate) = largest_eigenvalue(&[size], &[1.0], 1).unwrap();
+            assert_eq!(estimate, Estimate::Settled);
+            assert!((value - size).abs() < 1e-12 * size, "{value} of {size}");
+            let (value, _) = largest_of(vec![size, 0.0, 0.0, 0.5 * size], 2, start(2)).unwrap();
+            assert!((value - size).abs() < 1e-7 * size, "{value} of {size}");
+        }
+        assert_eq!(to_unit_binade(3.0), 0.5);
+        assert_eq!(to_unit_binade(-0.3), 4.0);
+        for x in [f64::MAX, f64::MIN_POSITIVE, 5e-324] {
+            let scaled = x * to_unit_binade(x);
+            assert!(scaled.is_finite() && scaled > 0.0 && (scaled * scaled).is_finite() && scaled * scaled > 0.0, "{x}");
+        }
+        // Zero and what is not finite get a power of two all the same, and no panic.
+        for x in [0.0, f64::INFINITY, f64::NAN] {
+            assert!(to_unit_binade(x) > 0.0 && to_unit_binade(x).is_finite(), "{x}");
         }
     }
 }

@@ -28,7 +28,8 @@
 //!    [`Options::fictitious`]. Every cell matrix follows from the moments by sum factorisation.
 //! 4. **Supports**: prescribed displacement components of a face, imposed weakly by Nitsche's
 //!    method on the face's own triangles, with the stabilisation parameter of each cell from that
-//!    cell's eigenvalue problem (no penalty number to choose).
+//!    cell's eigenvalue problem (no penalty number to choose), and checked by a factorization
+//!    to exceed the eigenvalue.
 //! 5. **Loads**: pressures, tractions and forces integrated over the face's triangles, gravity
 //!    over the material of every cell.
 //! 6. **Solution**: assembled into [`fieldcraft_solver`]'s sparse matrix, ordered by its nested
