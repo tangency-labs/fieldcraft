@@ -506,6 +506,14 @@ static FRENCH: std::sync::LazyLock<solidcraft_ui_text::Catalog> =
     std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("fr", "Français", include_str!("../locales/fr.json")));
 static HEBREW: std::sync::LazyLock<solidcraft_ui_text::Catalog> =
     std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("he", "עברית", include_str!("../locales/he.json")));
+#[cfg(not(target_arch = "wasm32"))]
+static KOREAN: std::sync::LazyLock<solidcraft_ui_text::Catalog> =
+    std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("ko", "한국어", include_str!("../locales/ko.json")));
+/// The catalogues installed, as `i18n::LANGUAGES` lists them: Korean on the desktop only.
+#[cfg(not(target_arch = "wasm32"))]
+static MESSAGES: std::sync::LazyLock<[&'static solidcraft_ui_text::Catalog; 4]> =
+    std::sync::LazyLock::new(|| [&*ENGLISH, &*FRENCH, &*HEBREW, &*KOREAN]);
+#[cfg(target_arch = "wasm32")]
 static MESSAGES: std::sync::LazyLock<[&'static solidcraft_ui_text::Catalog; 3]> = std::sync::LazyLock::new(|| [&*ENGLISH, &*FRENCH, &*HEBREW]);
 
 /// Noto Sans Hebrew Regular (SIL OFL 1.1, `fonts/NotoSansHebrew-OFL.txt`), embedded on every
