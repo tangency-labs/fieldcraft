@@ -81,6 +81,12 @@ const GROW: f64 = 1e-9; // unit-factors: relative to the box
 /// planes a cell apart must stay apart as numbers. A plane is `origin + i · spacing`, rounded
 /// twice, so it lies within 1.5 ε M of its place, M the largest magnitude of a plane; with a
 /// spacing of at least 4 ε M two neighbours are at least ε M apart.
+///
+/// This keeps the planes apart; it does not make a grid that close to the limit accurate. A
+/// cell a few ε M wide has only a few numbers between its planes, so the split points of a
+/// cut cell's quadrature and the midpoints its spans are classified by are as coarse as that
+/// there. The weight that can end on the wrong side is of the order of ε M over the width of
+/// the span, which is nothing until the part lies some 2⁴⁰ cells from the origin.
 const RESOLVED: f64 = 4.0;
 /// The smallest cell, in units of the smallest magnitude the exact predicates read
 /// ([`MIN_MAGNITUDE`]; a coordinate below it is zero to them, `reach.rs`). Two neighbouring
@@ -191,6 +197,23 @@ impl Grid {
             }
         }
         q
+    }
+
+    /// The cells along `axis` that hold the coordinate `x` or come within `near` cell sizes of
+    /// it: the cell its position names first, then the one below and the one above. A cell's
+    /// span is read from its planes as the grid has them ([`Grid::plane`]), not from the
+    /// position `(x − origin) / spacing`: far from the origin rounding moves a plane by more
+    /// than `near` cells from where the position puts it, and a point of a face in that plane
+    /// belongs to the cell the plane bounds.
+    pub fn holding(&self, axis: usize, x: f64, near: f64) -> [Option<usize>; 3] {
+        let position = ((x - self.origin[axis]) / self.spacing).floor();
+        let margin = near * self.spacing;
+        // A position that is no finite number is in no cell: it fails the range test.
+        [0.0, -1.0, 1.0].map(|shift| {
+            let i = position + shift;
+            let i = (i >= 0.0 && i < self.cells[axis] as f64).then_some(i as usize)?;
+            (x >= self.plane(axis, i) - margin && x <= self.plane(axis, i + 1) + margin).then_some(i)
+        })
     }
 
     /// The cells along `axis` a coordinate range can reach, widened by one on each side.
@@ -723,6 +746,29 @@ mod tests {
         // 2³² cells along two axes.
         let many = 4_294_967_296.0;
         assert!(matches!(Grid::over([0.0; 3], [many, many, 1.0], 1.0, [0.0; 3], usize::MAX), Err(Error::Limit(_))));
+    }
+
+    /// A point is held by the cells whose planes, as the grid has them, bound it. At 2⁵², where
+    /// neighbouring numbers are one apart, plane 3 of cells of 4.5 is 14 above the origin, not
+    /// 13.5: a point on it is at the position 3.11 and belongs to cell 2 as well as to cell 3.
+    #[test]
+    fn a_point_on_a_plane_is_held_by_both_of_its_cells_far_from_the_origin() {
+        let far = 4_503_599_627_370_496.0;
+        let grid = Grid::over([far; 3], [far + 18.0; 3], 4.5, [0.0; 3], 1000).unwrap();
+        assert_eq!(grid.cells, [4; 3]);
+        assert_eq!(grid.plane(0, 3), far + 14.0);
+        assert_eq!(grid.holding(0, far + 14.0, 1e-6), [Some(3), Some(2), None]);
+        assert_eq!(grid.holding(0, far + 12.0, 1e-6), [Some(2), None, None]);
+        // Near the origin: a point within the margin of a plane, on it, inside a cell, at the
+        // two ends of the grid and outside it.
+        let grid = Grid::over([0.0; 3], [1.0; 3], 0.25, [0.0; 3], 1000).unwrap();
+        assert_eq!(grid.holding(1, 0.5 - 1e-9, 1e-6), [Some(1), None, Some(2)]);
+        assert_eq!(grid.holding(1, 0.5, 1e-6), [Some(2), Some(1), None]);
+        assert_eq!(grid.holding(1, 0.6, 1e-6), [Some(2), None, None]);
+        assert_eq!(grid.holding(1, -1e-9, 1e-6), [None, None, Some(0)]);
+        assert_eq!(grid.holding(1, 1.0, 1e-6), [None, Some(3), None]);
+        assert_eq!(grid.holding(1, 1.1, 1e-6), [None; 3]);
+        assert_eq!(grid.holding(1, f64::NAN, 1e-6), [None; 3]);
     }
 
     /// The tetrahedron between the coordinate planes and the plane through `reach` on the axes,
