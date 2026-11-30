@@ -11,7 +11,7 @@ use common::*;
 use fieldcraft_model::*;
 use fieldcraft_solver::analysis::TOLERANCE;
 use fieldcraft_solver::cavity::{SPEED_OF_LIGHT, VACUUM_PERMEABILITY};
-use fieldcraft_solver::{DrivenResult, Limits, solve_driven};
+use fieldcraft_solver::{DrivenResult, Limits, solve_driven, solve_driven_fields};
 use num_complex::Complex64;
 
 /// The guide: broad side a along x, narrow side b along y, length along z (metres).
@@ -207,6 +207,37 @@ fn the_errors_fall_with_the_mesh() {
     };
     let ((p1, l1), (p2, l2)) = (errors(1), errors(2));
     assert!(p2 < p1 / 4.0 && l2 < l1 / 4.0, "phase {p1:e} → {p2:e}, loss {l1:e} → {l2:e}");
+}
+
+#[test]
+fn the_fields_come_with_the_s_matrix() {
+    let g = guide([3, 1, 6], 1, vacuum, pec(), (F, 1.1 * F, 2));
+    let plain = solve(&g);
+    let (r, fields) = solve_driven_fields(&g.model, None, &Limits::default()).unwrap();
+    // The same solve: the S-matrix bit for bit.
+    assert_eq!(r, plain);
+    assert_eq!(fields.iter().map(|f| f.frequency).collect::<Vec<_>>(), r.points.iter().map(|p| p.frequency).collect::<Vec<_>>());
+    for f in &fields {
+        assert_eq!(f.fields.len(), 2);
+        for e in &f.fields {
+            // The whole layout, the walls' unknowns held at 0, the rest a field.
+            assert_eq!(e.len(), r.stats.dofs);
+            let free = e.iter().filter(|v| v.norm() > 0.0).count();
+            assert!(free > 0 && free <= r.stats.equations, "{free} of {}", r.stats.equations);
+        }
+    }
+    // Driven from either end of the guide, the field carries the same power: the two
+    // excitations' coefficients have the same norm (the guide is symmetric end to end).
+    let norm = |e: &Vec<num_complex::Complex64>| e.iter().map(|v| v.norm_sqr()).sum::<f64>().sqrt();
+    let [one, two] = [&fields[0].fields[0], &fields[0].fields[1]];
+    assert!((norm(one) / norm(two) - 1.0).abs() < 1e-6, "{} against {}", norm(one), norm(two));
+    // A sweep whose fields exceed the cap is refused; without the fields it runs.
+    let g = guide([3, 1, 6], 1, vacuum, pec(), (F, 1.1 * F, 50));
+    let r = solve(&g);
+    let limits = Limits { max_factor_entries: 50 * 2 * r.stats.dofs * 2 - 1, ..Limits::default() };
+    assert!(solve_driven(&g.model, None, &limits).is_ok());
+    let refused = solve_driven_fields(&g.model, None, &limits).unwrap_err().to_string();
+    assert!(refused.contains("fields"), "{refused}");
 }
 
 #[test]
