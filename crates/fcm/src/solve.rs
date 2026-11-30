@@ -275,31 +275,16 @@ pub struct Solution {
 impl Solution {
     /// The active cell that holds `x` and its natural coordinates there.
     fn locate(&self, x: [f64; 3]) -> Option<(usize, [f64; 3])> {
-        let mut t = [0.0; 3];
-        let mut candidates = [[None; 2]; 3];
-        for a in 0..3 {
-            t[a] = (x[a] - self.grid.origin[a]) / self.grid.spacing;
-            if !t[a].is_finite() {
-                return None;
-            }
-            let count = self.grid.cells[a] as f64;
-            let valid = |i: f64| (i >= 0.0 && i < count).then_some(i as usize);
-            let i = t[a].floor();
-            let other = if t[a] - i < NEAR {
-                valid(i - 1.0)
-            } else if i + 1.0 - t[a] < NEAR {
-                valid(i + 1.0)
-            } else {
-                None
-            };
-            candidates[a] = [valid(i), other];
-        }
+        let h = self.grid.spacing;
+        let candidates = [0, 1, 2].map(|a| self.grid.holding(a, x[a], NEAR));
         for k in candidates[2].into_iter().flatten() {
             for j in candidates[1].into_iter().flatten() {
                 for i in candidates[0].into_iter().flatten() {
                     let Some(&slot) = self.slot.get(self.grid.index([i, j, k])) else { continue };
                     if slot != NONE {
-                        return Some((slot as usize, [2.0 * (t[0] - i as f64) - 1.0, 2.0 * (t[1] - j as f64) - 1.0, 2.0 * (t[2] - k as f64) - 1.0]));
+                        // From the cell's own corner, as its surface pieces and its quadrature are.
+                        let lo = self.grid.lo([i, j, k]);
+                        return Some((slot as usize, [0, 1, 2].map(|a| 2.0 * (x[a] - lo[a]) / h - 1.0)));
                     }
                 }
             }
