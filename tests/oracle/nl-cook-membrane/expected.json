@@ -1,14 +1,31 @@
 {
- "title": "Cook's membrane, nearly incompressible neo-Hookean, large load (plane strain)",
+ "title": "Cook's membrane, nearly incompressible neo-Hookean at finite strain (3D, ν = 0.4999)",
  "kind": "benchmark",
- "source": "R. D. Cook, Improved two-dimensional finite element, J. Struct. Div. ASCE 100(ST9):1851–1863, 1974 (the tapered panel (0, 0), (48, 44), (48, 60), (0, 44), clamped on x = 0, shear on x = 48); finite-strain versions with a neo-Hookean material are published by J. C. Simo, F. Armero, IJNME 33:1413–1449, 1992; the values to compare with are to be transcribed from the paper",
- "status": "pending",
- "requires": "the published finite-strain reference value, transcribed from the paper with its load and material constants",
+ "source": "J. Schröder, T. Wick, S. Reese, P. Wriggers, R. Müller, S. Kollmannsberger, M. Kästner, A. Schwarz, M. Igelbüscher, N. Viebahn, H. R. Bayat, S. Wulfinghoff, K. Mang, E. Rank, T. Bog, D. D'Angella, M. Elhaddad, P. Hennig, A. Düster, W. Garhuom, S. Hubrich, M. Walloth, W. Wollner, C. Kuhn, T. Heister, A selection of benchmark problems in solid mechanics and applied mathematics, Archives of Computational Methods in Engineering 28:713–751, 2021 (open access, CC BY 4.0), §2 Cook's membrane: Fig. 1 (geometry: the tapered panel (0, 0), (48, 44), (48, 60), (0, 44) mm, clamped on x = 0, a vertical shear load on x = 48, point A at (48, 60)), Table 1 p. 715 (μ = 185.185 MPa, load p₀ = 20 MPa), §2.3.3 p. 719 (3D: thickness 1 mm, free front and back faces, half modelled with one layer 0.5 mm thick), Table 7 p. 719 (λ = 926 000 MPa, ν = 0.4999), Table 9 p. 720 (the reference tip displacement u_y at A for strain energy ψ₁, p-FEM on 13 hexahedra, converged); geometry after R. D. Cook, Improved two-dimensional finite element, J. Struct. Div. ASCE 100(ST9):1851–1863, 1974",
+ "slow": true,
  "quantities": [
   {
-   "id": "vC",
-   "quantity": "vertical displacement of the top corner C (48, 60)",
-   "value": null
+   "id": "vA",
+   "quantity": "vertical displacement u_y of the top corner A (48, 60) on the mid-plane, mm",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shear",
+     "at": [
+      [
+       48,
+       60,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": 10.74061099,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "the reference is a converged p-FEM value (Table 9, ten digits); hybrid hex20, 24 × 24 × 1, is 0.20 % below it, its discretisation error: the mesh study in the README (4 to 64 divisions, order 1.36 from the clamped corner's singularity) extrapolates to within 0.003 % of the reference; our decoupled neo-Hookean differs from the paper's ψ₁ only in its volumetric part, which at λ/μ = 5000 moves the result by less than 0.01 % (README)"
   }
  ]
 }

@@ -439,6 +439,7 @@ Oracle cases ([results](../../oracle.md)):
 | `nl-elastica-cantilever` | theory: elastica (Bisshopp–Drucker), P L²/(E I) = 1, 2, 5, 10, hex20 | tip deflection; tip shortening | 0.18–0.44 %; 0.35–0.54 % | 1 %; 2 % |
 | `nl-elastica-cantilever-hex8-incompatible` | as above, one incompatible-mode hex8 through the depth (40 × 1 × 1) | tip deflection; tip shortening | 0.14–0.41 %; 0.30–0.51 % | 1 %; 2 % |
 | `nl-cylinder-inflation` | theory: Rivlin's thick neo-Hookean tube, follower pressure | bore; outer wall | 0.079 %; 0.15 % | 0.5 % |
+| `nl-cook-membrane` | benchmark: Cook's membrane, Schröder et al. 2021, Table 9, ν = 0.4999, hybrid hex20 24 × 24 × 1 | tip displacement u_y at A | 0.20 % | 0.5 % |
 | `nl-mooney-rivlin-tube` | theory: Rivlin's incompressible solution, λ_z = 1.5, ν = 0.4995 | bore; outer wall | 0.62 %; 0.028 abs. | 1 %; ± 0.04 |
 | `nl-mooney-rivlin-tube-axisymmetric` | as above, axisymmetric | bore; outer wall | 0.66 %; 0.029 abs. | 1 %; ± 0.04 |
 | `nl-j2-uniaxial` | theory: logarithmic strain 0.2 | axial Cauchy stress, plastic strain | < 10⁻⁶ | 10⁻⁶ rel. |
@@ -481,9 +482,6 @@ Tests:
   the linear and coupled solvers, tangents with a temperature field.
 - `crates/solver/tests/arc_length.rs`: the shallow arch's snap-through (path within 1.9 % of the
   closed form, both limit points, inertia 0 → 1 → 0) and the refusals.
-
-Pending: `nl-cook-membrane` (Cook's membrane, nearly incompressible neo-Hookean, plane strain)
-waits for its reference value to be transcribed.
 
 ## Limitations
 

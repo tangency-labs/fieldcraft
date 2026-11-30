@@ -1568,7 +1568,9 @@ update are written from (cited again in the module docs):
 - Verification (`crates/solver/tests/hybrid.rs`, analytic): a block in uniaxial strain at
   ν = 0.4999 (exact), Lamé's thick cylinder in plane strain at ν = 0.4999 (hex20 1e-5,
   tet10 1e-3, hex8 3e-3 relative error in the bore displacement, where the displacement hex8
-  is 80 % too stiff). Cook's membrane is a published benchmark, not part of the analytic gate.
+  is 80 % too stiff). Cook's membrane at finite strain, ν = 0.4999 (the benchmark case
+  `nl-cook-membrane`, J. Schröder et al., Arch. Comput. Methods Eng. 28:713–751, 2021, Table 9),
+  hybrid hex20 0.20 % from the reference on a 24 × 24 mesh.
 
 ## Part M: Nonlinear static analysis (finite strain), as implemented
 
@@ -1598,9 +1600,10 @@ update are written from (cited again in the module docs):
 - Symmetric eigen-decomposition for the logarithmic strain: G. H. Golub, C. F. Van Loan,
   *Matrix Computations*, 4th ed., Johns Hopkins 2013, §8.5 (cyclic Jacobi).
 - Verification references: the elastica, K. E. Bisshopp, D. C. Drucker, Q. Appl. Math.
-  3(3):272–275, 1945, with K. Mattiasson, IJNME 17(1):145–153, 1981; Cook's membrane (pending its
-  transcribed finite-strain values), R. D. Cook, J. Struct. Div. ASCE 100(ST9):1851–1863, 1974,
-  and J. C. Simo, F. Armero, IJNME 33:1413–1449, 1992; tube inflation, R. S. Rivlin, Phil. Trans. R. Soc. A
+  3(3):272–275, 1945, with K. Mattiasson, IJNME 17(1):145–153, 1981; Cook's membrane, R. D. Cook,
+  J. Struct. Div. ASCE 100(ST9):1851–1863, 1974, at finite strain after J. Schröder et al.,
+  Arch. Comput. Methods Eng. 28:713–751, 2021, §2.3 (reference values in Table 9), DOI
+  [10.1007/s11831-020-09477-3](https://doi.org/10.1007/s11831-020-09477-3); tube inflation, R. S. Rivlin, Phil. Trans. R. Soc. A
   242:173–195, 1949, and R. W. Ogden, *Non-Linear Elastic Deformations*, Dover 1997.
 
 ## Part N: Implicit plasticity (finite and small strain), as implemented

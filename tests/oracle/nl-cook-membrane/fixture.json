@@ -1,0 +1,9 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "vA": {
+      "band": 1.074061099e-8,
+      "value": 10.718961123266816
+    }
+  }
+}
