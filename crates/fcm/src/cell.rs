@@ -850,7 +850,12 @@ mod tests {
             piece_points(&piece, [0.0; 3], 1.0, rule, |xi, w| moments.add(xi, w));
             moments
         };
-        let apart = |a: &Moments, b: &Moments| a.m.iter().zip(&b.m).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+        // A moment that is no number fails the comparison it is in: `f64::max` alone would pass
+        // it over.
+        let apart = |a: &Moments, b: &Moments| {
+            assert!(a.m.iter().chain(&b.m).all(|x| x.is_finite()), "a moment is not finite");
+            a.m.iter().zip(&b.m).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max)
+        };
         assert_eq!(piece_rule(p).len(), 3 * p + 1);
         let (own, more, fewer) = (moments(&piece_rule(p)), moments(&gauss_legendre(3 * p + 4)), moments(&gauss_legendre(2 * p + 1)));
         assert!(apart(&own, &more) < 1e-14, "with more points: {:e}", apart(&own, &more));

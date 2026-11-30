@@ -54,7 +54,15 @@ fn run(surface: &BoundarySurface, clamped: u32, cell: f64, degree: usize) -> Res
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn every_corpus_part_solves_under_its_own_weight() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
-    let mut parts: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("recipe.json").is_file()).collect();
+    // A part is a directory with a recipe. An entry that cannot be read fails the test: left
+    // out, its part would pass unseen.
+    let mut parts = Vec::new();
+    for entry in std::fs::read_dir(&root).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() && entry.path().join("recipe.json").try_exists().unwrap() {
+            parts.push(entry.path());
+        }
+    }
     parts.sort();
     let mut rows: Vec<Row> = Vec::new();
     for part in &parts {
