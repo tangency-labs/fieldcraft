@@ -4345,6 +4345,45 @@ pub(crate) mod tests {
         }
     }
 
+    /// A conductor's conductivity goes through the units: a bare number is S/m in every
+    /// preset, as it was before the quantity existed; a value with its unit converts; an override
+    /// of the display unit applies to bare numbers and to what a form shows; the model keeps S/m.
+    #[test]
+    fn a_conductivity_is_typed_in_its_unit_and_stored_in_siemens_per_metre() {
+        use fieldcraft_model::BoundaryCondition;
+        let mut s = Session::default();
+        cavity_box(&mut s, "tet4", [2, 1, 2]);
+        let edit = |s: &mut Session, conductivity: Value| {
+            s.execute(
+                "model.boundary_condition.edit",
+                &json!({"name": "pec", "type": "conductor", "target": {"set": "walls"}, "conductivity": conductivity}),
+            )
+        };
+        let stored = |s: &Session| match s.model.boundary_condition("pec") {
+            Some(BoundaryCondition::Conductor { conductivity, .. }) => Some(*conductivity),
+            _ => None,
+        };
+        for system in ["mm-t-s-N-MPa", "m-kg-s-N-Pa", "mm-kg-ms-kN-GPa", "mm-g-ms-N-MPa", "in-lbf-s-psi"] {
+            s.execute("model.units", &json!({"system": system})).unwrap();
+            for typed in [json!(5.8e7), json!("58 MS/m"), json!("5.8e4 S/mm"), json!({"value": 58, "unit": "MS/m"})] {
+                edit(&mut s, typed.clone()).unwrap_or_else(|e| panic!("{system} {typed}: {e}"));
+                assert_eq!(stored(&s), Some(5.8e7), "{system} {typed}");
+            }
+        }
+        // A conductivity of another dimension, or a conductance, is refused and changes nothing.
+        for bad in [json!("15 W/(m*K)"), json!("5.8e7 S"), json!("copper")] {
+            assert!(edit(&mut s, bad.clone()).is_err(), "{bad}");
+            assert_eq!(stored(&s), Some(5.8e7), "{bad}");
+        }
+        // Shown in MS/m: a bare 38 is aluminium's 3.8e7 S/m, and a form is filled with 38.
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa", "overrides": {"electrical_conductivity": "MS/m"}})).unwrap();
+        edit(&mut s, json!(38)).unwrap();
+        assert_eq!(stored(&s), Some(3.8e7));
+        let definition = json!({"name": "pec", "type": "conductor", "target": {"set": "walls"}, "conductivity": 3.8e7});
+        let shown = crate::units::shown_params("model.boundary_condition.create", &definition, s.units()).unwrap();
+        assert_eq!(shown["conductivity"], json!(38.0), "{shown}");
+    }
+
     /// A driven step and its waveguide ports through the commands: defined, checked, refused when
     /// they are wrong, and not solved yet.
     #[test]

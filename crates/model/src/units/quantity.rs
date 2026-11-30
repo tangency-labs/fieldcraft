@@ -40,6 +40,11 @@ const fn d(length: i8, mass: i8, time: i8, temperature: i8) -> Dimension {
     Dimension::new(length, mass, time, temperature)
 }
 
+/// A dimension with an electric current exponent.
+const fn di(length: i8, mass: i8, time: i8, temperature: i8, current: i8) -> Dimension {
+    Dimension::new(length, mass, time, temperature).with_current(current)
+}
+
 quantities! {
     Dimensionless = "dimensionless", d(0, 0, 0, 0), "1";
     Angle = "angle", d(0, 0, 0, 0), "rad";
@@ -89,6 +94,7 @@ quantities! {
     ThermalContactResistance = "thermal_contact_resistance", d(0, -1, 3, 1), "m²·K/W";
     HeatFlux = "heat_flux", d(0, 1, -3, 0), "W/m²";
     HeatGeneration = "heat_generation", d(-1, 1, -3, 0), "W/m³";
+    ElectricalConductivity = "electrical_conductivity", di(-3, -1, 3, 0, 2), "S/m";
 }
 
 impl Quantity {

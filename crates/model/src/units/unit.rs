@@ -29,6 +29,9 @@ const PRESSURE: Dimension = Dimension::new(-1, 1, -2, 0);
 const ENERGY: Dimension = Dimension::new(2, 1, -2, 0);
 const POWER: Dimension = Dimension::new(2, 1, -3, 0);
 const FREQUENCY: Dimension = Dimension::new(0, 0, -1, 0);
+const CURRENT: Dimension = Dimension::CURRENT;
+/// Electrical conductance, A²·s³/(kg·m²).
+const CONDUCTANCE: Dimension = Dimension::new(-2, -1, 3, 0).with_current(2);
 
 /// A named unit: its spellings (the first is the canonical symbol), dimension, the size of one
 /// unit in SI as `mantissa × 10^exp10` (prefixes are exact powers of ten, so `t/mm³` is exactly
@@ -108,6 +111,14 @@ const ATOMS: &[Atom] = &[
     ten(&["W"], POWER, 0),
     ten(&["mW"], POWER, -3),
     ten(&["kW"], POWER, 3),
+    // Electric current and conductance (siemens): electrical conductivity is S/m.
+    ten(&["A"], CURRENT, 0),
+    ten(&["mA"], CURRENT, -3),
+    ten(&["kA"], CURRENT, 3),
+    ten(&["S"], CONDUCTANCE, 0),
+    ten(&["mS"], CONDUCTANCE, -3),
+    ten(&["kS"], CONDUCTANCE, 3),
+    ten(&["MS"], CONDUCTANCE, 6),
     // Dimensionless: angles and ratios.
     angle(&["rad"], ONE, 1.0),
     angle(&["deg", "°"], ONE, std::f64::consts::PI / 180.0),
@@ -416,6 +427,12 @@ mod tests {
             ("lbf·s²/in", M, POUND_FORCE / INCH),
             ("mm/s", Dimension::new(1, 0, -1, 0), 1e-3),
             ("MPa·s", Dimension::new(-1, 1, -1, 0), 1e6),
+            ("S/m", Dimension::new(-3, -1, 3, 0).with_current(2), 1.0),
+            ("MS/m", Dimension::new(-3, -1, 3, 0).with_current(2), 1e6),
+            ("mS/mm", Dimension::new(-3, -1, 3, 0).with_current(2), 1.0),
+            ("S/cm", Dimension::new(-3, -1, 3, 0).with_current(2), 1e2),
+            ("A²·s³/(kg·m³)", Dimension::new(-3, -1, 3, 0).with_current(2), 1.0),
+            ("mA", Dimension::CURRENT, 1e-3),
         ];
         for (text, dim, factor) in cases {
             let u = Unit::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));

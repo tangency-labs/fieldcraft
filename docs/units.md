@@ -27,6 +27,14 @@ Every other quantity's unit follows from the preset (`Quantity` lists them; ener
 mm-t-s, J for SI, …). Angles are radians in every preset; an override such as
 `{"preset": "mm-t-s-N-MPa", "overrides": {"angle": "deg", "energy": "J"}}` changes one quantity.
 
+Electrical conductivity (`electrical_conductivity`, L⁻³ M⁻¹ T³ I², the one quantity with an electric
+current; a conductor's `conductivity`, copper ≈ 5.8e7 S/m) is in S/m in all five presets: none has a
+current base unit, nothing electrical enters a deck, and a bare number has always meant S/m, so
+commands, scripts and stored models keep their numbers. Typed with any unit of its dimension
+(`"58 MS/m"`, `"5.8e4 S/mm"`, `"580000 S/cm"`, `{"value": 58, "unit": "MS/m"}`), or shown in another by
+an override (`"overrides": {"electrical_conductivity": "MS/m"}`, after which a bare 58 is 5.8e7 S/m).
+The unit table knows the ampere (`A`, `mA`, `kA`) and the siemens (`S`, `mS`, `kS`, `MS`).
+
 Which system applies, in order:
 
 1. the model's own (`model.units {system, overrides}`, saved in the model as `display_units`),
