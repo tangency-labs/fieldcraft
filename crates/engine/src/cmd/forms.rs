@@ -3341,7 +3341,27 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
 ];
 pub const SOLVE_CAVITY: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
-pub const SOLVE_DRIVEN: &[Field] = &[STEP, MAX_DOFS, MAX_FACTOR, THREADS];
+const FAR_FIELD: &[Field] = &[
+    xyz("min", "Box from", D::Length)
+        .help("A corner of the Huygens box: round the sources and scatterers, inside the model and clear of its matched layer.")
+        .req(),
+    xyz("max", "Box to", D::Length).help("The opposite corner of the box.").req(),
+    // Whole numbers, so that a count edited in the form reaches the solver as one.
+    tuple("panels", "Panels", &["x", "y", "z"], 3, true)
+        .help("Panels along x, y and z on each face of the box, each integrated by Gauss points: about one panel per element.")
+        .def("[4, 4, 4]"),
+    int("points", "Points", 1, fieldcraft_fem::quadrature::MAX_LEGENDRE as i64).help("Gauss points along each side of a panel.").def("4"),
+    table("angles", "Directions", D::Degree, &["theta", "phi"], fieldcraft_solver::driven::MAX_ANGLES)
+        .help("The directions of the far field: θ from +Z, φ from +X towards +Y, in degrees.")
+        .req(),
+];
+pub const SOLVE_DRIVEN: &[Field] = &[
+    STEP,
+    group("far_field", "Far field", FAR_FIELD).help("For a step driven by sources: the far field from a box round them, in the given directions."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const SOLVE_BUCKLE: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
 pub const SOLVE_EXPLICIT: &[Field] = &[
@@ -3740,6 +3760,16 @@ mod tests {
 
     use super::*;
     use crate::{EngineError, Session};
+
+    /// The far field's panel counts are whole numbers in the form, which writes them as
+    /// integers, so an edited count reaches the solver's counts.
+    #[test]
+    fn far_field_panels_are_whole_numbers() {
+        let panels = field_at(SOLVE_DRIVEN, "far_field/panels").map(|f| f.kind);
+        assert!(matches!(panels, Some(Kind::Tuple { whole: true, min_len: 3, .. })), "{panels:?}");
+        let half = json!({"min": [0, 0, 0], "max": [1, 1, 1], "panels": [4.5, 4, 4], "angles": [[90, 0]]});
+        assert!(!crate::schema::problems(SOLVE_DRIVEN, &json!({"far_field": half})).is_empty());
+    }
 
     /// The form's starting parameters (and those with the required names and references filled
     /// in from the model) are accepted, or refused only for a required field still empty; never

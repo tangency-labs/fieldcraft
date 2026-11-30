@@ -790,7 +790,13 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready("solve.frequency", "Frequency", Solve, "Implicit", "Natural frequencies and mode shapes of a frequency step"),
     ready("solve.cavity", "Cavity", Solve, "Implicit", "Resonant modes of an electromagnetic cavity step on Nédélec edge elements"),
-    ready("solve.driven", "Driven", Solve, "Implicit", "S-parameters of an electromagnetic driven step's waveguide ports over a frequency sweep"),
+    ready(
+        "solve.driven",
+        "Driven",
+        Solve,
+        "Implicit",
+        "S-parameters of an electromagnetic driven step's waveguide ports, or the far field of its sources in open space, over a frequency sweep",
+    ),
     ready(
         "solve.explicit",
         "Explicit",
