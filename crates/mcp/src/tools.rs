@@ -314,7 +314,8 @@ pub fn tool_definitions() -> Vec<Value> {
              clamped to ±90) at `target` (default: the centre of mass of the model drawn, so a sequence of yaws orbits \
              it), from `distance` (in the display units' length, as `target`), or with `fit` the targeted bodies filling the frame; without either, \
              from the distance that keeps the whole model in view from every side. A camera given moves the app's too. \
-             `section` cuts the mesh (headless).",
+             `section` cuts the model by a plane normal to an axis, its near half taken away and the cut capped (headless; \
+             `execute view.section` sets a plane of any direction for the app and every picture).",
             obj(
                 json!({
                     "view": {"type": "string", "enum": VIEWS, "description": "Standard view (default: keep the current one; headless starts at iso)"},
@@ -340,7 +341,7 @@ pub fn tool_definitions() -> Vec<Value> {
                         },
                         "required": ["yaw", "pitch"],
                     },
-                    "section": string("Cut the mesh normal to an axis, as fieldcraft-cli snapshot --section: x, y, z (at the middle) or AXIS=VALUE (y=2.5); headless only"),
+                    "section": string("Cut the model by a plane normal to an axis, as fieldcraft-cli snapshot --section: x, y, z (at the middle of the mesh) or AXIS=VALUE (y=2.5); the half nearer the camera is taken away and the cut closed (the mesh sliced, a contour's field on the plane, bodies capped); headless only"),
                     "source": {"type": "string", "enum": ["window", "model"], "description": "window = the app's window, model = a model render"},
                     "width": integer("Width in pixels (window: points), 16 to 4096"),
                     "height": integer("Height in pixels (window: points), 16 to 4096"),

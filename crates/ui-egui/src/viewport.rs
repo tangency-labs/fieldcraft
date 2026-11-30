@@ -511,7 +511,12 @@ fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: 
     if response.double_clicked() || (response.hovered() && ui.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.is_none())) {
         app.fit_view();
     }
-    if response.hovered() {
+    // The wheel belongs to the topmost surface under the pointer: a panel, card or menu over the
+    // viewport (docked, floating or transient: `Shell::covered`, or an egui layer above the
+    // viewport's) scrolls itself, and the viewport does not zoom under it.
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let covered = pointer.is_some_and(|p| app.shell.covered().any(|r| r.contains(p)) || ui.ctx().layer_id_at(p).is_some_and(|l| l != ui.layer_id()));
+    if response.hovered() && !covered {
         let options = ui.ctx().options(|o| o.input_options);
         let (scroll, pinch, at) = ui.input(|i| (wheel_points(i, &options), i.zoom_delta(), i.pointer.hover_pos()));
         let factor = (-f64::from(scroll) * ZOOM_PER_POINT * zoom_sign(app)).exp() / f64::from(pinch).max(MIN_PINCH);

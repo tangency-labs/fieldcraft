@@ -33,7 +33,7 @@ usage:
                                        software GPU, else the CPU rasterizer (FIELDCRAFT_GPU=
                                        auto|hardware|software|cpu); V: iso (default), x, y, z,
                                        front, back, left, right, top, bottom; size 1280x800;
-                                       --section hides the elements beyond a plane (at the
+                                       --section cuts the model by a plane, closing the cut (at the
                                        mesh's middle, or VALUE); --field contours a nodal
                                        field of the solved step (results.contour);
                                        --camera '{\"yaw\":30,\"pitch\":20,\"target\":...,

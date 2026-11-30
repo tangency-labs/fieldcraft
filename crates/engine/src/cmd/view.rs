@@ -65,6 +65,98 @@ pub const SHOW_ALL: CommandSpec = CommandSpec {
     },
 };
 
+pub const SECTION: CommandSpec = CommandSpec {
+    id: "view.section",
+    label: "Section View",
+    params: concat!(
+        r#"{"plane": "x" | "y" | "z", "at"?: 12.5 (along the axis; default the middle of the mesh, or of the model drawn), "flip"?: false} | "#,
+        r#"{"origin": [x, y, z], "normal": [nx, ny, nz]} | {"off": true}"#,
+        " — cuts the viewport and pictures by a plane: what lies on the side the normal points to (+X, +Y or +Z, or the other with",
+        " `flip`) is taken away, and the cut is closed: the mesh's solid elements are sliced on the plane, a contour plot's field",
+        " interpolated onto it, and the design's bodies drawn as faces capped in their colours; `off` draws the model whole.",
+        " View state: not saved, no edit. Replies the plane (origin and unit normal)"
+    ),
+    form: Some(super::forms::VIEW_SECTION),
+    kind: CommandKind::Session,
+    requires: &[],
+    run: section,
+};
+
+pub const STYLE: CommandSpec = CommandSpec {
+    id: "view.style",
+    label: "Display Style",
+    params: r#"{"style": "shaded_edges" | "shaded" | "wireframe"} — how pictures (MCP screenshots, view.image.save headless, fieldcraft-cli snapshot) draw the model: shaded with element edges (the default), shaded without them, or element edges only. View state: not saved, no edit"#,
+    form: Some(super::forms::VIEW_STYLE),
+    kind: CommandKind::Session,
+    requires: &[],
+    run: |s, p| {
+        let style: crate::view::Style = super::req(p, "style")?;
+        s.style = style;
+        Ok(serde_json::json!({ "style": style }))
+    },
+};
+
+fn section(s: &mut Session, p: &Value) -> Result<Value> {
+    use fieldcraft_render::Vec3;
+    use fieldcraft_render::section::Plane;
+    let o = p.as_object().ok_or_else(|| EngineError::Params("an object: {plane, at?, flip?}, {origin, normal} or {off: true}".into()))?;
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "plane" | "at" | "flip" | "origin" | "normal" | "off")) {
+        return Err(EngineError::Params(format!(
+            "unknown field `{}` (plane, at, flip, origin, normal, off)",
+            k.chars().take(40).collect::<String>()
+        )));
+    }
+    if o.get("off").and_then(Value::as_bool) == Some(true) {
+        s.section = None;
+        return Ok(serde_json::json!({ "off": true }));
+    }
+    // Lengths arrive in SI (the command's frame converts them from the display units by its
+    // form) and the reply's origin goes back the same way (`units::REPLIES`).
+    let triple = |key: &str| -> Result<Option<[f64; 3]>> {
+        let Some(v) = o.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+        let a: [f64; 3] = serde_json::from_value(v.clone()).map_err(|_| EngineError::Params(format!("`{key}` must be [x, y, z]")))?;
+        if a.iter().any(|x| !x.is_finite() || x.abs() > crate::view::MAX_SECTION) {
+            return Err(EngineError::Params(format!("`{key}` must be finite numbers within ±{}", crate::view::MAX_SECTION)));
+        }
+        Ok(Some(a))
+    };
+    let plane = if let Some(axis) = o.get("plane").filter(|v| !v.is_null()) {
+        let axis = axis.as_str().and_then(|a| ["x", "y", "z"].iter().position(|n| n.eq_ignore_ascii_case(a.trim())));
+        let axis = axis.ok_or_else(|| EngineError::Params("`plane` must be x, y or z".into()))?;
+        let at = match o.get("at").filter(|v| !v.is_null()) {
+            Some(v) => {
+                Some(v.as_f64().filter(|x| x.abs() <= crate::view::MAX_SECTION).ok_or_else(|| EngineError::Params("`at` must be a number".into()))?)
+            }
+            None => None,
+        };
+        let flip = o.get("flip").and_then(Value::as_bool).unwrap_or(false);
+        let unit = [Vec3::X, Vec3::Y, Vec3::Z].get(axis).copied().unwrap_or(Vec3::Z);
+        let mut middle = fieldcraft_render::Aabb3::EMPTY;
+        for n in s.model.nodes().values() {
+            middle.add(Vec3::from(n.xyz));
+        }
+        if middle.is_empty() {
+            middle = crate::view::display(s).0.bounds;
+        }
+        let centre = if middle.is_empty() { Vec3::ZERO } else { middle.center() };
+        let along = at.unwrap_or_else(|| centre.dot(unit));
+        Plane::new(centre + unit * (along - centre.dot(unit)), if flip { -unit } else { unit })
+    } else {
+        let (Some(origin), Some(normal)) = (triple("origin")?, triple("normal")?) else {
+            return Err(EngineError::Params("give one of `plane` (x, y or z), `origin` and `normal`, or `off`".into()));
+        };
+        Plane::new(Vec3::from(origin), Vec3::from(normal))
+    };
+    let plane = plane.ok_or_else(|| EngineError::Params("the section plane needs a normal that is not zero".into()))?;
+    let o = plane.origin;
+    let reply = serde_json::json!({
+        "origin": [o.x, o.y, o.z],
+        "normal": [plane.normal.x, plane.normal.y, plane.normal.z],
+    });
+    s.section = Some(plane);
+    Ok(reply)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
     Hide,

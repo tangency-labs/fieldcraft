@@ -92,6 +92,9 @@ pub struct Shape {
     face_map: Vec<u32>,
     /// Faces split along a plane ([`face_split`]), applied after the merges, in order.
     cuts: Vec<face_split::Cut>,
+    /// The body's colour in its design (sRGB; its own appearance, else its component's or
+    /// material's), so it draws as the design shows it; `None` for bodies without one.
+    pub color: Option<[u8; 3]>,
 }
 
 /// A B-rep face's persistent identity.
@@ -185,7 +188,7 @@ fn xyz(v: solidcore_record::Vec3) -> [f64; 3] {
 pub fn block(a: [f64; 3], b: [f64; 3]) -> Result<Shape> {
     let v = |p: [f64; 3]| solidcore_record::Vec3 { x: p[0], y: p[1], z: p[2] };
     let body = guard("block", || solidcraft_kernel::box_solid(v(a), v(b)))?;
-    Ok(Shape { name: "Block".into(), body, faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new() })
+    Ok(Shape { name: "Block".into(), body, faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new(), color: None })
 }
 
 impl Shape {
@@ -397,6 +400,40 @@ impl Shape {
         Ok(SurfaceMesh { positions, triangles: m.triangles, tri_face: m.tri_face, weld_distance: 2.0 * LINEAR_TOLERANCE, edges, edge_faces })
     }
 
+    /// The body as SolidCraft draws it: each face triangulated in its own (u, v) at the display
+    /// tolerance (`solidcore_tess::plan` at `MeshTolerance::display_of` the body's size: a
+    /// thousandth of it, with a limit on the turn between facets), with the surface's normal at
+    /// every vertex so curved faces shade smoothly. Vertices are shared within a face, not across
+    /// faces, so a crease keeps the normals of both sides. Faces are numbered as
+    /// [`Shape::tessellate`] numbers them (merged faces as one). For drawing only: the meshers
+    /// take [`Shape::tessellate`]. A mesh body, or one with faces split along a plane, gives its
+    /// [`Shape::tessellate`] mesh at the same tolerance and no normals (drawn flat).
+    pub fn display_mesh(&self) -> Result<(SurfaceMesh, Vec<[f64; 3]>)> {
+        let size = self.body.size();
+        let tolerance = solidcore_tess::MeshTolerance::display_of(size);
+        if self.body.is_mesh() || !self.cuts.is_empty() {
+            return Ok((self.tessellate(tolerance.chord)?, Vec::new()));
+        }
+        let record = self.body.record();
+        let (plan, _) = guard("tessellate", || solidcore_tess::plan(record, &tolerance, size).map_err(KernelError::from))?;
+        // A face the planner or the evaluator refuses is left out of the picture: the rest of the
+        // body is still drawn, as SolidCraft draws it.
+        let (m, _) = plan.evaluate();
+        let positions: Vec<[f64; 3]> = m.positions.into_iter().map(xyz).collect();
+        let normals: Vec<[f64; 3]> = m.normals.into_iter().map(xyz).collect();
+        let edges = m.edges.into_iter().map(|e| e.into_iter().map(xyz).collect()).collect();
+        let mesh = SurfaceMesh {
+            positions,
+            triangles: m.triangles,
+            tri_face: m.tri_face,
+            weld_distance: 2.0 * LINEAR_TOLERANCE,
+            edges,
+            edge_faces: m.edge_faces,
+        };
+        let normals = if normals.len() == mesh.positions.len() { normals } else { Vec::new() };
+        Ok((self.virtual_mesh(mesh), normals))
+    }
+
     /// A mesh body's own triangles.
     fn tessellate_mesh_body(&self, tolerance: f64) -> Result<SurfaceMesh> {
         let m = guard("tessellate", || self.body.mesh(&solidcraft_kernel::MeshTolerance::chord(tolerance)))?;
@@ -551,7 +588,7 @@ mod tests {
             assert!(f.sag <= uncapped_sag_limit(f.tol), "sag {} exceeded uncapped limit {}", f.sag, uncapped_sag_limit(f.tol));
         }
 
-        let shape = Shape { name: "CornerBoss".into(), body, faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new() };
+        let shape = Shape { name: "CornerBoss".into(), body, faces: Vec::new(), face_map: Vec::new(), cuts: Vec::new(), color: None };
         let mesh = shape.tessellate(tol).unwrap();
         let surfaces = shape.face_surfaces().unwrap();
         let mut checked = 0usize;

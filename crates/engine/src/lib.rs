@@ -385,6 +385,11 @@ pub struct Session {
     saved_results: u64,
     /// What the results display shows (`results.*`); `None` shows the model.
     pub results_view: Option<results::ResultsView>,
+    /// The section plane the viewport and pictures cut the model by (`view.section`, in metres);
+    /// `None` draws it whole.
+    pub section: Option<fieldcraft_render::section::Plane>,
+    /// How pictures draw the model (`view.style`): shaded with element edges by default.
+    pub style: view::Style,
     /// The default work caps of commands; a file replacing the session keeps them.
     pub limits: Limits,
     /// The folders commands may read and write files in (an automation client's roots,

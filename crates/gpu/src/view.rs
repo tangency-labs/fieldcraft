@@ -47,8 +47,10 @@ impl GpuScene {
     pub fn from_scene(scene: &Scene, pixels_per_point: f32) -> GpuScene {
         let mut g = GpuScene { tris: Vec::with_capacity(scene.tris.len() * 3 * TRI_SIZE), ..GpuScene::default() };
         for t in &scene.tris {
-            for p in t.p {
-                push_vertex(&mut g.tris, p.to_f32(), t.normal.to_f32(), t.color, 255);
+            // A smooth face's corners carry their own normals; the shader interpolates them.
+            let normals = t.normals.unwrap_or([t.normal; 3]);
+            for (p, n) in t.p.into_iter().zip(normals) {
+                push_vertex(&mut g.tris, p.to_f32(), n.to_f32(), t.color, 255);
             }
         }
         for f in &scene.fills {
@@ -534,7 +536,7 @@ mod tests {
     #[test]
     fn scene_bytes_match_the_vertex_layouts() {
         let scene = Scene {
-            tris: vec![SceneTri { p: [Vec3::ZERO, Vec3::X, Vec3::Y], normal: Vec3::Z, color: Rgb(1, 2, 3) }],
+            tris: vec![SceneTri::flat([Vec3::ZERO, Vec3::X, Vec3::Y], Vec3::Z, Rgb(1, 2, 3))],
             lines: vec![SceneLine { a: Vec3::ZERO, b: Vec3::Z, color: Rgb(4, 5, 6), width: 1.5 }],
             points: vec![ScenePoint { p: Vec3::X, color: Rgb(7, 8, 9), size: 4.0 }],
             on_top: vec![SceneLine { a: Vec3::ZERO, b: Vec3::X, color: Rgb(1, 1, 1), width: 2.0 }],
