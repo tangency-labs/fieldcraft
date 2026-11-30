@@ -101,6 +101,15 @@ fn pick(result: &StepResult, field: Field, p: &Value) -> Result<Pick> {
                 return Err(EngineError::invalid("frame", "no such explicit field frame"));
             }
         }
+        Kind::Harmonic(h) => {
+            if mode.is_some() {
+                return Err(EngineError::invalid("mode", "harmonic results have frequencies, not modes (pick one with `frame`)"));
+            }
+            let k = frame.unwrap_or_else(|| h.frames.len().saturating_sub(1));
+            if h.frames.get(k).is_none() {
+                return Err(EngineError::invalid("frame", format!("must be from 0 to {}", h.frames.len().saturating_sub(1))));
+            }
+        }
         Kind::Fluid(_) => return Err(EngineError::invalid("step", "path plots currently interpolate solid nodal fields; fluid fields are per cell")),
     }
     if !Field::available(result).any(|f| f == field) {

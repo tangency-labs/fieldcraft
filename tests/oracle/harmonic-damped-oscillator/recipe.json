@@ -1,0 +1,11 @@
+[
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+ {"command": "model.set.create", "params": {"name": "n", "nodes": [1]}},
+ {"command": "model.mass.create", "params": {"name": "m", "target": {"set": "n"}, "mass": 1}},
+ {"command": "model.spring.create", "params": {"name": "k", "type": "spring", "first": {"set": "n"}, "direction": {"dof": 1}, "stiffness": 100}},
+ {"command": "model.spring.create", "params": {"name": "c", "type": "dashpot", "first": {"set": "n"}, "direction": {"dof": 1}, "coefficient": 2}},
+ {"command": "model.boundary_condition.create", "params": {"name": "yz", "type": "displacement", "target": {"set": "n"}, "values": [null, 0, 0, null, null, null]}},
+ {"command": "model.load.create", "params": {"name": "F", "type": "force", "target": {"set": "n"}, "vector": [1, 0, 0]}},
+ {"command": "model.step.create", "params": {"name": "Shake", "procedure": {"type": "harmonic", "start_hz": 0.7957747154594768, "stop_hz": 2.3873241463784303, "points": 3}, "boundary_conditions": ["yz"], "loads": ["F"]}},
+ {"command": "solve.harmonic", "params": {"step": "Shake"}, "id": "solve"}
+]

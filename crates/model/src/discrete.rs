@@ -170,8 +170,8 @@ pub enum Spring {
         direction: Direction,
         stiffness: f64,
     },
-    /// Force (or moment) = coefficient × relative velocity (or angular velocity); dynamic steps
-    /// only.
+    /// Force (or moment) = coefficient × relative velocity (or angular velocity); dynamic and
+    /// harmonic steps only.
     Dashpot {
         first: Target,
         #[serde(default, skip_serializing_if = "Option::is_none")]

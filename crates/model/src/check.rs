@@ -384,6 +384,7 @@ impl Model {
             .find_map(|s| {
                 let why = match s.procedure {
                     Procedure::Frequency { .. } => "extracts frequencies",
+                    Procedure::Harmonic(_) => "is a harmonic response",
                     Procedure::ExplicitDynamic(_) => "is dynamic",
                     Procedure::HeatTransfer { transient: Some(_) } => "is transient heat transfer",
                     Procedure::Static {}
@@ -731,6 +732,18 @@ impl Model {
                         );
                     }
                 }
+                // The loads drive the response; the boundary conditions hold at zero.
+                Procedure::Harmonic(_) => {
+                    if s.loads.is_empty() {
+                        d.warning(&subject, "nothing loads the model in this step, so its response is zero");
+                    }
+                    if prescribes_motion {
+                        d.error(
+                            &subject,
+                            "a harmonic step holds its boundary conditions at zero: a prescribed motion (base excitation) is not supported yet",
+                        );
+                    }
+                }
                 // A cavity's walls are its perfect conductors; loads and the other conditions do
                 // not act on the field.
                 Procedure::Cavity { .. } => {
@@ -818,6 +831,7 @@ impl Model {
             let timeless = match &s.procedure {
                 Procedure::Static {}
                 | Procedure::NonlinearStatic(_)
+                | Procedure::Harmonic(_)
                 | Procedure::Buckle { .. }
                 | Procedure::HeatTransfer { transient: None }
                 | Procedure::CoupledTemperatureDisplacement {} => true,

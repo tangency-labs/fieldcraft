@@ -1585,6 +1585,43 @@ const PROCEDURE: Field = variants(
             ],
         ),
         variant(
+            "harmonic",
+            "Harmonic response",
+            &[
+                above_zero("start_hz", "Start frequency", D::Hertz).help("The sweep's first frequency.").req(),
+                above_zero("stop_hz", "Stop frequency", D::Hertz).help("The sweep's last frequency, at or above the start.").req(),
+                int("points", "Points", 1, 10_000)
+                    .help("Frequencies from start to stop, both included (at least 2 when they differ); each is one factorization.")
+                    .def("1"),
+                choice("spacing", "Spacing", &[("linear", "Linear"), ("log", "Logarithmic")])
+                    .help("Linear: evenly in frequency. Logarithmic: a constant ratio from one frequency to the next.")
+                    .def("\"linear\""),
+                group(
+                    "damping",
+                    "Damping",
+                    &[
+                        positive("alpha", "Rayleigh α", D::StrainRate).help("Mass-proportional damping αM: a mode at ω is damped by ζ = α/(2ω).").hint("0"),
+                        positive("beta", "Rayleigh β", D::Time).help("Stiffness-proportional damping βK: a mode at ω is damped by ζ = βω/2.").hint("0"),
+                        positive("structural", "Structural η", D::None)
+                            .help("The loss factor η of hysteretic damping K(1 + iη): ζ = η/2 at a resonance.")
+                            .hint("0"),
+                    ],
+                )
+                .help("Damping besides the model's dashpots; undamped when empty.")
+                .hint("undamped"),
+                rows(
+                    "phases",
+                    "Load phases",
+                    &[
+                        reference("load", "Load", C::Load).help("A load of the step.").req(),
+                        num("phase", "Phase", D::Of(Quantity::Angle)).help("The load acts as F cos(ωt + phase).").req(),
+                    ],
+                )
+                .help("Loads that lead or lag the others; a load not listed acts at phase 0.")
+                .hint("every load at phase 0"),
+            ],
+        ),
+        variant(
             "fluid",
             "Fluid (lattice Boltzmann)",
             &[
@@ -1636,7 +1673,7 @@ const PROCEDURE: Field = variants(
         ),
     ],
 )
-.help("What the step solves: linear or nonlinear static, buckling, frequencies, explicit dynamics, heat transfer or flow.");
+.help("What the step solves: linear or nonlinear static, buckling, frequencies, harmonic response, explicit dynamics, heat transfer or flow.");
 
 const OUTPUT: Field = multi(
     "output",
@@ -3409,6 +3446,18 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_HARMONIC: &[Field] = &[
+    STEP,
+    choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])
+        .help("Consistent is more accurate; lumped is cheaper.")
+        .def("\"consistent\""),
+    MAX_DOFS,
+    MAX_FACTOR,
+    int("max_result_values", "Max result values", 1, 50_000_000)
+        .help("Cap on the result values kept: real and imaginary parts per node and frequency.")
+        .hint("50000000"),
+    THREADS,
+];
 pub const SOLVE_CAVITY: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
 const FAR_FIELD: &[Field] = &[
@@ -3588,6 +3637,16 @@ const CONTOUR_FIELDS: &[(&str, &str)] = &[
     ("electric_field_x", "Electric field X"),
     ("electric_field_y", "Electric field Y"),
     ("electric_field_z", "Electric field Z"),
+    ("amplitude", "Displacement amplitude (harmonic)"),
+    ("amplitude_x", "Amplitude X"),
+    ("amplitude_y", "Amplitude Y"),
+    ("amplitude_z", "Amplitude Z"),
+    ("phase_x", "Phase X"),
+    ("phase_y", "Phase Y"),
+    ("phase_z", "Phase Z"),
+    ("displacement_imag_x", "Imaginary displacement X"),
+    ("displacement_imag_y", "Imaginary displacement Y"),
+    ("displacement_imag_z", "Imaginary displacement Z"),
     ("none", "None"),
 ];
 /// The nodal fields, without "none": what a path plot or an XY series reads.
@@ -3736,9 +3795,13 @@ pub const RESULTS_XY: &[Field] = &[
     name_or("y", "Quantity", &XY_MODAL, "A series", XY_SERIES)
         .help("What to plot: a nodal field at a node, an explicit energy or history, a history node's quantity, a set's reaction, or a modal series.")
         .req(),
-    choice("x", "Against", &[("auto", "The step's own axis"), ("load_factor", "Load factor"), ("time", "Time"), ("mode", "Mode")])
-        .help("The x axis: the load factor (nonlinear static), time (explicit, heat) or mode number (frequency).")
-        .def("\"auto\""),
+    choice(
+        "x",
+        "Against",
+        &[("auto", "The step's own axis"), ("load_factor", "Load factor"), ("time", "Time"), ("mode", "Mode"), ("frequency", "Frequency")],
+    )
+    .help("The x axis: the load factor (nonlinear static), time (explicit, heat), mode number (frequency) or frequency (harmonic).")
+    .def("\"auto\""),
     int("every", "Keep one in", 1, 1_000_000_000).help("Keep one point in this many; by default enough to fit 100000 points."),
     path("path", "CSV file", true).help("Also write the series as a two-column CSV."),
 ];

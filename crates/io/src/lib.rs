@@ -834,7 +834,8 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
         Some(results::Decoded::OtherVersion(magic)) => (
             Vec::new(),
             Some(format!(
-                "the file's results were saved in another results encoding ({magic}; this version reads {}): it opens without them, solve again",
+                "the file's results were saved in another results encoding ({magic}{}; this version reads {}): it opens without them, solve again",
+                if results::is_newer(&magic) { ", a newer encoding than this version's" } else { "" },
                 String::from_utf8_lossy(results::MAGIC)
             )),
         ),

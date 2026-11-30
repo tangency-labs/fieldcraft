@@ -1,0 +1,130 @@
+{
+ "title": "Damped oscillator under a harmonic force (steady state)",
+ "kind": "theory",
+ "source": "The steady-state response of a single degree of freedom m ü + c u̇ + k u = F₀ e^{iωt}: X = F₀/(k − mω² + icω), |X| = F₀/√((k − mω²)² + (cω)²), lagging the force by φ = atan2(cω, k − mω²); Craig & Kurdila, Fundamentals of Structural Dynamics, 2nd ed., Wiley 2006, §3.4",
+ "quantities": [
+  {
+   "id": "x5",
+   "quantity": "amplitude |X| at ω = 5 rad/s (frame 0, f = ω/2π)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 0
+    },
+    "pointer": "/nodes/0/amplitude/0"
+   },
+   "value": 0.013216372009101795,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "one equation, a 1 × 1 complex system: the solution is exact to round-off, and the 1e-9 leaves room for the frequency's own rounding (ω = 2π f) and the last digits of the math library"
+  },
+  {
+   "id": "x10",
+   "quantity": "amplitude |X| at ω = 10 rad/s (frame 1, f = ω/2π)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/amplitude/0"
+   },
+   "value": 0.05,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "one equation, a 1 × 1 complex system: the solution is exact to round-off, and the 1e-9 leaves room for the frequency's own rounding (ω = 2π f) and the last digits of the math library"
+  },
+  {
+   "id": "x15",
+   "quantity": "amplitude |X| at ω = 15 rad/s (frame 2, f = ω/2π)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 2
+    },
+    "pointer": "/nodes/0/amplitude/0"
+   },
+   "value": 0.007779098415844139,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "one equation, a 1 × 1 complex system: the solution is exact to round-off, and the 1e-9 leaves room for the frequency's own rounding (ω = 2π f) and the last digits of the math library"
+  },
+  {
+   "id": "lag5",
+   "quantity": "phase lag φ of the response behind the force at ω = 5 rad/s (frame 0; the negated phase atan2(Y, X) of U)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 0
+    },
+    "pointer": "/nodes/0/phase/0",
+    "scale": -1
+   },
+   "value": 0.13255153229667402,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "as for the amplitude; the solver reports the phase of U = X + iY, which lags the force, so the lag φ = atan2(cω, k − mω²) is its negative"
+  },
+  {
+   "id": "lag10",
+   "quantity": "phase lag φ of the response behind the force at ω = 10 rad/s (frame 1; the negated phase atan2(Y, X) of U)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/phase/0",
+    "scale": -1
+   },
+   "value": 1.5707963267948966,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "as for the amplitude; the solver reports the phase of U = X + iY, which lags the force, so the lag φ = atan2(cω, k − mω²) is its negative"
+  },
+  {
+   "id": "lag15",
+   "quantity": "phase lag φ of the response behind the force at ω = 15 rad/s (frame 2; the negated phase atan2(Y, X) of U)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 2
+    },
+    "pointer": "/nodes/0/phase/0",
+    "scale": -1
+   },
+   "value": 2.90604767286893,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "as for the amplitude; the solver reports the phase of U = X + iY, which lags the force, so the lag φ = atan2(cω, k − mω²) is its negative"
+  }
+ ]
+}

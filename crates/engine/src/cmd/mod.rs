@@ -259,6 +259,7 @@ pub static ALL: &[CommandSpec] = &[
     static_grid::STATIC_GRID,
     solve::NONLINEAR,
     solve::FREQUENCY,
+    solve::HARMONIC,
     solve::CAVITY,
     solve::DRIVEN,
     solve::BUCKLE,

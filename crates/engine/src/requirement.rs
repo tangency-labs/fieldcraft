@@ -163,7 +163,9 @@ impl Requirement {
             Requirement::Result => s.result_steps().next().is_some(),
             Requirement::FluidResult => solved_kinds(s, |k| matches!(k, Kind::Fluid(_))),
             Requirement::ModalResult => solved_kinds(s, |k| matches!(k, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_))),
-            Requirement::DisplacementResult => solved_kinds(s, |k| matches!(k, Kind::Static(_) | Kind::Frequency(_) | Kind::Explicit(_))),
+            Requirement::DisplacementResult => {
+                solved_kinds(s, |k| matches!(k, Kind::Static(_) | Kind::Frequency(_) | Kind::Explicit(_) | Kind::Harmonic(_)))
+            }
             Requirement::StressResult => solved_kinds(s, |k| matches!(k, Kind::Static(_) | Kind::Explicit(_))),
             Requirement::ExternalResults => s.external_results().is_some(),
             Requirement::AnimationSource => {
@@ -222,7 +224,7 @@ impl Requirement {
             Requirement::ResultsShown => "results on the display",
             Requirement::FluidResult => "a solved fluid step",
             Requirement::ModalResult => "a solved frequency, buckling or cavity step",
-            Requirement::DisplacementResult => "a solved static, frequency or explicit step",
+            Requirement::DisplacementResult => "a solved static, frequency, harmonic or explicit step",
             Requirement::StressResult => "a solved static or explicit step",
             Requirement::SavedView => "a saved view",
             Requirement::Render => "a render",

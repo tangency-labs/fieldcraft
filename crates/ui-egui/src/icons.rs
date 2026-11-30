@@ -81,6 +81,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("solve.driven", "box", ""),
     ("model.step.cavity", "box", ""),
     ("model.material.electromagnetic", "box", ""),
+    // A curve, until a harmonic step icon of FieldCraft's own is drawn (`cargo xtask icons`).
+    ("model.step.harmonic", "graph", ""),
 ];
 
 /// SolidCraft's icons with FieldCraft's masters and aliases over them.

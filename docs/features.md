@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-110 ready, 25 coming soon.
+111 ready, 25 coming soon.
 
 ## Geometry
 
@@ -106,6 +106,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Procedures | Nonlinear — A nonlinear static step: large deformation, increments and load paths | ready | `model.step.create {"procedure":{"type":"nonlinear_static"}}` |
 | Procedures | Explicit — An explicit dynamic step: impact and fast transients by central differences | ready | `model.step.create {"procedure":{"type":"explicit_dynamic"}}` |
 | Procedures | Cavity — The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity | ready | `model.step.create {"procedure":{"type":"cavity"}}` |
+| Procedures | Harmonic — A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping | ready | `model.step.create {"procedure":{"type":"harmonic"}}` |
 | Procedures | Heat Transfer — A steady or transient heat transfer step | ready | `model.step.create {"procedure":{"type":"heat_transfer"}}` |
 
 ## Loads & BCs
@@ -146,7 +147,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Decks | OpenFOAM Case — Write a fluid step as an OpenFOAM case directory, for running it in OpenFOAM (snappyHexMesh, pimpleFoam or, for a gas, rhoCentralFoam, an Allrun script) | ready | `deck.openfoam` |
 | Decks | Read Deck — Read an Abaqus input deck's model data and the current writer's linear history: mesh, sets, materials, sections, static/frequency/buckling steps, boundary conditions and concentrated loads; unread keywords are listed, not kept | ready | `deck.read` |
 | Implicit | Static — Linear static (or coupled temperature–displacement) solve of a step with FieldCraft's own solver; nonlinear static, buckling, heat transfer and the static solve of a body with no mesh in the drop-down | ready | `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat`, `solve.static.grid` |
-| Implicit | Frequency — Natural frequencies and mode shapes of a frequency step | ready | `solve.frequency` |
+| Implicit | Frequency — Natural frequencies and mode shapes of a frequency step; the steady-state response of a harmonic step in the drop-down | ready | `solve.frequency`, `solve.harmonic` |
 | Implicit | Cavity — Resonant modes of an electromagnetic cavity step on Nédélec edge elements | ready | `solve.cavity` |
 | Implicit | Driven — S-parameters of an electromagnetic driven step's waveguide ports, or the far field of its sources in open space, over a frequency sweep | ready | `solve.driven` |
 | Explicit | Explicit — Transient dynamics of an explicit step by central differences (contact and erosion coming in M10) | ready | `solve.explicit` |

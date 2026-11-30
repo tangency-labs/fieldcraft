@@ -12,7 +12,7 @@ use fieldcraft_explicit::{ExplicitResult, Frame};
 use fieldcraft_model::Model;
 use fieldcraft_model::units::DisplaySystem;
 pub use fieldcraft_model::units::Quantity;
-use fieldcraft_solver::{BucklingResult, CavityResult, FrequencyResult, HeatResult, Mode, StaticResult};
+use fieldcraft_solver::{BucklingResult, CavityResult, FrequencyResult, HarmonicResult, HeatResult, Mode, StaticResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -27,6 +27,9 @@ pub const MAX_DEFORMATION_SCALE: f64 = 1e12; // unit-factors: a cap on a scale f
 
 pub mod electromagnetic;
 pub use electromagnetic::ElectricField;
+
+pub mod harmonic;
+pub use harmonic::HarmonicField;
 
 impl From<Field> for &'static str {
     fn from(f: Field) -> &'static str {
@@ -53,6 +56,9 @@ pub enum Kind<'a> {
     Heat(&'a HeatResult),
     /// An electromagnetic cavity's modes: their electric fields at the nodes.
     Cavity(&'a CavityResult),
+    /// A harmonic step's response, a frame per frequency: the displacement fields are its real
+    /// part, [`HarmonicField`] its amplitude, phase and imaginary part.
+    Harmonic(&'a HarmonicResult),
 }
 
 /// What a frequency result and a buckling result share: the modes' shapes at the nodes.
@@ -72,7 +78,7 @@ impl<'a> Kind<'a> {
             Kind::Frequency(f) => Some(f.modes.len()),
             Kind::Buckling(b) => Some(b.modes.len()),
             Kind::Cavity(c) => Some(c.modes.len()),
-            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) => None,
+            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Harmonic(_) => None,
         }
     }
 
@@ -81,7 +87,7 @@ impl<'a> Kind<'a> {
         match *self {
             Kind::Frequency(f) => Some(Modal { nodes: &f.nodes, modes: &f.modes, buckling: false }),
             Kind::Buckling(b) => Some(Modal { nodes: &b.nodes, modes: &b.modes, buckling: true }),
-            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => None,
+            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Harmonic(_) => None,
         }
     }
 }
@@ -94,6 +100,7 @@ impl StepResult {
             StepResult::Implicit(fieldcraft_solver::StepResult::Buckling(r)) => Kind::Buckling(r),
             StepResult::Implicit(fieldcraft_solver::StepResult::Heat(r)) => Kind::Heat(r),
             StepResult::Implicit(fieldcraft_solver::StepResult::Cavity(r)) => Kind::Cavity(r),
+            StepResult::Implicit(fieldcraft_solver::StepResult::Harmonic(r)) => Kind::Harmonic(r),
             StepResult::Explicit(r) => Kind::Explicit(r),
             StepResult::Fluid(r) => Kind::Fluid(r),
         }
@@ -101,7 +108,7 @@ impl StepResult {
 }
 
 /// Which part of a result is shown: the mode (from 1, frequency steps) and the field frame
-/// (explicit steps; `None` is the last).
+/// (explicit steps, or a harmonic step's frequency; `None` is the last).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pick {
     pub mode: usize,
@@ -166,12 +173,14 @@ pub enum Field {
     ContactShear,
     /// A cavity mode's electric field ([`electromagnetic`]).
     Electric(ElectricField),
+    /// A harmonic step's amplitude, phase or imaginary displacement ([`harmonic`]).
+    Harmonic(HarmonicField),
     /// The magnitude of the frictional slip over the last increment (secondary surfaces' nodes).
     ContactSlip,
 }
 
 impl Field {
-    pub const ALL: [Field; 28] = [
+    pub const ALL: [Field; 38] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -200,6 +209,16 @@ impl Field {
         Field::Electric(ElectricField::X),
         Field::Electric(ElectricField::Y),
         Field::Electric(ElectricField::Z),
+        Field::Harmonic(HarmonicField::Amplitude),
+        Field::Harmonic(HarmonicField::AmplitudeX),
+        Field::Harmonic(HarmonicField::AmplitudeY),
+        Field::Harmonic(HarmonicField::AmplitudeZ),
+        Field::Harmonic(HarmonicField::PhaseX),
+        Field::Harmonic(HarmonicField::PhaseY),
+        Field::Harmonic(HarmonicField::PhaseZ),
+        Field::Harmonic(HarmonicField::ImaginaryX),
+        Field::Harmonic(HarmonicField::ImaginaryY),
+        Field::Harmonic(HarmonicField::ImaginaryZ),
     ];
 
     /// The id commands take (`von_mises`…).
@@ -230,6 +249,7 @@ impl Field {
             Field::ContactShear => "contact_shear",
             Field::ContactSlip => "contact_slip",
             Field::Electric(e) => e.id(),
+            Field::Harmonic(h) => h.id(),
         }
     }
 
@@ -260,6 +280,7 @@ impl Field {
             Field::ContactShear => "Contact shear traction",
             Field::ContactSlip => "Contact slip",
             Field::Electric(e) => e.label(),
+            Field::Harmonic(h) => h.label(),
         }
     }
 
@@ -275,6 +296,7 @@ impl Field {
             Field::HeatFlux | Field::WallHeatFlux => Quantity::HeatFlux,
             // A status code; a cavity mode's field, normalised.
             Field::ContactStatus | Field::Electric(_) => return None,
+            Field::Harmonic(h) => h.quantity(),
             Field::ContactPressure
             | Field::ContactShear
             | Field::VonMises
@@ -358,6 +380,12 @@ impl Field {
                 | Field::WallHeatFlux
         ) && !self.is_contact()
             && !self.is_electromagnetic()
+            && !self.is_harmonic()
+    }
+
+    /// Whether it is a harmonic response quantity (amplitude, phase, imaginary part).
+    pub fn is_harmonic(self) -> bool {
+        matches!(self, Field::Harmonic(_))
     }
 
     /// Whether it is an electromagnetic quantity.
@@ -398,6 +426,11 @@ impl Field {
             }
             Kind::Heat(_) => return Field::ALL.into_iter().filter(|f| f.is_thermal()).collect::<Vec<_>>().into_iter(),
             Kind::Cavity(_) => return Field::ALL.into_iter().filter(|f| f.is_electromagnetic()).collect::<Vec<_>>().into_iter(),
+            // The real part as displacements, then the amplitude, phase and imaginary part.
+            Kind::Harmonic(_) => {
+                let real = [Field::Displacement, Field::DisplacementX, Field::DisplacementY, Field::DisplacementZ];
+                return real.into_iter().chain(Field::ALL.into_iter().filter(|f| f.is_harmonic())).collect::<Vec<_>>().into_iter();
+            }
         };
         Field::ALL
             .into_iter()
@@ -408,7 +441,7 @@ impl Field {
                 Field::Temperature => temperature,
                 Field::HeatFlux => flux,
                 f if f.is_contact() => contact,
-                f if f.is_electromagnetic() => false,
+                f if f.is_electromagnetic() || f.is_harmonic() => false,
                 f => stress || !f.is_stress(),
             })
             .collect::<Vec<_>>()
@@ -456,7 +489,7 @@ pub fn deformation_unit(r: &StepResult, display: &DisplaySystem) -> f64 {
     match r.kind() {
         Kind::Frequency(_) => mode_scale(r, display).1,
         Kind::Buckling(_) => display.unit_ref(Quantity::Length).factor(),
-        Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => 1.0,
+        Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Harmonic(_) => 1.0,
     }
 }
 
@@ -527,6 +560,7 @@ impl ResultsView {
     pub fn for_result(r: &StepResult, model: &fieldcraft_model::Model) -> ResultsView {
         let heat = matches!(r.kind(), Kind::Heat(_));
         let cavity = matches!(r.kind(), Kind::Cavity(_));
+        let harmonic = matches!(r.kind(), Kind::Harmonic(_));
         let flow = match r.kind() {
             Kind::Fluid(f) => Some(crate::flow::FlowView::for_result(f, crate::flow::symmetry_faces(model, f))),
             _ => None,
@@ -535,6 +569,8 @@ impl ResultsView {
             Field::Temperature
         } else if cavity {
             Field::Electric(ElectricField::Magnitude)
+        } else if harmonic {
+            Field::Harmonic(HarmonicField::Amplitude)
         } else if flow.is_some() {
             Field::Velocity
         } else if Field::available(r).any(|f| f == Field::VonMises) {
@@ -545,7 +581,7 @@ impl ResultsView {
         let true_scale = true_scale(r);
         ResultsView {
             step: r.step().to_string(),
-            deformed: true_scale || r.kind().modal().is_some(),
+            deformed: true_scale || r.kind().modal().is_some() || harmonic,
             scale: true_scale.then_some(1.0),
             contour: Some(contour),
             bands: DEFAULT_BANDS,
@@ -580,7 +616,7 @@ pub fn true_scale(r: &StepResult) -> bool {
     match r.kind() {
         Kind::Explicit(_) => true,
         Kind::Static(s) => s.nonlinear.is_some(),
-        Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => false,
+        Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Harmonic(_) => false,
     }
 }
 
@@ -591,7 +627,12 @@ pub fn auto_scale(r: &StepResult, pick: Pick, size: f64) -> f64 {
     if true_scale(r) {
         return 1.0;
     }
-    let largest = displacements(r, pick).map_or(0.0, |u| u.iter().map(|v| magnitude(*v)).filter(|m| m.is_finite()).fold(0.0, f64::max));
+    let largest = match r.kind() {
+        Kind::Harmonic(h) => {
+            harmonic::HarmonicField::Amplitude.values(h, pick).map_or(0.0, |v| v.into_iter().filter(|m| m.is_finite()).fold(0.0, f64::max))
+        }
+        _ => displacements(r, pick).map_or(0.0, |u| u.iter().map(|v| magnitude(*v)).filter(|m| m.is_finite()).fold(0.0, f64::max)),
+    };
     if largest > 0.0 && size.is_finite() && size > 0.0 { AUTO_FRACTION * size / largest } else { 0.0 }
 }
 
@@ -623,6 +664,8 @@ pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
         Kind::Fluid(f) => Err(EngineError::Params(format!("step `{}` is a fluid step: its fields are per cell (solve.probe)", f.step))),
         Kind::Heat(h) => Err(EngineError::Params(format!("step `{}` is heat transfer and has no displacements", h.step))),
         Kind::Cavity(c) => Err(EngineError::Params(format!("step `{}` is a cavity and has no displacements", c.step))),
+        // The real part: the response at phase 0.
+        Kind::Harmonic(h) => Ok(&harmonic::frame(h, pick)?.displacement),
     }
 }
 
@@ -659,7 +702,7 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
     let stresses = || -> Result<std::borrow::Cow<'_, [[f64; 6]]>> {
         match r.kind() {
             Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
-            Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => Err(unavailable()),
+            Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Harmonic(_) => Err(unavailable()),
             Kind::Explicit(e) => {
                 let f = frame(e, pick)?;
                 if f.stress.is_empty() {
@@ -681,7 +724,9 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
                 let f = frame(e, pick)?;
                 if f.velocity.is_empty() { Err(unavailable()) } else { Ok(f.velocity.iter().map(|v| magnitude(*v)).collect()) }
             }
-            Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) => Err(unavailable()),
+            Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Harmonic(_) => {
+                Err(unavailable())
+            }
         },
         // Per cell (crate::flow::cell_values), not per node.
         Field::Pressure | Field::WallHeatFlux => Err(unavailable()),
@@ -700,6 +745,10 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         },
         Field::Electric(e) => match r.kind() {
             Kind::Cavity(c) => e.values(c, pick),
+            _ => Err(unavailable()),
+        },
+        Field::Harmonic(h) => match r.kind() {
+            Kind::Harmonic(hr) => h.values(hr, pick),
             _ => Err(unavailable()),
         },
         Field::VonMises => each(&fieldcraft_fem::von_mises),
@@ -910,6 +959,14 @@ impl Session {
                     out["frames"] = json!(h.load_factors());
                     let shown = v.frame.and_then(|k| h.frames.get(k)).or(h.frames.last());
                     out["load_factor"] = json!(shown.map(|f| f.load_factor));
+                }
+            }
+            // A frame per frequency of the sweep.
+            Kind::Harmonic(h) => {
+                let hz = |f: f64| shown(Quantity::Frequency, f, display);
+                out["frames"] = h.frames.iter().map(|f| hz(f.frequency)).collect();
+                if let Ok(f) = harmonic::frame(h, v.pick()) {
+                    out["frequency"] = json!(hz(f.frequency));
                 }
             }
         }
@@ -1168,8 +1225,8 @@ mod tests {
         assert_eq!(Field::available(modes).count(), 4);
         assert_eq!(
             Field::available(bend).count(),
-            Field::ALL.len() - 14,
-            "all but velocity, pressure, the thermal, the contact and the electric fields"
+            Field::ALL.len() - 24,
+            "all but velocity, pressure, the thermal, the contact, the electric and the harmonic fields"
         );
         assert!(field_values(&s.model, modes, Field::VonMises, Pick { mode: 1, frame: None }).is_err());
         assert!(field_values(&s.model, modes, Field::Displacement, Pick { mode: 9, frame: None }).is_err());

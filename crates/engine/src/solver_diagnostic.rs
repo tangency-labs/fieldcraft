@@ -23,6 +23,7 @@ pub(crate) fn is_solve(id: &str) -> bool {
             | "solve.nonlinear"
             | "solve.heat"
             | "solve.frequency"
+            | "solve.harmonic"
             | "solve.cavity"
             | "solve.driven"
             | "solve.buckle"

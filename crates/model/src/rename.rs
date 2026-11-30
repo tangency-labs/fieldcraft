@@ -243,6 +243,13 @@ impl Model {
                     {
                         n.load_paths.insert(to.to_string(), path);
                     }
+                    if kind == Kind::Load
+                        && let Procedure::Harmonic(h) = &mut step.procedure
+                    {
+                        for p in &mut h.phases {
+                            swap(&mut p.load, from, to);
+                        }
+                    }
                 }
             }
             Kind::Step => {

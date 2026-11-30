@@ -530,6 +530,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     ("solve.cavity", &[("/modes/*/frequency", Dim::Hertz)]),
+    ("solve.harmonic", &[("/frequencies", Dim::Hertz), ("/peak/frequency", Dim::Hertz), ("/peak/amplitude", Dim::Length)]),
     (
         "solve.driven",
         &[

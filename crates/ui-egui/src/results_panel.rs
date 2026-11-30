@@ -174,9 +174,16 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, b
         let increments = matches!(plot.result.kind(), Kind::Static(_));
         step.push_str(&frame_text(increments, k, n, at, unit_of(Quantity::Time, &plot.units).as_deref()));
     }
+    if let Some((_, f, _)) = plot.frequency() {
+        step.push_str(&format!(", {}", with_unit(number(f), unit_of(Quantity::Frequency, &plot.units).as_deref())));
+    }
     if let Some(a) = plot.amplitude {
         let what = if plot.result.kind().modal().is_some() { "Mode amplitude" } else { "Proportional load" };
         lines.push((format!("{what} × {} (display interpolation)", number(a)), t.text_dim));
+    }
+    if let Some(a) = plot.cycle {
+        let angle = format!("{:.0}", a.to_degrees());
+        lines.push((solidcraft_ui_text::format("results.harmonic_cycle", &[("angle", angle.as_str())]), t.text_dim));
     }
     lines.push((step, t.overlay_text));
     if !plot.is_fluid() && !matches!(plot.result.kind(), Kind::Cavity(_)) {
@@ -638,6 +645,23 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             }
         });
         modes(ui, plot, labels, &mut run);
+    } else if let Some((k, f, n)) = plot.frequency() {
+        // A harmonic step: its frequencies, the response following the slider.
+        kit::divider(ui, "fc_results_harmonic");
+        kit::row(ui, solidcraft_ui_text::tr("results.frequency"), |ui| {
+            let mut frame = k;
+            if kit::slider(
+                ui,
+                &mut frame,
+                0..=n.saturating_sub(1),
+                kit::Slider { integer: true, format: |v| format!("{v:.0}"), ..Default::default() },
+            )
+            .changed()
+            {
+                run.push(("results.frame", json!({"frame": frame})));
+            }
+        });
+        kit::status_line(ui, &format!("f = {}", with_unit(number(f), unit_of(Quantity::Frequency, &plot.units).as_deref())), kit::StatusTone::Dim);
     } else if let Kind::Heat(h) = plot.result.kind() {
         kit::divider(ui, "fc_results_heat");
         heat_flows(ui, &fieldcraft_engine::results::heat_flows(h, &plot.units), &plot.units);
@@ -1172,11 +1196,13 @@ fn xy_section(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens, ru
     let x_name = match axis {
         "load_factor" => "λ",
         "time" => "t",
+        "frequency" => "f",
         "displacement" => "u",
         _ => "mode",
     };
     let x_unit = match axis {
         "time" => unit_of(Quantity::Time, &plot.units),
+        "frequency" => unit_of(Quantity::Frequency, &plot.units),
         "displacement" => unit_of(Quantity::Length, &plot.units),
         _ => None,
     };

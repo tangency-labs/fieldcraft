@@ -151,12 +151,12 @@ results without solving again (`results.contour`, `results.frame`, `results.slic
 `results.streamlines`, `solve.probe` and the rest work at once). Little-endian:
 
 ```
-"MCRSLT09"                     magic (the results encoding's version is 09)
+"MCRSLT10"                     magic (the results encoding's version is 10)
 u32 steps
 steps × { u64 length, step name (UTF-8),
           32 bytes: SHA-256 of the definition it was solved from,
           u8 kind (0 static, 1 frequency or buckling, 2 heat transfer, 3 explicit dynamic, 4 fluid,
-                   5 cavity),
+                   5 cavity, 6 harmonic),
           u64 length, the result }                                     names ascending
 ```
 
@@ -172,7 +172,9 @@ displacements, rotations, reactions, nodal, element and integration point stress
 beam forces, reference points, contacts, and a nonlinear step's increments with a frame per
 converged increment (its displacements, reactions, nodal stresses and contact states); a
 frequency or buckling step's modes; a heat transfer step's temperature frames, fluxes and heat
-flows; an explicit step's field frames, histories, energies, contacts and
+flows; a harmonic step's node labels, reference points and a frame per frequency (its frequency,
+the real and imaginary parts of the displacements, of the rotations at nodes that have them and of
+the reference points' motions), with its statistics and warnings; an explicit step's field frames, histories, energies, contacts and
 eroded elements; a fluid step's lattice (origin, spacing and cells), its cell fields per frame
 (velocity, pressure, temperature, and a density where the result carries one), wall forces, heat and fan, porous zone and actuator disk histories, run
 statistics and steady-state monitors. It is written in a compact binary encoding
@@ -190,6 +192,15 @@ without results and keep the model definition. Version 06 adds a fluid frame's p
 plane strain sections). Version 09 marks a fluid zone history as an actuator disk (a flag after the fan's).
 A file with an earlier results encoding
 opens without its results: solve again.
+
+Version 10 adds kind 6, a harmonic step's result. Kinds 0 to 5 are the same bytes as in version 09
+(their result types did not change), so a version 09 part is read as a version 10 one: its results
+open, current or stale as usual, with no warning. This departs on purpose from the earlier bumps,
+which dropped the older results: a bump that only adds a kind leaves the earlier bytes readable.
+Versions 08 and before still open without their results. A version 09 reader opens a version 10
+file's results part as it does any encoding it does not know, without its results, and a newer
+encoding's warning says it is newer; a model that holds a `harmonic` step needs a reader that knows
+that step type, whatever its results encoding.
 
 The definition hash is the SHA-256 of what solving the step reads (the mesh, the definitions the
 step uses and the step itself, as their JSON) and of the hashes of the geometry files the model is

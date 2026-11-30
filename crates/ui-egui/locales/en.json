@@ -359,5 +359,7 @@
   "settings.nav.orbit_reverse": "Reverse trackpad orbit direction",
   "settings.nav.orbit_reverse_hint": "A two-finger scroll that orbits (Shift in Fusion, bare in Blender) turns the other way.",
   "settings.nav.trackpad_zoom_modifier": "Zoom with two-finger scroll while holding",
-  "settings.nav.trackpad_zoom_modifier_hint": "Hold only this key to zoom at the pointer with vertical two-finger scrolling. Off keeps scrolling as it is."
+  "settings.nav.trackpad_zoom_modifier_hint": "Hold only this key to zoom at the pointer with vertical two-finger scrolling. Off keeps scrolling as it is.",
+  "results.frequency": "Frequency",
+  "results.harmonic_cycle": "Animation at ωt = {angle}°: X cos ωt − Y sin ωt"
 }

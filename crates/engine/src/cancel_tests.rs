@@ -122,6 +122,20 @@ fn transient_heat_stops_between_increments() {
     cancel(&mut s, "solve.heat", json!({"step": "Warm"}), Some("Time increment"));
 }
 
+/// A harmonic sweep of 10 000 frequencies stops between two of them.
+#[test]
+fn harmonic_stops_between_frequencies() {
+    let mut s = Session::default();
+    crate::cmd::solve::tests::cantilever(&mut s);
+    s.execute(
+        "model.step.create",
+        &json!({"name": "Shake", "procedure": {"type": "harmonic", "start_hz": 0.01, "stop_hz": 1, "points": 10_000,
+            "damping": {"structural": 0.02}}, "boundary_conditions": ["clamp"], "loads": ["push"]}),
+    )
+    .unwrap();
+    cancel(&mut s, "solve.harmonic", json!({"step": "Shake"}), Some("Frequency"));
+}
+
 #[test]
 fn static_frequency_and_solve_all_stop_at_the_factorization() {
     let mut s = Session::default();

@@ -183,7 +183,7 @@ pub struct FrequencyOptions {
 /// The assembled matrices and the model's mass.
 pub(crate) struct Assembled {
     pub(crate) k: Csr,
-    m: Option<Csr>,
+    pub(crate) m: Option<Csr>,
 }
 
 /// Elements whose matrices are computed together before they are added.
@@ -354,7 +354,7 @@ pub(crate) fn ignored_dashpots(mesh: &Mesh, warnings: &mut Vec<String>) {
     let names = mesh.discrete.dashpots();
     if !names.is_empty() {
         warnings.push(format!(
-            "dashpots {} act in dynamic steps only; this step ignores them",
+            "dashpots {} act in dynamic and harmonic steps only; this step ignores them",
             names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
         ));
     }
@@ -795,6 +795,7 @@ pub enum StepResult {
     Heat(crate::heat::HeatResult),
     Cavity(crate::cavity::CavityResult),
     Buckling(crate::buckle::BucklingResult),
+    Harmonic(crate::harmonic::HarmonicResult),
 }
 
 impl StepResult {
@@ -805,6 +806,7 @@ impl StepResult {
             StepResult::Heat(r) => &r.step,
             StepResult::Cavity(r) => &r.step,
             StepResult::Buckling(r) => &r.step,
+            StepResult::Harmonic(r) => &r.step,
         }
     }
 
@@ -815,6 +817,7 @@ impl StepResult {
             StepResult::Heat(r) => &r.nodes,
             StepResult::Cavity(r) => &r.nodes,
             StepResult::Buckling(r) => &r.nodes,
+            StepResult::Harmonic(r) => &r.nodes,
         }
     }
 
@@ -828,6 +831,7 @@ impl StepResult {
             StepResult::Static(r) => r.reference_points.iter().position(|p| p.label == label),
             StepResult::Frequency(r) => r.reference_points.iter().position(|p| p.1 == label),
             StepResult::Buckling(r) => r.reference_points.iter().position(|p| p.1 == label),
+            StepResult::Harmonic(r) => r.reference_points.iter().position(|p| p.1 == label),
             StepResult::Heat(_) | StepResult::Cavity(_) => None,
         }
         .map(Location::Point)

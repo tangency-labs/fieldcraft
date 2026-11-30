@@ -644,6 +644,15 @@ pub static CATALOGUE: &[Capability] = &[
         r#"{"procedure": {"type": "cavity"}}"#,
     ),
     variant(
+        "model.step.harmonic",
+        "Harmonic",
+        Steps,
+        "Procedures",
+        "A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping",
+        "model.step.create",
+        r#"{"procedure": {"type": "harmonic"}}"#,
+    ),
+    variant(
         "model.step.heat",
         "Heat Transfer",
         Steps,
@@ -793,7 +802,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Linear static (or coupled temperature–displacement) solve of a step with FieldCraft's own solver; nonlinear static, buckling, heat transfer and the static solve of a body with no mesh in the drop-down",
         &["solve.nonlinear", "solve.buckle", "solve.heat", "solve.static.grid"],
     ),
-    ready("solve.frequency", "Frequency", Solve, "Implicit", "Natural frequencies and mode shapes of a frequency step"),
+    ready_more(
+        "solve.frequency",
+        "Frequency",
+        Solve,
+        "Implicit",
+        "Natural frequencies and mode shapes of a frequency step; the steady-state response of a harmonic step in the drop-down",
+        &["solve.harmonic"],
+    ),
     ready("solve.cavity", "Cavity", Solve, "Implicit", "Resonant modes of an electromagnetic cavity step on Nédélec edge elements"),
     ready(
         "solve.driven",
@@ -1158,6 +1174,8 @@ mod tests {
             // An explicit step's end time is typed.
             ("model.step.explicit", "model.step.create", "procedure", serde_json::json!({"procedure": {"end_time": 0.001}})),
             ("model.step.heat", "model.step.create", "procedure", serde_json::json!({})),
+            // A harmonic step's frequencies are typed.
+            ("model.step.harmonic", "model.step.create", "procedure", serde_json::json!({"procedure": {"start_hz": 10, "stop_hz": 10}})),
         ];
         for (id, command, key, typed) in cases {
             let c = find(id).unwrap_or_else(|| panic!("{id} is in the catalogue"));
@@ -1185,6 +1203,7 @@ mod tests {
         assert_eq!(tag("model.step.nonlinear"), Some(serde_json::json!("nonlinear_static")));
         assert_eq!(tag("model.step.explicit"), Some(serde_json::json!("explicit_dynamic")));
         assert_eq!(tag("model.step.heat"), Some(serde_json::json!("heat_transfer")));
+        assert_eq!(tag("model.step.harmonic"), Some(serde_json::json!("harmonic")));
         // Every preset is an object that parses (it is JSON text in the table).
         for c in CATALOGUE {
             if let Status::Variant { preset, .. } = c.status {

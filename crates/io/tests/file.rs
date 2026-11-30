@@ -928,3 +928,109 @@ fn supports_and_remote_displacements_round_trip() {
     assert!(text.contains("frictionless") && text.contains("cylindrical") && text.contains("radial"), "{text}");
     assert!(!text.contains("axial"), "a free component is left out: {text}");
 }
+
+/// A harmonic step's result: two frequencies at two nodes and a reference point.
+fn harmonic_result() -> fieldcraft_solver::HarmonicResult {
+    let frame = |frequency: f64| fieldcraft_solver::HarmonicFrame {
+        frequency,
+        displacement: vec![[1.0, 2.0, 3.0], [0.5, f64::NAN, -0.0]],
+        displacement_imag: vec![[-1.0, 0.0, 0.25], [0.0, 1e-300, 0.0]],
+        rotation: Vec::new(),
+        rotation_imag: Vec::new(),
+        point_motion: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.1]],
+        point_motion_imag: vec![[0.0, 0.0, 0.0, 0.0, 0.0, -0.1]],
+    };
+    fieldcraft_solver::HarmonicResult {
+        step: "Shake".into(),
+        nodes: vec![1, 4],
+        reference_points: vec![("RP".into(), 9)],
+        frames: vec![frame(10.0), frame(20.0)],
+        stats: Default::default(),
+        warnings: vec!["a note".into()],
+    }
+}
+
+/// #881: a harmonic step's result is kind 6 of results encoding 09, kept bit for bit; a part of
+/// encoding 08 (kinds 0 to 5, the same bytes) still opens with its results; a newer encoding opens
+/// without them and says it is newer; an unknown kind is refused, naming a newer encoding; what
+/// reading relies on is checked when writing.
+#[test]
+fn harmonic_results_round_trip_and_encoding_08_still_opens() {
+    use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
+    use fieldcraft_solver::StepResult;
+    let want = harmonic_result();
+    let result = StepResult::Harmonic(want.clone());
+    let f = sample();
+    let bytes = with_results(&f, &[("Shake", StoredRef { definition: [5; 32], result: SolvedRef::Implicit(&result) })]);
+    let back = read(&bytes).unwrap();
+    assert_eq!(back.results.len(), 1);
+    let Solved::Implicit(StepResult::Harmonic(h)) = &back.results[0].result else { panic!("a harmonic result") };
+    let bits = |r: &fieldcraft_solver::HarmonicResult| -> Vec<u64> {
+        r.frames.iter().flat_map(|f| f.displacement.iter().chain(&f.displacement_imag).flatten().map(|x| x.to_bits()).collect::<Vec<_>>()).collect()
+    };
+    assert_eq!(bits(h), bits(&want), "every bit kept, NaN and −0 included");
+    assert_eq!((h.frames[1].frequency, &h.reference_points, &h.warnings), (20.0, &want.reference_points, &want.warnings));
+    let again: Vec<(&str, StoredRef<'_>)> =
+        back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
+    assert_eq!(with_results(&back, &again), bytes);
+    let part = parts(&bytes)[4].1.clone();
+    assert_eq!(&part[..8], b"MCRSLT10");
+    assert_eq!(results::MAGIC, b"MCRSLT10");
+    let kind_at = 12 + 8 + "Shake".len() + 32;
+    assert_eq!(part[kind_at], 6, "a harmonic result is kind 6");
+
+    // Encoding 09 wrote kinds 0 to 5 in the bytes this one writes them: it opens with its results.
+    let heat = StepResult::Heat(heat_result());
+    let mut previous = results::encode(&[("Heat", StoredRef { definition: [7; 32], result: SolvedRef::Implicit(&heat) })]).unwrap();
+    previous[..8].copy_from_slice(results::PREVIOUS);
+    let Decoded::Results(opened) = results::decode(&previous).unwrap() else { panic!("encoding 09 is read") };
+    let re = results::encode(&[("Heat", StoredRef { definition: [7; 32], result: opened[0].result.as_ref() })]).unwrap();
+    assert_eq!(&re[8..], &previous[8..]);
+    let file = read(&with_part(&bytes, "results.bin", previous)).unwrap();
+    assert!(file.results_note.is_none() && file.results.len() == 1, "{:?}", file.results_note);
+
+    // A newer encoding opens without its results and says it is newer; an older one only that it
+    // is another.
+    for (magic, newer) in [(b"MCRSLT11", true), (b"MCRSLT07", false)] {
+        let mut other = part.clone();
+        other[..8].copy_from_slice(magic);
+        assert_eq!(results::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));
+        let file = read(&with_part(&bytes, "results.bin", other)).unwrap();
+        let note = file.results_note.unwrap_or_default();
+        assert!(file.results.is_empty() && note.contains("solve again"), "{note}");
+        assert_eq!(note.contains("a newer encoding"), newer, "{note}");
+        assert_eq!(results::is_newer(&String::from_utf8_lossy(magic)), newer);
+    }
+    // A kind this encoding does not know is refused, naming a newer encoding.
+    let payload = part[kind_at + 9..].to_vec();
+    let e = results::decode(&results_part("Shake", 7, &payload)).unwrap_err().to_string();
+    assert!(e.contains("unknown kind 7") && e.contains("newer encoding"), "{e}");
+    // Hostile: a part cut anywhere is an error, damaged bytes an error or a result, never a panic.
+    let whole = results_part("Shake", 6, &payload);
+    for cut in 0..whole.len() {
+        assert!(results::decode(&whole[..cut]).is_err(), "cut at {cut}");
+    }
+    for at in 0..payload.len() {
+        let mut damaged = payload.clone();
+        damaged[at] ^= 0xFF;
+        let _ = results::decode(&results_part("Shake", 6, &damaged));
+    }
+
+    // What reading relies on is refused when written: per-node arrays of the nodes' length, real
+    // and imaginary rotations alike, a point motion per reference point, positive frequencies.
+    let mut short = want.clone();
+    short.frames[1].displacement_imag.pop();
+    assert_encode_refused("Shake", SolvedRef::Implicit(&StepResult::Harmonic(short)), "imaginary displacement has 1 values for 2");
+    let mut uneven = want.clone();
+    uneven.frames[0].rotation = vec![[0.0; 3]; 2];
+    assert_encode_refused("Shake", SolvedRef::Implicit(&StepResult::Harmonic(uneven)), "real and imaginary rotations differ");
+    let mut pointless = want.clone();
+    pointless.frames[0].point_motion_imag.clear();
+    assert_encode_refused("Shake", SolvedRef::Implicit(&StepResult::Harmonic(pointless)), "imaginary point motion has 0 values for 1");
+    let mut zero = want.clone();
+    zero.frames[0].frequency = 0.0;
+    assert_encode_refused("Shake", SolvedRef::Implicit(&StepResult::Harmonic(zero)), "is not a positive number");
+    let mut unsorted = want;
+    unsorted.nodes = vec![4, 1];
+    assert_encode_refused("Shake", SolvedRef::Implicit(&StepResult::Harmonic(unsorted)), "do not ascend");
+}

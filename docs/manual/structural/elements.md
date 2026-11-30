@@ -604,7 +604,7 @@ spring; a reference point they use gets six) and finds its unknowns with `discre
   k c cᵀ to each end and −k c cᵀ between them (Cook et al. 2002, §2.2): the elongation is
   cᵀ(u_second − u_first).
 - A dashpot has the same form on velocities; static, frequency and buckling steps ignore it with
-  a warning, explicit dynamics uses it.
+  a warning; explicit dynamics uses it, and a harmonic step adds it to the damping matrix C.
 
 ### Thermal strain
 
