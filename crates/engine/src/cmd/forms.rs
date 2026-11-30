@@ -645,7 +645,9 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                     target("target", "Faces")
                         .help("A set of element faces on a metal wall, which is not meshed: it absorbs power through its surface resistance (cavity steps: each mode's quality factor).")
                         .req(),
-                    positive("conductivity", "Conductivity", D::None).help("Electrical conductivity in S/m: copper ≈ 5.8e7, aluminium ≈ 3.8e7, brass ≈ 1.6e7.").req().hint("S/m"),
+                    positive("conductivity", "Conductivity", D::Of(Quantity::ElectricalConductivity))
+                        .help("Electrical conductivity σ: copper ≈ 5.8e7 S/m, aluminium ≈ 3.8e7 S/m, brass ≈ 1.6e7 S/m (\"58 MS/m\" carries its unit).")
+                        .req(),
                     positive("permeability", "Relative permeability", D::None).help("The metal's relative permeability: 1 for copper, aluminium, silver and gold.").hint("1"),
                 ],
             ),
@@ -1610,6 +1612,7 @@ const UNIT_OVERRIDES: &[Field] = &[
         .hint("m²·K/W in SI"),
     text("heat_flux", "Heat flux").help("Shows and takes heat flux values in this unit.").hint("W/m² in SI"),
     text("heat_generation", "Heat generation").help("Shows and takes heat generation values in this unit.").hint("W/m³ in SI"),
+    text("electrical_conductivity", "Electrical conductivity").help("Shows and takes electrical conductivity values in this unit.").hint("S/m in SI"),
 ];
 
 pub const UNITS: &[Field] = &[

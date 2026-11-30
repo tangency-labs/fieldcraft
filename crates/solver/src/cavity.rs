@@ -64,7 +64,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fieldcraft_fem::dof::{DofLayout, Entity};
+use fieldcraft_fem::dof::{DofLayout, DofSet, Entity};
 use fieldcraft_fem::nedelec::{Barycentric, EdgeTet, Order, Potential, declare, gradient, slots};
 use fieldcraft_model::{BoundaryCondition, ElementKind, Model, Procedure, Resolved, SectionKind};
 
@@ -753,7 +753,7 @@ pub fn solve_cavity(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     for ((t, s), points) in tets.iter().zip(&element_slots).zip(&samples) {
         fieldcraft_model::progress::check()?;
         let e = element(t)?;
-        let dofs = layout.element_dofs(s, order.kinds()).unwrap_or_default();
+        let dofs = element_dofs(&layout, s, order.kinds(), t.label)?;
         let rows: Vec<Option<usize>> = dofs.iter().map(|d| row_of(*d)).collect();
         for (c, l) in points {
             let values = e.values(*l);
@@ -800,6 +800,13 @@ pub fn solve_cavity(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     Ok(CavityResult { step: step.name.clone(), nodes, modes: result_modes, order: degree, null_space, stats, warnings })
 }
 
+/// The global unknowns of element `label`'s slots. A slot the layout lacks is an internal error,
+/// never an element with fewer unknowns: it would take the field (and a conductor's loss, so a
+/// quality factor too high) as zero there without saying so.
+pub(crate) fn element_dofs(layout: &DofLayout, slot_ids: &[usize], kinds: DofSet, label: u32) -> Result<Vec<usize>> {
+    layout.element_dofs(slot_ids, kinds).ok_or_else(|| Error::Internal(format!("element {label}: an unknown the layout lacks")))
+}
+
 /// Each mode's quality factor from the conductors' losses (the module's **Conductor losses**);
 /// `None` for every mode when no conductor absorbs power.
 #[allow(clippy::too_many_arguments)]
@@ -831,7 +838,7 @@ fn conductor_quality(
             return Err(Error::Internal(format!("element {}: no slots", face.element)));
         };
         let e = element(t)?;
-        let rows: Vec<Option<usize>> = layout.element_dofs(s, order.kinds()).unwrap_or_default().into_iter().map(row_of).collect();
+        let rows: Vec<Option<usize>> = element_dofs(layout, s, order.kinds(), face.element)?.into_iter().map(row_of).collect();
         // The face's corners in the element on its sorted corners; the opposite corner's coordinate is 0.
         let mut sorted = t.corners;
         sorted.sort_unstable();
@@ -897,5 +904,49 @@ mod tests {
         // Without a min_hz the shift is below zero and no resonance: the plain message.
         let below = shift_error(FactorError::Singular { column: 0 }, None).to_string();
         assert!(!below.contains("resonance") && below.contains("flat to working precision"), "{below}");
+    }
+
+    /// A slot the layout lacks is an internal error naming the element, where an empty list of
+    /// unknowns would have taken the element's field as zero.
+    #[test]
+    fn an_unknown_the_layout_lacks_is_an_error() {
+        let mut builder = DofLayout::builder();
+        builder.edge([1, 2], Order::One.kinds());
+        let layout = builder.build();
+        let kinds = Order::One.kinds();
+        assert_eq!(element_dofs(&layout, &[0], kinds, 7).unwrap().len(), 1);
+        // The second slot does not exist.
+        let Err(Error::Internal(message)) = element_dofs(&layout, &[0, 1], kinds, 7) else { panic!("an internal error") };
+        assert!(message.contains("element 7"), "{message}");
+    }
+
+    /// `conductor_quality` on one tetrahedron whose slots the layout lacks fails, rather than
+    /// giving the face no loss (a quality factor too high); with its own slots it solves.
+    #[test]
+    fn a_conductor_face_on_an_element_the_layout_lacks_is_an_error() {
+        let corners = [1, 2, 3, 4];
+        let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let tet = Tet { label: 1, corners, midsides: Vec::new(), nu: 1.0, eps: 1.0 };
+        let mut builder = DofLayout::builder();
+        declare(&mut builder, corners, Order::One).unwrap();
+        let layout = builder.build();
+        let own = vec![slots(&layout, corners, Order::One).unwrap()];
+        let lacking = vec![vec![layout.slots(); own[0].len()]];
+        let lossy = [LossyFace { element: 1, nodes: [1, 2, 3], conductivity: 5.8e7, permeability: 1.0 }];
+        let mass = Csr { n: layout.dofs(), ptr: vec![0; layout.dofs() + 1], idx: Vec::new(), val: Vec::new() };
+        let mode = vec![0.0; layout.dofs()];
+        let found = [(1.0, &mode)];
+        let row_of = |d: usize| Some(d);
+        let element = |t: &Tet| {
+            EdgeTet::of_labels(Order::One, t.corners.map(|c| points[c as usize - 1]), t.corners)
+                .map(|(e, _)| e)
+                .map_err(|source| Error::Element { label: t.label, source })
+        };
+        let run = |element_slots: &[Vec<usize>]| {
+            conductor_quality(&lossy, std::slice::from_ref(&tet), element_slots, &layout, Order::One, &mass, &row_of, &element, &found)
+        };
+        let Err(Error::Internal(message)) = run(&lacking) else { panic!("an internal error") };
+        assert!(message.contains("element 1"), "{message}");
+        assert_eq!(run(&own).unwrap().len(), 1);
     }
 }

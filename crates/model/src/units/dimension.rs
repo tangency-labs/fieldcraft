@@ -21,9 +21,15 @@ impl Dimension {
     pub const TEMPERATURE: Dimension = Dimension::new(0, 0, 0, 1);
     pub const CURRENT: Dimension = Dimension { current: 1, ..Dimension::NONE };
 
-    /// L^length M^mass T^time Θ^temperature (no current: FieldCraft has no electrical quantities yet).
+    /// L^length M^mass T^time Θ^temperature, with no electric current; [`Dimension::with_current`]
+    /// adds one (electrical conductivity is L⁻³ M⁻¹ T³ I²).
     pub const fn new(length: i8, mass: i8, time: i8, temperature: i8) -> Dimension {
         Dimension { length, mass, time, temperature, current: 0 }
+    }
+
+    /// This dimension with I^current (the current exponent replaced, not added to).
+    pub const fn with_current(self, current: i8) -> Dimension {
+        Dimension { current, ..self }
     }
 
     fn exponents(self) -> [i8; 5] {
