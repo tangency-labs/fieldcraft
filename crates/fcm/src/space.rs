@@ -350,7 +350,8 @@ impl Gaps {
 /// function's own level in its group; dividing them hands the function down to smaller cells,
 /// which reach less far. `islands` gives the islands of a leaf by its node, `links` the islands
 /// that material joins and `sides` the two sides of every gap ([`crate::islands`]); `size` is
-/// the size of a cell of a level.
+/// the size of a cell of a level. Only the leaves of the levels below `below` are given: the
+/// ones that may still be divided, or with no limit all that hold a gap's sides together.
 pub(crate) fn holding(
     tree: &Tree,
     islands: &dyn Fn(u32) -> usize,
@@ -358,7 +359,11 @@ pub(crate) fn holding(
     sides: &[crate::islands::Sides],
     gap: f64,
     size: &dyn Fn(usize) -> f64,
+    below: usize,
 ) -> Vec<usize> {
+    if sides.is_empty() {
+        return Vec::new();
+    }
     let space = Space::elements(tree, islands);
     let mut gaps = Gaps::new(tree, &space, links);
     let mut divided: BTreeSet<usize> = BTreeSet::new();
@@ -385,10 +390,7 @@ pub(crate) fn holding(
                     for member in gaps.found.get(&Gaps::key(cell.level, cell.ijk, part)).map(Vec::as_slice).unwrap_or_default() {
                         if member.group == group
                             && let Some(&leaf) = space.elements.get(member.element as usize)
-                            && tree
-                                .nodes
-                                .get(leaf as usize)
-                                .is_some_and(|leaf| leaf.level == cell.level && usize::from(leaf.level) < crate::grid::MAX_REFINE)
+                            && tree.nodes.get(leaf as usize).is_some_and(|leaf| leaf.level == cell.level && usize::from(leaf.level) < below)
                         {
                             divided.insert(leaf as usize);
                         }
@@ -417,6 +419,27 @@ fn name_of(level: u8, ijk: [u32; 3], mode: &[u8; 3], group: u32) -> [u32; 8] {
 }
 
 impl Space {
+    /// The functions of the cells of `tree`, each leaf one element with the modes `local`,
+    /// counted until they are more than `most`: what [`Space::with_islands`] numbers without
+    /// islands, and none of its lists. A function that is active is one of a leaf of its own
+    /// level ([`crate::refine`], rule 1), so the leaves' own active functions are all there
+    /// are. Telling pieces of material apart only adds to them: around a function that is
+    /// active here there is a leaf of its level and none of a lower one, so the group of that
+    /// leaf has the function as an unknown ([`Gaps::group`]).
+    pub fn count(tree: &Tree, local: &[[u8; 3]], most: usize) -> usize {
+        let refined = tree.deepest() > 0;
+        let mut names: BTreeSet<[u32; 8]> = BTreeSet::new();
+        for leaf in tree.leaves() {
+            let Some(cell) = tree.nodes.get(leaf as usize).filter(|cell| cell.material()) else { continue };
+            let parts = if refined { tree.active_parts(leaf as usize) } else { ALL_PARTS };
+            names.extend(local.iter().filter(|mode| (parts >> part_of(mode)) & 1 == 1).map(|mode| name_of(cell.level, cell.ijk, mode, NONE)));
+            if names.len() > most {
+                break;
+            }
+        }
+        names.len()
+    }
+
     /// The elements of `tree` with no functions yet: the leaves that hold material (a cell that
     /// holds none is no element: a function of a cell above it that reaches it is not
     /// integrated there), once for each of its `islands`.

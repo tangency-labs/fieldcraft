@@ -2,7 +2,7 @@
 //! loads to the displacement and stress anywhere in the part.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -182,14 +182,16 @@ pub struct Options {
     /// grid then resolves a small fillet or hole without fine cells everywhere.
     ///
     /// **Which cells.** The measure is the turning of the surface across one cell: the cell's
-    /// size times the largest curvature of the pieces of the surface it holds
-    /// ([`grid::curvatures`]), which is the angle the surface's normal turns by over the length
-    /// of the cell, or the cell's size over the radius of a fillet or a hole. A cut cell across
-    /// which the surface turns more than the limit of its degree ([`Options::TURN`], or
-    /// [`Options::turn`]) is divided. A sharp edge is no curvature and divides nothing, and
-    /// neither does a flat face, so `refine` costs nothing where it is not needed and stops by
-    /// itself once the cells resolve every face, whatever the number of levels allowed. The
-    /// cells that share a face with such a cell are divided with it: the finer functions vanish
+    /// size times the largest curvature of the pieces of the surface it holds, as it is
+    /// estimated from the surface's facets ([`grid::curvatures`]): the angle the surface's
+    /// normal turns by over the length of the cell, which on a fillet or a hole is the cell's
+    /// size over the radius. A cut cell across which the surface turns more than the limit of
+    /// its degree and basis ([`Options::turn_limit`]) is divided. A sharp edge is no
+    /// curvature and divides no cell, and neither does a flat face, so `refine` divides only
+    /// where a face is curved and stops by itself once no cut cell turns more than the limit,
+    /// when the levels allowed reach that far; where they run out first,
+    /// [`Stats::turning_cells`] counts the cells that are left. The cells of its level that
+    /// share a face with such a cell are divided with it: the finer functions vanish
     /// on the boundary of the cells that are divided, so the cell that holds the surface would
     /// otherwise be held there, right at the surface wherever the surface meets one of its
     /// faces.
@@ -211,24 +213,25 @@ pub struct Options {
     /// piece ([`crate::islands`]): the two flanges of a sheet metal corner, the two jaws of a
     /// slit clamp, the two sides of a gap narrower than a cell. Two neighbouring cells that
     /// hold the two sides of a gap between them, with no material through the face they share,
-    /// are told apart as well. Off, a cell is one polynomial
-    /// whatever it holds, and such a gap is solved as if it were welded shut wherever a cell
-    /// reaches across it: on the fork of `tests/gap.rs` the prong that is not pulled takes
-    /// more than 8 % of the load, and the sheet metal tray of `tests/tray.rs`, hung by one
-    /// wall, sags less than a tenth of what it does with the pieces told apart, and less than
-    /// a twentieth of what it does with the cells divided where the gaps end as well
-    /// ([`Options::gaps`]).
+    /// are told apart as well. Off, a cell is one polynomial whatever it holds, and such a gap
+    /// is solved as if it were welded shut wherever a cell reaches across it.
     ///
     /// The sheets of surface in every cut cell and the faces between cells are looked at
     /// either way. Where no cell holds several pieces and material goes on through every face
     /// that two cells that hold material share, the unknowns and their numbering are those of
-    /// the option off; on the quarter tube of `tests/gap.rs`, which asserts it, so are the bits
-    /// of the result (a cell that holds several sheets of surface around one piece of material
-    /// adds its integrals up sheet by sheet, `exact.rs`). A cell that cuts through a hole can
-    /// hold the material on its two sides as two pieces; that is told apart too, and adds
-    /// unknowns there. A
-    /// piece of material that is connected to nothing else leaves the system singular; the step
-    /// is then solved with the pieces joined, and [`Stats::joined`] says so.
+    /// the option off (a cell that holds several sheets of surface around one piece of
+    /// material adds its integrals up sheet by sheet, `exact.rs`). A cell that cuts through a
+    /// hole can hold the material on its two sides as two pieces; that is told apart too, and
+    /// adds unknowns there. A piece of material that is connected to nothing else leaves the
+    /// system singular; the step is then solved with the pieces joined, and [`Stats::joined`]
+    /// says so.
+    ///
+    /// A support or a load acts on the piece of material its face bounds. That is not always
+    /// told: a piece of surface with material behind it that is too thin to be told from none
+    /// bounds no material the cell has. It is put with the cell's largest piece, or with its
+    /// only one, and [`Stats::unplaced_pieces`] counts those pieces. Where such a piece of
+    /// surface is supported or loaded, the step is refused as one past a limit; a round of
+    /// [`Options::adapt`] that runs into it is left out ([`Stats::left_out`]).
     pub separate: bool,
     /// The levels of refinement at the root of a gap, 0..=[`MAX_REFINE`]; 0 for none.
     ///
@@ -237,11 +240,21 @@ pub struct Options {
     /// as the cell reaches along it: nothing tells them apart there ([`Options::separate`]
     /// does where a cell holds the two sides and not the root). So the cells whose functions hold
     /// the two sides of a gap together are divided while they are more than [`Options::GAP`]
-    /// widths of the gap across, up to this many levels: the stretch along which the sides are
-    /// joined shrinks to that, and nothing else is divided for it. The cells this may add are bounded
-    /// (as many again as hold material, 2048 at least), and when the system is too large with
-    /// them the step is solved with a level less, down to none; [`Stats::holding`] counts the
-    /// cells that are left holding the sides of a gap together.
+    /// widths of the gap across, down to this many levels below the finest cells the other
+    /// options ask for (level `refine + adapt + gaps`, [`MAX_REFINE`] at most): the stretch
+    /// along which the sides are joined shrinks to that, and nothing else is divided for it.
+    /// A round divides those cells one level, and there are as many rounds as this number and
+    /// the deepest level the part has before them, so a root can stop short of that level.
+    /// Nothing is divided for it without [`Options::separate`], or when the pieces had to be
+    /// joined ([`Stats::joined`]). The cells this may add are bounded, and [`Stats::gap_cells`]
+    /// counts the ones it did add. When the step reaches a limit after such cells were added,
+    /// it is solved again with a level less, down to none, and [`Stats::dropped_gap_levels`]
+    /// counts the levels given up. A limit reached before any was added is the step's own and
+    /// is returned as it is (the unknowns of the cells without them are counted first); so is
+    /// the refusal of a support or a load on a piece of surface that nothing places
+    /// ([`Options::separate`]) in a cell that was there without them. [`Stats::holding`]
+    /// counts the cells that are left holding the sides of a gap together over more than twice
+    /// those widths.
     pub gaps: usize,
     /// Rounds of refinement that follow the solution, 0..=[`MAX_REFINE`]; 0 for none.
     ///
@@ -250,21 +263,26 @@ pub struct Options {
     /// the load. A round of this divides the cells the *solution* is least resolved in, and
     /// solves again. How well a cell resolves the solution is read from the solution itself:
     /// the strain energy of the part of it that only the functions of the highest degree carry
-    /// in that cell, those the degree below lacks in the same basis (the hierarchic indicator of the p-version: B. Szabó, I. Babuška, *Finite
-    /// Element Analysis*, Wiley 1991; a field the lower degrees represent has none), or the
-    /// cell's whole strain energy where that is less: both bound what the lower degrees leave
-    /// of the solution in the cell, by dropping the highest functions or all of them. The
-    /// second, which is added here to the indicator of the book, keeps a cell that holds a
-    /// sliver of material, where the highest functions and the
-    /// lower ones carry large parts that cancel, from taking a round's share alone and ending
-    /// the rounds as settled when dividing it changes nothing. At degree 1 there is no degree
-    /// below the highest, and the indicator is the cell's whole strain energy. The indicator
-    /// chooses cells to divide; the degree stays the same in all of them. The cells that carry
-    /// [`Options::share`] of the sum, largest first, are divided (W. Dörfler, *A convergent
-    /// adaptive algorithm for Poisson's equation*, SIAM J. Numer. Anal. 33(3):1106–1124, 1996),
-    /// each round at most one level deeper than the last, so a stress that is singular (a sharp
-    /// re-entrant edge, the end of a support) takes a round's share and no more. A cell of
-    /// level [`MAX_REFINE`] is not divided again and takes no part in the sum. A round whose
+    /// in that cell, those the degree below lacks in the same basis (the hierarchic indicator
+    /// of the p-version: B. Szabó, I. Babuška, *Finite Element Analysis*, Wiley 1991; a field
+    /// the lower degrees represent has none), or the cell's whole strain energy where that is
+    /// less: both bound what the lower degrees leave of the solution in the cell, by dropping
+    /// the highest functions or all of them. The second, which is added here to the indicator
+    /// of the book, keeps a cell that holds a sliver of material, where the highest functions
+    /// and the lower ones carry large parts that cancel, from taking a round's share alone and
+    /// ending the rounds as settled when dividing it changes nothing. At degree 1 there is no
+    /// degree below the highest, and the indicator is the cell's whole strain energy. The
+    /// indicator chooses cells to divide; the degree stays the same in all of them. The cells
+    /// that carry [`Options::share`] of the sum, largest first, are divided (W. Dörfler, *A
+    /// convergent adaptive algorithm for Poisson's equation*, SIAM J. Numer. Anal.
+    /// 33(3):1106–1124, 1996). A round divides leaves of the solution before it once, so the
+    /// cells it makes for the solution are at most one level deeper than that solution's
+    /// deepest, and a stress that is singular (a sharp re-entrant edge, the end of a support)
+    /// takes a round's share and no more. The cells at the ends of gaps are another matter:
+    /// every solve of a round divides those again as far as [`Options::gaps`] says, which is
+    /// to the finest level the options allow (`refine + adapt + gaps`, [`MAX_REFINE`] at most)
+    /// from the first round on. A cell of that finest level is not divided again and takes no
+    /// part in the sum. A round whose
     /// system would be too large, or could not be solved, is left out, and the solution before
     /// it is the result ([`Stats::left_out`]). The rounds also end when no cell is left to
     /// divide, and when one has settled ([`Options::settle`]). [`Stats::rounds`] counts the
@@ -387,6 +405,14 @@ impl Options {
         })
     }
 
+    /// The finest level a cell can have: the levels at curved faces, one for each round that
+    /// follows the solution, and the levels where gaps end when pieces are told apart,
+    /// [`MAX_REFINE`] at most. The surface is moved onto the planes of that level, and no cell is
+    /// divided past it.
+    fn finest(&self) -> usize {
+        (self.refine + self.adapt + if self.separate { self.gaps } else { 0 }).min(MAX_REFINE)
+    }
+
     fn check(&self) -> Result<()> {
         if !(self.share > 0.0 && self.share < 1.0) {
             return Err(Error::Invalid(format!("a share of {} of the indicator is not in (0, 1)", self.share)));
@@ -394,8 +420,10 @@ impl Options {
         if self.turn.is_some_and(|turn| !(turn > 0.0 && turn.is_finite())) {
             return Err(Error::Invalid(format!("a turning of {:?} radians a cell is no limit", self.turn)));
         }
-        if self.refine > MAX_REFINE || self.gaps > MAX_REFINE || self.adapt > MAX_REFINE {
-            return Err(Error::Invalid(format!("{} levels of refinement are above {MAX_REFINE}", self.refine.max(self.gaps).max(self.adapt))));
+        for (name, levels) in [("refine", self.refine), ("gaps", self.gaps), ("adapt", self.adapt)] {
+            if levels > MAX_REFINE {
+                return Err(Error::Invalid(format!("`{name}` of {levels} is above {MAX_REFINE}, the most levels of refinement")));
+            }
         }
         if !(self.settle >= 0.0 && self.settle.is_finite()) {
             return Err(Error::Invalid(format!("the change that ends the rounds of refinement, {}, is not a number from 0 on", self.settle)));
@@ -490,6 +518,32 @@ pub struct Stats {
     /// that the count is of the cells one more level would not have resolved either: a cell
     /// between one and two times those widths across is not counted.
     pub holding: usize,
+    /// The cells [`Options::gaps`] added where gaps end: seven for every cell it divided,
+    /// whether or not they hold material. 0 when the pieces are not told apart.
+    pub gap_cells: usize,
+    /// The levels of [`Options::gaps`] the step was solved without: with each of them a limit
+    /// was reached after cells had been added where gaps end, and the step was solved again
+    /// with a level less. 0 when the pieces are not told apart or were joined
+    /// ([`Stats::joined`]), where no such level is used.
+    pub dropped_gap_levels: usize,
+    /// The cells in which the search for the widths of gaps used up the work it may do in one
+    /// cell. A gap of such a cell is taken to be as wide as was found by then, or is not
+    /// measured: it can be missing from [`Stats::holding`], and [`Options::gaps`] may not
+    /// have divided a cell for it. 0 when the pieces are not told apart.
+    pub unmeasured_cells: usize,
+    /// The pieces of surface that were put with the largest piece of material of their cell,
+    /// or with its only one, because the cell could not tell that they bound it
+    /// ([`Options::separate`]): the material behind such a piece is too thin there to be told
+    /// from none. Above 0 the result has a guess in it: material that goes on through a face
+    /// next to such a piece is taken to go on into the largest piece, which can join the two
+    /// sides of a gap there, and a point is located the same way. No support or load is on one
+    /// (the step would have been refused). 0 when the pieces are not told apart.
+    pub unplaced_pieces: usize,
+    /// The cut cells across which the surface still turns more than [`Options::turn`] allows
+    /// after the levels of [`Options::refine`]: the refinement stopped there for want of a
+    /// level, not because the surface was resolved. 0 without that refinement. They are
+    /// counted among the cells as they are solved, after any are divided where gaps end.
+    pub turning_cells: usize,
     /// Whether the pieces were joined after all: told apart, the system was singular (a piece
     /// that nothing holds), and the step was solved as with [`Options::separate`] off.
     pub joined: bool,
@@ -518,6 +572,19 @@ pub struct Change {
     pub points: usize,
 }
 
+/// A leaf that holds a point, as [`Solution::locate`] finds it: its node, the element of its
+/// first piece of material, the point's natural coordinates in it, its lowest corner and its
+/// size, and whether it is wholly inside the part.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    node: usize,
+    first: usize,
+    xi: [f64; 3],
+    lo: [f64; 3],
+    size: f64,
+    whole: bool,
+}
+
 /// A solved step.
 #[derive(Debug, Clone)]
 pub struct Solution {
@@ -526,6 +593,9 @@ pub struct Solution {
     lame: Lame,
     tree: Tree,
     space: Space,
+    /// The part as the solve read it: what tells which of the cells on a plane a point of
+    /// that plane is read in ([`Solution::locate`]).
+    solid: Arc<Solid>,
     /// The cells that hold several islands, by node: the pieces of surface each owns and the
     /// island of each piece ([`islands::island_at`]).
     split: BTreeMap<u32, (Vec<Piece>, Vec<u16>)>,
@@ -546,24 +616,36 @@ pub struct Solution {
 }
 
 impl Solution {
-    /// The cells to divide next ([`Options::adapt`]): the leaves whose elements carry the share
-    /// `share` of the indicator's sum, largest first, each by its level and its place, with
-    /// the cells above it (a cell is divided only when the cells above it are).
-    fn least_resolved(&self, share: f64) -> BTreeSet<(u8, [u32; 3])> {
-        let mut order: Vec<usize> = (0..self.surplus.len()).collect();
-        // Largest first, the lower element first among equals.
-        order.sort_by(|a, b| self.surplus[*b].total_cmp(&self.surplus[*a]).then(a.cmp(b)));
+    /// The cells to divide next ([`Options::adapt`]): the leaves that carry the share `share` of
+    /// the indicator's sum, largest first, each by its level and its place, with the cells
+    /// above it (a cell is divided only when the cells above it are). A leaf is divided whole,
+    /// so its indicator is the sum over the pieces of material it holds. No cell of the level
+    /// `finest` is among them ([`Options::finest`]).
+    fn least_resolved(&self, share: f64, finest: usize) -> BTreeSet<(u8, [u32; 3])> {
+        // The leaves in the order of their elements, which follow one another for the pieces
+        // of one leaf ([`Space::element`]), each with its indicator.
+        let mut leaves: Vec<(usize, u32, f64)> = Vec::new();
+        for (element, surplus) in self.surplus.iter().enumerate() {
+            let Some(&node) = self.space.elements.get(element) else { continue };
+            let surplus = if surplus.is_finite() { *surplus } else { 0.0 };
+            match leaves.last_mut() {
+                Some((_, last, sum)) if *last == node => *sum += surplus,
+                _ => leaves.push((leaves.len(), node, surplus)),
+            }
+        }
         // A cell that cannot be divided again takes no part: the share is of what the others
         // carry.
-        let cell_of = |element: usize| {
-            self.space.elements.get(element).and_then(|node| self.tree.nodes.get(*node as usize)).filter(|cell| usize::from(cell.level) < MAX_REFINE)
-        };
-        let total: f64 = self.surplus.iter().enumerate().filter(|(element, s)| s.is_finite() && cell_of(*element).is_some()).map(|(_, s)| *s).sum();
+        let cell_of = |node: u32| self.tree.nodes.get(node as usize).filter(|cell| usize::from(cell.level) < finest);
+        let total: f64 = leaves.iter().filter(|(_, node, _)| cell_of(*node).is_some()).map(|(_, _, surplus)| *surplus).sum();
+        // Largest first, the lower leaf first among equals.
+        leaves.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
         let mut marked = BTreeSet::new();
         let mut sum = 0.0;
-        for element in order {
-            let Some(surplus) = self.surplus.get(element).copied().filter(|s| s.is_finite() && *s > 0.0) else { continue };
-            let Some(cell) = cell_of(element) else { continue };
+        for (_, node, surplus) in leaves {
+            if !(surplus > 0.0) {
+                continue;
+            }
+            let Some(cell) = cell_of(node) else { continue };
             if !(sum < share * total) {
                 break;
             }
@@ -575,23 +657,21 @@ impl Solution {
         marked
     }
 
-    /// The leaf under `node` that holds the point `x` and holds material: its element, the
-    /// point's natural coordinates in it and its size. A point within [`NEAR`] of a child's
-    /// size of the plane between two children may be in either: the plane is the one the
-    /// children have ([`Grid::fine_plane`]), as [`Grid::holding`] reads the grid's own.
-    fn descend(&self, node: usize, x: [f64; 3]) -> Option<(usize, [f64; 3], f64)> {
-        let cell = self.tree.nodes.get(node)?;
+    /// Gives `found` the leaves under `node` that hold the point `x` and hold material, one
+    /// after another until it says to stop (which is then returned). A point within [`NEAR`]
+    /// of a child's size of the plane between two children is in both: the plane is the one
+    /// the children have ([`Grid::fine_plane`]), as [`Grid::holding`] reads the grid's own.
+    fn descend(&self, node: usize, x: [f64; 3], found: &mut dyn FnMut(Place) -> bool) -> bool {
+        let Some(cell) = self.tree.nodes.get(node) else { return false };
         let (level, at) = (usize::from(cell.level), cell.position());
         if cell.is_leaf() {
-            let first = self.space.element_of.get(node).copied().filter(|element| *element != NONE && cell.material())? as usize;
-            // In a cell of several islands, the one the point is in.
-            let island = u32::try_from(node)
-                .ok()
-                .and_then(|node| self.split.get(&node))
-                .map_or(0, |(pieces, of_piece)| islands::island_at(pieces, of_piece, x));
+            let Some(first) = self.space.element_of.get(node).copied().filter(|element| *element != NONE && cell.material()) else {
+                return false;
+            };
             // From the cell's own corner, as its surface pieces and its quadrature are.
             let (lo, size) = (self.grid.fine_lo(level, at), self.grid.step(level));
-            return Some((first + island, [0, 1, 2].map(|a| 2.0 * (x[a] - lo[a]) / size - 1.0), size));
+            let xi = [0, 1, 2].map(|a| 2.0 * (x[a] - lo[a]) / size - 1.0);
+            return found(Place { node, first: first as usize, xi, lo, size, whole: cell.kind == Kind::Inside });
         }
         let near = NEAR * self.grid.step(level + 1);
         let mut halves = [[None; 2]; 3];
@@ -604,32 +684,81 @@ impl Solution {
         for k in halves[2].into_iter().flatten() {
             for j in halves[1].into_iter().flatten() {
                 for i in halves[0].into_iter().flatten() {
-                    if let Some(found) = self.descend(cell.children as usize + i + 2 * j + 4 * k, x) {
-                        return Some(found);
+                    if self.descend(cell.children as usize + i + 2 * j + 4 * k, x, found) {
+                        return true;
                     }
                 }
             }
         }
-        None
+        false
+    }
+
+    /// Whether the material of the leaf at `place` reaches the point `x`, which the leaf holds
+    /// or which is as close to a face of it as [`Solution::descend`] takes for on it. A leaf
+    /// wholly inside the part does. Of another, it is whether the part holds one of nine
+    /// points of the leaf: the nearest to `x` among those [`NEAR`] of the leaf's size inside
+    /// its faces, which tells the two sides of a plane apart, or one of the eight a further
+    /// such step from that one along all three axes, each way, and no closer to the faces.
+    /// The eight are for a point of the part's surface: the inside test puts a point of a face
+    /// on the side it chooses, and at an edge or a corner of the part the material lies to one
+    /// side along more than one axis. Every inside test is exact; the steps are what is
+    /// chosen, and material thinner than a step is not found by them.
+    fn reaches(&self, place: &Place, x: [f64; 3]) -> bool {
+        if place.whole {
+            return true;
+        }
+        let inset = NEAR * place.size;
+        let within = |x: [f64; 3]| [0, 1, 2].map(|a| x[a].max(place.lo[a] + inset).min(place.lo[a] + place.size - inset));
+        let inside = |x: [f64; 3]| self.solid.contains(x).unwrap_or(false);
+        let nearest = within(x);
+        inside(nearest) || (0..8).any(|corner| inside(within([0, 1, 2].map(|a| nearest[a] + if (corner >> a) & 1 == 1 { inset } else { -inset }))))
     }
 
     /// The element that holds `x`, its natural coordinates there and the size of its cell.
+    ///
+    /// A point within [`NEAR`] of the plane between two cells is held by both, and several
+    /// cells hold a point on an edge or at a corner of theirs. It is read in the first of
+    /// them whose material reaches it ([`Solution::reaches`]): a face of the part that lies in
+    /// such a plane belongs to the cell its material is in, and the cell on its other side,
+    /// which may hold other material, would continue a polynomial there that was fitted to
+    /// that. Where the material of none reaches the point, the first cell that holds it is
+    /// taken, and its polynomial continued. In a cell of several islands the element is that
+    /// of the island the point is in ([`islands::island_at`]).
     fn locate(&self, x: [f64; 3]) -> Option<(usize, [f64; 3], f64)> {
         let candidates = [0, 1, 2].map(|a| self.grid.holding(a, x[a], NEAR));
-        for k in candidates[2].into_iter().flatten() {
+        // The leaf to read the point in, and whether the first was asked for its material:
+        // one leaf holds most points, and is taken as it is with no test.
+        let (mut taken, mut asked): (Option<Place>, bool) = (None, false);
+        let mut found = |place: Place| {
+            let Some(first) = taken else {
+                taken = Some(place);
+                return false;
+            };
+            if !std::mem::replace(&mut asked, true) && self.reaches(&first, x) {
+                return true;
+            }
+            let reaches = self.reaches(&place, x);
+            if reaches {
+                taken = Some(place);
+            }
+            reaches
+        };
+        'cells: for k in candidates[2].into_iter().flatten() {
             for j in candidates[1].into_iter().flatten() {
                 for i in candidates[0].into_iter().flatten() {
                     let Some(&root) = self.tree.root.get(self.grid.index([i, j, k])) else { continue };
-                    if root == NONE {
-                        continue;
-                    }
-                    if let Some(found) = self.descend(root as usize, x) {
-                        return Some(found);
+                    if root != NONE && self.descend(root as usize, x, &mut found) {
+                        break 'cells;
                     }
                 }
             }
         }
-        None
+        let place = taken?;
+        let island = u32::try_from(place.node)
+            .ok()
+            .and_then(|node| self.split.get(&node))
+            .map_or(0, |(pieces, of_piece)| islands::island_at(pieces, of_piece, x));
+        Some((place.first + island, place.xi, place.size))
     }
 
     /// The displacement and its gradient ∂uᵢ/∂xⱼ at `x`, from the polynomial of the cell that
@@ -660,7 +789,9 @@ impl Solution {
 
     /// The displacement at a point of the part; `None` outside the cells that hold material
     /// (with refinement, the cells that are not divided). In the part of a cut cell outside the
-    /// material it is the cell's polynomial continued.
+    /// material it is the cell's polynomial continued. A point on the plane between two cells
+    /// is read in the first of them whose material reaches it, and in the first that holds it
+    /// where the material of neither does.
     pub fn displacement(&self, x: [f64; 3]) -> Option<[f64; 3]> {
         self.field(x).map(|(u, _)| u)
     }
@@ -905,7 +1036,7 @@ fn solve_rounds(
     // (with the levels where gaps end that fitted, with the pieces joined if they had to be).
     for round in 0..options.adapt.min(MAX_REFINE) {
         let before = next.asked.len();
-        next.asked.extend(solution.least_resolved(options.share));
+        next.asked.extend(solution.least_resolved(options.share, used.finest()));
         if next.asked.len() == before {
             break;
         }
@@ -914,6 +1045,7 @@ fn solve_rounds(
             Ok(mut finer) => {
                 finer.stats.rounds = round + 1;
                 finer.stats.joined = solution.stats.joined;
+                finer.stats.dropped_gap_levels = solution.stats.dropped_gap_levels;
                 finer.stats.settled =
                     if finer.strain_energy != 0.0 { (finer.strain_energy - solution.strain_energy) / finer.strain_energy } else { 0.0 };
                 let settled = finer.stats.settled.abs().sqrt() <= options.settle;
@@ -975,6 +1107,10 @@ struct Round {
     /// moved onto the planes of, and whether the pieces of material were told apart
     /// ([`Options::separate`]). A solve that differs in either integrates its cells itself.
     cuts: RefCell<((usize, bool), BTreeMap<(u8, [u32; 3]), Arc<CutLeaf>>)>,
+    /// Whether the last solve, when it stopped at a limit, had by then added cells where gaps
+    /// end ([`Options::gaps`]), and did not stop for a cell that was there without them: what
+    /// [`solve_marked`] solves again with a level less for.
+    at_gaps: Cell<bool>,
     /// Whether the cut cells are integrated again whatever the solve before left
     /// ([`solve_rounds`]).
     again: bool,
@@ -1025,14 +1161,19 @@ fn solve_marked(
 ) -> Result<(Solution, Options)> {
     let attempt = |options: &Options| solve_raising(surface, material, supports, loads, options, limits, marker, round);
     // The cells divided where gaps end may make the system too large ([`Options::gaps`]): then
-    // with a level less of them, down to none.
+    // with a level less of them, down to none. A limit reached without such a cell is not
+    // theirs, and fewer levels would not lift it.
     let mut fewer = *options;
     let first = loop {
         match attempt(&fewer) {
-            Err(Error::Limit(_)) if fewer.separate && fewer.gaps > 0 => fewer.gaps -= 1,
+            Err(Error::Limit(_)) if fewer.separate && fewer.gaps > 0 && round.at_gaps.get() => fewer.gaps -= 1,
             result => break result,
         }
     };
+    let first = first.map(|mut solution| {
+        solution.stats.dropped_gap_levels = options.gaps - fewer.gaps;
+        solution
+    });
     match first {
         // Told apart, a piece of material may be held by nothing ([`Options::separate`]): the
         // step with the pieces joined, when that one can be solved.
@@ -1062,7 +1203,8 @@ const FICTITIOUS_STEP: f64 = 100.0;
 /// them. `touching` and
 /// `pieces` hold the surface in every cell of the tree ([`grid::Sorted`]) and get those of the
 /// new cells, which are sorted by the exact decisions the cells of the grid are sorted by
-/// ([`grid::sort_into_box`]).
+/// ([`grid::sort_into_box`]). `curvature` is that of the surface at its triangles
+/// ([`grid::curvatures`]), read where the levels divide by it.
 #[allow(clippy::too_many_arguments)]
 fn divide_cells(
     grid: &Grid,
@@ -1073,10 +1215,10 @@ fn divide_cells(
     pieces: &mut Vec<Vec<Piece>>,
     levels: usize,
     turn: f64,
+    curvature: &[f64],
     marker: Option<Marker>,
     asked: &BTreeSet<(u8, [u32; 3])>,
 ) -> Result<()> {
-    let curvature = if marker.is_none() { grid::curvatures(surface) } else { Vec::new() };
     let base = tree.nodes.len();
     // The cells of the level being looked at: the ones the level before made.
     let mut first = 0;
@@ -1090,12 +1232,7 @@ fn divide_cells(
                 let Some(cell) = leaf(node) else { return false };
                 match marker {
                     Some(marker) => marker(level, grid.fine_lo(level, cell.position()), size),
-                    None => {
-                        let curved = |piece: &Piece| curvature.get(piece.triangle as usize).copied().unwrap_or(0.0);
-                        level < levels
-                            && cell.kind == Kind::Cut
-                            && size * pieces.get(node).map_or(0.0, |owned| owned.iter().map(curved).fold(0.0, f64::max)) > turn * (1.0 + AT_LIMIT)
-                    }
+                    None => level < levels && cell.kind == Kind::Cut && turns(curvature, turn, size, pieces.get(node)),
                 }
             })
             .collect();
@@ -1132,6 +1269,13 @@ fn divide_cells(
         first = end;
     }
     Ok(())
+}
+
+/// Whether the surface turns across a cell of `size` that owns the pieces `owned` by more than
+/// `turn`, by the curvature at its triangles ([`grid::curvatures`]).
+fn turns(curvature: &[f64], turn: f64, size: f64, owned: Option<&Vec<Piece>>) -> bool {
+    let curved = |piece: &Piece| curvature.get(piece.triangle as usize).copied().unwrap_or(0.0);
+    size * owned.map_or(0.0, |owned| owned.iter().map(curved).fold(0.0, f64::max)) > turn * (1.0 + AT_LIMIT)
 }
 
 /// Divide the leaves `divided` of `tree` into eight each, sorting the surface each holds
@@ -1211,6 +1355,8 @@ fn solve_at(
     round: &Round,
 ) -> Result<Solution> {
     let asked = &round.asked;
+    let at_gaps = &round.at_gaps;
+    at_gaps.set(false);
     let lame = *lame;
     let p = options.degree;
     let trunk = options.basis == Basis::Trunk;
@@ -1236,7 +1382,13 @@ fn solve_at(
     // The finest cells there can be: divided for the surface's curvature, then by the rounds
     // that follow the solution (each a level at most), then where gaps end. The same in every
     // round, so a cell is the same cell in each.
-    let finest = (options.refine + options.adapt + if options.separate { options.gaps } else { 0 }).min(MAX_REFINE);
+    let finest = options.finest();
+    if !grid.resolves(finest) {
+        return Err(Error::Invalid(format!(
+            "cells of {}, the finest the levels of refinement ask for, are below the resolution of the coordinates (use fewer levels or a larger cell size)",
+            grid.step(finest)
+        )));
+    }
     for t in surface.triangles() {
         // On the planes of the finest cells the options allow, where a vertex is within
         // [`grid::SNAP`] of the size of those cells from one: a face of the part that lies on
@@ -1291,7 +1443,7 @@ fn solve_at(
     // eight cells at most and a pair of modes too, so `active` cells have at least active · m / 8
     // modes of three unknowns, and their stiffness at least 9 · active · m² / 8 entries. Dividing
     // cells adds functions and takes none away (the spaces are nested), so the bounds hold for
-    // the refined cells as well.
+    // the refined cells as well; what the division adds is counted below, once it is made.
     let active = kinds.iter().filter(|kind| **kind != Kind::Outside).count();
     let too_many = |unknowns: usize| Error::Limit(format!("{unknowns} unknowns; the limit is {} ({})", limits.max_dofs, smaller(options.refine)));
     let too_large = |entries: usize| {
@@ -1317,8 +1469,42 @@ fn solve_at(
     }
     drop(sorted);
     drop(kinds);
-    if options.refine > 0 || !asked.is_empty() {
-        divide_cells(&grid, &mut tree, &on_grid, &solid, &mut touching, &mut pieces, options.refine, options.turn_limit(), marker, asked)?;
+    // The curvature of the surface at its triangles, where cells are divided by it.
+    let curvature = if marker.is_none() && options.refine > 0 { grid::curvatures(&on_grid) } else { Vec::new() };
+    let divides = options.refine > 0 || !asked.is_empty();
+    if divides {
+        divide_cells(
+            &grid,
+            &mut tree,
+            &on_grid,
+            &solid,
+            &mut touching,
+            &mut pieces,
+            options.refine,
+            options.turn_limit(),
+            &curvature,
+            marker,
+            asked,
+        )?;
+    }
+    // The limit again, before any of the cells the division made is integrated: their
+    // functions are counted, as far as the limit. Telling pieces of material apart adds
+    // unknowns to these and takes none away ([`Space::count`]). Counted as well before cells
+    // are added where gaps end, so that a step that is too large without those is refused
+    // as it is and not solved again with fewer of them ([`solve_marked`]).
+    // (Every function is a mode of a cell of some level: where the cells times the modes of
+    // one are within the limit, there is nothing to count.)
+    let most = limits.max_dofs / 3;
+    if (divides || (options.separate && options.gaps > 0)) && tree.nodes.len().saturating_mul(m) > most {
+        let functions = Space::count(&tree, &shapes.modes, most);
+        if functions > most {
+            return Err(Error::Limit(format!(
+                "{} unknowns or more; the limit is {} ({})",
+                functions.saturating_mul(3),
+                limits.max_dofs,
+                smaller(options.refine)
+            )));
+        }
     }
 
     // The cut cells: their quadrature, and the separate pieces of material each holds. Where
@@ -1339,7 +1525,9 @@ fn solve_at(
     // What the ends of gaps may cost: as many cells again as hold material, or [`GAP_CELLS`]
     // where that is more.
     let allowed = tree.nodes.iter().filter(|cell| cell.is_leaf() && cell.material()).count().max(GAP_CELLS);
-    let (mut added, mut holding) = (0usize, 0usize);
+    let (mut added, mut holding, mut unmeasured) = (0usize, 0usize, 0usize);
+    // The cells from here on are the ones the ends of gaps add.
+    let without_gaps = tree.nodes.len();
     // A round divides the cells that hold a gap's sides together, the largest first, so cells
     // that are already small beside larger ones take a round more for every level between
     // them: as many rounds as the levels asked for and the levels there are.
@@ -1390,29 +1578,35 @@ fn solve_at(
             Some(Held {
                 lo: grid.fine_lo(level, cell.position()),
                 hi: grid.fine_hi(level, cell.position()),
+                touching: touching.get(node).map(Vec::as_slice).unwrap_or_default(),
                 pieces: pieces.get(node).map(Vec::as_slice).unwrap_or_default(),
                 of_piece: cuts.get(node).and_then(|slot| slot.as_deref()).map(|leaf| leaf.of_piece.as_slice()).unwrap_or_default(),
             })
         };
-        links = islands::links(&tree, &solid, &on_grid, &held)?;
+        links = islands::links(&tree, &solid, &on_grid, &held, islands::MOST_FACE_LOOKS)?;
         // A gap wider than half a cell of the grid is none that a cell is divided for: the
         // largest cell is more than [`Options::GAP`] widths across only of a narrower one.
         const _: () = assert!(Options::GAP >= 2.0);
-        let sides = islands::sides(&tree, &links, &held, 0.5 * grid.spacing);
+        let (sides, stopped) = islands::sides(&tree, &links, &held, 0.5 * grid.spacing, islands::MOST_LOOKS);
+        unmeasured = stopped;
         let islands_of = |node: u32| cuts.get(node as usize).and_then(|slot| slot.as_deref()).map_or(1, CutLeaf::islands);
-        let divided = crate::space::holding(&tree, &islands_of, &links, &sides, Options::GAP, &|level| grid.step(level));
-        if divided.is_empty() {
-            break;
-        }
+        // The cells that hold a gap's sides together over more than `gap` widths of it, of the
+        // levels below `below`.
+        let holders = |gap: f64, below: usize| crate::space::holding(&tree, &islands_of, &links, &sides, gap, &|level| grid.step(level), below);
+        // No cell is divided past the level whose planes the surface was moved onto.
+        // The last round divides nothing.
+        let divided = if round == rounds { Vec::new() } else { holders(Options::GAP, finest) };
         // Each divided cell is seven cells more at most. Past the levels allowed, or past what
         // the ends of gaps may cost, the cells that are left hold their gaps' sides together:
-        // the ones that do so over more than twice the widths asked for are counted.
+        // the ones that do so over more than twice the widths asked for are counted, of every
+        // level.
         let more = 7 * divided.len();
-        if round == rounds || added + more > allowed || tree.nodes.len() + 8 * divided.len() > 2 * MAX_CELLS {
-            holding = crate::space::holding(&tree, &islands_of, &links, &sides, 2.0 * Options::GAP, &|level| grid.step(level)).len();
+        if divided.is_empty() || added + more > allowed || tree.nodes.len() + 8 * divided.len() > 2 * MAX_CELLS {
+            holding = holders(2.0 * Options::GAP, usize::MAX).len();
             break;
         }
         added += more;
+        at_gaps.set(true);
         divide_nodes(&grid, &mut tree, &on_grid, &solid, &mut touching, &mut pieces, &divided)?;
         for node in divided {
             if let Some(slot) = cuts.get_mut(node) {
@@ -1422,6 +1616,31 @@ fn solve_at(
     }
     cuts.resize(tree.nodes.len(), None);
     drop(before);
+    // A support or a load acts on the island its piece of surface bounds. Where the piece has
+    // none of its own ([`CutLeaf::unplaced`]) it would act on material it may not touch, so
+    // the step is refused; a free piece of surface adds nothing to the matrices and the loads,
+    // whichever island it is put with, and is counted ([`Stats::unplaced_pieces`]). So in a
+    // cell of one island: the piece bounds none of its material. The cells are what cannot
+    // tell, so it is a limit: a round that runs into it is left out, and a level less at the
+    // gaps is tried when the cell is one the ends of gaps added.
+    let mut unplaced_pieces = 0usize;
+    for (node, leaf) in cuts.iter().enumerate() {
+        let Some(leaf) = leaf.as_deref().filter(|leaf| !leaf.unplaced.is_empty()) else { continue };
+        unplaced_pieces += leaf.unplaced.len();
+        let owned = pieces.get(node).map(Vec::as_slice).unwrap_or_default();
+        if let Some(face) = leaf.unplaced.iter().filter_map(|index| owned.get(*index as usize)).find_map(|piece| on_surface.carrying(piece)) {
+            at_gaps.set(node >= without_gaps);
+            return Err(Error::Limit(format!(
+                "face {face} is supported or loaded on a piece of surface that bounds no material its cell can tell \
+                 (use another cell size, or move the grid with the offset)"
+            )));
+        }
+    }
+    // The cut cells the levels at curved faces ran out on, among the cells as they are solved.
+    let still_turns = |(node, cell): &(usize, &Node)| {
+        cell.is_leaf() && cell.kind == Kind::Cut && turns(&curvature, options.turn_limit(), grid.step(usize::from(cell.level)), pieces.get(*node))
+    };
+    let turning_cells = if curvature.is_empty() { 0 } else { tree.nodes.iter().enumerate().filter(still_turns).count() };
     // For the solve after this one: the next round, or this one again with more fictitious
     // stiffness.
     let kept = (tree.nodes.iter().zip(&cuts)).filter_map(|(cell, leaf)| Some(((cell.level, cell.ijk), Arc::clone(leaf.as_ref()?)))).collect();
@@ -1627,6 +1846,11 @@ fn solve_at(
         split_cells: cuts.iter().flatten().filter(|leaf| leaf.islands() > 1).count(),
         separated: 3 * separated,
         holding,
+        gap_cells: added,
+        dropped_gap_levels: 0,
+        unmeasured_cells: unmeasured,
+        unplaced_pieces,
+        turning_cells,
         joined: false,
         rounds: 0,
         settled: 0.0,
@@ -1765,7 +1989,7 @@ fn solve_at(
         }
     }
     drop(cuts);
-    Ok(Solution { grid, shapes, lame, tree, space, split, fractions, u, stats, surplus, strain_energy, reactions })
+    Ok(Solution { grid, shapes, lame, tree, space, solid: Arc::new(solid), split, fractions, u, stats, surplus, strain_energy, reactions })
 }
 
 #[cfg(test)]
@@ -1782,6 +2006,12 @@ mod tests {
     /// A box from the origin to `size`, the face at the lower end of axis a tagged 2a and the
     /// one at its upper end 2a + 1.
     fn block(size: [f64; 3]) -> BoundarySurface {
+        let (positions, triangles, tags) = block_of(size);
+        BoundarySurface::new(&positions, &triangles, &tags, &SurfaceOptions::default()).unwrap()
+    }
+
+    /// The points, triangles and face tags of [`block`].
+    fn block_of(size: [f64; 3]) -> (Vec<[f64; 3]>, Vec<[u32; 3]>, Vec<u32>) {
         let (mut positions, mut triangles, mut tags) = (Vec::new(), Vec::new(), Vec::new());
         for axis in 0..3 {
             let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -1804,7 +2034,7 @@ mod tests {
                 tags.extend([(2 * axis + side) as u32; 2]);
             }
         }
-        BoundarySurface::new(&positions, &triangles, &tags, &SurfaceOptions::default()).unwrap()
+        (positions, triangles, tags)
     }
 
     const STEEL: Material = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
@@ -1822,12 +2052,7 @@ mod tests {
     /// errors of the displacement (over the elongation) and the stress (over σ₀), and the
     /// solution.
     fn tension(options: &Options, marker: Marker) -> (f64, f64, Solution) {
-        let supports = [
-            Support { face: 0, fixed: [true, false, false], value: [0.0; 3] },
-            Support { face: 2, fixed: [false, true, false], value: [0.0; 3] },
-            Support { face: 4, fixed: [false, false, true], value: [0.0; 3] },
-        ];
-        let loads = [Load::Traction { face: 1, traction: [STRESS, 0.0, 0.0] }];
+        let (supports, loads) = pulled();
         let solution = solve_marked(&block(SIZE), &STEEL, &supports, &loads, options, &Limits::default(), Some(marker), &Round::default()).unwrap().0;
         let elongation = STRESS * SIZE[0] / STEEL.young;
         let (mut displacement, mut stress) = (0.0f64, 0.0f64);
@@ -1994,9 +2219,16 @@ mod tests {
         assert_eq!((solution.cell_size([0.1, 0.2, 0.1]), solution.cell_size([5.0, 0.2, 0.1])), (Some(0.25), None));
     }
 
+    /// The sliding supports on the block's three lower faces and the pull on its upper x face,
+    /// which [`tension`] solves with.
+    fn pulled() -> ([Support; 3], [Load; 1]) {
+        let slide = |face: u32, axis: usize| Support { face, fixed: [0, 1, 2].map(|a| a == axis), value: [0.0; 3] };
+        ([slide(0, 0), slide(2, 1), slide(4, 2)], [Load::Traction { face: 1, traction: [STRESS, 0.0, 0.0] }])
+    }
+
     /// A point on the plane between a divided cell and its neighbour, or between two cells of a
-    /// divided one, is found in a cell that holds material, and levels above the limit are
-    /// refused.
+    /// divided one, is found in a cell that holds material, with the displacement the field has
+    /// there.
     #[test]
     fn points_between_cells_of_different_levels_are_located() {
         let options = Options { degree: 2, refine: 2, offset: [0.31, 0.62, 0.13], ..Options::new(0.25) };
@@ -2005,8 +2237,250 @@ mod tests {
             assert!(solution.displacement(x).is_some(), "{x:?}");
         }
         assert!(solution.displacement([5.0, 0.2, 0.1]).is_none() && solution.displacement([f64::NAN; 3]).is_none());
-        let too_deep = Options { refine: MAX_REFINE + 1, ..options };
-        assert!(matches!(solve(&block(SIZE), &STEEL, &[], &[], &too_deep, &Limits::default()), Err(Error::Invalid(_))));
+        // The middle of a divided cell lies on the three planes between its children, and the
+        // middles of its faces on a plane of its own level as well, which a neighbour that is
+        // not divided shares.
+        let elongation = STRESS * SIZE[0] / STEEL.young;
+        let mut on_planes = 0;
+        for cell in solution.tree.nodes.iter().filter(|cell| !cell.is_leaf()) {
+            let (level, at) = (usize::from(cell.level), cell.position());
+            let (lo, hi) = (solution.grid.fine_lo(level, at), solution.grid.fine_hi(level, at));
+            let middle = [0, 1, 2].map(|a| solution.grid.fine_plane(a, level + 1, 2 * at[a] + 1));
+            let mut points = vec![middle];
+            for a in 0..3 {
+                for end in [lo[a], hi[a]] {
+                    let mut x = middle;
+                    x[a] = end;
+                    points.push(x);
+                }
+            }
+            for x in points.into_iter().filter(|x| (0..3).all(|a| x[a] > 0.0 && x[a] < SIZE[a])) {
+                let u = solution.displacement(x).unwrap_or_else(|| panic!("{x:?} is in no cell"));
+                assert!((u[0] - STRESS * x[0] / STEEL.young).abs() < 5e-3 * elongation, "{x:?}: {u:?}");
+                on_planes += 1;
+            }
+        }
+        assert!(on_planes > 20, "{on_planes} points on planes between cells");
+
+        // A face of the part on the plane between two children of which the upper holds no
+        // material: a point on it is in the lower one.
+        let size = [0.625, 0.5, 0.25];
+        let (supports, loads) = pulled();
+        let whole: Marker = &|level, _, _| level == 0;
+        let options = Options { degree: 2, refine: 1, ..Options::new(0.25) };
+        let solution = solve_marked(&block(size), &STEEL, &supports, &loads, &options, &Limits::default(), Some(whole), &Round::default()).unwrap().0;
+        assert_eq!(solution.stats.levels[..2], [0, 40]);
+        for (y, z) in [(0.1, 0.1), (0.25, 0.125), (0.0, 0.0), (0.5, 0.25)] {
+            let u = solution.displacement([size[0], y, z]).unwrap_or_else(|| panic!("({y}, {z}) on the face is in no cell"));
+            assert!((u[0] - STRESS * size[0] / STEEL.young).abs() < 1e-9 * elongation, "({y}, {z}): {u:?}");
+        }
+    }
+
+    /// Levels above the limit are refused, by the name of the option, and so are levels whose
+    /// cells the coordinates do not resolve: 2²⁹ m from the origin a cell of 2⁻¹⁷ m divided
+    /// four times is four of the numbers there wide, which is the least a cell may be
+    /// (`Grid::over`), less what the block's own size adds to the coordinates.
+    #[test]
+    fn levels_that_cannot_be_are_refused() {
+        let (supports, loads) = pulled();
+        let refused = |surface: &BoundarySurface, options: Options, word: &str| {
+            let result = solve(surface, &STEEL, &supports, &loads, &options, &Limits::default());
+            assert!(matches!(&result, Err(Error::Invalid(message)) if message.contains(word)), "{word}: {:?}", result.map(|solution| solution.stats));
+        };
+        let near = block(SIZE);
+        refused(&near, Options { refine: MAX_REFINE + 1, ..Options::new(0.25) }, "`refine`");
+        refused(&near, Options { gaps: MAX_REFINE + 1, ..Options::new(0.25) }, "`gaps`");
+        refused(&near, Options { adapt: MAX_REFINE + 1, ..Options::new(0.25) }, "`adapt`");
+        let cell = 2f64.powi(-17);
+        let small = block([3.0 * cell, 2.0 * cell, cell]);
+        let far: Vec<[f64; 3]> = small.points().iter().map(|x| x.map(|c| c + 2f64.powi(29))).collect();
+        let far = BoundarySurface::new(&far, small.triangles(), small.tri_face(), &SurfaceOptions::default()).unwrap();
+        refused(&far, Options { refine: 4, gaps: 0, ..Options::new(cell) }, "resolution");
+        refused(&far, Options { refine: 2, adapt: 2, gaps: 0, ..Options::new(cell) }, "resolution");
+        // Three levels are resolved there.
+        let options = Options { refine: 3, gaps: 0, ..Options::new(cell) };
+        assert!(solve(&far, &STEEL, &supports, &loads, &options, &Limits::default()).is_ok());
+    }
+
+    /// A bar through the face between two cells is one piece of material wherever the part
+    /// lies: 10⁸ cells from the origin, what a distance in that face is taken to round by is a
+    /// few of the numbers there are at that coordinate, far less than the bar is wide. Taken
+    /// as a fraction of the coordinate it hid the bar's own edges, and the bar was cut in two.
+    #[test]
+    fn material_through_a_face_far_from_the_origin_is_one_piece() {
+        let (supports, loads) = pulled();
+        let bar = block([2.0, 0.05, 0.05]);
+        let far: Vec<[f64; 3]> = bar.points().iter().map(|x| [x[0] + 1e8, x[1] + 0.2, x[2] + 0.2]).collect();
+        let far = BoundarySurface::new(&far, bar.triangles(), bar.tri_face(), &SurfaceOptions::default()).unwrap();
+        // The grid's planes across y and z pass a fifth of a cell from the bar.
+        let options = Options { degree: 2, offset: [0.0, 0.2, 0.2], ..Options::new(1.0) };
+        let solution = solve(&far, &STEEL, &supports, &loads, &options, &Limits::default()).unwrap();
+        let stats = &solution.stats;
+        assert_eq!(stats.cut_cells, 2, "{stats:?}");
+        assert!(!stats.joined && stats.separated == 0 && stats.split_cells == 0, "{stats:?}");
+        let force = STRESS * 0.05 * 0.05;
+        let reaction = solution.reactions.iter().find(|r| r.face == 0).unwrap().force[0];
+        assert!((reaction + force).abs() < 1e-6 * force, "{reaction} against {force}");
+    }
+
+    /// Boxes, each from a corner with a size, in one surface: the faces of the i-th are tagged
+    /// from 6 i on as [`block`] tags them. Only points that are the same are welded.
+    fn blocks(boxes: &[([f64; 3], [f64; 3])]) -> BoundarySurface {
+        let (mut points, mut triangles, mut tags) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, (lo, size)) in boxes.iter().enumerate() {
+            let (corners, faces, face_tags) = block_of(*size);
+            let first = points.len() as u32;
+            points.extend(corners.iter().map(|x| [x[0] + lo[0], x[1] + lo[1], x[2] + lo[2]]));
+            triangles.extend(faces.iter().map(|t| t.map(|v| v + first)));
+            tags.extend(face_tags.iter().map(|tag| tag + 6 * index as u32));
+        }
+        BoundarySurface::new(&points, &triangles, &tags, &SurfaceOptions { weld_tolerance: 0.0, ..SurfaceOptions::default() }).unwrap()
+    }
+
+    /// A support or a load on a piece of surface that was put with an island on a guess is
+    /// refused: it would act on material the piece may not bound. Two plates in one cell, each
+    /// held at one end and pulled at the other, and on the cell's lowest plane a wafer thinner
+    /// than the grid tells from that plane, whose faces no point behind them places. With the
+    /// wafer left free the plates are solved, each carrying its own load; with a support or a
+    /// load on the wafer's lower face the step is refused. (Its upper face is moved onto the
+    /// same plane and faces the other way, so no cell holds it, which is refused as well.)
+    /// Beside one plate alone the cell has one piece of material, of which the wafer's face
+    /// bounds none: the same refusal.
+    #[test]
+    fn a_support_on_a_face_that_nothing_places_is_refused() {
+        let plates = [([0.3, 0.1, 0.1], [0.1, 0.8, 0.8]), ([0.6, 0.1, 0.1], [0.3, 0.8, 0.8])];
+        let wafer = ([0.0, 0.2, 0.2], [5e-13, 0.6, 0.6]);
+        let held = [Support { face: 2, fixed: [true; 3], value: [0.0; 3] }, Support { face: 8, fixed: [true; 3], value: [0.0; 3] }];
+        let pulled = [Load::Traction { face: 3, traction: [0.0, STRESS, 0.0] }, Load::Traction { face: 9, traction: [0.0, STRESS, 0.0] }];
+        let options = Options { degree: 2, offset: [0.0, 0.1, 0.1], ..Options::new(1.0) };
+        let run =
+            |surface: &BoundarySurface, supports: &[Support], loads: &[Load]| solve(surface, &STEEL, supports, loads, &options, &Limits::default());
+        let with_wafer = blocks(&[plates[0], plates[1], wafer]);
+        let free = run(&with_wafer, &held, &pulled).unwrap();
+        assert_eq!((free.stats.cut_cells, free.stats.split_cells), (1, 1), "{:?}", free.stats);
+        assert!(free.stats.unplaced_pieces > 0, "{:?}", free.stats);
+        for (face, area) in [(2, 0.1 * 0.8), (8, 0.3 * 0.8)] {
+            let reaction = free.reactions.iter().find(|r| r.face == face).unwrap().force[1];
+            assert!((reaction + STRESS * area).abs() < 1e-9 * STRESS * area, "face {face}: {reaction} against {}", STRESS * area);
+        }
+        // The wafer's lower face, in the grid's plane, and its upper face.
+        for (face, reason) in [
+            (12, "limit reached: face 12 is supported or loaded on a piece of surface that bounds no material"),
+            (13, "invalid input: a part of face 13, which carries a support or a load, is held by no cell"),
+        ] {
+            let mut supports = held.to_vec();
+            supports.push(Support { face, fixed: [true; 3], value: [0.0; 3] });
+            let mut loads = pulled.to_vec();
+            loads.push(Load::Pressure { face, pressure: STRESS });
+            for refused in [run(&with_wafer, &supports, &pulled), run(&with_wafer, &held, &loads)] {
+                assert!(matches!(&refused, Err(error) if error.to_string().starts_with(reason)), "{refused:?}");
+            }
+        }
+        // The thick plate alone with the wafer: its faces are tagged from 0, the wafer's from 6.
+        let alone = blocks(&[plates[1], wafer]);
+        let (held, pulled) = ([Support { face: 2, fixed: [true; 3], value: [0.0; 3] }], [Load::Traction { face: 3, traction: [0.0, STRESS, 0.0] }]);
+        let free = run(&alone, &held, &pulled).unwrap();
+        assert_eq!((free.stats.cut_cells, free.stats.split_cells), (1, 0), "{:?}", free.stats);
+        assert!(free.stats.unplaced_pieces > 0, "{:?}", free.stats);
+        let reaction = free.reactions.iter().find(|r| r.face == 2).unwrap().force[1];
+        assert!((reaction + STRESS * 0.3 * 0.8).abs() < 1e-9 * STRESS * 0.3 * 0.8, "{reaction}");
+        let reason = "limit reached: face 6 is supported or loaded on a piece of surface that bounds no material";
+        let mut supports = held.to_vec();
+        supports.push(Support { face: 6, fixed: [true; 3], value: [0.0; 3] });
+        let mut loads = pulled.to_vec();
+        loads.push(Load::Pressure { face: 6, pressure: STRESS });
+        for refused in [run(&alone, &supports, &pulled), run(&alone, &held, &loads)] {
+            assert!(matches!(&refused, Err(error) if error.to_string().starts_with(reason)), "{refused:?}");
+        }
+    }
+
+    /// A point on the plane between two cells is read in the cell whose material reaches it.
+    /// A bar with a step at x = 1, the plane between its two cells: left of it the bar spans y
+    /// from 0.1 to 0.7 and fills 0.6 of its cell, right of it a sixth of that height, at the
+    /// top or at the bottom, and fills 0.1. The end face of the thick part lies in the plane:
+    /// the left cell's material ends in it, and the right cell holds its points as well and
+    /// has no material near them. So for the points of that face on an edge and at a corner of
+    /// the part, where the inside test alone puts a point outside when the face it is on looks
+    /// up (the thick part's top, with the thin part at the bottom).
+    #[test]
+    fn a_point_on_the_plane_between_two_cells_is_read_where_its_material_is() {
+        // The outline in x and y, counter-clockwise, drawn out from z = 0 to 1: the side over
+        // its i-th edge carries the tag i. The ends are fans from the corner `apex`.
+        let bar = |outline: [[f64; 2]; 6], apex: u32| {
+            let n = outline.len() as u32;
+            let points: Vec<[f64; 3]> = [0.0, 1.0].iter().flat_map(|z| outline.iter().map(move |p| [p[0], p[1], *z])).collect();
+            let (mut triangles, mut tags) = (Vec::new(), Vec::new());
+            for i in 0..n {
+                let j = (i + 1) % n;
+                triangles.extend([[i, j, j + n], [i, j + n, i + n]]);
+                tags.extend([i; 2]);
+            }
+            for i in 1..n - 1 {
+                let [a, b, c] = [apex, (apex + i) % n, (apex + i + 1) % n];
+                triangles.extend([[a, c, b], [a + n, b + n, c + n]]);
+                tags.extend([n, n + 1]);
+            }
+            BoundarySurface::new(&points, &triangles, &tags, &SurfaceOptions::default()).unwrap()
+        };
+        let (thick, thin) = (0.6, 0.1);
+        // The thin part at the top, and at the bottom: the apex of the fans, the edge under the
+        // face at x = 2, a height at which the bar goes on through the plane, and the height
+        // of the edge of the end face that is an edge of the part.
+        let cases = [
+            ([[0.0, 0.1], [1.0, 0.1], [1.0, 0.6], [2.0, 0.6], [2.0, 0.7], [0.0, 0.7]], 5, 3, 0.65, 0.1),
+            ([[0.0, 0.1], [2.0, 0.1], [2.0, 0.2], [1.0, 0.2], [1.0, 0.7], [0.0, 0.7]], 0, 1, 0.15, 0.7),
+        ];
+        for (outline, apex, pulled, through, edge) in cases {
+            let supports = [Support { face: 5, fixed: [true; 3], value: [0.0; 3] }];
+            let loads = [Load::Traction { face: pulled, traction: [STRESS, 0.0, 0.0] }];
+            let options = Options { degree: 2, ..Options::new(1.0) };
+            let solution = solve(&bar(outline, apex), &STEEL, &supports, &loads, &options, &Limits::default()).unwrap();
+            assert_eq!((solution.stats.cut_cells, solution.stats.inside_cells), (2, 0), "{:?}", solution.stats);
+            let fraction = |x: [f64; 3]| solution.material_fraction(x).unwrap();
+            assert!((fraction([0.5, 0.4, 0.5]) - thick).abs() < 1e-9 && (fraction([1.5, through, 0.5]) - thin).abs() < 1e-9);
+            // On the plane and within what counts as on it, from either side.
+            for x in [1.0 - 1e-9, 1.0, 1.0 + 1e-9] {
+                let at = fraction([x, 0.4, 0.5]);
+                assert!((at - thick).abs() < 1e-9, "x = {x}: read in a cell that is {at} full");
+            }
+            // In the face, on its edge with the bar's top or underside, on its edges with the
+            // bar's two ends (z = 0 and 1, planes of the grid too) and at its corners.
+            for y in [0.4, edge] {
+                for z in [0.0, 0.5, 1.0] {
+                    let at = fraction([1.0, y, z]);
+                    assert!((at - thick).abs() < 1e-9, "(1, {y}, {z}): read in a cell that is {at} full");
+                }
+            }
+            // Where the bar goes on through the plane both cells' material reaches the point,
+            // and it is read in the cell its position names first, the right one.
+            let at = fraction([1.0, through, 0.5]);
+            assert!((at - thin).abs() < 1e-9, "{at}");
+            // A point in neither's material is read as it was: in the first cell that holds it.
+            let at = fraction([1.0 + 1e-9, 1.0, 0.5]);
+            assert!((at - thin).abs() < 1e-9, "{at}");
+        }
+    }
+
+    /// The limit of the unknowns holds for the cells a division makes before any of them is
+    /// integrated: 3 × 2 × 1 cells of degree 2, each divided once, have 13 × 9 × 5 functions.
+    #[test]
+    fn the_unknowns_of_divided_cells_are_limited_before_they_are_integrated() {
+        let (supports, loads) = pulled();
+        let whole: Marker = &|level, _, _| level == 0;
+        let options = Options { degree: 2, refine: 1, ..Options::new(0.25) };
+        let run = |max_dofs: usize| {
+            let limits = Limits { max_dofs, ..Limits::default() };
+            solve_marked(&block(SIZE), &STEEL, &supports, &loads, &options, &limits, Some(whole), &Round::default())
+                .map(|(solution, _)| solution.stats.unknowns)
+        };
+        let unknowns = 3 * 13 * 9 * 5;
+        assert_eq!(run(unknowns).unwrap(), unknowns);
+        // The grid's own cells would fit (3 × 7 × 5 × 3 unknowns): it is the divided ones that
+        // do not.
+        for max_dofs in [unknowns - 1, 1000] {
+            let result = run(max_dofs);
+            assert!(matches!(&result, Err(Error::Limit(message)) if message.contains("unknowns or more")), "{max_dofs}: {result:?}");
+        }
     }
 
     /// A round that takes the cut cells it leaves as they are from the round before gives the

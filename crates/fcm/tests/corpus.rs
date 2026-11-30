@@ -140,7 +140,7 @@ fn every_corpus_part_solves_under_its_own_weight() {
             let mut energies = Vec::new();
             // The cells of the solve with the cells divided where the surface is curved, and
             // what the solves of this body show of each kind.
-            let (mut cells_curved, mut shows) = (usize::MAX, [false; 3]);
+            let mut shows = [false; 3];
             for (degree, refine, gaps) in [(2, 0, 0), (3, 0, 0), (3, 1, 0), (3, 1, 3)] {
                 let mut divided = if refine > 0 { format!(" divided {refine}") } else { String::new() };
                 if gaps > 0 {
@@ -166,12 +166,10 @@ fn every_corpus_part_solves_under_its_own_weight() {
                         if refine == 0 {
                             energies.push(solution.strain_energy);
                         }
-                        let cells = stats.inside_cells + stats.cut_cells;
                         if refine > 0 && gaps == 0 {
-                            cells_curved = cells;
                             shows[0] |= stats.levels[1..].iter().sum::<usize>() > 0;
                         }
-                        shows[1] |= gaps > 0 && cells > cells_curved;
+                        shows[1] |= stats.gap_cells > 0;
                         shows[2] |= stats.split_cells > 0 && stats.separated > 0 && !stats.joined;
                         // The pieces of material told apart, and whether that could not be solved.
                         let apart = match (stats.split_cells, stats.separated, stats.joined) {
@@ -184,14 +182,21 @@ fn every_corpus_part_solves_under_its_own_weight() {
                                 )
                             }
                         };
-                        // The wider bound only where cells were divided at gaps: a solve that
-                        // gave those levels up, or found no gap, is held to the other.
-                        let balanced = reaction_error < if gaps > 0 && cells > cells_curved { REACTION_AT_GAPS } else { REACTION };
-                        let bad = !(volume_error < VOLUME) || !balanced || lost > 0 || !(solution.strain_energy > 0.0) || stats.joined;
+                        // The wider bound only where cells were divided at gaps
+                        // ([`fieldcraft_fcm::Stats::gap_cells`]): a solve that gave those levels
+                        // up, or found no gap, is held to the other.
+                        let balanced = reaction_error < if stats.gap_cells > 0 { REACTION_AT_GAPS } else { REACTION };
+                        // No search for the widths of gaps runs into its cap on these parts.
+                        let bad = !(volume_error < VOLUME)
+                            || !balanced
+                            || lost > 0
+                            || !(solution.strain_energy > 0.0)
+                            || stats.joined
+                            || stats.unmeasured_cells > 0;
                         let note = |count: usize, what: &str| if count == 0 { String::new() } else { format!(", {count} {what}") };
                         failed |= bad;
                         line += &format!(
-                            " | p{degree}{divided}: {}+{} cells, {} unknowns, {seconds:.1} s, volume error {volume_error:.1e}, reaction error {reaction_error:.1e}, smallest fraction {:.0e}, largest displacement {largest:.2e} mm, energy {:.4e}{apart}{}{}{}{}{}",
+                            " | p{degree}{divided}: {}+{} cells, {} unknowns, {seconds:.1} s, volume error {volume_error:.1e}, reaction error {reaction_error:.1e}, smallest fraction {:.0e}, largest displacement {largest:.2e} mm, energy {:.4e}{apart}{}{}{}{}{}{}{}",
                             stats.inside_cells,
                             stats.cut_cells,
                             stats.unknowns,
@@ -201,6 +206,8 @@ fn every_corpus_part_solves_under_its_own_weight() {
                             note(stats.unsettled_parameters, "supported cells with an eigenvalue that had not settled"),
                             note(stats.bounded_parameters, "supported cells with a bound for an eigenvalue"),
                             note(stats.depth_limited_cells, "cells at the octree's depth"),
+                            note(stats.unplaced_pieces, "pieces of surface put with the largest piece of material"),
+                            note(stats.dropped_gap_levels, "levels at gaps given up"),
                             if bad { " ← CHECK" } else { "" }
                         );
                     }

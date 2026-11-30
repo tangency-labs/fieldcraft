@@ -109,6 +109,13 @@ pub const MAX_REFINE: usize = 6;
 
 pub(crate) use fieldcraft_fem::frame::{cross, dot, sub};
 
+/// Whether cells of the size `step` along an axis that runs from `from` to `to` have planes
+/// the coordinates there resolve ([`RESOLVED`]) and the exact predicates read apart
+/// ([`IN_DOMAIN`]).
+fn resolved(step: f64, from: f64, to: f64) -> bool {
+    step >= RESOLVED * f64::EPSILON * from.abs().max(to.abs()) && step >= IN_DOMAIN * MIN_MAGNITUDE
+}
+
 /// A uniform grid of cubic cells: cell `(i, j, k)` spans `origin + (i, j, k) · spacing` to
 /// `origin + (i + 1, j + 1, k + 1) · spacing` and has index `i + nx (j + ny k)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,8 +153,7 @@ impl Grid {
                     n += 1;
                 }
             }
-            let farthest = origin.abs().max((origin + n as f64 * spacing).abs());
-            if !(spacing >= RESOLVED * f64::EPSILON * farthest && spacing >= IN_DOMAIN * MIN_MAGNITUDE) {
+            if !resolved(spacing, origin, origin + n as f64 * spacing) {
                 return Err(Error::Invalid(format!("cell size {spacing} is below the resolution of the coordinates")));
             }
             grid.origin[a] = origin;
@@ -158,6 +164,13 @@ impl Grid {
                 .ok_or_else(|| Error::Limit(format!("the grid would have more than {max_cells} cells (use a larger cell size)")))?;
         }
         Ok(grid)
+    }
+
+    /// Whether the cells of `level` are as far above the resolution of the coordinates as
+    /// [`Grid::over`] asks of the grid's own ([`RESOLVED`], [`IN_DOMAIN`]): cells divided that
+    /// far have planes of their own, which the exact decisions tell apart.
+    pub fn resolves(&self, level: usize) -> bool {
+        (0..3).all(|a| resolved(self.step(level), self.origin[a], self.origin[a] + self.cells[a] as f64 * self.spacing))
     }
 
     /// The number of cells.

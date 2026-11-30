@@ -50,7 +50,7 @@ use crate::Result;
 
 /// A point of the predicates' domain: coordinates of a magnitude below it are zero
 /// ([`snap_to_domain`]), and one above it is refused.
-fn point(x: [f64; 3]) -> Result<Point3> {
+pub(crate) fn point(x: [f64; 3]) -> Result<Point3> {
     Ok(Point3::new(snap_to_domain(x[0]), snap_to_domain(x[1]), snap_to_domain(x[2]))?)
 }
 
@@ -92,26 +92,46 @@ impl Corners {
     pub(crate) fn has_area(&self) -> bool {
         self.facing.iter().any(|sign| !sign.is_zero())
     }
+
+    /// Whether the triangle reaches the plane across `axis` at the coordinate `at`: its corners
+    /// are not all on one side of it. Read as the exact tests read the two ([`point`]).
+    pub(crate) fn spans(&self, axis: usize, at: f64) -> bool {
+        let at = snap_to_domain(at);
+        matches!((self.lo.get(axis), self.hi.get(axis)), (Some(lo), Some(hi)) if *lo <= at && at <= *hi)
+    }
 }
 
-/// Whether the point `x` lies in the triangle or on its boundary, both seen along `axis`: for a
+/// Whether the point `at` ([`point`]) lies on the triangle, its boundary included: in the
+/// triangle's plane (the sign of `orient3d`) and, seen along an axis the triangle has an area
+/// along, in it or on its boundary ([`holds_seen_along`]). A triangle of no area holds nothing.
+pub(crate) fn holds(triangle: &Corners, at: &Point3) -> bool {
+    let c = at.coords();
+    // Not in the triangle's box: not on it.
+    if (0..3).any(|a| c[a] < triangle.lo[a] || c[a] > triangle.hi[a]) {
+        return false;
+    }
+    let Some(axis) = triangle.facing.iter().position(|sign| !sign.is_zero()) else { return false };
+    let [p, q, r] = &triangle.points;
+    orient3d(p, q, r, at).is_zero() && holds_seen_along(triangle, axis, at)
+}
+
+/// Whether the point `at` lies in the triangle or on its boundary, both seen along `axis`: for a
 /// triangle and a point in one plane across that axis, whether the triangle holds the point. A
 /// triangle of no area seen that way holds nothing.
-pub(crate) fn holds_seen_along(triangle: &Corners, axis: usize, x: [f64; 3]) -> Result<bool> {
-    let (Some(&drop), Some(facing)) = (Axis::ALL.get(axis), triangle.facing.get(axis)) else { return Ok(false) };
+fn holds_seen_along(triangle: &Corners, axis: usize, at: &Point3) -> bool {
+    let (Some(&drop), Some(facing)) = (Axis::ALL.get(axis), triangle.facing.get(axis)) else { return false };
     if facing.is_zero() {
-        return Ok(false);
+        return false;
     }
-    let at = point(x)?;
     let (mut left, mut right) = (false, false);
     for edge in 0..3 {
-        match orient2d_projected(&triangle.points[edge], &triangle.points[(edge + 1) % 3], &at, drop) {
+        match orient2d_projected(&triangle.points[edge], &triangle.points[(edge + 1) % 3], at, drop) {
             Sign::Positive => left = true,
             Sign::Negative => right = true,
             Sign::Zero => {}
         }
     }
-    Ok(!(left && right))
+    !(left && right)
 }
 
 /// The two axes after `axis` in cyclic order: the plane [`orient2d_projected`] projects onto

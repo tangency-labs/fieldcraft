@@ -34,7 +34,8 @@
 //! 4. A group no material was found behind (a face of the part in a face of the cell, on which
 //!    no line of the quadrature ends, or a sliver between the lines) goes with the group whose
 //!    material a straight line reaches from a point just behind one of its largest pieces,
-//!    and with the largest group where no such line is found.
+//!    and with the largest group where no such line is found. That is a guess, so its pieces
+//!    of surface are kept ([`CutLeaf::unplaced`]), and a support or a load on one is refused.
 //!
 //! Steps 2 to 4 are those of a cell left to the quadrature ([`quadrature`]). A cell that is
 //! integrated from its triangles, as most are, sorts the sheets of step 1 into islands by the
@@ -52,12 +53,13 @@
 //! two islands; its functions then still join in every neighbouring cell its material goes on
 //! into.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use crate::grid::{self, NO_TRIANGLE, Piece, Triangles, cross, dot, sub};
 use crate::inside::Solid;
 use crate::moments::{Moments, Tables};
-use crate::reach::{Corners, holds_seen_along, touches};
+use crate::reach::{Corners, holds, point, touches};
 use crate::refine::Tree;
 use crate::space::Kind;
 use crate::{Error, Result};
@@ -227,7 +229,11 @@ pub(crate) fn island_at(pieces: &[Piece], of_piece: &[u16], x: [f64; 3]) -> usiz
 /// in increasing order, their sets by the edges they share that touch the cell (the module's
 /// first step), and the number of those sets. Whether an edge touches the cell, its boundary
 /// included, is decided exactly (`reach.rs`: the edge as a triangle of no area).
-pub(crate) fn sheets(lo: [f64; 3], hi: [f64; 3], pieces: &[Piece], surface: &Triangles) -> Result<(Vec<u32>, Sets, usize)> {
+///
+/// Every sheet gets sums of its own, `k`³ numbers each (`k` Legendre polynomials along an
+/// axis, [`Tables::k`]): a cell with more sheets than [`MOST_SHEET_NUMBERS`] has room for is
+/// refused here, before a sum is allocated.
+pub(crate) fn sheets(lo: [f64; 3], hi: [f64; 3], pieces: &[Piece], surface: &Triangles, k: usize) -> Result<(Vec<u32>, Sets, usize)> {
     let mut owned: Vec<u32> = pieces.iter().map(|piece| piece.triangle).collect();
     owned.sort_unstable();
     owned.dedup();
@@ -246,8 +252,23 @@ pub(crate) fn sheets(lo: [f64; 3], hi: [f64; 3], pieces: &[Piece], surface: &Tri
             }
         }
     }
+    if groups > 1 && groups.saturating_mul(k.saturating_mul(k).saturating_mul(k)) > MOST_SHEET_NUMBERS {
+        return Err(Error::Limit(format!(
+            "a cell holds {groups} separate sheets of surface, more than the integrals of one cell are kept for at this degree (use a smaller cell size)"
+        )));
+    }
     Ok((owned, sets, groups))
 }
+
+/// The numbers the sums of one cell's sheets of surface may hold ([`sheets`]). The triangles'
+/// integration keeps a sum for every sheet, one for every island and the moments of every
+/// island it returns, all three for a time (`exact.rs`); the quadrature keeps one for every
+/// sheet with material behind it. A cap on memory, chosen and derived from nothing: 2²²
+/// numbers are 32 MiB, three times that at the end of the triangles' integration, in every
+/// thread that integrates a cell; the moments that are returned stay with the cell. At degree
+/// 8 it is 853 sheets in one cell, at degree 2 some 33 000. A cell of one sheet, or of a part
+/// whose pieces are not told apart, has one sum whatever the cap.
+pub(crate) const MOST_SHEET_NUMBERS: usize = 1 << 22;
 
 /// What the quadrature of a cut cell leaves behind.
 #[derive(Debug, Clone)]
@@ -262,6 +283,18 @@ pub(crate) struct CutLeaf {
     /// The island of each piece of surface the cell owns, in their order; empty when the cell
     /// has one island.
     pub of_piece: Vec<u16>,
+    /// The pieces among them, by their place in that order, that were put with the cell's
+    /// largest island for want of an island of their own: those of a sheet that holds no
+    /// material of its own (a face of the part in a face of the cell, or a sheet around less
+    /// than the rounding of the sums) and that no point behind it places, and those whose
+    /// island holds less material than is told from none (`exact.rs`).
+    /// A cell of one island has them as well, and they go with it. Empty when the cell has
+    /// one sheet of surface, when its pieces are not told apart, and when it holds no
+    /// material. A free piece of surface adds nothing to the
+    /// cell's matrices; a support or a load on such a piece is refused (`solve.rs`). What
+    /// reads the island of a piece otherwise ([`links`], [`sides`], [`island_at`]) takes it
+    /// with the largest.
+    pub unplaced: Vec<u32>,
     /// Whether the moments are exact, from the triangles in the cell (`exact.rs`), and not a
     /// quadrature's.
     pub exact: bool,
@@ -346,15 +379,17 @@ pub(crate) fn integrate(
 ) -> Result<CutLeaf> {
     match crate::exact::integrate(tables, lo, hi, reach, pieces, surface, solid, [rules[1], rules[2]], separate)? {
         Some(leaf) => Ok(leaf),
-        None => quadrature(tables, lo, hi, h, reach, pieces, surface, solid, rules, depth, max_points, separate),
+        None => quadrature(tables, lo, hi, h, reach, pieces, surface, solid, rules, depth, max_points, separate, MOST_LINE_LOOKS),
     }
 }
 
 /// The cut cell from `lo` to `hi`, of size `h`, by quadrature ([`grid::visit_spans`]) and the
 /// module's steps: what [`integrate`] falls back to, and what the exact moments are
 /// tested against. The third step tries the pairs of groups again after each joining, so its
-/// work grows faster than the number of groups, of which a cell of a part has few. `hi` is the
-/// corner as the grid has it, which the surface was sorted by:
+/// work grows faster than the number of groups, of which a cell of a part has few: every
+/// triangle one of its lines, or one of the lines of the step after it, is held against is
+/// taken from `looks` ([`MOST_LINE_LOOKS`]), and a cell that uses them up refuses the solve.
+/// `hi` is the corner as the grid has it, which the surface was sorted by:
 /// `lo + h` can differ from it in its last bit, and which edges touch the cell is decided
 /// exactly.
 #[allow(clippy::too_many_arguments)]
@@ -371,16 +406,17 @@ pub(crate) fn quadrature(
     depth: usize,
     max_points: usize,
     separate: bool,
+    looks: usize,
 ) -> Result<CutLeaf> {
     // The triangles that have a piece here, and their groups by the edges they share here.
-    let (owned, sets, groups) = if separate { sheets(lo, hi, pieces, surface)? } else { (Vec::new(), Sets::new(0), 1) };
+    let (owned, sets, groups) = if separate { sheets(lo, hi, pieces, surface, tables.k)? } else { (Vec::new(), Sets::new(0), 1) };
     let slot = |t: u32| if t == NO_TRIANGLE { None } else { owned.binary_search(&t).ok() };
     if !separate || groups <= 1 {
         let (mut inside, mut outside) = (Moments::new(tables), Moments::new(tables));
         let (points, depth_limited) = grid::visit_cut_quadrature(lo, h, reach, surface, solid, rules, depth, max_points, |point| {
             if point.inside { inside.add(point.xi, point.weight) } else { outside.add(point.xi, point.weight) }
         })?;
-        return Ok(CutLeaf { inside: vec![inside], outside, points, of_piece: Vec::new(), exact: false, depth_limited });
+        return Ok(CutLeaf { inside: vec![inside], outside, points, of_piece: Vec::new(), unplaced: Vec::new(), exact: false, depth_limited });
     }
 
     // Several sheets of surface: the material behind each, joined where a line through the
@@ -432,15 +468,28 @@ pub(crate) fn quadrature(
         let all: BTreeSet<usize> = (0..owned.len()).map(|i| found.sets.find(i)).collect();
         all.into_iter().collect()
     };
+    // What is left of the work the lines of this cell may do: a line looks at every triangle
+    // that reaches the cell.
+    let mut left = looks;
+    let spent = || {
+        Error::Limit(
+            "the surface has too many separate sheets in one cell to tell which of them bound one piece of material (use a smaller cell size)".into(),
+        )
+    };
     for _ in 0..owned.len() {
         let apart: Vec<usize> = roots(&mut found).into_iter().filter(|root| found.weight(*root) > 0.0).collect();
         let mut joined = None;
         'pairs: for (i, first) in apart.iter().enumerate() {
             for second in apart.iter().skip(i + 1) {
                 let (Some(from), Some(to)) = (found.samples.get(*first), found.samples.get(*second)) else { continue };
-                if from.iter().any(|p| to.iter().any(|q| clear(*p, *q, reach, surface))) {
-                    joined = Some((*first, *second));
-                    break 'pairs;
+                for p in from {
+                    for q in to {
+                        left = left.checked_sub(reach.len()).ok_or_else(spent)?;
+                        if clear(*p, *q, reach, surface) {
+                            joined = Some((*first, *second));
+                            break 'pairs;
+                        }
+                    }
                 }
             }
         }
@@ -458,19 +507,38 @@ pub(crate) fn quadrature(
         let points =
             crate::exact::behind(pieces, reach, surface, lo, hi, h, |piece| slot(piece.triangle).map(|group| found.sets.find(group)) == Some(root));
         let filled: Vec<usize> = roots(&mut found).into_iter().filter(|other| found.weight(*other) > 0.0).collect();
-        let reaches =
-            |x: &[f64; 3], other: usize| found.samples.get(other).is_some_and(|samples| samples.iter().any(|q| clear(*x, *q, reach, surface)));
-        let bounded = points.iter().find_map(|x| filled.iter().copied().find(|other| reaches(x, *other)));
+        let mut bounded = None;
+        'points: for x in &points {
+            for other in &filled {
+                for q in found.samples.get(*other).into_iter().flatten() {
+                    left = left.checked_sub(reach.len()).ok_or_else(spent)?;
+                    if clear(*x, *q, reach, surface) {
+                        bounded = Some(*other);
+                        break 'points;
+                    }
+                }
+            }
+        }
         if let Some(other) = bounded {
             found.join(other, root);
         }
     }
-    // And with the largest where no such line is found.
+    // And with the largest where no such line is found: a guess, so the pieces of such a
+    // group are kept ([`CutLeaf::unplaced`]). Not in a cell that no material was found in:
+    // there is none there for a piece to be wrongly put with, as the triangles have it.
     let all = roots(&mut found);
     let largest = all.iter().copied().fold(None, |best: Option<usize>, root| match best {
         Some(best) if found.weight(best) >= found.weight(root) => Some(best),
         _ => Some(root),
     });
+    let mut unplaced = Vec::new();
+    if largest.is_some_and(|largest| found.weight(largest) > 0.0) {
+        for (index, piece) in pieces.iter().enumerate() {
+            if slot(piece.triangle).map(|group| found.sets.find(group)).is_some_and(|root| !(found.weight(root) > 0.0)) {
+                unplaced.push(index as u32);
+            }
+        }
+    }
     if let Some(largest) = largest {
         for root in all {
             if !(found.weight(root) > 0.0) {
@@ -485,7 +553,7 @@ pub(crate) fn quadrature(
         inside.push(found.inside.get_mut(*root).and_then(Option::take).unwrap_or_else(|| Moments::new(tables)));
     }
     if islands.len() <= 1 {
-        return Ok(CutLeaf { inside, outside, points, of_piece: Vec::new(), exact: false, depth_limited });
+        return Ok(CutLeaf { inside, outside, points, of_piece: Vec::new(), unplaced, exact: false, depth_limited });
     }
     if islands.len() > usize::from(u16::MAX) {
         return Err(Error::Limit(format!("a cell holds {} separate pieces of material (use a smaller cell size)", islands.len())));
@@ -497,17 +565,31 @@ pub(crate) fn quadrature(
             root.and_then(|root| islands.binary_search(&root).ok()).unwrap_or(0) as u16
         })
         .collect();
-    Ok(CutLeaf { inside, outside, points, of_piece, exact: false, depth_limited })
+    Ok(CutLeaf { inside, outside, points, of_piece, unplaced, exact: false, depth_limited })
 }
 
-/// A cell that holds material, as [`links`] reads it: its box, the pieces of surface it owns and
-/// the island of each ([`CutLeaf::of_piece`]; empty for one island).
+/// A cell that holds material, as [`links`] reads it: its box, the triangles of the surface
+/// that touch the box, its boundary included ([`grid::Sorted::touching`]), the pieces of
+/// surface it owns and the island of each ([`CutLeaf::of_piece`]; empty for one island).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Held<'a> {
     pub lo: [f64; 3],
     pub hi: [f64; 3],
+    pub touching: &'a [u32],
     pub pieces: &'a [Piece],
     pub of_piece: &'a [u16],
+}
+
+/// The line in a cell's face that an edge of the surface there lies on ([`links`]): two edges
+/// on one line are one edge of the part's cross-section, as two cells or two triangles have
+/// it, whatever the last digits of their ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Line {
+    /// An edge of a triangle that lies in the face's plane, by the coordinates of its two
+    /// corners in the face: the two triangles that share the edge have the same.
+    Edge([u64; 4]),
+    /// Where this triangle crosses the plane.
+    Cut(u32),
 }
 
 /// Where the material of one cell goes on into a neighbour: `[node, island, node, island]` for
@@ -516,30 +598,40 @@ pub(crate) struct Held<'a> {
 ///
 /// Material goes on through the face where a point of the face is inside the part and not on
 /// its surface: the part then holds a neighbourhood of the point, on both sides of the face.
-/// Whether a point is inside is exact ([`Solid::contains`]), and so is whether it lies on a
-/// face of the part that lies in the plane, where the material is on one side only
-/// (`reach.rs`). What is left is to find such a point wherever there is one. The part's
+/// All three are decided exactly: that the point is one of the face (comparisons of
+/// coordinates), that it lies on no triangle of the surface ([`holds`], over the triangles
+/// that touch the cell: a point of the surface proves nothing, and the inside test would put
+/// it on a side of its own choosing) and that it is inside ([`Solid::contains`]). What is left
+/// is to find such a point wherever there is one, and that is rounded arithmetic, which
+/// decides nothing: a point is a proof only when the exact tests say so. The part's
 /// cross-section in the face is bounded by the edges in which the surface meets the plane,
 /// which are edges of the pieces of surface the two cells own. So the points tried are the
-/// middle of the face, which settles a face no surface meets (it is left out where one of
-/// those edges runs through it, to rounding: a point of an edge is on the surface, and the
-/// inside test would put it on a side of its own choosing), and for every such edge the two
+/// middle of the face, which settles a face no surface meets, and for every such edge the two
 /// points half-way from its middle, straight across it, to the next edge or to the border of
 /// the face: where material lies along an edge, that point is in it, however thin the strip
-/// above that rounding ([`ROUNDING`] of the cell's size, or [`CLIPPED`] of the numbers there
-/// are at the face's coordinates where that is more; a side on which the next edge or the
-/// border is no further than that is not tried) and however flat the angle at which the surface leaves the plane (a fixed step
-/// behind the
+/// and however flat the angle at which the surface leaves the plane (a fixed step behind the
 /// edge would miss the strip beside an edge at which the surface is tangent to the plane, and
-/// the cell on its other side would be cut loose from the part). Where such a point is found
-/// is rounded arithmetic and decides nothing: a point is a proof only when the exact tests say
-/// it is inside.
+/// the cell on its other side would be cut loose from the part). The next edge is the nearest
+/// that lies on another line ([`Line`]): the same edge as the other cell's piece or the next
+/// triangle has it differs from this one in its last digits at most, and is told by the line
+/// and by no tolerance.
+///
+/// The search of one face looks at `looks` edges and triangles at most ([`MOST_FACE_LOOKS`]),
+/// one for every edge a line across is held against and every triangle a point is. A face on
+/// which that is not enough is not taken for one that no material goes through: the solve is
+/// refused as one past a limit.
 ///
 /// The islands that touch at such a point are those of the pieces of surface nearest to it in
 /// the two cells ([`island_at`]). A clip of material below the rounding of a sheet's volume is
 /// no island of its cell (`exact.rs`) and is taken for the cell's largest there: a point in
 /// such a clip links the neighbour to that island, whatever side of a gap the clip is of.
-pub(crate) fn links<'a>(tree: &Tree, solid: &Solid, surface: &Triangles, held: &(dyn Fn(usize) -> Option<Held<'a>> + Sync)) -> Result<Vec<[u32; 4]>> {
+pub(crate) fn links<'a>(
+    tree: &Tree,
+    solid: &Solid,
+    surface: &Triangles,
+    held: &(dyn Fn(usize) -> Option<Held<'a>> + Sync),
+    looks: usize,
+) -> Result<Vec<[u32; 4]>> {
     let leaves = tree.leaves();
     let found = fieldcraft_parallel::map_grained(leaves.len(), LEAVES, |index| -> Result<Vec<[u32; 4]>> {
         let mut out = Vec::new();
@@ -547,6 +639,8 @@ pub(crate) fn links<'a>(tree: &Tree, solid: &Solid, surface: &Triangles, held: &
         let Some(cell) = tree.nodes.get(node as usize).filter(|cell| cell.material()) else { return Ok(out) };
         let Some(own) = held(node as usize) else { return Ok(out) };
         let level = usize::from(cell.level);
+        // The triangles that touch the cell as the exact tests read them, once for its faces.
+        let mut near: Option<Vec<Corners>> = None;
         for axis in 0..3 {
             for (upper, step) in [(false, -1i64), (true, 1)] {
                 let mut beside = cell.ijk.map(i64::from);
@@ -567,49 +661,83 @@ pub(crate) fn links<'a>(tree: &Tree, solid: &Solid, surface: &Triangles, held: &
                 // The face the two cells share is all of the finer one's: the own cell's.
                 let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
                 let (lo, hi) = ([own.lo[b], own.lo[c]], [own.hi[b], own.hi[c]]);
-                let size = own.hi[axis] - own.lo[axis];
-                // The edges of the surface in the face, and the triangles that lie in its plane.
-                let mut edges: Vec<[[f64; 2]; 2]> = Vec::new();
-                let mut in_plane: Vec<u32> = Vec::new();
+                // The surface at the face: of the triangles that touch the own cell, whose face
+                // it is, those that reach the plane.
+                if near.is_none() {
+                    let mut all = Vec::with_capacity(own.touching.len());
+                    for t in own.touching {
+                        if let Some(triangle) = surface.corners.get(*t as usize) {
+                            all.push(Corners::new(triangle)?);
+                        }
+                    }
+                    near = Some(all);
+                }
+                let at_face: Vec<&Corners> = near.iter().flatten().filter(|triangle| triangle.spans(axis, plane)).collect();
+                // The edges of the surface in the face, each with the line it lies on.
+                let mut edges: Vec<(Line, [[f64; 2]; 2])> = Vec::new();
+                let mut add = |ends: [[f64; 2]; 2], cut: Option<u32>| {
+                    // From its lower end, so that one edge of two triangles is one entry.
+                    let ends = if (ends[0][0], ends[0][1]) > (ends[1][0], ends[1][1]) { [ends[1], ends[0]] } else { ends };
+                    // (Zero has one key, whatever its sign.)
+                    let line = cut.map_or(Line::Edge([ends[0][0], ends[0][1], ends[1][0], ends[1][1]].map(|x| (x + 0.0).to_bits())), Line::Cut);
+                    edges.extend(clipped(ends, lo, hi).map(|clip| (line, clip)));
+                };
                 for piece in own.pieces.iter().chain(other.pieces) {
                     let on = piece.corners.map(|corner| corner[axis] == plane);
-                    if on == [true; 3] {
-                        in_plane.push(piece.triangle);
+                    if on.iter().filter(|on| **on).count() < 2 {
+                        continue;
                     }
-                    for (from, to) in [(0, 1), (1, 2), (2, 0)] {
-                        if on[from] && on[to] {
-                            let ends = [[piece.corners[from][b], piece.corners[from][c]], [piece.corners[to][b], piece.corners[to][c]]];
-                            // From its lower end, so that the same edge of the two cells' pieces
-                            // is the same entry.
-                            let ends = if (ends[0][0], ends[0][1]) > (ends[1][0], ends[1][1]) { [ends[1], ends[0]] } else { ends };
-                            edges.extend(clipped(ends, lo, hi));
+                    let Some(whole) = surface.corners.get(piece.triangle as usize) else { continue };
+                    let in_face = |corner: &[f64; 3]| [corner[b], corner[c]];
+                    let flat = whole.map(|corner| corner[axis] == plane);
+                    const SIDES: [(usize, usize); 3] = [(0, 1), (1, 2), (2, 0)];
+                    if flat.iter().filter(|flat| **flat).count() < 2 {
+                        // The triangle crosses the plane, and the piece ends where it does.
+                        for (from, to) in SIDES {
+                            if on[from] && on[to] {
+                                add([in_face(&piece.corners[from]), in_face(&piece.corners[to])], Some(piece.triangle));
+                            }
+                        }
+                    } else {
+                        // An edge of the triangle lies in the plane, or all three do.
+                        for (from, to) in SIDES {
+                            if flat[from] && flat[to] {
+                                add([in_face(&whole[from]), in_face(&whole[to])], None);
+                            }
                         }
                     }
                 }
                 edges.sort_by(|a, b| {
                     let key = |edge: &[[f64; 2]; 2]| [edge[0][0], edge[0][1], edge[1][0], edge[1][1]];
-                    key(a).iter().zip(&key(b)).map(|(x, y)| x.total_cmp(y)).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+                    a.0.cmp(&b.0).then_with(|| {
+                        key(&a.1).iter().zip(&key(&b.1)).map(|(x, y)| x.total_cmp(y)).find(|order| order.is_ne()).unwrap_or(Ordering::Equal)
+                    })
                 });
                 edges.dedup();
-                in_plane.sort_unstable();
-                in_plane.dedup();
-                let mut flat: Vec<Corners> = Vec::with_capacity(in_plane.len());
-                for t in &in_plane {
-                    if let Some(triangle) = surface.corners.get(*t as usize) {
-                        flat.push(Corners::new(triangle)?);
-                    }
-                }
                 let one_island_each = own.of_piece.is_empty() && other.of_piece.is_empty();
                 let mut touching: BTreeSet<(u16, u16)> = BTreeSet::new();
-                // Whether the material goes on through the face at a point of it, and between
-                // which islands.
-                let try_at = |at: [f64; 2], touching: &mut BTreeSet<(u16, u16)>| -> Result<()> {
+                // What is left of the work the search of this face may do.
+                let mut left = looks;
+                let spent = || {
+                    Error::Limit(
+                        "the surface has too many triangles in one cell to find where the cell's material goes on into the next (use a smaller cell size)"
+                            .into(),
+                    )
+                };
+                // Whether the material goes on through the face at a point, and between which
+                // islands. Where the point is comes from rounded arithmetic and decides
+                // nothing; whether it is a point of the face, off the surface and inside the
+                // part is exact.
+                let try_at = |at: [f64; 2], touching: &mut BTreeSet<(u16, u16)>, left: &mut usize| -> Result<()> {
+                    if !(lo[0] <= at[0] && at[0] <= hi[0] && lo[1] <= at[1] && at[1] <= hi[1]) {
+                        return Ok(());
+                    }
                     let mut x = [0.0; 3];
                     (x[axis], x[b], x[c]) = (plane, at[0], at[1]);
-                    for triangle in &flat {
-                        if holds_seen_along(triangle, axis, x)? {
-                            return Ok(());
-                        }
+                    *left = left.checked_sub(at_face.len()).ok_or_else(spent)?;
+                    let at = point(x)?;
+                    if at_face.iter().any(|triangle| holds(triangle, &at)) {
+                        return Ok(());
                     }
                     if !solid.contains(x)? {
                         return Ok(());
@@ -617,20 +745,10 @@ pub(crate) fn links<'a>(tree: &Tree, solid: &Solid, surface: &Triangles, held: &
                     touching.insert((island_at(own.pieces, own.of_piece, x) as u16, island_at(other.pieces, other.of_piece, x) as u16));
                     Ok(())
                 };
-                // What a distance in the face rounds by: [`ROUNDING`] of the cell's size, or what
-                // two clips of one edge can differ by where the coordinates are so large that
-                // this is more ([`CLIPPED`]). Not a fraction of the coordinates: far from the
-                // origin that is wider than a strip of material the cell resolves.
-                let far = [plane, lo[0], lo[1], hi[0], hi[1]].into_iter().fold(0.0f64, |most, x| most.max(x.abs()));
-                let rounding = (ROUNDING * size).max(CLIPPED * f64::EPSILON * far);
-                // The middle of the face, unless an edge of the surface runs through it: a point
-                // of an edge is on the surface, and the inside test would put it on a side of its
-                // own choosing. The two sides of every edge are tried below.
-                let centre = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
-                if !edges.iter().any(|edge| on_segment(centre, edge, rounding)) {
-                    try_at(centre, &mut touching)?;
-                }
-                'edges: for (index, edge) in edges.iter().enumerate() {
+                // The middle of the face settles a face that no edge of the surface runs
+                // through; the two sides of every edge are tried below.
+                try_at([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])], &mut touching, &mut left)?;
+                'edges: for (index, (line, edge)) in edges.iter().enumerate() {
                     // Two cells of one island each touch or do not: one point settles it.
                     if one_island_each && !touching.is_empty() {
                         break;
@@ -652,21 +770,22 @@ pub(crate) fn links<'a>(tree: &Tree, solid: &Solid, surface: &Triangles, held: &
                                 reach = reach.min((lo[k] - middle[k]) / across[k]);
                             }
                         }
-                        // An edge through the middle itself is the same edge again, as the other
-                        // cell's piece has it, and no next one.
-                        for (other_index, crossed) in edges.iter().enumerate() {
+                        left = left.checked_sub(edges.len()).ok_or_else(spent)?;
+                        // Another clip of the line the edge lies on is the same edge again, as
+                        // the other cell's piece or the next triangle has it, and no next one.
+                        for (other_index, (other_line, crossed)) in edges.iter().enumerate() {
                             if other_index != index
+                                && other_line != line
                                 && let Some(at) = ray_meets(middle, across, crossed)
-                                && at > rounding
                             {
                                 reach = reach.min(at);
                             }
                         }
-                        // No further than rounding: the face ends at the edge on this side.
-                        if !(reach > rounding && reach.is_finite()) {
+                        // Nothing on this side: the face or the next edge is at the edge.
+                        if !(reach > 0.0 && reach.is_finite()) {
                             continue;
                         }
-                        try_at([middle[0] + 0.5 * reach * across[0], middle[1] + 0.5 * reach * across[1]], &mut touching)?;
+                        try_at([middle[0] + 0.5 * reach * across[0], middle[1] + 0.5 * reach * across[1]], &mut touching, &mut left)?;
                         if one_island_each && !touching.is_empty() {
                             break 'edges;
                         }
@@ -682,15 +801,6 @@ pub(crate) fn links<'a>(tree: &Tree, solid: &Solid, surface: &Triangles, held: &
         all.extend(list?);
     }
     Ok(all)
-}
-
-/// Whether `at` lies within `near` of the segment `ends`.
-fn on_segment(at: [f64; 2], ends: &[[f64; 2]; 2], near: f64) -> bool {
-    let (along, to) = ([ends[1][0] - ends[0][0], ends[1][1] - ends[0][1]], [at[0] - ends[0][0], at[1] - ends[0][1]]);
-    let length = along[0] * along[0] + along[1] * along[1];
-    let t = if length > 0.0 { ((to[0] * along[0] + to[1] * along[1]) / length).clamp(0.0, 1.0) } else { 0.0 };
-    let off = [to[0] - t * along[0], to[1] - t * along[1]];
-    off[0] * off[0] + off[1] * off[1] <= near * near
 }
 
 /// The part of the segment `ends` in the rectangle `lo`–`hi`, its border included (Y.-D. Liang,
@@ -728,53 +838,116 @@ fn ray_meets(start: [f64; 2], across: [f64; 2], edge: &[[f64; 2]; 2]) -> Option<
     (at >= 0.0 && (0.0..=1.0).contains(&on)).then_some(at)
 }
 
+/// The pieces of surface one island of a cell owns, and the box around them.
+struct Shore {
+    pieces: Vec<Piece>,
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+/// The islands of a cell that its pieces of surface are sorted into: up to the highest that
+/// owns one, and one where the cell does not tell its pieces apart.
+fn islands_with_pieces(held: &Held) -> usize {
+    held.of_piece.iter().copied().max().map_or(1, |most| usize::from(most) + 1)
+}
+
+/// The pieces of every island of a cell ([`Held::of_piece`]; all of them are the one island's
+/// where that is empty), sorted out once for all the pairs of islands [`sides`] measures.
+fn shores(held: &Held) -> Vec<Shore> {
+    let islands = islands_with_pieces(held);
+    let mut shores: Vec<Shore> = (0..islands).map(|_| Shore { pieces: Vec::new(), lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3] }).collect();
+    for (index, piece) in held.pieces.iter().enumerate() {
+        let island = held.of_piece.get(index).copied().unwrap_or(0);
+        let Some(shore) = shores.get_mut(usize::from(island)) else { continue };
+        for corner in piece.corners {
+            for i in 0..3 {
+                shore.lo[i] = shore.lo[i].min(corner[i]);
+                shore.hi[i] = shore.hi[i].max(corner[i]);
+            }
+        }
+        shore.pieces.push(*piece);
+    }
+    shores
+}
+
 /// The least distance between the pieces of surface of two islands, from the corners and the
 /// middle of each piece of the one to the pieces of the other and back, or `most` when they are
-/// farther apart than that; infinite when one has none.
-fn width(first: &Held, first_island: u16, second: &Held, second_island: u16, most: f64) -> f64 {
-    let of = |held: &Held, island: u16| -> Vec<Piece> {
-        held.pieces
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| held.of_piece.get(*index).copied().unwrap_or(0) == island)
-            .map(|(_, piece)| *piece)
-            .collect()
-    };
-    let (a, b) = (of(first, first_island), of(second, second_island));
-    if a.is_empty() || b.is_empty() {
+/// farther apart than that; infinite when one has none. Two islands whose boxes are farther
+/// apart than `most` are that far apart without a distance worked out. The search takes what
+/// it looks at from `looks` and stops when none is left, with the least it has found
+/// ([`MOST_LOOKS`]).
+fn width(first: &Shore, second: &Shore, most: f64, looks: &mut usize) -> f64 {
+    if first.pieces.is_empty() || second.pieces.is_empty() {
         return f64::INFINITY;
     }
     // What the distances may round by: far below any gap, far above the last digits of the
     // coordinates.
-    let size = a.iter().chain(&b).flat_map(|piece| piece.corners).flatten().fold(0.0f64, |most, x| most.max(x.abs()));
+    let size = [first.lo, first.hi, second.lo, second.hi].into_iter().flatten().fold(0.0f64, |most, x| most.max(x.abs()));
     let slack = (ROUNDING * size) * (ROUNDING * size);
-    let least = nearer(&b, &a, nearer(&a, &b, most * most, slack), slack);
-    least.sqrt()
+    let farthest = most * most;
+    let mut apart = 0.0;
+    for i in 0..3 {
+        let along = (first.lo[i] - second.hi[i]).max(second.lo[i] - first.hi[i]).max(0.0);
+        apart += along * along;
+    }
+    // As [`nearer`] leaves out a point: the corners of the one island's pieces are at least
+    // this far from the box of the other, and so are their middles, to rounding.
+    if apart > BEYOND * farthest + slack {
+        return farthest.sqrt();
+    }
+    let least = nearer(&first.pieces, second, farthest, slack, looks);
+    nearer(&second.pieces, first, least, slack, looks).sqrt()
 }
 
-/// What a distance is taken to round by at most, as a fraction of a length: in [`width`] of
-/// the largest coordinate of the two islands' pieces, where it only widens what is looked at
-/// (pieces are left out of the search no sooner), and in [`links`] of the cell's size, where
-/// it decides which edges are one and which side of an edge is tried. A tolerance against
-/// rounding, far below a gap or a strip a model resolves; it is chosen, and derived from
-/// nothing.
+/// What a distance is taken to round by at most in [`width`], as a fraction of the largest
+/// coordinate of the two islands' pieces. It only widens what is looked at: a piece is left
+/// out of the search no sooner for it, and every distance that could be the least is still
+/// worked out. Chosen, and derived from nothing; it decides nothing.
 const ROUNDING: f64 = 1e-9; // unit-factors: a ratio of two lengths
-/// What two clips of one edge are taken to differ by at most, in the numbers there are at their
-/// coordinates (ε times the coordinate's size): a clipped corner is a + t (b − a), with a
-/// rounding in t, one in the product and one in the sum, so a few of those numbers. A
-/// tolerance, not a proved bound.
-const CLIPPED: f64 = 4.0;
 /// How many times the least squared distance found a bound has to be for a piece to be left
 /// out: a little more than once, for the rounding of the two.
 const BEYOND: f64 = 1.000_001;
+/// What the search for the widths of one cell's gaps may look at ([`sides`]): a pair of islands
+/// counts for one, and so does every point of a piece of surface, and every piece a point is
+/// held against or that is sorted for it ([`nearer`]). A cap on work, chosen and derived
+/// from nothing: 2²⁴, a little more than twice what two islands of a thousand pieces each
+/// take when no piece can be left out, which the surface of a part in one cell is far from.
+/// It holds for each cell and each time the gaps are measured, so the work of a solve is
+/// bounded by it times the cells. A cell that uses it up is counted
+/// ([`crate::Stats::unmeasured_cells`]).
+pub(crate) const MOST_LOOKS: usize = 1 << 24;
+/// What the search for where material goes on through one face may look at ([`links`]): the
+/// edges of the surface in the face that a line across is held against, and the triangles a
+/// point is. A cap on work, chosen and derived from nothing: 2³⁰, which some sixteen thousand
+/// edges in one face of a cell take when every one of them has to be tried (two cells of one
+/// piece of material each stop at the first point found). It is so high because a face that
+/// uses it up refuses the solve: below it the search is slow before it is refused.
+pub(crate) const MOST_FACE_LOOKS: usize = 1 << 30;
+/// What the lines between the sheets of one cut cell may look at when the quadrature sorts
+/// its material into islands ([`quadrature`]): every triangle that a line from a point of
+/// one sheet's material to a point of another's is held against, which is every triangle
+/// that reaches the cell. A cap on work, chosen and derived from nothing: 2³⁰, as much as a
+/// face has in [`MOST_FACE_LOOKS`]. A cell that uses it up refuses the solve: with fewer
+/// lines two sheets around one piece of material could be left as two.
+pub(crate) const MOST_LINE_LOOKS: usize = 1 << 30;
 
 /// The least squared distance from the corners and the middle of each piece of `from` to the
 /// pieces of `to`, or `least` when none is below it. Every distance that could be the least is
 /// worked out; the pieces whose box lies farther from a point than the least
 /// found so far are left out, which finds them along the axis the pieces spread farthest on.
 /// That is what makes a dense surface affordable: two islands of a thousand pieces each are
-/// four million distances from every point to every piece.
-fn nearer(from: &[Piece], to: &[Piece], mut least: f64, slack: f64) -> f64 {
+/// four million distances from every point to every piece. Every point and every piece a
+/// point is held against is taken from `looks`, and sorting the pieces counts as one for each,
+/// taken before they are sorted; with too few left the search stops with the least found so
+/// far, which is then the least there is or more.
+fn nearer(from: &[Piece], to: &Shore, mut least: f64, slack: f64, looks: &mut usize) -> f64 {
+    let Shore { pieces: to, lo, hi } = to;
+    // Not sorted with fewer looks left than there are pieces to sort.
+    if *looks == 0 || *looks < to.len() {
+        *looks = 0;
+        return least;
+    }
+    *looks -= to.len();
     let boxes: Vec<([f64; 3], [f64; 3])> = to
         .iter()
         .map(|piece| {
@@ -782,13 +955,6 @@ fn nearer(from: &[Piece], to: &[Piece], mut least: f64, slack: f64) -> f64 {
             ([0, 1, 2].map(|i| p[i].min(q[i]).min(r[i])), [0, 1, 2].map(|i| p[i].max(q[i]).max(r[i])))
         })
         .collect();
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for (low, high) in &boxes {
-        for i in 0..3 {
-            lo[i] = lo[i].min(low[i]);
-            hi[i] = hi[i].max(high[i]);
-        }
-    }
     let axis = if hi[0] - lo[0] >= hi[1] - lo[1] && hi[0] - lo[0] >= hi[2] - lo[2] {
         0
     } else if hi[1] - lo[1] >= hi[2] - lo[2] {
@@ -807,6 +973,11 @@ fn nearer(from: &[Piece], to: &[Piece], mut least: f64, slack: f64) -> f64 {
         let [p, q, r] = piece.corners;
         let centre = [0, 1, 2].map(|i| (p[i] + q[i] + r[i]) / 3.0);
         for x in [p, q, r, centre] {
+            if *looks == 0 {
+                return least;
+            }
+            // The point is a look itself, also when the next lines leave it out.
+            *looks -= 1;
             // Not a point farther from all of them than the least found.
             let mut from_all = 0.0;
             for i in 0..3 {
@@ -831,16 +1002,18 @@ fn nearer(from: &[Piece], to: &[Piece], mut least: f64, slack: f64) -> f64 {
             let start = middles.partition_point(|middle| *middle < x[axis]);
             for (at, middle) in middles.iter().enumerate().skip(start) {
                 let apart = middle - x[axis] - reach;
-                if apart > 0.0 && beyond(apart * apart, least) {
+                if *looks == 0 || (apart > 0.0 && beyond(apart * apart, least)) {
                     break;
                 }
+                *looks -= 1;
                 measure(at, &mut least);
             }
             for (at, middle) in middles.iter().enumerate().take(start).rev() {
                 let apart = x[axis] - middle - reach;
-                if apart > 0.0 && beyond(apart * apart, least) {
+                if *looks == 0 || (apart > 0.0 && beyond(apart * apart, least)) {
                     break;
                 }
+                *looks -= 1;
                 measure(at, &mut least);
             }
         }
@@ -861,35 +1034,59 @@ pub(crate) struct Sides {
 /// their islands ([`links`]). A width above `most` is given as `most`: what the caller takes
 /// for no gap to speak of, and need not be found. Every pair of islands of a cell is measured,
 /// and every pair of two cells across a face that no link joins.
-pub(crate) fn sides<'a>(tree: &Tree, links: &[[u32; 4]], held: &(dyn Fn(usize) -> Option<Held<'a>> + Sync), most: f64) -> Vec<Sides> {
+///
+/// The search of one leaf looks at `looks` pairs of islands and pieces at most
+/// ([`MOST_LOOKS`]). The leaves that use them up are counted, in the second number: the pair
+/// such a leaf stopped in has the least width found so far, which is its width or more, and the
+/// leaf's pairs after that one are not measured.
+pub(crate) fn sides<'a>(
+    tree: &Tree,
+    links: &[[u32; 4]],
+    held: &(dyn Fn(usize) -> Option<Held<'a>> + Sync),
+    most: f64,
+    looks: usize,
+) -> (Vec<Sides>, usize) {
     let mut joined: BTreeSet<[u32; 4]> = BTreeSet::new();
     for link in links {
         joined.insert(*link);
         joined.insert([link[2], link[3], link[0], link[1]]);
     }
-    let islands_of = |side: &Held| side.of_piece.iter().copied().max().map_or(1, |most| most + 1);
     // Leaf by leaf, a few to a task: the widths are distances between all the pieces of two
     // islands, and the sides come out in the leaves' order whichever thread finds them.
     let leaves = tree.leaves();
-    let of_leaf = |index: usize| -> Vec<Sides> {
+    let of_leaf = |index: usize| -> (Vec<Sides>, bool) {
         let mut found = Vec::new();
-        let mut between = |islands: [u32; 4], apart: f64| {
-            if apart.is_finite() && apart > 0.0 {
+        let mut left = looks;
+        let mut between = |islands: [u32; 4], first: &Shore, second: &Shore, left: &mut usize| {
+            let apart = width(first, second, most, left);
+            // A width of nothing is a gap as well: two pieces that no material joins and that
+            // touch, in a corner or all along a slit.
+            if apart.is_finite() {
                 found.push(Sides { islands, width: apart });
             }
         };
-        let Some(&node) = leaves.get(index) else { return found };
-        let Some(cell) = tree.nodes.get(node as usize).filter(|cell| cell.material()) else { return found };
-        let Some(own) = held(node as usize) else { return found };
+        let Some(&node) = leaves.get(index) else { return (found, false) };
+        let Some(cell) = tree.nodes.get(node as usize).filter(|cell| cell.material()) else { return (found, false) };
+        let Some(own) = held(node as usize) else { return (found, false) };
+        // The pieces of an island are sorted out when the first pair is measured: most leaves
+        // hold one island and are joined to all their neighbours, and measure none.
+        let islands = islands_with_pieces(&own);
+        let mut own_shores: Option<Vec<Shore>> = None;
+        let level = usize::from(cell.level);
         // Two islands of one cell.
-        let islands = islands_of(&own);
         for first in 0..islands {
             for second in first + 1..islands {
-                between([node, u32::from(first), node, u32::from(second)], width(&own, first, &own, second, most));
+                if left == 0 {
+                    return (found, true);
+                }
+                left -= 1;
+                let mine = own_shores.get_or_insert_with(|| shores(&own));
+                if let (Some(one), Some(another)) = (mine.get(first), mine.get(second)) {
+                    between([node, first as u32, node, second as u32], one, another, &mut left);
+                }
             }
         }
         // Two islands of two cells that share a face, with no link between them.
-        let level = usize::from(cell.level);
         for axis in 0..3 {
             for (upper, step) in [(false, -1i64), (true, 1)] {
                 let mut beside = cell.ijk.map(i64::from);
@@ -904,19 +1101,35 @@ pub(crate) fn sides<'a>(tree: &Tree, links: &[[u32; 4]], held: &(dyn Fn(usize) -
                 if own.pieces.is_empty() || other.pieces.is_empty() {
                     continue;
                 }
+                let (others, mut other_shores) = (islands_with_pieces(&other), None);
                 for first in 0..islands {
-                    for second in 0..islands_of(&other) {
-                        let pair = [node, u32::from(first), other_node as u32, u32::from(second)];
-                        if !joined.contains(&pair) {
-                            between(pair, width(&own, first, &other, second, most));
+                    for second in 0..others {
+                        if left == 0 {
+                            return (found, true);
+                        }
+                        left -= 1;
+                        let pair = [node, first as u32, other_node as u32, second as u32];
+                        if joined.contains(&pair) {
+                            continue;
+                        }
+                        let mine = own_shores.get_or_insert_with(|| shores(&own));
+                        let theirs = other_shores.get_or_insert_with(|| shores(&other));
+                        if let (Some(one), Some(another)) = (mine.get(first), theirs.get(second)) {
+                            between(pair, one, another, &mut left);
                         }
                     }
                 }
             }
         }
-        found
+        (found, left == 0)
     };
-    fieldcraft_parallel::map_grained(leaves.len(), LEAVES, of_leaf).into_iter().flatten().collect()
+    let mut all = Vec::new();
+    let mut stopped = 0;
+    for (found, short) in fieldcraft_parallel::map_grained(leaves.len(), LEAVES, of_leaf) {
+        all.extend(found);
+        stopped += usize::from(short);
+    }
+    (all, stopped)
 }
 
 #[cfg(test)]
@@ -968,20 +1181,57 @@ mod tests {
             // As islands 0 and 1 of one cell, and as the one island of each of two cells.
             let both: Vec<Piece> = a.iter().chain(&b).copied().collect();
             let of_piece: Vec<u16> = (0..both.len()).map(|piece| u16::from(piece >= a.len())).collect();
-            let held = |pieces, of_piece| Held { lo: [0.0; 3], hi: [1.0; 3], pieces, of_piece };
+            let held = |pieces, of_piece| shores(&Held { lo: [0.0; 3], hi: [1.0; 3], touching: &[], pieces, of_piece });
             let expected = every(&a, &b);
             let one = held(&both[..], &of_piece[..]);
-            assert_eq!(width(&one, 0, &one, 1, f64::INFINITY).to_bits(), expected.to_bits(), "{n} by {m}, {apart} apart");
-            assert_eq!(width(&held(&b[..], &[]), 0, &held(&a[..], &[]), 0, f64::INFINITY).to_bits(), expected.to_bits(), "{n} by {m}, two cells");
+            assert_eq!(one.len(), 2);
+            let mut looks = usize::MAX;
+            assert_eq!(width(&one[0], &one[1], f64::INFINITY, &mut looks).to_bits(), expected.to_bits(), "{n} by {m}, {apart} apart");
+            let (lower, upper) = (held(&b[..], &[]), held(&a[..], &[]));
+            assert_eq!(width(&lower[0], &upper[0], f64::INFINITY, &mut looks).to_bits(), expected.to_bits(), "{n} by {m}, two cells");
             // Up to a distance: the least where it is below, else that distance.
-            for most in [0.5 * expected, expected, 2.0 * expected + 1e-3] {
-                assert_eq!(width(&one, 0, &one, 1, most).to_bits(), expected.min(most).to_bits(), "{n} by {m}, up to {most}");
+            for most in [0.5 * expected, expected, 1.05 * expected, 2.0 * expected + 1e-3] {
+                assert_eq!(width(&one[0], &one[1], most, &mut looks).to_bits(), expected.min(most).to_bits(), "{n} by {m}, up to {most}");
             }
+            // What the whole search looks at, and that less is used up.
+            let mut looks = usize::MAX;
+            width(&one[0], &one[1], f64::INFINITY, &mut looks);
+            let used = usize::MAX - looks;
+            assert!(used > both.len(), "{n} by {m}: {used} looks");
+            // With too little to look at, the least found so far, which is the width or more;
+            // with something left over, the width.
+            let all = 8 * both.len() * both.len();
+            for allowed in [0, 1, 7, 40, 1000, all] {
+                let mut looks = allowed;
+                let found = width(&one[0], &one[1], f64::INFINITY, &mut looks);
+                assert!(found >= expected, "{n} by {m}, {allowed} looks: {found} against {expected}");
+                assert_eq!(looks == 0, allowed <= used, "{n} by {m}: {allowed} looks of the {used} it takes leave {looks}");
+                if looks > 0 {
+                    assert_eq!(found.to_bits(), expected.to_bits(), "{n} by {m}, {allowed} looks");
+                }
+            }
+            let mut none = 0;
+            assert_eq!(width(&one[0], &one[1], f64::INFINITY, &mut none), f64::INFINITY, "nothing is looked at with nothing allowed");
         }
-        // An island with no pieces is infinitely far.
-        let a = sheet(2, 0.0, 0.0, 0.0, 1);
-        let held = Held { lo: [0.0; 3], hi: [1.0; 3], pieces: &a, of_piece: &[] };
-        assert_eq!(width(&held, 0, &held, 1, 1.0), f64::INFINITY);
+        // Sheets three of their size apart along x: farther than `most`, and that without a
+        // piece looked at.
+        let (a, b) = (sheet(4, 0.0, 0.0, 0.0, 1), sheet(4, 0.0, 0.0, 3.0, 5));
+        let held = |pieces, of_piece| shores(&Held { lo: [0.0; 3], hi: [1.0; 3], touching: &[], pieces, of_piece });
+        let mut looks = 100;
+        assert_eq!(width(&held(&a[..], &[])[0], &held(&b[..], &[])[0], 0.5, &mut looks), 0.5);
+        assert_eq!(looks, 100);
+        // A point is a look, also one that is left out for being farther from all the pieces
+        // than the least found: with the least at nothing every point of `a` is, and the
+        // search has looked at the pieces it sorted and at the four points of each piece.
+        let mut looks = 1000;
+        assert_eq!(nearer(&a, &held(&b[..], &[])[0], 0.0, 0.0, &mut looks), 0.0);
+        assert_eq!(looks, 1000 - b.len() - 4 * a.len());
+        // An island with no pieces is infinitely far: island 0 of a cell whose pieces are all
+        // island 1's.
+        let of_piece = vec![1u16; a.len()];
+        let one = held(&a[..], &of_piece[..]);
+        assert_eq!((one.len(), one[0].pieces.len(), one[1].pieces.len()), (2, 0, a.len()));
+        assert_eq!(width(&one[0], &one[1], 1.0, &mut looks), f64::INFINITY);
     }
 
     #[test]
