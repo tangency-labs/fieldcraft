@@ -91,11 +91,15 @@ pub const DEVICE_OUTLET_WORDS: usize = 20;
 
 /// Words in a GPU fan/porous header, appended to its flags buffer (lbm-gpu/zones.rs).
 pub const DEVICE_ZONE_WORDS: usize = 20;
+/// Lanes per parallel GPU workgroup. The device's tree reductions require a power of two.
+pub const DEVICE_WORKGROUP_SIZE: u32 = 256;
+const _: () = assert!(DEVICE_WORKGROUP_SIZE.is_power_of_two());
+
 /// Per cell with fans or porous zones, in the GPU flags buffer: its zone, and at most one entry
 /// in a fan's cell list (lbm-gpu/zones.rs).
 const DEVICE_ZONE_CELL: u64 = 2 * F32;
-/// The most padding words of one fan's cell list (a workgroup, less one).
-const DEVICE_FAN_PADDING: u64 = 256;
+/// Bound the padding of one fan's cell list by one workgroup.
+const DEVICE_FAN_PADDING: u64 = DEVICE_WORKGROUP_SIZE as u64;
 
 /// The fewest bytes a cell takes on the host (a GPU run of a flow without heat while it is
 /// prepared): what bounds the cells a machine's memory can hold.

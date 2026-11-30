@@ -164,11 +164,12 @@ override MAX_SPEED: f32 = 0.5;
 
 const Q: u32 = 19u;
 const QT: u32 = 7u;
-const WG: u32 = 256u;
-const KIND_PULL: u32 = 0u;
-const KIND_BOUNCE: u32 = 1u;
-const KIND_REFLECT: u32 = 2u;
-const KIND_OPEN: u32 = 3u;
+// native.rs supplies the workgroup width and link kinds for every pipeline.
+override WG: u32;
+override KIND_PULL: u32;
+override KIND_BOUNCE: u32;
+override KIND_REFLECT: u32;
+override KIND_OPEN: u32;
 // Set in a link's first word when its cell is an inlet or outlet cell, whose scalar populations
 // the open boundary sets after streaming: the heat the link gives never stays in the fluid, and
 // the wall heat leaves it out (fieldcraft_lbm::flow::ThermalState::resets).
@@ -334,12 +335,12 @@ struct Params {
 // [6], [7] the cells' counts (x, y), from the host.
 @group(0) @binding(30) var<storage, read_write> sa_gate: array<u32>;
 
-var<workgroup> red: array<vec4<f32>, 256>;
+var<workgroup> red: array<vec4<f32>, WG>;
 // The largest squared speed of a workgroup's cells (collide): one atomic per workgroup, not
 // per cell, which serialise on a single address.
-var<workgroup> speed: array<f32, 256>;
+var<workgroup> speed: array<f32, WG>;
 // The largest eddy viscosity of a workgroup's cells, likewise.
-var<workgroup> eddy: array<f32, 256>;
+var<workgroup> eddy: array<f32, WG>;
 
 fn c_of(q: u32) -> vec3<i32> {
     switch q {
@@ -518,7 +519,7 @@ fn aa_coords(cell: u32) -> vec3<i32> {
 
 // Two-relaxation-time collision with Guo forcing, in place in f (Ginzburg et al. 2008; Guo et
 // al. 2002; Krüger et al. 2017 ch. 10), and the chunk's largest speed.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn collide(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     speed[lid] = 0.0;
@@ -527,7 +528,7 @@ fn collide(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg:
         collide_cell(cell, lid);
     }
     workgroupBarrier();
-    for (var k = 128u; k > 0u; k = k >> 1u) {
+    for (var k = WG / 2u; k > 0u; k = k >> 1u) {
         if lid < k {
             speed[lid] = max(speed[lid], speed[lid + k]);
             eddy[lid] = max(eddy[lid], eddy[lid + k]);
@@ -767,7 +768,7 @@ fn node_sample(row0: vec4<f32>, interior: u32) -> u32 {
 // from Spalding's law, or with SA_LAW from the Spalart–Allmaras model's own, at its distance; into row
 // 2 (with u_τ in w) and row 3 (row 3 is what `wall_forces` gives the wall). Its rows: the unit normal into
 // the fluid and the distance; the wall's velocity and the cell (as bits).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn bounce_sample(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let k = cell_of(lid, wg);
     if !(WALL_BOUNCE || ON_NODE) || k >= params.wall.x { return; }
@@ -824,7 +825,7 @@ fn bounce_sample(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
 // each one into the wall its opposite's new value, the rest population kept. The populations
 // arriving from outside the box are never read (the CPU's free-slip ghost reaches nothing eq. 14
 // sends back). The node's flag is NODE, so it streams but does not collide.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn node_bounce(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let k = cell_of(lid, wg);
     if !ON_NODE || k >= params.wall.x { return; }
@@ -962,7 +963,7 @@ fn node_bounce(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id)
 
 // Van Driest's refresh (fieldcraft_lbm::wall::Walls::refresh): wall cell k's friction velocity
 // from its own velocity before the collision.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn damping_refresh(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let k = cell_of(lid, wg);
     let d = params.wall.z;
@@ -1030,7 +1031,7 @@ fn musker_friction(speed: f32, y: f32, nu: f32) -> f32 {
 // velocity before the collision gives u_τ, then the wall cell's modelled velocity ũ(y₁) along the
 // direction parallel to the wall (ũ Musker's profile) and its rate 1 / (3 (ν + ν_t) + ½), ν_t the mixing length
 // (κ y₁ (1 − exp(−y₁⁺/A⁺)))² |∂ũ/∂y|, κ = 0.384, A⁺ = 26.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn wall_sample(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let k = cell_of(lid, wg);
     if !WALL_MODEL || k >= params.wall.x { return; }
@@ -1202,7 +1203,7 @@ fn collision_gradient() -> bool {
 // Every cell's velocity before the collision, computed as `collide_cell` computes it (the wall
 // model's reconstruction included), into `velocity`; 0 in solid cells and where the density is
 // not a positive number (the collision then stops the run).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn gradient_velocity(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     if !gradients() || cell >= params.n { return; }
@@ -1440,7 +1441,7 @@ fn sa_coefficients(v: f32, nu: f32, omega: f32, d: f32) -> vec3<f32> {
 
 // Each fluid cell's vorticity |curl u| (sa::vorticity) from the finite-difference gradient, beside
 // its wall distance; 0 outside the fluid.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn sa_prepare(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     if !SA || cell >= params.n { return; }
@@ -1604,7 +1605,7 @@ fn sa_grad2(m: vec4<f32>, p: vec4<f32>) -> f32 {
 // Each fluid cell's explicit transport rate and coefficient sum from the old ν̃ (SaField::rate),
 // the six faces unrolled (no loop over directions: see `fd_neighbour`); the sub-step's largest sum to
 // stats[SA_SUB_MOST] (one atomic per workgroup).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn sa_rate(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     speed[lid] = 0.0;
@@ -1632,7 +1633,7 @@ fn sa_rate(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg:
         sa_rates[cell] = out;
     }
     workgroupBarrier();
-    for (var k = 128u; k > 0u; k = k >> 1u) {
+    for (var k = WG / 2u; k > 0u; k = k >> 1u) {
         if lid < k {
             let a = speed[lid];
             let b = speed[lid + k];
@@ -1647,7 +1648,7 @@ fn sa_rate(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg:
 // ν̃ after one sub-step dt (stats[SA_DT], from `sa_plan`): explicit transport, then the model's sources
 // point-implicitly in their division-free forms (SaField::update); a value that is not finite to
 // stats[5].
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn sa_update(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     if !SA || cell >= params.n || !is_fluid(cell) { return; }
@@ -1674,7 +1675,7 @@ fn sa_update(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) w
 // sources off (the transport alone). A value that is not finite to stats[5]. Where two nodes share
 // an interior node (a box 3 cells across its walls) the max face's node sets it, as the CPU's
 // list in cell order does, and the min face's leaves it: one write per cell.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn sa_impose(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let k = cell_of(lid, wg);
     if !SA_LAW || k >= params.wall.x || params.sa.w == 0u { return; }
@@ -2102,7 +2103,7 @@ fn collide_regularized(cell: u32, lid: u32, xyz: vec3<i32>, fq: ptr<function, ar
 
 // Pull streaming of f into g, first pass: every population from the neighbour at −c_q
 // (wrapped; a wall or an open face overrides it in the second pass).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn stream(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     if cell >= params.n { return; }
@@ -2128,14 +2129,14 @@ fn stream(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: 
 // Second pass, one thread per link: the populations with a rule (a periodic image, a wall, a
 // slip face, an open face). Every (cell, direction) has at most one link, so no two threads
 // write the same population.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn stream_links(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     gather_link(cell_of(lid, wg), false);
 }
 
 // The same on the step whose wall forces are read back (a chunk's last): the AA layout
 // overwrites the post-collision sources in the scatter, so the momentum exchange is taken here.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn stream_links_exchange(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     gather_link(cell_of(lid, wg), true);
 }
@@ -2173,7 +2174,7 @@ fn gather_link(l: u32, exchange: bool) {
 }
 
 // The gather above must complete before any AA boundary population is overwritten.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn scatter_links(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let l = cell_of(lid, wg);
     if l >= params.links { return; }
@@ -2206,7 +2207,8 @@ fn hold_equilibrium(cell: u32, xyz: vec3<i32>, rho: f32, bare: vec3<f32>, apply:
 // cells whose flow came back in crashed every CI run on a software GPU (Ubuntu 24.04, Mesa
 // 25.2.8). Threads past the last open cell may return early: they are the last of their group.
 
-const OUTLET: u32 = 20u;
+// Floats per outlet record, supplied by native.rs from DEVICE_OUTLET_WORDS.
+override OUTLET: u32;
 // The open-cell kind whose closure a convective outlet cell takes where the flow comes back in:
 // the uniform pressure outlet's (fieldcraft_lbm::outlet::backflow).
 const BACKFLOW_KIND: u32 = 1u;
@@ -2239,7 +2241,7 @@ fn outward(rho: f32, jn: f32, cell: u32, axis: u32, sign: f32) -> f32 {
 // whether the flow leaves. Reads only populations, so every cell sees them before any open
 // boundary changes them.
 // The other open cells walk along (OPEN_CELLS_WALK_TOGETHER) and store nothing.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn outlet_convect(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let o = cell_of(lid, wg);
     if o >= params.open { return; }
@@ -2323,7 +2325,7 @@ fn inlet_weight(j: u32) -> f32 {
 // Snapshot the unfiltered density residual and non-equilibrium trace correction before any
 // boundary is written. The CPU derivation is in fieldcraft_lbm::inlet. All cells walk the
 // population loops (OPEN_CELLS_WALK_TOGETHER); inactive rows use their own cell as a safe source.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn inlet_prepare(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     if !INLETS { return; }
     let o = cell_of(lid, wg);
@@ -2423,7 +2425,7 @@ fn inlet_apply(o: u32, cell: u32, xyz: vec3<i32>) {
 // cell walks through both (OPEN_CELLS_WALK_TOGETHER): Zou–He stores nothing where the outlet
 // convects, and Zou–He leaves the known populations the convection reads as they are (the
 // regularised hold, which sets them all, is not applied there either).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn open_boundaries(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let o = cell_of(lid, wg);
     if o >= params.open { return; }
@@ -2624,7 +2626,7 @@ fn momentum_exchange(l: u32, lu: vec4<u32>, q: u32, kind: u32, q2: u32) -> vec3<
 
 // The momentum each link transferred to its group in the last step, from the post-collision
 // populations in f (Ladd 1994; Mei et al. 2002): c_out f* − c_in f'.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn link_forces(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let l = cell_of(lid, wg);
     if l >= params.links { return; }
@@ -2652,7 +2654,7 @@ fn link_forces(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id)
 // Two-relaxation-time collision of the scalar lattice, in place in t, with the velocity of the
 // momentum collision: each axis pair's symmetric part relaxes with 1/τ_T⁺, its antisymmetric
 // part with 1/τ_T⁻, the rest population with 1/τ_T⁺ (fieldcraft_lbm::flow).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn collide_thermal(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     if cell >= params.n { return; }
@@ -2696,7 +2698,7 @@ fn collide_thermal(@builtin(local_invocation_index) lid: u32, @builtin(workgroup
 }
 
 // Pull streaming of t into t2, first pass (as `stream`).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn stream_thermal(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     if cell >= params.n { return; }
@@ -2733,7 +2735,7 @@ fn thermal_rule(lu: vec4<u32>, q: u32, kind: u32, cell: u32) -> f32 {
 }
 
 // Second pass, one thread per link of the first seven directions.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn stream_links_thermal(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let l = cell_of(lid, wg);
     if l >= params.links { return; }
@@ -2747,7 +2749,7 @@ fn stream_links_thermal(@builtin(local_invocation_index) lid: u32, @builtin(work
 
 // Inlets hold their temperature (the equilibrium at the cell's velocity); outlets take the
 // streamed populations of the neighbour one cell inward.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn open_thermal(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let o = cell_of(lid, wg);
     if o >= params.open { return; }
@@ -2779,7 +2781,7 @@ fn clear_eddy() {
 }
 
 // Flags a temperature that stopped being a number.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn thermal_check(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     if cell >= params.n { return; }
@@ -2790,7 +2792,7 @@ fn thermal_check(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
 
 // The wall model's share of the last step's exchange: each wall cell's reconstruction gave its
 // momentum to the wall of its nearest link (after `link_forces`; one link per wall cell).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn wall_forces(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let k = cell_of(lid, wg);
     if !(WALL_MODEL || WALL_BOUNCE || ON_NODE) || k >= params.wall.x { return; }
@@ -2801,7 +2803,7 @@ fn wall_forces(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id)
 }
 
 // One workgroup per group: the sum of its links' contributions.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn group_forces(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let group = wg.y * params.groups_x + wg.x;
     if group >= params.groups { return; }
@@ -2813,7 +2815,7 @@ fn group_forces(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id
     }
     red[lid] = s;
     workgroupBarrier();
-    for (var k = 128u; k > 0u; k = k >> 1u) {
+    for (var k = WG / 2u; k > 0u; k = k >> 1u) {
         if lid < k { red[lid] = red[lid] + red[lid + k]; }
         workgroupBarrier();
     }
@@ -2821,7 +2823,7 @@ fn group_forces(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id
 }
 
 // The density and velocity (with the half force) of every cell from f; zero in solid cells.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn cell_moments(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     if cell >= params.n { return; }
@@ -2848,7 +2850,7 @@ fn cell_moments(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id
 // (fieldcraft_lbm::wall::Walls::modelled), over `cell_moments`' streamed state, which the next
 // reconstruction overwrites. Dispatched only when the fields are read, after `cell_moments` and
 // after the first step, so `mean_velocity` and the forcing see the populations as before.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn wall_moments(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let cell = cell_of(lid, wg);
     if !WALL_MODEL || cell >= params.n || !is_fluid(cell) { return; }
@@ -2861,7 +2863,7 @@ fn wall_moments(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id
 fn zone_reduce(lid: u32, v: vec4<f32>) -> vec4<f32> {
     red[lid] = v;
     workgroupBarrier();
-    for (var k = 128u; k > 0u; k = k >> 1u) {
+    for (var k = WG / 2u; k > 0u; k = k >> 1u) {
         if lid < k { red[lid] = red[lid] + red[lid + k]; }
         workgroupBarrier();
     }
@@ -2879,10 +2881,10 @@ fn zone_cell(lo: vec3<u32>, extent: vec3<u32>, k: u32) -> u32 {
 
 // Before every collision, as the CPU's `refresh_fans`: each fan's flow from the populations
 // with its previous push. `fan_partials` sums the axial velocity of the fans' cells, one
-// workgroup per 256 entries of their padded cell lists (each workgroup within one fan), into
+// workgroup per WG entries of their padded cell lists (each workgroup within one fan), into
 // `partials`; `fan_update` then adds each fan's workgroups in order and moves its rise toward
 // its curve. Fixed sums in a fixed order: deterministic on a device.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn fan_partials(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let group = wg.y * params.groups_x + wg.x;
     let lists = params.phase.w + params.phase.z;
@@ -2970,7 +2972,7 @@ fn zone_layer(b: u32, layer: u32, lid: u32) -> vec2<f32> {
     return sum;
 }
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn zone_samples(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let z = wg.x;
     if z >= params.phase.y { return; }
@@ -3014,7 +3016,7 @@ fn zone_samples(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id
 }
 
 // Per workgroup, the sum of its cells' densities (the mass, since every cell has unit volume).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn mass(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let group = wg.y * params.groups_x + wg.x;
     let cell = group * WG + lid;
@@ -3024,7 +3026,7 @@ fn mass(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: ve
     }
     red[lid] = vec4<f32>(v, 0.0, 0.0, 0.0);
     workgroupBarrier();
-    for (var k = 128u; k > 0u; k = k >> 1u) {
+    for (var k = WG / 2u; k > 0u; k = k >> 1u) {
         if lid < k { red[lid] = red[lid] + red[lid + k]; }
         workgroupBarrier();
     }
@@ -3033,7 +3035,7 @@ fn mass(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: ve
 
 // Per workgroup, the sum of its fluid cells' velocities along axis `params.wall.y` (from
 // `cell_moments`), for the mean velocity of a flow held at a constant flow rate.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn mean_velocity(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let group = wg.y * params.groups_x + wg.x;
     let cell = group * WG + lid;
@@ -3043,7 +3045,7 @@ fn mean_velocity(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
     }
     red[lid] = vec4<f32>(v, 0.0, 0.0, 0.0);
     workgroupBarrier();
-    for (var k = 128u; k > 0u; k = k >> 1u) {
+    for (var k = WG / 2u; k > 0u; k = k >> 1u) {
         if lid < k { red[lid] = red[lid] + red[lid + k]; }
         workgroupBarrier();
     }
@@ -3052,10 +3054,11 @@ fn mean_velocity(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
 
 // ---- Conducting solids ----
 
-const FACE_NONE: u32 = 0u;
-const FACE_SOLID: u32 = 1u;
-const FACE_HELD: u32 = 2u;
-const FACE_FLUX: u32 = 3u;
+// Face tags written by native.rs when it packs the solid buffer.
+override FACE_NONE: u32;
+override FACE_SOLID: u32;
+override FACE_HELD: u32;
+override FACE_FLUX: u32;
 
 fn s_m() -> u32 { return params.solid.x; }
 fn s_k() -> u32 { return params.solid.y; }
@@ -3096,7 +3099,7 @@ fn s_out(i: u32) -> u32 { return 11u * s_m() + s_k() + 2u * i; }
 // Per conducting cell: the sums a and b of its fluid links (a link's heat is
 // `2 out − 2 w (1 − weight) θ_f − 2 w weight θ_s`, kept per link for `solid_scatter`), and the
 // step's accumulators zeroed.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn solid_ab(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let c = cell_of(lid, wg);
     if c >= s_m() { return; }
@@ -3148,14 +3151,14 @@ fn solid_sub(c: u32, src: u32, dst: u32) {
     if next != next || abs(next) > 1e30 { atomicStore(&stats[2], 1u); }
 }
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn solid_sub0(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let c = cell_of(lid, wg);
     if c >= s_m() { return; }
     solid_sub(c, 0u, 1u);
 }
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn solid_sub1(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let c = cell_of(lid, wg);
     if c >= s_m() { return; }
@@ -3163,7 +3166,7 @@ fn solid_sub1(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) 
 }
 
 // After an odd number of sub-steps: the temperatures back into the first half.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn solid_copy(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let c = cell_of(lid, wg);
     if c >= s_m() { return; }
@@ -3171,7 +3174,7 @@ fn solid_copy(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) 
 }
 
 // Per interface link: its population at the solid's mean temperature, and the heat it took.
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn solid_scatter(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let i = cell_of(lid, wg);
     if i >= s_k() { return; }
@@ -3182,7 +3185,7 @@ fn solid_scatter(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
 }
 
 // The last step's link heats into their groups' exchange (after `link_forces`).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn solid_contrib(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let i = cell_of(lid, wg);
     if i >= s_k() { return; }
@@ -3192,7 +3195,7 @@ fn solid_contrib(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
 
 // One workgroup per box face (groups 0..6): the heat the solids gave it, added to its exchange
 // (after `group_forces`).
-@compute @workgroup_size(256)
+@compute @workgroup_size(WG)
 fn solid_wall_heat(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wg: vec3<u32>) {
     let face = wg.x;
     if face >= 6u { return; }
@@ -3200,7 +3203,7 @@ fn solid_wall_heat(@builtin(local_invocation_index) lid: u32, @builtin(workgroup
     for (var c = lid; c < s_m(); c = c + WG) { s = s + solid_s[s_wall(c, face)]; }
     red[lid] = vec4<f32>(s, 0.0, 0.0, 0.0);
     workgroupBarrier();
-    for (var k = 128u; k > 0u; k = k >> 1u) {
+    for (var k = WG / 2u; k > 0u; k = k >> 1u) {
         if lid < k { red[lid] = red[lid] + red[lid + k]; }
         workgroupBarrier();
     }

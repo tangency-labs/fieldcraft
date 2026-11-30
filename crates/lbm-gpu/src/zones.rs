@@ -23,7 +23,7 @@ use fieldcraft_lbm::{Error, Flow, Result, ZoneKind};
 pub(super) const WORDS: usize = fieldcraft_lbm::memory::DEVICE_ZONE_WORDS;
 
 /// Cells per workgroup (`WG` in lbm.wgsl).
-pub(super) const WG: usize = 256;
+pub(super) const WG: usize = fieldcraft_lbm::memory::DEVICE_WORKGROUP_SIZE as usize;
 
 /// A padding entry of a fan's cell list.
 pub(super) const NONE: u32 = u32::MAX;
