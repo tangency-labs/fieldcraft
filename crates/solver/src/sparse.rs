@@ -119,6 +119,39 @@ impl NodeGraph {
         NodeGraph { adjacency }
     }
 
+    /// [`NodeGraph::new`] for elements at hand as slices, given up as soon as the graph holds
+    /// more than `most` node pairs, with the number it had reached. The rows are built one at
+    /// a time, each from the elements of its node, where `new` first stores every pair as often
+    /// as the elements name it (an element of m nodes names m² pairs, and a pair belongs to
+    /// every element its two nodes share): so the graph of a system over a caller's limit is
+    /// never held in memory, and the graph of one within it never with its duplicates.
+    pub fn bounded(nodes: usize, elements: &[&[usize]], most: usize) -> std::result::Result<NodeGraph, usize> {
+        let mut of_node: Vec<Vec<usize>> = vec![Vec::new(); nodes];
+        for (e, element) in elements.iter().enumerate() {
+            for &a in *element {
+                if let Some(list) = of_node.get_mut(a) {
+                    list.push(e);
+                }
+            }
+        }
+        let mut adjacency = Vec::with_capacity(nodes);
+        let (mut row, mut pairs) = (Vec::new(), 0usize);
+        for list in &of_node {
+            row.clear();
+            for element in list.iter().filter_map(|e| elements.get(*e)) {
+                row.extend_from_slice(element);
+            }
+            row.sort_unstable();
+            row.dedup();
+            pairs += row.len();
+            if pairs > most {
+                return Err(pairs);
+            }
+            adjacency.push(row.clone());
+        }
+        Ok(NodeGraph { adjacency })
+    }
+
     /// The graph with more blocks, each coupling all its slots (contact: the slots a contact
     /// element couples change with the deformation).
     pub fn with_blocks<'a>(&self, blocks: impl Iterator<Item = &'a [usize]>) -> NodeGraph {
@@ -266,6 +299,23 @@ pub fn add_entry<T: Scalar>(k: &mut Csr<T>, i: usize, j: usize, v: T) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bounded graph is the graph, whatever the elements name (a node twice, a node the
+    /// graph has no row for, a node of no element), and it is given up at the first row that
+    /// takes it over the limit.
+    #[test]
+    fn the_bounded_graph_is_the_graph_or_stops_at_its_limit() {
+        let elements: Vec<Vec<usize>> = vec![vec![0, 1, 2, 3], vec![2, 3, 4, 5], vec![5, 5, 6], vec![1, 9], vec![]];
+        let slices: Vec<&[usize]> = elements.iter().map(Vec::as_slice).collect();
+        let graph = NodeGraph::new(8, elements.iter());
+        let pairs: usize = graph.adjacency.iter().map(Vec::len).sum();
+        assert_eq!(NodeGraph::bounded(8, &slices, pairs).unwrap().adjacency, graph.adjacency);
+        assert_eq!(graph.adjacency[1], vec![0, 1, 2, 3, 9]);
+        assert!(graph.adjacency[7].is_empty());
+        assert_eq!(NodeGraph::bounded(8, &slices, pairs - 1).unwrap_err(), pairs);
+        assert_eq!(NodeGraph::bounded(8, &slices, 3).unwrap_err(), 4);
+        assert!(NodeGraph::bounded(0, &slices, 0).unwrap().adjacency.is_empty());
+    }
 
     #[test]
     fn assemble_mirror_multiply() {
