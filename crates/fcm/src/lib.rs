@@ -24,8 +24,10 @@
 //!    the cell. A cell whose position leaves that undecided (its highest corner on the surface)
 //!    is integrated by quadrature instead, one axis at a time, split where the surface and its
 //!    edges cross, with an octree of depth [`Options::depth`] where the surface is curved
-//!    ([`Stats::exact_cells`] counts the others). The volume outside the part is weighted with
-//!    [`Options::fictitious`]. Every cell matrix follows from the moments by sum factorisation.
+//!    ([`Stats::exact_cells`] counts the others, [`Stats::depth_limited_cells`] the cells whose
+//!    octree stopped at its depth with the surface still curved). The volume outside the part
+//!    is weighted with [`Options::fictitious`]. Every cell matrix follows from the moments by
+//!    sum factorisation.
 //! 4. **Supports**: prescribed displacement components of a face, imposed weakly by Nitsche's
 //!    method on the face's own triangles, with the stabilisation parameter of each cell from that
 //!    cell's eigenvalue problem (no penalty number to choose), and checked by a factorization

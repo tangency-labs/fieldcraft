@@ -26,7 +26,10 @@ const MAX_CELLS: usize = 4_000_000;
 /// Entries of the sparse stiffness, at most (8 bytes each for the values and the column
 /// indices: 2.9 GB).
 const MAX_MATRIX_ENTRIES: usize = 180_000_000;
-/// Quadrature points of one cut cell, at most.
+/// Quadrature points of one cut cell left to the octree, at most: its points grow eightfold with
+/// every level. A cell integrated from its triangles (`exact.rs`) is not counted against this:
+/// it takes a fixed number of points for each triangle that touches it, so its work is bounded
+/// by the surface, as sorting the surface into the cells is.
 const MAX_CELL_POINTS: usize = 4_000_000;
 /// Bytes of cell matrices in memory together: the cells are integrated in blocks of as many as
 /// fit (a cell's stiffness and its three support matrices), at least one and at most
@@ -158,7 +161,8 @@ impl Options {
     pub const DEGREE: usize = 3;
     /// The octree serves only the cut cells that are not integrated from their triangles
     /// ([`Stats::exact_cells`] counts those that are), and of them only where the surface is
-    /// curved: flat faces are integrated exactly without it ([`crate::grid`]). There the depth
+    /// curved: flat faces are integrated without it, exactly unless so many edges cross a leaf
+    /// that split points are merged ([`crate::grid`]). Where the surface is curved, the depth
     /// sets the accuracy of the cell's matrices. Measured on a prism of 48 sides in one cell,
     /// against its closed-form volume and second moment (the tests of `exact.rs`), the octree
     /// is off by 2e-4 of them at depth 2, by 3e-5 at depth 3, by 2e-5 at depth 4 and by 5e-6 at
@@ -211,6 +215,13 @@ pub struct Stats {
     /// Cut cells integrated from their triangles (`exact.rs`); the others are in a position
     /// that leaves them to the quadrature of [`crate::grid`].
     pub exact_cells: usize,
+    /// Of the cut cells left to that quadrature, those whose octree stopped at its depth
+    /// ([`Options::depth`]) where the surface is still curved: their matrices are approximate,
+    /// to what the depth resolves ([`Options::DEPTH`] has measured figures). The count is of
+    /// that limit alone: a cell of flat faces left to the quadrature is integrated exactly
+    /// unless so many edges cross one of its leaves that split points are merged (`grid.rs`),
+    /// and such a cell is not counted.
+    pub depth_limited_cells: usize,
     /// Quadrature points of the cut cells.
     pub quadrature_points: usize,
     /// Entries of the Cholesky factor.
@@ -471,6 +482,8 @@ struct CutCell {
     points: usize,
     /// Whether it was integrated from its triangles.
     exact: bool,
+    /// Whether its octree stopped where the surface is curved ([`Stats::depth_limited_cells`]).
+    depth_limited: bool,
 }
 
 /// Solve one linear static step of the part bounded by `surface` (closed, outward-oriented, in
@@ -673,15 +686,16 @@ fn solve_at(
         let from_triangles =
             exact::integrate(&shapes.tables, corner, grid.hi(ijk), touching, &on_grid, &solid, [&surface_rule[..], &third_rule[..]])?;
         let exact = from_triangles.is_some();
-        let (volume, points) = match from_triangles {
-            Some(integrated) => integrated,
+        let (volume, points, depth_limited) = match from_triangles {
+            Some((volume, points)) => (volume, points, false),
             None => {
                 let mut volume = cell::Volume::new(&shapes);
                 let rules = [&rule[..], &surface_rule[..], &third_rule[..]];
-                let points = grid::visit_cut_quadrature(corner, h, touching, &on_grid, &solid, rules, options.depth, MAX_CELL_POINTS, |point| {
-                    volume.add(&point)
-                })?;
-                (volume, points)
+                let (points, depth_limited) =
+                    grid::visit_cut_quadrature(corner, h, touching, &on_grid, &solid, rules, options.depth, MAX_CELL_POINTS, |point| {
+                        volume.add(&point)
+                    })?;
+                (volume, points, depth_limited)
             }
         };
         let mut scratch = Scratch::default();
@@ -720,6 +734,7 @@ fn solve_at(
             volume: 0.125 * h * h * h * volume.inside.total(),
             points,
             exact,
+            depth_limited,
             inside: volume.inside,
         }))
     };
@@ -731,6 +746,7 @@ fn solve_at(
         cut_cells: 0,
         unknowns,
         exact_cells: 0,
+        depth_limited_cells: 0,
         quadrature_points: 0,
         factor_entries: 0,
         volume: 0.0,
@@ -766,6 +782,7 @@ fn solve_at(
                 Some(cut) => {
                     stats.cut_cells += 1;
                     stats.exact_cells += usize::from(cut.exact);
+                    stats.depth_limited_cells += usize::from(cut.depth_limited);
                     stats.quadrature_points += cut.points;
                     stats.volume += cut.volume;
                     stats.smallest_fraction = stats.smallest_fraction.min(cut.volume / (h * h * h));
