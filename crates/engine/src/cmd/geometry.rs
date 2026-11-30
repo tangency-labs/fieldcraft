@@ -35,7 +35,7 @@ pub const OPEN: CommandSpec = CommandSpec {
 pub const BODIES: CommandSpec = CommandSpec {
     id: "geometry.bodies",
     label: "Bodies",
-    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, and length) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point)",
+    params: "{} — the open design's bodies: measures, persistent face names (by face index) and edges (persistent name `<face>|<face>`, `~k` when several separate the same faces, and length) and vertices (persistent name `<face>|<face>|<face>` after the faces that meet there, `~k` when several touch the same faces, and point). A body SolidCraft cannot tessellate is listed with its measures and faces, no edges or vertices, and `error` saying why",
     form: Some(&[]),
     kind: CommandKind::Model,
     requires: &[], // No design is an answer too: no bodies.
@@ -217,18 +217,28 @@ fn bodies(s: &mut Session, _: &Value) -> Result<Value> {
     let mut out = Vec::with_capacity(design.bodies.len());
     for b in &design.bodies {
         let m = b.measure()?;
-        let edges: Vec<Value> = b.edges()?.iter().map(|e| json!({"name": e.name, "length": e.length()})).collect();
-        let vertices: Vec<Value> = b.vertices()?.iter().map(|v| json!({"name": v.name, "point": v.point})).collect();
-        out.push(json!({
+        let mut body = json!({
             "name": b.name,
             "volume": m.volume,
             "area": m.area,
             "centroid": m.centroid,
             "bbox": [m.bbox_min, m.bbox_max],
             "faces": b.faces().iter().map(|f| json!({"name": f.name, "exact": f.exact})).collect::<Vec<_>>(),
-            "edges": edges,
-            "vertices": vertices,
-        }));
+        });
+        // Edges and vertices are placed on a tessellation: a body SolidCraft cannot tessellate
+        // is still listed, with why, so one such part does not hide the rest of an assembly.
+        match b.edges_and_vertices() {
+            Ok((edges, vertices)) => {
+                body["edges"] = edges.iter().map(|e| json!({"name": e.name, "length": e.length()})).collect();
+                body["vertices"] = vertices.iter().map(|v| json!({"name": v.name, "point": v.point})).collect();
+            }
+            Err(e) => {
+                body["edges"] = json!([]);
+                body["vertices"] = json!([]);
+                body["error"] = json!(e.to_string());
+            }
+        }
+        out.push(body);
     }
     Ok(Value::Array(out))
 }
@@ -634,6 +644,133 @@ pub(crate) mod tests {
 
     fn kinds(r: &Value) -> Vec<&str> {
         r["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect()
+    }
+
+    /// A STEP file of two bodies: a round rod (radius 5 mm, 10 mm long) and a flat sheet whose
+    /// outline crosses itself, which SolidCraft refuses to tessellate.
+    const ROD_AND_CROSSED_SHEET: &str = r#"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('a rod, and a flat sheet whose outline crosses itself'),'2;1');
+FILE_NAME('rod-and-sheet.step','2026-11-30T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=CARTESIAN_POINT('',(0.,0.,10.));
+#6=AXIS2_PLACEMENT_3D('',#5,#2,#3);
+#7=CIRCLE('',#4,5.);
+#8=CIRCLE('',#6,5.);
+#9=CARTESIAN_POINT('',(5.,0.,0.));
+#10=CARTESIAN_POINT('',(5.,0.,10.));
+#11=VERTEX_POINT('',#9);
+#12=VERTEX_POINT('',#10);
+#13=EDGE_CURVE('',#11,#11,#7,.T.);
+#14=EDGE_CURVE('',#12,#12,#8,.T.);
+#15=DIRECTION('',(0.,0.,1.));
+#16=VECTOR('',#15,1.);
+#17=LINE('',#9,#16);
+#18=EDGE_CURVE('',#11,#12,#17,.T.);
+#20=ORIENTED_EDGE('',*,*,#13,.T.);
+#21=ORIENTED_EDGE('',*,*,#18,.T.);
+#22=ORIENTED_EDGE('',*,*,#14,.F.);
+#23=ORIENTED_EDGE('',*,*,#18,.F.);
+#24=EDGE_LOOP('',(#20,#21,#22,#23));
+#25=FACE_OUTER_BOUND('',#24,.T.);
+#26=CYLINDRICAL_SURFACE('',#4,5.);
+#27=ADVANCED_FACE('',(#25),#26,.T.);
+#30=ORIENTED_EDGE('',*,*,#13,.F.);
+#31=EDGE_LOOP('',(#30));
+#32=FACE_OUTER_BOUND('',#31,.T.);
+#33=PLANE('',#4);
+#34=ADVANCED_FACE('',(#32),#33,.F.);
+#40=ORIENTED_EDGE('',*,*,#14,.T.);
+#41=EDGE_LOOP('',(#40));
+#42=FACE_OUTER_BOUND('',#41,.T.);
+#43=CARTESIAN_POINT('',(0.,0.,10.0));
+#44=AXIS2_PLACEMENT_3D('',#43,#2,#3);
+#45=PLANE('',#44);
+#46=ADVANCED_FACE('',(#42),#45,.T.);
+#50=CLOSED_SHELL('',(#27,#34,#46));
+#51=MANIFOLD_SOLID_BREP('Rod',#50);
+#60=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#61=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#62=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#63=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#60,'distance_accuracy_value','');
+#64=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#63))GLOBAL_UNIT_ASSIGNED_CONTEXT((#60,#61,#62))REPRESENTATION_CONTEXT('',''));
+#65=SHAPE_REPRESENTATION('',(#51,#136,#4),#64);
+#70=APPLICATION_CONTEXT('automotive design');
+#71=PRODUCT_CONTEXT('',#70,'mechanical');
+#72=PRODUCT('Rod','Rod','',(#71));
+#73=PRODUCT_DEFINITION_FORMATION('','',#72);
+#74=PRODUCT_DEFINITION_CONTEXT('part definition',#70,'design');
+#75=PRODUCT_DEFINITION('design','',#73,#74);
+#76=PRODUCT_DEFINITION_SHAPE('','',#75);
+#77=SHAPE_DEFINITION_REPRESENTATION(#76,#65);
+#101=CARTESIAN_POINT('',(0.0,0.0,0.));
+#102=CARTESIAN_POINT('',(10.0,10.0,0.));
+#103=CARTESIAN_POINT('',(10.0,0.0,0.));
+#104=CARTESIAN_POINT('',(0.0,6.0,0.));
+#105=VERTEX_POINT('',#101);
+#106=VERTEX_POINT('',#102);
+#107=VERTEX_POINT('',#103);
+#108=VERTEX_POINT('',#104);
+#109=DIRECTION('',(0.7071067811865475,0.7071067811865475,0.));
+#110=DIRECTION('',(0.0,-1.0,0.));
+#111=DIRECTION('',(-0.8574929257125441,0.5144957554275265,0.));
+#112=LINE('',#101,#113);
+#113=VECTOR('',#109,1.);
+#114=LINE('',#102,#115);
+#115=VECTOR('',#110,1.);
+#116=LINE('',#103,#117);
+#117=VECTOR('',#111,1.);
+#118=LINE('',#104,#119);
+#119=VECTOR('',#137,1.);
+#137=DIRECTION('',(0.0,-1.0,0.));
+#120=EDGE_CURVE('',#105,#106,#112,.T.);
+#121=EDGE_CURVE('',#106,#107,#114,.T.);
+#122=EDGE_CURVE('',#107,#108,#116,.T.);
+#123=EDGE_CURVE('',#108,#105,#118,.T.);
+#124=ORIENTED_EDGE('',*,*,#120,.T.);
+#125=ORIENTED_EDGE('',*,*,#121,.T.);
+#126=ORIENTED_EDGE('',*,*,#122,.T.);
+#127=ORIENTED_EDGE('',*,*,#123,.T.);
+#128=EDGE_LOOP('',(#124,#125,#126,#127));
+#129=FACE_OUTER_BOUND('',#128,.T.);
+#130=DIRECTION('',(0.,0.,1.));
+#131=DIRECTION('',(1.,0.,0.));
+#132=AXIS2_PLACEMENT_3D('',#101,#130,#131);
+#133=PLANE('',#132);
+#134=ADVANCED_FACE('',(#129),#133,.T.);
+#135=OPEN_SHELL('',(#134));
+#136=SHELL_BASED_SURFACE_MODEL('BowTie',(#135));
+ENDSEC;
+END-ISO-10303-21;
+"#;
+
+    /// One body SolidCraft cannot tessellate does not hide the others: every body is listed, the
+    /// refused one with its measures, no edges or vertices, and why.
+    #[test]
+    fn bodies_lists_every_body_when_one_cannot_be_tessellated() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-bodies-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rod-and-sheet.step");
+        std::fs::write(&path, ROD_AND_CROSSED_SHEET).unwrap();
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path.to_str().unwrap()})).unwrap();
+        let listed = s.execute("geometry.bodies", &json!({})).unwrap();
+        let bodies = listed.as_array().unwrap();
+        assert_eq!(bodies.len(), 2, "{listed}");
+        let rod = bodies.iter().find(|b| b["name"] == "Rod").unwrap();
+        assert!(rod.get("error").is_none(), "{rod}");
+        assert_eq!(rod["edges"].as_array().unwrap().len(), 3, "{rod}");
+        let sheet = bodies.iter().find(|b| b["name"] == "BowTie").unwrap();
+        assert!(sheet["error"].as_str().unwrap().contains("tessellat"), "{sheet}");
+        assert!(sheet["edges"].as_array().unwrap().is_empty() && sheet["vertices"].as_array().unwrap().is_empty(), "{sheet}");
+        assert_eq!(sheet["faces"].as_array().unwrap().len(), 1, "{sheet}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A design opened as a new model over a sample is untitled, not the sample; undo brings the

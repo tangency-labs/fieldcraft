@@ -203,6 +203,13 @@ impl Shape {
         Ok(self.edges_of(&mesh))
     }
 
+    /// [`Shape::edges`] and [`Shape::vertices`] from one tessellation: a large part is
+    /// tessellated once, not once for each.
+    pub fn edges_and_vertices(&self) -> Result<(Vec<Edge>, Vec<Vertex>)> {
+        let mesh = self.tessellate((self.size()? * EDGE_TOLERANCE).max(1e-4))?;
+        Ok((self.edges_of(&mesh), self.vertex_names(&mesh)))
+    }
+
     /// The edges of `mesh` (a tessellation of this shape) with their persistent names.
     pub(crate) fn edges_of(&self, mesh: &SurfaceMesh) -> Vec<Edge> {
         let names = self.edge_names(mesh);
