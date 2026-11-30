@@ -611,6 +611,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/applied", Dim::Force),
         ],
     ),
+    ("results.fatigue", &[("/nodes/*/reference_stress", Dim::Stress)]),
     (
         "results.linearize",
         &[

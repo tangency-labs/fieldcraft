@@ -362,7 +362,51 @@ pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
     positive("pressure", "Pressure", D::Stress).help("The pressure of the state.").def("0"),
 ];
 
+/// Largest (least-negative) Basquin exponent b accepted by the form.
+const MAX_BASQUIN_EXPONENT: f64 = -1e-6; // unit-factors: dimensionless exponent bound
+
+const SN_CURVE: Field = variants(
+    "curve",
+    "S–N curve",
+    &[
+        variant(
+            "basquin",
+            "Basquin power law",
+            &[
+                above_zero("coefficient", "Fatigue strength coefficient σ_f'", D::Stress)
+                    .help("Basquin fatigue strength coefficient σ_f' in σ_a = σ_f' (2 N)^b.")
+                    .req(),
+                range("exponent", "Basquin exponent b", D::None, -0.999_999, MAX_BASQUIN_EXPONENT)
+                    .help("Negative Basquin exponent b in (-1, 0), typically -0.05 to -0.15 for metals.")
+                    .req(),
+            ],
+        ),
+        variant(
+            "table",
+            "Log–log table",
+            &[table("points", "S–N points", D::SnCurve, &["cycles", "stress"], fieldcraft_model::MAX_SN_POINTS)
+                .help("Strictly ascending cycle counts paired with strictly descending stress amplitudes.")
+                .req()],
+        ),
+    ],
+);
+
+const FATIGUE_DATA: Field = group(
+    "fatigue",
+    "Fatigue (S–N)",
+    &[
+        SN_CURVE.req().help("Fully reversed S–N curve: Basquin power law or log–log table."),
+        above_zero("endurance_limit", "Endurance limit", D::Stress).help("Optional stress amplitude at or below which life is infinite."),
+        above_zero("ultimate_strength", "Ultimate strength S_ut", D::Stress)
+            .help("Ultimate tensile strength (required for Goodman and Gerber corrections and static overload checks)."),
+        above_zero("yield_strength", "Yield strength S_y", D::Stress)
+            .help("Tensile yield strength (required for Soderberg correction and peak-yield warnings)."),
+    ],
+)
+.help("Stress–life (S–N) fatigue data; pass null to clear.");
+
 pub const MATERIAL_PHASE_CHANGE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), PHASE_CHANGE.req()];
+pub const MATERIAL_FATIGUE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), FATIGUE_DATA.req()];
 pub const MATERIAL_DAMAGE: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to change.").req(),
     DAMAGE.def(r#"{"type": "johnson_cook"}"#).hint("give damage, erosion or both"),
@@ -3272,6 +3316,60 @@ pub const RESULTS_PATH: &[Field] = &[
     int("mode", "Mode", 1, 1_000_000).help("Frequency results only; empty means mode 1."),
     path("path", "CSV file", true).help("Optional distance,x,y,z,value CSV in display units; gaps have empty values."),
 ];
+const FATIGUE_FACTOR: Field = num("", "Load factor", D::None);
+const FATIGUE_LOADING: Field = variants(
+    "loading",
+    "Loading",
+    &[
+        variant(
+            "stress_ratio",
+            "Stress ratio (R)",
+            &[
+                range("ratio", "Stress ratio R", D::None, -100.0, 0.999_999)
+                    .help("Minimum-to-maximum stress ratio R = σ_min / σ_max (< 1; -1 is fully reversed, 0 is pulsating).")
+                    .req(),
+                above_zero("scale", "Load scale", D::None).help("Multiplier on the solved step's stress.").def("1"),
+            ],
+        ),
+        variant(
+            "constant_amplitude",
+            "Constant amplitude",
+            &[
+                num("max_factor", "Max load factor", D::None).help("Upper load factor of the repeating cycle.").req(),
+                num("min_factor", "Min load factor", D::None).help("Lower load factor of the repeating cycle (<= max_factor).").req(),
+            ],
+        ),
+        variant(
+            "blocks",
+            "Multi-block spectrum",
+            &[rows_up_to(
+                "blocks",
+                "Load blocks",
+                &[
+                    above_zero("cycles", "Cycles", D::None).help("Number of cycles applied in this block.").req(),
+                    num("max_factor", "Max load factor", D::None).help("Upper load factor of this block.").req(),
+                    num("min_factor", "Min load factor", D::None).help("Lower load factor of this block.").req(),
+                ],
+                fieldcraft_fem::fatigue::MAX_BLOCKS,
+            )
+            .help("Sequence of constant-amplitude blocks combined by Palmgren–Miner linear damage.")
+            .req()],
+        ),
+        variant(
+            "history",
+            "Rainflow history",
+            &[
+                list("factors", "Load factors", &FATIGUE_FACTOR, fieldcraft_fem::fatigue::MAX_HISTORY_POINTS)
+                    .help("Ordered load-factor sequence counted by ASTM E1049-85 §5.4.4 three-point rainflow.")
+                    .req(),
+                flag("repeated", "Repeating block")
+                    .help("True counts a repeating block (full cycles, life in blocks); false counts one pass (damage only).")
+                    .def("true"),
+            ],
+        ),
+    ],
+);
+
 pub const RESULTS_LINEARIZE: &[Field] = &[
     SOLVED,
     xyz("from", "From", D::Length)
@@ -3281,6 +3379,33 @@ pub const RESULTS_LINEARIZE: &[Field] = &[
     int("points", "Points", crate::linearise::MIN_POINTS as i64, crate::linearise::MAX_POINTS as i64)
         .help("Odd number of equally spaced stations integrated with Simpson's rule.")
         .def("41"),
+];
+pub const RESULTS_FATIGUE: &[Field] = &[
+    SOLVED,
+    FATIGUE_LOADING.req().help("How the reference static load repeats (stress ratio, constant amplitude, blocks or rainflow history)."),
+    choice("measure", "Stress measure", &[("\"signed_von_mises\"", "Signed von Mises"), ("\"max_principal\"", "Max principal")])
+        .help("Scalar stress measure extracted from each node's stress tensor.")
+        .def("\"signed_von_mises\""),
+    choice(
+        "mean_stress",
+        "Mean-stress correction",
+        &[
+            ("\"goodman\"", "Modified Goodman"),
+            ("\"gerber\"", "Gerber"),
+            ("\"soderberg\"", "Soderberg"),
+            ("\"swt\"", "Smith–Watson–Topper"),
+            ("\"none\"", "None"),
+        ],
+    )
+    .help("Mean-stress correction applied to tensile mean stresses (no credit for compression).")
+    .def("\"goodman\""),
+    above_zero("stress_factor", "Stress factor", D::None)
+        .help("Positive multiplier scaling the stress history (e.g. fatigue notch factor K_f or inverse surface factor).")
+        .def("1"),
+    above_zero("target_life", "Target life", D::None)
+        .help("Target cycle count for safety factor when no endurance limit is declared.")
+        .def("1000000"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Optional node labels for detailed per-node life, damage and safety factor output."),
 ];
 pub const EXPORT_VTU: &[Field] = &[
     path("path", "File", true).help("A .vtu file for one state, or a .pvd collection for every frame or mode.").req(),

@@ -420,6 +420,8 @@ pub enum Dim {
     DofDisplacement,
     /// A fan curve's `[flow, pressure rise]` rows.
     FanCurve,
+    /// An S–N curve table's `[cycles, stress amplitude]` rows.
+    SnCurve,
     /// A geometry check finding's `value` or `limit`: an area for a `small_face`, else a length.
     Finding,
     /// Any other quantity.
@@ -438,6 +440,7 @@ impl Dim {
             | Dim::Reaction
             | Dim::DofDisplacement
             | Dim::FanCurve
+            | Dim::SnCurve
             | Dim::Finding => {
                 return None;
             }
@@ -501,6 +504,7 @@ impl Dim {
                 Some(if parent.and_then(|p| p.get("direction")).and_then(Value::as_u64).is_some_and(|d| d >= 4) { Q::Angle } else { Q::Length })
             }
             Dim::FanCurve => Some(if index == 0 { Q::VolumeFlow } else { Q::Pressure }),
+            Dim::SnCurve => Some(if index == 0 { Q::Dimensionless } else { Q::Pressure }),
             Dim::Finding => Some(if parent.and_then(|p| p.get("kind")).and_then(Value::as_str) == Some("small_face") { Q::Area } else { Q::Length }),
             d => d.quantity(),
         }
@@ -516,6 +520,7 @@ impl Dim {
             Dim::Reaction => "force",
             Dim::DofDisplacement => "displacement",
             Dim::FanCurve => "volume flow and pressure",
+            Dim::SnCurve => "cycles and stress",
             Dim::Finding => "length",
             d => d.quantity().map(Quantity::name)?,
         })
@@ -527,6 +532,9 @@ impl Dim {
     pub fn unit(self, display: &DisplaySystem) -> Option<String> {
         if let Some(fixed) = self.fixed() {
             return Some(fixed.to_string());
+        }
+        if matches!(self, Dim::SnCurve) {
+            return Some(format!("cycles, {}", display.symbol(Quantity::Pressure)));
         }
         let q = self.resolve(None, 0)?;
         let symbol = display.symbol(q);
