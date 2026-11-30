@@ -589,7 +589,7 @@ fn an_inner_sheet_loses_on_each_side_it_is_named_from() {
     };
     let walls = loss(&|_| false);
     let (left, right, both) = (loss(&|x| x < 0.5) - walls, loss(&|x| x > 0.5) - walls, loss(&|_| true) - walls);
-    assert!(left + right > 0.0 && (both / (left + right) - 1.0).abs() < 1e-9, "left {left}, right {right}, both {both}");
+    assert!(left > 0.0 && right > 0.0 && (both / (left + right) - 1.0).abs() < 1e-9, "left {left}, right {right}, both {both}");
 }
 
 #[test]
