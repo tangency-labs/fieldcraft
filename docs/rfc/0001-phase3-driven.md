@@ -5,7 +5,8 @@
   (#1183)
 - **Lands in three pull requests:** (1) the driven step and its ports in the model, with this
   note; (2) `solve_driven` with its tests against Pozar; (3) the `solve.driven` command with an
-  oracle case. The 2D port eigensolver (RFC §3.4) is the phase 3 owner's
+  oracle case. The phase 3 owner builds the 2D port eigensolver (RFC §3.4) that replaces the
+  closed-form port of §3
 
 ## 1. What the driven step solves
 
