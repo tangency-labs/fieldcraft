@@ -253,6 +253,7 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
     let materials: BTreeMap<&str, u32> = used.into_iter().enumerate().map(|(i, m)| Ok((m, id(i)?))).collect::<Result<_>>()?;
     // Everything LS-DYNA cannot express, reported at once.
     let mut refused = crate::thermal_items(model);
+    refused.extend(crate::amplitude_items(model));
     let mut parts = Vec::new();
     let mut hourglasses: BTreeMap<Hourglass, u32> = BTreeMap::new();
     for (name, sec) in model.sections() {

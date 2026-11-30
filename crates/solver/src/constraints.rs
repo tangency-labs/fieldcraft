@@ -586,6 +586,40 @@ fn combine(mut terms: Vec<(usize, f64)>) -> Vec<(usize, f64)> {
     out
 }
 
+/// A constraint row that held only prescribed degrees of freedom when [`Reduction::new`] met it,
+/// so it was dropped after checking that the values satisfy it: [`Reduction::set_values`] checks
+/// it again for the values it sets.
+#[derive(Debug, Clone)]
+struct Dropped {
+    what: &'static str,
+    coupling: String,
+    /// The prescribed degrees of freedom of the row and their coefficients.
+    terms: Vec<(usize, f64)>,
+    /// The row's right-hand side as `new` used it: the row's value less the constants of the
+    /// dependent degrees of freedom it names (a support holding a component at a value).
+    rhs: f64,
+}
+
+impl Dropped {
+    fn new(row: &Row<'_>, terms: &[(usize, f64)], rhs: f64, state: &[State]) -> Dropped {
+        Dropped {
+            what: row.source.what(),
+            coupling: row.coupling.to_string(),
+            terms: terms.iter().filter(|t| state.get(t.0) == Some(&State::Fixed)).copied().collect(),
+            rhs,
+        }
+    }
+
+    /// Whether `value` (per degree of freedom) breaks the row beyond round-off: Σ c·value − rhs
+    /// against the size of its terms and of rhs, as `new` checked it.
+    fn broken_by(&self, value: impl Fn(usize) -> f64) -> bool {
+        let part = |t: &(usize, f64)| t.1 * value(t.0);
+        let residual: f64 = self.terms.iter().map(part).sum::<f64>() - self.rhs;
+        let size: f64 = self.terms.iter().map(|t| part(t).abs()).sum::<f64>() + self.rhs.abs();
+        residual.abs() > CONSISTENT * size.max(f64::MIN_POSITIVE) && residual.abs() > 0.0
+    }
+}
+
 /// The map from the free equations and prescribed values to every degree of freedom.
 #[derive(Debug, Clone)]
 pub struct Reduction {
@@ -602,6 +636,11 @@ pub struct Reduction {
     fixed: Terms,
     /// T_p u_p, the motion of the prescribed values alone.
     prescribed_motion: Vec<f64>,
+    /// The constant part of `prescribed_motion`, per degree of freedom: the constant a dependent
+    /// one carries from the rows' values (zero where none), which `set_values` keeps.
+    constant_motion: Vec<f64>,
+    /// The rows with only prescribed degrees of freedom left, which `new` dropped.
+    dropped: Vec<Dropped>,
     /// Whether any degree of freedom depends on others (T is not a plain selection).
     has_dependents: bool,
     /// The degrees of freedom an inclined symmetry plane or a frictionless or cylindrical support
@@ -676,6 +715,7 @@ impl Reduction {
             })
             .collect();
         let values: Vec<f64> = (0..n).map(|d| prescribed.get(d).copied().flatten().unwrap_or(0.0)).collect();
+        let mut dropped: Vec<Dropped> = Vec::new();
         // Dense blocks: the mesh degrees of freedom of the rows meant to eliminate a held
         // reference point, one block per coupling.
         let mut coupled: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -771,6 +811,7 @@ impl Reduction {
                         row.coupling
                     )));
                 }
+                dropped.push(Dropped::new(row, &terms, rhs, &state));
                 continue;
             }
             if nearly_repeated {
@@ -803,6 +844,7 @@ impl Reduction {
                         row.coupling
                     )));
                 }
+                dropped.push(Dropped::new(row, &terms, rhs, &state));
                 continue;
             };
             let expr: Vec<(usize, f64)> = terms.iter().filter(|t| t.0 != pivot).map(|t| (t.0, -t.1 / cp)).collect();
@@ -883,14 +925,17 @@ impl Reduction {
                 }
             }
         }
+        let constant_motion: Vec<f64> = (0..n)
+            .map(|d| match state.get(d) {
+                Some(State::Dependent(e)) => constants.get(*e).copied().unwrap_or(0.0),
+                _ => 0.0,
+            })
+            .collect();
         let prescribed_motion = (0..n)
             .map(|d| {
                 let held: f64 = fixed.row(d).map(|(p, c)| c * values.get(p).copied().unwrap_or(0.0)).sum();
-                match state.get(d) {
-                    Some(State::Dependent(e)) => match constants.get(*e) {
-                        Some(k) if *k != 0.0 => held + k,
-                        _ => held,
-                    },
+                match constant_motion.get(d) {
+                    Some(k) if *k != 0.0 => held + k,
                     _ => held,
                 }
             })
@@ -918,7 +963,19 @@ impl Reduction {
                 *x = true;
             }
         }
-        Ok(Reduction { eq_dof, active, free, columns, fixed, prescribed_motion, has_dependents: !exprs.is_empty(), supports, budget })
+        Ok(Reduction {
+            eq_dof,
+            active,
+            free,
+            columns,
+            fixed,
+            prescribed_motion,
+            constant_motion,
+            dropped,
+            has_dependents: !exprs.is_empty(),
+            supports,
+            budget,
+        })
     }
 
     /// Free equations.
@@ -1077,6 +1134,33 @@ impl Reduction {
                 free + scale * self.prescribed_motion.get(d).copied().unwrap_or(0.0)
             })
             .collect()
+    }
+
+    /// Prescribe new values `values` (per degree of freedom; those not prescribed are not read):
+    /// T_p u_p is rebuilt, the free equations and T are kept, so a factor of the reduced matrices
+    /// stays valid. One pass over T_p, and over the rows `new` dropped because only prescribed
+    /// degrees of freedom were left in them (two tied nodes both held): `new` checked them
+    /// against its values and they are checked against these, so two held nodes of a tie must
+    /// still be given values the tie allows; the error names the row (the caller stops, the
+    /// values it set are not to be used).
+    pub fn set_values(&mut self, values: &[f64]) -> Result<()> {
+        // The motion of everything prescribed is T_p u_p plus the constants the rows' values give
+        // the dependent degrees of freedom (a support at a non-zero value), which these values do
+        // not touch and `new` kept in `constant_motion`.
+        for (d, motion) in self.prescribed_motion.iter_mut().enumerate() {
+            let held: f64 = self.fixed.row(d).map(|(p, c)| c * values.get(p).copied().unwrap_or(0.0)).sum();
+            *motion = match self.constant_motion.get(d) {
+                Some(k) if *k != 0.0 => held + k,
+                _ => held,
+            };
+        }
+        if let Some(row) = self.dropped.iter().find(|r| r.broken_by(|d| values.get(d).copied().unwrap_or(0.0))) {
+            return Err(Error::Invalid(format!(
+                "{} `{}` contradicts the prescribed values (the values just set hold its nodes in a way it cannot follow, for instance two tied nodes given different values)",
+                row.what, row.coupling
+            )));
+        }
+        Ok(())
     }
 
     /// The largest prescribed motion, |T_p u_p|∞.
@@ -1285,6 +1369,90 @@ mod tests {
             let reactions = r.reactions_of(&g);
             assert_eq!(reactions, vec![3.0, 0.0, 0.0, -3.0, 0.0, 0.0, -7.5, 0.0, 0.0], "{order}");
             assert_eq!(reactions.iter().sum::<f64>(), -7.5, "{order}");
+        }
+    }
+
+    /// Two tied nodes (dofs 0 and 1: x0 = x1) both held at 100 a(t) and 100 b(t), a(t) = t/2 and
+    /// b rising to 1 over [0, 1] and held: `new` takes them at 100 each, but `set_values` checks the
+    /// tie again. At t = 0 both are 0 (accepted); at t = 0.5, 25 against 50, and at t = 1, 50
+    /// against 100 (refused, the tie's name in the error); at t = 2 both are 100 (accepted). The
+    /// same amplitude on both is accepted at every time.
+    #[test]
+    fn set_values_checks_the_ties_new_dropped() {
+        use fieldcraft_model::{Amplitude, AmplitudePoint};
+        let point = |time, value| AmplitudePoint { time, value };
+        let a = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(2.0, 1.0)] };
+        let b = Amplitude::Tabular { points: vec![point(0.0, 0.0), point(1.0, 1.0), point(2.0, 1.0)] };
+        let layout = DofLayout::uniform(0..2, DofSet::TRANSLATIONS);
+        let budget = Budget { max_bytes: usize::MAX, pattern_entries: 0, matrices: 1 };
+        let rows = [tie(vec![(0, 1.0), (1, -1.0)], 1)];
+        let held = |active: &[bool]| Ok((0..active.len()).map(|d| (d < 2).then_some(100.0)).collect());
+        let mut r = Reduction::new(&layout, std::iter::empty(), &[0, 1], &rows, held, budget).unwrap();
+        assert_eq!(r.neq(), 4, "dofs 2 to 5 are free");
+        let mut values = vec![0.0; 6];
+        let mut set = |r: &mut Reduction, first: &Amplitude, second: &Amplitude, t: f64| {
+            values[0] = 100.0 * first.value(t);
+            values[1] = 100.0 * second.value(t);
+            r.set_values(&values)
+        };
+        assert!(set(&mut r, &a, &b, 0.0).is_ok());
+        for t in [0.5, 1.0, 1.5] {
+            let e = set(&mut r, &a, &b, t).unwrap_err().to_string();
+            assert!(e.contains("tie `glue` contradicts the prescribed values"), "t = {t}: {e}");
+        }
+        assert!(set(&mut r, &a, &b, 2.0).is_ok());
+        for t in [0.0, 0.5, 1.0, 2.0, 3.0] {
+            assert!(set(&mut r, &a, &a, t).is_ok(), "t = {t}");
+        }
+    }
+
+    /// A support row with a value keeps its constant through `set_values`: u₀ + 2 u₁ = 0.1 with u₁
+    /// held, and u₂ − u₀ = 0 carrying it on, give u₀ = u₂ = 0.1 − 2 u₁. With u₁ = 0.25 that is
+    /// −0.4 at the start; `set_values` at u₁ = 0.5 gives −0.9 (not −1, the held part alone) and at
+    /// u₁ = 0 gives 0.1, the constant by itself.
+    #[test]
+    fn set_values_keeps_the_constants_of_the_rows_values() {
+        let rows = [support(vec![(0, 1.0), (1, 2.0)], 0, 0.1), support(vec![(2, 1.0), (0, -1.0)], 2, 0.0)];
+        let mut r = reduce(&rows, &[1], 0.25).unwrap();
+        assert_eq!(r.neq(), 3, "dofs 3, 4, 5 free: u₁ is held, u₀ and u₂ follow it");
+        let q = vec![0.0; r.neq()];
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let u = r.expand(&q, true);
+        assert!(near(u[0], -0.4) && near(u[2], -0.4), "{u:?}");
+        let mut values = vec![0.0; 6];
+        for (held, expected) in [(0.5, -0.9), (0.0, 0.1), (0.25, -0.4)] {
+            values[1] = held;
+            r.set_values(&values).unwrap();
+            let u = r.expand(&q, true);
+            assert!(near(u[0], expected) && near(u[2], expected), "u₁ = {held}: {u:?}");
+            assert!(near(u[1], held), "u₁ = {held}: {u:?}");
+            assert!(near(r.largest_prescribed(), expected.abs().max(held)), "u₁ = {held}");
+        }
+    }
+
+    /// A row with a value that both its dofs held satisfy is dropped by `new` (u₀ + 2 u₁ = 3 with
+    /// u₀ = 0 and u₁ = 1.5), and `set_values` checks it with its value: the same values are
+    /// accepted (a), and u₁ following an amplitude a(t) = t, u₁ = 1.5 a(t), is accepted at t = 1
+    /// and refused at t = 0.5 (u₁ = 0.75: 1.5 against 3) and t = 0 (0 against 3) (b).
+    #[test]
+    fn set_values_checks_a_dropped_row_with_its_value() {
+        use fieldcraft_model::{Amplitude, AmplitudePoint};
+        let a = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1.0, value: 1.0 }] };
+        let rows = [support(vec![(0, 1.0), (1, 2.0)], 0, 3.0)];
+        let mut r = reduce(&rows, &[0, 1], 1.5).unwrap();
+        assert_eq!(r.neq(), 4, "u₀ and u₁ held, the row dropped");
+        let mut values = vec![0.0; 6];
+        // (a) The values `new` took.
+        values[1] = 1.5;
+        assert!(r.set_values(&values).is_ok());
+        // (b) Scaled by an amplitude.
+        for (t, accepted) in [(1.0, true), (0.5, false), (0.0, false), (1.0, true)] {
+            values[1] = 1.5 * a.value(t);
+            let result = r.set_values(&values);
+            assert_eq!(result.is_ok(), accepted, "t = {t}: {result:?}");
+            if let Err(e) = result {
+                assert!(e.to_string().contains("boundary condition `bore` contradicts the prescribed values"), "t = {t}: {e}");
+            }
         }
     }
 

@@ -12,7 +12,8 @@
 //!   springs and dashpots ([`discrete`]);
 //! - initial temperature and stress fields at the nodes, mapped from another analysis
 //!   ([`initial`]);
-//! - boundary conditions ([`bcs`]), loads ([`loads`]) and steps with an explicit table of which
+//! - boundary conditions ([`bcs`]), loads ([`loads`]), the amplitudes that scale them in time
+//!   ([`amplitudes`]) and steps with an explicit table of which
 //!   boundary conditions and loads are active in each step ([`steps`]);
 //! - the check that names every missing or bad item, and the resolved view the deck writers and
 //!   the solver read ([`check`]).
@@ -33,6 +34,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod amplitudes;
 pub mod bcs;
 pub mod check;
 pub mod constraints;
@@ -69,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use amplitudes::{Amplitude, AmplitudePoint, MAX_AMPLITUDE_POINTS, MAX_PERIODIC_TERMS, PeriodicTerm};
 pub use bcs::{BoundaryCondition, Dofs, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
 pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};
 pub use constraints::{Coupling, CouplingKind, ReferencePoint};
@@ -179,6 +182,15 @@ pub struct Model {
     springs: BTreeMap<String, Spring>,
     boundary_conditions: BTreeMap<String, BoundaryCondition>,
     loads: BTreeMap<String, Load>,
+    /// Amplitudes (time histories of a factor), by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    amplitudes: BTreeMap<String, Amplitude>,
+    /// The amplitude each load follows, by load name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    load_amplitudes: BTreeMap<String, String>,
+    /// The amplitude each boundary condition follows, by condition name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    boundary_condition_amplitudes: BTreeMap<String, String>,
     /// Initial temperature and stress fields, by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     initial_fields: BTreeMap<String, InitialField>,
@@ -257,6 +269,12 @@ struct ModelData {
     boundary_conditions: BTreeMap<String, BoundaryCondition>,
     #[serde(default)]
     loads: BTreeMap<String, Load>,
+    #[serde(default)]
+    amplitudes: BTreeMap<String, Amplitude>,
+    #[serde(default)]
+    load_amplitudes: BTreeMap<String, String>,
+    #[serde(default)]
+    boundary_condition_amplitudes: BTreeMap<String, String>,
     #[serde(default)]
     initial_fields: BTreeMap<String, InitialField>,
     #[serde(default)]
@@ -346,11 +364,20 @@ impl TryFrom<ModelData> for Model {
         for (n, v) in d.springs {
             m.add_spring(&n, v)?;
         }
+        for (n, v) in d.amplitudes {
+            m.add_amplitude(&n, v)?;
+        }
         for (n, v) in d.boundary_conditions {
             m.add_boundary_condition(&n, v)?;
         }
         for (n, v) in d.loads {
             m.add_load(&n, v)?;
+        }
+        for (n, a) in d.load_amplitudes {
+            m.set_load_amplitude(&n, Some(&a))?;
+        }
+        for (n, a) in d.boundary_condition_amplitudes {
+            m.set_boundary_condition_amplitude(&n, Some(&a))?;
         }
         for (n, v) in d.initial_fields {
             m.set_initial_field(&n, v)?;
@@ -525,6 +552,9 @@ impl Model {
             springs: self.springs.clone(),
             boundary_conditions: self.boundary_conditions.clone(),
             loads: self.loads.clone(),
+            amplitudes: self.amplitudes.clone(),
+            load_amplitudes: self.load_amplitudes.clone(),
+            boundary_condition_amplitudes: self.boundary_condition_amplitudes.clone(),
             initial_fields: self.initial_fields.clone(),
             fluid_domains: self.fluid_domains.clone(),
             steps: self.steps.clone(),

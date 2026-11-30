@@ -255,6 +255,8 @@ pub enum Collection {
     Spring,
     BoundaryCondition,
     Load,
+    /// An amplitude (`model.amplitude.*`).
+    Amplitude,
     FluidDomain,
     Step,
     /// A solved step.
@@ -306,6 +308,7 @@ impl Collection {
             Collection::Spring => "spring",
             Collection::BoundaryCondition => "boundary condition",
             Collection::Load => "load",
+            Collection::Amplitude => "amplitude",
             Collection::FluidDomain => "fluid domain",
             Collection::Step => "step",
             Collection::SolvedStep => "solved step",
@@ -345,6 +348,7 @@ impl Session {
             Collection::Spring => Box::new(m.springs().keys().map(String::as_str)),
             Collection::BoundaryCondition => Box::new(m.boundary_conditions().keys().map(String::as_str)),
             Collection::Load => Box::new(m.loads().keys().map(String::as_str)),
+            Collection::Amplitude => Box::new(m.amplitudes().keys().map(String::as_str)),
             Collection::FluidDomain => Box::new(m.fluid_domains().keys().map(String::as_str)),
             Collection::Step => Box::new(m.steps().iter().map(|s| s.name.as_str())),
             Collection::SolvedStep => Box::new(self.solved_steps()),

@@ -1222,6 +1222,17 @@ mod tests {
             json!({"tolerance": 1e-300, "create": 1}),
             json!({"geometry": {"body": "Bar"}, "elements": [1, 99], "faces": [{"element": 1, "face": 200}]}),
             json!({"geometry": {"body": "Bar", "vertex": "v"}, "nodes": [1], "edges": [{"element": 1, "edge": 0}]}),
+            // Amplitudes and what follows them.
+            json!({"name": "A", "type": "tabular", "points": vec![json!({"time": 0, "value": 0}); fieldcraft_model::MAX_AMPLITUDE_POINTS + 1]}),
+            json!({"name": "A", "type": "tabular", "points": [{"time": 1e308, "value": -1e308}, {"time": -1e308, "value": 1}]}),
+            json!({"name": "A", "type": "tabular", "points": [{"time": "0 s", "value": "x"}]}),
+            json!({"name": "A", "type": "smooth_step", "start_time": -1e308, "start_value": -1e308, "end_time": 1e308, "end_value": 1e308}),
+            json!({"name": "A", "type": "periodic", "frequency": 1e308, "a0": 1e308, "terms": vec![json!({"a": 1e308, "b": -1e308}); 100]}),
+            json!({"name": "A", "type": "periodic", "frequency": -1, "a0": 0, "terms": []}),
+            json!({"name": "push", "type": "force", "target": {"set": "end"}, "vector": [1, 0, 0], "amplitude": 7}),
+            json!({"name": "push", "type": "force", "target": {"set": "end"}, "vector": [1, 0, 0], "amplitude": "x".repeat(100_000)}),
+            json!({"name": "clamp", "type": "fixed", "target": {"set": "root"}, "amplitude": "A"}),
+            json!({"kind": "amplitude", "from": "A", "to": "x".repeat(100_000)}),
         ];
         // Small work caps, so input that would mesh up to the production caps (needle triangles
         // need Steiner points all along them, an octree hex mesh is fitted and untangled) is

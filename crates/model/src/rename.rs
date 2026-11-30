@@ -7,7 +7,8 @@
 //! couplings, boundary conditions, loads, point masses and springs; boundary conditions and
 //! loads by the steps they are active in; steps by the nonlinear steps whose imperfection is one
 //! of their buckling modes; fluid domains by fluid steps; datum planes by the partitions that
-//! cut by them. Partitions are not renamed: their cut faces are named after them.
+//! cut by them; amplitudes by the loads and boundary conditions that follow them (whose own
+//! renames carry the attachment along). Partitions are not renamed: their cut faces are named after them.
 
 use std::collections::BTreeMap;
 
@@ -30,6 +31,7 @@ pub enum Kind {
     Spring,
     FluidDomain,
     Datum,
+    Amplitude,
 }
 
 impl Kind {
@@ -50,6 +52,7 @@ impl Kind {
             Kind::Spring => "spring",
             Kind::FluidDomain => "fluid domain",
             Kind::Datum => "datum",
+            Kind::Amplitude => "amplitude",
         }
     }
 }
@@ -109,6 +112,7 @@ impl Model {
             Kind::Spring => rekey(&mut self.springs, what, from, to)?,
             Kind::FluidDomain => rekey(&mut self.fluid_domains, what, from, to)?,
             Kind::Datum => rekey(&mut self.datums, what, from, to)?,
+            Kind::Amplitude => rekey(&mut self.amplitudes, what, from, to)?,
             Kind::Step => {
                 if self.steps.iter().any(|s| s.name == to) {
                     return Err(Error::Invalid(format!("step `{to}` already exists")));
@@ -136,6 +140,7 @@ impl Model {
             Kind::Spring => self.springs.contains_key(name),
             Kind::FluidDomain => self.fluid_domains.contains_key(name),
             Kind::Datum => self.datums.contains_key(name),
+            Kind::Amplitude => self.amplitudes.contains_key(name),
             Kind::Step => self.steps.iter().any(|s| s.name == name),
         };
         if found { Ok(()) } else { Err(Error::NotFound(format!("{} `{name}`", kind.word()))) }
@@ -212,6 +217,10 @@ impl Model {
                 }
             }
             Kind::BoundaryCondition | Kind::Load => {
+                let attached = if kind == Kind::Load { &mut self.load_amplitudes } else { &mut self.boundary_condition_amplitudes };
+                if let Some(a) = attached.remove(from) {
+                    attached.insert(to.to_string(), a);
+                }
                 for step in &mut self.steps {
                     let active = if kind == Kind::Load { &mut step.loads } else { &mut step.boundary_conditions };
                     if active.remove(from) {
@@ -239,6 +248,11 @@ impl Model {
                     if let Procedure::Fluid { domain, .. } = &mut step.procedure {
                         swap(domain, from, to);
                     }
+                }
+            }
+            Kind::Amplitude => {
+                for a in self.load_amplitudes.values_mut().chain(self.boundary_condition_amplitudes.values_mut()) {
+                    swap(a, from, to);
                 }
             }
             Kind::Datum => {

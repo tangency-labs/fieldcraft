@@ -24,6 +24,11 @@
 //!
 //! The run starts from u = 0 and the initial velocities with the half increment
 //! v^{½} = v^0 + ½Δt^{½} a^0.
+//!
+//! Loads that follow an amplitude ([`fieldcraft_model::amplitudes`]) act as a(tⁿ) times their
+//! value in f_ext at tⁿ (their work by the same trapezoidal rule); a prescribed displacement U
+//! that follows one moves at U (a(tⁿ⁺¹) − a(tⁿ)) / Δt^{n+½} over each increment, so its
+//! displacement is U (a(tⁿ) − a(0)) at every tⁿ (to round-off), from rest at the start.
 
 /// Increments between progress reports (each takes a lock).
 const PROGRESS_EVERY: u64 = 64;
@@ -87,8 +92,9 @@ struct Output {
 
 /// Velocity constraints over an increment of length `dt` (rigid walls when dt > 0, then
 /// prescribed degrees of freedom, then inclined symmetry planes); returns the kinetic energy the walls' friction took (`mass`
-/// per degree of freedom).
-fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64]) -> f64 {
+/// per degree of freedom; `rates` each amplitude's mean rate over the increment,
+/// [`System::amplitude_rates`]).
+fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rates: &[f64]) -> f64 {
     let mut dissipated = 0.0;
     if dt > 0.0 {
         for w in &sys.walls {
@@ -114,6 +120,11 @@ fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64]) -> f
     for (c, p) in v.iter_mut().zip(&sys.prescribed) {
         if let Some(p) = p {
             *c = *p;
+        }
+    }
+    for &(dof, k, value) in &sys.scaled_prescribed {
+        if let (Some(c), Some(rate)) = (v.get_mut(dof), rates.get(k)) {
+            *c = value * rate;
         }
     }
     for row in &sys.planes {
@@ -144,10 +155,10 @@ fn wall_friction(v: &mut [f64], node: usize, w: &crate::system::Wall, change: f6
     0.5 * mass * slide * slide * (1.0 - keep * keep)
 }
 
-/// v_out = v_in + dt M⁻¹ (f_ext + f_contact − f_int).
-fn accelerate(sys: &System, ws: &Workspace, mass: &[f64], v_in: &[f64], dt: f64, v_out: &mut [f64]) {
+/// v_out = v_in + dt M⁻¹ (f_ext + f_contact − f_int), f_ext = `external`.
+fn accelerate(external: &[f64], ws: &Workspace, mass: &[f64], v_in: &[f64], dt: f64, v_out: &mut [f64]) {
     let internal = ws.stress_force.iter().zip(&ws.hourglass_force).zip(&ws.viscous_force);
-    for ((((out, v), m), e), ((s, h), q)) in v_out.iter_mut().zip(v_in).zip(mass).zip(&sys.external).zip(internal) {
+    for ((((out, v), m), e), ((s, h), q)) in v_out.iter_mut().zip(v_in).zip(mass).zip(external).zip(internal) {
         *out = v + dt * ((e - (s + h + q)) / m);
     }
     // Contact adds its forces (a separate pass, so a model without contact runs the same sums).
@@ -301,10 +312,18 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     for (summary, e) in summaries.iter_mut().zip(&found) {
         track(summary, e, 0.0);
     }
+    // The external force at the current and the last time: they differ only when loads follow
+    // amplitudes; `rates` are the amplitudes' rates over the coming increment.
+    let timed = !sys.scaled_external.is_empty();
+    let mut force = sys.external.clone();
+    sys.applied_force(0.0, &mut force);
+    let mut force_before = force.clone();
+    let mut rates = Vec::with_capacity(sys.amplitudes.len());
+    sys.amplitude_rates(0.0, dt_half, 0.0, &mut rates);
     let mut v_half = vec![0.0; n];
-    accelerate(&sys, &ws, &mass, &v0, 0.5 * dt_half, &mut v_half);
+    accelerate(&force, &ws, &mass, &v0, 0.5 * dt_half, &mut v_half);
     let mut free = v_half.clone();
-    let wall_friction = constrain(&sys, &u, &mut v_half, dt_half, &mass);
+    let wall_friction = constrain(&sys, &u, &mut v_half, dt_half, &mass, &rates);
     let mut reaction = vec![0.0; n];
     impulses(&mass, &free, &v_half, 0.5 * dt_half, &mut reaction);
     // The constraints' work is that of their impulses on the mean of the velocities before
@@ -409,9 +428,14 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
                 energy.friction += e.dissipation;
             }
         }
-        accelerate(&sys, &ws, &mass, &v_half, dt_n, &mut v_new);
+        if timed {
+            std::mem::swap(&mut force, &mut force_before);
+            sys.applied_force(t, &mut force);
+        }
+        sys.amplitude_rates(t, dt_next, dt_half, &mut rates);
+        accelerate(&force, &ws, &mass, &v_half, dt_n, &mut v_new);
         free.clone_from(&v_new);
-        energy.friction += constrain(&sys, &u, &mut v_new, dt_next, &mass);
+        energy.friction += constrain(&sys, &u, &mut v_new, dt_next, &mass, &rates);
         impulses(&mass, &free, &v_new, dt_n, &mut reaction);
         // One pass over the degrees of freedom: v^n = v^{n−½} + ½Δt^{n−½} a^n with the constrained
         // a^n = (v^{n+½} − v^{n−½}) / Δt^n, and the works (trapezoidal over the displacement for
@@ -420,13 +444,15 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         let [mut internal, mut hourglass, mut viscous, mut external, mut constraint, mut kinetic] = [0.0; 6];
         let forces = ws.stress_force.iter().zip(&ws.hourglass_force).zip(&ws.viscous_force);
         let before = previous.stress_force.iter().zip(&previous.hourglass_force).zip(&previous.viscous_force);
-        let per_dof = v_now.iter_mut().zip(&v_half).zip(&v_new).zip(&mass).zip(&du).zip(&sys.external).zip(&reaction);
-        for ((((((((now, vh), vn), m), dx), e), r), ((s, h), q)), ((s0, h0), q0)) in per_dof.zip(forces).zip(before) {
+        // The external work by the trapezoidal rule, ½ Δu · (f_ext^{n−1} + f_ext^n): Δu · f_ext
+        // bit for bit when the loads are constant.
+        let per_dof = v_now.iter_mut().zip(&v_half).zip(&v_new).zip(&mass).zip(&du).zip(force.iter().zip(&force_before)).zip(&reaction);
+        for ((((((((now, vh), vn), m), dx), (e, e0)), r), ((s, h), q)), ((s0, h0), q0)) in per_dof.zip(forces).zip(before) {
             *now = vh + weight * (vn - vh);
             internal += dx * (s0 + s);
             hourglass += dx * (h0 + h);
             viscous += dx * (q0 + q);
-            external += dx * e;
+            external += dx * (0.5 * (e0 + e));
             constraint += r * 0.5 * (vh + vn);
             kinetic += m * *now * *now;
         }

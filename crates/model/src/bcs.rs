@@ -741,6 +741,13 @@ impl Model {
 
     pub fn replace_boundary_condition(&mut self, name: &str, bc: BoundaryCondition) -> Result<()> {
         self.check_bc(name, &bc)?;
+        if let Some(a) = self.boundary_condition_amplitudes.get(name)
+            && !bc.takes_amplitude()
+        {
+            return Err(Error::Invalid(format!(
+                "boundary condition `{name}` follows amplitude `{a}`, which only a prescribed displacement or temperature takes: remove the amplitude first"
+            )));
+        }
         replace_existing(&mut self.boundary_conditions, "boundary condition", name, bc)
     }
 
@@ -749,10 +756,13 @@ impl Model {
         self.steps.iter().filter(|s| s.boundary_conditions.contains(name)).map(|s| format!("step `{}`", s.name)).collect()
     }
 
-    /// Remove a boundary condition that no step lists.
+    /// Remove a boundary condition that no step lists (and the amplitude it follows, if any,
+    /// lets go of it).
     pub fn remove_boundary_condition(&mut self, name: &str) -> Result<()> {
         not_in_use("boundary condition", name, self.boundary_condition_users(name))?;
-        remove_existing(&mut self.boundary_conditions, "boundary condition", name).map(|_| ())
+        remove_existing(&mut self.boundary_conditions, "boundary condition", name)?;
+        self.boundary_condition_amplitudes.remove(name);
+        Ok(())
     }
 }
 

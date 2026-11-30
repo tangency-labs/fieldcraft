@@ -617,6 +617,27 @@ impl Quantities for MeshPlan {
     }
 }
 
+impl Quantities for Amplitude {
+    fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
+        // The values are factors: dimensionless.
+        match self {
+            Amplitude::Tabular { points } => {
+                for p in points {
+                    f(Q::Time, &mut p.time);
+                }
+            }
+            Amplitude::SmoothStep { start_time, start_value: _, end_time, end_value: _ } => {
+                f(Q::Time, start_time);
+                f(Q::Time, end_time);
+            }
+            Amplitude::Periodic { frequency, start_time, a0: _, terms: _ } => {
+                f(Q::AngularVelocity, frequency);
+                f(Q::Time, start_time);
+            }
+        }
+    }
+}
+
 impl Model {
     /// Every dimensional number of the model, mesh included, with its quantity.
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
@@ -637,6 +658,9 @@ impl Model {
             springs,
             boundary_conditions,
             loads,
+            amplitudes,
+            load_amplitudes: _,
+            boundary_condition_amplitudes: _,
             initial_fields,
             fluid_domains,
             steps,
@@ -671,6 +695,7 @@ impl Model {
         springs.values_mut().for_each(|x| x.quantities(f));
         boundary_conditions.values_mut().for_each(|x| x.quantities(f));
         loads.values_mut().for_each(|x| x.quantities(f));
+        amplitudes.values_mut().for_each(|x| x.quantities(f));
         for field in initial_fields.values_mut() {
             match field {
                 InitialField::Temperature { values, source: _ } => values.values_mut().for_each(|v| f(Q::Temperature, v)),
@@ -755,6 +780,7 @@ impl Model {
         keep_map(&self.springs, &c.springs, &b.springs, &mut out.springs);
         keep_map(&self.boundary_conditions, &c.boundary_conditions, &b.boundary_conditions, &mut out.boundary_conditions);
         keep_map(&self.loads, &c.loads, &b.loads, &mut out.loads);
+        keep_map(&self.amplitudes, &c.amplitudes, &b.amplitudes, &mut out.amplitudes);
         keep_map(&self.initial_fields, &c.initial_fields, &b.initial_fields, &mut out.initial_fields);
         keep_map(&self.fluid_domains, &c.fluid_domains, &b.fluid_domains, &mut out.fluid_domains);
         keep_list(&self.steps, &c.steps, &b.steps, &mut out.steps);
