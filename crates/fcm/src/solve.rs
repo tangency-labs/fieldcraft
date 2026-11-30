@@ -11,6 +11,7 @@ use fieldcraft_solver::ordering::element_dissection;
 use fieldcraft_solver::sparse::{NodeGraph, add_block};
 
 use crate::cell::{self, Face, Lame, Shapes, Surface};
+use crate::dense::Estimate;
 use crate::exact;
 use crate::gauss::gauss_legendre;
 use crate::grid::{self, Grid, MAX_DEPTH, QuadPoint, cross, dot, sub};
@@ -226,8 +227,14 @@ pub struct Stats {
     pub largest_nitsche: f64,
     /// Supported cells whose Nitsche parameter comes from an eigenvalue iteration that used its
     /// steps up before it settled (`dense.rs`): the parameter is then a little smaller than
-    /// twice the eigenvalue, by about a hundredth of it and far inside that factor of two.
+    /// twice the eigenvalue, by about a hundredth of it as a rule, and it is shown to exceed the
+    /// eigenvalue, as every parameter is.
     pub unsettled_parameters: usize,
+    /// Supported cells whose eigenvalue iteration stopped below half the eigenvalue (its start
+    /// held next to nothing of the largest eigenvector), so that the parameter is twice an
+    /// upper bound of the eigenvalue instead (`dense.rs`). Such a parameter can be well above
+    /// what is needed, which costs accuracy at that support and never stability.
+    pub bounded_parameters: usize,
     /// The fictitious stiffness the solution was computed with: [`Options::fictitious`], or a
     /// larger fraction when the system was singular to working precision at that one.
     pub fictitious: f64,
@@ -471,8 +478,9 @@ struct CutCell {
     inside: Moments,
     load: Vec<f64>,
     nitsche: f64,
-    /// Whether the iteration for the parameter settled ([`Stats::unsettled_parameters`]).
-    settled: bool,
+    /// What the eigenvalue of the parameter is ([`Stats::unsettled_parameters`],
+    /// [`Stats::bounded_parameters`]).
+    estimate: Estimate,
     volume: f64,
     points: usize,
     /// Whether it was integrated from its triangles.
@@ -694,9 +702,9 @@ fn solve_at(
         for (total, surface_load) in load.iter_mut().zip(&boundary.load) {
             *total += surface_load;
         }
-        let (mut nitsche, mut settled) = (0.0, true);
+        let (mut nitsche, mut estimate) = (0.0, Estimate::Settled);
         if !boundary.traction.is_empty() {
-            (nitsche, settled) = cell::nitsche_parameter(&shapes, &stiffness, &boundary.traction).ok_or_else(|| {
+            (nitsche, estimate) = cell::nitsche_parameter(&shapes, &stiffness, &boundary.traction).ok_or_else(|| {
                 Error::Singular(format!(
                     "cell ({}, {}, {}) holds so little material that its stiffness is singular to working precision (move the grid with the offset, or raise the fictitious stiffness)",
                     ijk[0], ijk[1], ijk[2]
@@ -713,7 +721,7 @@ fn solve_at(
             stiffness,
             load,
             nitsche,
-            settled,
+            estimate,
             volume: 0.125 * h * h * h * volume.inside.total(),
             points,
             exact,
@@ -735,6 +743,7 @@ fn solve_at(
         smallest_fraction: 1.0,
         largest_nitsche: 0.0,
         unsettled_parameters: 0,
+        bounded_parameters: 0,
         fictitious,
     };
     let mut nitsche = vec![0.0; space.active.len()];
@@ -766,7 +775,8 @@ fn solve_at(
                     stats.volume += cut.volume;
                     stats.smallest_fraction = stats.smallest_fraction.min(cut.volume / (h * h * h));
                     stats.largest_nitsche = stats.largest_nitsche.max(cut.nitsche);
-                    stats.unsettled_parameters += usize::from(!cut.settled);
+                    stats.unsettled_parameters += usize::from(cut.estimate == Estimate::Unsettled);
+                    stats.bounded_parameters += usize::from(cut.estimate == Estimate::Bound);
                     if let Some(parameter) = nitsche.get_mut(slot) {
                         *parameter = cut.nitsche;
                     }

@@ -359,8 +359,9 @@ keeps no unit, only a consistent set.
    (`Stats::fictitious`) when a nearly incompressible material needs more.
 4. **Supports and loads** (`cell`). A cell face is not a face of the part, so a prescribed
    displacement is imposed weakly by Nitsche's method on the face's own triangles, with the
-   parameter of each cell from that cell's eigenvalue problem. Pressures, tractions and forces
-   are integrated over the face's triangles, gravity over the material.
+   parameter of each cell from that cell's eigenvalue problem, and checked by a factorization
+   to exceed the eigenvalue. Pressures, tractions and forces are integrated over the face's
+   triangles, gravity over the material.
 5. **Solution** (`solve`). Assembled cell by cell in a fixed order into `fieldcraft-solver`'s
    sparse matrix, ordered by its nested dissection of the cells
    (`ordering::element_dissection`) and factored by its Cholesky; the caps on cells, matrix

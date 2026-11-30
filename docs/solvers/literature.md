@@ -1857,7 +1857,13 @@ edition and publisher.
   largest eigenvalue of the cell's traction matrix against its stiffness, computed and not
   chosen: A. Embar, J. Dolbow, I. Harari, *Imposing Dirichlet boundary conditions with Nitsche's
   method and spline-based finite elements*, Int. J. Numer. Meth. Engng 83(7):877–898, 2010,
-  DOI [10.1002/nme.2863](https://doi.org/10.1002/nme.2863); that it grows without bound in a
+  DOI [10.1002/nme.2863](https://doi.org/10.1002/nme.2863). The eigenvalue is found by power
+  iteration from a fixed start (its error from a random start: J. Kuczyński, H. Woźniakowski,
+  *Estimating the largest eigenvalue by the power and Lanczos algorithms with a random start*,
+  SIAM J. Matrix Anal. Appl. 13(4):1094–1122, 1992,
+  DOI [10.1137/0613066](https://doi.org/10.1137/0613066)), and that the parameter exceeds it is
+  checked for every cell by a Cholesky factorization (N. J. Higham, *Accuracy and Stability of
+  Numerical Algorithms*, 2nd ed., SIAM 2002, §10.1). That the parameter grows without bound in a
   cell that holds a sliver of the face, F. de Prenter, C. Lehrenfeld, A. Massing, *A note on the
   stability parameter in Nitsche's method for unfitted boundary value problems*, Comput. Math.
   Appl. 75(12):4322–4336, 2018,
