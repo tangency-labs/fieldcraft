@@ -1,0 +1,22 @@
+[
+ {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0, 0, 0], [10, 0, 0], [10, 1, 0], [0, 1, 0], [0, 0, 1], [10, 0, 1], [10, 1, 1], [0, 1, 1]], "divisions": [1, 1, 1], "faces": {"6": "x0", "4": "x1", "3": "y0", "1": "z0"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+ {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Bar", "face": "x0"}]}},
+ {"command": "model.set.create", "params": {"name": "x1", "geometry": [{"body": "Bar", "face": "x1"}]}},
+ {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Bar", "face": "y0"}]}},
+ {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body": "Bar", "face": "z0"}]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 200000.0, "poisson": 0.3}}},
+ {"command": "model.material.fatigue", "params": {"name": "Steel", "fatigue": {"curve": {"type": "basquin", "coefficient": 1000.0, "exponent": -0.1}, "endurance_limit": 150.0, "ultimate_strength": 800.0, "yield_strength": 600.0}}},
+ {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "x0", "type": "displacement", "target": {"set": "x0"}, "values": [0, null, null, null, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "y0", "type": "displacement", "target": {"set": "y0"}, "values": [null, 0, null, null, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "z0", "type": "displacement", "target": {"set": "z0"}, "values": [null, null, 0, null, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "pull", "type": "displacement", "target": {"set": "x1"}, "values": [0.01, null, null, null, null, null]}},
+ {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["x0", "y0", "z0", "pull"], "loads": []}},
+ {"command": "solve.static", "params": {"step": "Load"}, "id": "static"},
+ {"command": "results.fatigue", "params": {"step": "Load", "loading": {"type": "stress_ratio", "ratio": -1.0, "scale": 1.0}, "mean_stress": "goodman"}, "id": "rev"},
+ {"command": "results.fatigue", "params": {"step": "Load", "loading": {"type": "stress_ratio", "ratio": 0.0, "scale": 2.0}, "mean_stress": "goodman"}, "id": "goodman_r0"},
+ {"command": "results.fatigue", "params": {"step": "Load", "loading": {"type": "stress_ratio", "ratio": 0.0, "scale": 2.0}, "mean_stress": "gerber"}, "id": "gerber_r0"},
+ {"command": "results.fatigue", "params": {"step": "Load", "loading": {"type": "stress_ratio", "ratio": 0.5, "scale": 2.0}, "mean_stress": "soderberg"}, "id": "soderberg_r05"},
+ {"command": "results.fatigue", "params": {"step": "Load", "loading": {"type": "blocks", "blocks": [{"cycles": 1953125.0, "max_factor": 1.0, "min_factor": -1.0}, {"cycles": 50805.26342529088, "max_factor": 1.5, "min_factor": -1.5}]}, "mean_stress": "goodman"}, "id": "miner"}
+]

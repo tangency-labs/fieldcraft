@@ -1,0 +1,124 @@
+{
+ "title": "Stress–life (S–N) fatigue of a uniaxial bar across R = -1, 0, 0.5 and two-block Miner damage",
+ "kind": "theory",
+ "source": "O. H. Basquin, Proc. ASTM 10:625–630, 1910; R. G. Budynas & J. K. Nisbett, Shigley's Mechanical Engineering Design, 11th ed., McGraw-Hill 2020, Ch. 6 (Modified Goodman, Gerber, Soderberg); N. E. Dowling, Mechanical Behavior of Materials, 4th ed., Pearson 2013, Ch. 9; M. A. Miner, J. Appl. Mech. 12(3):A159–A164, 1945",
+ "quantities": [
+  {
+   "id": "life_r_minus1",
+   "quantity": "Basquin fatigue life at R = -1 (σ_a = 200 MPa)",
+   "measure": {
+    "from": "rev",
+    "pointer": "/min_life/cycles"
+   },
+   "value": 4882812.5,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact closed-form Basquin life 0.5 × (200/1000)^(-10) = 4 882 812.5 cycles"
+  },
+  {
+   "id": "sf_r_minus1",
+   "quantity": "fatigue safety factor at R = -1",
+   "measure": {
+    "from": "rev",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.75,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact σ_e / σ_a = 150 / 200 = 0.75"
+  },
+  {
+   "id": "life_goodman_r0",
+   "quantity": "Modified Goodman life at R = 0 (σ_a = σ_m = 200 MPa)",
+   "measure": {
+    "from": "goodman_r0",
+    "pointer": "/min_life/cycles"
+   },
+   "value": 274968.333542347,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Goodman equivalent amplitude 800/3 MPa into Basquin curve"
+  },
+  {
+   "id": "sf_goodman_r0",
+   "quantity": "Modified Goodman safety factor at R = 0",
+   "measure": {
+    "from": "goodman_r0",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.631578947368421,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact 1 / (200/150 + 200/800) = 12/19"
+  },
+  {
+   "id": "life_gerber_r0",
+   "quantity": "Gerber life at R = 0 (σ_a = σ_m = 200 MPa)",
+   "measure": {
+    "from": "gerber_r0",
+    "pointer": "/min_life/cycles"
+   },
+   "value": 2560842.1633238606,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Gerber equivalent amplitude 640/3 MPa into Basquin curve"
+  },
+  {
+   "id": "sf_gerber_r0",
+   "quantity": "Gerber safety factor at R = 0",
+   "measure": {
+    "from": "gerber_r0",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.7253383270900411,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact root of (n σ_a / S_e) + (n σ_m / S_ut)² = 1 (Shigley eq. 6-47)"
+  },
+  {
+   "id": "life_soderberg_r05",
+   "quantity": "Soderberg life at R = 0.5 (σ_a = 100 MPa, σ_m = 300 MPa)",
+   "measure": {
+    "from": "soderberg_r05",
+    "pointer": "/min_life/cycles"
+   },
+   "value": 4882812.5,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact Soderberg equivalent amplitude 100 / (1 - 300/600) = 200 MPa"
+  },
+  {
+   "id": "sf_soderberg_r05",
+   "quantity": "Soderberg safety factor at R = 0.5",
+   "measure": {
+    "from": "soderberg_r05",
+    "pointer": "/min_safety_factor/value"
+   },
+   "value": 0.8571428571428571,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "exact 1 / (100/150 + 300/600) = 6/7"
+  },
+  {
+   "id": "miner_damage_sum",
+   "quantity": "Palmgren–Miner two-block cumulative damage D = n_1/N_1 + n_2/N_2",
+   "measure": {
+    "from": "miner",
+    "pointer": "/max_damage/value"
+   },
+   "value": 1.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "0.4 N_1 / N_1 + 0.6 N_2 / N_2 = 1.0 exact"
+  }
+ ]
+}
