@@ -1,0 +1,33 @@
+{
+ "title": "Radiation of a Hertzian dipole",
+ "kind": "theory",
+ "source": "Hertzian dipole in free space: directivity D = 1.5 sin²θ; C. A. Balanis, Antenna Theory, 4th ed., Wiley 2016, §4.2, eqs. 4-19 to 4-32",
+ "quantities": [
+  {
+   "id": "broadside",
+   "quantity": "directivity of a 1 mA·m dipole at θ = 90°, 1 λ inside an absorbing cube of 1.5 λ",
+   "measure": {
+    "from": "radiate",
+    "pointer": "/points/0/far_field/pattern/0/directivity"
+   },
+   "value": 1.5,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "mesh and boundary: order 2 at λ/8, the first-order absorbing boundary 0.75 λ out; 0.3 % low on this mesh, and 1 to 1.5 % on others (README), so 2 %"
+  },
+  {
+   "id": "oblique",
+   "quantity": "directivity of the same dipole at θ = 45°",
+   "measure": {
+    "from": "radiate",
+    "pointer": "/points/0/far_field/pattern/1/directivity"
+   },
+   "value": 0.75,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "as broadside: 0.7 % low on this mesh, the same bound"
+  }
+ ]
+}

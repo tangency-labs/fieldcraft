@@ -1,0 +1,11 @@
+[
+ {"command": "mesh.block", "params": {"body": "Space", "kind": "tet4", "corners": [[-750, -750, -750], [750, -750, -750], [750, 750, -750], [-750, 750, -750], [-750, -750, 750], [750, -750, 750], [750, 750, 750], [-750, 750, 750]], "divisions": [12, 12, 12], "faces": {"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Space"}]}},
+ {"command": "model.set.create", "params": {"name": "outside", "geometry": [{"body": "Space", "face": "x0"}, {"body": "Space", "face": "x1"}, {"body": "Space", "face": "y0"}, {"body": "Space", "face": "y1"}, {"body": "Space", "face": "z0"}, {"body": "Space", "face": "z1"}]}},
+ {"command": "model.material.create", "params": {"name": "Air", "electromagnetic": {"permittivity": 1.0, "permeability": 1.0}}},
+ {"command": "model.section.create", "params": {"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "open", "type": "absorbing", "target": {"set": "outside"}}},
+ {"command": "model.load.create", "params": {"name": "feed", "type": "dipole", "point": [11, 7, 13], "moment": [0, 0, 0.001]}},
+ {"command": "model.step.create", "params": {"name": "Radiate", "procedure": {"type": "driven", "start_hz": 299792458, "stop_hz": 299792458, "points": 1, "order": 2}, "boundary_conditions": ["open"], "loads": ["feed"]}},
+ {"command": "solve.driven", "params": {"step": "Radiate", "far_field": {"min": [-687.5, -687.5, -687.5], "max": [687.5, 687.5, 687.5], "panels": [11, 11, 11], "points": 4, "angles": [[90, 0], [45, 60]]}}, "id": "radiate"}
+]

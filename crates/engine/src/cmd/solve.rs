@@ -83,7 +83,7 @@ pub const CAVITY: CommandSpec = CommandSpec {
 pub const DRIVEN: CommandSpec = CommandSpec {
     id: "solve.driven",
     label: "Solve Driven Step",
-    params: r#"{"step": "Sweep", "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its TE₁₀ mode with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's; the result is not stored yet; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its TE₁₀ mode with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's; the result is not stored yet; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_DRIVEN),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -496,8 +496,21 @@ fn run_cavity(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_driven(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(p)?;
     let step = opt::<String>(p, "step")?;
+    // The directions come in degrees (their field's fixed unit) and go back as they came.
+    let mut far = opt::<fieldcraft_solver::FarFieldRequest>(p, "far_field")?;
+    let degrees = far.as_ref().map(|f| f.angles.clone()).unwrap_or_default();
+    if let Some(f) = &mut far {
+        for a in &mut f.angles {
+            *a = a.map(f64::to_radians);
+        }
+    }
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || fieldcraft_solver::solve_driven(model, step.as_deref(), &limits))?;
+    let mut r = with_threads(threads(s, p)?, || fieldcraft_solver::solve_driven_with(model, step.as_deref(), &limits, far.as_ref()))?;
+    for pattern in r.points.iter_mut().filter_map(|p| p.far_field.as_mut()) {
+        for (point, [theta, phi]) in pattern.pattern.iter_mut().zip(&degrees) {
+            (point.theta, point.phi) = (*theta, *phi);
+        }
+    }
     Ok(json!({
         "step": r.step,
         "order": r.order,
@@ -4602,6 +4615,71 @@ pub(crate) mod tests {
             json!({"name": "q", "type": "plane_wave", "direction": [1, 0, 0]}),
         ] {
             assert!(s.execute("model.load.create", &bad).is_err(), "{bad}");
+        }
+    }
+
+    /// A dipole radiating through the commands: a block of tetrahedra in the session's
+    /// millimetres, an absorbing boundary on its faces, a dipole load, solve.driven with a far
+    /// field: the power and broadside directivity of Balanis §4.2 within the coarse mesh's error
+    /// (λ/5.3, order 2, an absorbing boundary 0.75 λ out: 9 % and 6 % high, bounded at 15 % and
+    /// 10 %; the solver's tests hold finer meshes to theory), the directions echoed in degrees;
+    /// hostile far fields are refused.
+    #[test]
+    fn a_dipole_radiates_through_the_commands() {
+        let mut s = Session::default();
+        let h = 750;
+        let corners = json!([[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h], [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]]);
+        let faces = json!({"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"});
+        let outside: Vec<Value> = ["x0", "x1", "y0", "y1", "z0", "z1"].iter().map(|f| json!({"body": "Box", "face": f})).collect();
+        let f = fieldcraft_solver::cavity::SPEED_OF_LIGHT;
+        for (cmd, params) in [
+            ("mesh.block", json!({"body": "Box", "kind": "tet4", "corners": corners, "divisions": [8, 8, 8], "faces": faces})),
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Box"}]})),
+            ("model.set.create", json!({"name": "outside", "geometry": outside})),
+            ("model.material.create", json!({"name": "Air", "electromagnetic": {}})),
+            ("model.section.create", json!({"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}})),
+            ("model.boundary_condition.create", json!({"name": "open", "type": "absorbing", "target": {"set": "outside"}})),
+            ("model.load.create", json!({"name": "feed", "type": "dipole", "point": [11, 7, 13], "moment": [0, 0, 1e-3]})),
+            (
+                "model.step.create",
+                json!({"name": "Radiate", "procedure": {"type": "driven", "start_hz": f, "stop_hz": f}, "boundary_conditions": ["open"], "loads": ["feed"]}),
+            ),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+        let far = json!({"min": [-560, -560, -560], "max": [560, 560, 560], "angles": [[90, 0], [90, 90]]});
+        let reply = s.execute("solve.driven", &json!({"far_field": far})).unwrap();
+        let ff = &reply["points"][0]["far_field"];
+        let k = 2.0 * std::f64::consts::PI;
+        let balanis = fieldcraft_solver::radiation::FREE_SPACE_IMPEDANCE * (k * 1e-3f64).powi(2) / (12.0 * std::f64::consts::PI);
+        // The reply's power is in the session's unit (mW in N·mm/s).
+        let balanis = s.units().express(fieldcraft_model::units::Quantity::Power, balanis).unwrap();
+        let power = ff["power"].as_f64().unwrap_or_else(|| panic!("{reply}"));
+        assert!((power / balanis - 1.0).abs() < 0.15, "{power} {balanis}");
+        assert_eq!(ff["pattern"].as_array().map(Vec::len), Some(2), "both directions asked for: {ff}");
+        for (p, phi) in ff["pattern"].as_array().unwrap().iter().zip([0.0, 90.0]) {
+            assert_eq!((p["theta"].as_f64(), p["phi"].as_f64()), (Some(90.0), Some(phi)), "{p}");
+            let d = p["directivity"].as_f64().unwrap();
+            assert!((d / 1.5 - 1.0).abs() < 0.1, "{d}");
+            assert!(p["cross_section"].is_null(), "{p}");
+        }
+        for bad in [
+            json!({"min": [-560, -560, -560], "max": [560, 560, 560], "angles": [[90, "east"]]}),
+            json!({"min": [-560, -560, -560], "max": [560, 560, 560], "points": 0, "angles": [[90, 0]]}),
+            json!({"min": [-560, -560, -560], "max": [560, 560, 560], "panels": [0, 4, 4], "angles": [[90, 0]]}),
+            json!({"min": [-560, -560, -560], "max": [560, 560, 560], "panels": [-1, 4, 4], "angles": [[90, 0]]}),
+            json!({"min": [560, -560, -560], "max": [-560, 560, 560], "angles": [[90, 0]]}),
+            json!({"min": [-5600, -560, -560], "max": [560, 560, 560], "angles": [[90, 0]]}),
+            json!({"min": [-560, -560, -560], "max": [560, 560, 560]}),
+            json!({"min": [-560, -560, -560], "max": [560, 560, 560], "angles": [[90, 0]], "colour": "red"}),
+            // Sizes beyond any machine's: refused, never multiplied out.
+            json!({"min": [-560, -560, -560], "max": [560, 560, 560], "points": u64::MAX, "angles": [[90, 0]]}),
+            json!({"min": [-560, -560, -560], "max": [560, 560, 560], "panels": [u64::MAX, u64::MAX, u64::MAX], "angles": [[90, 0]]}),
+            json!({"min": [-560, -560, -560], "max": [560, 560, 560], "angles": vec![[90, 0]; 1_000_000]}),
+            // A box beside the dipole.
+            json!({"min": [100, 100, 100], "max": [200, 200, 200], "angles": [[90, 0]]}),
+        ] {
+            assert!(s.execute("solve.driven", &json!({"far_field": bad})).is_err(), "{bad}");
         }
     }
 

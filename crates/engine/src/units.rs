@@ -538,6 +538,8 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/ports/*/next_cutoff", Dim::Hertz),
             ("/points/*/frequency", Dim::Hertz),
             ("/points/*/beta", Dim::InverseLength),
+            ("/points/*/far_field/power", Dim::Power),
+            ("/points/*/far_field/pattern/*/cross_section", Dim::Area),
         ],
     ),
     (
