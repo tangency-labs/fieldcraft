@@ -533,6 +533,14 @@ impl Model {
             {
                 d.warning(&subject, format!("{target} has only solid-element nodes, which have no rotations to prescribe"));
             }
+            // A frictionless support holds the normal of element faces (2D models: element edges).
+            if let BoundaryCondition::Frictionless { target: Target::Set(s) } = bc
+                && !set_of(s).nodes.is_empty()
+                && set_of(s).faces.is_empty()
+                && resolved.planar_edges(s).is_empty()
+            {
+                d.error(&subject, format!("set `{s}` has no element faces (or 2D element edges) whose normal a frictionless support holds"));
+            }
         }
 
         // Point masses, springs and dashpots.
@@ -624,7 +632,7 @@ impl Model {
                 .boundary_conditions
                 .iter()
                 .filter_map(|b| self.boundary_conditions.get(b))
-                .any(|b| (1..=6).any(|dof| b.value(dof).is_some_and(|v| v != 0.0)));
+                .any(|b| (1..=6).any(|dof| b.value(dof).is_some_and(|v| v != 0.0)) || (b.holds_directions() && b.drives()));
             for set in s.procedure.sets() {
                 if set_of(set).nodes.is_empty() {
                     d.error(&subject, format!("set `{set}` has no nodes"));

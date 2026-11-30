@@ -597,6 +597,28 @@ impl System {
                 }
                 continue;
             }
+            // A frictionless or cylindrical support holds each node along directions of its own,
+            // as an inclined symmetry plane holds its normal; only at zero here.
+            if bc.holds_directions() {
+                let held = bc.held_directions(model, resolved).map_err(|e| invalid(format!("boundary condition `{name}`: {e}")))?;
+                if held.held.iter().any(|h| h.value != 0.0) {
+                    return Err(Error::NotSupported(format!(
+                        "a cylindrical support holding a component at a non-zero value (`{name}`) in explicit dynamics; hold it at zero, or prescribe the motion through a reference point"
+                    )));
+                }
+                if let Some(first) = held.on_axis.first() {
+                    self.warnings.push(format!(
+                        "boundary condition `{name}`: {} node(s) lie on the cylindrical support's axis (node {first} first), where the radial and tangential directions are undefined; only their axial component is held",
+                        held.on_axis.len()
+                    ));
+                }
+                for h in &held.held {
+                    if let Some(node) = self.node(h.node) {
+                        normals.entry(node).or_default().push(h.direction);
+                    }
+                }
+                continue;
+            }
             for &label in resolved.target_nodes(bc.target()) {
                 let Some(node) = self.node(label) else { continue };
                 for kind in self.layout.kinds(node).iter() {

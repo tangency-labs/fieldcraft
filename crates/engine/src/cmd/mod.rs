@@ -53,6 +53,7 @@ pub(crate) mod seeds;
 pub(crate) mod sizes;
 pub(crate) mod solve;
 pub(crate) mod stitch;
+mod supports;
 mod symmetry;
 mod tags;
 pub mod update;
@@ -202,6 +203,7 @@ pub static ALL: &[CommandSpec] = &[
     define::BOUNDARY_CONDITION_EDIT,
     define::BOUNDARY_CONDITION_DELETE,
     symmetry::SYMMETRY,
+    supports::REMOTE,
     define::LOAD_CREATE,
     define::LOAD_EDIT,
     define::LOAD_DELETE,

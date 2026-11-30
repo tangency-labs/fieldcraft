@@ -72,6 +72,13 @@ the relevant rotations; it is not a fixed face. Scale total forces to the retain
 but retain pressure/traction intensity. Symmetric modal constraints omit antisymmetric modes;
 symmetry can also suppress a physical buckling or flow instability.
 
+A part resting on, turning in or driven by something left out is held by a support, not a fixed
+face: `type: "frictionless"` holds only the motion normal to its faces (flat or curved);
+`type: "cylindrical"` holds any of the radial, axial and tangential motions about an axis (a pin
+in a bore: radial and tangential held, axial free); `model.boundary_condition.remote` prescribes
+a remote point's motion that a face follows rigidly or deformably. Check that what is left free
+cannot move as a rigid body.
+
 Shared conforming nodes represent continuity. `interaction.tie` represents a permanent bond
 between nonmatching surfaces; it cannot open or slip. Use supported nonlinear/explicit
 `interaction.contact.*` for unilateral closure/friction, checking gap, penetration, normal

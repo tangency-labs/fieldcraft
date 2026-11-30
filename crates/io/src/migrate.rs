@@ -146,8 +146,9 @@ fn v3_to_v4(parts: &mut Parts) -> Result<()> {
     set_format(parts, 4)
 }
 
-/// Format 4 → 5. External result frames and their display parameters are optional. A format 4
-/// file has neither, so only the tag changes.
+/// Format 4 → 5. External result frames and their display parameters are optional, and so are the
+/// frictionless and cylindrical boundary conditions (#980). A format 4 file has none of them, so
+/// only the tag changes.
 fn v4_to_v5(parts: &mut Parts) -> Result<()> {
     set_format(parts, 5)
 }

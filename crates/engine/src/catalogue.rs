@@ -630,8 +630,8 @@ pub static CATALOGUE: &[Capability] = &[
         "Boundary Condition",
         Loads,
         "Boundary Conditions",
-        "Fixed, displacement or symmetry condition on a set or reference point",
-        &["model.boundary_condition.edit", "model.boundary_condition.delete", "model.boundary_condition.symmetry"],
+        "Fixed, displacement, symmetry, frictionless or cylindrical support on a set or reference point, or a remote displacement",
+        &["model.boundary_condition.edit", "model.boundary_condition.delete", "model.boundary_condition.symmetry", "model.boundary_condition.remote"],
     ),
     ready_more(
         "model.load.create",

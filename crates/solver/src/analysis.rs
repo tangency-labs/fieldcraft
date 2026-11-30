@@ -13,7 +13,7 @@ use serde::Serialize;
 use fieldcraft_parallel as parallel;
 
 use crate::cholesky::{Factor, FactorError, UpperColumns};
-use crate::constraints::{Budget, Reduction, coupling_rows, symmetry_rows};
+use crate::constraints::{Budget, Reduction, coupling_rows, support_rows, symmetry_rows};
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
 use crate::ordering::fill_reducing_order;
@@ -372,8 +372,10 @@ pub(crate) fn reduction(s: &Setup, values: bool, order: &[usize], budget: Budget
     // Reference point directions exist when a coupling, tie or discrete element uses them.
     let used: std::collections::BTreeSet<usize> = rows.iter().flat_map(|r| r.terms.iter().map(|t| t.0)).chain(s.mesh.discrete.dofs()).collect();
     let node_dofs = s.mesh.layout.node_dofs();
-    // Boundary conditions first, as the elimination takes them.
+    // Boundary conditions first, as the elimination takes them: inclined symmetry planes, then
+    // frictionless and cylindrical supports.
     let mut symmetry = symmetry_rows(s.model, s.resolved, s.mesh, s.step, |d| d < node_dofs || used.contains(&d))?;
+    symmetry.extend(support_rows(s.model, s.resolved, s.mesh, s.step, values, warnings)?);
     symmetry.append(&mut rows);
     let rows = symmetry;
     Reduction::new(

@@ -194,3 +194,32 @@ fn lsdyna_holds_the_plane_in_a_local_system() {
     assert_eq!(card[1], cid);
     assert_eq!(&card[2..], [1.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
 }
+
+/// Frictionless and cylindrical supports (#980) hold each node along directions of its own; no
+/// writer expresses them yet, so each one refuses them by name rather than dropping them.
+#[test]
+fn frictionless_and_cylindrical_supports_are_refused_by_every_writer() {
+    let mut m = plate(false);
+    m.add_boundary_condition("slide", BoundaryCondition::Frictionless { target: Target::Set("top".into()) }).unwrap();
+    let pin = BoundaryCondition::Cylindrical {
+        target: Target::Set("diagonal".into()),
+        origin: [0.0; 3],
+        axis: [0.0, 0.0, 1.0],
+        radial: Some(0.0),
+        axial: None,
+        tangential: None,
+    };
+    m.add_boundary_condition("pin", pin).unwrap();
+    m.set_boundary_condition_active("Load", "slide", true).unwrap();
+    m.set_boundary_condition_active("Load", "pin", true).unwrap();
+    let refused = |e: Error| match e {
+        Error::Unsupported { what, .. } => {
+            assert!(what.contains("boundary condition `slide`: frictionless supports"), "{what}");
+            assert!(what.contains("boundary condition `pin`: cylindrical supports"), "{what}");
+        }
+        e => panic!("{e}"),
+    };
+    refused(abaqus::write(&m).unwrap_err());
+    refused(nastran::write(&m).unwrap_err());
+    refused(lsdyna::write(&m).err().unwrap());
+}

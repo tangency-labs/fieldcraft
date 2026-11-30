@@ -31,6 +31,7 @@
     - [Cited material library](manual/structural/material-library.md)
   - [Contact](manual/structural/contact.md)
   - [Constraints and connectors](manual/structural/constraints-and-connectors.md)
+  - [Supports: frictionless, cylindrical, remote](manual/structural/supports.md)
   - [Linear solvers](manual/structural/linear-solvers.md)
 - [Fluid]()
   - [Lattice Boltzmann flow](manual/fluid/lattice-boltzmann.md)

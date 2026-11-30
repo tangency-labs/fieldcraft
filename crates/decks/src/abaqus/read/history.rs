@@ -555,6 +555,12 @@ fn boundary_identity(boundary: &BoundaryCondition) -> String {
             format!("conductor:{}:{conductivity:?}:{permeability:?}", target_key(target))
         }
         BoundaryCondition::WaveguidePort { target, port } => format!("waveguide_port:{}:{port}", target_key(target)),
+        BoundaryCondition::Frictionless { target } => format!("frictionless:{}", target_key(target)),
+        BoundaryCondition::Cylindrical { target, origin, axis, radial, axial, tangential } => {
+            let bits = origin.iter().chain(axis).map(|v| format!("{:016x}", v.to_bits()));
+            let components = [radial, axial, tangential].into_iter().map(|v| format!("{:016x}", optional_bits(*v)));
+            format!("cylindrical:{}:{}", bits.chain(components).collect::<Vec<_>>().join(":"), target_key(target))
+        }
         BoundaryCondition::Symmetry { target, plane } => {
             let plane = match plane {
                 Symmetry::X => "x".to_string(),
@@ -1330,6 +1336,10 @@ mod tests {
                     format!("conductor:{:?}:{conductivity:?}:{permeability:?}", roundtrip_target_nodes(model, target))
                 }
                 BoundaryCondition::WaveguidePort { target, port } => format!("waveguide_port:{:?}:{port}", roundtrip_target_nodes(model, target)),
+                BoundaryCondition::Frictionless { target } => format!("frictionless:{:?}", roundtrip_target_nodes(model, target)),
+                BoundaryCondition::Cylindrical { target, origin, axis, radial, axial, tangential } => {
+                    format!("cylindrical:{origin:?}:{axis:?}:{radial:?}:{axial:?}:{tangential:?}:{:?}", roundtrip_target_nodes(model, target))
+                }
             })
             .collect()
     }
@@ -2185,7 +2195,11 @@ mod tests {
                     }
                     BoundaryCondition::Displacement { target, values } => (target, *values),
                     BoundaryCondition::Temperature { target, value } => (target, [Some(*value), None, None, None, None, None]),
-                    BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. } | BoundaryCondition::WaveguidePort { .. } => {
+                    BoundaryCondition::PerfectConductor { .. }
+                    | BoundaryCondition::Conductor { .. }
+                    | BoundaryCondition::WaveguidePort { .. }
+                    | BoundaryCondition::Frictionless { .. }
+                    | BoundaryCondition::Cylindrical { .. } => {
                         continue;
                     }
                 };
