@@ -73,10 +73,10 @@ use num_complex::Complex64;
 
 use crate::analysis::{Stats, TOLERANCE};
 use crate::cavity::{LossyFace, SPEED_OF_LIGHT, Tet, VACUUM_PERMEABILITY, factor_error, restrict, tetrahedra, walls};
-use crate::cholesky::UpperColumns;
+use crate::cholesky::{FactorError, UpperColumns};
 use crate::ldlt::LdltFactor;
 use crate::ordering::fill_reducing_order;
-use crate::sparse::{Csr, NodeGraph, add_block};
+use crate::sparse::{Csr, NodeGraph, add_block, add_entry};
 use crate::{Error, Limits, Result};
 
 /// One frequency of the sweep.
@@ -125,6 +125,9 @@ pub struct DrivenResult {
     pub stats: Stats,
     pub warnings: Vec<String>,
 }
+
+/// What a port's dense entry weighs against the factor's cap (see the sweep's size checks).
+const DENSE_WEIGHT: usize = 9;
 
 /// A boundary face: the tetrahedron behind it (its place in the step's tetrahedra) and its
 /// corners' places in that element's sorted corners.
@@ -196,7 +199,7 @@ impl Port {
     /// e at a point of the port.
     fn mode(&self, p: Vec3) -> Vec3 {
         let u = p.get(self.across).copied().unwrap_or(0.0) - self.start;
-        let amplitude = (2.0 / (self.width * self.height)).sqrt() * (std::f64::consts::PI * u / self.width).sin();
+        let amplitude = (2.0 / (self.width * self.height)).sqrt() * libm::sin(std::f64::consts::PI * u / self.width);
         std::array::from_fn(|k| if k == self.along { amplitude } else { 0.0 })
     }
 
@@ -305,6 +308,31 @@ fn port(number: u32, name: &str, faces: Vec<Face>, tets: &[Tet], elements: &[Edg
         return Err(Error::NotSupported(format!(
             "port `{name}`: its faces do not fill the rectangle of their extent (rectangular ports only, for now)"
         )));
+    }
+    // The area alone cannot see a gap that an overlap fills: the faces must also join edge to
+    // edge, each edge on one or two of them, and an edge on one only lies on the rectangle's rim.
+    let mut edges: BTreeMap<[u32; 2], (u32, [Vec3; 2])> = BTreeMap::new();
+    for face in &faces {
+        let (Some(t), Some(e)) = (tets.get(face.tet), elements.get(face.tet)) else { continue };
+        let mut labels = t.corners;
+        labels.sort_unstable();
+        let corners = e.corners();
+        let at = |k: usize| (labels.get(k).copied().unwrap_or(0), corners.get(k).copied().unwrap_or_default());
+        let [a, b, c] = face.corners.map(at);
+        for (p, q) in [(a, b), (b, c), (a, c)] {
+            let key = if p.0 < q.0 { [p.0, q.0] } else { [q.0, p.0] };
+            edges.entry(key).or_insert((0, [p.1, q.1])).0 += 1;
+        }
+    }
+    let sides = [(u, lo), (u, hi), (v, lo), (v, hi)].map(|(d, bound)| (d, bound.get(d).copied().unwrap_or(0.0)));
+    let on = |x: Vec3, (d, bound): (usize, f64)| x.get(d).is_some_and(|c| (c - bound).abs() <= TOLERANCE * size);
+    for (count, [p, q]) in edges.values() {
+        let on_rim = sides.iter().any(|side| on(*p, *side) && on(*q, *side));
+        if *count > 2 || (*count == 1 && !on_rim) {
+            return Err(Error::NotSupported(format!(
+                "port `{name}`: its faces overlap or leave a gap (an edge on {count} of them inside the rectangle); a port's faces tile its rectangle"
+            )));
+        }
     }
     if (eu - ev).abs() <= TOLERANCE * size {
         return Err(Error::NotSupported(format!(
@@ -461,8 +489,9 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         add_block(&mut m, &layout, s, order.kinds(), &e.mass([t.eps; 3]).map_err(element_error)?.data)?;
     }
 
-    // The conductors' face matrices, one per metal (σ, μ_c), in the order the walls list them.
-    let mut metals: Vec<((f64, f64), Csr)> = Vec::new();
+    // The conductors' face matrices, one per metal (σ, μ_c), in the order the walls list them:
+    // only the entries the faces touch, summed by (row, column) of the layout.
+    let mut metals: Vec<((f64, f64), BTreeMap<(usize, usize), f64>)> = Vec::new();
     for LossyFace { element, nodes, conductivity, permeability } in &walls.lossy {
         fieldcraft_model::progress::check()?;
         let t =
@@ -492,19 +521,27 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         let at = match metals.iter().position(|(m, _)| *m == key) {
             Some(at) => at,
             None => {
-                metals.push((key, graph.zero_matrix(&layout)));
+                metals.push((key, BTreeMap::new()));
                 metals.len() - 1
             }
         };
+        let dofs = layout.element_dofs(s, order.kinds()).unwrap_or_default();
         if let Some((_, b)) = metals.get_mut(at) {
-            add_block(b, &layout, s, order.kinds(), &block)?;
+            for (i, di) in dofs.iter().enumerate() {
+                for (jj, dj) in dofs.iter().enumerate() {
+                    let v = block.get(i * width + jj).copied().unwrap_or(0.0);
+                    if v != 0.0 {
+                        *b.entry((*di, *dj)).or_default() += v;
+                    }
+                }
+            }
         }
     }
 
     // Each port's projection c_p,i = ∫ e_p · W_i dS on the layout's unknowns.
-    let mut projections: Vec<Vec<f64>> = Vec::new();
+    let mut projections: Vec<BTreeMap<usize, f64>> = Vec::new();
     for p in &ports {
-        let mut c = vec![0.0; layout.dofs()];
+        let mut c: BTreeMap<usize, f64> = BTreeMap::new();
         for face in &p.faces {
             let (Some(t), Some(e), Some(s)) = (tets.get(face.tet), elements.get(face.tet), element_slots.get(face.tet)) else {
                 return Err(Error::Internal("a port face's element out of range".into()));
@@ -514,9 +551,7 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
             for (l, x, w) in &g.points {
                 let mode = p.mode(*x);
                 for (d, v) in dofs.iter().zip(e.values(*l)) {
-                    if let Some(ci) = c.get_mut(*d) {
-                        *ci += w * g.area * dot(mode, v);
-                    }
+                    *c.entry(*d).or_default() += w * g.area * dot(mode, v);
                 }
             }
         }
@@ -550,28 +585,69 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     drop(k);
     let mf = restrict(&m, &free);
     drop(m);
-    let metals: Vec<((f64, f64), Csr)> = metals.into_iter().map(|(key, b)| (key, restrict(&b, &free))).collect();
+    let mut row_of: BTreeMap<usize, usize> = BTreeMap::new();
+    for (r, d) in free.iter().enumerate() {
+        row_of.insert(*d, r);
+    }
+    let metals: Vec<((f64, f64), Vec<(usize, usize, f64)>)> = metals
+        .into_iter()
+        .map(|(key, b)| (key, b.into_iter().filter_map(|((i, jj), v)| Some((*row_of.get(&i)?, *row_of.get(&jj)?, v))).collect()))
+        .collect();
     let projections: Vec<Vec<(usize, f64)>> = projections
         .iter()
-        .map(|c| free.iter().enumerate().filter_map(|(r, d)| c.get(*d).copied().filter(|v| *v != 0.0).map(|v| (r, v))).collect())
+        .map(|c| {
+            let mut out: Vec<(usize, f64)> = c.iter().filter(|(_, v)| **v != 0.0).filter_map(|(d, v)| Some((*row_of.get(d)?, *v))).collect();
+            out.sort_unstable_by_key(|e| e.0);
+            out
+        })
         .collect();
     for (p, c) in ports.iter().zip(&projections) {
         if c.is_empty() {
             return Err(Error::Invalid(format!("port {}: its mode reaches no free unknown (are its faces on a perfect conductor?)", p.number)));
         }
     }
-    // The ports' dense blocks against the factor's cap (the module's **Size**).
-    let dense: usize = projections.iter().map(|c| c.len().saturating_mul(c.len())).fold(0, usize::saturating_add);
-    if dense > limits.max_factor_entries {
+    // Every point keeps its ports × ports S-matrix (16 bytes an entry, two of the cap's units).
+    let s_entries = (points as usize).saturating_mul(ports.len()).saturating_mul(ports.len()).saturating_mul(2);
+    if s_entries > limits.max_factor_entries {
         return Err(Error::Limit(format!(
-            "the ports' dense blocks hold {dense} entries, above the factor's limit of {}; mesh the port faces coarser",
+            "the sweep's S-matrices ({} frequencies × {} × {} ports) exceed the factor's limit of {}",
+            points as usize,
+            ports.len(),
+            ports.len(),
+            limits.max_factor_entries
+        )));
+    }
+    // The ports' dense blocks against the factor's cap (the module's **Size**). The cap counts
+    // factor entries of 8 bytes; a dense entry is held three times before the factor checks
+    // its own size, at 24 bytes each (a column index and a complex value: the list of port
+    // entries, the merged matrix and its upper columns), so it counts as 9.
+    let dense: usize = projections.iter().map(|c| c.len().saturating_mul(c.len())).fold(0, usize::saturating_add);
+    if dense.saturating_mul(DENSE_WEIGHT) > limits.max_factor_entries {
+        return Err(Error::Limit(format!(
+            "the ports' dense blocks hold {dense} entries, which with their copies exceed the factor's limit of {}; mesh the port faces coarser",
+            limits.max_factor_entries
+        )));
+    }
+    // Each port's complex right-hand side (16 bytes a value, two factor entries) beside the
+    // factor, against the same cap.
+    if ports.len().saturating_mul(free.len()).saturating_mul(2) > limits.max_factor_entries {
+        return Err(Error::Limit(format!(
+            "{} ports' right-hand sides over {} unknowns exceed the factor's limit of {}",
+            ports.len(),
+            free.len(),
             limits.max_factor_entries
         )));
     }
 
     // The sweep.
-    let frequencies: Vec<f64> =
-        (0..points).map(|i| if points == 1 { start_hz } else { start_hz + (stop_hz - start_hz) * f64::from(i) / f64::from(points - 1) }).collect();
+    let frequencies: Vec<f64> = (0..points)
+        .map(|i| match i {
+            0 => start_hz,
+            // The last one is the stop frequency as given, not as the interpolation rounds it.
+            i if i + 1 == points => stop_hz,
+            i => start_hz + (stop_hz - start_hz) * f64::from(i) / f64::from(points - 1),
+        })
+        .collect();
     let eta0 = VACUUM_PERMEABILITY * SPEED_OF_LIGHT;
     let j = Complex64::new(0.0, 1.0);
     let mut out = Vec::with_capacity(frequencies.len());
@@ -585,7 +661,9 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         for ((sigma, mu_c), b) in &metals {
             let rs = (omega * VACUUM_PERMEABILITY * mu_c / (2.0 * sigma)).sqrt();
             let coefficient = j * k0 * eta0 / Complex64::new(rs, rs);
-            a = a.add_scaled(coefficient, &b.map_values(|v| Complex64::new(v, 0.0)))?;
+            for (row, col, v) in b {
+                add_entry(&mut a, *row, *col, coefficient * *v)?;
+            }
         }
         for p in &ports {
             let k2 = k0 * k0 * p.eps / p.nu;
@@ -623,7 +701,14 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
             });
         }
         let a = merged(&a, &extra);
-        let factor = LdltFactor::<Complex64>::new(&UpperColumns::from_symmetric(&a), limits.max_factor_entries).map_err(factor_error)?;
+        // A complex value is 16 bytes, two of the cap's 8-byte entries: the factor gets half the
+        // cap, and a refusal reports the cap as given.
+        let factor = LdltFactor::<Complex64>::new(&UpperColumns::from_symmetric(&a), limits.max_factor_entries / 2).map_err(|e| match e {
+            FactorError::TooLarge { entries, .. } => {
+                factor_error(FactorError::TooLarge { entries: entries.saturating_mul(2), limit: limits.max_factor_entries })
+            }
+            e => factor_error(e),
+        })?;
         factor_entries = factor_entries.max(factor.entries());
         // Each port driven with a = 1.
         let mut rhs: Vec<Vec<Complex64>> = ports

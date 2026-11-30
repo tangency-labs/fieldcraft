@@ -214,7 +214,7 @@ fn a_sweep_gives_a_point_per_frequency() {
     let r = solve(&guide([3, 1, 6], 1, vacuum, pec(), (F, 1.2 * F, 3)));
     let f: Vec<f64> = r.points.iter().map(|p| p.frequency).collect();
     assert_eq!(f.len(), 3);
-    assert!((f[1] / (1.1 * F) - 1.0).abs() <= TOLERANCE && f[2] == 1.2 * F, "{f:?}");
+    assert!(f[0] == F && (f[1] / (1.1 * F) - 1.0).abs() <= TOLERANCE && f[2] == 1.2 * F, "{f:?}");
 }
 
 #[test]
@@ -243,6 +243,27 @@ fn a_port_too_large_for_the_factor_is_refused() {
     let limits = Limits { max_factor_entries: 100, ..Limits::default() };
     let refused = solve_driven(&g.model, None, &limits).unwrap_err().to_string();
     assert!(refused.contains("dense blocks"), "{refused}");
+}
+
+#[test]
+fn a_complex_factor_counts_two_units_an_entry() {
+    let g = guide([2, 1, 2], 1, vacuum, pec(), (F, F, 1));
+    let r = solve(&g);
+    let e = r.stats.factor_entries;
+    // Room for the entries as 8-byte units is not room for them as 16-byte complex values.
+    let tight = Limits { max_factor_entries: e * 2 - 2, ..Limits::default() };
+    let refused = solve_driven(&g.model, None, &tight).unwrap_err().to_string();
+    assert!(refused.contains(&format!("{}", e * 2 - 2)), "{refused}");
+    let enough = Limits { max_factor_entries: e * 2, ..Limits::default() };
+    assert!(solve_driven(&g.model, None, &enough).is_ok());
+}
+
+#[test]
+fn the_retained_s_matrices_are_bounded() {
+    let g = guide([2, 1, 2], 1, vacuum, pec(), (F, 1.2 * F, 3));
+    let limits = Limits { max_factor_entries: 3 * 2 - 1, ..Limits::default() };
+    let refused = solve_driven(&g.model, None, &limits).unwrap_err().to_string();
+    assert!(refused.contains("S-matrices"), "{refused}");
 }
 
 #[test]
