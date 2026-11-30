@@ -256,6 +256,13 @@ fn ports_that_do_not_fit_are_refused() {
     let mut faces = g.faces_where(|p| p[2] == 0.0);
     faces.extend(g.faces_where(|p| p[0] == 1.0));
     g.model.replace_set("port1", Set { faces, ..Set::default() }).unwrap();
+    // (the side x = 1 taken off the walls, so that it is the plane that is refused)
+    let walls: Vec<ElementFace> = (0..2)
+        .flat_map(|a| [0.0, 1.0].map(|s| (a, s)))
+        .filter(|&(a, s)| (a, s) != (0, 1.0))
+        .flat_map(|(a, s)| g.faces_where(|p| p[a] == s))
+        .collect();
+    g.model.replace_set("walls", Set { faces: walls, ..Set::default() }).unwrap();
     let refused = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
     assert!(refused.contains("one plane"), "{refused}");
     // Part of a cross-section with a gap: not the rectangle of its extent.
@@ -278,6 +285,21 @@ fn ports_that_do_not_fit_are_refused() {
     g.model.replace_set("port2", Set { faces, ..Set::default() }).unwrap();
     let refused = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
     assert!(refused.contains("share a face"), "{refused}");
+    // A port face that is a wall's too: refused, for a perfect conductor and for a conductor.
+    for wall in [pec(), metal(POOR_METAL)] {
+        let mut g = guide([2, 1, 2], 1, vacuum, wall, (F, F, 1));
+        let mut faces = g.faces_where(|p| p[0] == 1.0);
+        faces.extend(g.faces_where(|p| p[0] == 0.0));
+        faces.extend(g.faces_where(|p| p[1] == 0.0 || p[1] == 1.0));
+        faces.extend(g.faces_where(|p| p[2] == 0.0));
+        g.model.replace_set("walls", Set { faces, ..Set::default() }).unwrap();
+        let refused = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
+        assert!(refused.contains("also a conductor's"), "{refused}");
+    }
+    // A model too large for the unknowns' cap is refused before its elements are built.
+    let g = guide([2, 1, 2], 2, vacuum, pec(), (F, F, 1));
+    let refused = solve_driven(&g.model, None, &Limits { max_dofs: 10, ..Limits::default() }).unwrap_err().to_string();
+    assert!(refused.contains("the limit is 10"), "{refused}");
     // A perfect conductor over a conductor's faces would leave the copper no field: refused.
     let mut g = guide([2, 1, 2], 1, vacuum, metal(POOR_METAL), (F, F, 1));
     g.bc("pec", pec());

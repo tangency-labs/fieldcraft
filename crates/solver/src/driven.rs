@@ -381,14 +381,23 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     let walls = walls(model, &resolved, &step.boundary_conditions, &corners, false)?;
     let index: BTreeMap<u32, usize> = tets.iter().enumerate().map(|(i, t)| (t.label, i)).collect();
     let xyz = |l: u32| model.nodes().get(&l).map(|n| n.xyz).unwrap_or_default();
+    // The layout first: its size is checked before any element's basis is built.
+    let mut builder = DofLayout::builder();
+    for t in &tets {
+        declare(&mut builder, t.corners, order).map_err(|e| Error::Element { label: t.label, source: e })?;
+    }
+    let layout = builder.build();
+    if layout.dofs() > limits.max_dofs {
+        return Err(Error::Limit(format!("the model has {} unknowns; the limit is {}", layout.dofs(), limits.max_dofs)));
+    }
     let elements: Vec<EdgeTet> = tets
         .iter()
         .map(|t| EdgeTet::of_labels(order, t.corners.map(xyz), t.corners).map(|(e, _)| e).map_err(|e| Error::Element { label: t.label, source: e }))
         .collect::<Result<_>>()?;
 
     // The ports, by number. A port's faces are on the model's boundary (a triangle of one
-    // tetrahedron only: inside, the mode would not leave the model there), and no face is two
-    // ports'.
+    // tetrahedron only: inside, the mode would not leave the model there), no face is two
+    // ports', and none is a conductor's.
     let mut sides: BTreeMap<[u32; 3], u32> = BTreeMap::new();
     for t in &tets {
         let [a, b, c, d] = t.corners;
@@ -398,6 +407,8 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         }
     }
     let mut taken: BTreeMap<[u32; 3], u32> = BTreeMap::new();
+    // A wall's faces: a port face on one would be part wall, part aperture.
+    let lossy: BTreeSet<[u32; 3]> = walls.lossy.iter().map(|f| f.nodes).collect();
     let mut ports: Vec<Port> = Vec::new();
     for name in &step.boundary_conditions {
         if let Some(BoundaryCondition::WaveguidePort { target, port: number }) = model.boundary_condition(name) {
@@ -419,6 +430,11 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
                         "port `{name}`: element faces inside the model (on two tetrahedra); a port is a face of the model's boundary"
                     )));
                 }
+                if walls.faces.contains(&key) || lossy.contains(&key) {
+                    return Err(Error::Invalid(format!(
+                        "port `{name}`: a face of it is also a conductor's; a port's faces are its aperture alone (edges on its rim may be shared)"
+                    )));
+                }
                 if let Some(other) = taken.insert(key, *number) {
                     return Err(Error::Invalid(format!("ports {other} and {number} share a face (boundary condition `{name}`)")));
                 }
@@ -431,15 +447,7 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         return Err(Error::Invalid(format!("step `{}` has no waveguide port to drive it", step.name)));
     }
 
-    // The layout and the volume matrices, as the cavity step builds them.
-    let mut builder = DofLayout::builder();
-    for t in &tets {
-        declare(&mut builder, t.corners, order).map_err(|e| Error::Element { label: t.label, source: e })?;
-    }
-    let layout = builder.build();
-    if layout.dofs() > limits.max_dofs {
-        return Err(Error::Limit(format!("the model has {} unknowns; the limit is {}", layout.dofs(), limits.max_dofs)));
-    }
+    // The volume matrices, as the cavity step builds them.
     let element_slots: Vec<Vec<usize>> = tets
         .iter()
         .map(|t| slots(&layout, t.corners, order).ok_or_else(|| Error::Internal(format!("element {}: an edge the layout lacks", t.label))))
