@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use fieldcraft_gpu::select::{self, Policy};
 use fieldcraft_lbm::backend::{Backend, Fields};
 use fieldcraft_lbm::lattice::{C, Q, W};
+use fieldcraft_lbm::memory::DEVICE_WORKGROUP_SIZE as WG;
 use fieldcraft_lbm::outlet::UNKNOWN;
 use fieldcraft_lbm::setup::MAX_LATTICE_SPEED;
 use fieldcraft_lbm::{Error, Flow, Group, Result, Rule, Target};
@@ -14,7 +15,6 @@ use fieldcraft_model::ThermalCondition;
 use wgpu::util::DeviceExt;
 
 const SHADER: &str = include_str!("lbm.wgsl");
-const WG: u32 = 256;
 /// The widest row of workgroups. A dispatch wider than one row is exactly this wide ([`groups`]),
 /// so the shader flattens every dispatch's workgroups with this one row width.
 const MAX_GROUPS_X: u32 = 32768;
@@ -286,7 +286,7 @@ pub struct GpuFlow {
     partial_count: usize,
     /// Where the fans and porous zones are in the flags buffer ([`crate::zones`]).
     zones: crate::zones::Layout,
-    /// The workgroups of `fan_partials` (one per 256 entries of the fans' cell lists).
+    /// The workgroups of `fan_partials` (one per `WG` entries of the fans' cell lists).
     fan_groups: (u32, u32),
     /// The scalar populations remain A–B with heat; and T₀ they are shifted by.
     thermal: Option<[wgpu::Buffer; 2]>,
@@ -749,6 +749,16 @@ type Kernels = HashMap<&'static str, Kernel>;
 fn pipeline_constants(variant: Variant) -> Vec<(&'static str, f64)> {
     let fieldcraft_lbm::sa_law::Factors { p: [p1, p2], q: [q1, q2], a: [a1, a2], b: [b1, b2] } = fieldcraft_lbm::sa_law::factors();
     vec![
+        ("WG", f64::from(WG)),
+        ("KIND_PULL", f64::from(KIND_PULL)),
+        ("KIND_BOUNCE", f64::from(KIND_BOUNCE)),
+        ("KIND_REFLECT", f64::from(KIND_REFLECT)),
+        ("KIND_OPEN", f64::from(KIND_OPEN)),
+        ("OUTLET", OUTLET as f64),
+        ("FACE_NONE", f64::from(FACE_NONE)),
+        ("FACE_SOLID", f64::from(FACE_SOLID)),
+        ("FACE_HELD", f64::from(FACE_HELD)),
+        ("FACE_FLUX", f64::from(FACE_FLUX)),
         ("AA_MODE", if variant.aa { 1.0 } else { 0.0 }),
         ("INLETS", if variant.inlets { 1.0 } else { 0.0 }),
         ("REGULARIZED", if variant.regularized { 1.0 } else { 0.0 }),
@@ -2306,6 +2316,31 @@ fn readback_size(size: u64, source: u64) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_shader_constants_require_host_values() {
+        use super::SHADER;
+        use wgpu::naga::{Expression, front::wgsl};
+
+        let module = wgsl::parse_str(SHADER).unwrap();
+        for name in ["OUTLET", "WG", "KIND_PULL", "KIND_BOUNCE", "KIND_REFLECT", "KIND_OPEN", "FACE_NONE", "FACE_SOLID", "FACE_HELD", "FACE_FLUX"] {
+            assert!(
+                module.overrides.iter().any(|(_, value)| value.name.as_deref() == Some(name) && value.init.is_none()),
+                "{name} must be a required pipeline override"
+            );
+        }
+        for entry in &module.entry_points {
+            match entry.workgroup_size_overrides {
+                Some([Some(size), None, None]) => assert!(
+                    matches!(module.global_expressions[size], Expression::Override(handle) if module.overrides[handle].name.as_deref() == Some("WG")),
+                    "{} must use WG for its workgroup size",
+                    entry.name
+                ),
+                None => assert_eq!(entry.workgroup_size, [1, 1, 1], "{} must use WG or a single lane", entry.name),
+                _ => panic!("{} has unexpected workgroup size overrides", entry.name),
+            }
+        }
+    }
+
     /// `lbm.wgsl` parses and validates with naga (wgpu's own front end and validator) with the override constants the
     /// collision variants are compiled with (`pipeline_constants`, the same list the device gets), so a WGSL error
     /// or an override left without a value shows up without a device.
@@ -2489,7 +2524,8 @@ mod tests {
     #[test]
     fn every_dispatch_of_several_rows_is_max_groups_x_wide() {
         let row = (MAX_GROUPS_X * WG) as usize;
-        for count in [0, 1, 255, 256, 257, row - 1, row, row + 1, 3 * row - 7, 5_120_000, 15_360_000, 190_000_000] {
+        let width = WG as usize;
+        for count in [0, 1, width - 1, width, width + 1, row - 1, row, row + 1, 3 * row - 7, 5_120_000, 15_360_000, 190_000_000] {
             let (gx, gy) = groups(count).unwrap();
             assert!(gy == 1 || gx == MAX_GROUPS_X, "{count}: {gx} × {gy}");
             assert!((gx * gy * WG) as usize >= count, "{count}: {gx} × {gy}");
