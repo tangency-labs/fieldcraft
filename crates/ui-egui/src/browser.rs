@@ -771,6 +771,16 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
     let mut v = if v.is_object() { v } else { json!({"value": v}) };
     if let Some(o) = v.as_object_mut() {
         o.insert("name".into(), json!(name));
+        // The amplitude a load or boundary condition follows is kept beside it in the model;
+        // its edit form carries it, so an edit keeps it.
+        let amplitude = match kind {
+            Def::Load => m.load_amplitude(name),
+            Def::BoundaryCondition => m.boundary_condition_amplitude(name),
+            _ => None,
+        };
+        if let Some(a) = amplitude {
+            o.insert("amplitude".into(), json!(a));
+        }
     }
     Some(v)
 }

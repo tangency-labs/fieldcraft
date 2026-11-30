@@ -1,13 +1,13 @@
 //! Model definition commands: create, edit and delete sets, materials, sections, reference
 //! points, couplings, point masses, springs and dashpots, boundary conditions, loads, fluid
-//! domains and steps, and the step activity table.
+//! domains, amplitudes and steps, and the step activity table.
 //!
 //! Each definition's parameters are its JSON form in the model (the same form a `.fieldcraft`
 //! file stores), plus its `name`. `create` fails when the name is taken, `edit` replaces an
 //! existing definition, `delete` refuses while another definition refers to it.
 
 use fieldcraft_model::{
-    AbsorbingLayer, BoundaryCondition, BoxFace, Coupling, FaceCondition, FluidBoundary, FluidDomain, Load, Material, Model, PointMass,
+    AbsorbingLayer, Amplitude, BoundaryCondition, BoxFace, Coupling, FaceCondition, FluidBoundary, FluidDomain, Load, Material, Model, PointMass,
     ReferencePoint, Section, Set, Spring, Step, ThermalCondition,
 };
 use serde::de::DeserializeOwned;
@@ -54,6 +54,73 @@ macro_rules! definition_commands {
             run: |s: &mut Session, p: &Value| {
                 let n = name(p)?;
                 s.model.$replace(n, fields::<$ty>(p, $what)?)?;
+        Ok(json!({"name": n}))
+            },
+        };
+        pub const $DELETE: CommandSpec = CommandSpec {
+            id: concat!("model.", $id, ".delete"),
+            label: concat!("Delete ", $label),
+            params: r#"{"name": "…"} — refused while another definition refers to it"#,
+            form: Some($delete_form),
+            kind: CommandKind::Model,
+            requires: &[Requirement::$exists],
+            run: |s: &mut Session, p: &Value| {
+                s.model.$remove(name(p)?)?;
+                Ok(Value::Null)
+            },
+        };
+    };
+}
+
+/// The parameters other than `name` and `amplitude`, read as a definition's JSON form, and the
+/// amplitude it names (`None` when left out, null or empty).
+fn fields_and_amplitude<T: DeserializeOwned>(p: &Value, what: &str) -> Result<(T, Option<String>)> {
+    let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
+    obj.remove("name");
+    let amplitude = match obj.remove("amplitude") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(a)) if a.is_empty() => None,
+        Some(Value::String(a)) => Some(a),
+        Some(other) => return Err(EngineError::Params(format!("{what}: `amplitude` is the name of an amplitude, got {other}"))),
+    };
+    let value = serde_json::from_value(Value::Object(obj)).map_err(|e| EngineError::Params(format!("{what}: {e}")))?;
+    Ok((value, amplitude))
+}
+
+/// [`definition_commands`] for a definition that may follow an amplitude (loads, boundary
+/// conditions): `amplitude` names it, and an edit that leaves it out follows none.
+macro_rules! attached_definition_commands {
+    ($what:literal, $ty:ty, $id:literal, $label:literal, $doc:literal, $form:expr, $delete_form:expr, $add:ident, $replace:ident, $remove:ident,
+     $attach:ident, $CREATE:ident, $EDIT:ident, $DELETE:ident, requires: $requires:expr, exists: $exists:ident) => {
+        pub const $CREATE: CommandSpec = CommandSpec {
+            id: concat!("model.", $id, ".create"),
+            label: concat!("New ", $label),
+            params: concat!($doc, " — fails if the name is taken"),
+            form: Some($form),
+            kind: CommandKind::Model,
+            requires: $requires,
+            run: |s: &mut Session, p: &Value| {
+                let n = name(p)?;
+                let (value, amplitude) = fields_and_amplitude::<$ty>(p, $what)?;
+                s.model.$add(n, value)?;
+                s.model.$attach(n, amplitude.as_deref())?;
+        Ok(json!({"name": n}))
+            },
+        };
+        pub const $EDIT: CommandSpec = CommandSpec {
+            id: concat!("model.", $id, ".edit"),
+            label: concat!("Edit ", $label),
+            params: concat!($doc, " — replaces the existing definition of that name"),
+            form: Some($form),
+            kind: CommandKind::Model,
+            requires: &[Requirement::$exists],
+            run: |s: &mut Session, p: &Value| {
+                let n = name(p)?;
+                let (value, amplitude) = fields_and_amplitude::<$ty>(p, $what)?;
+                // Let go of the old amplitude first: the new kind may take none.
+                s.model.$attach(n, None)?;
+                s.model.$replace(n, value)?;
+                s.model.$attach(n, amplitude.as_deref())?;
         Ok(json!({"name": n}))
             },
         };
@@ -315,17 +382,18 @@ definition_commands!(
     exists: Spring
 );
 
-definition_commands!(
+attached_definition_commands!(
     "boundary condition",
     BoundaryCondition,
     "boundary_condition",
     "Boundary Condition",
-    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"}} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (S/m), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's cross-section where a driven step's mode enters and leaves; ports numbered 1 to 64) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one) — active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "clamp", "type": "fixed", "target": {"set": "root"} | {"reference_point": "RP"}} | {"name", "type": "displacement", "target", "values": [u1, u2, u3, ur1, ur2, ur3] (null leaves a degree of freedom free)} | {"name", "type": "symmetry", "target", "plane": "x|y|z" | {"normal": [nx, ny, nz]} (the plane's normal; an inclined plane holds n · u = 0 and the rotations about its in-plane axes)} | {"name", "type": "perfect_conductor", "target": {"set": "…"} (element faces: E × n = 0)} | {"name", "type": "conductor", "target": {"set": "…"}, "conductivity": 5.8e7 (S/m), "permeability": 1 (relative, default 1)} (element faces of an unmeshed metal wall: cavity steps hold it as a perfect conductor and give each mode's quality factor from the power it absorbs through its surface resistance; driven steps take it by its surface impedance) | {"name", "type": "waveguide_port", "target": {"set": "…"}, "port": 1} (the element faces of a waveguide's cross-section where a driven step's mode enters and leaves; ports numbered 1 to 64) | {"name", "type": "frictionless", "target": {"set": "…"}} (element faces, flat or curved, or a 2D model's element edges: the motion normal to them is held at zero, along them free) | {"name", "type": "cylindrical", "target": {"set": "…"}, "origin": [x, y, z] (a point on the axis), "axis": [ax, ay, az], "radial": 0, "axial": null, "tangential": 0} (each node held about the axis in any of its radial, axial and tangential displacements, at zero or a value; null or left out is free; a node on the axis holds only its axial one); "amplitude": "ramp" (optional, a displacement or a temperature: its value times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time) — active in the steps that list it (model.step.activate)"#,
     super::forms::BOUNDARY_CONDITION,
     super::forms::BOUNDARY_CONDITION_DELETE,
     add_boundary_condition,
     replace_boundary_condition,
     remove_boundary_condition,
+    set_boundary_condition_amplitude,
     BOUNDARY_CONDITION_CREATE,
     BOUNDARY_CONDITION_EDIT,
     BOUNDARY_CONDITION_DELETE,
@@ -333,22 +401,41 @@ definition_commands!(
     exists: BoundaryCondition
 );
 
-definition_commands!(
+attached_definition_commands!(
     "load",
     Load,
     "load",
     "Load",
-    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} — heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} — heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
     super::forms::LOAD,
     super::forms::LOAD_DELETE,
     add_load,
     replace_load,
     remove_load,
+    set_load_amplitude,
     LOAD_CREATE,
     LOAD_EDIT,
     LOAD_DELETE,
     requires: &[],
     exists: Load
+);
+
+definition_commands!(
+    "amplitude",
+    Amplitude,
+    "amplitude",
+    "Amplitude",
+    r#"{"name": "ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 1, "value": 1}] (1 to 10000 points, times rising strictly; linear between them, held at the first and last values outside them)} | {"name", "type": "smooth_step", "start_time": 0, "start_value": 0, "end_time": 1, "end_value": 1} (a0 + (a1 − a0)(10ξ³ − 15ξ⁴ + 6ξ⁵), ξ = (t − t0) / (t1 − t0) clamped to [0, 1]: no jump in rate or acceleration at either end) | {"name", "type": "periodic", "frequency": 6.283 (ω, radians per time unit), "start_time": 0 (t0, default 0), "a0": 0, "terms": [{"a": 0, "b": 1}] (1 to 64 terms: A0 + Σₙ Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0); A0 before t0)} — a time history of a factor that scales the loads and boundary conditions naming it (their `amplitude`) in explicit dynamic and transient heat transfer steps; steps without a time (static, nonlinear static, buckling, steady heat) refuse it"#,
+    super::forms::AMPLITUDE,
+    super::forms::AMPLITUDE_DELETE,
+    add_amplitude,
+    replace_amplitude,
+    remove_amplitude,
+    AMPLITUDE_CREATE,
+    AMPLITUDE_EDIT,
+    AMPLITUDE_DELETE,
+    requires: &[],
+    exists: Amplitude
 );
 
 definition_commands!(
@@ -494,7 +581,7 @@ pub const STEP_ACTIVATE: CommandSpec = CommandSpec {
 pub const RENAME: CommandSpec = CommandSpec {
     id: "model.rename",
     label: "Rename",
-    params: r#"{"kind": "set" | "material" | "section" | "step" | "boundary_condition" | "load" | "reference_point" | "coupling" | "contact" | "tie" | "point_mass" | "spring" | "fluid_domain" | "datum", "from": "end", "to": "Tip"} — renames the definition and every reference to it (sets in sections, couplings, contacts, ties, discrete elements, boundary conditions, loads and explicit steps; materials in sections and fluid domains; reference points; boundary conditions and loads in the steps they are active in; steps in imperfections; fluid domains in fluid steps; datum planes in partitions). A name already taken is refused; the viewport's hidden items follow the new name"#,
+    params: r#"{"kind": "set" | "material" | "section" | "step" | "boundary_condition" | "load" | "reference_point" | "coupling" | "contact" | "tie" | "point_mass" | "spring" | "fluid_domain" | "datum" | "amplitude", "from": "end", "to": "Tip"} — renames the definition and every reference to it (sets in sections, couplings, contacts, ties, discrete elements, boundary conditions, loads and explicit steps; materials in sections and fluid domains; reference points; boundary conditions and loads in the steps they are active in; steps in imperfections; fluid domains in fluid steps; datum planes in partitions). A name already taken is refused; the viewport's hidden items follow the new name"#,
     form: Some(super::forms::RENAME),
     kind: CommandKind::Model,
     requires: &[],
@@ -517,6 +604,7 @@ pub const RENAME_KINDS: &[(&str, RenameKind)] = &[
     ("spring", RenameKind::Spring),
     ("fluid_domain", RenameKind::FluidDomain),
     ("datum", RenameKind::Datum),
+    ("amplitude", RenameKind::Amplitude),
 ];
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
@@ -665,6 +753,53 @@ pub(crate) mod tests {
             fieldcraft_model::BeamTheory::EulerBernoulli,
             "the refused edit changed nothing"
         );
+    }
+
+    /// Amplitudes by command: times typed in the display units (milliseconds here) are stored in
+    /// seconds, a load follows one by name, an edit keeps what it is given, renames follow it,
+    /// removal is refused while it is followed, and a static step refuses it at the check.
+    #[test]
+    fn amplitudes_by_command() {
+        use fieldcraft_model::{Amplitude, AmplitudePoint};
+        let mut s = Session::default();
+        defined_bar(&mut s);
+        s.execute("model.units", &json!({"system": "mm-kg-ms-kN-GPa"})).unwrap();
+        // 500 ms is 0.5 s; "2 s" keeps its own unit.
+        let ramp = json!({"name": "ramp", "type": "tabular", "points": [{"time": 0, "value": 0}, {"time": 500, "value": 1}]});
+        s.execute("model.amplitude.create", &ramp).unwrap();
+        let Some(Amplitude::Tabular { points }) = s.model.amplitude("ramp") else { panic!("{:?}", s.model.amplitude("ramp")) };
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0], AmplitudePoint { time: 0.0, value: 0.0 });
+        assert!((points[1].time - 0.5).abs() < 1e-15 && points[1].value == 1.0, "{points:?}");
+        let soft = json!({"name": "soft", "type": "smooth_step", "start_time": 0, "start_value": 0, "end_time": "2 s", "end_value": 1});
+        s.execute("model.amplitude.create", &soft).unwrap();
+        assert!(matches!(s.model.amplitude("soft"), Some(Amplitude::SmoothStep { end_time, .. }) if *end_time == 2.0));
+        let bad = json!({"name": "bad", "type": "tabular", "points": [{"time": 1, "value": 0}, {"time": 1, "value": 1}]});
+        let e = s.execute("model.amplitude.create", &bad).unwrap_err().to_string();
+        assert!(e.contains("amplitude `bad`") && e.contains("strictly increasing"), "{e}");
+        // The pressure follows the ramp; an unknown amplitude or a condition that holds is refused.
+        let press = |amplitude: serde_json::Value| json!({"name": "press", "type": "pressure", "set": "end", "magnitude": 2, "amplitude": amplitude});
+        s.execute("model.load.edit", &press(json!("ramp"))).unwrap();
+        assert_eq!(s.model.load_amplitude("press"), Some("ramp"));
+        assert!(s.execute("model.load.edit", &press(json!("nope"))).is_err());
+        assert_eq!(s.model.load_amplitude("press"), Some("ramp"), "the refused edit changed nothing");
+        let clamp = json!({"name": "clamp", "type": "fixed", "target": {"set": "root"}, "amplitude": "ramp"});
+        let e = s.execute("model.boundary_condition.edit", &clamp).unwrap_err().to_string();
+        assert!(e.contains("prescribed displacement or temperature"), "{e}");
+        // Removal is refused while it is followed; a rename follows to the load.
+        let e = s.execute("model.amplitude.delete", &json!({"name": "ramp"})).unwrap_err().to_string();
+        assert!(e.contains("load `press`"), "{e}");
+        s.execute("model.rename", &json!({"kind": "amplitude", "from": "ramp", "to": "Ramp2"})).unwrap();
+        assert_eq!(s.model.load_amplitude("press"), Some("Ramp2"));
+        // A static step that activates it is refused at the check.
+        s.execute("model.step.activate", &json!({"step": "Bend", "loads": ["press"]})).unwrap();
+        let e = s.model.resolve().unwrap_err().to_string();
+        assert!(e.contains("load `press` follows amplitude `Ramp2`") && e.contains("static step has no time"), "{e}");
+        // An edit that leaves the amplitude out follows none; then the amplitude can go.
+        s.execute("model.load.edit", &json!({"name": "press", "type": "pressure", "set": "end", "magnitude": 2})).unwrap();
+        assert_eq!(s.model.load_amplitude("press"), None);
+        s.execute("model.amplitude.delete", &json!({"name": "Ramp2"})).unwrap();
+        assert!(s.model.amplitude("Ramp2").is_none());
     }
 
     pub(crate) fn defined_bar(s: &mut Session) {

@@ -190,6 +190,24 @@ pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
     out
 }
 
+/// Amplitudes, which no writer expresses yet: every load and boundary condition active in a step
+/// that follows one, named with it. A deck that dropped them would apply the loads in full from
+/// the start.
+pub(crate) fn amplitude_items(model: &Model) -> BTreeSet<String> {
+    let active = |name: &str, bc: bool| model.steps().iter().any(|s| if bc { s.boundary_conditions.contains(name) } else { s.loads.contains(name) });
+    let loads = model
+        .load_amplitudes()
+        .iter()
+        .filter(|(l, _)| active(l, false))
+        .map(|(l, a)| format!("load `{l}`: follows amplitude `{a}` (amplitudes are not written to decks yet)"));
+    let bcs = model
+        .boundary_condition_amplitudes()
+        .iter()
+        .filter(|(b, _)| active(b, true))
+        .map(|(b, a)| format!("boundary condition `{b}`: follows amplitude `{a}` (amplitudes are not written to decks yet)"));
+    loads.chain(bcs).collect()
+}
+
 /// The concentrated loads of a set of active loads: the resolved nodal values of every force,
 /// traction (degrees of freedom 1–3) and moment (4–6), summed per node and degree of freedom so
 /// loads sharing a node add up; zero sums are left out.

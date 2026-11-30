@@ -985,3 +985,18 @@ fn a_distributing_coupling_on_faces_writes_a_card_per_node() {
     assert_eq!(weights.iter().filter(|w| (*w + 1.0 / 12.0).abs() < 1e-12).count(), 4, "{weights:?}");
     assert_eq!(weights.iter().filter(|w| (*w - 1.0 / 3.0).abs() < 1e-12).count(), 4, "{weights:?}");
 }
+
+/// A load or boundary condition that follows an amplitude is refused by name (amplitudes are not
+/// written yet): dropped, the deck would apply it in full from the start.
+#[test]
+fn amplitudes_are_refused_by_name() {
+    let mut m = cantilever();
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: 1e-3, value: 1.0 }] };
+    m.add_amplitude("ramp", ramp).unwrap();
+    assert_eq!(lsdyna::write(&m).unwrap(), lsdyna::write(&cantilever()).unwrap(), "an amplitude nothing follows changes nothing");
+    m.replace_step(step("Bend", Procedure::Static {}, &["clamp"], &[])).unwrap();
+    m.add_step(step("Impact", Procedure::ExplicitDynamic(ExplicitDynamic::new(1e-3)), &["clamp"], &["tip_load"]), None).unwrap();
+    m.set_load_amplitude("tip_load", Some("ramp")).unwrap();
+    unsupported(&m, "load `tip_load`: follows amplitude `ramp` (amplitudes are not written to decks yet)");
+    unsupported(&m, "step `Impact`: explicit dynamic");
+}

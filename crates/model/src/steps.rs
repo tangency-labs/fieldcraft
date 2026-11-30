@@ -931,7 +931,8 @@ impl Transient {
 ///
 /// Loads act in full from the start of the step; a displacement boundary condition with a value
 /// is reached at constant velocity over the step (value / `end_time`), a zero value holds the
-/// node. The step starts from the undeformed model at rest, apart from `initial_velocities`.
+/// node. A load or displacement that follows an amplitude ([`crate::amplitudes`]) is instead
+/// a(t) times its value at time t. The step starts from the undeformed model at rest, apart from `initial_velocities`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExplicitDynamic {
@@ -1472,6 +1473,12 @@ pub struct StepInputs<'a> {
     springs: &'a BTreeMap<String, crate::Spring>,
     boundary_conditions: BTreeMap<&'a str, &'a crate::BoundaryCondition>,
     loads: BTreeMap<&'a str, &'a crate::Load>,
+    /// The amplitude each active load follows, by load name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    load_amplitudes: BTreeMap<&'a str, &'a crate::Amplitude>,
+    /// The amplitude each active boundary condition follows, by condition name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    boundary_condition_amplitudes: BTreeMap<&'a str, &'a crate::Amplitude>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     initial_fields: &'a BTreeMap<String, crate::InitialField>,
     fluid_domains: &'a BTreeMap<String, crate::FluidDomain>,
@@ -1509,6 +1516,12 @@ impl Model {
                 .map(|(n, b)| (n.as_str(), b))
                 .collect(),
             loads: self.loads.iter().filter(|(n, _)| step.loads.contains(*n)).map(|(n, l)| (n.as_str(), l)).collect(),
+            load_amplitudes: step.loads.iter().filter_map(|l| self.amplitude_of_load(l).map(|a| (l.as_str(), a))).collect(),
+            boundary_condition_amplitudes: step
+                .boundary_conditions
+                .iter()
+                .filter_map(|b| self.amplitude_of_boundary_condition(b).map(|a| (b.as_str(), a)))
+                .collect(),
             initial_fields: if crate::initial::acts_in(&step.procedure) { &self.initial_fields } else { &NO_FIELDS },
             fluid_domains: &self.fluid_domains,
             step,

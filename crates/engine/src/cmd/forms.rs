@@ -47,6 +47,7 @@ pub const MASS_DELETE: &[Field] = existing!("Point mass", C::Mass);
 pub const SPRING_DELETE: &[Field] = existing!("Spring", C::Spring);
 pub const BOUNDARY_CONDITION_DELETE: &[Field] = existing!("Boundary condition", C::BoundaryCondition);
 pub const LOAD_DELETE: &[Field] = existing!("Load", C::Load);
+pub const AMPLITUDE_DELETE: &[Field] = existing!("Amplitude", C::Amplitude);
 pub const FLUID_DOMAIN_DELETE: &[Field] = existing!("Fluid domain", C::FluidDomain);
 pub const CONTACT_DELETE: &[Field] = existing!("Contact", C::Contact);
 pub const TIE_DELETE: &[Field] = existing!("Tie", C::Tie);
@@ -684,6 +685,9 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
     .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a perfect conductor, a conductor, a waveguide port, a frictionless support or a cylindrical support.")
     .req()
     .def("\"fixed\""),
+    reference("amplitude", "Amplitude", C::Amplitude)
+        .help("A time history that scales a prescribed displacement or temperature in explicit dynamic and transient heat steps: the value times its factor at each time. Steps without a time refuse it.")
+        .hint("none: the value as given"),
 ];
 
 /// `model.boundary_condition.remote`: a region that follows a remote point's prescribed motion.
@@ -817,6 +821,68 @@ pub const LOAD: &[Field] = &[
     .help("What kind of load: forces, pressures, gravity, heat and more.")
     .req()
     .def("\"force\""),
+    reference("amplitude", "Amplitude", C::Amplitude)
+        .help("A time history that scales a force, moment, traction, pressure, gravity, body force, surface flux or heat source in explicit dynamic and transient heat steps: the load times its factor at each time. Steps without a time refuse it.")
+        .hint("none: the load in full"),
+];
+
+/// An amplitude: a factor as a function of the step time.
+pub const AMPLITUDE: &[Field] = &[
+    NAME,
+    variants(
+        "",
+        "Type",
+        &[
+            variant(
+                "tabular",
+                "Tabular",
+                &[rows_up_to(
+                    "points",
+                    "Points",
+                    &[
+                        num("time", "Time", D::Time).help("The step time of the point; the times rise strictly.").req(),
+                        num("value", "Factor", D::None).help("The factor at that time.").req(),
+                    ],
+                    fieldcraft_model::MAX_AMPLITUDE_POINTS,
+                )
+                .help("(time, factor) points: linear between them, held at the first and last factors outside them. One point is a constant.")
+                .req()],
+            ),
+            variant(
+                "smooth_step",
+                "Smooth step",
+                &[
+                    num("start_time", "Start time", D::Time).help("Where the step leaves its start factor.").req().def("0"),
+                    num("start_value", "Start factor", D::None).help("The factor up to the start time.").req().def("0"),
+                    num("end_time", "End time", D::Time).help("Where it reaches its end factor; after the start time.").req(),
+                    num("end_value", "End factor", D::None).help("The factor from the end time on.").req().def("1"),
+                ],
+            ),
+            variant(
+                "periodic",
+                "Periodic",
+                &[
+                    positive("frequency", "Circular frequency ω", D::AngularVelocity).help("ω in radians per time unit: 2π over the period.").req(),
+                    num("start_time", "Start time", D::Time).help("t0: the series starts here; before it the factor is A0.").def("0"),
+                    num("a0", "Mean A0", D::None).help("The constant term, and the factor before the start time.").req().def("0"),
+                    rows_up_to(
+                        "terms",
+                        "Terms",
+                        &[
+                            num("a", "Aₙ (cosine)", D::None).help("Coefficient of cos nω(t − t0).").req(),
+                            num("b", "Bₙ (sine)", D::None).help("Coefficient of sin nω(t − t0).").req(),
+                        ],
+                        fieldcraft_model::MAX_PERIODIC_TERMS,
+                    )
+                    .help("Term n (n = 1, 2, …): Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0).")
+                    .req(),
+                ],
+            ),
+        ],
+    )
+    .help("Tabular points, a smooth step with no jump in rate or acceleration at its ends, or a Fourier series.")
+    .req()
+    .def("\"tabular\""),
 ];
 
 const EMISSIVITY: Field = above("emissivity", "Emissivity", D::None, 0.0, 1.0)
@@ -1477,6 +1543,7 @@ pub const RENAME: &[Field] = &[
             ("spring", "Spring"),
             ("fluid_domain", "Fluid domain"),
             ("datum", "Datum"),
+            ("amplitude", "Amplitude"),
         ],
     )
     .help("What kind of definition to rename.")

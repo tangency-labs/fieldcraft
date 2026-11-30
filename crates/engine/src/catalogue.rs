@@ -587,7 +587,20 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready("model.step.activate", "Activate", Steps, "Steps", "Choose which loads and boundary conditions act in a step"),
     ready("model.activity", "Step Table", Steps, "Steps", "The step by load and boundary condition table"),
-    soon("model.amplitude", "Amplitude", Steps, "Procedures", "M7", "Time and frequency amplitudes"),
+    // An entry of its own (its icon's id) running the create command, its form opening on the
+    // tabular kind.
+    Capability {
+        more: &["model.amplitude.edit", "model.amplitude.delete"],
+        ..variant(
+            "model.amplitude",
+            "Amplitude",
+            Steps,
+            "Procedures",
+            "A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps",
+            "model.amplitude.create",
+            r#"{"type": "tabular"}"#,
+        )
+    },
     variant(
         "model.step.nonlinear",
         "Nonlinear",

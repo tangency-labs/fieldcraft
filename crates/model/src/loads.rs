@@ -282,6 +282,14 @@ impl Model {
 
     pub fn replace_load(&mut self, name: &str, load: Load) -> Result<()> {
         self.check_load(name, &load)?;
+        if let Some(a) = self.load_amplitudes.get(name)
+            && !load.takes_amplitude()
+        {
+            return Err(Error::Invalid(format!(
+                "load `{name}` follows amplitude `{a}`, which a {} load does not take: remove the amplitude first",
+                load.kind()
+            )));
+        }
         replace_existing(&mut self.loads, "load", name, load)
     }
 
@@ -290,10 +298,12 @@ impl Model {
         self.steps.iter().filter(|s| s.loads.contains(name)).map(|s| format!("step `{}`", s.name)).collect()
     }
 
-    /// Remove a load that no step lists.
+    /// Remove a load that no step lists (and the amplitude it follows, if any, lets go of it).
     pub fn remove_load(&mut self, name: &str) -> Result<()> {
         not_in_use("load", name, self.load_users(name))?;
-        remove_existing(&mut self.loads, "load", name).map(|_| ())
+        remove_existing(&mut self.loads, "load", name)?;
+        self.load_amplitudes.remove(name);
+        Ok(())
     }
 }
 

@@ -748,6 +748,38 @@ impl Model {
                 d.warning(&subject, "no boundary condition is active, so the model is free to move as a rigid body");
             }
         }
+        // Amplitudes are functions of the step time ([`crate::amplitudes`]): a step that applies
+        // its loads and prescribed values without a time refuses them rather than guess one.
+        for s in &self.steps {
+            let timeless = match &s.procedure {
+                Procedure::Static {}
+                | Procedure::NonlinearStatic(_)
+                | Procedure::Buckle { .. }
+                | Procedure::HeatTransfer { transient: None }
+                | Procedure::CoupledTemperatureDisplacement {} => true,
+                // Timed, or loads and prescribed values do not act.
+                Procedure::ExplicitDynamic(_)
+                | Procedure::HeatTransfer { transient: Some(_) }
+                | Procedure::Frequency { .. }
+                | Procedure::Cavity { .. }
+                | Procedure::Driven { .. }
+                | Procedure::Fluid { .. } => false,
+            };
+            if !timeless {
+                continue;
+            }
+            let kind = if matches!(s.procedure, Procedure::HeatTransfer { .. }) { "steady heat_transfer" } else { s.procedure.name() };
+            let loads = s.loads.iter().filter_map(|l| self.load_amplitude(l).map(|a| ("load", l, a)));
+            let bcs = s.boundary_conditions.iter().filter_map(|b| self.boundary_condition_amplitude(b).map(|a| ("boundary condition", b, a)));
+            for (what, name, amplitude) in loads.chain(bcs) {
+                d.error(
+                    format!("step `{}`", s.name),
+                    format!(
+                        "{what} `{name}` follows amplitude `{amplitude}`, but a {kind} step has no time to evaluate it at: amplitudes act in explicit dynamic and transient heat transfer steps (leave the amplitude out here, or give a nonlinear step a load path)"
+                    ),
+                );
+            }
+        }
         let active_bcs: BTreeSet<&String> = self.steps.iter().flat_map(|s| &s.boundary_conditions).collect();
         let active_loads: BTreeSet<&String> = self.steps.iter().flat_map(|s| &s.loads).collect();
         for n in self.boundary_conditions.keys().filter(|n| !active_bcs.contains(n)) {

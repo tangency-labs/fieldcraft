@@ -543,6 +543,7 @@ fn check_expressible(model: &Model) -> Result<()> {
         }
     }
     bad.extend(crate::thermal_items(model));
+    bad.extend(crate::amplitude_items(model));
     for (name, c) in model.couplings() {
         if c.kind == CouplingKind::Distributing && !(1..=3).all(|d| c.dofs.contains(d)) {
             bad.insert(format!("coupling `{name}`: an Abaqus distributing coupling always couples translations 1-3"));

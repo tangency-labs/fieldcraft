@@ -452,3 +452,74 @@ fn heat_factor_cap_reports_value_bytes_before_allocation() {
     assert_eq!(g.model, before);
     assert!(solve_heat(&g.model, None, &Limits::default()).is_ok());
 }
+
+/// An insulated cube heated by a uniform source q that follows the ramp a(t) = t / T: the
+/// temperature stays uniform with ρc dT/dt = q a(t), T(t) = T₀ + q t² / (2 ρc T). Crank–Nicolson
+/// integrates the linear a exactly, so every frame matches to round-off: ρc = 7.8 × 0.46 = 3.588,
+/// q = 3, T = 2, at the end T₀ + 3 × 4 / (2 × 3.588 × 2) = 10 + 0.836120401337… .
+#[test]
+fn heat_source_follows_a_ramp_amplitude() {
+    let (rho, c, q, end, t0) = (7.8, 0.46, 3.0, 2.0, 10.0);
+    let mut g = grid([2, 2, 2], ElementKind::Hex8, |p| p);
+    let tr = Transient { end_time: end, increment: 0.2, theta: 0.5, initial_temperature: t0 };
+    g.define(iso(2e5, 0.3), Some(rho), full(), Procedure::HeatTransfer { transient: Some(tr) });
+    thermal(&mut g, iso(2e5, 0.3), Some(rho), Thermal { specific_heat: Some(c), ..conductor(K) });
+    g.load("q", Load::HeatSource { set: "all".into(), power: q });
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }] };
+    g.model.add_amplitude("ramp", ramp).unwrap();
+    g.model.set_load_amplitude("q", Some("ramp")).unwrap();
+    let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+    assert_eq!(r.times.len(), 11);
+    for (t, frame) in r.times.iter().zip(&r.frames) {
+        let exact = t0 + q * t * t / (2.0 * rho * c * end);
+        let worst = frame.iter().map(|x| (x - exact).abs()).fold(0.0, f64::max);
+        assert!(worst < 1e-10, "t = {t}: {worst}");
+    }
+    assert!((temperature_at(&r, 1) - 10.836_120_401_337_79).abs() < 1e-10);
+    // The same source without the amplitude: T₀ + q t / ρc, 10 + 6 / 3.588 = 11.672… at the end.
+    g.model.set_load_amplitude("q", None).unwrap();
+    let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+    assert!((temperature_at(&r, 1) - (t0 + q * end / (rho * c))).abs() < 1e-10);
+}
+
+/// A prescribed temperature that follows a smooth step from (0, 0) to (1, 1) is 300 a(tₙ) at
+/// every frame, exactly (the held value is set, not solved for): 150 at t = 0.5.
+#[test]
+fn prescribed_temperature_follows_its_amplitude() {
+    let (rho, c) = (7.8, 0.46);
+    let mut g = grid([4, 1, 1], ElementKind::Hex8, |p| [4.0 * p[0], p[1], p[2]]);
+    let tr = Transient { end_time: 1.0, increment: 0.1, theta: 1.0, initial_temperature: 0.0 };
+    g.define(iso(2e5, 0.3), Some(rho), full(), Procedure::HeatTransfer { transient: Some(tr) });
+    thermal(&mut g, iso(2e5, 0.3), Some(rho), Thermal { specific_heat: Some(c), ..conductor(K) });
+    hold(&mut g, "end", 300.0, |p| near(p[0], 0.0));
+    let smooth = Amplitude::SmoothStep { start_time: 0.0, start_value: 0.0, end_time: 1.0, end_value: 1.0 };
+    g.model.add_amplitude("warm_up", smooth.clone()).unwrap();
+    g.model.set_boundary_condition_amplitude("end", Some("warm_up")).unwrap();
+    let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
+    let held = g.nodes_where(|p| near(p[0], 0.0));
+    let index = |l: u32| r.nodes.binary_search(&l).unwrap();
+    for (t, frame) in r.times.iter().zip(&r.frames).skip(1) {
+        for l in &held {
+            assert_eq!(frame[index(*l)], 300.0 * smooth.value(*t), "node {l} at t = {t}");
+        }
+    }
+    assert_eq!(smooth.value(0.5), 0.5);
+    assert_eq!(temperature_at(&r, held[0]), 300.0);
+    // The far end has warmed, but less than the held end.
+    let far = g.nodes_where(|p| near(p[0], 1.0));
+    let t_far = temperature_at(&r, far[0]);
+    assert!(t_far > 0.0 && t_far < 300.0, "{t_far}");
+}
+
+/// A steady heat step has no time: an amplitude on its loads or conditions is refused by name.
+#[test]
+fn steady_heat_refuses_amplitudes() {
+    let mut g = grid([2, 1, 1], ElementKind::Hex8, |p| p);
+    g.define(iso(2e5, 0.3), Some(7.8), full(), Procedure::HeatTransfer { transient: None });
+    thermal(&mut g, iso(2e5, 0.3), Some(7.8), conductor(K));
+    hold(&mut g, "end", 300.0, |p| near(p[0], 0.0));
+    g.model.add_amplitude("a", Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 1.0 }] }).unwrap();
+    g.model.set_boundary_condition_amplitude("end", Some("a")).unwrap();
+    let e = solve_heat(&g.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("boundary condition `end` follows amplitude `a`") && e.contains("no time"), "{e}");
+}
