@@ -584,6 +584,15 @@ fn solve_at(
     // planes they are close to: one geometry for every decision.
     let solid = Solid::new(&triangles)?;
     let sorted = grid::sort_surface(&grid, &triangles)?;
+    // What a face carries is integrated over its pieces, so a triangle no cell owns
+    // ([`grid::Sorted::unowned`]) would drop its share of a support or a load without a word.
+    // (Two sides of the part moved onto one plane inside the grid are both owned, by the cells
+    // on either side: such a wall has no volume, and what it carries goes to those cells.)
+    if let Some(face) = sorted.unowned.iter().filter_map(|t| tags.get(*t as usize)).find(|tag| faces.contains_key(tag)) {
+        return Err(Error::Invalid(format!(
+            "a part of face {face}, which carries a support or a load, is held by no cell: the surface is oriented inward there, or the part is thinner there than the cells tell apart (use a smaller cell size)"
+        )));
+    }
     let kinds = fieldcraft_parallel::map_grained(grid.len(), GRAIN, |c| -> Result<Kind> {
         if sorted.cut.get(c) == Some(&true) {
             return Ok(Kind::Cut);

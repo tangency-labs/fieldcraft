@@ -241,6 +241,20 @@ fn unusable_input_is_refused() {
     assert!(matches!(run(&STEEL, &supports, &loads, &options), Err(Error::Invalid(_))));
 }
 
+/// A plate thinner than the grid tells apart (a tenth of the distance within which a vertex is
+/// moved onto a grid plane): both of its faces come to lie in the grid's lowest plane, and the
+/// upper one, which faces out of the grid there, has no cell behind it. A load on it is refused
+/// and not dropped.
+#[test]
+fn a_load_on_a_face_no_cell_holds_is_refused() {
+    let plate = block([0.0; 3], [1e-4, 0.5, 0.25]);
+    let options = Options { degree: 1, depth: 1, ..Options::new(1e6) };
+    let fixed = [Support { face: X_LO, fixed: [true; 3], value: [0.0; 3] }];
+    let loads = [Load::Force { face: X_HI, force: [1.0, 0.0, 0.0] }];
+    let result = solve(&plate, &STEEL, &fixed, &loads, &options, &Limits::default());
+    assert!(matches!(&result, Err(Error::Invalid(message)) if message.contains("is held by no cell")), "{:?}", result.map(|s| s.stats));
+}
+
 /// Supports that leave a rigid motion free give an error, not a panic or a wrong answer.
 #[test]
 fn a_part_that_is_not_held_is_singular() {

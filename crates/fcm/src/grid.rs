@@ -295,14 +295,21 @@ pub struct Sorted {
     /// `reach.rs`). A cut cell's pieces can still be none: they are rounded, and one too
     /// small to have an area is left out.
     pub cut: Vec<bool>,
+    /// The triangles that have an area and that no cell owns. Such a triangle lies in an outer
+    /// plane of the grid with the material on the far side of it, so the surface is not the
+    /// boundary of a body there: it is oriented inward, or two sides of the part closer
+    /// together than [`SNAP`] of a cell were moved onto that one plane.
+    pub unowned: Vec<u32>,
 }
 
 /// Sort triangles (already snapped to the grid, [`Grid::snap`]) into the grid's cells. Fails
 /// when a coordinate is outside the domain of the exact predicates.
 pub fn sort_surface(grid: &Grid, triangles: &[[[f64; 3]; 3]]) -> Result<Sorted> {
-    let mut sorted = Sorted { touching: vec![Vec::new(); grid.len()], pieces: vec![Vec::new(); grid.len()], cut: vec![false; grid.len()] };
+    let mut sorted =
+        Sorted { touching: vec![Vec::new(); grid.len()], pieces: vec![Vec::new(); grid.len()], cut: vec![false; grid.len()], unowned: Vec::new() };
     for (t, triangle) in triangles.iter().enumerate() {
         let exact = Corners::new(triangle)?;
+        let mut owned = false;
         let mut ranges = [(0usize, 0usize); 3];
         for a in 0..3 {
             let (lo, hi) = (triangle[0][a].min(triangle[1][a]).min(triangle[2][a]), triangle[0][a].max(triangle[1][a]).max(triangle[2][a]));
@@ -326,6 +333,7 @@ pub fn sort_surface(grid: &Grid, triangles: &[[[f64; 3]; 3]]) -> Result<Sorted> 
                     if !(reaches_into(&exact, lo, hi)? || owns_in_plane(&exact, lo, hi)?) {
                         continue;
                     }
+                    owned = true;
                     if let Some(cut) = sorted.cut.get_mut(cell) {
                         *cut = true;
                     }
@@ -342,6 +350,9 @@ pub fn sort_surface(grid: &Grid, triangles: &[[[f64; 3]; 3]]) -> Result<Sorted> 
                     }
                 }
             }
+        }
+        if !owned && exact.has_area() {
+            sorted.unowned.push(t as u32);
         }
     }
     Ok(sorted)
