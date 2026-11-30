@@ -4,7 +4,7 @@
 //! The field of a mode has no scale of its own (any multiple of it is the same mode): the solver
 //! gives it with its largest |E| equal to 1, so these values have no unit.
 
-use fieldcraft_solver::CavityResult;
+use fieldcraft_solver::{CavityResult, MagnetostaticResult};
 
 use super::{Pick, magnitude};
 use crate::{EngineError, Result};
@@ -55,5 +55,50 @@ impl ElectricField {
             ElectricField::Z => e[2],
         };
         Ok(m.field.iter().map(of).collect())
+    }
+}
+
+/// A magnetostatic quantity at the nodes: \(A_z\) or \(\mathbf{B}\) (docs/rfc/0004-magnetostatics.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MagneticField {
+    Potential,
+    Magnitude,
+    X,
+    Y,
+    Z,
+}
+
+impl MagneticField {
+    pub const ALL: [MagneticField; 5] = [MagneticField::Potential, MagneticField::Magnitude, MagneticField::X, MagneticField::Y, MagneticField::Z];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            MagneticField::Potential => "magnetic_potential",
+            MagneticField::Magnitude => "magnetic_field",
+            MagneticField::X => "magnetic_field_x",
+            MagneticField::Y => "magnetic_field_y",
+            MagneticField::Z => "magnetic_field_z",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MagneticField::Potential => "Magnetic potential Az",
+            MagneticField::Magnitude => "Magnetic field magnitude",
+            MagneticField::X => "Magnetic field X",
+            MagneticField::Y => "Magnetic field Y",
+            MagneticField::Z => "Magnetic field Z",
+        }
+    }
+
+    /// Its value at every node of the magnetostatic result, in the result's node order.
+    pub fn values(self, r: &MagnetostaticResult) -> Vec<f64> {
+        match self {
+            MagneticField::Potential => r.potential.clone(),
+            MagneticField::Magnitude => r.b.iter().map(|b| magnitude(*b)).collect(),
+            MagneticField::X => r.b.iter().map(|b| b[0]).collect(),
+            MagneticField::Y => r.b.iter().map(|b| b[1]).collect(),
+            MagneticField::Z => r.b.iter().map(|b| b[2]).collect(),
+        }
     }
 }

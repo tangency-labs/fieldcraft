@@ -125,7 +125,7 @@ deformed shape at phase 0); the contour fields `amplitude`, `amplitude_x`/`y`/`z
 (radians) and `displacement_imag_x`/`y`/`z` show the rest. `results.frame` picks a frequency by
 `frame` (from 0); `results.xy` plots a node's field against frequency, a frequency response;
 `solve.probe` with `frame` gives X, Y, the amplitudes and phases at nodes and reference points.
-The result is saved with the model (results encoding MCRSLT10). `results.export.vtu` refuses
+The result is saved with the model (results encoding MCRSLT10 and later). `results.export.vtu` refuses
 harmonic results for now.
 
 ## Verification

@@ -974,16 +974,16 @@ fn harmonic_results_round_trip_and_encoding_08_still_opens() {
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
     assert_eq!(with_results(&back, &again), bytes);
     let part = parts(&bytes)[4].1.clone();
-    assert_eq!(&part[..8], b"MCRSLT10");
-    assert_eq!(results::MAGIC, b"MCRSLT10");
+    assert_eq!(&part[..8], b"MCRSLT11");
+    assert_eq!(results::MAGIC, b"MCRSLT11");
     let kind_at = 12 + 8 + "Shake".len() + 32;
     assert_eq!(part[kind_at], 6, "a harmonic result is kind 6");
 
-    // Encoding 09 wrote kinds 0 to 5 in the bytes this one writes them: it opens with its results.
+    // Encoding 10 wrote kinds 0 to 6 in the bytes this one writes them: it opens with its results.
     let heat = StepResult::Heat(heat_result());
     let mut previous = results::encode(&[("Heat", StoredRef { definition: [7; 32], result: SolvedRef::Implicit(&heat) })]).unwrap();
     previous[..8].copy_from_slice(results::PREVIOUS);
-    let Decoded::Results(opened) = results::decode(&previous).unwrap() else { panic!("encoding 09 is read") };
+    let Decoded::Results(opened) = results::decode(&previous).unwrap() else { panic!("encoding 10 is read") };
     let re = results::encode(&[("Heat", StoredRef { definition: [7; 32], result: opened[0].result.as_ref() })]).unwrap();
     assert_eq!(&re[8..], &previous[8..]);
     let file = read(&with_part(&bytes, "results.bin", previous)).unwrap();
@@ -991,7 +991,7 @@ fn harmonic_results_round_trip_and_encoding_08_still_opens() {
 
     // A newer encoding opens without its results and says it is newer; an older one only that it
     // is another.
-    for (magic, newer) in [(b"MCRSLT11", true), (b"MCRSLT07", false)] {
+    for (magic, newer) in [(b"MCRSLT12", true), (b"MCRSLT07", false)] {
         let mut other = part.clone();
         other[..8].copy_from_slice(magic);
         assert_eq!(results::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));
@@ -1003,8 +1003,8 @@ fn harmonic_results_round_trip_and_encoding_08_still_opens() {
     }
     // A kind this encoding does not know is refused, naming a newer encoding.
     let payload = part[kind_at + 9..].to_vec();
-    let e = results::decode(&results_part("Shake", 7, &payload)).unwrap_err().to_string();
-    assert!(e.contains("unknown kind 7") && e.contains("newer encoding"), "{e}");
+    let e = results::decode(&results_part("Shake", 8, &payload)).unwrap_err().to_string();
+    assert!(e.contains("unknown kind 8") && e.contains("newer encoding"), "{e}");
     // Hostile: a part cut anywhere is an error, damaged bytes an error or a result, never a panic.
     let whole = results_part("Shake", 6, &payload);
     for cut in 0..whole.len() {

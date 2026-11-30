@@ -395,7 +395,8 @@ impl Model {
                     | Procedure::HeatTransfer { transient: None }
                     | Procedure::CoupledTemperatureDisplacement {}
                     | Procedure::Cavity { .. }
-                    | Procedure::Driven { .. } => {
+                    | Procedure::Driven { .. }
+                    | Procedure::Magnetostatic {} => {
                         return None;
                     }
                 };
@@ -425,6 +426,19 @@ impl Model {
                     d.error(
                         format!("material `{m}`"),
                         format!("has no electromagnetic properties, and step `{}` is electromagnetic ({})", s.name, s.procedure.name()),
+                    );
+                }
+            }
+        }
+        if let Some(s) = self.steps.iter().find(|s| s.procedure.is_magnetostatic()) {
+            for (name, section) in self.sections() {
+                if !matches!(section.kind, SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. }) {
+                    d.error(
+                        format!("section `{name}`"),
+                        format!(
+                            "magnetostatic steps use plane stress or plane strain sections (docs/rfc/0004-magnetostatics.md); step `{}` is magnetostatic",
+                            s.name
+                        ),
                     );
                 }
             }
@@ -596,6 +610,9 @@ impl Model {
                 Load::Pressure { set, .. } if set_of(set).faces.is_empty() && resolved.planar_edges(set).is_empty() => {
                     d.error(&subject, format!("set `{set}` has no element faces (or 2D element edges) to press on"))
                 }
+                Load::CurrentDensity { set, .. } if set_of(set).elements.is_empty() => {
+                    d.error(&subject, format!("set `{set}` has no elements to carry the current"))
+                }
                 Load::BodyForce { set, .. } if set_of(set).elements.is_empty() => d.error(&subject, format!("set `{set}` has no elements")),
                 Load::Gravity { acceleration, set } => {
                     let g = acceleration.iter().map(|c| c * c).sum::<f64>().sqrt();
@@ -762,6 +779,31 @@ impl Model {
                     }
                     continue;
                 }
+                Procedure::Magnetostatic {} => {
+                    let bcs = s.boundary_conditions.iter().filter_map(|b| self.boundary_conditions.get(b));
+                    if !bcs.clone().any(BoundaryCondition::is_magnetostatic) {
+                        d.warning(&subject, "no magnetic-potential boundary condition is active, so the magnetic potential is undetermined");
+                    }
+                    for b in s
+                        .boundary_conditions
+                        .iter()
+                        .filter(|b| self.boundary_conditions.get(*b).is_some_and(|c| !(c.is_magnetostatic() || c.is_electromagnetic())))
+                    {
+                        d.warning(
+                            &subject,
+                            format!("boundary condition `{b}` holds no magnetic potential, so it has no effect in a magnetostatic step"),
+                        );
+                    }
+                    let driven = bcs.clone().any(|b| b.is_magnetostatic() && b.drives())
+                        || s.loads.iter().any(|l| self.loads.get(l).is_some_and(Load::is_magnetostatic))
+                        || self.sections.values().any(|sec| {
+                            self.materials.get(&sec.material).and_then(|m| m.electromagnetic.as_ref()).is_some_and(|e| e.magnetization != [0.0, 0.0])
+                        });
+                    if !driven {
+                        d.warning(&subject, "no current density, magnetization or non-zero magnetic potential is active, so the field is zero");
+                    }
+                    continue;
+                }
                 // Its ports or its sources drive the field; other loads and the conditions that
                 // hold no field do not act.
                 Procedure::Driven { .. } => {
@@ -827,6 +869,9 @@ impl Model {
             for l in s.loads.iter().filter(|l| self.loads.get(*l).is_some_and(|l| l.is_thermal() && !s.procedure.is_thermal())) {
                 d.warning(&subject, format!("heat load `{l}` has no effect in a {} step", s.procedure.name()));
             }
+            for l in s.loads.iter().filter(|l| self.loads.get(*l).is_some_and(|l| l.is_magnetostatic() && !s.procedure.is_magnetostatic())) {
+                d.warning(&subject, format!("current-density load `{l}` has no effect in a {} step", s.procedure.name()));
+            }
             // A free body is a natural case of transient dynamics (flight, impact); heat transfer
             // has no rigid motion.
             if s.procedure.is_structural()
@@ -846,7 +891,8 @@ impl Model {
                 | Procedure::ImplicitDynamic(_)
                 | Procedure::Buckle { .. }
                 | Procedure::HeatTransfer { transient: None }
-                | Procedure::CoupledTemperatureDisplacement {} => true,
+                | Procedure::CoupledTemperatureDisplacement {}
+                | Procedure::Magnetostatic {} => true,
                 // Timed, or loads and prescribed values do not act.
                 Procedure::ExplicitDynamic(_)
                 | Procedure::HeatTransfer { transient: Some(_) }
@@ -1262,7 +1308,12 @@ impl Model {
             // Electromagnetic steps refuse a 2D model on their own.
             Load::Dipole { .. } | Load::PlaneWave { .. } => true,
             // Scalars.
-            Load::SurfaceFlux { .. } | Load::Convection { .. } | Load::Radiation { .. } | Load::HeatSource { .. } | Load::Temperature { .. } => true,
+            Load::SurfaceFlux { .. }
+            | Load::Convection { .. }
+            | Load::Radiation { .. }
+            | Load::HeatSource { .. }
+            | Load::CurrentDensity { .. }
+            | Load::Temperature { .. } => true,
             Load::Centrifugal { point, axis, .. } => {
                 let ok = if extent == Some(Extent::Revolved) {
                     axis[0] == 0.0 && axis[2] == 0.0 && point[0] == 0.0 && point[2] == 0.0

@@ -82,7 +82,9 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     // (`cargo xtask icons`).
     ("solve.cavity", "box", ""),
     ("solve.driven", "box", ""),
+    ("solve.magnetostatic", "box", ""),
     ("model.step.cavity", "box", ""),
+    ("model.step.magnetostatic", "box", ""),
     ("model.material.electromagnetic", "box", ""),
     // A curve, until a harmonic step icon of FieldCraft's own is drawn (`cargo xtask icons`).
     ("model.step.harmonic", "graph", ""),

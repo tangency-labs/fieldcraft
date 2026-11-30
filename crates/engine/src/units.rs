@@ -545,6 +545,14 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.magnetostatic",
+        &[
+            ("/max_b/value", Dim::Of(Quantity::MagneticFluxDensity)),
+            ("/bodies/*/force", Dim::Of(Quantity::ForcePerLength)),
+            ("/bodies/*/torque", Dim::Of(Quantity::Force)),
+        ],
+    ),
+    (
         "solve.frequency",
         &[
             ("/total_mass", Dim::Mass),

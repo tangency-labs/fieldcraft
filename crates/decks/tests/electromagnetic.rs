@@ -35,7 +35,7 @@ fn model(electromagnetic: Option<Electromagnetic>) -> Model {
 
 #[test]
 fn every_format_refuses_a_material_with_electromagnetic_properties() {
-    let m = model(Some(Electromagnetic { permittivity: 1.0, permeability: 100.0 }));
+    let m = model(Some(Electromagnetic { permittivity: 1.0, permeability: 100.0, magnetization: [0.0, 0.0] }));
     for (format, result) in
         [("abaqus", abaqus::write(&m).map(drop)), ("nastran", nastran::write(&m).map(drop)), ("lsdyna", lsdyna::write(&m).map(drop))]
     {
@@ -58,7 +58,7 @@ fn every_format_refuses_a_material_with_electromagnetic_properties() {
 /// A driven step's sources are named in the refusal, not only the step.
 #[test]
 fn the_writers_name_a_driven_steps_sources() {
-    let mut m = model(Some(Electromagnetic { permittivity: 1.0, permeability: 1.0 }));
+    let mut m = model(Some(Electromagnetic { permittivity: 1.0, permeability: 1.0, magnetization: [0.0, 0.0] }));
     m.add_load("D", fieldcraft_model::Load::Dipole { point: [0.1, 0.1, 0.1], moment: [0.0, 0.0, 1e-3] }).unwrap();
     m.add_load("W", fieldcraft_model::Load::PlaneWave { direction: [0.0, 0.0, 1.0], field: [1.0, 0.0, 0.0] }).unwrap();
     let mut step = Step::new("Radiate", Procedure::Driven { start_hz: 1e9, stop_hz: 1e9, points: 1, order: 1 });

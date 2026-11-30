@@ -801,6 +801,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         Kind::Fluid(_) => return Err(EngineError::Params("fluid results are per cell; not supported yet".into())),
         Kind::Cavity(_) => return Err(EngineError::Params("cavity results are not written to VTU files yet".into())),
         Kind::Harmonic(_) => return Err(EngineError::Params("harmonic results are not written to VTU files yet".into())),
+        Kind::Magnetostatic(_) => return Err(EngineError::Params("magnetostatic results are not written to VTU files yet".into())),
         Kind::Static(st) => match &st.nonlinear {
             Some(h) if !h.frames.is_empty() => frames(h.frames.len(), "frames")?,
             _ => vec![State::Final],

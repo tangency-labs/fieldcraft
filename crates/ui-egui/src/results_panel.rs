@@ -186,7 +186,7 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, b
         lines.push((solidcraft_ui_text::format("results.harmonic_cycle", &[("angle", angle.as_str())]), t.text_dim));
     }
     lines.push((step, t.overlay_text));
-    if !plot.is_fluid() && !matches!(plot.result.kind(), Kind::Cavity(_)) {
+    if !plot.is_fluid() && !matches!(plot.result.kind(), Kind::Cavity(_) | Kind::Magnetostatic(_)) {
         lines.push((deformation(plot), t.text_dim));
     }
     if plot.unavailable {
@@ -574,8 +574,8 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
     }
     if plot.is_fluid() {
         flow_rows(plot, ui, &mut run);
-    } else if !matches!(plot.result.kind(), Kind::Cavity(_)) {
-        // A cavity mode is a field, not a deformation.
+    } else if !matches!(plot.result.kind(), Kind::Cavity(_) | Kind::Magnetostatic(_)) {
+        // A cavity mode and a magnetostatic field are not deformations.
         deformation_rows(plot, ui, &mut run);
     }
     kit::row(ui, "Show", |ui| {
@@ -665,6 +665,23 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
     } else if let Kind::Heat(h) = plot.result.kind() {
         kit::divider(ui, "fc_results_heat");
         heat_flows(ui, &fieldcraft_engine::results::heat_flows(h, &plot.units), &plot.units);
+    } else if let Kind::Magnetostatic(m) = plot.result.kind() {
+        kit::divider(ui, "fc_results_magnetostatic");
+        for b in &m.bodies {
+            let fx = shown_in(Quantity::ForcePerLength, b.force[0], &plot.units);
+            let fy = shown_in(Quantity::ForcePerLength, b.force[1], &plot.units);
+            let torque = shown_in(Quantity::Force, b.torque, &plot.units);
+            let force_unit = unit_of(Quantity::ForcePerLength, &plot.units);
+            let torque_unit = unit_of(Quantity::Force, &plot.units);
+            let text = format!(
+                "{} per unit depth: Fx {}  Fy {}  torque {}",
+                b.name,
+                with_unit(number(fx), force_unit.as_deref()),
+                with_unit(number(fy), force_unit.as_deref()),
+                with_unit(number(torque), torque_unit.as_deref())
+            );
+            kit::status_line(ui, &text, kit::StatusTone::Dim);
+        }
     }
     if matches!(plot.result.kind(), Kind::Static(_)) {
         kit::divider(ui, "fc_results_reactions");

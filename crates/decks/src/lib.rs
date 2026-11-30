@@ -177,6 +177,12 @@ pub(crate) fn thermal_items(model: &Model) -> BTreeSet<String> {
         let kind = if matches!(bc, BoundaryCondition::Frictionless { .. }) { "frictionless" } else { "cylindrical" };
         out.insert(format!("boundary condition `{name}`: {kind} supports (not written to decks yet; FieldCraft's own solvers take them)"));
     }
+    for name in model.boundary_conditions().iter().filter(|(_, b)| b.is_magnetostatic()).map(|(n, _)| n) {
+        out.insert(format!("boundary condition `{name}`: prescribed magnetic potentials (no deck format describes them)"));
+    }
+    for (name, load) in model.loads().iter().filter(|(_, l)| l.is_magnetostatic()) {
+        out.insert(format!("load `{name}`: {} loads (no deck format describes them)", load.kind()));
+    }
     // A material's permittivity and permeability too: left out, a deck would drop them unsaid.
     for name in model.materials().iter().filter(|(_, m)| m.electromagnetic.is_some()).map(|(n, _)| n) {
         out.insert(format!("material `{name}`: electromagnetic properties (no deck format describes them)"));

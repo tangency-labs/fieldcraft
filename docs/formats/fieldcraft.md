@@ -151,12 +151,12 @@ results without solving again (`results.contour`, `results.frame`, `results.slic
 `results.streamlines`, `solve.probe` and the rest work at once). Little-endian:
 
 ```
-"MCRSLT10"                     magic (the results encoding's version is 10)
+"MCRSLT11"                     magic (the results encoding's version is 11)
 u32 steps
 steps × { u64 length, step name (UTF-8),
           32 bytes: SHA-256 of the definition it was solved from,
           u8 kind (0 static, 1 frequency or buckling, 2 heat transfer, 3 explicit dynamic, 4 fluid,
-                   5 cavity, 6 harmonic),
+                   5 cavity, 6 harmonic, 7 magnetostatic),
           u64 length, the result }                                     names ascending
 ```
 
@@ -174,7 +174,7 @@ converged increment (its displacements, reactions, nodal stresses and contact st
 frequency or buckling step's modes; a heat transfer step's temperature frames, fluxes and heat
 flows; a harmonic step's node labels, reference points and a frame per frequency (its frequency,
 the real and imaginary parts of the displacements, of the rotations at nodes that have them and of
-the reference points' motions), with its statistics and warnings; an explicit step's field frames, histories, energies, contacts and
+the reference points' motions), with its statistics and warnings; a magnetostatic step's node labels, nodal magnetic potential and element flux density; an explicit step's field frames, histories, energies, contacts and
 eroded elements; a fluid step's lattice (origin, spacing and cells), its cell fields per frame
 (velocity, pressure, temperature, and a density where the result carries one), wall forces, heat and fan, porous zone and actuator disk histories, run
 statistics and steady-state monitors. It is written in a compact binary encoding

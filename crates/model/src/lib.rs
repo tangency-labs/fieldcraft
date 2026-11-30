@@ -75,7 +75,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 pub use amplitudes::{Amplitude, AmplitudePoint, MAX_AMPLITUDE_POINTS, MAX_PERIODIC_TERMS, PeriodicTerm};
-pub use bcs::{BoundaryCondition, Dofs, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
+pub use bcs::{BoundaryCondition, Dofs, MAGNETIC_POTENTIAL_DOF, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
 pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};
 pub use constraints::{Coupling, CouplingKind, ReferencePoint};
 pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};
@@ -92,7 +92,7 @@ pub use geometry::{BodyMesh, Classification, Entity, GeometryRef};
 pub use geometry_names::NameUse;
 pub use initial::InitialField;
 pub use line_axis::{AxisProblem, ORIENTATION_PARALLEL, check_line_axis};
-pub use loads::{Distribution, Load, STEFAN_BOLTZMANN, SurfaceRadiation, TRANSVERSE_ROUNDING, centrifugal_acceleration};
+pub use loads::{Distribution, Load, STEFAN_BOLTZMANN, SurfaceRadiation, TRANSVERSE_ROUNDING, VACUUM_PERMEABILITY, centrifugal_acceleration};
 pub use materials::{
     Damage, Directional, Elastic, Electromagnetic, Erosion, Fluid, Hardening, HardeningPoint, Hyperelastic, MAX_RELATIVE, Material, PhaseChange,
     Plastic, Thermal,

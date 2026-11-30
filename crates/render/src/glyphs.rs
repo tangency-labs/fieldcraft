@@ -685,6 +685,8 @@ impl Builder<'_> {
                 }
             }
             Load::PlaneWave { direction, .. } => self.free_arrow(owner, Vec3::from(*direction)),
+            // Uniform J_z in plane elements: no glyph yet.
+            Load::CurrentDensity { .. } => {}
         }
     }
 

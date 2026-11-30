@@ -37,6 +37,13 @@ pub const STEFAN_BOLTZMANN: f64 = 5.670_374_419e-8;
 /// own sum room while refusing any field that leans further than rounding explains.
 pub const TRANSVERSE_ROUNDING: f64 = 16.0 * f64::EPSILON;
 
+/// The vacuum permeability μ₀ in N/A²: the conventional value \(4\pi\times10^{-7}\) the closed-form
+/// magnetostatic solutions use (D. J. Griffiths, *Introduction to Electrodynamics*, 4th ed.,
+/// Pearson 2013, §5.3; J. D. Jackson, *Classical Electrodynamics*, 3rd ed., Wiley 1999, §5.4).
+/// CODATA 2018 differs at the tenth significant digit, far below the oracle tolerances
+/// (docs/rfc/0004-magnetostatics.md).
+pub const VACUUM_PERMEABILITY: f64 = 4.0 * std::f64::consts::PI * 1e-7;
+
 /// Radiation from a surface to its surroundings: a heat flux ε σ (T⁴ − T_amb⁴) out of it
 /// ([`STEFAN_BOLTZMANN`]). The surface sees only the surroundings: radiation between
 /// surfaces (view factors) is not modelled.
@@ -129,6 +136,9 @@ pub enum Load {
     Radiation { set: String, emissivity: f64, ambient: f64 },
     /// Heat generated per volume in the set's elements.
     HeatSource { set: String, power: f64 },
+    /// Uniform current density \(J_z\) (A/m²) in the set's elements, in a magnetostatic step
+    /// (docs/rfc/0004-magnetostatics.md). The current the set carries is \(I=\int J_z\,dA\).
+    CurrentDensity { set: String, density: f64 },
     /// A temperature field at the target's nodes in a stress step: it strains the material
     /// thermally (ε = α (T − T_ref)); nodes it does not reach stay at their material's reference
     /// temperature.
@@ -219,6 +229,7 @@ impl Load {
             Load::Convection { .. } => "convection",
             Load::Radiation { .. } => "radiation",
             Load::HeatSource { .. } => "heat_source",
+            Load::CurrentDensity { .. } => "current_density",
             Load::Temperature { .. } => "temperature",
             Load::PipePressure { .. } => "pipe_pressure",
             Load::HydrostaticPressure { .. } => "hydrostatic_pressure",
@@ -240,6 +251,11 @@ impl Load {
         matches!(self, Load::Dipole { .. } | Load::PlaneWave { .. })
     }
 
+    /// Whether it is a magnetostatic load (current density), active in magnetostatic steps.
+    pub fn is_magnetostatic(&self) -> bool {
+        matches!(self, Load::CurrentDensity { .. })
+    }
+
     /// The set the load acts on, if any.
     pub fn set(&self) -> Option<&str> {
         match self {
@@ -251,6 +267,7 @@ impl Load {
             | Load::Convection { set, .. }
             | Load::Radiation { set, .. }
             | Load::HeatSource { set, .. }
+            | Load::CurrentDensity { set, .. }
             | Load::PipePressure { set, .. }
             | Load::HydrostaticPressure { set, .. }
             | Load::BearingLoad { set, .. }
@@ -291,7 +308,7 @@ impl Load {
                 }
                 return Ok(());
             }
-            Load::SurfaceFlux { flux: v, .. } | Load::HeatSource { power: v, .. } => {
+            Load::SurfaceFlux { flux: v, .. } | Load::HeatSource { power: v, .. } | Load::CurrentDensity { density: v, .. } => {
                 if finite(self.kind(), *v)? == 0.0 {
                     return Err(Error::Invalid(format!("a {} must not be zero", self.kind())));
                 }

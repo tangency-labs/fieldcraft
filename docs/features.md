@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-113 ready, 25 coming soon.
+115 ready, 25 coming soon.
 
 ## Geometry
 
@@ -80,7 +80,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Materials | Hyperelastic — A rubber-like material for nonlinear steps: neo-Hookean, Mooney–Rivlin or Yeoh on the isotropic constants | ready | `model.material.create {"hyperelastic":{"type":"neo_hookean"}}` |
 | Materials | Damage — Johnson–Cook damage and element erosion | ready | `model.material.damage` |
 | Materials | Thermal — A material with conductivity, specific heat and expansion, for heat transfer and thermal stress | ready | `model.material.create {"thermal":{}}` |
-| Materials | Electromagnetic — A material's relative permittivity and permeability, for cavity steps | ready | `model.material.create {"elastic":null,"electromagnetic":{}}` |
+| Materials | Electromagnetic — A material's relative permittivity, permeability and in-plane magnetization, for cavity and magnetostatic steps | ready | `model.material.create {"elastic":null,"electromagnetic":{}}` |
 | Materials | Equation of State — Polynomial, ideal gas, Mie–Grüneisen, JWL and tabulated equations of state | coming soon (M11) |  |
 | Sections | Section — Solid, shell, beam, rod, 2D (plane stress, plane strain, axisymmetric) or axisymmetric shell section assigned to a set, with its element formulation | ready | `model.section.create`, `model.section.edit`, `model.section.delete` |
 | Sections | Section Properties — A beam section's area, second moments, principal axes, torsion constant, shear centre and warping constant, computed from its outline | ready | `model.section.compute` |
@@ -109,6 +109,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Procedures | Cavity — The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity | ready | `model.step.create {"procedure":{"type":"cavity"}}` |
 | Procedures | Harmonic — A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping | ready | `model.step.create {"procedure":{"type":"harmonic"}}` |
 | Procedures | Heat Transfer — A steady or transient heat transfer step | ready | `model.step.create {"procedure":{"type":"heat_transfer"}}` |
+| Procedures | Magnetostatic — Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force | ready | `model.step.create {"procedure":{"type":"magnetostatic"}}` |
 
 ## Loads & BCs
 
@@ -152,6 +153,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Implicit | Cavity — Resonant modes of an electromagnetic cavity step on Nédélec edge elements | ready | `solve.cavity` |
 | Implicit | Driven — S-parameters of an electromagnetic driven step's waveguide ports, or the far field of its sources in open space, over a frequency sweep | ready | `solve.driven` |
 | Implicit | Implicit Dynamic — Linear transient response of an implicit dynamic step by Newmark's average acceleration or HHT-α, on one factorization | ready | `solve.implicit_dynamic` |
+| Implicit | Magnetostatic — Linear 2D magnetostatics of a magnetostatic step: nodal A_z, B and Maxwell-stress force per unit depth | ready | `solve.magnetostatic` |
 | Explicit | Explicit — Transient dynamics of an explicit step by central differences (contact and erosion coming in M10) | ready | `solve.explicit` |
 | Explicit | Blast & Impact — EOS-driven fluids with fluid–structure contact (ALE or SPH) | coming soon (M14) |  |
 | Fluids | Lattice Boltzmann — Lattice Boltzmann flow of a fluid step on the CPU or a GPU, with wall forces, and the heat it carries | ready | `solve.fluid`, `solve.settings`, `solve.outlet_reflection` |

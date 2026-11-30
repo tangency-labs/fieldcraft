@@ -88,7 +88,7 @@ fn sections(g: &mut Grid, material: impl Fn([f64; 3]) -> (f64, f64)) {
     }
     for (i, ((eps, mu), elements)) in regions.into_iter().enumerate() {
         let (set, name) = (format!("region{i}"), format!("medium{i}"));
-        let em = Electromagnetic { permittivity: f64::from_bits(eps), permeability: f64::from_bits(mu) };
+        let em = Electromagnetic { permittivity: f64::from_bits(eps), permeability: f64::from_bits(mu), magnetization: [0.0, 0.0] };
         g.model.add_set(&set, Set { elements, ..Set::default() }).unwrap();
         g.model.add_material(&name, Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
         g.model
@@ -340,7 +340,7 @@ fn separate(order: u8, walls: bool) -> Grid {
         g.model.remove_element(l).unwrap();
     }
     let kept: Vec<u32> = g.model.elements().keys().copied().collect();
-    let em = Electromagnetic { permittivity: 1.0, permeability: 1.0 };
+    let em = Electromagnetic { permittivity: 1.0, permeability: 1.0, magnetization: [0.0, 0.0] };
     g.model.add_set("parts", Set { elements: kept.clone(), ..Set::default() }).unwrap();
     g.model.add_material("vacuum", Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
     g.model

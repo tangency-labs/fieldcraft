@@ -25,7 +25,7 @@ impl Quantities for Material {
         let Material {
             elastic,
             hyperelastic,
-            electromagnetic: _,
+            electromagnetic,
             density,
             fluid,
             plastic,
@@ -51,6 +51,10 @@ impl Quantities for Material {
                 f(Q::Pressure, c20);
                 f(Q::Pressure, c30);
             }
+        }
+        if let Some(em) = electromagnetic {
+            // The permittivity and permeability are ratios.
+            each(&mut em.magnetization, Q::Magnetization, f);
         }
         if let Some(rho) = density {
             f(Q::Density, rho);
@@ -268,6 +272,7 @@ impl Quantities for BoundaryCondition {
                     f(Q::Length, v);
                 }
             }
+            BoundaryCondition::MagneticPotential { target: _, value } => f(Q::MagneticVectorPotential, value),
         }
     }
 }
@@ -292,6 +297,7 @@ impl Quantities for Load {
             }
             Load::Radiation { set: _, emissivity: _, ambient } => f(Q::Temperature, ambient),
             Load::HeatSource { set: _, power } => f(Q::HeatGeneration, power),
+            Load::CurrentDensity { set: _, density } => f(Q::ElectricCurrentDensity, density),
             Load::Temperature { target: _, value } => f(Q::Temperature, value),
             Load::PipePressure { set: _, internal, external } => {
                 f(Q::Pressure, internal);
@@ -467,7 +473,7 @@ impl Quantities for Step {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
         let Step { name: _, procedure, output: _, boundary_conditions: _, loads: _ } = self;
         match procedure {
-            Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {} => {}
+            Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {} | Procedure::Magnetostatic {} => {}
             Procedure::Frequency { modes: _, min_hz, max_hz } | Procedure::Cavity { modes: _, min_hz, max_hz, order: _ } => {
                 for v in [min_hz, max_hz].into_iter().flatten() {
                     f(Q::Frequency, v);

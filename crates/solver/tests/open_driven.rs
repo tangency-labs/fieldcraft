@@ -58,7 +58,7 @@ fn open_box(cells: usize, half: f64, inner: Option<f64>, order: u8) -> Grid {
     let mut g = grid([cells; 3], ElementKind::Tet4, |p| p.map(|x| half * (2.0 * x - 1.0)));
     let all: Vec<u32> = g.model.elements().keys().copied().collect();
     g.model.add_set("all", Set { elements: all, ..Set::default() }).unwrap();
-    let em = Electromagnetic { permittivity: 1.0, permeability: 1.0 };
+    let em = Electromagnetic { permittivity: 1.0, permeability: 1.0, magnetization: [0.0, 0.0] };
     g.model.add_material("Air", Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
     g.model
         .add_section(
@@ -186,7 +186,7 @@ fn open_problems_that_do_not_fit_are_refused() {
 
     // A layer of a medium: its stretch is graded for vacuum's k₀.
     let mut g = base();
-    let medium = Electromagnetic { permittivity: 0.25, permeability: 1.0 };
+    let medium = Electromagnetic { permittivity: 0.25, permeability: 1.0, magnetization: [0.0, 0.0] };
     g.model.replace_material("Air", Material { electromagnetic: Some(medium), ..Material::default() }).unwrap();
     assert!(refused(&g, None).contains("other than vacuum"));
 
@@ -293,7 +293,7 @@ fn ball(cells: usize, half: f64, inner: f64, a: f64, eps: f64, order: u8) -> Gri
         }
     }
     for (set, elements, material, e) in [("ball", inside, "Glass", eps), ("air", outside, "Air", 1.0)] {
-        let em = Electromagnetic { permittivity: e, permeability: 1.0 };
+        let em = Electromagnetic { permittivity: e, permeability: 1.0, magnetization: [0.0, 0.0] };
         g.model.add_set(set, Set { elements, ..Set::default() }).unwrap();
         g.model.add_material(material, Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
         g.model

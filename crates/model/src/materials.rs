@@ -592,9 +592,14 @@ impl PhaseChange {
     }
 }
 
+fn magnetization_is_zero(m: &[f64; 2]) -> bool {
+    m[0] == 0.0 && m[1] == 0.0
+}
+
 /// What a material does to electric and magnetic fields: its relative permittivity εᵣ and
 /// permeability μᵣ (dimensionless, both 1 in vacuum and nearly so in air), real and constant: a
-/// lossless, linear, isotropic medium (docs/rfc/0001-electromagnetics.md §1).
+/// lossless, linear, isotropic medium (docs/rfc/0001-electromagnetics.md §1). Magnetostatic steps
+/// also take an optional in-plane remnant magnetization \(\mathbf{M}\) (docs/rfc/0004-magnetostatics.md).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Electromagnetic {
@@ -602,11 +607,15 @@ pub struct Electromagnetic {
     pub permittivity: f64,
     #[serde(default = "one")]
     pub permeability: f64,
+    /// Remnant magnetization in the XY plane (A/m). Magnetostatic steps use it as a piecewise-constant
+    /// \(\mathbf{M}\) per material; high-frequency steps ignore it.
+    #[serde(default, skip_serializing_if = "magnetization_is_zero")]
+    pub magnetization: [f64; 2],
 }
 
 impl Default for Electromagnetic {
     fn default() -> Electromagnetic {
-        Electromagnetic { permittivity: 1.0, permeability: 1.0 }
+        Electromagnetic { permittivity: 1.0, permeability: 1.0, magnetization: [0.0, 0.0] }
     }
 }
 
@@ -622,6 +631,12 @@ impl Electromagnetic {
         for (what, v) in [("relative permittivity", self.permittivity), ("relative permeability", self.permeability)] {
             if !(1.0 / MAX_RELATIVE..=MAX_RELATIVE).contains(&crate::positive(what, v)?) {
                 return Err(Error::Invalid(format!("{what} must be between {:e} and {MAX_RELATIVE:e}, got {v}", 1.0 / MAX_RELATIVE)));
+            }
+        }
+        for (axis, v) in [("x", self.magnetization[0]), ("y", self.magnetization[1])] {
+            crate::finite(&format!("magnetization {axis}"), v)?;
+            if v.abs() > MAX_RELATIVE {
+                return Err(Error::Invalid(format!("magnetization {axis} is at most {MAX_RELATIVE:e} A/m, got {v}")));
             }
         }
         Ok(())
@@ -829,7 +844,7 @@ mod tests {
 
     #[test]
     fn electromagnetic_properties_are_within_the_range_of_materials() {
-        let em = |permittivity, permeability| Electromagnetic { permittivity, permeability }.validate();
+        let em = |permittivity, permeability| Electromagnetic { permittivity, permeability, magnetization: [0.0, 0.0] }.validate();
         assert!(em(1.0, 1.0).is_ok() && em(1e5, 1e6).is_ok() && em(1e-8, 1e8).is_ok());
         // 1/μᵣ of 5e-324 is infinite; 1e300 is no material.
         for (e, m) in [(1.0, 5e-324), (1e300, 1.0), (1.0, 0.0), (f64::NAN, 1.0), (1.0, 1e9), (1e-9, 1.0)] {

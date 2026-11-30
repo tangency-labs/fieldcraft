@@ -178,6 +178,11 @@ pub enum Procedure {
     /// The steady-state response to loads that vary harmonically in time, at each frequency of a
     /// sweep ([`Harmonic`]), solved directly: (K(1 + iη) + iω(αM + βK + C) − ω²M) U = F.
     Harmonic(Harmonic),
+    /// Linear 2D magnetostatics of a machine or actuator cross-section: nodal \(A_z\) on plane
+    /// elements, coil current density and piecewise-constant magnetization, \(\mathbf{B}=\nabla\times\mathbf{A}\),
+    /// force and torque by Maxwell stress (docs/rfc/0004-magnetostatics.md). Every material in use
+    /// has electromagnetic properties; the far field is a prescribed magnetic potential.
+    Magnetostatic {},
 }
 
 /// Most frequencies a harmonic step's sweep takes: each is a factorization of the model.
@@ -1563,6 +1568,7 @@ impl Procedure {
             Procedure::Cavity { .. } => "cavity",
             Procedure::Driven { .. } => "driven",
             Procedure::Harmonic(_) => "harmonic",
+            Procedure::Magnetostatic {} => "magnetostatic",
         }
     }
 
@@ -1577,12 +1583,25 @@ impl Procedure {
     /// Whether the procedure solves for the motion of the solids (not pure heat transfer or
     /// fluid flow).
     pub fn is_structural(&self) -> bool {
-        !matches!(self, Procedure::HeatTransfer { .. } | Procedure::Fluid { .. } | Procedure::Cavity { .. } | Procedure::Driven { .. })
+        !matches!(
+            self,
+            Procedure::HeatTransfer { .. }
+                | Procedure::Fluid { .. }
+                | Procedure::Cavity { .. }
+                | Procedure::Driven { .. }
+                | Procedure::Magnetostatic {}
+        )
     }
 
-    /// Whether the procedure solves for the electric field.
+    /// Whether the procedure solves for the electric field (cavity, driven) or the magnetic
+    /// vector potential (magnetostatic).
     pub fn is_electromagnetic(&self) -> bool {
-        matches!(self, Procedure::Cavity { .. } | Procedure::Driven { .. })
+        matches!(self, Procedure::Cavity { .. } | Procedure::Driven { .. } | Procedure::Magnetostatic {})
+    }
+
+    /// Whether the procedure solves 2D magnetostatics (\(A_z\)).
+    pub fn is_magnetostatic(&self) -> bool {
+        matches!(self, Procedure::Magnetostatic {})
     }
 
     /// Whether the procedure solves for temperatures.
@@ -1713,6 +1732,7 @@ impl Procedure {
             // As an explicit step's: the motion and the element stresses of each frame.
             Procedure::ImplicitDynamic(_) => [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect(),
             Procedure::Cavity { .. } | Procedure::Driven { .. } => [OutputVariable::ElectricField].into_iter().collect(),
+            Procedure::Magnetostatic {} => [OutputVariable::MagneticPotential, OutputVariable::MagneticField].into_iter().collect(),
             Procedure::CoupledTemperatureDisplacement {} => {
                 OutputVariable::ALL.into_iter().chain([OutputVariable::Temperature, OutputVariable::HeatFlux]).collect()
             }
@@ -1736,6 +1756,10 @@ pub enum OutputVariable {
     HeatFlux,
     /// The electric field of each mode (electromagnetic steps).
     ElectricField,
+    /// Nodal magnetic vector potential \(A_z\) (magnetostatic steps).
+    MagneticPotential,
+    /// Magnetic field \(\mathbf{B}\) at the nodes and integration points (magnetostatic steps).
+    MagneticField,
 }
 
 impl OutputVariable {
@@ -1753,6 +1777,8 @@ impl OutputVariable {
             OutputVariable::Temperature => "temperature",
             OutputVariable::HeatFlux => "heat_flux",
             OutputVariable::ElectricField => "electric_field",
+            OutputVariable::MagneticPotential => "magnetic_potential",
+            OutputVariable::MagneticField => "magnetic_field",
         }
     }
 
@@ -1763,6 +1789,7 @@ impl OutputVariable {
             OutputVariable::ElectricField => procedure.is_electromagnetic(),
             // A harmonic step keeps the complex displacements only.
             OutputVariable::ReactionForce | OutputVariable::Stress | OutputVariable::Strain if matches!(procedure, Procedure::Harmonic(_)) => false,
+            OutputVariable::MagneticPotential | OutputVariable::MagneticField => procedure.is_magnetostatic(),
             _ => procedure.is_structural(),
         }
     }

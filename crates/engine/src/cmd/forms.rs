@@ -232,9 +232,11 @@ const ELECTROMAGNETIC: Field = group(
     &[
         positive("permittivity", "Relative permittivity", D::None).help("1 in vacuum and nearly so in air; PTFE ≈ 2.1, FR-4 ≈ 4.4.").hint("1"),
         positive("permeability", "Relative permeability", D::None).help("1 for almost every material but a magnetic one.").hint("1"),
+        vector("magnetization", "Magnetization", D::Of(Quantity::Magnetization), &["x", "y"])
+            .help("Remnant magnetization in the XY plane (A/m), for magnetostatic steps; zero when empty."),
     ],
 )
-.help("How the material acts on electric and magnetic fields, for cavity steps.");
+.help("How the material acts on electric and magnetic fields, for cavity and magnetostatic steps.");
 
 /// One domain's coefficients of the Tait equation (melt or solid).
 const TAIT_DOMAIN: &[Field] = &[
@@ -661,6 +663,16 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
             ),
             variant("temperature", "Temperature", &[TARGET, num("value", "Temperature", D::Temperature).help("The prescribed temperature.").req()]),
             variant(
+                "magnetic_potential",
+                "Magnetic potential",
+                &[
+                    TARGET,
+                    num("value", "Az", D::Of(Quantity::MagneticVectorPotential))
+                        .help("The prescribed out-of-plane magnetic vector potential A_z (T·m). The far-field box of a magnetostatic step is usually 0.")
+                        .req(),
+                ],
+            ),
+            variant(
                 "perfect_conductor",
                 "Perfect conductor",
                 &[target("target", "Faces").help("A set of element faces: the tangential electric field vanishes on them (cavity steps).").req()],
@@ -731,7 +743,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
             ),
         ],
     )
-    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a perfect conductor, a conductor, a waveguide port, an absorbing boundary, a matched layer, a frictionless support or a cylindrical support.")
+    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a magnetic potential, a perfect conductor, a conductor, a waveguide port, an absorbing boundary, a matched layer, a frictionless support or a cylindrical support.")
     .req()
     .def("\"fixed\""),
     reference("amplitude", "Amplitude", C::Amplitude)
@@ -902,6 +914,16 @@ pub const LOAD: &[Field] = &[
                 "heat_source",
                 "Heat source",
                 &[LOAD_SET, num("power", "Power per volume", D::HeatGeneration).help("Heat generated per unit volume.").req()],
+            ),
+            variant(
+                "current_density",
+                "Current density",
+                &[
+                    LOAD_SET,
+                    num("density", "Jz", D::Of(Quantity::ElectricCurrentDensity))
+                        .help("Uniform out-of-plane current density J_z (A/m²) in the set's plane elements, for magnetostatic steps.")
+                        .req(),
+                ],
             ),
             variant("temperature", "Temperature", &[TARGET, num("value", "Temperature", D::Temperature).help("The prescribed temperature.").req()]),
             variant(
@@ -1595,6 +1617,7 @@ const PROCEDURE: Field = variants(
             .hint("steady state when off")],
         ),
         variant("coupled_temperature_displacement", "Coupled temperature–displacement", &[]),
+        variant("magnetostatic", "Magnetostatic (2D)", &[]),
         variant(
             "cavity",
             "Electromagnetic cavity",
@@ -1708,7 +1731,7 @@ const PROCEDURE: Field = variants(
         ),
     ],
 )
-.help("What the step solves: linear or nonlinear static, buckling, frequencies, harmonic response, implicit or explicit dynamics, heat transfer or flow.");
+.help("What the step solves: linear or nonlinear static, buckling, frequencies, harmonic response, implicit or explicit dynamics, heat transfer, magnetostatics or flow.");
 
 const OUTPUT: Field = multi(
     "output",
@@ -1720,6 +1743,8 @@ const OUTPUT: Field = multi(
         ("\"strain\"", "Strain"),
         ("\"temperature\"", "Temperature"),
         ("\"heat_flux\"", "Heat flux"),
+        ("\"magnetic_potential\"", "Magnetic potential"),
+        ("\"magnetic_field\"", "Magnetic field"),
     ],
 )
 .help("Which results to keep; by procedure when none is ticked.")
@@ -1845,6 +1870,14 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("heat_flux", "Heat flux").help("Shows and takes heat flux values in this unit.").hint("W/m² in SI"),
     text("heat_generation", "Heat generation").help("Shows and takes heat generation values in this unit.").hint("W/m³ in SI"),
     text("electrical_conductivity", "Electrical conductivity").help("Shows and takes electrical conductivity values in this unit.").hint("S/m in SI"),
+    text("electric_current_density", "Electric current density")
+        .help("Shows and takes electric current density values in this unit.")
+        .hint("A/m² in SI"),
+    text("magnetization", "Magnetization").help("Shows and takes magnetization values in this unit.").hint("A/m in SI"),
+    text("magnetic_flux_density", "Magnetic flux density").help("Shows and takes magnetic flux density values in this unit.").hint("T in SI"),
+    text("magnetic_vector_potential", "Magnetic vector potential")
+        .help("Shows and takes magnetic vector potential values in this unit.")
+        .hint("T·m in SI"),
 ];
 
 pub const UNITS: &[Field] = &[
@@ -3694,6 +3727,11 @@ const CONTOUR_FIELDS: &[(&str, &str)] = &[
     ("displacement_imag_x", "Imaginary displacement X"),
     ("displacement_imag_y", "Imaginary displacement Y"),
     ("displacement_imag_z", "Imaginary displacement Z"),
+    ("magnetic_potential", "Magnetic potential Az"),
+    ("magnetic_field", "Magnetic field magnitude"),
+    ("magnetic_field_x", "Magnetic field X"),
+    ("magnetic_field_y", "Magnetic field Y"),
+    ("magnetic_field_z", "Magnetic field Z"),
     ("none", "None"),
 ];
 /// The nodal fields, without "none": what a path plot or an XY series reads.
