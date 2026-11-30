@@ -385,8 +385,32 @@ fn merged(a: &Csr<Complex64>, extra: &BTreeMap<usize, Vec<(usize, Complex64)>>) 
     Csr { n: a.n, ptr, idx, val }
 }
 
+/// The field of one frequency of the sweep: for each port driven in turn (a = 1, the others
+/// matched), the coefficients of E on the whole layout, held unknowns 0, as (real, imaginary).
+/// The layout is the one [`declare`] builds over the step's tetrahedra in label order, so a
+/// caller that builds it the same way reads the coefficients by its slots.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrivenField {
+    /// Frequency, Hz.
+    pub frequency: f64,
+    /// `fields[p]`: the field with port p driven, ports in [`DrivenResult::ports`]' order.
+    pub fields: Vec<Vec<Complex64>>,
+}
+
 /// The S-matrix of the model's driven step (`step`, or its only one) over its sweep.
 pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Result<DrivenResult> {
+    sweep(model, step, limits, false).map(|(r, _)| r)
+}
+
+/// [`solve_driven`] with the field of every frequency (for what samples E and H from the edge
+/// coefficients, such as a far-field transformation). The fields are ports × layout unknowns
+/// complex values per frequency; together they count against the factor's cap, two entries a
+/// value, and a sweep beyond it is refused.
+pub fn solve_driven_fields(model: &Model, step: Option<&str>, limits: &Limits) -> Result<(DrivenResult, Vec<DrivenField>)> {
+    sweep(model, step, limits, true)
+}
+
+fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) -> Result<(DrivenResult, Vec<DrivenField>)> {
     fieldcraft_model::progress::check()?;
     let resolved = model.resolve()?;
     let step = model.select_step(step, |p| matches!(p, Procedure::Driven { .. }), "driven")?;
@@ -650,6 +674,19 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         .collect();
     let eta0 = VACUUM_PERMEABILITY * SPEED_OF_LIGHT;
     let j = Complex64::new(0.0, 1.0);
+    if keep_fields {
+        let values = frequencies.len().saturating_mul(ports.len()).saturating_mul(layout.dofs()).saturating_mul(2);
+        if values > limits.max_factor_entries {
+            return Err(Error::Limit(format!(
+                "the sweep's fields ({} frequencies × {} ports × {} unknowns) exceed the factor's limit of {}",
+                frequencies.len(),
+                ports.len(),
+                layout.dofs(),
+                limits.max_factor_entries
+            )));
+        }
+    }
+    let mut fields: Vec<DrivenField> = Vec::new();
     let mut out = Vec::with_capacity(frequencies.len());
     let mut factor_entries = 0;
     let (mut evanescent, mut multimode): (BTreeSet<u32>, BTreeSet<u32>) = (BTreeSet::new(), BTreeSet::new());
@@ -758,6 +795,22 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
             })
             .collect();
         out.push(DrivenPoint { frequency: f, s, beta: betas.iter().map(|b| [b.re, b.im]).collect(), absorbed });
+        if keep_fields {
+            // From the free unknowns back to the whole layout, the held ones 0.
+            let whole = rhs
+                .iter()
+                .map(|x| {
+                    let mut e = vec![Complex64::new(0.0, 0.0); layout.dofs()];
+                    for (d, v) in free.iter().zip(x) {
+                        if let Some(slot) = e.get_mut(*d) {
+                            *slot = *v;
+                        }
+                    }
+                    e
+                })
+                .collect();
+            fields.push(DrivenField { frequency: f, fields: whole });
+        }
     }
     for number in evanescent {
         warnings.push(format!("port {number}'s mode is below cutoff at some frequencies of the sweep; S there is no power ratio"));
@@ -779,5 +832,5 @@ pub fn solve_driven(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         })
         .collect();
     let stats = Stats { dofs: layout.dofs(), equations: free.len(), factor_entries, lanczos_vectors: 0 };
-    Ok(DrivenResult { step: step.name.clone(), ports: modes, points: out, order: degree, stats, warnings })
+    Ok((DrivenResult { step: step.name.clone(), ports: modes, points: out, order: degree, stats, warnings }, fields))
 }
