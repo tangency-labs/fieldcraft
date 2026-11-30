@@ -89,7 +89,7 @@ impl Corners {
     }
 
     /// Whether the triangle has an area.
-    fn has_area(&self) -> bool {
+    pub(crate) fn has_area(&self) -> bool {
         self.facing.iter().any(|sign| !sign.is_zero())
     }
 }
