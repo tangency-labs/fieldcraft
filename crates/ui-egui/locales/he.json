@@ -367,5 +367,7 @@
   "settings.nav.orbit_reverse": "היפוך כיוון הסיבוב במשטח המגע",
   "settings.nav.orbit_reverse_hint": "גלילה בשתי אצבעות שמסובבת (עם Shift ב-Fusion, ללא מקש ב-Blender) מסתובבת בכיוון ההפוך.",
   "settings.nav.trackpad_zoom_modifier": "זום בגלילה בשתי אצבעות בזמן החזקה",
-  "settings.nav.trackpad_zoom_modifier_hint": "החזיקו רק את המקש הזה כדי לבצע זום בסמן בגלילה אנכית בשתי אצבעות. כבוי משאיר את הגלילה כפי שהיא."
+  "settings.nav.trackpad_zoom_modifier_hint": "החזיקו רק את המקש הזה כדי לבצע זום בסמן בגלילה אנכית בשתי אצבעות. כבוי משאיר את הגלילה כפי שהיא.",
+  "results.frequency": "תדר",
+  "results.harmonic_cycle": "הנפשה ב־ωt = {angle}°: X cos ωt − Y sin ωt"
 }

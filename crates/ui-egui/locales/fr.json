@@ -367,5 +367,7 @@
   "settings.nav.orbit_reverse": "Inverser le sens de l'orbite au pavé tactile",
   "settings.nav.orbit_reverse_hint": "Un défilement à deux doigts qui fait orbiter (Maj dans Fusion, seul dans Blender) tourne dans l'autre sens.",
   "settings.nav.trackpad_zoom_modifier": "Zoomer par défilement à deux doigts en tenant",
-  "settings.nav.trackpad_zoom_modifier_hint": "Tenez seulement cette touche pour zoomer au pointeur par défilement vertical à deux doigts. Désactivé garde le défilement tel quel."
+  "settings.nav.trackpad_zoom_modifier_hint": "Tenez seulement cette touche pour zoomer au pointeur par défilement vertical à deux doigts. Désactivé garde le défilement tel quel.",
+  "results.frequency": "Fréquence",
+  "results.harmonic_cycle": "Animation à ωt = {angle}° : X cos ωt − Y sin ωt"
 }

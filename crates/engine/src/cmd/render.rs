@@ -121,9 +121,16 @@ fn bar(s: &Session, render: &Render, report: &Value) -> Bar {
         Some(Legend { low: format!("{title}{}{unit}", number(low)), high: format!("{}{unit}", number(high)), bands: colors })
     });
     let detail = if render.time_label {
-        match (report.get("time").and_then(Value::as_f64), report.get("load_factor").and_then(Value::as_f64)) {
-            (Some(t), _) => Some(format!("t = {}{}", number(t), unit_of(Quantity::Time, display).map(|u| format!(" {u}")).unwrap_or_default())),
-            (None, Some(f)) => Some(format!("load factor {}", number(f))),
+        match (
+            report.get("time").and_then(Value::as_f64),
+            report.get("frequency").and_then(Value::as_f64),
+            report.get("load_factor").and_then(Value::as_f64),
+        ) {
+            (Some(t), _, _) => Some(format!("t = {}{}", number(t), unit_of(Quantity::Time, display).map(|u| format!(" {u}")).unwrap_or_default())),
+            (None, Some(f), _) => {
+                Some(format!("f = {}{}", number(f), unit_of(Quantity::Frequency, display).map(|u| format!(" {u}")).unwrap_or_default()))
+            }
+            (None, None, Some(f)) => Some(format!("load factor {}", number(f))),
             _ => None,
         }
     } else {
@@ -200,6 +207,7 @@ fn draw_clip(s: &mut Session, render: &Render, path: &str) -> Result<Value> {
         Some(Kind::Explicit(e)) => e.frames.len(),
         Some(Kind::Fluid(f)) => f.frames.len(),
         Some(Kind::Static(r)) => r.nonlinear.as_ref().map_or(0, |h| h.frames.len()),
+        Some(Kind::Harmonic(h)) => h.frames.len(),
         Some(Kind::Frequency(_) | Kind::Buckling(_) | Kind::Heat(_) | Kind::Cavity(_)) => 0,
     };
     let units = s.units().clone();

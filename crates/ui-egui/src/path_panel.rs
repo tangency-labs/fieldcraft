@@ -39,6 +39,7 @@ fn stored_frames(result: &StepResult, field: Field) -> usize {
     match result.kind() {
         Kind::Heat(h) if field != Field::HeatFlux => h.frames.len(),
         Kind::Explicit(e) => e.frames.len(),
+        Kind::Harmonic(h) => h.frames.len(),
         // A frame keeps stress and contact only when the step saved them; results.path names one
         // that did not.
         Kind::Static(r)

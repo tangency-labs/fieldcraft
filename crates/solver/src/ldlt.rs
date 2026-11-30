@@ -37,7 +37,8 @@
 //!   hybrid elements' pressures are condensed per element);
 //! - L's entries in the rows below the supernode are not bounded by the search; the stiffness,
 //!   shifted and mixed tangents solved here have sizeable diagonals, and
-//!   [`Symmetric::solve_refined`] adds iterative refinement against A where accuracy matters.
+//!   [`LdltFactor::solve_refined`] (and [`Symmetric::solve_refined`]) adds iterative refinement
+//!   against A where accuracy matters.
 //!
 //! **Numeric.** A supernode starts as its columns of A minus L_K D_K L_Kᵀ of every descendant K
 //! that reaches it, in supernode order (the L D rows formed on the fly from L and D, so nothing
@@ -358,6 +359,16 @@ fn supernode<T: Scalar>(context: &Context<T>, j: usize, done: &[Block<T>], base:
     Ok(())
 }
 
+/// What [`LdltFactor::solve_refined`] reached.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Refined {
+    /// The normwise relative backward error ‖b − A x‖∞ / (‖A‖∞ ‖x‖∞ + ‖b‖∞) of the solution
+    /// returned: round-off (about 1e-16) for a sound solve, NaN when it is not finite.
+    pub backward_error: f64,
+    /// Refinement steps whose correction was kept.
+    pub steps: usize,
+}
+
 /// A symmetric indefinite factor P A Pᵀ = L D Lᵀ in supernodes (complex symmetric for
 /// `Complex64`: the transpose, never the conjugate transpose, in every step).
 #[derive(Debug, Clone)]
@@ -409,6 +420,59 @@ impl<T: Scalar> LdltFactor<T> {
     /// bit as [`Self::solve`].
     pub fn solve_many(&self, bs: &mut [&mut [T]]) -> Result<()> {
         solve_supernodes_many(self.n, &self.perm, &self.structure, &self.blocks, bs)
+    }
+
+    /// Solve A x = b in place, then refine with the residual against `a` (the matrix that was
+    /// factored, both triangles, the transpose and never the conjugate transpose for a complex
+    /// one) while it shrinks, at most `steps` times (iterative refinement in working precision:
+    /// N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM 2002,
+    /// §12.2). Returns what the solution reached: [`Refined`].
+    pub fn solve_refined(&self, a: &Csr<T>, b: &mut [T], steps: usize) -> Result<Refined> {
+        let rhs = b.to_vec();
+        self.solve(b)?;
+        // The largest modulus; a NaN anywhere makes it NaN, so a failed solve never reads as zero.
+        let norm = |v: &[T]| {
+            v.iter().fold(0.0f64, |m, x| {
+                let s = x.modulus();
+                if s > m || s.is_nan() { s } else { m }
+            })
+        };
+        let mut ax = vec![T::ZERO; a.n];
+        let residual = |x: &[T], ax: &mut Vec<T>| -> Vec<T> {
+            a.mul(x, ax);
+            rhs.iter().zip(ax.iter()).map(|(p, q)| *p - *q).collect()
+        };
+        let mut r = residual(b, &mut ax);
+        let mut size = norm(&r);
+        let mut taken = 0;
+        for _ in 0..steps {
+            if !(size > 0.0) {
+                break;
+            }
+            let mut dx = r.clone();
+            self.solve(&mut dx)?;
+            let trial: Vec<T> = b.iter().zip(&dx).map(|(x, d)| *x + *d).collect();
+            let next = residual(&trial, &mut ax);
+            let next_size = norm(&next);
+            if !(next_size < size) {
+                break;
+            }
+            b.copy_from_slice(&trial);
+            (r, size) = (next, next_size);
+            taken += 1;
+        }
+        // The normwise relative backward error ‖b − A x‖∞ / (‖A‖∞ ‖x‖∞ + ‖b‖∞) (Higham, §7.1):
+        // the size of the perturbation of A and b that x solves exactly, as a fraction of them.
+        let a_norm = (0..a.n).fold(0.0f64, |m, i| m.max(a.row(i).1.iter().map(|v| v.modulus()).sum::<f64>()));
+        let scale = a_norm * norm(b) + norm(&rhs);
+        let backward_error = if scale > 0.0 {
+            size / scale
+        } else if scale == 0.0 {
+            size
+        } else {
+            f64::NAN
+        };
+        Ok(Refined { backward_error, steps: taken })
     }
 }
 
@@ -522,40 +586,16 @@ impl Symmetric {
         }
     }
 
-    /// Solve A x = b in place, then refine with the residual against `a` (the matrix that was
-    /// factored, both triangles) while it shrinks, at most `steps` times (iterative refinement
-    /// in working precision: N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd
-    /// ed., SIAM 2002, §12.2). Cholesky solutions are returned as solved.
+    /// [`LdltFactor::solve_refined`] for an indefinite factor; a Cholesky solution is returned as
+    /// solved. Solve A x = b in place, then refine with the residual against `a` (the matrix that
+    /// was factored, both triangles) while it shrinks, at most `steps` times (iterative
+    /// refinement in working precision: N. J. Higham, *Accuracy and Stability of Numerical
+    /// Algorithms*, 2nd ed., SIAM 2002, §12.2).
     pub fn solve_refined(&self, a: &Csr, b: &mut [f64], steps: usize) -> Result<()> {
-        let rhs = b.to_vec();
-        self.solve(b)?;
-        if matches!(self, Symmetric::Cholesky(_)) {
-            return Ok(());
+        match self {
+            Symmetric::Cholesky(_) => self.solve(b),
+            Symmetric::Indefinite(f) => f.solve_refined(a, b, steps).map(|_| ()),
         }
-        let norm = |v: &[f64]| v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-        let mut ax = vec![0.0; a.n];
-        let residual = |x: &[f64], ax: &mut Vec<f64>| -> Vec<f64> {
-            a.mul(x, ax);
-            rhs.iter().zip(ax.iter()).map(|(p, q)| p - q).collect()
-        };
-        let mut r = residual(b, &mut ax);
-        let mut size = norm(&r);
-        for _ in 0..steps {
-            if !(size > 0.0) {
-                break;
-            }
-            let mut dx = r.clone();
-            self.solve(&mut dx)?;
-            let trial: Vec<f64> = b.iter().zip(&dx).map(|(x, d)| x + d).collect();
-            let next = residual(&trial, &mut ax);
-            let next_size = norm(&next);
-            if !(next_size < size) {
-                break;
-            }
-            b.copy_from_slice(&trial);
-            (r, size) = (next, next_size);
-        }
-        Ok(())
     }
 }
 
@@ -1076,6 +1116,34 @@ mod tests {
 
     fn sample_solution(n: usize) -> Vec<Complex64> {
         (0..n).map(|i| Complex64::new((i as f64 * 0.37).sin(), (i as f64 * 0.11).cos())).collect()
+    }
+
+    /// The complex factor refines against the whole matrix: the solution is as good as the plain
+    /// solve, the backward error is at round-off, and a right-hand side that is not a number gives
+    /// NaN as its backward error, never zero.
+    #[test]
+    fn a_complex_solve_is_refined_and_reports_its_backward_error() {
+        let a = complex_grid([5, 4, 4], 2.1);
+        let x = sample_solution(a.n);
+        let mut rhs = vec![Complex64::ZERO; a.n];
+        a.mul(&x, &mut rhs);
+        let symbolic = Symbolic::new(&UpperColumns::from_symmetric(&a.map_values(|v| v.re)), usize::MAX).unwrap();
+        let f = LdltFactor::from_symbolic(&symbolic, &UpperColumns::from_symmetric(&a)).unwrap();
+        let mut b = rhs.clone();
+        let refined = f.solve_refined(&a, &mut b, 3).unwrap();
+        let err = b.iter().zip(&x).map(|(p, q)| (*p - *q).norm()).fold(0.0, f64::max);
+        assert!(err < 1e-10, "error {err}");
+        assert!(refined.backward_error < 1e-14 && refined.steps <= 3, "{refined:?}");
+        let mut plain = rhs.clone();
+        f.solve(&mut plain).unwrap();
+        let worse = complex_residual(&a, &plain, &rhs);
+        assert!(complex_residual(&a, &b, &rhs) <= worse, "refinement never raises the residual");
+        let mut none = rhs.clone();
+        assert_eq!(f.solve_refined(&a, &mut none, 0).unwrap().steps, 0);
+        assert_eq!(none, plain, "no steps is the plain solve");
+        let mut nan = rhs;
+        nan[0] = Complex64::new(f64::NAN, 0.0);
+        assert!(f.solve_refined(&a, &mut nan, 3).unwrap().backward_error.is_nan());
     }
 
     #[test]

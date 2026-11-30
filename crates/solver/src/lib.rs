@@ -1,4 +1,4 @@
-//! FieldCraft's implicit solver: linear static and frequency analysis of a model's steps.
+//! FieldCraft's implicit solver: linear static, frequency and harmonic analysis of a model's steps.
 //!
 //! The pipeline, for one step of a [`fieldcraft_model::Model`]:
 //! 1. **System** ([`system`]): the model is resolved; every section's elements become solid
@@ -38,6 +38,7 @@ pub mod driven;
 pub(crate) mod edges;
 pub mod eigen;
 pub mod excitation;
+pub mod harmonic;
 pub mod heat;
 pub mod ldlt;
 pub mod nonlinear;
@@ -59,6 +60,7 @@ pub use driven::{
     DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, PatternPoint, PortMode, solve_driven, solve_driven_fields,
     solve_driven_with,
 };
+pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};
 pub use nonlinear::solve_nonlinear;
 
@@ -115,6 +117,9 @@ pub struct Limits {
     /// radiation solve (the steady one or one increment's, at most
     /// [`heat::MAX_RADIATION_ITERATIONS`]).
     pub max_newton_iterations: usize,
+    /// Numbers a result keeps over all its frames (8 bytes each): a harmonic step's real and
+    /// imaginary responses at every frequency.
+    pub max_result_values: usize,
 }
 
 impl Limits {
@@ -122,6 +127,7 @@ impl Limits {
     pub const MAX_FACTOR_ENTRIES: usize = 400_000_000;
     pub const MAX_LANCZOS_VECTORS: usize = 3_000;
     pub const MAX_NEWTON_ITERATIONS: usize = 100_000;
+    pub const MAX_RESULT_VALUES: usize = 50_000_000;
 }
 
 impl Default for Limits {
@@ -131,6 +137,7 @@ impl Default for Limits {
             max_factor_entries: Limits::MAX_FACTOR_ENTRIES,
             max_lanczos_vectors: Limits::MAX_LANCZOS_VECTORS,
             max_newton_iterations: Limits::MAX_NEWTON_ITERATIONS,
+            max_result_values: Limits::MAX_RESULT_VALUES,
         }
     }
 }

@@ -24,7 +24,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
 pub const CONTOUR: CommandSpec = CommandSpec {
     id: "results.contour",
     label: "Contours",
-    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
+    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -54,7 +54,7 @@ pub const ANIMATE: CommandSpec = CommandSpec {
 pub const FRAME: CommandSpec = CommandSpec {
     id: "results.frame",
     label: "Field Frame",
-    params: r#"{"step": "Impact", "frame": 3, "time": 0.002} — shows a field frame of a solved explicit or fluid step, by index from 0 or the frame nearest a time (neither: the last), or of a nonlinear static step (one per converged increment, `time` its load factor). The shape and recorded contours follow the frame: a nonlinear frame's stresses and contact pressure, gap, status, shear and slip are those of its own converged increment (a frame keeps its stress only when the step's `output` requests stress, and frames past the step's field cap, 30 million values, keep displacements only, showing no stress or contact contours; the complete final frame always has the final fields)"#,
+    params: r#"{"step": "Impact", "frame": 3, "time": 0.002} — shows a field frame of a solved explicit or fluid step, by index from 0 or the frame nearest a time (neither: the last), or of a nonlinear static step (one per converged increment, `time` its load factor), or a harmonic step's frequency (one frame per frequency of its sweep, by `frame`; the reply's `frames` lists them). The shape and recorded contours follow the frame: a nonlinear frame's stresses and contact pressure, gap, status, shear and slip are those of its own converged increment (a frame keeps its stress only when the step's `output` requests stress, and frames past the step's field cap, 30 million values, keep displacements only, showing no stress or contact contours; the complete final frame always has the final fields)"#,
     form: Some(super::forms::FRAME),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -147,8 +147,8 @@ pub(super) enum Want {
     Any,
     /// Steps with modes: frequency, buckling and cavity.
     Modes,
-    /// Steps with frames: explicit dynamics, fluid and nonlinear static (one per converged
-    /// increment).
+    /// Steps with frames: explicit dynamics, fluid, nonlinear static (one per converged
+    /// increment) and harmonic (one per frequency).
     Frames,
     Fluid,
 }
@@ -158,7 +158,7 @@ impl Want {
         s.latest_result(step).is_some_and(|(r, _)| match (self, r.kind()) {
             (Want::Any, _) | (Want::Frames | Want::Fluid, Kind::Fluid(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
-            (Want::Frames, Kind::Explicit(_)) => true,
+            (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_)) => true,
             (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
             (Want::Modes | Want::Frames | Want::Fluid, _) => false,
         })
@@ -167,7 +167,7 @@ impl Want {
         match self {
             Want::Any => "solved",
             Want::Modes => "frequency, buckling or cavity",
-            Want::Frames => "explicit, fluid or nonlinear static",
+            Want::Frames => "explicit, fluid, nonlinear static or harmonic",
             Want::Fluid => "fluid",
         }
     }
@@ -379,6 +379,7 @@ fn frame(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Kind::Explicit(e)) => e.frames.iter().map(|f| f.time).collect(),
         Some(Kind::Static(r)) => r.nonlinear.as_ref().map(|h| h.load_factors()).unwrap_or_default(),
         Some(Kind::Fluid(f)) => f.frames.iter().map(|f| f.time).collect(),
+        Some(Kind::Harmonic(h)) => h.frequencies(),
         _ => Vec::new(),
     };
     let last = times.len().checked_sub(1).ok_or_else(|| EngineError::Params(format!("step `{step}` has no field frames")))?;
@@ -386,6 +387,9 @@ fn frame(s: &mut Session, p: &Value) -> Result<Value> {
     let time_value = match (p.get("time"), s.latest_result(&step).map(|(r, _)| r.kind())) {
         (None, _) | (Some(Value::Null), _) => None,
         (Some(v), Some(Kind::Static(_))) => Some(v.as_f64().ok_or_else(|| EngineError::param("time", ProblemKind::NotANumber))?),
+        (Some(_), Some(Kind::Harmonic(_))) => {
+            return Err(EngineError::invalid("time", "a harmonic step's frames are its frequencies: pick one by `frame` (from 0)"));
+        }
         (Some(v), _) => Some(
             crate::units::read(v, crate::results::Quantity::Time, s.input_units())
                 .ok_or_else(|| EngineError::param("time", ProblemKind::NotANumber))?
@@ -796,6 +800,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
     let states: Vec<State> = match r.kind() {
         Kind::Fluid(_) => return Err(EngineError::Params("fluid results are per cell; not supported yet".into())),
         Kind::Cavity(_) => return Err(EngineError::Params("cavity results are not written to VTU files yet".into())),
+        Kind::Harmonic(_) => return Err(EngineError::Params("harmonic results are not written to VTU files yet".into())),
         Kind::Static(st) => match &st.nonlinear {
             Some(h) if !h.frames.is_empty() => frames(h.frames.len(), "frames")?,
             _ => vec![State::Final],

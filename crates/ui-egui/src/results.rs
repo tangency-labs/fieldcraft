@@ -74,6 +74,9 @@ pub struct Plot {
     pub unavailable: bool,
     /// The display units, which the numbers shown with the plot (the contour's too) are in.
     pub units: fieldcraft_model::DisplaySystem,
+    /// A harmonic step's animation angle ωt (radians), while it plays: the drawn shape is
+    /// X cos ωt − Y sin ωt, the motion at that point of the cycle.
+    pub cycle: Option<f64>,
 }
 
 /// The part of a plot that does not change with the animation frame.
@@ -107,8 +110,18 @@ impl Plot {
             Kind::Cavity(c) => {
                 c.modes.get(self.pick.mode.checked_sub(1)?).map(|m| (self.pick.mode, mode_value(false, 0.0, m.frequency, &self.units)))
             }
-            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) => None,
+            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Harmonic(_) => None,
         }
+    }
+
+    /// A harmonic step's frequency shown (in the display units), its frame and the number of
+    /// frequencies.
+    pub fn frequency(&self) -> Option<(usize, f64, usize)> {
+        let Kind::Harmonic(h) = self.result.kind() else { return None };
+        let n = h.frames.len();
+        let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
+        let f = h.frames.get(k)?.frequency;
+        Some((k, fieldcraft_engine::results::shown(fieldcraft_engine::results::Quantity::Frequency, f, &self.units), n))
     }
 
     /// An explicit or transient heat step's frame shown, its time in the display units (a nonlinear static step's:
@@ -185,17 +198,21 @@ pub fn frame(view: &ResultsView, result: &StepResult, now: f64) -> Option<u64> {
         Kind::Fluid(_) => true,
         Kind::Explicit(_) => view.deformed || view.contour.is_some(),
         Kind::Static(r) if r.nonlinear.is_some() => view.deformed || view.contour.is_some(),
-        Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) => view.deformed || view.contour.is_some_and(|f| !f.is_thermal()),
+        Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) | Kind::Harmonic(_) => {
+            view.deformed || view.contour.is_some_and(|f| !f.is_thermal())
+        }
     };
     (view.animate && plays && now.is_finite()).then(|| ((now.max(0.0) / PERIOD * FRAMES as f64).floor() as u64) % FRAMES)
 }
 
 /// The deformation multiplier of an animation frame: a mode swings through ±1, a static step
-/// grows from 0 to 1 and back; an explicit step's frames are drawn as they are.
+/// grows from 0 to 1 and back; an explicit step's frames are drawn as they are. A harmonic
+/// step's real part X is drawn times cos ωt (its imaginary part Y times −sin ωt, [`cycle`]).
 pub fn swing(result: &StepResult, frame: Option<u64>) -> f64 {
     let Some(k) = frame else { return 1.0 };
     let a = std::f64::consts::TAU * k as f64 / FRAMES as f64;
     match result.kind() {
+        Kind::Harmonic(_) => a.cos(),
         Kind::Frequency(_) | Kind::Buckling(_) => a.sin(),
         // A nonlinear step plays its increments' frames.
         Kind::Static(r) if r.nonlinear.is_some() => 1.0,
@@ -205,7 +222,8 @@ pub fn swing(result: &StepResult, frame: Option<u64>) -> f64 {
 }
 
 /// Only linear static and modal plots interpolate a solved field. Other procedures draw
-/// their recorded frames, without an extra load multiplier.
+/// their recorded frames, without an extra load multiplier; a harmonic step's contours (its
+/// amplitudes, phases and parts) stay as solved while its shape goes round the cycle.
 fn amplitude(result: &StepResult, frame: Option<u64>) -> Option<f64> {
     frame?;
     match result.kind() {
@@ -213,6 +231,12 @@ fn amplitude(result: &StepResult, frame: Option<u64>) -> Option<f64> {
         Kind::Frequency(_) | Kind::Buckling(_) => Some(swing(result, frame)),
         _ => None,
     }
+}
+
+/// A harmonic step's angle ωt (radians) at animation `frame`, while it plays.
+pub fn cycle(result: &StepResult, frame: Option<u64>) -> Option<f64> {
+    let k = frame?;
+    matches!(result.kind(), Kind::Harmonic(_)).then(|| std::f64::consts::TAU * k as f64 / FRAMES as f64)
 }
 
 /// What is drawn at animation `frame`: the view's mode and field frame, an animated explicit
@@ -322,13 +346,26 @@ pub fn plot(session: &Session, base: &DisplayMesh, frame: Option<u64>, prepared:
     let unit = fieldcraft_engine::results::deformation_unit(result, session.units());
     let factor = if view.deformed { prepared.scale * unit * swing(result, frame) } else { 0.0 };
     let u = displacements(result, pick).unwrap_or(&[]);
+    // A harmonic step moves as X cos ωt − Y sin ωt: its imaginary part Y, times −sin ωt.
+    let cycle = cycle(result, frame);
+    let (imag, lag): (&[[f64; 3]], f64) = match (result.kind(), cycle) {
+        (Kind::Harmonic(h), Some(a)) if view.deformed => (
+            fieldcraft_engine::results::harmonic::frame(h, pick).map(|f| f.displacement_imag.as_slice()).unwrap_or(&[]),
+            -prepared.scale * unit * a.sin(),
+        ),
+        _ => (&[], 0.0),
+    };
     // A fluid step does not move the part: it stays drawn as it is, geometry included.
     let display = if matches!(result.kind(), Kind::Fluid(_)) {
         base.clone()
     } else {
         base.displaced(|label| {
             let i = nodes.binary_search(&label).ok()?;
-            u.get(i).map(|d| Vec3::from(*d) * factor)
+            let d = u.get(i)?;
+            Some(match imag.get(i) {
+                Some(y) => Vec3::from([0, 1, 2].map(|c| d[c] * factor + y[c] * lag)),
+                None => Vec3::from(*d) * factor,
+            })
         })
     };
     Some(Plot {
@@ -343,6 +380,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, frame: Option<u64>, prepared:
         amplitude,
         unavailable: prepared.unavailable,
         units: session.units().clone(),
+        cycle,
     })
 }
 

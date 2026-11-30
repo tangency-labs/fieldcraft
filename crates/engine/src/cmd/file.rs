@@ -1789,6 +1789,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The cantilever with a harmonic step `Shake` (#881): its tip load swept over 0.8 to 1.2 times
+    /// the first natural frequency `f1` in 5 frequencies (the middle one is `f1`), with 2 %
+    /// structural damping.
+    pub(crate) fn shaken_cantilever(s: &mut Session) -> f64 {
+        crate::cmd::solve::tests::cantilever(s);
+        let modes = s.execute("solve.frequency", &json!({"step": "Modes"})).unwrap();
+        let f1 = modes["modes"][0]["frequency"].as_f64().unwrap();
+        s.execute(
+            "model.step.create",
+            &json!({"name": "Shake", "procedure": {"type": "harmonic", "start_hz": 0.8 * f1, "stop_hz": 1.2 * f1, "points": 5,
+                "damping": {"structural": 0.02}}, "boundary_conditions": ["clamp"], "loads": ["push"]}),
+        )
+        .unwrap();
+        f1
+    }
+
+    /// A harmonic step (#881) solves with solve.run, plots its tip's frequency response (peaking
+    /// at the natural frequency, a quarter cycle behind the load there), and reopens from a file
+    /// bit for bit, frames, plot and probe alike.
+    #[test]
+    fn harmonic_results_plot_against_frequency_and_reopen() {
+        use crate::results::Kind;
+        let d = dir("harmonic");
+        let mut s = Session::default();
+        let f1 = shaken_cantilever(&mut s);
+        let run = s.execute("solve.run", &json!({})).unwrap();
+        let procedures: Vec<(&str, &str)> =
+            run["steps"].as_array().unwrap().iter().map(|x| (x["step"].as_str().unwrap(), x["procedure"].as_str().unwrap())).collect();
+        assert_eq!(procedures, [("Bend", "static"), ("Modes", "frequency"), ("Shake", "harmonic")], "{run}");
+        assert_eq!(run["steps"][2]["summary"]["frequencies"].as_array().map(Vec::len), Some(5), "{run}");
+        let solved = s.execute("solve.harmonic", &json!({"step": "Shake"})).unwrap();
+        let frequencies: Vec<f64> = solved["frequencies"].as_array().unwrap().iter().map(|f| f.as_f64().unwrap()).collect();
+        assert_eq!(frequencies.len(), 5, "{solved}");
+        assert!((frequencies[2] / f1 - 1.0).abs() < 1e-12 && (frequencies[4] / (1.2 * f1) - 1.0).abs() < 1e-12, "{solved}");
+        assert!((solved["peak"]["frequency"].as_f64().unwrap() / f1 - 1.0).abs() < 1e-12, "the peak is at f1: {solved}");
+        assert!(matches!(s.latest_result("Shake").map(|(r, _)| r.kind()), Some(Kind::Harmonic(_))));
+
+        // The tip's amplitude against frequency: one point per frequency, peaking at f1.
+        let xy_params = json!({"step": "Shake", "y": {"field": "amplitude", "node": 11}});
+        let xy = s.execute("results.xy", &xy_params).unwrap();
+        assert_eq!(xy["x"]["axis"], "frequency", "{xy}");
+        let x: Vec<f64> = xy["x"]["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let y: Vec<f64> = xy["y"]["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(x, frequencies, "{xy}");
+        let peak = (0..y.len()).max_by(|&a, &b| y[a].total_cmp(&y[b]));
+        assert_eq!(peak, Some(2), "{xy}");
+        assert!(y[2] > 5.0 * y[0] && y[2] > 5.0 * y[4], "a resonance, not a slope: {xy}");
+
+        // At f1 the bending mode lags the load by a quarter cycle: the load pushes along −z, so the
+        // tip's z motion leads −z by −π/2, a phase of +π/2 (the other modes add a little in phase).
+        let probe = s.execute("solve.probe", &json!({"step": "Shake", "nodes": [11], "frame": 2})).unwrap();
+        let node = &probe["nodes"][0];
+        let phase_z = node["phase"][2].as_f64().unwrap();
+        assert!((phase_z - std::f64::consts::FRAC_PI_2).abs() < 0.05, "{probe}");
+        let amplitude: f64 = node["amplitude"].as_array().unwrap().iter().map(|a| a.as_f64().unwrap().powi(2)).sum::<f64>().sqrt();
+        assert!((amplitude / y[2] - 1.0).abs() < 1e-12, "the plot's amplitude is the probe's: {probe}");
+        assert!((probe["frequency"].as_f64().unwrap() / f1 - 1.0).abs() < 1e-12, "{probe}");
+        let frame = s.execute("results.frame", &json!({"step": "Shake", "frame": 2})).unwrap();
+        assert!(s.execute("results.frame", &json!({"step": "Shake", "time": 0.5})).is_err(), "a harmonic frame is picked by `frame`");
+        assert!(s.execute("results.frame", &json!({"step": "Shake", "frame": 5})).is_err());
+
+        let path = d.join("shaken.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut t = Session::default();
+        let r = t.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert!(r["results"].as_array().unwrap().contains(&json!({"step": "Shake", "stale": false})), "{r}");
+        assert!(matches!(t.latest_result("Shake").map(|(r, _)| r.kind()), Some(Kind::Harmonic(_))));
+        assert_eq!(bits(&t, "Shake"), bits(&s, "Shake"));
+        assert_eq!(t.execute("results.xy", &xy_params).unwrap(), xy);
+        assert_eq!(t.execute("solve.probe", &json!({"step": "Shake", "nodes": [11], "frame": 2})).unwrap(), probe);
+        assert_eq!(t.execute("results.frame", &json!({"step": "Shake", "frame": 2})).unwrap(), frame);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// The results fixtures: files whose results.bin this version's encoding wrote, one per kind
     /// of result (crates/engine/tests/results/).
     fn results_fixtures() -> std::path::PathBuf {
@@ -1815,7 +1890,13 @@ mod tests {
         let mut contact = Session::default();
         crate::cmd::solve::tests::pressed_blocks(&mut contact);
         contact.execute("solve.nonlinear", &json!({"step": "Squeeze"})).unwrap();
-        for (s, name) in [(&mut implicit, "cantilever"), (&mut fluid, "couette"), (&mut explicit, "impact"), (&mut contact, "blocks")] {
+        // A harmonic step (since MCRSLT10), with the frequency step its sweep is centred on.
+        let mut harmonic = Session::default();
+        shaken_cantilever(&mut harmonic);
+        harmonic.execute("solve.harmonic", &json!({"step": "Shake"})).unwrap();
+        for (s, name) in
+            [(&mut implicit, "cantilever"), (&mut fluid, "couette"), (&mut explicit, "impact"), (&mut contact, "blocks"), (&mut harmonic, "harmonic")]
+        {
             s.execute("file.save_as", &json!({"path": d.join(format!("{name}.fieldcraft"))})).unwrap();
         }
     }
@@ -1825,7 +1906,13 @@ mod tests {
     #[test]
     fn results_of_this_encoding_read_back() {
         let d = results_fixtures();
-        for (name, steps) in [("cantilever", &["Bend", "Modes"][..]), ("couette", &["Shear"]), ("impact", &["Impact"]), ("blocks", &["Squeeze"])] {
+        for (name, steps) in [
+            ("cantilever", &["Bend", "Modes"][..]),
+            ("couette", &["Shear"]),
+            ("impact", &["Impact"]),
+            ("blocks", &["Squeeze"]),
+            ("harmonic", &["Modes", "Shake"]),
+        ] {
             let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
             let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(file.results_note.is_none(), "{name}: {:?}", file.results_note);
@@ -1841,6 +1928,24 @@ mod tests {
             }
             let mut s = Session::default();
             s.execute("file.open", &json!({"path": d.join(format!("{name}.fieldcraft"))})).unwrap();
+            assert_eq!(s.result_steps().count(), steps.len(), "{name}");
+        }
+    }
+
+    /// The previous results encoding (MCRSLT09, before harmonic results) is read as it was: its
+    /// files open with their results and no note.
+    #[test]
+    fn results_of_the_previous_encoding_still_open() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT09");
+        for (name, steps) in [("cantilever", &["Bend", "Modes"][..]), ("couette", &["Shear"]), ("impact", &["Impact"]), ("blocks", &["Squeeze"])] {
+            let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
+            let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(file.results_note.is_none(), "{name}: {:?}", file.results_note);
+            let read: Vec<&str> = file.results.iter().map(|r| r.result.step()).collect();
+            assert_eq!(read, steps, "{name}");
+            let mut s = Session::default();
+            let r = s.execute("file.open", &json!({"path": d.join(format!("{name}.fieldcraft"))})).unwrap();
+            assert!(!r["warnings"].to_string().contains("MCRSLT"), "{name}: {r}");
             assert_eq!(s.result_steps().count(), steps.len(), "{name}");
         }
     }

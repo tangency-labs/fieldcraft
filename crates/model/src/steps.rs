@@ -229,6 +229,140 @@ pub enum Procedure {
     /// materials and follower pressure. Loads and prescribed displacements are the step's load
     /// factor times their values: a ramp from 0 to 1, or the step's load path.
     NonlinearStatic(NonlinearStatic),
+    /// The steady-state response to loads that vary harmonically in time, at each frequency of a
+    /// sweep ([`Harmonic`]), solved directly: (K(1 + iη) + iω(αM + βK + C) − ω²M) U = F.
+    Harmonic(Harmonic),
+}
+
+/// Most frequencies a harmonic step's sweep takes: each is a factorization of the model.
+pub const MAX_HARMONIC_POINTS: u32 = 10_000;
+
+/// Most loads a harmonic step gives a phase of their own.
+pub const MAX_PHASES: usize = 1000;
+
+/// How the frequencies of a harmonic sweep are spaced from its start to its stop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Spacing {
+    /// Evenly in frequency (the default).
+    #[default]
+    Linear,
+    /// Evenly in the logarithm of the frequency: a constant ratio from one to the next.
+    Log,
+}
+
+impl Spacing {
+    pub fn is_linear(&self) -> bool {
+        *self == Spacing::Linear
+    }
+}
+
+/// The phase of one load of a harmonic step: the load acts as F cos(ωt + φ), φ in radians (the
+/// model's angle unit); a load without one acts at phase 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadPhase {
+    pub load: String,
+    pub phase: f64,
+}
+
+/// A steady-state harmonic step: every load of the step acts as F cos(ωt + φ) (φ its phase, 0
+/// unless `phases` gives one) at each of `points` frequencies from `start_hz` to `stop_hz`
+/// (cycles per time unit), spaced by `spacing`; the response u(t) = Re(U e^{iωt}) is found at
+/// each, with the step's damping and the model's dashpots. The boundary conditions hold their
+/// degrees of freedom at zero (a prescribed motion, base excitation, is not supported yet).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Harmonic {
+    pub start_hz: f64,
+    pub stop_hz: f64,
+    #[serde(default = "one_point")]
+    pub points: u32,
+    #[serde(default, skip_serializing_if = "Spacing::is_linear")]
+    pub spacing: Spacing,
+    #[serde(default, skip_serializing_if = "Damping::is_undamped")]
+    pub damping: Damping,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<LoadPhase>,
+}
+
+impl Harmonic {
+    /// An undamped sweep of `points` frequencies, evenly spaced, with every load at phase 0.
+    pub fn new(start_hz: f64, stop_hz: f64, points: u32) -> Harmonic {
+        Harmonic { start_hz, stop_hz, points, spacing: Spacing::Linear, damping: Damping::default(), phases: Vec::new() }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        for f in [self.start_hz, self.stop_hz] {
+            if !(finite("frequency", f)? > 0.0 && f <= MAX_HZ) {
+                return Err(Error::Invalid(format!("a harmonic step's frequencies are above 0 and at most {MAX_HZ:e} Hz, got {f}")));
+            }
+        }
+        if !(1..=MAX_HARMONIC_POINTS).contains(&self.points) {
+            return Err(Error::Invalid(format!("a harmonic step takes 1 to {MAX_HARMONIC_POINTS} frequencies, got {}", self.points)));
+        }
+        let (start, stop, points) = (self.start_hz, self.stop_hz, self.points);
+        if start > stop {
+            return Err(Error::Invalid(format!("the frequency sweep {start}..{stop} is reversed: its start is above its stop")));
+        }
+        if points == 1 && start < stop {
+            return Err(Error::Invalid(format!("the frequency sweep {start}..{stop} needs at least 2 points, got 1")));
+        }
+        if points > 1 && start == stop {
+            return Err(Error::Invalid(format!("the frequency sweep {start}..{stop} is one frequency: give it 1 point, not {points}")));
+        }
+        self.damping.validate()?;
+        if self.phases.len() > MAX_PHASES {
+            return Err(Error::Limit(format!("a harmonic step gives at most {MAX_PHASES} loads a phase, got {}", self.phases.len())));
+        }
+        for (i, p) in self.phases.iter().enumerate() {
+            finite("phase", p.phase).map_err(|e| context("the phase of load", &p.load, e))?;
+            if self.phases.iter().take(i).any(|q| q.load == p.load) {
+                return Err(Error::Invalid(format!("load `{}` is given a phase twice", p.load)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The sweep's frequencies (cycles per time unit), from the start to the stop (the stop
+    /// exactly), evenly spaced or, with [`Spacing::Log`], in a constant ratio.
+    pub fn frequencies(&self) -> Vec<f64> {
+        let n = self.points.max(1);
+        let last = f64::from(n - 1);
+        let linear = |k| self.start_hz + (self.stop_hz - self.start_hz) * (f64::from(k) / last);
+        match self.spacing {
+            Spacing::Linear => (0..n)
+                .map(|k| {
+                    if k == 0 {
+                        self.start_hz
+                    } else if k + 1 == n {
+                        self.stop_hz
+                    } else {
+                        linear(k)
+                    }
+                })
+                .collect(),
+            Spacing::Log => {
+                let (lo, hi) = (libm::log(self.start_hz), libm::log(self.stop_hz));
+                (0..n)
+                    .map(|k| {
+                        if k == 0 {
+                            self.start_hz
+                        } else if k + 1 == n {
+                            self.stop_hz
+                        } else {
+                            libm::exp(lo + (hi - lo) * (f64::from(k) / last))
+                        }
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// The phase of load `name` in radians (0 when the step gives it none).
+    pub fn phase(&self, name: &str) -> f64 {
+        self.phases.iter().find(|p| p.load == name).map_or(0.0, |p| p.phase)
+    }
 }
 
 /// The collision operator of a lattice Boltzmann fluid step.
@@ -1282,6 +1416,7 @@ impl Procedure {
             Procedure::NonlinearStatic(_) => "nonlinear_static",
             Procedure::Cavity { .. } => "cavity",
             Procedure::Driven { .. } => "driven",
+            Procedure::Harmonic(_) => "harmonic",
         }
     }
 
@@ -1329,6 +1464,9 @@ impl Procedure {
         }
         if let Procedure::NonlinearStatic(n) = self {
             return n.validate();
+        }
+        if let Procedure::Harmonic(h) = self {
+            return h.validate();
         }
         if let Procedure::Fluid { end_time, steps, time_step, frames, magic, sigma, ref steady, inlet_ramp, .. } = *self {
             if let Some(st) = steady {
@@ -1414,7 +1552,7 @@ impl Procedure {
     pub fn default_output(&self) -> BTreeSet<OutputVariable> {
         match self {
             Procedure::Static {} | Procedure::NonlinearStatic(_) => OutputVariable::ALL.into_iter().collect(),
-            Procedure::Frequency { .. } | Procedure::Buckle { .. } => [OutputVariable::Displacement].into_iter().collect(),
+            Procedure::Frequency { .. } | Procedure::Buckle { .. } | Procedure::Harmonic(_) => [OutputVariable::Displacement].into_iter().collect(),
             Procedure::ExplicitDynamic(_) => [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect(),
             // Velocity, pressure and wall forces, always.
             Procedure::Fluid { .. } => BTreeSet::new(),
@@ -1468,6 +1606,8 @@ impl OutputVariable {
         match self {
             OutputVariable::Temperature | OutputVariable::HeatFlux => procedure.is_thermal(),
             OutputVariable::ElectricField => procedure.is_electromagnetic(),
+            // A harmonic step keeps the complex displacements only.
+            OutputVariable::ReactionForce | OutputVariable::Stress | OutputVariable::Strain if matches!(procedure, Procedure::Harmonic(_)) => false,
             _ => procedure.is_structural(),
         }
     }
@@ -1673,6 +1813,11 @@ impl Model {
         {
             return Err(context("step", &step.name, Error::Invalid(format!("load `{name}` has a load path but the step does not list it"))));
         }
+        if let Procedure::Harmonic(h) = &step.procedure
+            && let Some(p) = h.phases.iter().find(|p| !step.loads.contains(&p.load))
+        {
+            return Err(context("step", &step.name, Error::Invalid(format!("load `{}` has a phase but the step does not list it", p.load))));
+        }
         Ok(())
     }
 
@@ -1723,6 +1868,10 @@ impl Model {
         // A load the step no longer lists takes its own load path with it.
         if !active && let Procedure::NonlinearStatic(n) = &mut step.procedure {
             n.load_paths.remove(name);
+        }
+        // And its phase.
+        if !active && let Procedure::Harmonic(h) = &mut step.procedure {
+            h.phases.retain(|p| p.load != name);
         }
         Ok(())
     }
@@ -2098,6 +2247,67 @@ mod tests {
         assert_eq!(coupled.name(), "coupled_temperature_displacement");
     }
 
+    /// A harmonic sweep is bounded, ordered and damped by non-negative numbers; its defaults are
+    /// one point, even spacing and no damping, and it writes displacements.
+    #[test]
+    fn a_harmonic_sweep_is_bounded() {
+        let p: Procedure = serde_json::from_value(serde_json::json!({"type": "harmonic", "start_hz": 10, "stop_hz": 10})).unwrap();
+        assert_eq!(p, Procedure::Harmonic(Harmonic::new(10.0, 10.0, 1)));
+        assert_eq!(p.name(), "harmonic");
+        assert!(p.validate().is_ok() && p.is_structural() && !p.is_thermal() && !p.is_electromagnetic() && !p.is_dynamic());
+        assert_eq!(p.default_output(), [OutputVariable::Displacement].into_iter().collect());
+        // It keeps displacements only: asking for anything else warns (check).
+        let computed: Vec<bool> = OutputVariable::ALL.iter().map(|v| v.computed_by(&p)).collect();
+        assert_eq!(computed, [true, false, false, false]);
+        // Written without its defaults, read back the same.
+        let written = serde_json::to_value(&p).unwrap();
+        assert_eq!(written, serde_json::json!({"type": "harmonic", "start_hz": 10.0, "stop_hz": 10.0, "points": 1}));
+        let full = serde_json::json!({
+            "type": "harmonic", "start_hz": 1, "stop_hz": 100, "points": 3, "spacing": "log",
+            "damping": {"alpha": 0.5, "beta": 1e-4, "structural": 0.02}, "phases": [{"load": "push", "phase": 1.5}]
+        });
+        let p: Procedure = serde_json::from_value(full).unwrap();
+        let Procedure::Harmonic(h) = &p else { panic!("{p:?}") };
+        assert_eq!(serde_json::from_value::<Procedure>(serde_json::to_value(&p).unwrap()).unwrap(), p);
+        assert_eq!((h.phase("push"), h.phase("other")), (1.5, 0.0));
+        assert!(serde_json::from_value::<Procedure>(serde_json::json!({"type": "harmonic", "start_hz": 1, "stop_hz": 2, "dt": 1})).is_err());
+        assert!(
+            serde_json::from_value::<Procedure>(serde_json::json!({"type": "harmonic", "start_hz": 1, "stop_hz": 2, "damping": {"zeta": 1}}))
+                .is_err()
+        );
+
+        let sweep = |start_hz, stop_hz, points| Harmonic::new(start_hz, stop_hz, points);
+        for h in [sweep(1.0, 1.0, 1), sweep(1.0, 2.0, 2), sweep(1e-3, MAX_HZ, MAX_HARMONIC_POINTS)] {
+            assert!(h.validate().is_ok(), "{h:?}");
+        }
+        let damped = |alpha, beta, structural| Harmonic { damping: Damping { alpha, beta, structural }, ..sweep(1.0, 2.0, 2) };
+        let phased = |phases: &[(&str, f64)]| Harmonic {
+            phases: phases.iter().map(|(load, phase)| LoadPhase { load: load.to_string(), phase: *phase }).collect(),
+            ..sweep(1.0, 2.0, 2)
+        };
+        for h in [
+            sweep(0.0, 1.0, 2),
+            sweep(-1.0, 1.0, 2),
+            sweep(f64::NAN, 1.0, 2),
+            sweep(1.0, f64::INFINITY, 2),
+            sweep(1.0, 2.0 * MAX_HZ, 2),
+            // Reversed, one point over a range, several points at one frequency.
+            sweep(2.0, 1.0, 2),
+            sweep(1.0, 2.0, 1),
+            sweep(1.0, 1.0, 2),
+            sweep(1.0, 2.0, 0),
+            sweep(1.0, 2.0, MAX_HARMONIC_POINTS + 1),
+            damped(-1.0, 0.0, 0.0),
+            damped(0.0, -1e-9, 0.0),
+            damped(0.0, 0.0, f64::NAN),
+            damped(0.0, 0.0, 2.0 * MAX_DAMPING),
+            phased(&[("push", f64::INFINITY)]),
+            phased(&[("push", 0.5), ("push", 1.0)]),
+        ] {
+            assert!(Procedure::Harmonic(h.clone()).validate().is_err(), "{h:?}");
+        }
+    }
+
     /// The one damping type serves the frequency and the time domain: Rayleigh α and β alone for a
     /// step without a frequency, the same bounds, a loss factor refused there by name.
     #[test]
@@ -2114,5 +2324,43 @@ mod tests {
         for bad in [Damping::rayleigh(-1.0, 0.0), Damping::rayleigh(0.0, f64::NAN), Damping::rayleigh(2.0 * MAX_DAMPING, 0.0)] {
             assert!(bad.validate_viscous().is_err() && bad.validate().is_err(), "{bad:?}");
         }
+    }
+    /// The sweep's frequencies: evenly spaced, or in a constant ratio, ending on the stop exactly.
+    #[test]
+    fn harmonic_frequencies_are_spaced_from_start_to_stop() {
+        assert_eq!(Harmonic::new(10.0, 30.0, 5).frequencies(), [10.0, 15.0, 20.0, 25.0, 30.0]);
+        assert_eq!(Harmonic::new(7.0, 7.0, 1).frequencies(), [7.0]);
+        // 1, 10, 100, 1000 Hz: a ratio of 10 from one to the next.
+        let log = Harmonic { spacing: Spacing::Log, ..Harmonic::new(1.0, 1000.0, 4) }.frequencies();
+        for (f, want) in log.iter().zip([1.0, 10.0, 100.0, 1000.0]) {
+            assert!((f - want).abs() <= 1e-12 * want, "{log:?}");
+        }
+        assert_eq!(log.last(), Some(&1000.0));
+        // Wide logarithmic span where stop_hz / start_hz would overflow f64::MAX must stay finite.
+        let wide = Harmonic { spacing: Spacing::Log, ..Harmonic::new(1e-250, 1e76, 3) }.frequencies();
+        assert_eq!(wide[0], 1e-250);
+        assert_eq!(wide[2], 1e76);
+        assert!(wide[1].is_finite() && (wide[1] / 1e-87 - 1.0).abs() < 1e-12, "{wide:?}");
+    }
+
+    /// A phase names a load of its step; switching the load off drops its phase.
+    #[test]
+    fn phases_name_loads_of_their_step() {
+        let mut m = Model::default();
+        m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        m.add_load("q", crate::Load::Pressure { set: "s".into(), magnitude: 1.0 }).unwrap();
+        let h = Harmonic { phases: vec![LoadPhase { load: "q".into(), phase: 0.25 }], ..Harmonic::new(1.0, 2.0, 2) };
+        let e = m.add_step(Step::new("Bad", Procedure::Harmonic(h.clone())), None).unwrap_err().to_string();
+        assert!(e.contains("load `q` has a phase but the step does not list it"), "{e}");
+        let mut step = Step::new("Shake", Procedure::Harmonic(h));
+        step.loads.insert("q".into());
+        m.add_step(step, None).unwrap();
+        // A renamed load keeps its phase.
+        m.rename(crate::rename::Kind::Load, "q", "push").unwrap();
+        let Some(Procedure::Harmonic(h)) = m.step("Shake").map(|s| &s.procedure) else { panic!("step") };
+        assert_eq!(h.phases, [LoadPhase { load: "push".into(), phase: 0.25 }]);
+        m.set_load_active("Shake", "push", false).unwrap();
+        let Some(Procedure::Harmonic(h)) = m.step("Shake").map(|s| &s.procedure) else { panic!("step") };
+        assert!(h.phases.is_empty());
     }
 }

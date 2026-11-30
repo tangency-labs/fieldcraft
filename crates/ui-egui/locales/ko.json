@@ -367,5 +367,7 @@
   "settings.nav.orbit_reverse": "트랙패드 궤도 회전 방향 반전",
   "settings.nav.orbit_reverse_hint": "궤도 회전하는 두 손가락 스크롤(Fusion에서는 Shift와 함께, Blender에서는 그냥)이 반대 방향으로 돕니다.",
   "settings.nav.trackpad_zoom_modifier": "누르고 있으면 두 손가락 스크롤로 확대/축소",
-  "settings.nav.trackpad_zoom_modifier_hint": "이 키만 누르고 있으면 두 손가락 세로 스크롤로 포인터 위치에서 확대/축소합니다. 끄면 스크롤이 그대로입니다."
+  "settings.nav.trackpad_zoom_modifier_hint": "이 키만 누르고 있으면 두 손가락 세로 스크롤로 포인터 위치에서 확대/축소합니다. 끄면 스크롤이 그대로입니다.",
+  "results.frequency": "주파수",
+  "results.harmonic_cycle": "애니메이션 위치 ωt = {angle}°: X cos ωt − Y sin ωt"
 }

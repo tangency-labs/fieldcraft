@@ -5,14 +5,22 @@
 //! Little-endian:
 //!
 //! ```text
-//! "MCRSLT09"                     magic, 8 bytes (the results encoding's version is 09)
+//! "MCRSLT10"                     magic, 8 bytes (the results encoding's version is 10)
 //! u32 steps
 //! steps × { u64 length, step name (UTF-8),
 //!           32 bytes: SHA-256 of the definition it was solved from ([`definition_hash`]),
 //!           u8 kind (0 static, 1 frequency or buckling, 2 heat transfer, 3 explicit dynamic,
-//!                    4 fluid, 5 cavity),
+//!                    4 fluid, 5 cavity, 6 harmonic),
 //!           u64 length, the result in the [`crate::codec`] encoding }   names ascending
 //! ```
+//!
+//! **Version 10** adds kind 6, a harmonic step's frames (one per frequency, the real and
+//! imaginary parts of the response). Kinds 0 to 5 are encoded as in version 09, so a part of
+//! version 09 ([`PREVIOUS`]) is read as it is; a version 09 reader opens a version 10 file
+//! without its results, as it does any other encoding, rather than refusing an unknown kind.
+//! This departs on purpose from the earlier bumps, which dropped the older results: those changed
+//! the bytes of a kind, this one only adds a kind. Versions 08 and before still open without
+//! their results.
 //!
 //! **Kind 1** holds the modes of a frequency step or of a buckling step, in the layout this
 //! encoding always gave a frequency result (`Modal`): its last field is `None` for a frequency
@@ -26,7 +34,8 @@
 //! rotations, reactions, stresses (nodal, element and integration point, shells and beams),
 //! reference points, contacts and nonlinear increments with their frames (displacements,
 //! reactions, nodal stresses and contact states); a frequency or
-//! buckling step's modes; a heat transfer step's temperature frames, fluxes and heat flows; an
+//! buckling step's modes; a heat transfer step's temperature frames, fluxes and heat flows; a
+//! harmonic step's frequencies and complex displacements, rotations and point motions; an
 //! explicit step's field frames, histories, energies, contacts and erosion; a fluid step's grid
 //! (origin, spacing, cells), cell fields per frame (velocity, pressure, temperature, and a
 //! density where the result carries one), wall
@@ -50,8 +59,23 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Geometry, MAX_FILE_BYTES, Result, codec, invalid};
 
-/// The magic bytes the part starts with (the `09` is the results encoding's version).
-pub const MAGIC: &[u8; 8] = b"MCRSLT09";
+/// The magic bytes the part starts with (the `10` is the results encoding's version).
+pub const MAGIC: &[u8; 8] = b"MCRSLT10";
+
+/// The encoding before [`MAGIC`]: the same bytes for every kind it has (0 to 5), so it is read
+/// as this one.
+pub const PREVIOUS: &[u8; 8] = b"MCRSLT09";
+
+/// The version number in a results magic (`MCRSLTnn`), when it has one.
+fn version(magic: &[u8]) -> Option<u32> {
+    magic.strip_prefix(b"MCRSLT").and_then(|v| std::str::from_utf8(v).ok()).and_then(|v| v.parse().ok())
+}
+
+/// Whether results of encoding `magic` (as [`Decoded::OtherVersion`] gives it) were written by
+/// a later version than this one, which cannot read them.
+pub fn is_newer(magic: &str) -> bool {
+    version(magic.as_bytes()).zip(version(MAGIC)).is_some_and(|(theirs, ours)| theirs > ours)
+}
 
 /// The part's name.
 pub const PART: &str = "results.bin";
@@ -114,6 +138,7 @@ impl<'a> SolvedRef<'a> {
             SolvedRef::Explicit(_) => 3,
             SolvedRef::Fluid(_) => 4,
             SolvedRef::Implicit(fieldcraft_solver::StepResult::Cavity(_)) => 5,
+            SolvedRef::Implicit(fieldcraft_solver::StepResult::Harmonic(_)) => 6,
         }
     }
 
@@ -126,6 +151,7 @@ impl<'a> SolvedRef<'a> {
             SolvedRef::Explicit(r) => codec::encode_into(r, out),
             SolvedRef::Fluid(r) => codec::encode_into(r, out),
             SolvedRef::Implicit(fieldcraft_solver::StepResult::Cavity(r)) => codec::encode_into(r, out),
+            SolvedRef::Implicit(fieldcraft_solver::StepResult::Harmonic(r)) => codec::encode_into(r, out),
         }
     }
 }
@@ -317,7 +343,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
     }
     let mut r = Reader { bytes };
     let magic: [u8; 8] = r.array("the magic")?;
-    if &magic != MAGIC {
+    if &magic != MAGIC && &magic != PREVIOUS {
         if magic.starts_with(b"MCRSLT") {
             return Ok(Decoded::OtherVersion(magic.iter().map(|b| if b.is_ascii_graphic() { *b as char } else { '?' }).collect()));
         }
@@ -349,7 +375,12 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
             3 => Solved::Explicit(codec::decode(payload).map_err(damaged)?),
             4 => Solved::Fluid(Box::new(codec::decode(payload).map_err(damaged)?)),
             5 => Solved::Implicit(fieldcraft_solver::StepResult::Cavity(codec::decode(payload).map_err(damaged)?)),
-            k => return invalid(format!("{PART}: step `{name}` has a result of unknown kind {k}")),
+            6 => Solved::Implicit(fieldcraft_solver::StepResult::Harmonic(codec::decode(payload).map_err(damaged)?)),
+            k => {
+                return invalid(format!(
+                    "{PART}: step `{name}` has a result of unknown kind {k} (a newer encoding than this version reads, or a damaged file)"
+                ));
+            }
         };
         if result.step() != name {
             return invalid(format!(
@@ -442,6 +473,37 @@ fn check_ref(r: SolvedRef<'_>) -> std::result::Result<(), String> {
             }
             for m in &c.modes {
                 lengths(c.nodes.len(), &[("a mode's field", m.field.len(), false)])?;
+            }
+            Ok(())
+        }
+        SolvedRef::Implicit(S::Harmonic(h)) => {
+            if !ascending(&h.nodes) {
+                return Err("its nodes do not ascend".into());
+            }
+            let (n, points) = (h.nodes.len(), h.reference_points.len());
+            for f in &h.frames {
+                if !(f.frequency.is_finite() && f.frequency > 0.0) {
+                    return Err(format!("a frame's frequency {} is not a positive number", f.frequency));
+                }
+                lengths(
+                    n,
+                    &[
+                        ("a frame's displacement", f.displacement.len(), false),
+                        ("a frame's imaginary displacement", f.displacement_imag.len(), false),
+                        ("a frame's rotation", f.rotation.len(), true),
+                        ("a frame's imaginary rotation", f.rotation_imag.len(), true),
+                    ],
+                )?;
+                if f.rotation.len() != f.rotation_imag.len() {
+                    return Err("a frame's real and imaginary rotations differ in length".into());
+                }
+                lengths(
+                    points,
+                    &[
+                        ("a frame's point motion", f.point_motion.len(), false),
+                        ("a frame's imaginary point motion", f.point_motion_imag.len(), false),
+                    ],
+                )?;
             }
             Ok(())
         }
