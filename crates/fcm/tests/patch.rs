@@ -232,6 +232,13 @@ fn unusable_input_is_refused() {
     assert!(matches!(run(&STEEL, &fixed, &loads, &Options { cell_size: 1e-4, ..options }), Err(Error::Limit(_))), "too many cells");
     let small = Limits { max_dofs: 10, ..Limits::default() };
     assert!(matches!(solve(&part, &STEEL, &fixed, &loads, &options, &small), Err(Error::Limit(_))));
+    // The value of a free component is not read; that of a fixed one must be a number.
+    let mut supports = sliding();
+    supports[0].value = [0.0, f64::NAN, f64::INFINITY];
+    let solution = run(&STEEL, &supports, &loads, &options).unwrap();
+    assert_eq!(solution.strain_energy, run(&STEEL, &sliding(), &loads, &options).unwrap().strain_energy);
+    supports[0].value = [f64::NAN, 0.0, 0.0];
+    assert!(matches!(run(&STEEL, &supports, &loads, &options), Err(Error::Invalid(_))));
 }
 
 /// Supports that leave a rigid motion free give an error, not a panic or a wrong answer.

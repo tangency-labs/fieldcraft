@@ -403,7 +403,6 @@ fn conditions(supports: &[Support], loads: &[Load], areas: &BTreeMap<u32, f64>, 
     let mut body = [0.0; 3];
     for support in supports {
         area(support.face)?;
-        finite("a prescribed displacement", &support.value)?;
         if !support.fixed.iter().any(|f| *f) {
             return Err(Error::Invalid(format!("the support of face {} fixes no component", support.face)));
         }
@@ -415,6 +414,8 @@ fn conditions(supports: &[Support], loads: &[Load], areas: &BTreeMap<u32, f64>, 
             if face.fixed[i] {
                 return Err(Error::Invalid(format!("component {} of face {} is prescribed twice", i + 1, support.face)));
             }
+            // The value of a free component is not read ([`Support::value`]).
+            finite("a prescribed displacement", &[support.value[i]])?;
             face.fixed[i] = true;
             face.value[i] = support.value[i];
         }
