@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Cook", "kind": "hex20", "corners": [[0, 0, 0], [48, 44, 0], [48, 60, 0], [0, 44, 0], [0, 0, 0.5], [48, 44, 0.5], [48, 60, 0.5], [0, 44, 0.5]], "divisions": [24, 24, 1], "faces": {"6": "clamp", "4": "load", "1": "z0"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Cook"}]}},
+ {"command": "model.set.create", "params": {"name": "clamp", "geometry": [{"body": "Cook", "face": "clamp"}]}},
+ {"command": "model.set.create", "params": {"name": "load", "geometry": [{"body": "Cook", "face": "load"}]}},
+ {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body": "Cook", "face": "z0"}]}},
+ {"command": "model.material.create", "params": {"name": "Rubber", "elastic": {"type": "isotropic", "young": 555.5179734044763, "poisson": 0.4999000280921142}, "hyperelastic": {"type": "neo_hookean"}}},
+ {"command": "model.section.create", "params": {"name": "panel", "set": "all", "material": "Rubber", "kind": {"type": "solid"}, "formulation": {"hybrid": true}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "clamp"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "sz0", "type": "symmetry", "target": {"set": "z0"}, "plane": "z"}},
+ {"command": "model.load.create", "params": {"name": "p0", "type": "traction", "set": "load", "vector": [0, 20.0, 0]}},
+ {"command": "model.step.create", "params": {"name": "Shear", "procedure": {"type": "nonlinear_static"}, "boundary_conditions": ["fix", "sz0"], "loads": ["p0"]}},
+ {"command": "solve.nonlinear", "params": {"step": "Shear"}, "id": "solve"}
+]
