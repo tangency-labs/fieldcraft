@@ -136,19 +136,19 @@ fn every_corpus_part_solves_under_its_own_weight() {
                         }
                         energies.push(solution.strain_energy);
                         let bad = !(volume_error < VOLUME) || !(reaction_error < REACTION) || lost > 0 || !(solution.strain_energy > 0.0);
+                        let note = |count: usize, what: &str| if count == 0 { String::new() } else { format!(", {count} {what}") };
                         failed |= bad;
                         line += &format!(
-                            " | p{degree}: {}+{} cells, {} unknowns, {seconds:.1} s, volume error {volume_error:.1e}, reaction error {reaction_error:.1e}, smallest fraction {:.0e}, largest displacement {largest:.2e} mm, energy {:.4e}{}{}{}",
+                            " | p{degree}: {}+{} cells, {} unknowns, {seconds:.1} s, volume error {volume_error:.1e}, reaction error {reaction_error:.1e}, smallest fraction {:.0e}, largest displacement {largest:.2e} mm, energy {:.4e}{}{}{}{}{}",
                             stats.inside_cells,
                             stats.cut_cells,
                             stats.unknowns,
                             stats.smallest_fraction,
                             solution.strain_energy,
                             if lost > 0 { format!(", {lost} surface points without a value") } else { String::new() },
-                            match stats.unsettled_parameters {
-                                0 => String::new(),
-                                cells => format!(", {cells} supported cells with an eigenvalue that had not settled"),
-                            },
+                            note(stats.unsettled_parameters, "supported cells with an eigenvalue that had not settled"),
+                            note(stats.bounded_parameters, "supported cells with a bound for an eigenvalue"),
+                            note(stats.depth_limited_cells, "cells at the octree's depth"),
                             if bad { " ← CHECK" } else { "" }
                         );
                     }

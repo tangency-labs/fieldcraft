@@ -418,6 +418,12 @@ pub fn feature_flags(surface: &BoundarySurface) -> Vec<[bool; 3]> {
 /// direction of a leaf: `rules[0]` is the rule of a leaf the surface does not reach and of the
 /// lines through one it does; `rules[1]` and `rules[2]` are the rules across the lines, along
 /// the second and the third axis.
+///
+/// With the number comes whether the octree stopped at its depth in a leaf where the surface
+/// is still curved: the integral of such a leaf is approximate, to what the depth resolves. It
+/// tells of that limit alone. A leaf of flat faces is integrated exactly while its split
+/// points are kept, and approximately where so many edges cross it that they are merged
+/// ([`thin`]: more than [`MOST`] intervals an axis), which this does not tell.
 #[allow(clippy::too_many_arguments)]
 pub fn visit_cut_quadrature(
     lo: [f64; 3],
@@ -429,13 +435,14 @@ pub fn visit_cut_quadrature(
     depth: usize,
     max_points: usize,
     mut visit: impl FnMut(QuadPoint),
-) -> Result<usize> {
+) -> Result<(usize, bool)> {
     let depth = depth.min(MAX_DEPTH);
     let triangles = surface.corners;
     let physical = |xi: [f64; 3]| [lo[0] + 0.5 * (xi[0] + 1.0) * h, lo[1] + 0.5 * (xi[1] + 1.0) * h, lo[2] + 0.5 * (xi[2] + 1.0) * h];
     let [rule, second_rule, third_rule] = rules;
     let per_leaf = rule.len() * rule.len() * rule.len();
     let mut count = 0usize;
+    let mut stopped_curved = false;
     // Boxes still to do: the lowest corner in natural coordinates, the level and the triangles
     // that reach the parent. Children are pushed last to first, so they are done in order.
     let mut stack: Vec<([f64; 3], usize, Vec<u32>)> = vec![([-1.0; 3], 0, touching.to_vec())];
@@ -446,12 +453,16 @@ pub fn visit_cut_quadrature(
         let reach = [0.5 * half * h * (1.0 + GROW); 3];
         let cut: Vec<u32> =
             candidates.into_iter().filter(|t| triangles.get(*t as usize).is_some_and(|triangle| overlaps(triangle, centre, reach))).collect();
-        if level < depth && curved(&cut, surface) {
-            for child in (0..8usize).rev() {
-                let shift = |bit: usize| if (child >> bit) & 1 == 1 { half } else { 0.0 };
-                stack.push(([corner[0] + shift(0), corner[1] + shift(1), corner[2] + shift(2)], level + 1, cut.clone()));
+        // At the deepest level the test only tells whether the octree stops short, once.
+        if (level < depth || !stopped_curved) && curved(&cut, surface) {
+            if level < depth {
+                for child in (0..8usize).rev() {
+                    let shift = |bit: usize| if (child >> bit) & 1 == 1 { half } else { 0.0 };
+                    stack.push(([corner[0] + shift(0), corner[1] + shift(1), corner[2] + shift(2)], level + 1, cut.clone()));
+                }
+                continue;
             }
-            continue;
+            stopped_curved = true;
         }
         let full = || Error::Limit(format!("a cut cell needs more than {max_points} quadrature points (lower the octree depth or the degree)"));
         if cut.is_empty() {
@@ -600,7 +611,7 @@ pub fn visit_cut_quadrature(
             }
         }
     }
-    Ok(count)
+    Ok((count, stopped_curved))
 }
 
 /// Leaves with more edges than this are not searched for crossing edges (the search is
@@ -627,8 +638,9 @@ fn crossing(first: &[[f64; 2]; 2], second: &[[f64; 2]; 2]) -> Option<f64> {
 const FLAT: f64 = 1e-12; // unit-factors: an angle squared
 
 /// Whether the surface is curved where these triangles are: two of them that meet in an edge
-/// that is not a feature edge face different ways. A leaf of flat faces only is integrated
-/// exactly without refining it; this decides only where the octree refines.
+/// that is not a feature edge face different ways. A leaf of flat faces only is not refined:
+/// it is integrated exactly while its split points are kept ([`thin`] merges them beyond
+/// [`MOST`] intervals an axis). This decides only where the octree refines.
 fn curved(cut: &[u32], surface: &Triangles) -> bool {
     cut.iter().any(|t| {
         let index = *t as usize;
@@ -780,8 +792,9 @@ mod tests {
     }
 
     /// ∫ xᵃ yᵇ zᶜ over the part of a cell inside `surface`, by the cut-cell quadrature for
-    /// degree `p` (or with the rule of p + 1 points in every direction), and the points used.
-    fn monomial(surface: &BoundarySurface, lo: [f64; 3], h: f64, p: usize, powers: [i32; 3], depth: usize, plain: bool) -> (f64, usize) {
+    /// degree `p` (or with the rule of p + 1 points in every direction), the points used and
+    /// whether the octree stopped at its depth where the surface is curved.
+    fn monomial(surface: &BoundarySurface, lo: [f64; 3], h: f64, p: usize, powers: [i32; 3], depth: usize, plain: bool) -> (f64, usize, bool) {
         let corners: Vec<[[f64; 3]; 3]> = surface.triangles().iter().map(|t| t.map(|v| surface.points()[v as usize])).collect();
         let normals: Vec<[f64; 3]> = corners
             .iter()
@@ -798,14 +811,14 @@ mod tests {
         let rules = [crate::gauss::gauss_legendre(p + 1), crate::gauss::gauss_legendre(2 * p + 1), crate::gauss::gauss_legendre(3 * p + 2)];
         let rules = if plain { [&rules[0][..], &rules[0][..], &rules[0][..]] } else { [&rules[0][..], &rules[1][..], &rules[2][..]] };
         let mut sum = 0.0;
-        let count = visit_cut_quadrature(lo, h, &touching, &triangles, &solid, rules, depth, 10_000_000, |point| {
+        let (count, stopped_curved) = visit_cut_quadrature(lo, h, &touching, &triangles, &solid, rules, depth, 10_000_000, |point| {
             if point.inside {
                 let x = [0, 1, 2].map(|a| lo[a] + 0.5 * (point.xi[a] + 1.0) * h);
                 sum += point.weight * 0.125 * h * h * h * x[0].powi(powers[0]) * x[1].powi(powers[1]) * x[2].powi(powers[2]);
             }
         })
         .unwrap();
-        (sum, count)
+        (sum, count, stopped_curved)
     }
 
     /// A cell cut by an inclined flat face: every monomial of degree 2p along each axis, which
@@ -823,22 +836,23 @@ mod tests {
                 let [a, b, c] = powers;
                 let exact = reach[0].powi(a + 1) * reach[1].powi(b + 1) * reach[2].powi(c + 1) * factorial(a) * factorial(b) * factorial(c)
                     / factorial(a + b + c + 3);
-                let (sum, count) = monomial(&surface, lo, h, p, powers, 0, false);
+                let (sum, count, stopped_curved) = monomial(&surface, lo, h, p, powers, 0, false);
                 assert!((sum - exact).abs() < 1e-12 * exact, "degree {p}, powers {powers:?}: {sum} vs {exact}");
-                // Flat faces: a deeper octree is not used.
+                // Flat faces: a deeper octree is not used, and none is missed at depth 0.
+                assert!(!stopped_curved);
                 assert_eq!(monomial(&surface, lo, h, p, powers, 3, false).1, count);
             }
             // The rule of p + 1 points across the lines gives the volume and no more.
-            let (volume, _) = monomial(&surface, lo, h, p, [0, 0, 0], 0, true);
+            let (volume, ..) = monomial(&surface, lo, h, p, [0, 0, 0], 0, true);
             assert!((volume - reach[0] * reach[1] * reach[2] / 6.0).abs() < 1e-14);
             let exact = (reach[0] * reach[1] * reach[2]).powi(top + 1) * factorial(top).powi(3) / factorial(3 * top + 3);
-            let (plain, _) = monomial(&surface, lo, h, p, [top, top, top], 0, true);
+            let (plain, ..) = monomial(&surface, lo, h, p, [top, top, top], 0, true);
             assert!((plain - exact).abs() > 1e-6 * exact, "degree {p}: the plain rule is not exact, {plain} vs {exact}");
         }
     }
 
     /// A curved face (a prism of many sides, its side one smooth face) refines the octree down
-    /// to the depth limit.
+    /// to the depth limit, and the quadrature says that it stopped there.
     #[test]
     fn the_octree_refines_where_the_surface_is_curved() {
         const SIDES: usize = 48;
@@ -867,7 +881,8 @@ mod tests {
         let tessellation = turn * turn / 6.0;
         let mut points = 0usize;
         for depth in [0, 1, 2, 3, 4] {
-            let (sum, count) = monomial(&surface, lo, h, 2, [2, 0, 0], depth, false);
+            let (sum, count, stopped_curved) = monomial(&surface, lo, h, 2, [2, 0, 0], depth, false);
+            assert!(stopped_curved, "depth {depth}: the surface is still curved in the leaves");
             let error = (sum - exact).abs() / exact;
             println!("depth {depth}: {count} points, error {error:.2e}");
             assert!(count > points, "depth {depth} refines: {count} points after {points}");

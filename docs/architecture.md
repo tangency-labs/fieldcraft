@@ -354,9 +354,10 @@ keeps no unit, only a consistent set.
    the triangulated body to rounding, and every cell matrix follows from the moments by sum
    factorisation. A cell whose highest corner lies on the surface is left to a quadrature that
    splits the cell where the surface and its edges cross, with an octree where the surface is
-   curved (`grid`); `Stats::exact_cells` counts the others. The volume outside the part is
-   given a small fraction of the material's stiffness, raised and reported
-   (`Stats::fictitious`) when a nearly incompressible material needs more.
+   curved (`grid`); `Stats::exact_cells` counts the others, and `Stats::depth_limited_cells`
+   the cells whose octree stopped at its depth with the surface still curved. The volume
+   outside the part is given a small fraction of the material's stiffness, raised and
+   reported (`Stats::fictitious`) when a nearly incompressible material needs more.
 4. **Supports and loads** (`cell`). A cell face is not a face of the part, so a prescribed
    displacement is imposed weakly by Nitsche's method on the face's own triangles, with the
    parameter of each cell from that cell's eigenvalue problem, and checked by a factorization
