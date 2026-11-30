@@ -584,6 +584,8 @@ mod tests {
             let (_, tree) = two_levels(false);
             let space = Space::new(&tree, &local_modes(p, false), p);
             assert_eq!(space.elements.len(), 9);
+            // Counted without its lists, the space has the same functions.
+            assert_eq!(Space::count(&tree, &local_modes(p, false), usize::MAX), space.count);
             assert_eq!(space.count, (p + 1) * (p + 1) * (p + 1) + 2 * p * (2 * p + 1) * (2 * p + 1), "degree {p}");
             // The undivided cell has its own modes and nothing else.
             let undivided = space.element_of[1] as usize;
@@ -607,6 +609,10 @@ mod tests {
             let shapes = Shapes::new(p, local_modes(p, trunk)).unwrap();
             let space = Space::new(&tree, &shapes.modes, p);
             assert_eq!(space.elements.len(), 16);
+            // Three levels, a cell divided beside one that is not: the count without the lists
+            // is the space's, and it stops once it is past a limit.
+            assert_eq!(Space::count(&tree, &shapes.modes, usize::MAX), space.count);
+            assert!(Space::count(&tree, &shapes.modes, 5) > 5);
             // A polynomial of the degree along x, and of degree one along y and z: in the trunk
             // space too.
             let f = |x: [f64; 3]| (0.3 + x[0]).powi(p as i32) * (1.0 - 0.7 * x[1]) + 0.4 * x[2] - 2.0;

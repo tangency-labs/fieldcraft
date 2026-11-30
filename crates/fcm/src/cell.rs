@@ -114,6 +114,11 @@ impl Surface<'_> {
         self.faces.get(&tag).map(|face| (tag, face, normal))
     }
 
+    /// The face of a piece that is supported or loaded.
+    pub fn carrying(&self, piece: &Piece) -> Option<u32> {
+        self.face(piece).filter(|(_, face, _)| face.supported() || face.loaded()).map(|(tag, _, _)| tag)
+    }
+
     /// Whether any of the pieces is supported.
     pub fn supports(&self, pieces: &[Piece]) -> bool {
         pieces.iter().any(|piece| self.face(piece).is_some_and(|(_, face, _)| face.supported()))

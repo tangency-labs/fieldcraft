@@ -38,10 +38,14 @@ const STRESS: f64 = 100e6;
 const CELL: f64 = 0.017;
 
 fn pulled(options: &Options) -> Solution {
+    pulled_within(options, &Limits::default()).unwrap()
+}
+
+fn pulled_within(options: &Options, limits: &Limits) -> Result<Solution, fieldcraft_fcm::Error> {
     let surface = fork(ROOT_LENGTH, LENGTH, THICKNESS, GAP, DEPTH);
     let supports = [Support { face: ROOT, fixed: [true; 3], value: [0.0; 3] }];
     let loads = [Load::Traction { face: TIP_UPPER, traction: [STRESS, 0.0, 0.0] }];
-    solve(&surface, &STEEL, &supports, &loads, options, &Limits::default()).unwrap()
+    solve(&surface, &STEEL, &supports, &loads, options, limits)
 }
 
 /// The middle of the upper (pulled) and of the lower prong at the fraction `along` of their
@@ -75,7 +79,7 @@ fn above_the_gap(along: f64) -> [f64; 3] {
 fn a_fork_pulled_by_one_prong_leaves_the_other_free() {
     let solution = pulled(&options(0));
     let stats = &solution.stats;
-    assert!(stats.split_cells > 0 && stats.separated > 0 && !stats.joined, "{stats:?}");
+    assert!(stats.split_cells > 0 && stats.separated > 0 && !stats.joined && stats.unmeasured_cells == 0, "{stats:?}");
     // The first plane of the grid above the fork's underside is above the gap and below the
     // middle of the upper prong: the row of cells under it holds the lower prong, the gap and
     // the upper prong's lowest part, and the middle of the upper prong is in the row above.
@@ -182,6 +186,51 @@ fn cells_are_divided_where_the_gap_ends() {
     assert!((pulled - 1.0).abs() < 2e-6 && free.abs() < 2e-6, "{pulled} and {free}");
 }
 
+/// Levels at the end of the gap that do not fit are given up, and the solution says how many
+/// ([`fieldcraft_fcm::Stats::dropped_gap_levels`]): with room for the unknowns of the step
+/// without those cells and for no more, the two levels asked for are dropped, and the result is
+/// that of the step without them, bit for bit. A limit the step reaches without any such cell
+/// is the step's own and is returned.
+#[test]
+fn levels_at_the_gap_that_do_not_fit_are_given_up_and_counted() {
+    let (coarse, divided) = (pulled(&options(0)), pulled(&options(2)));
+    assert_eq!((coarse.stats.gap_cells, coarse.stats.dropped_gap_levels), (0, 0), "{:?}", coarse.stats);
+    // Seven cells more for every cell divided, of which some hold no material.
+    assert!(divided.stats.gap_cells > 0 && divided.stats.gap_cells % 7 == 0 && divided.stats.dropped_gap_levels == 0, "{:?}", divided.stats);
+    let cells = |solution: &Solution| solution.stats.levels.iter().sum::<usize>();
+    assert!(cells(&divided) > cells(&coarse) && cells(&divided) <= cells(&coarse) + divided.stats.gap_cells, "{:?}", divided.stats);
+    let room = |unknowns: usize| Limits { max_dofs: unknowns, ..Limits::default() };
+    let fewer = pulled_within(&options(2), &room(coarse.stats.unknowns)).unwrap();
+    assert_eq!((fewer.stats.dropped_gap_levels, fewer.stats.gap_cells), (2, 0), "{:?}", fewer.stats);
+    assert_eq!(
+        (fewer.strain_energy.to_bits(), fewer.stats.unknowns, fewer.stats.levels),
+        (coarse.strain_energy.to_bits(), coarse.stats.unknowns, coarse.stats.levels)
+    );
+    // Room for one level and not for two: one is dropped.
+    let one = pulled(&options(1));
+    assert!(one.stats.unknowns < divided.stats.unknowns && one.stats.gap_cells > 0, "{:?}", one.stats);
+    let fewer = pulled_within(&options(2), &room(one.stats.unknowns)).unwrap();
+    assert_eq!((fewer.stats.dropped_gap_levels, fewer.strain_energy.to_bits()), (1, one.strain_energy.to_bits()), "{:?}", fewer.stats);
+    // Too large without a cell at the gap: no level less would fit either.
+    let error = pulled_within(&options(2), &room(coarse.stats.unknowns - 1)).unwrap_err();
+    assert!(matches!(error, fieldcraft_fcm::Error::Limit(_)), "{error}");
+}
+
+/// A round of [`Options::adapt`] makes cells for the solution that are at most one level
+/// deeper than the solution before it had; the cells at the end of a gap are divided again in
+/// every solve, as far as [`Options::gaps`] says, and that is to the finest level the options
+/// allow. Two rounds are asked for and the first ends them (it settles within any change):
+/// without a level at the gap its cells are of level 1, where the options allow 2; with one
+/// level at the gap no cell is deeper than the 3 they allow then.
+#[test]
+fn a_round_goes_one_level_deeper_and_the_end_of_a_gap_as_deep_as_asked() {
+    let one_round = |gaps: usize| pulled(&Options { adapt: 2, settle: 1e30, ..options(gaps) }).stats;
+    let (alone, with_gap) = (one_round(0), one_round(1));
+    println!("after one round of two: cells by level {:?}; with a level at the gap {:?}", alone.levels, with_gap.levels);
+    assert!(alone.rounds == 1 && alone.levels[1] > 0 && alone.levels[2..].iter().all(|cells| *cells == 0), "{alone:?}");
+    assert!(with_gap.rounds == 1 && with_gap.gap_cells > 0 && with_gap.levels[4..].iter().all(|cells| *cells == 0), "{with_gap:?}");
+}
+
 /// The same bits on one thread and on several, with islands and cells divided where the gap ends.
 #[test]
 fn the_result_with_islands_does_not_depend_on_the_threads() {
@@ -190,7 +239,7 @@ fn the_result_with_islands_does_not_depend_on_the_threads() {
             let solution = pulled(&options(1));
             // Islands, and cells divided where the gap ends: or this would be the plain solve.
             let stats = &solution.stats;
-            assert!(stats.split_cells > 0 && stats.separated > 0 && stats.levels[1] > 0 && !stats.joined, "{stats:?}");
+            assert!(stats.split_cells > 0 && stats.separated > 0 && stats.levels[1] > 0 && !stats.joined && stats.unmeasured_cells == 0, "{stats:?}");
             let mut bits = vec![solution.strain_energy.to_bits(), solution.stats.unknowns as u64, solution.stats.separated as u64];
             for along in [0.05, 0.3, 0.9] {
                 for x in middles(along) {
@@ -220,6 +269,22 @@ fn rounds_keep_the_pieces_apart() {
     let [pulled, free] = shares(&solution, 0.8);
     println!("at 0.8 of the prongs, after the rounds: the pulled prong is {:+.1e} off the load, the other has {free:+.1e} of it", pulled - 1.0);
     assert!((pulled - 1.0).abs() < 2e-6 && free.abs() < 2e-6, "{pulled} and {free}");
+}
+
+/// The levels of [`Options::gaps`] and the rounds of [`Options::adapt`] together make no cell
+/// finer than the two ask for, the level the surface is moved onto the planes of: a round does
+/// not divide a cell that the end of a gap has already brought to that level. A share of nearly
+/// all of the indicator marks almost every cell, those too; the rounds then made 208 cells of
+/// level 4 here, where one level at the gaps and two rounds ask for 3. Three seconds.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn rounds_and_gaps_stay_within_the_levels_asked_for() {
+    let (gaps, adapt) = (1, 2);
+    let stats = pulled(&Options { adapt, share: 0.99, ..options(gaps) }).stats;
+    println!("{gaps} level at gaps, {adapt} rounds of nearly all cells: cells by level {:?}", stats.levels);
+    assert!(stats.rounds == adapt && !stats.left_out, "{stats:?}");
+    // They reach the finest level, and stop there.
+    assert!(stats.levels[gaps + adapt] > 0 && stats.levels[gaps + adapt + 1..].iter().all(|cells| *cells == 0), "{:?}", stats.levels);
 }
 
 /// Where no cell holds a gap, telling pieces apart changes nothing: the same unknowns and the
@@ -273,6 +338,9 @@ fn a_strip_beside_a_tangent_edge_is_not_cut_loose() {
     let solution = solve(&surface, &material, &supports, &loads, &options, &Limits::default()).unwrap();
     assert_eq!((solution.stats.separated, solution.stats.joined), (0, false), "{:?}", solution.stats);
     assert!(solution.stats.smallest_fraction < 1e-3, "the strip is in a cell: {:?}", solution.stats);
+    // Divided twice at the bore, which is what degree 3 asks for there, and no further.
+    let levels = &solution.stats.levels;
+    assert!(levels[2] > 0 && levels[3..].iter().all(|cells| *cells == 0) && solution.stats.turning_cells == 0, "{:?}", solution.stats);
     // Lamé's stresses at the bore in plane strain, as the von Mises stress.
     let scale = a * a / (b * b - a * a);
     let (radial, hoop) = (scale * (1.0 - b * b / (a * a)), scale * (1.0 + b * b / (a * a)));

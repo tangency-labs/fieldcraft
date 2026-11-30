@@ -45,7 +45,7 @@ use fieldcraft_solver::Limits;
 
 const OFF_GRID: [f64; 3] = [0.37, 0.21, 0.43];
 /// More levels of refinement than any of these cases takes: the cells are divided until they
-/// resolve the surface, and no further.
+/// resolve the surface, and no further ([`divided_until_resolved`] asserts it).
 const LEVELS: usize = 5;
 
 /// Solve; a solve that fails, fails the test.
@@ -63,6 +63,27 @@ fn run(case: &str, surface: &BoundarySurface, material: &Material, supports: &[S
         started.elapsed().as_secs_f64()
     );
     (solution, run)
+}
+
+/// The levels a cell of the size `cell` is divided by until the surface, of the radius of
+/// curvature `radius` where it is curved most, turns across it by no more than the limit of
+/// the degree and the basis (`Options::turn_limit`).
+fn levels_to_resolve(cell: f64, radius: f64, degree: usize, basis: Basis) -> usize {
+    let limit = Options { degree, basis, ..Options::new(cell) }.turn_limit();
+    (0..LEVELS).find(|level| cell / f64::from(1u32 << level) <= limit * radius).unwrap_or(LEVELS)
+}
+
+/// With [`LEVELS`] allowed, the cells are divided until they resolve the surface, and no
+/// further: there are cells of the level `deepest`, none of a level beyond it, and no cell is
+/// left across which the surface turns more than the limit.
+fn divided_until_resolved(case: &str, solution: &Solution, deepest: usize) {
+    let stats = &solution.stats;
+    assert!(
+        deepest < LEVELS && stats.levels[deepest] > 0 && stats.levels[deepest + 1..].iter().all(|cells| *cells == 0) && stats.turning_cells == 0,
+        "{case}: cells by level {:?}, {} cells the surface still turns across; the deepest level should be {deepest}",
+        stats.levels,
+        stats.turning_cells
+    );
 }
 
 /// The error of `value` as a fraction of `target`.
@@ -126,6 +147,10 @@ fn kirsch(basis: Basis, cases: &[(f64, usize, usize)]) -> Vec<[f64; 2]> {
         // The grid is off the part in x and y.
         let options = Options { degree, basis, refine, offset: [0.37, 0.21, 0.0], ..Options::new(cell) };
         let (solution, run) = run("kirsch", &surface, &material, &supports, &loads, &options);
+        if refine > 0 {
+            // The hole has the radius 1.
+            divided_until_resolved(&run, &solution, levels_to_resolve(cell, 1.0, degree, basis));
+        }
         let top = solution.stress([0.0, 1.0, at]).unwrap()[0];
         let side = solution.stress([1.0, 0.0, at]).unwrap()[1];
         println!("{run}; σ_xx at the top of the hole {}, σ_yy at its side {}", percent(top, 3.0), percent(side, -1.0));
@@ -192,6 +217,7 @@ fn nafems_le1_elliptic_membrane() {
     for (cell, degree) in [(0.5, 3), (0.5, 4)] {
         let options = Options { degree, refine: LEVELS, offset: OFF_GRID, ..Options::new(cell) };
         let (solution, run) = run("le1, refined", &surface, &material, &supports, &loads, &options);
+        divided_until_resolved(&run, &solution, levels_to_resolve(cell, 0.5, degree, Basis::Tensor));
         let stress = solution.stress([2.0, 0.0, 0.0]).unwrap()[1];
         println!("{run}; σ_yy at D {} MPa", percent(stress, 92.7));
         assert!(error(stress, 92.7).abs() < 0.01, "cells of {cell} divided, degree {degree}: σ_yy at D {stress}");
