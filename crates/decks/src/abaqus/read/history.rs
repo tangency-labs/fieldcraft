@@ -693,6 +693,8 @@ fn boundary_identity(boundary: &BoundaryCondition) -> String {
             let components = [radial, axial, tangential].into_iter().map(|v| format!("{:016x}", optional_bits(*v)));
             format!("cylindrical:{}:{}", bits.chain(components).collect::<Vec<_>>().join(":"), target_key(target))
         }
+        BoundaryCondition::Absorbing { target } => format!("absorbing:{}", target_key(target)),
+        BoundaryCondition::MatchedLayer { target, reflection } => format!("matched_layer:{}:{reflection:?}", target_key(target)),
         BoundaryCondition::Symmetry { target, plane } => {
             let plane = match plane {
                 Symmetry::X => "x".to_string(),
@@ -1604,6 +1606,10 @@ mod tests {
                 BoundaryCondition::Cylindrical { target, origin, axis, radial, axial, tangential } => {
                     format!("cylindrical:{origin:?}:{axis:?}:{radial:?}:{axial:?}:{tangential:?}:{:?}", roundtrip_target_nodes(model, target))
                 }
+                BoundaryCondition::Absorbing { target } => format!("absorbing:{:?}", roundtrip_target_nodes(model, target)),
+                BoundaryCondition::MatchedLayer { target, reflection } => {
+                    format!("matched_layer:{:?}:{reflection:?}", roundtrip_target_nodes(model, target))
+                }
             })
             .collect()
     }
@@ -2475,7 +2481,9 @@ mod tests {
                     | BoundaryCondition::Conductor { .. }
                     | BoundaryCondition::WaveguidePort { .. }
                     | BoundaryCondition::Frictionless { .. }
-                    | BoundaryCondition::Cylindrical { .. } => {
+                    | BoundaryCondition::Cylindrical { .. }
+                    | BoundaryCondition::Absorbing { .. }
+                    | BoundaryCondition::MatchedLayer { .. } => {
                         continue;
                     }
                 };

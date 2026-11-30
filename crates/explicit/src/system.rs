@@ -796,6 +796,9 @@ impl System {
                 Load::PipePressure { .. } => {
                     return Err(Error::NotSupported(format!("pipe pressures (`{name}`): explicit dynamics has no beam elements")));
                 }
+                Load::Dipole { .. } | Load::PlaneWave { .. } => {
+                    return Err(invalid(format!("load `{name}` is an electromagnetic source; it drives driven steps only")));
+                }
                 // Thermal strains, set by `temperatures`.
                 Load::Temperature { .. } => {}
                 Load::Force { .. }

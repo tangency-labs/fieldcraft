@@ -148,11 +148,13 @@ pub enum Procedure {
         #[serde(default = "second_order")]
         order: u8,
     },
-    /// The electromagnetic response to the modes its waveguide ports send in: at `points`
-    /// frequencies spaced evenly from `start_hz` to `stop_hz`, the field with
-    /// curl (1/μᵣ) curl E − k₀² εᵣ E = 0 inside, each port driven in turn and the others matched,
-    /// and the S-matrix of the ports, on Nédélec edge elements of `order` 1 or 2
-    /// (docs/rfc/0001-phase3-driven.md). The elements are tetrahedra; every material in use has
+    /// The electromagnetic response to the modes its waveguide ports send in, or to its sources
+    /// (dipole and plane wave loads): at `points` frequencies spaced evenly from `start_hz` to
+    /// `stop_hz`, the field with curl (1/μᵣ) curl E − k₀² εᵣ E = −jωμ₀ J inside, on Nédélec edge
+    /// elements of `order` 1 or 2. With ports, each is driven in turn with the others matched,
+    /// and the step gives their S-matrix (docs/rfc/0001-phase3-driven.md); with sources, the
+    /// field radiates or scatters into open space through absorbing boundaries and matched layers
+    /// (docs/rfc/0001-phase4-open.md). The elements are tetrahedra; every material in use has
     /// electromagnetic properties.
     Driven {
         start_hz: f64,
@@ -1728,6 +1730,39 @@ mod tests {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
         assert!(port(Target::Set("in".into()), 1).is_electromagnetic());
+    }
+
+    #[test]
+    fn open_boundaries_and_sources_validate() {
+        let set = || Target::Set("out".into());
+        assert!(BoundaryCondition::Absorbing { target: set() }.validate().is_ok());
+        assert!(BoundaryCondition::Absorbing { target: Target::ReferencePoint("RP".into()) }.validate().is_err());
+        let layer = |reflection| BoundaryCondition::MatchedLayer { target: set(), reflection };
+        assert!(layer(1e-6).validate().is_ok() && layer(1e-6).is_electromagnetic() && layer(1e-6).dofs().list().is_empty());
+        for r in [0.0, 1.0, -1e-6, f64::NAN, f64::INFINITY] {
+            assert!(layer(r).validate().is_err(), "{r}");
+        }
+        assert!(BoundaryCondition::MatchedLayer { target: Target::ReferencePoint("RP".into()), reflection: 1e-6 }.validate().is_err());
+
+        let dipole = |point, moment| crate::Load::Dipole { point, moment };
+        assert!(dipole([0.0; 3], [0.0, 0.0, 1e-3]).validate().is_ok() && dipole([0.0; 3], [0.0, 0.0, 1e-3]).is_electromagnetic());
+        for (p, m) in [([0.0; 3], [0.0; 3]), ([f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0]), ([0.0; 3], [f64::INFINITY, 0.0, 0.0])] {
+            assert!(dipole(p, m).validate().is_err(), "{p:?} {m:?}");
+        }
+        let wave = |direction, field| crate::Load::PlaneWave { direction, field };
+        assert!(wave([0.0, 0.0, -2.0], [1.0, 0.0, 0.0]).validate().is_ok());
+        assert!(wave([1.0, 1.0, 0.0], [1e300, -1e300, 0.0]).validate().is_ok(), "no square overflows");
+        assert!(wave([1.0, 0.0, 0.0], [0.0, 1e200, 0.0]).validate().is_ok(), "across");
+        for (d, e) in [
+            ([0.0; 3], [1.0, 0.0, 0.0]),
+            ([0.0, 0.0, 1.0], [0.0; 3]),
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 1e-3]),
+            ([1.0, 0.0, 0.0], [1e-200, 1e200, 0.0]),
+            ([0.0, 0.0, f64::NAN], [1.0, 0.0, 0.0]),
+        ] {
+            assert!(wave(d, e).validate().is_err(), "{d:?} {e:?}");
+        }
+        assert_eq!(wave([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]).kind(), "plane_wave");
     }
 
     #[test]

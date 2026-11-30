@@ -248,7 +248,9 @@ impl Quantities for BoundaryCondition {
             // The conductivity is an electrical conductivity (stored in S/m, like every quantity in
             // SI); the permeability is a ratio.
             BoundaryCondition::Conductor { target: _, conductivity, permeability: _ } => f(Q::ElectricalConductivity, conductivity),
-            BoundaryCondition::WaveguidePort { target: _, port: _ } => {}
+            BoundaryCondition::WaveguidePort { target: _, port: _ } | BoundaryCondition::Absorbing { target: _ } => {}
+            // A reflection is a ratio.
+            BoundaryCondition::MatchedLayer { target: _, reflection: _ } => {}
             // Three displacements, then three rotations.
             BoundaryCondition::Displacement { target: _, values } => {
                 for (i, v) in values.iter_mut().enumerate() {
@@ -312,6 +314,10 @@ impl Quantities for Load {
                 each(force, Q::Force, f);
                 each(moment, Q::Moment, f);
             }
+            // The units carry no electric current: a moment is given and stored in A·m, a field in
+            // V/m (as a conductor's conductivity in S/m); a direction has no unit.
+            Load::Dipole { point, moment: _ } => each(point, Q::Length, f),
+            Load::PlaneWave { direction: _, field: _ } => {}
         }
     }
 }

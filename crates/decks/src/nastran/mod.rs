@@ -725,6 +725,12 @@ impl<'m> Deck<'m> {
         let (model, r) = (self.model, self.r);
         let mut gravity = 0usize;
         for sub in &mut self.subcases {
+            // Electromagnetic sources, in whatever subcase names them.
+            for name in &sub.step.loads {
+                if let Some(Load::Dipole { .. } | Load::PlaneWave { .. }) = model.load(name) {
+                    self.problems.insert(format!("load `{name}`: an electromagnetic source (Nastran decks carry no electromagnetic steps)"));
+                }
+            }
             if !matches!(sub.step.procedure, Procedure::Static {}) {
                 continue;
             }
@@ -739,6 +745,8 @@ impl<'m> Deck<'m> {
                     Load::BodyForce { .. } => {
                         self.problems.insert(format!("load `{name}`: a body force (Nastran has no force-per-volume load for these elements)"));
                     }
+                    // Reported above.
+                    Load::Dipole { .. } | Load::PlaneWave { .. } => {}
                     Load::PipePressure { .. } => {
                         self.problems
                             .insert(format!("load `{name}`: a pipe pressure (the CBEAM this writer writes takes no pressure inside or around it)"));
@@ -1079,7 +1087,9 @@ impl<'m> Deck<'m> {
                 | Load::Convection { .. }
                 | Load::Radiation { .. }
                 | Load::HeatSource { .. }
-                | Load::Temperature { .. } => {}
+                | Load::Temperature { .. }
+                | Load::Dipole { .. }
+                | Load::PlaneWave { .. } => {}
             }
         }
         for (sid, loads) in &self.combinations {

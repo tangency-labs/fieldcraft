@@ -1210,6 +1210,9 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
                     body(&mut f, mesh, e, *vector)?;
                 }
             }
+            Load::Dipole { .. } | Load::PlaneWave { .. } => {
+                return Err(Error::Invalid(format!("load `{name}` is an electromagnetic source; it drives driven steps only")));
+            }
             Load::PipePressure { set, internal, external } => {
                 if mesh.theory.is_some() {
                     return Err(Error::NotSupported(format!("pipe pressure in a 2D model (load `{name}`): planar beams carry no pipe wall")));

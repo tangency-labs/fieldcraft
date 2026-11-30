@@ -707,11 +707,31 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                     num("tangential", "Tangential", D::Length)
                         .help("The displacement around the axis, along the axis direction × radial; empty leaves it free.")
                         .hint("empty: free"),
+            ],
+            ),
+            variant(
+                "absorbing",
+                "Absorbing boundary",
+                &[target("target", "Faces")
+                    .help("A set of element faces on the model's outer boundary: a wave leaving there is absorbed, as by open space (driven steps). It is exact for a wave that meets it head-on from far away, so keep it well clear of the sources and scatterers.")
+                    .req()],
+            ),
+            variant(
+                "matched_layer",
+                "Matched layer",
+                &[
+                    target("target", "Elements")
+                        .help("A set of elements: a shell a few elements thick around the rest of the model's box, in which waves decay without reflection (driven steps). Its outer faces are a perfect conductor or an absorbing boundary.")
+                        .req(),
+                    between("reflection", "Reflection", D::None, 0.0, 1.0)
+                        .help("What a wave at normal incidence keeps after crossing the layer and back: 1e-6 is −120 dB. The mesh adds a reflection of its own, which a thicker layer of more elements lowers.")
+                        .req()
+                        .def("1e-6"),
                 ],
             ),
         ],
     )
-    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a perfect conductor, a conductor, a waveguide port, a frictionless support or a cylindrical support.")
+    .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a perfect conductor, a conductor, a waveguide port, an absorbing boundary, a matched layer, a frictionless support or a cylindrical support.")
     .req()
     .def("\"fixed\""),
     reference("amplitude", "Amplitude", C::Amplitude)
@@ -884,9 +904,29 @@ pub const LOAD: &[Field] = &[
                 &[LOAD_SET, num("power", "Power per volume", D::HeatGeneration).help("Heat generated per unit volume.").req()],
             ),
             variant("temperature", "Temperature", &[TARGET, num("value", "Temperature", D::Temperature).help("The prescribed temperature.").req()]),
+            variant(
+                "dipole",
+                "Dipole",
+                &[
+                    xyz("point", "Point", D::Length).help("Where the dipole is (driven steps).").req().def("[0, 0, 0]"),
+                    xyz("moment", "Moment", D::None).help("Its current moment I·l in A·m, along the dipole: a short wire carrying current I over length l.").req().def("[0, 0, 0.001]").hint("A·m"),
+                ],
+            ),
+            variant(
+                "plane_wave",
+                "Plane wave",
+                &[
+                    xyz("direction", "Direction", D::None).help("The way the wave travels (driven steps).").req().def("[1, 0, 0]"),
+                    xyz("field", "Electric field", D::None)
+                        .help("Its electric field E₀ in V/m (peak) at the origin, normal to the direction. The step solves for the field the model scatters.")
+                        .req()
+                        .def("[0, 0, 1]")
+                        .hint("V/m"),
+                ],
+            ),
         ],
     )
-    .help("What kind of load: forces, pressures, gravity, hydrostatic, bearing and remote loads, heat and more.")
+    .help("What kind of load: forces, pressures, gravity, hydrostatic, bearing and remote loads, heat, electromagnetic sources and more.")
     .req()
     .def("\"force\""),
     reference("amplitude", "Amplitude", C::Amplitude)

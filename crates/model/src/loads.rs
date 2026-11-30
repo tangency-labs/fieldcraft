@@ -178,6 +178,17 @@ pub enum Load {
         #[serde(default)]
         moment: [f64; 3],
     },
+    /// A Hertzian dipole at `point`, in driven electromagnetic steps: a short current element of
+    /// moment I·l = `moment` (A·m, the peak of a phasor in phase at every frequency), radiating
+    /// the field of C. A. Balanis, *Antenna Theory*, 4th ed., Wiley 2016, §4.2. The moment is given
+    /// and stored in A·m, like a conductor's conductivity: the units carry no electric current.
+    Dipole { point: [f64; 3], moment: [f64; 3] },
+    /// A plane wave falling on the model, in driven electromagnetic steps: E = E₀ e^{−j k k̂·r}
+    /// travelling along `direction` (any length, not zero) with the field `field` = E₀ (V/m, peak,
+    /// at the origin, normal to the direction). The step solves for the field the model
+    /// scatters, the total field less the incident one (J.-M. Jin, *The Finite Element Method in
+    /// Electromagnetics*, 3rd ed., Wiley 2014, ch. 9). V/m is given and stored as it is.
+    PlaneWave { direction: [f64; 3], field: [f64; 3] },
 }
 
 /// The centrifugal acceleration ω² r at `x` of a rotation at `angular_velocity` about the axis
@@ -213,6 +224,8 @@ impl Load {
             Load::HydrostaticPressure { .. } => "hydrostatic_pressure",
             Load::BearingLoad { .. } => "bearing_load",
             Load::RemoteLoad { .. } => "remote_load",
+            Load::Dipole { .. } => "dipole",
+            Load::PlaneWave { .. } => "plane_wave",
         }
     }
 
@@ -220,6 +233,11 @@ impl Load {
     /// heat transfer and coupled temperature–displacement steps.
     pub fn is_thermal(&self) -> bool {
         matches!(self, Load::SurfaceFlux { .. } | Load::Convection { .. } | Load::Radiation { .. } | Load::HeatSource { .. })
+    }
+
+    /// Whether it is an electromagnetic source, active in driven electromagnetic steps only.
+    pub fn is_electromagnetic(&self) -> bool {
+        matches!(self, Load::Dipole { .. } | Load::PlaneWave { .. })
     }
 
     /// The set the load acts on, if any.
@@ -238,6 +256,7 @@ impl Load {
             | Load::BearingLoad { set, .. }
             | Load::RemoteLoad { set, .. } => Some(set),
             Load::Gravity { set, .. } | Load::Centrifugal { set, .. } => set.as_deref(),
+            Load::Dipole { .. } | Load::PlaneWave { .. } => None,
         }
     }
 
@@ -335,6 +354,33 @@ impl Load {
                 }
                 if force.iter().chain(moment).all(|c| *c == 0.0) {
                     return Err(Error::Invalid("a remote load needs a force or a moment that is not zero".into()));
+                }
+                return Ok(());
+            }
+            Load::Dipole { point, moment } => {
+                for c in point {
+                    finite("dipole position", *c)?;
+                }
+                moment
+            }
+            Load::PlaneWave { direction, field } => {
+                for c in direction.iter().chain(field) {
+                    finite("plane wave", *c)?;
+                }
+                let (Some(d), true) = (crate::bcs::unit(*direction), field.iter().any(|x| *x != 0.0)) else {
+                    return Err(Error::Invalid("a plane wave needs a direction and a field that are not zero".into()));
+                };
+                // The field of a plane wave is transverse: |k̂ · E| within the rounding of its
+                // products, [`TRANSVERSE_ROUNDING`] Σ |k̂ₐ| |Eₐ|, as the solver checks it: on the
+                // products scaled by their largest, so that a large part across the direction
+                // cannot round a small one along it away.
+                let products: [f64; 3] = std::array::from_fn(|a| d[a] * field[a]);
+                let largest = products.iter().fold(0.0f64, |m, p| m.max(p.abs()));
+                let scaled = if largest > 0.0 { products.map(|p| p / largest) } else { products };
+                let along: f64 = scaled.iter().sum();
+                let scale: f64 = scaled.iter().map(|p| p.abs()).sum();
+                if along.abs() > TRANSVERSE_ROUNDING * scale {
+                    return Err(Error::Invalid("a plane wave's field is normal to its direction; this one leans along it".into()));
                 }
                 return Ok(());
             }

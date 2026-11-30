@@ -63,6 +63,8 @@ pub enum Kind {
         max: Option<f64>,
         /// `min` itself is refused: the number must be above it.
         open: bool,
+        /// `max` itself is refused: the number must be below it.
+        open_max: bool,
     },
     /// A whole number in `min..=max`.
     Integer {
@@ -616,21 +618,25 @@ impl Field {
 }
 
 pub const fn num(key: &'static str, label: &'static str, dim: Dim) -> Field {
-    field(key, label, Kind::Number { dim, min: None, max: None, open: false })
+    field(key, label, Kind::Number { dim, min: None, max: None, open: false, open_max: false })
 }
 pub const fn range(key: &'static str, label: &'static str, dim: Dim, min: f64, max: f64) -> Field {
-    field(key, label, Kind::Number { dim, min: Some(min), max: Some(max), open: false })
+    field(key, label, Kind::Number { dim, min: Some(min), max: Some(max), open: false, open_max: false })
 }
 /// A number above `min` (not equal to it) and at most `max`.
 pub const fn above(key: &'static str, label: &'static str, dim: Dim, min: f64, max: f64) -> Field {
-    field(key, label, Kind::Number { dim, min: Some(min), max: Some(max), open: true })
+    field(key, label, Kind::Number { dim, min: Some(min), max: Some(max), open: true, open_max: false })
+}
+/// A number above `min` and below `max`, neither of them itself.
+pub const fn between(key: &'static str, label: &'static str, dim: Dim, min: f64, max: f64) -> Field {
+    field(key, label, Kind::Number { dim, min: Some(min), max: Some(max), open: true, open_max: true })
 }
 pub const fn positive(key: &'static str, label: &'static str, dim: Dim) -> Field {
-    field(key, label, Kind::Number { dim, min: Some(0.0), max: None, open: false })
+    field(key, label, Kind::Number { dim, min: Some(0.0), max: None, open: false, open_max: false })
 }
 /// A number above zero (zero itself refused).
 pub const fn above_zero(key: &'static str, label: &'static str, dim: Dim) -> Field {
-    field(key, label, Kind::Number { dim, min: Some(0.0), max: None, open: true })
+    field(key, label, Kind::Number { dim, min: Some(0.0), max: None, open: true, open_max: false })
 }
 pub const fn int(key: &'static str, label: &'static str, min: i64, max: i64) -> Field {
     field(key, label, Kind::Integer { min, max })
@@ -892,6 +898,8 @@ pub enum ProblemKind {
     Above(f64),
     /// A number not above the field's (excluded) minimum.
     NotAbove(f64),
+    /// A number not below the field's (excluded) maximum.
+    NotBelow(f64),
     /// Not a whole number in `min..=max`.
     NotAWholeNumber {
         min: i64,
@@ -968,6 +976,7 @@ impl Problem {
             ProblemKind::Below(lo) => format!("at least {lo}"),
             ProblemKind::Above(hi) => format!("at most {hi}"),
             ProblemKind::NotAbove(lo) => format!("above {lo}"),
+            ProblemKind::NotBelow(hi) => format!("below {hi}"),
             ProblemKind::NotAWholeNumber { min, max } => format!("a whole number in {min}..={max}"),
             ProblemKind::NotText => "text".into(),
             ProblemKind::NotABool => "true or false".into(),
@@ -1207,10 +1216,11 @@ fn check(fields: &'static [Field], obj: &Map<String, Value>, prefix: &str, out: 
 /// What is wrong with `v` as the value of `f`; nested problems go to `out`.
 fn value_problem(f: &'static Field, v: &Value, path: &str, out: &mut Vec<Problem>, depth: usize) -> Option<ProblemKind> {
     match f.kind {
-        Kind::Number { min, max, open, .. } => match (v.as_f64().filter(|x| x.is_finite()), min, max) {
+        Kind::Number { min, max, open, open_max, .. } => match (v.as_f64().filter(|x| x.is_finite()), min, max) {
             (None, ..) => Some(ProblemKind::NotANumber),
             (Some(x), Some(lo), _) if open && x <= lo => Some(ProblemKind::NotAbove(lo)),
             (Some(x), Some(lo), _) if x < lo => Some(ProblemKind::Below(lo)),
+            (Some(x), _, Some(hi)) if open_max && x >= hi => Some(ProblemKind::NotBelow(hi)),
             (Some(x), _, Some(hi)) if x > hi => Some(ProblemKind::Above(hi)),
             _ => None,
         },
@@ -1449,13 +1459,13 @@ fn variant_schemas(tag: &str, variants: &[Variant], depth: usize) -> Value {
 
 fn field_schema(f: &Field, depth: usize) -> Value {
     let mut s = match f.kind {
-        Kind::Number { dim, min, max, open } => {
+        Kind::Number { dim, min, max, open, open_max } => {
             let mut s = json!({"type": "number"});
             if let Some(lo) = min {
                 s[if open { "exclusiveMinimum" } else { "minimum" }] = json!(lo);
             }
             if let Some(hi) = max {
-                s["maximum"] = json!(hi);
+                s[if open_max { "exclusiveMaximum" } else { "maximum" }] = json!(hi);
             }
             if dim != Dim::None {
                 s["x-dimension"] = json!(format!("{dim:?}").to_lowercase());
@@ -1837,6 +1847,19 @@ mod tests {
         assert_eq!(unknown.first().map(Problem::for_agents).as_deref(), Some("`type` must be a known type (not `spin`)"));
         assert_eq!(problems(LOADISH, &json!([1])).first().map(Problem::for_agents).as_deref(), Some("the parameters must be a JSON object"));
         assert!(field_at(LOADISH, "magnitude").is_some_and(|f| f.label == "Magnitude"));
+    }
+
+    /// A number strictly between its bounds: both refused, by the check and by the schema.
+    #[test]
+    fn between_refuses_both_bounds() {
+        const FRACTION: &[Field] = &[between("r", "Reflection", Dim::None, 0.0, 1.0)];
+        for (r, kind) in [(0.0, Some(ProblemKind::NotAbove(0.0))), (1.0, Some(ProblemKind::NotBelow(1.0))), (1e-6, None), (0.5, None)] {
+            assert_eq!(problems(FRACTION, &json!({"r": r})).first().map(|p| p.kind.clone()), kind, "{r}");
+        }
+        let s = json_schema(FRACTION);
+        assert_eq!(s["properties"]["r"]["exclusiveMinimum"], json!(0.0));
+        assert_eq!(s["properties"]["r"]["exclusiveMaximum"], json!(1.0));
+        assert!(s["properties"]["r"].get("maximum").is_none());
     }
 
     #[test]
