@@ -164,7 +164,9 @@ impl Model {
                     | B::Conductor { target, .. }
                     | B::WaveguidePort { target, .. }
                     | B::Frictionless { target }
-                    | B::Cylindrical { target, .. }) = b;
+                    | B::Cylindrical { target, .. }
+                    | B::Absorbing { target }
+                    | B::MatchedLayer { target, .. }) = b;
                     swap_target(target, kind, from, to);
                 }
                 for l in self.loads.values_mut() {
@@ -191,6 +193,7 @@ impl Model {
                                 swap_opt(s, from, to);
                             }
                         }
+                        L::Dipole { .. } | L::PlaneWave { .. } => {}
                     }
                 }
                 if !set {

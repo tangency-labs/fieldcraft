@@ -428,15 +428,23 @@ impl Model {
             }
         }
         for (n, b) in self.boundary_conditions.iter().filter(|(_, b)| b.is_electromagnetic()) {
+            let layer = matches!(b, BoundaryCondition::MatchedLayer { .. });
             if let Some(set) = b.target().set()
-                && resolved.sets.get(set).is_some_and(|r| r.faces.is_empty())
+                && let Some(r) = resolved.sets.get(set)
             {
-                d.error(format!("boundary condition `{n}`"), format!("set `{set}` has no element faces for the {} to lie on", em_kind(b)));
+                if layer && r.elements.is_empty() {
+                    d.error(format!("boundary condition `{n}`"), format!("set `{set}` has no elements for the matched layer to fill"));
+                } else if !layer && r.faces.is_empty() {
+                    d.error(
+                        format!("boundary condition `{n}`"),
+                        format!("set `{set}` has no element faces for the {} to lie on", b.em_kind().unwrap_or("conductor")),
+                    );
+                }
             }
             for s in self.steps.iter().filter(|s| s.boundary_conditions.contains(n) && !s.procedure.is_electromagnetic()) {
                 d.warning(
                     format!("boundary condition `{n}`"),
-                    format!("is a {}, which has no effect in {} step `{}`", em_kind(b), s.procedure.name(), s.name),
+                    format!("is a {}, which has no effect in {} step `{}`", b.em_kind().unwrap_or("conductor"), s.procedure.name(), s.name),
                 );
             }
         }
@@ -675,6 +683,15 @@ impl Model {
                     d.warning(&subject, format!("requests {}, which a {} step does not compute", v.name(), s.procedure.name()));
                 }
             }
+            // Sources drive driven steps only (a cavity step says it ignores its loads).
+            if !s.procedure.is_electromagnetic() {
+                for l in s.loads.iter().filter(|l| self.loads.get(*l).is_some_and(Load::is_electromagnetic)) {
+                    d.error(
+                        &subject,
+                        format!("load `{l}` is an electromagnetic source, which drives driven steps only, not a {} step", s.procedure.name()),
+                    );
+                }
+            }
             match &s.procedure {
                 Procedure::Static {} => {
                     if s.loads.is_empty() && !prescribes_motion {
@@ -723,12 +740,19 @@ impl Model {
                     for b in s.boundary_conditions.iter().filter(|b| self.boundary_conditions.get(*b).is_some_and(|c| !c.is_electromagnetic())) {
                         d.warning(&subject, format!("boundary condition `{b}` holds no electric field, so it has no effect in a cavity step"));
                     }
+                    // A closed cavity has nothing to absorb: its open faces are magnetic walls.
+                    for b in s.boundary_conditions.iter().filter(|b| {
+                        matches!(self.boundary_conditions.get(*b), Some(BoundaryCondition::Absorbing { .. } | BoundaryCondition::MatchedLayer { .. }))
+                    }) {
+                        d.warning(&subject, format!("boundary condition `{b}` absorbs a driven step's waves; a cavity step ignores it"));
+                    }
                     continue;
                 }
-                // The ports drive the field; loads and the conditions that hold no field do not act.
+                // Its ports or its sources drive the field; other loads and the conditions that
+                // hold no field do not act.
                 Procedure::Driven { .. } => {
-                    if !s.loads.is_empty() {
-                        d.warning(&subject, "loads have no effect on a driven electromagnetic step; its ports drive it");
+                    for l in s.loads.iter().filter(|l| self.loads.get(*l).is_some_and(|l| !l.is_electromagnetic())) {
+                        d.warning(&subject, format!("load `{l}` is no electromagnetic source, so it has no effect in a driven step"));
                     }
                     for b in s.boundary_conditions.iter().filter(|b| self.boundary_conditions.get(*b).is_some_and(|c| !c.is_electromagnetic())) {
                         d.warning(&subject, format!("boundary condition `{b}` holds no electric field, so it has no effect in a driven step"));
@@ -738,8 +762,14 @@ impl Model {
                         .iter()
                         .filter(|b| matches!(self.boundary_conditions.get(*b), Some(BoundaryCondition::WaveguidePort { .. })))
                         .count();
-                    if ports == 0 {
-                        d.error(&subject, "a driven step needs a waveguide port (a waveguide_port boundary condition) to drive it");
+                    let sources = s.loads.iter().any(|l| self.loads.get(l).is_some_and(Load::is_electromagnetic));
+                    if ports == 0 && !sources {
+                        d.error(
+                            &subject,
+                            "a driven step needs a waveguide port (a waveguide_port boundary condition) or a source (a dipole or plane_wave load) to drive it",
+                        );
+                    } else if ports > 0 && sources {
+                        d.error(&subject, "a driven step is driven by its waveguide ports or by its sources, not both (not supported yet)");
                     }
                     continue;
                 }
@@ -1203,6 +1233,8 @@ impl Model {
             }
             // A 2D model has no pipes, which the load's own check reports.
             Load::PipePressure { .. } => true,
+            // Electromagnetic steps refuse a 2D model on their own.
+            Load::Dipole { .. } | Load::PlaneWave { .. } => true,
             // Scalars.
             Load::SurfaceFlux { .. } | Load::Convection { .. } | Load::Radiation { .. } | Load::HeatSource { .. } | Load::Temperature { .. } => true,
             Load::Centrifugal { point, axis, .. } => {
@@ -1230,14 +1262,5 @@ impl Model {
     fn axis_problem(&self, nodes: &[u32], v: [f64; 3]) -> Option<crate::AxisProblem> {
         let xyz = nodes.iter().map(|n| self.nodes.get(n).map(|n| n.xyz)).collect::<Option<Vec<_>>>()?;
         crate::check_line_axis(&xyz, v).err()
-    }
-}
-
-/// What an electromagnetic boundary condition is, for the check's messages.
-fn em_kind(b: &BoundaryCondition) -> &'static str {
-    match b {
-        BoundaryCondition::WaveguidePort { .. } => "waveguide port",
-        BoundaryCondition::PerfectConductor { .. } => "perfect conductor",
-        _ => "conductor",
     }
 }

@@ -54,3 +54,25 @@ fn every_format_refuses_a_material_with_electromagnetic_properties() {
         assert!(result.is_ok(), "{format}: {result:?}");
     }
 }
+
+/// A driven step's sources are named in the refusal, not only the step.
+#[test]
+fn the_writers_name_a_driven_steps_sources() {
+    let mut m = model(Some(Electromagnetic { permittivity: 1.0, permeability: 1.0 }));
+    m.add_load("D", fieldcraft_model::Load::Dipole { point: [0.1, 0.1, 0.1], moment: [0.0, 0.0, 1e-3] }).unwrap();
+    m.add_load("W", fieldcraft_model::Load::PlaneWave { direction: [0.0, 0.0, 1.0], field: [1.0, 0.0, 0.0] }).unwrap();
+    let mut step = Step::new("Radiate", Procedure::Driven { start_hz: 1e9, stop_hz: 1e9, points: 1, order: 1 });
+    step.loads.insert("D".into());
+    step.loads.insert("W".into());
+    m.add_step(step, None).unwrap();
+    for (format, result) in [("nastran", nastran::write(&m).map(drop)), ("lsdyna", lsdyna::write(&m).map(drop))] {
+        match result {
+            Err(Error::Unsupported { what, .. }) => {
+                for name in ["D", "W"] {
+                    assert!(what.contains(&format!("load `{name}`: an electromagnetic source")), "{format}: {what}");
+                }
+            }
+            other => panic!("{format}: expected unsupported, got {other:?}"),
+        }
+    }
+}

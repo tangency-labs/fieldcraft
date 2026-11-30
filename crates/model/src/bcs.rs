@@ -209,7 +209,7 @@ impl Symmetry {
 }
 
 /// `v` scaled to unit length; `None` for a zero or non-finite vector.
-fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     let scale = v.iter().fold(0.0f64, |m, c| m.max(c.abs()));
     if !(scale > 0.0 && v.iter().all(|c| c.is_finite())) {
         return None;
@@ -285,6 +285,24 @@ pub enum BoundaryCondition {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tangential: Option<f64>,
     },
+    /// An open boundary on the faces of the target set, in driven electromagnetic steps: a wave
+    /// leaving the model there is absorbed by the first-order condition
+    /// n × curl E + j k n × (n × E) = 0 of an outgoing spherical wave, k the wavenumber of the
+    /// medium behind the faces (A. F. Peterson, "Absorbing boundary conditions for the vector wave
+    /// equation", Microwave Opt. Technol. Lett. 1(2):62–64, 1988; J.-M. Jin, *The Finite Element
+    /// Method in Electromagnetics*, 3rd ed., Wiley 2014, ch. 9). It reflects a little of a wave
+    /// that meets it obliquely or from a source close by; a [`BoundaryCondition::MatchedLayer`]
+    /// behind it reflects far less. Other steps ignore it.
+    Absorbing { target: Target },
+    /// A perfectly matched layer on the elements of the target set, in driven electromagnetic
+    /// steps: the layer is a shell of the model's bounding box around the rest of the elements,
+    /// and its material is stretched so that a wave enters it without reflection and decays
+    /// there, by the anisotropic absorber of Z. S. Sacks, D. M. Kingsland, R. Lee and J.-F. Lee
+    /// (IEEE Trans. Antennas Propag. 43(12):1460–1463, 1995) with the conductivity rising as the
+    /// square of the depth. `reflection` is what a wave at normal incidence keeps after crossing
+    /// the layer twice (its far side is a perfect conductor or an [`BoundaryCondition::Absorbing`]
+    /// face): 1e-6 is −120 dB. Other steps ignore it.
+    MatchedLayer { target: Target, reflection: f64 },
 }
 
 fn one() -> f64 {
@@ -577,7 +595,9 @@ impl BoundaryCondition {
             | BoundaryCondition::Conductor { target, .. }
             | BoundaryCondition::WaveguidePort { target, .. }
             | BoundaryCondition::Frictionless { target }
-            | BoundaryCondition::Cylindrical { target, .. } => target,
+            | BoundaryCondition::Cylindrical { target, .. }
+            | BoundaryCondition::Absorbing { target }
+            | BoundaryCondition::MatchedLayer { target, .. } => target,
         }
     }
 
@@ -591,7 +611,9 @@ impl BoundaryCondition {
             | BoundaryCondition::Conductor { .. }
             | BoundaryCondition::WaveguidePort { .. }
             | BoundaryCondition::Frictionless { .. }
-            | BoundaryCondition::Cylindrical { .. } => Dofs::none(),
+            | BoundaryCondition::Cylindrical { .. }
+            | BoundaryCondition::Absorbing { .. }
+            | BoundaryCondition::MatchedLayer { .. } => Dofs::none(),
             BoundaryCondition::Fixed { .. } => Dofs::all(),
             BoundaryCondition::Displacement { values, .. } => {
                 Dofs(values.iter().enumerate().filter(|(_, v)| v.is_some()).fold(0, |m, (i, _)| m | (1 << i)))
@@ -613,7 +635,9 @@ impl BoundaryCondition {
             | BoundaryCondition::Symmetry { .. }
             | BoundaryCondition::PerfectConductor { .. }
             | BoundaryCondition::Conductor { .. }
-            | BoundaryCondition::WaveguidePort { .. } => false,
+            | BoundaryCondition::WaveguidePort { .. }
+            | BoundaryCondition::Absorbing { .. }
+            | BoundaryCondition::MatchedLayer { .. } => false,
         }
     }
 
@@ -645,7 +669,26 @@ impl BoundaryCondition {
 
     /// Whether it holds the electric field (rather than motion or temperature).
     pub fn is_electromagnetic(&self) -> bool {
-        matches!(self, BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. } | BoundaryCondition::WaveguidePort { .. })
+        matches!(
+            self,
+            BoundaryCondition::PerfectConductor { .. }
+                | BoundaryCondition::Conductor { .. }
+                | BoundaryCondition::WaveguidePort { .. }
+                | BoundaryCondition::Absorbing { .. }
+                | BoundaryCondition::MatchedLayer { .. }
+        )
+    }
+
+    /// What an electromagnetic boundary condition is, for messages; `None` for the others.
+    pub fn em_kind(&self) -> Option<&'static str> {
+        Some(match self {
+            BoundaryCondition::PerfectConductor { .. } => "perfect conductor",
+            BoundaryCondition::Conductor { .. } => "conductor",
+            BoundaryCondition::WaveguidePort { .. } => "waveguide port",
+            BoundaryCondition::Absorbing { .. } => "absorbing boundary",
+            BoundaryCondition::MatchedLayer { .. } => "matched layer",
+            _ => return None,
+        })
     }
 
     /// The prescribed value of a constrained degree of freedom (1–6, or [`TEMPERATURE_DOF`]);
@@ -653,7 +696,11 @@ impl BoundaryCondition {
     pub fn value(&self, dof: u8) -> Option<f64> {
         match self {
             BoundaryCondition::Temperature { value, .. } => (dof == TEMPERATURE_DOF).then_some(*value),
-            BoundaryCondition::PerfectConductor { .. } | BoundaryCondition::Conductor { .. } | BoundaryCondition::WaveguidePort { .. } => None,
+            BoundaryCondition::PerfectConductor { .. }
+            | BoundaryCondition::Conductor { .. }
+            | BoundaryCondition::WaveguidePort { .. }
+            | BoundaryCondition::Absorbing { .. }
+            | BoundaryCondition::MatchedLayer { .. } => None,
             // Their directions are not global degrees of freedom.
             BoundaryCondition::Frictionless { .. } | BoundaryCondition::Cylindrical { .. } => None,
             BoundaryCondition::Displacement { values, .. } => values.get(usize::from(dof).checked_sub(1)?).copied().flatten(),
@@ -662,18 +709,19 @@ impl BoundaryCondition {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if let BoundaryCondition::PerfectConductor { target: Target::ReferencePoint(r) }
-        | BoundaryCondition::Conductor { target: Target::ReferencePoint(r), .. } = self
-        {
-            return Err(Error::Invalid(format!("a conductor is a set of faces, not a reference point (`{r}`)")));
+        if let (Some(kind), Target::ReferencePoint(r)) = (self.em_kind(), self.target()) {
+            let of = if matches!(self, BoundaryCondition::MatchedLayer { .. }) { "elements" } else { "faces" };
+            return Err(Error::Invalid(format!("a {kind} is a set of {of}, not a reference point (`{r}`)")));
         }
-        if let BoundaryCondition::WaveguidePort { target, port } = self {
-            if let Target::ReferencePoint(r) = target {
-                return Err(Error::Invalid(format!("a waveguide port is a set of faces, not a reference point (`{r}`)")));
-            }
-            if !(1..=MAX_PORTS).contains(port) {
-                return Err(Error::Invalid(format!("ports are numbered 1 to {MAX_PORTS}, got {port}")));
-            }
+        if let BoundaryCondition::MatchedLayer { reflection, .. } = self
+            && !(*reflection > 0.0 && *reflection < 1.0)
+        {
+            return Err(Error::Invalid(format!("a matched layer's reflection lies between 0 and 1 (1e-6 is −120 dB), got {reflection}")));
+        }
+        if let BoundaryCondition::WaveguidePort { port, .. } = self
+            && !(1..=MAX_PORTS).contains(port)
+        {
+            return Err(Error::Invalid(format!("ports are numbered 1 to {MAX_PORTS}, got {port}")));
         }
         if let BoundaryCondition::Conductor { conductivity, permeability, .. } = self {
             crate::positive("conductivity", *conductivity)?;

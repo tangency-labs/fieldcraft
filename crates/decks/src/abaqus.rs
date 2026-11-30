@@ -1469,7 +1469,9 @@ impl Deck {
                 | BoundaryCondition::Conductor { .. }
                 | BoundaryCondition::WaveguidePort { .. }
                 | BoundaryCondition::Frictionless { .. }
-                | BoundaryCondition::Cylindrical { .. } => {}
+                | BoundaryCondition::Cylindrical { .. }
+                | BoundaryCondition::Absorbing { .. }
+                | BoundaryCondition::MatchedLayer { .. } => {}
                 BoundaryCondition::Displacement { values, .. } => {
                     for (dof, v) in (1u8..).zip(values) {
                         if let Some(v) = v {

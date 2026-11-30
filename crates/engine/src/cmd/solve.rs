@@ -4548,6 +4548,63 @@ pub(crate) mod tests {
         }
     }
 
+    /// Open boundaries and sources through the commands: an absorbing boundary, a matched layer,
+    /// a dipole (its point in the session's millimetres, stored in metres) and a plane wave drive
+    /// a driven step; ports and sources together, a source in a cavity step and hostile values
+    /// are refused.
+    #[test]
+    fn open_boundaries_and_sources_are_defined_through_the_commands() {
+        let mut s = Session::default();
+        cavity_box(&mut s, "tet4", [2, 1, 2]);
+        for (cmd, params) in [
+            ("model.boundary_condition.create", json!({"name": "open", "type": "absorbing", "target": {"set": "walls"}})),
+            ("model.boundary_condition.create", json!({"name": "layer", "type": "matched_layer", "target": {"set": "all"}, "reflection": 1e-6})),
+            ("model.load.create", json!({"name": "feed", "type": "dipole", "point": [500, 250, 375], "moment": [0, 0, 1e-3]})),
+            ("model.load.create", json!({"name": "wave", "type": "plane_wave", "direction": [1, 0, 0], "field": [0, 0, 1]})),
+            (
+                "model.step.create",
+                json!({"name": "Radiate", "procedure": {"type": "driven", "start_hz": 2e8, "stop_hz": 2e8}, "boundary_conditions": ["open"], "loads": ["feed"]}),
+            ),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+        assert_eq!(s.model.load("feed"), Some(&fieldcraft_model::Load::Dipole { point: [0.5, 0.25, 0.375], moment: [0.0, 0.0, 1e-3] }));
+        let check = s.execute("model.check", &json!({})).unwrap().to_string();
+        assert!(!check.contains("needs a waveguide port"), "{check}");
+        // A port beside the sources is refused by the check.
+        s.execute("model.set.create", &json!({"name": "in", "geometry": [{"body": "Box", "face": "z0"}]})).unwrap();
+        s.execute("model.boundary_condition.create", &json!({"name": "p1", "type": "waveguide_port", "target": {"set": "in"}, "port": 1})).unwrap();
+        s.execute("model.step.activate", &json!({"step": "Radiate", "boundary_conditions": ["p1"]})).unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap().to_string();
+        assert!(check.contains("not both"), "{check}");
+        s.execute("model.step.activate", &json!({"step": "Radiate", "boundary_conditions": ["p1"], "active": false})).unwrap();
+        // A cavity step ignores sources and open boundaries, and says so; a static step cannot
+        // take a source.
+        s.execute("model.step.activate", &json!({"step": "Modes", "loads": ["wave"], "boundary_conditions": ["layer"]})).unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap().to_string();
+        assert!(check.contains("loads have no effect on resonant modes") && check.contains("a cavity step ignores it"), "{check}");
+        s.execute("model.step.create", &json!({"name": "Load", "procedure": {"type": "static"}, "loads": ["feed"]})).unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap().to_string();
+        assert!(check.contains("an electromagnetic source, which drives driven steps only"), "{check}");
+        for bad in [
+            json!({"name": "q", "type": "absorbing", "target": {"reference_point": "RP"}}),
+            json!({"name": "q", "type": "matched_layer", "target": {"set": "all"}, "reflection": 0}),
+            json!({"name": "q", "type": "matched_layer", "target": {"set": "all"}, "reflection": 1}),
+            json!({"name": "q", "type": "matched_layer", "target": {"set": "all"}, "reflection": "small"}),
+        ] {
+            assert!(s.execute("model.boundary_condition.create", &bad).is_err(), "{bad}");
+        }
+        for bad in [
+            json!({"name": "q", "type": "dipole", "point": [0, 0, 0], "moment": [0, 0, 0]}),
+            json!({"name": "q", "type": "dipole", "point": [0, 0, "far"], "moment": [0, 0, 1]}),
+            json!({"name": "q", "type": "plane_wave", "direction": [0, 0, 0], "field": [1, 0, 0]}),
+            json!({"name": "q", "type": "plane_wave", "direction": [1, 0, 0], "field": [1, 0, 0]}),
+            json!({"name": "q", "type": "plane_wave", "direction": [1, 0, 0]}),
+        ] {
+            assert!(s.execute("model.load.create", &bad).is_err(), "{bad}");
+        }
+    }
+
     /// A straight guide through the commands: a block of tetrahedra, copper on its sides, a
     /// waveguide port on each end and a driven step `Sweep` at 1.5 times the cutoff.
     fn copper_guide(s: &mut Session) {
