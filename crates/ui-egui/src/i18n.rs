@@ -1,4 +1,4 @@
-//! Interface localization (`en` / `fr` / `he`) and BCP 47 / legacy `iw` tag normalization.
+//! Interface localization (`en` / `fr` / `he` / `ko`) and BCP 47 / legacy `iw` tag normalization.
 //!
 //! `egui 0.37` and `solidcraft-ui-text` handle visual UAX #9 BiDi line formatting inside
 //! `Catalog::shown()`, so `locales/he.json` stores logical Hebrew text.
@@ -11,6 +11,15 @@ pub const ENGLISH: &str = "en";
 pub const FRENCH: &str = "fr";
 /// Hebrew catalog id (`עברית`, right-to-left).
 pub const HEBREW: &str = "he";
+/// Korean catalog id (`한국어`). Desktop only: no embedded face draws Hangul, so it comes from the
+/// installed fonts (`fonts`), which the browser build does not read.
+pub const KOREAN: &str = "ko";
+
+/// The catalogues this build offers, in the order Settings lists them.
+#[cfg(not(target_arch = "wasm32"))]
+const LANGUAGES: &[&str] = &[ENGLISH, FRENCH, HEBREW, KOREAN];
+#[cfg(target_arch = "wasm32")]
+const LANGUAGES: &[&str] = &[ENGLISH, FRENCH, HEBREW];
 
 /// A selectable language entry for Settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,8 +48,8 @@ pub fn normalize_language_tag(tag: &str) -> String {
     out
 }
 
-/// Normalize and validate a saved or requested language preference (`system`, `en`, `fr`, `he`,
-/// `iw`).
+/// Normalize and validate a saved or requested language preference: `system`, or a tag whose
+/// language is one of [`LANGUAGES`] (`iw` is read as `he`).
 pub fn validate_preference(pref: &str) -> Result<String, String> {
     let trimmed = pref.trim();
     if trimmed.eq_ignore_ascii_case(SYSTEM) {
@@ -48,22 +57,21 @@ pub fn validate_preference(pref: &str) -> Result<String, String> {
     }
     let normalized = normalize_language_tag(trimmed);
     let primary = normalized.split('-').next().unwrap_or_default();
-    match primary {
-        "en" => Ok(ENGLISH.into()),
-        "fr" => Ok(FRENCH.into()),
-        "he" => Ok(HEBREW.into()),
-        _ => Err(format!("unknown language {pref:?} (expected system, en, fr, or he)")),
-    }
+    installed(primary).map(Into::into).ok_or_else(|| format!("unknown language {pref:?} (expected system, {})", LANGUAGES.join(", ")))
 }
 
 /// Resolve a stored/requested preference ([`validate_preference`]) to an installed catalog id.
 pub fn resolve_preference(pref: &str) -> &'static str {
     match validate_preference(pref).as_deref() {
         Ok(SYSTEM) => solidcraft_ui_text::system_language(),
-        Ok(FRENCH) => FRENCH,
-        Ok(HEBREW) => HEBREW,
-        _ => ENGLISH,
+        Ok(id) => installed(id).unwrap_or(ENGLISH),
+        Err(_) => ENGLISH,
     }
+}
+
+/// The catalogue id of [`LANGUAGES`] that is `id`.
+fn installed(id: &str) -> Option<&'static str> {
+    LANGUAGES.iter().copied().find(|l| *l == id)
 }
 
 /// Install the catalogs and enter a scoped thread-local locale for `pref`.
@@ -74,7 +82,7 @@ pub fn scope(pref: &str) -> solidcraft_ui_text::LanguageScope {
 
 /// Language options shown in Settings: the system's, then each catalogue's own name.
 pub fn selectable_languages() -> Vec<LanguageChoice> {
-    [ENGLISH, FRENCH, HEBREW].into_iter().fold(
+    LANGUAGES.iter().copied().fold(
         vec![LanguageChoice { pref: SYSTEM, label: solidcraft_ui_text::tr("settings.language_system").to_owned() }],
         |mut choices, id| {
             choices.push(LanguageChoice { pref: id, label: solidcraft_ui_text::Locale::for_language(id).display_name().into_owned() });
@@ -170,6 +178,34 @@ mod tests {
     }
 
     #[test]
+    fn korean_catalog_covers_all_english_and_workspace_keys() {
+        assert_catalog_covers_english(KOREAN, &[]);
+    }
+
+    #[test]
+    fn scoped_korean_translation() {
+        assert_eq!(resolve_preference("ko_KR.UTF-8"), "ko");
+        let _guard = scope("ko");
+        assert_eq!(solidcraft_ui_text::language(), "ko");
+        assert_eq!(solidcraft_ui_text::tr("settings.title"), "설정");
+        assert_eq!(solidcraft_ui_text::tr("workspace.prepare.about"), "형상을 열고 메시를 만듭니다");
+        assert_eq!(solidcraft_ui_text::format("ui.details_show_all", &[("count", "7")]), "7개 모두 표시");
+    }
+
+    /// Korean particles change with the sound before them (은/는, 을/를, 로/으로), which a value put
+    /// in a message does not tell: no Korean message has one right after a placeholder.
+    #[test]
+    fn korean_messages_put_no_particle_after_a_placeholder() {
+        let messages: solidcraft_ui_text::Messages = serde_json::from_str(include_str!("../locales/ko.json")).expect("valid ko.json");
+        for (key, text) in &messages {
+            for after in text.split('}').skip(1) {
+                let word: String = after.chars().take_while(|c| ('가'..='힣').contains(c)).collect();
+                assert!(!["은", "는", "이", "가", "을", "를", "와", "과", "로", "으로"].contains(&word.as_str()), "{key}: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn scoped_hebrew_translation() {
         crate::theme::install_look();
         assert_eq!(resolve_preference("iw-IL"), "he");
@@ -182,10 +218,11 @@ mod tests {
             let formatted = solidcraft_ui_text::format("settings.updates_skipped_version", &[("version", "0.8.1")]);
             assert!(formatted.contains("0.8.1") && formatted.contains("FieldCraft"), "got {formatted:?}");
             let labels: Vec<(&str, String)> = selectable_languages().into_iter().map(|c| (c.pref, c.label)).collect();
-            assert_eq!(labels.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [SYSTEM, ENGLISH, FRENCH, HEBREW]);
+            assert_eq!(labels.iter().map(|(p, _)| *p).collect::<Vec<_>>(), [SYSTEM, ENGLISH, FRENCH, HEBREW, KOREAN]);
             assert_eq!(labels[1].1, "English");
             assert_eq!(labels[2].1, "Français");
             assert_eq!(labels[3].1, "עברית");
+            assert_eq!(labels[4].1, "한국어");
         }
     }
 }
