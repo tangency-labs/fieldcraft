@@ -24,6 +24,32 @@ pub struct SceneTri {
     /// Unit normal; lighting is two-sided.
     pub normal: Vec3,
     pub color: Rgb,
+    /// Unit normals at the corners, for smooth shading (a tessellated curved surface); `None`
+    /// shades the triangle flat with `normal`.
+    pub normals: Option<[Vec3; 3]>,
+}
+
+impl SceneTri {
+    /// A flat-shaded triangle.
+    pub const fn flat(p: [Vec3; 3], normal: Vec3, color: Rgb) -> SceneTri {
+        SceneTri { p, normal, color, normals: None }
+    }
+
+    /// The normal shading uses at a point `q` of the triangle: interpolated between the corner
+    /// normals when it has them (barycentric in the triangle's plane), else its own.
+    pub fn normal_at(&self, q: Vec3) -> Vec3 {
+        let Some(n) = self.normals else { return self.normal };
+        let [a, b, c] = self.p;
+        let total = (b - a).cross(c - a);
+        let area = total.dot(total);
+        if !(area > 0.0) {
+            return self.normal;
+        }
+        let w0 = (c - b).cross(q - b).dot(total) / area;
+        let w1 = (a - c).cross(q - c).dot(total) / area;
+        let w2 = 1.0 - w0 - w1;
+        (n[0] * w0 + n[1] * w1 + n[2] * w2).normalized().unwrap_or(self.normal)
+    }
 }
 
 /// A translucent triangle (a datum plane's fill): drawn after the opaque faces, depth-tested
@@ -288,12 +314,16 @@ pub fn render_layers(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize,
         let corner = |p: Vec3| if overlay { biased(p, 0.5) } else { project(p) };
         let (Some(a), Some(b), Some(cc)) = (corner(t.p[0]), corner(t.p[1]), corner(t.p[2])) else { continue };
         let allowance = if overlay { OVERLAY_DEPTH } else { 0.0 };
-        let col = shade(t.normal, view_dir, t.color.f());
-        raster_tri(a, b, cc, sw, sh, |x, y, z| {
+        let base = t.color.f();
+        let flat = shade(t.normal, view_dir, base);
+        // Smooth faces: the corners lit by their own normals, blended across (Gouraud).
+        let corners = t.normals.map(|n| n.map(|n| shade(n, view_dir, base)));
+        raster_tri_weights(a, b, cc, sw, sh, |x, y, z, w| {
             if let Some(d) = c.depth.get_mut(y * sw + x)
                 && z < *d + allowance
             {
                 *d = d.min(z);
+                let col = corners.map_or(flat, |k| std::array::from_fn(|i| w[0] * k[0][i] + w[1] * k[1][i] + w[2] * k[2][i]));
                 c.put(x, y, col, 1.0);
             }
         });
@@ -376,6 +406,11 @@ pub fn draw_labels(rgba: &[u8], w: usize, h: usize, layers: &[&Scene], cam: &Cam
 /// interpolated. Degenerate and off-grid triangles cover nothing. The renderer and the picking
 /// depth map ([`crate::pick::DepthMap`]) share it, so a box selects what is drawn.
 pub(crate) fn raster_tri(a: [f64; 3], b: [f64; 3], c: [f64; 3], w: usize, h: usize, mut pixel: impl FnMut(usize, usize, f32)) {
+    raster_tri_weights(a, b, c, w, h, |x, y, z, _| pixel(x, y, z));
+}
+
+/// [`raster_tri`], also handing each pixel its barycentric weights of `a`, `b` and `c`.
+pub(crate) fn raster_tri_weights(a: [f64; 3], b: [f64; 3], c: [f64; 3], w: usize, h: usize, mut pixel: impl FnMut(usize, usize, f32, [f64; 3])) {
     let (x0, x1) = (a[0].min(b[0]).min(c[0]).floor().max(0.0), a[0].max(b[0]).max(c[0]).ceil().min(w as f64 - 1.0));
     let (y0, y1) = (a[1].min(b[1]).min(c[1]).floor().max(0.0), a[1].max(b[1]).max(c[1]).ceil().min(h as f64 - 1.0));
     if !(x0 <= x1 && y0 <= y1) {
@@ -394,7 +429,7 @@ pub(crate) fn raster_tri(a: [f64; 3], b: [f64; 3], c: [f64; 3], w: usize, h: usi
             if w0 < -EDGE_ROUND_OFF || w1 < -EDGE_ROUND_OFF || w2 < -EDGE_ROUND_OFF {
                 continue;
             }
-            pixel(x, y, (w0 * a[2] + w1 * b[2] + w2 * c[2]) as f32);
+            pixel(x, y, (w0 * a[2] + w1 * b[2] + w2 * c[2]) as f32, [w0, w1, w2]);
         }
     }
 }
@@ -525,6 +560,7 @@ mod tests {
                 p: [Vec3::new(-10.0, 0.0, -10.0), Vec3::new(10.0, 0.0, -10.0), Vec3::new(0.0, 0.0, 10.0)],
                 normal: Vec3::new(0.0, -1.0, 0.0),
                 color: Rgb(200, 30, 30),
+                normals: None,
             }],
             radius: 20.0,
             ..Default::default()

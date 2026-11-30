@@ -16,6 +16,7 @@ mod font;
 pub mod glyphs;
 pub mod pick;
 mod raster;
+pub mod section;
 mod vec;
 
 pub use camera::{ASPECT_RANGE, Camera, FIT_MARGIN, FULL_VIEW, MIN_SIZE, Mat4, Orientation, StandardView};

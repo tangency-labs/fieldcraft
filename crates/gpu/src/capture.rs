@@ -381,7 +381,7 @@ mod tests {
     fn triangle() -> (Scene, Camera) {
         let p = [Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0)];
         let scene = Scene {
-            tris: vec![SceneTri { p, normal: Vec3::new(0.0, -1.0, 0.0), color: Rgb(220, 30, 30) }],
+            tris: vec![SceneTri::flat(p, Vec3::new(0.0, -1.0, 0.0), Rgb(220, 30, 30))],
             lines: vec![SceneLine { a: p[0], b: p[2], color: Rgb(0, 0, 0), width: 3.0 }],
             background: Some((Rgb(255, 255, 255), Rgb(255, 255, 255))),
             radius: 4.0,

@@ -2577,6 +2577,19 @@ const CAMERA: &[Field] = &[
         .help("The vertical field of view; 0 is orthographic.")
         .hint("the camera's"),
 ];
+pub const VIEW_SECTION: &[Field] = &[
+    choice("plane", "Plane", &[("x", "Normal to X"), ("y", "Normal to Y"), ("z", "Normal to Z")])
+        .help("The plane normal to an axis; the side the axis points to is taken away (flip for the other)."),
+    num("at", "At", D::Length).help("Where the plane crosses the axis.").hint("the middle of the mesh"),
+    flag("flip", "Flip").help("Take away the other side."),
+    xyz("origin", "Origin", D::Length).help("A point on a plane of any direction (with Normal, instead of Plane)."),
+    vector("normal", "Normal", D::None, &["X", "Y", "Z"]).help("The direction of the side taken away."),
+    flag("off", "Off").help("Draw the model whole again."),
+];
+pub const VIEW_STYLE: &[Field] =
+    &[choice("style", "Style", &[("shaded_edges", "Shaded with edges"), ("shaded", "Shaded"), ("wireframe", "Wireframe")])
+        .help("How pictures draw the model.")
+        .req()];
 pub const VIEW_SAVE: &[Field] = &[
     text("name", "Name").help("The view's name; a view of that name is replaced.").req(),
     group("camera", "Camera", CAMERA).help("The camera kept: where it looks from and at.").hint("the camera last aimed"),

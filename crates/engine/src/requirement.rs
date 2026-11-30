@@ -83,10 +83,27 @@ pub enum Requirement {
     Result,
     /// Results on the display.
     ResultsShown,
+    /// A flow result (a fluid step's): what slices, flow on surfaces, streamlines and flow
+    /// measurements draw.
+    FluidResult,
+    /// Modes to show (a frequency, buckling or cavity step's).
+    ModalResult,
+    /// A displacement field to deform the shape by (static, frequency or explicit steps).
+    DisplacementResult,
+    /// Stresses and reactions (static or explicit steps).
+    StressResult,
     /// A saved view.
     SavedView,
     /// A render.
     Render,
+}
+
+use crate::results::Kind;
+
+/// Whether some solved step is of a kind `fits` accepts (the results tools take a `step`, so the
+/// step shown does not decide).
+fn solved_kinds(s: &Session, fits: impl Fn(&Kind<'_>) -> bool) -> bool {
+    s.result_steps().filter_map(|(name, _)| s.latest_result(name)).any(|(r, _)| fits(&r.kind()))
 }
 
 impl Requirement {
@@ -138,6 +155,10 @@ impl Requirement {
             Requirement::ActiveStep => m.idle_steps().next().is_none(),
             Requirement::Result => s.result_steps().next().is_some(),
             Requirement::ResultsShown => s.results_view.is_some(),
+            Requirement::FluidResult => solved_kinds(s, |k| matches!(k, Kind::Fluid(_))),
+            Requirement::ModalResult => solved_kinds(s, |k| matches!(k, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_))),
+            Requirement::DisplacementResult => solved_kinds(s, |k| matches!(k, Kind::Static(_) | Kind::Frequency(_) | Kind::Explicit(_))),
+            Requirement::StressResult => solved_kinds(s, |k| matches!(k, Kind::Static(_) | Kind::Explicit(_))),
             Requirement::SavedView => !s.view.views.is_empty(),
             Requirement::Render => !s.view.renders.is_empty(),
         }
@@ -181,6 +202,10 @@ impl Requirement {
             Requirement::ActiveStep => "every static step with its boundary conditions and loads active",
             Requirement::Result => "a solved step",
             Requirement::ResultsShown => "results on the display",
+            Requirement::FluidResult => "a solved fluid step",
+            Requirement::ModalResult => "a solved frequency, buckling or cavity step",
+            Requirement::DisplacementResult => "a solved static, frequency or explicit step",
+            Requirement::StressResult => "a solved static or explicit step",
             Requirement::SavedView => "a saved view",
             Requirement::Render => "a render",
         }
@@ -221,6 +246,7 @@ impl Requirement {
             Requirement::ActiveStep => "model.step.activate",
             Requirement::Result => "solve.run",
             Requirement::ResultsShown => "results.contour",
+            Requirement::FluidResult | Requirement::ModalResult | Requirement::DisplacementResult | Requirement::StressResult => "solve.run",
             Requirement::SavedView => "view.save",
             Requirement::Render => "results.render.save",
         }

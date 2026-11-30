@@ -77,6 +77,9 @@ pub struct DisplayNode {
 pub struct SurfaceTri {
     pub p: [Vec3; 3],
     pub normal: Vec3,
+    /// The surface's normal at each corner, for smooth shading of a curved face; `None` shades
+    /// it flat with [`SurfaceTri::normal`].
+    pub normals: Option<[Vec3; 3]>,
     /// Which surface (body) it belongs to: the order [`DisplayMesh::add_surface`] got them in.
     pub body: u32,
     /// The face of that surface it lies on (its `tri_face` tag; `u32::MAX` when it has none).
@@ -109,10 +112,19 @@ pub struct DisplayMesh {
     pub surface_tris: Vec<SurfaceTri>,
     /// Geometry edges: where two faces meet, and open boundaries.
     pub surface_edges: Vec<[Vec3; 2]>,
+    /// The surface (body) each of [`DisplayMesh::surface_edges`] belongs to.
+    pub surface_edge_bodies: Vec<u32>,
     /// The B-rep edges of the geometry surfaces that have them, segment by segment.
     pub curves: Vec<SurfaceCurve>,
     /// Geometry surfaces (bodies) added.
     pub bodies: u32,
+    /// By surface: whether the body has elements. A body without them is drawn as geometry beside
+    /// the mesh (the rest of an assembly around the part analysed), and kept in a deformed or
+    /// contoured picture. Empty: every surface counts as meshed once there are element faces.
+    pub meshed: Vec<bool>,
+    /// By surface: the body's own colour (its design's appearance), used when it is drawn beside
+    /// the mesh.
+    pub colors: Vec<Option<[u8; 3]>>,
     pub bounds: Aabb3,
 }
 
@@ -293,6 +305,15 @@ impl DisplayMesh {
     /// faces meet and along open boundaries; degenerate triangles and out-of-range indices are
     /// skipped.
     pub fn add_surface(&mut self, positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &[u32]) {
+        self.add_shaded_surface(positions, &[], triangles, tri_face);
+    }
+
+    /// [`DisplayMesh::add_surface`] with the surface's unit normal at each position (`normals`,
+    /// one per position; any other count, or a normal that is not finite, shades that triangle
+    /// flat), so curved faces are drawn smooth.
+    pub fn add_shaded_surface(&mut self, positions: &[[f64; 3]], normals: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &[u32]) {
+        let normal_at =
+            |i: u32| (normals.len() == positions.len()).then(|| normals.get(i as usize).map(|n| Vec3::from(*n))).flatten().and_then(Vec3::normalized);
         let pos = |i: u32| positions.get(i as usize).map(|p| Vec3::from(*p)).filter(|p| p.is_finite());
         // Tessellations may repeat a point for each triangle or face: copies with identical
         // coordinates are one vertex (the lowest index of the copies).
@@ -322,7 +343,11 @@ impl DisplayMesh {
                 self.bounds.add(p);
             }
             let face = tri_face.get(t).copied().unwrap_or(u32::MAX);
-            self.surface_tris.push(SurfaceTri { p: [a, b, c], normal, body: self.bodies, face });
+            let normals = match (normal_at(i0), normal_at(i1), normal_at(i2)) {
+                (Some(x), Some(y), Some(z)) => Some([x, y, z]),
+                _ => None,
+            };
+            self.surface_tris.push(SurfaceTri { p: [a, b, c], normal, normals, body: self.bodies, face });
             let [v0, v1, v2] = [vertex(i0), vertex(i1), vertex(i2)];
             for (u, v) in [(v0, v1), (v1, v2), (v2, v0)] {
                 sides.push((u.min(v), u.max(v), face));
@@ -335,6 +360,7 @@ impl DisplayMesh {
                 && let (Some(a), Some(b)) = (pos(u), pos(v))
             {
                 self.surface_edges.push([a, b]);
+                self.surface_edge_bodies.push(self.bodies);
             }
         }
         self.bodies = self.bodies.saturating_add(1);
@@ -353,6 +379,17 @@ impl DisplayMesh {
                 }
             }
         }
+    }
+
+    /// Whether surface `body` is drawn beside the mesh: it has no elements and the model has
+    /// element faces.
+    pub fn is_context(&self, body: u32) -> bool {
+        !self.tris.is_empty() && self.meshed.get(body as usize).is_some_and(|m| !m)
+    }
+
+    /// The colour of a body drawn beside the mesh: its own, else `fallback`.
+    pub fn context_color(&self, body: u32, fallback: crate::Rgb) -> crate::Rgb {
+        self.colors.get(body as usize).copied().flatten().map_or(fallback, |[r, g, b]| crate::Rgb(r, g, b))
     }
 
     /// The colour of a geometry triangle: `single` when there is one body, else body `k`'s
@@ -423,6 +460,18 @@ impl DisplayMesh {
         for n in &out.nodes {
             out.bounds.add(n.p);
         }
+        // The bodies drawn beside the mesh stay where they are.
+        out.surface_tris = self.surface_tris.iter().filter(|t| self.is_context(t.body)).copied().collect();
+        for (e, b) in self.surface_edges.iter().zip(&self.surface_edge_bodies).filter(|(_, b)| self.is_context(**b)) {
+            out.surface_edges.push(*e);
+            out.surface_edge_bodies.push(*b);
+        }
+        for t in &out.surface_tris {
+            for p in t.p {
+                out.bounds.add(p);
+            }
+        }
+        (out.bodies, out.meshed, out.colors) = (self.bodies, self.meshed.clone(), self.colors.clone());
         out
     }
 }

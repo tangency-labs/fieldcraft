@@ -69,7 +69,7 @@ pub fn sphere(s: &mut Scene, c: Vec3, r: f64, color: Rgb) {
             let (a, b, d, e) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
             for tri in [[a, b, d], [a, d, e]] {
                 let n = (tri[0] + tri[1] + tri[2]).normalized().unwrap_or(tri[0]);
-                s.fills.push(SceneFill { tri: SceneTri { p: tri.map(|v| c + v * r), normal: n, color }, alpha: 0.18 });
+                s.fills.push(SceneFill { tri: SceneTri::flat(tri.map(|v| c + v * r), n, color), alpha: 0.18 });
             }
         }
     }
@@ -187,7 +187,7 @@ pub fn sizes(
                         _ => face.as_ref().is_some_and(|f| r.selects(f)),
                     });
                     if hit {
-                        s.fills.push(SceneFill { tri: SceneTri { p: tri.p, normal: tri.normal, color }, alpha: 0.3 });
+                        s.fills.push(SceneFill { tri: SceneTri { p: tri.p, normal: tri.normal, color, normals: tri.normals }, alpha: 0.3 });
                         sum = sum + (tri.p[0] + tri.p[1] + tri.p[2]) * (1.0 / 3.0);
                         n += 1;
                     }

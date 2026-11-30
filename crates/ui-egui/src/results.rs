@@ -345,7 +345,8 @@ pub fn plot(session: &Session, base: &DisplayMesh, frame: Option<u64>, prepared:
 /// their faces split into contour bands when a field is shown; a fluid step's part as it is with
 /// the flow drawn through it ([`fieldcraft_engine::flow::draw`]). Over a plot, hiding the mesh
 /// hides the element edges: the result itself never vanishes with them.
-pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens) -> Scene {
+/// With `session`, its section (`view.section`) cuts the plot and its caps carry the field.
+pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, session: Option<&fieldcraft_engine::Session>) -> Scene {
     let (style, show) = if show.mesh { (style, show) } else { (Style::Shaded, crate::scene::Show { mesh: true, ..show }) };
     let mut s = crate::scene::build(&plot.display, style, show, t);
     if let Some(flow) = &plot.flow {
@@ -354,13 +355,26 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens) ->
         fieldcraft_engine::flow::draw(flow, &mut s, &colors);
         return s;
     }
-    let Some(c) = plot.contour.as_ref().filter(|_| style != Style::Wireframe && show.mesh) else { return s };
+    let section = session.and_then(|x| x.section.map(|p| (x, p)));
+    let palette = t.palette();
+    let Some(c) = plot.contour.as_ref().filter(|_| style != Style::Wireframe && show.mesh) else {
+        if let Some((x, plane)) = &section {
+            fieldcraft_engine::view::cut_scene(&mut s, x, &plot.display, show, plane, None, &palette);
+        }
+        return s;
+    };
     let nodes = plot.result.nodes();
     let stops = t.contour_stops();
     let color = |band: Option<u32>| band.map_or(rgb(t.no_result), |k| bands_color(&stops, rgb(t.contour_over), &c.bands, k));
     s.tris.clear();
     for tri in &plot.display.tris {
         banded(tri.p, tri.nodes.map(|l| c.at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
+    }
+    s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
+    if let Some((x, plane)) = &section {
+        let at = |l: u32| c.at(nodes, l);
+        let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color };
+        fieldcraft_engine::view::cut_scene(&mut s, x, &plot.display, show, plane, Some(field), &palette);
     }
     s
 }
@@ -510,7 +524,7 @@ pub(crate) mod tests {
         // The tip moves most (lowest band), the clamped root not at all (highest band).
         assert!(legend.min.1 < -0.2 && legend.max.1.abs() < 1e-12, "{legend:?}");
         let t = Tokens::dark();
-        let scene = scene(&p, Style::Shaded, crate::scene::Show::DEFAULT, &t);
+        let scene = scene(&p, Style::Shaded, crate::scene::Show::DEFAULT, &t, None);
         let stops = t.contour_stops();
         let (low, high) = (band_color(&stops, 0, 4), band_color(&stops, 3, 4));
         // Faces whose corners are all near the root are in the top band; near the tip, the bottom.
@@ -525,7 +539,7 @@ pub(crate) mod tests {
         }
         assert!(scene.tris.len() > base.tris.len());
         // Hiding the mesh hides the element edges, not the contours (#317).
-        let hidden = super::scene(&p, Style::ShadedEdges, crate::scene::Show { mesh: false, ..crate::scene::Show::DEFAULT }, &t);
+        let hidden = super::scene(&p, Style::ShadedEdges, crate::scene::Show { mesh: false, ..crate::scene::Show::DEFAULT }, &t, None);
         assert_eq!(hidden.tris, scene.tris);
         assert!(hidden.lines.iter().all(|l| l.color != rgb(t.mesh_edge)), "no element edges");
     }
@@ -588,7 +602,7 @@ pub(crate) mod tests {
         assert!(at.x > -20.0 && at.x < 60.0, "{at:?}");
         assert_eq!(p.frame().map(|(k, _, n)| (k, n)), Some((2, 3)));
         let t = Tokens::light();
-        let scene = scene(&p, Style::ShadedEdges, crate::scene::Show::DEFAULT, &t);
+        let scene = scene(&p, Style::ShadedEdges, crate::scene::Show::DEFAULT, &t, None);
         assert!(scene.tris.len() > base.surface_tris.len(), "the slice is drawn");
         assert!(!scene.lines.is_empty(), "streamlines and the part's edges are drawn");
         // Pressure on the slice; the first frame. This plate_in_a_tank fixture sets no initial
@@ -649,7 +663,7 @@ pub(crate) mod tests {
         assert!(p.extreme_position(c.min.0).is_some());
         assert!(p.flow.as_ref().unwrap().slice.is_none());
         for t in [Tokens::light(), Tokens::dark()] {
-            let scene = scene(&p, Style::ShadedEdges, crate::scene::Show::DEFAULT, &t);
+            let scene = scene(&p, Style::ShadedEdges, crate::scene::Show::DEFAULT, &t, None);
             assert_eq!(scene.tris.len(), base.surface_tris.len());
             assert!(scene.tris.windows(2).any(|t| t[0].color != t[1].color));
         }

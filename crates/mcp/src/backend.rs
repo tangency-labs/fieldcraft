@@ -317,7 +317,7 @@ impl Backend for Remote {
             self.call("ui.view", json!({"view": v}))?;
         }
         if r.section.is_some() {
-            return Err("screenshot: `section` draws headless only (the app's window has no section view)".into());
+            return Err("screenshot: `section` draws headless only; in the app, `execute view.section` cuts the viewport".into());
         }
         if let Some(a) = &r.camera {
             // Aimed as a headless picture is: at the model's centre of mass unless told otherwise.

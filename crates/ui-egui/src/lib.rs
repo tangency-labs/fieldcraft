@@ -77,7 +77,6 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use fieldcraft_engine::catalogue::{self, Tab, Workspace};
-use fieldcraft_engine::view::display_tolerance;
 use fieldcraft_engine::{EngineError, Session};
 use fieldcraft_model::DisplaySystem;
 use fieldcraft_render::glyphs::{self, Definition, Drawn, Glyphs};
@@ -1274,9 +1273,9 @@ impl ModelApp {
             }
             self.pick.names.clear();
             // Hidden bodies and surfaces are neither drawn nor picked.
-            for (names, mesh) in self.bodies.1.iter().filter(|(n, _)| self.session.shows(fieldcraft_engine::ItemKind::Body, &n.name)) {
+            for (names, mesh, normals) in self.bodies.1.iter().filter(|(n, ..)| self.session.shows(fieldcraft_engine::ItemKind::Body, &n.name)) {
                 d.add_curves(&mesh.edges);
-                d.add_surface(&mesh.positions, &mesh.triangles, &mesh.tri_face);
+                d.add_shaded_surface(&mesh.positions, normals, &mesh.triangles, &mesh.tri_face);
                 self.pick.names.push(names.clone());
             }
             // An imported surface's faces are named by their tags.
@@ -1291,6 +1290,9 @@ impl ModelApp {
                     vertices: Vec::new(),
                 });
             }
+            // The design's bodies without elements are drawn beside the mesh, in their colours.
+            let names: Vec<&str> = self.pick.names.iter().map(|n| n.name.as_str()).collect();
+            (d.meshed, d.colors) = fieldcraft_engine::view::body_context(&self.session, &names);
             let was_empty = self.display.1.bounds.is_empty();
             self.display = (Some(self.revision), d);
             self.glyphs = self.session.glyphs();
@@ -1313,6 +1315,7 @@ impl ModelApp {
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
         let marks = fieldcraft_engine::view::geometry_marks(&self.session).map(|m| m as *const _ as usize);
         (self.revision, self.ui.style, self.ui.show(), self.ui.dark, plot, self.selected_datum(), marks).hash(&mut h);
+        self.session.section.map(|p| [p.origin.x, p.origin.y, p.origin.z, p.normal.x, p.normal.y, p.normal.z].map(f64::to_bits)).hash(&mut h);
         format!("{:?}", self.datum_preview()).hash(&mut h);
         h.finish()
     }
@@ -1363,8 +1366,14 @@ impl ModelApp {
             let t = theme::Tokens::get(self.ui.dark);
             let (style, show) = (self.ui.style, self.ui.show());
             let mut s = match &self.plot.1 {
-                Some(p) => results::scene(p, style, show, &t),
-                None => scene::build(&self.display.1, style, show, &t),
+                Some(p) => results::scene(p, style, show, &t, Some(&self.session)),
+                None => {
+                    let mut s = scene::build(&self.display.1, style, show, &t);
+                    if let Some(plane) = &self.session.section {
+                        fieldcraft_engine::view::cut_scene(&mut s, &self.session, &self.display.1, show, plane, None, &t.palette());
+                    }
+                    s
+                }
             };
             // The elements Mark Bad Elements marked, in the error colour over the element faces.
             if self.plot.1.is_none() && show.mesh && style != scene::Style::Wireframe {
@@ -2811,7 +2820,9 @@ impl ModelApp {
 }
 
 /// A design's bodies tessellated for drawing and picking, each with its names.
-type BodyMeshes = Vec<(selection::BodyNames, fieldcraft_geometry::SurfaceMesh)>;
+/// Each drawn body: its names, its display tessellation (in metres) and the surface's unit
+/// normal at each of its positions (empty: drawn flat).
+type BodyMeshes = Vec<(selection::BodyNames, fieldcraft_geometry::SurfaceMesh, Vec<[f64; 3]>)>;
 
 /// Whether `a` and `b` are the same open design (or both none).
 fn same_design(a: &Option<Arc<fieldcraft_geometry::Design>>, b: &Option<Arc<fieldcraft_geometry::Design>>) -> bool {
@@ -2831,8 +2842,8 @@ fn tessellate(design: &fieldcraft_geometry::Design) -> (BodyMeshes, Vec<String>)
         .bodies
         .iter()
         .filter_map(|body| {
-            let tolerance = body.measure().map(|m| display_tolerance(&Aabb3 { min: m.bbox_min.into(), max: m.bbox_max.into() }));
-            let mut mesh = tolerance.and_then(|t| body.tessellate(t)).map_err(|e| failed.push(format!("{}: {e}", body.name))).ok()?;
+            // SolidCraft's display tessellation: each face in its own (u, v), with surface normals.
+            let (mut mesh, normals) = body.display_mesh().map_err(|e| failed.push(format!("{}: {e}", body.name))).ok()?;
             // The geometry is in millimetres, the scene in metres.
             let m = fieldcraft_engine::units::geometry_point;
             let names = selection::BodyNames {
@@ -2843,7 +2854,7 @@ fn tessellate(design: &fieldcraft_geometry::Design) -> (BodyMeshes, Vec<String>)
                 vertices: body.vertex_names(&mesh).into_iter().map(|v| (v.name, m(v.point).into())).collect(),
             };
             mesh.positions.iter_mut().chain(mesh.edges.iter_mut().flatten()).for_each(|p| *p = m(*p));
-            Some((names, mesh))
+            Some((names, mesh, normals))
         })
         .collect();
     (meshes, failed)
@@ -4184,7 +4195,7 @@ mod tests {
             assert!((half - full * 0.5).abs() < full.abs().max(1.0) * 1e-12);
         }
         let colors = |p: &results::Plot| {
-            results::scene(p, Style::Shaded, crate::scene::Show::DEFAULT, &theme::Tokens::dark())
+            results::scene(p, Style::Shaded, crate::scene::Show::DEFAULT, &theme::Tokens::dark(), None)
                 .tris
                 .into_iter()
                 .map(|t| t.color)
@@ -4425,7 +4436,7 @@ mod tests {
         assert!((timeline.bottom() - (900.0 - solidcraft_ui_kit::SHELL_GAP)).abs() < 1.0 && view.contains_rect(timeline), "{timeline:?}");
         assert!((view.right() - 1400.0).abs() < 1.0, "no context: the viewport reaches the right edge");
         assert!(!app.layout.contains_key("context"));
-        for chrome in ["nav_bar", "axis_view", "workspace_switcher", "document_tab", "app_bar:solve"] {
+        for chrome in ["nav_bar", "axis_view", "workspace_switcher", "document_tab", "app_bar:report"] {
             let r = region(&app, chrome);
             assert!(r.is_positive(), "{chrome}");
         }
@@ -4569,15 +4580,6 @@ mod tests {
         assert!(plot.current(&app.session));
         assert_eq!(plot.values.len(), 101);
         assert!(plot.values.iter().all(Option::is_some));
-    }
-
-    #[test]
-    fn display_tolerance_follows_the_size() {
-        let b = |max: [f64; 3]| Aabb3 { min: Vec3::ZERO, max: max.into() };
-        assert_eq!(display_tolerance(&b([100.0, 0.0, 0.0])), 0.1);
-        assert_eq!(display_tolerance(&b([0.0; 3])), 1e-3);
-        assert_eq!(display_tolerance(&b([1e9, 0.0, 0.0])), 1.0);
-        assert_eq!(display_tolerance(&Aabb3::EMPTY), 1e-3);
     }
 
     #[test]

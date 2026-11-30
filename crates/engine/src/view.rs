@@ -13,9 +13,9 @@
 //! once the camera is known.
 
 use fieldcraft_model::ElementKind;
-use fieldcraft_model::units::{Quantity, Typed};
-use fieldcraft_render::contour::{banded, bands_color};
+use fieldcraft_render::contour::{Bands, banded, bands_color};
 use fieldcraft_render::glyphs::{self, GlyphColors, GlyphShow, GlyphView, Glyphs};
+use fieldcraft_render::section::{Plane, clip_scene, mesh_caps, surface_caps};
 use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, Vec3};
 use serde_json::Value;
 
@@ -160,12 +160,16 @@ impl Show {
 
 /// Mesh edge width, geometry edge width, line element width and node size, in points.
 const EDGE_WIDTH: f64 = 1.0;
+/// The outline width of the bodies drawn beside the mesh, in points.
+const CONTEXT_EDGE_WIDTH: f64 = 1.0;
 const GEOMETRY_EDGE_WIDTH: f64 = 1.5;
 const LINE_ELEMENT_WIDTH: f64 = 3.0;
 const NODE_SIZE: f64 = 5.0;
 
 /// Coordinates beyond this magnitude in a camera command are refused.
 const MAX_TARGET: f64 = 1e12; // unit-factors: a cap on hostile input
+/// Section plane coordinates beyond this magnitude are refused.
+pub const MAX_SECTION: f64 = 1e12; // unit-factors: a cap on hostile input
 /// A closed surface's volume is well away from 0 when above this fraction of its area times
 /// its size.
 const ENCLOSES: f64 = 1e-6; // unit-factors: relative to the area times the size
@@ -185,14 +189,10 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     let mesh_faces = show.mesh && !display.tris.is_empty();
     if style != Style::Wireframe {
         if show.mesh {
-            s.tris = display.tris.iter().map(|d| SceneTri { p: d.p, normal: d.normal, color: p.element(d.kind) }).collect();
+            s.tris = display.tris.iter().map(|d| SceneTri::flat(d.p, d.normal, p.element(d.kind))).collect();
         }
-        if !mesh_faces && show.geometry {
-            s.tris.extend(display.surface_tris.iter().map(|d| SceneTri {
-                p: d.p,
-                normal: d.normal,
-                color: display.body_color(d, p.geometry, &p.bodies),
-            }));
+        if show.geometry {
+            s.tris.extend(surface_scene_tris(display, mesh_faces, p));
         }
     }
     if style != Style::Shaded && show.mesh {
@@ -208,6 +208,15 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
         let color = p.geometry_edge;
         if mesh_faces {
             s.lines.extend(display.edges.iter().filter(|e| e.feature).map(|e| SceneLine { a: e.p[0], b: e.p[1], color, width: GEOMETRY_EDGE_WIDTH }));
+            // The outlines of the bodies drawn beside the mesh.
+            s.lines.extend(
+                display
+                    .surface_edges
+                    .iter()
+                    .zip(&display.surface_edge_bodies)
+                    .filter(|(_, b)| display.is_context(**b))
+                    .map(|([a, b], _)| SceneLine { a: *a, b: *b, color, width: CONTEXT_EDGE_WIDTH }),
+            );
         } else {
             s.lines.extend(display.surface_edges.iter().map(|[a, b]| SceneLine { a: *a, b: *b, color, width: GEOMETRY_EDGE_WIDTH }));
         }
@@ -221,19 +230,96 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     s
 }
 
-/// The chordal tolerance bodies are drawn with, in the geometry's millimetres (`b` too): a
-/// thousandth of their size, within 1 µm–1 mm.
-pub fn display_tolerance(b: &Aabb3) -> f64 {
-    const RELATIVE: f64 = 1e-3; // unit-factors: relative to the body's size
-    static RANGE: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
-    let (lo, hi) = *RANGE.get_or_init(|| {
-        let mm = |t: Typed| t.express(Quantity::Length, crate::units::geometry()).unwrap_or(f64::NAN);
-        (mm(Typed::new(1.0, "µm")), mm(Typed::new(1.0, "mm")))
-    });
-    let d = b.diagonal();
-    // `max` and `min`, not `clamp`: no panic whatever the bounds.
-    if d.is_finite() { (d * RELATIVE).max(lo).min(hi) } else { 0.1 }
+/// Whether surface `body` of `display` draws as faces: every body while no element faces are
+/// drawn (`mesh_faces` false), then only the bodies without elements ([`DisplayMesh::is_context`]).
+fn draws_faces(display: &DisplayMesh, body: u32, mesh_faces: bool) -> bool {
+    !mesh_faces || display.is_context(body)
 }
+
+/// The colour surface `body` draws in: beside the mesh its design's colour, else the palette's
+/// geometry colour (or its colour among several bodies).
+fn surface_color(display: &DisplayMesh, body: u32, mesh_faces: bool, p: &Palette) -> Rgb {
+    if mesh_faces {
+        return display.context_color(body, p.geometry);
+    }
+    if display.bodies <= 1 { p.geometry } else { p.bodies.get(body as usize % p.bodies.len()).copied().unwrap_or(p.geometry) }
+}
+
+/// The geometry faces drawn ([`draws_faces`]) as scene triangles.
+fn surface_scene_tris<'a>(display: &'a DisplayMesh, mesh_faces: bool, p: &'a Palette) -> impl Iterator<Item = SceneTri> + 'a {
+    display.surface_tris.iter().filter(move |d| draws_faces(display, d.body, mesh_faces)).map(move |d| SceneTri {
+        p: d.p,
+        normal: d.normal,
+        color: surface_color(display, d.body, mesh_faces, p),
+        normals: d.normals,
+    })
+}
+
+/// The bodies drawn beside a contoured mesh, as [`build`] draws them: a contour plot replaces the
+/// scene's triangles with its bands, then adds these back.
+pub fn context_tris<'a>(display: &'a DisplayMesh, p: &'a Palette) -> impl Iterator<Item = SceneTri> + 'a {
+    display.surface_tris.iter().filter(|d| display.is_context(d.body)).map(|d| SceneTri {
+        p: d.p,
+        normal: d.normal,
+        color: display.context_color(d.body, p.geometry),
+        normals: d.normals,
+    })
+}
+
+/// For each body of the open design named in `bodies` (in the order of their surfaces): whether
+/// the model has elements on it, and its colour in the design. Set on a [`DisplayMesh`]
+/// (`meshed`, `colors`), it draws the bodies without elements beside the mesh in their own colours.
+pub fn body_context(s: &Session, bodies: &[&str]) -> (Vec<bool>, Vec<Option<[u8; 3]>>) {
+    let has_elements = |name: &str| !s.model.body_elements(name).is_empty();
+    let color = |name: &str| s.design.as_ref().and_then(|d| d.body(name)).and_then(|b| b.color);
+    (bodies.iter().map(|b| has_elements(b)).collect(), bodies.iter().map(|b| color(b)).collect())
+}
+
+/// A field drawn on a section's mesh caps: the nodal values, the legend's bands and their colours.
+pub struct CapField<'a> {
+    pub at: &'a dyn Fn(u32) -> f64,
+    pub bands: &'a Bands,
+    pub color: &'a dyn Fn(Option<u32>) -> Rgb,
+}
+
+/// Cut `scene` (built from `drawn` by [`build`], with `show`) by `plane` and close the cut: the
+/// mesh's solid elements are sliced on the plane (coloured by kind, or banded by `field`), and
+/// the bodies drawn as faces get caps in their own colour. Hidden elements are not sliced.
+pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show, plane: &Plane, field: Option<CapField<'_>>, p: &Palette) {
+    clip_scene(scene, plane);
+    let mesh_faces = show.mesh && !drawn.tris.is_empty();
+    if show.mesh {
+        let pos = |label: u32| drawn.node_position(label);
+        let caps = mesh_caps(&s.model, &pos, &s.hidden_elements(), plane);
+        match &field {
+            Some(f) => {
+                for c in &caps {
+                    banded(c.positions(), c.values(&|l| (f.at)(l)), plane.normal, f.bands, &|b| (f.color)(b), &mut scene.tris);
+                }
+            }
+            None => scene.tris.extend(caps.iter().map(|c| SceneTri::flat(c.positions(), plane.normal, p.element(c.kind)))),
+        }
+    }
+    if show.geometry {
+        for body in 0..drawn.bodies {
+            if !draws_faces(drawn, body, mesh_faces) {
+                continue;
+            }
+            let color = surface_color(drawn, body, mesh_faces, p);
+            let tris = drawn.surface_tris.iter().filter(|t| t.body == body).map(|t| t.p);
+            scene.tris.extend(surface_caps(tris, plane).into_iter().map(|t| SceneTri::flat(t, plane.normal, shade_cap(color))));
+        }
+    }
+}
+
+/// A cap's colour: its body's, a little darker, so the cut face reads apart from the faces it meets.
+fn shade_cap(c: Rgb) -> Rgb {
+    let d = |v: u8| ((f64::from(v) * CAP_SHADE).round()).clamp(0.0, 255.0) as u8;
+    Rgb(d(c.0), d(c.1), d(c.2))
+}
+
+/// A cap's colour as a share of its body's.
+const CAP_SHADE: f64 = 0.82;
 
 /// The findings of a `geometry.check`, to draw over the design it checked.
 #[derive(Clone, Debug, Default)]
@@ -336,9 +422,9 @@ pub struct Shown {
     pub sampled: Vec<String>,
 }
 
-/// A section through the mesh: the elements whose centroid lies on the camera's side of a plane
-/// normal to an axis are not drawn, so the element faces inside show (an element cut: whole elements, not
-/// sliced ones). Geometry surfaces are not drawn over a sectioned mesh.
+/// A section along an axis, as pictures take it (`section: "y=2.5"`): the plane normal to X, Y or
+/// Z through `at` (display units; `None`: the middle of the mesh, or of the model drawn), with the
+/// half nearer the camera taken away ([`section_plane`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Section {
     /// 0, 1, 2: the plane is normal to X, Y, Z.
@@ -357,61 +443,44 @@ impl Section {
         let axis = ["x", "y", "z"].iter().position(|n| n.eq_ignore_ascii_case(axis.trim()))?;
         Some(Section { axis, at })
     }
+}
 
-    /// The elements on the side of the plane `toward` points to (the direction toward the eye).
-    fn beyond(&self, m: &fieldcraft_model::Model, toward: Vec3) -> std::collections::BTreeSet<u32> {
-        let sign = match [toward.x, toward.y, toward.z].get(self.axis) {
-            Some(v) if *v < 0.0 => -1.0,
-            _ => 1.0,
-        };
-        let coord = |label: &u32| m.node(*label).and_then(|n| n.xyz.get(self.axis).copied());
-        let centroid = |nodes: &[u32]| {
-            let v: Vec<f64> = nodes.iter().filter_map(coord).collect();
-            (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
-        };
-        let at = self.at.unwrap_or_else(|| {
-            let (lo, hi) = m
-                .nodes()
-                .values()
-                .filter_map(|n| n.xyz.get(self.axis).copied())
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
-            if lo <= hi { (lo + hi) * 0.5 } else { 0.0 }
-        });
-        m.elements().iter().filter(|(_, e)| centroid(&e.nodes).is_some_and(|c| (c - at) * sign > 0.0)).map(|(l, _)| *l).collect()
+/// The plane a picture is cut by: `section` when given (in the display units, its near half to
+/// the camera, which looks along `-toward`), else the session's own section (`view.section`).
+/// The middle of an axis section is the mesh's, or the model drawn's without one (`bounds`).
+pub fn section_plane(s: &Session, section: Option<Section>, bounds: &Aabb3, toward: Vec3) -> Option<Plane> {
+    let Some(c) = section else { return s.section };
+    let unit = [Vec3::X, Vec3::Y, Vec3::Z].get(c.axis).copied()?;
+    let sign = if unit.dot(toward) < 0.0 { -1.0 } else { 1.0 };
+    let mut middle = Aabb3::EMPTY;
+    for n in s.model.nodes().values() {
+        middle.add(Vec3::from(n.xyz));
     }
+    if middle.is_empty() {
+        middle = *bounds;
+    }
+    let along = c.at.map(|x| length_si(s, x)).unwrap_or_else(|| middle.center().dot(unit));
+    let origin = middle.center() + unit * (along - middle.center().dot(unit));
+    Plane::new(if origin.is_finite() { origin } else { unit * along }, unit * sign)
 }
 
 /// The model's display data with the open design's bodies and the imported surfaces.
 pub fn display(s: &Session) -> (DisplayMesh, Vec<String>) {
-    display_cut(s, None, Vec3::Z)
-}
-
-/// [`display`] with a section through the mesh, cut away on the side `toward` points to.
-pub fn display_cut(s: &Session, section: Option<Section>, toward: Vec3) -> (DisplayMesh, Vec<String>) {
-    let (d, failed, _) = display_parts(s, section, toward);
+    let (d, failed, _) = display_parts(s);
     (d, failed)
 }
 
-/// [`display_cut`], and the names of the bodies drawn in the order of their surfaces
+/// [`display`], and the names of the bodies drawn in the order of their surfaces
 /// ([`fieldcraft_render::SurfaceTri::body`]).
-fn display_parts(s: &Session, section: Option<Section>, toward: Vec3) -> (DisplayMesh, Vec<String>, Vec<String>) {
+fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>) {
     let mut bodies = Vec::new();
-    let mut hidden = s.hidden_elements();
-    // The section's position is given in the display units; the mesh is in metres.
-    let section = section.map(|c| Section { at: c.at.map(|x| length_si(s, x)), ..c });
-    let cut = section.filter(|_| !s.model.elements().is_empty());
-    if let Some(c) = cut {
-        hidden.extend(c.beyond(&s.model, toward));
-    }
+    let hidden = s.hidden_elements();
     let mut d = DisplayMesh::from_model_hiding(&s.model, &hidden);
     let mut failed = Vec::new();
-    if cut.is_some() {
-        return (d, failed, bodies);
-    }
     for body in s.design.iter().flat_map(|d| &d.bodies).filter(|b| s.shows(fieldcraft_io::ItemKind::Body, &b.name)) {
-        let mesh = body.measure().and_then(|m| body.tessellate(display_tolerance(&Aabb3 { min: m.bbox_min.into(), max: m.bbox_max.into() })));
-        match mesh {
-            Ok(mut m) => {
+        // SolidCraft's display tessellation, each face in its own (u, v), with surface normals.
+        match body.display_mesh() {
+            Ok((mut m, normals)) => {
                 // A merged face's B-rep faces were tessellated apart: their copies of the points
                 // they share differ by up to the weld distance, and would draw as edges.
                 if !body.merged_faces().is_empty() {
@@ -419,7 +488,7 @@ fn display_parts(s: &Session, section: Option<Section>, toward: Vec3) -> (Displa
                 }
                 // The geometry is in millimetres, the model in metres.
                 let positions: Vec<[f64; 3]> = m.positions.iter().map(|p| crate::units::geometry_point(*p)).collect();
-                d.add_surface(&positions, &m.triangles, &m.tri_face);
+                d.add_shaded_surface(&positions, &normals, &m.triangles, &m.tri_face);
                 bodies.push(body.name.clone());
             }
             Err(e) => failed.push(format!("{}: {e}", body.name)),
@@ -429,6 +498,8 @@ fn display_parts(s: &Session, section: Option<Section>, toward: Vec3) -> (Displa
         let positions: Vec<[f64; 3]> = surface.mesh.positions.iter().map(|p| crate::units::geometry_point(*p)).collect();
         d.add_surface(&positions, &surface.mesh.triangles, &surface.mesh.tri_face);
     }
+    let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
+    (d.meshed, d.colors) = body_context(s, &names);
     (d, failed, bodies)
 }
 
@@ -457,9 +528,9 @@ fn weld_points(positions: &mut [[f64; 3]], distance: f64) {
     }
 }
 
-/// The model drawn as the viewport draws it by default (shaded with element edges).
-fn model_scene(d: &DisplayMesh, p: &Palette) -> Scene {
-    build(d, Style::ShadedEdges, Show::DEFAULT, p)
+/// The model drawn in the session's style (`view.style`; shaded with element edges by default).
+fn model_scene(s: &Session, d: &DisplayMesh, p: &Palette) -> Scene {
+    build(d, s.style, Show::DEFAULT, p)
 }
 
 /// The elements `mesh.quality.mark` marked (its set), drawn in the marker colour.
@@ -508,13 +579,14 @@ impl Picture {
 }
 
 fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> Picture {
-    let (base, failed, bodies) = display_parts(s, section, toward);
+    let (base, failed, bodies) = display_parts(s);
+    let plane = section_plane(s, section, &base.bounds, toward);
     let mut shown = Shown { failed, ..Shown::default() };
     let plot = s.results_view.as_ref().and_then(|v| s.latest_result(&v.step).map(|(r, _)| (v, r)));
     // Over a results plot, the symbols of what its step used.
     let glyphs = plot.map_or_else(|| s.glyphs(), |(v, _)| s.step_glyphs(&v.step));
     let Some((view, result)) = plot else {
-        let mut scene = model_scene(&base, p);
+        let mut scene = model_scene(s, &base, p);
         mark(&mut scene, &base, &marked(s), p.marked);
         // `bodies` names the drawn surfaces in order.
         let drawn: Vec<&str> = bodies.iter().map(String::as_str).collect();
@@ -525,6 +597,9 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             draw_geometry_marks(&mut scene, &base, &drawn, marks, base.tris.is_empty(), p.marked);
         }
         let bounds = base.bounds;
+        if let Some(plane) = &plane {
+            cut_scene(&mut scene, s, &base, Show::DEFAULT, plane, None, p);
+        }
         let shows = |n: &str| s.shows(fieldcraft_io::ItemKind::Datum, n);
         let datums = fieldcraft_render::glyphs::datums(&s.model, &base.bounds, &shows, None, &p.glyphs, &mut scene);
         return Picture { scene, drawn: base, bounds, shown, glyphs, colors: p.glyphs, datums, bodies };
@@ -533,7 +608,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let colors = p.glyphs.over_results(p.background.1);
     if matches!(result.kind(), Kind::Fluid(_)) {
         // The part as it is, with the flow drawn through and around it.
-        let mut scene = model_scene(&base, p);
+        let mut scene = model_scene(s, &base, p);
         let mut bounds = base.bounds;
         let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
         if let Ok(fp) = crate::flow::plot_with_surfaces(view, result, &s.traced, s, &base, &names) {
@@ -556,7 +631,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let i = nodes.binary_search(&label).ok()?;
         u.get(i).map(|d| Vec3::from(*d) * factor)
     });
-    let mut scene = model_scene(&drawn, p);
+    let mut scene = model_scene(s, &drawn, p);
     let contour = view.contour.and_then(|field| {
         let values = field_values(&s.model, result, field, pick).ok()?;
         let (min, max) = range(nodes, &values)?;
@@ -571,6 +646,12 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         for tri in &drawn.tris {
             banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
         }
+        scene.tris.extend(context_tris(&drawn, p));
+        if let Some(plane) = &plane {
+            cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, Some(CapField { at: &at, bands: &bands, color: &color }), p);
+        }
+    } else if let Some(plane) = &plane {
+        cut_scene(&mut scene, s, &drawn, Show::DEFAULT, plane, None, p);
     }
     let mut bounds = base.bounds;
     bounds.union(drawn.bounds);
@@ -1234,7 +1315,7 @@ mod tests {
         let p = Palette::LIGHT;
         let (base, ..) = display(&s);
         assert!(!base.surface_tris.is_empty());
-        let part: Vec<Rgb> = model_scene(&base, &p).tris.iter().map(|t| t.color).collect();
+        let part: Vec<Rgb> = model_scene(&s, &base, &p).tris.iter().map(|t| t.color).collect();
         let (scene, bounds, shown) = super::scene(&s, &p);
         let (field, min, max) = shown.contour.clone().unwrap();
         assert!(field == "velocity" && max.1 > min.1, "{shown:?}");
@@ -1304,5 +1385,135 @@ mod tests {
         let iso = render_png(&s, &Orientation::of(StandardView::Iso), 64, 48, &Palette::LIGHT).unwrap().0;
         let side = render_png(&s, &orientation(&json!({"yaw": -80, "pitch": 10, "distance": 2000})).unwrap(), 64, 48, &Palette::LIGHT).unwrap().0;
         assert_ne!(iso, side);
+    }
+
+    fn area(t: &SceneTri) -> f64 {
+        (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len() / 2.0
+    }
+
+    /// The triangles of `scene` lying on `plane` (within a millionth of `size`).
+    fn on_plane<'a>(scene: &'a Scene, plane: &'a Plane, size: f64) -> impl Iterator<Item = &'a SceneTri> + 'a {
+        scene.tris.iter().filter(move |t| t.p.iter().all(|p| plane.distance(*p).abs() <= 1e-6 * size))
+    }
+
+    /// A section takes away the side its normal points to and closes the cut with the element's
+    /// cross-section, in the element's colour.
+    #[test]
+    fn a_section_cuts_the_mesh_and_caps_it() {
+        let mut s = boxes(&[([0.0, 0.0, 0.0], [2.0, 1.0, 1.0])]);
+        let whole: f64 = super::scene(&s, &Palette::LIGHT).0.tris.iter().map(area).sum();
+        s.execute("view.section", &json!({"plane": "x", "at": 0.5})).unwrap();
+        let plane = s.section.unwrap();
+        let (scene, bounds, _) = super::scene(&s, &Palette::LIGHT);
+        let size = bounds.diagonal();
+        assert!(scene.tris.iter().flat_map(|t| t.p).all(|p| plane.distance(p) <= 1e-9 * size));
+        // The skin of a 2 × 1 × 1 box is 10; the cap 1 of it, and the part kept 1/4 of the rest
+        // but for its end face: 1 (end) + 4 · 0.5 (sides) + 1 (cap).
+        let cap: f64 = on_plane(&scene, &plane, size).map(area).sum();
+        assert!((cap / whole - 0.1).abs() < 1e-9, "{cap} of {whole}");
+        let kept: f64 = scene.tris.iter().map(area).sum();
+        assert!((kept / whole - 0.4).abs() < 1e-9, "{kept} of {whole}");
+        assert!(on_plane(&scene, &plane, size).all(|t| t.color == Palette::LIGHT.hex));
+        // Off, the model is whole again.
+        s.execute("view.section", &json!({"off": true})).unwrap();
+        let again: f64 = super::scene(&s, &Palette::LIGHT).0.tris.iter().map(area).sum();
+        assert!((again - whole).abs() <= 1e-12 * whole);
+    }
+
+    /// Over a contour plot the cap carries the field in the legend's colours, not the elements'.
+    #[test]
+    fn a_section_of_a_contour_plot_carries_the_field_onto_the_plane() {
+        let mut s = Session::default();
+        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.execute("solve.static", &json!({})).unwrap();
+        s.execute("view.section", &json!({"plane": "y"})).unwrap();
+        let plane = s.section.unwrap();
+        let (scene, bounds, shown) = super::scene(&s, &Palette::LIGHT);
+        assert!(shown.contour.is_some());
+        let caps: Vec<&SceneTri> = on_plane(&scene, &plane, bounds.diagonal()).collect();
+        assert!(!caps.is_empty());
+        let p = Palette::LIGHT;
+        let element = [p.hex, p.tet, p.wedge, p.pyramid];
+        assert!(caps.iter().all(|t| !element.contains(&t.color)), "a cap in an element colour");
+        // The field varies over the cut: more than one band.
+        let colors: std::collections::BTreeSet<(u8, u8, u8)> = caps.iter().map(|t| (t.color.0, t.color.1, t.color.2)).collect();
+        assert!(colors.len() > 1, "{colors:?}");
+    }
+
+    /// A body of the design with no elements draws beside the mesh in its own colour, with its
+    /// outline, over results too, and a section caps it in its colour; a meshed body draws as its
+    /// mesh only.
+    #[test]
+    fn unmeshed_bodies_draw_beside_the_mesh_in_their_colours() {
+        // The mesh is in the model's millimetres: a metre cube.
+        let s = boxes(&[([0.0, 0.0, 0.0], [1000.0, 1000.0, 1000.0])]);
+        let mut d = DisplayMesh::from_model(&s.model);
+        // Body 0 stands for the meshed part, body 1 for a closed box beside it.
+        d.add_surface(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[[0, 1, 2]], &[0]);
+        let corners: Vec<[f64; 3]> = (0..8).map(|i| [3.0 + f64::from(i & 1), f64::from((i >> 1) & 1), f64::from((i >> 2) & 1)]).collect();
+        let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let tris: Vec<[u32; 3]> = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
+        // One face per quad, so the outline is drawn where faces meet.
+        let faces: Vec<u32> = (0..tris.len() as u32).map(|t| t / 2).collect();
+        d.add_surface(&corners, &tris, &faces);
+        d.meshed = vec![true, false];
+        d.colors = vec![Some([1, 2, 3]), Some([200, 100, 50])];
+        let own = Rgb(200, 100, 50);
+        let scene = build(&d, Style::ShadedEdges, Show::DEFAULT, &Palette::LIGHT);
+        assert_eq!(scene.tris.iter().filter(|t| t.color == own).count(), 12);
+        assert!(!scene.tris.iter().any(|t| t.color == Rgb(1, 2, 3)));
+        assert!(scene.lines.iter().any(|l| l.a.x >= 3.0 && l.width == CONTEXT_EDGE_WIDTH));
+        // A deformed or contoured plot keeps it, where it is.
+        let moved = d.displaced(|_| Some(Vec3::new(0.0, 0.0, 1.0)));
+        assert_eq!(moved.surface_tris.len(), 12);
+        assert_eq!(context_tris(&moved, &Palette::LIGHT).filter(|t| t.color == own).count(), 12);
+        // Cut through both: the box is capped in a darker shade of its colour.
+        let plane = Plane::new(Vec3::new(0.0, 0.5, 0.0), Vec3::Y).unwrap();
+        let mut cut = scene.clone();
+        cut_scene(&mut cut, &s, &d, Show::DEFAULT, &plane, None, &Palette::LIGHT);
+        let capped: f64 = on_plane(&cut, &plane, 5.0).filter(|t| t.color == shade_cap(own)).map(area).sum();
+        assert!((capped - 1.0).abs() < 1e-12, "{capped}");
+        let mesh_cap: f64 = on_plane(&cut, &plane, 5.0).filter(|t| t.color == Palette::LIGHT.hex).map(area).sum();
+        assert!((mesh_cap - 1.0).abs() < 1e-12, "{mesh_cap}");
+    }
+
+    #[test]
+    fn the_section_and_style_commands_are_checked() {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let r = s.execute("view.section", &json!({"plane": "z", "at": 22})).unwrap();
+        let z = r["origin"][2].as_f64().unwrap();
+        assert!((z - 22.0).abs() < 1e-9, "{r}");
+        let plane = s.section.unwrap();
+        assert!((plane.origin.z - 0.022).abs() < 1e-12 && plane.normal == Vec3::Z, "the plane is kept in metres");
+        s.execute("view.section", &json!({"plane": "x", "flip": true})).unwrap();
+        assert_eq!(s.section.unwrap().normal, -Vec3::X);
+        s.execute("view.section", &json!({"origin": [1, 2, 3], "normal": [0, 3, 4]})).unwrap();
+        let n = s.section.unwrap().normal;
+        assert!((n.y - 0.6).abs() < 1e-12 && (n.z - 0.8).abs() < 1e-12);
+        let kept = s.section;
+        for hostile in [
+            json!(null),
+            json!({}),
+            json!({"plane": "w"}),
+            json!({"plane": 3}),
+            json!({"plane": "x", "at": "far"}),
+            json!({"plane": "x", "at": 1e300}),
+            json!({"plane": "x", "bogus": 1}),
+            json!({"normal": [1, 0, 0]}),
+            json!({"origin": [0, 0, 0], "normal": [0, 0, 0]}),
+            json!({"origin": [0, 0], "normal": [0, 0, 1]}),
+            json!({"origin": [1e300, 0, 0], "normal": [1, 0, 0]}),
+            json!({"origin": [0, 0, 0], "normal": ["x", 0, 1]}),
+        ] {
+            assert!(s.execute("view.section", &hostile).is_err(), "{hostile}");
+            assert_eq!(s.section, kept, "{hostile}");
+        }
+        s.execute("view.section", &json!({"off": true})).unwrap();
+        assert_eq!(s.section, None);
+        s.execute("view.style", &json!({"style": "shaded"})).unwrap();
+        assert_eq!(s.style, Style::Shaded);
+        assert!(s.execute("view.style", &json!({"style": "glossy"})).is_err());
+        assert_eq!(s.style, Style::Shaded);
     }
 }

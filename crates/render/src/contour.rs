@@ -101,7 +101,7 @@ pub fn banded(p: [Vec3; 3], v: [f64; 3], normal: Vec3, bands: &Bands, color: &im
         let color = color(band);
         for k in 1..piece.len().saturating_sub(1) {
             if let (Some(&a), Some(&b), Some(&c)) = (piece.first(), piece.get(k), piece.get(k + 1)) {
-                out.push(SceneTri { p: [a, b, c], normal, color });
+                out.push(SceneTri::flat([a, b, c], normal, color));
             }
         }
     });
