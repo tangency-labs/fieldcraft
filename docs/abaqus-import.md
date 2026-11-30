@@ -6,6 +6,9 @@
 {"command":"deck.read","params":{"format":"abaqus","path":"part.inp","units":"mm-t-s-N-MPa"}}
 ```
 
+The `path` may be pasted as copied (quotes, `~`, a `file://` link); see [File paths](file-paths.md).
+A relative path is read from the application's current folder, so give the full path.
+
 Choose the input's consistent unit system. A deck has no intrinsic units; FieldCraft does not
 infer them from its numbers, title or comments. Without `units`, the command uses the current
 display **preset**, ignoring individual display overrides. The reply states that preset.
