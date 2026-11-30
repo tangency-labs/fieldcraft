@@ -73,6 +73,7 @@ pub mod dual;
 pub mod elastoplastic;
 pub mod element;
 pub mod face;
+pub mod fatigue;
 pub mod finite;
 pub mod frame;
 pub mod heat;

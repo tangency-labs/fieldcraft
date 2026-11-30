@@ -628,6 +628,119 @@ impl Electromagnetic {
     }
 }
 
+/// Maximum number of `(cycles, stress)` points accepted in one tabulated S–N curve.
+pub const MAX_SN_POINTS: usize = 1_000;
+
+/// Stress–life (S–N) curve relating fully reversed stress amplitude `σ_a` (SI, Pa) to cycles `N`.
+///
+/// - `Basquin`: `σ_a = σ_f' (2 N)^b` (O. H. Basquin, *Proc. ASTM* 10:625–630, 1910; N. E. Dowling,
+///   *Mechanical Behavior of Materials*, 4th ed., Pearson, 2013, §9.4), with `σ_f' > 0` and
+///   `-1 < b < 0`.
+/// - `Table`: log–log piecewise linear curve through strictly ascending positive `(cycles, stress)`
+///   pairs with strictly descending stresses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SnCurve {
+    Basquin {
+        /// Fatigue strength coefficient `σ_f'` (Pa, > 0).
+        coefficient: f64,
+        /// Basquin fatigue strength exponent `b` (`-1 < b < 0`).
+        exponent: f64,
+    },
+    Table {
+        /// `[cycles, stress_amplitude_pa]` pairs, ascending in cycles, descending in stress.
+        points: Vec<[f64; 2]>,
+    },
+}
+
+impl SnCurve {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            SnCurve::Basquin { coefficient, exponent } => {
+                positive("fatigue strength coefficient", *coefficient)?;
+                finite("fatigue strength exponent", *exponent)?;
+                if !(*exponent < 0.0 && *exponent > -1.0) {
+                    return Err(Error::Invalid(format!("fatigue strength exponent must lie in (-1, 0), got {exponent}")));
+                }
+                Ok(())
+            }
+            SnCurve::Table { points } => {
+                if points.len() < 2 {
+                    return Err(Error::Invalid("S-N table needs at least 2 points".into()));
+                }
+                if points.len() > MAX_SN_POINTS {
+                    return Err(Error::Invalid(format!("S-N table has {} points (at most {MAX_SN_POINTS})", points.len())));
+                }
+                let mut prev: Option<[f64; 2]> = None;
+                for (i, &[n, s]) in points.iter().enumerate() {
+                    positive(&format!("S-N point {i} cycles"), n)?;
+                    positive(&format!("S-N point {i} stress"), s)?;
+                    if let Some([pn, ps]) = prev {
+                        if !(n > pn) {
+                            return Err(Error::Invalid(format!("S-N table cycles must strictly increase (point {i}: {n} <= {pn})")));
+                        }
+                        if !(s < ps) {
+                            return Err(Error::Invalid(format!("S-N table stresses must strictly decrease (point {i}: {s} >= {ps})")));
+                        }
+                    }
+                    prev = Some([n, s]);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Stress–life (S–N) fatigue properties on a [`Material`].
+///
+/// Post-processing data only (not a solver input): adding or editing `fatigue` leaves solved
+/// linear static results current.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fatigue {
+    /// S–N curve (Basquin power law or log–log table).
+    pub curve: SnCurve,
+    /// Optional endurance limit `σ_e` (Pa): equivalent amplitudes at or below `σ_e` have
+    /// infinite life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endurance_limit: Option<f64>,
+    /// Ultimate tensile strength `S_ut` (Pa), required by Goodman and Gerber mean-stress
+    /// corrections and for static overload checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultimate_strength: Option<f64>,
+    /// Tensile yield strength `S_y` (Pa), required by Soderberg mean-stress correction and for
+    /// peak-yield warnings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yield_strength: Option<f64>,
+}
+
+impl Fatigue {
+    pub fn validate(&self) -> Result<()> {
+        self.curve.validate()?;
+        if let Some(se) = self.endurance_limit {
+            positive("endurance limit", se)?;
+            if let SnCurve::Table { points } = &self.curve
+                && let Some(&[_, last_stress]) = points.last()
+                && se > last_stress
+            {
+                return Err(Error::Invalid(format!("endurance limit ({se}) cannot exceed the last S-N table stress ({last_stress})")));
+            }
+        }
+        if let Some(sut) = self.ultimate_strength {
+            positive("ultimate strength", sut)?;
+        }
+        if let Some(sy) = self.yield_strength {
+            positive("yield strength", sy)?;
+            if let Some(sut) = self.ultimate_strength
+                && sy > sut
+            {
+                return Err(Error::Invalid(format!("yield strength ({sy}) cannot exceed ultimate strength ({sut})")));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A material.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -668,6 +781,9 @@ pub struct Material {
     /// Properties that follow the temperature ([`crate::curves`]); each table needs its constant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature_dependent: Option<TemperatureDependent>,
+    /// Stress–life (S–N) fatigue data for linear static post-processing (not a step input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fatigue: Option<Fatigue>,
 }
 
 impl Material {
@@ -751,6 +867,9 @@ impl Material {
         }
         if let Some(d) = &self.temperature_dependent {
             self.validate_tables(d)?;
+        }
+        if let Some(f) = &self.fatigue {
+            f.validate()?;
         }
         Ok(())
     }

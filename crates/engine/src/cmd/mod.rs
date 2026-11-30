@@ -10,6 +10,7 @@ pub(crate) mod define;
 pub mod diagnostics;
 mod edit;
 mod extrude;
+mod fatigue;
 pub(crate) mod file;
 pub(crate) mod forms;
 mod geometry;
@@ -170,6 +171,7 @@ pub static ALL: &[CommandSpec] = &[
     define::MATERIAL_PVT,
     define::MATERIAL_SPECIFIC_VOLUME,
     define::MATERIAL_PHASE_CHANGE,
+    fatigue::MATERIAL_FATIGUE,
     define::SECTION_CREATE,
     define::SECTION_EDIT,
     define::SECTION_DELETE,
@@ -264,6 +266,7 @@ pub static ALL: &[CommandSpec] = &[
     xy::XY,
     path::PATH,
     linearize::LINEARIZE,
+    fatigue::RESULTS_FATIGUE,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
     diagnostics::CRASH_REPORTS_DELETE,

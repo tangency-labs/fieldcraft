@@ -1,0 +1,41 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "life_gerber_r0": {
+      "band": 0.0025608421633238608,
+      "value": 2560842.1633238336
+    },
+    "life_goodman_r0": {
+      "band": 0.000274968333542347,
+      "value": 274968.3335423436
+    },
+    "life_r_minus1": {
+      "band": 0.0048828125,
+      "value": 4882812.49999995
+    },
+    "life_soderberg_r05": {
+      "band": 0.0048828125,
+      "value": 4882812.499999902
+    },
+    "miner_damage_sum": {
+      "band": 1.000000000000011e-9,
+      "value": 1.0000000000000109
+    },
+    "sf_gerber_r0": {
+      "band": 7.253383270900412e-10,
+      "value": 0.7253383270900394
+    },
+    "sf_goodman_r0": {
+      "band": 6.31578947368421e-10,
+      "value": 0.6315789473684204
+    },
+    "sf_r_minus1": {
+      "band": 7.500000000000001e-10,
+      "value": 0.7499999999999992
+    },
+    "sf_soderberg_r05": {
+      "band": 8.571428571428572e-10,
+      "value": 0.8571428571428563
+    }
+  }
+}

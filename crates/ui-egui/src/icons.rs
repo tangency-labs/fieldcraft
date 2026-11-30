@@ -70,6 +70,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("results.export.vtu", "export", ""),
     ("results.animate", "play", ""),
     ("solve.probe", "measure", ""),
+    ("results.fatigue", "measure", ""),
     // A closed box, until a cavity icon of FieldCraft's own is drawn (`cargo xtask icons`).
     ("solve.cavity", "box", ""),
     ("model.step.cavity", "box", ""),

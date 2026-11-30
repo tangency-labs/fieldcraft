@@ -35,6 +35,7 @@ impl Quantities for Material {
             pvt,
             phase_change,
             temperature_dependent,
+            fatigue,
         } = self;
         match elastic {
             Some(Elastic::Isotropic { young, poisson: _ }) => f(Q::Pressure, young),
@@ -146,6 +147,25 @@ impl Quantities for Material {
             for [t, v] in &mut table.0 {
                 f(Q::Temperature, t);
                 f(q, v);
+            }
+        }
+        if let Some(Fatigue { curve, endurance_limit, ultimate_strength, yield_strength }) = fatigue {
+            match curve {
+                SnCurve::Basquin { coefficient, exponent: _ } => f(Q::Pressure, coefficient),
+                SnCurve::Table { points } => {
+                    for [_, stress] in points {
+                        f(Q::Pressure, stress);
+                    }
+                }
+            }
+            if let Some(v) = endurance_limit {
+                f(Q::Pressure, v);
+            }
+            if let Some(v) = ultimate_strength {
+                f(Q::Pressure, v);
+            }
+            if let Some(v) = yield_strength {
+                f(Q::Pressure, v);
             }
         }
     }

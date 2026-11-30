@@ -1454,6 +1454,26 @@ impl Step {
     }
 }
 
+/// Serialize materials with their post-processing `fatigue` block cleared so adding or editing
+/// S–N data leaves solved linear static step hashes unchanged.
+fn serialize_materials_without_fatigue<S: serde::Serializer>(
+    materials: &BTreeMap<String, crate::Material>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(materials.len()))?;
+    for (name, mat) in materials {
+        if mat.fatigue.is_some() {
+            let mut stripped = mat.clone();
+            stripped.fatigue = None;
+            map.serialize_entry(name, &stripped)?;
+        } else {
+            map.serialize_entry(name, mat)?;
+        }
+    }
+    map.end()
+}
+
 /// What solving one step reads from a [`Model`] ([`Model::step_inputs`]), borrowed: two models
 /// whose step inputs serialize the same give the step the same result.
 #[derive(Debug, Serialize)]
@@ -1462,6 +1482,7 @@ pub struct StepInputs<'a> {
     elements: &'a BTreeMap<u32, crate::Element>,
     classification: &'a crate::Classification,
     sets: BTreeMap<&'a str, &'a crate::Set>,
+    #[serde(serialize_with = "serialize_materials_without_fatigue")]
     materials: &'a BTreeMap<String, crate::Material>,
     sections: &'a BTreeMap<String, crate::Section>,
     reference_points: &'a BTreeMap<String, crate::ReferencePoint>,
