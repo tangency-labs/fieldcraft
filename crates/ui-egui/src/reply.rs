@@ -286,6 +286,8 @@ enum Act {
         name: String,
         features: Vec<u64>,
     },
+    /// Switch a linear static step to a small-sliding, one-increment nonlinear static step.
+    MakeStepNonlinear(String),
 }
 
 /// The reply's section of the context panel.
@@ -368,6 +370,9 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
                     }
                 }
                 let _ = set_defeature(app, &name, all);
+            }
+            Act::MakeStepNonlinear(step) => {
+                let _ = app.make_step_nonlinear(&step);
             }
         }
     }
@@ -578,6 +583,11 @@ fn model_fix(message: &str) -> Option<(&'static str, Act)> {
     }
 }
 
+/// Whether a `model.check` diagnostic is about contact in a linear static step.
+fn is_contact_linear_step_diagnostic(message: &str) -> bool {
+    message.contains(fieldcraft_model::check::CONTACT_LINEAR_STEP_HINT)
+}
+
 /// Check Model: each diagnostic with its severity, the item it is about and its message, and a
 /// button to where it is fixed.
 fn diagnostics(app: &ModelApp, ui: &mut egui::Ui, v: &Value, acts: &mut Vec<Act>) {
@@ -592,9 +602,10 @@ fn diagnostics(app: &ModelApp, ui: &mut egui::Ui, v: &Value, acts: &mut Vec<Act>
         let message = d["message"].as_str().unwrap_or_default();
         let (status, tip) = if error { (kit::CheckStatus::Error, "Error: blocks solving") } else { (kit::CheckStatus::Warning, "Warning") };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            if let Some((kind, name)) = subject_definition(app, subject) {
+            let def = subject_definition(app, subject);
+            if let Some((kind, name)) = &def {
                 if kit::button(ui, "Show", kit::Button::Small).backing_on_hover_text(format!("Select {subject} to see and edit it")).clicked() {
-                    acts.push(Act::Select(kind, name));
+                    acts.push(Act::Select(*kind, name.clone()));
                 }
             } else if subject == "model"
                 && let Some((text, act)) = model_fix(message)
@@ -605,6 +616,18 @@ fn diagnostics(app: &ModelApp, ui: &mut egui::Ui, v: &Value, acts: &mut Vec<Act>
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 kit::check_status_line(ui, &format!("fc_check:{i}"), subject, status).backing_on_hover_text(tip);
                 kit::text(ui, message, kit::Text::Report("fc_check:message", false));
+                if let Some((Def::Step, step_name)) = &def
+                    && is_contact_linear_step_diagnostic(message)
+                    && app.session.model.step(step_name).is_some_and(|s| matches!(s.procedure, fieldcraft_model::Procedure::Static {}))
+                {
+                    ui.add_space(4.0);
+                    if kit::button(ui, format!("Switch `{step_name}` to nonlinear static"), kit::Button::Normal)
+                        .backing_on_hover_text("Change this step's procedure to nonlinear static (small sliding, one increment)")
+                        .clicked()
+                    {
+                        acts.push(Act::MakeStepNonlinear(step_name.clone()));
+                    }
+                }
             });
         });
         if i + 1 < list.len() {

@@ -511,5 +511,10 @@ fn implicit_solves_refuse_contact_by_name() {
     g.face_set("top", |x| near(x[2], 1.0));
     g.model.add_contact("touch", fieldcraft_model::Contact::new(fieldcraft_model::ContactSurfaces::General { surface: Some("top".into()) })).unwrap();
     let e = solve_static(&g.model, Some("Step"), &Limits::default()).unwrap_err().to_string();
-    assert!(e.contains("contact (`touch`)") && e.contains("not supported"), "{e}");
+    assert!(
+        e.contains("contact (`touch`)")
+            && e.contains("not supported")
+            && e.contains("contact needs a nonlinear static step: change step `Step`'s procedure (one increment is enough for small sliding)"),
+        "{e}"
+    );
 }

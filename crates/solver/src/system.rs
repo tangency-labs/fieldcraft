@@ -934,11 +934,26 @@ pub(crate) fn balance_scale(applied: &[f64; 3], total: &[f64; 3], reaction: &[[f
 /// Refuse contact in an analysis that cannot take it (linear static, frequency, buckling): a
 /// model's contacts apply to all its steps.
 pub fn refuse_contact(model: &Model, analysis: &str) -> Result<()> {
-    match model.contacts().keys().next() {
-        Some(name) => Err(Error::NotSupported(format!(
+    refuse_contact_in(model, None, analysis)
+}
+
+/// [`refuse_contact`], naming the step when it is a linear static step that can be switched to
+/// nonlinear static.
+pub fn refuse_contact_in_step(model: &Model, step: &Step, analysis: &str) -> Result<()> {
+    let linear_step = matches!(step.procedure, fieldcraft_model::Procedure::Static {}).then_some(step.name.as_str());
+    refuse_contact_in(model, linear_step, analysis)
+}
+
+fn refuse_contact_in(model: &Model, linear_step: Option<&str>, analysis: &str) -> Result<()> {
+    match (model.contacts().keys().next(), linear_step) {
+        (Some(name), Some(step)) => Err(Error::NotSupported(format!(
+            "contact (`{name}`) in {analysis} steps: {}: change step `{step}`'s procedure (one increment is enough for small sliding)",
+            fieldcraft_model::check::CONTACT_LINEAR_STEP_HINT
+        ))),
+        (Some(name), None) => Err(Error::NotSupported(format!(
             "contact (`{name}`) in {analysis} steps: a model's contacts apply to all its steps, so solve its nonlinear static or explicit dynamic steps, or remove the contacts to solve this one"
         ))),
-        None => Ok(()),
+        (None, _) => Ok(()),
     }
 }
 

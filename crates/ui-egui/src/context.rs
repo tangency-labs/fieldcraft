@@ -404,6 +404,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let running = app.busy().map(str::to_string);
     let relax_note = app.relax_note().or_else(|| app.node_move_note());
     let fluid_note = app.fluid_note();
+    let contact_linear_steps = app.contact_linear_steps();
     let units = app.session.units().clone();
     // Escape closes an open menu or the command search, not the form under it.
     let escape_elsewhere = app.ui.menu.is_some() || app.ui.palette;
@@ -445,7 +446,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         _ => Vec::new(),
     };
     let missing = problems.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
-    let (mut invalid, mut create, mut hover_body, mut use_selection) = (0, None, None, false);
+    let (mut invalid, mut create, mut hover_body, mut use_selection, mut switch_step) = (0, None, None, false, None);
     let ctx = ui.ctx().clone();
     let side = kit::frame::Side::Right;
     let frame = kit::Panel::feature_frame(&ctx, kit::LayoutMode::current(&ctx), side);
@@ -548,6 +549,19 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                 kit::status_line(ui, problem, kit::StatusTone::Error);
             }
         }
+        for step in &contact_linear_steps {
+            let note = format!(
+                "Contact needs a nonlinear static step: change step `{step}`'s procedure (one increment is enough for small sliding)."
+            );
+            kit::check_status_line(ui, &format!("fc_contact_linear:{step}"), &format!("Step `{step}` is linear static"), kit::CheckStatus::Warning);
+            kit::status_line(ui, &note, kit::StatusTone::Dim);
+            if kit::button(ui, format!("Switch `{step}` to nonlinear static"), kit::Button::Enabled(running.is_none()))
+                .backing_on_hover_text("Change this step's procedure to nonlinear static (small sliding, one increment)")
+                .clicked()
+            {
+                switch_step = Some(step.clone());
+            }
+        }
         // Read after the fields are drawn: a field holding something that is not a value, or
         // a running job, keeps OK greyed (the kit's `applying`).
         kit::ComputeStatus {
@@ -590,6 +604,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     }
     if cancel {
         app.close_dialog();
+    } else if let Some(step) = switch_step {
+        let _ = app.make_step_nonlinear(&step);
     } else if browse {
         match spec_id {
             "mesh.export.vol" => app.browse_vol_path(),
@@ -1438,5 +1454,70 @@ mod tests {
         assert!(value_text(&long).starts_with("500 items: 0, 1, 2"));
         let text = json!({"a": "x".repeat(400)});
         assert!(value_text(&text).ends_with('…') && value_text(&text).chars().count() == 161);
+    }
+
+    #[test]
+    fn contact_dialog_offers_one_click_switch_to_nonlinear_static() {
+        let ctx = egui::Context::default();
+        let mut s = fieldcraft_engine::Session::default();
+        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        let mut app = ModelApp::new(s);
+        app.start("interaction.contact.pair").unwrap();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+        let btn = solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static")
+            .expect("the 1-click nonlinear static offer in the contact dialog");
+        click(&mut app, &ctx, btn.center());
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 2);
+        assert!(app.dialog.as_ref().is_some_and(|d| d.command == "interaction.contact.pair"), "the contact dialog stays open");
+        assert!(
+            matches!(
+                app.session.model.step("Load").unwrap().procedure,
+                fieldcraft_model::Procedure::NonlinearStatic(ref n) if !n.nonlinear_geometry && n.initial_increment == 1.0
+            ),
+            "{:?}",
+            app.session.model.step("Load").unwrap().procedure
+        );
+        assert!(
+            solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static").is_none(),
+            "the warning and button clear once the step is nonlinear static"
+        );
+    }
+
+    #[test]
+    fn model_check_offers_one_click_switch_to_nonlinear_static() {
+        let ctx = egui::Context::default();
+        let mut s = fieldcraft_engine::Session::default();
+        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        let mut app = ModelApp::new(s);
+        app.run("interaction.contact.general", json!({"name": "all"})).unwrap();
+        app.run("model.check", json!({})).unwrap();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+        let diags = app.reply.as_ref().unwrap().value["diagnostics"].as_array().unwrap();
+        assert!(
+            diags.iter().any(|d| d["subject"] == "step `Load`"
+                && d["message"]
+                    == "contact needs a nonlinear static step: change step `Load`'s procedure (one increment is enough for small sliding)"),
+            "{diags:?}"
+        );
+        let btn = solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static")
+            .expect("the 1-click nonlinear static offer in model.check");
+        click(&mut app, &ctx, btn.center());
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 2);
+        assert!(
+            matches!(
+                app.session.model.step("Load").unwrap().procedure,
+                fieldcraft_model::Procedure::NonlinearStatic(ref n) if !n.nonlinear_geometry && n.initial_increment == 1.0
+            ),
+            "{:?}",
+            app.session.model.step("Load").unwrap().procedure
+        );
+        let reply = app.reply.as_ref().expect("model.check stays open and refreshes");
+        assert_eq!(reply.command, "model.check");
+        let after = reply.value["diagnostics"].as_array().unwrap();
+        assert!(!after.iter().any(|d| d["message"].as_str().is_some_and(|m| m.contains("contact needs a nonlinear static step"))), "{after:?}");
+        assert!(
+            solidcraft_ui_registry::rect_of("dialog:button::Switch `Load` to nonlinear static").is_none(),
+            "the 1-click button clears once the step is nonlinear static"
+        );
     }
 }

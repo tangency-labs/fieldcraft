@@ -412,7 +412,7 @@ pub fn solve_static(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         |p| matches!(p, Procedure::Static {} | Procedure::CoupledTemperatureDisplacement {}),
         "static or coupled temperature–displacement",
     )?;
-    crate::system::refuse_contact(model, "linear static")?;
+    crate::system::refuse_contact_in_step(model, step, "linear static")?;
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     static_on(&Setup { model, resolved: &resolved, mesh: &mesh, step }, limits)
 }

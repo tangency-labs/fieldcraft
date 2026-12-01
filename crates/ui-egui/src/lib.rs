@@ -1600,6 +1600,37 @@ impl ModelApp {
         ))
     }
 
+    /// Linear static steps of the model, by name, for the contact dialog and Check Model's
+    /// one-click conversion to nonlinear static.
+    pub(crate) fn linear_static_steps(&self) -> Vec<String> {
+        self.session.model.steps().iter().filter(|s| matches!(s.procedure, fieldcraft_model::Procedure::Static {})).map(|s| s.name.clone()).collect()
+    }
+
+    /// Linear static steps to warn about while a contact dialog is open.
+    pub(crate) fn contact_linear_steps(&self) -> Vec<String> {
+        let Some(d) = self.dialog.as_ref() else { return Vec::new() };
+        let contact = matches!(d.command, "interaction.contact.pair" | "interaction.contact.general" | "interaction.contact.edit")
+            || (d.command == "interaction.contact.find"
+                && serde_json::from_str::<Value>(&d.text).ok().and_then(|p| p.get("create").and_then(Value::as_bool)) == Some(true));
+        if contact { self.linear_static_steps() } else { Vec::new() }
+    }
+
+    /// Switch linear static step `step` to a small-sliding, one-increment nonlinear static step
+    /// via `model.step.edit`.
+    pub(crate) fn make_step_nonlinear(&mut self, step: &str) -> Result<Value, String> {
+        self.run(
+            "model.step.edit",
+            json!({
+                "name": step,
+                "procedure": {
+                    "type": "nonlinear_static",
+                    "nonlinear_geometry": false,
+                    "initial_increment": 1.0,
+                }
+            }),
+        )
+    }
+
     /// Whether the Relax Nodes form is open.
     pub fn relaxing(&self) -> bool {
         self.dialog.as_ref().is_some_and(|d| d.command == "mesh.node.relax")
