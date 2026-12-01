@@ -2488,7 +2488,7 @@ impl ModelApp {
     /// (Ctrl/Cmd+S), save as (Ctrl/Cmd+Shift+S) and delete the browser's selection (Delete),
     /// unless a text field has the keyboard (it undoes its own typing).
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|m| m.focused().is_some()) {
+        if ctx.memory(|m| m.focused()).is_some_and(|id| !browser::has_keyboard_focus(ctx, id)) {
             return;
         }
         // Settings is modal: its search takes the typing, and nothing acts on the model behind it.
