@@ -264,6 +264,36 @@ impl Classification {
         self.entities.iter().enumerate().filter(|(_, e)| reference.selects(e)).filter_map(|(i, _)| u32::try_from(i).ok()).collect()
     }
 
+    /// The topological dimension of `body` on the mesh: the highest `region` dimension among
+    /// tagged elements belonging to `body` (`3` for solids, `2` for 2D/sheet bodies, `1` for
+    /// 1D/wire bodies), or `None` when no tagged element fills `body` (never meshed, or cleared by
+    /// [`Model::remove_body_mesh`]).
+    pub fn body_dimension(&self, body: &str) -> Option<u8> {
+        let mut dim = None;
+        for tags in self.elements.values() {
+            let Some(e) = tags.region.and_then(|t| self.entity(t)) else { continue };
+            if e.body == body {
+                let d = e.entity.dimension();
+                dim = Some(dim.map_or(d, |cur: u8| cur.max(d)));
+                if d == 3 {
+                    return Some(3);
+                }
+            }
+        }
+        dim
+    }
+
+    /// Whether `reference` matches any tagged entity on the mesh for a set:
+    /// - a face, edge or vertex matches its own tags ([`Classification::tags_selected_by`]);
+    /// - a body matches when at least one tagged element fills it
+    ///   ([`Classification::body_dimension`]).
+    pub fn has_set_tags(&self, reference: &GeometryRef) -> bool {
+        match reference.entity {
+            Entity::Body => self.body_dimension(&reference.body).is_some(),
+            _ => !self.tags_selected_by(reference).is_empty(),
+        }
+    }
+
     /// The entity `from` becomes `to`, keeping its tag (the caller checked `to` is not interned).
     pub(crate) fn rename_entity(&mut self, from: &GeometryRef, to: &GeometryRef) {
         if let Some(tag) = self.index.remove(from) {
@@ -480,6 +510,7 @@ mod tests {
         assert_eq!(m.elements().keys().copied().collect::<Vec<_>>(), vec![2, 3]);
         assert!(m.classification().elements().get(&1).is_none());
         assert_eq!(m.sets_using(&removed), vec!["labels".to_string()]);
+        assert!(m.resolve_set("geometry").is_err(), "the cleared body's tags stay interned, but it has no elements");
         assert!(m.remove_body_mesh("A").elements.is_empty());
         assert!(m.remove_body_mesh("nobody").elements.is_empty());
     }

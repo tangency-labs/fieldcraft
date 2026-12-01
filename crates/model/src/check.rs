@@ -231,8 +231,7 @@ impl Model {
             }
             if r.is_empty() {
                 // Name what it lists that the mesh lacks: a face the design renamed or lost.
-                let gone: Vec<String> =
-                    set.geometry.iter().filter(|g| self.classification.tags_selected_by(g).is_empty()).map(|g| g.to_string()).collect();
+                let gone: Vec<String> = set.geometry.iter().filter(|g| !self.classification.has_set_tags(g)).map(|g| g.to_string()).collect();
                 let message = if gone.is_empty() {
                     "resolves to nothing on the current mesh".to_string()
                 } else {
