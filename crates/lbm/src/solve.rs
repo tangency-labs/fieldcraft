@@ -54,20 +54,24 @@ pub struct HeatHistory {
     pub power: Vec<f64>,
 }
 
-/// A fan's or porous zone's flow and pressure over time (model units).
+/// A fan's, porous zone's or actuator disk's flow and pressure over time (model units).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ZoneHistory {
     pub name: String,
-    /// Whether it is a fan (else a porous zone: a vent, grille, filter or plate).
+    /// Whether it is a fan (else a porous zone or actuator disk).
     pub fan: bool,
+    /// Whether it is an actuator disk (else a fan when `fan` is true, or a porous zone).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub actuator_disk: bool,
     /// One value per [`FluidResult::history_times`]: the volume flow through it (along its axis;
-    /// a fan's along its direction).
+    /// a fan's or actuator disk's along its thrust direction).
     pub flow: Vec<f64>,
     /// The static-pressure difference between the fluid cell layers just outside it (so it
     /// includes the wall friction over its thickness plus one cell): the drop across a porous
-    /// zone, the rise across a fan.
+    /// zone, the rise across a fan or actuator disk.
     pub pressure: Vec<f64>,
-    /// A fan's pressure rise from its curve at that time (empty for a porous zone).
+    /// A fan's pressure rise from its curve or an actuator disk's imposed pressure rise
+    /// `Δp = T / A_eff` at that time (empty for a porous zone).
     pub fan_rise: Vec<f64>,
     /// Its share of one zone of the whole model: ½ per symmetry plane it reaches, else 1.
     #[serde(default = "whole", skip_serializing_if = "is_whole")]
@@ -526,7 +530,15 @@ fn run_checkpointed(
     let mut zones: Vec<ZoneHistory> = setup
         .zones
         .iter()
-        .map(|z| ZoneHistory { name: z.name.clone(), fan: z.is_fan(), flow: Vec::new(), pressure: Vec::new(), fan_rise: Vec::new(), share: z.share })
+        .map(|z| ZoneHistory {
+            name: z.name.clone(),
+            fan: z.is_fan(),
+            actuator_disk: z.is_actuator_disk(),
+            flow: Vec::new(),
+            pressure: Vec::new(),
+            fan_rise: Vec::new(),
+            share: z.share,
+        })
         .collect();
     let (qs, ps) = (setup.volume_flow_scale(), setup.pressure_scale());
     let mut surface: Option<SurfaceHistory> = setup.surface.as_ref().map(|_| SurfaceHistory::default());
@@ -641,7 +653,7 @@ fn run_checkpointed(
                 for (h, z) in zones.iter_mut().zip(flow.zones()?) {
                     h.flow.push(z.flow * qs);
                     h.pressure.push(z.pressure * ps);
-                    if h.fan {
+                    if h.fan || h.actuator_disk {
                         h.fan_rise.push(z.fan_rise * ps);
                     }
                 }
