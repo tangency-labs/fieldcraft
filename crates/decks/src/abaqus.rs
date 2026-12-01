@@ -184,8 +184,10 @@
 //! `*INELASTIC HEAT FRACTION`. Damage and erosion are failure models of Abaqus/Explicit, and this
 //! writer writes Abaqus/Standard procedures: they are reported, not written.
 //!
-//! Node order: the model stores elements in Abaqus order, so connectivity passes through; the
-//! model's face numbers are Abaqus's S1–S6 for solids, and SPOS/SNEG for shell faces 1/2.
+//! Node order: the model stores elements in Abaqus order, so connectivity passes through, except
+//! for three-node lines, which Abaqus lists end, middle, end and the model end, end, middle
+//! ([`node_order`]); the model's face numbers are Abaqus's S1–S6 for solids, and SPOS/SNEG for
+//! shell faces 1/2.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -311,6 +313,15 @@ pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result
         (s, ..) => return Err(format!("{} elements in a {} section", kind.name(), s.name())),
     };
     Ok(if f.hybrid { format!("{plain}H") } else { plain.to_string() })
+}
+
+/// Positions in the model's node list in Abaqus's order: a three-node line is end, middle, end
+/// in Abaqus (Abaqus Analysis User's Guide, "Truss elements" and "Beam elements", node ordering)
+/// and end, end, middle in the model. The permutation is its own inverse, so the reader uses it
+/// too.
+pub(crate) fn node_order(kind: ElementKind) -> &'static [usize] {
+    const IDENTITY: [usize; 20] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+    if kind.dimension() == 1 && kind.is_quadratic() { &[0, 2, 1] } else { IDENTITY.get(..kind.node_count()).unwrap_or(&IDENTITY) }
 }
 
 /// The element type of a truss or beam in a 2D model: the planar counterpart (T2D2, T2D3, B21)
@@ -977,7 +988,8 @@ impl Deck {
             self.line(&format!("*ELEMENT, TYPE={t}"));
             for (e, element) in elements {
                 let _ = write!(self.out, "{e}");
-                for (i, n) in element.nodes.iter().enumerate() {
+                let nodes = node_order(element.kind).iter().filter_map(|&i| element.nodes.get(i));
+                for (i, n) in nodes.enumerate() {
                     // A trailing comma continues the data line.
                     let continues = i >= FIRST_LINE_NODES && (i - FIRST_LINE_NODES).is_multiple_of(CONTINUATION_NODES);
                     let _ = write!(self.out, "{}{n}", if continues { ",\n" } else { ", " });

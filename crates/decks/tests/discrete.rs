@@ -63,7 +63,7 @@ fn unsupported(e: std::result::Result<impl std::fmt::Debug, Error>) -> String {
 fn abaqus_writes_every_discrete_element_and_rod3() {
     let deck = abaqus::write(&model(true)).unwrap();
     for expected in [
-        "*ELEMENT, TYPE=T3D3\n1, 1, 2, 3\n",
+        "*ELEMENT, TYPE=T3D3\n1, 1, 3, 2\n",
         "*ELEMENT, TYPE=MASS, ELSET=hub-mass\n3, 99999999\n",
         "*ELEMENT, TYPE=MASS, ELSET=motor-mass\n4, 4\n",
         "*ELEMENT, TYPE=ROTARYI, ELSET=hub-inertia\n5, 99999999\n",
@@ -92,6 +92,31 @@ fn abaqus_writes_every_discrete_element_and_rod3() {
     m.replace_mass("motor", PointMass { target: Target::Set("tip".into()), mass: Some(Mass::Directional([1.0, 2.0, 3.0])), inertia: None }).unwrap();
     let what = unsupported(abaqus::write(&m));
     assert!(what.contains("spring `mount`") && what.contains("point mass `motor`"), "{what}");
+}
+
+/// Abaqus lists a three-node truss end, middle, end; the model end, end, middle. Written and read
+/// back, rod3 keeps its nodes in the model's order.
+#[test]
+fn abaqus_three_node_trusses_round_trip_in_abaqus_order() {
+    // The model's bar alone (the reader takes no point masses, springs or dashpots).
+    let mut m = Model::default();
+    for (l, x) in [(1, 0.0), (2, 1000.0), (3, 500.0)] {
+        m.set_node(l, [x, 0.0, 0.0]).unwrap();
+    }
+    m.set_element(1, ElementKind::Rod3, vec![1, 2, 3]).unwrap();
+    m.add_set("bar", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    let kind = SectionKind::Rod { area: 20.0 };
+    m.add_section("bar", Section { set: "bar".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("*ELEMENT, TYPE=T3D3\n1, 1, 3, 2\n"), "{deck}");
+    let read = abaqus::read_in(&deck, fieldcraft_model::units::Preset::MmTonneS).unwrap();
+    let rod = read.model.element(1).unwrap();
+    assert_eq!((rod.kind, rod.nodes.clone()), (ElementKind::Rod3, vec![1, 2, 3]));
+    // Node 3 is the one midway between the ends.
+    let x = |n: u32| read.model.node(n).unwrap().xyz[0];
+    assert!((x(3) - 0.5 * (x(1) + x(2))).abs() < 1e-12 * x(2).abs(), "{} {} {}", x(1), x(2), x(3));
 }
 
 #[test]
