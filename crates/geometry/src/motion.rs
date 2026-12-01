@@ -982,24 +982,26 @@ fn resolve_joint_side(
 
     // 2. Version-resilient pure-Rust resolver using raw document transforms + Design shapes.
     let world_occ = occ_world_map.get(&origin.occurrence).copied().unwrap_or(IDENTITY_MAT4);
-    let inside_mat = resolve_inside_transform(&origin.inside, occ_map);
+    let (inside_mat, missing_inside) = resolve_inside_transform(&origin.inside, occ_map);
     let base_world = mat4_mul(&world_occ, &inside_mat);
     let shapes: Vec<&Shape> = bodies.iter().filter_map(|name| design_bodies.iter().find(|s| &s.name == name)).collect();
 
     let (world_mat, mut resolved, mut note) = resolve_snap_json(&origin.snap, &shapes, &base_world, joint_name, side_label);
-    if let Some(walk_issue) = occ_incomplete_map.get(&origin.occurrence) {
+    let mut append_note = |msg: String| {
         resolved = false;
-        note = Some(match note {
-            Some(existing) => format!("{existing}; {walk_issue}"),
-            None => walk_issue.clone(),
-        });
-    } else if origin.occurrence != 0 && !occ_map.contains_key(&origin.occurrence) {
-        resolved = false;
-        let msg = format!("occurrence {} not found in document", origin.occurrence);
-        note = Some(match note {
+        note = Some(match note.take() {
             Some(existing) => format!("{existing}; {msg}"),
             None => msg,
         });
+    };
+    if let Some(walk_issue) = occ_incomplete_map.get(&origin.occurrence) {
+        append_note(walk_issue.clone());
+    } else if origin.occurrence != 0 && !occ_map.contains_key(&origin.occurrence) {
+        append_note(format!("occurrence {} not found in document", origin.occurrence));
+    }
+    if !missing_inside.is_empty() {
+        let missing_list = missing_inside.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+        append_note(format!("missing inside occurrence(s) [{missing_list}] in document"));
     }
     let (anchor, axis_x, axis_z) = frame_parts(&world_mat);
 
@@ -1018,14 +1020,17 @@ fn resolve_joint_side(
     }
 }
 
-fn resolve_inside_transform(inside: &[u64], occ_map: &BTreeMap<u64, &RawOccurrence>) -> Mat4 {
+fn resolve_inside_transform(inside: &[u64], occ_map: &BTreeMap<u64, &RawOccurrence>) -> (Mat4, Vec<u64>) {
     let mut m = IDENTITY_MAT4;
+    let mut missing = Vec::new();
     for id in inside {
         if let Some(occ) = occ_map.get(id) {
             m = mat4_mul(&m, &occ.transform);
+        } else if !missing.contains(id) {
+            missing.push(*id);
         }
     }
-    m
+    (m, missing)
 }
 
 /// Unpack either an internally tagged (`{"type": "frame", ...}`) or externally tagged (`{"frame": {...}}`) JSON enum.
@@ -1981,5 +1986,51 @@ mod tests {
         assert!(!deep_spec.joints[0].a.resolved);
         assert!(deep_spec.joints[0].a.note.as_deref().unwrap_or("").contains("max tree depth"), "{:?}", deep_spec.joints[0].a.note);
         assert!(deep_spec.joints[0].b.resolved);
+    }
+
+    #[test]
+    fn missing_inside_occurrence_marks_side_unresolved_with_warning() {
+        let doc = serde_json::json!({
+            "format": "solidcraft/999",
+            "name": "MissingInside",
+            "units": "mm",
+            "components": [
+                {"id": 1, "name": "Asm", "parent": 0},
+                {"id": 2, "name": "Part", "parent": 1}
+            ],
+            "occurrences": [
+                {
+                    "id": 10,
+                    "component": 1,
+                    "parent": 0,
+                    "name": "Asm:1",
+                    "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [100.0, 0.0, 0.0, 1.0]]
+                },
+                {
+                    "id": 20,
+                    "component": 2,
+                    "parent": 1,
+                    "name": "Part:1",
+                    "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 25.0, 0.0, 1.0]]
+                }
+            ],
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "sub_pin",
+                    "kind": "revolute",
+                    "a": {"occurrence": 10, "inside": [999], "snap": {"type": "frame", "origin": [1.0, 2.0, 3.0], "z": [0.0, 0.0, 1.0]}},
+                    "b": {"occurrence": 10, "inside": [20], "snap": {"type": "frame", "origin": [1.0, 2.0, 3.0], "z": [0.0, 0.0, 1.0]}}
+                }]
+            }
+        });
+        let spec = parse_motion_spec(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let j = &spec.joints[0];
+        assert!(!j.a.resolved, "missing inside occurrence must mark side unresolved: {:?}", j.a);
+        assert!(j.a.note.as_deref().unwrap_or("").contains("999"), "{:?}", j.a.note);
+        assert!(spec.warnings.iter().any(|w| w.contains("inside") && w.contains("999")), "{:?}", spec.warnings);
+        assert!(j.b.resolved, "valid inside path must remain resolved: {:?}", j.b);
+        assert!(j.b.note.is_none(), "{:?}", j.b.note);
+        assert!((j.b.anchor[0] - 101.0).abs() < 1e-12 && (j.b.anchor[1] - 27.0).abs() < 1e-12 && (j.b.anchor[2] - 3.0).abs() < 1e-12);
     }
 }
