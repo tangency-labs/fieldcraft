@@ -587,7 +587,18 @@ impl Session {
 
     /// Run a script and notify the caller after each successful command. If a later
     /// command fails, the earlier notifications match the changes the session kept.
-    pub fn run_script_with(&mut self, script: &Value, mut succeeded: impl FnMut(&str)) -> Result<Vec<Value>> {
+    pub fn run_script_with(&mut self, script: &Value, succeeded: impl FnMut(&str)) -> Result<Vec<Value>> {
+        let run = self.run_script_kept(script, succeeded)?;
+        match run.failure {
+            Some(f) => Err(f.into_error()),
+            None => Ok(run.results),
+        }
+    }
+
+    /// [`Session::run_script_with`], keeping the replies of the steps before a failing step and
+    /// the failure itself. Only a script that is not a list of steps (or has a bad header) is an
+    /// error.
+    pub fn run_script_kept(&mut self, script: &Value, mut succeeded: impl FnMut(&str)) -> Result<ScriptRun> {
         let (steps, header) = match script {
             Value::Array(steps) => (steps, None),
             Value::Object(o) => {
@@ -616,11 +627,11 @@ impl Session {
             }
             self.pinned_input = Some(h.units.clone());
         }
-        let mut outputs = Vec::with_capacity(steps.len());
-        let mut failed = None;
+        let mut results = Vec::with_capacity(steps.len());
+        let mut failure = None;
         for (i, step) in steps.iter().enumerate() {
             let Some(id) = step.get("command").and_then(Value::as_str) else {
-                failed = Some(EngineError::Params(format!("step {}: no `command`", i + 1)));
+                failure = Some(StepFailure { index: i, command: None, error: EngineError::Params("no `command`".into()) });
                 break;
             };
             let mut params = step.get("params").cloned().unwrap_or(Value::Object(Default::default()));
@@ -631,21 +642,18 @@ impl Session {
             }
             match self.execute(id, &params) {
                 Ok(v) => {
-                    outputs.push(v);
+                    results.push(v);
                     succeeded(id);
                 }
-                Err(e) => {
-                    failed = Some(EngineError::Params(format!("step {} ({id}): {e}", i + 1)));
+                Err(error) => {
+                    failure = Some(StepFailure { index: i, command: Some(id.to_string()), error });
                     break;
                 }
             }
         }
         self.pinned_input = pinned;
         self.legacy_replay = was_legacy;
-        match failed {
-            Some(e) => Err(e),
-            None => Ok(outputs),
-        }
+        Ok(ScriptRun { results, failure })
     }
 
     /// The display system: the model's own, else the session's default.
@@ -956,6 +964,45 @@ impl Session {
         self.saved_external_generation = self.external_generation;
         self.saved_external_view = self.external_view.clone();
         self.saved_run = self.run.clone();
+    }
+}
+
+/// What [`Session::run_script_kept`] ran.
+#[derive(Debug)]
+pub struct ScriptRun {
+    /// The reply of each step that worked, in order.
+    pub results: Vec<Value>,
+    /// The step that failed, which ended the run; `None` when every step worked.
+    pub failure: Option<StepFailure>,
+}
+
+/// The step a script stopped at.
+#[derive(Debug)]
+pub struct StepFailure {
+    /// The step's index, from 0.
+    pub index: usize,
+    /// The command it named; `None` when it named none.
+    pub command: Option<String>,
+    /// Its error.
+    pub error: EngineError,
+}
+
+impl StepFailure {
+    /// `{"step": its number from 1, "command"?, "error": the error's words}`.
+    pub fn to_json(&self) -> Value {
+        let mut v = serde_json::json!({"step": self.index + 1, "error": self.error.to_string()});
+        if let (Some(o), Some(c)) = (v.as_object_mut(), &self.command) {
+            o.insert("command".into(), Value::String(c.clone()));
+        }
+        v
+    }
+
+    /// The error a script that stops here returns, named after the step, as it always was.
+    pub fn into_error(self) -> EngineError {
+        match self.command {
+            Some(id) => EngineError::Params(format!("step {} ({id}): {}", self.index + 1, self.error)),
+            None => EngineError::Params(format!("step {}: {}", self.index + 1, self.error)),
+        }
     }
 }
 
@@ -1539,5 +1586,46 @@ mod tests {
         s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
         assert_eq!(s.path, None, "a sample must not save over the last opened file");
         assert!(s.execute("file.save", &json!({})).is_err());
+    }
+
+    #[test]
+    fn run_script_kept_preserves_prior_replies_and_failure_details() {
+        let mut s = Session::default();
+        let ok_script = json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}},
+        ]);
+        let run = s.run_script_kept(&ok_script, |_| ()).unwrap();
+        assert!(run.failure.is_none());
+        assert_eq!(run.results, vec![json!({"label": 1}), json!({"label": 2})]);
+
+        let mut s = Session::default();
+        let failing_script = json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]}},
+            {"command": "mesh.node.add", "params": {"label": 5, "xyz": [2, 0, 0]}},
+        ]);
+        let run = s.run_script_kept(&failing_script, |_| ()).unwrap();
+        assert_eq!(run.results, vec![json!({"label": 1}), json!({"label": 2})]);
+        let failure = run.failure.unwrap();
+        assert_eq!(failure.index, 2);
+        assert_eq!(failure.command.as_deref(), Some("mesh.element.add"));
+        let json_err = failure.to_json();
+        assert_eq!(json_err["step"], 3);
+        assert_eq!(json_err["command"], "mesh.element.add");
+        assert!(json_err["error"].as_str().is_some_and(|e| !e.is_empty()));
+        assert!(failure.into_error().to_string().starts_with("step 3 (mesh.element.add): "));
+
+        let mut s = Session::default();
+        let nameless = json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"params": {}},
+        ]);
+        let run = s.run_script_kept(&nameless, |_| ()).unwrap();
+        assert_eq!(run.results, vec![json!({"label": 1})]);
+        let failure = run.failure.unwrap();
+        assert_eq!(failure.to_json(), json!({"step": 2, "error": "no `command`"}));
+        assert_eq!(failure.into_error().to_string(), "step 2: no `command`");
     }
 }
