@@ -1,0 +1,59 @@
+{
+ "title": "Cantilever effective modal mass and participation factors (Euler–Bernoulli)",
+ "kind": "theory",
+ "source": "A. K. Chopra, Dynamics of Structures, 5th ed., Pearson 2017, §13.2; R. D. Blevins, Formulas for Natural Frequency and Mode Shape, Krieger 1979 (uniform cantilever 1st bending mode effective modal mass M_eff,1 / M = 0.61310153, i.e. 61.310153%)",
+ "quantities": [
+  {
+   "id": "total_mass",
+   "quantity": "total translational mass M = ρ b h L",
+   "measure": {
+    "from": "modes",
+    "pointer": "/total_mass"
+   },
+   "value": 10.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "consistent mass of a rectangular hex20 block integrates ρ dV exactly"
+  },
+  {
+   "id": "m1_eff_frac_z",
+   "quantity": "first Z-bending mode effective modal mass fraction (%)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/0/effective_mass_fraction/2"
+   },
+   "value": 61.310153,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "3D continuum shear deformation and rotary inertia at L/h = 40 perturb the Euler–Bernoulli effective mass by < 0.2%"
+  },
+  {
+   "id": "m1_eff_mass_z",
+   "quantity": "first Z-bending mode effective modal mass (kg)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/0/effective_mass/2"
+   },
+   "value": 6.1310153,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "0.61310153 × M = 6.1310153 kg for Euler–Bernoulli cantilever"
+  },
+  {
+   "id": "m2_eff_frac_y",
+   "quantity": "first Y-bending mode effective modal mass fraction (%)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/1/effective_mass_fraction/1"
+   },
+   "value": 61.310153,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "mode 2 is the lowest Y-bending mode at L/b = 20; shear and rotary inertia at L/b = 20 perturb the Euler–Bernoulli effective mass by < 0.2%"
+  }
+ ]
+}

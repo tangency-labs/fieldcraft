@@ -1,0 +1,21 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "cum_mass_x": {
+      "band": 1.0000000000000004e-7,
+      "value": 100.00000000000003
+    },
+    "x_rms_1sigma_g2hz": {
+      "band": 9.940884109588135e-12,
+      "value": 0.009940751813200673
+    },
+    "x_rms_1sigma_si": {
+      "band": 9.940884109588135e-12,
+      "value": 0.009940752970252615
+    },
+    "x_rms_3sigma_si": {
+      "band": 2.98226523287644e-11,
+      "value": 0.029822258910757845
+    }
+  }
+}
