@@ -182,6 +182,15 @@ fn where_the_refined_grid_sits() {
             assert!((reaction + pull).abs() < 1e-6 * pull, "cell {cell}, degree {degree}, {refine} levels: reaction {reaction} against {pull}");
             assert!((s.stats.volume - s.stats.surface_volume).abs() < 1e-4 * s.stats.surface_volume, "volume {}", s.stats.volume);
             assert_eq!(s.stats.levels.iter().sum::<usize>(), s.stats.inside_cells + s.stats.cut_cells);
+            // Every round asked for was solved: none was left out, none found nothing to divide
+            // and none ended the rounds by changing nothing. What is said of two rounds and of
+            // three below is said of those.
+            assert_eq!(
+                (s.stats.rounds, s.stats.left_out),
+                (adapt, false),
+                "cell {cell}, degree {degree}, {adapt} rounds, grid at {offset:?}: {:?}",
+                s.stats
+            );
             // Without rounds, the cells are divided at the hole as far as the degree asks and
             // the levels allow, and no further: the hole has the radius 1, so a cell resolves it
             // once its size is within the limit of its degree (`Options::turn_limit`). Where the
@@ -228,7 +237,8 @@ fn where_the_refined_grid_sits() {
     // Rounds that follow the solution ([`Options::adapt`]) follow the strain energy, of which a
     // stress peak holds little. Measured: two of them leave the stress at the hole within
     // ± 8.4 % and three within ± 4.2 %, where two levels at the hole leave it within ± 0.7 %.
-    // Asserted: the third round narrows the spread.
+    // Asserted: the third round narrows the spread (and above, that each of the solves ran the
+    // rounds it was asked for).
     assert!(spreads[12].0 < spreads[11].0, "{spreads:?}");
     // On cells divided at the hole as far as its degree asks (four cells a radius at degrees 3
     // and 4), the trunk space spreads by less than 2 % with fewer unknowns than the tensor
