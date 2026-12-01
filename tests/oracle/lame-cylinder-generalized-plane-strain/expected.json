@@ -1,0 +1,66 @@
+{
+ "title": "Closed thick-walled cylinder under internal pressure, generalized plane strain (Lamé)",
+ "kind": "theory",
+ "source": "Lamé's solution with the end caps' axial force, S. P. Timoshenko, J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §33",
+ "quantities": [
+  {
+   "id": "ur_a",
+   "quantity": "radial displacement at the bore (10, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Pressure",
+     "at": [
+      [
+       10.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.00888888888888889,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "quadratic elements on 8 radial divisions resolve u_r = ((1 − 2ν) A r + (1 + ν) B/r)/E to well under 0.1%"
+  },
+  {
+   "id": "szz",
+   "quantity": "axial stress σz = A at the bore (closed ends)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Pressure",
+     "at": [
+      [
+       10.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": 33.333333333333336,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "σz = E εz + ν(σr + σθ) follows the in-plane stresses, extrapolated to the bore as they are"
+  },
+  {
+   "id": "w",
+   "quantity": "relative axial displacement of the bounding planes w = (1 − 2ν) A t/E",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/displacement/2"
+   },
+   "value": 6.34920634920635e-05,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "εz is a global unknown fixed by the section's axial equilibrium ∫ σz dA = p π a²/4, resolved as well as the in-plane stresses"
+  }
+ ]
+}

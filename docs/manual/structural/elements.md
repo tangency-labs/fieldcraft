@@ -1,7 +1,7 @@
 # Element library
 
 The finite elements of `crates/fem` that the structural solvers assemble: continuum solids, 2D
-continua (plane stress, plane strain, axisymmetric), flat and axisymmetric shells, Timoshenko beams, trusses and
+continua (plane stress, plane strain, generalized plane strain, axisymmetric), flat and axisymmetric shells, Timoshenko beams, trusses and
 the discrete point masses, springs and dashpots. Every element is isoparametric over one shared
 shape-function library and declares its nodal and condensed unknowns through one
 degree-of-freedom layout, so solids, shells, beams and trusses share nodes in one mesh. A
@@ -49,11 +49,13 @@ Timoshenko beam and an Euler–Bernoulli beam:
 | `type` | `solid` | — | continuum solid elements (tet4, tet10, wedge6, pyramid5, hex8, hex20) |
 | `type` | `plane_stress` | — | 2D continuum, σzz = 0; `thickness` required |
 | `type` | `plane_strain` | — | 2D continuum, εzz = 0; `thickness` 1 mm by default |
+| `type` | `generalized_plane_strain` | — | 2D continuum between bounding planes `thickness` apart (1 mm by default) that may move apart and rotate: εzz = (w + θx (y − y_r) − θy (x − x_r)) / t, with w, θx, θy degrees of freedom 3, 4, 5 of the section's `reference_point` |
 | `type` | `axisymmetric` | — | 2D continuum in the half plane x ≥ 0, revolved about Y; forces, reactions and masses are totals over 2π |
 | `twist` | `true`, `false` | `false` | axisymmetric sections: a third unknown per node, the hoop displacement u_θ (degree of freedom 3), for torsion |
 | `type` | `shell` | — | flat MITC shells (tri3, quad4) |
 | `type` | `axisymmetric_shell` | — | two-node shell of revolution about Y (beam2 meridians in the half plane x ≥ 0, nodes on the mid-surface); `thickness` required; forces, reactions and masses are totals over 2π |
 | `thickness` | > 0 | — | shell, axisymmetric shell or plane stress/strain thickness |
+| `reference_point` (beside `kind`) | a reference point's name | — | generalized plane strain sections only, and required there: the point at (x_r, y_r) whose Z motion and rotations about X and Y are the bounding planes' relative motion |
 | `offset` | −0.5 to 0.5 | 0 | shell reference surface offset from the mid-surface, as a fraction of the thickness (0.5: on the side the normal points to) |
 | `points` | 1 to 15 | 5 | shell integration points through the thickness |
 | `type` | `beam` | — | two-node beam (beam2): Timoshenko, or Euler–Bernoulli by the formulation; three-node beam (beam3), straight or curved: Timoshenko |
@@ -251,6 +253,9 @@ third component out of plane:
 - **plane strain**: εzz = 0; σzz = D₃₁εxx + D₃₂εyy + D₃₄γxy is reported;
 - **plane stress**: σzz = 0, the elasticity condensed to D̃ᵢⱼ = Dᵢⱼ − Dᵢ₃D₃ⱼ/D₃₃, and
   εzz = −(D₃₁εxx + D₃₂εyy + D₃₄γxy)/D₃₃ is reported;
+- **generalized plane strain**: the slice lies between two planes t apart that stay plane but
+  move apart and rotate relative to each other, so εzz = (w + θx (y − y_r) − θy (x − x_r)) / t;
+  w, θx and θy are degrees of freedom 3, 4 and 5 of the section's reference point at (x_r, y_r);
 - **axisymmetric**: x is the radius r, y the axial coordinate, εzz the hoop strain u/r; volumes
   are 2πr dA, so forces, reactions and masses are totals over the circumference.
 
@@ -273,6 +278,30 @@ element, the mean dilatation method (Nagtegaal, Parks & Rice 1974; Hughes 2000, 
 axisymmetric B-bar): K = ∫ Bᵀ D_dev B dV + κ g gᵀ / V with g = ∫ Bᵀ m dV, m = (1, 1, 1, 0), the
 hoop strain included in the volumetric part. The linear triangle locks and is refused; plane
 stress has no volume constraint and is refused.
+
+**Generalized plane strain** (`Theory::GeneralizedPlaneStrain`): a long prismatic body whose ends
+are free to extend and bend, where plane strain would hold εzz = 0 and carry whatever axial force
+that takes. εzz linear in x and y is the one out-of-plane strain independent of z that is
+compatible with in-plane strains independent of z (Saint-Venant's compatibility equations,
+Timoshenko & Goodier 1970, §85; the variational form of Li & Lim 2005). With the unit row
+r = (1, y − y_r, −(x − x_r)) / t, the element's strain is the plane-strain one plus r·q in its zz
+entry, q = (w, θx, θy), so the element gains the coupling ∫ Bᵀ D₍·,zz₎ r dV and the block
+∫ D_zz rᵀ r dV over q; its matrices are over the nodes' (u, v) and then q (`Plane::stiffness`,
+`Plane::thermal_load`, `Plane::stresses_with_reference`), and incompatible modes
+are condensed against both. By virtual work the conjugate forces on q are the axial force
+N = ∫ σzz dA, M_x = ∫ σzz (y − y_r) dA and M_y = −∫ σzz (x − x_r) dA: right-handed moments about
+X and Y, about the reference point: an axial force on a point off the section's centroid is
+eccentric and bends the prism (put the point at the centroid for pure tension). The elasticity is
+plane strain's full 4 × 4 block, and holding q = 0 is plane strain
+exactly. Loads on the reference point are a force along Z and moments about X and Y (the model
+check refuses the other components); its displacement and reaction (w, θx, θy in components 3, 4
+and 5) are results. Every element of a section shares its reference point; several sections may
+share one or have their own. A uniform εzz is an equilibrium state every element reproduces; a
+linear εzz with a linear in-plane field is not (σxx then varies), so the bending state is the
+anticlastic quadratic one, which quad8 and tri6 hold exactly. The reference point carries no mass:
+in frequency steps the bounding planes' motion has no inertia (the slice's out-of-plane inertia is
+left out, as plane strain leaves it out). Hybrid, nonlinear and
+buckling use are refused.
 
 **Axisymmetric with twist** (`crate::twist`): with `"twist": true` each node carries a third
 unknown, the hoop displacement u_θ on the model's Z (degree of freedom 3). The element strains are
@@ -526,8 +555,9 @@ spring; a reference point they use gets six) and finds its unknowns with `discre
 `Solid::thermal_load(d, &ThermalStrain { alpha, delta })` = ∫ Bᵀ D ε_th dV and its stress as
 `Solid::stresses_with(d, u, Some(&thermal))` = D (ε − ε_th), `delta` the nodal T − T_ref. 2D
 elements have the same pair (`Plane::thermal_load`, `Plane::stresses_with`): plane stress leaves
-εzz free (σzz = 0), plane strain holds it (σzz = −D₃·ε_th), axisymmetric elements strain the hoop
-direction too. Trusses take the axial part Σ αₖ tₖ² ΔT along their tangent
+εzz free (σzz = 0), plane strain holds it (σzz = −D₃·ε_th), generalized plane strain loads its
+reference point too (the thermal axial force and moments, so a free prism expands without
+stress), axisymmetric elements strain the hoop direction too. Trusses take the axial part Σ αₖ tₖ² ΔT along their tangent
 (`Truss::thermal_load`, `Truss::stresses_with`). Springs, dashpots and point masses have no
 thermal strain. Shells and beams take none yet: a static step with temperatures and shells or
 beams warns that only solid, 2D and truss elements are strained ([Heat transfer](heat-transfer.md)).
@@ -541,6 +571,7 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | plane stress tri3, tri6, quad4, quad8 | yes | yes | refused | refused | refused |
 | plane strain, axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
+| generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | refused | refused |
 | shell tri3, quad4 | yes | refused | refused | refused | refused |
 | axisymmetric shell beam2 | yes | refused | refused | refused | refused |
 | beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | refused |
@@ -581,6 +612,11 @@ always taking a shear area, so that deck is refused by name. Pipes under a pipe 
 with a THICK PIPE beam section and `*DLOAD` PI / PE lines (the pressure and the effective inner or outer
 diameter, closed ends); the Nastran and LS-DYNA decks refuse the load by name, since their beams as written here
 take no pressure.
+Generalized plane strain goes to Abaqus as CPEG3, CPEG6, CPEG4 (4I, 4R) and CPEG8 (8R), with
+`*SOLID SECTION, …, REF NODE=` the reference point's node label and the data line's first value
+the initial length between the bounding planes (the section's thickness); the reference point's
+degrees of freedom 3, 4 and 5 take its loads and conditions. Nastran and LS-DYNA decks refuse it
+by name (not written yet).
 A planar beam is B21, a Timoshenko beam (the model check refuses an Euler–Bernoulli beam and a pipe pressure in a 2D model).
 An axisymmetric shell is SAX1 with a `*SHELL SECTION` of its thickness; its pressure is `*DLOAD` P per element with the
 same sign (Abaqus's positive normal of an axisymmetric shell is node 1 → node 2 turned 90° counter-clockwise, and its P
@@ -752,6 +788,12 @@ four: equilibrium does not depend on the formulation.
 | Axisymmetric shell: breathing frequency of a cylinder | theory (ring frequency) | 6·10⁻¹⁶ | 10⁻⁹ | `a_cylinder_breathes_at_the_ring_frequency` |
 | NAFEMS LE7 cylinder with a hemispherical cap under pressure, axisymmetric shell, 200 elements per metre | benchmark (NAFEMS thin-shell target 25.86) | σ_yy at D −0.22 % (converged −0.21 %); far-field membrane stresses < 4·10⁻⁶ | 1 % | `nafems-le7-axisymmetric-shell` |
 | Kirsch plate, Lamé cylinder, rotating disc and cylinder in 2D | theory | see [Linear static](linear-static.md#verification) | | `crates/solver/tests/plane.rs` |
+| Generalized plane strain: free prism under a uniform temperature, every 2D element | theory: free expansion, u = αΔT x, w = αΔT t, no stress | w and u to 10⁻¹², stress < 10⁻⁷ EαΔT (plane strain: σzz = −EαΔT) | exact | `a_free_prism_in_generalized_plane_strain_expands_without_stress`, `generalized_plane_strain_expands_freely_under_a_uniform_temperature` |
+| Generalized plane strain: axial force on the reference point at the centroid, every element; off it (eccentric), quad8, tri6, quad4 incompatible | theory: σzz = N/A, w = N t/(E A); eccentric σzz = N/A + N d·(…)/I | < 10⁻¹⁰; eccentric < 10⁻⁹ | exact | `an_axial_force_on_the_reference_point_is_tension_or_eccentric_tension`, `generalized-plane-strain-tension` (oracle) |
+| Generalized plane strain: pure bending about X and about Y (beam theory, anticlastic section) | theory (Timoshenko & Goodier 1970, §102) | quad8, quad8 reduced, tri6, quad4 incompatible (2 × 2 to 8 × 4): σzz, in-plane stress and θ = M t/(E I) < 4·10⁻¹⁵; quad4 16 × 8: σzz 1.5·10⁻², θ 2.4·10⁻³; tri3 16 × 8: σzz 1.7·10⁻², θ 7.0·10⁻³ | exact; 2·10⁻² | `a_prism_in_pure_bending_follows_beam_theory`, `generalized-plane-strain-bending` (oracle) |
+| Generalized plane strain: Lamé cylinder with free ends and with closed ends (end-cap force on the reference point) | theory (Timoshenko & Goodier 1970, §33) | u_r: quad8 0.002 %, tri6 0.033 %, quad4 incompatible 0.10 %; εz: free < 3·10⁻¹⁴, closed quad8 7.7·10⁻⁶, quad4 incompatible 4·10⁻³ (its straight edges miss the annulus area) | 1 % (u_r) | `lame_thick_cylinder_with_free_and_closed_ends`, `lame-cylinder-generalized-plane-strain` (oracle) |
+| Generalized plane strain: patch test (linear in-plane field, prescribed w), every element | theory | stress < 10⁻¹⁷ E | exact | `generalized_plane_strain_patch_test`, `generalized_plane_strain_reproduces_a_linear_out_of_plane_strain` |
+| Generalized plane strain with the reference point held is plane strain (static and the first four frequencies); freed, every frequency drops (2–8 % here) | theory | displacements 10⁻¹², frequencies 10⁻⁹ | exact | `a_held_reference_point_is_plane_strain`, `generalized_plane_strain_held_at_its_reference_is_plane_strain` |
 | Solid circular shaft in torsion, axisymmetric with twist (Saint-Venant), quad4 2 × 4 | theory (Timoshenko & Goodier 1970, ch. 10) | u_θ and τ_zθ to the round-off of the solve (τ_rθ −1.4·10⁻¹³ at 80 MPa) | round-off | `shaft-torsion-axisymmetric` (oracle) |
 | Hollow circular shaft in torsion, axisymmetric with twist, quad8 2 × 5 | theory (Timoshenko & Goodier 1970, ch. 10) | u_θ and τ_zθ to round-off | round-off | `shaft-torsion-hollow-axisymmetric` (oracle) |
 | Torsion of shafts (solid and hollow) and conical shaft, axisymmetric with twist, tri3 to quad8 | theory | solid shaft quad8 u 3.7·10⁻¹⁵; conical shaft quad8 u 6.6·10⁻⁵; tube under hoop traction quad8 2.3·10⁻⁵ → 1.7·10⁻⁶ (quad4 3.2·10⁻³) | as stated | `crates/solver/tests/plane.rs` |
@@ -783,10 +825,13 @@ explicit, engine and io test suites hashed identically before and after.
 - Axisymmetric twist: linear static and frequency steps only; hoop body forces are refused.
   Nastran and LS-DYNA decks do not take axisymmetric sections; the Abaqus deck writes CGAX
   elements and refuses a non-zero prescribed hoop displacement and incompatible modes.
+- Generalized plane strain: linear static and frequency steps only (no hybrid, nonlinear or
+  buckling form); the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
+  not read CPEG elements.
 - Axisymmetric shells: two-node, isotropic, homogeneous, mid-surface at the nodes (no offset);
   linear static and frequency steps only; no twist, thermal strain, centrifugal load or heat
   conduction; Abaqus decks only (SAX1).
-- Not implemented: elbow elements (ovalisation of pipe bends, von Kármán's flexibility); open-section beams with warping; rebar and stringers; generalized plane strain;
+- Not implemented: elbow elements (ovalisation of pipe bends, von Kármán's flexibility); open-section beams with warping; rebar and stringers;
   three-node axisymmetric shells; quad8 and tri6 shells, continuum
   shells and composite ply layups; membranes and surface elements; a modified quadratic tet;
   cohesive, gasket, infinite, acoustic and rigid elements; heat conduction in 2D, shell and beam
@@ -845,6 +890,7 @@ explicit, engine and io test suites hashed identically before and after.
 - S. P. Timoshenko. *On the correction for shear of the differential equation for transverse vibrations of prismatic bars.* Philosophical Magazine 41(245):744–746, 1921.
 - G. R. Cowper. *The shear coefficient in Timoshenko's beam theory.* J. Appl. Mech. 33(2):335–340, 1966.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
+- S. Li, S.-H. Lim. *Variational principles for generalized plane strain problems and their applications.* Composites Part A 36(3):353–365, 2005.
 - C. P. Sparks. *The influence of tension, pressure and weight on pipe and riser deformations and stresses.* J. Energy Resources Technology 106(1):46–54, 1984.
 - W. D. Pilkey. *Analysis and Design of Elastic Beams.* Wiley, 2002.
 - R. H. MacNeal, R. L. Harder. *A proposed standard set of problems to test finite element accuracy.* Finite Elements in Analysis and Design 1(1):3–20, 1985.
