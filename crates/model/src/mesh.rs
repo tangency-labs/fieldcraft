@@ -32,7 +32,7 @@ pub enum ElementKind {
     Rod2,
     /// Three-node axial member (quadratic truss, straight or curved).
     Rod3,
-    /// Two-node beam.
+    /// Two-node line element whose nodes rotate: a beam, or the meridian of an axisymmetric shell.
     Beam2,
     /// Three-node triangle (shell or membrane).
     Tri3,
@@ -215,7 +215,8 @@ pub struct ElementFace {
 
 /// One edge of an element: the element's label and its edge number (1-based,
 /// [`ElementKind::edges`]). In a 2D model (plane stress, plane strain, axisymmetric) the edges on
-/// the boundary are what pressures and tractions act on, as faces are for solids.
+/// the boundary are what pressures and tractions act on, as faces are for solids (and the one edge
+/// of an axisymmetric shell's line element).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ElementEdge {

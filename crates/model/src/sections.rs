@@ -324,6 +324,14 @@ pub enum SectionKind {
         #[serde(default, skip_serializing_if = "is_false")]
         twist: bool,
     },
+    /// Axisymmetric shell: two-node line elements (`beam2`) in the XY half plane x ≥ 0, the
+    /// meridian of a thin shell of revolution about the Y axis (x = radius, y = axial position),
+    /// of the given thickness, with the nodes on its mid-surface. Each node carries the radial
+    /// and axial displacements and the rotation about Z. The normal is the direction from the
+    /// first node to the second turned 90° clockwise; that side is the section's top, and a
+    /// positive pressure pushes against it, as on shells.
+    /// Forces, moments, reactions and masses are totals over the full circumference.
+    AxisymmetricShell { thickness: f64 },
 }
 
 fn is_false(flag: &bool) -> bool {
@@ -343,13 +351,13 @@ fn unit_thickness() -> f64 {
     UNIT_THICKNESS.si(crate::units::Quantity::Length).unwrap_or(f64::NAN)
 }
 
-/// How a 2D continuum section extends out of its plane: what turns a length along an element
+/// How a section of a 2D model extends out of its plane: what turns a length along an element
 /// edge into an area, and an element's area into a volume.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Extent {
     /// Plane stress and plane strain: a uniform thickness.
     Thickness(f64),
-    /// Axisymmetric: the full circumference 2πr at radius r = x.
+    /// Axisymmetric continua and shells: the full circumference 2πr at radius r = x.
     Revolved,
 }
 
@@ -369,19 +377,19 @@ impl SectionKind {
         match self {
             SectionKind::Solid {} => 3,
             SectionKind::Shell { .. } | SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. } => 2,
-            SectionKind::Beam { .. } | SectionKind::Rod { .. } => 1,
+            SectionKind::Beam { .. } | SectionKind::Rod { .. } | SectionKind::AxisymmetricShell { .. } => 1,
         }
     }
 
     /// Whether this is a continuum section (solid or 2D), the kinds with incompatible-mode
     /// formulations.
     pub fn is_continuum(&self) -> bool {
-        self.dimension() == 3 || self.is_planar()
+        self.dimension() == 3 || self.is_continuum_2d()
     }
 
     /// Whether this is a 2D continuum section (plane stress, plane strain or axisymmetric).
-    pub fn is_planar(&self) -> bool {
-        self.extent().is_some()
+    pub fn is_continuum_2d(&self) -> bool {
+        matches!(self, SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. })
     }
 
     /// Whether this is an axisymmetric section with twist (a third unknown, the hoop
@@ -390,16 +398,19 @@ impl SectionKind {
         matches!(self, SectionKind::Axisymmetric { twist: true })
     }
 
-    /// How a 2D continuum section extends out of its plane (`None` for other kinds).
+    /// How a section of a 2D model extends out of its plane (`None` for the sections of 3D
+    /// models): a 2D continuum's thickness, or the full circumference for axisymmetric continua
+    /// and shells.
     pub fn extent(&self) -> Option<Extent> {
         match *self {
             SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } => Some(Extent::Thickness(thickness)),
-            SectionKind::Axisymmetric { .. } => Some(Extent::Revolved),
+            SectionKind::Axisymmetric { .. } | SectionKind::AxisymmetricShell { .. } => Some(Extent::Revolved),
             _ => None,
         }
     }
 
-    /// `solid`, `shell`, `beam`, `rod`, `plane_stress`, `plane_strain` or `axisymmetric`.
+    /// `solid`, `shell`, `beam`, `rod`, `plane_stress`, `plane_strain`, `axisymmetric` or
+    /// `axisymmetric_shell`.
     pub fn name(&self) -> &'static str {
         match self {
             SectionKind::Solid {} => "solid",
@@ -409,6 +420,7 @@ impl SectionKind {
             SectionKind::PlaneStress { .. } => "plane_stress",
             SectionKind::PlaneStrain { .. } => "plane_strain",
             SectionKind::Axisymmetric { .. } => "axisymmetric",
+            SectionKind::AxisymmetricShell { .. } => "axisymmetric_shell",
         }
     }
 
@@ -442,6 +454,9 @@ impl SectionKind {
                 positive("thickness", *thickness)?;
             }
             SectionKind::Axisymmetric { .. } => {}
+            SectionKind::AxisymmetricShell { thickness } => {
+                positive("thickness", *thickness)?;
+            }
         }
         Ok(())
     }
@@ -749,8 +764,8 @@ mod tests {
         let axi: SectionKind = serde_json::from_value(serde_json::json!({"type": "axisymmetric"})).unwrap();
         assert_eq!(axi.extent(), Some(Extent::Revolved));
         assert!((Extent::Revolved.at([2.0, 7.0, 0.0]) - 4.0 * std::f64::consts::PI).abs() < 1e-15);
-        assert!(axi.is_planar() && stress.is_planar() && !SectionKind::Solid {}.is_planar());
-        assert!(!SectionKind::Shell { thickness: 1.0, offset: 0.0, points: 5 }.is_planar());
+        assert!(axi.is_continuum_2d() && stress.is_continuum_2d() && !SectionKind::Solid {}.is_continuum_2d());
+        assert!(!SectionKind::Shell { thickness: 1.0, offset: 0.0, points: 5 }.is_continuum_2d());
         for bad in [SectionKind::PlaneStress { thickness: 0.0 }, SectionKind::PlaneStrain { thickness: f64::NAN }] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }

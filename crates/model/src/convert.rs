@@ -196,6 +196,7 @@ impl Quantities for Section {
             },
             SectionKind::Rod { area } => f(Q::Area, area),
             SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } => f(Q::Length, thickness),
+            SectionKind::AxisymmetricShell { thickness } => f(Q::Length, thickness),
         }
     }
 }

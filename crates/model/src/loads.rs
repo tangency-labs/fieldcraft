@@ -6,6 +6,10 @@
 //! error. In an axisymmetric model with twist a force or traction may have a Z (hoop) component,
 //! and a moment on a set is a torque about the Y axis, spread over element edges by the weights
 //! of a shear that grows with the radius (about r² ds per edge).
+//! An axisymmetric shell element takes a pressure or traction on its edge (the element itself); a
+//! positive pressure pushes against the element's normal (the direction from its first node to
+//! its second turned 90° clockwise), as on a 2D element's edge, and a moment at its nodes is about
+//! Z, a total over the circumference.
 
 use std::collections::BTreeMap;
 
