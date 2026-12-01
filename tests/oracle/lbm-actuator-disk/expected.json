@@ -1,0 +1,79 @@
+{
+ "title": "Actuator disk in an open duct: confined Rankine–Froude momentum theory and global momentum balance",
+ "kind": "theory",
+ "source": "W. J. M. Rankine, Trans. Inst. Naval Architects 6:13–39 (1865); R. E. Froude, Trans. Inst. Naval Architects 30:390–405 (1889); H. Glauert, Airplane Propellers, in W. F. Durand, Aerodynamic Theory Vol. IV (1935); J. T. Conway, J. Fluid Mech. 297:327–355 (1995); C. Garrett & P. Cummins, J. Fluid Mech. 588:243–251 (2007); Z. Guo, C. Zheng & B. Shi, Phys. Rev. E 65:046308 (2002)",
+ "quantities": [
+  {
+   "id": "open_disk_flow",
+   "quantity": "volume flow through the open-duct actuator disk Q = A_eff · u_disk (confined duct, B = 60/784 = 7.65%), m³/s",
+   "measure": {
+    "from": "open_duct",
+    "pointer": "/zones/0/flow/final"
+   },
+   "value": 3.061276854261459,
+   "tolerance": {
+    "relative": 0.0184
+   },
+   "reason": "confined 1D inviscid actuator-disk theory (Glauert 1935; Garrett & Cummins 2007) at blockage B = 60/784 = 7.65%; errors −1.68, −1.26, −1.13% (order 1.6) converge to −1.06%, the viscous shear at Re_D = 72 the theory leaves out: allowance |e_ref| + 1.25 |e1 − e_ref| from the case rerun at 1, 2 and 4 cells per metre (Roache 1994; see README) = 1.84%"
+  },
+  {
+   "id": "open_wake_velocity",
+   "quantity": "slipstream centreline wake velocity at x = 27.5 m, 9.5 m (2.1 R) behind the disk (confined duct, B = 7.65%), m/s",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "OpenDuctRun",
+     "points": [
+      [
+       27.5,
+       13.5,
+       13.5
+      ]
+     ]
+    },
+    "pointer": "/points/0/velocity/0"
+   },
+   "value": 0.06145616345373853,
+   "tolerance": {
+    "relative": 0.0046
+   },
+   "reason": "confined 1D theory's far wake u_1 = 0.062313 m/s (Glauert 1935; Garrett & Cummins 2007) taken at the probe's distance by the axial induction of a semi-infinite vortex cylinder of the contracted wake, radius 3.95 m, 0.9616 of the change (Conway, J. Fluid Mech. 297:327, 1995); errors +0.04, +0.17, +0.21% (order 1.9) converge to +0.22%: allowance |e_ref| + 1.25 |e1 − e_ref| from the case rerun at 1, 2 and 4 cells per metre (Roache 1994; see README) = 0.46%"
+  },
+  {
+   "id": "full_duct_pressure_jump",
+   "quantity": "measured static pressure jump across the full-duct actuator disk Δp = T / A_duct (0.016 N / 16 m²), Pa",
+   "measure": {
+    "from": "full_duct",
+    "pointer": "/zones/0/measured_pressure_rise/final"
+   },
+   "value": 0.001,
+   "tolerance": {
+    "relative": 0.0015
+   },
+   "reason": "1D control-volume global momentum balance across the full-duct disk with periodic side boundaries; the lattice fluid's compressibility, 3 u² = 0.12% at the inlet speed u = 0.02, is the error at every resolution (0.1198% at 1, 2 and 4 cells per metre), so the allowance is 1.25 of it (Roache 1994)"
+  },
+  {
+   "id": "full_duct_upstream_pressure",
+   "quantity": "upstream static gauge pressure p_up = p_out − T / A_duct at x = 4.5 m, Pa",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "FullDuctRun",
+     "points": [
+      [
+       4.5,
+       1.5,
+       1.5
+      ]
+     ]
+    },
+    "pointer": "/points/0/pressure"
+   },
+   "value": -0.001,
+   "tolerance": {
+    "relative": 0.0015
+   },
+   "reason": "global momentum balance with p_out = 0 at the characteristic pressure outlet; the lattice fluid's compressibility, 3 u² = 0.12% at the inlet speed u = 0.02, is the error at every resolution (0.1198% at 1, 2 and 4 cells per metre), so the allowance is 1.25 of it (Roache 1994)"
+  }
+ ]
+}

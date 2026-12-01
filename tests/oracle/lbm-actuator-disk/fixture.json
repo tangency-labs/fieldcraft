@@ -1,0 +1,21 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "full_duct_pressure_jump": {
+      "band": 1.0011978265538715e-12,
+      "value": 0.0010011978265538715
+    },
+    "full_duct_upstream_pressure": {
+      "band": 1.0011981939896941e-12,
+      "value": -0.0010011981939896941
+    },
+    "open_disk_flow": {
+      "band": 3.061276854261459e-9,
+      "value": 3.009851571853369
+    },
+    "open_wake_velocity": {
+      "band": 6.231286130626558e-11,
+      "value": 0.0614786259829998
+    }
+  }
+}

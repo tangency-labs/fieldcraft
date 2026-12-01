@@ -1,0 +1,64 @@
+[
+ {"command": "model.units", "params": {"system": "m-kg-s-N-Pa", "temperature": "°C"}},
+ {"command": "model.material.create", "params": {"name": "Air", "density": 1.0, "fluid": {"type": "newtonian", "viscosity": 0.005}}},
+ {"command": "model.fluid_domain.create", "params": {
+  "name": "OpenDuct",
+  "material": "Air",
+  "min": [0, 0, 0],
+  "max": [56, 28, 28],
+  "spacing": 1.0,
+  "initial_velocity": [0.04, 0, 0],
+  "faces": {
+   "x_min": {"type": "velocity", "velocity": [0.04, 0, 0], "profile": "uniform"},
+   "x_max": {"type": "pressure", "pressure": 0.0, "outflow": "characteristic", "sigma": 0.25},
+   "y_min": {"type": "slip"},
+   "y_max": {"type": "slip"},
+   "z_min": {"type": "slip"},
+   "z_max": {"type": "slip"}
+  }
+ }},
+ {"command": "model.fluid_domain.actuator_disk", "params": {
+  "domain": "OpenDuct",
+  "name": "Prop",
+  "center": [18, 14, 14],
+  "axis": [1, 0, 0],
+  "radius": 4.5,
+  "thickness": 2.0,
+  "thrust": 0.072
+ }},
+ {"command": "model.step.create", "params": {
+  "name": "OpenDuctRun",
+  "procedure": {"type": "fluid", "domain": "OpenDuct", "end_time": 2000.0, "time_step": 1.0, "frames": 1, "collision": "regularized"}
+ }},
+ {"command": "model.fluid_domain.create", "params": {
+  "name": "FullDuct",
+  "material": "Air",
+  "min": [0, 0, 0],
+  "max": [32, 4, 4],
+  "spacing": 1.0,
+  "initial_velocity": [0.02, 0, 0],
+  "faces": {
+   "x_min": {"type": "velocity", "velocity": [0.02, 0, 0], "profile": "uniform"},
+   "x_max": {"type": "pressure", "pressure": 0.0, "outflow": "characteristic", "sigma": 0.25},
+   "y_min": {"type": "periodic"},
+   "y_max": {"type": "periodic"},
+   "z_min": {"type": "periodic"},
+   "z_max": {"type": "periodic"}
+  }
+ }},
+ {"command": "model.fluid_domain.actuator_disk", "params": {
+  "domain": "FullDuct",
+  "name": "FullRotor",
+  "center": [15, 2, 2],
+  "axis": [1, 0, 0],
+  "radius": 4.0,
+  "thickness": 2.0,
+  "thrust": 0.016
+ }},
+ {"command": "model.step.create", "params": {
+  "name": "FullDuctRun",
+  "procedure": {"type": "fluid", "domain": "FullDuct", "end_time": 2000.0, "time_step": 1.0, "frames": 1, "collision": "regularized"}
+ }},
+ {"command": "solve.fluid", "params": {"step": "OpenDuctRun", "backend": "cpu"}, "id": "open_duct"},
+ {"command": "solve.fluid", "params": {"step": "FullDuctRun", "backend": "cpu"}, "id": "full_duct"}
+]
