@@ -1298,6 +1298,7 @@ mod tests {
                     material: "Steel".into(),
                     kind: SectionKind::Beam { profile: BeamProfile::Circle { radius: 0.5 }, orientation: [0.0, 1.0, 0.0] },
                     formulation: Default::default(),
+                    reference_point: None,
                 },
             )
             .unwrap();

@@ -60,8 +60,17 @@ fn defined() -> Model {
         Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
     )
     .unwrap();
-    m.add_section("bar", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "bar",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.add_reference_point("RP", ReferencePoint { xyz: [3.0, 0.5, 0.5], label: 0 }).unwrap();
     m.add_coupling("load-pad", Coupling { reference_point: "RP".into(), set: "end".into(), kind: CouplingKind::Distributing, dofs: Dofs::all() })
         .unwrap();
@@ -125,8 +134,17 @@ fn the_check_names_what_is_missing() {
     m.add_load("twist", Load::Moment { target: Target::Set("end".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     m.add_material("Soft", Material { elastic: Some(Elastic::Isotropic { young: 2.1e17, poisson: 0.3 }), density: None, ..Material::default() })
         .unwrap();
-    m.add_section("again", Section { set: "side".into(), material: "Soft".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "again",
+        Section {
+            set: "side".into(),
+            material: "Soft".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.add_section(
         "shell",
         Section {
@@ -134,6 +152,7 @@ fn the_check_names_what_is_missing() {
             material: "Steel".into(),
             kind: SectionKind::Shell { thickness: 1.0, offset: 0.0, points: 5 },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
@@ -155,8 +174,17 @@ fn the_check_names_what_is_missing() {
 
     // Two sections over the same elements, and an element with none.
     let mut m = defined();
-    m.add_section("twice", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "twice",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.set_node(50, [9.0, 9.0, 9.0]).unwrap();
     m.set_node(51, [10.0, 9.0, 9.0]).unwrap();
     m.set_element(9, ElementKind::Rod2, vec![50, 51]).unwrap();
@@ -173,6 +201,7 @@ fn the_check_names_what_is_missing() {
             material: "Steel".into(),
             kind: SectionKind::Solid {},
             formulation: Formulation { incompatible_modes: true, ..Formulation::default() },
+            reference_point: None,
         },
     )
     .unwrap();
@@ -191,6 +220,7 @@ fn the_check_names_what_is_missing() {
             material: "Steel".into(),
             kind: SectionKind::Beam { profile, orientation: [-3.0, 0.0, 0.0] },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
@@ -211,6 +241,7 @@ fn a_pipe_pressure_needs_pipes_with_a_bore() {
         material: "Steel".into(),
         kind: SectionKind::Beam { profile, orientation: [0.0, 0.0, 1.0] },
         formulation: Formulation::default(),
+        reference_point: None,
     };
     m.add_section("run", section(BeamProfile::Circle { radius: 0.02 })).unwrap();
     m.add_load("steam", Load::PipePressure { set: "run".into(), internal: 1e6, external: 0.0 }).unwrap();
@@ -248,6 +279,7 @@ fn three_node_beams_are_checked() {
         material: "Steel".into(),
         kind: SectionKind::Beam { profile: BeamProfile::Pipe { radius: 0.02, thickness: 0.002 }, orientation },
         formulation: Formulation { beam_theory: theory, ..Formulation::default() },
+        reference_point: None,
     };
     let errors = |m: &Model| m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.message).collect::<Vec<_>>();
     m.add_section("arc", section([0.0, 0.0, 1.0], BeamTheory::Timoshenko)).unwrap();
@@ -298,6 +330,7 @@ fn definitions_refer_only_to_existing_items_and_cannot_be_deleted_while_used() {
         material: material.into(),
         kind: SectionKind::Solid {},
         formulation: Formulation::default(),
+        reference_point: None,
     };
     assert!(matches!(m.add_section("x", section("nope", "Steel")), Err(Error::NotFound(_))));
     assert!(matches!(m.add_section("x", section("all", "Nope")), Err(Error::NotFound(_))));
@@ -427,8 +460,17 @@ fn a_total_force_on_a_face_is_the_same_on_every_mesh() {
         Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
     )
     .unwrap();
-    m.add_section("block", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "block",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     let force = |distribution| Load::Force { target: Target::Set("end".into()), vector: [100.0, 0.0, -50.0], distribution };
     m.add_load("total", force(Distribution::Total)).unwrap();
     m.add_load("each", force(Distribution::PerNode)).unwrap();
@@ -520,7 +562,8 @@ fn plate(kind: SectionKind, x0: f64) -> Model {
         Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
     )
     .unwrap();
-    m.add_section("plate", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_section("plate", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+        .unwrap();
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
     m.add_load("pull", Load::Traction { set: "right".into(), vector: [10.0, 0.0, 0.0] }).unwrap();
     m.add_load("total", Load::Force { target: Target::Set("right".into()), vector: [0.0, 6.0, 0.0], distribution: Distribution::Total }).unwrap();
@@ -570,6 +613,7 @@ fn two_dimensional_models_resolve_edges_and_check_their_rules() {
             material: "Steel".into(),
             kind: SectionKind::PlaneStress { thickness: 1.0 },
             formulation: Formulation { incompatible_modes: true, ..Formulation::default() },
+            reference_point: None,
         },
     )
     .unwrap();
@@ -579,8 +623,17 @@ fn two_dimensional_models_resolve_edges_and_check_their_rules() {
     }
     m.set_element(9, ElementKind::Tet4, vec![11, 12, 13, 14]).unwrap();
     m.add_set("tet", Set { elements: vec![9], ..Set::default() }).unwrap();
-    m.add_section("tet", Section { set: "tet".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "tet",
+        Section {
+            set: "tet".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     assert!(errors(&m).iter().any(|e| e.contains("cannot be mixed")), "{:#?}", errors(&m));
     // Pressure on an edge set of a 2D model is fine; on nothing it is an error.
     let mut m = plate(SectionKind::PlaneStress { thickness: 1.0 }, 0.0);
@@ -684,7 +737,11 @@ fn axisymmetric_sections_with_twist_take_hoop_loads_and_torques() {
     // Twist and no twist in one model.
     let mut m = plate(twist, 0.0);
     m.add_set("one", Set { elements: vec![1], ..Set::default() }).unwrap();
-    m.add_section("other", Section { set: "one".into(), material: "Steel".into(), kind: plain, formulation: Formulation::default() }).unwrap();
+    m.add_section(
+        "other",
+        Section { set: "one".into(), material: "Steel".into(), kind: plain, formulation: Formulation::default(), reference_point: None },
+    )
+    .unwrap();
     assert!(errors(&m).iter().any(|e| e.contains("with and without twist")), "{:#?}", errors(&m));
 }
 
@@ -708,7 +765,8 @@ fn meridian(points: &[[f64; 2]], kind: SectionKind) -> Model {
         Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
     )
     .unwrap();
-    m.add_section("wall", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_section("wall", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+        .unwrap();
     m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("ends".into()) }).unwrap();
     m.add_load("press", Load::Pressure { set: "skin".into(), magnitude: 5.0 }).unwrap();
     let mut s = Step::new("Load", Procedure::Static {});
@@ -790,7 +848,11 @@ fn axisymmetric_shell_sections_sit_on_beam2_meridians() {
         m.set_node(4, [1.0, 1.0, 0.0]).unwrap();
         m.set_element(2, ElementKind::Quad4, vec![3, 1, 2, 4]).unwrap();
         m.add_set("core", Set { elements: vec![2], ..Set::default() }).unwrap();
-        m.add_section("core", Section { set: "core".into(), material: "Steel".into(), kind: solid, formulation: Formulation::default() }).unwrap();
+        m.add_section(
+            "core",
+            Section { set: "core".into(), material: "Steel".into(), kind: solid, formulation: Formulation::default(), reference_point: None },
+        )
+        .unwrap();
         match refused {
             None => assert!(errors(&m).is_empty(), "{:#?}", errors(&m)),
             Some(what) => assert!(has(&m, what), "{what}: {:#?}", errors(&m)),

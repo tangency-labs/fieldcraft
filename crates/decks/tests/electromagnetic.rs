@@ -21,8 +21,11 @@ fn model(electromagnetic: Option<Electromagnetic>) -> Model {
     let steel =
         Material { elastic: Some(Elastic::Isotropic { young: 210e9, poisson: 0.3 }), density: Some(7850.0), electromagnetic, ..Material::default() };
     m.add_material("Steel", steel).unwrap();
-    m.add_section("all", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Default::default() })
-        .unwrap();
+    m.add_section(
+        "all",
+        Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Default::default(), reference_point: None },
+    )
+    .unwrap();
     m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
     let mut step = Step::new("Load", Procedure::Static {});
     step.boundary_conditions.insert("fix".into());

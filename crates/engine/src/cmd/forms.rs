@@ -480,6 +480,13 @@ pub const SECTION: &[Field] = &[
                     .hint("1 mm")],
             ),
             variant(
+                "generalized_plane_strain",
+                "Generalized plane strain",
+                &[positive("thickness", "Thickness", D::Length)
+                    .help("Distance between the slice's bounding planes, which may move apart and rotate; results are per this length.")
+                    .hint("1 mm")],
+            ),
+            variant(
                 "axisymmetric",
                 "Axisymmetric",
                 &[flag("twist", "Twist")
@@ -498,6 +505,9 @@ pub const SECTION: &[Field] = &[
     .help("What the elements are: solids, shells, beams, rods, 2D elements or axisymmetric shells.")
     .req()
     .def(r#"{"type": "solid"}"#),
+    reference("reference_point", "Reference point", C::ReferencePoint).help(
+        "Generalized plane strain only: the point whose Z motion and rotations about X and Y are the bounding planes' (axial force and bending moments act on it).",
+    ),
     group(
         "formulation",
         "Formulation",

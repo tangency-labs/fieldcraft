@@ -381,6 +381,7 @@ impl<'m> Deck<'m> {
                 SectionKind::Shell { .. }
                 | SectionKind::PlaneStress { .. }
                 | SectionKind::PlaneStrain { .. }
+                | SectionKind::GeneralizedPlaneStrain { .. }
                 | SectionKind::Axisymmetric { .. }
                 | SectionKind::AxisymmetricShell { .. } => u.shell = true,
                 SectionKind::Beam { .. } | SectionKind::Rod { .. } => u.line = true,
@@ -526,7 +527,7 @@ impl<'m> Deck<'m> {
                     };
                     self.add_property(sname, Property::Membrane { mid, thickness, mcid }, elements.iter().copied())?;
                 }
-                SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. } => {
+                SectionKind::PlaneStrain { .. } | SectionKind::GeneralizedPlaneStrain { .. } | SectionKind::Axisymmetric { .. } => {
                     self.problems.insert(format!(
                         "section `{sname}`: {} elements (Nastran's plane strain and axisymmetric cards differ between dialects; not written)",
                         sec.kind.name()

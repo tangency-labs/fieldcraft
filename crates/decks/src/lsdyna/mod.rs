@@ -653,7 +653,7 @@ fn parts(d: &mut Deck, plan: &Plan) -> Result<()> {
                 d.header(&["t1", "t2", "t3", "t4"]);
                 d.card([Field::from(thickness), Field::from(thickness), Field::from(thickness), Field::from(thickness)]);
             }
-            SectionKind::Axisymmetric { .. } | SectionKind::AxisymmetricShell { .. } => {
+            SectionKind::Axisymmetric { .. } | SectionKind::AxisymmetricShell { .. } | SectionKind::GeneralizedPlaneStrain { .. } => {
                 return Err(broken(format!("section `{}`: {} sections have no LS-DYNA formulation", p.name, p.section.kind.name())));
             }
         }

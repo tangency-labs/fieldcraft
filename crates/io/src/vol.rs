@@ -672,6 +672,7 @@ mod tests {
                     set: "top".into(),
                     material: "steel".into(),
                     formulation: Default::default(),
+                    reference_point: None,
                 },
             )
             .unwrap();

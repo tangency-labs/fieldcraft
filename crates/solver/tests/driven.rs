@@ -61,7 +61,9 @@ fn sections(g: &mut Grid, material: impl Fn([f64; 3]) -> (f64, f64)) {
         let em = Electromagnetic { permittivity: f64::from_bits(eps), permeability: f64::from_bits(mu) };
         g.model.add_set(&set, Set { elements, ..Set::default() }).unwrap();
         g.model.add_material(&name, Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
-        g.model.add_section(&name, Section { set, material: name.clone(), kind: SectionKind::Solid {}, formulation: full() }).unwrap();
+        g.model
+            .add_section(&name, Section { set, material: name.clone(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None })
+            .unwrap();
     }
 }
 

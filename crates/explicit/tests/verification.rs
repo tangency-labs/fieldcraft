@@ -84,7 +84,8 @@ impl Bar {
         .unwrap();
         let integration = if kind == ElementKind::Hex8 { Integration::Reduced } else { Integration::Full };
         let formulation = Formulation { integration, ..Formulation::default() };
-        m.add_section("bar", Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation }).unwrap();
+        m.add_section("bar", Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation, reference_point: None })
+            .unwrap();
         m.add_step(Step::new("Dynamic", Procedure::ExplicitDynamic(step)), None).unwrap();
         Bar { model: m, kind, cells }
     }
@@ -331,7 +332,13 @@ fn caps_and_unsupported_models_are_errors() {
     full.model
         .replace_section(
             "bar",
-            Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() },
+            Section {
+                set: "all".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
         )
         .unwrap();
     assert!(solve_explicit(&full.model, None, &Limits::default()).unwrap_err().to_string().contains("not supported yet"));

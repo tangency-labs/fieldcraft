@@ -49,7 +49,12 @@ impl Build {
     fn section(&mut self, profile: BeamProfile, orientation: [f64; 3]) {
         self.model.add_set("beam", Set { elements: self.elements.clone(), ..Set::default() }).unwrap();
         let kind = SectionKind::Beam { profile, orientation };
-        self.model.add_section("beam", Section { set: "beam".into(), material: "Mat".into(), kind, formulation: Formulation::default() }).unwrap();
+        self.model
+            .add_section(
+                "beam",
+                Section { set: "beam".into(), material: "Mat".into(), kind, formulation: Formulation::default(), reference_point: None },
+            )
+            .unwrap();
     }
 
     fn hold(&mut self, name: &str, nodes: Vec<u32>, values: [Option<f64>; 6]) {
@@ -323,7 +328,10 @@ fn a_planar_curved_beam_is_the_in_plane_block() {
                 b.model.add_set("plate", Set { elements: vec![1], ..Set::default() }).unwrap();
                 let kind = SectionKind::PlaneStress { thickness: 0.1 };
                 b.model
-                    .add_section("plate", Section { set: "plate".into(), material: "Mat".into(), kind, formulation: Formulation::default() })
+                    .add_section(
+                        "plate",
+                        Section { set: "plate".into(), material: "Mat".into(), kind, formulation: Formulation::default(), reference_point: None },
+                    )
                     .unwrap();
                 b.hold("ground", vec![901, 902, 903], [HELD; 6]);
             }

@@ -61,8 +61,17 @@ fn cantilever() -> Model {
     let mut m = Model::default();
     cantilever_mesh(&mut m);
     m.add_material("Steel", steel()).unwrap();
-    m.add_section("beam", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "beam",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.add_load("tip_load", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -100.0], distribution: Distribution::Total }).unwrap();
     m.add_step(step("Bend", Procedure::Static {}, &["clamp"], &["tip_load"]), None).unwrap();
     m
@@ -76,7 +85,8 @@ fn cantilever_modes() -> Model {
     let ortho = Elastic::EngineeringConstants { young: [140000.0, 10000.0, 10000.0], poisson: [0.3, 0.3, 0.45], shear: [5000.0, 5000.0, 3500.0] };
     m.add_material("Ply", Material { elastic: Some(ortho), density: Some(1.6e-9), ..Material::default() }).unwrap();
     let f = Formulation { incompatible_modes: true, ..Formulation::default() };
-    m.add_section("beam", Section { set: "all".into(), material: "Ply".into(), kind: SectionKind::Solid {}, formulation: f }).unwrap();
+    m.add_section("beam", Section { set: "all".into(), material: "Ply".into(), kind: SectionKind::Solid {}, formulation: f, reference_point: None })
+        .unwrap();
     m.add_reference_point("RP", ReferencePoint { xyz: [5.0, 0.5, 0.5], label: 0 }).unwrap();
     m.add_coupling("pad", Coupling { reference_point: "RP".into(), set: "tip".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() }).unwrap();
     m.add_load("twist", Load::Moment { target: Target::ReferencePoint("RP".into()), vector: [250.0, 0.0, 0.0], distribution: Distribution::Total })
@@ -113,6 +123,7 @@ fn plate() -> Model {
             material: "Steel".into(),
             kind: SectionKind::Shell { thickness: 0.5, offset: 0.25, points: 5 },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
@@ -163,7 +174,11 @@ fn solids() -> Model {
     for (e, name) in [(1, "tet4"), (2, "tet10"), (3, "wedge"), (4, "hex20")] {
         m.add_set(name, Set { elements: vec![e], ..Set::default() }).unwrap();
         let f = Formulation { hybrid: e == 1, ..Formulation::default() };
-        m.add_section(name, Section { set: name.into(), material: "Aluminium".into(), kind: SectionKind::Solid {}, formulation: f }).unwrap();
+        m.add_section(
+            name,
+            Section { set: name.into(), material: "Aluminium".into(), kind: SectionKind::Solid {}, formulation: f, reference_point: None },
+        )
+        .unwrap();
     }
     m.add_set("base", Set { nodes: t.clone(), ..Set::default() }).unwrap();
     // Face 2 of the hex20 is its top (nodes 5-8 and their mid-sides).
@@ -204,12 +219,17 @@ fn frame() -> Model {
         m.set_element(e, ElementKind::Beam2, nodes.to_vec()).unwrap();
         m.add_set(name, Set { elements: vec![e], ..Set::default() }).unwrap();
         let kind = SectionKind::Beam { profile, orientation };
-        m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+        m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+            .unwrap();
     }
     m.set_element(5, ElementKind::Rod2, vec![1, 3]).unwrap();
     m.add_set("brace", Set { elements: vec![5], ..Set::default() }).unwrap();
     let rod = SectionKind::Rod { area: 50.0 };
-    m.add_section("brace", Section { set: "brace".into(), material: "Steel".into(), kind: rod, formulation: Formulation::default() }).unwrap();
+    m.add_section(
+        "brace",
+        Section { set: "brace".into(), material: "Steel".into(), kind: rod, formulation: Formulation::default(), reference_point: None },
+    )
+    .unwrap();
     m.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
     m.add_set("corner", Set { nodes: vec![3], ..Set::default() }).unwrap();
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
@@ -564,7 +584,11 @@ fn written_coordinates(kind: ElementKind, xyz: &[[f64; 3]]) -> Vec<[f64; 3]> {
     m.add_set("fix", Set { nodes: vec![1], ..Set::default() }).unwrap();
     m.add_material("M", steel()).unwrap();
     let kind_of = if kind.dimension() == 3 { SectionKind::Solid {} } else { SectionKind::Shell { thickness: 1.0, offset: 0.0, points: 3 } };
-    m.add_section("s", Section { set: "all".into(), material: "M".into(), kind: kind_of, formulation: Formulation::default() }).unwrap();
+    m.add_section(
+        "s",
+        Section { set: "all".into(), material: "M".into(), kind: kind_of, formulation: Formulation::default(), reference_point: None },
+    )
+    .unwrap();
     m.add_boundary_condition("b", BoundaryCondition::Fixed { target: Target::Set("fix".into()) }).unwrap();
     m.add_step(step("S", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }, &["b"], &[]), None).unwrap();
     let deck = read(&lsdyna::write_si(&m).unwrap().text);
@@ -734,6 +758,7 @@ fn what_lsdyna_cannot_take_is_named() {
             material: "Steel".into(),
             kind: SectionKind::Solid {},
             formulation: Formulation { hybrid: true, ..Formulation::default() },
+            reference_point: None,
         },
     )
     .unwrap();
@@ -764,6 +789,7 @@ fn what_lsdyna_cannot_take_is_named() {
             material: "Steel".into(),
             kind: SectionKind::Shell { thickness: 0.5, offset: 0.0, points: 11 },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
@@ -783,7 +809,13 @@ fn what_lsdyna_cannot_take_is_named() {
         let mut m = frame();
         m.replace_section(
             "girder",
-            Section { set: "girder".into(), material: "Steel".into(), kind: beam(profile), formulation: Formulation::default() },
+            Section {
+                set: "girder".into(),
+                material: "Steel".into(),
+                kind: beam(profile),
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
         )
         .unwrap();
         unsupported(&m, &format!("section `girder`: {what}"));
@@ -792,13 +824,21 @@ fn what_lsdyna_cannot_take_is_named() {
     let mut m = frame();
     let shear_rigid = Formulation { beam_theory: BeamTheory::EulerBernoulli, ..Formulation::default() };
     let girder = beam(BeamProfile::Rectangle { width: 20.0, height: 60.0 });
-    m.replace_section("girder", Section { set: "girder".into(), material: "Steel".into(), kind: girder, formulation: shear_rigid }).unwrap();
+    m.replace_section(
+        "girder",
+        Section { set: "girder".into(), material: "Steel".into(), kind: girder, formulation: shear_rigid, reference_point: None },
+    )
+    .unwrap();
     unsupported(&m, "section `girder`: the Euler–Bernoulli beam theory has no LS-DYNA counterpart");
     // Nor of a general profile: its properties give the shear areas the resultant beam takes.
     let mut m = frame();
     let p = BeamProfile::Rectangle { width: 20.0, height: 60.0 }.properties(0.3);
     let general = BeamProfile::General { area: p.area, iy: p.iy, iz: p.iz, torsion: p.torsion, shear_y: p.shear_y, shear_z: p.shear_z };
-    m.replace_section("girder", Section { set: "girder".into(), material: "Steel".into(), kind: beam(general), formulation: shear_rigid }).unwrap();
+    m.replace_section(
+        "girder",
+        Section { set: "girder".into(), material: "Steel".into(), kind: beam(general), formulation: shear_rigid, reference_point: None },
+    )
+    .unwrap();
     unsupported(&m, "section `girder`: the Euler–Bernoulli beam theory has no LS-DYNA counterpart");
     let mut m = frame();
     let bilinear = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic };

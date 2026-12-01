@@ -112,6 +112,7 @@ impl Model {
         );
         users.extend(self.loads.iter().filter(|(_, l)| l.reference_point() == Some(name)).map(|(n, _)| format!("load `{n}`")));
         users.extend(self.discrete_users(|t| t.reference_point() == Some(name)));
+        users.extend(self.sections.iter().filter(|(_, s)| s.reference_point.as_deref() == Some(name)).map(|(n, _)| format!("section `{n}`")));
         users
     }
 
