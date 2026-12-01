@@ -68,6 +68,7 @@ quantities! {
     Velocity = "velocity", d(1, 0, -1, 0), "m/s";
     InverseVelocity = "inverse_velocity", d(-1, 0, 1, 0), "s/m";
     Acceleration = "acceleration", d(1, 0, -2, 0), "m/s²";
+    AccelerationPsd = "acceleration_psd", d(2, 0, -3, 0), "(m/s²)²/Hz";
     VolumeFlow = "volume_flow", d(3, 0, -1, 0), "m³/s";
     MassFlow = "mass_flow", d(0, 1, -1, 0), "kg/s";
     Momentum = "momentum", d(1, 1, -1, 0), "N·s";
@@ -336,5 +337,10 @@ mod tests {
         let json = serde_json::to_value(Typed::new(210.0, "GPa")).unwrap();
         let input: ValueInput = serde_json::from_value(json).unwrap();
         assert_eq!(input.to_si(Quantity::Pressure, &mm), Ok(2.1e11));
+        let g2 = Typed::new(1.0, "G²/Hz").si(Quantity::AccelerationPsd).unwrap();
+        let g0 = super::super::STANDARD_GRAVITY;
+        assert!((g2 - g0 * g0).abs() < 1e-12 * g0 * g0);
+        assert_eq!(Typed::new(1.0, "gn^2/Hz").si(Quantity::AccelerationPsd), Ok(g2));
+        assert_eq!(Typed::new(1e6, "(mm/s^2)^2/Hz").si(Quantity::AccelerationPsd), Ok(1.0));
     }
 }

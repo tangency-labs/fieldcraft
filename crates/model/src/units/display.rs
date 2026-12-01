@@ -63,6 +63,7 @@ const TABLE: &[Row] = {
         (Q::Velocity, ["m/s", "mm/s", "mm/ms", "mm/ms", "in/s"]),
         (Q::InverseVelocity, ["s/m", "s/mm", "ms/mm", "ms/mm", "s/in"]),
         (Q::Acceleration, ["m/s²", "mm/s²", "mm/ms²", "mm/ms²", "in/s²"]),
+        (Q::AccelerationPsd, ["(m/s²)²/Hz", "(mm/s²)²/Hz", "(mm/ms²)²/kHz", "(mm/ms²)²/kHz", "(in/s²)²/Hz"]),
         (Q::VolumeFlow, ["m³/s", "mm³/s", "mm³/ms", "mm³/ms", "in³/s"]),
         (Q::MassFlow, ["kg/s", "t/s", "kg/ms", "g/ms", "lbf·s/in"]),
         (Q::Momentum, ["N·s", "N·s", "kN·ms", "N·ms", "lbf·s"]),
