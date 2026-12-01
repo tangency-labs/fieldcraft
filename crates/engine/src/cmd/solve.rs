@@ -63,7 +63,7 @@ pub const HEAT: CommandSpec = CommandSpec {
 pub const FREQUENCY: CommandSpec = CommandSpec {
     id: "solve.frequency",
     label: "Solve Frequency Step",
-    params: r#"{"step": "Modes", "mass": "consistent|lumped", "shift": 0.0, "max_dofs": 6000000, "max_factor_entries": 400000000, "max_iterations": 3000, "threads": 8} — natural frequencies and mode shapes of a frequency step (its modes and range); `max_iterations` caps the Lanczos vectors; the result stays in the session; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Modes", "mass": "consistent|lumped", "shift": 0.0, "max_dofs": 6000000, "max_factor_entries": 400000000, "max_iterations": 3000, "threads": 8} — natural frequencies, mode shapes, 6-DOF participation factors (X..RZ; √mass for the translations, √mass·length for the rotations), translational and rotational effective modal masses, centre of mass, total inertia, and cumulative mass fractions (%) of a frequency step (its modes and range); `max_iterations` caps the Lanczos vectors; the result stays in the session; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_FREQUENCY),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -469,17 +469,27 @@ fn run_frequency(s: &mut Session, p: &Value) -> Result<Value> {
     let shift = opt::<f64>(p, "shift")?;
     let model = &s.model;
     let r = with_threads(threads(s, p)?, || solve_frequency(model, step.as_deref(), &FrequencyOptions { mass, shift }, &limits))?;
+    let cumulative = r.cumulative_mass_fraction();
+    let total_cumulative = r.total_cumulative_mass_fraction();
     let summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
         "lanczos_vectors": r.stats.lanczos_vectors,
         "total_mass": r.total_mass,
+        "total_mass_axis": r.total_mass_axis,
+        "center_of_mass": r.center_of_mass,
+        "total_inertia": r.total_inertia,
+        "cumulative_mass_fraction": total_cumulative,
         "modes": r.modes.iter().enumerate().map(|(i, m)| json!({
             "mode": i + 1,
             "frequency": m.frequency,
             "eigenvalue": m.eigenvalue,
+            "participation": m.participation_6dof(),
             "effective_mass": m.effective_mass,
+            "rotation_effective_mass": m.rotation_effective_mass,
+            "effective_mass_fraction": r.mode_mass_fraction(m),
+            "cumulative_mass_fraction": cumulative.get(i).copied().unwrap_or([0.0; 6]),
         })).collect::<Vec<_>>(),
         "warnings": r.warnings,
     });

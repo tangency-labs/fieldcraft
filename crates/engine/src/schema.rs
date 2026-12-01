@@ -457,6 +457,12 @@ pub enum Dim {
     DofDisplacement,
     /// A fan curve's `[flow, pressure rise]` rows.
     FanCurve,
+    /// A base-acceleration PSD table's `[frequency, spectral density]` rows.
+    PsdCurve,
+    /// A mass-normalised mode's participation factors `[Γ_x, Γ_y, Γ_z, Γ_rx, Γ_ry, Γ_rz]`: √mass for
+    /// the translations, √mass·length for the rotations (a half power of the mass unit, which no
+    /// [`Quantity`] holds).
+    Participation,
     /// A geometry check finding's `value` or `limit`: an area for a `small_face`, else a length.
     Finding,
     /// Any other quantity.
@@ -477,6 +483,8 @@ impl Dim {
             | Dim::Reaction
             | Dim::DofDisplacement
             | Dim::FanCurve
+            | Dim::PsdCurve
+            | Dim::Participation
             | Dim::Finding => {
                 return None;
             }
@@ -542,6 +550,7 @@ impl Dim {
                 Some(if parent.and_then(|p| p.get("direction")).and_then(Value::as_u64).is_some_and(|d| d >= 4) { Q::Angle } else { Q::Length })
             }
             Dim::FanCurve => Some(if index == 0 { Q::VolumeFlow } else { Q::Pressure }),
+            Dim::PsdCurve => Some(if index == 0 { Q::Frequency } else { Q::AccelerationPsd }),
             Dim::Finding => Some(if parent.and_then(|p| p.get("kind")).and_then(Value::as_str) == Some("small_face") { Q::Area } else { Q::Length }),
             d => d.quantity(),
         }
@@ -559,6 +568,8 @@ impl Dim {
             Dim::Reaction => "force",
             Dim::DofDisplacement => "displacement",
             Dim::FanCurve => "volume flow and pressure",
+            Dim::PsdCurve => "frequency and acceleration PSD",
+            Dim::Participation => "participation factor",
             Dim::Finding => "length",
             d => d.quantity().map(Quantity::name)?,
         })

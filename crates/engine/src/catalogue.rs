@@ -839,9 +839,10 @@ pub static CATALOGUE: &[Capability] = &[
         "Frequency",
         Solve,
         "Implicit",
-        "Natural frequencies and mode shapes of a frequency step; the steady-state response of a harmonic step in the drop-down",
+        "Natural frequencies, mode shapes, participation factors and effective masses of a frequency step; the steady-state response of a harmonic step in the drop-down",
         &["solve.harmonic"],
     ),
+    ready("solve.psd", "Random PSD", Solve, "Implicit", "Base-excited random vibration (PSD) 1σ/3σ RMS displacement and von Mises stress"),
     ready("solve.cavity", "Cavity", Solve, "Implicit", "Resonant modes of an electromagnetic cavity step on Nédélec edge elements"),
     ready(
         "solve.driven",
