@@ -1,29 +1,49 @@
-//! Fans and porous resistances inside a fluid domain: vents, grilles, filters and perforated
-//! plates as a porous zone instead of every hole, and fans as a zone that raises the pressure by
-//! their pressure–flow curve, so the operating point comes out of the solve.
+//! Fans, porous resistances and actuator disks inside a fluid domain: vents, grilles, filters and
+//! perforated plates as a porous zone instead of every hole, fans as a zone that raises the
+//! pressure by their pressure–flow curve so the operating point comes out of the solve, and
+//! cylindrical actuator disks for propellers and rotors.
 //!
-//! Both are axis-aligned boxes in the domain (the cells whose centres they contain). A
-//! [`PorousZone`] resists the flow with the Darcy–Forchheimer law, a force per volume
+//! Fans and porous zones are axis-aligned boxes in the domain (the cells whose centres they
+//! contain). A [`PorousZone`] resists the flow with the Darcy–Forchheimer law, a force per volume
 //! `F = −(μ/K) u − (ρ C₂ / 2) |u| u`, so a plate of thickness `t` crossed at the superficial
 //! velocity `u` drops the pressure by `Δp = (μ/K) u t + (ρ C₂/2) u² t`; a loss coefficient `k`
 //! (`Δp = k ρ u²/2`) is `C₂ = k / t` over the zone's thickness along its axis. A [`Fan`] pushes
 //! along its direction with a uniform force per volume `Δp / t`, `Δp` read from its curve at the
-//! volume flow `Q` through it.
+//! volume flow `Q` through it. An [`ActuatorDisk`] is a cylindrical (or annular, with a hub
+//! cutout) momentum-source zone that applies a uniform axial thrust `T` (equivalent to a uniform
+//! pressure jump `Δp = T / A_disk`) and an optional shaft swirl torque `Q` about its axis. The
+//! thrust is spread uniformly over the disk's cells. The swirl's tangential force per area
+//! grows linearly with the radius: with the disk's axial speed `u_d` and a wake turning as a
+//! rigid body at angular velocity `ω`, the angular momentum the annulus `dA` receives is
+//! `dQ = ρ u_d ω r² dA`, a tangential force per area `dQ / (r dA) = ρ u_d ω r` (H. Glauert,
+//! *Airplane Propellers*, in W. F. Durand (ed.), *Aerodynamic Theory* IV, 1935, div. L; T. Burton,
+//! D. Sharpe, N. Jenkins, E. Bossanyi, *Wind Energy Handbook*, Wiley, 2001, ch. 3, wake
+//! rotation); the force is taken about the centroid of the cells it acts on, a pure couple, as in
+//! the body-force disks of J. N. Sørensen & A. Myken, *Unsteady actuator disc model for
+//! horizontal axis wind turbines*, J. Wind Eng. Ind. Aerodyn. 39:139–149, 1992. A real rotor's
+//! loading follows its blades; this is the loading of the rigidly turning wake, and the total
+//! `Q` is exact either way.
 //!
 //! Units are the model's consistent system, like everything else (permeability a length²,
-//! `C₂` per length, `Q` a volume per time, `Δp` a pressure); nothing is converted.
+//! `C₂` per length, `Q` a volume per time, `Δp` a pressure, thrust a force, torque a moment);
+//! nothing is converted.
 //!
 //! Sources: H. Darcy 1856 and P. Forchheimer 1901 through S. Ergun, *Fluid flow through packed
 //! columns*, Chem. Eng. Prog. 48:89, 1952 (the quadratic resistance law); I. E. Idelchik,
 //! *Handbook of Hydraulic Resistance*, 3rd ed., 1996 (loss coefficients of grids and screens);
 //! the fan's operating point is the intersection of its curve with the system's resistance
-//! curve (any fan engineering text, e.g. ASHRAE Handbook — Fundamentals, ch. 21).
+//! curve (any fan engineering text, e.g. ASHRAE Handbook — Fundamentals, ch. 21); W. J. M.
+//! Rankine, *On the Mechanical Principles of the Action of Propellers*, Trans. Inst. Naval
+//! Architects 6:13–39, 1865 and R. E. Froude, *On the Part Played in Propulsion by Differences
+//! of Fluid Pressure*, Trans. Inst. Naval Architects 30:390–405, 1889, through J. G. Leishman,
+//! *Principles of Helicopter Aerodynamics*, 2nd ed., Cambridge Univ. Press, 2006, ch. 2
+//! (actuator-disk momentum theory).
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, finite, positive};
+use crate::{Error, Result, finite, nonnegative, positive};
 
-/// Most fans and porous zones together in one domain.
+/// Most fans, porous zones and actuator disks together in one domain.
 pub const MAX_ZONES: usize = 1000;
 /// Most points on one fan curve.
 pub const MAX_CURVE_POINTS: usize = 1000;
@@ -237,18 +257,120 @@ impl Fan {
     }
 }
 
-/// Check the zones of a domain: each valid, names unique and not empty, within the caps.
-pub(crate) fn validate_zones(porous: &[PorousZone], fans: &[Fan]) -> Result<()> {
-    if porous.len() + fans.len() > MAX_ZONES {
-        return Err(Error::Limit(format!("a fluid domain holds at most {MAX_ZONES} fans and porous zones")));
+/// A cylindrical actuator disk: a rotor or propeller momentum-source zone that applies a uniform
+/// axial thrust `thrust` along `axis` (`Δp = T / A_disk`) and an optional shaft swirl torque
+/// `torque` about `axis` (right-hand rule) over fluid cells whose centres lie inside the cylinder
+/// (or annulus when `hub_radius > 0`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActuatorDisk {
+    pub name: String,
+    /// Centre of the cylindrical disk.
+    pub center: [f64; 3],
+    /// Thrust direction vector (normalised by the solver; must be finite and non-zero).
+    pub axis: [f64; 3],
+    /// Outer radius of the disk (positive).
+    pub radius: f64,
+    /// Optional inner hub cutout radius (`0 <= hub_radius < radius`; default 0).
+    #[serde(default, skip_serializing_if = "crate::contact::is_zero")]
+    pub hub_radius: f64,
+    /// Axial thickness of the disk along `axis` (positive).
+    pub thickness: f64,
+    /// Total axial thrust force `T` along `axis` (negative pushes opposite `axis`).
+    pub thrust: f64,
+    /// Optional total shaft swirl torque `Q` about `axis` (right-hand rule; default 0).
+    #[serde(default, skip_serializing_if = "crate::contact::is_zero")]
+    pub torque: f64,
+}
+
+impl ActuatorDisk {
+    /// The swept annular disk area `π (R² − R_hub²)`.
+    pub fn area(&self) -> f64 {
+        std::f64::consts::PI * (self.radius * self.radius - self.hub_radius * self.hub_radius)
     }
-    let names: Vec<&str> = porous.iter().map(|z| z.name.as_str()).chain(fans.iter().map(|f| f.name.as_str())).collect();
+
+    /// The unit thrust vector along `axis`, or `None` when `axis` is zero or not finite.
+    pub fn unit_axis(&self) -> Option<[f64; 3]> {
+        if !self.axis.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let mag = (self.axis[0] * self.axis[0] + self.axis[1] * self.axis[1] + self.axis[2] * self.axis[2]).sqrt();
+        if !(mag > 0.0 && mag.is_finite()) {
+            return None;
+        }
+        Some([self.axis[0] / mag, self.axis[1] / mag, self.axis[2] / mag])
+    }
+
+    /// The uniform theoretical pressure jump `Δp = T / A_disk`.
+    pub fn pressure_jump(&self) -> f64 {
+        let a = self.area();
+        if a > 0.0 && a.is_finite() { self.thrust / a } else { 0.0 }
+    }
+
+    /// Axis-aligned bounding box enclosing the cylindrical disk (conservative, exact for
+    /// coordinate-aligned axes).
+    pub fn bounds(&self) -> ([f64; 3], [f64; 3]) {
+        let Some(n) = self.unit_axis() else {
+            return (self.center, self.center);
+        };
+        let half_h = 0.5 * self.thickness;
+        let mut lo = [0.0; 3];
+        let mut hi = [0.0; 3];
+        for a in 0..3 {
+            let sin_theta = (1.0 - n[a] * n[a]).max(0.0).sqrt();
+            let extent = half_h * n[a].abs() + self.radius * sin_theta;
+            lo[a] = self.center[a] - extent;
+            hi[a] = self.center[a] + extent;
+        }
+        (lo, hi)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        for c in self.center {
+            finite("actuator disk center", c)?;
+        }
+        for c in self.axis {
+            finite("actuator disk axis", c)?;
+        }
+        if self.unit_axis().is_none() {
+            return Err(Error::Invalid("an actuator disk's axis vector must be non-zero".into()));
+        }
+        positive("radius", self.radius)?;
+        nonnegative("hub radius", self.hub_radius)?;
+        if !(self.hub_radius < self.radius) {
+            return Err(Error::Invalid(format!("hub radius {} must be smaller than radius {}", self.hub_radius, self.radius)));
+        }
+        positive("thickness", self.thickness)?;
+        finite("thrust", self.thrust)?;
+        finite("torque", self.torque)?;
+        let area = self.area();
+        if !(area > 0.0 && area.is_finite()) {
+            return Err(Error::Invalid("actuator disk area must be positive and finite".into()));
+        }
+        if !self.pressure_jump().is_finite() {
+            return Err(Error::Invalid("actuator disk pressure jump (thrust / area) is not finite".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Check the zones of a domain: each valid, names unique and not empty, within the caps.
+pub(crate) fn validate_zones(porous: &[PorousZone], fans: &[Fan], actuator_disks: &[ActuatorDisk]) -> Result<()> {
+    if porous.len() + fans.len() + actuator_disks.len() > MAX_ZONES {
+        return Err(Error::Limit(format!("a fluid domain holds at most {MAX_ZONES} fans, porous zones and actuator disks")));
+    }
+    let names: Vec<&str> = porous
+        .iter()
+        .map(|z| z.name.as_str())
+        .chain(fans.iter().map(|f| f.name.as_str()))
+        .chain(actuator_disks.iter().map(|d| d.name.as_str()))
+        .collect();
     for (i, n) in names.iter().enumerate() {
         if n.trim().is_empty() {
-            return Err(Error::Invalid("a fan or porous zone needs a name".into()));
+            return Err(Error::Invalid("a fan, porous zone or actuator disk needs a name".into()));
         }
         if names.get(..i).is_some_and(|before| before.contains(n)) {
-            return Err(Error::Invalid(format!("two fans or porous zones are called `{n}`")));
+            return Err(Error::Invalid(format!("two fans, porous zones or actuator disks are called `{n}`")));
         }
     }
     for z in porous {
@@ -256,6 +378,9 @@ pub(crate) fn validate_zones(porous: &[PorousZone], fans: &[Fan]) -> Result<()> 
     }
     for f in fans {
         f.validate().map_err(|e| crate::context("fan", &f.name, e))?;
+    }
+    for d in actuator_disks {
+        d.validate().map_err(|e| crate::context("actuator disk", &d.name, e))?;
     }
     Ok(())
 }
@@ -313,8 +438,37 @@ mod tests {
             assert!(zone(r).validate().is_err(), "{r:?}");
         }
         let ok = zone(Resistance::LossCoefficient { coefficient: 2.0 });
-        assert!(validate_zones(std::slice::from_ref(&ok), &[]).is_ok());
-        assert!(validate_zones(&[ok.clone(), ok.clone()], &[]).is_err());
-        assert!(validate_zones(&[PorousZone { name: "F".into(), ..ok }], &[fan()]).is_err());
+        assert!(validate_zones(std::slice::from_ref(&ok), &[], &[]).is_ok());
+        assert!(validate_zones(&[ok.clone(), ok.clone()], &[], &[]).is_err());
+        assert!(validate_zones(&[PorousZone { name: "F".into(), ..ok.clone() }], &[fan()], &[]).is_err());
+
+        let disk = || ActuatorDisk {
+            name: "Rotor".into(),
+            center: [0.5, 0.5, 0.5],
+            axis: [1.0, 0.0, 0.0],
+            radius: 0.25,
+            hub_radius: 0.05,
+            thickness: 0.05,
+            thrust: 10.0,
+            torque: 0.5,
+        };
+        assert!(disk().validate().is_ok());
+        assert!(validate_zones(std::slice::from_ref(&ok), &[fan()], &[disk()]).is_ok());
+        assert!(validate_zones(&[], &[fan()], &[ActuatorDisk { name: "F".into(), ..disk() }]).is_err());
+        for bad in [
+            ActuatorDisk { axis: [0.0, 0.0, 0.0], ..disk() },
+            ActuatorDisk { axis: [f64::NAN, 0.0, 0.0], ..disk() },
+            ActuatorDisk { center: [f64::INFINITY, 0.0, 0.0], ..disk() },
+            ActuatorDisk { radius: 0.0, ..disk() },
+            ActuatorDisk { radius: -0.2, ..disk() },
+            ActuatorDisk { hub_radius: -0.01, ..disk() },
+            ActuatorDisk { hub_radius: 0.25, ..disk() },
+            ActuatorDisk { hub_radius: 0.30, ..disk() },
+            ActuatorDisk { thickness: 0.0, ..disk() },
+            ActuatorDisk { thrust: f64::NAN, ..disk() },
+            ActuatorDisk { torque: f64::INFINITY, ..disk() },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
     }
 }
