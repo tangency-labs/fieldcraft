@@ -91,9 +91,9 @@
 //! | tri3, quad4 | | S3 / S3R, S4 / S4R | | |
 //! | quad8 | | S8R (reduced only) | | |
 //! | beam2, rod2 | | | B31, B33 (Euler–Bernoulli) | T3D2 |
-//! | rod3 | | | | T3D3 |
+//! | beam3, rod3 | | | B32 | T3D3 |
 //!
-//! Trusses in a 2D model are T2D2 and T2D3, and beams B21: the planar beam, with degrees of
+//! Trusses in a 2D model are T2D2 and T2D3, and beams B21 and B22: the planar beams, with degrees of
 //! freedom 1, 2 and 6, whose first section axis Abaqus fixes at (0, 0, −1), out of the plane.
 //! The model's planar beams have their orientation along Z, so the profile is written as it is
 //! and the axis as (0, 0, −1) (the library profiles are doubly symmetric: either way is the same).
@@ -308,6 +308,10 @@ pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result
             BeamTheory::EulerBernoulli => "B33",
         },
         (S::AxisymmetricShell { .. }, K::Beam2, ..) => "SAX1",
+        (S::Beam { .. }, K::Beam3, ..) => match f.beam_theory {
+            BeamTheory::Timoshenko => "B32",
+            BeamTheory::EulerBernoulli => return Err("Euler-Bernoulli beam3 elements (the three-node beam is a Timoshenko beam)".into()),
+        },
         (S::Rod { .. }, K::Rod2, ..) => "T3D2",
         (S::Rod { .. }, K::Rod3, ..) => "T3D3",
         (s, ..) => return Err(format!("{} elements in a {} section", kind.name(), s.name())),
@@ -324,10 +328,10 @@ pub(crate) fn node_order(kind: ElementKind) -> &'static [usize] {
     if kind.dimension() == 1 && kind.is_quadratic() { &[0, 2, 1] } else { IDENTITY.get(..kind.node_count()).unwrap_or(&IDENTITY) }
 }
 
-/// The element type of a truss or beam in a 2D model: the planar counterpart (T2D2, T2D3, B21)
-/// of the type [`element_type`] gives.
+/// The element type of a truss or beam in a 2D model: the planar counterpart (T2D2, T2D3, B21,
+/// B22) of the type [`element_type`] gives.
 pub(crate) fn planar_line_type(t: String) -> String {
-    t.replacen("T3D", "T2D", 1).replacen("B31", "B21", 1)
+    t.replacen("T3D", "T2D", 1).replacen("B31", "B21", 1).replacen("B32", "B22", 1)
 }
 
 /// Whether a 2D model's element edge is an axisymmetric shell's meridian (SAX1): a line element,

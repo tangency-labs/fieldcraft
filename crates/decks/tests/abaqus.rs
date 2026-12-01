@@ -1168,3 +1168,37 @@ fn a_distributing_coupling_writes_nodal_weights_on_faces() {
     let err = abaqus::write(&m).unwrap_err().to_string();
     assert!(err.contains("on none of the set's element faces"), "{err}");
 }
+
+/// A curved three-node beam: B32 in Abaqus's node order (end, middle, end), read back as beam3
+/// in the model's; an Euler–Bernoulli beam3 and the Nastran and LS-DYNA decks, whose beams have two nodes,
+/// are refused by name.
+#[test]
+fn three_node_beams_are_b32_or_refused_by_name() {
+    let mut m = Model::default();
+    for (label, xyz) in [(1, [100.0, 0.0, 0.0]), (2, [0.0, 100.0, 0.0]), (3, [70.710_678, 70.710_678, 0.0])] {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.add_material("Steel", steel()).unwrap();
+    m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+    m.add_set("arc", elements([1])).unwrap();
+    m.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 10.0, height: 20.0 }, orientation: [0.0, 0.0, 1.0] };
+    m.add_section("arc", Section { set: "arc".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
+    m.add_step(step("Load", Procedure::Static {}, &["clamp"], &[]), None).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("*ELEMENT, TYPE=B32\n1, 1, 3, 2\n"), "{deck}");
+    assert!(deck.contains("*BEAM SECTION, SECTION=RECT, ELSET=arc, MATERIAL=Steel\n10.0, 20.0\n0.0, 0.0, 1.0\n"), "{deck}");
+    let read = abaqus::read_in(&deck, fieldcraft_model::units::Preset::MmTonneS).unwrap();
+    assert_eq!(read.model.element(1).map(|e| (e.kind, e.nodes.clone())), Some((ElementKind::Beam3, vec![1, 2, 3])));
+    for (format, what) in [("Nastran", nastran::write(&m)), ("LS-DYNA", lsdyna::write(&m).map(|w| w.text))] {
+        match what {
+            Err(Error::Unsupported { what, .. }) => assert!(what.contains("beam3") || what.contains("three-node"), "{format}: {what}"),
+            other => panic!("{format}: expected unsupported, got {other:?}"),
+        }
+    }
+    let mut section = m.section("arc").unwrap().clone();
+    section.formulation.beam_theory = BeamTheory::EulerBernoulli;
+    m.replace_section("arc", section).unwrap();
+    assert!(abaqus::write(&m).is_err());
+}

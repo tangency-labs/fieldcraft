@@ -231,6 +231,37 @@ fn a_pipe_pressure_needs_pipes_with_a_bore() {
     assert_eq!(m.load("steam").and_then(Load::set), Some("anchor"));
 }
 
+/// A beam section takes three-node beams; the check refuses an orientation along the tangent at
+/// either end, the Euler–Bernoulli theory and a pipe pressure on them.
+#[test]
+fn three_node_beams_are_checked() {
+    let mut m = Model::default();
+    for (label, xyz) in [(1, [1.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0]), (3, [0.8, 0.6, 0.0])] {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+    m.add_set("arc", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+    let section = |orientation, theory| Section {
+        set: "arc".into(),
+        material: "Steel".into(),
+        kind: SectionKind::Beam { profile: BeamProfile::Pipe { radius: 0.02, thickness: 0.002 }, orientation },
+        formulation: Formulation { beam_theory: theory, ..Formulation::default() },
+    };
+    let errors = |m: &Model| m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.message).collect::<Vec<_>>();
+    m.add_section("arc", section([0.0, 0.0, 1.0], BeamTheory::Timoshenko)).unwrap();
+    assert!(errors(&m).is_empty(), "{:?}", errors(&m));
+    // The tangent at node 1 is x′(−1) ∝ −3x₁ − x₂ + 4x₃ = (0.2, 1.4, 0) (the chord is (−1, 1, 0)).
+    m.replace_section("arc", section([0.2, 1.4, 0.0], BeamTheory::Timoshenko)).unwrap();
+    assert!(errors(&m).iter().any(|e| e.contains("parallel to elements 1")), "{:?}", errors(&m));
+    m.replace_section("arc", section([0.0, 0.0, 1.0], BeamTheory::EulerBernoulli)).unwrap();
+    assert!(errors(&m).iter().any(|e| e.contains("beam3 elements 1 are Timoshenko beams")), "{:?}", errors(&m));
+    m.replace_section("arc", section([0.0, 0.0, 1.0], BeamTheory::Timoshenko)).unwrap();
+    m.add_load("steam", Load::PipePressure { set: "arc".into(), internal: 1e6, external: 0.0 }).unwrap();
+    assert!(errors(&m).iter().any(|e| e.contains("a pipe pressure on beam3 elements (1) is not supported yet")), "{:?}", errors(&m));
+}
+
 #[test]
 fn the_check_names_output_a_step_will_not_write() {
     let text = |m: &Model| -> Vec<String> { m.check().iter().map(ToString::to_string).collect() };

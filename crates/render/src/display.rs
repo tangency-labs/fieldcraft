@@ -136,6 +136,12 @@ fn drawn_faces(kind: ElementKind) -> &'static [&'static [usize]] {
     if kind.dimension() == 2 { all.get(..1).unwrap_or(&[]) } else { all }
 }
 
+/// The straight segments a line element is drawn with, as positions in its node list: end to
+/// end, or through the middle node of a quadratic one (ends first, then the middle).
+fn line_segments(kind: ElementKind) -> &'static [[usize; 2]] {
+    if kind.is_quadratic() { &[[0, 2], [2, 1]] } else { &[[0, 1]] }
+}
+
 /// The corners of a face listed with `n` nodes: a quadratic face (tri6, quad8) has as many
 /// mid-side nodes as corners.
 fn face_corner_count(n: usize) -> usize {
@@ -373,7 +379,7 @@ impl DisplayMesh {
         let mut lines = 0usize;
         for (_, kind, nodes) in elements.clone() {
             if kind.dimension() == 1 {
-                lines = lines.saturating_add(1);
+                lines = lines.saturating_add(line_segments(kind).len());
             } else {
                 for f in drawn_faces(kind) {
                     if kind.dimension() != 3 || !hidden(nodes, f) {
@@ -402,10 +408,12 @@ impl DisplayMesh {
     ) {
         for (label, kind, nodes) in elements {
             if kind.dimension() == 1 {
-                if let (Some(&na), Some(&nb)) = (nodes.first(), nodes.get(1))
-                    && let (Some(a), Some(b)) = (pos(na), pos(nb))
-                {
-                    self.lines.push(DisplayLine { a, b, nodes: [na, nb], kind, element: label });
+                for [i, j] in line_segments(kind) {
+                    if let (Some(&na), Some(&nb)) = (nodes.get(*i), nodes.get(*j))
+                        && let (Some(a), Some(b)) = (pos(na), pos(nb))
+                    {
+                        self.lines.push(DisplayLine { a, b, nodes: [na, nb], kind, element: label });
+                    }
                 }
                 continue;
             }
@@ -756,6 +764,20 @@ mod tests {
         assert!(tet_normals.contains(&Vec3::new(0.0, 0.0, -1.0)));
         assert_eq!(d.lines[0].nodes, [4, 5]);
         assert!(d.tris.iter().all(|t| t.nodes.iter().zip(t.p).all(|(&l, p)| Vec3::from(m.node(l).unwrap().xyz) == p)));
+    }
+
+    /// A three-node beam is drawn through its middle node: two segments, end to middle to end.
+    #[test]
+    fn quadratic_lines_pass_through_their_middle_node() {
+        let mut m = Model::default();
+        for (i, p) in [[0., 0., 0.], [2., 0., 0.], [1., 0.5, 0.]].into_iter().enumerate() {
+            m.set_node(i as u32 + 1, p).unwrap();
+        }
+        m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+        let d = DisplayMesh::from_model(&m);
+        let segments: Vec<[u32; 2]> = d.lines.iter().map(|l| l.nodes).collect();
+        assert_eq!(segments, [[1, 3], [3, 2]]);
+        assert_eq!(d.lines[0].b, Vec3::new(1.0, 0.5, 0.0));
     }
 
     #[test]
