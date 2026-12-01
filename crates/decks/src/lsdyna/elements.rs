@@ -42,7 +42,7 @@ impl Keyword {
             ElementKind::Tet4 | ElementKind::Tet10 | ElementKind::Wedge6 | ElementKind::Pyramid5 | ElementKind::Hex8 => Keyword::Solid,
             ElementKind::Tri3 | ElementKind::Tri6 | ElementKind::Quad4 | ElementKind::Quad8 => Keyword::Shell,
             ElementKind::Rod2 | ElementKind::Rod3 => Keyword::Beam,
-            ElementKind::Beam2 => Keyword::BeamOrientation,
+            ElementKind::Beam2 | ElementKind::Beam3 => Keyword::BeamOrientation,
         }
     }
 
@@ -61,7 +61,7 @@ impl Keyword {
 pub(crate) fn order(kind: ElementKind) -> &'static [usize] {
     match kind {
         ElementKind::Rod2 | ElementKind::Beam2 => &[0, 1],
-        ElementKind::Rod3 => &[0, 1, 2],
+        ElementKind::Rod3 | ElementKind::Beam3 => &[0, 1, 2],
         ElementKind::Tri3 => &[0, 1, 2, 2],
         ElementKind::Tri6 => &[0, 1, 2, 2, 3, 4, 5, 5],
         ElementKind::Quad4 => &[0, 1, 2, 3],
@@ -161,6 +161,7 @@ pub(crate) fn elform(kind: ElementKind, section: &SectionKind, f: Formulation, s
                 no("the Euler–Bernoulli beam theory has no LS-DYNA counterpart written here (its resultant beam always takes a shear area) for")
             }
             ElementKind::Beam2 => plain(2),
+            ElementKind::Beam3 => no("LS-DYNA's beams have two nodes (a third is an orientation node); there is no counterpart for"),
             _ => no("a beam section cannot hold"),
         },
         SectionKind::Axisymmetric { .. } => {

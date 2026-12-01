@@ -2194,6 +2194,7 @@ pub const ELEMENT_ADD: &[Field] = &[
         &[
             ("rod2", "rod2"),
             ("beam2", "beam2"),
+            ("beam3", "beam3"),
             ("tri3", "tri3"),
             ("tri6", "tri6"),
             ("quad4", "quad4"),

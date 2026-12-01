@@ -116,7 +116,7 @@ pub fn order(kind: ElementKind) -> &'static [usize] {
 pub fn element_card(kind: ElementKind) -> &'static str {
     match kind {
         ElementKind::Rod2 | ElementKind::Rod3 => "CROD",
-        ElementKind::Beam2 => "CBEAM",
+        ElementKind::Beam2 | ElementKind::Beam3 => "CBEAM",
         ElementKind::Tri3 => "CTRIA3",
         ElementKind::Tri6 => "CTRIA6",
         ElementKind::Quad4 => "CQUAD4",
@@ -489,6 +489,9 @@ impl<'m> Deck<'m> {
                     self.add_property(sname, Property::Shell { mid, thickness, offset, mcid }, elements.iter().copied())?;
                 }
                 SectionKind::Beam { profile, orientation } => {
+                    if elements.iter().any(|e| kind_of(*e) == Some(ElementKind::Beam3)) {
+                        self.problems.insert(format!("section `{sname}`: three-node beams (beam3; the CBEAM written here has two grids)"));
+                    }
                     let Some(mid) = ids.isotropic else { continue };
                     let shear_rigid = match sec.formulation.beam_theory {
                         BeamTheory::Timoshenko => None,

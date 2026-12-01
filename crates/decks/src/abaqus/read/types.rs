@@ -39,8 +39,12 @@ impl Type {
             (Family::PlanarRod, t)
         } else if normalized == "B31" || normalized == "B33" {
             (Family::Beam, "2")
+        } else if normalized == "B32" {
+            (Family::Beam, "3")
         } else if normalized == "B21" {
             (Family::PlanarBeam, "2")
+        } else if normalized == "B22" {
+            (Family::PlanarBeam, "3")
         } else if let Some(t) = normalized.strip_prefix('S') {
             (Family::Shell, t)
         } else {
@@ -69,6 +73,7 @@ impl Type {
             (Family::Rod | Family::PlanarRod, "2") => K::Rod2,
             (Family::Rod | Family::PlanarRod, "3") => K::Rod3,
             (Family::Beam | Family::PlanarBeam, "2") => K::Beam2,
+            (Family::Beam | Family::PlanarBeam, "3") => K::Beam3,
             _ => return Err(error(line, format!("unsupported element type `{name}`"))),
         };
         let out = Self {

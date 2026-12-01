@@ -237,6 +237,8 @@ fn supported_writer_table_has_canonical_inverse_formulations() {
         ("S4", K::Quad4),
         ("B31", K::Beam2),
         ("B21", K::Beam2),
+        ("B32", K::Beam3),
+        ("B22", K::Beam3),
         ("T3D2", K::Rod2),
         ("T3D3", K::Rod3),
         ("T2D2", K::Rod2),
@@ -249,7 +251,7 @@ fn supported_writer_table_has_canonical_inverse_formulations() {
         let parsed = Type::parse(name, 1).unwrap();
         assert_eq!((parsed.kind, parsed.formulation.beam_theory), (K::Beam2, theory), "{name}");
     }
-    for name in ["C3D4R", "C3D10M", "S8", "S6", "B32", "B22", "B21H", "CPS4H", "T3D2H"] {
+    for name in ["C3D4R", "C3D10M", "S8", "S6", "B23", "B34", "B21H", "B32H", "CPS4H", "T3D2H"] {
         assert!(Type::parse(name, 1).is_err(), "{name}");
     }
 }

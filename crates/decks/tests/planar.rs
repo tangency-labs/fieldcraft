@@ -179,6 +179,20 @@ fn stiffened(formulation: Formulation) -> Model {
     m
 }
 
+/// A three-node beam along the plate's bottom edge is the planar B22, and reads back as beam3.
+#[test]
+fn three_node_beams_of_a_2d_model_are_b22() {
+    use fieldcraft_model::units::Preset;
+    let mut m = stiffened(Formulation::default());
+    m.replace_set("rib", Set { elements: vec![10], ..Set::default() }).unwrap();
+    m.remove_element(11).unwrap();
+    m.set_element(10, ElementKind::Beam3, vec![1, 3, 2]).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("*ELEMENT, TYPE=B22\n10, 1, 2, 3\n"), "{deck}");
+    let read = fieldcraft_decks::abaqus::read_in(&deck, Preset::MmTonneS).unwrap();
+    assert_eq!(read.model.element(10).map(|e| (e.kind, e.nodes.clone())), Some((ElementKind::Beam3, vec![1, 3, 2])));
+}
+
 #[test]
 fn beams_of_a_2d_model_are_planar_beams_held_in_plane_or_refused_by_name() {
     use fieldcraft_model::units::Preset;

@@ -124,9 +124,6 @@ impl Resolved {
 /// Labels listed in a message before it says how many more there are.
 const LISTED: usize = 5;
 
-/// A vector is parallel to an element's axis when the sine of the angle between them is below this.
-const PARALLEL: f64 = 1e-9; // unit-factors: the sine of an angle
-
 fn first_labels(labels: &[u32]) -> String {
     let shown: Vec<String> = labels.iter().take(LISTED).map(u32::to_string).collect();
     match labels.len().saturating_sub(LISTED) {
@@ -192,7 +189,7 @@ impl Model {
     pub fn rotational_nodes(&self, planar: impl Fn(u32) -> bool) -> BTreeSet<u32> {
         self.elements
             .iter()
-            .filter(|(l, e)| (e.kind.dimension() == 2 && !planar(**l)) || e.kind == ElementKind::Beam2)
+            .filter(|(l, e)| (e.kind.dimension() == 2 && !planar(**l)) || matches!(e.kind, ElementKind::Beam2 | ElementKind::Beam3))
             .flat_map(|(_, e)| e.nodes.iter().copied())
             .collect()
     }
@@ -298,7 +295,8 @@ impl Model {
                 SectionKind::Shell { .. } | SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. } => {
                     k.dimension() == 2
                 }
-                SectionKind::Beam { .. } | SectionKind::AxisymmetricShell { .. } => k == ElementKind::Beam2,
+                SectionKind::Beam { .. } => matches!(k, ElementKind::Beam2 | ElementKind::Beam3),
+                SectionKind::AxisymmetricShell { .. } => k == ElementKind::Beam2,
                 SectionKind::Rod { .. } => matches!(k, ElementKind::Rod2 | ElementKind::Rod3),
             };
             // The linear element with an incompatible-modes formulation for this kind of section.
@@ -306,6 +304,8 @@ impl Model {
             let mut wrong = Vec::new();
             let mut not_hex8 = Vec::new();
             let mut along = Vec::new();
+            let mut shear_rigid_beam3 = Vec::new();
+            let mut folded = Vec::new();
             let mut taken: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
             for &e in &r.elements {
                 let Some(el) = self.elements.get(&e) else { continue };
@@ -315,10 +315,15 @@ impl Model {
                 if sec.formulation.incompatible_modes && el.kind != incompatible_kind {
                     not_hex8.push(e);
                 }
-                if let SectionKind::Beam { orientation, .. } = sec.kind
-                    && self.parallel_to_axis(&el.nodes, orientation)
-                {
-                    along.push(e);
+                if let SectionKind::Beam { orientation, .. } = sec.kind {
+                    match self.axis_problem(&el.nodes, orientation) {
+                        Some(crate::AxisProblem::Parallel) => along.push(e),
+                        Some(crate::AxisProblem::Folded) => folded.push(e),
+                        _ => {}
+                    }
+                }
+                if el.kind == ElementKind::Beam3 && !sec.formulation.beam_theory.is_timoshenko() {
+                    shear_rigid_beam3.push(e);
                 }
                 match owner.get(&e) {
                     Some(other) => taken.entry(other).or_default().push(e),
@@ -344,6 +349,15 @@ impl Model {
 
             if !along.is_empty() {
                 d.error(&subject, format!("the orientation vector is parallel to elements {}", first_labels(&along)));
+            }
+            if !folded.is_empty() {
+                d.error(&subject, format!("elements {}: {}", first_labels(&folded), crate::AxisProblem::Folded));
+            }
+            if !shear_rigid_beam3.is_empty() {
+                d.error(
+                    &subject,
+                    format!("beam3 elements {} are Timoshenko beams: the Euler-Bernoulli theory is for beam2 only", first_labels(&shear_rigid_beam3)),
+                );
             }
             for (other, labels) in taken {
                 d.error(&subject, format!("elements {} are also in section `{other}`", first_labels(&labels)));
@@ -601,6 +615,11 @@ impl Model {
                                 first_labels(&other)
                             ),
                         );
+                    }
+                    let curved: Vec<u32> =
+                        elements.iter().copied().filter(|e| self.elements.get(e).is_some_and(|el| el.kind == ElementKind::Beam3)).collect();
+                    if !curved.is_empty() {
+                        d.error(&subject, format!("a pipe pressure on beam3 elements ({}) is not supported yet: beam2 only", first_labels(&curved)));
                     }
                 }
                 _ => {}
@@ -1115,14 +1134,11 @@ impl Model {
         }
     }
 
-    /// Whether a vector is parallel to the axis of a two-node element (or the element has no
-    /// length).
-    fn parallel_to_axis(&self, nodes: &[u32], v: [f64; 3]) -> bool {
-        let [Some(a), Some(b)] = [nodes.first(), nodes.get(1)].map(|n| n.and_then(|n| self.nodes.get(n))) else { return false };
-        let t = [b.xyz[0] - a.xyz[0], b.xyz[1] - a.xyz[1], b.xyz[2] - a.xyz[2]];
-        let c = [t[1] * v[2] - t[2] * v[1], t[2] * v[0] - t[0] * v[2], t[0] * v[1] - t[1] * v[0]];
-        let norm = |x: [f64; 3]| (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
-        !(norm(c) > PARALLEL * norm(t) * norm(v))
+    /// What [`check_line_axis`](crate::check_line_axis) finds wrong with a line element's axis and
+    /// a section orientation along it: the same test the beam kernels make.
+    fn axis_problem(&self, nodes: &[u32], v: [f64; 3]) -> Option<crate::AxisProblem> {
+        let xyz = nodes.iter().map(|n| self.nodes.get(n).map(|n| n.xyz)).collect::<Option<Vec<_>>>()?;
+        crate::check_line_axis(&xyz, v).err()
     }
 }
 

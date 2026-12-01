@@ -269,7 +269,7 @@ fn generic_quality(kind: ElementKind, xyz: &[[f64; 3]], p: &[[f64; 3]]) -> Resul
             let (area, metrics) = shape::quad(corners(p)?);
             return Ok(ElementQuality { kind, size: area, jacobian: None, metrics });
         }
-        ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 => {
+        ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 | ElementKind::Beam3 => {
             return Err(Error::Invalid(format!("quality metrics are not defined for {}", kind.name())));
         }
         ElementKind::Tet4 | ElementKind::Tet10 => shape::tet(corners(p)?),

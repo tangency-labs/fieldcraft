@@ -14,7 +14,7 @@ pub struct Node {
 
 /// Element topology. Node order is corners first, then mid-side nodes, with positive volume for
 /// a right-handed ordering:
-/// - rod3: the two ends, then the middle node;
+/// - rod3, beam3: the two ends, then the middle node;
 /// - tet10: mid-side nodes 5–10 on edges 1-2, 2-3, 3-1, 1-4, 2-4, 3-4;
 /// - wedge6: triangle 1-2-3, then 4-5-6 on the side its right-hand normal points to;
 /// - pyramid5: base 1-2-3-4, then the apex 5 on the side its right-hand normal points to;
@@ -57,13 +57,17 @@ pub enum ElementKind {
     Hex8,
     /// Twenty-node hexahedron.
     Hex20,
+    /// Three-node (quadratic) beam, straight or curved. Last, so the variants before it keep
+    /// their indices in encodings that store them (`results.bin`).
+    Beam3,
 }
 
 impl ElementKind {
-    pub const ALL: [ElementKind; 13] = [
+    pub const ALL: [ElementKind; 14] = [
         ElementKind::Rod2,
         ElementKind::Rod3,
         ElementKind::Beam2,
+        ElementKind::Beam3,
         ElementKind::Tri3,
         ElementKind::Tri6,
         ElementKind::Quad4,
@@ -79,7 +83,7 @@ impl ElementKind {
     pub fn node_count(self) -> usize {
         match self {
             ElementKind::Rod2 | ElementKind::Beam2 => 2,
-            ElementKind::Rod3 | ElementKind::Tri3 => 3,
+            ElementKind::Rod3 | ElementKind::Beam3 | ElementKind::Tri3 => 3,
             ElementKind::Quad4 | ElementKind::Tet4 => 4,
             ElementKind::Pyramid5 => 5,
             ElementKind::Tri6 | ElementKind::Wedge6 => 6,
@@ -92,7 +96,7 @@ impl ElementKind {
     /// Corner nodes: the first ones in the node list (the rest are mid-side nodes).
     pub fn corner_count(self) -> usize {
         match self {
-            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 => 2,
+            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 | ElementKind::Beam3 => 2,
             ElementKind::Tri3 | ElementKind::Tri6 => 3,
             ElementKind::Quad4 | ElementKind::Quad8 | ElementKind::Tet4 | ElementKind::Tet10 => 4,
             ElementKind::Pyramid5 => 5,
@@ -109,7 +113,7 @@ impl ElementKind {
     /// Topological dimension: 1 for line elements, 2 for shells, 3 for solids.
     pub fn dimension(self) -> u8 {
         match self {
-            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 => 1,
+            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 | ElementKind::Beam3 => 1,
             ElementKind::Tri3 | ElementKind::Tri6 | ElementKind::Quad4 | ElementKind::Quad8 => 2,
             ElementKind::Tet4 | ElementKind::Tet10 | ElementKind::Wedge6 | ElementKind::Pyramid5 | ElementKind::Hex8 | ElementKind::Hex20 => 3,
         }
@@ -121,6 +125,7 @@ impl ElementKind {
             ElementKind::Rod2 => "rod2",
             ElementKind::Rod3 => "rod3",
             ElementKind::Beam2 => "beam2",
+            ElementKind::Beam3 => "beam3",
             ElementKind::Tri3 => "tri3",
             ElementKind::Tri6 => "tri6",
             ElementKind::Quad4 => "quad4",
@@ -151,7 +156,7 @@ impl ElementKind {
     /// - Line elements have none.
     pub fn faces(self) -> &'static [&'static [usize]] {
         match self {
-            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 => &[],
+            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 | ElementKind::Beam3 => &[],
             ElementKind::Tri3 => &[&[0, 1, 2], &[0, 2, 1]],
             ElementKind::Tri6 => &[&[0, 1, 2, 3, 4, 5], &[0, 2, 1, 5, 4, 3]],
             ElementKind::Quad4 => &[&[0, 1, 2, 3], &[0, 3, 2, 1]],
@@ -178,7 +183,7 @@ impl ElementKind {
     pub fn edges(self) -> &'static [&'static [usize]] {
         match self {
             ElementKind::Rod2 | ElementKind::Beam2 => &[&[0, 1]],
-            ElementKind::Rod3 => &[&[0, 1, 2]],
+            ElementKind::Rod3 | ElementKind::Beam3 => &[&[0, 1, 2]],
             ElementKind::Tri3 => &[&[0, 1], &[1, 2], &[2, 0]],
             ElementKind::Tri6 => &[&[0, 1, 3], &[1, 2, 4], &[2, 0, 5]],
             ElementKind::Quad4 => &[&[0, 1], &[1, 2], &[2, 3], &[3, 0]],
@@ -548,7 +553,7 @@ mod tests {
     /// Reference coordinates with positive volume for each kind (mid-side nodes at edge midpoints).
     fn reference(kind: ElementKind) -> Vec<[f64; 3]> {
         let corners: Vec<[f64; 3]> = match kind {
-            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 => vec![[0., 0., 0.], [1., 0., 0.]],
+            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 | ElementKind::Beam3 => vec![[0., 0., 0.], [1., 0., 0.]],
             ElementKind::Tri3 | ElementKind::Tri6 => vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
             ElementKind::Quad4 | ElementKind::Quad8 => vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
             ElementKind::Tet4 | ElementKind::Tet10 => vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],

@@ -456,7 +456,7 @@ impl Tokens {
             ElementKind::Wedge6 => self.wedge,
             ElementKind::Pyramid5 => self.pyramid,
             ElementKind::Tri3 | ElementKind::Tri6 | ElementKind::Quad4 | ElementKind::Quad8 => self.shell,
-            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 => self.line_element,
+            ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 | ElementKind::Beam3 => self.line_element,
         }
     }
 }
