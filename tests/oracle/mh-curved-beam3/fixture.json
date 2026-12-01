@@ -1,0 +1,13 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "in_plane": {
+      "band": 8.859987462070285e-11,
+      "value": 0.08859987462070285
+    },
+    "out_of_plane": {
+      "band": 5.022e-10,
+      "value": 0.5005515445155072
+    }
+  }
+}
