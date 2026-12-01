@@ -47,6 +47,7 @@ pub mod ldlt;
 pub mod magnetostatic;
 pub mod nonlinear;
 pub mod ordering;
+pub mod psd;
 pub mod radiation;
 pub mod scalar;
 pub mod section;
@@ -69,6 +70,7 @@ pub use heat::{HeatResult, solve_heat};
 pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic};
 pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetostatic};
 pub use nonlinear::solve_nonlinear;
+pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
