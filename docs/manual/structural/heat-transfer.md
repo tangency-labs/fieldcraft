@@ -14,7 +14,7 @@ element as an equivalent load.
 | **Step procedure** | `{"type": "heat_transfer", "transient"}`; `{"type": "coupled_temperature_displacement"}`; temperature loads in `static`, `buckle`, `nonlinear_static` and `explicit_dynamic` steps |
 | **Solver** | `crates/solver` (CPU, f64), sparse Cholesky |
 | **Method** | Galerkin conduction (Zienkiewicz, Taylor & Zhu 2013, §3.2 and ch. 7; Hughes 2000, ch. 1, §8.1); generalized trapezoidal integration (Hughes 2000, §8.2); radiation by Newton's method (Incropera et al. 2011, §1.2.3 and §12.6 for the gray surface to large surroundings) |
-| **Verified by** | `tie-heat-series`, `radiation-plate`, `radiation-lumped-cube`, `j2-heated-bar`, `nl-thermal-expansion`; `crates/solver/tests/thermal.rs`, `radiation.rs`, `plane.rs` (thermal), `hybrid.rs` (thermal); `nafems-le11` pending |
+| **Verified by** | `tie-heat-series`, `tie-heat-series-quadratic`, `radiation-plate`, `radiation-lumped-cube`, `j2-heated-bar`, `nl-thermal-expansion`; `crates/solver/tests/thermal.rs`, `quadratic_ties.rs`, `radiation.rs`, `plane.rs` (thermal), `hybrid.rs` (thermal); `nafems-le11` pending |
 
 ## Synopsis
 
@@ -208,7 +208,8 @@ alike; isotropic expansion only ([Explicit dynamics](explicit-dynamics.md)).
    sections (section `name`); it has solid elements so far"); each material needs a conductivity
    ("material `name` has no conductivity"); the temperatures are numbered by node label; more than
    `max_dofs`: "the model has N temperatures; the limit is M".
-3. **Constraints.** Tie rows (linear faces of tet4, wedge6 and hex8 only), prescribed
+3. **Constraints.** Tie rows (linear and quadratic faces of tet4, tet10, wedge6, hex8 and hex20,
+   including mixed pairs), prescribed
    temperatures (a node held at two values is refused, naming both), the nested dissection order,
    the reduction checked against the factor budget. Every temperature prescribed: "every
    temperature is prescribed; there is nothing to solve".
@@ -355,7 +356,8 @@ clamps the legend at 100 MPa (deformation scale 173).
   (conductivity tables are isotropic); no contact conductance (ties are
   perfect conductors); conductivity along the global axes only.
 - Transient steps use fixed, equal increments (at most 100 000).
-- Ties in heat transfer take linear faces only (tet4, wedge6, hex8).
+- Ties in heat transfer take linear and quadratic solid faces (tet4, tet10, wedge6, hex8, hex20,
+  including mixed pairs).
 - Explicit dynamics takes isotropic expansion only and no heat conduction; explicit trusses take
   no thermal strain (a warning says so).
 - The deck writers refuse heat transfer and coupled temperature–displacement steps by name.

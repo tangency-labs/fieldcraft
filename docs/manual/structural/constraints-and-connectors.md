@@ -14,7 +14,7 @@ remote displacements, built on the same constraints, have [a page of their own](
 | **Step procedure** | Couplings, ties: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"` (ties also `"heat_transfer"`, `"coupled_temperature_displacement"`). Symmetry, springs, point masses: the implicit structural steps and `"explicit_dynamic"` (translational only). Dashpots: `"explicit_dynamic"` |
 | **Solver** | `crates/solver` (`constraints`, `tie`, `discrete`), `crates/explicit` (`discrete`, `integrate`); CPU, f64 |
 | **Method** | Master–slave elimination by transformation (Cook, Malkus, Plesha & Witt 2002 §9.2; Abel & Shephard 1979); dual mortar ties (Wohlmuth 2000; Popp et al. 2012); interpolation constraints (Heirman & Desmet 2010) |
-| **Verified by** | `crates/solver/tests/{couplings,contact,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `tie-patch`, `tie-heat-series` |
+| **Verified by** | `crates/solver/tests/{couplings,contact,quadratic_ties,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `tie-patch`, `tie-patch-quadratic`, `tie-cantilever-tet10`, `tie-heat-series`, `tie-heat-series-quadratic` |
 
 ## Synopsis
 
@@ -167,20 +167,25 @@ the main faces in the reference configuration (`fieldcraft_fem::mortar`). The mu
 each secondary face's dual shape functions,
 
 ```text
-ψ_a = Σ_b A_ab N_b,   A = D M⁻¹,   M_ab = ∫ N_a N_b,   D = diag ∫ N_a
+ψ_a = Σ_b A_ab Φ_b,   A = D M⁻¹,   M_ab = ∫ Φ_a Φ_b,   D = diag ∫ Φ_a
 ```
 
-biorthogonal to its own shape functions, ∫ ψ_a N_b = δ_ab ∫ N_b (Wohlmuth 2000; Popp et al. 2012).
-The secondary mortar matrix is then diagonal, and each secondary node is a weighted average of the
-main nodes under it:
+biorthogonal to the face's transformed basis Φ, ∫ ψ_a Φ_b = δ_ab ∫ Φ_b (Wohlmuth 2000; Puso,
+Laursen & Solberg 2008; Popp et al. 2012, §2.2–2.3). On linear faces (`tri3`, `quad4`) Φ = N and
+each secondary node is a weighted average of the main nodes under it:
 
 ```text
-u_A = Σ_J (M_AJ / Σ_K M_AK) u_J,   M_AJ = Σ_overlaps ∫ ψ_A N_J dA
+û_A = Σ_J (M_AJ / Σ_K M_AK) u_J,   M_AJ = Σ_overlaps ∫ ψ_A N_J dA
 ```
+
+with û_A = u_A. On quadratic faces (`tri6`, `quad8`) Φ = T N is the positive-integral transformed
+basis (α = 1/4 for `tri6`, α = 3/8 for `quad8`), so every corner and mid-side node gets a strictly
+positive diagonal D_aa while keeping Σ_a ψ_a(ξ) = 1 pointwise; corners satisfy u_c = û_c and each
+mid-side node m between corners c1, c2 satisfies u_m = α(u_c1 + u_c2) + (1 − 2α) û_m.
 
 The rows go to the elimination like a coupling's, the secondary node the intended dependent, in
 linear static, frequency, buckling and nonlinear steps (small-displacement constraints). Where a
-secondary face is wholly covered, Σ_K M_AK = ∫ N_A, the plain mortar condition; dividing by the sum
+secondary face is wholly covered, Σ_K M_AK = ∫ Φ_A, the plain mortar condition; dividing by the sum
 keeps rigid motions exact at a surface's edge where a face is only partly covered. A uniform stress
 crosses a tie on flat faces exactly, because the dual mortar conditions are satisfied by the linear
 field on both sides.
@@ -358,7 +363,10 @@ Oracle cases ([results](../../oracle.md)):
 | `pure-bending-coupling` | theory: σ = M z/I, κ = M/(E I) | bending stress at mid-span; rotation of the reference point | < 10⁻⁴ %; < 10⁻⁴ % | 0.5 %; 1 % | pass |
 | `tension-coupling` | theory: u = F L/(E A), σ = F/A | axial displacement of the reference point; maximum von Mises stress | < 10⁻⁴ %; < 10⁻⁴ % | 10⁻⁸ rel. | pass |
 | `tie-patch` | theory: tie patch test | σ_zz in five elements on both sides; u_z at a tied node | < 10⁻⁶ | 10⁻⁹ rel. | pass |
+| `tie-patch-quadratic` | theory: quadratic tie patch test | σ_zz on both sides; u_z at corner and mid-side nodes (`tet10`/`hex20`) | < 10⁻⁹ | 10⁻⁹ rel. | pass |
+| `tie-cantilever-tet10` | theory: pure bending (`w = -M L²/(2 E I)`, `σ_xx = ±M (h/2)/I`) | tip deflection; top and bottom interface bending stress | 0.00089 %; 0.054 % | 0.01 %; 0.5 % | pass |
 | `tie-heat-series` | theory: series conduction | temperatures at the tie and in both blocks; heat flux | < 10⁻⁶ | 10⁻⁹ rel. | pass |
+| `tie-heat-series-quadratic` | theory: series conduction (`tet10`/`hex20`) | interface temperature and heat flux | < 10⁻⁹ | 10⁻⁹ rel. | pass |
 
 
 Tests:
@@ -380,6 +388,12 @@ Tests:
   ΔT/(L₁/k₁ + L₂/k₂)); `transient_heat_through_a_tie_is_the_single_body_s`;
   `a_tied_body_expands_freely_under_a_uniform_temperature` (u = α ΔT x, no stress);
   `what_ties_refuse`.
+- `crates/solver/tests/quadratic_ties.rs`: uniaxial patch test across `tet10`/`tet10`,
+  `hex20`/`hex20`, `hex8`/`tet10`, `tet10`/`hex8`, `tet4`/`hex20` and `hex20`/`tet10` to 10⁻¹¹ in
+  displacement; two-block `tet10` pure-bending cantilever (conforming exact to round-off,
+  non-matching within 0.01 % deflection and 0.5 % interface stress, converging under h/2
+  refinement); series heat conduction across quadratic and mixed ties to 10⁻⁹; rejection of a
+  secondary mid-side node shared between `tri6` and `quad8`.
 - `crates/solver/tests/inclined_symmetry.rs`: a turned half cantilever with its inclined plane
   solves to the turned displacements of the unturned half and of the whole (10⁻⁹, 10⁻⁸), the
   plane's reactions balancing the load; an eighth of a simply supported plate cut on the diagonal
@@ -399,8 +413,10 @@ Tests:
   give a warning.
 - Explicit dynamics refuses couplings, ties, boundary conditions and loads on reference points,
   discrete elements on reference points, rotary inertia and rotational springs.
-- Ties take linear faces only (tri3, quad4 of tet4, wedge6, hex8) in 3D models, for heat as for
-  displacement. Nastran refuses ties.
+- Ties take linear and quadratic solid faces (`tri3`, `quad4`, `tri6`, `quad8` of `tet4`, `tet10`,
+  `wedge6`, `hex8`, `hex20`, including mixed linear/quadratic pairs) in 3D models, for heat as for
+  displacement; a secondary surface may not share a mid-side node between a `tri6` face and a
+  `quad8` face. Nastran refuses ties.
 - Dashpots act only in explicit dynamics; static, nonlinear static and frequency steps ignore them
   with a warning.
 - Connector elements (hinges, slots, joints with stops) and nonstructural mass are not

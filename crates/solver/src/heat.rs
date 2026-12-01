@@ -57,7 +57,7 @@ use std::borrow::Cow;
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::frame::norm;
 use fieldcraft_fem::heat::{Conduction, PointFlux, face_film, face_radiation, face_weights};
-use fieldcraft_fem::mortar::area_vector;
+use fieldcraft_fem::mortar::face_area_vector;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet};
 use fieldcraft_model::{
     ElementKind, Load, Model, Procedure, Resolved, STEFAN_BOLTZMANN, SectionKind, Step, TEMPERATURE_DOF, TableRange, TemperatureDependent,
@@ -630,8 +630,8 @@ impl Solution {
     }
 }
 
-/// The faces of set `set` for tie `owner`, refused unless they are linear faces of conducting
-/// solid elements.
+/// The faces of set `set` for tie `owner`, refused unless they are faces of conducting solid
+/// elements (linear or quadratic: tri3, quad4, tri6, quad8).
 fn tie_faces(model: &Model, resolved: &Resolved, mesh: &HeatMesh, owner: &str, set: &str) -> Result<Vec<TieFace>> {
     let list = resolved.sets.get(set).map(|s| s.faces.as_slice()).unwrap_or_default();
     list.iter()
@@ -639,16 +639,16 @@ fn tie_faces(model: &Model, resolved: &Resolved, mesh: &HeatMesh, owner: &str, s
             let at = |what: String| Error::Invalid(format!("{owner}: element {} face {}: {what}", fc.element, fc.face));
             let labels = model.face_nodes(*fc).ok_or_else(|| at("no such face".into()))?;
             let el = mesh.element(fc.element).ok_or_else(|| at("the element is not a solid element of the analysis".into()))?;
-            if !(matches!(labels.len(), 3 | 4) && el.kind.dimension() == 3) {
+            if !(matches!(labels.len(), 3 | 4 | 6 | 8) && el.kind.dimension() == 3) {
                 return Err(Error::NotSupported(format!(
-                    "{owner} on the faces of {} elements (element {}) in heat transfer; it takes the linear faces of tet4, wedge6 and hex8 elements",
+                    "{owner} on the faces of {} elements (element {}) in heat transfer; it takes the faces of tet4, tet10, wedge6, hex8 and hex20 elements",
                     el.kind.name(),
                     fc.element
                 )));
             }
             let nodes: Vec<usize> = labels.iter().map(|l| mesh.node_of(owner, *l)).collect::<Result<_>>()?;
             let x: Vec<[f64; 3]> = nodes.iter().filter_map(|n| mesh.xyz.get(*n).copied()).collect();
-            let thickness = thickness(el.kind, &el.xyz, &x, area_vector(&x).map_or(0.0, norm));
+            let thickness = thickness(el.kind, &el.xyz, &x, face_area_vector(&x).map_or(0.0, norm));
             if !(thickness > 0.0 && thickness.is_finite()) {
                 return Err(at("the face has no size".into()));
             }

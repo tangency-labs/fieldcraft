@@ -2,21 +2,32 @@
 //!
 //! Each node A of a tie's secondary surface follows the main surface under it through the
 //! mortar condition ∫ ψ_A (u_s − u_m) dA = 0 per direction, integrated over the overlaps of the
-//! secondary faces with the main faces in the reference configuration ([`fieldcraft_fem::mortar`]).
-//! The multiplier space uses the dual shape functions of each secondary face, ψ_a = Σ_b A_ab N_b
-//! with A = D M⁻¹ (M_ab = ∫ N_a N_b over the face, D = diag ∫ N_a), biorthogonal to the face's
-//! own shape functions, ∫ ψ_a N_b = δ_ab ∫ N_b (B. I. Wohlmuth, *A mortar finite element method
+//! secondary faces with the main faces in the reference configuration
+//! ([`fieldcraft_fem::mortar::integrate_faces`]).
+//! The multiplier space uses the dual shape functions of each secondary face, ψ_a = Σ_b A_ab Φ_b
+//! with A = D M⁻¹ (M_ab = ∫ Φ_a Φ_b over the face, D = diag ∫ Φ_a), biorthogonal to the face's
+//! transformed basis Φ, ∫ ψ_a Φ_b = δ_ab ∫ Φ_a (B. I. Wohlmuth, *A mortar finite element method
 //! using dual spaces for the Lagrange multiplier*, SIAM J. Numer. Anal. 38(3):989–1012, 2000;
+//! M. A. Puso, T. A. Laursen, J. Solberg, *A segment-to-segment mortar contact method for
+//! quadratic elements and large deformations*, CMAME 197:555–566, 2008;
 //! A. Popp, B. I. Wohlmuth, M. W. Gee, W. A. Wall, *Dual quadratic mortar finite element methods
-//! for 3D finite deformation contact*, SIAM J. Sci. Comput. 34(4):B421–B446, 2012). The mortar
-//! matrix of the secondary side is then diagonal, and the condition makes each secondary node a
-//! weighted average of the main nodes under it,
+//! for 3D finite deformation contact*, SIAM J. Sci. Comput. 34(4):B421–B446, 2012, §2.2–2.3).
+//! On linear faces (tri3, quad4) the transformed basis Φ coincides with N; on quadratic faces
+//! (tri6, quad8) Φ = T N is the positive-integral transformed basis (α = 1/4 for tri6, α = 3/8 for
+//! quad8), so every corner and mid-side node receives a strictly positive diagonal entry D_aa
+//! while preserving exact biorthogonality to Φ and exact pointwise constant reproduction
+//! Σ_a ψ_a(ξ) = 1 (since M 1 = D 1 implies 1ᵀ A = 1ᵀ). Expanding the secondary field in Φ gives
+//! the transformed nodal values û = T⁻ᵀ u (û_c = u_c at corners, û_m = (u_m − α(u_c1 + u_c2))/(1 − 2α)
+//! at a mid-side node m between corners c1, c2). The mortar matrix of the secondary side is then
+//! diagonal in û, giving
 //!
-//!   u_A = Σ_J (M_AJ / Σ_K M_AK) u_J,   M_AJ = Σ_overlaps ∫ ψ_A N_J dA,
+//!   û_A = Σ_J w_AJ u_J,   w_AJ = M_AJ / Σ_K M_AK,   M_AJ = Σ_overlaps ∫ ψ_A N_J dA,
 //!
+//! i.e. u_c = Σ_J w_cJ u_J at corner and linear nodes, and
+//! u_m = α(u_c1 + u_c2) + (1 − 2α) Σ_J w_mJ u_J at quadratic mid-side nodes,
 //! a linear constraint row per direction that the constraint elimination takes like a coupling's
 //! ([`crate::constraints`]): the secondary node is the intended dependent. Where a secondary
-//! face is wholly covered, Σ_K M_AK = ∫ N_A, the plain mortar condition; dividing by the sum keeps
+//! face is wholly covered, Σ_K M_AK = ∫ Φ_A, the plain mortar condition; dividing by the sum keeps
 //! rigid motions exact at the surface's edges, where it is not. A uniform stress crosses a tie on
 //! flat faces exactly (the tie patch test), because the dual mortar conditions are satisfied by
 //! the linear field on both sides.
@@ -42,14 +53,14 @@
 //! a flat tie exactly, and since the constraint is eliminated (no interface resistance), the heat
 //! leaving one side enters the other.
 //!
-//! **Scope.** Linear solid faces (tri3, quad4) in 3D models; explicit dynamics refuses ties by
-//! name.
+//! **Scope.** Linear and quadratic solid faces (tri3, quad4, tri6, quad8, including mixed
+//! linear/quadratic pairs) in 3D models; explicit dynamics refuses ties by name.
 
 use std::collections::BTreeMap;
 
 use fieldcraft_fem::DofKind;
 use fieldcraft_fem::contact::{Aabb, Grid, bounds};
-use fieldcraft_fem::mortar::integrate;
+use fieldcraft_fem::mortar::{FACE_NODES, alpha, integrate_faces, reversed};
 use fieldcraft_model::{Model, Resolved};
 
 use crate::constraints::{Row, Source};
@@ -67,7 +78,10 @@ const NEGLIGIBLE: f64 = 1e-12; // unit-factors: relative to the node's total
 
 /// x = M⁻¹ b for a small symmetric positive definite M (Gauss–Jordan with partial pivoting);
 /// `None` when it is singular.
-fn solve(m: &[[f64; 4]; 4], n: usize, b: [f64; 4]) -> Option<[f64; 4]> {
+fn solve(m: &[[f64; FACE_NODES]; FACE_NODES], n: usize, b: [f64; FACE_NODES]) -> Option<[f64; FACE_NODES]> {
+    if n == 0 || n > FACE_NODES {
+        return None;
+    }
     let mut a = *m;
     let mut x = b;
     for c in 0..n {
@@ -90,27 +104,36 @@ fn solve(m: &[[f64; 4]; 4], n: usize, b: [f64; 4]) -> Option<[f64; 4]> {
     for c in 0..n {
         x[c] /= a[c][c];
     }
-    x.iter().all(|v| v.is_finite()).then_some(x)
+    x.iter().take(n).all(|v| v.is_finite()).then_some(x)
 }
 
-/// The dual coefficients A = D M⁻¹ of a face (rows a: ψ_a = Σ_b A_ab N_b).
-fn dual(x: &[Vec3]) -> Option<[[f64; 4]; 4]> {
+/// The dual coefficients A = D M⁻¹ of a face of 3, 4, 6 or 8 nodes (rows a: ψ_a = Σ_b A_ab Φ_b),
+/// with M_ab = ∫ Φ_a Φ_b dA and D_aa = ∫ Φ_a dA from the positive-integral transformed basis Φ
+/// (Puso et al. 2008; Popp et al. 2012, §2.2–2.3).
+fn dual(x: &[Vec3]) -> Option<[[f64; FACE_NODES]; FACE_NODES]> {
     let n = x.len();
-    let mirror: Vec<Vec3> = x.iter().rev().copied().collect();
-    let mut mass = [[0.0; 4]; 4];
-    integrate(x, &mirror, |p| {
-        for a in 0..4 {
-            for b in 0..4 {
-                mass[a][b] += p.weight * p.secondary[a] * p.secondary[b];
+    if !matches!(n, 3 | 4 | 6 | 8) {
+        return None;
+    }
+    let mirror = reversed(x);
+    let mut mass = [[0.0; FACE_NODES]; FACE_NODES];
+    let mut diag = [0.0; FACE_NODES];
+    integrate_faces(x, &mirror, |p| {
+        for a in 0..n {
+            diag[a] += p.weight * p.multiplier[a];
+            for b in 0..n {
+                mass[a][b] += p.weight * p.multiplier[a] * p.multiplier[b];
             }
         }
     })?;
     // A M = D, M symmetric: row a of A solves M (row a)ᵀ = D_aa e_a.
-    let mut out = [[0.0; 4]; 4];
+    let mut out = [[0.0; FACE_NODES]; FACE_NODES];
     for a in 0..n {
-        let d: f64 = mass[a].iter().take(n).sum();
-        let mut e = [0.0; 4];
-        e[a] = d;
+        if !(diag[a] > 0.0 && diag[a].is_finite()) {
+            return None;
+        }
+        let mut e = [0.0; FACE_NODES];
+        e[a] = diag[a];
         out[a] = solve(&mass, n, e)?;
     }
     Some(out)
@@ -148,12 +171,36 @@ where
     // Per secondary node (slot): the ties it is a secondary node of, and its main nodes'
     // weights M_AJ summed over them.
     let mut held: BTreeMap<usize, (Vec<&'m str>, BTreeMap<usize, f64>)> = BTreeMap::new();
+    // Per secondary quadratic mid-side node (slot): its two corner slots (sorted) and face node
+    // count (6 for tri6, 8 for quad8), which fixes the basis transformation parameter α.
+    let mut mid_sides: BTreeMap<usize, (usize, usize, usize)> = BTreeMap::new();
     let corners = |f: &TieFace| -> Vec<Vec3> { f.nodes.iter().map(|n| nodes.xyz.get(*n).copied().unwrap_or_default()).collect() };
     let label = |n: usize| nodes.labels.get(n).copied().unwrap_or(0);
     for (name, tie) in model.ties() {
         let owner = format!("tie `{name}`");
         let secondary = (nodes.faces)(&owner, &tie.secondary)?;
         let main = (nodes.faces)(&owner, &tie.main)?;
+        for f in secondary.iter().filter(|f| f.nodes.len() > 4) {
+            let c = f.nodes.len() / 2;
+            for k in 0..c {
+                if let (Some(&m), Some(&a), Some(&b)) = (f.nodes.get(c + k), f.nodes.get(k), f.nodes.get((k + 1) % c)) {
+                    let entry = (a.min(b), a.max(b), f.nodes.len());
+                    let prev = *mid_sides.entry(m).or_insert(entry);
+                    if prev.2 != entry.2 {
+                        return Err(Error::NotSupported(format!(
+                            "{owner}: mid-side node {} is shared by a tri6 face and a quad8 face of the secondary surface (their multiplier bases differ there); mesh that surface with one kind of quadratic face, or make the other surface secondary",
+                            label(m)
+                        )));
+                    }
+                    if prev.0 != entry.0 || prev.1 != entry.1 {
+                        return Err(Error::Invalid(format!(
+                            "{owner}: mid-side node {} lies on two different edges of the secondary surface",
+                            label(m)
+                        )));
+                    }
+                }
+            }
+        }
         let main_x: Vec<Vec<Vec3>> = main.iter().map(corners).collect();
         let reach = |f: &TieFace| tie.position_tolerance.unwrap_or(0.5 * f.thickness);
         let boxes: Vec<Aabb> = main.iter().zip(&main_x).map(|(f, x)| bounds(x, reach(f))).collect();
@@ -175,14 +222,15 @@ where
                 if m.nodes.iter().any(|n| f.nodes.contains(n)) {
                     continue;
                 }
-                let mut local = [[0.0; 4]; 4];
+                let (ns, nm) = (f.nodes.len().min(FACE_NODES), m.nodes.len().min(FACE_NODES));
+                let mut local = [[0.0; FACE_NODES]; FACE_NODES];
                 let (mut area, mut gap) = (0.0, 0.0);
-                integrate(&xs, xm, |p| {
+                integrate_faces(&xs, xm, |p| {
                     area += p.weight;
                     gap += p.weight * p.gap().abs();
-                    for a in 0..4 {
-                        let psi: f64 = (0..4).map(|b| coefficients[a][b] * p.secondary[b]).sum();
-                        for j in 0..4 {
+                    for a in 0..ns {
+                        let psi: f64 = (0..ns).map(|b| coefficients[a][b] * p.multiplier[b]).sum();
+                        for j in 0..nm {
                             local[a][j] += p.weight * psi * p.main[j];
                         }
                     }
@@ -204,7 +252,8 @@ where
     // constraints that nearly repeat each other (#389).
     let mut free: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     let mut shared: BTreeMap<Vec<&str>, Vec<u32>> = BTreeMap::new();
-    // Per held node: its ties and the main nodes it follows, with their weights.
+    // Per held node: its ties and the nodes it follows (main nodes, plus the two edge corners
+    // with weight α at quadratic mid-side nodes from u_m = α(u_c1 + u_c2) + (1 − 2α) û_m).
     let mut follows: BTreeMap<usize, (&Vec<&'m str>, Vec<(usize, f64)>)> = BTreeMap::new();
     for (node, (ties, row)) in &held {
         let Some(&name) = ties.first() else { continue };
@@ -216,7 +265,19 @@ where
         if ties.len() > 1 {
             shared.entry(ties.clone()).or_default().push(label(*node));
         }
-        let terms: Vec<(usize, f64)> = row.iter().map(|(j, w)| (*j, w / total)).filter(|(_, w)| w.abs() > NEGLIGIBLE).collect();
+        let terms: Vec<(usize, f64)> = if let Some(&(c1, c2, count)) = mid_sides.get(node) {
+            let a = alpha(count);
+            let scale = 1.0 - 2.0 * a;
+            let mut merged: BTreeMap<usize, f64> = BTreeMap::new();
+            for (j, w) in row {
+                *merged.entry(*j).or_insert(0.0) += scale * (w / total);
+            }
+            *merged.entry(c1).or_insert(0.0) += a;
+            *merged.entry(c2).or_insert(0.0) += a;
+            merged.into_iter().filter(|(_, w)| w.abs() > NEGLIGIBLE).collect()
+        } else {
+            row.iter().map(|(j, w)| (*j, w / total)).filter(|(_, w)| w.abs() > NEGLIGIBLE).collect()
+        };
         follows.insert(*node, (ties, terms));
     }
     // A node may not follow a node that follows it (a tie each way on one interface): the two
@@ -285,7 +346,7 @@ pub fn rows<'m>(model: &'m Model, resolved: &Resolved, mesh: &Mesh, warnings: &m
         xyz: &mesh.xyz,
         labels: &mesh.labels,
         faces: |owner: &str, set: &str| -> Result<Vec<TieFace>> {
-            Ok(faces(model, resolved, mesh, owner, set, false)?.into_iter().map(|f| TieFace { nodes: f.nodes, thickness: f.thickness }).collect())
+            Ok(faces(model, resolved, mesh, owner, set, true)?.into_iter().map(|f| TieFace { nodes: f.nodes, thickness: f.thickness }).collect())
         },
     };
     let translations = [DofKind::Ux, DofKind::Uy, DofKind::Uz];
@@ -298,28 +359,57 @@ mod tests {
 
     #[test]
     fn dual_functions_are_biorthogonal_to_the_face_s_own() {
-        let quad = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.2, 1.0, 0.0], [0.1, 1.3, 0.0]];
-        for face in [&quad[..], &quad[..3]] {
+        let quad4 = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.2, 1.0, 0.0], [0.1, 1.3, 0.0]];
+        let tri6 = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.3, 1.5, 0.0], [1.0, 0.0, 0.0], [1.15, 0.75, 0.0], [0.15, 0.75, 0.0]];
+        let quad8 = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.2, 1.0, 0.0],
+            [0.1, 1.3, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.1, 0.5, 0.0],
+            [1.15, 1.15, 0.0],
+            [0.05, 0.65, 0.0],
+        ];
+        for face in [&quad4[..3], &quad4[..], &tri6[..], &quad8[..]] {
+            let n = face.len();
+            // Linear faces solve a 3x3 / 4x4 mass matrix (cond ~ 10) to 1e-12; quadratic faces
+            // solve a 6x6 / 8x8 transformed-basis mass matrix (cond ~ 10^2..10^3 on distorted
+            // faces), losing ~1-2 digits in Gauss-Jordan elimination.
+            let tol = if n <= 4 { 1e-12 } else { 1e-11 };
             let a = dual(face).unwrap();
-            let mirror: Vec<Vec3> = face.iter().rev().copied().collect();
-            let mut check = [[0.0; 4]; 4];
-            let mut own = [0.0; 4];
-            integrate(face, &mirror, |p| {
-                for i in 0..4 {
-                    own[i] += p.weight * p.secondary[i];
-                    let psi: f64 = (0..4).map(|b| a[i][b] * p.secondary[b]).sum();
-                    for j in 0..4 {
-                        check[i][j] += p.weight * psi * p.secondary[j];
+            let mirror = reversed(face);
+            let mut check = [[0.0; FACE_NODES]; FACE_NODES];
+            let mut own = [0.0; FACE_NODES];
+            let mut ones = [0.0; FACE_NODES];
+            let mut max_pou_err = 0.0_f64;
+            integrate_faces(face, &mirror, |p| {
+                let mut psi_sum = 0.0;
+                for i in 0..n {
+                    own[i] += p.weight * p.multiplier[i];
+                    let psi: f64 = (0..n).map(|b| a[i][b] * p.multiplier[b]).sum();
+                    psi_sum += psi;
+                    ones[i] += p.weight * psi;
+                    for j in 0..n {
+                        check[i][j] += p.weight * psi * p.multiplier[j];
                     }
                 }
+                max_pou_err = max_pou_err.max((psi_sum - 1.0).abs());
             });
-            for i in 0..face.len() {
-                for j in 0..face.len() {
+            assert!(max_pou_err < tol, "n={n}: max pointwise |Σψ_a(ξ) − 1| = {max_pou_err:.3e} (tol {tol:.0e})");
+            for i in 0..n {
+                assert!(own[i] > 0.0, "n={n} node {i}: diagonal {} must be positive", own[i]);
+                assert!((ones[i] - own[i]).abs() < tol, "n={n} node {i}: ∫ψ_i = {} vs {}", ones[i], own[i]);
+                for j in 0..n {
                     let want = if i == j { own[i] } else { 0.0 };
-                    assert!((check[i][j] - want).abs() < 1e-12, "{i} {j}: {} vs {want}", check[i][j]);
+                    assert!((check[i][j] - want).abs() < tol, "n={n} ({i},{j}): {} vs {want}", check[i][j]);
                 }
             }
         }
+        // Degenerate linear and quadratic faces must return None without panicking.
         assert!(dual(&[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]).is_none());
+        assert!(dual(&[[0.0; 3]; 6]).is_none());
+        assert!(dual(&[[0.0; 3]; 8]).is_none());
+        assert!(dual(&[[0.0; 3]; 5]).is_none());
     }
 }
