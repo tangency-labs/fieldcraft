@@ -129,6 +129,8 @@ pub struct UiState {
     /// [`fieldcraft_render::glyphs::SIZE_RANGE`]).
     pub symbol_size: f64,
     pub perspective: bool,
+    /// Whether the theme in use is dark, as the Appearance settings put it into effect each frame;
+    /// setting it (the app bar's Light/Dark theme, `ui.set {dark}`) chooses Light or Dark there.
     pub dark: bool,
     /// The browser (left).
     pub show_tree: bool,
@@ -548,8 +550,18 @@ pub struct ModelApp {
     symbols: (Option<u64>, Scene, Drawn),
     /// The symbols of the step a results plot shows, and the model revision and step they are of.
     step_glyphs: (Option<(u64, String)>, Glyphs),
-    /// The theme last applied to the context.
-    styled: Option<bool>,
+    /// Whether the theme last put into effect is dark: what [`UiState::dark`] was set to. A
+    /// change of `ui.dark` from it (the app bar's Light/Dark theme, `ui.set {dark}`) is a theme
+    /// choice, kept in the Appearance settings at the next frame.
+    shown_dark: bool,
+    /// Whether the operating system is dark, as the window last said (the Day and Night themes).
+    pub(crate) system_dark: bool,
+    /// The Appearance settings in effect (Settings › Appearance); `prefs` holds them as last
+    /// saved.
+    pub(crate) appearance: solidcraft_ui_kit::prefs_appearance::AppearanceSettings,
+    /// A pointer button was held at this frame's start: a change of the Appearance settings is
+    /// kept in the preferences once it is let go, not at each frame of a drag (a scale slider).
+    pointer_held: bool,
     /// Input injected by the control channel, fed to egui one pointer event per frame.
     pub synthetic: Vec<egui::Event>,
     synthetic_mods: egui::Modifiers,
@@ -730,7 +742,11 @@ impl ModelApp {
             scene: (None, Scene::default(), Aabb3::EMPTY),
             symbols: (None, Scene::default(), Drawn::default()),
             step_glyphs: (None, Glyphs::default()),
-            styled: None,
+            // [`UiState::dark`]'s default.
+            shown_dark: true,
+            system_dark: false,
+            appearance: Default::default(),
+            pointer_held: false,
             synthetic: Vec::new(),
             synthetic_mods: egui::Modifiers::default(),
             driven: false,
@@ -808,6 +824,11 @@ impl ModelApp {
         self.ui.browser_eye_left = self.prefs.browser_eye_left;
         self.ui.status_bar = self.prefs.status_bar;
         self.ui.history_dock = self.prefs.history_dock;
+        // The theme the window opens in; one that follows the system is corrected at the first
+        // frame, once the window says how the system is.
+        self.appearance = self.prefs.appearance();
+        self.ui.dark = theme::appearance_dark(&self.appearance, self.system_dark);
+        self.shown_dark = self.ui.dark;
         self.panels = panels::PanelHost::from_prefs(&self.prefs, false).map_err(|e| log::warn!("panel host hydrate failed: {e}")).ok();
         if let Some(panels) = &self.panels {
             self.ui.browser_width = panels.browser_width();
@@ -1431,7 +1452,7 @@ impl ModelApp {
         let mut h = std::hash::DefaultHasher::new();
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
         let marks = fieldcraft_engine::view::geometry_marks(&self.session).map(|m| m as *const _ as usize);
-        (self.revision, self.ui.style, self.ui.show(), self.ui.dark, plot, self.selected_datum(), marks).hash(&mut h);
+        (self.revision, self.ui.style, self.ui.show(), self.ui.dark, theme::revision(), plot, self.selected_datum(), marks).hash(&mut h);
         self.session.section.map(|p| [p.origin.x, p.origin.y, p.origin.z, p.normal.x, p.normal.y, p.normal.z].map(f64::to_bits)).hash(&mut h);
         if let Some((_, view)) = fieldcraft_engine::external_view::visible(&self.session) {
             (self.session.external_generation(), view.frame, view.association, &view.field, view.component, &view.displacement, view.scale.to_bits())
@@ -1799,7 +1820,17 @@ impl ModelApp {
         external.hash(&mut h);
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
         let show = self.ui.show();
-        (self.revision, show.loads, show.interactions, self.ui.result_symbols, self.ui.dark, plot, unit.map(|u| u.0), self.highlighted())
+        (
+            self.revision,
+            show.loads,
+            show.interactions,
+            self.ui.result_symbols,
+            self.ui.dark,
+            theme::revision(),
+            plot,
+            unit.map(|u| u.0),
+            self.highlighted(),
+        )
             .hash(&mut h);
         let key = h.finish();
         if self.symbols.0 != Some(key) {
@@ -2527,14 +2558,7 @@ impl ModelApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         let _lang = crate::i18n::scope(&self.prefs.language);
         self.now = ctx.input(|i| i.time);
-        if self.styled != Some(self.ui.dark) {
-            theme::apply(ctx, self.ui.dark);
-            #[cfg(not(target_arch = "wasm32"))]
-            if self.services.system_fonts {
-                fonts::install(ctx);
-            }
-            self.styled = Some(self.ui.dark);
-        }
+        self.apply_appearance(ctx);
         self.drain_control(ctx);
         // A `view.spacemouse.set` (the control channel, the command search) is kept and applied.
         self.sync_spacemouse();
@@ -2919,6 +2943,70 @@ impl ModelApp {
         }
     }
 
+    /// Take `settings` as the Appearance settings (Settings › Appearance; a scale out of the kit's
+    /// range keeps the one there is). The next frame puts them into effect and, once no pointer is
+    /// held, keeps them in the preferences ([`ModelApp::apply_appearance`]).
+    pub(crate) fn keep_appearance(&mut self, mut settings: solidcraft_ui_kit::prefs_appearance::AppearanceSettings) {
+        if !solidcraft_ui_kit::prefs_appearance::UI_SCALE.contains(&settings.ui_scale) {
+            settings.ui_scale = self.appearance.ui_scale;
+        }
+        self.appearance = settings;
+    }
+
+    /// Light (`dark` false) or Dark as the one theme: the app bar's theme button and
+    /// `ui.set {dark}`. It is the Appearance theme from then on, even when it is the tone a theme
+    /// following the system or a theme file shows already.
+    pub(crate) fn choose_theme_mode(&mut self, dark: bool) {
+        let mut settings = self.appearance.clone();
+        settings.theme = if dark { "dark" } else { "light" }.into();
+        self.keep_appearance(settings);
+        self.settings_edited.appearance.theme = None;
+        self.ui.dark = dark;
+        self.shown_dark = dark;
+    }
+
+    /// Once a frame, before anything is drawn: the theme chosen with `ui.dark` (the app bar's
+    /// Light/Dark theme, `ui.set {dark}`) kept as the Appearance theme, the zoom shortcuts taken
+    /// into the interface scale, and the Appearance settings put into effect
+    /// ([`theme::apply_appearance`]); `ui.dark` then says whether the theme in use is dark.
+    fn apply_appearance(&mut self, ctx: &egui::Context) {
+        if self.ui.dark != self.shown_dark {
+            self.choose_theme_mode(self.ui.dark);
+        }
+        let mut settings = self.appearance.clone();
+        solidcraft_ui_kit::prefs_appearance::zoom_shortcuts(ctx, &mut settings.ui_scale);
+        if settings.ui_scale != self.appearance.ui_scale {
+            self.settings_edited.appearance.ui_scale = None;
+            self.keep_appearance(settings);
+        }
+        self.put_appearance_in_effect(ctx);
+        // Kept once the pointer is let go, so a dragged slider does not write the file each frame;
+        // a write that fails is tried again at its retry time, for which a frame is asked.
+        self.pointer_held = ctx.input(|i| i.pointer.any_down());
+        if !self.pointer_held && self.appearance != self.prefs.appearance() {
+            let now = web_time::Instant::now();
+            self.save_prefs_at(now);
+            if let Some(retry) = &self.prefs_retry {
+                ctx.request_repaint_after(retry.next_attempt.saturating_duration_since(now));
+            }
+        }
+    }
+
+    /// Put the Appearance settings as they are now into effect on `ctx`: the frame's start does
+    /// it, and `ui.render` before it draws, so a `ui.settings` of the same control drain shows.
+    pub(crate) fn put_appearance_in_effect(&mut self, ctx: &egui::Context) {
+        if let Some(theme) = ctx.system_theme() {
+            self.system_dark = theme == egui::Theme::Dark;
+        }
+        let applied = theme::apply_appearance(ctx, &self.appearance, self.system_dark);
+        self.ui.dark = applied.dark;
+        self.shown_dark = applied.dark;
+        #[cfg(not(target_arch = "wasm32"))]
+        if applied.restyled && self.services.system_fonts {
+            fonts::install(ctx);
+        }
+    }
+
     pub(crate) fn save_prefs(&mut self) {
         self.save_prefs_at(web_time::Instant::now());
     }
@@ -2938,7 +3026,8 @@ impl ModelApp {
             || u.browser_float != p.browser_float
             || u.browser_eye_left != p.browser_eye_left
             || u.status_bar != p.status_bar
-            || u.history_dock != p.history_dock;
+            || u.history_dock != p.history_dock
+            || (!self.pointer_held && self.appearance != p.appearance());
         if !panel_dirty && !ui_changed {
             self.prefs_retry = None;
             return;
@@ -2956,6 +3045,9 @@ impl ModelApp {
         next.browser_eye_left = self.ui.browser_eye_left;
         next.status_bar = self.ui.status_bar;
         next.history_dock = self.ui.history_dock;
+        if !self.pointer_held {
+            next.set_appearance(self.appearance.clone());
+        }
         if panel_dirty {
             match self.panels.as_ref().map(panels::PanelHost::encode_prefs_layout) {
                 Some(panels::store::EncodedLayout::Ready(raw)) => next.panel_layout = Some(raw),

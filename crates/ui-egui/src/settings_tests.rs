@@ -144,10 +144,11 @@ fn every_page_is_reachable_from_the_list_and_through_search() {
     }
     for (word, index, row) in [
         ("units", 0, "Display units"),
-        ("two-finger", 1, "Two-finger scroll pans"),
-        ("dead", 2, "Dead zone"),
-        ("anonymous", 3, "Share anonymous usage"),
-        ("automatically", 4, "Check for updates automatically"),
+        ("scale", 1, "Interface scale"),
+        ("two-finger", 2, "Two-finger scroll pans"),
+        ("dead", 3, "Dead zone"),
+        ("anonymous", 4, "Share anonymous usage"),
+        ("automatically", 5, "Check for updates automatically"),
     ] {
         let other = (index + 1) % PAGES.len();
         app.settings.section = other;
@@ -281,7 +282,9 @@ fn no_page_shows_json_or_ids() {
     type_text(&mut app, &ctx, "e");
     let window = app.layout.get("settings").copied().expect("Settings is drawn");
     texts.extend(frames(&mut app, &ctx, 1).into_iter().filter(|d| window.contains(d.at)).flat_map(|d| std::iter::once(d.label).chain(d.hover)));
-    for reached in ["Display units", "Translucent browser", "Share anonymous usage", "Check for updates automatically", "FieldCraft 9.9.9"] {
+    for reached in
+        ["Display units", "Translucent browser", "Appearance", "Share anonymous usage", "Check for updates automatically", "FieldCraft 9.9.9"]
+    {
         assert!(texts.iter().any(|t| t == reached), "{reached} not drawn: {texts:?}");
     }
     let bad: Vec<&String> =
@@ -311,12 +314,17 @@ fn hostile_settings_requests_change_nothing() {
     from_control(&mut app, &json!({})).unwrap();
     let before = Snapshot::of(&app);
     for bad in [
-        json!({"page": "appearance"}),
+        json!({"page": "graphics"}),
         json!({"page": 3}),
         json!({"press": "close"}),
         json!({"set": {"units": "furlongs"}}),
         json!({"set": {"history_dock": "left", "status_bar": true}}),
-        json!({"set": {"theme": "dark"}}),
+        json!({"set": {"theme": "neon"}}),
+        json!({"set": {"theme_day": "system"}}),
+        json!({"set": {"accent": "teal", "status_bar": true}}),
+        json!({"set": {"ui_scale": 9.0}}),
+        json!({"set": {"ui_font": "Comic Sans"}}),
+        json!({"set": {"color_vision": "sepia"}}),
         json!({"set": {"update_skip": "x".repeat(1 << 16)}}),
         json!({"set": {"usage_sharing": true, "status_bar": true}}),
     ] {
@@ -598,4 +606,462 @@ fn the_3d_mouse_page_draws_offscreen() {
         let reply = crate::control::capture_to(&mut app, size, Some(&path));
         assert_eq!(reply["ok"], true, "{reply}");
     }
+}
+
+/// The texts the frame drew inside Settings: labels and hovers.
+fn texts_in_settings(app: &ModelApp, drawn: Vec<Drawn>) -> Vec<String> {
+    let window = app.layout.get("settings").copied().expect("Settings is drawn");
+    drawn.into_iter().filter(|d| window.contains(d.at)).flat_map(|d| std::iter::once(d.label).chain(d.hover)).collect()
+}
+
+/// A preferences file from before the Appearance page (FieldCraft 0.9.1's keys, and one it no
+/// longer knows) loads as it did, with the Appearance page's defaults: the window opens in
+/// FieldCraft's teal Dark theme. Appearance values this version cannot read take their defaults
+/// one by one; the readable ones and every other preference are kept.
+#[test]
+fn an_old_preferences_file_keeps_the_teal_dark_theme() {
+    let prefs = Temp::new("old-appearance");
+    std::fs::write(
+        &prefs.0,
+        br#"{"nav_preset": "solidworks", "reverse_zoom": true, "units": "m-kg-s-N-Pa", "language": "fr", "status_bar": true, "show_setup": false}"#,
+    )
+    .unwrap();
+    let saved = prefs.saved();
+    assert_eq!(saved.appearance(), AppearanceSettings::default());
+    assert_eq!((saved.nav_preset.as_str(), saved.reverse_zoom, saved.language.as_str(), saved.status_bar), ("solidworks", true, "fr", true));
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    assert!(app.ui.dark, "the window opens dark");
+    frames(&mut app, &ctx, 2);
+    assert!(app.ui.dark);
+    assert_eq!(solidcraft_theme::Tokens::get().accent, crate::theme::kit(true).accent, "FieldCraft's teal");
+    assert_eq!(crate::theme::Tokens::get(true), crate::theme::Tokens::dark());
+
+    std::fs::write(
+        &prefs.0,
+        br#"{"nav_preset": "fusion", "theme": "light", "accent": 5, "color_vision": "sepia", "ui_scale": "big", "theme_night": ["x"], "future": 1}"#,
+    )
+    .unwrap();
+    let saved = prefs.saved();
+    let d = AppearanceSettings::default();
+    assert_eq!(saved.appearance(), AppearanceSettings { theme: "light".into(), ..d.clone() }, "only the readable theme is kept");
+    assert_eq!(saved.nav_preset, "fusion");
+    std::fs::write(&prefs.0, br##"{"ui_scale": 40.0, "theme": "dark", "color_vision": "tritan"}"##).unwrap();
+    let saved = prefs.saved();
+    assert_eq!(
+        (saved.ui_scale, saved.color_vision),
+        (d.ui_scale, solidcraft_theme::ColorVision::Tritan),
+        "a scale out of the kit's range is not read"
+    );
+}
+
+/// The Appearance settings are saved under the kit's keys, at the top level as SolidCraft keeps
+/// them, and read back.
+#[test]
+fn the_appearance_settings_are_saved_under_the_kits_keys() {
+    let prefs = Temp::new("appearance-keys");
+    let mut app = app(&prefs);
+    from_control(
+        &mut app,
+        &json!({"page": "appearance", "set": {"theme": "system", "theme_night": "dark", "color_vision": "tritan", "ui_scale": 1.25}}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&prefs.0).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for key in kit::prefs_appearance::FIELDS {
+        assert!(saved.get(key).is_some(), "{key} is saved: {text}");
+    }
+    assert_eq!((saved["theme"].clone(), saved["color_vision"].clone(), saved["ui_scale"].clone()), (json!("system"), json!("tritan"), json!(1.25)));
+    assert_eq!(prefs.saved().appearance(), app.appearance);
+    // The reply gives them under the same keys, as `set` takes them.
+    let values = from_control(&mut app, &json!({})).unwrap()["values"].clone();
+    assert_eq!((values["theme"].clone(), values["ui_scale"].clone()), (json!("system"), json!(1.25)), "{values}");
+    assert!(values.get("appearance").is_none(), "{values}");
+}
+
+/// A change of the Appearance settings is kept once the pointer is let go, not at each frame a
+/// pointer is held (a dragged scale slider).
+#[test]
+fn the_appearance_is_kept_once_the_pointer_is_let_go() {
+    let prefs = Temp::new("appearance-held");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    frames(&mut app, &ctx, 2);
+    let at = egui::pos2(700.0, 600.0);
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at), press(true)]);
+    let scaled = AppearanceSettings { ui_scale: 1.25, ..app.appearance.clone() };
+    AppearanceHost::set_appearance(&mut app, scaled);
+    frames(&mut app, &ctx, 2);
+    assert!((app.appearance.ui_scale - 1.25).abs() < 1e-6, "in effect at once");
+    assert!((prefs.saved().ui_scale - 1.0).abs() < 1e-6, "not written while the pointer is held");
+    frame(&mut app, &ctx, vec![press(false)]);
+    frames(&mut app, &ctx, 1);
+    assert!((prefs.saved().ui_scale - 1.25).abs() < 1e-6, "written once it is let go");
+}
+
+/// Cancel puts back only what Settings changed: the app bar's theme and a zoom key, changed while
+/// the window is open, stay.
+#[test]
+fn cancel_keeps_what_settings_did_not_change() {
+    let prefs = Temp::new("appearance-cancel-outside");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    app.open_settings();
+    frames(&mut app, &ctx, 3);
+    app.ui.dark = false;
+    frames(&mut app, &ctx, 2);
+    let plus = |pressed| egui::Event::Key { key: egui::Key::Plus, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    frame(&mut app, &ctx, vec![plus(true), plus(false)]);
+    frames(&mut app, &ctx, 2);
+    assert!(!window::apply_pending(&app), "Settings changed nothing");
+
+    from_control(&mut app, &json!({"page": "appearance", "set": {"color_vision": "deutan"}})).unwrap();
+    assert!(window::apply_pending(&app));
+    from_control(&mut app, &json!({"press": "cancel"})).unwrap();
+    frames(&mut app, &ctx, 2);
+    assert_eq!(
+        (app.appearance.theme.as_str(), app.appearance.color_vision),
+        ("light", solidcraft_theme::ColorVision::Off),
+        "the colour vision is put back, the app bar's Light stays"
+    );
+    assert!((app.appearance.ui_scale - 1.1).abs() < 1e-6, "{}", app.appearance.ui_scale);
+    assert!(!app.ui.dark);
+    let saved = prefs.saved();
+    assert_eq!((saved.theme.as_str(), saved.color_vision), ("light", solidcraft_theme::ColorVision::Off));
+}
+
+/// The Appearance page draws only what FieldCraft puts into effect: the theme browser, the
+/// interface scale and colour vision; no Font row (FieldCraft has no font
+/// chooser), no Import (it keeps no theme files) and no theme options badge; there is no Layout or
+/// Graphics page.
+#[test]
+fn offers_filtering_hides_the_rows_fieldcraft_does_not_have() {
+    let prefs = Temp::new("offers");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    app.open_settings();
+    frames(&mut app, &ctx, 3);
+    let drawn = click(&mut app, &ctx, "prefs:page:Appearance");
+    assert_eq!(app.settings.section, 1);
+    let texts = texts_in_settings(&app, drawn);
+    let tr = |id: &str| solidcraft_ui_text::tr_by_id(id).to_owned();
+    assert!(texts.contains(&tr("prefs.structure.appearance")), "the page is drawn: {texts:?}");
+    // The rows below the window's fold are drawn too: the kit publishes them.
+    for name in ["prefs:theme_tile:light", "prefs:theme_tile:dark", "prefs:scale"] {
+        assert!(registry::rect_of(name).is_some(), "{name} is drawn");
+    }
+    for hidden in [tr("prefs.font"), tr("prefs.picker.import"), tr("prefs.appearance.viewport_logo")] {
+        assert!(!texts.contains(&hidden), "{hidden} is not drawn: {texts:?}");
+    }
+    assert!(registry::rect_of("prefs:theme_import").is_none(), "no Import tile");
+    for theme in kit::theme_files::builtin() {
+        assert!(registry::rect_of(&format!("prefs:theme_options_badge:{}", theme.id)).is_none(), "{} has no options badge", theme.id);
+    }
+
+    // Nor found by the search, on any page.
+    type_text(&mut app, &ctx, "font");
+    let (_, _, hits) = kit::settings_search::nav(&ctx);
+    assert!(hits.is_empty(), "no font row to find: {:?}", hits.iter().map(|h| h.label.as_str()).collect::<Vec<_>>());
+    app.settings.clear_search();
+    frames(&mut app, &ctx, 2);
+    for page in ["prefs:page:Layout", "prefs:page:Graphics"] {
+        assert!(PAGES.iter().all(|Page::Host(p)| p.handle != page) && registry::rect_of(page).is_none(), "no {page}");
+    }
+    assert!(!AppearanceHost::offers(&app, "ui_font") && AppearanceHost::offers(&app, "theme"));
+    assert!(!AppearanceHost::theme_files_offered(&app) && !AppearanceHost::has_theme_options(&app));
+}
+
+/// A click on a theme in the kit's browser chooses it at once and keeps it; the window turns
+/// light at the next frame. Colour vision and the scale `ui.settings` sets take effect
+/// too, and Cancel puts the teal Dark theme back, on screen and on disk.
+#[test]
+fn appearance_changes_take_effect_and_cancel_puts_them_back() {
+    let prefs = Temp::new("appearance-cancel");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    let before = Snapshot::of(&app);
+    app.open_settings();
+    frames(&mut app, &ctx, 3);
+    click(&mut app, &ctx, "prefs:page:Appearance");
+    click(&mut app, &ctx, "prefs:theme_tile:light");
+    assert_eq!(app.appearance.theme, "light", "the click chooses Light");
+    assert_eq!(prefs.saved().theme, "light", "and keeps it");
+    assert!(!app.ui.dark, "the window is light");
+    assert_eq!(solidcraft_theme::Tokens::get().accent, crate::theme::kit(false).accent, "FieldCraft's teal Light");
+
+    from_control(&mut app, &json!({"set": {"color_vision": "deutan", "ui_scale": 1.25}})).unwrap();
+    frames(&mut app, &ctx, 3);
+    assert_eq!(solidcraft_theme::vision(), solidcraft_theme::ColorVision::Deutan);
+    assert!((ctx.zoom_factor() - 1.25).abs() < 1e-6, "{}", ctx.zoom_factor());
+    assert!(window::apply_pending(&app));
+
+    click(&mut app, &ctx, "prefs:cancel");
+    frames(&mut app, &ctx, 3);
+    assert_eq!(Snapshot::of(&app), before, "Cancel puts everything back");
+    assert_eq!(prefs.saved().appearance(), AppearanceSettings::default());
+    assert!(app.ui.dark);
+    assert_eq!(solidcraft_theme::Tokens::get().accent, crate::theme::kit(true).accent, "FieldCraft's teal Dark again");
+    assert_eq!(solidcraft_theme::custom(), Some(solidcraft_theme::Custom { dark: true, tokens: crate::theme::kit(true) }));
+    assert!((ctx.zoom_factor() - 1.0).abs() < 1e-6);
+}
+
+/// Restore Defaults on Appearance puts back the kit's defaults (FieldCraft's teal Dark).
+#[test]
+fn restore_defaults_on_appearance() {
+    let prefs = Temp::new("appearance-defaults");
+    let mut app = app(&prefs);
+    from_control(&mut app, &json!({"page": "appearance", "set": {"theme": "light", "color_vision": "deutan", "ui_scale": 1.5}})).unwrap();
+    from_control(&mut app, &json!({"press": "defaults"})).unwrap();
+    assert_eq!(app.appearance, AppearanceSettings::default());
+    assert_eq!(prefs.saved().appearance(), AppearanceSettings::default());
+}
+
+/// The app bar's Light/Dark theme (and `ui.set {dark}`) is a theme choice: kept as the Appearance
+/// theme, so the next run opens in it. The zoom shortcuts change the interface scale and keep it.
+#[test]
+fn the_app_bar_theme_and_the_zoom_keys_are_kept() {
+    let prefs = Temp::new("appbar-theme");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    frames(&mut app, &ctx, 2);
+    app.ui.dark = false;
+    frames(&mut app, &ctx, 2);
+    assert!(!app.ui.dark);
+    assert_eq!(prefs.saved().theme, "light");
+    let again = ModelApp::new(Session::default()).with_services(Services { prefs: Some(prefs.store()), ..Default::default() });
+    assert!(!again.ui.dark, "the next run opens light");
+    // `ui.set {dark}` chooses Light or Dark even when a theme following the system shows that
+    // tone already.
+    from_control(&mut app, &json!({"page": "appearance", "set": {"theme": "system", "theme_day": "light"}})).unwrap();
+    frames(&mut app, &ctx, 2);
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let dark = app.ui.dark;
+    crate::control::handle(&mut app, &ctx, &crate::ControlRequest::new("ui.set", json!({"dark": dark}), tx));
+    assert_eq!(app.appearance.theme, if app.ui.dark { "dark" } else { "light" }, "the tone shown, now as the theme");
+
+    let plus = |pressed| egui::Event::Key { key: egui::Key::Plus, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
+    frame(&mut app, &ctx, vec![plus(true), plus(false)]);
+    frames(&mut app, &ctx, 2);
+    assert!((app.appearance.ui_scale - 1.1).abs() < 1e-6, "{}", app.appearance.ui_scale);
+    assert!((prefs.saved().ui_scale - 1.1).abs() < 1e-6);
+    assert!((ctx.zoom_factor() - 1.1).abs() < 1e-6, "{}", ctx.zoom_factor());
+}
+
+/// The kit's words reach the Appearance page and its rows in the kit's French.
+#[test]
+fn the_kits_words_are_present_in_french() {
+    let prefs = Temp::new("words-fr");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    app.set_language("fr".into());
+    app.open_settings();
+    frames(&mut app, &ctx, 3);
+    let drawn = click(&mut app, &ctx, "prefs:page:Appearance");
+    let texts = texts_in_settings(&app, drawn);
+    assert!(texts.iter().any(|t| t == "Apparence"), "Apparence is drawn: {texts:?}");
+    // Rows below the window's fold, found by the search.
+    type_text(&mut app, &ctx, "interface");
+    let (_, _, hits) = kit::settings_search::nav(&ctx);
+    let found: Vec<(usize, &str)> = hits.iter().map(|h| (h.page, h.label.as_str())).collect();
+    assert!(found.contains(&(1, "Échelle de l'interface")), "interface finds the scale: {found:?}");
+}
+
+fn ui_set(app: &mut ModelApp, ctx: &egui::Context, params: serde_json::Value) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = crate::control::handle(app, ctx, &crate::ControlRequest::new("ui.set", params, tx));
+    let _ = rx.try_recv();
+}
+
+/// Cancel restores only the Appearance fields Settings changed (leaving an explicit `ui.set
+/// {dark}` theme choice intact), and still restores Settings' own theme edit when nothing
+/// external changed it.
+#[test]
+fn cancel_preserves_explicit_theme_choice_after_settings_colour_vision_edit() {
+    let prefs = Temp::new("appearance-cancel-theme");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    frames(&mut app, &ctx, 2);
+    assert!(app.ui.dark);
+
+    // 1. Change only the colour vision in Settings, then explicitly set light via ui.set before Cancel.
+    from_control(&mut app, &json!({"page": "appearance", "set": {"color_vision": "deutan"}})).unwrap();
+    ui_set(&mut app, &ctx, json!({"dark": false}));
+    frames(&mut app, &ctx, 2);
+    assert_eq!((app.ui.dark, app.appearance.theme.as_str(), app.appearance.color_vision), (false, "light", solidcraft_theme::ColorVision::Deutan));
+
+    from_control(&mut app, &json!({"press": "cancel"})).unwrap();
+    frames(&mut app, &ctx, 2);
+    assert_eq!(app.appearance.color_vision, solidcraft_theme::ColorVision::Off, "colour vision is restored");
+    assert_eq!(app.appearance.theme, "light", "external theme choice stays");
+    assert!(!app.ui.dark);
+    assert_eq!(prefs.saved().theme, "light");
+
+    // 2. When Settings itself changes the theme (with no external override), Cancel restores it.
+    from_control(&mut app, &json!({"page": "appearance", "set": {"theme": "dark"}})).unwrap();
+    frames(&mut app, &ctx, 2);
+    assert!(app.ui.dark);
+    from_control(&mut app, &json!({"press": "cancel"})).unwrap();
+    frames(&mut app, &ctx, 2);
+    assert_eq!(app.appearance.theme, "light");
+    assert!(!app.ui.dark);
+
+    // 3. When an external ui.set overrides a theme that Settings edited, Cancel preserves it.
+    from_control(&mut app, &json!({"page": "appearance", "set": {"theme": "dark", "color_vision": "deutan"}})).unwrap();
+    ui_set(&mut app, &ctx, json!({"dark": false}));
+    from_control(&mut app, &json!({"press": "cancel"})).unwrap();
+    frames(&mut app, &ctx, 2);
+    assert_eq!((app.appearance.theme.as_str(), app.appearance.color_vision), ("light", solidcraft_theme::ColorVision::Off));
+}
+
+/// Without an OS theme observation (`ctx.system_theme() == None`), `system_dark` keeps the
+/// previous frame's OS tone instead of deriving from `self.ui.dark` and strobing each frame.
+#[test]
+fn missing_system_theme_keeps_last_observed_tone_without_alternating() {
+    let prefs = Temp::new("system-theme-no-strobe");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    from_control(&mut app, &json!({"page": "appearance", "set": {"theme": "system", "theme_day": "dark", "theme_night": "light"}})).unwrap();
+
+    // No OS observation: stays on day theme ("dark") across consecutive frames.
+    for _ in 0..4 {
+        frame(&mut app, &ctx, Vec::new());
+        assert!(app.ui.dark, "must not alternate Light and Dark when OS theme is None");
+        assert!(!app.system_dark);
+    }
+
+    // Observe OS Dark -> night theme ("light"), then drop OS observation -> stays night ("light").
+    let with_os = |app: &mut ModelApp, theme: Option<egui::Theme>| {
+        let raw =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)), system_theme: theme, ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    };
+    with_os(&mut app, Some(egui::Theme::Dark));
+    assert!(app.system_dark && !app.ui.dark);
+    for _ in 0..3 {
+        with_os(&mut app, None);
+        assert!(app.system_dark && !app.ui.dark, "keeps last-observed OS Dark tone");
+    }
+
+    with_os(&mut app, Some(egui::Theme::Light));
+    assert!(!app.system_dark && app.ui.dark);
+    with_os(&mut app, None);
+    assert!(!app.system_dark && app.ui.dark, "keeps last-observed OS Light tone");
+}
+
+/// Unrelated preference saves (such as the status bar) while a pointer is held do not flush an
+/// in-progress `ui_scale` drag to disk; the final scale is saved once the pointer is released.
+#[test]
+fn another_save_during_pointer_drag_does_not_flush_in_progress_scale() {
+    let prefs = Temp::new("scale-drag-nav-save");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    frames(&mut app, &ctx, 2);
+
+    let at = egui::pos2(700.0, 600.0);
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at), press(true)]);
+    let next = AppearanceSettings { ui_scale: 1.25, ..app.appearance.clone() };
+    AppearanceHost::set_appearance(&mut app, next);
+    frames(&mut app, &ctx, 1);
+
+    // Changing another preference saves while the pointer is still held.
+    from_control(&mut app, &json!({"page": "general", "set": {"status_bar": false}})).unwrap();
+    let saved = prefs.saved();
+    assert!(!saved.status_bar, "the other change is written");
+    assert!((saved.ui_scale - 1.0).abs() < 1e-6, "in-progress scale must not be copied during drag: {}", saved.ui_scale);
+
+    frame(&mut app, &ctx, vec![press(false)]);
+    frames(&mut app, &ctx, 1);
+    assert!((prefs.saved().ui_scale - 1.25).abs() < 1e-6, "final scale saves on pointer release");
+}
+
+/// `ui.render` in the control drain that `ui.settings` chose Light in draws as the next frame
+/// will (the same picture as after that frame), not in the Dark of the last one.
+#[test]
+fn ui_render_after_settings_in_one_drain_draws_the_chosen_theme() {
+    let prefs = Temp::new("render-same-drain");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    frames(&mut app, &ctx, 2);
+    let path = prefs.0.with_file_name("render.png");
+    let render = |app: &mut ModelApp| {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let params = json!({"path": path.to_string_lossy(), "width": 64, "height": 48});
+        let _ = crate::control::handle(app, &ctx, &crate::ControlRequest::new("ui.render", params, tx));
+        std::fs::read(&path).unwrap()
+    };
+    let dark = render(&mut app);
+    from_control(&mut app, &json!({"page": "appearance", "set": {"theme": "light"}})).unwrap();
+    assert!(app.ui.dark, "no frame has run since the choice");
+    let same_drain = render(&mut app);
+    assert_ne!(same_drain, dark, "drawn in Light");
+    frames(&mut app, &ctx, 2);
+    assert!(!app.ui.dark);
+    assert_eq!(render(&mut app), same_drain, "as the frame after draws it");
+}
+
+/// A scale save that fails is tried again at its retry time with no input: a frame is asked for
+/// then (the desktop's only timed wake is the autosave one, which a missing data folder lacks).
+#[test]
+fn a_failed_appearance_save_asks_for_a_frame_at_its_retry_time() {
+    let prefs = Temp::new("save-retry-frame");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    frames(&mut app, &ctx, 2);
+    // The preferences file's folder is a file now: the save fails.
+    let dir = prefs.0.parent().unwrap().to_owned();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::write(&dir, b"").unwrap();
+    app.keep_appearance(AppearanceSettings { ui_scale: 1.25, ..app.appearance.clone() });
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)), ..Default::default() };
+    let out = ctx.run_ui(raw, |ui| app.logic(ui.ctx()));
+    assert!(app.prefs_retry.is_some(), "the save failed");
+    let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay).unwrap();
+    assert!(delay < std::time::Duration::from_secs(3600), "a frame is asked for at the retry time: {delay:?}");
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+}
+
+/// `ui.set` of a Settings-owned field while Settings is open takes it from Cancel: the outside
+/// value stays.
+#[test]
+fn cancel_keeps_a_status_bar_set_outside_settings() {
+    let prefs = Temp::new("cancel-outside-status-bar");
+    let ctx = egui::Context::default();
+    let mut app = app(&prefs);
+    frames(&mut app, &ctx, 2);
+    let was = app.ui.status_bar;
+    from_control(&mut app, &json!({"page": "general", "set": {"status_bar": !was}})).unwrap();
+    ui_set(&mut app, &ctx, json!({"status_bar": was}));
+    ui_set(&mut app, &ctx, json!({"status_bar": !was}));
+    from_control(&mut app, &json!({"press": "cancel"})).unwrap();
+    assert_eq!(app.ui.status_bar, !was, "the outside value stays");
+}
+
+/// The Appearance settings in the reply's `values` go back through `set` as they are (`ui_font`,
+/// which `set` refuses, is not among them).
+#[test]
+fn the_replied_appearance_values_round_trip_through_set() {
+    let prefs = Temp::new("values-round-trip");
+    let mut app = app(&prefs);
+    let reply = from_control(&mut app, &json!({"page": "appearance"})).unwrap();
+    assert!(reply["values"].get("ui_font").is_none(), "{}", reply["values"]);
+    let appearance: serde_json::Map<String, serde_json::Value> =
+        kit::prefs_appearance::FIELDS.iter().filter_map(|k| Some(((*k).to_owned(), reply["values"].get(*k)?.clone()))).collect();
+    assert!(appearance.contains_key("theme") && appearance.contains_key("ui_scale"));
+    from_control(&mut app, &json!({"set": appearance})).unwrap();
+}
+
+/// A theme following the system opens in its day theme until the window says the system is dark.
+#[test]
+fn the_window_opens_in_the_day_theme_while_the_system_is_unknown() {
+    let prefs = Temp::new("startup-system");
+    std::fs::write(&prefs.0, br#"{"theme": "system", "theme_day": "light", "theme_night": "dark"}"#).unwrap();
+    let app = app(&prefs);
+    assert!(!app.ui.dark, "no Dark-to-Light flash");
 }

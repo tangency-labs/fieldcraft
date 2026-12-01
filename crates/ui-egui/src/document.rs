@@ -90,7 +90,10 @@ impl ModelApp {
             symbols: _,
             step_glyphs: _,
             // Window and host: theme, control channel, input, files, services, jobs.
-            styled: _,
+            shown_dark: _,
+            system_dark: _,
+            appearance: _,
+            pointer_held: _,
             synthetic: _,
             synthetic_mods: _,
             synthetic_drops: _,

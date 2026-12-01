@@ -27,6 +27,7 @@ pub use fieldcraft_engine::OpenFileKind as Kind;
 use fieldcraft_engine::Session;
 use serde_json::{Value, json};
 use solidcraft_ui_kit as kit;
+use solidcraft_ui_kit::prefs_appearance::{AppearanceSettings, UI_SCALE};
 
 use crate::inbox::Inbox;
 use crate::{ModelApp, Prebuilt};
@@ -413,6 +414,29 @@ pub struct Prefs {
     /// The title bar shows the Donate and the Discord pills ([`crate::links`]).
     pub show_donate_button: bool,
     pub show_discord_button: bool,
+    // The Appearance page's settings (Settings › Appearance, the kit's page): the kit's
+    // `AppearanceSettings`, kept at the top level under the kit's keys (`prefs_appearance::FIELDS`),
+    // as SolidCraft keeps them. A value this version cannot read takes the kit's default and leaves
+    // the others as saved. [`Prefs::appearance`] and [`Prefs::set_appearance`] carry them.
+    /// Colour vision mode.
+    #[serde(deserialize_with = "color_vision_or_default")]
+    pub color_vision: solidcraft_theme::ColorVision,
+    /// `dark` (the default), `light`, `system` (the day and night themes follow the operating
+    /// system) or a built-in theme file's id.
+    #[serde(deserialize_with = "theme_or_default")]
+    pub theme: String,
+    /// The theme while the operating system is light, and while it is dark.
+    #[serde(deserialize_with = "theme_day_or_default")]
+    pub theme_day: String,
+    #[serde(deserialize_with = "theme_night_or_default")]
+    pub theme_night: String,
+    /// The interface font: kept for the kit's shape, never offered (FieldCraft has no font
+    /// chooser), so always the built-in one.
+    #[serde(deserialize_with = "ui_font_or_default")]
+    pub ui_font: String,
+    /// The interface scale (1 = 100 %), within the kit's range.
+    #[serde(deserialize_with = "ui_scale_or_default")]
+    pub ui_scale: f32,
     /// Saved panel layout envelope (`solidcraft-panel-layout`), kept as unparsed JSON text so
     /// malformed numbers (such as `1e400`) or future payloads never drop other preferences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -464,17 +488,64 @@ pub enum PrefsSaveOutcome {
     Failed,
 }
 
+/// Deserialize a field from a raw JSON fragment first, so values a `Value` or target type cannot
+/// represent (such as an out-of-range float `1e400`) fall back to `fallback` instead of failing
+/// the whole preferences load.
+fn raw_or_else<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    d: D,
+    keep: impl FnOnce(&T) -> bool,
+    fallback: impl FnOnce() -> T,
+) -> Result<T, D::Error> {
+    let raw = <Box<serde_json::value::RawValue> as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_str::<T>(raw.get()).ok().filter(keep).unwrap_or_else(fallback))
+}
+
 /// A preference as saved, or its default when this version cannot read it (a value a newer
 /// FieldCraft saved, or a number no `f64` holds such as `1e400` from a hand edit): the other
 /// preferences keep theirs. The value is taken as raw text first, so even a number that cannot be
 /// parsed fails only this preference, never the whole file.
 fn known_or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
-    let raw = <Box<serde_json::value::RawValue> as serde::Deserialize>::deserialize(d)?;
-    Ok(serde_json::from_str(raw.get()).unwrap_or_default())
+    raw_or_else(d, |_| true, T::default)
+}
+
+/// An Appearance setting as saved when this version reads it and `keep` accepts it, else its
+/// default from the kit's [`AppearanceSettings::default`] (`pick` takes it out): the other
+/// preferences keep theirs.
+fn appearance_or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    d: D,
+    keep: impl FnOnce(&T) -> bool,
+    pick: impl FnOnce(AppearanceSettings) -> T,
+) -> Result<T, D::Error> {
+    raw_or_else(d, keep, || pick(AppearanceSettings::default()))
+}
+
+fn color_vision_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<solidcraft_theme::ColorVision, D::Error> {
+    appearance_or_default(d, |_| true, |a| a.color_vision)
+}
+
+fn theme_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    appearance_or_default(d, |_| true, |a| a.theme)
+}
+
+fn theme_day_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    appearance_or_default(d, |_| true, |a| a.theme_day)
+}
+
+fn theme_night_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    appearance_or_default(d, |_| true, |a| a.theme_night)
+}
+
+fn ui_font_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    appearance_or_default(d, |_| true, |a| a.ui_font)
+}
+
+fn ui_scale_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    appearance_or_default(d, |s: &f32| UI_SCALE.contains(s), |a| a.ui_scale)
 }
 
 impl Default for Prefs {
     fn default() -> Self {
+        let appearance = AppearanceSettings::default();
         Prefs {
             nav_preset: crate::navigation::DEFAULT_PRESET.into(),
             reverse_zoom: false,
@@ -495,6 +566,12 @@ impl Default for Prefs {
             history_dock: crate::shell::HistoryDock::default(),
             show_donate_button: true,
             show_discord_button: true,
+            color_vision: appearance.color_vision,
+            theme: appearance.theme,
+            theme_day: appearance.theme_day,
+            theme_night: appearance.theme_night,
+            ui_font: appearance.ui_font,
+            ui_scale: appearance.ui_scale,
             panel_layout: None,
             spacemouse: fieldcraft_spacemouse::DevicePrefs::default(),
         }
@@ -502,6 +579,31 @@ impl Default for Prefs {
 }
 
 impl Prefs {
+    /// The Appearance page's settings, as the kit reads them.
+    pub fn appearance(&self) -> AppearanceSettings {
+        AppearanceSettings {
+            color_vision: self.color_vision,
+            theme: self.theme.clone(),
+            theme_day: self.theme_day.clone(),
+            theme_night: self.theme_night.clone(),
+            ui_font: self.ui_font.clone(),
+            ui_scale: self.ui_scale,
+        }
+    }
+
+    /// Keep `settings` as the Appearance page's (an unusable scale keeps the one there is).
+    pub fn set_appearance(&mut self, settings: AppearanceSettings) {
+        let AppearanceSettings { color_vision, theme, theme_day, theme_night, ui_font, ui_scale } = settings;
+        self.color_vision = color_vision;
+        self.theme = theme;
+        self.theme_day = theme_day;
+        self.theme_night = theme_night;
+        self.ui_font = ui_font;
+        if UI_SCALE.contains(&ui_scale) {
+            self.ui_scale = ui_scale;
+        }
+    }
+
     /// The preferences kept in `store` (unreadable or malformed ones give the defaults).
     pub fn load(store: Option<&PrefsStore>) -> Prefs {
         let mut prefs: Prefs = store.and_then(|s| (s.load)()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -2410,6 +2512,25 @@ pub(crate) mod tests {
         let loaded = Prefs::load(Some(&store));
         assert_eq!(loaded.nav_preset, "fusion");
         assert_eq!(loaded.panel_layout, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unrepresentable_appearance_values_keep_other_preferences() {
+        let dir = temp("prefs-unrepresentable-appearance");
+        let file = dir.join("prefs.json");
+        let store = PrefsStore::file(file.clone());
+
+        std::fs::write(&file, br#"{"nav_preset":"fusion","ui_scale":1e400}"#).unwrap();
+        let loaded = Prefs::load(Some(&store));
+        assert_eq!(loaded.nav_preset, "fusion");
+        assert!((loaded.ui_scale - AppearanceSettings::default().ui_scale).abs() < 1e-6);
+
+        std::fs::write(&file, br#"{"nav_preset":"fusion","ui_scale":1.25,"color_vision":1e400}"#).unwrap();
+        let loaded = Prefs::load(Some(&store));
+        assert_eq!(loaded.nav_preset, "fusion");
+        assert!((loaded.ui_scale - 1.25).abs() < 1e-6);
+        assert_eq!(loaded.color_vision, AppearanceSettings::default().color_vision);
         let _ = std::fs::remove_dir_all(dir);
     }
 
