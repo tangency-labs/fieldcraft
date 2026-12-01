@@ -1,0 +1,1159 @@
+//! Several bodies in one solve, bonded where faces of theirs touch.
+//!
+//! Every body is solved as one body is ([`crate::solve`]): on a grid of its own, with its own
+//! cell size, degree, material, supports and loads, its cells cut by its own surface. Two
+//! bodies share no unknown, however close they are, so nothing joins them by accident; what
+//! joins them is a [`Bond`], which names faces of the two that may touch.
+//!
+//! # A bond
+//! Where the faces touch, the displacements of the two bodies are made equal weakly, by
+//! Nitsche's method for an interface (A. Hansbo, P. Hansbo, *An unfitted finite element method,
+//! based on Nitsche's method, for elliptic interface problems*, Comput. Methods Appl. Mech.
+//! Engrg. 191(47–48):5537–5552, 2002). That method takes the traction on Γ as a weighted average
+//! of the two bodies' tractions, with weights that sum to one; how they are best chosen is the
+//! subject of C. Annavarapu, M. Hautefeuille, J. E. Dolbow, *A robust Nitsche's formulation for
+//! interface problems*, Comput. Methods Appl. Mech. Engrg. 225–228:44–54, 2012. Here all the
+//! weight is on one body. With A that body, B the other, Γ where they touch,
+//! t(u) = σ_A(u) n the traction of A's displacement on Γ and \[u\] = u_A − u_B the jump:
+//!
+//! a(u, v) += − ∫ t(u_A) · \[v\] dΓ − ∫ t(v_A) · \[u\] dΓ + β ∫ \[u\] · \[v\] dΓ.
+//!
+//! The traction is continuous across Γ for the exact solution and the jump vanishes, so the
+//! terms are consistent for any β, whatever the two materials. On A alone they are those of a
+//! support that holds every component on Γ ([`crate::cell`]), so A's cells get them as they get
+//! a support's, with their parameter β: twice the largest eigenvalue of the cell's own problem,
+//! computed and not chosen. The bond adds the blocks that couple the two bodies,
+//!
+//! K_AB = ∫ t(v_A) · u_B dΓ − β ∫ v_A · u_B dΓ, K_BB = β ∫ u_B · v_B dΓ.
+//!
+//! The traction is continuous only where nothing else acts on Γ. A support or a load on a
+//! piece of surface that is bonded would make it jump there, so a piece that carries one is
+//! not bonded: the solve is refused where a bond finds one.
+//!
+//! **Which body gives the traction.** β is an eigenvalue of A's cell: it grows with A's
+//! stiffness over the size of the cell, and K_BB puts it on B's functions as well. Taken from
+//! a body much stiffer than the other it would hold the softer one's functions on Γ by a
+//! stiffness far above their own, which costs the system its conditioning. So A is the body
+//! with the smaller Young's modulus, and the first one a bond names where the two are equal.
+//! The modulus is the one measure taken: the sizes of the two bodies' cells, how full the
+//! cells at Γ are and Poisson's ratio count in β as well and are not looked at.
+//!
+//! # Where two faces touch
+//! Γ is not drawn; it is found. The cells of each body own the pieces of its surface that lie
+//! in them ([`crate::grid`]), each a flat triangle. A piece of A's named faces and a piece of
+//! B's meet where B's piece, seen along the normal of A's, covers A's, faces the other way, and
+//! is no farther than the bond's tolerance from A's plane along that normal: a convex polygon
+//! in the plane of A's piece ([`meet`]). Γ is all those polygons. So faces that lie on each
+//! other are bonded over exactly what the two share, an edge of the one across a face of the
+//! other included, and faces that only come near each other over a part are bonded over the
+//! part. The polygons of facets that follow one curved face from two sides (a pin in its hole)
+//! cover it as the facets do: the tolerance is to be above the two triangulations' distance
+//! there. What Γ is cut into, a polygon for each two pieces, is what the segments of a mortar
+//! method are cut into (M. A. Puso, T. A. Laursen, *A mortar segment-to-segment contact method
+//! for large deformation solid mechanics*, Comput. Methods Appl. Mech. Engrg.
+//! 193(6–8):601–629, 2004).
+//!
+//! A polygon lies in one cell of A, and the piece of B it is under in one cell of B, whose
+//! polynomial is read on it (as far outside that cell as the two faces are apart, which the
+//! tolerance bounds and which may be no more than the smallest cell of either body). So the
+//! functions of both bodies are polynomials on a polygon, and it is integrated by a rule that
+//! is exact for their products ([`couple`]). Where the two faces lie on each other, the bond
+//! therefore adds no error of its own to a constant stress: between any two grids it goes
+//! through to rounding where no cell holds anything fictitious, and to what the fictitious
+//! stiffness of the cut cells leaves where some do, as in one body. That is the patch test of
+//! the bond. Where the faces are apart, within the tolerance, B's polynomial is read on A's
+//! face and not on its own: the bond takes the two for one surface, which is wrong by the
+//! distance between them. For the facets of two triangulations of one curved face that is an
+//! error of the size the triangulations have themselves.
+//!
+//! The polygons are cut in floating point. That decides nothing but how much area a polygon
+//! has: an error of a rounding in a corner moves the integrals by as little.
+//!
+//! # One system
+//! The bodies' unknowns are ordered together, by nested dissection of all their cells and of
+//! the pairs of cells a bond couples, and factored as one matrix ([`crate::solve`]). A body that
+//! only bonds hold needs no support of its own.
+//!
+//! # What is not there
+//! The bodies are bonded or apart: they do not slide on each other and do not part under
+//! tension. What a single body's solve falls back on (fewer levels where gaps end when the
+//! step is too large, the pieces of material joined when one of them is held by nothing) an
+//! assembly does not: it is refused with the limit, or as singular. The rounds that follow the
+//! solution ([`Options::adapt`]) are not run over several bodies.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use fieldcraft_fem::{DofLayout, DofSet};
+use fieldcraft_mesh::surface::BoundarySurface;
+use fieldcraft_solver::Limits;
+use fieldcraft_solver::sparse::{Csr, add_block};
+
+use crate::cell::{self, Lame};
+use crate::gauss::gauss_legendre;
+use crate::grid::{Piece, SNAP, cross, dot, sub};
+use crate::islands::Sets;
+use crate::solve::{self, BLOCK_BYTES, Body, ISLAND_NUMBERS, Load, MOST_BLOCK, Marker, Material, Options, Round, Solution, Support};
+use crate::{Error, Result};
+
+/// Bodies of one solve, at most.
+pub const MAX_PARTS: usize = 64;
+/// Bonds of one solve, at most: sixteen for every body there may be.
+pub const MAX_BONDS: usize = 16 * MAX_PARTS;
+/// Triangles that the bonds of one solve are cut into, at most: what the polygons of all pairs
+/// of pieces come to.
+const MOST_PATCHES: usize = 1 << 22;
+/// What finding where the bonds of one solve touch may look at, at most: every cell of a
+/// body's tree and every piece of its surface that is read to tell which cells own a piece of
+/// which face, every piece of a cut cell that is read for a bond, every cell of a body's grid
+/// and of its tree that is searched for the cells near a cell of another body, and every
+/// piece that is then held against a piece. Cells of the one body far larger than the
+/// other's would search many of them for each.
+const MOST_MEETINGS: usize = 1 << 30;
+/// What the cuts of a polygon are rounded by, as a part of the size of its two pieces. The
+/// corners are cut in floating point from coordinates that are taken from a corner of the
+/// first piece ([`meet`]), so each is right to some roundings (2⁻⁵² each) of that size,
+/// wherever the pieces are; this is 2¹² roundings and more ([`least_height`]).
+const SLIVER: f64 = 1e-12; // unit-factors: relative to the size of the pieces
+/// What the corners of the pieces themselves are rounded by, as a part of their largest
+/// coordinate: 2⁸ roundings. A corner of a piece is cut from its triangle by the planes of its
+/// cell, six at most, each cut right to a few roundings of the coordinates ([`crate::grid`]);
+/// this is above what the corners of two pieces come to together ([`least_height`]).
+const CUT: f64 = 256.0 * f64::EPSILON;
+
+/// The two caps on finding where bonds touch: [`MOST_MEETINGS`] and [`MOST_PATCHES`], or less
+/// where a unit test holds a search to less.
+#[derive(Debug, Clone, Copy)]
+struct Caps {
+    meetings: usize,
+    patches: usize,
+}
+
+const CAPS: Caps = Caps { meetings: MOST_MEETINGS, patches: MOST_PATCHES };
+
+/// One body of an assembly: what [`crate::solve()`] takes for one body.
+#[derive(Debug, Clone, Copy)]
+pub struct Part<'a> {
+    pub surface: &'a BoundarySurface,
+    pub material: Material,
+    pub supports: &'a [Support],
+    pub loads: &'a [Load],
+    /// The grid of this body, and its degree.
+    pub options: Options,
+}
+
+/// Two bodies joined where faces of theirs touch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bond {
+    /// A body (its index among the parts) and the faces of it (their tags) that may touch the
+    /// other's. A face that is bonded carries no support and no load where it is.
+    pub first: (usize, Vec<u32>),
+    pub second: (usize, Vec<u32>),
+    /// How far apart the faces of the one and of the other may be and still touch, a length:
+    /// above the rounding of flat faces that lie on each other, above the chordal tolerance
+    /// of the triangulations where curved faces do, and no more than the smallest cell of
+    /// either body. Faces that are apart within it are bonded as if they lay on each other:
+    /// the distance between them is not accounted for, so it is a tolerance for what the
+    /// triangulations and the rounding leave, not a gap to bridge. It is measured between the
+    /// surfaces as the two solves read them: each
+    /// moved onto the planes of its own body's finest cells where it is within 1e-9 of their
+    /// size of one ([`crate::grid`]), so faces that lie on each other may come out that far
+    /// apart, each body by its own cells.
+    pub tolerance: f64,
+}
+
+/// A solved assembly.
+#[derive(Debug, Clone)]
+pub struct Assembly {
+    /// The solution of each body, in the bodies' order. [`crate::Stats::stiffness_entries`] and
+    /// [`crate::Stats::factor_entries`] of each are those of the one system of them all.
+    pub solutions: Vec<Solution>,
+    /// The area each bond joins, in the bonds' order: what the faces it names share.
+    pub areas: Vec<f64>,
+}
+
+/// A bond as the solve reads it: the body whose traction it takes with its faces, and the other
+/// body with its faces.
+struct Tie {
+    flux: usize,
+    faces: BTreeSet<u32>,
+    other: usize,
+    others: BTreeSet<u32>,
+    tolerance: f64,
+}
+
+fn broken(what: &str) -> Error {
+    Error::Internal(format!("bonds: {what}"))
+}
+
+/// The bonds of an assembly, checked.
+fn ties(parts: &[Part], bonds: &[Bond]) -> Result<Vec<Tie>> {
+    if parts.is_empty() || parts.len() > MAX_PARTS {
+        return Err(Error::Invalid(format!("an assembly has 1 to {MAX_PARTS} bodies; this one has {}", parts.len())));
+    }
+    if bonds.len() > MAX_BONDS {
+        return Err(Error::Invalid(format!("an assembly has at most {MAX_BONDS} bonds; this one has {}", bonds.len())));
+    }
+    // A face of a body against another body, once: named twice, it would be bonded twice.
+    let mut named: BTreeSet<(usize, usize, u32)> = BTreeSet::new();
+    // The faces each body has, read from its triangles when a bond first names the body.
+    let mut present: Vec<Option<BTreeSet<u32>>> = vec![None; parts.len()];
+    let mut ties = Vec::with_capacity(bonds.len());
+    for bond in bonds {
+        if !(bond.tolerance > 0.0 && bond.tolerance.is_finite()) {
+            return Err(Error::Invalid(format!("a bond's tolerance {} is not a positive length", bond.tolerance)));
+        }
+        let ((first, faces), (second, others)) = (&bond.first, &bond.second);
+        if first == second {
+            return Err(Error::Invalid(format!("a bond joins body {first} to itself")));
+        }
+        for ((body, faces), against) in [((first, faces), second), ((second, others), first)] {
+            let part = parts.get(*body).ok_or_else(|| Error::Invalid(format!("a bond names body {body}; there are {}", parts.len())))?;
+            if faces.is_empty() {
+                return Err(Error::Invalid(format!("a bond names no face of body {body}")));
+            }
+            let Some(present) = present.get_mut(*body) else { return Err(broken("a body is missing")) };
+            let present = present.get_or_insert_with(|| part.surface.tri_face().iter().copied().collect());
+            for face in faces {
+                if !present.contains(face) {
+                    return Err(Error::Invalid(format!("a bond names face {face} of body {body}, which its surface does not have")));
+                }
+                if !named.insert((*body, *against, *face)) {
+                    return Err(Error::Invalid(format!("face {face} of body {body} is bonded to body {against} more than once")));
+                }
+            }
+        }
+        // The traction is taken from the softer body, and from the first where they are alike.
+        let young = |body: &usize| parts.get(*body).map_or(f64::INFINITY, |part| part.material.young);
+        let ((flux, faces), (other, others)) = if young(second) < young(first) { (&bond.second, &bond.first) } else { (&bond.first, &bond.second) };
+        ties.push(Tie {
+            flux: *flux,
+            faces: faces.iter().copied().collect(),
+            other: *other,
+            others: others.iter().copied().collect(),
+            tolerance: bond.tolerance,
+        });
+    }
+    Ok(ties)
+}
+
+/// Two elements that a bond couples: the first of the body whose traction is taken, each by
+/// its body and its place among that body's elements; and their part of Γ.
+#[derive(Debug, Clone)]
+struct Pair {
+    first: (usize, usize),
+    second: (usize, usize),
+    patches: Range<usize>,
+}
+
+/// Γ of all the bonds of a solve, by the pairs of elements it couples: the pairs in the order
+/// of their elements, and the triangles Γ is cut into, each a part of a piece of surface of the
+/// body whose traction is taken, in the pairs' order.
+#[derive(Debug, Default)]
+pub(crate) struct Joints {
+    patches: Vec<Piece>,
+    pairs: Vec<Pair>,
+}
+
+impl Joints {
+    /// The part of Γ on the pieces of surface of an element whose traction a bond takes:
+    /// nothing for any other element.
+    pub fn of(&self, body: usize, element: usize) -> &[Piece] {
+        let from = self.pairs.partition_point(|pair| pair.first < (body, element));
+        let to = self.pairs.partition_point(|pair| pair.first <= (body, element));
+        match (self.pairs.get(from), to.checked_sub(1).and_then(|last| self.pairs.get(last))) {
+            (Some(first), Some(last)) if from < to => self.patches.get(first.patches.start..last.patches.end).unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
+    /// For each pair a bond couples, the functions of its two elements as the `bodies` number
+    /// them now: an element of the ordering and of the matrix.
+    pub fn unions(&self, bodies: &[Body]) -> Vec<Vec<usize>> {
+        let functions = |(body, element): (usize, usize)| bodies.get(body).map(|body| body.functions(element)).unwrap_or_default();
+        self.pairs.iter().map(|pair| functions(pair.first).iter().chain(functions(pair.second)).copied().collect()).collect()
+    }
+
+    /// For each pair, the middle of the centres of its two cells.
+    pub fn centres<'a>(&'a self, bodies: &'a [Body]) -> impl Iterator<Item = [f64; 3]> + 'a {
+        let centre = |(body, element): (usize, usize)| bodies.get(body).map_or([0.0; 3], |body| body.centre(element));
+        self.pairs.iter().map(move |pair| {
+            let (first, second) = (centre(pair.first), centre(pair.second));
+            [0, 1, 2].map(|a| 0.5 * (first[a] + second[a]))
+        })
+    }
+
+    /// Add the blocks of the bonds to the system's `stiffness`, pair by pair in order, each
+    /// with the `parameter` of the element whose traction it takes (by its body and its
+    /// place). A thread holds a block of both cells' functions and what it is made from at a
+    /// time, within [`BLOCK_BYTES`].
+    pub fn add_blocks(
+        &self,
+        bodies: &[Body],
+        parameter: &(dyn Fn((usize, usize)) -> f64 + Sync),
+        stiffness: &mut Csr<f64>,
+        layout: &DofLayout,
+    ) -> Result<()> {
+        let widest = 6 * bodies.iter().map(|body| body.shapes().len()).max().unwrap_or(1);
+        let at_a_time = (BLOCK_BYTES / (4 * 8 * widest * widest)).clamp(1, MOST_BLOCK);
+        for run in fieldcraft_parallel::blocks(self.pairs.len(), at_a_time) {
+            let first = run.start;
+            let blocks = fieldcraft_parallel::map(run.len(), |i| -> Result<(Vec<usize>, Vec<f64>)> {
+                let pair = self.pairs.get(first + i).ok_or_else(|| broken("a pair is missing"))?;
+                let (Some(one), Some(other)) = (bodies.get(pair.first.0), bodies.get(pair.second.0)) else { return Err(broken("a body is missing")) };
+                let beta = parameter(pair.first);
+                if !(beta > 0.0 && beta.is_finite()) {
+                    return Err(broken("a bonded cell has no parameter"));
+                }
+                let patches = self.patches.get(pair.patches.clone()).unwrap_or_default();
+                let nodes = one.functions(pair.first.1).iter().chain(other.functions(pair.second.1)).copied().collect();
+                Ok((nodes, couple(one, pair.first.1, other, pair.second.1, patches, beta)?))
+            });
+            for coupled in blocks {
+                let (nodes, block) = coupled?;
+                add_block(stiffness, layout, &nodes, DofSet::TRANSLATIONS, &block)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The part of a convex polygon where `value`, which is linear over it, is not negative. A
+/// corner carries a fourth number that is cut with it.
+fn kept(polygon: &[[f64; 4]], value: impl Fn(&[f64; 4]) -> f64) -> Vec<[f64; 4]> {
+    let mut out = Vec::with_capacity(polygon.len() + 1);
+    for (at, from) in polygon.iter().enumerate() {
+        let Some(to) = polygon.get((at + 1) % polygon.len()) else { continue };
+        let (here, there) = (value(from), value(to));
+        if here >= 0.0 {
+            out.push(*from);
+        }
+        if (here >= 0.0) != (there >= 0.0) {
+            let t = here / (here - there);
+            out.push([0, 1, 2, 3].map(|i| from[i] + t * (to[i] - from[i])));
+        }
+    }
+    out
+}
+
+/// Where the piece `first` of a body's surface, with the unit normal `normal`, meets the piece
+/// `second` of another's: the part of `first` that `second` covers when it is seen along the
+/// normal and that `second` is within `tolerance` of, along the normal on either side. A convex
+/// polygon in the plane of `first`, its corners counted from the first corner of `first`;
+/// fewer than three corners where the two do not meet.
+///
+/// Everything is cut in coordinates from that corner, so the cuts are rounded by the size of
+/// the two pieces and not by how far they are from the origin: two bodies moved together meet
+/// in the same polygon.
+fn meet(first: &[[f64; 3]; 3], normal: [f64; 3], second: &[[f64; 3]; 3], tolerance: f64) -> Vec<[f64; 3]> {
+    let origin = first[0];
+    let (a, b, c) = ([0.0; 3], sub(first[1], origin), sub(first[2], origin));
+    // The corners of `first` may run either way about its normal.
+    let turn = dot(cross(b, c), normal);
+    if !(turn != 0.0 && turn.is_finite()) {
+        return Vec::new();
+    }
+    let turn = turn.signum();
+    // `second` in the plane of `first`, each corner with how far it was from it.
+    let mut polygon: Vec<[f64; 4]> = (second.iter())
+        .map(|corner| {
+            let corner = sub(*corner, origin);
+            let apart = dot(corner, normal);
+            [corner[0] - apart * normal[0], corner[1] - apart * normal[1], corner[2] - apart * normal[2], apart]
+        })
+        .collect();
+    // The three sides of `first`, then the two sides of the tolerance.
+    for cut in 0..5 {
+        polygon = match [(a, b), (b, c), (c, a)].get(cut) {
+            Some(&(from, to)) => {
+                let edge = sub(to, from);
+                kept(&polygon, |corner| turn * dot(cross(edge, sub([corner[0], corner[1], corner[2]], from)), normal))
+            }
+            None if cut == 3 => kept(&polygon, |corner| tolerance - corner[3]),
+            None => kept(&polygon, |corner| tolerance + corner[3]),
+        };
+        if polygon.len() < 3 {
+            return Vec::new();
+        }
+    }
+    polygon.into_iter().map(|corner| [corner[0], corner[1], corner[2]]).collect()
+}
+
+/// The height below which a triangle of the polygon in which the pieces `first` and `second`
+/// meet is none. Three things can leave two pieces that share an edge and no area with a strip
+/// in common, and it is the sum of them:
+/// - what the cuts of the polygon are rounded by, [`SLIVER`] of the size of the two pieces
+///   from the first corner of `first`;
+/// - what the corners of the pieces are rounded by themselves, [`CUT`] of the largest
+///   coordinate of the two, each cut from its triangle where it is;
+/// - `moved`, how far the two solves may have moved the two surfaces against each other when
+///   each put its own on the planes of its grid.
+///
+/// What it leaves out of a polygon that is one is as little: a strip of that height.
+fn least_height(first: &[[f64; 3]; 3], second: &[[f64; 3]; 3], moved: f64) -> f64 {
+    let largest = |values: &mut dyn Iterator<Item = f64>| values.fold(0.0f64, |most, x| most.max(x.abs()));
+    let size = largest(&mut first.iter().chain(second).flat_map(|corner| sub(*corner, first[0])));
+    let reach = largest(&mut first.iter().chain(second).flatten().copied());
+    moved + SLIVER * size + CUT * reach
+}
+
+/// The triangles of a convex polygon, from its first corner to each of its sides, each with
+/// twice its area: those that are higher than `least` on their longest side
+/// ([`least_height`]).
+fn fan(polygon: &[[f64; 3]], least: f64) -> Vec<([[f64; 3]; 3], f64)> {
+    let Some((&apex, rest)) = polygon.split_first() else { return Vec::new() };
+    let triangles = rest.windows(2).filter_map(|pair| {
+        let corners = [apex, pair[0], pair[1]];
+        let doubled = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+        let doubled = dot(doubled, doubled).sqrt();
+        // Twice the area is the longest side times the height on it.
+        let longest = [(0, 1), (1, 2), (2, 0)]
+            .map(|(from, to)| sub(corners[to], corners[from]))
+            .iter()
+            .fold(0.0f64, |most, side| most.max(dot(*side, *side).sqrt()));
+        (doubled > least * longest && doubled.is_finite()).then_some((corners, doubled))
+    });
+    triangles.collect()
+}
+
+/// The box of the corners of a triangle, wider by `margin` on every side.
+fn reach_of(corners: &[[f64; 3]; 3], margin: f64) -> ([f64; 3], [f64; 3]) {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for corner in corners {
+        for a in 0..3 {
+            lo[a] = lo[a].min(corner[a] - margin);
+            hi[a] = hi[a].max(corner[a] + margin);
+        }
+    }
+    (lo, hi)
+}
+
+/// Γ of the bonds `ties` between the prepared `bodies`, and the area of each bond, found
+/// within `caps`.
+fn joints(bodies: &[Body], ties: &[Tie], caps: Caps) -> Result<(Joints, Vec<f64>)> {
+    let mut meetings = caps.meetings;
+    let too_many = || {
+        Error::Limit(format!(
+            "finding where the bonds touch takes more than {} looks at cells, pieces and pairs of pieces (use cells of more alike sizes in the two bodies, or a smaller tolerance)",
+            caps.meetings
+        ))
+    };
+    let unplaced = |body: usize| {
+        Error::Limit(format!(
+            "a bond joins body {body} on a piece of surface that bounds no material its cell can tell \
+             (use another cell size, or move the grid with the offset)"
+        ))
+    };
+    let carried = |body: usize, face: u32| {
+        Error::Invalid(format!(
+            "face {face} of body {body} is bonded where it is supported or loaded: a piece of surface takes a bond, or a support or a load"
+        ))
+    };
+    let mut found: Vec<((usize, usize), (usize, usize), Piece)> = Vec::new();
+    let mut areas = vec![0.0; ties.len()];
+    // Of each body whose traction a bond takes: the cut cells that own a piece of each face,
+    // read from its tree once, however many bonds it is in.
+    let mut by_face: Vec<Option<BTreeMap<u32, Vec<usize>>>> = bodies.iter().map(|_| None).collect();
+    // The size of the smallest cells of each body.
+    let cell_of: Vec<f64> = bodies.iter().map(Body::smallest_cell).collect();
+    for (tie, area) in ties.iter().zip(&mut areas) {
+        let (Some(one), Some(other)) = (bodies.get(tie.flux), bodies.get(tie.other)) else { return Err(broken("a body is missing")) };
+        let (Some(own), Some(their)) = (cell_of.get(tie.flux), cell_of.get(tie.other)) else { return Err(broken("a body is missing")) };
+        // Farther than a cell, the piece of the other body a point is under is not in the
+        // cell next to it, and that cell's polynomial would be read far outside it.
+        let smallest = own.min(*their);
+        if tie.tolerance > smallest {
+            return Err(Error::Invalid(format!(
+                "a bond's tolerance {} is above the size {smallest} of the smallest cells of the bodies it joins",
+                tie.tolerance
+            )));
+        }
+        // What the two solves may have moved the two surfaces against each other. Each put
+        // its own on planes of cells no larger than the smallest it has, a coordinate at a
+        // time where it was within [`SNAP`] of their size of one: a corner by √3 of that at
+        // most, and twice it is above that.
+        let moved = 2.0 * SNAP * (own + their);
+        let cells: BTreeSet<usize> = {
+            let Some(slot) = by_face.get_mut(tie.flux) else { return Err(broken("a body is missing")) };
+            if slot.is_none() {
+                *slot = Some(one.cells_by_face(&mut meetings).ok_or_else(too_many)?);
+            }
+            let of_face = slot.as_ref().ok_or_else(|| broken("a body's cells are missing"))?;
+            tie.faces.iter().filter_map(|face| of_face.get(face)).flatten().copied().collect()
+        };
+        for node in cells {
+            // The cells of the other body within the tolerance of this cell's pieces of the
+            // bond's faces, and their pieces of its faces: each with its cell, its place
+            // among that cell's pieces, its normal and its box.
+            meetings = meetings.checked_sub(one.owned(node)).ok_or_else(too_many)?;
+            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for (_, piece, _) in one.faced(node, &tie.faces) {
+                let (from, to) = reach_of(&piece.corners, tie.tolerance);
+                (lo, hi) = ([0, 1, 2].map(|a| lo[a].min(from[a])), [0, 1, 2].map(|a| hi[a].max(to[a])));
+            }
+            if lo[0] > hi[0] {
+                continue;
+            }
+            let mut opposites = Vec::new();
+            for across in other.cut_leaves(lo, hi, &mut meetings).ok_or_else(too_many)? {
+                meetings = meetings.checked_sub(other.owned(across)).ok_or_else(too_many)?;
+                opposites.extend(
+                    other
+                        .faced(across, &tie.others)
+                        .map(|(there, opposite, outward)| (across, there, opposite, outward, reach_of(&opposite.corners, 0.0))),
+                );
+            }
+            for (place, piece, normal) in one.faced(node, &tie.faces) {
+                let (lo, hi) = reach_of(&piece.corners, tie.tolerance);
+                for &(across, there, opposite, outward, (from, to)) in &opposites {
+                    meetings = meetings.checked_sub(1).ok_or_else(too_many)?;
+                    // Apart by their boxes, or with their material on one side of where
+                    // they would touch: no meeting.
+                    if (0..3).any(|a| from[a] > hi[a] || to[a] < lo[a]) || !(dot(normal, outward) < 0.0) {
+                        continue;
+                    }
+                    let polygon = meet(&piece.corners, normal, &opposite.corners, tie.tolerance);
+                    if polygon.is_empty() {
+                        continue;
+                    }
+                    let origin = piece.corners[0];
+                    for (corners, doubled) in fan(&polygon, least_height(&piece.corners, &opposite.corners, moved)) {
+                        let corners = corners.map(|corner| [0, 1, 2].map(|a| corner[a] + origin[a]));
+                        if let Some(face) = one.carrying(piece) {
+                            return Err(carried(tie.flux, face));
+                        }
+                        if let Some(face) = other.carrying(opposite) {
+                            return Err(carried(tie.other, face));
+                        }
+                        let own = one.element_of_piece(node, place)?.ok_or_else(|| unplaced(tie.flux))?;
+                        let theirs = other.element_of_piece(across, there)?.ok_or_else(|| unplaced(tie.other))?;
+                        if found.len() >= caps.patches {
+                            return Err(Error::Limit(format!(
+                                "the faces of the bonds meet in more than {} pieces (use a larger cell size, or coarser triangulations of the faces)",
+                                caps.patches
+                            )));
+                        }
+                        found.push(((tie.flux, own), (tie.other, theirs), Piece { corners, triangle: piece.triangle }));
+                        *area += 0.5 * doubled;
+                    }
+                }
+            }
+        }
+    }
+    // By pairs of elements, the patches of a pair in the order they were found.
+    found.sort_by_key(|(first, second, _)| (*first, *second));
+    let mut joints = Joints { patches: Vec::with_capacity(found.len()), pairs: Vec::new() };
+    for (first, second, patch) in found {
+        let at = joints.patches.len();
+        joints.patches.push(patch);
+        match joints.pairs.last_mut().filter(|pair| pair.first == first && pair.second == second) {
+            Some(pair) => pair.patches.end = at + 1,
+            None => joints.pairs.push(Pair { first, second, patches: at..at + 1 }),
+        }
+    }
+    Ok((joints, areas))
+}
+
+/// The points of a rule along each direction of a triangle of Γ between a body of degree
+/// `first`, whose traction is taken, and one of degree `second`. On a patch inclined to the
+/// axes of both grids a function of degree p is a polynomial of the degree 3p, and the area
+/// element of the rule's collapsed direction adds one: ∫ N_A N_B has the degree
+/// 3 (p_A + p_B) + 1 at most, ∫ ∂N_A N_B less, and ∫ N_B N_B′ the degree 6 p_B + 1. A rule of n
+/// points is exact to the degree 2n − 1.
+fn rule_points(first: usize, second: usize) -> usize {
+    (3 * (first + second) + 2).div_ceil(2).max(3 * second + 1)
+}
+
+/// What a bond adds between two elements it couples: the block of the functions of the element
+/// `element` of the body `one`, whose traction is taken, and then those of the element `at` of
+/// the body `other`, three unknowns a function and row-major. It holds K_AB of the module with
+/// its transpose and K_BB, for the parameter `beta` of the first element; that element's own
+/// block is in its matrix already ([`Body`]). Integrated exactly ([`rule_points`]).
+fn couple(one: &Body, element: usize, other: &Body, at: usize, patches: &[Piece], beta: f64) -> Result<Vec<f64>> {
+    couple_by(one, element, other, at, patches, beta, &gauss_legendre(rule_points(one.shapes().p, other.shapes().p)))
+}
+
+/// [`couple`], with the Gauss rule `rule` along each direction of a patch.
+fn couple_by(one: &Body, element: usize, other: &Body, at: usize, patches: &[Piece], beta: f64, rule: &[(f64, f64)]) -> Result<Vec<f64>> {
+    let (shapes, others) = (one.shapes(), other.shapes());
+    let (m, n) = (shapes.len(), others.len());
+    let ((lo, size), (corner, step)) = (one.frame(element)?, other.frame(at)?);
+    // On the modes of the two cells: K_AB, a row for each component of a mode of the first,
+    // and ∫ N N′ of the second's modes.
+    let mut across = vec![0.0; 9 * m * n];
+    let mut mass = vec![0.0; n * n];
+    // Of the patches of one surface triangle, which share its normal: ∫ ∂_c N_a N_b and
+    // ∫ N_a N_b, a mode of the first by a mode of the second. The traction of a mode follows
+    // from its gradient by the same coefficients on all of them.
+    let (mut slopes, mut products) = (vec![0.0; 3 * m * n], vec![0.0; m * n]);
+    let (mut values, mut gradients) = (vec![0.0; m], vec![[0.0; 3]; m]);
+    let (mut theirs, mut unused) = (vec![0.0; n], vec![[0.0; 3]; n]);
+    for flat in patches.chunk_by(|first, second| first.triangle == second.triangle) {
+        let Some(normal) = flat.first().and_then(|patch| one.normal(patch.triangle)) else { return Err(broken("a patch names a missing triangle")) };
+        slopes.iter_mut().chain(&mut products).for_each(|sum| *sum = 0.0);
+        for patch in flat {
+            cell::triangle_points(&patch.corners, rule, |x, weight| {
+                cell::eval(shapes, [0, 1, 2].map(|i| 2.0 * (x[i] - lo[i]) / size - 1.0), 2.0 / size, &mut values, &mut gradients);
+                cell::eval(others, [0, 1, 2].map(|i| 2.0 * (x[i] - corner[i]) / step - 1.0), 2.0 / step, &mut theirs, &mut unused);
+                for a in 0..m {
+                    let (value, gradient) = (weight * values[a], gradients[a].map(|slope| weight * slope));
+                    for b in 0..n {
+                        products[a * n + b] += value * theirs[b];
+                        for c in 0..3 {
+                            slopes[(3 * a + c) * n + b] += gradient[c] * theirs[b];
+                        }
+                    }
+                }
+                for (row, first) in mass.chunks_exact_mut(n.max(1)).zip(&theirs) {
+                    for (out, second) in row.iter_mut().zip(&theirs) {
+                        *out += weight * first * second;
+                    }
+                }
+            });
+        }
+        // Component l of the traction of component k of a mode with the gradient d is
+        // Σ_c C[l][k][c] d_c.
+        let coefficients = cell::traction_coefficients(normal, [true; 3], one.lame());
+        for a in 0..m {
+            for k in 0..3 {
+                for b in 0..n {
+                    let out = (3 * a + k) * 3 * n + 3 * b;
+                    for l in 0..3 {
+                        across[out + l] += (0..3).map(|c| coefficients[l][k][c] * slopes[(3 * a + c) * n + b]).sum::<f64>();
+                    }
+                    across[out + k] -= beta * products[a * n + b];
+                }
+            }
+        }
+    }
+    // K_BB = β ∫ N N′ on each component.
+    let mut own = vec![0.0; 9 * n * n];
+    for b in 0..n {
+        for c in 0..n {
+            for k in 0..3 {
+                own[(3 * b + k) * 3 * n + 3 * c + k] = beta * mass[b * n + c];
+            }
+        }
+    }
+    drop(mass);
+    // From the modes of the cells to the functions of the elements.
+    let (map, their_map) = (one.map(element), other.map(at));
+    let functions = map.map_or(m, |map| map.functions());
+    let their_functions = their_map.map_or(n, |map| map.functions());
+    if let Some(map) = map {
+        across = map.rows(m, &across, 3 * n);
+    }
+    // The transpose: a row for each component of a mode of the second.
+    let mut back = vec![0.0; 9 * n * functions];
+    for row in 0..3 * functions {
+        for column in 0..3 * n {
+            back[column * 3 * functions + row] = across[row * 3 * n + column];
+        }
+    }
+    drop(across);
+    if let Some(map) = their_map {
+        back = map.rows(n, &back, 3 * functions);
+        own = map.matrix(n, &own);
+    }
+    let (width, from) = (3 * (functions + their_functions), 3 * functions);
+    let mut block = vec![0.0; width * width];
+    for row in 0..3 * their_functions {
+        for column in 0..from {
+            let value = back[row * from + column];
+            block[(from + row) * width + column] = value;
+            block[column * width + from + row] = value;
+        }
+        for column in 0..3 * their_functions {
+            block[(from + row) * width + from + column] = own[row * 3 * their_functions + column];
+        }
+    }
+    Ok(block)
+}
+
+/// Solve several bodies as one linear static step, bonded where the faces a [`Bond`] names
+/// touch. A body needs supports of its own, or bonds that lead to a body that has some; one
+/// with neither is refused before anything is solved.
+///
+/// Fails like a single body's solve ([`crate::solve()`]), for any of the bodies and for the
+/// system of them all, and with [`Error::Invalid`] for a bond that names what is not there,
+/// whose faces do not touch, or that finds a support or a load where they do. Before it fails
+/// for a singular system it falls back on a larger fictitious stiffness for every body
+/// ([`crate::Stats::fictitious`]), as one body's solve does, and on nothing else.
+pub fn solve_assembly(parts: &[Part], bonds: &[Bond], limits: &Limits) -> Result<Assembly> {
+    solve_marked(parts, bonds, limits, None)
+}
+
+/// The bodies of an assembly on their grids ([`solve::prepare`]), with the fictitious stiffness
+/// `fictitious` of each. What the separate pieces of material keep in the cut cells of all
+/// of them together is held to `islands` ([`ISLAND_NUMBERS`], as for one body): each body has
+/// what those before it left, and the one that would pass it is refused before the next is
+/// put on its grid.
+#[allow(clippy::too_many_arguments)]
+fn prepared(
+    parts: &[Part],
+    lames: &[Lame],
+    ties: &[Tie],
+    fictitious: &[f64],
+    rounds: &mut [Round],
+    limits: &Limits,
+    marker: Option<Marker>,
+    islands: usize,
+) -> Result<Vec<Body>> {
+    let mut bodies: Vec<Body> = Vec::with_capacity(parts.len());
+    let mut left = islands;
+    for (at, part) in parts.iter().enumerate() {
+        let (Some(lame), Some(fictitious), Some(round)) = (lames.get(at), fictitious.get(at), rounds.get_mut(at)) else {
+            return Err(broken("a body is missing"));
+        };
+        round.hold_islands_to(left);
+        // The faces of this body that bonds name. That something holds every body was seen
+        // to before ([`solve_marked`]), so none needs a support of its own here.
+        let mut bonded = BTreeSet::new();
+        for tie in ties {
+            if tie.flux == at {
+                bonded.extend(&tie.faces);
+            }
+            if tie.other == at {
+                bonded.extend(&tie.others);
+            }
+        }
+        let body = solve::prepare(
+            part.surface,
+            &part.material,
+            lame,
+            part.supports,
+            part.loads,
+            &part.options,
+            limits,
+            *fictitious,
+            marker,
+            round,
+            Some(&bonded),
+        )?;
+        left = left.saturating_sub(body.island_numbers());
+        bodies.push(body);
+    }
+    Ok(bodies)
+}
+
+/// [`solve_assembly`], dividing the cells of every body that `marker` names when there is one
+/// (the unit tests divide cells at a bond with it).
+fn solve_marked(parts: &[Part], bonds: &[Bond], limits: &Limits, marker: Option<Marker>) -> Result<Assembly> {
+    let ties = ties(parts, bonds)?;
+    let mut lames = Vec::with_capacity(parts.len());
+    for part in parts {
+        lames.push(part.material.lame()?);
+        part.options.check()?;
+        if part.options.adapt > 0 {
+            return Err(Error::Invalid("not supported yet: rounds that follow the solution over several bodies (set adapt to 0)".into()));
+        }
+    }
+    // A body is held by a support of its own or by bonds that lead to a body with one.
+    let mut groups = Sets::new(parts.len());
+    for tie in &ties {
+        groups.join(tie.flux, tie.other);
+    }
+    let supported = |part: &Part| part.supports.iter().any(|support| support.fixed.iter().any(|fixed| *fixed));
+    let held: BTreeSet<usize> = parts.iter().enumerate().filter(|(_, part)| supported(part)).map(|(body, _)| groups.find(body)).collect();
+    if let Some(body) = (0..parts.len()).find(|body| !held.contains(&groups.find(*body))) {
+        return Err(Error::Invalid(format!("nothing holds body {body}: it has no support, and no bond leads from it to a body that has one")));
+    }
+    let most: Vec<f64> = lames.iter().map(solve::most_fictitious).collect();
+    // What a body's solve keeps for the next one: the integrals of its cut cells, which the
+    // fictitious stiffness does not change.
+    let mut rounds: Vec<Round> = parts.iter().map(|_| Round::default()).collect();
+    let mut attempt = |fictitious: &[f64]| -> Result<Assembly> {
+        let mut bodies = prepared(parts, &lames, &ties, fictitious, &mut rounds, limits, marker, ISLAND_NUMBERS)?;
+        let (joints, areas) = joints(&bodies, &ties, CAPS)?;
+        if let Some(bond) = areas.iter().position(|area| !(*area > 0.0)) {
+            return Err(Error::Invalid(format!(
+                "bond {bond} joins nothing: the faces it names do not touch within its tolerance, or do not face each other"
+            )));
+        }
+        let solved = solve::system(&mut bodies, &joints, None, limits)?;
+        let solutions = bodies.into_iter().zip(solved).map(|(body, solved)| body.finish(solved)).collect::<Result<_>>()?;
+        Ok(Assembly { solutions, areas })
+    };
+    // As small a fictitious stiffness as the factorization allows, as for one body: a step
+    // more at a time for every body that has one left. Each pass raises one at least and a
+    // body is at most six steps from its largest, so the loop ends.
+    let mut fictitious: Vec<f64> = parts.iter().map(|part| part.options.fictitious).collect();
+    loop {
+        match attempt(&fictitious) {
+            Err(Error::Singular(_)) if fictitious.iter().zip(&most).any(|(now, most)| now < most) => {
+                for (now, most) in fictitious.iter_mut().zip(&most) {
+                    if *now < *most {
+                        *now = solve::raised(*now, *most);
+                    }
+                }
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solve::tests::blocks;
+
+    /// A box from `lo` to `hi`: the face at the lower end of axis a has the tag 2a, the one at
+    /// its upper end 2a + 1.
+    fn block(lo: [f64; 3], hi: [f64; 3]) -> BoundarySurface {
+        blocks(&[(lo, [0, 1, 2].map(|a| hi[a] - lo[a]))])
+    }
+
+    /// Cells divided at a bond, in both bodies and to unlike depths: the functions of the cells
+    /// above the divided ones reach the bond with those of their children, and a constant
+    /// stress still goes through it to rounding.
+    #[test]
+    fn constant_stress_goes_through_a_bond_between_divided_cells() {
+        let steel = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
+        let (stress, meet, end, across) = (100e6, 0.5, 1.0, [0.5, 0.25]);
+        let surfaces = [block([0.0; 3], [meet, across[0], across[1]]), block([meet, 0.0, 0.0], [end, across[0], across[1]])];
+        let slide = |face: u32, axis: usize| {
+            let mut fixed = [false; 3];
+            fixed[axis] = true;
+            Support { face, fixed, value: [0.0; 3] }
+        };
+        let near = [slide(0, 0), slide(2, 1), slide(4, 2)];
+        let far = [slide(2, 1), slide(4, 2)];
+        let loads = [Load::Traction { face: 1, traction: [stress, 0.0, 0.0] }];
+        // The cells that touch the plane of the bond, and of those every other one along y a
+        // level further.
+        let marker = move |level: usize, lo: [f64; 3], size: f64| {
+            let touches = lo[0] <= meet + 1e-9 && lo[0] + size >= meet - 1e-9;
+            touches && (level == 0 || (level == 1 && ((lo[1] / size).round() as i64) % 2 == 0))
+        };
+        for (degrees, cells) in [([1, 1], [0.25, 0.125]), ([2, 3], [0.25, 0.125]), ([3, 2], [0.125, 0.25])] {
+            let options = |at: usize| Options { degree: degrees[at], refine: 2, depth: 1, ..Options::new(cells[at]) };
+            let parts = [
+                Part { surface: &surfaces[0], material: steel, supports: &near, loads: &[], options: options(0) },
+                Part { surface: &surfaces[1], material: steel, supports: &far, loads: &loads, options: options(1) },
+            ];
+            let bond = Bond { first: (0, vec![1]), second: (1, vec![0]), tolerance: 1e-9 };
+            let assembly = solve_marked(&parts, &[bond], &Limits::default(), Some(&marker)).unwrap();
+            assert!((assembly.areas[0] - across[0] * across[1]).abs() < 1e-14);
+            for (body, solution) in assembly.solutions.iter().enumerate() {
+                assert!(solution.stats.levels[1] > 0 && solution.stats.levels[2] > 0, "{degrees:?}: levels {:?}", solution.stats.levels);
+                let (from, to) = if body == 0 { (0.0, meet) } else { (meet, end) };
+                for fx in [0.0, 0.3, 0.77, 0.95, 1.0] {
+                    for (fy, fz) in [(0.0, 0.0), (0.4, 0.9), (1.0, 0.5), (0.13, 1.0)] {
+                        let x = [from + fx * (to - from), fy * across[0], fz * across[1]];
+                        let (u, s) = solution.at(x).unwrap();
+                        let exact =
+                            [stress * x[0] / steel.young, -steel.poisson * stress * x[1] / steel.young, -steel.poisson * stress * x[2] / steel.young];
+                        for i in 0..3 {
+                            assert!((u[i] - exact[i]).abs() < 1e-9 * stress * end / steel.young, "{degrees:?}, body {body}: u {u:?} at {x:?}");
+                        }
+                        assert!(
+                            (s[0] - stress).abs() < 1e-9 * stress && s[1..].iter().all(|other| other.abs() < 1e-9 * stress),
+                            "{degrees:?}, body {body}: {s:?} at {x:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn area(polygon: &[[f64; 3]]) -> f64 {
+        fan(polygon, 0.0).iter().map(|(_, doubled)| 0.5 * doubled).sum()
+    }
+
+    /// Two cubes side by side, each one cell of its grid: the cell owns the twelve triangles
+    /// of its cube whole, two of them the face the bond names. Finding where the two touch
+    /// reads the one cell of the first cube's tree and its twelve pieces to tell which cells
+    /// own a piece of which face, reads the twelve pieces of the cell that owns the bond's
+    /// face, looks at the one cell of the other cube's grid and at that cell in its tree,
+    /// reads its twelve pieces, and holds each of the first cube's two triangles against the
+    /// other's two: forty-three looks. Each of the first two lies on one of the other two (the
+    /// faces are cut along the same diagonal) and shares only that diagonal with the other
+    /// one: two patches.
+    #[test]
+    fn finding_where_bonds_touch_has_caps() {
+        let steel = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
+        let surfaces = [block([0.0; 3], [0.25; 3]), block([0.25, 0.0, 0.0], [0.5, 0.25, 0.25])];
+        let held = [Support { face: 0, fixed: [true; 3], value: [0.0; 3] }];
+        let options = Options { degree: 1, depth: 1, ..Options::new(0.25) };
+        let parts = [
+            Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options },
+            Part { surface: &surfaces[1], material: steel, supports: &[], loads: &[], options },
+        ];
+        let bond = Bond { first: (0, vec![1]), second: (1, vec![0]), tolerance: 1e-9 };
+        let ties = ties(&parts, std::slice::from_ref(&bond)).unwrap();
+        let lames = [steel.lame().unwrap(); 2];
+        let mut rounds = [Round::default(), Round::default()];
+        let bodies = prepared(&parts, &lames, &ties, &[options.fictitious; 2], &mut rounds, &Limits::default(), None, ISLAND_NUMBERS).unwrap();
+        assert_eq!(bodies.iter().map(|body| body.cut_cells().count()).collect::<Vec<_>>(), vec![1, 1]);
+        let needed = Caps { meetings: 1 + 12 + 12 + 1 + 1 + 12 + 2 * 2, patches: 2 };
+        let (found, areas) = joints(&bodies, &ties, needed).unwrap();
+        assert_eq!((found.pairs.len(), found.patches.len(), found.of(0, 0).len(), found.of(1, 0).len()), (1, 2, 2, 0));
+        assert!((areas[0] - 0.0625).abs() < 1e-15);
+        for (caps, what) in [(Caps { meetings: 42, ..needed }, "more than 42 looks"), (Caps { patches: 1, ..needed }, "meet in more than 1 pieces")] {
+            let error = joints(&bodies, &ties, caps).unwrap_err();
+            assert!(matches!(&error, Error::Limit(message) if message.contains(what)), "{caps:?}: {error}");
+        }
+        // The looks run out at each step as well: at the first body's tree, at its pieces,
+        // at the pieces of the cell with the bond's face, at the other body's grid, at its
+        // tree, and at its cell's pieces.
+        for meetings in [0, 12, 24, 25, 26, 38] {
+            assert!(matches!(joints(&bodies, &ties, Caps { meetings, ..needed }), Err(Error::Limit(_))));
+        }
+        // A tolerance above the cells is refused, whatever the caps.
+        let wide = Tie { tolerance: 0.3, ..ties.into_iter().next().unwrap() };
+        let error = joints(&bodies, &[wide], CAPS).unwrap_err();
+        assert!(matches!(&error, Error::Invalid(message) if message.contains("smallest cells")), "{error}");
+    }
+
+    /// A bond on a piece of surface that bounds no material its cell can tell is refused, from
+    /// whichever body its traction would be taken. A plate with a wafer beside it on the lowest
+    /// plane of its one cell, thinner than the grid tells from that plane (the part of
+    /// `a_support_on_a_face_that_nothing_places_is_refused` in `solve.rs`): no point behind
+    /// the wafer's lower face places it. A block stands against that face.
+    #[test]
+    fn a_bond_on_a_face_that_nothing_places_is_refused() {
+        let steel = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
+        let plate = blocks(&[([0.6, 0.1, 0.1], [0.3, 0.8, 0.8]), ([0.0, 0.2, 0.2], [5e-13, 0.6, 0.6])]);
+        let against = block([-0.5, 0.2, 0.2], [0.0, 0.8, 0.8]);
+        let held = [Support { face: 2, fixed: [true; 3], value: [0.0; 3] }];
+        let parts = [
+            Part {
+                surface: &plate,
+                material: steel,
+                supports: &held,
+                loads: &[],
+                options: Options { degree: 2, offset: [0.0, 0.1, 0.1], ..Options::new(1.0) },
+            },
+            Part { surface: &against, material: steel, supports: &[], loads: &[], options: Options { degree: 1, ..Options::new(0.5) } },
+        ];
+        // The wafer's lower face is face 6 of the first body; the block's upper x face meets it.
+        for bond in
+            [Bond { first: (0, vec![6]), second: (1, vec![1]), tolerance: 1e-9 }, Bond { first: (1, vec![1]), second: (0, vec![6]), tolerance: 1e-9 }]
+        {
+            let error = solve_assembly(&parts, &[bond], &Limits::default()).unwrap_err();
+            assert!(
+                matches!(&error, Error::Limit(message) if message.contains("joins body 0 on a piece of surface that bounds no material")),
+                "{error}"
+            );
+        }
+        // The wafer's upper face is moved onto the same plane and no cell holds it: a bond on
+        // it is refused as the body is put on its grid, whichever body the bond names first.
+        for bond in
+            [Bond { first: (0, vec![7]), second: (1, vec![1]), tolerance: 1e-9 }, Bond { first: (1, vec![1]), second: (0, vec![7]), tolerance: 1e-9 }]
+        {
+            let error = solve_assembly(&parts, &[bond], &Limits::default()).unwrap_err();
+            assert!(
+                matches!(&error, Error::Invalid(message) if message.contains("a part of face 7, which a bond names, is held by no cell")),
+                "{error}"
+            );
+        }
+        // Against the plate itself the block is bonded.
+        let plate_alone = blocks(&[([0.0, 0.1, 0.1], [0.3, 0.8, 0.8])]);
+        let parts = [Part { surface: &plate_alone, ..parts[0] }, parts[1]];
+        let bond = Bond { first: (0, vec![0]), second: (1, vec![1]), tolerance: 1e-9 };
+        let assembly = solve_assembly(&parts, &[bond], &Limits::default()).unwrap();
+        assert!((assembly.areas[0] - 0.6 * 0.6).abs() < 1e-12, "{:?}", assembly.areas);
+    }
+
+    /// The rule of a bond is exact on a patch inclined to all three axes of both grids, between
+    /// bodies of unlike degrees either way round: more points change nothing, and one point
+    /// fewer does.
+    #[test]
+    fn the_rule_of_a_bond_is_exact_on_an_inclined_patch() {
+        let steel = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
+        let surfaces = [block([0.0; 3], [0.25; 3]), block([0.25, 0.0, 0.0], [0.5, 0.25, 0.25])];
+        let held = [Support { face: 0, fixed: [true; 3], value: [0.0; 3] }];
+        let bond = Bond { first: (0, vec![1]), second: (1, vec![0]), tolerance: 1e-9 };
+        let patch = Piece { corners: [[0.05, 0.02, 0.2], [0.22, 0.06, 0.03], [0.08, 0.21, 0.11]], triangle: 0 };
+        for degrees in [[2, 1], [1, 2], [2, 2]] {
+            let options = |at: usize| Options { degree: degrees[at], depth: 1, ..Options::new(0.25) };
+            let parts = [
+                Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options: options(0) },
+                Part { surface: &surfaces[1], material: steel, supports: &[], loads: &[], options: options(1) },
+            ];
+            let ties = ties(&parts, std::slice::from_ref(&bond)).unwrap();
+            let (lames, mut rounds) = ([steel.lame().unwrap(); 2], [Round::default(), Round::default()]);
+            let bodies = prepared(&parts, &lames, &ties, &[options(0).fictitious; 2], &mut rounds, &Limits::default(), None, ISLAND_NUMBERS).unwrap();
+            let beta = steel.young / 0.25;
+            let block = |points: usize| couple_by(&bodies[0], 0, &bodies[1], 0, &[patch], beta, &gauss_legendre(points)).unwrap();
+            let points = rule_points(degrees[0], degrees[1]);
+            let (exact, finer, coarser) = (block(points), block(points + 4), block(points - 1));
+            assert_eq!(exact, couple(&bodies[0], 0, &bodies[1], 0, &[patch], beta).unwrap());
+            let scale = exact.iter().fold(0.0f64, |most, x| most.max(x.abs()));
+            let apart = |other: &[f64]| exact.iter().zip(other).fold(0.0f64, |most, (a, b)| most.max((a - b).abs())) / scale;
+            assert!(scale > 0.0 && apart(&finer) < 1e-12, "{degrees:?}: {points} points are {:.1e} from {}", apart(&finer), points + 4);
+            assert!(apart(&coarser) > 1e-9, "{degrees:?}: {} points are only {:.1e} from {points}", points - 1, apart(&coarser));
+        }
+    }
+
+    /// The traction of a bond is taken from the softer of its two bodies, whichever the bond
+    /// names first, and from the first where they are alike.
+    #[test]
+    fn the_softer_body_gives_the_traction() {
+        let surface = block([0.0; 3], [1.0; 3]);
+        let part = |young: f64| Part {
+            surface: &surface,
+            material: Material { young, poisson: 0.3, density: 0.0 },
+            supports: &[],
+            loads: &[],
+            options: Options::new(0.5),
+        };
+        let bond = |first: usize, second: usize| Bond { first: (first, vec![1]), second: (second, vec![0, 2]), tolerance: 1e-9 };
+        let read = |ties: Vec<Tie>| {
+            (ties[0].flux, ties[0].faces.iter().copied().collect::<Vec<_>>(), ties[0].other, ties[0].others.iter().copied().collect::<Vec<_>>())
+        };
+        let parts = [part(210e9), part(70e9), part(210e9)];
+        assert_eq!(read(ties(&parts, &[bond(0, 1)]).unwrap()), (1, vec![0, 2], 0, vec![1]));
+        assert_eq!(read(ties(&parts, &[bond(1, 0)]).unwrap()), (1, vec![1], 0, vec![0, 2]));
+        assert_eq!(read(ties(&parts, &[bond(0, 2)]).unwrap()), (0, vec![1], 2, vec![0, 2]));
+        assert_eq!(read(ties(&parts, &[bond(2, 0)]).unwrap()), (2, vec![1], 0, vec![0, 2]));
+    }
+
+    /// A triangle no higher than the least height is no part of where two pieces meet, and one
+    /// a little higher is; the least height is what the cuts are rounded by, a part of the size
+    /// of the two pieces wherever they are, and what the solves may have moved the surfaces.
+    #[test]
+    fn a_sliver_of_a_polygon_is_no_patch() {
+        let strip = |height: f64| [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, height, 0.0]];
+        assert!(fan(&strip(0.5e-12), 1e-12).is_empty());
+        let kept = fan(&strip(4e-12), 1e-12);
+        assert!(kept.len() == 1 && (kept[0].1 - 4e-12).abs() < 1e-24, "{kept:?}");
+        // A square is two triangles; a sliver beside a triangle leaves the triangle.
+        let square = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        assert_eq!(fan(&square, 1e-12).iter().map(|(_, doubled)| *doubled).collect::<Vec<_>>(), vec![1.0, 1.0]);
+        let beside = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0 - 1e-13, 1.0, 0.0]];
+        assert_eq!(fan(&beside, 1e-12).len(), 1);
+        // Nothing of fewer corners than three, and nothing of numbers that are none.
+        assert!(fan(&square[..2], 1e-12).is_empty() && fan(&[], 1e-12).is_empty());
+        assert!(fan(&[[f64::NAN; 3]; 3], 1e-12).is_empty() && fan(&square, f64::NAN).is_empty());
+
+        // The least height: of the size of the pieces, the same wherever they are, and what
+        // the surfaces were moved besides.
+        let (first, second) = ([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]], [[0.5, 0.0, 0.0], [2.5, 0.0, 0.0], [0.5, 2.0, 0.0]]);
+        assert_eq!(least_height(&first, &second, 0.0), 2.5 * SLIVER + 2.5 * CUT);
+        assert_eq!(least_height(&first, &second, 3e-10), 3e-10 + 2.5 * SLIVER + 2.5 * CUT);
+        // Far from the origin the cuts are rounded as near it, and the pieces by as much more
+        // as they are far.
+        let far = |piece: [[f64; 3]; 3]| piece.map(|corner| [corner[0] + 524288.0, corner[1], corner[2] - 1048576.0]);
+        assert_eq!(least_height(&far(first), &far(second), 0.0), 2.5 * SLIVER + 1048576.0 * CUT);
+    }
+
+    /// Two pieces meet in the same polygon wherever the two are: a common move of both, along
+    /// their normal or in their plane, changes not a bit of it. One pair shares a strip far
+    /// narrower than the pieces are wide, which is kept there as here; the other crosses at
+    /// points that are no numbers of the grid of floating point (a third of the way along a
+    /// side), which a cut in the coordinates of where the pieces are would round by how far
+    /// away that is.
+    #[test]
+    fn two_pieces_meet_in_the_same_polygon_wherever_they_are() {
+        let width = 1.0 / 4194304.0;
+        let first = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        // The same triangle from the other side, moved along x until only a corner of that
+        // width is left under the first.
+        let strip = [[2.0 - width, 0.0, 0.0], [2.0 - width, 2.0, 0.0], [4.0 - width, 0.0, 0.0]];
+        // A triangle two of whose sides cross the first's side along x a third of the way up.
+        let across = [[0.5, -1.0, 0.0], [1.5, 2.0, 0.0], [-0.25, 0.5, 0.0]];
+        let up = [0.0, 0.0, 1.0];
+        let kept = fan(&meet(&first, up, &strip, 1e-9), least_height(&first, &strip, 1e-9));
+        assert_eq!(kept.len(), 1);
+        assert!((kept[0].1 - width * width).abs() < 1e-12 * width * width, "{} against {}", kept[0].1, width * width);
+        let crossed = meet(&first, up, &across, 1e-9);
+        assert!(crossed.iter().any(|corner| corner[0] != (corner[0] * 1048576.0).round() / 1048576.0), "{crossed:?}");
+        for by in [[0.0, 0.0, 524288.0], [524288.0, 0.0, 0.0], [-1048576.0, 524288.0, 262144.0]] {
+            let moved = |piece: [[f64; 3]; 3]| piece.map(|corner| [corner[0] + by[0], corner[1] + by[1], corner[2] + by[2]]);
+            for second in [strip, across] {
+                let (here, there) = (meet(&first, up, &second, 1e-9), meet(&moved(first), up, &moved(second), 1e-9));
+                assert_eq!(there, here, "moved by {by:?}");
+            }
+            // The strip is kept there as well: it is higher than the pieces are rounded by.
+            assert_eq!(fan(&meet(&moved(first), up, &moved(strip), 1e-9), least_height(&moved(first), &moved(strip), 1e-9)), kept, "moved by {by:?}");
+        }
+    }
+
+    /// Two pieces that lie against each other along a side, on unlike lengths of it, share an
+    /// edge and no area: they meet in nothing, near the origin, where the side is one line to
+    /// the bit, and far from it at coordinates that are rounded, where it is two lines a
+    /// rounding of the coordinates apart.
+    #[test]
+    fn two_pieces_that_share_an_edge_meet_in_nothing() {
+        let first = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        // Beyond the first's longest side, x + y = 2, with a side of its own along it from
+        // beyond one end to beyond the other.
+        let beside = [[2.5, -0.5, 0.0], [-0.5, 2.5, 0.0], [3.0, 3.0, 0.0]];
+        let up = [0.0, 0.0, 1.0];
+        assert!(fan(&meet(&first, up, &beside, 1e-9), least_height(&first, &beside, 0.0)).is_empty());
+        // (Moved in two steps each way: the second rounds the corners.)
+        let moved = |piece: [[f64; 3]; 3]| piece.map(|corner| [corner[0] + 524288.0 + 0.3, corner[1] + 1048576.0 + 0.1, corner[2]]);
+        let (far, far_beside) = (moved(first), moved(beside));
+        // The two sides are no longer one line there, and at these coordinates they come out
+        // overlapping: a strip is cut, of a height the rounding of the cuts alone does not
+        // cover, and the rounding of the pieces does.
+        let met = meet(&far, up, &far_beside, 1e-9);
+        assert!(!fan(&met, SLIVER * 4.0).is_empty(), "{met:?}");
+        assert!(fan(&met, least_height(&far, &far_beside, 0.0)).is_empty(), "{met:?}");
+    }
+
+    /// The separate pieces of material of all the bodies of an assembly share one cap on what
+    /// they keep. Two bodies, each two plates side by side through three cells (the part of
+    /// `the_moments_of_separate_pieces_have_a_cap_for_all_cells` in `solve.rs`): each keeps a
+    /// set of moments beyond the first in three cells, 5³ numbers at degree 2. With room for
+    /// the six sets both are put on their grids; with less the second is refused, having what
+    /// the first left; and the first alone is refused with less than its own three.
+    #[test]
+    fn the_separate_pieces_of_all_bodies_share_one_cap() {
+        let steel = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
+        let plates = |at: f64| blocks(&[([at + 0.3, 0.1, 0.1], [0.1, 2.8, 0.8]), ([at + 0.6, 0.1, 0.1], [0.3, 2.8, 0.8])]);
+        let surfaces = [plates(0.0), plates(4.0)];
+        let held = [Support { face: 2, fixed: [true; 3], value: [0.0; 3] }, Support { face: 8, fixed: [true; 3], value: [0.0; 3] }];
+        let options = Options { degree: 2, offset: [0.0, 0.1, 0.1], ..Options::new(1.0) };
+        let parts = [
+            Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options },
+            Part { surface: &surfaces[1], material: steel, supports: &held, loads: &[], options },
+        ];
+        let lames = [steel.lame().unwrap(); 2];
+        let on_grids = |islands: usize| {
+            let mut rounds = [Round::default(), Round::default()];
+            prepared(&parts, &lames, &[], &[options.fictitious; 2], &mut rounds, &Limits::default(), None, islands)
+                .map(|bodies| bodies.iter().map(Body::island_numbers).collect::<Vec<_>>())
+        };
+        assert_eq!(on_grids(ISLAND_NUMBERS).unwrap(), vec![375, 375]);
+        assert_eq!(on_grids(750).unwrap(), vec![375, 375]);
+        for (islands, limit) in [(749, 374), (375, 0), (374, 374)] {
+            let error = on_grids(islands).unwrap_err();
+            let message = format!("there is room for {limit} ");
+            assert!(matches!(&error, Error::Limit(text) if text.contains("separate pieces") && text.contains(&message)), "{islands}: {error}");
+        }
+    }
+
+    #[test]
+    fn two_pieces_meet_over_what_they_share() {
+        let first = [[0.0, 0.0, 1.0], [2.0, 0.0, 1.0], [0.0, 2.0, 1.0]];
+        let up = [0.0, 0.0, 1.0];
+        // The same triangle from the other side: all of it, whichever way its corners run.
+        let same = [[0.0, 0.0, 1.0], [0.0, 2.0, 1.0], [2.0, 0.0, 1.0]];
+        assert!((area(&meet(&first, up, &same, 1e-9)) - 2.0).abs() < 1e-14);
+        let turned = [first[0], first[2], first[1]];
+        assert!((area(&meet(&turned, up, &same, 1e-9)) - 2.0).abs() < 1e-14);
+        // The same shifted by a half along x: the two share x ≥ ½ of the first, a triangle
+        // with legs of 1½.
+        let shifted = [[0.5, 0.0, 1.0], [2.5, 0.0, 1.0], [0.5, 2.0, 1.0]];
+        assert!((area(&meet(&first, up, &shifted, 1e-9)) - 1.125).abs() < 1e-14, "{}", area(&meet(&first, up, &shifted, 1e-9)));
+        // Farther than the tolerance: nothing, on either side.
+        for apart in [0.01, -0.01] {
+            let lifted = same.map(|corner| [corner[0], corner[1], corner[2] + apart]);
+            assert!(meet(&first, up, &lifted, 1e-3).len() < 3);
+            assert!((area(&meet(&first, up, &lifted, 0.02)) - 2.0).abs() < 1e-14);
+        }
+        // A piece that leans away is met as far as it is within the tolerance: here from
+        // x = 0, where it touches, to x = 1, where it is the tolerance away.
+        let leaning = [[0.0, 0.0, 1.0], [0.0, 2.0, 1.0], [2.0, 0.0, 1.2]];
+        let met = meet(&first, up, &leaning, 0.1);
+        // (The corners are counted from the first corner of the first piece, which is in its
+        // plane.)
+        assert!(met.iter().all(|corner| corner[0] <= 1.0 + 1e-12 && corner[2].abs() < 1e-15), "{met:?}");
+        assert!((area(&met) - 1.5).abs() < 1e-13, "{}", area(&met));
+        // Hostile numbers give nothing.
+        assert!(meet(&first, [0.0; 3], &same, 1e-9).is_empty());
+        assert!(meet(&first, [f64::NAN; 3], &same, 1e-9).is_empty());
+    }
+}

@@ -395,6 +395,25 @@ impl Map {
         projected
     }
 
+    /// Bᵀ M for a matrix of one row for each component of the cell's `m` modes and `width`
+    /// columns (row-major); all zeros when `matrix` has not those rows.
+    pub fn rows(&self, m: usize, matrix: &[f64], width: usize) -> Vec<f64> {
+        let mut projected = vec![0.0; 3 * self.functions() * width];
+        if width == 0 || matrix.len() != 3 * m * width {
+            return projected;
+        }
+        for (function, out) in projected.chunks_exact_mut(3 * width).enumerate() {
+            for (row, weight) in self.column(function) {
+                if let Some(rows) = matrix.get(3 * row * width..(3 * row + 3) * width) {
+                    for (out, value) in out.iter_mut().zip(rows) {
+                        *out += weight * value;
+                    }
+                }
+            }
+        }
+        projected
+    }
+
     /// Bᵀ K B for a symmetric matrix on the cell's `m` modes (3m × 3m, row-major): symmetric to
     /// the last bit. All zeros when `k` is not 3m × 3m or the map names a mode beyond `m`.
     pub fn matrix(&self, m: usize, k: &[f64]) -> Vec<f64> {
@@ -722,7 +741,7 @@ mod tests {
                 ];
                 let mut scratch = Scratch::default();
                 let k = cell::stiffness(&shapes, size, &cell::integrate(&shapes, &whole).inside, &lame, &mut scratch);
-                let b = cell::boundary(&shapes, lo, size, &pieces, &surface, &lame, &gauss_legendre(2 * p + 1), &mut scratch);
+                let b = cell::boundary(&shapes, lo, size, &pieces, &[], &surface, &lame, &gauss_legendre(2 * p + 1), &mut scratch);
                 let own = 0.5 * cell::nitsche_parameter(&shapes, &k, &b.traction).unwrap().0;
                 // Rayleigh quotients of the functions' span: random combinations, and the power
                 // iteration on the projected pencil, which a shift keeps positive definite on

@@ -26,7 +26,7 @@ crates in strictly lower layers.
 | L1 | `fieldcraft-decks` | Abaqus input, Nastran bulk data and LS-DYNA keyword readers and writers, to and from `model`. Text out, no file system; `deck.write` saves it. | started |
 | L1 | `fieldcraft-render` | Display data without a GPU dependency: the visible faces, element edges and nodes of a model, the orbit camera, a CPU rasterizer for headless snapshots, geometry surfaces with their face boundaries, deformed shapes and banded contour plots of nodal results, slices, surface values and streamlines of flow fields on grids of cells, picking. | started |
 | L2 | `fieldcraft-solver` | Implicit solver: assembly from the resolved model, boundary conditions, sparse direct solution, linear static and modal analysis, stresses and reactions. | started |
-| L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated from the surface's triangles (exactly for the triangulated body, to rounding, where that decides the cell; by quadrature otherwise), supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Cells divided where the surface is curved and where the solution is least resolved, in one conforming basis over all levels; material a cell holds in separate pieces has unknowns of its own in each. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization. A library so far: no command reaches it yet. | started |
+| L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh, or of several bodies, each on its own grid and bonded where faces of theirs touch. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated from the surface's triangles (exactly for the triangulated body, to rounding, where that decides the cell; by quadrature otherwise), supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Cells divided where the surface is curved and where the solution is least resolved, in one conforming basis over all levels; material a cell holds in separate pieces has unknowns of its own in each. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization. A library so far: no command reaches it yet. | started |
 | L2 | `fieldcraft-explicit` | Explicit dynamics: central-difference time integration with lumped mass, one-point hex8 with hourglass control, nodal-pressure tet4, bulk viscosity, rigid walls, large deformation with objective rates, plasticity, damage and erosion, energy account, histories and field frames. | started |
 | L2 | `fieldcraft-lbm` | Lattice Boltzmann flow solver on the CPU: D3Q19 two-relaxation-time or recursive regularized scheme, bounce-back and slip walls, Zou–He inlets and outlets, convective outlets, obstacles voxelised from the face-tagged surface with exact predicates, momentum-exchange forces per face; a D3Q7 temperature lattice carried by the flow (held temperatures, heat fluxes, adiabatic faces, Boussinesq buoyancy, the heat into every face) and conjugate heat transfer: conduction through the obstacles that conduct, coupled to it at their faces. Uses `mesh` for the predicates and the boundary surface. | started |
 | L3 | `fieldcraft-fsi` | Fluid–structure coupling between the L2 solvers (later). | planned |
@@ -333,7 +333,8 @@ source, separate from the analytic gate): the Scordelis–Lo roof and the pinche
 
 ## Finite cell solver
 
-`fieldcraft-fcm` solves a linear static step of one body on a Cartesian grid laid over it, with
+`fieldcraft-fcm` solves a linear static step of one body on a Cartesian grid laid over it, or
+of several bodies bonded where they touch, each on a grid of its own (item 9 below), with
 no volume mesh (the finite cell method of Parvizian, Düster and Rank; papers in the module docs
 and in docs/solvers/literature.md, Part T). It takes the welded, watertight, face-tagged
 boundary surface the meshers take, a material, supports and loads by face tag, a cell size and a
@@ -415,6 +416,35 @@ keeps no unit, only a consistent set.
    (a divided cut cell is integrated anew, and the parameter of a weak support is each
    cell's own). `Stats::rounds` says how many were solved and `Stats::settled` is ΔU / U of
    the last one.
+9. **Several bodies** (`bonds`; `solve_assembly`). Each body is put on a grid of its own, with
+   its own cell size and degree, and its cells are sorted, divided and integrated as one
+   body's are (items 1 to 6). A `Bond` names faces of two bodies. Where they touch, the two
+   displacements are made equal weakly by Nitsche's method for an interface, with the traction
+   taken from one body alone, the one with the smaller Young's modulus: its cut cells get the
+   terms a support of every component would give them, with one parameter (twice the value
+   taken for the largest eigenvalue of the cell's own problem, as for a support) for all that
+   holds them, and the bond adds the blocks that couple the
+   two bodies' functions. Where the faces touch is found from the pieces of surface the cells
+   own. A piece of the one body and a piece of the other meet in the polygon of the first
+   that the second covers when it is seen along the first's normal, where it faces the first
+   and is within the bond's tolerance of its plane. A polygon lies in one cell of the first
+   body, and the piece it is under in one cell of the second, so both bodies' functions are
+   polynomials on it; it is integrated by a rule that is exact for their products. Where
+   the two faces lie on each other the bond therefore adds no error of its own to a constant
+   stress: it goes through to rounding where no cell holds anything fictitious, between any
+   two grids. Where they are apart within the tolerance they are bonded as one surface, which
+   is wrong by the distance between them (for the facets of one curved face, by what the
+   triangulations are). The unknowns of all
+   bodies are ordered together, the pairs of cells a bond couples counted as elements, and
+   factored as one matrix; a body that only bonds hold needs no support of its own, and one
+   that nothing holds is refused by name. Also refused: a bond whose faces do not touch, a
+   bond that finds a support or a load where they do (the traction is continuous there only
+   when nothing else acts), and a tolerance above the smallest cell of either body.
+   `Assembly::areas` has the area each bond joins. Bodies are bonded or apart: they do not
+   slide on each other or part. An assembly has neither the rounds of item 8 nor what one
+   body's solve falls back on (fewer levels where gaps end, the pieces joined): it is
+   refused with the limit, or as singular; the fictitious stiffness is raised for every body
+   as for one.
 
 The stress at a point is the derivative of the polynomial of the cell that holds it (a point
 on the plane between two cells is read in the first of them whose material reaches it, and in
@@ -443,7 +473,11 @@ on Lamé's tube and hollow sphere (`turning.rs`); the orders at which the levels
 and the rounds that follow the solution converge, by their unknowns (`lame.rs`); Kirsch's plate, LE1 and the bracket's fillet within the oracle's
 tolerances on coarse grids divided at the curved faces; a fork pulled by one prong, whose
 other prong stays free (`gap.rs`); and a sheet metal tray with open corners, which has no
-reference and is checked for what must hold without one (`tray.rs`).
+reference and is checked for what must hold without one (`tray.rs`). Bonded bodies: the patch
+test through a bond between unlike grids, degrees, bases and materials, with divided cells at
+the bond as well, and the load a bond carries into the support behind it (`bonds.rs`); a
+compound cylinder of two tubes against its closed form, with the orders of convergence
+through the bond (`compound.rs`).
 
 ## Explicit solver
 

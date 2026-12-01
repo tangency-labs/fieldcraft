@@ -185,7 +185,11 @@ fn a_finer_grid_at_degree_three() {
 
 /// The root mean squares of the errors of the displacement (of the bore's radial displacement)
 /// and of the stress (of the bore's hoop stress) over a lattice of 24 × 36 points of the wall
-/// at mid-length: their L2 norms, to which the orders of convergence refer.
+/// at mid-length, every point with the same weight: the radial and the tangential
+/// displacement, and the stress in the plane of the section (its radial and its tangential
+/// component and its shear, the shear twice, as in the norm of the tensor). A sampled
+/// measure, which stands for the L2 norms that the orders of convergence refer to; it is no
+/// integral over the wall, and the components along the axis are not in it.
 fn mean_errors(solution: &Solution) -> (f64, f64) {
     let (a, b) = (INNER_RADIUS, OUTER_RADIUS);
     let scale = PRESSURE * a * a / (b * b - a * a);
@@ -214,7 +218,7 @@ fn mean_errors(solution: &Solution) -> (f64, f64) {
 /// The orders of convergence as the cells are halved, at degrees 1 to 3.
 ///
 /// For a smooth solution the error of a finite element solution of degree p falls as h^(p + 1)
-/// in the displacement and as h^p in the stress, both in the mean square (B. Szabó,
+/// in the displacement and as h^p in the stress, both in the L2 norm (B. Szabó,
 /// I. Babuška, *Finite Element Analysis*, Wiley 1991, chapter 4). That the cells are cut does
 /// not lower them: M. Dauge, A. Düster, E. Rank, *Theoretical and numerical investigation of
 /// the finite cell method*, J. Sci. Comput. 65(3):1039–1064, 2015, analyse the finite cell
@@ -223,11 +227,12 @@ fn mean_errors(solution: &Solution) -> (f64, f64) {
 /// 2012, prove both orders for supports imposed by Nitsche's method on cut elements (with a
 /// stabilisation of their own, where this solver has the fictitious stiffness). Lamé's
 /// solution is smooth, so the orders observed between two cell
-/// sizes, log(e₁ / e₂) / log(h₁ / h₂), must come to those. They are asserted to within half an
-/// order below, between the two finest cell sizes at which the error is still that of the
-/// grid: the surface is a tessellation of 512 flat strips to the quarter circle, whose own
-/// error, a sagitta of 1.2e-6 of the radius, the displacement at degree 3 reaches on cells of
-/// an eighth of the wall. The grid is off the part's faces, so every cell is cut at another
+/// sizes, log(e₁ / e₂) / log(h₁ / h₂), with the sampled root mean squares of `mean_errors`
+/// standing for the norms, must come to those. They are asserted to within half an order
+/// below, between the two finest cell sizes at which the error is still that of the grid:
+/// the surface is a tessellation of 512 flat strips to the quarter circle, whose own error, a
+/// sagitta of 1.2e-6 of the radius, the displacement at degree 3 reaches on cells of an eighth
+/// of the wall. The grid is off the part's faces, so every cell is cut at another
 /// position each time the cells are halved, and the orders are those of cut cells.
 ///
 /// Measured (displacement, stress): degree 1: 1.98, 0.98; degree 2: 2.87, 1.87; degree 3:

@@ -1965,3 +1965,23 @@ edition and publisher.
   separate pieces and the cavity resolved at Crossref on 2026-11-28, and that of Cascón and
   others on 2026-12-01, with their first author, year, title and venue checked against the
   metadata there.
+- **Bodies bonded where they touch** (`bonds.rs`). Two bodies on grids of their own are joined
+  by Nitsche's method for an interface: A. Hansbo, P. Hansbo, *An unfitted finite element
+  method, based on Nitsche's method, for elliptic interface problems*, Comput. Methods Appl.
+  Mech. Engrg. 191(47–48):5537–5552, 2002,
+  DOI [10.1016/S0045-7825(02)00524-8](https://doi.org/10.1016/S0045-7825(02)00524-8). The
+  method takes the traction on the interface as a weighted average of the two sides', and the
+  choice of the weights is the subject of C. Annavarapu, M. Hautefeuille, J. E. Dolbow, *A
+  robust Nitsche's formulation for interface problems*, Comput. Methods Appl. Mech. Engrg.
+  225–228:44–54, 2012, DOI [10.1016/j.cma.2012.03.008](https://doi.org/10.1016/j.cma.2012.03.008);
+  here all the weight is on the body with the smaller Young's modulus, for the reason the
+  module gives, and the parameter is twice the value taken for the largest eigenvalue of
+  each cell's own problem, computed as for a support. The
+  interface is cut into the polygons in which a piece of the one face meets a piece of the
+  other, as the segments of a mortar method are: M. A. Puso, T. A. Laursen, *A mortar
+  segment-to-segment contact method for large deformation solid mechanics*, Comput. Methods
+  Appl. Mech. Engrg. 193(6–8):601–629, 2004,
+  DOI [10.1016/j.cma.2003.10.010](https://doi.org/10.1016/j.cma.2003.10.010). The compound
+  cylinder the bond is checked on is in S. P. Timoshenko, J. N. Goodier, *Theory of
+  Elasticity*, 3rd ed., McGraw-Hill 1970. The three DOIs resolved at Crossref on 2026-12-01,
+  with their authors, year, title and venue checked against the metadata there.
