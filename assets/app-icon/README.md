@@ -16,14 +16,16 @@ hand. It runs on macOS (sips, iconutil, `xcrun actool`) with ImageMagick (`magic
 |---|---|
 | `icon.vectorcraft`, `icon.svg`, `icon.png` | The full icon on its backdrop, 1024 × 1024 |
 | `icon-small.vectorcraft`, `icon-small.svg`, `icon-small.png` | Small-size artwork used at 16–32 px: the fringe cube alone, no mesh or floor grid, faces edge to edge |
+| `icon-windows.vectorcraft`, `icon-windows.svg`, `icon-windows.png`, `icon-windows-small.vectorcraft` | Borderless enlarged cube variant (no backdrop or floor grid) exported at 256 × 256 for the Windows runtime window icon |
 | `icon.iconset/`, `icon.icns` | macOS iconset (sips) and its iconutil compilation |
-| `icon.ico` | Windows icon, 16–256 px |
+| `icon.ico` | Windows icon generated from the borderless variant, 16–256 px |
 | `FieldCraft.icon/` | Icon Composer document: floor grid (Default and Dark), and cube (faces and mesh) layers, each scaled to 90% |
 | `layers/*.vectorcraft` | Editable sources of the Icon Composer layers |
 | `Assets.car` | `actool` compilation of `FieldCraft.icon` for macOS 26 and later (needs Xcode 26 or later; the task skips it with a note otherwise) |
 
-The desktop app embeds `icon.iconset/icon_128x128@2x.png` as its window and Dock icon
-(`apps/fieldcraft/src/main.rs`). The release packages (docs/releasing.md) use the rest:
+The desktop app embeds `icon-windows.png` on Windows and `icon.iconset/icon_128x128@2x.png` on
+macOS/Linux as its window and Dock icon (`apps/fieldcraft/src/main.rs`). The release packages
+(docs/releasing.md) use the rest:
 `packaging/macos/package.sh` copies `Assets.car` and `icon.icns` (as `FieldCraft.icns`) into
 `FieldCraft.app/Contents/Resources`, named by `CFBundleIconName` / `CFBundleIconFile`;
 `apps/fieldcraft/build.rs` embeds `icon.ico` in `fieldcraft.exe`; and
