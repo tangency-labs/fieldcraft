@@ -224,7 +224,17 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
         let big = phi.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         let scaled: Vec<f64> = phi.iter().map(|v| if big > 0.0 { v / big } else { *v }).collect();
         let (shape, rotation, point_shape) = split(&red.expand(&scaled, false), &mesh);
-        out.push(Mode { eigenvalue: *lambda, frequency: 0.0, shape, rotation, participation: [0.0; 3], effective_mass: [0.0; 3], point_shape });
+        out.push(Mode {
+            eigenvalue: *lambda,
+            frequency: 0.0,
+            shape,
+            rotation,
+            participation: [0.0; 3],
+            effective_mass: [0.0; 3],
+            point_shape,
+            rotation_participation: [0.0; 3],
+            rotation_effective_mass: [0.0; 3],
+        });
     }
     if out.len() < count {
         warnings.push(format!("found {} of the {modes} buckling modes asked for", out.len()));

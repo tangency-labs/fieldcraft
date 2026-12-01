@@ -5,7 +5,7 @@
 //! Little-endian:
 //!
 //! ```text
-//! "MCRSLT12"                     magic, 8 bytes (the results encoding's version is 12)
+//! "MCRSLT13"                     magic, 8 bytes (the results encoding's version is 13)
 //! u32 steps
 //! steps × { u64 length, step name (UTF-8),
 //!           32 bytes: SHA-256 of the definition it was solved from ([`definition_hash`]),
@@ -14,11 +14,11 @@
 //!           u64 length, the result in the [`crate::codec`] encoding }   names ascending
 //! ```
 //!
-//! **Version 12** adds the pyramid13 element kind and encodes every result as version 11 does, so a
-//! part of version 11 ([`PREVIOUS`]) is read as it is; a version 11 reader opens a version 12 file
-//! without its results, as it does any other encoding. Version 11 added kind 7, a magnetostatic
-//! step's nodal potential and field; version 10 added kind 6, a harmonic step's frames. Version 10
-//! and before are other encodings: they open without their results.
+//! **Version 13** adds the 6-DOF modal fields to kind 1 (a mode's rotational participation and
+//! effective mass; a frequency result's mass per axis, centre of mass and inertia), which changes
+//! its bytes, so a part of version 12 or before opens without its results. Version 12 added the
+//! pyramid13 element kind, version 11 kind 7 (a magnetostatic step's nodal potential and field),
+//! version 10 kind 6 (a harmonic step's frames).
 //!
 //! **Kind 1** holds the modes of a frequency step or of a buckling step, in the layout this
 //! encoding always gave a frequency result (`Modal`): its last field is `None` for a frequency
@@ -57,12 +57,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Geometry, MAX_FILE_BYTES, Result, codec, invalid};
 
-/// The magic bytes the part starts with (the `12` is the results encoding's version).
-pub const MAGIC: &[u8; 8] = b"MCRSLT12";
-
-/// The encoding before [`MAGIC`]: the same bytes for every kind it has (0 to 7), so it is read
-/// as this one.
-pub const PREVIOUS: &[u8; 8] = b"MCRSLT11";
+/// The magic bytes the part starts with (the `13` is the results encoding's version).
+pub const MAGIC: &[u8; 8] = b"MCRSLT13";
 
 /// The version number in a results magic (`MCRSLTnn`), when it has one.
 fn version(magic: &[u8]) -> Option<u32> {
@@ -156,9 +152,8 @@ impl<'a> SolvedRef<'a> {
     }
 }
 
-/// Kind 1 as the file holds it: a frequency step's result with its `buckling` field, which is
-/// `None` for a frequency step and set for a buckling step (whose `total_mass` is zero). The
-/// fields are those of the frequency result as this encoding first wrote it, in the same order.
+/// Kind 1 as the file holds it: a frequency step's result with its 6-DOF inertia fields and an
+/// optional `buckling` field (`None` for a frequency step, `Some` for a buckling step).
 #[derive(serde::Deserialize)]
 struct Modal {
     step: String,
@@ -168,15 +163,30 @@ struct Modal {
     total_mass: f64,
     stats: Stats,
     warnings: Vec<String>,
+    total_mass_axis: [f64; 3],
+    center_of_mass: [f64; 3],
+    total_inertia: [f64; 3],
     buckling: Option<Buckling>,
 }
 
 impl Modal {
     /// The frequency result, or the buckling result when the file says it is one.
     fn into_result(self) -> StepResult {
-        let Modal { step, nodes, reference_points, modes, total_mass, stats, warnings, buckling } = self;
+        let Modal { step, nodes, reference_points, modes, total_mass, stats, warnings, total_mass_axis, center_of_mass, total_inertia, buckling } =
+            self;
         match buckling {
-            None => StepResult::Frequency(FrequencyResult { step, nodes, reference_points, modes, total_mass, stats, warnings }),
+            None => StepResult::Frequency(FrequencyResult {
+                step,
+                nodes,
+                reference_points,
+                modes,
+                total_mass,
+                stats,
+                warnings,
+                total_mass_axis,
+                center_of_mass,
+                total_inertia,
+            }),
             Some(found) => StepResult::Buckling(BucklingResult { step, nodes, reference_points, modes, stats, warnings, found }),
         }
     }
@@ -192,6 +202,9 @@ struct ModalRef<'a> {
     total_mass: f64,
     stats: &'a Stats,
     warnings: &'a [String],
+    total_mass_axis: [f64; 3],
+    center_of_mass: [f64; 3],
+    total_inertia: [f64; 3],
     buckling: Option<&'a Buckling>,
 }
 
@@ -205,6 +218,9 @@ impl<'a> ModalRef<'a> {
             total_mass: r.total_mass,
             stats: &r.stats,
             warnings: &r.warnings,
+            total_mass_axis: r.total_mass_axis,
+            center_of_mass: r.center_of_mass,
+            total_inertia: r.total_inertia,
             buckling: None,
         }
     }
@@ -218,6 +234,9 @@ impl<'a> ModalRef<'a> {
             total_mass: 0.0,
             stats: &r.stats,
             warnings: &r.warnings,
+            total_mass_axis: [0.0; 3],
+            center_of_mass: [0.0; 3],
+            total_inertia: [0.0; 3],
             buckling: Some(&r.found),
         }
     }
@@ -343,7 +362,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
     }
     let mut r = Reader { bytes };
     let magic: [u8; 8] = r.array("the magic")?;
-    if &magic != MAGIC && &magic != PREVIOUS {
+    if &magic != MAGIC {
         if magic.starts_with(b"MCRSLT") {
             return Ok(Decoded::OtherVersion(magic.iter().map(|b| if b.is_ascii_graphic() { *b as char } else { '?' }).collect()));
         }

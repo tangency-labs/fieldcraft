@@ -1950,30 +1950,6 @@ mod tests {
         }
     }
 
-    /// The previous results encoding (MCRSLT11, before pyramid13) is read as it was: its
-    /// files open with their results and no note.
-    #[test]
-    fn results_of_the_previous_encoding_still_open() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT11");
-        for (name, steps) in [
-            ("cantilever", &["Bend", "Modes"][..]),
-            ("couette", &["Shear"]),
-            ("impact", &["Impact"]),
-            ("blocks", &["Squeeze"]),
-            ("harmonic", &["Modes", "Shake"]),
-        ] {
-            let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
-            let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(file.results_note.is_none(), "{name}: {:?}", file.results_note);
-            let read: Vec<&str> = file.results.iter().map(|r| r.result.step()).collect();
-            assert_eq!(read, steps, "{name}");
-            let mut s = Session::default();
-            let r = s.execute("file.open", &json!({"path": d.join(format!("{name}.fieldcraft"))})).unwrap();
-            assert!(!r["warnings"].to_string().contains("MCRSLT"), "{name}: {r}");
-            assert_eq!(s.result_steps().count(), steps.len(), "{name}");
-        }
-    }
-
     /// A fluid frame's density is checked where a file is read: one value per cell, and positive
     /// in every fluid cell (a solid cell's density is not read).
     #[test]
@@ -2015,7 +1991,10 @@ mod tests {
     #[test]
     fn older_result_encodings_open_without_their_results() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results");
-        for encoding in ["MCRSLT01", "MCRSLT02", "MCRSLT03", "MCRSLT04", "MCRSLT05", "MCRSLT06", "MCRSLT07", "MCRSLT08", "MCRSLT09", "MCRSLT10"] {
+        for encoding in [
+            "MCRSLT01", "MCRSLT02", "MCRSLT03", "MCRSLT04", "MCRSLT05", "MCRSLT06", "MCRSLT07", "MCRSLT08", "MCRSLT09", "MCRSLT10", "MCRSLT11",
+            "MCRSLT12",
+        ] {
             for (name, step) in [("cantilever", "Bend"), ("couette", "Shear"), ("impact", "Impact")] {
                 let bytes = std::fs::read(fixtures.join(encoding).join(format!("{name}.fieldcraft"))).unwrap();
                 let file = fieldcraft_io::read(&bytes).unwrap();

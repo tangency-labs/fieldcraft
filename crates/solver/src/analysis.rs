@@ -4,6 +4,7 @@ use fieldcraft_fem::ElementType;
 use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::pipe::PipeStress;
+use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::shell::ShellStress;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, PointStress, von_mises};
@@ -129,6 +130,12 @@ pub struct StaticResult {
 }
 
 /// One natural mode.
+///
+/// Participation factors and effective modal masses follow A. K. Chopra, *Dynamics of
+/// Structures*, 5th ed., Pearson, 2017, §13.2, and K.-J. Bathe, *Finite Element Procedures*,
+/// 2nd ed., 2014, §9.3 / §10.2: for each mass-normalized mode shape `φ` (`φᵀ M φ = 1`) and
+/// rigid-body influence vector `r_d` (unit translation along X, Y, Z or unit rotation about X, Y,
+/// Z through the model's centre of mass), `Γ_d = φᵀ M r_d` and `M_eff,d = Γ_d²`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Mode {
     /// λ = ω², in (rad per time unit)².
@@ -146,6 +153,38 @@ pub struct Mode {
     /// The shape at the coupled reference points ([`FrequencyResult::reference_points`] order):
     /// translations, then rotations.
     pub point_shape: Vec<[f64; 6]>,
+    /// Rotational participation factors Γ_rx, Γ_ry, Γ_rz = φᵀ M r_rot about
+    /// [`FrequencyResult::center_of_mass`].
+    pub rotation_participation: [f64; 3],
+    /// Rotational effective mass (rotary inertia) Γ_rot² about
+    /// [`FrequencyResult::center_of_mass`] along RX, RY, RZ.
+    pub rotation_effective_mass: [f64; 3],
+}
+
+impl Mode {
+    /// All six participation factors `[Γ_x, Γ_y, Γ_z, Γ_rx, Γ_ry, Γ_rz]`.
+    pub fn participation_6dof(&self) -> [f64; 6] {
+        [
+            self.participation[0],
+            self.participation[1],
+            self.participation[2],
+            self.rotation_participation[0],
+            self.rotation_participation[1],
+            self.rotation_participation[2],
+        ]
+    }
+
+    /// All six effective modal masses `[M_x, M_y, M_z, I_rx, I_ry, I_rz]`.
+    pub fn effective_mass_6dof(&self) -> [f64; 6] {
+        [
+            self.effective_mass[0],
+            self.effective_mass[1],
+            self.effective_mass[2],
+            self.rotation_effective_mass[0],
+            self.rotation_effective_mass[1],
+            self.rotation_effective_mass[2],
+        ]
+    }
 }
 
 /// The result of a frequency step.
@@ -160,6 +199,65 @@ pub struct FrequencyResult {
     pub total_mass: f64,
     pub stats: Stats,
     pub warnings: Vec<String>,
+    /// Total translational mass along each axis (`r_dᵀ M r_d`, for X, Y, Z).
+    pub total_mass_axis: [f64; 3],
+    /// Centre of mass computed from the assembled mass matrix.
+    pub center_of_mass: [f64; 3],
+    /// Total rotational moments of inertia `[I_xx, I_yy, I_zz]` about [`Self::center_of_mass`].
+    pub total_inertia: [f64; 3],
+}
+
+impl FrequencyResult {
+    /// Total translational mass and rotational inertia `[M_x, M_y, M_z, I_xx, I_yy, I_zz]`.
+    pub fn total_mass_6dof(&self) -> [f64; 6] {
+        [
+            self.total_mass_axis[0],
+            self.total_mass_axis[1],
+            self.total_mass_axis[2],
+            self.total_inertia[0],
+            self.total_inertia[1],
+            self.total_inertia[2],
+        ]
+    }
+
+    /// Effective modal mass percentage (`0..=100`) of one mode along `[X, Y, Z, RX, RY, RZ]`.
+    pub fn mode_mass_fraction(&self, mode: &Mode) -> [f64; 6] {
+        let totals = self.total_mass_6dof();
+        let eff = mode.effective_mass_6dof();
+        let mut out = [0.0; 6];
+        for i in 0..6 {
+            if totals[i] > 0.0 && totals[i].is_finite() && eff[i].is_finite() {
+                out[i] = 100.0 * eff[i] / totals[i];
+            }
+        }
+        out
+    }
+
+    /// Cumulative effective modal mass percentage (`0..=100`) after each mode along
+    /// `[X, Y, Z, RX, RY, RZ]`.
+    pub fn cumulative_mass_fraction(&self) -> Vec<[f64; 6]> {
+        let totals = self.total_mass_6dof();
+        let mut running = [0.0; 6];
+        let mut out = Vec::with_capacity(self.modes.len());
+        for mode in &self.modes {
+            let eff = mode.effective_mass_6dof();
+            let mut pct = [0.0; 6];
+            for i in 0..6 {
+                running[i] += eff[i];
+                if totals[i] > 0.0 && totals[i].is_finite() && running[i].is_finite() {
+                    pct[i] = 100.0 * running[i] / totals[i];
+                }
+            }
+            out.push(pct);
+        }
+        out
+    }
+
+    /// Total cumulative effective modal mass percentage across all extracted modes along
+    /// `[X, Y, Z, RX, RY, RZ]`.
+    pub fn total_cumulative_mass_fraction(&self) -> [f64; 6] {
+        self.cumulative_mass_fraction().last().copied().unwrap_or([0.0; 6])
+    }
 }
 
 /// Mass matrix choice for a frequency analysis.
@@ -703,21 +801,117 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
     fieldcraft_model::progress::check()?;
     let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
-    // Every element's mass entries between translations sum to its mass, once per direction
-    // (the mean over the directions for a point mass given per direction; rotary inertia, and
-    // the translation–rotation coupling of shells and beams, are left out), added in storage
-    // order.
-    let translation: Vec<bool> = (0..m.n).map(|d| mesh.kind(d).and_then(DofKind::direction).is_some_and(|c| c < 3)).collect();
-    let mut translational = 0.0;
-    for d in (0..m.n).filter(|d| translation.get(*d).copied().unwrap_or(false)) {
-        let (cols, vals) = m.row(d);
-        for (c, v) in cols.iter().zip(vals) {
-            if translation.get(*c).copied().unwrap_or(false) {
-                translational += v;
+    // Rigid-body influence vectors r_0..r_5 (unit translations along X, Y, Z, then unit rotations
+    // about X, Y, Z through the centre of mass) on the full DOF space. r_dᵀ M r_d is the mass along
+    // axis d, and the first moments give the exact centre of mass (consistent mass, lumped mass,
+    // beams, shells, point masses). Only motions that are rigid in the model's own space count: a
+    // plane model has X and Y translation and rotation about Z; an axisymmetric model (axis Y, the
+    // body of revolution) has axial translation and, with twist, rotation about its axis; a
+    // radial translation or a rotation about a radial axis is not axisymmetric.
+    let theory = mesh.theory;
+    let rigid_translation = match theory {
+        None => [true; 3],
+        Some(Theory::Axisymmetric) => [false, true, false],
+        Some(_) => [true, true, false],
+    };
+    let rigid_rotation = match theory {
+        None => [true; 3],
+        Some(Theory::Axisymmetric) => [false, mesh.twist, false],
+        Some(_) => [false, false, true],
+    };
+    let slot_xyz = |slot: usize| -> Result<[f64; 3]> {
+        mesh.xyz
+            .get(slot)
+            .copied()
+            .or_else(|| slot.checked_sub(mesh.labels.len()).and_then(|k| mesh.points.get(k)).map(|p| p.xyz))
+            .ok_or_else(|| Error::Internal(format!("degree of freedom slot {slot} has no position")))
+    };
+    let mut r_full: Vec<Vec<f64>> = vec![vec![0.0; m.n]; 6];
+    let mut mr_full: Vec<Vec<f64>> = vec![vec![0.0; m.n]; 6];
+    for dof in 0..m.n {
+        let Some((_, kind)) = mesh.layout.locate(dof) else { continue };
+        let axis = match kind {
+            DofKind::Ux => 0,
+            DofKind::Uy => 1,
+            DofKind::Uz => 2,
+            _ => continue,
+        };
+        if rigid_translation[axis] {
+            r_full[axis][dof] = 1.0;
+        }
+    }
+    let mut total_mass_axis = [0.0; 3];
+    for d in 0..3 {
+        m.mul(&r_full[d], &mut mr_full[d]);
+        total_mass_axis[d] = r_full[d].iter().zip(&mr_full[d]).map(|(a, b)| a * b).sum();
+    }
+    let active_axes = rigid_translation.iter().filter(|r| **r).count();
+    let total_mass = total_mass_axis.iter().sum::<f64>() / active_axes.max(1) as f64;
+    // Centre of mass from the translational mass products M r_d; a body of revolution has it on
+    // its axis.
+    let mut moment = [0.0; 3];
+    let mut weight_sum = 0.0;
+    for d in (0..3).filter(|d| total_mass_axis[*d] > 0.0) {
+        weight_sum += total_mass_axis[d];
+        for dof in 0..m.n {
+            let rv = r_full[d][dof];
+            if rv != 0.0
+                && let Some((slot, _)) = mesh.layout.locate(dof)
+            {
+                let p = slot_xyz(slot)?;
+                let w = rv * mr_full[d][dof];
+                for (acc, x) in moment.iter_mut().zip(p) {
+                    *acc += w * x;
+                }
             }
         }
     }
-    let total_mass = translational / mesh.translation_kinds().len() as f64;
+    let mut center_of_mass = if weight_sum > 0.0 { moment.map(|v| v / weight_sum) } else { [0.0; 3] };
+    if theory == Some(Theory::Axisymmetric) {
+        center_of_mass[0] = 0.0;
+        center_of_mass[2] = 0.0;
+    }
+    // Rotational influence vectors u = θ × (p − x_c), with the rotation θ itself on a rotation
+    // DOF (Chopra §13.2; Bathe §9.3).
+    for dof in 0..m.n {
+        let Some((slot, kind)) = mesh.layout.locate(dof) else { continue };
+        let p = slot_xyz(slot)?;
+        let [dx, dy, dz] = [p[0] - center_of_mass[0], p[1] - center_of_mass[1], p[2] - center_of_mass[2]];
+        if rigid_rotation[0] {
+            // RX: θ = (1, 0, 0) => u = (0, -dz, dy)
+            r_full[3][dof] = match kind {
+                DofKind::Uy => -dz,
+                DofKind::Uz => dy,
+                DofKind::Rx => 1.0,
+                _ => 0.0,
+            };
+        }
+        if rigid_rotation[1] {
+            // RY: θ = (0, 1, 0) => u = (dz, 0, -dx)
+            r_full[4][dof] = match kind {
+                DofKind::Ux => dz,
+                DofKind::Uz => -dx,
+                DofKind::Ry => 1.0,
+                _ => 0.0,
+            };
+        }
+        if rigid_rotation[2] {
+            // RZ: θ = (0, 0, 1) => u = (-dy, dx, 0)
+            r_full[5][dof] = match kind {
+                DofKind::Ux => -dy,
+                DofKind::Uy => dx,
+                DofKind::Rz => 1.0,
+                _ => 0.0,
+            };
+        }
+    }
+    let mut total_inertia = [0.0; 3];
+    for a in 0..3 {
+        let d = a + 3;
+        m.mul(&r_full[d], &mut mr_full[d]);
+        total_inertia[a] = r_full[d].iter().zip(&mr_full[d]).map(|(u, v)| u * v).sum();
+    }
+    drop(r_full);
     let neq = red.neq();
     if neq == 0 {
         return Err(Error::Invalid("every degree of freedom is held; there is nothing to vibrate".into()));
@@ -752,21 +946,16 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     let max_basis = lanczos_basis(limits, neq);
     let op = ShiftInvert { m: &mff, factor: &chol };
     let pairs = lanczos(&op, shift, wanted, BLOCK, max_basis, TOLERANCE)?;
-    // Participation: Γ_d = φᵀ M r_d with r_d the unit translation along d on the free equations
-    // (mesh and reference point translations).
-    let directions: Vec<Option<usize>> = red.eq_dof.iter().map(|dof| mesh.kind(*dof).and_then(DofKind::direction)).collect();
-    let mr: Vec<Vec<f64>> = (0..3)
-        .map(|d| {
-            let r: Vec<f64> = directions.iter().map(|dir| if *dir == Some(d) { 1.0 } else { 0.0 }).collect();
-            let mut y = vec![0.0; neq];
-            mff.mul(&r, &mut y);
-            y
-        })
-        .collect();
+    // Participation: Γ_d = φᵀ M r_d on the full DOF space (φ = T_f φ_f, zero on held DOFs,
+    // coupled/tied motion on slave DOFs). This gives exact continuum inner products for both
+    // consistent and lumped mass matrices and satisfies Σ Γ_d² ≤ r_dᵀ M r_d.
     let mut out = Vec::with_capacity(pairs.values.len());
     for (lambda, phi) in pairs.values.iter().zip(&pairs.vectors) {
-        let participation = [0, 1, 2].map(|d| mr.get(d).map_or(0.0, |y| y.iter().zip(phi).map(|(a, b)| a * b).sum()));
-        let (shape, rotation, point_shape) = split(&red.expand(phi, false), &mesh);
+        let full = red.expand(phi, false);
+        let gamma = |d: usize| mr_full.get(d).map_or(0.0, |y| y.iter().zip(&full).map(|(a, b)| a * b).sum());
+        let participation = [gamma(0), gamma(1), gamma(2)];
+        let rotation_participation = [gamma(3), gamma(4), gamma(5)];
+        let (shape, rotation, point_shape) = split(&full, &mesh);
         out.push(Mode {
             eigenvalue: *lambda,
             frequency: lambda.max(0.0).sqrt() / two_pi,
@@ -775,6 +964,8 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
             participation,
             effective_mass: participation.map(|g| g * g),
             point_shape,
+            rotation_participation,
+            rotation_effective_mass: rotation_participation.map(|g| g * g),
         });
     }
     if out.len() < wanted.count && max_hz.is_none() {
@@ -788,6 +979,9 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
         total_mass,
         stats: Stats { dofs: mesh.dofs(), equations: neq, factor_entries: chol.entries(), lanczos_vectors: pairs.basis },
         warnings,
+        total_mass_axis,
+        center_of_mass,
+        total_inertia,
     })
 }
 

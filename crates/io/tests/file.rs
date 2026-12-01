@@ -375,7 +375,7 @@ fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
 #[test]
 fn prior_results_version_is_detected_without_decoding_it() {
     use fieldcraft_io::results::{self, Decoded};
-    assert_eq!(results::MAGIC, b"MCRSLT12");
+    assert_eq!(results::MAGIC, b"MCRSLT13");
     assert!(matches!(results::decode(b"MCRSLT09").unwrap(), Decoded::OtherVersion(version) if version == "MCRSLT09"));
 }
 
@@ -600,10 +600,15 @@ fn results_round_trip_and_hostile_results_are_refused() {
             participation: [0.0; 3],
             effective_mass: [0.0; 3],
             point_shape: Vec::new(),
+            rotation_participation: [0.0; 3],
+            rotation_effective_mass: [0.0; 3],
         }],
         total_mass: 1.0,
         stats: Default::default(),
         warnings: Vec::new(),
+        total_mass_axis: [1.0; 3],
+        center_of_mass: [0.0; 3],
+        total_inertia: [0.0; 3],
     };
     let frequency_step = fieldcraft_solver::StepResult::Frequency(frequency_result);
     assert_encode_refused("Frequency", SolvedRef::Implicit(&frequency_step), "a mode's shape has 0 values for 1");
@@ -641,6 +646,8 @@ fn buckling_mode(lambda: f64) -> fieldcraft_solver::Mode {
         participation: [0.0; 3],
         effective_mass: [0.0; 3],
         point_shape: vec![[0.0; 6]],
+        rotation_participation: [0.0; 3],
+        rotation_effective_mass: [0.0; 3],
     }
 }
 
@@ -657,8 +664,8 @@ fn buckling_result() -> fieldcraft_solver::BucklingResult {
     }
 }
 
-/// Kind 1 as the results encoding wrote it before buckling results had a type of their own: a
-/// frequency result whose last field says what a buckling step found.
+/// Kind 1 as the results encoding writes it: a frequency result with its 6-DOF
+/// inertia fields and an optional `buckling` field (`Some` for a buckling step).
 #[derive(serde::Serialize)]
 struct LegacyFrequency {
     step: String,
@@ -668,10 +675,13 @@ struct LegacyFrequency {
     total_mass: f64,
     stats: fieldcraft_solver::Stats,
     warnings: Vec<String>,
+    total_mass_axis: [f64; 3],
+    center_of_mass: [f64; 3],
+    total_inertia: [f64; 3],
     buckling: Option<fieldcraft_solver::Buckling>,
 }
 
-/// The legacy kind 1 payload of `r`'s fields, with the given last field and total mass.
+/// The kind 1 payload of `r`'s fields, with the given last field and total mass.
 fn legacy_payload(r: &fieldcraft_solver::BucklingResult, buckling: Option<fieldcraft_solver::Buckling>, total_mass: f64) -> Vec<u8> {
     let legacy = LegacyFrequency {
         step: r.step.clone(),
@@ -681,6 +691,9 @@ fn legacy_payload(r: &fieldcraft_solver::BucklingResult, buckling: Option<fieldc
         total_mass,
         stats: r.stats.clone(),
         warnings: r.warnings.clone(),
+        total_mass_axis: [0.0; 3],
+        center_of_mass: [0.0; 3],
+        total_inertia: [0.0; 3],
         buckling,
     };
     fieldcraft_io::codec::encode(&legacy).unwrap()
@@ -740,6 +753,9 @@ fn buckling_results_round_trip_and_old_files_open_as_buckling_results() {
         total_mass: 7.5,
         stats: want.stats.clone(),
         warnings: want.warnings.clone(),
+        total_mass_axis: [0.0; 3],
+        center_of_mass: [0.0; 3],
+        total_inertia: [0.0; 3],
     };
     let old = results_part("Buckle", 1, &legacy_payload(&want, None, 7.5));
     let Decoded::Results(opened) = results::decode(&old).unwrap() else { panic!("results") };
@@ -989,12 +1005,11 @@ fn harmonic_result() -> fieldcraft_solver::HarmonicResult {
     }
 }
 
-/// #881: a harmonic step's result is kind 6 of results encoding 09, kept bit for bit; a part of
-/// encoding 08 (kinds 0 to 5, the same bytes) still opens with its results; a newer encoding opens
-/// without them and says it is newer; an unknown kind is refused, naming a newer encoding; what
+/// #881: a harmonic step's result is kind 6, kept bit for bit; an older encoding opens without its
+/// results and says so; a newer encoding opens without them and says it is newer; an unknown kind is refused, naming a newer encoding; what
 /// reading relies on is checked when writing.
 #[test]
-fn harmonic_results_round_trip_and_encoding_08_still_opens() {
+fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
     use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
     use fieldcraft_solver::StepResult;
     let want = harmonic_result();
@@ -1013,24 +1028,14 @@ fn harmonic_results_round_trip_and_encoding_08_still_opens() {
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
     assert_eq!(with_results(&back, &again), bytes);
     let part = parts(&bytes)[4].1.clone();
-    assert_eq!(&part[..8], b"MCRSLT12");
-    assert_eq!(results::MAGIC, b"MCRSLT12");
+    assert_eq!(&part[..8], b"MCRSLT13");
+    assert_eq!(results::MAGIC, b"MCRSLT13");
     let kind_at = 12 + 8 + "Shake".len() + 32;
     assert_eq!(part[kind_at], 6, "a harmonic result is kind 6");
 
-    // Encoding 11 wrote kinds 0 to 7 in the bytes this one writes them: it opens with its results.
-    let heat = StepResult::Heat(heat_result());
-    let mut previous = results::encode(&[("Heat", StoredRef { definition: [7; 32], result: SolvedRef::Implicit(&heat) })]).unwrap();
-    previous[..8].copy_from_slice(results::PREVIOUS);
-    let Decoded::Results(opened) = results::decode(&previous).unwrap() else { panic!("encoding 11 is read") };
-    let re = results::encode(&[("Heat", StoredRef { definition: [7; 32], result: opened[0].result.as_ref() })]).unwrap();
-    assert_eq!(&re[8..], &previous[8..]);
-    let file = read(&with_part(&bytes, "results.bin", previous)).unwrap();
-    assert!(file.results_note.is_none() && file.results.len() == 1, "{:?}", file.results_note);
-
     // A newer encoding opens without its results and says it is newer; an older one only that it
     // is another.
-    for (magic, newer) in [(b"MCRSLT13", true), (b"MCRSLT07", false)] {
+    for (magic, newer) in [(b"MCRSLT14", true), (b"MCRSLT12", false)] {
         let mut other = part.clone();
         other[..8].copy_from_slice(magic);
         assert_eq!(results::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));
@@ -1072,4 +1077,39 @@ fn harmonic_results_round_trip_and_encoding_08_still_opens() {
     let mut unsorted = want;
     unsorted.nodes = vec![4, 1];
     assert_encode_refused("Shake", SolvedRef::Implicit(&StepResult::Harmonic(unsorted)), "do not ascend");
+}
+
+/// 6-DOF modal participation factors, rotational effective mass, centre of mass, and inertia
+/// survive `results.bin` encode/decode bit for bit.
+#[test]
+fn frequency_6dof_participation_round_trips() {
+    use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
+    use fieldcraft_solver::{FrequencyResult, Mode, Stats, StepResult};
+    let freq = FrequencyResult {
+        step: "Modes".into(),
+        nodes: vec![1, 2],
+        reference_points: Vec::new(),
+        modes: vec![Mode {
+            eigenvalue: 400.0,
+            frequency: 20.0 / (2.0 * std::f64::consts::PI),
+            shape: vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
+            rotation: vec![[0.0; 3]; 2],
+            participation: [1.5, 0.25, -0.5],
+            effective_mass: [2.25, 0.0625, 0.25],
+            point_shape: Vec::new(),
+            rotation_participation: [0.1, -0.3, 0.7],
+            rotation_effective_mass: [0.01, 0.09, 0.49],
+        }],
+        total_mass: 3.0,
+        stats: Stats { dofs: 6, equations: 3, factor_entries: 6, lanczos_vectors: 3 },
+        warnings: Vec::new(),
+        total_mass_axis: [3.0, 3.0, 3.0],
+        center_of_mass: [0.5, 0.0, 0.0],
+        total_inertia: [0.25, 1.0, 1.25],
+    };
+    let step_res = StepResult::Frequency(freq.clone());
+    let encoded = results::encode(&[("Modes", StoredRef { definition: [7u8; 32], result: SolvedRef::Implicit(&step_res) })]).unwrap();
+    let Decoded::Results(items) = results::decode(&encoded).unwrap() else { panic!("expected Results") };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].result, Solved::Implicit(StepResult::Frequency(freq)));
 }
