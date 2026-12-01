@@ -408,9 +408,13 @@ keeps no unit, only a consistent set.
    again, taking the integrals of the cut cells it leaves from the round before. A round that
    would be too large or could not be solved is left out and the solution before it stands
    (`Stats::left_out`); the rounds also end when no cell is left to divide, and when one has
-   changed the strain energy U by so little that √|ΔU / U|, the change in the energy norm
-   relative to the solution, is no more than `Options::settle`. `Stats::rounds` says how many
-   were solved and `Stats::settled` is ΔU / U of the last one.
+   changed the strain energy U by so little that √|ΔU / U| is no more than `Options::settle`.
+   That is an indicator of how far the round moved the solution, from the energies alone: it
+   would be the change in the energy norm relative to the solution if both rounds were
+   Galerkin solutions of one form in nested spaces, and here the form changes with the cells
+   (a divided cut cell is integrated anew, and the parameter of a weak support is each
+   cell's own). `Stats::rounds` says how many were solved and `Stats::settled` is ΔU / U of
+   the last one.
 
 The stress at a point is the derivative of the polynomial of the cell that holds it (a point
 on the plane between two cells is read in the first of them whose material reaches it, and in

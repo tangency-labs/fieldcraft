@@ -308,11 +308,15 @@ pub struct Options {
     /// together: `refine` for what the surface shows, the rounds for what only the solution
     /// does.
     pub adapt: usize,
-    /// The rounds of [`Options::adapt`] end once one has moved the solution by no more than
-    /// this, in the energy norm and relative to the solution: √|ΔU / U| with the strain
-    /// energies of the two solutions ([`Solution::change_from`]). At 0 only a round that leaves
-    /// the strain energy as it was ends them for this; the rounds then run until all asked for
-    /// are done, no cell is left to divide or one is left out ([`Options::adapt`]).
+    /// The rounds of [`Options::adapt`] end once √|ΔU / U| of one is no more than this, with
+    /// the strain energies of the two solutions: an indicator of how far the round moved the
+    /// solution, relative to it. It is the change in the energy norm only for Galerkin
+    /// solutions of one form in nested spaces ([`Solution::change_from`]); between rounds the
+    /// form changes with the cells (a divided cut cell is integrated anew, and the parameter
+    /// of a weak support is each cell's own), so it is not that change exactly. At 0 only a
+    /// round that leaves the strain energy as it was ends them for this; the rounds then run
+    /// until all asked for are done, no cell is left to divide or one is left out
+    /// ([`Options::adapt`]).
     /// What a round moves the solution by is not what is left of the error: a round that
     /// divides few cells moves it little, and the next may move it more (`tests/lame.rs`).
     pub settle: f64,
@@ -854,11 +858,12 @@ impl Solution {
     /// difference of their strain energies, so the square root of [`Change::strain_energy`] is
     /// the distance between the two solutions in the energy norm, relative to the solution.
     /// Here that holds approximately (the supports are imposed weakly and the cells' volume
-    /// outside the part has a small stiffness). The numbers tell how much the last refinement
-    /// still moved the result. They are an indicator, not a bound: a small change is necessary
-    /// for a converged result and does not prove one, and a stress at a sharp re-entrant edge
-    /// never settles. A ratio whose denominator is zero is zero when nothing changed and
-    /// infinite otherwise.
+    /// outside the part has a small stiffness; between solutions on other cells the cut cells
+    /// are integrated anew, and the parameters of the weak supports differ). The numbers tell
+    /// how much the last refinement still moved the result. They are an indicator, not a
+    /// bound: a small change is necessary for a converged result and does not prove one, and a
+    /// stress at a sharp re-entrant edge never settles. A ratio whose denominator is zero is
+    /// zero when nothing changed and infinite otherwise.
     pub fn change_from(&self, coarser: &Solution, points: &[[f64; 3]]) -> Change {
         let ratio = |change: f64, of: f64| {
             if of != 0.0 {

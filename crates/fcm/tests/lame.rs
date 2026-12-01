@@ -450,9 +450,9 @@ fn rounds_that_follow_the_solution_lower_the_error() {
     assert!(settled[0] == 0.0 && settled[1..].iter().all(|change| change.abs() < 1e-2 && *change != 0.0), "{settled:?}");
 }
 
-/// The rounds end once one has moved the solution by no more than [`Options::settle`], in the
-/// energy norm, and a round whose system would be too large is left out: the result is then
-/// the solution of the rounds before it, bit for bit.
+/// The rounds end once one has moved the solution by no more than [`Options::settle`], as
+/// √|ΔU / U| of the strain energy tells it, and a round whose system would be too large is
+/// left out: the result is then the solution of the rounds before it, bit for bit.
 #[test]
 fn the_rounds_end_once_the_solution_has_settled() {
     let grid = |adapt: usize, settle: f64| Options { degree: 2, depth: 1, adapt, settle, ..Options::new(0.1) };
@@ -462,7 +462,7 @@ fn the_rounds_end_once_the_solution_has_settled() {
     // What each of three rounds moves the solution by.
     let all: Vec<Solution> = (0..=3).map(|adapt| tube(&grid(adapt, 0.0))).collect();
     let moved: Vec<f64> = all.iter().map(|solution| solution.stats.settled.abs().sqrt()).collect();
-    println!("the rounds move the solution by {:?} in the energy norm", &moved[1..]);
+    println!("the rounds move the solution by {:?} (√|ΔU / U|)", &moved[1..]);
     assert!(moved[0] == 0.0 && moved[1..].iter().all(|m| *m > 0.0 && *m < 0.1), "{moved:?}");
     // Asked to settle within what a round moved it by, the rounds end with that round.
     for last in 1..=3 {
