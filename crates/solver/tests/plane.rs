@@ -84,7 +84,7 @@ impl Grid {
         self.model
             .add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young, poisson: nu }), density, ..Material::default() })
             .unwrap();
-        self.model.add_section("plane", Section { set: "all".into(), material: "Mat".into(), kind, formulation }).unwrap();
+        self.model.add_section("plane", Section { set: "all".into(), material: "Mat".into(), kind, formulation, reference_point: None }).unwrap();
         self.model.add_step(Step::new("Step", procedure), None).unwrap();
     }
 

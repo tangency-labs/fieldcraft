@@ -345,11 +345,12 @@ impl TryFrom<ModelData> for Model {
         for (n, v) in d.materials {
             m.add_material(&n, v)?;
         }
-        for (n, v) in d.sections {
-            m.add_section(&n, v)?;
-        }
+        // Before the sections: a generalized plane strain section names its reference point.
         for (n, v) in d.reference_points {
             m.add_reference_point(&n, v)?;
+        }
+        for (n, v) in d.sections {
+            m.add_section(&n, v)?;
         }
         for (n, v) in d.couplings {
             m.add_coupling(&n, v)?;

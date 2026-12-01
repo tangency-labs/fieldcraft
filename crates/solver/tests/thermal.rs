@@ -265,8 +265,18 @@ fn bimetal_strip_bends_as_timoshenko_says() {
             )
             .unwrap();
     }
-    g.model.add_section("low", Section { set: "bottom".into(), material: "Low".into(), kind: SectionKind::Solid {}, formulation: full() }).unwrap();
-    g.model.add_section("high", Section { set: "top".into(), material: "High".into(), kind: SectionKind::Solid {}, formulation: full() }).unwrap();
+    g.model
+        .add_section(
+            "low",
+            Section { set: "bottom".into(), material: "Low".into(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None },
+        )
+        .unwrap();
+    g.model
+        .add_section(
+            "high",
+            Section { set: "top".into(), material: "High".into(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None },
+        )
+        .unwrap();
     g.model.add_step(Step::new("Step", Procedure::Static {}), None).unwrap();
     g.fixed("root", |p| near(p[0], 0.0));
     g.node_set("everything", |_| true);
@@ -404,7 +414,11 @@ fn heated_rod(kind: ElementKind, len: f64, alpha: [f64; 3], dt: f64, held: bool)
     m.add_set("c", Set { nodes: vec![3], ..Set::default() }).unwrap();
     let thermal = Thermal { expansion: Some(Directional::Orthotropic(alpha)), reference_temperature: 0.0, ..Thermal::default() };
     m.add_material("Mat", Material { elastic: Some(iso(2e5, 0.3)), thermal: Some(thermal), ..Material::default() }).unwrap();
-    m.add_section("rod", Section { set: "rod".into(), material: "Mat".into(), kind: SectionKind::Rod { area: 4.0 }, formulation: full() }).unwrap();
+    m.add_section(
+        "rod",
+        Section { set: "rod".into(), material: "Mat".into(), kind: SectionKind::Rod { area: 4.0 }, formulation: full(), reference_point: None },
+    )
+    .unwrap();
     let mut step = Step::new("Step", Procedure::Static {});
     let lateral = [None, Some(0.0), Some(0.0)];
     for (name, v) in [("a", [Some(0.0); 3]), ("b", if held { [Some(0.0); 3] } else { lateral }), ("c", lateral)] {

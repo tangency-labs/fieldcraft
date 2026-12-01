@@ -34,7 +34,13 @@ fn model(rod3: bool) -> Model {
     .unwrap();
     m.add_section(
         "bars",
-        Section { set: "bars".into(), material: "Steel".into(), kind: SectionKind::Rod { area: 20.0 }, formulation: Formulation::default() },
+        Section {
+            set: "bars".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Rod { area: 20.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
     )
     .unwrap();
     m.add_reference_point("Hub", ReferencePoint { xyz: [2500.0, 0.0, 0.0], label: 0 }).unwrap();
@@ -107,7 +113,8 @@ fn abaqus_three_node_trusses_round_trip_in_abaqus_order() {
     m.add_set("bar", Set { elements: vec![1], ..Set::default() }).unwrap();
     m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
     let kind = SectionKind::Rod { area: 20.0 };
-    m.add_section("bar", Section { set: "bar".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_section("bar", Section { set: "bar".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+        .unwrap();
     m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
     let deck = abaqus::write(&m).unwrap();
     assert!(deck.contains("*ELEMENT, TYPE=T3D3\n1, 1, 3, 2\n"), "{deck}");

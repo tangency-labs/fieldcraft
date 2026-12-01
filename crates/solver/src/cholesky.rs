@@ -2099,7 +2099,13 @@ mod tests {
         model
             .add_section(
                 "solid",
-                Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() },
+                Section {
+                    set: "all".into(),
+                    material: "Mat".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
             )
             .unwrap();
         let mut step = Step::new("Load", Procedure::Static {});

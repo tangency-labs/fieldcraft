@@ -161,7 +161,7 @@ fn directional(d: &mut Option<Directional>, q: Q, f: &mut dyn FnMut(Q, &mut f64)
 
 impl Quantities for Section {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
-        let Section { set: _, material: _, kind, formulation: _ } = self;
+        let Section { set: _, material: _, kind, formulation: _, reference_point: _ } = self;
         match kind {
             SectionKind::Solid {} | SectionKind::Axisymmetric { .. } => {}
             SectionKind::Shell { thickness, offset: _, points: _ } => f(Q::Length, thickness),
@@ -195,7 +195,9 @@ impl Quantities for Section {
                 }
             },
             SectionKind::Rod { area } => f(Q::Area, area),
-            SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } => f(Q::Length, thickness),
+            SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } | SectionKind::GeneralizedPlaneStrain { thickness } => {
+                f(Q::Length, thickness)
+            }
             SectionKind::AxisymmetricShell { thickness } => f(Q::Length, thickness),
         }
     }
@@ -835,7 +837,11 @@ mod tests {
             crate::Material { elastic: Some(crate::Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..crate::Material::default() },
         )
         .unwrap();
-        m.add_section("b", Section { set: "all".into(), material: "Steel".into(), kind, formulation: crate::Formulation::default() }).unwrap();
+        m.add_section(
+            "b",
+            Section { set: "all".into(), material: "Steel".into(), kind, formulation: crate::Formulation::default(), reference_point: None },
+        )
+        .unwrap();
         let mm = crate::units::DisplaySystem::new(crate::units::Preset::MmTonneS);
         let shown = m.converted(&|q, v| mm.express(q, v).ok()).unwrap();
         let SectionKind::Beam { profile, .. } = shown.section("b").unwrap().kind else { panic!("a beam section") };

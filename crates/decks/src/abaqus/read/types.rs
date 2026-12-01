@@ -86,8 +86,13 @@ impl Type {
                 beam_theory: if normalized == "B33" { BeamTheory::EulerBernoulli } else { BeamTheory::Timoshenko },
             },
         };
-        let section =
-            fieldcraft_model::Section { set: "Set".into(), material: "Material".into(), kind: out.section(1.0), formulation: out.formulation };
+        let section = fieldcraft_model::Section {
+            set: "Set".into(),
+            material: "Material".into(),
+            kind: out.section(1.0),
+            formulation: out.formulation,
+            reference_point: None,
+        };
         let written = super::super::element_type(kind, &section).map_err(|_| error(line, format!("unsupported element type `{name}`")))?;
         let written = if matches!(family, Family::PlanarRod | Family::PlanarBeam) { super::super::planar_line_type(written) } else { written };
         if written != normalized {

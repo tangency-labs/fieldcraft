@@ -39,7 +39,7 @@ fn plate(kind: SectionKind, element: ElementKind, formulation: Formulation) -> M
         Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), density: Some(7.85e-9), ..Material::default() },
     )
     .unwrap();
-    m.add_section("plate", Section { set: "all".into(), material: "Steel".into(), kind, formulation }).unwrap();
+    m.add_section("plate", Section { set: "all".into(), material: "Steel".into(), kind, formulation, reference_point: None }).unwrap();
     m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
     m.add_load("press", Load::Pressure { set: "right".into(), magnitude: 5.0 }).unwrap();
     let axis = if matches!(kind, SectionKind::Axisymmetric { .. }) { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
@@ -170,7 +170,8 @@ fn stiffened(formulation: Formulation) -> Model {
     m.set_element(11, ElementKind::Beam2, vec![2, 3]).unwrap();
     m.add_set("rib", Set { elements: vec![10, 11], ..Set::default() }).unwrap();
     let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 2.0, height: 4.0 }, orientation: [0.0, 0.0, 1.0] };
-    m.add_section("rib", Section { set: "rib".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_section("rib", Section { set: "rib".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+        .unwrap();
     m.remove_step("Load").unwrap();
     let mut s = Step::new("Load", Procedure::Static {});
     s.boundary_conditions.insert("hold".into());
@@ -469,6 +470,7 @@ fn axisymmetric_shells_are_sax1_with_element_pressures() {
             material: "Steel".into(),
             kind: SectionKind::AxisymmetricShell { thickness: 0.01 },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
@@ -490,4 +492,52 @@ fn axisymmetric_shells_are_sax1_with_element_pressures() {
         Err(Error::Unsupported { what, .. }) => assert!(what.contains("axisymmetric shell"), "{what}"),
         other => panic!("{other:?}"),
     }
+}
+
+/// The plate in generalized plane strain about reference point `RP` (node 900), pulled along Z
+/// on it.
+fn generalized(f: Formulation) -> Model {
+    let mut m = plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, f);
+    m.add_reference_point("RP", fieldcraft_model::ReferencePoint { xyz: [2.0, 0.5, 0.0], label: 900 }).unwrap();
+    let section = Section {
+        set: "all".into(),
+        material: "Steel".into(),
+        kind: SectionKind::GeneralizedPlaneStrain { thickness: 1.0 },
+        formulation: f,
+        reference_point: Some("RP".into()),
+    };
+    m.replace_section("plate", section).unwrap();
+    m.add_load("pull", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, 0.0, 7.0], distribution: Distribution::Total })
+        .unwrap();
+    m.set_load_active("Load", "pull", true).unwrap();
+    m
+}
+
+/// Abaqus writes generalized plane strain as CPEG elements whose section names the reference
+/// node (REF NODE) and gives the initial length between the bounding planes; the reference
+/// node's degree of freedom 3 takes the axial force. Nastran and LS-DYNA name what they cannot
+/// write.
+#[test]
+fn generalized_plane_strain_in_every_deck() {
+    let im = Formulation { incompatible_modes: true, ..Formulation::default() };
+    let red = Formulation { integration: Integration::Reduced, ..Formulation::default() };
+    for (f, want) in [(Formulation::default(), "CPEG4"), (im, "CPEG4I"), (red, "CPEG4R")] {
+        let deck = abaqus::write(&generalized(f)).unwrap();
+        assert!(deck.contains(&format!("*ELEMENT, TYPE={want}\n")), "{want}\n{deck}");
+        assert!(deck.contains("*SOLID SECTION, ELSET=all, MATERIAL=Steel, REF NODE=900\n1.0\n"), "{deck}");
+        assert!(deck.contains("\n900, "), "the reference node is written: {deck}");
+        assert!(deck.contains("900, 3, 7.0"), "{deck}");
+    }
+    // Abaqus's fibre length t₀ + Δu_z + Δφ_x (y − Y₀) − Δφ_y (x − X₀) (Theory Guide 2016,
+    // §3.2.7) has FieldCraft's signs, so a moment on the point is CLOAD on 4 and 5 as it is.
+    let mut m = generalized(Formulation::default());
+    m.add_load("bend", Load::Moment { target: Target::ReferencePoint("RP".into()), vector: [3.0, -2.0, 0.0], distribution: Distribution::Total })
+        .unwrap();
+    m.set_load_active("Load", "bend", true).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("900, 4, 3.0") && deck.contains("900, 5, -2.0"), "{deck}");
+    let why = unsupported(nastran::write(&generalized(Formulation::default())));
+    assert!(why.contains("generalized_plane_strain"), "{why}");
+    let why = unsupported(lsdyna::write(&generalized(red)).map(|d| d.text));
+    assert!(why.contains("generalized plane strain"), "{why}");
 }

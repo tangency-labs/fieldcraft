@@ -166,6 +166,7 @@ fn plate(n: usize, eighth: bool, procedure: Procedure) -> (Model, BTreeMap<u32, 
             material: "Mat".into(),
             kind: SectionKind::Shell { thickness: t, offset: 0.0, points: 5 },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();

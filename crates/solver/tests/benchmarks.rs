@@ -59,6 +59,7 @@ impl Cylinder {
                     material: "Mat".into(),
                     kind: SectionKind::Shell { thickness, offset: 0.0, points: 5 },
                     formulation: Formulation::default(),
+                    reference_point: None,
                 },
             )
             .unwrap();

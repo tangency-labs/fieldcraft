@@ -190,6 +190,11 @@ impl Model {
                         }
                     }
                 }
+                if !set {
+                    for s in self.sections.values_mut() {
+                        swap_opt(&mut s.reference_point, from, to);
+                    }
+                }
                 for m in self.masses.values_mut() {
                     swap_target(&mut m.target, kind, from, to);
                 }
@@ -316,8 +321,17 @@ mod tests {
             m.add_set(s, Set { nodes: vec![1], ..Set::default() }).unwrap();
         }
         m.add_material("m", Material { elastic: Some(crate::Elastic::Isotropic { young: 1.0, poisson: 0.3 }), ..Material::default() }).unwrap();
-        m.add_section("sec", Section { set: "s".into(), material: "m".into(), kind: crate::SectionKind::Solid {}, formulation: Default::default() })
-            .unwrap();
+        m.add_section(
+            "sec",
+            Section {
+                set: "s".into(),
+                material: "m".into(),
+                kind: crate::SectionKind::Solid {},
+                formulation: Default::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
         m.add_reference_point("rp", ReferencePoint { xyz: [0.0; 3], label: 0 }).unwrap();
         m.add_coupling("c", Coupling { reference_point: "rp".into(), set: "s".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() }).unwrap();
         m.add_tie("tie", Tie::new("s", "t")).unwrap();

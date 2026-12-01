@@ -153,8 +153,17 @@ fn bar(n: u32) -> Model {
     m.add_set("root", Set { faces: vec![ElementFace { element: 1, face: 6 }], ..Set::default() }).unwrap();
     m.add_set("end", Set { faces: vec![ElementFace { element: n, face: 4 }], ..Set::default() }).unwrap();
     m.add_material("Steel", steel()).unwrap();
-    m.add_section("bar", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "bar",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
     m
 }
@@ -194,7 +203,11 @@ fn plate() -> Model {
     )
     .unwrap();
     let shell = SectionKind::Shell { thickness: 2.0, offset: 0.0, points: 5 };
-    m.add_section("skin", Section { set: "all".into(), material: "Aluminium".into(), kind: shell, formulation: Formulation::default() }).unwrap();
+    m.add_section(
+        "skin",
+        Section { set: "all".into(), material: "Aluminium".into(), kind: shell, formulation: Formulation::default(), reference_point: None },
+    )
+    .unwrap();
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("edge".into()) }).unwrap();
     m.add_load("press", Load::Pressure { set: "top".into(), magnitude: 0.01 }).unwrap();
     m.add_load("weight", Load::Gravity { acceleration: [0.0, 0.0, -9810.0], set: None }).unwrap();
@@ -242,8 +255,17 @@ fn one_element(kind: ElementKind) -> Model {
     m.add_set("all", Set { elements: vec![7], ..Set::default() }).unwrap();
     m.add_set("base", Set { faces: vec![ElementFace { element: 7, face: 1 }], ..Set::default() }).unwrap();
     m.add_material("Steel", steel()).unwrap();
-    m.add_section("s", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "s",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
     m.add_load("push", Load::Pressure { set: "base".into(), magnitude: 1.0 }).unwrap();
     m.add_step(static_step("Load", &["hold"], &["push"]), None).unwrap();
@@ -276,7 +298,8 @@ fn general_frame(girder: BeamProfile) -> Model {
         m.set_element(e, ElementKind::Beam2, nodes.to_vec()).unwrap();
         m.add_set(name, Set { elements: vec![e], ..Set::default() }).unwrap();
         let kind = SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] };
-        m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+        m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+            .unwrap();
     }
     m.add_set("foot", Set { nodes: vec![1], ..Set::default() }).unwrap();
     m.add_set("end", Set { nodes: vec![3], ..Set::default() }).unwrap();
@@ -561,7 +584,13 @@ fn beams_rods_orthotropy_couplings_and_prescribed_motion() {
     m.add_material("Carbon", ortho.clone()).unwrap();
     m.replace_section(
         "bar",
-        Section { set: "all".into(), material: "Carbon".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() },
+        Section {
+            set: "all".into(),
+            material: "Carbon".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
     )
     .unwrap();
     // A beam and a rod hanging off the tip, and a shell lying in z = 0 with the same material.
@@ -581,12 +610,19 @@ fn beams_rods_orthotropy_couplings_and_prescribed_motion() {
             material: "Steel".into(),
             kind: SectionKind::Beam { profile: i, orientation: [0.0, 0.0, 1.0] },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
     m.add_section(
         "rod",
-        Section { set: "rod".into(), material: "Steel".into(), kind: SectionKind::Rod { area: 3.5 }, formulation: Formulation::default() },
+        Section {
+            set: "rod".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Rod { area: 3.5 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
     )
     .unwrap();
     m.add_section(
@@ -596,6 +632,7 @@ fn beams_rods_orthotropy_couplings_and_prescribed_motion() {
             material: "Carbon".into(),
             kind: SectionKind::Shell { thickness: 1.0, offset: 0.5, points: 3 },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
@@ -680,6 +717,7 @@ fn euler_bernoulli_beams_are_bars_without_shear_flexibility() {
             material: "Steel".into(),
             kind: SectionKind::Beam { profile, orientation: [0.0, 0.0, 1.0] },
             formulation: Formulation { beam_theory: BeamTheory::EulerBernoulli, ..Formulation::default() },
+            reference_point: None,
         },
     )
     .unwrap();
@@ -768,7 +806,8 @@ fn steps_are_chosen_and_mixed_solutions_are_refused() {
 
 #[test]
 fn what_nastran_cannot_express_is_named() {
-    let solid = |f: Formulation| Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: f };
+    let solid =
+        |f: Formulation| Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: f, reference_point: None };
     let mut m = cantilever();
     m.replace_section("bar", solid(Formulation { hybrid: true, ..Formulation::default() })).unwrap();
     assert!(unsupported(&m).contains("hybrid"));
@@ -806,6 +845,7 @@ fn what_nastran_cannot_express_is_named() {
             material: "Aluminium".into(),
             kind: SectionKind::Shell { thickness: 2.0, offset: 0.0, points: 1 },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
@@ -816,7 +856,13 @@ fn what_nastran_cannot_express_is_named() {
     m.add_material("Fibre", Material { elastic: Some(ortho), density: Some(1.6e-9), ..Material::default() }).unwrap();
     m.add_section(
         "bars",
-        Section { set: "bars".into(), material: "Fibre".into(), kind: SectionKind::Rod { area: 1.0 }, formulation: Formulation::default() },
+        Section {
+            set: "bars".into(),
+            material: "Fibre".into(),
+            kind: SectionKind::Rod { area: 1.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
     )
     .unwrap();
     assert!(unsupported(&m).contains("beams or rods"));
@@ -844,7 +890,13 @@ fn conflicting_values_and_ids_at_the_top_of_the_range() {
     m.add_set("bar2", Set { elements: vec![99_999_999], ..Set::default() }).unwrap();
     m.add_section(
         "bar2",
-        Section { set: "bar2".into(), material: "Steel".into(), kind: SectionKind::Rod { area: 1.0 }, formulation: Formulation::default() },
+        Section {
+            set: "bar2".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Rod { area: 1.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
     )
     .unwrap();
     let deck = nastran::write(&m).unwrap();

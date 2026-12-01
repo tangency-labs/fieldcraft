@@ -127,12 +127,18 @@
 //! differs by direction and a spring along a skew fixed vector are reported (they need a local
 //! orientation, not written yet).
 //!
-//! | FieldCraft | Plane stress | Plane strain | Axisymmetric | Axisymmetric with twist |
-//! |---|---|---|---|---|
-//! | tri3 | CPS3 | CPE3 | CAX3 | CGAX3 |
-//! | tri6 | CPS6 | CPE6 | CAX6 | CGAX6 |
-//! | quad4 | CPS4, CPS4R, CPS4I | CPE4, CPE4R, CPE4I | CAX4, CAX4R, CAX4I | CGAX4, CGAX4R |
-//! | quad8 | CPS8, CPS8R | CPE8, CPE8R | CAX8, CAX8R | CGAX8, CGAX8R |
+//! | FieldCraft | Plane stress | Plane strain | Generalized plane strain | Axisymmetric | Axisymmetric with twist |
+//! |---|---|---|---|---|---|
+//! | tri3 | CPS3 | CPE3 | CPEG3 | CAX3 | CGAX3 |
+//! | tri6 | CPS6 | CPE6 | CPEG6 | CAX6 | CGAX6 |
+//! | quad4 | CPS4, CPS4R, CPS4I | CPE4, CPE4R, CPE4I | CPEG4, CPEG4R, CPEG4I | CAX4, CAX4R, CAX4I | CGAX4, CGAX4R |
+//! | quad8 | CPS8, CPS8R | CPE8, CPE8R | CPEG8, CPEG8R | CAX8, CAX8R | CGAX8, CGAX8R |
+//!
+//! A generalized plane strain section names its reference point's node (`REF NODE=`); the data
+//! line gives the initial length between the bounding planes. Abaqus's fibre length between them
+//! is t₀ + Δu_z + Δφ_x (y − Y₀) − Δφ_y (x − X₀), with Δu_z, Δφ_x, Δφ_y degrees of freedom 3, 4
+//! and 5 of that node (Abaqus Theory Guide 2016, §3.2.7): FieldCraft's w, θx, θy with the same
+//! signs, so the point's force and moments go to CLOAD on 3, 4 and 5 as they are.
 //!
 //! 2D models: Abaqus's axisymmetric elements, like the model, take r = x and the axis along Y,
 //! and their concentrated loads are totals over the circumference; a 2D section's thickness is
@@ -263,6 +269,7 @@ pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result
     if let Some(prefix) = match section.kind {
         S::PlaneStress { .. } => Some("CPS"),
         S::PlaneStrain { .. } => Some("CPE"),
+        S::GeneralizedPlaneStrain { .. } => Some("CPEG"),
         S::Axisymmetric { twist: false } => Some("CAX"),
         S::Axisymmetric { twist: true } => Some("CGAX"),
         _ => None,
@@ -1183,6 +1190,16 @@ impl Deck {
                 }
                 SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } => {
                     self.line(&format!("*SOLID SECTION, ELSET={set}, MATERIAL={material}"));
+                    self.numbers_line("", &[thickness])?;
+                }
+                SectionKind::GeneralizedPlaneStrain { thickness } => {
+                    // REF NODE carries the bounding planes' motion; the data line's first value is
+                    // the initial length between them (the rotations start at zero).
+                    let node = s.reference_point.as_ref().and_then(|p| r.reference_point_nodes.get(p)).ok_or_else(|| Error::Unsupported {
+                        format: FORMAT,
+                        what: format!("section `{name}`: a generalized plane strain section without its reference point"),
+                    })?;
+                    self.line(&format!("*SOLID SECTION, ELSET={set}, MATERIAL={material}, REF NODE={node}"));
                     self.numbers_line("", &[thickness])?;
                 }
                 SectionKind::Rod { area } => {

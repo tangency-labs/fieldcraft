@@ -34,7 +34,8 @@ fn meridian(points: &[[f64; 2]], t: f64, procedure: Procedure) -> Model {
     let elastic = Some(Elastic::Isotropic { young: YOUNG, poisson: POISSON });
     m.add_material("Steel", Material { elastic, density: Some(DENSITY), ..Material::default() }).unwrap();
     let kind = SectionKind::AxisymmetricShell { thickness: t };
-    m.add_section("wall", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_section("wall", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+        .unwrap();
     m.add_step(Step::new("Step", procedure), None).unwrap();
     m
 }

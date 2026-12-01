@@ -292,9 +292,11 @@ impl Model {
             }
             let fits = |k: ElementKind| match sec.kind {
                 SectionKind::Solid {} => k.dimension() == 3,
-                SectionKind::Shell { .. } | SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. } => {
-                    k.dimension() == 2
-                }
+                SectionKind::Shell { .. }
+                | SectionKind::PlaneStress { .. }
+                | SectionKind::PlaneStrain { .. }
+                | SectionKind::GeneralizedPlaneStrain { .. }
+                | SectionKind::Axisymmetric { .. } => k.dimension() == 2,
                 SectionKind::Beam { .. } => matches!(k, ElementKind::Beam2 | ElementKind::Beam3),
                 SectionKind::AxisymmetricShell { .. } => k == ElementKind::Beam2,
                 SectionKind::Rod { .. } => matches!(k, ElementKind::Rod2 | ElementKind::Rod3),
@@ -625,7 +627,8 @@ impl Model {
                 _ => {}
             }
             if resolved.is_planar() {
-                Self::check_planar_load(load, resolved.extent(), resolved.twist, &subject, &mut d);
+                let generalized = load.reference_point().is_some_and(|p| self.sections.values().any(|s| s.reference_point.as_deref() == Some(p)));
+                Self::check_planar_load(load, resolved.extent(), resolved.twist, generalized, &subject, &mut d);
             }
         }
 
@@ -1030,7 +1033,7 @@ impl Model {
             d.error(
                 "model",
                 format!(
-                    "2D sections (plane stress, plane strain, axisymmetric) and other sections ({}) cannot be mixed in one model yet",
+                    "2D sections (plane stress, plane strain, generalized plane strain, axisymmetric) and other sections ({}) cannot be mixed in one model yet",
                     others.join(", ")
                 ),
             );
@@ -1124,8 +1127,21 @@ impl Model {
 
     /// A load in a 2D model: in the XY plane, and a rotation about the axis the model can carry.
     /// With twist the Z component of a force or traction is the hoop one (a ring force, a hoop
-    /// shear traction), and a moment is a torque about the Y axis.
-    fn check_planar_load(load: &Load, extent: Option<Extent>, twist: bool, subject: &str, d: &mut Diagnostics) {
+    /// shear traction), and a moment is a torque about the Y axis. `generalized`: the load acts
+    /// on a generalized plane strain section's reference point, which takes only the axial force
+    /// (Z) and moments about X and Y.
+    fn check_planar_load(load: &Load, extent: Option<Extent>, twist: bool, generalized: bool, subject: &str, d: &mut Diagnostics) {
+        if generalized {
+            let along = match load {
+                Load::Force { vector, .. } => vector[0] == 0.0 && vector[1] == 0.0,
+                Load::Moment { vector, .. } => vector[2] == 0.0,
+                _ => true,
+            };
+            if !along {
+                d.error(subject, "a generalized plane strain reference point takes an axial force along Z and moments about X and Y only");
+            }
+            return;
+        }
         let in_plane = match load {
             // With twist the Z component is the hoop one: a ring force or a hoop shear traction.
             Load::Force { vector, .. } | Load::Traction { vector, .. } => twist || vector[2] == 0.0,

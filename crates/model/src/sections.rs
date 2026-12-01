@@ -313,6 +313,16 @@ pub enum SectionKind {
         #[serde(default = "unit_thickness")]
         thickness: f64,
     },
+    /// 2D continuum in generalized plane strain: a slice of a long body between two bounding
+    /// planes `thickness` apart that may move apart and rotate relative to each other, so the
+    /// out-of-plane strain is uniform over the section, εzz = (w + θx (y − y_r) − θy (x − x_r)) / t.
+    /// w, θx and θy are degrees of freedom 3, 4 and 5 of the section's reference point
+    /// ([`Section::reference_point`]) at (x_r, y_r): its axial force and bending moments act on
+    /// the slice. The elements lie in the XY plane.
+    GeneralizedPlaneStrain {
+        #[serde(default = "unit_thickness")]
+        thickness: f64,
+    },
     /// Axisymmetric continuum: the elements lie in the XY half plane x ≥ 0, which is the r–z
     /// plane of a body of revolution about the Y axis (x = radius, y = axial position; the hoop
     /// direction is the third). Forces, reactions and masses are totals over the full
@@ -355,7 +365,7 @@ fn unit_thickness() -> f64 {
 /// edge into an area, and an element's area into a volume.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Extent {
-    /// Plane stress and plane strain: a uniform thickness.
+    /// Plane stress and plane strain (generalized too): a uniform thickness.
     Thickness(f64),
     /// Axisymmetric continua and shells: the full circumference 2πr at radius r = x.
     Revolved,
@@ -376,7 +386,11 @@ impl SectionKind {
     pub fn dimension(&self) -> u8 {
         match self {
             SectionKind::Solid {} => 3,
-            SectionKind::Shell { .. } | SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. } => 2,
+            SectionKind::Shell { .. }
+            | SectionKind::PlaneStress { .. }
+            | SectionKind::PlaneStrain { .. }
+            | SectionKind::GeneralizedPlaneStrain { .. }
+            | SectionKind::Axisymmetric { .. } => 2,
             SectionKind::Beam { .. } | SectionKind::Rod { .. } | SectionKind::AxisymmetricShell { .. } => 1,
         }
     }
@@ -387,9 +401,16 @@ impl SectionKind {
         self.dimension() == 3 || self.is_continuum_2d()
     }
 
-    /// Whether this is a 2D continuum section (plane stress, plane strain or axisymmetric).
+    /// Whether this is a 2D continuum section (plane stress, plane strain, generalized plane
+    /// strain or axisymmetric).
     pub fn is_continuum_2d(&self) -> bool {
-        matches!(self, SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. })
+        matches!(
+            self,
+            SectionKind::PlaneStress { .. }
+                | SectionKind::PlaneStrain { .. }
+                | SectionKind::GeneralizedPlaneStrain { .. }
+                | SectionKind::Axisymmetric { .. }
+        )
     }
 
     /// Whether this is an axisymmetric section with twist (a third unknown, the hoop
@@ -403,14 +424,16 @@ impl SectionKind {
     /// and shells.
     pub fn extent(&self) -> Option<Extent> {
         match *self {
-            SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } => Some(Extent::Thickness(thickness)),
+            SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } | SectionKind::GeneralizedPlaneStrain { thickness } => {
+                Some(Extent::Thickness(thickness))
+            }
             SectionKind::Axisymmetric { .. } | SectionKind::AxisymmetricShell { .. } => Some(Extent::Revolved),
             _ => None,
         }
     }
 
-    /// `solid`, `shell`, `beam`, `rod`, `plane_stress`, `plane_strain`, `axisymmetric` or
-    /// `axisymmetric_shell`.
+    /// `solid`, `shell`, `beam`, `rod`, `plane_stress`, `plane_strain`, `generalized_plane_strain`,
+    /// `axisymmetric` or `axisymmetric_shell`.
     pub fn name(&self) -> &'static str {
         match self {
             SectionKind::Solid {} => "solid",
@@ -419,6 +442,7 @@ impl SectionKind {
             SectionKind::Rod { .. } => "rod",
             SectionKind::PlaneStress { .. } => "plane_stress",
             SectionKind::PlaneStrain { .. } => "plane_strain",
+            SectionKind::GeneralizedPlaneStrain { .. } => "generalized_plane_strain",
             SectionKind::Axisymmetric { .. } => "axisymmetric",
             SectionKind::AxisymmetricShell { .. } => "axisymmetric_shell",
         }
@@ -450,7 +474,7 @@ impl SectionKind {
             SectionKind::Rod { area } => {
                 positive("area", *area)?;
             }
-            SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } => {
+            SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } | SectionKind::GeneralizedPlaneStrain { thickness } => {
                 positive("thickness", *thickness)?;
             }
             SectionKind::Axisymmetric { .. } => {}
@@ -546,12 +570,26 @@ pub struct Section {
     pub kind: SectionKind,
     #[serde(default)]
     pub formulation: Formulation,
+    /// The reference point of a generalized plane strain section, whose degrees of freedom 3, 4
+    /// and 5 are the bounding planes' relative axial motion and rotations about X and Y; no other
+    /// kind takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_point: Option<String>,
 }
 
 impl Section {
     pub fn validate(&self) -> Result<()> {
         self.kind.validate()?;
-        self.formulation.validate_for(&self.kind)
+        self.formulation.validate_for(&self.kind)?;
+        match (&self.kind, &self.reference_point) {
+            (SectionKind::GeneralizedPlaneStrain { .. }, None) => {
+                Err(Error::Invalid("a generalized plane strain section needs a reference point (its bounding planes' motion)".into()))
+            }
+            (SectionKind::GeneralizedPlaneStrain { .. }, Some(_)) | (_, None) => Ok(()),
+            (kind, Some(_)) => {
+                Err(Error::Invalid(format!("a {} section takes no reference point (generalized plane strain sections do)", kind.name())))
+            }
+        }
     }
 }
 
@@ -567,7 +605,11 @@ impl Model {
     fn check_section(&self, name: &str, section: &Section) -> Result<()> {
         section.validate().map_err(|e| context("section", name, e))?;
         require(&self.sets, "set", &section.set).map_err(|e| context("section", name, e))?;
-        require(&self.materials, "material", &section.material).map_err(|e| context("section", name, e))
+        require(&self.materials, "material", &section.material).map_err(|e| context("section", name, e))?;
+        if let Some(point) = &section.reference_point {
+            require(&self.reference_points, "reference point", point).map_err(|e| context("section", name, e))?;
+        }
+        Ok(())
     }
 
     pub fn add_section(&mut self, name: &str, section: Section) -> Result<()> {
@@ -777,5 +819,40 @@ mod tests {
         hybrid.validate_for(&axi).unwrap();
         assert!(hybrid.validate_for(&stress).is_err());
         assert!(im.validate_for(&SectionKind::Shell { thickness: 1.0, offset: 0.0, points: 5 }).is_err());
+    }
+
+    /// A generalized plane strain section names an existing reference point, no other kind takes
+    /// one, the point cannot be removed while the section uses it, a rename follows it, and the
+    /// model reads back from its file.
+    #[test]
+    fn generalized_plane_strain_sections_name_their_reference_point() {
+        let mut m = Model::default();
+        m.add_set("s", crate::Set { elements: vec![1], ..crate::Set::default() }).unwrap();
+        m.add_material("m", crate::Material { elastic: Some(crate::Elastic::Isotropic { young: 1.0, poisson: 0.3 }), ..crate::Material::default() })
+            .unwrap();
+        let kind: SectionKind = serde_json::from_value(serde_json::json!({"type": "generalized_plane_strain"})).unwrap();
+        assert_eq!(kind, SectionKind::GeneralizedPlaneStrain { thickness: 1e-3 });
+        assert_eq!(kind.extent(), Some(Extent::Thickness(1e-3)));
+        assert!(kind.is_continuum_2d() && kind.is_continuum());
+        let section = |reference_point: Option<&str>, kind| Section {
+            set: "s".into(),
+            material: "m".into(),
+            kind,
+            formulation: Formulation::default(),
+            reference_point: reference_point.map(Into::into),
+        };
+        assert!(m.add_section("g", section(None, kind)).is_err(), "a reference point is required");
+        assert!(m.add_section("g", section(Some("RP"), kind)).is_err(), "it must exist");
+        m.add_reference_point("RP", crate::ReferencePoint { xyz: [1.0, 2.0, 0.0], label: 0 }).unwrap();
+        assert!(m.add_section("p", section(Some("RP"), SectionKind::PlaneStrain { thickness: 1.0 })).is_err(), "plane strain takes none");
+        m.add_section("g", section(Some("RP"), kind)).unwrap();
+        assert_eq!(m.reference_point_users("RP"), vec!["section `g`".to_string()]);
+        assert!(m.remove_reference_point("RP").is_err());
+        let hybrid = Formulation { hybrid: true, ..Formulation::default() };
+        assert!(hybrid.validate_for(&kind).is_err());
+        m.rename(crate::rename::Kind::ReferencePoint, "RP", "Ends").unwrap();
+        assert_eq!(m.section("g").unwrap().reference_point.as_deref(), Some("Ends"));
+        let back: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back, m);
     }
 }
