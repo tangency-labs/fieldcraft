@@ -1,0 +1,17 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "interface_sxx_bottom": {
+      "band": 6.001037424159498e-7,
+      "value": -600.1037424159498
+    },
+    "interface_sxx_top": {
+      "band": 6.003257856734867e-7,
+      "value": 600.3257856734867
+    },
+    "tip_uz": {
+      "band": 6e-10,
+      "value": -0.5999946859087218
+    }
+  }
+}

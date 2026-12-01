@@ -1,0 +1,77 @@
+{
+ "title": "Quadratic tie patch test: non-matching hex20 main and tet10 secondary in uniaxial tension",
+ "kind": "theory",
+ "source": "M. A. Puso, T. A. Laursen, J. Solberg, A segment-to-segment mortar contact method for quadratic elements and large deformations, CMAME 197:555–566, 2008; A. Popp, B. I. Wohlmuth, M. W. Gee, W. A. Wall, Dual quadratic mortar finite element methods for 3D finite deformation contact, SIAM J. Sci. Comput. 34(4):B421–B446, 2012",
+ "quantities": [
+  {
+   "id": "szz_interface",
+   "quantity": "σ_zz at the tied interface centre (0.5, 0.5, 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Pull",
+     "at": [
+      [0.5, 0.5, 1.0]
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": 10.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "uniaxial stress E ε = 1000 × 0.01 is exact across the non-matching quadratic dual mortar tie"
+  },
+  {
+   "id": "sxx_interface",
+   "quantity": "transverse stress σ_xx at the tied interface centre (0.5, 0.5, 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Pull",
+     "at": [
+      [0.5, 0.5, 1.0]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-08
+   },
+   "reason": "uniaxial stress has zero transverse stress across both quadratic meshes"
+  },
+  {
+   "id": "uz_interface_midside",
+   "quantity": "u_z at secondary mid-side node (0.25, 0.5, 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Pull",
+     "at": [
+      [0.25, 0.5, 1.0]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": 0.01,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "exact linear displacement at mid-side secondary nodes of the quadratic tie"
+  },
+  {
+   "id": "max_mises",
+   "quantity": "maximum von Mises stress across both blocks",
+   "measure": {
+    "from": "pull",
+    "pointer": "/max_von_mises/value"
+   },
+   "value": 10.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "uniform uniaxial stress σ_vM = 10 everywhere with zero locking"
+  }
+ ]
+}
