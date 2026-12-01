@@ -618,14 +618,19 @@ fn disk_on_axes(outer: &[Q], centre: Q, theta: f64, round: bool, size: &dyn Size
     // The rings and the middle block are placed by construction only; where the loop's nodes
     // crowd round the block's corners (a slot's round ends) the straight radial lines shear the
     // rings, even fold them on a coarse loop: smooth them (the smoother untangles first), then
-    // every quadrilateral must be valid.
-    crate::quad::smooth::smooth(&mut nodes, &quads, n, TRIANGLE_SWEEPS)?;
+    // every quadrilateral must be valid. The block's corners are on three quadrilaterals (135°,
+    // 135° and 90° as placed): Laplacian smoothing leaves them wherever its averages balance,
+    // which moves with the rim's node count, so they and their neighbours are then moved to
+    // their best smallest angle (120° each at best), searching on the block's axes so a turned
+    // disk gets the same mesh, turned.
+    let (smoothing_sweeps, smoothing_converged) = crate::quad::smooth::smooth_max_min(&mut nodes, &quads, n, TRIANGLE_SWEEPS, u)?;
     for q in &quads {
         if planar_quad_validity(&q.map(|i| at(&nodes, i)))? != Validity::Valid {
             return Ok(None);
         }
     }
-    Ok(Some(QuadMesh { nodes, quads, boundary_nodes: n, stats: QuadStats::default() }))
+    let stats = QuadStats { smoothing_sweeps, smoothing_converged, ..QuadStats::default() };
+    Ok(Some(QuadMesh { nodes, quads, boundary_nodes: n, stats }))
 }
 
 #[cfg(test)]
@@ -726,8 +731,28 @@ mod tests {
                 .fold(f64::INFINITY, f64::min)
         };
         let all: Vec<f64> = [0.0, 7.0, 11.25, 33.3, 90.0, 200.0].map(worst).to_vec();
-        assert!(all.iter().all(|&w| w > 0.83), "{all:?}");
+        assert!(all.iter().all(|&w| w > 0.86), "{all:?}");
         assert!(all.iter().all(|&w| (w - all[0]).abs() < 1e-9), "{all:?}");
+    }
+
+    /// A round disk's O-grid is as good whatever its rim count: the block's corners, on three
+    /// quadrilaterals each, reach close to the best they can (120° each, sin 120° ≈ 0.866) for
+    /// every count from 12 to 32. The size is coarse enough for one ring, where the corners
+    /// matter most.
+    #[test]
+    fn a_round_disks_o_grid_does_not_depend_on_its_rim_count() {
+        for n in (12..=32).step_by(4) {
+            let c = circle(8.0, n, true);
+            let (m, s) = mesh(std::slice::from_ref(&c), &[vec![0]], Scheme::Disk, &UniformSize(8.0), &QuadOptions::default()).unwrap();
+            assert_eq!(s, Scheme::Disk, "{n}");
+            let worst = m
+                .quads
+                .iter()
+                .flat_map(|q| (0..4).map(move |i| (q, i)))
+                .map(|(q, i)| crate::quality::planar_corner(&q.map(|v| m.nodes[v as usize]), i).1.unwrap())
+                .fold(f64::INFINITY, f64::min);
+            assert!(worst > 0.86, "{n} rim nodes: {worst}");
+        }
     }
 
     #[test]
