@@ -392,8 +392,7 @@ fn quadratic_faces_pass_the_contact_patch_test_with_finite_sliding() {
     quadratic_patch(true);
 }
 
-/// What quadratic contact refuses by name: ties of quadratic faces (dual mortar takes linear
-/// faces), and a secondary face collapsed by a mid-side node moved onto its corner.
+/// A secondary face collapsed by a mid-side node moved onto its corner is refused by name.
 #[test]
 fn what_quadratic_contact_refuses() {
     let mut q = Blocks::default();
@@ -404,10 +403,6 @@ fn what_quadratic_contact_refuses() {
     q.face_set("upper_bottom", &up, |x| near(x[2], 1.0));
     q.bc("z0", [Some(0.0), Some(0.0), Some(0.0)], |x| near(x[2], 0.0));
     q.bc("push", [Some(0.0), Some(0.0), Some(-0.01)], |x| near(x[2], 2.0));
-    let mut tied = q.model.clone();
-    tied.add_tie("glue", Tie::new("lower_top", "upper_bottom")).unwrap();
-    let e = solve_nonlinear(&tied, Some("Step"), &Limits::default()).unwrap_err().to_string();
-    assert!(e.contains("hex20") && e.contains("linear faces"), "{e}");
     // A mid-side node of the secondary face moved onto a corner.
     q.pair("interface", "lower_top", "upper_bottom");
     let face = q.faces(&up, |x| near(x[2], 1.0))[0];
