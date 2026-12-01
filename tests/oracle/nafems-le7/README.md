@@ -74,14 +74,13 @@ the case mesh is 2 × 50:
 Far from the junction the model is exact: at F the axial stress on the outer surface is 19.503
 (p r_i²/(r_o² − r_i²)) and the hoop stress 39.006 (Lamé).
 
-## Two references, one known failure
+## Two references
 
 The published target, 25.86, comes from axisymmetric thin-shell theory. The ESRD guide solves the
 same problem with axisymmetric solid elements and reports 25.27 on two meshes, 2.3% below the
 target, and our solid model converges to the same 25.27: the difference is the model, not the
-mesh. So the case keeps the NAFEMS target with the
-tolerance a shell model would earn, 1%, marked `known_failure` until FieldCraft has an
-axisymmetric shell element, and checks the solid model against the solid reference, also at 1%.
+mesh. So this case checks the solid model against the solid reference at 1%, and the shell model
+of the same vessel, `nafems-le7-axisymmetric-shell`, checks the NAFEMS target.
 
 `fixture.json` holds the passing quantity's 2 × 50 value: the mesh is built by `mesh.block` from
 the recipe's corners, so it is the same on every platform.
