@@ -9,7 +9,8 @@ use super::{Dimension, UnitError};
 const INCH: f64 = 0.0254;
 const FOOT: f64 = 0.3048;
 const POUND_MASS: f64 = 0.453_592_37;
-const STANDARD_GRAVITY: f64 = 9.806_65;
+/// Standard gravity g₀, m/s² (exact, NIST SP 811 / ISO 80000-3).
+pub const STANDARD_GRAVITY: f64 = 9.806_65;
 const POUND_FORCE: f64 = POUND_MASS * STANDARD_GRAVITY;
 /// Celsius zero in kelvin.
 /// 0 °C in kelvin.
@@ -34,6 +35,7 @@ const CURRENT: Dimension = Dimension::CURRENT;
 const FLUX_DENSITY: Dimension = Dimension::new(0, 1, -2, 0).with_current(-1);
 /// Electrical conductance, A²·s³/(kg·m²).
 const CONDUCTANCE: Dimension = Dimension::new(-2, -1, 3, 0).with_current(2);
+const ACCELERATION: Dimension = Dimension::new(1, 0, -2, 0);
 
 /// A named unit: its spellings (the first is the canonical symbol), dimension, the size of one
 /// unit in SI as `mantissa × 10^exp10` (prefixes are exact powers of ten, so `t/mm³` is exactly
@@ -86,6 +88,9 @@ const ATOMS: &[Atom] = &[
     times(&["h"], T, 3600.0),
     ten(&["Hz"], FREQUENCY, 0),
     ten(&["kHz"], FREQUENCY, 3),
+    // Standard gravity acceleration (ISO 80000-3 g_n; uppercase G is standard in vibration PSDs
+    // such as G²/Hz so lowercase `g` remains gram).
+    times(&["G", "gn"], ACCELERATION, STANDARD_GRAVITY),
     // Temperature: as an absolute temperature °C and °F carry their offset; inside a compound unit
     // (W/(m·°C)) or as a temperature difference they are only a step size.
     ten(&["K"], TH, 0),
