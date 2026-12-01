@@ -616,25 +616,30 @@ impl Space {
         }
     }
 
-    /// Renumber the modes so that `order[k]` becomes mode `k`.
-    pub fn renumber(&mut self, order: &[usize]) -> Result<()> {
-        let broken = || Error::Internal("the mode order is not a permutation".into());
-        if order.len() != self.count {
-            return Err(broken());
-        }
-        let mut position = vec![usize::MAX; self.count];
-        for (k, &mode) in order.iter().enumerate() {
-            let slot = position.get_mut(mode).ok_or_else(broken)?;
-            if *slot != usize::MAX {
-                return Err(broken());
-            }
-            *slot = k;
-        }
+    /// Give every mode the number `new` has for it ([`places`] has those of an order). The
+    /// modes may be numbered among those of several spaces that way: [`Space::functions`] and
+    /// [`Space::local`] then read a solution of them all.
+    pub fn renumber_with(&mut self, new: impl Fn(usize) -> Option<usize>) -> Result<()> {
         for mode in &mut self.functions {
-            *mode = position.get(*mode).copied().ok_or_else(broken)?;
+            *mode = new(*mode).ok_or_else(|| Error::Internal("a mode has no number".into()))?;
         }
         Ok(())
     }
+}
+
+/// The number each of `count` modes gets when `order[k]` becomes mode `k`; refused when the
+/// order is not a permutation of them.
+pub(crate) fn places(order: &[usize], count: usize) -> Result<Vec<usize>> {
+    let broken = || Error::Internal("the mode order is not a permutation".into());
+    if order.len() != count {
+        return Err(broken());
+    }
+    let mut place = vec![usize::MAX; count];
+    for (k, &mode) in order.iter().enumerate() {
+        let slot = place.get_mut(mode).filter(|slot| **slot == usize::MAX).ok_or_else(broken)?;
+        *slot = k;
+    }
+    Ok(place)
 }
 
 #[cfg(test)]
@@ -696,17 +701,20 @@ mod tests {
             }
             // Reversing the numbering keeps the sharing.
             let order: Vec<usize> = (0..space.count).rev().collect();
-            space.renumber(&order).unwrap();
+            let place = places(&order, space.count).unwrap();
+            space.renumber_with(|mode| place.get(mode).copied()).unwrap();
             assert_eq!(space.functions(0)[1], space.functions(1)[0]);
             assert_eq!(space.functions(0)[0], space.count - 1 - left[0]);
             // No permutation: too short, a mode twice, a mode there is none of.
-            assert!(space.renumber(&[0, 0]).is_err());
+            assert!(places(&[0, 0], space.count).is_err());
             let mut twice: Vec<usize> = (0..space.count).collect();
             twice[1] = 0;
-            assert!(space.renumber(&twice).is_err());
+            assert!(places(&twice, space.count).is_err());
             let mut beyond: Vec<usize> = (0..space.count).collect();
             beyond[0] = space.count;
-            assert!(space.renumber(&beyond).is_err());
+            assert!(places(&beyond, space.count).is_err());
+            // A mode without a number is refused as well.
+            assert!(space.renumber_with(|_| None).is_err());
         }
         let tree = Tree::new(&grid, &[Kind::Outside, Kind::Inside]);
         let space = Space::new(&tree, &local_modes(2, false), 2);

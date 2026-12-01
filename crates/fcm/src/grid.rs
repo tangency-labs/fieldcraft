@@ -275,7 +275,7 @@ impl Grid {
     }
 
     /// The cells along `axis` a coordinate range can reach, widened by one on each side.
-    fn range(&self, axis: usize, lo: f64, hi: f64) -> (usize, usize) {
+    pub(crate) fn range(&self, axis: usize, lo: f64, hi: f64) -> (usize, usize) {
         let n = self.cells[axis].max(1);
         let clamp = |t: f64| if !(t > 0.0) { 0 } else { (t as usize).min(n - 1) };
         (clamp(((lo - self.origin[axis]) / self.spacing).floor() - 1.0), clamp(((hi - self.origin[axis]) / self.spacing).floor() + 1.0))
