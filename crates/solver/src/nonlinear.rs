@@ -120,7 +120,6 @@ use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
-use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
@@ -1172,7 +1171,7 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
     let used: std::collections::BTreeSet<&str> = model
         .sections()
         .values()
-        .filter(|s| matches!(s.kind, SectionKind::Solid {}) || Theory::from_section(&s.kind).is_some())
+        .filter(|s| matches!(s.kind, SectionKind::Solid {}) || s.kind.is_continuum_2d())
         .map(|s| s.material.as_str())
         .collect();
     for name in used {
@@ -1344,6 +1343,9 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>) -> R
         return Err(Error::Internal("nonlinear static step".into()));
     };
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
+    if !mesh.generalized.is_empty() {
+        return Err(Error::NotSupported("generalized plane strain sections in nonlinear steps".into()));
+    }
     let mut warnings: Vec<String> =
         notes.into_iter().chain(resolved.warnings.iter().map(ToString::to_string)).chain(mesh.warnings.iter().cloned()).collect();
     check_supported(model, &mesh, step, settings, &mut warnings)?;

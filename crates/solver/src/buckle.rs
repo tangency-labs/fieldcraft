@@ -137,6 +137,11 @@ pub fn solve_buckle(model: &Model, step: Option<&str>, limits: &Limits) -> Resul
     let resolved = model.resolve()?;
     crate::system::refuse_contact(model, "buckling")?;
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
+    if !mesh.generalized.is_empty() {
+        return Err(Error::NotSupported(
+            "generalized plane strain sections in buckling steps: their initial-stress stiffness is not implemented".into(),
+        ));
+    }
     if mesh.twist {
         return Err(Error::NotSupported(
             "axisymmetric elements with twist in buckling steps: their initial-stress stiffness is not implemented".into(),

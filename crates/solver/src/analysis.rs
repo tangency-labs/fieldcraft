@@ -17,7 +17,7 @@ use crate::constraints::{Budget, Reduction, coupling_rows, support_rows, symmetr
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
 use crate::ordering::fill_reducing_order;
-use crate::sparse::{Csr, NodeGraph, add_block, add_diagonal, add_scalar};
+use crate::sparse::{Csr, NodeGraph, add_block, add_diagonal, add_dofs, add_scalar};
 use crate::system::{
     InitialState, Mesh, StructuralKernel, add_thermal_loads, inelastic_warnings, kind_block, kind_spread, loads, pipe_pressures, prescribed,
     structural_body_forces, temperature_loads, translation_block,
@@ -220,7 +220,10 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
         });
         for (e, computed) in elements.iter().zip(matrices) {
             let (kinds, stiffness, element_mass) = computed?;
-            add_block(&mut k, layout, &e.nodes, kinds, &stiffness)?;
+            match e.reference {
+                Some(_) => add_dofs(&mut k, &e.dofs(layout, kinds)?, &stiffness)?,
+                None => add_block(&mut k, layout, &e.nodes, kinds, &stiffness)?,
+            }
             if let (Some(mm), Some(kind), Some(data)) = (m.as_mut(), mass, element_mass) {
                 match kind {
                     MassKind::Consistent => add_scalar(mm, layout, &e.nodes, kinds, &data)?,
@@ -370,7 +373,7 @@ pub(crate) fn reduction(s: &Setup, values: bool, order: &[usize], budget: Budget
     let mut rows = coupling_rows(s.model, s.resolved, s.mesh)?;
     rows.extend(crate::tie::rows(s.model, s.resolved, s.mesh, warnings)?);
     // Reference point directions exist when a coupling, tie or discrete element uses them.
-    let used: std::collections::BTreeSet<usize> = rows.iter().flat_map(|r| r.terms.iter().map(|t| t.0)).chain(s.mesh.discrete.dofs()).collect();
+    let used: std::collections::BTreeSet<usize> = rows.iter().flat_map(|r| r.terms.iter().map(|t| t.0)).chain(s.mesh.extra_dofs()).collect();
     let node_dofs = s.mesh.layout.node_dofs();
     // Boundary conditions first, as the elimination takes them: inclined symmetry planes, then
     // frictionless and cylindrical supports.
@@ -380,7 +383,7 @@ pub(crate) fn reduction(s: &Setup, values: bool, order: &[usize], budget: Budget
     let rows = symmetry;
     Reduction::new(
         &s.mesh.layout,
-        s.mesh.discrete.dofs(),
+        s.mesh.extra_dofs(),
         order,
         &rows,
         |active| prescribed(s.model, s.resolved, s.mesh, s.step, values, active, warnings),
@@ -484,7 +487,8 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
         let ue: Vec<[f64; 3]> = e.nodes.iter().map(|n| displacement.get(*n).copied().unwrap_or_default()).collect();
         let thermal = field.as_deref().and_then(|t| e.thermal_strain(t, &initial.temperature));
         let sigma0 = e.initial_stress(&initial.stress);
-        let points = kernel.stresses_from(&e.d, &ue, thermal.as_ref(), sigma0.as_deref()).map_err(|err| Error::element(e.label, err))?;
+        let reference = e.reference_motion(&mesh.layout, &u)?;
+        let points = kernel.stresses_from(&e.d, &ue, &reference, thermal.as_ref(), sigma0.as_deref()).map_err(|err| Error::element(e.label, err))?;
         Ok((points, kernel.ty(), kernel.rule()))
     });
     for (e, computed) in mesh.elements.iter().zip(all_points) {
