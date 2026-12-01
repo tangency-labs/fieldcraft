@@ -5,7 +5,7 @@
 //! Little-endian:
 //!
 //! ```text
-//! "MCRSLT06"                     magic, 8 bytes (the results encoding's version is 06)
+//! "MCRSLT07"                     magic, 8 bytes (the results encoding's version is 07)
 //! u32 steps
 //! steps × { u64 length, step name (UTF-8),
 //!           32 bytes: SHA-256 of the definition it was solved from ([`definition_hash`]),
@@ -50,8 +50,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Geometry, MAX_FILE_BYTES, Result, codec, invalid};
 
-/// The magic bytes the part starts with (the `06` is the results encoding's version).
-pub const MAGIC: &[u8; 8] = b"MCRSLT06";
+/// The magic bytes the part starts with (the `07` is the results encoding's version).
+pub const MAGIC: &[u8; 8] = b"MCRSLT07";
 
 /// The part's name.
 pub const PART: &str = "results.bin";

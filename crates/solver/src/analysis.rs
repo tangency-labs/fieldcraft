@@ -547,6 +547,14 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
                 beams.push(BeamResult { label: s.label, kind: s.kind, forces, pipe });
                 continue;
             }
+            StructuralKernel::Beam3(beam) => {
+                if pressure.is_some() {
+                    return Err(Error::NotSupported(format!("a pipe pressure on the three-node beam {}", s.label)));
+                }
+                let forces = beam.forces(&ue, *body).map_err(at)?;
+                beams.push(BeamResult { label: s.label, kind: s.kind, forces, pipe: None });
+                continue;
+            }
         };
         for (n, v) in s.nodes.iter().zip(&stress.top) {
             if let (Some(acc), Some(c)) = (sum.get_mut(*n), count.get_mut(*n)) {

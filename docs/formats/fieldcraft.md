@@ -141,7 +141,7 @@ tagged nodes × { u32 node, u32 tag }
 ```
 
 Element kind codes: 1 rod2, 2 beam2, 3 tri3, 4 tri6, 5 quad4, 6 quad8, 7 tet4, 8 tet10, 9 wedge6,
-10 hex8, 11 hex20, 12 rod3, 13 pyramid5. Node order is the model's (Abaqus/VTK). A tag indexes the entity list, which
+10 hex8, 11 hex20, 12 rod3, 13 pyramid5, 14 beam3. Node order is the model's (Abaqus/VTK). A tag indexes the entity list, which
 lists each geometry entity once. Coordinates keep every bit (signed zero included).
 
 ## `results.bin`
@@ -151,7 +151,7 @@ results without solving again (`results.contour`, `results.frame`, `results.slic
 `results.streamlines`, `solve.probe` and the rest work at once). Little-endian:
 
 ```
-"MCRSLT06"                     magic (the results encoding's version is 06)
+"MCRSLT07"                     magic (the results encoding's version is 07)
 u32 steps
 steps × { u64 length, step name (UTF-8),
           32 bytes: SHA-256 of the definition it was solved from,
@@ -185,7 +185,9 @@ Fluid results include their solve-time density and optional specific heat as reg
 Port mass and sensible-heat transport therefore use the properties of the saved run even if the
 model's material is edited later. Version 04 adds these fields; earlier results encodings open
 without results and keep the model definition. Version 06 adds a fluid frame's per-cell density
-(results read from a compressible solver; empty otherwise). A file with an earlier results encoding
+(results read from a compressible solver; empty otherwise). Version 07 adds the three-node beam
+(element kind beam3, after hex20) and gives a beam's section forces the axes at each of its two ends.
+A file with an earlier results encoding
 opens without its results: solve again.
 
 The definition hash is the SHA-256 of what solving the step reads (the mesh, the definitions the

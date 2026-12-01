@@ -89,11 +89,19 @@ fn axial_pair(force: f64) -> [f64; 12] {
     f
 }
 
-/// The section forces at the two ends of a beam: N, V_y, V_z, T, M_y, M_z in its local axes.
+/// The section forces at the two ends of a beam: N, V_y, V_z, T, M_y, M_z in the local axes at
+/// each end (the same axes at both ends of a straight beam).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BeamForces {
-    pub axes: Axes,
+    pub axes: [Axes; 2],
     pub ends: [[f64; 6]; 2],
+}
+
+/// The section stiffnesses: E A, G A_sy, G A_sz (axial strain, shear strains along y and z),
+/// then G J, E I_y, E I_z (twist, curvatures about y and z).
+pub(crate) fn section_stiffness(section: &BeamSection) -> ([f64; 3], [f64; 3]) {
+    let (p, e, g) = (section.properties, section.young, section.shear_modulus);
+    ([e * p.area, g * p.shear_y, g * p.shear_z], [g * p.torsion, e * p.iy, e * p.iz])
 }
 
 /// One bending plane's stiffness and mass (deflection, rotation at node 1, then node 2), with
@@ -163,17 +171,23 @@ fn line_axis(xyz: &[[f64; 3]]) -> Result<(Vec3, f64)> {
 }
 
 /// An orientation vector within this sine of the beam's axis is parallel to it.
-const PARALLEL: f64 = 1e-6; // unit-factors: the sine of an angle
+const PARALLEL: f64 = fieldcraft_model::ORIENTATION_PARALLEL;
 
-/// The beam's local axes from its end points and orientation vector.
-fn beam_axes(xyz: &[[f64; 3]], orientation: Vec3) -> Result<(Axes, f64)> {
-    let (ex, length) = line_axis(xyz)?;
+/// The section's local axes at a point of a beam whose unit tangent is `ex`: y is the
+/// orientation vector made normal to x, z = x × y.
+pub(crate) fn section_axes(ex: Vec3, orientation: Vec3) -> Result<Axes> {
     let o = unit(orientation).ok_or_else(|| Error::Invalid("a beam's orientation vector must be nonzero and finite".into()))?;
     let proj = sub(o, ex.map(|c| c * dot(o, ex)));
     let ey = unit(proj)
         .filter(|_| norm(proj) > PARALLEL)
         .ok_or_else(|| Error::Invalid("the beam section's orientation vector is parallel to the beam".into()))?;
-    Ok(([ex, ey, cross(ex, ey)], length))
+    Ok([ex, ey, cross(ex, ey)])
+}
+
+/// The beam's local axes from its end points and orientation vector.
+fn beam_axes(xyz: &[[f64; 3]], orientation: Vec3) -> Result<(Axes, f64)> {
+    let (ex, length) = line_axis(xyz)?;
+    Ok((section_axes(ex, orientation)?, length))
 }
 
 impl Beam {
@@ -311,7 +325,7 @@ impl Beam {
         let ku = self.local(0.0).0.mul_vec(&rotate_to_local(u, &self.axes));
         let end: Vec<f64> = ku.iter().zip(self.local_body_force(body)).zip(initial).map(|((a, b), c)| a - b - c).collect();
         let at = |i: usize| end.get(i).copied().unwrap_or(0.0);
-        Ok(BeamForces { axes: self.axes, ends: [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))] })
+        Ok(BeamForces { axes: [self.axes; 2], ends: [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))] })
     }
 }
 
