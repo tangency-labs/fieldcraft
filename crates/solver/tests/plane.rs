@@ -526,6 +526,25 @@ fn masses_and_rigid_modes() {
     }
 }
 
+/// A body of revolution has its centre of mass on the axis, only its axial translation is rigid
+/// (no radial one, no rotation about a radial axis), and the free body's axial mode carries all its mass.
+#[test]
+fn an_axisymmetric_body_has_only_axial_rigid_motion() {
+    let rho = 2.0;
+    let mut g = grid([4, 2], ElementKind::Quad8, |p| [1.0 + p[0], 2.0 * p[1]]);
+    g.define(AXI, 1000.0, 0.3, Some(rho), full(), Procedure::Frequency { modes: 4, min_hz: None, max_hz: None });
+    let f = solve_frequency(&g.model, None, &FrequencyOptions::default(), &Limits::default()).unwrap();
+    let mass = rho * 2.0 * PI * 1.5 * 2.0;
+    assert_eq!(f.total_mass_axis[0], 0.0, "a radial translation is not a rigid motion");
+    assert_eq!(f.total_mass_axis[2], 0.0);
+    assert!((f.total_mass_axis[1] - mass).abs() < 1e-12 * mass, "{:?}", f.total_mass_axis);
+    assert!(f.center_of_mass[0] == 0.0 && f.center_of_mass[2] == 0.0 && (f.center_of_mass[1] - 1.0).abs() < 1e-12, "{:?}", f.center_of_mass);
+    assert_eq!(f.total_inertia, [0.0; 3], "no twist, no rotation about the axis");
+    let axial = f.modes.iter().map(|m| m.effective_mass[1]).fold(0.0, f64::max);
+    assert!((axial - mass).abs() < 1e-9 * mass, "the axial rigid mode carries the mass: {axial} of {mass}");
+    assert!(f.modes.iter().all(|m| m.effective_mass[0] == 0.0 && m.rotation_effective_mass == [0.0; 3]));
+}
+
 #[test]
 fn two_dimensional_results_are_deterministic_and_errors_name_the_problem() {
     let make = || {
