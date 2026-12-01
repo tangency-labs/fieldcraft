@@ -797,3 +797,220 @@ fn axisymmetric_shell_sections_sit_on_beam2_meridians() {
         }
     }
 }
+
+#[test]
+fn whole_body_sets_resolve_beam3_and_axisymmetric_shell_meridians() {
+    let errors = |m: &Model| -> Vec<String> { m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.to_string()).collect() };
+
+    // #1245: three-node Timoshenko beams tagged on a body's edge resolve through a whole-body set.
+    let mut m = Model::default();
+    for (label, xyz) in
+        [(1, [1.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0]), (3, [0.8, 0.6, 0.0]), (4, [0.0, 1.0, 0.0]), (5, [-1.0, 0.0, 0.0]), (6, [-0.8, 0.6, 0.0])]
+    {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+    m.set_element(2, ElementKind::Beam3, vec![4, 5, 6]).unwrap();
+    let rib = m.geometry_tag(&GeometryRef::new("Arch", Entity::Edge("rib".into())).unwrap()).unwrap();
+    m.tag_element(1, rib).unwrap();
+    m.tag_element(2, rib).unwrap();
+    m.add_set("arch", Set::of_geometry(vec![GeometryRef::body("Arch").unwrap()])).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+    m.add_section(
+        "arch",
+        Section {
+            set: "arch".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Beam { profile: BeamProfile::Pipe { radius: 0.02, thickness: 0.002 }, orientation: [0.0, 0.0, 1.0] },
+            formulation: Formulation { beam_theory: BeamTheory::Timoshenko, ..Formulation::default() },
+        },
+    )
+    .unwrap();
+    m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let resolved = m.resolve_set("arch").unwrap();
+    assert_eq!(resolved.elements, vec![1, 2]);
+    assert_eq!(resolved.nodes, vec![1, 2, 3, 4, 5, 6]);
+    assert!(resolved.edges.is_empty());
+
+    // #1244: axisymmetric shell sections on beam2 meridians resolve through a whole-body set while
+    // edge loads still resolve on the tagged element edges.
+    let shell = SectionKind::AxisymmetricShell { thickness: 0.01 };
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 0.5], [2.0, 1.0]], shell);
+    let wall = m.geometry_tag(&GeometryRef::new("Vessel", Entity::Edge("wall".into())).unwrap()).unwrap();
+    for e in 1..=2 {
+        m.tag_element(e, wall).unwrap();
+        m.tag_element_edge(e, 1, wall).unwrap();
+    }
+    m.replace_set("all", Set::of_geometry(vec![GeometryRef::body("Vessel").unwrap()])).unwrap();
+    m.replace_set("skin", Set::of_geometry(vec![GeometryRef::new("Vessel", Entity::Edge("wall".into())).unwrap()])).unwrap();
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let body = m.resolve_set("all").unwrap();
+    assert_eq!(body.elements, vec![1, 2]);
+    assert_eq!(body.nodes, vec![1, 2, 3]);
+    assert!(body.edges.is_empty());
+    let r = m.resolve().unwrap();
+    assert!(r.is_planar() && r.extent() == Some(Extent::Revolved));
+    assert_eq!(r.planar_edges("skin"), vec![ElementEdge { element: 1, edge: 1 }, ElementEdge { element: 2, edge: 1 }]);
+}
+
+#[test]
+fn body_sets_resolve_2d_and_1d_meshes_and_refuse_missing_bodies() {
+    let errors = |m: &Model| -> Vec<String> { m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.to_string()).collect() };
+
+    // A 2D model whose section set names the body directly rather than its face.
+    let mut m = plate(SectionKind::PlaneStress { thickness: 2.0 }, 0.0);
+    m.replace_set("all", Set::of_geometry(vec![GeometryRef::body("Plate").unwrap()])).unwrap();
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let all = m.resolve_set("all").unwrap();
+    assert_eq!(all.elements, vec![1, 2]);
+    assert_eq!(all.nodes, vec![1, 2, 3, 4, 5, 6]);
+    assert!(all.faces.is_empty());
+    assert!(all.edges.is_empty());
+    let r = m.resolve().unwrap();
+    assert!(r.is_planar());
+    assert_eq!(r.sets["all"].elements, vec![1, 2]);
+
+    // A body set still does not supply boundary edges to a pressure load.
+    m.add_load("bad", Load::Pressure { set: "all".into(), magnitude: 1.0 }).unwrap();
+    assert!(errors(&m).iter().any(|e| e.contains("load `bad`") && e.contains("no element faces")), "{:#?}", errors(&m));
+
+    // Multi-face 2D body, a second 2D body, a 1D beam body, and tags that do not form a body.
+    let mut m = Model::default();
+    for (l, xyz) in [
+        (1, [0.0, 0.0, 0.0]),
+        (2, [1.0, 0.0, 0.0]),
+        (3, [0.0, 1.0, 0.0]),
+        (4, [1.0, 1.0, 0.0]),
+        (5, [2.0, 0.0, 0.0]),
+        (6, [2.0, 1.0, 0.0]),
+        (7, [5.0, 0.0, 0.0]),
+        (8, [6.0, 0.0, 0.0]),
+        (9, [5.0, 1.0, 0.0]),
+        (10, [0.0, 0.0, 2.0]),
+        (11, [1.0, 0.0, 2.0]),
+    ] {
+        m.set_node(l, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+    m.set_element(2, ElementKind::Quad4, vec![2, 5, 6, 4]).unwrap();
+    m.set_element(3, ElementKind::Tri3, vec![7, 8, 9]).unwrap();
+    m.set_element(4, ElementKind::Beam2, vec![10, 11]).unwrap();
+    let f1 = m.geometry_tag(&GeometryRef::face("ShellBody", "f1").unwrap()).unwrap();
+    let f2 = m.geometry_tag(&GeometryRef::face("ShellBody", "f2").unwrap()).unwrap();
+    let other = m.geometry_tag(&GeometryRef::face("OtherBody", "area").unwrap()).unwrap();
+    let span = m.geometry_tag(&GeometryRef::new("Truss", Entity::Edge("span".into())).unwrap()).unwrap();
+    let edge_only = m.geometry_tag(&GeometryRef::new("EdgeOnly", Entity::Edge("e".into())).unwrap()).unwrap();
+    let vertex_only = m.geometry_tag(&GeometryRef::new("VertexOnly", Entity::Vertex("v".into())).unwrap()).unwrap();
+    m.tag_element(1, f1).unwrap();
+    m.tag_element(2, f2).unwrap();
+    m.tag_element(3, other).unwrap();
+    m.tag_element(4, span).unwrap();
+    m.tag_element_edge(1, 1, edge_only).unwrap();
+    m.tag_node(7, vertex_only).unwrap();
+
+    m.add_set("shell", Set::of_geometry(vec![GeometryRef::body("ShellBody").unwrap()])).unwrap();
+    m.add_set("other", Set::of_geometry(vec![GeometryRef::body("OtherBody").unwrap()])).unwrap();
+    m.add_set("truss", Set::of_geometry(vec![GeometryRef::body("Truss").unwrap()])).unwrap();
+    m.add_set("missing", Set::of_geometry(vec![GeometryRef::body("Missing").unwrap()])).unwrap();
+    m.add_set("edge_only", Set::of_geometry(vec![GeometryRef::body("EdgeOnly").unwrap()])).unwrap();
+    m.add_set("vertex_only", Set::of_geometry(vec![GeometryRef::body("VertexOnly").unwrap()])).unwrap();
+
+    let shell = m.resolve_set("shell").unwrap();
+    assert_eq!(shell.elements, vec![1, 2]);
+    assert_eq!(shell.nodes, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(m.resolve_set("other").unwrap().elements, vec![3]);
+    assert_eq!(m.resolve_set("truss").unwrap().elements, vec![4]);
+
+    // A Shell section over a 2D body set passes model.check.
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+    m.add_section(
+        "shell",
+        Section {
+            set: "shell".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Shell { thickness: 0.01, offset: 0.0, points: 3 },
+            formulation: Formulation::default(),
+        },
+    )
+    .unwrap();
+    assert!(!errors(&m).iter().any(|e| e.contains("section `shell`") || e.contains("set `shell`")), "{:#?}", errors(&m));
+
+    for (set, body) in [("missing", "Missing"), ("edge_only", "EdgeOnly"), ("vertex_only", "VertexOnly")] {
+        let e = m.resolve_set(set).unwrap_err().to_string();
+        assert!(e.contains(&format!("body {body} is not on the mesh")), "{set}: {e}");
+        assert!(!e.contains("carries no geometry tags"), "{set}: {e}");
+    }
+    let diag: Vec<String> = m.check().into_iter().map(|d| d.to_string()).collect();
+    assert!(diag.iter().any(|t| t.contains("set `missing`: body Missing is not on the mesh")), "{diag:#?}");
+    assert!(diag.iter().any(|t| t.contains("set `missing`: resolves to nothing on the current mesh: the mesh has no body Missing")), "{diag:#?}");
+
+    // Removing a face-backed 2D body leaves its Face tag interned while another body stays meshed;
+    // the removed body must be reported as not on the mesh rather than falsely present.
+    m.remove_body_mesh("OtherBody");
+    assert!(!m.classification().has_set_tags(&GeometryRef::body("OtherBody").unwrap()));
+    let e = m.resolve_set("other").unwrap_err().to_string();
+    assert!(e.contains("body OtherBody is not on the mesh"), "{e}");
+    let diag: Vec<String> = m.check().into_iter().map(|d| d.to_string()).collect();
+    assert!(diag.iter().any(|t| t.contains("set `other`: body OtherBody is not on the mesh")), "{diag:#?}");
+    assert!(diag.iter().any(|t| t.contains("set `other`: resolves to nothing on the current mesh: the mesh has no body OtherBody")), "{diag:#?}");
+
+    // Clearing all geometry tags reports that the mesh carries no tags.
+    m.clear_geometry_tags();
+    let e = m.resolve_set("shell").unwrap_err().to_string();
+    assert!(e.contains("body ShellBody is not on the mesh (the mesh carries no geometry tags)"), "{e}");
+}
+
+#[test]
+fn body_sets_resolve_only_the_bodys_own_dimension_on_mixed_meshes() {
+    let mut m = Model::default();
+    for (l, xyz) in [
+        (1, [0.0, 0.0, 0.0]),
+        (2, [1.0, 0.0, 0.0]),
+        (3, [0.0, 1.0, 0.0]),
+        (4, [0.0, 0.0, 1.0]),
+        (5, [0.0, 0.0, 2.0]),
+        (6, [1.0, 0.0, 2.0]),
+        (7, [1.0, 1.0, 2.0]),
+        (8, [0.0, 1.0, 2.0]),
+        (9, [2.0, 0.0, 2.0]),
+    ] {
+        m.set_node(l, xyz).unwrap();
+    }
+    // Solid body with a Tet4 solid, plus a Tri3 shell on a face and a Beam2 on an edge.
+    m.set_element(1, ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+    m.set_element(2, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+    m.set_element(3, ElementKind::Beam2, vec![1, 2]).unwrap();
+    let solid_body = m.geometry_tag(&GeometryRef::body("MixedSolid").unwrap()).unwrap();
+    let solid_face = m.geometry_tag(&GeometryRef::face("MixedSolid", "top").unwrap()).unwrap();
+    let solid_edge = m.geometry_tag(&GeometryRef::new("MixedSolid", Entity::Edge("ridge".into())).unwrap()).unwrap();
+    m.tag_element(1, solid_body).unwrap();
+    m.tag_element_face(1, 1, solid_face).unwrap();
+    m.tag_element(2, solid_face).unwrap();
+    m.tag_element(3, solid_edge).unwrap();
+
+    // 2D sheet body with a Quad4 on its face plus a Beam2 stiffener on an edge.
+    m.set_element(4, ElementKind::Quad4, vec![5, 6, 7, 8]).unwrap();
+    m.set_element(5, ElementKind::Beam2, vec![6, 9]).unwrap();
+    let sheet_face = m.geometry_tag(&GeometryRef::face("MixedSheet", "area").unwrap()).unwrap();
+    let sheet_edge = m.geometry_tag(&GeometryRef::new("MixedSheet", Entity::Edge("rim".into())).unwrap()).unwrap();
+    m.tag_element(4, sheet_face).unwrap();
+    m.tag_element(5, sheet_edge).unwrap();
+
+    m.add_set("solid_body", Set::of_geometry(vec![GeometryRef::body("MixedSolid").unwrap()])).unwrap();
+    m.add_set("solid_face", Set::of_geometry(vec![GeometryRef::face("MixedSolid", "top").unwrap()])).unwrap();
+    m.add_set("solid_edge", Set::of_geometry(vec![GeometryRef::new("MixedSolid", Entity::Edge("ridge".into())).unwrap()])).unwrap();
+    m.add_set("sheet_body", Set::of_geometry(vec![GeometryRef::body("MixedSheet").unwrap()])).unwrap();
+    m.add_set("sheet_edge", Set::of_geometry(vec![GeometryRef::new("MixedSheet", Entity::Edge("rim".into())).unwrap()])).unwrap();
+
+    let solid = m.resolve_set("solid_body").unwrap();
+    assert_eq!(solid.elements, vec![1]);
+    assert_eq!(solid.faces, vec![ElementFace { element: 1, face: 1 }]);
+    assert_eq!(m.resolve_set("solid_face").unwrap().elements, vec![2]);
+    assert_eq!(m.resolve_set("solid_edge").unwrap().elements, vec![3]);
+
+    let sheet = m.resolve_set("sheet_body").unwrap();
+    assert_eq!(sheet.elements, vec![4]);
+    assert_eq!(sheet.nodes, vec![5, 6, 7, 8]);
+    assert_eq!(m.resolve_set("sheet_edge").unwrap().elements, vec![5]);
+}

@@ -8,7 +8,9 @@
 //! meshes with no geometry, such as one read from a deck.
 //!
 //! What each member contributes:
-//! - a body: the elements filling it, their nodes, and the element faces on the body's faces;
+//! - a body: the elements of the body's dimension filling it (3D solids on the body, 2D elements
+//!   on its faces when it has no 3D elements, 1D elements on its edges when it has neither), their
+//!   nodes, and the element faces on the body's faces;
 //! - a face: the element faces on it, the shell elements filling it, and their nodes;
 //! - an edge: the element edges on it (what 2D models load), their nodes, the line elements
 //!   filling it, and their nodes;
@@ -23,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::check::ResolvedSet;
 use crate::mesh::check_label;
 use crate::{
-    ElementEdge, ElementFace, Error, GeometryRef, MAX_ELEMENTS, MAX_NODES, Model, Result, context, insert_new, not_in_use, remove_existing,
+    ElementEdge, ElementFace, Entity, Error, GeometryRef, MAX_ELEMENTS, MAX_NODES, Model, Result, context, insert_new, not_in_use, remove_existing,
     replace_existing,
 };
 
@@ -197,36 +199,49 @@ impl Model {
                 *m = true;
             }
         };
+        let not_on_mesh = |r: &GeometryRef| {
+            if c.is_empty() { format!("{r} is not on the mesh (the mesh carries no geometry tags)") } else { format!("{r} is not on the mesh") }
+        };
         for r in &set.geometry {
-            let tags = c.tags_selected_by(r);
-            if tags.is_empty() {
-                missing.push(if c.is_empty() {
-                    format!("{r} is not on the mesh (the mesh carries no geometry tags)")
-                } else {
-                    format!("{r} is not on the mesh")
-                });
+            if r.entity == Entity::Body {
+                let Some(dim) = c.body_dimension(&r.body) else {
+                    missing.push(not_on_mesh(r));
+                    continue;
+                };
+                // A body resolves to elements of its own dimension (3D solids on the body,
+                // 2D/sheet bodies on their faces, 1D/wire bodies on their edges) and, for
+                // solids, the tagged faces of the body's skin.
+                for (i, e) in c.entities().iter().enumerate() {
+                    if e.body != r.body {
+                        continue;
+                    }
+                    let Ok(t) = u32::try_from(i) else { continue };
+                    if e.entity.dimension() == dim {
+                        mark(&mut regions, t);
+                    }
+                    if e.entity.dimension() == 2 {
+                        mark(&mut face_tags, t);
+                    }
+                }
                 continue;
             }
-            for &t in &tags {
-                match r.entity.dimension() {
-                    0 => mark(&mut vertex_tags, t),
-                    1 => {
+            let tags = c.tags_selected_by(r);
+            if tags.is_empty() {
+                missing.push(not_on_mesh(r));
+                continue;
+            }
+            for t in tags {
+                match &r.entity {
+                    Entity::Vertex(_) => mark(&mut vertex_tags, t),
+                    Entity::Edge(_) => {
                         mark(&mut regions, t);
                         mark(&mut edge_tags, t);
                     }
-                    2 => {
+                    Entity::Face(_) => {
                         mark(&mut regions, t);
                         mark(&mut face_tags, t);
                     }
-                    _ => mark(&mut regions, t),
-                }
-            }
-            if r.entity.dimension() == 3 {
-                // A body's skin: every tagged face of the body.
-                for (i, e) in c.entities().iter().enumerate() {
-                    if e.body == r.body && e.entity.dimension() == 2 {
-                        mark(&mut face_tags, u32::try_from(i).unwrap_or(u32::MAX));
-                    }
+                    Entity::Body => mark(&mut regions, t),
                 }
             }
         }
