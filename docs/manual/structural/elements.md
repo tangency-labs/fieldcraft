@@ -1,7 +1,7 @@
 # Element library
 
 The finite elements of `crates/fem` that the structural solvers assemble: continuum solids, 2D
-continua (plane stress, plane strain, axisymmetric), flat shells, Timoshenko beams, trusses and
+continua (plane stress, plane strain, axisymmetric), flat and axisymmetric shells, Timoshenko beams, trusses and
 the discrete point masses, springs and dashpots. Every element is isoparametric over one shared
 shape-function library and declares its nodal and condensed unknowns through one
 degree-of-freedom layout, so solids, shells, beams and trusses share nodes in one mesh. A
@@ -16,8 +16,8 @@ from the published literature, and the deck writers map each element to each sol
 | **Commands** | `model.section.create`, `model.section.edit`; `model.mass.create`, `model.spring.create` (discrete elements) |
 | **Step procedure** | every structural procedure; which elements each accepts is in [Availability by procedure](#availability-by-procedure) |
 | **Solver** | `crates/fem` kernels, assembled by `crates/solver` (implicit, CPU, f64) and `crates/explicit` |
-| **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000), incompatible modes (Wilson et al. 1973; Taylor, Beresford & Wilson 1976), mixed u–p (Hughes 2000 §4.3–4.5), MITC shells (Dvorkin & Bathe 1984; Lee & Bathe 2004), interdependent Timoshenko beam (Friedman & Kosmatka 1993), pipes under pressure (Lamé in Timoshenko & Goodier 1970; Sparks 1984) |
-| **Verified by** | patch tests of every element and formulation, `patch-*`, `mh-solid-patch`, `cantilever-*`, `lame-cylinder*`, `kirsch-plate*`, `mh-thick-cylinder`, NAFEMS LE1–LE7, `scordelis-lo-roof-*`, `pinched-cylinder`, `pinched-hemisphere`, `pipe-closed-pressure`, `pipe-pressure-loop`; `crates/solver/tests/{verification,plane,structural,hybrid,one_d}.rs` (including `euler_bernoulli_cantilever_deflection_is_exact`, `euler_bernoulli_portal_frame_matches_the_slope_deflection_solution`, `euler_bernoulli_cantilever_frequencies`), `crates/fem/src/basis.rs` tests |
+| **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000), incompatible modes (Wilson et al. 1973; Taylor, Beresford & Wilson 1976), mixed u–p (Hughes 2000 §4.3–4.5), MITC shells (Dvorkin & Bathe 1984; Lee & Bathe 2004), the shear-deformable axisymmetric shell frustum (Zienkiewicz, Bauer, Morgan & Oñate 1977), interdependent Timoshenko beam (Friedman & Kosmatka 1993), pipes under pressure (Lamé in Timoshenko & Goodier 1970; Sparks 1984) |
+| **Verified by** | patch tests of every element and formulation, `patch-*`, `mh-solid-patch`, `cantilever-*`, `lame-cylinder*`, `kirsch-plate*`, `mh-thick-cylinder`, NAFEMS LE1–LE7, `scordelis-lo-roof-*`, `pinched-cylinder`, `pinched-hemisphere`, `pipe-closed-pressure`, `pipe-pressure-loop`, `nafems-le7-axisymmetric-shell`; `crates/solver/tests/{verification,plane,structural,hybrid,one_d,axishell}.rs` (including `euler_bernoulli_cantilever_deflection_is_exact`, `euler_bernoulli_portal_frame_matches_the_slope_deflection_solution`, `euler_bernoulli_cantilever_frequencies`), `crates/fem/src/basis.rs` tests |
 
 ## Synopsis
 
@@ -52,7 +52,8 @@ Timoshenko beam and an Euler–Bernoulli beam:
 | `type` | `axisymmetric` | — | 2D continuum in the half plane x ≥ 0, revolved about Y; forces, reactions and masses are totals over 2π |
 | `twist` | `true`, `false` | `false` | axisymmetric sections: a third unknown per node, the hoop displacement u_θ (degree of freedom 3), for torsion |
 | `type` | `shell` | — | flat MITC shells (tri3, quad4) |
-| `thickness` | > 0 | — | shell or plane stress/strain thickness |
+| `type` | `axisymmetric_shell` | — | two-node shell of revolution about Y (beam2 meridians in the half plane x ≥ 0, nodes on the mid-surface); `thickness` required; forces, reactions and masses are totals over 2π |
+| `thickness` | > 0 | — | shell, axisymmetric shell or plane stress/strain thickness |
 | `offset` | −0.5 to 0.5 | 0 | shell reference surface offset from the mid-surface, as a fraction of the thickness (0.5: on the side the normal points to) |
 | `points` | 1 to 15 | 5 | shell integration points through the thickness |
 | `type` | `beam` | — | two-node beam (beam2): Timoshenko, or Euler–Bernoulli by the formulation |
@@ -63,7 +64,9 @@ Timoshenko beam and an Euler–Bernoulli beam:
 
 A 2D model is 2D as a whole: its elements lie in the XY plane, and 2D and solid sections are not
 mixed in one model. Trusses and beams join a plane stress or plane strain model: a truss node carries
-Ux and Uy, a beam node Ux, Uy and Rz. A model of trusses or beams alone is a 3D model.
+Ux and Uy, a beam node Ux, Uy and Rz. A model of trusses or beams alone is a 3D model. Axisymmetric shells
+join an axisymmetric model without twist, alone or sharing nodes with axisymmetric continua: their nodes carry
+Ux (radial), Uy (axial) and Rz.
 
 ### Formulation (`formulation`)
 
@@ -331,6 +334,36 @@ generators and the circumference are exactly flat.
 
 ![MITC tying points on the reference quadrilateral and triangle](../../media/manual/elements-2.svg)
 
+### Axisymmetric shells
+
+The two-node frustum (`crate::axishell`): a straight piece of the meridian of a shell of revolution
+about Y, in the half plane x ≥ 0 of an axisymmetric model (x the radius r, y the axial coordinate),
+nodes on the mid-surface, each with u_r (Ux), u_z (Uy) and the rotation θ about Z (Rz). It is a
+beam2 element in an `axisymmetric_shell` section, and shares nodes with axisymmetric continua.
+
+- **Geometry.** Tangent t = (c, s) from node 1 to node 2; normal n = (s, −c), the tangent turned 90°
+  clockwise: that side is the top, and a positive pressure pushes against it (toward the left of
+  the node order, as on a 2D element's edge and a shell's face).
+- **Strains** (Reissner–Mindlin shell of revolution, thin in 1/r): ε_s = c u_r′ + s u_z′,
+  ε_θ = u_r/r, κ_s = θ′, κ_θ = c θ/r, γ = s u_r′ − c u_z′ + θ; a fibre at ζ along n strains ε + ζ κ.
+- **Section.** Isotropic and homogeneous: N = E t/(1 − ν²) [[1, ν], [ν, 1]] ε,
+  M = E t³/(12 (1 − ν²)) [[1, ν], [ν, 1]] κ, Q = k G t γ with k = 5/6.
+- **Interpolation and integration.** u_r, u_z and θ linear, the element of Zienkiewicz, Bauer,
+  Morgan & Oñate (1977), who integrate it at a single point; here membrane and bending take two
+  Gauss points over dA = 2π r ds and only the transverse shear one (the selective form,
+  Zienkiewicz, Taylor & Fox 2014), which makes the shear strain constant and frees the
+  element from shear locking as in the linear Timoshenko beam (Hughes, Taylor & Kanoknukulchai
+  1977). The Gauss points are inside the element, so a pole element (one node on the axis) has
+  r > 0 at each; the solver holds the radial displacement of axis nodes, and a smooth cap needs
+  its pole held against rotation (a symmetry plane x).
+- **Mass.** Consistent: ρ t ∫ Nᵢ Nⱼ dA on u_r and u_z, ρ t³/12 ∫ Nᵢ Nⱼ dA on θ; lumped: the
+  diagonal scaled to each total. With free rotations the rotary inertia lets the generators of a
+  cylinder tilt (u_r linear, θ uniform) slightly below the ring frequency, by about t²/(2L²).
+- **Results.** As a shell's: per node the section forces N_s, N_θ, 0, M_s, M_θ, 0, Q, 0 (per unit
+  length; axes meridian, hoop, normal), the Gauss-point values extrapolated linearly and Q the
+  one-point value; stresses N/t ± 6M/t² at the top and bottom and the peak shear 3/2 Q/t at the
+  middle, in global components with the hoop stress as zz. The top stress joins the nodal average.
+
 ### Beams
 
 The two-node Timoshenko beam (`crate::beam`), six unknowns per node, built in local axes and
@@ -467,6 +500,7 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | plane strain, axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
 | shell tri3, quad4 | yes | refused | refused | refused | refused |
+| axisymmetric shell beam2 | yes | refused | refused | refused | refused |
 | beam2 (also in plane stress and plane strain models) | yes | refused | refused | refused | refused |
 | rod2, rod3 | yes | refused | refused | refused | rod2; rod3 with `nonlinear_geometry: false` only; elastic only |
 | point mass, spring, dashpot | yes (dashpots ignored) | yes (dashpots ignored) | — | springs, along their fixed directions | translational ones; rotary inertia and torsional springs refused |
@@ -506,6 +540,10 @@ with a THICK PIPE beam section and `*DLOAD` PI / PE lines (the pressure and the 
 diameter, closed ends); the Nastran and LS-DYNA decks refuse the load by name, since their beams as written here
 take no pressure.
 A planar beam is B21, a Timoshenko beam (the model check refuses an Euler–Bernoulli beam and a pipe pressure in a 2D model).
+An axisymmetric shell is SAX1 with a `*SHELL SECTION` of its thickness; its pressure is `*DLOAD` P per element with the
+same sign (Abaqus's positive normal of an axisymmetric shell is node 1 → node 2 turned 90° counter-clockwise, and its P
+pushes along it). Nastran's conical shell is an element of its own harmonic axisymmetric model and is not written; the
+LS-DYNA writer refuses the section by name.
 
 ## Algorithm
 
@@ -656,6 +694,11 @@ four: equilibrium does not depend on the formulation.
 | Planar portal frame on a held plate (slope-deflection); beams stiffening a plane stress plate | theory | sway 1.3·10⁻⁴, joint rotation 1.4·10⁻³, base moment 7·10⁻⁵; 10⁻¹² | as the 3D frame; exact | `planar_portal_frame_matches_the_slope_deflection_solution`, `plane_beams_stiffen_a_plane_stress_plate` |
 | NAFEMS FV2 pin-ended double cross, 16 in-plane frequencies, four elements per arm | benchmark; mode 1 also theory (pinned–pinned Timoshenko beam) | −0.51 % to +0.04 % (the targets leave out shear and rotary inertia); mode 1 +3·10⁻⁴ of theory | 1 %; 10⁻³ | `pin_ended_double_cross_in_plane_frequencies`, `nafems-fv2` |
 | Trusses by the method of joints (Pratt, tripod), three-bar truss, rod3 patch, hanging bar | theory | < 10⁻¹⁰ | exact | `crates/solver/tests/one_d.rs` |
+| Axisymmetric shell: closed cylinder under internal pressure with its end caps' pull, 1 and 7 elements | theory (membrane) | u_r, σ_θ, σ_z < 10⁻⁹; no bending | exact | `a_closed_cylinder_under_pressure_is_the_membrane_state` |
+| Axisymmetric shell: sphere under internal pressure, 16, 32, 64 elements on a quarter meridian | theory (membrane) | u_r −2.3·10⁻³ → −5.9·10⁻⁴ → −1.5·10⁻⁴ (order 2), stresses alike | order > 1.8, 2·10⁻³ | `a_sphere_under_pressure_converges_to_the_membrane_state` |
+| Axisymmetric shell: long cylinder (R/t = 1000) under an edge moment and an edge shear, 20 and 40 elements per 1/β | theory (Timoshenko & Woinowsky-Krieger 1959, §114) | edge deflection and rotation ≤ 4.6·10⁻⁴ → ≤ 1.5·10⁻⁴; decay e^(−βx) cos βx to 1.4·10⁻⁴ | 2·10⁻³ | `a_cylinder_edge_load_decays_as_the_bending_boundary_layer` |
+| Axisymmetric shell: breathing frequency of a cylinder | theory (ring frequency) | 6·10⁻¹⁶ | 10⁻⁹ | `a_cylinder_breathes_at_the_ring_frequency` |
+| NAFEMS LE7 cylinder with a hemispherical cap under pressure, axisymmetric shell, 200 elements per metre | benchmark (NAFEMS thin-shell target 25.86) | σ_yy at D −0.22 % (converged −0.21 %); far-field membrane stresses < 4·10⁻⁶ | 1 % | `nafems-le7-axisymmetric-shell` |
 | Kirsch plate, Lamé cylinder, rotating disc and cylinder in 2D | theory | see [Linear static](linear-static.md#verification) | | `crates/solver/tests/plane.rs` |
 | Solid circular shaft in torsion, axisymmetric with twist (Saint-Venant), quad4 2 × 4 | theory (Timoshenko & Goodier 1970, ch. 10) | u_θ and τ_zθ to the round-off of the solve (τ_rθ −1.4·10⁻¹³ at 80 MPa) | round-off | `shaft-torsion-axisymmetric` (oracle) |
 | Hollow circular shaft in torsion, axisymmetric with twist, quad8 2 × 5 | theory (Timoshenko & Goodier 1970, ch. 10) | u_θ and τ_zθ to round-off | round-off | `shaft-torsion-hollow-axisymmetric` (oracle) |
@@ -688,8 +731,11 @@ explicit, engine and io test suites hashed identically before and after.
 - Axisymmetric twist: linear static and frequency steps only; hoop body forces are refused.
   Nastran and LS-DYNA decks do not take axisymmetric sections; the Abaqus deck writes CGAX
   elements and refuses a non-zero prescribed hoop displacement and incompatible modes.
-- Not implemented: three-node beams; elbow elements (ovalisation of pipe bends, von Kármán's flexibility); open-section beams with warping; rebar and stringers; generalized plane strain
-  and axisymmetric shells; quad8 and tri6 shells, continuum
+- Axisymmetric shells: two-node, isotropic, homogeneous, mid-surface at the nodes (no offset);
+  linear static and frequency steps only; no twist, thermal strain, centrifugal load or heat
+  conduction; Abaqus decks only (SAX1).
+- Not implemented: three-node beams; elbow elements (ovalisation of pipe bends, von Kármán's flexibility); open-section beams with warping; rebar and stringers; generalized plane strain;
+  three-node axisymmetric shells; quad8 and tri6 shells, continuum
   shells and composite ply layups; membranes and surface elements; a modified quadratic tet;
   cohesive, gasket, infinite, acoustic and rigid elements; heat conduction in 2D, shell and beam
   elements.
@@ -705,6 +751,7 @@ explicit, engine and io test suites hashed identically before and after.
 | `crates/fem/src/hybrid.rs` | `pressures`, the deviatoric–volumetric split and the condensation |
 | `crates/fem/src/plane.rs` | `plane_type`, `formulation`, `Plane` |
 | `crates/fem/src/shell.rs` | `ShellSection`, `Shell` (MITC4, MITC3, drilling, mass, `stresses`) |
+| `crates/fem/src/axishell.rs` | `AxiShell`: the two-node axisymmetric shell (stiffness, mass, body force, `stresses`) |
 | `crates/fem/src/beam.rs`, `frame.rs` | `BeamSection`, `properties`, the beam kernel and `forces`; local frames |
 | `crates/fem/src/pipe.rs` | `PipePressure`, `PipeWall` (Lamé), `PipeStress`; `Beam::pressure_load`, `Beam::pipe_stress` in `beam.rs` |
 | `crates/fem/src/truss.rs` | `Truss`, `young_modulus`, `DOFS` |
@@ -732,6 +779,9 @@ explicit, engine and io test suites hashed identically before and after.
 - P.-S. Lee, K.-J. Bathe. *Development of MITC isotropic triangular shell finite elements.* Computers & Structures 82(11–13):945–962, 2004.
 - T. J. R. Hughes, F. Brezzi. *On drilling degrees of freedom.* CMAME 72(1):105–121, 1989.
 - J. S. Przemieniecki. *Theory of Matrix Structural Analysis.* McGraw-Hill, 1968.
+- O. C. Zienkiewicz, J. Bauer, K. Morgan, E. Oñate. *A simple and efficient element for axisymmetric shells.* IJNME 11(10):1545–1558, 1977.
+- T. J. R. Hughes, R. L. Taylor, W. Kanoknukulchai. *A simple and efficient finite element for plate bending.* IJNME 11(10):1529–1543, 1977.
+- S. Timoshenko, S. Woinowsky-Krieger. *Theory of Plates and Shells*, 2nd ed. McGraw-Hill, 1959.
 - Z. Friedman, J. B. Kosmatka. *An improved two-node Timoshenko beam finite element.* Computers & Structures 47(3):473–481, 1993.
 - G. R. Cowper. *The shear coefficient in Timoshenko's beam theory.* J. Appl. Mech. 33(2):335–340, 1966.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
