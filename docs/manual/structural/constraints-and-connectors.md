@@ -186,6 +186,14 @@ node depend on all the others, a dense (3N)² block in the reduced matrix: its s
 from the rows and refused against the factorization's memory budget before anything is built, and
 every other reduction counts its entries, stopping at the budget, before it allocates them.
 
+An inclined symmetry plane's reaction is its row's own multiplier. Each of its rows,
+Σ cⱼ uⱼ = 0, is eliminated as Σ cⱼ uⱼ = s, s a value of its own held at zero, so
+u = T_f q + T_p u_p + T_s s and the plane's reaction is λ = T_sᵀ (K u − f), reported where the
+plane acts, λ cⱼ on the row's degrees of freedom. Seen through the couplings and ties this way, the
+force a coupling carries past the plane (to a reference point that nothing holds) is not the
+plane's, and the reactions still balance the loads; without couplings, λ cⱼ is the row's share of
+K u − f, along the normal.
+
 ### Ties (dual mortar)
 
 Each secondary node A follows the main surface under it through the mortar condition
