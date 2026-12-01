@@ -128,9 +128,11 @@ mod tests {
     /// Messages that hold a product name, the same in every language.
     const NAMES: &[&str] = &["settings.group_app", "settings.updates_skipped_version", "links.discord_label", "links.discord_name"];
 
-    /// The catalogue installed for `id` carries every English message (`locales/en.json` and the
-    /// `workspace.*` ones), non-empty, with English's placeholders, and translated except for
-    /// [`NAMES`] and the words the language spells as English does (`same_as_english`).
+    /// The catalogue installed for `id` carries every English message of FieldCraft's own
+    /// (`locales/en.json` and the `workspace.*` ones), non-empty, with English's placeholders, and
+    /// translated except for [`NAMES`] and the words the language spells as English does
+    /// (`same_as_english`). The kit's shared messages are the kit's to translate; those FieldCraft
+    /// shows are checked in `theme::tests::the_appearance_pages_words_are_in_every_language`.
     fn assert_catalog_covers_english(id: &str, same_as_english: &[&str]) {
         crate::theme::install_look();
         let catalog = solidcraft_ui_text::Locale::for_language(id).catalog();
@@ -138,8 +140,14 @@ mod tests {
         let messages: solidcraft_ui_text::Messages =
             serde_json::from_str(catalog.source).unwrap_or_else(|e| panic!("locales/{id}.json is not a catalogue: {e}"));
 
+        let own: solidcraft_ui_text::Messages = serde_json::from_str(include_str!("../locales/en.json")).expect("en.json is JSON");
+        let shared: solidcraft_ui_text::Messages =
+            serde_json::from_str(solidcraft_ui_text::SHARED_ENGLISH).expect("the kit's shared English is JSON");
         let (mut english, mut missing) = (0, Vec::new());
         solidcraft_ui_text::each_english_message(|key, en_val| {
+            if shared.contains_key(key) && !own.contains_key(key) {
+                return;
+            }
             english += 1;
             let Some(value) = messages.get(key) else {
                 missing.push(key.to_owned());
@@ -164,15 +172,7 @@ mod tests {
     fn french_catalog_covers_all_english_and_workspace_keys() {
         assert_catalog_covers_english(
             FRENCH,
-            &[
-                "ui.navigation",
-                "ui.ok",
-                "settings.navigation",
-                "settings.mouse3d_zoom",
-                "settings.mouse3d_zoom_axis",
-                "ui.axes",
-                "ui.colour_vision_mode",
-            ],
+            &["ui.navigation", "ui.ok", "settings.navigation", "settings.mouse3d_zoom", "settings.mouse3d_zoom_axis"],
         );
     }
 

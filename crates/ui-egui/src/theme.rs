@@ -16,7 +16,11 @@ use fieldcraft_render::Rgb;
 use fieldcraft_render::glyphs::GlyphColors;
 use solidcraft_theme as kit_theme;
 use solidcraft_ui_kit::icons as kit_icons;
+use solidcraft_ui_kit::prefs_appearance::{AppearanceSettings, SYSTEM_THEME, apply_ui_scale};
+use solidcraft_ui_kit::prefs_appearance_themes::{self as themes, AppliedAppearance};
+use solidcraft_ui_kit::theme_files::{self, ThemeFile};
 use solidcraft_ui_kit::type_face;
+use std::collections::BTreeMap;
 
 /// The accent in the light theme: teal #0F7F78 (OKLab hue 188°; white on it 4.85:1).
 const LIGHT_ACCENT: Color32 = Color32::from_rgb(0x0f, 0x7f, 0x78);
@@ -72,16 +76,31 @@ struct Accent {
     row_hover: Color32,
 }
 
-const fn accent(dark: bool) -> Accent {
-    let chrome = if dark { kit_theme::Tokens::dark() } else { kit_theme::Tokens::light() };
-    let fill = if dark { DARK_ACCENT } else { LIGHT_ACCENT };
+/// SolidCraft's chrome of a theme, before any accent.
+const fn chrome(dark: bool) -> kit_theme::Tokens {
+    if dark { kit_theme::Tokens::dark() } else { kit_theme::Tokens::light() }
+}
+
+/// The colours made from the accent `fill` on the chrome of a theme, with the ink `ink` for text
+/// in it.
+const fn accent_with(fill: Color32, ink: Color32, on: Color32, dark: bool) -> Accent {
+    let chrome = chrome(dark);
     Accent {
         fill,
-        ink: if dark { DARK_ACCENT_INK } else { LIGHT_ACCENT_INK },
-        on: Color32::WHITE,
+        ink,
+        on,
         hover: mix(fill, Color32::BLACK, ACCENT_HOVER),
         soft: if dark { mix(chrome.panel, fill, 0.30) } else { mix(chrome.panel, fill, 0.18) },
         row_hover: if dark { mix(chrome.panel_header, fill, 0.10) } else { mix(chrome.panel, fill, 0.09) },
+    }
+}
+
+/// FieldCraft's own accent, teal, with its measured inks.
+const fn accent(dark: bool) -> Accent {
+    if dark {
+        accent_with(DARK_ACCENT, DARK_ACCENT_INK, Color32::WHITE, dark)
+    } else {
+        accent_with(LIGHT_ACCENT, LIGHT_ACCENT_INK, Color32::WHITE, dark)
     }
 }
 
@@ -90,8 +109,13 @@ const fn accent(dark: bool) -> Accent {
 /// and its rail, the agent's busy mark and the accents SolidCraft gives its own workspaces), so no
 /// SolidCraft blue is left outside its 3D view's colours, which FieldCraft's view does not use.
 pub const fn kit(dark: bool) -> kit_theme::Tokens {
-    let mut k = if dark { kit_theme::Tokens::dark() } else { kit_theme::Tokens::light() };
-    let a = accent(dark);
+    kit_with(dark, accent(dark), accent(true).ink)
+}
+
+/// SolidCraft's chrome for the theme with the accent `a` in every slot that carries an accent;
+/// the agent's busy mark is made from `bar_ink`, the accent's ink in the dark theme.
+const fn kit_with(dark: bool, a: Accent, bar_ink: Color32) -> kit_theme::Tokens {
+    let mut k = chrome(dark);
     k.accent = a.fill;
     k.accent_soft = a.soft;
     k.hover = a.row_hover;
@@ -111,7 +135,7 @@ pub const fn kit(dark: bool) -> kit_theme::Tokens {
     k.chip = a.fill;
     // The agent's status sits on the title bar, dark in both themes: the dark theme's accent ink,
     // lifted toward white to stay apart from the ready mark.
-    k.agent_busy = mix(accent(true).ink, Color32::WHITE, AGENT_BUSY_LIFT);
+    k.agent_busy = mix(bar_ink, Color32::WHITE, AGENT_BUSY_LIFT);
     // SolidCraft's workspaces each have an accent; FieldCraft's tabs all take its own.
     k.sketch_accent = a.fill;
     k.sketch_ink = a.ink;
@@ -252,13 +276,49 @@ impl Tokens {
     const LIGHT: Tokens = Tokens::light();
     const DARK: Tokens = Tokens::dark();
 
+    /// The colours in effect for a dark or light theme: FieldCraft's own ([`Tokens::own`]), or,
+    /// while a theme file or a colour vision mode is in effect ([`apply_appearance`]), these with that
+    /// theme's chrome and accent.
     pub fn get(dark: bool) -> Tokens {
+        match LIVE.get() {
+            Some((live_dark, tokens)) if live_dark == dark => tokens,
+            _ => Tokens::own(dark),
+        }
+    }
+
+    /// FieldCraft's own Light (`dark` false) or Dark.
+    pub fn own(dark: bool) -> Tokens {
         if dark { Tokens::DARK } else { Tokens::LIGHT }
     }
 
+    /// These tokens with the chrome and accent of the kit's tokens `k` (the theme in effect): for
+    /// FieldCraft's own ([`kit`]) the same as [`Tokens::with_chrome`].
+    pub fn with_theme(self, k: &kit_theme::Tokens) -> Tokens {
+        let mut t = self.with_kit_chrome(k);
+        t.accent = k.accent;
+        t.accent_ink = k.selected_ink;
+        t.on_accent = k.on_accent;
+        t.accent_hover = mix(k.accent, Color32::BLACK, ACCENT_HOVER);
+        t.accent_soft = k.accent_soft;
+        t.hover = k.hover;
+        t
+    }
+
     /// These tokens with the chrome of a theme: the kit's ([`kit`]), with FieldCraft's accent.
-    const fn with_chrome(mut self, dark: bool) -> Tokens {
-        let (k, a) = (kit(dark), accent(dark));
+    const fn with_chrome(self, dark: bool) -> Tokens {
+        let a = accent(dark);
+        let mut t = self.with_kit_chrome(&kit(dark));
+        t.accent = a.fill;
+        t.accent_ink = a.ink;
+        t.on_accent = a.on;
+        t.accent_hover = a.hover;
+        t.accent_soft = a.soft;
+        t.hover = a.row_hover;
+        t
+    }
+
+    /// These tokens with the chrome (all but the accent) of the kit's tokens `k`.
+    const fn with_kit_chrome(mut self, k: &kit_theme::Tokens) -> Tokens {
         self.app_bar = k.app_bar;
         self.toolbar = k.toolbar;
         self.panel = k.panel;
@@ -268,12 +328,6 @@ impl Tokens {
         self.field = k.control_fill;
         self.text = k.text;
         self.text_dim = k.text_dim;
-        self.accent = a.fill;
-        self.accent_ink = a.ink;
-        self.on_accent = a.on;
-        self.accent_hover = a.hover;
-        self.accent_soft = a.soft;
-        self.hover = a.row_hover;
         self.error = k.error;
         self.warm = k.warning;
         self.icon = k.icon;
@@ -486,29 +540,52 @@ fn icon_palette(dark: bool) -> kit_icons::Palette {
     palette
 }
 
+/// The ids FieldCraft words its own way although the kit's shared catalogue has them: the window
+/// is Settings in FieldCraft, Preferences in SolidCraft. Every other id is in FieldCraft's
+/// catalogue or in the kit's, never in both.
+pub const SHARED_OVERRIDES: [&str; 3] = ["prefs.restore_page_defaults", "prefs.search", "prefs.search_empty"];
+
+/// A language's catalogue text: FieldCraft's `messages` with the kit's shared messages for
+/// `language` merged in (`solidcraft_ui_text::merge_shared`: the words of the kit's Preferences
+/// pages, the Appearance page among them); FieldCraft's own text wins for an id both have
+/// ([`SHARED_OVERRIDES`]).
+fn with_shared(language: &str, mut messages: solidcraft_ui_text::Messages) -> String {
+    let _ = solidcraft_ui_text::merge_shared(language, &mut messages);
+    serde_json::to_string(&messages).unwrap_or_default()
+}
+
+/// A translation's catalogue text: its `locales/<language>.json` and the kit's shared messages.
+fn translation(language: &str, own: &str) -> String {
+    with_shared(language, serde_json::from_str(own).unwrap_or_default())
+}
+
 /// FieldCraft's English text for the kit's message ids (its tooltips, history controls, view
 /// compass): the kit reads every one through `solidcraft_ui_text`, and an id with no catalogue
 /// reads as itself.
 /// The catalogue's text: `locales/en.json`, with the workspaces' lines and tab lists from the
-/// capability catalogue (`crate::toolbar::workspace_ids`).
+/// capability catalogue (`crate::toolbar::workspace_ids`) and the kit's shared English.
 static ENGLISH_SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    let mut messages: serde_json::Map<String, serde_json::Value> = serde_json::from_str(include_str!("../locales/en.json")).unwrap_or_default();
+    let mut messages: solidcraft_ui_text::Messages = serde_json::from_str(include_str!("../locales/en.json")).unwrap_or_default();
     for w in fieldcraft_engine::catalogue::Workspace::ALL {
         let (about, tabs) = crate::toolbar::workspace_ids(w);
         messages.insert(about.into(), w.about().into());
-        messages.insert(tabs.into(), w.tabs().iter().map(|t| t.label()).collect::<Vec<_>>().join(" · ").into());
+        messages.insert(tabs.into(), w.tabs().iter().map(|t| t.label()).collect::<Vec<_>>().join(" · "));
     }
-    serde_json::Value::Object(messages).to_string()
+    with_shared("en", messages)
 });
+static FRENCH_SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| translation("fr", include_str!("../locales/fr.json")));
+static HEBREW_SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| translation("he", include_str!("../locales/he.json")));
+#[cfg(not(target_arch = "wasm32"))]
+static KOREAN_SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| translation("ko", include_str!("../locales/ko.json")));
 static ENGLISH: std::sync::LazyLock<solidcraft_ui_text::Catalog> =
     std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("en", "English", ENGLISH_SOURCE.as_str()));
 static FRENCH: std::sync::LazyLock<solidcraft_ui_text::Catalog> =
-    std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("fr", "Français", include_str!("../locales/fr.json")));
+    std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("fr", "Français", FRENCH_SOURCE.as_str()));
 static HEBREW: std::sync::LazyLock<solidcraft_ui_text::Catalog> =
-    std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("he", "עברית", include_str!("../locales/he.json")));
+    std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("he", "עברית", HEBREW_SOURCE.as_str()));
 #[cfg(not(target_arch = "wasm32"))]
 static KOREAN: std::sync::LazyLock<solidcraft_ui_text::Catalog> =
-    std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("ko", "한국어", include_str!("../locales/ko.json")));
+    std::sync::LazyLock::new(|| solidcraft_ui_text::Catalog::new("ko", "한국어", KOREAN_SOURCE.as_str()));
 /// The catalogues installed, as `i18n::LANGUAGES` lists them: Korean on the desktop only.
 #[cfg(not(target_arch = "wasm32"))]
 static MESSAGES: std::sync::LazyLock<[&'static solidcraft_ui_text::Catalog; 4]> =
@@ -539,27 +616,226 @@ pub fn install_look() {
     solidcraft_look::themes::install();
 }
 
-/// Style the context for the dark or light theme: SolidCraft's look installed in the kit, with
-/// FieldCraft's tokens (its teal accent on SolidCraft's chrome) and teal icon accents; the kit's
-/// visuals from them, and SolidCraft's interface faces (IBM Plex) plus Hebrew font fallback. egui
-/// draws selected labels' text and links in the accent's ink, which reads on the selection fill and
-/// on panels.
+/// Style the context for FieldCraft's own dark or light theme: SolidCraft's look installed in the
+/// kit, with FieldCraft's tokens (its teal accent on SolidCraft's chrome) and teal icon accents;
+/// the kit's visuals from them, and SolidCraft's interface faces (IBM Plex) plus Hebrew font
+/// fallback ([`style`]). A helper for tests and simple hosts (a test's context, a tool that draws
+/// one theme): it takes no Appearance settings, sets no colour vision, scale or window
+/// theme, and resets what [`apply_appearance`] set. The window puts the Appearance settings into
+/// effect with [`apply_appearance`], which gives the same for the default ones.
 pub fn apply(ctx: &egui::Context, dark: bool) {
     install_look();
     kit_theme::set_dark(dark);
     kit_theme::set_custom(Some(kit_theme::Custom { dark, tokens: kit(dark) }));
+    kit_theme::set_vision(kit_theme::ColorVision::Off);
     kit_icons::set_theme_palette(Some((dark, icon_palette(dark))));
+    set_live(None);
+    style(ctx, dark);
+}
+
+/// Give `ctx` the visuals of the theme the kit's state holds now ([`apply`] or
+/// [`apply_appearance`] set it), with SolidCraft's interface faces and the Hebrew fallback. egui
+/// draws selected labels' text and links in the accent's ink, which reads on the selection fill and
+/// on panels. An offscreen context (`ui.capture`) is styled with it too.
+pub fn style(ctx: &egui::Context, dark: bool) {
     let mut fonts = solidcraft_look::fonts::definitions();
     install_hebrew_fallback(&mut fonts);
     solidcraft_look::fonts::apply(ctx, fonts);
     kit_theme::apply(ctx);
-    let (k, ink) = (kit(dark), Tokens::get(dark).accent_ink);
+    let (k, ink) = (kit_theme::Tokens::get(), Tokens::get(dark).accent_ink);
     ctx.global_style_mut(|s| {
         s.visuals.selection.stroke.color = ink;
         s.visuals.hyperlink_color = ink;
         // A plain egui field outside the kit's forms keeps an outline at rest, as the kit's do.
         s.visuals.widgets.inactive.bg_stroke = k.control_border_stroke(k.control_border);
     });
+    ctx.data_mut(|d| d.insert_temp(styled_id(), Styled::now(dark)));
+}
+
+/// Where a context records what [`style`] styled it with ([`Styled`]).
+fn styled_id() -> egui::Id {
+    egui::Id::unique("fc_appearance_styled")
+}
+
+/// What a context was styled with. The theme state is the thread's, shared by every context on
+/// it, so a context is styled again whenever the state differs from what it was styled with, not
+/// only when this frame changed it: the offscreen capture's context, reused after the window's
+/// context took a new theme; a test's context made after the state was set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Styled {
+    dark: bool,
+    custom: Option<kit_theme::Custom>,
+    vision: kit_theme::ColorVision,
+    icons: Option<(bool, kit_icons::Palette)>,
+    revision: u64,
+}
+
+impl Styled {
+    /// The thread's theme state now.
+    fn now(dark: bool) -> Styled {
+        Styled { dark, custom: kit_theme::custom(), vision: kit_theme::vision(), icons: kit_icons::theme_palette_state(), revision: revision() }
+    }
+}
+
+thread_local! {
+    /// FieldCraft's own colours with the chrome of the theme in effect, while a theme file or a
+    /// colour vision mode stands in for FieldCraft's Light or Dark ([`apply_appearance`]); `None`
+    /// while FieldCraft's own palettes are in effect, which [`Tokens::get`] gives as constants.
+    static LIVE: std::cell::Cell<Option<(bool, Tokens)>> = const { std::cell::Cell::new(None) };
+    /// Counts the changes of [`LIVE`] ([`revision`]).
+    static REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Put `live` in effect as [`Tokens::get`]'s colours; whether that changed them.
+fn set_live(live: Option<(bool, Tokens)>) -> bool {
+    let changed = LIVE.replace(live) != live;
+    if changed {
+        REVISION.set(REVISION.get().wrapping_add(1));
+    }
+    changed
+}
+
+/// Which colours [`Tokens::get`] gives, as a number that changes with them: what is built in
+/// FieldCraft's colours (the scene, the symbols) keys on it with the theme's dark or light.
+pub fn revision() -> u64 {
+    REVISION.get()
+}
+
+/// Thread-local theme state saved around an offscreen capture so the live window's palette stays
+/// intact when the capture renders a pending Appearance change.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveState {
+    dark: bool,
+    custom: Option<kit_theme::Custom>,
+    vision: kit_theme::ColorVision,
+    icons: Option<(bool, kit_icons::Palette)>,
+    live: Option<(bool, Tokens)>,
+}
+
+/// Snapshot the thread-local theme and icon palette before an offscreen capture.
+pub(crate) fn snapshot_live() -> LiveState {
+    LiveState {
+        dark: kit_theme::is_dark(),
+        custom: kit_theme::custom(),
+        vision: kit_theme::vision(),
+        icons: kit_icons::theme_palette_state(),
+        live: LIVE.get(),
+    }
+}
+
+/// Restore the thread-local theme and icon palette after an offscreen capture.
+pub(crate) fn restore_live(state: LiveState) {
+    kit_theme::set_dark(state.dark);
+    kit_theme::set_custom(state.custom);
+    kit_theme::set_vision(state.vision);
+    kit_icons::set_theme_palette(state.icons);
+    set_live(state.live);
+}
+
+/// Where the kit's [`themes::apply_appearance`] keeps the appearance it last asked of a native
+/// window (`prefs_appearance_themes.rs`, `WINDOW_THEME`). FieldCraft's own Light and Dark tell the
+/// window through the same record, so switching between them and a theme file never leaves the
+/// window on a stale appearance.
+const WINDOW_THEME: &str = "sc_appearance_window_theme";
+
+/// `settings` as this version can put them into effect: a theme it does not have (a hand-edited
+/// id, or a theme file a newer FieldCraft offers) reads as the default theme, Dark.
+fn known(settings: &AppearanceSettings) -> AppearanceSettings {
+    let mut s = settings.clone();
+    if !theme_known(&s.theme, true) {
+        s.theme = AppearanceSettings::default().theme;
+    }
+    s
+}
+
+/// Whether `id` names a theme FieldCraft offers: Light, Dark, a built-in theme file, and, where a
+/// theme may follow the operating system (`system`), that.
+pub fn theme_known(id: &str, system: bool) -> bool {
+    install_look();
+    matches!(id, "light" | "dark") || (system && id == SYSTEM_THEME) || theme_files::find(id, &[]).is_some()
+}
+
+/// Whether the theme `settings` choose is dark, the operating system being dark (`system_dark`)
+/// or light: the kit's rule ([`themes::theme_dark`]).
+pub fn appearance_dark(settings: &AppearanceSettings, system_dark: bool) -> bool {
+    let s = known(settings);
+    themes::theme_dark(themes::active_id(&s, &[], system_dark), &[])
+}
+
+/// The icon palette for the theme in effect: a theme file's own (none: the artwork's colours),
+/// else FieldCraft's teal ramp.
+fn theme_icons(dark: bool, file: Option<&ThemeFile>) -> Option<(bool, kit_icons::Palette)> {
+    let base = match file {
+        Some(file) => theme_files::resolve_icon_palette(file, &BTreeMap::new()),
+        None => Some(icon_palette(dark)),
+    };
+    base.map(|p| (dark, p))
+}
+
+/// Tell the native window of `ctx`'s viewport to follow the system while `settings` follow it,
+/// else to take the theme's tone (`dark`), and only when that changes: the kit's
+/// [`themes::sync_window_theme`], with what was last asked kept per viewport in the record the
+/// kit's [`themes::apply_appearance`] keeps. `sync_window_theme` turns egui's own window sync off
+/// for every window, so each native window FieldCraft opens (a popped-out panel) is told too.
+pub fn sync_window(ctx: &egui::Context, settings: &AppearanceSettings, dark: bool) {
+    let key = egui::Id::unique((WINDOW_THEME, ctx.viewport_id()));
+    let mut window = ctx.data(|d| d.get_temp::<egui::SystemTheme>(key));
+    let asked = window;
+    themes::sync_window_theme(ctx, known(settings).follows_system(), dark, &mut window);
+    if window != asked
+        && let Some(window) = window
+    {
+        ctx.data_mut(|d| d.insert_temp(key, window));
+    }
+}
+
+/// FieldCraft's own Light or Dark, put into effect as the kit's [`themes::apply_appearance`] puts a
+/// theme in: SolidCraft's chrome with FieldCraft's teal ([`kit`]) as the theme's palette; colour
+/// vision, the native window's appearance and the interface scale. The visuals are set again only
+/// when what they follow changed.
+fn own_theme(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bool) -> AppliedAppearance {
+    let dark = themes::theme_dark(themes::active_id(settings, &[], system_dark), &[]);
+    let changed = kit_theme::set_custom(Some(kit_theme::Custom { dark, tokens: kit(dark) }));
+    let restyled = changed || kit_theme::is_dark() != dark || kit_theme::vision() != settings.color_vision;
+    if restyled {
+        kit_theme::set_dark(dark);
+        kit_theme::set_vision(settings.color_vision);
+        kit_theme::apply(ctx);
+    }
+    sync_window(ctx, settings, dark);
+    apply_ui_scale(ctx, settings.ui_scale);
+    AppliedAppearance { dark, restyled }
+}
+
+/// Put the Appearance page's `settings` into effect on `ctx`, once a frame, the operating system
+/// being dark (`system_dark`) or light. A built-in theme file (SolidCraft's look) goes through the
+/// kit's [`themes::apply_appearance`]; Light and Dark are FieldCraft's own ([`kit`]: its teal on
+/// SolidCraft's chrome), put in by the same rules, so the default settings look as FieldCraft
+/// always has. Either way: colour vision, the native
+/// window following the system while the theme does, the interface scale, the icons' palette,
+/// and [`Tokens::get`] reading the theme's chrome while a file or a colour vision mode is in
+/// effect. FieldCraft's own colours (the result contours, elements, setup symbols and
+/// selection) keep theirs in every mode. `restyled` says the visuals were set again on `ctx` this
+/// frame: when the state changed, or `ctx` was styled with another (a reused offscreen context).
+pub fn apply_appearance(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bool) -> AppliedAppearance {
+    install_look();
+    let settings = known(settings);
+    let file = themes::theme_file_in_effect(&settings, &[], None, system_dark);
+    let applied = match file {
+        Some(_) => themes::apply_appearance(ctx, &settings, &[], None, system_dark, |_| BTreeMap::new()),
+        None => own_theme(ctx, &settings, system_dark),
+    };
+    let dark = applied.dark;
+    let icons = kit_icons::set_theme_palette(theme_icons(dark, file));
+    let themed = file.is_some() || settings.color_vision != kit_theme::ColorVision::Off;
+    let live = themed.then(|| (dark, Tokens::own(dark).with_theme(&kit_theme::Tokens::get())));
+    let live_changed = set_live(live);
+    let stale = ctx.data(|d| d.get_temp::<Styled>(styled_id())) != Some(Styled::now(dark));
+    let restyled = applied.restyled || icons || live_changed || stale;
+    if restyled {
+        style(ctx, dark);
+    }
+    AppliedAppearance { dark, restyled }
 }
 
 #[cfg(test)]
@@ -624,10 +900,10 @@ mod tests {
         assert_eq!(solidcraft_ui_text::format("ui.viewport_status_clear", &[("name", "Mesh")]), "Clear Mesh");
     }
 
-    /// The `ui.…` message ids `solidcraft-ui-kit` reads: each `"ui.…"` literal in its sources at
-    /// the revision Cargo.lock pins (found through `cargo metadata` for the target being built), outside its tests (its
-    /// `*_tests.rs` files and each file's `#[cfg(test)]` module, which ends the file).
-    fn kit_message_ids() -> std::collections::BTreeSet<String> {
+    /// The sources of the packages `crate_names` at the revision Cargo.lock pins (found through
+    /// `cargo metadata` for the target being built), outside their tests (their `*_tests.rs` files
+    /// and each file's `#[cfg(test)]` module, which ends the file): `(file name, code)`.
+    fn kit_sources(crate_names: &[&str]) -> Vec<(String, String)> {
         let out = std::process::Command::new(env!("CARGO"))
             // Only this target's packages: an offline resolve of every platform's would need packages
             // no build here downloads (a dependency used only on another OS).
@@ -649,19 +925,18 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         let metadata: serde_json::Value = serde_json::from_slice(&out.stdout).expect("cargo metadata is JSON");
-        // The kit's widgets and the theme's settings (colour vision) both read FieldCraft's catalogue.
-        let mut dirs: Vec<std::path::PathBuf> = ["solidcraft-ui-kit", "solidcraft-theme"]
-            .into_iter()
+        let mut dirs: Vec<std::path::PathBuf> = crate_names
+            .iter()
             .map(|crate_name| {
                 let manifest = metadata["packages"]
                     .as_array()
-                    .and_then(|p| p.iter().find(|p| p["name"] == crate_name))
+                    .and_then(|p| p.iter().find(|p| p["name"] == *crate_name))
                     .and_then(|p| p["manifest_path"].as_str())
                     .unwrap_or_else(|| panic!("{crate_name} is a dependency"));
                 std::path::Path::new(manifest).with_file_name("src")
             })
             .collect();
-        let mut ids = std::collections::BTreeSet::new();
+        let mut sources = Vec::new();
         while let Some(dir) = dirs.pop() {
             for entry in std::fs::read_dir(&dir).expect("the kit's sources read") {
                 let path = entry.expect("a directory entry").path();
@@ -669,32 +944,115 @@ mod tests {
                     dirs.push(path);
                     continue;
                 }
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
                 if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" {
                     continue;
                 }
                 let source = std::fs::read_to_string(&path).expect("a kit source reads");
-                let code = source.split("#[cfg(test)]").next().unwrap_or_default();
-                for (at, _) in code.match_indices("\"ui.") {
-                    let id: String = code[at + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.')).collect();
-                    if code[at + 1 + id.len()..].starts_with('"') {
-                        ids.insert(id);
-                    }
-                }
+                let code = source.split("#[cfg(test)]").next().unwrap_or_default().to_owned();
+                sources.push((name, code));
+            }
+        }
+        sources
+    }
+
+    /// The message ids starting with `prefix` (`"ui."`) written as string literals in `code`.
+    fn ids_in(code: &str, prefix: &str) -> Vec<String> {
+        let quoted = format!("\"{prefix}");
+        let mut ids = Vec::new();
+        for (at, _) in code.match_indices(&quoted) {
+            let id: String = code[at + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.')).collect();
+            if code[at + 1 + id.len()..].starts_with('"') {
+                ids.push(id);
             }
         }
         ids
     }
 
-    /// Every message id the kit and the theme read has FieldCraft's English in `locales/en.json`:
-    /// an id with none reads as itself (`ui.history_back` on a button's tooltip).
+    /// The `ui.…` message ids `solidcraft-ui-kit` and `solidcraft-theme` read: each `"ui.…"`
+    /// literal in their sources ([`kit_sources`]).
+    fn kit_message_ids() -> std::collections::BTreeSet<String> {
+        // The kit's widgets and the theme's settings (colour vision) both read FieldCraft's catalogue.
+        kit_sources(&["solidcraft-ui-kit", "solidcraft-theme"]).iter().flat_map(|(_, code)| ids_in(code, "ui.")).collect()
+    }
+
+    /// Every message id the kit and the theme read has English, in FieldCraft's `locales/en.json`
+    /// or the kit's shared catalogue: an id with none reads as itself (`ui.history_back` on a
+    /// button's tooltip).
     #[test]
     fn every_kit_message_id_has_english() {
-        let english: serde_json::Map<String, serde_json::Value> = serde_json::from_str(include_str!("../locales/en.json")).expect("en.json is JSON");
+        let mut english: solidcraft_ui_text::Messages = serde_json::from_str(include_str!("../locales/en.json")).expect("en.json is JSON");
+        solidcraft_ui_text::merge_shared("en", &mut english);
         let ids = kit_message_ids();
         assert!(!ids.is_empty(), "no message id found in the kit's sources");
         let missing: Vec<&String> = ids.iter().filter(|id| !english.contains_key(id.as_str())).collect();
-        assert!(missing.is_empty(), "kit message ids without English in locales/en.json: {missing:?}");
+        assert!(missing.is_empty(), "kit message ids without English in locales/en.json or the kit's shared catalogue: {missing:?}");
+    }
+
+    /// FieldCraft's catalogues hold the kit's shared words once: an id is FieldCraft's or the
+    /// kit's, but for the few FieldCraft words its own way ([`SHARED_OVERRIDES`]), in every
+    /// language it has.
+    #[test]
+    fn the_kits_shared_words_are_merged_once() {
+        for (language, own) in [
+            ("en", include_str!("../locales/en.json")),
+            ("fr", include_str!("../locales/fr.json")),
+            ("he", include_str!("../locales/he.json")),
+            ("ko", include_str!("../locales/ko.json")),
+        ] {
+            let mut messages: solidcraft_ui_text::Messages = serde_json::from_str(own).expect("a catalogue is JSON");
+            let both = solidcraft_ui_text::merge_shared(language, &mut messages);
+            let unexpected: Vec<&String> = both.iter().filter(|id| !SHARED_OVERRIDES.contains(&id.as_str())).collect();
+            assert!(unexpected.is_empty(), "locales/{language}.json repeats the kit's shared ids: {unexpected:?}");
+        }
+    }
+
+    /// The words of the Appearance page (each id the kit's `prefs_appearance*` sources name, and
+    /// the colour vision modes), and those of the window's groups and the Navigation page that
+    /// come from the kit, are installed in every language FieldCraft has, with text, translated
+    /// but for the words the language spells as English does. FieldCraft's catalogues fill what
+    /// the kit's shared catalogue lacks (French's theme browser).
+    #[test]
+    fn the_appearance_pages_words_are_in_every_language() {
+        install_look();
+        let mut ids: std::collections::BTreeSet<String> = kit_sources(&["solidcraft-ui-kit"])
+            .iter()
+            .filter(|(name, _)| name.starts_with("prefs_appearance"))
+            .flat_map(|(_, code)| ["ui.", "prefs.", "policy."].into_iter().flat_map(|prefix| ids_in(code, prefix)))
+            .collect();
+        assert!(ids.contains("prefs.structure.appearance") && ids.contains("prefs.appearance.interface_scale"), "the page's ids are found: {ids:?}");
+        ids.extend(kit_theme::ColorVision::ALL.iter().map(|m| m.label_id().to_owned()));
+        ids.extend(["prefs.structure.look", "prefs.input", "prefs.mouse_heading", "prefs.wheel"].map(str::to_owned));
+        let english = solidcraft_ui_text::Locale::for_language("en").catalog().messages();
+        let same_as_english: [(&str, &[&str]); 3] = [
+            (
+                "fr",
+                &[
+                    "prefs.picker.standard",
+                    "prefs.theme_options_badge",
+                    "ui.axes",
+                    "ui.colour_vision_deutan",
+                    "ui.colour_vision_mode",
+                    "ui.colour_vision_protan",
+                    "ui.colour_vision_tritan",
+                ],
+            ),
+            ("he", &["prefs.structure.scale_percent"]),
+            ("ko", &["prefs.structure.scale_percent"]),
+        ];
+        for id in &ids {
+            assert!(english.get(id).is_some_and(|t| !t.trim().is_empty()), "{id} has no English");
+        }
+        for (language, same) in same_as_english {
+            let messages = solidcraft_ui_text::Locale::for_language(language).catalog().messages();
+            for id in &ids {
+                let text = messages.get(id).unwrap_or_else(|| panic!("{id} has no {language} text"));
+                assert!(!text.trim().is_empty(), "{id} is empty in {language}");
+                if !same.contains(&id.as_str()) {
+                    assert_ne!(english.get(id), Some(text), "{id} is not translated in {language}");
+                }
+            }
+        }
     }
 
     /// The label font is used only once the context has it; before that, the default font.
@@ -746,6 +1104,196 @@ mod tests {
             }
             assert_eq!(ctx.global_style().visuals.panel_fill, t.panel, "dark={dark}");
         }
+    }
+
+    /// FieldCraft's own Light and Dark read the same from the kit's tokens as from its constants,
+    /// so the colours [`Tokens::get`] gives while a theme file or a colour vision mode is in effect are made
+    /// the same way as FieldCraft's own.
+    #[test]
+    fn fieldcrafts_tokens_read_back_from_the_kits() {
+        for dark in [false, true] {
+            assert_eq!(Tokens::own(dark).with_theme(&kit(dark)), Tokens::own(dark), "dark={dark}");
+        }
+    }
+
+    /// One frame of `ctx` that puts `settings` into effect (the operating system dark or not):
+    /// what was applied, and the appearances the native window was told to take.
+    fn appearance_frame(ctx: &egui::Context, settings: &AppearanceSettings, system_dark: bool) -> (AppliedAppearance, Vec<egui::SystemTheme>) {
+        let mut applied = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            applied = Some(apply_appearance(ui.ctx(), settings, system_dark));
+        });
+        out.textures_delta.clear();
+        let told = out
+            .viewport_output
+            .values()
+            .flat_map(|v| v.commands.iter())
+            .filter_map(|c| match c {
+                egui::ViewportCommand::SetTheme(t) => Some(*t),
+                _ => None,
+            })
+            .collect();
+        (applied.expect("the frame ran"), told)
+    }
+
+    /// The default Appearance settings (a fresh install, an old preferences file) keep
+    /// FieldCraft's identity: its Dark theme with the teal accent, the kit drawing with FieldCraft's
+    /// tokens and FieldCraft's own colours as they were. Light is FieldCraft's teal Light.
+    #[test]
+    fn the_default_appearance_keeps_the_teal_dark_theme() {
+        let ctx = egui::Context::default();
+        let (applied, _) = appearance_frame(&ctx, &AppearanceSettings::default(), false);
+        assert!(applied.dark && applied.restyled, "{applied:?}");
+        assert_eq!(kit_theme::Tokens::get(), kit(true));
+        assert_eq!(kit_theme::Tokens::get().accent, DARK_ACCENT);
+        assert_eq!(kit_theme::custom(), Some(kit_theme::Custom { dark: true, tokens: kit(true) }));
+        assert_eq!(Tokens::get(true), Tokens::dark());
+        assert_eq!(ctx.global_style().visuals.panel_fill, Tokens::dark().panel);
+        assert_eq!(ctx.global_style().visuals.hyperlink_color, Tokens::dark().accent_ink);
+        assert_eq!(kit_icons::theme_palette(true).map(|p| p.accents[0]), Some(Some(ICON_RAMP_DARK)));
+        let (again, _) = appearance_frame(&ctx, &AppearanceSettings::default(), false);
+        assert!(!again.restyled, "nothing changed: the visuals are not set again");
+        let light = AppearanceSettings { theme: "light".into(), ..AppearanceSettings::default() };
+        assert!(!appearance_frame(&ctx, &light, true).0.dark);
+        assert_eq!(kit_theme::Tokens::get(), kit(false));
+        assert_eq!(kit_theme::Tokens::get().accent, LIGHT_ACCENT);
+        assert_eq!(Tokens::get(false), Tokens::light());
+    }
+
+    /// What [`apply_appearance`] puts into effect follows the settings: Light or Dark, the day or
+    /// night theme while the theme follows the system, colour vision, the interface scale, and a
+    /// built-in theme file, whose chrome FieldCraft's own colours then read. A theme this version
+    /// does not have reads as Dark.
+    #[test]
+    fn apply_appearance_follows_the_setting() {
+        let ctx = egui::Context::default();
+        let d = AppearanceSettings::default();
+        let system = AppearanceSettings { theme: SYSTEM_THEME.into(), ..d.clone() };
+        assert!(appearance_frame(&ctx, &system, true).0.dark, "the night theme while the system is dark");
+        assert!(!appearance_frame(&ctx, &system, false).0.dark, "the day theme while it is light");
+        assert!(appearance_frame(&ctx, &AppearanceSettings { theme: "neon".into(), ..d.clone() }, false).0.dark, "an unknown theme reads as Dark");
+
+        let deutan = AppearanceSettings { color_vision: kit_theme::ColorVision::Deutan, ..d.clone() };
+        assert!(appearance_frame(&ctx, &deutan, false).0.restyled);
+        assert_eq!(kit_theme::vision(), kit_theme::ColorVision::Deutan);
+        appearance_frame(&ctx, &d, false);
+        assert_eq!(kit_theme::vision(), kit_theme::ColorVision::Off);
+
+        // The scale takes effect at the start of the next frame (egui's zoom factor).
+        let scaled = AppearanceSettings { ui_scale: 1.5, ..d.clone() };
+        appearance_frame(&ctx, &scaled, false);
+        appearance_frame(&ctx, &scaled, false);
+        assert!((ctx.zoom_factor() - 1.5).abs() < 1e-6, "{}", ctx.zoom_factor());
+        appearance_frame(&ctx, &d, false);
+        appearance_frame(&ctx, &d, false);
+        assert!((ctx.zoom_factor() - 1.0).abs() < 1e-6, "{}", ctx.zoom_factor());
+
+        let file = theme_files::builtin().first().expect("solidcraft-look installs built-in themes").clone();
+        let themed = AppearanceSettings { theme: file.id.clone(), ..d.clone() };
+        let (applied, _) = appearance_frame(&ctx, &themed, false);
+        assert_eq!(applied.dark, file.base.is_dark());
+        assert!(kit_theme::custom().is_some_and(|c| c.tokens != kit(applied.dark)), "the file's palette, not FieldCraft's");
+        assert_eq!(Tokens::get(applied.dark).panel, kit_theme::Tokens::get().panel, "FieldCraft's chrome reads the file's");
+        appearance_frame(&ctx, &d, false);
+        assert_eq!(kit_theme::custom(), Some(kit_theme::Custom { dark: true, tokens: kit(true) }), "FieldCraft's Dark again");
+        assert_eq!(Tokens::get(true), Tokens::dark());
+    }
+
+    /// The native window follows the system while the theme does, else takes the theme's tone,
+    /// and is told only when that changes, through the record the kit keeps for a theme file too:
+    /// after a dark theme file, FieldCraft's Dark tells it nothing again.
+    #[test]
+    fn the_window_follows_the_theme_and_is_told_once() {
+        install_look();
+        let ctx = egui::Context::default();
+        let d = AppearanceSettings::default();
+        let told = |s: &AppearanceSettings| appearance_frame(&ctx, s, true).1;
+        assert_eq!(told(&d), [egui::SystemTheme::Dark]);
+        assert!(told(&d).is_empty(), "told again with nothing changed");
+        assert_eq!(told(&AppearanceSettings { theme: SYSTEM_THEME.into(), ..d.clone() }), [egui::SystemTheme::SystemDefault]);
+        let dark_file = theme_files::builtin().iter().find(|f| f.base.is_dark()).expect("a dark built-in theme").clone();
+        assert_eq!(told(&AppearanceSettings { theme: dark_file.id.clone(), ..d.clone() }), [egui::SystemTheme::Dark]);
+        assert!(told(&d).is_empty(), "the kit's record says the window is dark already");
+        assert_eq!(told(&AppearanceSettings { theme: "light".into(), ..d.clone() }), [egui::SystemTheme::Light]);
+    }
+
+    /// A native window FieldCraft opens itself (a popped-out panel) is told the theme as the main
+    /// window is, once, through the record [`apply_appearance`] reads.
+    #[test]
+    fn each_native_window_is_told_the_theme_once() {
+        install_look();
+        let ctx = egui::Context::default();
+        let d = AppearanceSettings::default();
+        let told = |settings: &AppearanceSettings, dark: bool| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| sync_window(ui.ctx(), settings, dark));
+            out.textures_delta.clear();
+            out.viewport_output
+                .values()
+                .flat_map(|v| v.commands.iter())
+                .filter_map(|c| match c {
+                    egui::ViewportCommand::SetTheme(t) => Some(*t),
+                    _ => None,
+                })
+                .collect::<Vec<egui::SystemTheme>>()
+        };
+        assert_eq!(told(&d, true), [egui::SystemTheme::Dark]);
+        assert!(told(&d, true).is_empty(), "told once");
+        let system = AppearanceSettings { theme: SYSTEM_THEME.into(), ..d.clone() };
+        assert_eq!(told(&system, false), [egui::SystemTheme::SystemDefault]);
+        assert!(appearance_frame(&ctx, &system, false).1.is_empty(), "the same record: not told again");
+    }
+
+    /// Every context on the thread is styled with the theme in effect, whichever context's frame
+    /// changed it: the offscreen capture's, reused after the window took another theme, is styled
+    /// again at its next frame, and once only.
+    #[test]
+    fn a_second_context_follows_a_theme_change() {
+        let (window, offscreen) = (egui::Context::default(), egui::Context::default());
+        let d = AppearanceSettings::default();
+        appearance_frame(&window, &d, false);
+        appearance_frame(&offscreen, &d, false);
+        assert_eq!(offscreen.global_style().visuals.panel_fill, Tokens::dark().panel);
+        let light = AppearanceSettings { theme: "light".into(), ..d.clone() };
+        appearance_frame(&window, &light, false);
+        let (applied, _) = appearance_frame(&offscreen, &light, false);
+        assert!(applied.restyled, "the state changed since the offscreen context was styled");
+        assert_eq!(offscreen.global_style().visuals.panel_fill, Tokens::light().panel);
+        assert!(!appearance_frame(&offscreen, &light, false).0.restyled, "once only");
+        appearance_frame(&window, &d, false);
+    }
+
+    /// Colour vision changes the interface's colours, the kit's and FieldCraft's own chrome
+    /// (what is drawn in them is built again), not the results' colour scale.
+    #[test]
+    fn colour_vision_changes_the_interface_not_the_results() {
+        let ctx = egui::Context::default();
+        let d = AppearanceSettings::default();
+        appearance_frame(&ctx, &d, false);
+        let before = revision();
+        let tritan = AppearanceSettings { color_vision: kit_theme::ColorVision::Tritan, ..d.clone() };
+        assert!(appearance_frame(&ctx, &tritan, false).0.restyled);
+        assert_ne!(revision(), before, "what is drawn in FieldCraft's colours is built again");
+        let (t, k) = (Tokens::get(true), kit_theme::Tokens::get());
+        assert_eq!((t.error, t.warm), (k.error, k.warning), "FieldCraft's chrome reads the mode's");
+        assert_eq!((t.contour, t.contour_over), (Tokens::dark().contour, Tokens::dark().contour_over), "the results' scale is kept");
+        appearance_frame(&ctx, &d, false);
+        assert_eq!(Tokens::get(true), Tokens::dark());
+    }
+
+    /// `apply` resets the kit's colour-vision mode after `apply_appearance` enabled one on the
+    /// same thread, so both the kit's and FieldCraft's token lookups use the built-in palette.
+    #[test]
+    fn apply_clears_color_vision_after_apply_appearance() {
+        let ctx = egui::Context::default();
+        let tritan = AppearanceSettings { color_vision: kit_theme::ColorVision::Tritan, ..AppearanceSettings::default() };
+        appearance_frame(&ctx, &tritan, false);
+        assert_eq!(kit_theme::vision(), kit_theme::ColorVision::Tritan);
+
+        let simple = egui::Context::default();
+        apply(&simple, true);
+        assert_eq!(kit_theme::vision(), kit_theme::ColorVision::Off);
+        assert_eq!(kit_theme::Tokens::get(), kit(true));
+        assert_eq!(Tokens::get(true), Tokens::dark());
     }
 
     /// Setup symbols differ from every element colour and from each other, and stand out from

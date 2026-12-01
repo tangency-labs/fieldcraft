@@ -3,22 +3,30 @@
 //! Defaults, OK / Cancel / Apply over a snapshot); [`ModelApp`] is its [`Host`]. The pages are
 //! drawn only with the kit's `settings_*` helpers, in FieldCraft's words (`locales/en.json`,
 //! `settings.*`), and are grouped as SolidCraft's window groups its pages: General first on its
-//! own, then Navigation ([`crate::settings_navigation`], SolidCraft's Navigation page with the rows
-//! FieldCraft's view puts into effect) and the 3D Mouse page ([`crate::spacemouse_settings`]), then
-//! a group of FieldCraft's own (Privacy, Updates). SolidCraft's Appearance, Layout and Graphics
-//! pages, and its Navigation page itself, join from the kit once their bodies and words are kit
-//! code.
+//! own; Appearance under Look; then Navigation ([`crate::settings_navigation`], SolidCraft's
+//! Navigation page with the rows FieldCraft's view puts into effect) and the 3D Mouse page
+//! ([`crate::spacemouse_settings`]); then a group of FieldCraft's own (Privacy, Updates).
+//!
+//! Appearance is the kit's page ([`kit::prefs_appearance_page`]): [`ModelApp`] is its
+//! [`AppearanceHost`], with the settings kept in FieldCraft's preferences under the kit's keys
+//! ([`Prefs::appearance`]). FieldCraft offers what it puts into effect ([`APPEARANCE_OFFERED`]):
+//! the theme (Light and Dark are FieldCraft's teal ones, then SolidCraft's built-in theme files),
+//! the interface scale and colour vision; not the interface font (it has no font
+//! chooser), and no theme file import (it keeps no theme files) or theme options. SolidCraft's
+//! Layout and Graphics pages are CAD pages FieldCraft has no counterpart for.
 //!
 //! A change takes effect and is kept as it is made, through the same setters the rest of the
 //! window uses ([`ModelApp::set_default_units`], [`ModelApp::set_usage`],
-//! [`ModelApp::set_update_prefs`], and the preferences [`ModelApp::save_prefs`] keeps); Cancel
-//! puts the snapshot back through them.
+//! [`ModelApp::set_update_prefs`], [`ModelApp::keep_appearance`], and the preferences
+//! [`ModelApp::save_prefs`] keeps); Cancel puts the snapshot back through them.
 
 use fieldcraft_model::DisplaySystem;
 use fieldcraft_model::units::Preset;
 use serde_json::{Value, json};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
+use solidcraft_ui_kit::prefs_appearance::{AppearanceSettings, SYSTEM_THEME, UI_SCALE};
+use solidcraft_ui_kit::prefs_appearance_page::AppearanceHost;
 use solidcraft_ui_kit::prefs_window::{self as window, Button, Host, HostPage, Labels, Options, Page, State};
 use solidcraft_ui_text::tr;
 
@@ -31,7 +39,7 @@ use crate::shell::HistoryDock;
 pub const PREFIX: &str = "prefs";
 
 /// The pages, in the list's order. A page's control-channel name is its handle's last part,
-/// lower-cased (`general`, `navigation`, `mouse3d`, `privacy`, `updates`).
+/// lower-cased (`general`, `appearance`, `navigation`, `mouse3d`, `privacy`, `updates`).
 pub const PAGES: &[Page<ModelApp>] = &[
     Page::Host(HostPage {
         icon: kit::Icon::Kit("prefs_general"),
@@ -43,9 +51,18 @@ pub const PAGES: &[Page<ModelApp>] = &[
         defaults: general_defaults,
     }),
     Page::Host(HostPage {
+        icon: kit::Icon::Kit("prefs_appearance"),
+        label: "prefs.structure.appearance",
+        group: Some("prefs.structure.look"),
+        handle: "prefs:page:Appearance",
+        scroll: true,
+        draw: appearance,
+        defaults: appearance_defaults,
+    }),
+    Page::Host(HostPage {
         icon: kit::Icon::Kit("prefs_navigation"),
         label: "settings.navigation",
-        group: None,
+        group: Some("prefs.input"),
         handle: "prefs:page:Navigation",
         scroll: true,
         draw: crate::settings_navigation::page,
@@ -87,6 +104,80 @@ pub(crate) struct HistoryBaseline {
     pub(crate) placement: Option<crate::panels::HistoryPlacement>,
 }
 
+/// Per-field pre-edit Appearance baseline recorded while Settings is open: Cancel puts back only
+/// the Appearance fields Settings changed (and still owns), leaving external changes (the app
+/// bar's theme, `ui.set {dark}`, or zoom shortcuts) intact.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AppearanceBaseline {
+    pub(crate) color_vision: Option<solidcraft_theme::ColorVision>,
+    pub(crate) theme: Option<String>,
+    pub(crate) theme_day: Option<String>,
+    pub(crate) theme_night: Option<String>,
+    pub(crate) ui_font: Option<String>,
+    pub(crate) ui_scale: Option<f32>,
+}
+
+impl AppearanceBaseline {
+    fn record(&mut self, prev: &AppearanceSettings, next: &AppearanceSettings) {
+        if next.color_vision != prev.color_vision {
+            self.color_vision.get_or_insert(prev.color_vision);
+        }
+        if next.theme != prev.theme {
+            self.theme.get_or_insert_with(|| prev.theme.clone());
+        }
+        if next.theme_day != prev.theme_day {
+            self.theme_day.get_or_insert_with(|| prev.theme_day.clone());
+        }
+        if next.theme_night != prev.theme_night {
+            self.theme_night.get_or_insert_with(|| prev.theme_night.clone());
+        }
+        if next.ui_font != prev.ui_font {
+            self.ui_font.get_or_insert_with(|| prev.ui_font.clone());
+        }
+        if next.ui_scale != prev.ui_scale {
+            self.ui_scale.get_or_insert(prev.ui_scale);
+        }
+    }
+
+    fn apply_to(self, target: &mut AppearanceSettings) -> bool {
+        let mut changed = false;
+        if let Some(v) = self.color_vision {
+            target.color_vision = v;
+            changed = true;
+        }
+        if let Some(v) = self.theme {
+            target.theme = v;
+            changed = true;
+        }
+        if let Some(v) = self.theme_day {
+            target.theme_day = v;
+            changed = true;
+        }
+        if let Some(v) = self.theme_night {
+            target.theme_night = v;
+            changed = true;
+        }
+        if let Some(v) = self.ui_font {
+            target.ui_font = v;
+            changed = true;
+        }
+        if let Some(v) = self.ui_scale {
+            target.ui_scale = v;
+            changed = true;
+        }
+        changed
+    }
+
+    fn matches(&self, current: &AppearanceSettings) -> bool {
+        self.color_vision.is_none_or(|v| current.color_vision == v)
+            && self.theme.as_ref().is_none_or(|v| current.theme == *v)
+            && self.theme_day.as_ref().is_none_or(|v| current.theme_day == *v)
+            && self.theme_night.as_ref().is_none_or(|v| current.theme_night == *v)
+            && self.ui_font.as_ref().is_none_or(|v| current.ui_font == *v)
+            && self.ui_scale.is_none_or(|v| current.ui_scale == v)
+    }
+}
+
 /// Which Settings-owned `UiState` fields were edited while Preferences is open, storing each
 /// field's pre-edit baseline so Reset Layout can reset the baseline and Cancel restores back to
 /// the post-reset state rather than undoing the reset.
@@ -96,6 +187,15 @@ pub(crate) struct Edited {
     pub(crate) browser_float: Option<bool>,
     pub(crate) browser_eye_left: Option<bool>,
     pub(crate) status_bar: Option<bool>,
+    /// The Appearance fields Settings changed before external actions took ownership.
+    pub(crate) appearance: AppearanceBaseline,
+}
+
+/// Change the Appearance settings from Settings, recording each field Settings actually changed.
+fn edit_appearance(app: &mut ModelApp, settings: AppearanceSettings) {
+    let prev = app.appearance.clone();
+    app.keep_appearance(settings);
+    app.settings_edited.appearance.record(&prev, &app.appearance);
 }
 
 fn record_history_dock_baseline(app: &mut ModelApp) {
@@ -127,6 +227,9 @@ pub struct Snapshot {
     browser_float: bool,
     browser_eye_left: bool,
     status_bar: bool,
+    /// The Appearance page's settings, under the kit's keys, as `ui.settings` sets them.
+    #[serde(flatten)]
+    appearance: AppearanceSettings,
     /// `None` until the first run's question is answered.
     usage_sharing: Option<bool>,
     usage_automation: bool,
@@ -147,6 +250,7 @@ impl Snapshot {
             browser_float: app.ui.browser_float,
             browser_eye_left: app.ui.browser_eye_left,
             status_bar: app.ui.status_bar,
+            appearance: app.appearance.clone(),
             usage_sharing: app.prefs.usage_sharing,
             usage_automation: app.prefs.usage_automation,
             update_check: app.prefs.update_check,
@@ -176,6 +280,10 @@ impl Snapshot {
         }
         if let Some(on) = edited.status_bar {
             app.ui.status_bar = on;
+        }
+        let mut restored = app.appearance.clone();
+        if edited.appearance.apply_to(&mut restored) {
+            app.keep_appearance(restored);
         }
         if (app.prefs.usage_sharing, app.prefs.usage_automation) != (self.usage_sharing, self.usage_automation) {
             app.put_usage(self.usage_sharing, self.usage_automation);
@@ -216,6 +324,7 @@ impl Host for ModelApp {
             && self.settings_edited.browser_float.is_none_or(|base| now.browser_float == base)
             && self.settings_edited.browser_eye_left.is_none_or(|base| now.browser_eye_left == base)
             && self.settings_edited.status_bar.is_none_or(|base| now.status_bar == base)
+            && self.settings_edited.appearance.matches(&now.appearance)
             && now.usage_sharing == snapshot.usage_sharing
             && now.usage_automation == snapshot.usage_automation
             && now.update_check == snapshot.update_check
@@ -297,6 +406,15 @@ fn page_name(index: usize) -> Option<String> {
     page(index).and_then(|p| p.handle.rsplit(':').next()).map(str::to_lowercase)
 }
 
+/// The settings as `set` takes them: the snapshot without `ui_font`, which FieldCraft does not offer.
+fn values(app: &ModelApp) -> Value {
+    let mut v = serde_json::to_value(Snapshot::of(app)).unwrap_or(Value::Null);
+    if let Some(map) = v.as_object_mut() {
+        map.remove("ui_font");
+    }
+    v
+}
+
 /// Settings for `ui.inspect` and `ui.settings`.
 pub fn describe(app: &ModelApp) -> Value {
     json!({
@@ -305,7 +423,7 @@ pub fn describe(app: &ModelApp) -> Value {
         "apply_pending": window::apply_pending(app),
         "usage_available": app.usage_available(),
         "updates_available": app.updates_available(),
-        "values": Snapshot::of(app),
+        "values": values(app),
     })
 }
 
@@ -319,6 +437,12 @@ struct Change {
     browser_float: Option<bool>,
     browser_eye_left: Option<bool>,
     status_bar: Option<bool>,
+    theme: Option<String>,
+    theme_day: Option<String>,
+    theme_night: Option<String>,
+    /// A colour vision mode's id (`off`, `protan`, `deutan`, `tritan`).
+    color_vision: Option<String>,
+    ui_scale: Option<f32>,
     usage_sharing: Option<bool>,
     usage_automation: Option<bool>,
     update_check: Option<bool>,
@@ -330,17 +454,68 @@ struct Change {
     navigation: Option<Value>,
 }
 
+impl Change {
+    /// The Appearance settings `settings` with this change's.
+    fn appearance(&self, settings: &AppearanceSettings) -> AppearanceSettings {
+        let mut s = settings.clone();
+        if let Some(id) = &self.theme {
+            s.theme.clone_from(id);
+        }
+        if let Some(id) = &self.theme_day {
+            s.theme_day.clone_from(id);
+        }
+        if let Some(id) = &self.theme_night {
+            s.theme_night.clone_from(id);
+        }
+        if let Some(mode) = self.color_vision.as_deref().and_then(solidcraft_theme::ColorVision::from_id) {
+            s.color_vision = mode;
+        }
+        if let Some(scale) = self.ui_scale {
+            s.ui_scale = scale;
+        }
+        s
+    }
+
+    /// Refuse what the pages could not set: a theme FieldCraft does not offer, an unknown colour
+    /// vision mode, a scale out of the kit's range.
+    fn check(&self) -> Result<(), String> {
+        if let Some(id) = &self.theme
+            && !crate::theme::theme_known(id, true)
+        {
+            return Err(format!("`theme` must be light, dark, {SYSTEM_THEME} or a built-in theme's id: {id:?}"));
+        }
+        for (key, id) in [("theme_day", &self.theme_day), ("theme_night", &self.theme_night)] {
+            if let Some(id) = id
+                && !crate::theme::theme_known(id, false)
+            {
+                return Err(format!("`{key}` must be light, dark or a built-in theme's id: {id:?}"));
+            }
+        }
+        if let Some(mode) = &self.color_vision
+            && solidcraft_theme::ColorVision::from_id(mode).is_none()
+        {
+            return Err(format!("`color_vision` must be off, protan, deutan or tritan: {mode:?}"));
+        }
+        if let Some(scale) = self.ui_scale
+            && !UI_SCALE.contains(&scale)
+        {
+            return Err(format!("`ui_scale` must be from {} to {}: {scale}", UI_SCALE.start(), UI_SCALE.end()));
+        }
+        Ok(())
+    }
+}
+
 /// `ui.settings`: open Settings (at `page`), change what its pages change (`set`), or press a
 /// footer button (`press`). Everything is checked before anything changes.
 pub fn from_control(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     let at = match p.get("page") {
         None => None,
         Some(name) => {
-            let name = name.as_str().ok_or("`page` must be a page name: general, navigation, mouse3d, privacy or updates")?;
+            let name = name.as_str().ok_or("`page` must be a page name: general, appearance, navigation, mouse3d, privacy or updates")?;
             Some(
                 (0..PAGES.len())
                     .find(|i| page_name(*i).as_deref() == Some(name))
-                    .ok_or_else(|| format!("no Settings page {name:?} (general, navigation, mouse3d, privacy, updates)"))?,
+                    .ok_or_else(|| format!("no Settings page {name:?} (general, appearance, navigation, mouse3d, privacy, updates)"))?,
             )
         }
     };
@@ -363,6 +538,7 @@ pub fn from_control(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
         Some(_) => return Err("`press` must be ok, cancel, apply or defaults".into()),
     };
     if let Some(change) = &change {
+        change.check()?;
         if let Some(language) = &change.language {
             crate::i18n::validate_preference(language)?;
         }
@@ -403,6 +579,10 @@ pub fn from_control(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
 }
 
 fn change_to(app: &mut ModelApp, c: Change) {
+    let appearance = c.appearance(&app.appearance);
+    if appearance != app.appearance {
+        edit_appearance(app, appearance);
+    }
     if let Some(units) = c.units {
         app.set_default_units(units);
     }
@@ -630,6 +810,55 @@ fn updates(ui: &mut egui::Ui, app: &mut ModelApp) {
 fn updates_defaults(app: &mut ModelApp) {
     let d = Prefs::default();
     app.set_update_prefs(d.update_check, Some(d.update_skip));
+}
+
+/// The Appearance page's settings FieldCraft puts into effect, by the kit's keys
+/// (`prefs_appearance::FIELDS`): the page leaves out the others' rows. Not `ui_font`: FieldCraft
+/// has no font chooser, and keeps the kit's interface faces.
+pub const APPEARANCE_OFFERED: [&str; 3] = ["theme", "ui_scale", "color_vision"];
+
+/// Appearance: the kit's page over FieldCraft's settings.
+fn appearance(ui: &mut egui::Ui, app: &mut ModelApp) {
+    kit::prefs_appearance_page::appearance_page(ui, app);
+}
+
+/// The kit's defaults: FieldCraft's Dark theme, 100 %, colours as
+/// designed.
+fn appearance_defaults(app: &mut ModelApp) {
+    kit::prefs_appearance_page::appearance_defaults(app);
+    app.save_prefs();
+}
+
+/// FieldCraft's side of the kit's Appearance page. The settings are kept in its preferences
+/// ([`Prefs::appearance`]) once no pointer is held, and take effect at the next frame
+/// ([`crate::theme::apply_appearance`]):
+/// FieldCraft's teal Light and Dark, SolidCraft's built-in theme files from its look,
+/// colour vision and the interface scale. It keeps no theme files of its own (no Import, Export or
+/// Remove: `theme_files_offered` stays false), edits no theme options (`has_theme_options` stays
+/// false) and has no font chooser (`ui_font` is not offered).
+impl AppearanceHost for ModelApp {
+    fn appearance(&self) -> AppearanceSettings {
+        self.appearance.clone()
+    }
+
+    /// Only the page changes them through here: Cancel puts back what it changed.
+    fn set_appearance(&mut self, settings: AppearanceSettings) {
+        edit_appearance(self, settings);
+    }
+
+    fn offers(&self, key: &str) -> bool {
+        APPEARANCE_OFFERED.contains(&key)
+    }
+
+    /// The scale presets' percentages in the interface's language.
+    fn language(&self) -> String {
+        crate::i18n::resolve_preference(&self.prefs.language).to_owned()
+    }
+
+    /// As the window last said, the same reading the theme is put into effect with.
+    fn system_dark(&self, _ctx: &egui::Context) -> bool {
+        self.system_dark
+    }
 }
 
 #[cfg(test)]

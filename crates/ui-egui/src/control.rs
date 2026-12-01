@@ -422,6 +422,25 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     if let Some(Err(e)) = panel_err {
                         return err(e);
                     }
+                    // `dark` chooses Light or Dark as the Appearance theme, even when it is the
+                    // tone shown already (a theme following the system, a theme file).
+                    if let Some(dark) = p.get("dark").and_then(Value::as_bool) {
+                        app.choose_theme_mode(dark);
+                    }
+                    // External `ui.set` edits take ownership of those Settings-backed fields so
+                    // Cancel in an open Settings window does not overwrite them.
+                    if p.get("history_dock").is_some() {
+                        app.settings_edited.history_dock = None;
+                    }
+                    if p.get("browser_float").is_some() {
+                        app.settings_edited.browser_float = None;
+                    }
+                    if p.get("browser_eye_left").is_some() {
+                        app.settings_edited.browser_eye_left = None;
+                    }
+                    if p.get("status_bar").is_some() {
+                        app.settings_edited.status_bar = None;
+                    }
                     ok(json!(app.ui))
                 }
                 Err(e) => err(e),
@@ -753,6 +772,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 Ok(s) => s,
                 Err(e) => return err(e),
             };
+            app.put_appearance_in_effect(ctx);
             let (png, renderer) = match app.render_png(w, h, f64::from(scale)) {
                 Ok(drawn) => drawn,
                 Err(e) => return err(e),

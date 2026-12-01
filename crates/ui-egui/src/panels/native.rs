@@ -261,6 +261,9 @@ impl ViewportDriver for EguiViewportDriver {
             if class == ViewportClass::EmbeddedWindow {
                 return Ok(WindowFrameResult { embedded_fallback: true, ..Default::default() });
             }
+            // The Appearance settings turn egui's own window theme sync off: the panel's window
+            // follows the theme as the main window does.
+            crate::theme::sync_window(ui.ctx(), &app.appearance, app.ui.dark);
             let close_requested = ui.input(|i| i.viewport().close_requested());
             if close_requested {
                 return Ok(WindowFrameResult { action: Some(NativeWindowAction::Redock), ..Default::default() });
@@ -889,6 +892,7 @@ fn mutation_epoch(app: &ModelApp, had_drained_commands: bool) -> u64 {
     app.dialog.as_ref().map(|d| (d.command, d.opening, d.text.len(), d.error.is_some())).hash(&mut h);
     app.refused.as_ref().map(|u| u.command).hash(&mut h);
     app.ui.dark.hash(&mut h);
+    crate::theme::revision().hash(&mut h);
     app.ui.style.hash(&mut h);
     app.ui.show_nodes.hash(&mut h);
     app.ui.show_geometry.hash(&mut h);
