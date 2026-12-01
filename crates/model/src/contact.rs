@@ -455,4 +455,32 @@ mod tests {
         }
         assert!(matches!(m.add_contact("one-more", Contact::new(ContactSurfaces::General { surface: None })), Err(Error::Limit(_))));
     }
+
+    #[test]
+    fn the_check_warns_when_a_linear_static_step_has_contact() {
+        let mut m = Model::default();
+        m.add_contact("all", Contact::new(ContactSurfaces::General { surface: None })).unwrap();
+        m.add_step(crate::Step::new("Linear", crate::Procedure::Static {}), None).unwrap();
+        let warnings: Vec<_> = m.check().into_iter().filter(|d| d.severity == crate::Severity::Warning).collect();
+        assert!(
+            warnings.iter().any(|d| d.subject == "step `Linear`"
+                && d.message
+                    == "contact needs a nonlinear static step: change step `Linear`'s procedure (one increment is enough for small sliding)"),
+            "{warnings:?}"
+        );
+        m.replace_step(crate::Step::new(
+            "Linear",
+            crate::Procedure::NonlinearStatic(crate::NonlinearStatic { nonlinear_geometry: false, initial_increment: 1.0, ..Default::default() }),
+        ))
+        .unwrap();
+        assert!(
+            !m.check().into_iter().any(|d| d.message.contains(crate::check::CONTACT_LINEAR_STEP_HINT)),
+            "the warning clears once the step is nonlinear static"
+        );
+        m.add_step(crate::Step::new("Modes", crate::Procedure::Frequency { modes: 4, min_hz: Some(0.0), max_hz: Some(500.0) }), None).unwrap();
+        m.add_step(crate::Step::new("Buckle", crate::Procedure::Buckle { modes: 2, shift: None }), None).unwrap();
+        let warnings: Vec<_> = m.check().into_iter().filter(|d| d.severity == crate::Severity::Warning).collect();
+        assert!(warnings.iter().any(|d| d.subject == "step `Modes`" && d.message.contains("frequency steps do not carry")), "{warnings:?}");
+        assert!(warnings.iter().any(|d| d.subject == "step `Buckle`" && d.message.contains("buckling steps do not carry")), "{warnings:?}");
+    }
 }

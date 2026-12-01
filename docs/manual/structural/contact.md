@@ -31,6 +31,17 @@ test on non-matching meshes. Planar rigid walls stop a set's nodes in explicit d
 A contact is a model definition, active in every step that takes it. Its surfaces are sets of
 element faces (element edges in a 2D model), so they survive remeshing like a pressure load.
 
+## Contact in a linear study
+
+Contact changes the active boundary as surfaces open and close, so linear implicit steps
+(`"static"`, `"frequency"`, `"buckle"`) cannot carry it: solving a linear static step `X` while
+the model defines contacts is refused with ``"contact needs a nonlinear static step: change step `X`'s procedure (one increment is enough for small sliding)"``.
+
+To keep small-strain elasticity and run in a single load increment, switch step `X` to
+`"nonlinear_static"` with `"nonlinear_geometry": false` and `"initial_increment": 1.0` via
+`model.step.edit`. Both the contact dialogs and `model.check` detect linear static steps alongside
+contact and offer a one-click button to perform this conversion.
+
 ## Parameters
 
 `interaction.contact.pair` and `interaction.contact.general`:

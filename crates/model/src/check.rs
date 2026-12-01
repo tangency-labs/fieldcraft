@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::loads::Distribution;
 use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, FluidDomain, Load, Model, Procedure, Result, SectionKind, Target};
 
+/// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
+/// quick-fixes to offer switching the step to nonlinear static.
+pub const CONTACT_LINEAR_STEP_HINT: &str = "contact needs a nonlinear static step";
+
 /// How serious a [`Diagnostic`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -672,14 +676,42 @@ impl Model {
                 }
             }
             match &s.procedure {
-                Procedure::Static {} | Procedure::NonlinearStatic(_) | Procedure::Buckle { .. } => {
+                Procedure::Static {} => {
                     if s.loads.is_empty() && !prescribes_motion {
                         d.warning(&subject, "nothing loads the model in this step");
+                    }
+                    if !self.contacts.is_empty() {
+                        d.warning(
+                            &subject,
+                            format!("{CONTACT_LINEAR_STEP_HINT}: change step `{}`'s procedure (one increment is enough for small sliding)", s.name),
+                        );
+                    }
+                }
+                Procedure::NonlinearStatic(_) => {
+                    if s.loads.is_empty() && !prescribes_motion {
+                        d.warning(&subject, "nothing loads the model in this step");
+                    }
+                }
+                Procedure::Buckle { .. } => {
+                    if s.loads.is_empty() && !prescribes_motion {
+                        d.warning(&subject, "nothing loads the model in this step");
+                    }
+                    if !self.contacts.is_empty() {
+                        d.warning(
+                            &subject,
+                            "this model has contacts, which buckling steps do not carry: solve a nonlinear static or explicit dynamic step, or remove the contacts",
+                        );
                     }
                 }
                 Procedure::Frequency { .. } => {
                     if !s.loads.is_empty() {
                         d.warning(&subject, "loads have no effect on natural frequencies");
+                    }
+                    if !self.contacts.is_empty() {
+                        d.warning(
+                            &subject,
+                            "this model has contacts, which frequency steps do not carry: solve a nonlinear static or explicit dynamic step, or remove the contacts",
+                        );
                     }
                 }
                 // A cavity's walls are its perfect conductors; loads and the other conditions do

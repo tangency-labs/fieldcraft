@@ -631,7 +631,12 @@ fn what_implicit_contact_refuses() {
     let linear = Step { boundary_conditions: held.boundary_conditions, loads: held.loads, ..Step::new("Linear", Procedure::Static {}) };
     b.model.add_step(linear, None).unwrap();
     let e = fieldcraft_solver::solve_static(&b.model, Some("Linear"), &Limits::default()).unwrap_err().to_string();
-    assert!(e.contains("interface") && e.contains("linear static"), "{e}");
+    assert!(
+        e.contains("interface")
+            && e.contains("linear static")
+            && e.contains("contact needs a nonlinear static step: change step `Linear`'s procedure (one increment is enough for small sliding)"),
+        "{e}"
+    );
     // Arc-length control.
     let mut b = stacked(0.0, InitialPenetration::Adjust);
     let arc = NonlinearStatic { arc_length: Some(ArcLength::default()), ..NonlinearStatic::default() };

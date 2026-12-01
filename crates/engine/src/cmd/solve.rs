@@ -4211,8 +4211,32 @@ pub(crate) mod tests {
             &json!({"name": "Linear", "procedure": {"type": "static"}, "boundary_conditions": ["base", "push"], "loads": []}),
         )
         .unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap();
+        let diags = check["diagnostics"].as_array().unwrap();
+        assert!(
+            diags.iter().any(|d| d["severity"] == "warning"
+                && d["subject"] == "step `Linear`"
+                && d["message"]
+                    == "contact needs a nonlinear static step: change step `Linear`'s procedure (one increment is enough for small sliding)"),
+            "{check}"
+        );
         let e = s.execute("solve.static", &json!({"step": "Linear"})).unwrap_err().to_string();
-        assert!(e.contains("interface"), "{e}");
+        assert!(
+            e.contains("interface")
+                && e.contains("contact needs a nonlinear static step: change step `Linear`'s procedure (one increment is enough for small sliding)"),
+            "{e}"
+        );
+        // Switching the linear static step to small-sliding, one-increment nonlinear static clears
+        // the warning and lets it solve in one increment.
+        s.execute(
+            "model.step.edit",
+            &json!({"name": "Linear", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "initial_increment": 1.0}}),
+        )
+        .unwrap();
+        let check_after = s.execute("model.check", &json!({})).unwrap();
+        assert!(!check_after["diagnostics"].as_array().unwrap().iter().any(|d| d["subject"] == "step `Linear`"), "{check_after}");
+        let solved_linear = s.execute("solve.nonlinear", &json!({"step": "Linear"})).unwrap();
+        assert_eq!(solved_linear["increments"].as_array().unwrap().len(), 1, "{solved_linear}");
     }
 
     #[test]
