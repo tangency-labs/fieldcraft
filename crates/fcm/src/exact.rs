@@ -38,9 +38,10 @@
 //! triangles, with no octree and no depth to choose. In a cell of one sheet of surface the cost
 //! grows with the number of triangles that reach the cell. In a cell of several sheets
 //! (*Islands*, below) it grows faster than their number: there is a tensor for every sheet and
-//! every island, and every sheet without a positive volume scans the cell's pieces and walks
-//! up to [`TRIES`] ways over the triangles that reach the cell. That work is bounded by the
-//! cell's own sheets and pieces, of which a cell of a part has few.
+//! every island, and every sheet without a positive volume takes up to [`TRIES`] points behind
+//! its pieces and walks a way from each over the triangles that reach the cell. A cell of a
+//! part has few sheets, and the work is held to the triangles a cell may look at for it
+//! ([`crate::islands::MOST_LINE_LOOKS`]).
 //!
 //! The axis ξ is the one the fewest triangles face. A triangle along ξ has no n_ξ and takes no
 //! surface integral, so a wall, a hole or a bend along an axis of the grid costs only its cuts
@@ -64,7 +65,8 @@
 //! # Islands
 //! A cell that holds separate pieces of material ([`crate::islands`]) needs the moments of each.
 //! Every term above belongs to a triangle, so to a sheet of surface (the triangles joined by the
-//! edges they share that touch the cell, its boundary included: [`sheets`]), and the terms of
+//! edges they share that touch the cell, its boundary included: [`crate::islands::sheets`]),
+//! and the terms of
 //! one sheet alone are the moments of a region:
 //! a sheet divides the cell in two, and counting its crossings on the way from a point to the
 //! highest corner (up along ξ, then along η in the face, then along the edge) gives +1 on its
@@ -94,7 +96,7 @@
 use crate::Result;
 use crate::grid::{self, Piece, Triangles, cross, dot, sub};
 use crate::inside::Solid;
-use crate::islands::{CutLeaf, crosses, distance_squared, sheets};
+use crate::islands::{CutLeaf, Sheets, crosses, distance_squared, too_many_sheets};
 use crate::moments::{MAX_PRODUCT, Moments, Tables, legendre_values};
 
 /// A cell whose highest corner is this close to a triangle, in cell sizes, is left to the
@@ -137,49 +139,68 @@ const BEHIND: f64 = 1e-6; // unit-factors: relative to the cell size
 /// cell is left to the quadrature or the sheet to the largest island.
 const TRIES: usize = 6;
 
-/// Points just behind the largest of the `pieces` that `of` picks ([`TRIES`] of them at most,
-/// the largest first), each off the middle of its piece by [`BEHIND`] of the cell's size `h`:
-/// the ones that lie inside the cell from `lo` to `hi`.
+/// The `pieces` of the sheets that `sheet` names, sheet by sheet and in each the largest piece
+/// first (of two as large, the one before the other in `pieces`): the order [`behind`] tries
+/// them in. Sorted once for a cell, however many of its sheets a point is looked for behind.
+pub(crate) fn by_sheet(pieces: &[Piece], mut sheet: impl FnMut(&Piece) -> Option<usize>) -> Vec<(usize, u32)> {
+    let mut sorted: Vec<(usize, f64, u32)> = Vec::new();
+    for (index, piece) in pieces.iter().enumerate() {
+        if let Some(sheet) = sheet(piece) {
+            let doubled = cross(sub(piece.corners[1], piece.corners[0]), sub(piece.corners[2], piece.corners[0]));
+            sorted.push((sheet, dot(doubled, doubled), index as u32));
+        }
+    }
+    sorted.sort_by(|x, y| x.0.cmp(&y.0).then(y.1.total_cmp(&x.1)).then(x.2.cmp(&y.2)));
+    sorted.into_iter().map(|(sheet, _, index)| (sheet, index)).collect()
+}
+
+/// Points just behind the largest pieces of the sheet `sheet` ([`TRIES`] of them at most, the
+/// largest first; `sorted` are the cell's pieces as [`by_sheet`] has them), each off the middle
+/// of its piece by [`BEHIND`] of the cell's size `h`: the ones that lie inside the cell from
+/// `lo` to `hi`.
 ///
 /// A point is in the material its piece bounds only while no other triangle lies between the
 /// two. Where one of the triangles `reach` does (material thinner than the step, with a gap
 /// and other material beyond it), the step is halved until none does. Below [`ROUNDED`] of the
 /// cell's size the piece gets no point: a slab that thin holds less than that of the cell's
 /// volume, which is taken for none.
+///
+/// Every step is held against every triangle that reaches the cell, and each of those is taken
+/// from `looks`, what is left of the cell's ([`crate::islands::MOST_LINE_LOOKS`]): when they
+/// are used up the cell is refused ([`too_many_sheets`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn behind(
     pieces: &[Piece],
+    sorted: &[(usize, u32)],
+    sheet: usize,
     reach: &[u32],
     surface: &Triangles,
     lo: [f64; 3],
     hi: [f64; 3],
     h: f64,
-    mut of: impl FnMut(&Piece) -> bool,
-) -> Vec<[f64; 3]> {
-    let mut tried: Vec<(f64, usize)> = Vec::new();
-    for (index, piece) in pieces.iter().enumerate() {
-        if of(piece) {
-            let doubled = cross(sub(piece.corners[1], piece.corners[0]), sub(piece.corners[2], piece.corners[0]));
-            tried.push((dot(doubled, doubled), index));
-        }
-    }
-    tried.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
-    let point = |index: usize| {
-        let piece = pieces.get(index)?;
-        let normal = surface.normals.get(piece.triangle as usize)?;
+    looks: &mut usize,
+) -> Result<Vec<[f64; 3]>> {
+    let first = sorted.partition_point(|(other, _)| *other < sheet);
+    let mut points = Vec::new();
+    for (_, index) in sorted.iter().skip(first).take_while(|(other, _)| *other == sheet).take(TRIES) {
+        let Some(piece) = pieces.get(*index as usize) else { continue };
+        let Some(normal) = surface.normals.get(piece.triangle as usize) else { continue };
         let middle = [0, 1, 2].map(|axis| (piece.corners[0][axis] + piece.corners[1][axis] + piece.corners[2][axis]) / 3.0);
         let mut step = BEHIND * h;
         while step > 0.0 && step >= ROUNDED * h {
+            *looks = looks.checked_sub(reach.len()).ok_or_else(too_many_sheets)?;
             let x = [0, 1, 2].map(|axis| middle[axis] - step * normal[axis]);
             let between = |t: &u32| *t != piece.triangle && surface.corners.get(*t as usize).is_some_and(|triangle| crosses(middle, x, triangle));
             if !reach.iter().any(between) {
-                return (0..3).all(|axis| x[axis] > lo[axis] && x[axis] < hi[axis]).then_some(x);
+                if (0..3).all(|axis| x[axis] > lo[axis] && x[axis] < hi[axis]) {
+                    points.push(x);
+                }
+                break;
             }
             step *= 0.5;
         }
-        None
-    };
-    tried.into_iter().take(TRIES).filter_map(|(_, index)| point(index)).collect()
+    }
+    Ok(points)
 }
 /// Edges of a clipped triangle that span one strip, at most (a triangle clipped by a box has
 /// nine corners at most).
@@ -478,9 +499,16 @@ fn rest(tables: &Tables, inside: &[Moments]) -> Moments {
 }
 
 /// The moments of the material in the cut cell from `lo` to `hi`, and of its islands with
-/// `separate`, from the triangles `reach` that reach it (the module's reduction; `rules` are the
-/// Gauss rules of 2p + 1 and of 3p + 2 points). `None` when the cell is in a position this does
-/// not decide with certainty, which the quadrature of [`crate::grid`] then integrates.
+/// `sheets`, from the triangles `reach` that reach it (the module's reduction; `rules` are the
+/// Gauss rules of 2p + 1 and of 3p + 2 points). `sheets` are the cell's sheets of surface
+/// ([`crate::islands::sheets`]), and none where the pieces of material are not told apart.
+/// `None` when the cell is in a position this does not decide with certainty, which the
+/// quadrature of [`crate::grid`] then integrates.
+///
+/// Placing a sheet that is no island of its own takes points behind it and a way from each to
+/// the cell's corner, and each is held against every triangle that reaches the cell: those are
+/// taken from `looks` ([`crate::islands::MOST_LINE_LOOKS`]), and a cell that uses them up
+/// refuses the solve, as it does in the quadrature.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn integrate(
     tables: &Tables,
@@ -491,7 +519,8 @@ pub(crate) fn integrate(
     surface: &Triangles,
     solid: &Solid,
     rules: [&[(f64, f64)]; 2],
-    separate: bool,
+    sheets: Option<&Sheets>,
+    looks: usize,
 ) -> Result<Option<CutLeaf>> {
     let k = tables.k;
     let h = hi[0] - lo[0];
@@ -521,9 +550,13 @@ pub(crate) fn integrate(
 
     // The sheets of surface, each with a tensor of its own; one more for the triangles that own
     // no piece here. One tensor for all when the cell is one island whatever it holds.
-    let (owned, mut sets, groups) = if separate { sheets(lo, hi, pieces, surface, k)? } else { (Vec::new(), crate::islands::Sets::new(0), 1) };
-    let apart = separate && groups > 1;
-    let root_of: Vec<usize> = if apart { (0..owned.len()).map(|i| sets.find(i)).collect() } else { Vec::new() };
+    let sheets = sheets.filter(|sheets| sheets.groups > 1);
+    let apart = sheets.is_some();
+    let owned: &[u32] = sheets.map_or(&[], |sheets| &sheets.owned);
+    let root_of: Vec<usize> = sheets.map_or_else(Vec::new, |sheets| {
+        let mut sets = sheets.sets.clone();
+        (0..owned.len()).map(|i| sets.find(i)).collect()
+    });
     let stray = owned.len();
     let slot_of = |t: u32| {
         if !apart {
@@ -583,9 +616,8 @@ pub(crate) fn integrate(
     if tensors.get(stray).is_some_and(|tensor| tensor.iter().any(|value| value.abs() > 8.0 * STRAY)) {
         return Ok(None);
     }
-    let mut roots = root_of.clone();
-    roots.sort_unstable();
-    roots.dedup();
+    // (A sheet is named by the first of its triangles.)
+    let roots: Vec<usize> = (0..owned.len()).filter(|i| root_of.get(*i) == Some(i)).collect();
     let volumes: Vec<f64> = (0..owned.len()).map(|root| tensors.get(root).map_or(0.0, |tensor| volume(tensor))).collect();
     let kind = |root: usize| {
         let volume = volumes.get(root).copied().unwrap_or(0.0);
@@ -605,6 +637,13 @@ pub(crate) fn integrate(
     // around less than the rounding of the sums. Where no point behind such a sheet tells, it
     // goes with the largest island, below, and its pieces are kept as not placed.
     let mut home: Vec<Option<Option<usize>>> = vec![None; owned.len()];
+    // The pieces of the sheets a point is looked for behind, sorted once for the cell, and
+    // what is left of the cell's looks.
+    let sorted = match roots.iter().any(|root| kind(*root) != 1) {
+        true => by_sheet(pieces, |piece| Some(slot_of(piece.triangle)).filter(|root| *root != stray && kind(*root) != 1)),
+        false => Vec::new(),
+    };
+    let mut left = looks;
     for &root in &roots {
         if kind(root) == 1 {
             if let Some(slot) = home.get_mut(root) {
@@ -613,11 +652,15 @@ pub(crate) fn integrate(
             continue;
         }
         let mut found = None;
-        for x in behind(pieces, reach, surface, lo, hi, h, |piece| slot_of(piece.triangle) == root) {
-            // The crossings of each sheet on the way from the point to the corner.
+        for x in behind(pieces, &sorted, root, reach, surface, lo, hi, h, &mut left)? {
+            // The crossings of each sheet on the way from the point to the corner: the way is
+            // held against every triangle that reaches the cell. Its cuts and crossings are
+            // of those triangles, and so are the sheets counted here (a triangle with a piece
+            // in the cell reaches it), so what a point costs is a few times that.
+            left = left.checked_sub(reach.len()).ok_or_else(too_many_sheets)?;
             let mut count = vec![0i32; owned.len()];
             let mut sound = true;
-            let mut add = |t: u32, sign: i32| match owned.binary_search(&t).ok().and_then(|i| root_of.get(i)).and_then(|root| count.get_mut(*root)) {
+            let mut add = |t: u32, sign: i32| match count.get_mut(slot_of(t)) {
                 Some(sum) => *sum += sign,
                 None => sound = false,
             };
@@ -662,8 +705,6 @@ pub(crate) fn integrate(
     struct Island {
         /// The lowest sheet (the sheets are in the order of their lowest triangle).
         first: usize,
-        /// The positive sheet, or the corner.
-        key: Option<usize>,
         tensor: Vec<f64>,
     }
     let mut islands: Vec<Island> = Vec::new();
@@ -672,17 +713,27 @@ pub(crate) fn integrate(
         if let Some(first) = tensor.first_mut() {
             *first = 8.0;
         }
-        islands.push(Island { first: usize::MAX, key: None, tensor });
+        islands.push(Island { first: usize::MAX, tensor });
     }
+    // Where the island of a positive sheet is; the corner's is the first.
+    let mut of_sheet: Vec<Option<usize>> = vec![None; owned.len()];
     for &root in &roots {
         if kind(root) == 1 {
-            islands.push(Island { first: root, key: Some(root), tensor: vec![0.0; k * k * k] });
+            if let Some(slot) = of_sheet.get_mut(root) {
+                *slot = Some(islands.len());
+            }
+            islands.push(Island { first: root, tensor: vec![0.0; k * k * k] });
         }
     }
+    // The island a sheet's place names: the corner's (`None`) or a positive sheet's.
+    let island_at = |place: Option<usize>| match place {
+        None => corner.then_some(0),
+        Some(root) => of_sheet.get(root).copied().flatten(),
+    };
     let mut slivers: Vec<usize> = Vec::new();
     for &root in &roots {
         let (Some(tensor), Some(place)) = (tensors.get(root), home.get(root)) else { continue };
-        let Some(island) = place.and_then(|key| islands.iter_mut().find(|island| island.key == key)) else {
+        let Some(island) = place.and_then(island_at).and_then(|index| islands.get_mut(index)) else {
             slivers.push(root);
             continue;
         };
@@ -731,21 +782,17 @@ pub(crate) fn integrate(
         return Err(crate::Error::Limit(format!("a cell holds {} separate pieces of material (use a smaller cell size)", order.len())));
     }
     // The place of an island among those that are left; none for one that went with the largest.
-    let rank_of = |key: Option<usize>| {
-        let index = islands.iter().position(|island| island.key == key).filter(|index| gone.get(*index) == Some(&false))?;
-        order.iter().position(|at| *at == index)
-    };
+    let mut rank_at: Vec<Option<usize>> = vec![None; islands.len()];
+    for (rank, index) in order.iter().enumerate() {
+        if let Some(slot) = rank_at.get_mut(*index) {
+            *slot = Some(rank);
+        }
+    }
+    let rank_of = |place: Option<usize>| island_at(place).and_then(|index| rank_at.get(index).copied().flatten());
     // The island of every piece. One whose sheet no point placed goes with the largest, which
     // is a guess, and so does one whose island holds no material to speak of, which the
     // largest is known not to be: such pieces are kept ([`CutLeaf::unplaced`]).
-    // A cell that is left with one island has such pieces too, and no island to tell. (The
-    // rank is worked out once for a sheet, not for each of its pieces.)
-    let mut rank_of_root: Vec<Option<usize>> = vec![None; owned.len()];
-    for &root in &roots {
-        if let Some(rank) = rank_of_root.get_mut(root) {
-            *rank = home.get(root).copied().flatten().and_then(rank_of);
-        }
-    }
+    // A cell that is left with one island has such pieces too, and no island to tell.
     let (mut of_piece, mut unplaced) = (Vec::new(), Vec::new());
     let several = order.len() > 1;
     if several {
@@ -754,7 +801,7 @@ pub(crate) fn integrate(
     let largest = order.iter().position(|at| *at == most).unwrap_or(0);
     for (index, piece) in pieces.iter().enumerate() {
         let root = owned.binary_search(&piece.triangle).ok().and_then(|i| root_of.get(i).copied());
-        let rank = root.and_then(|root| rank_of_root.get(root).copied().flatten());
+        let rank = root.and_then(|root| home.get(root).copied().flatten()).and_then(rank_of);
         if rank.is_none() {
             unplaced.push(index as u32);
         }
@@ -840,11 +887,12 @@ mod tests {
             let InBox { touching: reach, pieces, cut } = sort_into_box(&self.corners, &all, lo, hi).unwrap();
             let tables = Tables::new(p);
             let rules = [gauss_legendre(p + 1), gauss_legendre(2 * p + 1), gauss_legendre(3 * p + 2)];
-            let exact = integrate(&tables, lo, hi, &reach, &pieces, &surface, &self.solid, [&rules[1], &rules[2]], separate).unwrap();
+            let sheets = separate.then(|| islands::sheets(lo, hi, &pieces, &surface, tables.k).unwrap());
+            let (sheets, looks) = (sheets.as_ref(), islands::MOST_LINE_LOOKS);
+            let exact = integrate(&tables, lo, hi, &reach, &pieces, &surface, &self.solid, [&rules[1], &rules[2]], sheets, looks).unwrap();
             let rules = [&rules[0][..], &rules[1][..], &rules[2][..]];
-            let looks = islands::MOST_LINE_LOOKS;
             let octree =
-                islands::quadrature(&tables, lo, hi, h, &reach, &pieces, &surface, &self.solid, rules, depth, 10_000_000, separate, looks).unwrap();
+                islands::quadrature(&tables, lo, hi, h, &reach, &pieces, &surface, &self.solid, rules, depth, 10_000_000, sheets, looks).unwrap();
             (exact, octree, cut)
         }
     }
@@ -1115,10 +1163,11 @@ mod tests {
         }
     }
 
-    /// A cell with more sheets of surface than its sums are kept for is refused before one is
-    /// allocated ([`islands::MOST_SHEET_NUMBERS`]), by the triangles and by the quadrature: 900
-    /// small boxes in one cell are 900 sheets, at degree 8 with 17³ numbers each. At degree 2,
-    /// with 5³ each, the same cell is integrated, and has its 900 islands.
+    /// A cell with more sheets of surface than its sums are kept for is refused where its
+    /// sheets are found, before either integration allocates one
+    /// ([`islands::MOST_SHEET_NUMBERS`]): 900 small boxes in one cell are 900 sheets, at degree
+    /// 8 with 17³ numbers each. At degree 2, with 5³ each, the same cell is integrated, and has
+    /// its 900 islands.
     #[test]
     fn a_cell_of_more_sheets_than_its_sums_are_kept_for_is_refused() {
         const ROW: usize = 30;
@@ -1134,20 +1183,15 @@ mod tests {
         let (lo, hi) = ([0.0; 3], [1.0; 3]);
         let all: Vec<u32> = (0..body.corners.len() as u32).collect();
         let InBox { touching: reach, pieces, .. } = sort_into_box(&body.corners, &all, lo, hi).unwrap();
-        let run = |p: usize| {
-            let tables = Tables::new(p);
-            let rules = [gauss_legendre(p + 1), gauss_legendre(2 * p + 1), gauss_legendre(3 * p + 2)];
-            let exact = integrate(&tables, lo, hi, &reach, &pieces, &surface, &body.solid, [&rules[1], &rules[2]], true);
-            (exact, tables, rules)
-        };
         const { assert!(ROW * ROW * 17 * 17 * 17 > islands::MOST_SHEET_NUMBERS && ROW * ROW * 5 * 5 * 5 <= islands::MOST_SHEET_NUMBERS) };
-        let (exact, tables, rules) = run(8);
-        assert!(matches!(&exact, Err(crate::Error::Limit(text)) if text.contains("900 separate sheets of surface")), "{exact:?}");
-        let rules = [&rules[0][..], &rules[1][..], &rules[2][..]];
-        let looks = islands::MOST_LINE_LOOKS;
-        let octree = islands::quadrature(&tables, lo, hi, 1.0, &reach, &pieces, &surface, &body.solid, rules, 3, 10_000_000, true, looks);
-        assert!(matches!(&octree, Err(crate::Error::Limit(text)) if text.contains("900 separate sheets of surface")), "{octree:?}");
-        let (exact, _, _) = run(2);
+        let refused = islands::sheets(lo, hi, &pieces, &surface, Tables::new(8).k);
+        assert!(matches!(&refused, Err(crate::Error::Limit(text)) if text.contains("900 separate sheets of surface")), "{refused:?}");
+        let tables = Tables::new(2);
+        let rules = [gauss_legendre(5), gauss_legendre(8)];
+        let sheets = islands::sheets(lo, hi, &pieces, &surface, tables.k).unwrap();
+        assert_eq!((sheets.groups, sheets.beyond()), (ROW * ROW, ROW * ROW));
+        let exact =
+            integrate(&tables, lo, hi, &reach, &pieces, &surface, &body.solid, [&rules[0], &rules[1]], Some(&sheets), islands::MOST_LINE_LOOKS);
         let leaf = exact.unwrap().expect("boxes in no special position");
         assert_eq!((leaf.inside.len(), leaf.unplaced.len()), (ROW * ROW, 0));
     }
@@ -1171,9 +1215,11 @@ mod tests {
     }
 
     /// The lines the quadrature joins sheets by have a cap on their work
-    /// ([`islands::MOST_LINE_LOOKS`]): two plates in a cell are two sheets with material behind
-    /// each, and the first line between them looks at every triangle that reaches the cell.
-    /// With fewer looks than that the cell is refused; with them all it has its two islands.
+    /// ([`islands::MOST_LINE_LOOKS`]): of two plates in a cell, the two faces of the thin one
+    /// are joined by the material between them and the face of the thick one is a sheet
+    /// apart, and the first line between the two looks at every triangle that reaches the
+    /// cell. With fewer looks than that the cell is refused; with them all it has its two
+    /// islands.
     #[test]
     fn the_lines_between_the_sheets_of_a_cell_have_a_cap() {
         let (mut points, mut triangles) = block([0.3, -1.0, -1.0], [0.4, 2.0, 2.0], 0);
@@ -1188,11 +1234,83 @@ mod tests {
         let tables = Tables::new(2);
         let rules = [gauss_legendre(3), gauss_legendre(5), gauss_legendre(8)];
         let rules = [&rules[0][..], &rules[1][..], &rules[2][..]];
-        let run = |looks: usize| islands::quadrature(&tables, lo, hi, 1.0, &reach, &pieces, &surface, &body.solid, rules, 3, 10_000_000, true, looks);
+        let sheets = islands::sheets(lo, hi, &pieces, &surface, tables.k).unwrap();
+        let run = |looks: usize| {
+            islands::quadrature(&tables, lo, hi, 1.0, &reach, &pieces, &surface, &body.solid, rules, 3, 10_000_000, Some(&sheets), looks)
+        };
         assert!(!reach.is_empty());
         let refused = run(reach.len() - 1);
         assert!(matches!(&refused, Err(crate::Error::Limit(text)) if text.contains("too many separate sheets in one cell")), "{refused:?}");
+
+        // So has the way from a point behind a sheet to the cell's corner, which the triangles'
+        // integration walks. Two of the three faces in the cell are sheets that are no island
+        // of their own, with the corner on their material's side (the lower face of the thin
+        // plate, and the face of the thick one, which holds the corner), of two pieces each: a
+        // point is taken behind each piece, a step each, and the way from the first of them
+        // places the sheet. With a look less than those steps and those ways take, the cell
+        // is refused.
+        let exact = |looks: usize| integrate(&tables, lo, hi, &reach, &pieces, &surface, &body.solid, [rules[1], rules[2]], Some(&sheets), looks);
+        assert_eq!((sheets.groups, pieces.len()), (3, 6));
+        let needed = 2 * (2 + 1) * reach.len();
+        let refused = exact(needed - 1);
+        assert!(matches!(&refused, Err(crate::Error::Limit(text)) if text.contains("too many separate sheets in one cell")), "{refused:?}");
+        assert_eq!(exact(needed).unwrap().unwrap().inside.len(), 2);
         assert_eq!(run(islands::MOST_LINE_LOOKS).unwrap().inside.len(), 2);
+    }
+
+    /// So have the points that are taken behind a sheet with no material of its own, in either
+    /// integration: a wafer too thin to hold any, beside one plate. Every step behind one of
+    /// its pieces looks at every triangle that reaches the cell, so with fewer looks than that
+    /// the cell is refused, and no sheet is put with the plate for want of them; with them all
+    /// the cell has its one island, by both. The pieces are sorted once for the cell, sheet by
+    /// sheet and the largest first.
+    #[test]
+    fn the_points_behind_the_sheets_of_a_cell_have_a_cap() {
+        let (mut points, mut triangles) = block([0.0, -1.0, -1.0], [5e-13, 2.0, 2.0], 0);
+        let (more, faces) = block([0.6, -1.0, -1.0], [2.0, 2.0, 2.0], 8);
+        points.extend(more);
+        triangles.extend(faces);
+        let body = Body::with(&points, &triangles, &SurfaceOptions { weld_tolerance: 0.0, ..SurfaceOptions::default() });
+        let surface = Triangles { corners: &body.corners, normals: &body.normals, across: body.surface.neighbors(), feature: &body.feature };
+        let (lo, hi) = ([0.0; 3], [1.0; 3]);
+        let all: Vec<u32> = (0..body.corners.len() as u32).collect();
+        let InBox { touching: reach, pieces, .. } = sort_into_box(&body.corners, &all, lo, hi).unwrap();
+        let tables = Tables::new(2);
+        let rules = [gauss_legendre(3), gauss_legendre(5), gauss_legendre(8)];
+        let rules = [&rules[0][..], &rules[1][..], &rules[2][..]];
+        let sheets = islands::sheets(lo, hi, &pieces, &surface, tables.k).unwrap();
+        let exact = |looks: usize| integrate(&tables, lo, hi, &reach, &pieces, &surface, &body.solid, [rules[1], rules[2]], Some(&sheets), looks);
+        let octree = |looks: usize| {
+            islands::quadrature(&tables, lo, hi, 1.0, &reach, &pieces, &surface, &body.solid, rules, 3, 10_000_000, Some(&sheets), looks)
+        };
+        assert!(!reach.is_empty());
+        let refused = |result: Result<Option<CutLeaf>>| matches!(&result, Err(crate::Error::Limit(text)) if text.contains("too many separate sheets in one cell"));
+        assert!(refused(exact(reach.len() - 1)));
+        assert!(refused(octree(reach.len() - 1).map(Some)));
+        for (name, leaf) in
+            [("triangles", exact(islands::MOST_LINE_LOOKS).unwrap().unwrap()), ("quadrature", octree(islands::MOST_LINE_LOOKS).unwrap())]
+        {
+            assert_eq!(leaf.inside.len(), 1, "{name}");
+            assert!(!leaf.unplaced.is_empty(), "{name}");
+        }
+
+        // Pieces by sheet, the largest first and of two as large the earlier, without those
+        // of a sheet that is not asked for: here a piece's sheet is its triangle, and 9 is
+        // left out.
+        let piece = |size: f64, triangle: u32| Piece { corners: [[0.0; 3], [size, 0.0, 0.0], [0.0, size, 0.0]], triangle };
+        let made = [piece(1.0, 5), piece(2.0, 3), piece(1.0, 3), piece(3.0, 9), piece(2.0, 5), piece(2.0, 5)];
+        assert_eq!(by_sheet(&made, |piece| (piece.triangle != 9).then_some(piece.triangle as usize)), [(3, 1), (3, 2), (5, 4), (5, 5), (5, 0)]);
+        // A step behind a piece takes its looks before it is held against the triangles, and
+        // the search says when they are used up; a sheet with no pieces has no points. (The
+        // wafer's triangles are the first twelve: its pieces as one sheet, the plate's as
+        // another.)
+        let sorted = by_sheet(&pieces, |piece| Some(usize::from(piece.triangle >= 12)));
+        let mut looks = reach.len() - 1;
+        assert!(matches!(behind(&pieces, &sorted, 0, &reach, &surface, lo, hi, 1.0, &mut looks), Err(crate::Error::Limit(_))));
+        let mut looks = 1000 * reach.len();
+        let found = behind(&pieces, &sorted, 1, &reach, &surface, lo, hi, 1.0, &mut looks).unwrap();
+        assert!(!found.is_empty() && looks < 1000 * reach.len() && looks % reach.len() == 0, "{found:?}, {looks}");
+        assert!(behind(&pieces, &sorted, 2, &reach, &surface, lo, hi, 1.0, &mut looks).unwrap().is_empty());
     }
 
     /// A tube through a cell: its outer wall and the wall of its hole are two sheets and one
@@ -1294,8 +1412,8 @@ mod tests {
         assert_eq!((inside, outside), (0.0, 8.0));
     }
 
-    /// A cell of no size and a degree out of range are left to the caller, never a panic, and a
-    /// triangle the surface does not have is skipped.
+    /// A cell of no size and one with a corner that is no number are left to the caller, never
+    /// a panic, and a triangle the surface does not have is skipped.
     #[test]
     fn hostile_cells_are_refused() {
         let (points, triangles) = block([0.0; 3], [1.0; 3], 0);
@@ -1304,12 +1422,14 @@ mod tests {
         let tables = Tables::new(2);
         let rules = [gauss_legendre(5), gauss_legendre(8)];
         let rules = [&rules[0][..], &rules[1][..]];
-        for separate in [false, true] {
-            assert!(integrate(&tables, [0.5; 3], [0.5; 3], &[0, 1, 99], &[], &surface, &body.solid, rules, separate).unwrap().is_none());
-            assert!(integrate(&tables, [0.1; 3], [f64::NAN; 3], &[0], &[], &surface, &body.solid, rules, separate).unwrap().is_none());
-        }
+        let looks = islands::MOST_LINE_LOOKS;
+        assert!(integrate(&tables, [0.5; 3], [0.5; 3], &[0, 1, 99], &[], &surface, &body.solid, rules, None, looks).unwrap().is_none());
+        assert!(integrate(&tables, [0.1; 3], [f64::NAN; 3], &[0], &[], &surface, &body.solid, rules, None, looks).unwrap().is_none());
+        // A cell with no pieces has no sheets, and keeps no set beyond its first.
+        let none = islands::sheets([0.5; 3], [0.5; 3], &[], &surface, tables.k).unwrap();
+        assert_eq!((none.groups, none.beyond()), (0, 0));
         let all = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 99];
-        let leaf = integrate(&tables, [0.6; 3], [1.1; 3], &all, &[], &surface, &body.solid, rules, false).unwrap().unwrap();
+        let leaf = integrate(&tables, [0.6; 3], [1.1; 3], &all, &[], &surface, &body.solid, rules, None, looks).unwrap().unwrap();
         assert!((leaf.inside[0].total() - 8.0 * 0.512).abs() < 1e-13);
     }
 
@@ -1342,9 +1462,10 @@ mod tests {
                 .map(|cell| {
                     let (lo, hi) = (grid.lo(grid.coords(cell)), grid.hi(grid.coords(cell)));
                     let found = sort_into_box(&body.corners, &all, lo, hi).unwrap();
+                    let sheets = islands::sheets(lo, hi, &found.pieces, &surface, tables.k).unwrap();
+                    let (reach, sheets) = (&found.touching, Some(&sheets));
                     let leaf =
-                        islands::integrate(&tables, lo, hi, 1.0, &found.touching, &found.pieces, &surface, &body.solid, rules, 3, 10_000_000, true)
-                            .unwrap();
+                        islands::integrate(&tables, lo, hi, 1.0, reach, &found.pieces, &surface, &body.solid, rules, 3, 10_000_000, sheets).unwrap();
                     (found, leaf)
                 })
                 .collect();

@@ -225,15 +225,37 @@ pub(crate) fn island_at(pieces: &[Piece], of_piece: &[u16], x: [f64; 3]) -> usiz
     nearest(pieces, x).and_then(|piece| of_piece.get(piece)).map_or(0, |island| usize::from(*island))
 }
 
+/// The sheets of surface in a cell ([`sheets`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Sheets {
+    /// The triangles that have a piece in the cell, in increasing order.
+    pub owned: Vec<u32>,
+    /// Their sets by the edges they share that touch the cell: a sheet is a set, named by the
+    /// first of its triangles.
+    pub sets: Sets,
+    /// The number of those sets.
+    pub groups: usize,
+}
+
+impl Sheets {
+    /// The most sets of moments the cell can keep beyond its first: none where it has one
+    /// sheet, which is one piece of material, and else one for every sheet (a piece of
+    /// material has a sheet of its own, but for the one the cell's highest corner is in).
+    pub fn beyond(&self) -> usize {
+        if self.groups > 1 { self.groups } else { 0 }
+    }
+}
+
 /// The sheets of surface in the cell from `lo` to `hi`: the triangles that have a piece in it,
 /// in increasing order, their sets by the edges they share that touch the cell (the module's
 /// first step), and the number of those sets. Whether an edge touches the cell, its boundary
-/// included, is decided exactly (`reach.rs`: the edge as a triangle of no area).
+/// included, is decided exactly (`reach.rs`: the edge as a triangle of no area). Found once for
+/// a cell, and read by both of its integrations.
 ///
 /// Every sheet gets sums of its own, `k`³ numbers each (`k` Legendre polynomials along an
 /// axis, [`Tables::k`]): a cell with more sheets than [`MOST_SHEET_NUMBERS`] has room for is
 /// refused here, before a sum is allocated.
-pub(crate) fn sheets(lo: [f64; 3], hi: [f64; 3], pieces: &[Piece], surface: &Triangles, k: usize) -> Result<(Vec<u32>, Sets, usize)> {
+pub(crate) fn sheets(lo: [f64; 3], hi: [f64; 3], pieces: &[Piece], surface: &Triangles, k: usize) -> Result<Sheets> {
     let mut owned: Vec<u32> = pieces.iter().map(|piece| piece.triangle).collect();
     owned.sort_unstable();
     owned.dedup();
@@ -257,7 +279,7 @@ pub(crate) fn sheets(lo: [f64; 3], hi: [f64; 3], pieces: &[Piece], surface: &Tri
             "a cell holds {groups} separate sheets of surface, more than the integrals of one cell are kept for at this degree (use a smaller cell size)"
         )));
     }
-    Ok((owned, sets, groups))
+    Ok(Sheets { owned, sets, groups })
 }
 
 /// The numbers the sums of one cell's sheets of surface may hold ([`sheets`]). The triangles'
@@ -265,10 +287,18 @@ pub(crate) fn sheets(lo: [f64; 3], hi: [f64; 3], pieces: &[Piece], surface: &Tri
 /// island it returns, all three for a time (`exact.rs`); the quadrature keeps one for every
 /// sheet with material behind it. A cap on memory, chosen and derived from nothing: 2²²
 /// numbers are 32 MiB, three times that at the end of the triangles' integration, in every
-/// thread that integrates a cell; the moments that are returned stay with the cell. At degree
-/// 8 it is 853 sheets in one cell, at degree 2 some 33 000. A cell of one sheet, or of a part
-/// whose pieces are not told apart, has one sum whatever the cap.
+/// thread that integrates a cell; the moments that are returned stay with the cell (what all
+/// the cells of a solve keep of them has a cap of its own, `ISLAND_NUMBERS` in `solve.rs`).
+/// At degree 8 it is 853 sheets in one cell, at degree 2 some 33 000. A cell of one sheet, or
+/// of a part whose pieces are not told apart, has one sum whatever the cap.
 pub(crate) const MOST_SHEET_NUMBERS: usize = 1 << 22;
+
+/// The refusal of a cell that used up its looks ([`MOST_LINE_LOOKS`]).
+pub(crate) fn too_many_sheets() -> Error {
+    Error::Limit(
+        "the surface has too many separate sheets in one cell to tell which of them bound one piece of material (use a smaller cell size)".into(),
+    )
+}
 
 /// What the quadrature of a cut cell leaves behind.
 #[derive(Debug, Clone)]
@@ -356,12 +386,22 @@ impl Groups {
     fn weight(&self, root: usize) -> f64 {
         self.inside.get(root).and_then(Option::as_ref).map_or(0.0, Moments::total)
     }
+
+    /// Whether no material was found behind the group.
+    fn empty(&self, root: usize) -> bool {
+        !(self.weight(root) > 0.0)
+    }
+
+    /// The groups, in the order of their lowest triangle (a group is named by it).
+    fn roots(&mut self) -> Vec<usize> {
+        (0..self.runs.len()).filter(|i| self.sets.find(*i) == *i).collect()
+    }
 }
 
 /// Integrate the cut cell from `lo` to `hi`, of size `h`, and sort its material into islands:
 /// from the triangles in the cell, exactly (`exact.rs`), wherever that decides them, and by
-/// [`quadrature`] in the cells it leaves. With `separate` off the cell is one island whatever it
-/// holds.
+/// [`quadrature`] in the cells it leaves. `sheets` are the cell's sheets of surface
+/// ([`sheets`]); with none the cell is one island whatever it holds.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn integrate(
     tables: &Tables,
@@ -375,11 +415,11 @@ pub(crate) fn integrate(
     rules: [&[(f64, f64)]; 3],
     depth: usize,
     max_points: usize,
-    separate: bool,
+    sheets: Option<&Sheets>,
 ) -> Result<CutLeaf> {
-    match crate::exact::integrate(tables, lo, hi, reach, pieces, surface, solid, [rules[1], rules[2]], separate)? {
+    match crate::exact::integrate(tables, lo, hi, reach, pieces, surface, solid, [rules[1], rules[2]], sheets, MOST_LINE_LOOKS)? {
         Some(leaf) => Ok(leaf),
-        None => quadrature(tables, lo, hi, h, reach, pieces, surface, solid, rules, depth, max_points, separate, MOST_LINE_LOOKS),
+        None => quadrature(tables, lo, hi, h, reach, pieces, surface, solid, rules, depth, max_points, sheets, MOST_LINE_LOOKS),
     }
 }
 
@@ -387,8 +427,9 @@ pub(crate) fn integrate(
 /// module's steps: what [`integrate`] falls back to, and what the exact moments are
 /// tested against. The third step tries the pairs of groups again after each joining, so its
 /// work grows faster than the number of groups, of which a cell of a part has few: every
-/// triangle one of its lines, or one of the lines of the step after it, is held against is
-/// taken from `looks` ([`MOST_LINE_LOOKS`]), and a cell that uses them up refuses the solve.
+/// triangle one of its lines, or one of the lines of the step after it and of the points that
+/// step takes behind a group, is held against is taken from `looks` ([`MOST_LINE_LOOKS`]), and
+/// a cell that uses them up refuses the solve.
 /// `hi` is the corner as the grid has it, which the surface was sorted by:
 /// `lo + h` can differ from it in its last bit, and which edges touch the cell is decided
 /// exactly.
@@ -405,23 +446,23 @@ pub(crate) fn quadrature(
     rules: [&[(f64, f64)]; 3],
     depth: usize,
     max_points: usize,
-    separate: bool,
+    sheets: Option<&Sheets>,
     looks: usize,
 ) -> Result<CutLeaf> {
     // The triangles that have a piece here, and their groups by the edges they share here.
-    let (owned, sets, groups) = if separate { sheets(lo, hi, pieces, surface, tables.k)? } else { (Vec::new(), Sets::new(0), 1) };
-    let slot = |t: u32| if t == NO_TRIANGLE { None } else { owned.binary_search(&t).ok() };
-    if !separate || groups <= 1 {
+    let Some(Sheets { owned, sets, .. }) = sheets.filter(|sheets| sheets.groups > 1) else {
         let (mut inside, mut outside) = (Moments::new(tables), Moments::new(tables));
         let (points, depth_limited) = grid::visit_cut_quadrature(lo, h, reach, surface, solid, rules, depth, max_points, |point| {
             if point.inside { inside.add(point.xi, point.weight) } else { outside.add(point.xi, point.weight) }
         })?;
         return Ok(CutLeaf { inside: vec![inside], outside, points, of_piece: Vec::new(), unplaced: Vec::new(), exact: false, depth_limited });
-    }
+    };
+    let slot = |t: u32| if t == NO_TRIANGLE { None } else { owned.binary_search(&t).ok() };
 
     // Several sheets of surface: the material behind each, joined where a line through the
     // material ends on two of them.
-    let mut found = Groups { sets, inside: vec![None; owned.len()], samples: vec![Vec::new(); owned.len()], runs: vec![0; owned.len()] };
+    let mut found =
+        Groups { sets: sets.clone(), inside: vec![None; owned.len()], samples: vec![Vec::new(); owned.len()], runs: vec![0; owned.len()] };
     let mut outside = Moments::new(tables);
     let physical = |xi: [f64; 3]| [lo[0] + 0.5 * (xi[0] + 1.0) * h, lo[1] + 0.5 * (xi[1] + 1.0) * h, lo[2] + 0.5 * (xi[2] + 1.0) * h];
     let (points, depth_limited) = grid::visit_spans(lo, h, reach, surface, solid, rules, depth, max_points, |span| {
@@ -464,27 +505,18 @@ pub(crate) fn quadrature(
 
     // Groups still apart whose material a straight line joins. Every joining leaves one group
     // fewer, so the passes end.
-    let roots = |found: &mut Groups| -> Vec<usize> {
-        let all: BTreeSet<usize> = (0..owned.len()).map(|i| found.sets.find(i)).collect();
-        all.into_iter().collect()
-    };
-    // What is left of the work the lines of this cell may do: a line looks at every triangle
-    // that reaches the cell.
+    // What is left of the work the lines of this cell may do, and the steps behind the pieces
+    // of a group with no material: each looks at every triangle that reaches the cell.
     let mut left = looks;
-    let spent = || {
-        Error::Limit(
-            "the surface has too many separate sheets in one cell to tell which of them bound one piece of material (use a smaller cell size)".into(),
-        )
-    };
     for _ in 0..owned.len() {
-        let apart: Vec<usize> = roots(&mut found).into_iter().filter(|root| found.weight(*root) > 0.0).collect();
+        let apart: Vec<usize> = found.roots().into_iter().filter(|root| !found.empty(*root)).collect();
         let mut joined = None;
         'pairs: for (i, first) in apart.iter().enumerate() {
             for second in apart.iter().skip(i + 1) {
                 let (Some(from), Some(to)) = (found.samples.get(*first), found.samples.get(*second)) else { continue };
                 for p in from {
                     for q in to {
-                        left = left.checked_sub(reach.len()).ok_or_else(spent)?;
+                        left = left.checked_sub(reach.len()).ok_or_else(too_many_sheets)?;
                         if clear(*p, *q, reach, surface) {
                             joined = Some((*first, *second));
                             break 'pairs;
@@ -499,19 +531,22 @@ pub(crate) fn quadrature(
     // A group no material was found behind is a face of the part in a face of the cell, on
     // which no line ends, or a sliver between the lines. It goes with the group whose material
     // a straight line reaches from a point just behind one of its largest pieces: that is the
-    // material the group bounds.
-    for root in roots(&mut found) {
-        if found.weight(root) > 0.0 {
-            continue;
-        }
-        let points =
-            crate::exact::behind(pieces, reach, surface, lo, hi, h, |piece| slot(piece.triangle).map(|group| found.sets.find(group)) == Some(root));
-        let filled: Vec<usize> = roots(&mut found).into_iter().filter(|other| found.weight(*other) > 0.0).collect();
+    // material the group bounds. (The pieces of those groups, sorted once for the cell: such a
+    // group is joined to another only in its own turn, so its pieces are the same then.)
+    let empty: Vec<usize> = found.roots().into_iter().filter(|root| found.empty(*root)).collect();
+    let sorted = if empty.is_empty() {
+        Vec::new()
+    } else {
+        crate::exact::by_sheet(pieces, |piece| slot(piece.triangle).map(|group| found.sets.find(group)).filter(|root| found.empty(*root)))
+    };
+    for root in empty {
+        let points = crate::exact::behind(pieces, &sorted, root, reach, surface, lo, hi, h, &mut left)?;
+        let filled: Vec<usize> = found.roots().into_iter().filter(|other| !found.empty(*other)).collect();
         let mut bounded = None;
         'points: for x in &points {
             for other in &filled {
                 for q in found.samples.get(*other).into_iter().flatten() {
-                    left = left.checked_sub(reach.len()).ok_or_else(spent)?;
+                    left = left.checked_sub(reach.len()).ok_or_else(too_many_sheets)?;
                     if clear(*x, *q, reach, surface) {
                         bounded = Some(*other);
                         break 'points;
@@ -526,7 +561,7 @@ pub(crate) fn quadrature(
     // And with the largest where no such line is found: a guess, so the pieces of such a
     // group are kept ([`CutLeaf::unplaced`]). Not in a cell that no material was found in:
     // there is none there for a piece to be wrongly put with, as the triangles have it.
-    let all = roots(&mut found);
+    let all = found.roots();
     let largest = all.iter().copied().fold(None, |best: Option<usize>, root| match best {
         Some(best) if found.weight(best) >= found.weight(root) => Some(best),
         _ => Some(root),
@@ -534,20 +569,20 @@ pub(crate) fn quadrature(
     let mut unplaced = Vec::new();
     if largest.is_some_and(|largest| found.weight(largest) > 0.0) {
         for (index, piece) in pieces.iter().enumerate() {
-            if slot(piece.triangle).map(|group| found.sets.find(group)).is_some_and(|root| !(found.weight(root) > 0.0)) {
+            if slot(piece.triangle).map(|group| found.sets.find(group)).is_some_and(|root| found.empty(root)) {
                 unplaced.push(index as u32);
             }
         }
     }
     if let Some(largest) = largest {
         for root in all {
-            if !(found.weight(root) > 0.0) {
+            if found.empty(root) {
                 found.join(largest, root);
             }
         }
     }
     // The islands, in the order of their lowest triangle.
-    let islands = roots(&mut found);
+    let islands = found.roots();
     let mut inside = Vec::with_capacity(islands.len());
     for root in &islands {
         inside.push(found.inside.get_mut(*root).and_then(Option::take).unwrap_or_else(|| Moments::new(tables)));
@@ -926,9 +961,13 @@ pub(crate) const MOST_FACE_LOOKS: usize = 1 << 30;
 /// What the lines between the sheets of one cut cell may look at when the quadrature sorts
 /// its material into islands ([`quadrature`]): every triangle that a line from a point of
 /// one sheet's material to a point of another's is held against, which is every triangle
-/// that reaches the cell. A cap on work, chosen and derived from nothing: 2³⁰, as much as a
-/// face has in [`MOST_FACE_LOOKS`]. A cell that uses it up refuses the solve: with fewer
-/// lines two sheets around one piece of material could be left as two.
+/// that reaches the cell. So for the points that are taken behind a sheet with no material
+/// of its own, by the quadrature and by the triangles' integration (`exact.rs`: every step
+/// behind a piece, and the way from a point to the cell's corner); each of the two
+/// integrations of a cell has this much. A cap on work, chosen and derived from nothing:
+/// 2³⁰, as much as a face has in [`MOST_FACE_LOOKS`]. A cell that uses it up refuses the
+/// solve: with fewer lines two sheets around one piece of material could be left as two, and
+/// a sheet that a point would have placed could be put with the largest piece.
 pub(crate) const MOST_LINE_LOOKS: usize = 1 << 30;
 
 /// The least squared distance from the corners and the middle of each piece of `from` to the
