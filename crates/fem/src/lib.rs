@@ -63,6 +63,7 @@
 // Matrix kernels over fixed small dimensions read as the textbook formulas with index loops.
 #![allow(clippy::needless_range_loop)]
 
+pub mod axishell;
 pub mod basis;
 pub mod beam;
 pub mod constitutive;
