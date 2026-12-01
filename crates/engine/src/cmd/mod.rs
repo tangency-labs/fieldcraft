@@ -36,6 +36,7 @@ mod fluid_measure;
 mod library;
 mod mirror;
 mod model;
+mod motion;
 pub(crate) mod names;
 pub(crate) mod node_move;
 pub(crate) mod nodes;
@@ -183,6 +184,7 @@ pub static ALL: &[CommandSpec] = &[
     define::COUPLING_CREATE,
     define::COUPLING_EDIT,
     define::COUPLING_DELETE,
+    motion::IMPORT,
     contact::PAIR,
     contact::GENERAL,
     contact::EDIT,

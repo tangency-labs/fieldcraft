@@ -20,7 +20,7 @@ pub use dimension::Dimension;
 pub use display::{DisplaySystem, Preset};
 pub use geometry::{MIN_GEOMETRY_LENGTH, geometry_amount, geometry_frame, min_geometry_length};
 pub use quantity::{Quantity, Typed, ValueInput, WithUnit, format_number};
-pub use unit::{CELSIUS_ZERO, Unit};
+pub use unit::{CELSIUS_ZERO, STANDARD_GRAVITY, Unit};
 
 /// Why a unit or a value with a unit was refused.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

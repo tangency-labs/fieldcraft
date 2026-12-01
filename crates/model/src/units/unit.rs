@@ -9,7 +9,7 @@ use super::{Dimension, UnitError};
 const INCH: f64 = 0.0254;
 const FOOT: f64 = 0.3048;
 const POUND_MASS: f64 = 0.453_592_37;
-const STANDARD_GRAVITY: f64 = 9.806_65;
+pub const STANDARD_GRAVITY: f64 = 9.806_65;
 const POUND_FORCE: f64 = POUND_MASS * STANDARD_GRAVITY;
 /// Celsius zero in kelvin.
 /// 0 °C in kelvin.

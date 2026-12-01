@@ -685,7 +685,7 @@ pub static CATALOGUE: &[Capability] = &[
         Interactions,
         "Constraints",
         "Kinematic or distributing coupling of a set to a reference point",
-        &["model.coupling.edit", "model.coupling.delete"],
+        &["model.coupling.edit", "model.coupling.delete", "model.motion.import"],
     ),
     ready_more(
         "interaction.tie",

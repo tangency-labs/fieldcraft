@@ -199,6 +199,7 @@ impl Design {
             opened: std::sync::Arc::clone(&self.source),
             history: self.history.clone(),
             defeat: self.defeat.clone(),
+            motion: self.motion.clone(),
         })
     }
 }
@@ -580,6 +581,7 @@ mod tests {
             cuts: Vec::new(),
             history: None,
             defeat: None,
+            motion: None,
         }
     }
 

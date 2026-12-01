@@ -37,6 +37,8 @@ pub struct Design {
     pub(crate) history: Option<std::sync::Arc<crate::features::History>>,
     /// The defeatures applied ([`Design::defeatured`]) and the design as opened before them.
     pub(crate) defeat: Option<std::sync::Arc<crate::defeature::Applied>>,
+    /// Motion & joint definitions extracted from `.solidcraft` designs when opened.
+    pub(crate) motion: Option<crate::motion::MotionSpec>,
 }
 
 /// A feature of the design that failed to rebuild.
@@ -102,6 +104,11 @@ impl Design {
             .filter(|s| name == *s || name.strip_prefix(s).is_some_and(|rest| rest.starts_with('/')))
             .max_by_key(|s| s.len())
     }
+
+    /// SolidCraft joints, motion links, and motion studies extracted from this design, if any.
+    pub fn motion(&self) -> Option<&crate::motion::MotionSpec> {
+        self.motion.as_ref()
+    }
 }
 
 /// The newest design format the pinned SolidCraft reads (and the one it writes).
@@ -164,7 +171,9 @@ pub fn open_design(bytes: &[u8]) -> Result<Design> {
     if let Some(newer) = &doc.newer_file {
         return Err(crate::Error::NewerDesign { format: newer.format, reads: DESIGN_FORMAT });
     }
-    rebuild(&doc)
+    let mut design = rebuild(&doc)?;
+    design.motion = crate::motion::parse_motion_spec_internal(bytes, &design.bodies, design.history.as_deref()).ok();
+    Ok(design)
 }
 
 /// The format a design file says it has (`"format": "solidcraft/N"`), in a JSON design or in a
@@ -269,6 +278,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         cuts: Vec::new(),
         history: Some(std::sync::Arc::new(history)),
         defeat: None,
+        motion: None,
     })
 }
 

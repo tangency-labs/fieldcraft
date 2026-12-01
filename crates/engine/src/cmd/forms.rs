@@ -708,6 +708,36 @@ pub const REMOTE: &[Field] = &[
         .def("\"rigid\""),
 ];
 
+pub const MOTION_IMPORT: &[Field] = &[
+    path("path", "Design file", false)
+        .help("A .solidcraft design file to read joints and motion studies from; uses the open design when empty.")
+        .hint("the open design"),
+    text("prefix", "Name prefix").help("Prefix for created sets, reference points, couplings, springs and boundary conditions.").def("\"motion\""),
+    text("study", "Motion study").help("Name or id of the SolidCraft motion study to apply; uses the first study when empty.").hint("first study"),
+    choice(
+        "step_type",
+        "Analysis step",
+        &[
+            ("none", "Constraints only (no step)"),
+            ("static", "Static, linear"),
+            ("nonlinear_static", "Static, nonlinear"),
+            ("frequency", "Frequency (modes)"),
+            ("explicit_dynamic", "Explicit dynamic"),
+        ],
+    )
+    .help("Analysis step created for the imported joints and study drivers; none skips creating a step.")
+    .def("\"nonlinear_static\""),
+    flag("include_gravity", "Gravity load").help("Add a -Z standard Earth gravity load when a static or dynamic step is created.").def("false"),
+    positive("duration", "Study duration", D::Time).help("Physical duration in seconds represented by the chosen motion study.").def("1.0"),
+    choice(
+        "coupling",
+        "Coupling",
+        &[("distributing", "Distributing (kinematic fallback on solid bodies)"), ("kinematic", "Kinematic (rigid region)")],
+    )
+    .help("How joint reference points connect to face or body sets; distributing falls back to kinematic when a set includes interior solid nodes.")
+    .def("\"distributing\""),
+];
+
 const DISTRIBUTION: Field = choice("distribution", "Distribution", &[("total", "Total"), ("per_node", "Per node")])
     .help("Total: the value is split over the target's nodes. Per node: every node gets the full value.")
     .def("\"total\"");

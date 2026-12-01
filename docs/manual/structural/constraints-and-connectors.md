@@ -10,7 +10,7 @@ remote displacements, built on the same constraints, have [a page of their own](
 
 | | |
 |---|---|
-| **Commands** | `model.reference_point.create\|edit\|delete`, `model.coupling.create\|edit\|delete`, `interaction.tie`, `interaction.tie.edit`, `interaction.tie.delete`, `model.boundary_condition.create` (`"type": "symmetry"`), `model.boundary_condition.symmetry`, `model.spring.create\|edit\|delete`, `model.mass.create\|edit\|delete` |
+| **Commands** | `model.reference_point.create\|edit\|delete`, `model.coupling.create\|edit\|delete`, `model.motion.import`, `interaction.tie`, `interaction.tie.edit`, `interaction.tie.delete`, `model.boundary_condition.create` (`"type": "symmetry"`), `model.boundary_condition.symmetry`, `model.spring.create\|edit\|delete`, `model.mass.create\|edit\|delete` |
 | **Step procedure** | Couplings, ties: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"` (ties also `"heat_transfer"`, `"coupled_temperature_displacement"`). Symmetry, springs, point masses: the implicit structural steps and `"explicit_dynamic"` (translational only). Dashpots: `"explicit_dynamic"` |
 | **Solver** | `crates/solver` (`constraints`, `tie`, `discrete`), `crates/explicit` (`discrete`, `integrate`); CPU, f64 |
 | **Method** | Master–slave elimination by transformation (Cook, Malkus, Plesha & Witt 2002 §9.2; Abel & Shephard 1979); dual mortar ties (Wohlmuth 2000; Popp et al. 2012); interpolation constraints (Heirman & Desmet 2010) |
@@ -95,6 +95,18 @@ forms are activated in steps with `model.step.activate`.
 
 A point mass of 2 on a set of five nodes adds 2 at each of them; a mass shared over a face is a
 point mass on a reference point coupled to the face.
+
+**Motion import** (`model.motion.import`):
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `path` | file path | the open design | Optional `.solidcraft` design file; reads assembly joints, dynamics, and motion studies from the file or the open design. |
+| `prefix` | text | `"motion"` | Prefix for generated sets, reference points, couplings, dashpots, boundary conditions, loads, and step. |
+| `study` | name or id | first study | Motion study whose keyframe drivers and easings prescribe displacements and `NonlinearStatic::load_path`. |
+| `step_type` | `"none"` \| `"static"` \| `"nonlinear_static"` \| `"frequency"` \| `"explicit_dynamic"` | `"nonlinear_static"` | Analysis step created for the imported constraints and study (`explicit_dynamic` maps grounded translational joints directly on sets without couplings). |
+| `include_gravity` | bool | `false` | Add a −Z standard Earth gravity load when creating a step. |
+| `duration` | time | `1 s` | Physical duration represented by the selected motion study. |
+| `coupling` | `"distributing"` \| `"kinematic"` | `"distributing"` | Coupling kind from joint reference points to face/body sets (falls back to `kinematic` when interior solid nodes are present). |
 
 ## Theory
 
