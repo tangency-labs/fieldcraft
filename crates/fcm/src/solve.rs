@@ -18,7 +18,7 @@ use crate::dense::Estimate;
 use crate::gauss::gauss_legendre;
 use crate::grid::{self, Grid, MAX_DEPTH, MAX_REFINE, Piece, QuadPoint, Triangles, cross, dot, sub};
 use crate::inside::Solid;
-use crate::islands::{self, CutLeaf, Held};
+use crate::islands::{self, CutLeaf, Held, Sheets};
 use crate::legendre::MAX_DEGREE;
 use crate::moments::Scratch;
 use crate::refine::{Node, Tree};
@@ -37,9 +37,9 @@ const MAX_MATRIX_ENTRIES: usize = 180_000_000;
 /// every level. A cell integrated from its triangles (`exact.rs`) is not counted against this:
 /// it takes a fixed number of points for each triangle that touches it, so its points are
 /// bounded by the surface, as sorting the surface into the cells is. Telling the pieces of
-/// material in a cell apart is work besides, bounded by the cell's own sheets and pieces of
-/// surface and more than linear in the number of sheets (`exact.rs`, `islands.rs`), of which a
-/// cell of a part has few.
+/// material in a cell apart is work besides, more than linear in the number of sheets
+/// (`exact.rs`, `islands.rs`), of which a cell of a part has few: it is held to the triangles
+/// a cell may look at for it ([`islands::MOST_LINE_LOOKS`]).
 const MAX_CELL_POINTS: usize = 4_000_000;
 /// Bytes of cell matrices in memory together: the cells are integrated in blocks of as many as
 /// fit (a cell's stiffness and its three support matrices), at least one and at most
@@ -47,6 +47,17 @@ const MAX_CELL_POINTS: usize = 4_000_000;
 /// are assembled in order whatever it is.
 const BLOCK_BYTES: usize = 1 << 30;
 const MOST_BLOCK: usize = 256;
+/// Numbers that the separate pieces of material may keep in all the cut cells of a solve
+/// together ([`Options::separate`]): every piece of a cell beyond its first is a set of
+/// moments more, (2p + 1)³ numbers. The first set of a cell, and the one of what is outside
+/// the part, are there without separate pieces as well and are bounded by the cells. One cell
+/// is held to [`islands::MOST_SHEET_NUMBERS`], and the limit on the unknowns counts the pieces
+/// only once every cell is integrated; this holds what the cells keep until then. A cap on
+/// memory, chosen and derived from nothing: 2²⁷ numbers are 1 GiB, as much as the cell
+/// matrices in memory may take ([`BLOCK_BYTES`]). A solve that would keep more is refused.
+/// (A round of [`Options::adapt`] has the cells of the round before besides, until its own are
+/// integrated.)
+const ISLAND_NUMBERS: usize = 1 << 27;
 /// Cells classified per parallel task.
 const GRAIN: usize = 4096;
 /// Cells that dividing the ends of gaps may add ([`Options::gaps`]): as many as the cells that
@@ -283,7 +294,7 @@ pub struct Options {
     /// to the finest level the options allow (`refine + adapt + gaps`, [`MAX_REFINE`] at most)
     /// from the first round on. A cell of that finest level is not divided again and takes no
     /// part in the sum. A round whose
-    /// system would be too large, or could not be solved, is left out, and the solution before
+    /// step would pass a limit, or could not be solved, is left out, and the solution before
     /// it is the result ([`Stats::left_out`]). The rounds also end when no cell is left to
     /// divide, and when one has settled ([`Options::settle`]). [`Stats::rounds`] counts the
     /// rounds that were solved, and [`Stats::settled`] is how much the last one still changed
@@ -552,8 +563,8 @@ pub struct Stats {
     /// The change of the strain energy in the last of those rounds, (U − U_before) / U: how
     /// far the solution still moved. 0 without a round.
     pub settled: f64,
-    /// Whether a round of [`Options::adapt`] was left out: with its cells the system would have
-    /// been too large, or could not be solved.
+    /// Whether a round of [`Options::adapt`] was left out: with its cells the step would have
+    /// passed a limit, or could not be solved.
     pub left_out: bool,
 }
 
@@ -1114,6 +1125,26 @@ struct Round {
     /// Whether the cut cells are integrated again whatever the solve before left
     /// ([`solve_rounds`]).
     again: bool,
+    /// What the separate pieces of all cut cells may keep, where a unit test holds them to
+    /// less than [`ISLAND_NUMBERS`].
+    island_numbers: Option<usize>,
+}
+
+/// How many of the cut cells that are left are integrated next: as many as fit in `room`
+/// together if each kept what it `could`, and one at least while any are left. A first cell
+/// that could keep more than the room is a run alone: nothing is integrated with it before
+/// what it does keep is counted. The cells are taken in their order, so the runs are the same
+/// whatever the threads.
+fn run_of(could: impl Iterator<Item = usize>, mut room: usize) -> usize {
+    let mut count = 0;
+    for numbers in could {
+        if numbers > room {
+            return count.max(1);
+        }
+        room -= numbers;
+        count += 1;
+    }
+    count
 }
 
 /// One solve of [`solve`] with exactly these options: dividing the cells `marker` names (up to
@@ -1532,6 +1563,7 @@ fn solve_at(
     // that are already small beside larger ones take a round more for every level between
     // them: as many rounds as the levels asked for and the levels there are.
     let rounds = if options.gaps == 0 { 0 } else { (options.gaps + tree.deepest()).min(2 * MAX_REFINE) };
+    let island_room = round.island_numbers.unwrap_or(ISLAND_NUMBERS);
     for round in 0..=rounds {
         cuts.resize(tree.nodes.len(), None);
         let mut todo = Vec::new();
@@ -1542,32 +1574,76 @@ fn solve_at(
                 None => todo.push(node),
             }
         }
-        let integrated = fieldcraft_parallel::map(todo.len(), |index| -> Result<CutLeaf> {
-            let broken = || Error::Internal("a cut cell is missing".into());
-            let node = *todo.get(index).ok_or_else(broken)?;
-            let cell = tree.nodes.get(node).ok_or_else(broken)?;
+        // The sheets of surface in each of those cells, where the pieces of material are told
+        // apart: found once for a cell, for both of its integrations.
+        let broken = || Error::Internal("a cut cell is missing".into());
+        let place = |index: usize| {
+            let node = *todo.get(index)?;
+            let cell = tree.nodes.get(node)?;
             let level = usize::from(cell.level);
+            Some((node, level, grid.fine_lo(level, cell.position()), grid.fine_hi(level, cell.position())))
+        };
+        let pieces_of = |node: usize| pieces.get(node).map(Vec::as_slice).unwrap_or_default();
+        let sheets: Vec<Sheets> = match options.separate {
+            true => fieldcraft_parallel::map(todo.len(), |index| {
+                let (node, _, lo, hi) = place(index).ok_or_else(broken)?;
+                islands::sheets(lo, hi, pieces_of(node), &on_grid, shapes.tables.k)
+            })
+            .into_iter()
+            .collect::<Result<_>>()?,
+            false => Vec::new(),
+        };
+        let integrate = |index: usize| -> Result<CutLeaf> {
+            let (node, level, lo, hi) = place(index).ok_or_else(broken)?;
             let rules = [&rule[..], &surface_rule[..], &third_rule[..]];
             islands::integrate(
                 &shapes.tables,
-                grid.fine_lo(level, cell.position()),
-                grid.fine_hi(level, cell.position()),
+                lo,
+                hi,
                 grid.step(level),
                 touching.get(node).map(Vec::as_slice).unwrap_or_default(),
-                pieces.get(node).map(Vec::as_slice).unwrap_or_default(),
+                pieces_of(node),
                 &on_grid,
                 &solid,
                 rules,
                 // The octree is as much shallower as the cell is smaller.
                 options.depth.saturating_sub(level),
                 MAX_CELL_POINTS,
-                options.separate,
+                sheets.get(index),
             )
-        });
-        for (node, leaf) in todo.iter().zip(integrated) {
-            if let Some(slot) = cuts.get_mut(*node) {
-                *slot = Some(Arc::new(leaf?));
+        };
+        // What the pieces beyond a cell's first keep, in all cut cells together, is held to
+        // [`ISLAND_NUMBERS`]. How many pieces a cell holds is known once it is integrated, so
+        // the cells are integrated in runs: each of as many cells as fit in what is left if
+        // every one of them kept the most its sheets allow ([`Sheets::beyond`]), and one at
+        // least; what they do keep is counted after each run, and with the cells taken from
+        // the solve before. A cell of one sheet keeps none, and so does every cell where the
+        // pieces are not told apart: such cells are one run, and so are those of most parts.
+        let numbers = shapes.tables.k.saturating_pow(3);
+        let beyond = |leaf: &CutLeaf| leaf.inside.len().saturating_sub(1).saturating_mul(numbers);
+        let could = |index: usize| sheets.get(index).map_or(0, |sheets| sheets.beyond().saturating_mul(numbers));
+        let mut kept = cuts.iter().flatten().fold(0usize, |sum, leaf| sum.saturating_add(beyond(leaf)));
+        let mut done = 0;
+        loop {
+            if kept > island_room {
+                return Err(Error::Limit(format!(
+                    "the separate pieces of material in the cells would keep {kept} numbers or more; there is room for {island_room} ({})",
+                    smaller(options.refine)
+                )));
             }
+            let run = run_of((done..todo.len()).map(could), island_room.saturating_sub(kept));
+            if run == 0 {
+                break;
+            }
+            let integrated = fieldcraft_parallel::map(run, |index| integrate(done + index));
+            for (node, leaf) in todo.iter().skip(done).zip(integrated) {
+                let leaf = leaf?;
+                kept = kept.saturating_add(beyond(&leaf));
+                if let Some(slot) = cuts.get_mut(*node) {
+                    *slot = Some(Arc::new(leaf));
+                }
+            }
+            done += run;
         }
         if !options.separate {
             break;
@@ -2392,6 +2468,58 @@ mod tests {
         for refused in [run(&alone, &supports, &pulled), run(&alone, &held, &loads)] {
             assert!(matches!(&refused, Err(error) if error.to_string().starts_with(reason)), "{refused:?}");
         }
+    }
+
+    /// What the separate pieces of material keep in all cut cells together has a cap
+    /// ([`ISLAND_NUMBERS`]): two plates side by side through three cells are two pieces in
+    /// each, so each cell keeps a set of moments beyond its first, 5³ numbers at degree 2.
+    /// With room for all three sets the step is solved, and to the same bits as with all the
+    /// room there is, though its cells are then integrated one at a time; with less it is
+    /// refused, after as many cells as it takes to tell and no more. The cells a solve takes
+    /// from the one before count as those it integrates.
+    #[test]
+    fn the_moments_of_separate_pieces_have_a_cap_for_all_cells() {
+        let plates = blocks(&[([0.3, 0.1, 0.1], [0.1, 2.8, 0.8]), ([0.6, 0.1, 0.1], [0.3, 2.8, 0.8])]);
+        let held = [Support { face: 2, fixed: [true; 3], value: [0.0; 3] }, Support { face: 8, fixed: [true; 3], value: [0.0; 3] }];
+        let pulled = [Load::Traction { face: 3, traction: [0.0, STRESS, 0.0] }, Load::Traction { face: 9, traction: [0.0, STRESS, 0.0] }];
+        let options = Options { degree: 2, offset: [0.0, 0.1, 0.1], ..Options::new(1.0) };
+        let run = |island_numbers: Option<usize>| {
+            let round = Round { island_numbers, ..Round::default() };
+            solve_marked(&plates, &STEEL, &held, &pulled, &options, &Limits::default(), None, &round).map(|(solution, _)| solution)
+        };
+        let all = run(None).unwrap();
+        assert_eq!((all.stats.cut_cells, all.stats.split_cells), (3, 3), "{:?}", all.stats);
+        let fitting = run(Some(3 * 125)).unwrap();
+        assert_eq!(fitting.strain_energy.to_bits(), all.strain_energy.to_bits());
+        assert_eq!(fitting.stats.unknowns, all.stats.unknowns);
+        for (room, kept) in [(3 * 125 - 1, 3 * 125), (125, 2 * 125), (0, 125)] {
+            let refused = run(Some(room));
+            let reason =
+                format!("limit reached: the separate pieces of material in the cells would keep {kept} numbers or more; there is room for {room} ");
+            assert!(matches!(&refused, Err(error) if error.to_string().starts_with(&reason)), "{refused:?}");
+        }
+        // A solve that takes all its cut cells from the one before integrates none, and is
+        // refused by what those keep.
+        let before = Round { island_numbers: Some(3 * 125), ..Round::default() };
+        solve_marked(&plates, &STEEL, &held, &pulled, &options, &Limits::default(), None, &before).unwrap();
+        let taken = Round { island_numbers: Some(0), cuts: before.cuts, ..Round::default() };
+        let refused = solve_marked(&plates, &STEEL, &held, &pulled, &options, &Limits::default(), None, &taken).map(|(solution, _)| solution);
+        let reason = "limit reached: the separate pieces of material in the cells would keep 375 numbers or more; there is room for 0 ";
+        assert!(matches!(&refused, Err(error) if error.to_string().starts_with(reason)), "{refused:?}");
+        // The pieces not told apart keep none.
+        let joined = Round { island_numbers: Some(0), ..Round::default() };
+        let options = Options { separate: false, ..options };
+        assert!(solve_marked(&plates, &STEEL, &held, &pulled, &options, &Limits::default(), None, &joined).is_ok());
+
+        assert_eq!(run_of([0, 0, 0].into_iter(), 0), 3);
+        assert_eq!(run_of([5, 5, 5].into_iter(), 0), 1);
+        assert_eq!(run_of([5, 5, 5].into_iter(), 10), 2);
+        assert_eq!(run_of([5, 0, 6].into_iter(), 5), 2);
+        // A first cell that may not fit is counted before the cells after it are integrated,
+        // though they could keep nothing.
+        assert_eq!(run_of([5, 0, 0].into_iter(), 3), 1);
+        assert_eq!(run_of([0, 0, 5, 0].into_iter(), 3), 2);
+        assert_eq!(run_of(std::iter::empty(), 10), 0);
     }
 
     /// A point on the plane between two cells is read in the cell whose material reaches it.
