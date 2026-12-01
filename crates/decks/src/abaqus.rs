@@ -139,6 +139,16 @@
 //! the `*SOLID SECTION` data line. Surfaces of 2D elements are their edges, `S1`… in the edge
 //! order of the model; body forces of axisymmetric elements are `BR`, `BZ`.
 //!
+//! An axisymmetric shell (a beam2 meridian) is `SAX1`, with `*SHELL SECTION` data of the thickness
+//! alone. Abaqus Analysis User's Guide 2016, §29.6.9 (axisymmetric shell element library): SAX1's
+//! active degrees of freedom are 1, 2, 6, "degree of freedom 6 is rotation in the r–z plane", the
+//! model's Rz. Its pressure is element-based: "*DLOAD P … The pressure is positive in the direction
+//! of the positive element normal" (§29.6.9), and "For axisymmetric shell elements the positive
+//! normal direction is defined by a 90° counterclockwise rotation from the direction going from
+//! node 1 to node 2" (Getting Started with Abaqus, §5.1). That normal is the model's turned around
+//! (the model's is clockwise), and a model pressure pushes against the model's normal, so both push
+//! the same way: `*DLOAD` P with the same sign, one line per element; the edges are no surface.
+//!
 //! Twist sections (`twist: true`) are written with the twist elements. Their third unknown is
 //! the twist angle, on degree of freedom 5, where the model has the hoop displacement on 3, so
 //! the model's hoop displacement u_θ becomes φ = −u_z / r, the right-handed twist about Y. A hoop force F_z at radius r is the
@@ -181,7 +191,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, ContactSurfaces, CouplingKind, Elastic, Element, ElementKind, Hardening, Hyperelastic,
+    BeamProfile, BeamTheory, BoundaryCondition, ContactSurfaces, CouplingKind, Elastic, Element, ElementEdge, ElementKind, Hardening, Hyperelastic,
     InitialPenetration, Integration, Load, Material, Model, OutputVariable, Plastic, Procedure, Resolved, Section, SectionKind, Step, Target,
 };
 
@@ -295,6 +305,7 @@ pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result
             BeamTheory::Timoshenko => "B31",
             BeamTheory::EulerBernoulli => "B33",
         },
+        (S::AxisymmetricShell { .. }, K::Beam2, ..) => "SAX1",
         (S::Rod { .. }, K::Rod2, ..) => "T3D2",
         (S::Rod { .. }, K::Rod3, ..) => "T3D3",
         (s, ..) => return Err(format!("{} elements in a {} section", kind.name(), s.name())),
@@ -306,6 +317,17 @@ pub fn element_type(kind: ElementKind, section: &Section) -> std::result::Result
 /// of the type [`element_type`] gives.
 pub(crate) fn planar_line_type(t: String) -> String {
     t.replacen("T3D", "T2D", 1).replacen("B31", "B21", 1)
+}
+
+/// Whether a 2D model's element edge is an axisymmetric shell's meridian (SAX1): a line element,
+/// the edge being the element itself, which has no surface id.
+fn is_meridian(model: &Model, g: &ElementEdge) -> bool {
+    model.element(g.element).is_some_and(|e| e.kind.dimension() == 1)
+}
+
+/// The edges of a set that bound 2D continua: those a `*SURFACE` holds.
+fn surface_edges(model: &Model, r: &Resolved, set: &str) -> Vec<ElementEdge> {
+    r.planar_edges(set).into_iter().filter(|g| !is_meridian(model, g)).collect()
 }
 
 /// Whether the model has a nonlinear static step: hyperelastic materials are then written as
@@ -680,7 +702,7 @@ pub fn edge_id(kind: ElementKind, edge: u8) -> Option<&'static str> {
 /// clashes with no set (sets with faces own surfaces of their name) and no other coupling surface.
 fn coupling_surfaces(model: &Model, r: &Resolved) -> BTreeMap<String, String> {
     let mut taken: BTreeSet<String> =
-        r.sets.iter().filter(|(n, s)| !s.faces.is_empty() || !r.planar_edges(n).is_empty()).map(|(n, _)| n.to_ascii_uppercase()).collect();
+        r.sets.iter().filter(|(n, s)| !s.faces.is_empty() || !surface_edges(model, r, n).is_empty()).map(|(n, _)| n.to_ascii_uppercase()).collect();
     let mut out = BTreeMap::new();
     for name in model.couplings().keys() {
         out.insert(name.clone(), crate::unique_name(&format!("{name}-nodes"), &mut taken));
@@ -803,6 +825,8 @@ struct StepLoads<'a> {
     centrifugal: Vec<Centrifugal<'a>>,
     /// Pipe element → its summed pipe pressures.
     pipe: BTreeMap<u32, PipeLoad>,
+    /// Axisymmetric shell element → its summed pressure (`*DLOAD` P, positive along its normal).
+    shell: BTreeMap<u32, f64>,
     /// Body forces of axisymmetric elements are radial and axial (`BR`, `BZ`).
     axisymmetric: bool,
 }
@@ -833,7 +857,16 @@ impl<'a> StepLoads<'a> {
         let (mut gravity, mut body) = (Vec::new(), Vec::new());
         for name in &step.loads {
             match model.load(name) {
-                Some(Load::Pressure { set, magnitude }) => *s.pressure.entry(set.as_str()).or_default() += magnitude,
+                Some(Load::Pressure { set, magnitude }) => {
+                    let (meridians, continuum) = r.planar_edges(set).into_iter().partition::<Vec<_>, _>(|g| is_meridian(model, g));
+                    for g in &meridians {
+                        *s.shell.entry(g.element).or_default() += magnitude;
+                    }
+                    // A set of meridians alone has no surface.
+                    if meridians.is_empty() || !continuum.is_empty() || r.sets.get(set).is_some_and(|x| !x.faces.is_empty()) {
+                        *s.pressure.entry(set.as_str()).or_default() += magnitude;
+                    }
+                }
                 Some(Load::Gravity { acceleration, set: Some(set) }) => gravity.push(ElementLoad::on_set(r, set, *acceleration)),
                 Some(Load::Gravity { acceleration, set: None }) => {
                     gravity.push(ElementLoad { elsets: everything.0.clone(), elements: &everything.1, vector: *acceleration })
@@ -858,17 +891,19 @@ impl<'a> StepLoads<'a> {
             }
         }
         s.pressure.retain(|_, p| *p != 0.0);
+        s.shell.retain(|_, p| *p != 0.0);
         element_loads(&gravity, BodyKind::Gravity, &mut s.element);
         element_loads(&body, BodyKind::Force, &mut s.element);
         s
     }
 
     fn written(&self) -> Written {
-        Written {
-            concentrated: !self.concentrated.is_empty(),
-            pressure: !self.pressure.is_empty(),
-            element: !self.element.is_empty() || !self.centrifugal.is_empty() || !self.pipe.is_empty(),
-        }
+        Written { concentrated: !self.concentrated.is_empty(), pressure: !self.pressure.is_empty(), element: self.has_element_loads() }
+    }
+
+    /// Whether the step writes `*DLOAD` entries.
+    fn has_element_loads(&self) -> bool {
+        !self.element.is_empty() || !self.centrifugal.is_empty() || !self.pipe.is_empty() || !self.shell.is_empty()
     }
 }
 
@@ -1005,7 +1040,7 @@ impl Deck {
                 self.line(&format!("*ELSET, ELSET={name}"));
                 self.labels(&s.elements);
             }
-            let edges = r.planar_edges(name);
+            let edges = surface_edges(model, r, name);
             if !s.faces.is_empty() || !edges.is_empty() {
                 self.line(&format!("*SURFACE, TYPE=ELEMENT, NAME={name}"));
                 for f in &s.faces {
@@ -1137,8 +1172,9 @@ impl Deck {
                     self.line(&format!("*SOLID SECTION, ELSET={set}, MATERIAL={material}"));
                     self.numbers_line("", &[area])?;
                 }
-                SectionKind::AxisymmetricShell { .. } => {
-                    return Err(Error::Unsupported { format: FORMAT, what: format!("section `{name}`: axisymmetric shell sections (not written yet)") });
+                SectionKind::AxisymmetricShell { thickness } => {
+                    self.line(&format!("*SHELL SECTION, ELSET={set}, MATERIAL={material}"));
+                    self.numbers_line("", &[thickness])?;
                 }
                 SectionKind::Shell { thickness, offset, points } => {
                     let offset = if offset == 0.0 { String::new() } else { format!(", OFFSET={}", number(offset)?) };
@@ -1510,7 +1546,7 @@ impl Deck {
                 self.numbers_line(&format!("{surface}, P"), &[*p])?;
             }
         }
-        if self.op_new("*DLOAD", !loads.element.is_empty() || !loads.centrifugal.is_empty() || !loads.pipe.is_empty(), before.element) {
+        if self.op_new("*DLOAD", loads.has_element_loads(), before.element) {
             for (target, kind, v) in &loads.element {
                 let target = match target {
                     ElementTarget::Set(s) => s.to_string(),
@@ -1544,6 +1580,9 @@ impl Deck {
                 if p.external != 0.0 {
                     self.numbers_line(&format!("{element}, PE"), &[p.external, 2.0 * p.outer])?;
                 }
+            }
+            for (element, p) in &loads.shell {
+                self.numbers_line(&format!("{element}, P"), &[*p])?;
             }
         }
         Ok(())
