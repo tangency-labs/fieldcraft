@@ -2503,7 +2503,7 @@ pub(crate) mod tests {
         let path = dir.join("unread-history.inp");
         std::fs::write(
             &path,
-            "*NODE\n1,1,0,0\n2,2,0,0\n3,1,1,0\n4,1,0,1\n*ELEMENT,TYPE=C3D4,ELSET=Solid\n10,1,2,3,4\n*MATERIAL,NAME=Steel\n*ELASTIC\n1000,0.3\n*SOLID SECTION,ELSET=Solid,MATERIAL=Steel\n*STEP,NAME=Load\n*STATIC\n1,1\n*DLOAD\nSolid, BX, 1\n*END STEP\n",
+            "*NODE\n1,1,0,0\n2,2,0,0\n3,1,1,0\n4,1,0,1\n*ELEMENT,TYPE=C3D4,ELSET=Solid\n10,1,2,3,4\n*MATERIAL,NAME=Steel\n*ELASTIC\n1000,0.3\n*SOLID SECTION,ELSET=Solid,MATERIAL=Steel\n*STEP,NAME=Load\n*STATIC\n1,1\n*DLOAD\nSolid, BR, 1\n*END STEP\n",
         )
         .unwrap();
         path.to_string_lossy().into_owned()
