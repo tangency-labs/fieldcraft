@@ -102,6 +102,9 @@ pub const MIN_GAP: f64 = 0.05;
 /// Most steps of a point location walk.
 const MAX_WALK: usize = 1 << 16;
 
+/// Relative tolerance for interiority and edge-length tie-breaking in boundary splits.
+const REL_TOL: f64 = 1e-12; // unit-factors: relative geometric tolerance, not a unit conversion
+
 /// The boundary face of a tetrahedron whose diametral sphere holds `p`, if any (the largest).
 fn encroached(cx: &TetComplex, tets: &[u32], p: P) -> Result<Option<(u32, usize)>> {
     let mut best: Option<(f64, u32, usize)> = None;
@@ -160,12 +163,16 @@ pub fn split_face(cx: &mut TetComplex, ctx: &Context, t: u32, k: usize, min_face
     if r < min_face * ctx.h(centroid, r) {
         return Ok(None);
     }
-    // Barycentric coordinates of o (signed areas against the face normal).
+    // Barycentric coordinates of o (signed areas against the face normal). A circumcentre on an
+    // edge (e.g. a right triangle's hypotenuse) splits that edge directly instead of placing a
+    // face vertex onto the edge.
     let n = measure::cross(measure::sub(x[1], x[0]), measure::sub(x[2], x[0]));
-    let inside = (0..3).all(|i| {
-        let (a, b) = (x[(i + 1) % 3], x[(i + 2) % 3]);
-        measure::dot(measure::cross(measure::sub(b, a), measure::sub(o, a)), n) >= 0.0
-    });
+    let n_len = measure::norm(n);
+    let inside = n_len > 0.0
+        && (0..3).all(|i| {
+            let (a, b) = (x[(i + 1) % 3], x[(i + 2) % 3]);
+            measure::dot(measure::cross(measure::sub(b, a), measure::sub(o, a)), n) > REL_TOL * measure::dist(a, b) * n_len
+        });
     if inside && tag != NONE {
         // A point inside the diametral sphere of one of the face's feature edges encroaches it:
         // split the edge instead (Shewchuk 1998).
@@ -187,12 +194,13 @@ pub fn split_face(cx: &mut TetComplex, ctx: &Context, t: u32, k: usize, min_face
         }
         return ops::insert_delaunay_apart(cx, p, kind, Site::Face(t, k), MIN_GAP * ctx.h(o, r));
     }
-    // The longest edge.
-    let (mut u, mut w, mut len) = (f[0], f[1], -1.0);
-    for i in 0..3 {
+    // The longest edge (ties broken by sorted vertex ids).
+    let (mut u, mut w, mut len) = (f[0], f[1], measure::dist(x[0], x[1]));
+    for i in 1..3 {
         let l = measure::dist(x[i], x[(i + 1) % 3]);
-        if l > len {
-            (u, w, len) = (f[i], f[(i + 1) % 3], l);
+        let (nu, nw) = (f[i], f[(i + 1) % 3]);
+        if l > len + REL_TOL * len || ((l - len).abs() <= REL_TOL * len && sorted2(nu, nw) < sorted2(u, w)) {
+            (u, w, len) = (nu, nw, l);
         }
     }
     split_edge(cx, ctx, u, w, tag, min_face)
@@ -247,47 +255,91 @@ fn encroached_curve_edge(cx: &mut TetComplex, near: &[u32], p: P) -> Result<Opti
     Ok(None)
 }
 
-/// Whether a tetrahedron is bad, and its circumcentre. Its size is the field's at its centroid;
-/// a tetrahedron with a face on the boundary is also no larger than the size controls ask at its
-/// corners ([`Context::controls`]). Its boundary face is sized by it alone, and the centroid lies
-/// a quarter of the tetrahedron's height inside, where a field graded from a control on that face
-/// is larger by the growth rate times that depth: read there alone, a controlled face's elements
-/// came out a third larger than the control asks. Only the controls are read at the corners, so
-/// the curvature, thin-wall and seed sizing keep their meaning.
-fn badness(x: &[P; 4], on_boundary: bool, ctx: &Context, o: &RefineOptions) -> Option<P> {
+/// Whether a tetrahedron is bad, its circumcentre, and its worst target-excess ratio. Its size
+/// is the field's at its centroid; a tetrahedron with a face on the boundary is also no larger
+/// than the size controls ask at that boundary face's centroid ([`Context::controls`]). Its
+/// boundary face is sized by it alone, and the tetrahedron's centroid lies a quarter of its
+/// height inside, where a field graded from a control on that face is larger by the growth rate
+/// times that depth: read there alone, a controlled face's elements came out a third larger than
+/// the control asks. Reading the boundary face's centroid rather than all four corners avoids
+/// pulling in neighbouring controls touched only at a corner or by the interior vertex. Only the
+/// controls are read there, so the curvature, thin-wall and seed sizing keep their meaning.
+fn badness(x: &[P; 4], adj: [u32; 4], ctx: &Context, o: &RefineOptions) -> Option<(P, f64)> {
     let c = measure::circumcenter(x)?;
     let r = measure::dist(c, x[0]);
     let (lmin, lmax) = measure::edge_range(x);
     let mut h = ctx.h(measure::centroid(x), lmax);
-    if let (true, Some(controls)) = (on_boundary, ctx.controls) {
-        for p in x {
-            let hc = controls.size(*p);
+    if let Some(controls) = ctx.controls {
+        for (k, &n) in adj.iter().enumerate() {
+            if n != NONE {
+                continue;
+            }
+            let mut sum = [0.0; 3];
+            for (j, p) in x.iter().enumerate() {
+                if j != k {
+                    sum = measure::add(sum, *p);
+                }
+            }
+            let hc = controls.size(measure::scale(sum, 1.0 / 3.0));
             if hc > 0.0 && hc < h {
                 h = hc;
             }
         }
     }
-    ((r > o.radius_edge * lmin && r > o.min_shape_radius * h) || r > o.size_factor * h).then_some(c)
+    let bad = (r > o.radius_edge * lmin && r > o.min_shape_radius * h) || r > o.size_factor * h;
+    if !bad {
+        return None;
+    }
+    let size_ratio = r / (o.size_factor * h);
+    let shape_ratio = if r > o.min_shape_radius * h { r / (o.radius_edge * lmin) } else { 0.0 };
+    let ratio = size_ratio.max(shape_ratio);
+    Some((c, if ratio.is_finite() { ratio } else { f64::MAX }))
+}
+
+#[derive(Clone, Copy)]
+struct RefineCandidate {
+    ratio: f64,
+    tet: u32,
+}
+
+impl PartialEq for RefineCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.ratio.to_bits() == other.ratio.to_bits() && self.tet == other.tet
+    }
+}
+
+impl Eq for RefineCandidate {}
+
+impl PartialOrd for RefineCandidate {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RefineCandidate {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.ratio.total_cmp(&other.ratio).then_with(|| other.tet.cmp(&self.tet))
+    }
 }
 
 /// Refine until no tetrahedron is bad (see the module docs).
 pub fn refine(cx: &mut TetComplex, ctx: &Context, o: &RefineOptions) -> Result<RefineStats> {
     let mut stats = RefineStats::default();
-    let mut queue: Vec<u32> = cx.live_tets().map(|(t, _)| t).collect();
-    let mut given_up: IdMap<[u32; 4], ()> = IdMap::default();
-    let mut head = 0usize;
-    let mut inserted = 0usize;
-    while head < queue.len() {
-        let t = queue.get(head).copied().unwrap_or(NONE);
-        head += 1;
-        // A round can insert hundreds of thousands of vertices: stop between them when asked.
-        if head.is_multiple_of(1024) {
-            fieldcraft_model::progress::check()?;
+    let mut heap = std::collections::BinaryHeap::new();
+    for (t, vs) in cx.live_tets() {
+        let x = cx.coords(vs)?;
+        if let Some((_, ratio)) = badness(&x, cx.adj(t)?, ctx, o) {
+            heap.push(RefineCandidate { ratio, tet: t });
         }
-        // Keep the queue's memory bounded: drop the processed prefix now and then.
-        if head > 1 << 20 {
-            queue.drain(..head);
-            head = 0;
+    }
+    let mut given_up: IdMap<[u32; 4], ()> = IdMap::default();
+    let mut steps = 0usize;
+    let mut inserted = 0usize;
+    while let Some(RefineCandidate { tet: t, .. }) = heap.pop() {
+        steps += 1;
+        // A round can insert hundreds of thousands of vertices: stop between them when asked.
+        if steps.is_multiple_of(1024) {
+            fieldcraft_model::progress::check()?;
         }
         if !cx.is_live(t) {
             continue;
@@ -298,8 +350,7 @@ pub fn refine(cx: &mut TetComplex, ctx: &Context, o: &RefineOptions) -> Result<R
             continue;
         }
         let x = cx.coords(vs)?;
-        let on_boundary = cx.adj(t)?.contains(&NONE);
-        let Some(c) = badness(&x, on_boundary, ctx, o) else { continue };
+        let Some((c, _)) = badness(&x, cx.adj(t)?, ctx, o) else { continue };
         if inserted >= o.max_insertions {
             stats.stopped = Some(format!("refinement stopped at {} inserted vertices", o.max_insertions));
             break;
@@ -335,10 +386,22 @@ pub fn refine(cx: &mut TetComplex, ctx: &Context, o: &RefineOptions) -> Result<R
         match result {
             Some(v) => {
                 inserted += 1;
-                queue.extend(cx.star(v)?);
+                for u in cx.star(v)? {
+                    let uvs = cx.tet(u)?;
+                    if !given_up.contains_key(&sorted4(uvs)) {
+                        let ux = cx.coords(uvs)?;
+                        if let Some((_, ratio)) = badness(&ux, cx.adj(u)?, ctx, o) {
+                            heap.push(RefineCandidate { ratio, tet: u });
+                        }
+                    }
+                }
                 // The bad tetrahedron may survive a boundary split: look at it again.
                 if cx.is_live(t) {
-                    queue.push(t);
+                    let tvs = cx.tet(t)?;
+                    let tx = cx.coords(tvs)?;
+                    if let Some((_, ratio)) = badness(&tx, cx.adj(t)?, ctx, o) {
+                        heap.push(RefineCandidate { ratio, tet: t });
+                    }
                 }
             }
             None => {
@@ -431,7 +494,7 @@ pub fn coarsen(cx: &mut TetComplex, ctx: &Context, short: f64, long: f64, floor:
             }
             let (pa, pb) = (cx.xyz(a)?, cx.xyz(b)?);
             let max_len = long * ctx.h(measure::mid(pa, pb), measure::dist(pa, pb));
-            if ops::collapse(cx, a, b, max_len, floor)? || ops::collapse(cx, b, a, max_len, floor)? {
+            if ops::collapse_best(cx, a, b, max_len, floor, ctx.geometry)? {
                 changed += 1;
             }
         }

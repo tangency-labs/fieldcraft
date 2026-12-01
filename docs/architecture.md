@@ -62,7 +62,7 @@ A native open runs on the same background job as opening a SolidCraft design.
 
 `solidcraft-*` come from https://github.com/tangency-labs/solidcraft (formerly
 bherbruck/solidcraft, which redirects there), pinned in the workspace `Cargo.toml` by
-`tag = "v0.51.0"` (SolidCraft's release, which contains the relicence 615a4adc1f) on every SolidCraft git line: the `solidcraft-*` and `solidcore-*` crates
+`tag = "v0.52.0"` (SolidCraft's release, which contains the relicence 615a4adc1f) on every SolidCraft git line: the `solidcraft-*` and `solidcore-*` crates
 and the patches. They must all name the same commit, so they resolve to one; `Cargo.lock` records
 it. A bare commit needs an explicit owner exception, recorded beside the
 pin. The pin lines and the comments there name the tag, so a repin changes them together
@@ -74,9 +74,13 @@ on `solidcore-record` and `solidcore-tess`, from SolidCraft's repository at the 
 them together, or the build carries two copies of them whose types do not match. The desktop UI draws with SolidCraft's UI
 kit (`solidcraft-ui-kit`, and the `solidcraft-theme` tokens it draws from) at the same commit, so
 FieldCraft is on SolidCraft's egui line (0.37) and moves with it. SolidCraft's `[patch.crates-io]`
-does not reach dependents; the workspace repeats the patches its desktop app needs (`egui-wgpu`:
-MSAA clamped to what the device supports, 1x on OpenGL adapters, so the 4x never fails pipeline
-validation at start; `winit`) from the same commit. `solidcraft-engine` comes without its default
+does not reach dependents; the workspace repeats the patches its desktop app needs (`egui-wgpu`,
+which up to v0.51.0 clamped MSAA to what the device supports, 1x on OpenGL adapters, and told the
+crash journal each startup step, and is stock from v0.52.0, so the window asks for 4x itself with
+its adapter taken from Vulkan, Metal or DX12 only where one of them has a hardware adapter, else
+1x with OpenGL allowed (`msaa_backends` in `apps/fieldcraft`); a window none of those backends can
+present to starts again at 1x on every backend, and the app names the startup steps itself;
+`winit`) from the same commit. `solidcraft-engine` comes without its default
 `plugins` feature (from v0.42, a sandboxed WebAssembly plugin host on wasmtime): FieldCraft runs
 command scripts and loads no plugin.
 
@@ -87,7 +91,8 @@ newer SolidCraft (format N); this FieldCraft reads up to M. Update FieldCraft to
 FieldCraft 0.7.0 read up to format 21, SolidCraft 0.16.2 saves 27; #655: a FieldCraft on 0.16.2
 reads up to 27, SolidCraft 0.17 and 0.18 save 28; the pin after 0.40.1 reads up to 55, which
 SolidCraft 0.41.0 saves, and 0.42.0 saves 57; SolidCraft 0.50.0 saves 69, and the post-0.50.0 pin
-reads up to 70 and dropped `.solvecraft` from `solidcraft_io::DESIGN_EXTS`).
+reads up to 70 and dropped `.solvecraft` from `solidcraft_io::DESIGN_EXTS`; SolidCraft 0.51.0 saves 72
+and 0.52.0 saves 75, which the 0.52.0 pin reads).
 
 A newer pin can also name the same geometry otherwise: SolidCraft 0.16 names the pieces of a
 split face from their history (`F9:face:4` became `F9:section`), so a model saved before names

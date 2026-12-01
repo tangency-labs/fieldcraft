@@ -188,8 +188,18 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
         (offer.right(), false)
     };
     fill_overflow_rows(app, &mut out.overflow_items, !update_drawn);
+    // The kit's More menu is a shared menu (`kit::Menu::popup`) whose area measures itself
+    // invisibly the first time it opens: egui's sizing pass, where the area is placed as if it
+    // were its default size (pushed to the window's left edge in a narrow window), so its rows are
+    // not yet where they will be drawn. One more pass of this frame (egui runs up to two) shows it
+    // in place on the frame it opens, its rows published where a click finds them; on later opens
+    // the extra pass only costs one redraw.
+    let menus_were_open = kit::Menu::any_open(ui.ctx());
     if let Some(action) = app_bar::overflow_menu(ui.ctx(), &out.overflow_items, out.overflow_button) {
         out.actions.push(action);
+    }
+    if !menus_were_open && kit::Menu::any_open(ui.ctx()) {
+        ui.ctx().request_discard("the More menu opened: draw it where it measured itself");
     }
     for action in &out.actions {
         match action {
@@ -367,7 +377,9 @@ fn document_tab(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32
         }
     }
     let close_key = shortcut("W");
-    let menu = [app_bar::TabMenuRow::new("close", "Close", &close_key)];
+    // A tab's menu rows are `kit::Item`s from SolidCraft v0.52.0 (`TabMenuRow` is gone); the key
+    // shows on the selected tab's menu.
+    let menu = [kit::Item::action("close", "Close", "").key(&close_key)];
     let mut strip = app_bar::TabStrip {
         tabs: vec![app_bar::DocTab { name: &name, list_name: &name, dirty, place: &place, security: None, views: &[], collapsed: false }],
         selected: 0,

@@ -97,7 +97,7 @@ jobs:
           set -euo pipefail
           cargo update \
             -p solidcraft-ui-kit -p solidcraft-theme -p solidcraft-look -p solidcraft-ui-registry \
-            -p solidcraft-ui-text -p solidcraft-geom -p solidcraft-kernel -p solidcraft-doc \
+            -p solidcraft-ui-text -p solidcraft-panel-layout -p solidcraft-geom -p solidcraft-kernel -p solidcraft-doc \
             -p solidcraft-io -p solidcraft-engine -p solidcore-record -p solidcore-tess \
             -p egui-wgpu -p winit 2>&1 | tee "$LOGS/update.log"
       - name: Install cargo-deny

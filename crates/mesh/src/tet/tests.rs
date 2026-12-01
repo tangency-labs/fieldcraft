@@ -706,7 +706,7 @@ mod determinism {
             })
             .fold(f64::INFINITY, f64::min);
         assert!(sj >= 0.3, "min scaled Jacobian {sj}");
-        assert_eq!(fingerprint(&m), 11_252_377_805_886_396_373, "{} tets, {} nodes", m.elements.len(), m.points.len());
+        assert_eq!(fingerprint(&m), 15_459_408_864_863_185_239, "{} tets, {} nodes", m.elements.len(), m.points.len());
     }
 
     /// Listing the triangles, their corners and the vertices in another order, and numbering

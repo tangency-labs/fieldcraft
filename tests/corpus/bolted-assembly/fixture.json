@@ -4,55 +4,6 @@
     "linux-x86_64": {
       "stages": {},
       "values": {}
-    },
-    "macos-aarch64": {
-      "stages": {},
-      "values": {
-        "cdt.steiner": {
-          "band": 0,
-          "value": 33
-        },
-        "cdt.tets": {
-          "band": 0,
-          "value": 2120
-        },
-        "octree.mean_sj": {
-          "band": 9.604788480850107e-10,
-          "value": 0.9594788480850106
-        },
-        "octree.volume_mm3": {
-          "band": 0.000033007398775253715,
-          "value": 33007.39777525371
-        },
-        "quality.max_dihedral_deg": {
-          "band": 1.3599356769920244e-7,
-          "value": 135.99256769920243
-        },
-        "quality.min_dihedral_deg": {
-          "band": 3.3054913707590746e-8,
-          "value": 33.053913707590745
-        },
-        "quality.min_radius_ratio": {
-          "band": 3.300045138481732e-10,
-          "value": 0.32900451384817314
-        },
-        "quality.slivers_cdt": {
-          "band": 0,
-          "value": 230
-        },
-        "quality.tets": {
-          "band": 0,
-          "value": 13234
-        },
-        "surface.enclosed_mm3": {
-          "band": 0.000033006333749909466,
-          "value": 33006.33274990946
-        },
-        "surface.enclosed_vs_exact": {
-          "band": 1e-9,
-          "value": 0.00022408842047512794
-        }
-      }
     }
   },
   "stages": {
@@ -134,12 +85,12 @@
       "value": 0.3226231132985878
     },
     "octree.volume_mm3": {
-      "band": 0.00003300739738029217,
-      "value": 33007.396380292164
+      "band": 0.00003300739738029216,
+      "value": 33007.39638029216
     },
     "quality.max_dihedral_deg": {
-      "band": 1.35307248006109e-7,
-      "value": 135.30624800610897
+      "band": 1.3620051553546864e-7,
+      "value": 136.19951553546863
     },
     "quality.min_dihedral_deg": {
       "band": 3.272008013004889e-8,
@@ -159,7 +110,7 @@
     },
     "quality.tets": {
       "band": 0,
-      "value": 13538
+      "value": 13489
     },
     "surface.enclosed_mm3": {
       "band": 0.000033006333142803026,

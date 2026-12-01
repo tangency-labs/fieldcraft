@@ -31,6 +31,8 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "
 egui = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+# Blocks on the adapter search that picks the window's sample count (`msaa_backends`).
+pollster = { workspace = true }
 # Usage analytics (docs/privacy.md): an HTTPS POST with rustls on ring, checked against the
 # operating system's certificates (no bundled root list), and a random install id.
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }

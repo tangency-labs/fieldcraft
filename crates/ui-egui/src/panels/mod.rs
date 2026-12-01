@@ -100,6 +100,7 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
         features: PanelFeatures { collapsible: true, closable: true, hot_closable: false, popout: true, tabbable: true, ..Default::default() },
         side_height_policy: SideHeightPolicy::Fill,
         fixed_bottom_height: None,
+        bottom_always_open: false,
         header_actions: Vec::new(),
         text_heavy: false,
     })?;
@@ -131,6 +132,7 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
         features: PanelFeatures { collapsible: true, closable: true, hot_closable: false, popout: true, tabbable: false, ..Default::default() },
         side_height_policy: SideHeightPolicy::Content,
         fixed_bottom_height: Some(crate::timeline::HEIGHT),
+        bottom_always_open: false,
         header_actions: history_actions,
         text_heavy: false,
     })?;
@@ -149,6 +151,7 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
         features: PanelFeatures { collapsible: true, closable: true, hot_closable: true, popout: true, tabbable: true, ..Default::default() },
         side_height_policy: SideHeightPolicy::Fill,
         fixed_bottom_height: None,
+        bottom_always_open: false,
         header_actions: Vec::new(),
         text_heavy: false,
     })?;
@@ -167,6 +170,7 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
         features: PanelFeatures { collapsible: true, closable: true, hot_closable: true, popout: true, tabbable: true, ..Default::default() },
         side_height_policy: SideHeightPolicy::Fill,
         fixed_bottom_height: None,
+        bottom_always_open: false,
         header_actions: Vec::new(),
         text_heavy: false,
     })?;

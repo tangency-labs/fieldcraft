@@ -4,10 +4,6 @@
     "linux-x86_64": {
       "stages": {},
       "values": {}
-    },
-    "macos-aarch64": {
-      "stages": {},
-      "values": {}
     }
   },
   "stages": {
@@ -22,7 +18,7 @@
   "values": {
     "boundary.feature_edges": {
       "band": 0,
-      "value": 236
+      "value": 237
     },
     "boundary.genus": {
       "band": 0,
@@ -34,7 +30,7 @@
     },
     "boundary.vertices": {
       "band": 0,
-      "value": 518
+      "value": 509
     },
     "build.bodies": {
       "band": 0,
@@ -46,7 +42,7 @@
     },
     "build.triangles": {
       "band": 0,
-      "value": 1032
+      "value": 1014
     },
     "cdt.cavities": {
       "band": 0,
@@ -58,47 +54,47 @@
     },
     "cdt.steiner": {
       "band": 0,
-      "value": 12
+      "value": 13
     },
     "cdt.tets": {
       "band": 0,
-      "value": 1289
+      "value": 1266
     },
     "hex.elements": {
       "band": 0,
       "value": 1674
     },
     "hex.hex20_min_sj": {
-      "band": 1.496807373156605e-11,
-      "value": 0.013968073731566047
+      "band": 1.496807373156477e-11,
+      "value": 0.01396807373156477
     },
     "hex.hex8_min_sj": {
-      "band": 1.496807373156512e-11,
-      "value": 0.013968073731565119
+      "band": 1.496807373156477e-11,
+      "value": 0.01396807373156477
     },
     "quality.max_dihedral_deg": {
-      "band": 1.7763080667788253e-7,
-      "value": 177.62980667788253
+      "band": 1.7611170579652924e-7,
+      "value": 176.11070579652923
     },
     "quality.min_dihedral_deg": {
-      "band": 1.4245361223021762e-9,
-      "value": 1.423536122302176
+      "band": 2.863405226110415e-9,
+      "value": 2.8624052261104147
     },
     "quality.min_radius_ratio": {
-      "band": 3.1316805346768012e-12,
-      "value": 0.002131680534676801
+      "band": 5.87192476502018e-12,
+      "value": 0.00487192476502018
     },
     "quality.slivers": {
       "band": 0,
-      "value": 1026
+      "value": 857
     },
     "quality.slivers_cdt": {
       "band": 0,
-      "value": 131
+      "value": 139
     },
     "quality.tets": {
       "band": 0,
-      "value": 24178
+      "value": 26658
     },
     "surface.enclosed_mm3": {
       "band": 3.200001e-6,

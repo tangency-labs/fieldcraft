@@ -278,6 +278,10 @@ pub trait BoundaryGeometry {
     /// The closest point to `p` on the feature curve between faces `faces` (equal for a sharp
     /// edge inside one face).
     fn project_curve(&self, faces: [u32; 2], p: P) -> Option<P>;
+    /// The outward unit normal of B-rep face `face` near `p`, when known.
+    fn face_normal(&self, _face: u32, _p: P) -> Option<P> {
+        None
+    }
 }
 
 /// Face points from one geometry, feature-curve points from another. During refinement and
@@ -295,6 +299,10 @@ impl BoundaryGeometry for ExactCurves<'_> {
 
     fn project_curve(&self, faces: [u32; 2], p: P) -> Option<P> {
         self.curves.project_curve(faces, p)
+    }
+
+    fn face_normal(&self, face: u32, p: P) -> Option<P> {
+        self.curves.face_normal(face, p)
     }
 }
 
@@ -754,6 +762,10 @@ impl BoundaryGeometry for Tessellation {
             return exact(&|x| tangent_contact(a, b, x).or_else(|| tangent_contact(b, a, x)));
         }
         exact(&|x| intersection(a, b, x))
+    }
+
+    fn face_normal(&self, face: u32, p: P) -> Option<P> {
+        Tessellation::face_normal(self, face, p)
     }
 }
 

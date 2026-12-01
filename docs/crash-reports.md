@@ -106,12 +106,26 @@ error stream.
 
 ### Startup steps and native crashes
 
-While the app gets up, the journal keeps the step it is in: the app's own (`window`, `app setup`,
-`viewport pipelines (shader compile)`, `first frame`, and `running` once a frame was presented)
-and egui-wgpu's in between (`graphics instance`, `window surface`, `adapter request`, `adapter
-chosen`, when the renderer is recorded, `device creation`, `egui renderer (shader compile)`,
-`surface configure`, `first frame (present)`). A run that dies before `running` is reported "during startup (device creation, 1.2 s
-after launch)", so a graphics driver crash names its step.
+While the app gets up, the journal keeps the step it is in: the app's own (`graphics probe`,
+`window`, `window (1x)` when no window could be had at 4x on Vulkan, Metal or DX12 and the app
+starts it again on eframe's default backends (subject to `WGPU_BACKEND`, including OpenGL when allowed), `device creation`, `app setup`, `viewport pipelines (shader compile)`, `first frame`, and
+`running` once a frame was presented). `device creation` starts when the adapter is chosen, and
+the renderer is recorded then. Until SolidCraft v0.51.0 its egui-wgpu named more steps in between
+(`graphics instance`, `window surface`, `adapter request`, `egui renderer (shader compile)`,
+`surface configure`, `first frame (present)`) through a startup hook; from v0.52.0 it is stock:
+the instance, surface and adapter now run inside `window`, and the renderer, surface configuration
+and first frame inside `device creation`. A run that dies before `running` is reported "during startup (device
+creation, 1.2 s after launch)", so a graphics driver crash names its step.
+
+A lost graphics device (a driver reset, a GPU removed) is not survived and not reported. From
+v0.52.0 SolidCraft's egui-wgpu is stock: it no longer rebuilds the device, and neither it nor
+FieldCraft gives the window's device a device-lost callback. wgpu passes a lost device's errors
+to that callback only, not to the uncaptured-error handler (`crates/ui-egui/src/gpu.rs`), so the
+status bar shows nothing. Every frame's surface texture is then refused: egui-wgpu logs "Dropped
+frame with error: Validation" and skips the frame, so the window keeps its last picture while the
+app runs on behind it. Nothing panics, so no crash report is written, now or at the next start.
+Close the window (unsaved work is autosaved for recovery, as on any close) and start FieldCraft
+again.
 
 On Windows an unhandled-exception filter (`apps/fieldcraft/src/native_crash.rs`) catches a crash
 in native code (an access violation in a graphics driver, a stack overflow): before the process

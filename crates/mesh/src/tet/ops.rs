@@ -20,6 +20,7 @@ use crate::Result;
 use crate::predicates::{Point3, Sign};
 
 use super::complex::{Change, EDGES, IdMap, NONE, TetComplex, VertexKind, face_toward, sorted2, sorted3, turns_over};
+use super::geometry::BoundaryGeometry;
 use super::measure::{self, P};
 
 /// The quality objective of a tetrahedron given by vertex ids ([`measure::quality`]).
@@ -705,18 +706,24 @@ struct VertexLink {
     boundary_edges: Vec<(u32, u32)>,
 }
 
-/// Collapse vertex `a` onto its neighbour `b` (edge contraction): every tetrahedron around `a`
-/// takes `b` in its place and those holding the edge disappear. Allowed when `a` may move to `b`
-/// without leaving its boundary entity — an interior vertex anywhere, a face vertex along an edge
-/// inside its B-rep face, a curve vertex along its curve, never a corner — when the boundary
-/// faces it changes keep their orientation within 30°, every new edge is at most `max_len`, and
-/// the worst new tetrahedron is at least `min(worst old, floor)`. Returns whether it collapsed.
-///
-/// Edge contraction is the coarsening operation of mesh adaptation by local modification (X. Li,
-/// M. S. Shephard, M. W. Beall, *3D anisotropic mesh adaptation by mesh modification*, CMAME
-/// 194, 2005); here it removes the boundary recovery's closely spaced Steiner points and dense
-/// tessellation vertices where the size field asks for larger elements.
-pub fn collapse(cx: &mut TetComplex, a: u32, b: u32, max_len: f64, floor: f64) -> Result<bool> {
+/// Planned edge contraction: worst new tetrahedron quality, worst boundary normal turn, and the
+/// complex/curve updates to apply if chosen.
+struct CollapsePlan {
+    after: f64,
+    worst_turn: f64,
+    change: Change,
+    drop: Vec<(u32, u32)>,
+    add: Vec<(u32, u32, u32)>,
+}
+
+fn collapse_plan(
+    cx: &mut TetComplex,
+    a: u32,
+    b: u32,
+    max_len: f64,
+    floor: f64,
+    geometry: Option<&dyn BoundaryGeometry>,
+) -> Result<Option<CollapsePlan>> {
     let ka = cx.kind(a);
     let allowed = match ka {
         VertexKind::Corner => false,
@@ -730,7 +737,7 @@ pub fn collapse(cx: &mut TetComplex, a: u32, b: u32, max_len: f64, floor: f64) -
                     VertexKind::Interior => false,
                     _ => {
                         // The edge must be a boundary edge inside face `tag`.
-                        let Some(ring) = cx.edge_ring(a, b)? else { return Ok(false) };
+                        let Some(ring) = cx.edge_ring(a, b)? else { return Ok(None) };
                         if ring.closed {
                             false
                         } else {
@@ -745,13 +752,14 @@ pub fn collapse(cx: &mut TetComplex, a: u32, b: u32, max_len: f64, floor: f64) -
         }
     };
     if !allowed || cx.edge_tet(a, b)?.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     let star = cx.star(a)?;
     let before = worst(cx, &star)?;
     let xb = cx.xyz(b)?;
     let mut new = Vec::with_capacity(star.len());
     let mut new_boundary = Vec::new();
+    let mut worst_turn = 0.0_f64;
     for &t in &star {
         let vs = cx.tet(t)?;
         if vs.contains(&b) {
@@ -760,7 +768,7 @@ pub fn collapse(cx: &mut TetComplex, a: u32, b: u32, max_len: f64, floor: f64) -
         let moved = vs.map(|v| if v == a { b } else { v });
         for v in moved {
             if v != b && measure::dist(cx.xyz(v)?, xb) > max_len {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let (ns, tags) = (cx.adj(t)?, cx.tags(t)?);
@@ -773,21 +781,37 @@ pub fn collapse(cx: &mut TetComplex, a: u32, b: u32, max_len: f64, floor: f64) -
             let n0 = measure::triangle_normal(cx.xyz(f[0])?, cx.xyz(f[1])?, cx.xyz(f[2])?);
             let n1 = measure::triangle_normal(cx.xyz(g[0])?, cx.xyz(g[1])?, cx.xyz(g[2])?);
             if turns_over(n0, n1) {
-                return Ok(false);
+                return Ok(None);
+            }
+            // Also keep the new triangle within 30° of the surface normal at its unmoved corners,
+            // so sequential collapses cannot flatten a curved fillet past 30° from its tangents.
+            if let Some(geom) = geometry {
+                for &v in &g {
+                    if v != b
+                        && let Some(sn) = geom.face_normal(tags[k], cx.xyz(v)?)
+                        && !turns_over(sn, n0)
+                        && turns_over(sn, n1)
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+            if n0 != [0.0; 3] {
+                worst_turn = worst_turn.max(1.0 - measure::dot(n0, n1));
             }
             new_boundary.push((g, tags[k]));
         }
         new.push(moved);
     }
     if new.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let mut after = f64::INFINITY;
     for vs in &new {
         after = after.min(tet_quality(cx, *vs)?);
     }
     if !(after > 0.0) || after < before.min(floor) {
-        return Ok(false);
+        return Ok(None);
     }
     // Curve edges at a move to b.
     let mut drop = Vec::new();
@@ -803,17 +827,58 @@ pub fn collapse(cx: &mut TetComplex, a: u32, b: u32, max_len: f64, floor: f64) -
         }
     }
     if !link_condition(cx, a, b)? {
-        return Ok(false);
+        return Ok(None);
     }
     let change = Change { old: star, new, new_boundary, drop_curves: drop.clone() };
-    if cx.replace(&change)?.is_none() {
+    Ok(Some(CollapsePlan { after, worst_turn, change, drop, add }))
+}
+
+fn apply_collapse(cx: &mut TetComplex, plan: CollapsePlan) -> Result<bool> {
+    if cx.replace(&plan.change)?.is_none() {
         return Ok(false);
     }
-    for (x, y) in drop {
+    for (x, y) in plan.drop {
         cx.set_curve(x, y, None);
     }
-    for (x, y, c) in add {
+    for (x, y, c) in plan.add {
         cx.set_curve(x, y, Some(c));
     }
     Ok(true)
+}
+
+/// Collapse vertex `a` onto its neighbour `b` (edge contraction): every tetrahedron around `a`
+/// takes `b` in its place and those holding the edge disappear. Allowed when `a` may move to `b`
+/// without leaving its boundary entity — an interior vertex anywhere, a face vertex along an edge
+/// inside its B-rep face, a curve vertex along its curve, never a corner — when the boundary
+/// faces it changes keep their orientation within 30°, every new edge is at most `max_len`, and
+/// the worst new tetrahedron is at least `min(worst old, floor)`. Returns whether it collapsed.
+///
+/// Edge contraction is the coarsening operation of mesh adaptation by local modification (X. Li,
+/// M. S. Shephard, M. W. Beall, *3D anisotropic mesh adaptation by mesh modification*, CMAME
+/// 194, 2005); here it removes the boundary recovery's closely spaced Steiner points and dense
+/// tessellation vertices where the size field asks for larger elements.
+pub fn collapse(cx: &mut TetComplex, a: u32, b: u32, max_len: f64, floor: f64) -> Result<bool> {
+    match collapse_plan(cx, a, b, max_len, floor, None)? {
+        Some(plan) => apply_collapse(cx, plan),
+        None => Ok(false),
+    }
+}
+
+/// Collapse edge `ab` in whichever direction (`a -> b` or `b -> a`) leaves the higher worst
+/// tetrahedron quality, keeping boundary triangles within 30° of `geometry`'s surface normals.
+pub(crate) fn collapse_best(cx: &mut TetComplex, a: u32, b: u32, max_len: f64, floor: f64, geometry: &dyn BoundaryGeometry) -> Result<bool> {
+    let ab = collapse_plan(cx, a, b, max_len, floor, Some(geometry))?;
+    let ba = collapse_plan(cx, b, a, max_len, floor, Some(geometry))?;
+    let chosen = match (ab, ba) {
+        (None, None) => return Ok(false),
+        (Some(p), None) | (None, Some(p)) => p,
+        (Some(p), Some(q)) => {
+            if q.after > p.after || (q.after == p.after && q.worst_turn < p.worst_turn) {
+                q
+            } else {
+                p
+            }
+        }
+    };
+    apply_collapse(cx, chosen)
 }

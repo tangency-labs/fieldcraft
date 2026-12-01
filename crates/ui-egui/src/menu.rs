@@ -129,6 +129,47 @@ pub fn disabled_tip(target: &Target, action: &Action) -> Option<&'static str> {
     }
 }
 
+/// A menu row whose flyout, `add`'s rows, opens beside it, on the left only when the right has no
+/// room: the kit's registered submenu host (`kit::Container::submenu`, egui's `SubMenu`), so the
+/// menu the row is in knows its flyout is open, and a click on the row or in the flyout does not
+/// close that menu. Hovering or clicking the row opens it, hovering another row of the menu shuts
+/// it, and a row of the flyout that closes its `Ui` (`ui.close()`) closes the whole menu. Drawn in
+/// the kit's menu frame ([`flyout_style`]), flush with the menu; the row stays lit while its flyout
+/// is open. What `kit::Menu::item_button` was until SolidCraft v0.52.0 made the kit's menus data
+/// (`kit::Item` rows).
+fn flyout_row<R>(ui: &mut egui::Ui, mut item: kit::MenuItem<'_>, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    // The row's id is the next one (`MenuItem::show` allocates it), and the menu's open flyout is
+    // known by it, as egui's `SubMenuButton` lights its button.
+    let id = egui::menu::SubMenu::id_from_widget_id(ui.next_auto_id());
+    item.highlighted |= egui::menu::MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
+    let row = item.show(ui);
+    // The menu's own close behaviour, in the kit's menu frame.
+    let config = egui::menu::MenuConfig::find(ui).style(flyout_style).submenu_gap(0.0);
+    kit::Container::new(ui.ctx(), kit::Surface::Popup)
+        .submenu()
+        .config(config)
+        .show(ui, &row, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.visuals_mut().widgets.noninteractive.bg_stroke = kit::Menu::separator_stroke(&solidcraft_theme::Tokens::get());
+            let result = add(ui);
+            kit::Container::finish_content(ui, kit::Menu::frame());
+            result
+        })
+        .map(|r| r.inner)
+}
+
+/// A flyout's style ([`flyout_row`]): egui's menu style, with the popup frame egui draws a submenu
+/// in (`Frame::popup`, from the style) made the kit's menu frame (`kit::Menu::frame`).
+fn flyout_style(style: &mut egui::Style) {
+    egui::menu::menu_style(style);
+    let frame = kit::Menu::frame();
+    style.spacing.menu_margin = frame.inner_margin;
+    style.visuals.menu_corner_radius = frame.corner_radius;
+    style.visuals.popup_shadow = frame.shadow;
+    style.visuals.window_fill = frame.fill;
+    style.visuals.window_stroke = frame.stroke;
+}
+
 /// Draw the menu's entries for `target`; the entry clicked.
 pub fn show(app: &ModelApp, ui: &mut egui::Ui, target: &Target) -> Option<Action> {
     let mut chosen = None;
@@ -180,7 +221,7 @@ pub fn show(app: &ModelApp, ui: &mut egui::Ui, target: &Target) -> Option<Action
     if !steps.is_empty() {
         let mut item = kit::MenuItem::new("active_in_step", "Active in step", "model.step.activate");
         item.submenu = true;
-        kit::Menu::item_button(ui, &item, |ui| {
+        flyout_row(ui, item, |ui| {
             kit::scope(ui, |ui| {
                 for (step, on) in steps {
                     let mut checked = on;

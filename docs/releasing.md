@@ -239,8 +239,8 @@ A repin is a pull request that moves the tag:
 
 1. Pick the tag the canary passes, or the release that supersedes it, and check it exists:
    `git ls-remote --tags https://github.com/tangency-labs/solidcraft refs/tags/<tag>`.
-2. Set `tag = "<tag>"` on every SolidCraft line of the workspace `Cargo.toml` (the 14 lines the
-   canary rewrites); they must all name the same tag. Refresh `Cargo.lock` for the solidcraft crates.
+2. Set `tag = "<tag>"` on every SolidCraft line of the workspace `Cargo.toml` (every line with
+   `git = "https://github.com/tangency-labs/solidcraft"`, which the canary rewrites); they must all name the same tag. Refresh `Cargo.lock` for the solidcraft crates.
 3. Adapt `fieldcraft-geometry` and the UI crate to the API changes until the build and the canary's
    checks pass. Update the version named in docs/architecture.md ("SolidCraft pin").
 4. Designs: a release that raises the design format must still be read, since the pin decides which

@@ -19,6 +19,10 @@ use crate::storage::{self, Store};
 const CANVAS_ID: &str = "fieldcraft_canvas";
 const LOADING_ID: &str = "fieldcraft_loading";
 const DEPTH_BITS: u8 = 24;
+/// The sample count of the page's render pass: eframe's web runner draws without multisampling
+/// (`WebOptions` has no setting for it). SolidCraft's egui-wgpu said it as `RenderState::msaa_samples`
+/// until v0.51.0; from v0.52.0 it is stock and has no such field.
+const SAMPLES: u32 = 1;
 
 /// The page's folder for files from the computer and the files commands write.
 const FILES_DIR: &str = "/files";
@@ -93,8 +97,8 @@ pub fn start() {
                     }
                     if let Some(rs) = &cc.wgpu_render_state {
                         let info = rs.adapter.get_info();
-                        log::info!("fieldcraft-web: graphics {:?} {}, MSAA {}x", info.backend, info.name, rs.msaa_samples);
-                        app.set_wgpu(rs, DEPTH_BITS, rs.msaa_samples, &cc.egui_ctx);
+                        log::info!("fieldcraft-web: graphics {:?} {}, MSAA {SAMPLES}x", info.backend, info.name);
+                        app.set_wgpu(rs, DEPTH_BITS, SAMPLES, &cc.egui_ctx);
                     }
                     // The autosaves a closed or crashed page left, back in the recovery folder.
                     let store = Store::load();

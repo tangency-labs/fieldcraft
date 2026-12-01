@@ -78,11 +78,34 @@ fn list<R>(
     (width, close): (f32, Close),
     add: impl FnOnce(&mut crate::ModelApp, &mut Ui) -> R,
 ) -> Option<egui::Rect> {
-    hang(app, ui, key, anchor, close, |app, ui| kit::Menu::show(ui, width, |ui| add(app, ui))).map(|r| r.response.rect)
+    hang(app, ui, key, anchor, close, |app, ui| menu_list(ui, width, |ui| add(app, ui))).map(|r| r.response.rect)
 }
 
-/// As [`menu`], for content that draws its own surface (the kit's workspace menu, the ribbon's
-/// drop-downs); clicks inside keep it open, so its rows close it themselves (or `ui.close()`).
+/// The kit's menu surface in `ui`: its popup frame, with `add`'s rows under the menu's rule colour.
+///
+/// SolidCraft v0.52.0 keeps `kit::Menu::show_frame` to itself and offers `kit::Menu::show` to tests
+/// only (its menus are data, `kit::Item` rows), so this is what they were: the kit's
+/// `Container::show_frame` with the menu frame.
+pub fn menu_surface<R>(ui: &mut Ui, frame: egui::Frame, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let bounds = ui.max_rect();
+    kit::Container::new(ui.ctx(), kit::Surface::Popup).show_frame(ui, frame, bounds, |ui| {
+        ui.visuals_mut().widgets.noninteractive.bg_stroke = kit::Menu::separator_stroke(&solidcraft_theme::Tokens::get());
+        add(ui)
+    })
+}
+
+/// A list menu [`menu_surface`] `width` wide, its rows stacked with no gap between them.
+fn menu_list<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    menu_surface(ui, kit::Menu::frame(), |ui| {
+        ui.set_width((width - solidcraft_theme::Tokens::get().space_6 * 2.0 - 2.0).max(0.0));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), add).inner
+    })
+    .inner
+}
+
+/// As [`menu`], for content that draws its own surface (the ribbon's drop-downs, through
+/// [`menu_surface`]); clicks inside keep it open, so its rows close it themselves (or `ui.close()`).
 pub fn surface_popup<R>(
     app: &mut crate::ModelApp,
     ui: &Ui,
@@ -142,14 +165,23 @@ fn hang<R>(
 }
 
 /// The menu a right click on `response` opens: the kit's popup, [`MENU_W`] wide, for `add`'s rows.
+///
+/// From SolidCraft v0.52.0 the kit's own context menus take data (`kit::Item` rows, `Menu::context_items`),
+/// and `Menu::context` is gone. This menu's rows are drawn by `add` (tips, a nested row with its own
+/// content), so it keeps the kit's popup host and menu frame, which v0.52.0 still has: what
+/// `Menu::context` was.
 pub fn context_menu<R>(response: &egui::Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    kit::Menu::context(response, |ui| {
-        let t = solidcraft_theme::Tokens::get();
-        ui.set_width((MENU_W - t.space_6 * 2.0 - 2.0).max(0.0));
-        ui.spacing_mut().item_spacing.y = 0.0;
-        add(ui)
-    })
-    .map(|r| r.inner)
+    kit::Container::new(&response.ctx, kit::Surface::Popup)
+        .context_menu(response)
+        .frame(kit::Menu::frame())
+        .show(|ui| {
+            let t = solidcraft_theme::Tokens::get();
+            ui.visuals_mut().widgets.noninteractive.bg_stroke = kit::Menu::separator_stroke(&t);
+            ui.set_width((MENU_W - t.space_6 * 2.0 - 2.0).max(0.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add(ui)
+        })
+        .map(|r| r.inner)
 }
 
 /// A menu's width.
