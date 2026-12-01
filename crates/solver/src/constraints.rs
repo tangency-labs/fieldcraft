@@ -56,6 +56,15 @@
 //! a nonlinear step's load factor, and are zero in frequency and buckling steps, like prescribed
 //! values. Rows with no value leave every result as it was, bit for bit.
 //!
+//! **Inclined planes' reactions.** The row k of an inclined symmetry plane, Σ cⱼ uⱼ = 0, is taken
+//! as Σ cⱼ uⱼ = s_k with s_k a value of its own held at zero, carried through the elimination like
+//! a prescribed one, so u = T_f q + T_p u_p + T_s s + u_c. The plane's reaction is then its row's
+//! multiplier alone, λ_k = (T_sᵀ (K u − f))_k, reported where it acts, λ_k cⱼ on the row's degrees
+//! of freedom: seen through the couplings and ties, it leaves out the forces they carry between
+//! free degrees of freedom (a node coupled to a reference point that nothing holds), and by
+//! virtual work the reactions still balance the loads. Without them, λ_k cⱼ is the row's share of
+//! K u − f, which vanishes along the plane.
+//!
 //! **Memory.** A held distributing coupling point makes one coupled node depend on all the others,
 //! a dense (3N)² block in the reduced matrix; its size is estimated from the rows and refused
 //! against the factorization's memory budget before anything is built, and every other reduction
@@ -631,11 +640,16 @@ pub struct Reduction {
     dropped: Vec<Dropped>,
     /// Whether any degree of freedom depends on others (T is not a plain selection).
     has_dependents: bool,
-    /// The degrees of freedom an inclined symmetry plane or a frictionless or cylindrical support
-    /// supports (those of its rows that are not prescribed, and those it holds entirely through
-    /// couplings and ties): their share of K u − f is the support's reaction on them, n λ, and is
-    /// reported where it acts rather than carried to prescribed degrees of freedom.
+    /// The degrees of freedom a frictionless or cylindrical support supports (those of its rows
+    /// that are not prescribed, and those it holds entirely through couplings and ties): their
+    /// share of K u − f is the support's reaction on them and is reported where it acts rather than
+    /// carried to prescribed degrees of freedom.
     supports: Vec<bool>,
+    /// T_s: per degree of freedom, (inclined plane row, coefficient), how it moves with each
+    /// plane row's own value s_k (see the module documentation).
+    supported: Terms,
+    /// The terms cⱼ of each inclined plane row, where its reaction λ_k cⱼ acts.
+    support_rows: Vec<Vec<(usize, f64)>>,
     budget: Budget,
 }
 
@@ -738,11 +752,15 @@ impl Reduction {
         // The row each expression came from (for messages).
         let mut made_by: Vec<(Source, &str)> = Vec::new();
         let mut users: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        // Whether each expression is held by a support: made by a symmetry or support row, or by a
-        // row (a coupling, a tie) that substituted such an expression, or since given one in place
-        // of its pivot. Whatever the rows' order, a degree of freedom a support holds through a
-        // chain of couplings ends up flagged (see `supports` below).
+        // Whether each expression is held by a frictionless or cylindrical support: made by a
+        // support row, or by a row (a coupling, a tie) that substituted such an expression, or
+        // since given one in place of its pivot. Whatever the rows' order, a degree of freedom a
+        // support holds through a chain of couplings ends up flagged (see `supports` below).
         let mut held_by_support: Vec<bool> = Vec::new();
+        // The terms of each inclined plane row; its own value s_k is the term n + k of the
+        // expressions (an index no degree of freedom has, never free, never prescribed, so it
+        // changes neither T_f nor T_p).
+        let mut support_rows: Vec<Vec<(usize, f64)>> = Vec::new();
         for row in rows {
             let scale = row.terms.iter().fold(0.0f64, |m, t| m.max(t.1.abs()));
             if !(scale > 0.0 && scale.is_finite() && row.value.is_finite()) {
@@ -752,7 +770,7 @@ impl Reduction {
             // less the constants of the dependent ones it names.
             let mut expanded = Vec::with_capacity(row.terms.len());
             let mut rhs = row.value;
-            let mut by_support = matches!(row.source, Source::Symmetry | Source::Support);
+            let mut by_support = row.source == Source::Support;
             for &(dof, c) in &row.terms {
                 match state.get(dof).copied() {
                     Some(State::Free | State::Fixed) => expanded.push((dof, c)),
@@ -764,7 +782,11 @@ impl Reduction {
                     Some(State::Inactive) | None => return Err(Error::Internal("a constraint on a missing degree of freedom".into())),
                 }
             }
-            let gross: f64 = expanded.iter().map(|t| t.1.abs()).sum();
+            let gross: f64 = expanded.iter().filter(|t| t.0 < n).map(|t| t.1.abs()).sum();
+            if row.source == Source::Symmetry {
+                expanded.push((n + support_rows.len(), -1.0));
+                support_rows.push(row.terms.clone());
+            }
             let terms = combine(expanded);
             let candidate = |t: &&(usize, f64)| state.get(t.0) == Some(&State::Free) && t.1.abs() > NEGLIGIBLE * scale;
             let intended = terms.iter().filter(candidate).find(|t| t.0 == row.pivot);
@@ -889,16 +911,18 @@ impl Reduction {
         if state.iter().enumerate().any(|(d, s)| *s == State::Free && eq.get(d) == Some(&usize::MAX)) {
             return Err(Error::Internal("the node order misses a degree of freedom".into()));
         }
-        let (mut free, mut fixed) = (Terms::default(), Terms::default());
+        let (mut free, mut fixed, mut supported) = (Terms::default(), Terms::default(), Terms::default());
         for dof in 0..n {
             match state.get(dof).copied().unwrap_or(State::Inactive) {
                 State::Free => {
                     free.push_row(std::iter::once((eq.get(dof).copied().unwrap_or(0), 1.0)));
                     fixed.push_row(std::iter::empty());
+                    supported.push_row(std::iter::empty());
                 }
                 State::Fixed => {
                     free.push_row(std::iter::empty());
                     fixed.push_row(std::iter::once((dof, 1.0)));
+                    supported.push_row(std::iter::empty());
                 }
                 State::Dependent(e) => {
                     let expr = exprs.get(e).map(Vec::as_slice).unwrap_or_default();
@@ -906,10 +930,12 @@ impl Reduction {
                     let on = |want: State| expr.iter().filter(move |t| state.get(t.0) == Some(&want));
                     free.push_row(on(State::Free).map(|t| (eq.get(t.0).copied().unwrap_or(0), t.1)));
                     fixed.push_row(on(State::Fixed).copied());
+                    supported.push_row(expr.iter().filter(|t| t.0 >= n).map(|t| (t.0 - n, t.1)));
                 }
                 State::Inactive => {
                     free.push_row(std::iter::empty());
                     fixed.push_row(std::iter::empty());
+                    supported.push_row(std::iter::empty());
                 }
             }
         }
@@ -929,17 +955,17 @@ impl Reduction {
             })
             .collect();
         let columns = free.transpose(eq_dof.len());
-        // The degrees of freedom whose out-of-balance force is itself a support's reaction: those
-        // its rows name (on an inclined plane some of them stay free, and only their sum is the
-        // plane's n λ), and those a support holds entirely through the couplings and ties that
-        // reach it: dependent, held, and with neither a free nor a prescribed degree of freedom
-        // left in their expression. These have no T_p to carry their out-of-balance force to a
-        // prescribed degree of freedom, so without them it is lost: the load on a reference point
-        // coupled to a supported face (the point has no stiffness: g is the load), or the element
-        // forces at another node coupled to that point. A held degree of freedom that keeps a
-        // prescribed one in its expression still reports through T_p, where it did.
+        // The degrees of freedom whose out-of-balance force is itself a frictionless or cylindrical
+        // support's reaction: those its rows name, and those it holds entirely through the
+        // couplings and ties that reach it: dependent, held, and with neither a free nor a
+        // prescribed degree of freedom left in their expression. These have no T_p to carry their
+        // out-of-balance force to a prescribed degree of freedom, so without them it is lost: the
+        // load on a reference point coupled to a supported face (the point has no stiffness: g is
+        // the load), or the element forces at another node coupled to that point. A held degree of
+        // freedom that keeps a prescribed one in its expression still reports through T_p, where it
+        // did.
         let mut supports = vec![false; n];
-        let named = rows.iter().filter(|r| matches!(r.source, Source::Symmetry | Source::Support)).flat_map(|r| r.terms.iter().map(|t| t.0));
+        let named = rows.iter().filter(|r| r.source == Source::Support).flat_map(|r| r.terms.iter().map(|t| t.0));
         let through = (0..n).filter(|d| match state.get(*d) {
             Some(State::Dependent(e)) => held_by_support.get(*e).copied().unwrap_or(false) && exprs.get(*e).is_some_and(Vec::is_empty),
             _ => false,
@@ -964,6 +990,8 @@ impl Reduction {
             dropped,
             has_dependents: !exprs.is_empty(),
             supports,
+            supported,
+            support_rows,
             budget,
         })
     }
@@ -1169,12 +1197,20 @@ impl Reduction {
 
     /// T_pᵀ g for a vector g over every degree of freedom (the reactions of the out-of-balance
     /// forces g = f_int − f_ext), zero where nothing is prescribed; at the degrees of freedom a
-    /// symmetry plane or a frictionless or cylindrical support holds (and those it holds entirely
-    /// through couplings: a reference point coupled to its nodes, the other nodes coupled to that
-    /// point), g itself.
+    /// frictionless or cylindrical support holds (and those it holds entirely through couplings: a
+    /// reference point coupled to its nodes, the other nodes coupled to that point), g itself; and
+    /// each inclined symmetry plane row's multiplier λ_k = (T_sᵀ g)_k where the row acts, λ_k cⱼ
+    /// on its degrees of freedom (the module documentation): the plane's own reaction, not the
+    /// forces couplings and ties carry past it.
     pub fn reactions_of(&self, g: &[f64]) -> Vec<f64> {
         let mut out = vec![0.0; self.prescribed_motion.len()];
+        let mut multipliers = vec![0.0; self.support_rows.len()];
         for (dof, v) in g.iter().enumerate() {
+            for (k, c) in self.supported.row(dof) {
+                if let Some(x) = multipliers.get_mut(k) {
+                    *x += c * v;
+                }
+            }
             if self.supports.get(dof).copied().unwrap_or(false) {
                 if let Some(x) = out.get_mut(dof) {
                     *x += v;
@@ -1187,18 +1223,30 @@ impl Reduction {
                 }
             }
         }
+        // Only scatter symmetry-row multipliers onto degrees of freedom not already accounted for
+        // by a directional support; where a directional support holds the same degree of freedom,
+        // its compensating residual g_d − Σ λ_k c_{k,d} sums with the plane's share back to g_d.
+        for (terms, lambda) in self.support_rows.iter().zip(&multipliers).filter(|(_, l)| **l != 0.0) {
+            for &(dof, c) in terms {
+                if !self.supports.get(dof).copied().unwrap_or(false)
+                    && let Some(x) = out.get_mut(dof)
+                {
+                    *x += c * lambda;
+                }
+            }
+        }
         out
     }
 
-    /// The reactions at the prescribed degrees of freedom, T_pᵀ (K u − f), and at those an
-    /// inclined symmetry plane supports ([`Reduction::reactions_of`]), over every degree of
-    /// freedom (zero elsewhere).
+    /// The reactions at the prescribed degrees of freedom, T_pᵀ (K u − f), at those a frictionless
+    /// or cylindrical support holds, and at those an inclined symmetry plane supports, its rows'
+    /// multipliers ([`Reduction::reactions_of`]), over every degree of freedom (zero elsewhere).
     pub fn reactions(&self, k: &Csr, u: &[f64], f: &[f64]) -> Vec<f64> {
         let residual: Vec<f64> = f
             .iter()
             .enumerate()
             .map(|(dof, fv)| {
-                if self.fixed.is_empty_row(dof) && !self.supports.get(dof).copied().unwrap_or(false) {
+                if self.fixed.is_empty_row(dof) && self.supported.is_empty_row(dof) && !self.supports.get(dof).copied().unwrap_or(false) {
                     return 0.0;
                 }
                 let (cols, vals) = k.row(dof);
@@ -1386,6 +1434,43 @@ mod tests {
         let rows = [tie(vec![(0, 1.0), (2, -0.5), (3, -0.5)], 0), tie(vec![(1, 1.0), (0, -1.0), (2, 0.5), (3, 0.5 - 1e-7)], 1)];
         let e = reduce(&rows, &[1, 2], 1.0).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(e.contains("contradicts"), "{e}");
+    }
+
+    /// Node A (dofs 0–2) on the inclined plane normal to n = (1, 1, 0)/√2, its x coupled to a point
+    /// P (dof 3, node B's x here) that nothing holds, u₀ = u₃; the plane makes u₁ = −u₀ = −u₃. With
+    /// +1 along x on A and −1 on P, at rest g = K u − f = (−1, 0, 0, 1, 0, 0): the free unknown u₃
+    /// balances (g₀ − g₁ + g₃ = 0) and nothing pushes on the plane, λ = 0 by hand, so no reaction at
+    /// all; before, A's whole residual, (−1, 0, 0), was the plane's. With F = (1, 1, 0) on A,
+    /// g = (−1, −1, 0, 0, 0, 0): the plane carries −F, λ = −√2 and λ n = (−1, −1, 0). The plane
+    /// alone (no coupling): g = (−½, −½, 0, …) is its reaction, as before. In either order of the
+    /// rows.
+    #[test]
+    fn an_inclined_plane_s_reaction_leaves_out_what_a_coupling_carries_past_it() {
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let plane = Row { terms: vec![(0, c), (1, c)], pivot: 0, value: 0.0, coupling: "slide", source: Source::Symmetry };
+        let grip = Row { terms: vec![(0, 1.0), (3, -1.0)], pivot: 0, value: 0.0, coupling: "grip", source: Source::Coupling };
+        let close = |r: &[f64], want: [f64; 6]| r.len() == 6 && r.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-12);
+        for rows in [[plane.clone(), grip.clone()], [grip.clone(), plane.clone()]] {
+            let r = reduce(&rows, &[], 0.0).unwrap();
+            assert_eq!(r.neq(), 4, "dofs 2, 3, 4, 5 free");
+            assert_eq!(r.reactions_of(&[-1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), vec![0.0; 6]);
+            let pushed = r.reactions_of(&[-1.0, -1.0, 0.0, 0.0, 0.0, 0.0]);
+            assert!(close(&pushed, [-1.0, -1.0, 0.0, 0.0, 0.0, 0.0]), "{pushed:?}");
+        }
+        let r = reduce(std::slice::from_ref(&plane), &[], 0.0).unwrap();
+        assert_eq!(r.neq(), 5, "dofs 1 to 5 free");
+        let alone = r.reactions_of(&[-0.5, -0.5, 0.0, 0.0, 0.0, 0.0]);
+        assert!(close(&alone, [-0.5, -0.5, 0.0, 0.0, 0.0, 0.0]), "{alone:?}");
+        // Overlapping directional support u_0 = 0 and inclined symmetry c u_0 + c u_1 = 0: with
+        // g = [0, -1, 0, ...], the plane takes (-1, -1) and the directional support supplies (+1, 0),
+        // combining to (0, -1) in either row order (and likewise when support eliminates the plane's pivot).
+        let wall = Row { terms: vec![(0, 1.0)], pivot: 0, value: 0.0, coupling: "wall", source: Source::Support };
+        for rows in [[wall.clone(), plane.clone()], [plane, wall]] {
+            let r = reduce(&rows, &[], 0.0).unwrap();
+            assert_eq!(r.neq(), 4, "dofs 2, 3, 4, 5 free");
+            let both = r.reactions_of(&[0.0, -1.0, 0.0, 0.0, 0.0, 0.0]);
+            assert!(close(&both, [0.0, -1.0, 0.0, 0.0, 0.0, 0.0]), "{both:?}");
+        }
     }
 
     fn support(terms: Vec<(usize, f64)>, pivot: usize, value: f64) -> Row<'static> {

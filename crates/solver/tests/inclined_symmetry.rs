@@ -288,3 +288,59 @@ fn conflicts() {
     let e = solve_static(&g.model, None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("boundary condition `") && e.contains("contradicts"), "{e}");
 }
+
+/// The static solve shares the plane's reactions with the dynamic ones: a node on ground springs
+/// k_x = 300, k_y = 100, k_z = 50, on the plane through it normal to n = (1, 1, 0)/√2, its X
+/// coupled kinematically to a reference point at the same place that nothing holds, loaded by +1
+/// along X on the node and −1 on the point. The coupling makes u_x = u_r and the plane
+/// u_y = −u_x: the free unknown q = u_r has stiffness k_x + k_y = 400 and load 1 − 0 − 1 = 0, so
+/// by hand nothing moves and the plane carries nothing (its multiplier is 0): every reaction is
+/// zero and the loads (net zero) balance. Before, the node's whole residual, (−1, 0, 0), was
+/// reported as the plane's reaction, the coupling's force to the point included, and the balance
+/// was off by 1.
+///
+/// The control, without the coupling and the point's load: q = u_y with u_x = −u_y,
+/// (k_x + k_y) u_y = F_y − F_x = −1, so u = (1, −1, 0)/400; the plane's reaction is
+/// K u − F = (0.75 − 1, −0.25, 0) = (−¼, −¼, 0), along n (n·R = −F·n + nᵀK u = −1/(2√2)), as
+/// before.
+#[test]
+fn a_coupling_s_force_is_not_an_inclined_plane_s_reaction() {
+    use fieldcraft_model::{Coupling, CouplingKind, Direction, Distribution, Dofs, ReferencePoint, Spring};
+    let model = |coupled: bool| {
+        let mut model = Model::default();
+        model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+        model.add_set("n", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        model.add_step(Step::new("Step", Procedure::Static {}), None).unwrap();
+        let n = Target::Set("n".into());
+        for (name, dof, stiffness) in [("kx", 1, 300.0), ("ky", 2, 100.0), ("kz", 3, 50.0)] {
+            model.add_spring(name, Spring::Spring { first: n.clone(), second: None, direction: Direction::Dof(dof), stiffness }).unwrap();
+        }
+        let plane = Symmetry::from_normal([1.0, 1.0, 0.0]).unwrap();
+        model.add_boundary_condition("slide", BoundaryCondition::Symmetry { target: n.clone(), plane }).unwrap();
+        model.set_boundary_condition_active("Step", "slide", true).unwrap();
+        model.add_load("F", Load::Force { target: n, vector: [1.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+        model.set_load_active("Step", "F", true).unwrap();
+        if coupled {
+            model.add_reference_point("R", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 0 }).unwrap();
+            let dofs = Dofs::try_from(vec![1u8]).unwrap();
+            model.add_coupling("grip", Coupling { reference_point: "R".into(), set: "n".into(), kind: CouplingKind::Kinematic, dofs }).unwrap();
+            let back = Load::Force { target: Target::ReferencePoint("R".into()), vector: [-1.0, 0.0, 0.0], distribution: Distribution::Total };
+            model.add_load("back", back).unwrap();
+            model.set_load_active("Step", "back", true).unwrap();
+        }
+        model
+    };
+    let r = solve_static(&model(true), None, &Limits::default()).unwrap();
+    assert_eq!(r.displacement, vec![[0.0; 3]]);
+    assert_eq!(r.reaction, vec![[0.0; 3]], "the plane carries nothing");
+    assert_eq!(r.reference_points.len(), 1);
+    assert_eq!(r.reference_points[0].reaction, [0.0; 6], "nothing holds the point");
+    assert_eq!((r.applied_total, r.reaction_total), ([0.0; 3], [0.0; 3]));
+    assert!(!r.warnings.iter().any(|w| w.contains("reactions")), "{:?}", r.warnings);
+
+    let r = solve_static(&model(false), None, &Limits::default()).unwrap();
+    let (u, reaction) = (r.displacement[0], r.reaction[0]);
+    assert!((u[0] - 0.0025).abs() < 1e-15 && (u[1] + 0.0025).abs() < 1e-15 && u[2] == 0.0, "{u:?}");
+    assert!((reaction[0] + 0.25).abs() < 1e-12 && (reaction[1] + 0.25).abs() < 1e-12 && reaction[2] == 0.0, "{reaction:?}, by hand (−¼, −¼, 0)");
+    assert!(!r.warnings.iter().any(|w| w.contains("reactions")), "{:?}", r.warnings);
+}
