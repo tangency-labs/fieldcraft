@@ -90,8 +90,15 @@ the current document; save existing work before running it in a session you are 
   pressure pushes toward, so the sign carries over; `Pn` on a 2D continuum element is a pressure
   on its edge n, positive against that facet's outward normal (§34.4.3), as the model's. Each
   target and edge becomes one edge set, shared by the steps that load it; a zero pressure is no
-  load. Other `DLOAD` types, `P` on other elements, `Pn` on an edge an element lacks and pressures
+  load. Other pressure types, `P` on other elements, `Pn` on an edge an element lacks and pressures
   in a frequency step leave the step unread with a warning.
+- Distributed load history: `DSLOAD` with load type `P` on an element surface becomes a pressure
+  load on that surface's set; `DLOAD` on an element set becomes gravity (`GRAV`, magnitude and a
+  unit direction), a body force (`BX`, `BY`, `BZ`; the components given for one set in one step
+  form one vector) or a centrifugal load (`CENTRIF`, the squared angular velocity, a point on the
+  axis and the axis direction). `OP=NEW` and `OP=MOD` follow the same rules as `CLOAD`; a zero pressure, gravity magnitude or squared angular velocity removes
+  the load. A zero body-force component clears only that component: the body force stays while any other component is
+  non-zero, and is removed once all three are zero.
 
 The reader inverts the writer's supported solid, shell, planar, beam and truss element types:
 tet4/tet10/wedge6/pyramid5/hex8/hex20; tri3/quad4/quad8 shells; plane stress, plane strain,
@@ -183,6 +190,15 @@ A model-level `*BOUNDARY` is accepted only before the first `*STEP`. If it appea
 successful step, that block and all following steps remain unread and no boundary is added to the
 model.
 
+Distributed loads the model cannot represent leave their step and the later steps unread, with a
+line-numbered warning: `DSLOAD` types other than `P` (such as `PI`, `PE` or a traction), `DLOAD`
+face loads and other types (such as `P2` or `BR`), rows on element labels instead of sets, an
+`AMPLITUDE` or other parameter, `GRAV` with a direction that is not a unit vector, `CENTRIF`
+with a negative squared angular velocity or a zero axis, global `BX`/`BY`/`BZ` in an
+axisymmetric model, a target set without faces or elements, and a repeated row for the same
+target and load type in one step. A distributed load in a frequency step is refused like
+`CLOAD`.
+
 Recognized material behaviors keep the current `MATERIAL` context even when they are unread.
 This includes `HYPERELASTIC`, `PLASTIC`, `RATE DEPENDENT`, `SPECIFIC HEAT`, `INELASTIC HEAT
 FRACTION`, `CONDUCTIVITY`, `EXPANSION`, `CREEP`, `VISCOELASTIC`, `DAMPING`, `DAMAGE INITIATION`,
@@ -250,19 +266,21 @@ entries (`REF NODE`, the data lines) of the *Abaqus 2016 Keywords Reference Guid
 *Abaqus 2016 Analysis User's Guide*.
 
 The analysis history follows the `*STEP`, `*STATIC`, `*FREQUENCY`, `*BUCKLE`, `*BOUNDARY`,
-`*CLOAD` and `*TRANSFORM` entries of the *Abaqus 6.11 Keywords Reference Manual* and these
+`*CLOAD`, `*DLOAD`, `*DSLOAD` and `*TRANSFORM` entries of the *Abaqus 6.11 Keywords Reference Manual* and these
 sections of the *Abaqus 6.11 Analysis User's Manual*:
 
 | Rule | Source |
 | --- | --- |
 | Model data ends at the first `*STEP`; a model-level `*BOUNDARY` after it is not model data | 1.3.1 "Defining a model in Abaqus" |
 | Step names and other labels are case-insensitive | 1.2.1 "Input syntax rules" |
-| `OP=MOD` (default) modifies or adds; `OP=NEW` releases every definition of its kind; one step uses one `OP` per kind | `*BOUNDARY` and `*CLOAD` entries; 32.3.1, "Removing boundary conditions"; 32.4.1, "Modifying loads" |
+| `OP=MOD` (default) modifies or adds; `OP=NEW` releases every definition of its kind; one step uses one `OP` per kind | `*BOUNDARY`, `*CLOAD`, `*DLOAD` and `*DSLOAD` entries (the last two as the own choice below); 32.3.1, "Removing boundary conditions"; 32.4.1, "Modifying loads" |
 | A general step starts from the last general step; a perturbation step's conditions and loads do not affect later steps | 6.1.2 "General and linear perturbation procedures"; 32.3.1, "Boundary condition propagation"; 32.4.1 |
 | Loads on one target in one step add; a later step redefines a load only through the same target spelling; a node loaded through a set and by its label receives the sum | 32.4.1, "Modifying loads" |
 | A boundary condition is modified only through the target it was given on | 32.3.1, "Modifying boundary conditions" |
 | A type-format and a direct-format condition on one degree of freedom conflict in model data | 32.3.1, "Using the type format" |
 | Loads and boundary conditions at a transformed node are in its local system | 2.1.5 "Transformed coordinate systems" |
+| `GRAV` gives a magnitude and a direction; `CENTRIF` gives the square of the angular velocity, a point on the axis and the axis direction; `BX`, `BY` and `BZ` are body forces per unit volume in the global directions | `*DLOAD` entry; 32.4.3 "Distributed loads" |
+| `P` on an element-based surface is a pressure on its faces | `*DSLOAD` entry; 32.4.3 |
 | `*BUCKLE` defaults to `EIGENSOLVER=SUBSPACE`; its data line starts with the number of eigenvalues; its base state is the end of the last general step | `*BUCKLE` entry; 6.1.2 |
 
 These rules are FieldCraft's own conservative choices, not statements of the documentation:
@@ -278,3 +296,15 @@ These rules are FieldCraft's own conservative choices, not statements of the doc
 - A `*BUCKLE` without `EIGENSOLVER` is read only when its data line holds just the number of
   modes, where the subspace and Lanczos requests coincide.
 - An unnamed step is named `ImportedStepN`, avoiding every step name in the input.
+- A `GRAV` direction must be a unit vector within 8ε (the writer's normalisation errs by about 3.5u and the reader's norm by about 2.5u, with u = ε/2: about 3ε in all); any other
+  direction is left unread rather than normalised.
+- A body force on one set in one step is one load: `BX`, `BY` and `BZ` rows for the same set
+  combine into one vector, a component given in an earlier step keeps its value under `OP=MOD`,
+  and a component never given is zero.
+- `OP=NEW` on `*DLOAD` releases the element pressures and the body loads; on `*DSLOAD` it releases the
+  surface pressures. One does not release the other's loads (the documentation does not state the
+  interaction).
+- A repeated `DSLOAD` or `DLOAD` row for the same target and load type in one step is left
+  unread instead of summed or overwritten.
+- Gravity and centrifugal loads are read on the named set, also when the writer expanded a
+  whole-model load into one row per section set.
