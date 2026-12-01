@@ -1,0 +1,46 @@
+{
+ "title": "Simply supported stocky beam (L/h = 5), beam3: Timoshenko frequencies",
+ "kind": "theory",
+ "source": "The lower root of the Timoshenko beam's frequency equation for the simply supported mode sin(kx), (κGA k² − ρA ω²)(EI k² + κGA − ρI ω²) = (κGA k)², k = mπ/L: S. P. Timoshenko, 'On the correction for shear of the differential equation for transverse vibrations of prismatic bars', Phil. Mag. 41:744–746, 1921; κ of a rectangle 10(1 + ν)/(12 + 11ν), Cowper 1966",
+ "quantities": [
+  {
+   "id": "f1",
+   "quantity": "frequency of mode 1 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/0/frequency"
+   },
+   "value": 882.2710004125206,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "eight elements; the consistent-mass error converges from above at fourth order: 4.5e-5, 6.1e-4, 2.5e-3 (modes 1-3) at 8 elements and 2.9e-6, 3.9e-5, 1.7e-4 at 16 (crates/solver/tests/beam3.rs)"
+  },
+  {
+   "id": "f2",
+   "quantity": "frequency of mode 2 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/1/frequency"
+   },
+   "value": 3065.0284973786665,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "eight elements; the consistent-mass error converges from above at fourth order: 4.5e-5, 6.1e-4, 2.5e-3 (modes 1-3) at 8 elements and 2.9e-6, 3.9e-5, 1.7e-4 at 16 (crates/solver/tests/beam3.rs)"
+  },
+  {
+   "id": "f3",
+   "quantity": "frequency of mode 3 (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/2/frequency"
+   },
+   "value": 5864.614179268492,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "eight elements; the consistent-mass error converges from above at fourth order: 4.5e-5, 6.1e-4, 2.5e-3 (modes 1-3) at 8 elements and 2.9e-6, 3.9e-5, 1.7e-4 at 16 (crates/solver/tests/beam3.rs)"
+  }
+ ]
+}

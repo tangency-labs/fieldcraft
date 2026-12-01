@@ -1,0 +1,20 @@
+{
+ "title": "A ring pinched by two opposite forces, beam3 (quarter with symmetry)",
+ "kind": "theory",
+ "source": "Castigliano's theorem on a ring with axial, shear and bending energy, the moment at the symmetry section from zero rotation there: Δ = P R³/(E I) (π/4 − 2/π) + P R π/4 (1/(E A) + 1/(G A_s)); S. P. Timoshenko and J. M. Gere, Mechanics of Materials, Van Nostrand 1972 (the bending term); the shear coefficient of a rectangle 10(1 + ν)/(12 + 11ν), G. R. Cowper, J. Appl. Mech. 33:335–340, 1966",
+ "quantities": [
+  {
+   "id": "half_shortening",
+   "quantity": "displacement of the loaded point along the load, −Δ/2",
+   "measure": {
+    "from": "pinch",
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": -0.05693123077661156,
+   "tolerance": {
+    "relative": 0.0005
+   },
+   "reason": "four elements per quarter; the error converges at fourth order: -3.3e-3, -2.1e-4, -1.3e-5 at 2, 4 and 8 elements (crates/solver/tests/beam3.rs)"
+  }
+ ]
+}
