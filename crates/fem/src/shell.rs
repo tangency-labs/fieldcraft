@@ -112,7 +112,7 @@ impl ShellSection {
     }
 
     /// The plane stress matrix Q.
-    fn plane_stress(&self) -> [[f64; 3]; 3] {
+    pub(crate) fn plane_stress(&self) -> [[f64; 3]; 3] {
         let (e, nu) = (self.young, self.poisson);
         let c = e / (1.0 - nu * nu);
         [[c, c * nu, 0.0], [c * nu, c, 0.0], [0.0, 0.0, c * (1.0 - nu) / 2.0]]
@@ -140,7 +140,7 @@ impl ShellSection {
     }
 
     /// The transverse shear stiffness k G t.
-    fn shear(&self) -> f64 {
+    pub(crate) fn shear(&self) -> f64 {
         SHEAR_CORRECTION * self.shear_modulus() * self.thickness
     }
 }
