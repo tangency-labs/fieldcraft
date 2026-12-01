@@ -1,0 +1,64 @@
+{
+ "title": "Two-block non-matching tet10 tied cantilever in pure bending",
+ "kind": "theory",
+ "source": "S. P. Timoshenko, J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970 (pure bending of a prismatic bar: w(L) = -M L² / (2 E I), σ_xx = M (z - h/2) / I); A. Popp, B. I. Wohlmuth, M. W. Gee, W. A. Wall, SIAM J. Sci. Comput. 34(4):B421–B446, 2012",
+ "quantities": [
+  {
+   "id": "tip_uz",
+   "quantity": "tip vertical deflection u_z at neutral axis (10, 0.5, 0.5)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "at": [
+      [10.0, 0.5, 0.5]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": -0.6,
+   "tolerance": {
+    "relative": 0.0001
+   },
+   "reason": "dual quadratic mortar tie on non-matching 2×2 / 3×3 tri6 faces reproduces tip deflection within 0.01% (measured 0.00089%, shrinking >20× under h/2 refinement; see README)"
+  },
+  {
+   "id": "interface_sxx_top",
+   "quantity": "bending stress σ_xx at top fibre on tied interface (5, 0.5, 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "at": [
+      [5.0, 0.5, 1.0]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": 600.0,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "linear bending stress σ_xx = M (h/2) / I = 600 crosses the non-matching 2×2 / 3×3 tet10 tie within 0.5% across all top-fibre interface nodes (0.28% worst corner, 0.054% at mid-edge, halving under h/2 refinement; see README)"
+  },
+  {
+   "id": "interface_sxx_bottom",
+   "quantity": "bending stress σ_xx at bottom fibre on tied interface (5, 0.5, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "at": [
+      [5.0, 0.5, 0.0]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": -600.0,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "linear bending stress σ_xx = -600 at bottom fibre crosses the non-matching 2×2 / 3×3 tet10 tie within 0.5% (0.017% at mid-edge; see README)"
+  }
+ ]
+}

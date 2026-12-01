@@ -1,0 +1,64 @@
+{
+ "title": "Heat through a quadratic tie: non-matching hex20 and tet10 blocks in series conduction",
+ "kind": "theory",
+ "source": "F. P. Incropera, D. P. DeWitt, Fundamentals of Heat and Mass Transfer, §3.1 (composite wall): T_i = (k1 T0 + k2 T1)/(k1 + k2) = 84, q = -640",
+ "quantities": [
+  {
+   "id": "t_interface",
+   "quantity": "T at tied secondary node (0.5, 0.5, 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Heat",
+     "at": [
+      [0.5, 0.5, 1.0]
+     ]
+    },
+    "pointer": "/nodes/0/temperature"
+   },
+   "value": 84.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "exact discrete solution across the non-matching quadratic dual mortar thermal tie"
+  },
+  {
+   "id": "q_lower",
+   "quantity": "heat flux q_z in lower hex20 block at (0, 0, 0.5)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Heat",
+     "at": [
+      [0.0, 0.0, 0.5]
+     ]
+    },
+    "pointer": "/nodes/0/heat_flux/2"
+   },
+   "value": -640.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "uniform heat flux q = -640 in lower block"
+  },
+  {
+   "id": "q_upper",
+   "quantity": "heat flux q_z in upper tet10 block at (1, 1, 1.5)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Heat",
+     "at": [
+      [1.0, 1.0, 1.5]
+     ]
+    },
+    "pointer": "/nodes/0/heat_flux/2"
+   },
+   "value": -640.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "heat flux conserved identically across the quadratic tie"
+  }
+ ]
+}
