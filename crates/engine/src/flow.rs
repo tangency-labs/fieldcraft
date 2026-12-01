@@ -787,6 +787,71 @@ pub(crate) mod tests {
         assert_eq!(s.model.fluid_domain("Tank").unwrap().layers, before);
     }
 
+    #[test]
+    fn actuator_disk_command_sets_solves_and_removes() {
+        let mut s = tank_session();
+        let set = json!({
+            "domain": "Tank",
+            "name": "Prop",
+            "center": [5, 2, 2],
+            "axis": [1, 0, 0],
+            "radius": 1.5,
+            "hub_radius": 0.2,
+            "thickness": 2,
+            "thrust": 1e-8,
+            "torque": 1e-9,
+        });
+        assert_eq!(s.execute("model.fluid_domain.actuator_disk", &set).unwrap(), json!({"domain": "Tank", "name": "Prop"}));
+        let disks = &s.model.fluid_domain("Tank").unwrap().actuator_disks;
+        assert_eq!(disks.len(), 1);
+        // Display system defaults to mm-t-s-N-MPa: lengths mm -> m, force N -> N, moment N·mm -> N·m.
+        assert!((disks[0].radius - 1.5e-3).abs() < 1e-12, "{:?}", disks[0]);
+        assert!((disks[0].hub_radius - 0.2e-3).abs() < 1e-12, "{:?}", disks[0]);
+        assert!((disks[0].thickness - 2e-3).abs() < 1e-12, "{:?}", disks[0]);
+        assert!((disks[0].thrust - 1e-8).abs() < 1e-20, "{:?}", disks[0]);
+        assert!((disks[0].torque - 1e-12).abs() < 1e-24, "{:?}", disks[0]);
+
+        // Solve reports the actuator disk in `zones` with `kind: "actuator_disk"`.
+        let r = s.execute("solve.fluid", &json!({"step": "Flow"})).unwrap();
+        let zones = r["zones"].as_array().unwrap();
+        assert_eq!(zones.len(), 1);
+        assert_eq!(zones[0]["name"], "Prop");
+        assert_eq!(zones[0]["kind"], "actuator_disk");
+        assert!(zones[0]["pressure_rise"]["final"].as_f64().is_some_and(|v| v > 0.0), "{zones:?}");
+
+        // Replace by name, then remove.
+        let mut updated = set.clone();
+        updated["thrust"] = json!(2e-8);
+        s.execute("model.fluid_domain.actuator_disk", &updated).unwrap();
+        assert_eq!(s.model.fluid_domain("Tank").unwrap().actuator_disks.len(), 1);
+        assert!((s.model.fluid_domain("Tank").unwrap().actuator_disks[0].thrust - 2e-8).abs() < 1e-20);
+
+        s.execute("model.fluid_domain.actuator_disk", &json!({"domain": "Tank", "name": "Prop", "remove": true})).unwrap();
+        assert!(s.model.fluid_domain("Tank").unwrap().actuator_disks.is_empty());
+    }
+
+    #[test]
+    fn hostile_actuator_disk_params_never_panic() {
+        let mut s = tank_session();
+        let before = s.model.clone();
+        for bad in [
+            json!({}),
+            json!({"domain": "Missing", "name": "R", "center": [5, 2, 2], "axis": [1, 0, 0], "radius": 1, "thickness": 1, "thrust": 1}),
+            json!({"domain": "Tank", "name": "  ", "center": [5, 2, 2], "axis": [1, 0, 0], "radius": 1, "thickness": 1, "thrust": 1}),
+            json!({"domain": "Tank", "name": "R", "center": [5, 2, 2], "axis": [0, 0, 0], "radius": 1, "thickness": 1, "thrust": 1}),
+            json!({"domain": "Tank", "name": "R", "center": [5, 2, 2], "axis": [1, 0, 0], "radius": 0, "thickness": 1, "thrust": 1}),
+            json!({"domain": "Tank", "name": "R", "center": [5, 2, 2], "axis": [1, 0, 0], "radius": -2, "thickness": 1, "thrust": 1}),
+            json!({"domain": "Tank", "name": "R", "center": [5, 2, 2], "axis": [1, 0, 0], "radius": 1, "hub_radius": 1, "thickness": 1, "thrust": 1}),
+            json!({"domain": "Tank", "name": "R", "center": [5, 2, 2], "axis": [1, 0, 0], "radius": 1, "hub_radius": -0.5, "thickness": 1, "thrust": 1}),
+            json!({"domain": "Tank", "name": "R", "center": [5, 2, 2], "axis": [1, 0, 0], "radius": 1, "thickness": 0, "thrust": 1}),
+            json!({"domain": "Tank", "name": "R", "center": [5, 2, 2], "axis": [1, 0, 0], "radius": 1, "thickness": 1, "thrust": "nan"}),
+            json!({"domain": "Tank", "name": "R", "center": [5, 2, 2], "axis": [1, 0, 0], "radius": 1, "thickness": 1, "thrust": 1, "torque": "inf"}),
+        ] {
+            assert!(s.execute("model.fluid_domain.actuator_disk", &bad).is_err(), "{bad}");
+            assert_eq!(s.model, before, "{bad}");
+        }
+    }
+
     /// Water in a box freezes on a face held at −10 °C, through commands: the phase change is
     /// typed in the display system (mm-t-s: mJ/t and °C) and stored in SI, the solve reports the
     /// share that froze, and a material without a specific heat, a liquidus below the solidus or a
