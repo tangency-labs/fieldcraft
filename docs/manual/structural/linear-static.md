@@ -248,6 +248,7 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 | Cantilever, Timoshenko deflection | theory | hex20 0.013 %, hex8 incompatible 0.16 %, tet10 0.018 %; reactions < 10⁻⁴ % | 0.5 % | `cantilever-hex20`, `cantilever-hex8-incompatible`, `cantilever-tet10` |
 | Cantilever convergence: hex8, tet4, wedge6 | theory | monotone, rate > 1.5; < 4 %, 12 %, 4 % at 40 × 8 × 8 | as stated | `cantilever_tip_deflection_and_convergence` (heavy) |
 | Lamé thick cylinder, plane strain (3D quarter, 2D plane strain, axisymmetric) | theory | u_r ≤ 0.00042 %, σ_θ −0.18 % to −0.41 %, σ_z +0.42 % | 0.1 %, 1 % | `lame-cylinder`, `lame-cylinder-plane-strain`, `lame-cylinder-axisymmetric` |
+| Lamé thick cylinder with closed ends, generalized plane strain (end caps' force on the reference point) | theory | u_r −0.00027 %, σ_z +0.25 %, w < 10⁻⁴ % | 0.1 %, 1 % | `lame-cylinder-generalized-plane-strain` |
 | Kirsch plate, K_t = 3 at the hole | theory | +0.40 % (3D), +0.096 % (plane stress) | 2 % | `kirsch-plate`, `kirsch-plate-plane-stress` |
 | Rotating disc (plane stress) and cylinder (axisymmetric) | theory | ≤ 0.2 % | 1 % | `rotating-disc-plane-stress`, `rotating-cylinder-axisymmetric` |
 | NAFEMS LE1 elliptic membrane | benchmark | +0.18 % (hex20 layer), −0.056 % (plane stress) | 1 % | `nafems-le1`, `nafems-le1-plane-stress` |

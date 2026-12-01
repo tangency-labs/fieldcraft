@@ -1,0 +1,66 @@
+{
+ "title": "Free prism under an axial force, generalized plane strain",
+ "kind": "theory",
+ "source": "Uniaxial tension of a free prismatic bar (Saint-Venant), S. P. Timoshenko, J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970",
+ "quantities": [
+  {
+   "id": "w",
+   "quantity": "relative axial displacement of the bounding planes w = N t/(E A) (reference point, degree of freedom 3)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/displacement/2"
+   },
+   "value": 4.761904761904762e-05,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "a uniform stress is a linear displacement field with a uniform εzz, which every element holds exactly, so only the round-off of the solve remains"
+  },
+  {
+   "id": "szz",
+   "quantity": "axial stress σzz = N/A at the corner (20, 10)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Tension",
+     "at": [
+      [
+       20.0,
+       10.0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": 10.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "a uniform stress is a linear displacement field with a uniform εzz, which every element holds exactly, so only the round-off of the solve remains"
+  },
+  {
+   "id": "ux",
+   "quantity": "lateral contraction u_x = −ν εzz x at (20, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Tension",
+     "at": [
+      [
+       20.0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -0.00028571428571428574,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "a uniform stress is a linear displacement field with a uniform εzz, which every element holds exactly, so only the round-off of the solve remains"
+  }
+ ]
+}
