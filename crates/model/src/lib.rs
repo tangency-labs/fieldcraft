@@ -82,7 +82,7 @@ pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};
 pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
 pub use datums::{Datum, Partition};
 pub use discrete::{Direction, Mass, PointMass, ResolvedDirection, ResolvedMass, ResolvedSpring, Spring};
-pub use fluid_zones::{Axis, Fan, FanDirection, PorousZone, Resistance};
+pub use fluid_zones::{ActuatorDisk, Axis, Fan, FanDirection, PorousZone, Resistance};
 pub use fluids::{
     AbsorbingLayer, BoxFace, BoxFaces, BoxThermalFaces, ConductingSolid, FaceCondition, FluidBoundary, FluidDomain, FluidThermal, FreeSurface,
     GHOST_LAYERS, LiquidRegion, MAX_REFINEMENT_LEVELS, Outflow, Profile, REFINEMENT_MARGIN, Refinement, RefinementBox, SurfaceBoundary,

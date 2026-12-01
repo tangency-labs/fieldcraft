@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fluid_zones::{Fan, PorousZone};
+use crate::fluid_zones::{ActuatorDisk, Fan, PorousZone};
 use crate::geometry::{Entity, GeometryRef};
 use crate::loads::SurfaceRadiation;
 use crate::{
@@ -806,6 +806,9 @@ pub struct FluidDomain {
     /// Fans: zones that raise the pressure by their pressure–flow curve.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fans: Vec<Fan>,
+    /// Actuator disks: cylindrical momentum-source zones for propellers and rotors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actuator_disks: Vec<ActuatorDisk>,
     /// Thin walls: zero-thickness no-slip sheets on lattice faces, passing heat through their
     /// conductance when the domain has heat (CPU only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1046,8 +1049,9 @@ impl FluidDomain {
 
     /// The inputs that are not symmetric about the domain's symmetry planes, one message each:
     /// a body force, a buoyancy gravity or an initial velocity with a component normal to a
-    /// plane, a velocity inlet or moving wall on another face whose velocity crosses it, a fan it
-    /// cuts that blows through it or is cut off its middle. The solution of the half is then not
+    /// plane, a velocity inlet or moving wall on another face whose velocity crosses it, a fan or
+    /// actuator disk it cuts off its middle, a fan it cuts that blows through it, an actuator
+    /// disk it reaches whose thrust crosses it or whose swirl axis is not normal to it. The solution of the half is then not
     /// half of the whole model's.
     /// (Obstacles are geometry the model does not hold: the fluid solve's setup warns about one
     /// a plane cuts off its middle.)
@@ -1097,6 +1101,36 @@ impl FluidDomain {
                         "symmetry plane {}: it cuts fan `{}` off its middle, so the fan is not symmetric about it",
                         plane.name(),
                         fan.name
+                    ));
+                }
+            }
+            // An actuator disk the plane reaches continues across it as its mirror image: a
+            // reflection flips the thrust's normal component and the torque's in-plane components.
+            for disk in &self.actuator_disks {
+                let (lo, hi) = disk.bounds();
+                let (lo, hi) = (lo.get(a).copied().unwrap_or(0.0), hi.get(a).copied().unwrap_or(0.0));
+                if !self.reaches_plane(plane, lo, hi) {
+                    continue;
+                }
+                if self.plane_cuts(plane, lo, hi) && ((at - lo) - (hi - at)).abs() > SYMMETRIC_CUT * (hi - lo) {
+                    off_middle.push(format!(
+                        "symmetry plane {}: it cuts actuator disk `{}` off its middle, so the disk is not symmetric about it",
+                        plane.name(),
+                        disk.name
+                    ));
+                }
+                if disk.thrust != 0.0 && normal(disk.axis) {
+                    off_middle.push(format!(
+                        "symmetry plane {}: actuator disk `{}` has a {axis} component of its axis, normal to the plane, so its mirror image thrusts the other way",
+                        plane.name(),
+                        disk.name
+                    ));
+                }
+                if disk.torque != 0.0 && disk.axis.iter().enumerate().any(|(i, c)| i != a && *c != 0.0) {
+                    off_middle.push(format!(
+                        "symmetry plane {}: actuator disk `{}` has a swirl torque about an axis not normal to the plane, so its mirror image swirls the other way",
+                        plane.name(),
+                        disk.name
                     ));
                 }
             }
@@ -1196,7 +1230,7 @@ impl FluidDomain {
         if let Some(t) = self.tolerance {
             positive("tolerance", t)?;
         }
-        crate::fluid_zones::validate_zones(&self.porous, &self.fans)?;
+        crate::fluid_zones::validate_zones(&self.porous, &self.fans, &self.actuator_disks)?;
         if let Some(fs) = &self.free_surface {
             let inlet = BoxFace::ALL.iter().any(|f| matches!(self.faces.get(*f), FaceCondition::Velocity { .. }));
             fs.validate(inlet).map_err(|e| context("free surface", "settings", e))?;
@@ -1451,6 +1485,30 @@ impl Model {
         self.replace_fluid_domain(name, d)
     }
 
+    /// Set (with `Some`) or remove (with `None`) an actuator disk named `disk_name` on fluid
+    /// domain `name`.
+    pub fn set_actuator_disk(&mut self, name: &str, disk_name: &str, disk: Option<ActuatorDisk>) -> Result<()> {
+        let mut d = self.fluid_domains.get(name).cloned().ok_or_else(|| Error::NotFound(format!("fluid domain `{name}`")))?;
+        if let Some(ad) = &disk
+            && ad.name != disk_name
+        {
+            return Err(context("fluid domain", name, Error::Invalid(format!("the actuator disk is named `{}`, not `{disk_name}`", ad.name))));
+        }
+        match (d.actuator_disks.iter().position(|ad| ad.name == disk_name), disk) {
+            (Some(i), Some(ad)) => {
+                if let Some(slot) = d.actuator_disks.get_mut(i) {
+                    *slot = ad;
+                }
+            }
+            (Some(i), None) => {
+                d.actuator_disks.remove(i);
+            }
+            (None, Some(ad)) => d.actuator_disks.push(ad),
+            (None, None) => {}
+        }
+        self.replace_fluid_domain(name, d)
+    }
+
     /// Set the condition on one boundary of a domain.
     pub fn set_fluid_boundary(&mut self, name: &str, at: FluidBoundary, condition: FaceCondition) -> Result<()> {
         let mut d = self.fluid_domains.get(name).cloned().ok_or_else(|| Error::NotFound(format!("fluid domain `{name}`")))?;
@@ -1494,6 +1552,7 @@ mod tests {
             thermal: None,
             porous: vec![],
             fans: vec![],
+            actuator_disks: vec![],
             baffles: vec![],
             free_surface: None,
             layers: Vec::new(),
@@ -2244,6 +2303,42 @@ mod tests {
         assert_eq!(w.len(), 2, "{w:?}");
         assert!(w[0].starts_with("symmetry plane y_max: the direction of fan `Through`, which it cuts, has a y component"), "{}", w[0]);
         assert!(w[1].starts_with("symmetry plane y_max: it cuts fan `Lopsided` off its middle"), "{}", w[1]);
+    }
+
+    /// An actuator disk the plane reaches is warned about when its thrust crosses the plane or its
+    /// swirl axis is not normal to it; one clear of the plane mirrors into a second disk.
+    #[test]
+    fn actuator_disks_are_warned_about_where_the_plane_reaches_them() {
+        let disk = |name: &str, center: [f64; 3], axis: [f64; 3], torque| ActuatorDisk {
+            name: name.into(),
+            center,
+            axis,
+            radius: 0.4,
+            hub_radius: 0.0,
+            thickness: 0.5,
+            thrust: 1.0,
+            torque,
+        };
+        let mut d = channel();
+        d.faces.y_max = FaceCondition::Symmetry {};
+        d.actuator_disks = vec![
+            disk("OnPlane", [5.0, 2.0, 0.5], [1.0, 0.0, 0.0], 0.0),
+            disk("Clear", [3.0, 0.8, 0.5], [0.0, 1.0, 1.0], 0.5),
+            disk("Touching", [7.0, 1.75, 0.5], [0.0, 1.0, 0.0], 0.0),
+        ];
+        let w = d.symmetry_warnings();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("`Touching`") && w[0].contains("thrusts the other way"), "{}", w[0]);
+        d.actuator_disks = vec![
+            disk("Swirl", [5.0, 2.0, 0.5], [1.0, 0.0, 0.0], 0.5),
+            disk("Turning", [7.0, 2.0, 0.5], [0.0, 1.0, 0.0], 0.5),
+            disk("Lopsided", [9.0, 1.8, 0.5], [1.0, 0.0, 0.0], 0.0),
+        ];
+        d.actuator_disks[1].thrust = 0.0;
+        let w = d.symmetry_warnings();
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("`Swirl`") && w[0].contains("swirls the other way"), "{}", w[0]);
+        assert!(w[1].contains("`Lopsided`") && w[1].contains("off its middle"), "{}", w[1]);
     }
 
     /// A characteristic outflow writes its σ only when given; σ is refused outside (0, 1] and with

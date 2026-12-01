@@ -629,6 +629,7 @@ mod tests {
             thermal: None,
             porous: vec![],
             fans: vec![],
+            actuator_disks: vec![],
             baffles: vec![],
             free_surface: None,
             layers: Vec::new(),

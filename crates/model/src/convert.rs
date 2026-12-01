@@ -354,6 +354,7 @@ impl Quantities for FluidDomain {
             thermal,
             porous,
             fans,
+            actuator_disks,
             baffles,
             free_surface,
             layers,
@@ -444,6 +445,14 @@ impl Quantities for FluidDomain {
                 f(Q::VolumeFlow, flow);
                 f(Q::Pressure, rise);
             }
+        }
+        for ActuatorDisk { name: _, center, axis: _, radius, hub_radius, thickness, thrust, torque } in actuator_disks {
+            each(center, Q::Length, f);
+            f(Q::Length, radius);
+            f(Q::Length, hub_radius);
+            f(Q::Length, thickness);
+            f(Q::Force, thrust);
+            f(Q::Moment, torque);
         }
         if let Some(FreeSurface { liquid }) = free_surface {
             for LiquidRegion { min, max } in liquid {
