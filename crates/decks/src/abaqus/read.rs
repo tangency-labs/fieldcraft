@@ -625,7 +625,8 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
     let mut types = BTreeMap::new();
     for (index, e) in elements.into_iter().enumerate() {
         check_work(index)?;
-        model.set_element(e.label, e.typ.kind, e.nodes).map_err(|err| error(e.line, err.to_string()))?;
+        let nodes: Vec<u32> = super::node_order(e.typ.kind).iter().filter_map(|&i| e.nodes.get(i).copied()).collect();
+        model.set_element(e.label, e.typ.kind, nodes).map_err(|err| error(e.line, err.to_string()))?;
         types.insert(e.label, (e.typ, e.line));
     }
     for (name, (m, line)) in materials {
