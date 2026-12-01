@@ -485,9 +485,16 @@ pub const SECTION: &[Field] = &[
                     .help("A third unknown per node, the hoop displacement, so the body can be twisted about its axis (torque loads).")
                     .def("false")],
             ),
+            variant(
+                "axisymmetric_shell",
+                "Axisymmetric shell",
+                &[positive("thickness", "Thickness", D::Length)
+                    .help("Wall thickness of the shell of revolution; its beam2 meridians lie on the mid-surface.")
+                    .req()],
+            ),
         ],
     )
-    .help("What the elements are: solids, shells, beams, rods or 2D elements.")
+    .help("What the elements are: solids, shells, beams, rods, 2D elements or axisymmetric shells.")
     .req()
     .def(r#"{"type": "solid"}"#),
     group(
