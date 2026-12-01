@@ -11,6 +11,8 @@ use crate::schema::*;
 
 /// The smallest fan relaxation a form takes (the model takes any in (0, 1]).
 const MIN_FAN_RELAXATION: f64 = 1e-6; // unit-factors: a fraction per time step
+/// The smallest modal critical damping ratio a form takes.
+const MIN_MODAL_DAMPING: f64 = 1e-6; // unit-factors: a dimensionless damping ratio
 /// The largest merge distance a form takes: a cap on hostile input, in the display unit it is typed in.
 const MAX_MERGE: f64 = 1.0e9; // unit-factors: a cap on a typed number, not a conversion
 
@@ -1867,6 +1869,9 @@ const UNIT_OVERRIDES: &[Field] = &[
     text("velocity", "Velocity").help("Shows and takes velocity values in this unit.").hint("m/s in SI"),
     text("inverse_velocity", "Inverse velocity").help("Shows and takes inverse velocity values in this unit.").hint("s/m in SI"),
     text("acceleration", "Acceleration").help("Shows and takes acceleration values in this unit.").hint("m/s² in SI"),
+    text("acceleration_psd", "Acceleration PSD")
+        .help("Shows and takes acceleration power spectral density values in this unit.")
+        .hint("(m/s²)²/Hz in SI"),
     text("volume_flow", "Volume flow").help("Shows and takes volume flow values in this unit.").hint("m³/s in SI"),
     text("mass_flow", "Mass flow").help("Shows and takes mass flow values in this unit.").hint("kg/s in SI"),
     text("momentum", "Momentum").help("Shows and takes momentum values in this unit.").hint("N·s in SI"),
@@ -3574,6 +3579,28 @@ pub const SOLVE_HARMONIC: &[Field] = &[
         .help("Cap on the result values kept: real and imaginary parts per node and frequency.")
         .hint("50000000"),
     THREADS,
+];
+const DAMPING_ITEM: Field = range("", "ζ", D::None, MIN_MODAL_DAMPING, 0.999_999);
+pub const SOLVE_PSD: &[Field] = &[
+    SOLVED,
+    xyz("direction", "Base direction", D::None).req().help("Base-excitation direction vector (normalized internally)."),
+    range("damping", "Modal damping ζ", D::None, MIN_MODAL_DAMPING, 0.999_999)
+        .help("Uniform critical modal damping ratio ζ ∈ (0, 1); omit when passing `modal_damping`.")
+        .hint("0.02"),
+    list("modal_damping", "Per-mode damping", &DAMPING_ITEM, 10_000).help("Optional array of critical damping ratios ζ_i, one per mode."),
+    table("psd", "Base PSD", D::PsdCurve, &["frequency", "spectral density"], fieldcraft_solver::psd::MAX_PSD_POINTS)
+        .req()
+        .help("One-sided base-acceleration PSD table: ascending [frequency, spectral density] pairs in display units or with explicit units such as `G²/Hz`."),
+    choice("interpolation", "Interpolation", &[("\"log_log\"", "Log–log"), ("\"linear\"", "Linear")])
+        .help("Interpolation law between PSD breakpoints.")
+        .def("\"log_log\""),
+    int("max_modes", "Max modes", 1, 10_000).help("Optional cap on the number of modes from the frequency step to superpose."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Optional node labels for detailed 1σ/3σ displacement and stress output."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
+    int("max_newton_iterations", "Max Newton iterations", 1, 500).help("Cap on Newton iterations.").hint("50"),
+    int("max_result_values", "Max result values", 1, 50_000_000).help("Cap on the modal stress values held: modes × surfaces × nodes × 6.").hint("50000000"),
 ];
 pub const SOLVE_CAVITY: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];

@@ -48,6 +48,7 @@ mod orphan;
 mod path;
 pub(crate) mod plan;
 mod project;
+mod psd;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
@@ -267,6 +268,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::NONLINEAR,
     solve::FREQUENCY,
     solve::HARMONIC,
+    psd::PSD,
     solve::CAVITY,
     solve::DRIVEN,
     solve::MAGNETOSTATIC,

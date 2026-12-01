@@ -565,9 +565,32 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         "solve.frequency",
         &[
             ("/total_mass", Dim::Mass),
+            ("/total_mass_axis", Dim::Mass),
+            ("/center_of_mass", Dim::Length),
+            ("/total_inertia", Dim::Inertia),
             ("/modes/*/frequency", Dim::Hertz),
             ("/modes/*/eigenvalue", Dim::Eigenvalue),
+            ("/modes/*/participation", Dim::Participation),
             ("/modes/*/effective_mass", Dim::Mass),
+            ("/modes/*/rotation_effective_mass", Dim::Inertia),
+        ],
+    ),
+    (
+        "solve.psd",
+        &[
+            ("/input_rms_acceleration", Dim::Acceleration),
+            ("/max_displacement_1sigma/value", Dim::Length),
+            ("/max_displacement_3sigma/value", Dim::Length),
+            ("/max_von_mises_1sigma/value", Dim::Stress),
+            ("/max_von_mises_3sigma/value", Dim::Stress),
+            ("/nodes/*/displacement_1sigma", Dim::Length),
+            ("/nodes/*/displacement_3sigma", Dim::Length),
+            ("/nodes/*/displacement_mag_1sigma", Dim::Length),
+            ("/nodes/*/displacement_mag_3sigma", Dim::Length),
+            ("/nodes/*/stress_1sigma", Dim::Stress),
+            ("/nodes/*/stress_3sigma", Dim::Stress),
+            ("/nodes/*/von_mises_1sigma", Dim::Stress),
+            ("/nodes/*/von_mises_3sigma", Dim::Stress),
         ],
     ),
     (
@@ -968,6 +991,17 @@ fn express_all(
                 express_all(x, dim, parent, i, from, to, units)?;
             }
         }
+        Value::Number(n) if dim == Dim::Participation => {
+            // Γ = φᵀ M r of a mass-normalised mode: √mass, and √mass · length for a rotation.
+            let (mass, length) = (Quantity::Mass, Quantity::Length);
+            let factor = (from.unit_ref(mass).factor() / to.unit_ref(mass).factor()).sqrt();
+            let factor = if index < 3 { factor } else { factor * from.unit_ref(length).factor() / to.unit_ref(length).factor() };
+            if let Some(y) = serde_json::Number::from_f64(n.as_f64().unwrap_or(f64::NAN) * factor) {
+                *v = Value::Number(y);
+            }
+            let (m, l) = (to.unit_ref(mass).symbol().to_string(), to.unit_ref(length).symbol().to_string());
+            units.insert("participation".to_string(), json!([format!("√{m}"), format!("√{m}·{l}")]));
+        }
         Value::Number(n) => {
             let Some(q) = dim.resolve(parent, index) else { return Ok(()) };
             let x = n.as_f64().unwrap_or(f64::NAN);
@@ -1143,6 +1177,21 @@ mod tests {
         let mut reply = estimate.clone();
         convert_reply("solve.fluid", &mut reply, si(), &display).unwrap();
         assert_eq!(reply, estimate);
+    }
+
+    /// A mode's participation factors in tonnes and millimetres: √mass for a translation (1/√1000
+    /// of the √kg value), √mass·length for a rotation (that times 1000 mm per m), named in the units.
+    #[test]
+    fn participation_factors_are_shown_in_root_mass_units() {
+        let mut reply = json!({"modes": [{"participation": [4.0, 0.0, -4.0, 2.0, 0.0, 0.0], "effective_mass": [16.0, 0.0, 16.0]}]});
+        convert_reply("solve.frequency", &mut reply, si(), &DisplaySystem::default()).unwrap();
+        let g = reply["modes"][0]["participation"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
+        let root = 1000.0_f64.sqrt();
+        for (got, want) in g.iter().zip([4.0 / root, 0.0, -4.0 / root, 2.0 * 1000.0 / root, 0.0, 0.0]) {
+            assert!((got - want).abs() <= 1e-12 * want.abs().max(1.0), "{g:?}");
+        }
+        assert_eq!(reply["units"]["participation"], json!(["√t", "√t·mm"]));
+        assert_eq!(reply["units"]["mass"], "t");
     }
 
     #[test]
