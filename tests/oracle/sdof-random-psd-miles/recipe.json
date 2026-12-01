@@ -1,0 +1,15 @@
+[
+ {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+ {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0.0, 0.0, 0.0]}},
+ {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1.0, 0.0, 0.0]}},
+ {"command": "model.set.create", "params": {"name": "base", "nodes": [1]}},
+ {"command": "model.set.create", "params": {"name": "mass", "nodes": [2]}},
+ {"command": "model.mass.create", "params": {"name": "m", "target": {"set": "mass"}, "mass": 2.5}},
+ {"command": "model.spring.create", "params": {"name": "kx", "type": "spring", "first": {"set": "base"}, "second": {"set": "mass"}, "direction": {"dof": 1}, "stiffness": 10000.0}},
+ {"command": "model.boundary_condition.create", "params": {"name": "fix", "type": "fixed", "target": {"set": "base"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "guide", "type": "displacement", "target": {"set": "mass"}, "values": [null, 0.0, 0.0, null, null, null]}},
+ {"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "frequency", "modes": 1}, "boundary_conditions": ["fix", "guide"], "loads": []}},
+ {"command": "solve.frequency", "params": {"step": "Modes"}, "id": "modes"},
+ {"command": "solve.psd", "params": {"step": "Modes", "direction": [1.0, 0.0, 0.0], "damping": 0.02, "psd": [[0.01, 4.0], [200.0, 4.0]], "nodes": [2]}, "id": "psd_si"},
+ {"command": "solve.psd", "params": {"step": "Modes", "direction": [1.0, 0.0, 0.0], "damping": 0.02, "psd": [[0.01, "0.04159283651802057 G²/Hz"], [200.0, "0.04159283651802057 G²/Hz"]], "nodes": [2]}, "id": "psd_g"}
+]

@@ -1,0 +1,59 @@
+{
+ "title": "SDOF oscillator under white-noise base-acceleration PSD (Miles' equation)",
+ "kind": "theory",
+ "source": "J. W. Miles, On structural fatigue under random loading, J. Aeronaut. Sci. 21(11):753–762, 1954; S. H. Crandall and W. D. Mark, Random Vibration in Mechanical Systems, Academic Press 1963: x_rms = sqrt(π f_n S_0 / (4 ζ (2π f_n)⁴))",
+ "quantities": [
+  {
+   "id": "cum_mass_x",
+   "quantity": "SDOF cumulative modal mass fraction along X (%)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/cumulative_mass_fraction/0"
+   },
+   "value": 100.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "single free translational DOF captures 100% of total mass"
+  },
+  {
+   "id": "x_rms_1sigma_si",
+   "quantity": "1σ RMS relative displacement under SI white-noise PSD (m)",
+   "measure": {
+    "from": "psd_si",
+    "pointer": "/max_displacement_1sigma/value"
+   },
+   "value": 0.009940884109588134,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "finite integration band [0.01, 200] Hz omits < 0.002% of the infinite white-noise tail"
+  },
+  {
+   "id": "x_rms_3sigma_si",
+   "quantity": "3σ RMS relative displacement under SI white-noise PSD (m)",
+   "measure": {
+    "from": "psd_si",
+    "pointer": "/max_displacement_3sigma/value"
+   },
+   "value": 0.0298226523287644,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "3σ equals 3 × 1σ of the Gaussian response"
+  },
+  {
+   "id": "x_rms_1sigma_g2hz",
+   "quantity": "1σ RMS relative displacement under equivalent g²/Hz PSD (m)",
+   "measure": {
+    "from": "psd_g",
+    "pointer": "/nodes/0/displacement_1sigma/0"
+   },
+   "value": 0.009940884109588134,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "4.0 / g₀² g²/Hz equals 4.0 (m/s²)²/Hz identically"
+  }
+ ]
+}
