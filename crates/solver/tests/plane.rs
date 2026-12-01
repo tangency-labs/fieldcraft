@@ -853,3 +853,363 @@ fn twist_is_refused_where_it_has_no_formulation() {
         assert!(e.contains("not supported yet") && e.contains("twist") && e.contains(what), "{e}");
     }
 }
+
+/// Make the grid's section generalized plane strain of thickness `t` about reference point `RP`
+/// at `rp`.
+fn generalize(g: &mut Grid, t: f64, rp: [f64; 2], formulation: Formulation) {
+    g.model.add_reference_point("RP", fieldcraft_model::ReferencePoint { xyz: [rp[0], rp[1], 0.0], label: 0 }).unwrap();
+    let section = Section {
+        set: "all".into(),
+        material: "Mat".into(),
+        kind: SectionKind::GeneralizedPlaneStrain { thickness: t },
+        formulation,
+        reference_point: Some("RP".into()),
+    };
+    g.model.replace_section("plane", section).unwrap();
+}
+
+/// Hold the in-plane rigid motions only: X and Y at the origin corner, Y at the corner (1, 0).
+fn pin(g: &mut Grid) {
+    g.symmetry("left", Symmetry::X, |p| near(p[0], 0.0) && near(p[1], 0.0));
+    g.symmetry("bottom", Symmetry::Y, |p| near(p[0], 0.0) && near(p[1], 0.0));
+    let corner = g.nodes_where(|p| near(p[0], 1.0) && near(p[1], 0.0));
+    g.model.add_set("roller", Set { nodes: corner, ..Set::default() }).unwrap();
+    g.bc("roller", BoundaryCondition::Symmetry { target: Target::Set("roller".into()), plane: Symmetry::Y });
+}
+
+fn reference(r: &StaticResult) -> [f64; 6] {
+    r.reference_points.iter().find(|p| p.name == "RP").unwrap().displacement
+}
+
+/// A free prism under a uniform temperature rise in generalized plane strain: its ends move
+/// apart, so it expands freely (u = αΔT x, εzz = αΔT, w = αΔT t) without stress, where plane
+/// strain holds εzz and carries σzz = −EαΔT.
+#[test]
+fn a_free_prism_in_generalized_plane_strain_expands_without_stress() {
+    let (e, nu, alpha, dt, t) = (2e5, 0.3, 1.2e-5, 80.0, 0.5);
+    for (kind, f, name) in variants() {
+        let mut g = grid([2, 2], kind, |p| [0.5 + 2.0 * p[0] + 0.2 * p[1], p[1]]);
+        g.define(STRAIN, e, nu, None, f, Procedure::Static {});
+        generalize(&mut g, t, [1.0, 0.4], f);
+        heat(&mut g, alpha, dt);
+        pin(&mut g);
+        let r = g.solve();
+        let x0 = g.model.node(g.nodes_where(|p| near(p[0], 0.0) && near(p[1], 0.0))[0]).unwrap().xyz;
+        for (l, u) in r.nodes.iter().zip(&r.displacement) {
+            let x = g.model.node(*l).unwrap().xyz;
+            let want = [alpha * dt * (x[0] - x0[0]), alpha * dt * x[1]];
+            assert!((u[0] - want[0]).abs() < 1e-12 && (u[1] - want[1]).abs() < 1e-12, "{name} node {l}: {u:?} {want:?}");
+        }
+        for s in &r.stress {
+            assert!(s.iter().all(|v| v.abs() < 1e-7 * e * alpha * dt), "{name}: {s:?}");
+        }
+        let q = reference(&r);
+        eprintln!("free prism {name}: w {:.6e} (αΔT t = {:.6e}), θ {:.1e} {:.1e}", q[2], alpha * dt * t, q[3], q[4]);
+        assert!((q[2] - alpha * dt * t).abs() < 1e-12 * alpha * dt * t && q[3].abs() < 1e-15 && q[4].abs() < 1e-15, "{name}: {q:?}");
+        assert!(r.elements.iter().flat_map(|el| &el.points).all(|p| (p.strain[2] - alpha * dt).abs() < 1e-12), "{name}");
+    }
+}
+
+/// An axial force N on a reference point at the centroid stretches the prism uniformly
+/// (Saint-Venant tension of a free bar): σzz = N/A, εzz = N/(EA), the in-plane strains
+/// −ν N/(EA), w = N t/(EA). On a reference point off the centroid by d the force is eccentric:
+/// σzz = N/A + N d_y (y − y_c)/I_x + N d_x (x − x_c)/I_y, exact for the elements that hold the
+/// anticlastic bending motion.
+#[test]
+fn an_axial_force_on_the_reference_point_is_tension_or_eccentric_tension() {
+    let (e, nu, t, n) = (2e5, 0.3, 2.0, 500.0);
+    let (b, h) = (2.0f64, 1.0f64);
+    let (area, ix, iy) = (b * h, b * h.powi(3) / 12.0, h * b.powi(3) / 12.0);
+    let c = [b / 2.0, h / 2.0];
+    let load = |kind, f, rp: [f64; 2]| {
+        let mut g = grid([2, 2], kind, |p| [b * p[0], h * p[1]]);
+        g.define(STRAIN, e, nu, None, f, Procedure::Static {});
+        generalize(&mut g, t, rp, f);
+        pin(&mut g);
+        g.load("N", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, 0.0, n], distribution: Distribution::Total });
+        let r = g.solve();
+        (g, r)
+    };
+    for (kind, f, name) in variants() {
+        let (g, r) = load(kind, f, c);
+        let ezz = n / (e * area);
+        for s in &r.stress {
+            assert!((s[2] - n / area).abs() < 1e-10 * n / area && s[0].abs() + s[1].abs() + s[3].abs() < 1e-10 * n / area, "{name}: {s:?}");
+        }
+        for (l, u) in r.nodes.iter().zip(&r.displacement) {
+            let x = g.model.node(*l).unwrap().xyz;
+            assert!((u[0] + nu * ezz * x[0]).abs() < 1e-12 && (u[1] + nu * ezz * x[1]).abs() < 1e-12, "{name} node {l}: {u:?}");
+        }
+        let q = reference(&r);
+        assert!((q[2] - ezz * t).abs() < 1e-10 * ezz * t && q[3].abs() < 1e-15 && q[4].abs() < 1e-15, "{name}: {q:?}");
+        let rp = r.reference_points.iter().find(|p| p.name == "RP").unwrap();
+        assert!(rp.reaction.iter().all(|v| *v == 0.0), "a free reference point has no reaction: {:?}", rp.reaction);
+    }
+    let rp = [-0.3, 2.5];
+    let d = [rp[0] - c[0], rp[1] - c[1]];
+    for (kind, f, name) in
+        [(ElementKind::Quad8, full(), "quad8"), (ElementKind::Tri6, full(), "tri6"), (ElementKind::Quad4, incompatible(), "quad4 incompatible")]
+    {
+        let (_, r) = load(kind, f, rp);
+        let peak = n / area + n * (d[1].abs() * h / 2.0 / ix + d[0].abs() * b / 2.0 / iy);
+        for p in r.elements.iter().flat_map(|el| &el.points) {
+            let want = n / area + n * d[1] * (p.xyz[1] - c[1]) / ix + n * d[0] * (p.xyz[0] - c[0]) / iy;
+            assert!((p.stress[2] - want).abs() < 1e-9 * peak, "{name}: {} {want}", p.stress[2]);
+            assert!(p.stress[0].abs() + p.stress[1].abs() + p.stress[3].abs() < 1e-9 * peak, "{name}: {:?}", p.stress);
+        }
+    }
+}
+
+/// Pure bending of a long rectangular prism b × h by moments on its reference point, about X
+/// and about Y: Euler–Bernoulli's σzz = M y / I with the anticlastic in-plane motion
+/// (u = −ν κ x y, v = ν κ (x² − y²) / 2 about the centroid) is exact for quadratic elements
+/// (Timoshenko & Goodier 1970, §102), and the planes rotate by θ = M t / (E I).
+#[test]
+fn a_prism_in_pure_bending_follows_beam_theory() {
+    let (e, nu, t, m) = (2e5, 0.3, 3.0, 40.0);
+    let (b, h) = (2.0f64, 1.0f64);
+    let (ix, iy) = (b * h.powi(3) / 12.0, h * b.powi(3) / 12.0);
+    let c = [b / 2.0, h / 2.0];
+    // Linear elements cannot hold the quadratic anticlastic motion: full quad4 shears
+    // parasitically in its plane, tri3 is first order. Their bounds are the errors measured at
+    // 16 × 8 (σzz 1.5·10⁻² and 1.7·10⁻², in-plane 5.1·10⁻² and 5.7·10⁻², θ 2.4·10⁻³ and
+    // 7.0·10⁻³) rounded up, to catch a regression rather than to claim an order.
+    for (kind, f, n, name, tolerance, in_plane) in [
+        (ElementKind::Quad8, full(), [2, 2], "quad8", 1e-9, 1e-9),
+        (ElementKind::Quad8, reduced(), [2, 2], "quad8 reduced", 1e-9, 1e-9),
+        (ElementKind::Tri6, full(), [2, 2], "tri6", 1e-9, 1e-9),
+        (ElementKind::Quad4, incompatible(), [8, 4], "quad4 incompatible", 1e-9, 1e-9),
+        (ElementKind::Quad4, full(), [16, 8], "quad4", 0.02, 0.06),
+        (ElementKind::Tri3, full(), [16, 8], "tri3", 0.02, 0.06),
+    ] {
+        // About X through the centroid, then about Y through a reference point off it.
+        for (moment, rp) in [([m, 0.0, 0.0], c), ([0.0, m, 0.0], [0.0, 0.0])] {
+            let mut g = grid(n, kind, |p| [b * p[0], h * p[1]]);
+            g.define(STRAIN, e, nu, None, f, Procedure::Static {});
+            generalize(&mut g, t, rp, f);
+            pin(&mut g);
+            g.load("M", Load::Moment { target: Target::ReferencePoint("RP".into()), vector: moment, distribution: Distribution::Total });
+            let r = g.solve();
+            let exact = |x: [f64; 3]| if moment[0] != 0.0 { m * (x[1] - c[1]) / ix } else { -m * (x[0] - c[0]) / iy };
+            let peak = m * h / 2.0 / ix;
+            let (mut ezz, mut eplane): (f64, f64) = (0.0, 0.0);
+            for el in &r.elements {
+                for p in &el.points {
+                    ezz = ezz.max((p.stress[2] - exact(p.xyz)).abs() / peak);
+                    eplane = eplane.max((p.stress[0].abs() + p.stress[1].abs() + p.stress[3].abs()) / peak);
+                }
+            }
+            let q = reference(&r);
+            let theta = if moment[0] != 0.0 { q[3] / (m * t / (e * ix)) } else { q[4] / (m * t / (e * iy)) } - 1.0;
+            eprintln!("bending {name} {moment:?}: σzz error {ezz:.2e}, in-plane stress {eplane:.2e}, rotation error {theta:.2e}");
+            assert!(ezz < tolerance && theta.abs() < tolerance && eplane < in_plane, "{name} {moment:?}: {ezz:e} {eplane:e} {theta:e}");
+        }
+    }
+}
+
+/// Lamé's thick cylinder a ≤ r ≤ b under internal pressure p with free ends (N = 0) and with
+/// closed ends (the end caps' force N = p π a² on the section), in generalized plane strain:
+/// σr, σθ = A ∓ B/r², σz = 0 or A, u_r = ((1 − ν) A r + (1 + ν) B / r) / E free and
+/// ((1 − 2ν) A r + (1 + ν) B / r) / E closed, εz = −2νA/E or (1 − 2ν) A/E (Timoshenko & Goodier
+/// 1970, §33). A quarter section: its reference point on the axis, its rotations held by
+/// symmetry, and a quarter of the end force.
+#[test]
+fn lame_thick_cylinder_with_free_and_closed_ends() {
+    let (a, b, p, young, nu, t) = (1.0f64, 2.0f64, 10.0, 1000.0, 0.3, 1.0);
+    let big_a = p * a * a / (b * b - a * a);
+    let big_b = p * a * a * b * b / (b * b - a * a);
+    for closed in [false, true] {
+        let sz = if closed { big_a } else { 0.0 };
+        let ur = |r: f64| ((1.0 - nu) * big_a * r + (1.0 + nu) * big_b / r - nu * sz * r) / young;
+        let ez = (sz - 2.0 * nu * big_a) / young;
+        // εz balances the end force over the mesh's section, which quad4's straight edges make
+        // smaller than the annulus by O(h²) (the quadratic elements' curved edges by far less).
+        for (kind, formulation, n, name, axial) in [
+            (ElementKind::Quad8, full(), [6, 8], "quad8", 1e-4),
+            (ElementKind::Quad4, incompatible(), [12, 16], "quad4 incompatible", 1e-2),
+            (ElementKind::Tri6, full(), [6, 8], "tri6", 1e-4),
+        ] {
+            let mut g = grid(n, kind, |q| {
+                let (r, th) = (a + (b - a) * q[0], PI / 2.0 * q[1]);
+                [r * th.cos(), r * th.sin()]
+            });
+            g.define(STRAIN, young, nu, None, formulation, Procedure::Static {});
+            generalize(&mut g, t, [0.0, 0.0], formulation);
+            g.symmetry("y0", Symmetry::Y, |q| near(q[1], 0.0));
+            g.symmetry("x0", Symmetry::X, |q| near(q[1], 1.0));
+            g.bc(
+                "planes",
+                BoundaryCondition::Displacement {
+                    target: Target::ReferencePoint("RP".into()),
+                    values: [None, None, None, Some(0.0), Some(0.0), None],
+                },
+            );
+            g.edge_set("bore", |q| near(q[0], 0.0));
+            g.load("p", Load::Pressure { set: "bore".into(), magnitude: p });
+            if closed {
+                g.load(
+                    "caps",
+                    Load::Force {
+                        target: Target::ReferencePoint("RP".into()),
+                        vector: [0.0, 0.0, p * PI * a * a / 4.0],
+                        distribution: Distribution::Total,
+                    },
+                );
+            }
+            let r = g.solve();
+            let mut eu: f64 = 0.0;
+            for (label, u) in r.nodes.iter().zip(&r.displacement) {
+                let x = g.model.node(*label).unwrap().xyz;
+                let rad = x[0].hypot(x[1]);
+                eu = eu.max(((u[0] * x[0] + u[1] * x[1]) / rad - ur(rad)).abs() / ur(a));
+            }
+            let mut ez_err: f64 = 0.0;
+            let mut sz_err: f64 = 0.0;
+            for el in &r.elements {
+                for q in &el.points {
+                    ez_err = ez_err.max((q.strain[2] - ez).abs() / ez.abs());
+                    // σz = E εz + ν (σr + σθ) carries the in-plane stresses' point errors.
+                    sz_err = sz_err.max((q.stress[2] - sz).abs() / p);
+                }
+            }
+            let w = reference(&r)[2];
+            eprintln!(
+                "lamé generalized {} {name}: u_r error {:.3}%, εz error {ez_err:.1e}, σz error {sz_err:.2e}, w {w:.6e} vs {:.6e}",
+                if closed { "closed" } else { "free" },
+                100.0 * eu,
+                ez * t
+            );
+            assert!(eu < 0.01 && ez_err < axial && sz_err < 0.03 && (w - ez * t).abs() < axial * (ez * t).abs(), "{name} closed {closed}");
+        }
+    }
+}
+
+/// Displacement patch test: a linear in-plane field on the boundary of a distorted patch and a
+/// prescribed axial motion w of the bounding planes give the exact constant strain and stress
+/// inside (the constant states; the linear εzz of bending is the beam test's).
+#[test]
+fn generalized_plane_strain_patch_test() {
+    let (young, nu, t) = (1000.0, 0.25, 0.8);
+    let map = |p: [f64; 2]| {
+        let b = (PI * p[0]).sin() * (PI * p[1]).sin();
+        [1.0 + p[0] + 0.15 * b, p[1] - 0.1 * b]
+    };
+    let rp = [1.3, 0.4];
+    let w = 4e-4;
+    let field = |x: [f64; 3]| [1e-3 * x[0] + 2e-4 * x[1], 5e-4 * x[0] - 2e-3 * x[1]];
+    let lambda = young * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
+    let mu = young / (2.0 * (1.0 + nu));
+    for (kind, formulation, name) in variants() {
+        let mut g = grid([2, 2], kind, map);
+        g.define(STRAIN, young, nu, None, formulation, Procedure::Static {});
+        generalize(&mut g, t, rp, formulation);
+        let boundary = g.nodes_where(|p| near(p[0], 0.0) || near(p[0], 1.0) || near(p[1], 0.0) || near(p[1], 1.0));
+        for (i, label) in boundary.into_iter().enumerate() {
+            let u = field(g.model.node(label).unwrap().xyz);
+            let set = format!("b{i}");
+            g.model.add_set(&set, Set { nodes: vec![label], ..Set::default() }).unwrap();
+            g.bc(
+                &set,
+                BoundaryCondition::Displacement { target: Target::Set(set.clone()), values: [Some(u[0]), Some(u[1]), None, None, None, None] },
+            );
+        }
+        g.bc(
+            "planes",
+            BoundaryCondition::Displacement {
+                target: Target::ReferencePoint("RP".into()),
+                values: [None, None, Some(w), Some(0.0), Some(0.0), None],
+            },
+        );
+        let r = g.solve();
+        let mut es: f64 = 0.0;
+        for el in &r.elements {
+            for p in &el.points {
+                let e = [1e-3, -2e-3, w / t, 7e-4];
+                let tr = e[0] + e[1] + e[2];
+                let want = [lambda * tr + 2.0 * mu * e[0], lambda * tr + 2.0 * mu * e[1], lambda * tr + 2.0 * mu * e[2], mu * e[3]];
+                for (got, want) in p.stress.iter().zip(&want) {
+                    es = es.max((got - want).abs() / young);
+                }
+            }
+        }
+        eprintln!("generalized patch {name}: stress error {es:.1e}");
+        assert!(es < 1e-14, "{name}: {es:e}");
+    }
+}
+
+/// Holding the reference point is plane strain: the same displacements and stresses as a plane
+/// strain model, statically and in the frequencies; freed, the frequencies can only drop (one
+/// constraint less, the same mass).
+#[test]
+fn a_held_reference_point_is_plane_strain() {
+    let (young, nu, rho, t) = (1000.0, 0.3, 2.0, 1.0);
+    for (kind, f, name) in variants() {
+        let make = |generalized: Option<bool>, procedure: Procedure| {
+            let mut g = grid([3, 2], kind, |p| [2.0 * p[0] + 0.3 * p[1], p[1]]);
+            g.define(SectionKind::PlaneStrain { thickness: t }, young, nu, Some(rho), f, procedure);
+            if let Some(held) = generalized {
+                generalize(&mut g, t, [0.7, 0.2], f);
+                if held {
+                    g.bc("planes", BoundaryCondition::Fixed { target: Target::ReferencePoint("RP".into()) });
+                }
+            }
+            g.fixed("root", |p| near(p[0], 0.0));
+            g
+        };
+        let mut plane = make(None, Procedure::Static {});
+        let mut held = make(Some(true), Procedure::Static {});
+        for g in [&mut plane, &mut held] {
+            g.edge_set("tip", |p| near(p[0], 1.0));
+            g.load("pull", Load::Traction { set: "tip".into(), vector: [3.0, -1.0, 0.0] });
+        }
+        let (rp, rh) = (plane.solve(), held.solve());
+        let scale = rp.displacement.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+        for (a, b) in rp.displacement.iter().flatten().zip(rh.displacement.iter().flatten()) {
+            assert!((a - b).abs() < 1e-12 * scale, "{name}: {a} {b}");
+        }
+        for (a, b) in rp.stress.iter().flatten().zip(rh.stress.iter().flatten()) {
+            assert!((a - b).abs() < 1e-10 * 3.0, "{name}: {a} {b}");
+        }
+        let freq = |g: Grid| {
+            let f = solve_frequency(&g.model, None, &FrequencyOptions::default(), &Limits::default()).unwrap();
+            f.modes.iter().map(|m| m.frequency).collect::<Vec<_>>()
+        };
+        let modes = Procedure::Frequency { modes: 4, min_hz: None, max_hz: None };
+        let (fp, fh, ff) = (freq(make(None, modes.clone())), freq(make(Some(true), modes.clone())), freq(make(Some(false), modes)));
+        eprintln!("frequencies {name}: plane strain {fp:?}, held {fh:?}, free {ff:?}");
+        for ((p, h), free) in fp.iter().zip(&fh).zip(&ff) {
+            assert!((p - h).abs() < 1e-9 * p, "{name}: {p} {h}");
+            assert!(*free <= p * (1.0 + 1e-12), "{name}: {free} > {p}");
+        }
+    }
+}
+
+/// What generalized plane strain refuses: nonlinear and buckling steps, and a load on its
+/// reference point in a direction it does not have.
+#[test]
+fn generalized_plane_strain_is_refused_where_it_has_no_formulation() {
+    for (procedure, what) in [
+        (Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default()), "nonlinear"),
+        (Procedure::Buckle { modes: 1, shift: None }, "buckling"),
+    ] {
+        let mut g = grid([1, 2], ElementKind::Quad4, |p| [p[0], p[1]]);
+        g.define(STRAIN, 1000.0, 0.25, None, full(), procedure.clone());
+        generalize(&mut g, 1.0, [0.5, 0.5], full());
+        g.fixed("bottom", |p| near(p[1], 0.0));
+        g.load("N", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, 0.0, -1.0], distribution: Distribution::Total });
+        let e = match procedure {
+            Procedure::Buckle { .. } => solve_buckle(&g.model, None, &Limits::default()).map(|_| ()),
+            _ => solve_nonlinear(&g.model, None, &Limits::default()).map(|_| ()),
+        }
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("not supported yet") && e.contains("generalized plane strain") && e.contains(what), "{e}");
+    }
+    let mut g = grid([1, 1], ElementKind::Quad4, |p| [p[0], p[1]]);
+    g.define(STRAIN, 1000.0, 0.25, None, full(), Procedure::Static {});
+    generalize(&mut g, 1.0, [0.5, 0.5], full());
+    pin(&mut g);
+    g.load("side", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total });
+    let e = solve_static(&g.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("load `side`") && e.contains("axial force along Z"), "{e}");
+}

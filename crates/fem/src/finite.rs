@@ -765,10 +765,19 @@ impl Solid<'_> {
 }
 
 impl Plane<'_> {
+    /// Generalized plane strain has no nonlinear or initial-stress form yet.
+    fn refuse_generalized(&self) -> Result<()> {
+        if self.theory.generalized_dofs() > 0 {
+            return Err(Error::NotSupported("generalized plane strain elements in nonlinear and buckling steps".into()));
+        }
+        Ok(())
+    }
+
     /// The initial-stress stiffness of a 2D element (u, v per node) for the stresses of
     /// [`Plane::stresses_with`] at its stiffness points: the in-plane term and, axisymmetric,
     /// the hoop stress's σ_θθ N_a N_b / r² on the radial motion.
     pub fn geometric_stiffness(&self, stress: &[[f64; 6]]) -> Result<Matrix> {
+        self.refuse_generalized()?;
         let rule = self.rule().points();
         if stress.len() != rule.len() {
             return Err(Error::Invalid(format!("{} stresses for {} integration points", stress.len(), rule.len())));
@@ -856,6 +865,7 @@ impl Plane<'_> {
         updated: &mut [f64],
         tangent: bool,
     ) -> Result<(Finite, Vec<PlanePoint>)> {
+        self.refuse_generalized()?;
         self.check_nonlinear(m, u, kin)?;
         if let Some(t) = thermal {
             t.check(self.ty.nodes)?;

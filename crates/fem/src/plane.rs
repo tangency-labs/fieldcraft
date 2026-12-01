@@ -1,4 +1,4 @@
-//! 2D continuum elements: plane stress, plane strain and axisymmetric.
+//! 2D continuum elements: plane stress, plane strain (generalized too) and axisymmetric.
 //!
 //! The elements lie in the XY plane and have two displacement components per node, u (along X)
 //! and v (along Y). The strain is the 4-vector (εxx, εyy, εzz, γxy), where the third component is
@@ -7,6 +7,21 @@
 //!   reported;
 //! - **plane stress** (a thin plate loaded in its plane): σzz = 0, the elasticity is condensed to
 //!   D̃ᵢⱼ = Dᵢⱼ − Dᵢ₃D₃ⱼ/D₃₃ and εzz = −(D₃₁εxx + D₃₂εyy + D₃₄γxy)/D₃₃ is reported;
+//! - **generalized plane strain** (a slice of a long body whose ends are free to extend and
+//!   bend): the slice lies between two planes t apart that stay plane but move apart and rotate
+//!   relative to each other, so εzz = (w + θx (y − y_r) − θy (x − x_r)) / t is uniform over the
+//!   section but for a linear part; w, θx and θy are three unknowns of a reference node at
+//!   (x_r, y_r) shared by the elements of the slice. It is the one out-of-plane strain
+//!   independent of z that is compatible with in-plane strains independent of z (Saint-Venant's
+//!   compatibility equations ∂²εzz/∂x² = ∂²εzz/∂y² = ∂²εzz/∂x∂y = 0, S. P. Timoshenko,
+//!   J. N. Goodier, *Theory of Elasticity*, 3rd ed., McGraw-Hill 1970, §85; S. Li, S.-H. Lim,
+//!   *Variational principles for generalized plane strain problems and their applications*,
+//!   Composites Part A 36(3):353–365, 2005). With a unit row r = (1, y − y_r, −(x − x_r)) / t
+//!   the strain is the plane-strain one plus r·q in its zz entry, so the element's matrices gain
+//!   the coupling ∫ Bᵀ D₍·,zz₎ r dV and the block ∫ D_zz rᵀ r dV over q = (w, θx, θy); by
+//!   virtual work the conjugate forces are N = ∫ σzz dA, M_x = ∫ σzz (y − y_r) dA and
+//!   M_y = −∫ σzz (x − x_r) dA, the axial force and the right-handed moments about X and Y. The
+//!   elasticity is plane strain's (the full 4 × 4 block); holding q = 0 is plane strain exactly.
 //! - **axisymmetric** (a body of revolution about the Y axis): x is the radius r, y the axial
 //!   coordinate, and εzz is the hoop strain εθθ = u/r; volumes are 2πr dA, so forces, reactions
 //!   and masses are totals over the full circumference.
@@ -68,19 +83,34 @@ pub enum Theory {
     PlaneStrain {
         thickness: f64,
     },
+    /// Between bounding planes `thickness` apart whose relative motion (w, θx, θy) a reference
+    /// node at `reference` (x, y) carries.
+    GeneralizedPlaneStrain {
+        thickness: f64,
+        reference: [f64; 2],
+    },
     /// About the Y axis; x is the radius.
     Axisymmetric,
 }
+
+/// The reference node's unknowns of a generalized plane strain element: the bounding planes'
+/// relative axial motion w and rotations θx, θy (degrees of freedom 3, 4 and 5).
+pub const GENERALIZED_DOFS: usize = 3;
+
+/// The reference node's kinds, in the order of [`GENERALIZED_DOFS`].
+pub const GENERALIZED_KINDS: [crate::DofKind; GENERALIZED_DOFS] = [crate::DofKind::Uz, crate::DofKind::Rx, crate::DofKind::Ry];
 
 /// The 4 × 4 elasticity of a 2D element, in the order (xx, yy, zz, xy).
 pub type Elasticity2 = [[f64; 4]; 4];
 
 impl Theory {
-    /// The theory of a 2D section (`None` for solid, shell, beam and rod sections).
-    pub fn from_section(kind: &SectionKind) -> Option<Theory> {
+    /// The theory of a 2D section (`None` for solid, shell, beam and rod sections); `reference`
+    /// is the in-plane position of a generalized plane strain section's reference point.
+    pub fn from_section(kind: &SectionKind, reference: [f64; 2]) -> Option<Theory> {
         match *kind {
             SectionKind::PlaneStress { thickness } => Some(Theory::PlaneStress { thickness }),
             SectionKind::PlaneStrain { thickness } => Some(Theory::PlaneStrain { thickness }),
+            SectionKind::GeneralizedPlaneStrain { thickness } => Some(Theory::GeneralizedPlaneStrain { thickness, reference }),
             SectionKind::Axisymmetric { .. } => Some(Theory::Axisymmetric),
             _ => None,
         }
@@ -89,9 +119,24 @@ impl Theory {
     /// How the element extends out of its plane (thickness, or revolved).
     pub fn extent(&self) -> Extent {
         match *self {
-            Theory::PlaneStress { thickness } | Theory::PlaneStrain { thickness } => Extent::Thickness(thickness),
+            Theory::PlaneStress { thickness } | Theory::PlaneStrain { thickness } | Theory::GeneralizedPlaneStrain { thickness, .. } => {
+                Extent::Thickness(thickness)
+            }
             Theory::Axisymmetric => Extent::Revolved,
         }
+    }
+
+    /// The reference node's unknowns per element: (w, θx, θy) in generalized plane strain, none
+    /// otherwise.
+    pub fn generalized_dofs(&self) -> usize {
+        if matches!(self, Theory::GeneralizedPlaneStrain { .. }) { GENERALIZED_DOFS } else { 0 }
+    }
+
+    /// εzz per unit (w, θx, θy) at point `x`: (1, y − y_r, −(x − x_r)) / t; `None` unless
+    /// generalized plane strain.
+    pub(crate) fn generalized_row(&self, x: [f64; 3]) -> Option<[f64; GENERALIZED_DOFS]> {
+        let Theory::GeneralizedPlaneStrain { thickness, reference } = *self else { return None };
+        Some([1.0 / thickness, (x[1] - reference[1]) / thickness, -(x[0] - reference[0]) / thickness])
     }
 
     /// The 4 × 4 elasticity of this theory from the 3D one.
@@ -283,10 +328,15 @@ impl<'a> Plane<'a> {
         if theory == Theory::Axisymmetric && xyz.iter().any(|p| p[0] < 0.0) {
             return Err(Error::Invalid("an axisymmetric element must lie in x ≥ 0 (x is the radius)".into()));
         }
-        if let Theory::PlaneStress { thickness } | Theory::PlaneStrain { thickness } = theory
+        if let Theory::PlaneStress { thickness } | Theory::PlaneStrain { thickness } | Theory::GeneralizedPlaneStrain { thickness, .. } = theory
             && !(thickness > 0.0 && thickness.is_finite())
         {
             return Err(Error::Invalid(format!("the thickness must be a positive number, got {thickness}")));
+        }
+        if let Theory::GeneralizedPlaneStrain { reference, .. } = theory
+            && reference.iter().any(|c| !c.is_finite())
+        {
+            return Err(Error::Invalid("the generalized plane strain reference point must be finite".into()));
         }
         let ok = match formulation {
             Formulation::Full => true,
@@ -300,11 +350,16 @@ impl<'a> Plane<'a> {
         if matches!(formulation, Formulation::Hybrid { .. }) && matches!(theory, Theory::PlaneStress { .. }) {
             return Err(Error::NotSupported("hybrid plane stress elements (σ_zz = 0 leaves no volume constraint; use full integration)".into()));
         }
+        if matches!(formulation, Formulation::Hybrid { .. }) && theory.generalized_dofs() > 0 {
+            return Err(Error::NotSupported("hybrid generalized plane strain elements".into()));
+        }
         Ok(Plane { ty, xyz, formulation, theory })
     }
 
-    /// The element's unknowns: u and v at every node ([`DofSet::PLANE`]), and the incompatible
-    /// modes it condenses out.
+    /// The element's nodal unknowns, u and v at every node ([`DofSet::PLANE`]), and the
+    /// incompatible modes it condenses out. A generalized plane strain element's reference node
+    /// unknowns are not among them: its matrices carry [`Theory::generalized_dofs`] more after
+    /// the nodes'.
     pub fn dofs(&self) -> ElementDofs {
         let incompatible_modes = if self.formulation == Formulation::IncompatibleModes { INCOMPATIBLE_DOFS } else { 0 };
         let pressure = if let Formulation::Hybrid { pressures } = self.formulation { pressures } else { 0 };
@@ -415,14 +470,23 @@ impl<'a> Plane<'a> {
         self.rule().points().into_iter().map(|p| self.at(&p).map(|a| (p, a))).collect()
     }
 
-    /// The stiffness over nodes and, with incompatible modes, the internal modes after them:
-    /// (2n + 4) × (2n + 4).
+    /// The element's outer unknowns, those it keeps: 2n, and the reference node's.
+    fn outer(&self) -> usize {
+        2 * self.ty.nodes + self.theory.generalized_dofs()
+    }
+
+    /// The stiffness over the outer unknowns ([`Self::outer`]: nodes, then the reference node's)
+    /// and, with incompatible modes, the internal modes after them.
     fn full_stiffness(&self, d: &Elasticity2) -> Result<(Matrix, Vec<(Point, At)>, Option<Vec<[Column; 2]>>)> {
         let n = self.ty.nodes;
         let points = self.points()?;
         let modes = if self.formulation == Formulation::IncompatibleModes { Some(self.incompatible_columns(&points)?) } else { None };
-        let width = 2 * n + modes.as_ref().map_or(0, |_| INCOMPATIBLE_DOFS);
-        let mut k = Matrix::zeros(width);
+        let inplane = 2 * n + modes.as_ref().map_or(0, |_| INCOMPATIBLE_DOFS);
+        let g = self.theory.generalized_dofs();
+        let mut k = Matrix::zeros(inplane);
+        // ∫ Bᵀ D₍·,zz₎ r dV over the in-plane unknowns, and ∫ D_zz rᵀ r dV.
+        let mut coupling = vec![[0.0; GENERALIZED_DOFS]; if g > 0 { inplane } else { 0 }];
+        let mut block = [[0.0; GENERALIZED_DOFS]; GENERALIZED_DOFS];
         let mut columns: Vec<Column> = Vec::with_capacity(n + 2);
         for (i, (_, a)) in points.iter().enumerate() {
             columns.clear();
@@ -431,11 +495,50 @@ impl<'a> Plane<'a> {
                 columns.extend_from_slice(m);
             }
             accumulate(&mut k.data, &columns, d, a.dv);
+            let Some(r) = self.theory.generalized_row(a.x) else { continue };
+            // Column g of B is [[g0, 0], [0, g1], [g2, 0], [g1, g0]].
+            for (col, pair) in columns.iter().zip(coupling.as_chunks_mut::<2>().0) {
+                let du = col[0] * d[0][2] + col[2] * d[2][2] + col[1] * d[3][2];
+                let dv = col[1] * d[1][2] + col[0] * d[3][2];
+                for (q, rq) in r.iter().enumerate() {
+                    pair[0][q] += a.dv * du * rq;
+                    pair[1][q] += a.dv * dv * rq;
+                }
+            }
+            for (p, rp) in r.iter().enumerate() {
+                for (q, rq) in r.iter().enumerate().skip(p) {
+                    block[p][q] += a.dv * d[2][2] * rp * rq;
+                }
+            }
         }
-        Ok((k, points, modes))
+        if g == 0 {
+            return Ok((k, points, modes));
+        }
+        // The reference unknowns go between the nodes' and the modes'.
+        let place = |i: usize| if i < 2 * n { i } else { i + g };
+        let mut full = Matrix::zeros(inplane + g);
+        for i in 0..inplane {
+            for j in 0..inplane {
+                full.add(place(i), place(j), k.get(i, j));
+            }
+            for (q, v) in coupling.get(i).into_iter().flatten().enumerate() {
+                full.add(place(i), 2 * n + q, *v);
+                full.add(2 * n + q, place(i), *v);
+            }
+        }
+        for p in 0..g {
+            for q in p..g {
+                full.add(2 * n + p, 2 * n + q, block[p][q]);
+                if q != p {
+                    full.add(2 * n + q, 2 * n + p, block[p][q]);
+                }
+            }
+        }
+        Ok((full, points, modes))
     }
 
-    /// The stiffness matrix, 2n × 2n, degrees of freedom ordered node by node (u, v).
+    /// The stiffness matrix, 2n × 2n, degrees of freedom ordered node by node (u, v), then the
+    /// reference node's (w, θx, θy) in generalized plane strain.
     pub fn stiffness(&self, d: &Elasticity) -> Result<Matrix> {
         if let Some(dev) = self.deviatoric(d)? {
             // K_dev + κ g gᵀ / V.
@@ -450,7 +553,7 @@ impl<'a> Plane<'a> {
             return Ok(full);
         }
         // K = K_uu − K_ua K_aa⁻¹ K_au.
-        let n = 2 * self.ty.nodes;
+        let n = self.outer();
         let kaa = sub_block(&full, n, n, INCOMPATIBLE_DOFS);
         let chol = Cholesky::new(&kaa)?;
         let mut k = sub_block(&full, 0, 0, n);
@@ -540,19 +643,26 @@ impl<'a> Plane<'a> {
         [thermal.alpha[0] * dt, thermal.alpha[1] * dt, thermal.alpha[2] * dt, 0.0]
     }
 
-    /// ∫ Bᵀ D ε_th dV on the nodes' (u, v) and on the incompatible modes.
+    /// ∫ Bᵀ D ε_th dV on the outer unknowns (the nodes' (u, v), then the reference node's) and
+    /// on the incompatible modes.
     fn thermal_forces(
+        &self,
         d2: &Elasticity2,
         thermal: &ThermalStrain,
         points: &[(Point, At)],
         modes: Option<&Vec<[Column; 2]>>,
-        nodes: usize,
     ) -> (Vec<f64>, Vec<f64>) {
-        let mut fu = vec![0.0; 2 * nodes];
+        let nodes = self.ty.nodes;
+        let mut fu = vec![0.0; self.outer()];
         let mut fa = vec![0.0; INCOMPATIBLE_DOFS];
         for (i, (_, a)) in points.iter().enumerate() {
             let eps = Self::thermal_strain(thermal, a.shape.values());
             let s: [f64; 4] = std::array::from_fn(|r| (0..4).map(|c| d2[r][c] * eps[c]).sum());
+            if let Some(r) = self.theory.generalized_row(a.x) {
+                for (f, rq) in fu.iter_mut().skip(2 * nodes).zip(r) {
+                    *f += a.dv * s[2] * rq;
+                }
+            }
             // Bᵀ σ for one strain column g: u takes εxx, εzz and γxy; v takes εyy and γxy.
             let add = |out: &mut [f64], k: usize, g: &Column| {
                 if let Some(x) = out.get_mut(2 * k) {
@@ -576,34 +686,37 @@ impl<'a> Plane<'a> {
 
     /// The equivalent nodal forces (u, v) of a thermal strain, ∫ Bᵀ D ε_th dV with the
     /// theory's elasticity (plane stress leaves εzz free, plane strain holds it, axisymmetric
-    /// strains the hoop direction too); incompatible modes are condensed as in the stiffness.
-    pub fn thermal_load(&self, d: &Elasticity, thermal: &ThermalStrain) -> Result<Vec<[f64; 2]>> {
+    /// strains the hoop direction too), and those on the reference node's (w, θx, θy) in
+    /// generalized plane strain (the thermal axial force and moments; empty otherwise);
+    /// incompatible modes are condensed as in the stiffness.
+    pub fn thermal_load(&self, d: &Elasticity, thermal: &ThermalStrain) -> Result<(Vec<[f64; 2]>, Vec<f64>)> {
         thermal.check(self.ty.nodes)?;
-        let n = 2 * self.ty.nodes;
-        if let Some(dev) = self.deviatoric(d)? {
+        let (n, outer) = (2 * self.ty.nodes, self.outer());
+        let fu = if let Some(dev) = self.deviatoric(d)? {
             // ∫ Bᵀ D_dev ε_th dV + κ g (∫ tr ε_th dV) / V.
             let points = self.points()?;
             let mixed = self.mixed(d, &points, Some(thermal))?;
-            let (mut fu, _) = Self::thermal_forces(&dev, thermal, &points, None, self.ty.nodes);
+            let (mut fu, _) = self.thermal_forces(&dev, thermal, &points, None);
             for (f, g) in fu.iter_mut().zip(&mixed.g) {
                 *f += mixed.bulk * g * mixed.thermal_volume / mixed.volume;
             }
-            return Ok(fu.as_chunks::<2>().0.to_vec());
-        }
-        let d2 = self.theory.elasticity(d)?;
-        let mut fu = if self.formulation == Formulation::IncompatibleModes {
-            let (full, points, modes) = self.full_stiffness(&d2)?;
-            let (mut fu, mut fa) = Self::thermal_forces(&d2, thermal, &points, modes.as_ref(), self.ty.nodes);
-            Cholesky::new(&sub_block(&full, n, n, INCOMPATIBLE_DOFS))?.solve(&mut fa);
-            for (i, x) in fu.iter_mut().enumerate() {
-                *x -= (0..INCOMPATIBLE_DOFS).map(|a| full.get(i, n + a) * fa.get(a).copied().unwrap_or(0.0)).sum::<f64>();
-            }
             fu
         } else {
-            Self::thermal_forces(&d2, thermal, &self.points()?, None, self.ty.nodes).0
+            let d2 = self.theory.elasticity(d)?;
+            if self.formulation == Formulation::IncompatibleModes {
+                let (full, points, modes) = self.full_stiffness(&d2)?;
+                let (mut fu, mut fa) = self.thermal_forces(&d2, thermal, &points, modes.as_ref());
+                Cholesky::new(&sub_block(&full, outer, outer, INCOMPATIBLE_DOFS))?.solve(&mut fa);
+                for (i, x) in fu.iter_mut().enumerate() {
+                    *x -= (0..INCOMPATIBLE_DOFS).map(|a| full.get(i, outer + a) * fa.get(a).copied().unwrap_or(0.0)).sum::<f64>();
+                }
+                fu
+            } else {
+                self.thermal_forces(&d2, thermal, &self.points()?, None).0
+            }
         };
-        fu.resize(n, 0.0);
-        Ok(fu.as_chunks::<2>().0.to_vec())
+        let reference = fu.get(n..).unwrap_or_default().to_vec();
+        Ok((fu.get(..n).unwrap_or_default().as_chunks::<2>().0.to_vec(), reference))
     }
 
     /// Strain and stress at every integration point for the nodal displacements `u` (u, v).
@@ -612,10 +725,31 @@ impl<'a> Plane<'a> {
     }
 
     /// Strain and stress at every integration point for the nodal displacements `u` (u, v) and,
-    /// if given, a thermal strain: the stress is D (ε − ε_th), the strain reported the total.
+    /// if given, a thermal strain: the stress is D (ε − ε_th), the strain reported the total. A
+    /// generalized plane strain element needs its reference node's motion too: use
+    /// [`Self::stresses_with_reference`].
     pub fn stresses_with(&self, d: &Elasticity, u: &[[f64; 2]], thermal: Option<&ThermalStrain>) -> Result<Vec<PointStress>> {
+        self.stresses_with_reference(d, u, &[], thermal)
+    }
+
+    /// [`Self::stresses_with`] with the reference node's (w, θx, θy) of a generalized plane
+    /// strain element in `reference` (empty for the other theories).
+    pub fn stresses_with_reference(
+        &self,
+        d: &Elasticity,
+        u: &[[f64; 2]],
+        reference: &[f64],
+        thermal: Option<&ThermalStrain>,
+    ) -> Result<Vec<PointStress>> {
         if u.len() != self.ty.nodes {
             return Err(Error::Invalid(format!("{} displacements for a {}-node element", u.len(), self.ty.nodes)));
+        }
+        if reference.len() != self.theory.generalized_dofs() {
+            return Err(Error::Invalid(format!(
+                "{} reference node unknowns for a 2D element with {}",
+                reference.len(),
+                self.theory.generalized_dofs()
+            )));
         }
         if let Some(t) = thermal {
             t.check(self.ty.nodes)?;
@@ -637,12 +771,12 @@ impl<'a> Plane<'a> {
         };
         // Incompatible modes: K_aa α = f_a − K_au u (f_a the thermal load on the modes).
         let alpha = if modes.is_some() {
-            let n = 2 * self.ty.nodes;
-            let flat: Vec<f64> = u.iter().flatten().copied().collect();
+            let n = self.outer();
+            let flat: Vec<f64> = u.iter().flatten().chain(reference).copied().collect();
             let mut rhs: Vec<f64> =
                 (0..INCOMPATIBLE_DOFS).map(|a| -flat.iter().enumerate().map(|(i, x)| full.get(n + a, i) * x).sum::<f64>()).collect();
             if let Some(t) = thermal {
-                let (_, fa) = Self::thermal_forces(&d2, t, &points, modes.as_ref(), self.ty.nodes);
+                let (_, fa) = self.thermal_forces(&d2, t, &points, modes.as_ref());
                 for (r, f) in rhs.iter_mut().zip(fa) {
                     *r += f;
                 }
@@ -668,6 +802,9 @@ impl<'a> Plane<'a> {
                 for (k, g) in cols.iter().enumerate() {
                     add(g, [alpha.get(2 * k).copied().unwrap_or(0.0), alpha.get(2 * k + 1).copied().unwrap_or(0.0)]);
                 }
+            }
+            if let Some(r) = self.theory.generalized_row(a.x) {
+                e[2] += r.iter().zip(reference).map(|(r, q)| r * q).sum::<f64>();
             }
             let eth = thermal.map(|t| Self::thermal_strain(t, a.shape.values()));
             if let Theory::PlaneStress { .. } = self.theory {
@@ -944,5 +1081,121 @@ mod tests {
         assert_eq!(formulation(ElementKind::Quad4, &hybrid).unwrap(), Formulation::Hybrid { pressures: 1 });
         assert!(formulation(ElementKind::Tri3, &hybrid).is_err());
         assert!(formulation(ElementKind::Quad4, &fieldcraft_model::Formulation { incompatible_modes: true, ..hybrid }).is_err());
+    }
+
+    const THICKNESS: f64 = 0.8;
+    const REFERENCE: [f64; 2] = [1.7, 0.6];
+    const GENERALIZED: Theory = Theory::GeneralizedPlaneStrain { thickness: THICKNESS, reference: REFERENCE };
+
+    /// K times a flat vector.
+    fn times(k: &Matrix, x: &[f64]) -> Vec<f64> {
+        (0..k.n).map(|i| (0..k.n).map(|j| k.get(i, j) * x.get(j).copied().unwrap_or(0.0)).sum()).collect()
+    }
+
+    /// Held at its reference node (w = θx = θy = 0) a generalized plane strain element is the
+    /// plane strain element of its thickness, and its stiffness is symmetric with the in-plane
+    /// rigid motions free.
+    #[test]
+    fn generalized_plane_strain_held_at_its_reference_is_plane_strain() {
+        let d = isotropic(1000.0, 0.3).unwrap();
+        for (kind, f) in variants() {
+            let xyz = element(kind);
+            let g = Plane::new(kind, &xyz, f, GENERALIZED).unwrap().stiffness(&d).unwrap();
+            let p = Plane::new(kind, &xyz, f, Theory::PlaneStrain { thickness: THICKNESS }).unwrap().stiffness(&d).unwrap();
+            let n = 2 * xyz.len();
+            assert_eq!(g.n, n + GENERALIZED_DOFS);
+            let scale = p.data.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            for i in 0..g.n {
+                for j in 0..g.n {
+                    assert_eq!(g.get(i, j), g.get(j, i), "{kind:?} {f:?}");
+                    if i < n && j < n {
+                        assert!((g.get(i, j) - p.get(i, j)).abs() < 1e-12 * scale, "{kind:?} {f:?} ({i}, {j})");
+                    }
+                }
+            }
+            let mut motions: Vec<Vec<f64>> = vec![xyz.iter().flat_map(|_| [1.0, 0.0]).collect(), xyz.iter().flat_map(|_| [0.0, 1.0]).collect()];
+            motions.push(xyz.iter().flat_map(|p| [-p[1], p[0]]).collect());
+            for mut u in motions {
+                u.extend([0.0; GENERALIZED_DOFS]);
+                assert!(times(&g, &u).iter().all(|v| v.abs() < 1e-12 * scale), "{kind:?} {f:?}");
+            }
+        }
+    }
+
+    /// A linear in-plane motion with εzz = ε₀ + κx (y − y_r) − κy (x − x_r) from the reference node
+    /// gives the exact strain and stress at every point of distorted elements of every kind. The
+    /// state is not in equilibrium once κ ≠ 0 (σxx varies), so incompatible modes, which minimise
+    /// the energy, relax it: there only the uniform εzz, an equilibrium state, is exact.
+    #[test]
+    fn generalized_plane_strain_reproduces_a_linear_out_of_plane_strain() {
+        let d = isotropic(1000.0, 0.3).unwrap();
+        let (thickness, reference) = (THICKNESS, REFERENCE);
+        let (e0, kx, ky) = (0.002, 0.0007, -0.0004);
+        let q = [e0 * thickness, kx * thickness, ky * thickness];
+        for (kind, f) in variants() {
+            let xyz = element(kind);
+            let e = Plane::new(kind, &xyz, f, GENERALIZED).unwrap();
+            let u: Vec<[f64; 2]> = xyz.iter().map(|p| [0.01 * p[0] + 0.002 * p[1], -0.003 * p[0] + 0.004 * p[1]]).collect();
+            let points = e.stresses_with_reference(&d, &u, &q, None).unwrap();
+            for p in &points {
+                let ezz = e0 + kx * (p.xyz[1] - reference[1]) - ky * (p.xyz[0] - reference[0]);
+                let exact = crate::material::stress(&d, &[0.01, 0.004, ezz, -0.001, 0.0, 0.0]);
+                assert!((p.strain[2] - ezz).abs() < 1e-15, "{kind:?} {f:?}");
+                if f == Formulation::IncompatibleModes {
+                    continue;
+                }
+                for c in 0..4 {
+                    assert!((p.stress[c] - exact[c]).abs() < 1e-9 * exact[2].abs(), "{kind:?} {f:?} {c}: {:?} {exact:?}", p.stress);
+                }
+            }
+            // A uniform εzz is exact with incompatible modes too.
+            for p in e.stresses_with_reference(&d, &u, &[q[0], 0.0, 0.0], None).unwrap() {
+                let exact = crate::material::stress(&d, &[0.01, 0.004, e0, -0.001, 0.0, 0.0]);
+                for c in 0..4 {
+                    assert!((p.stress[c] - exact[c]).abs() < 1e-9 * exact[2].abs(), "{kind:?} {f:?} {c}");
+                }
+            }
+            assert!(e.stresses_with(&d, &u, None).is_err(), "the reference node's motion is required");
+        }
+    }
+
+    /// A free thermal expansion (u = αΔT x, v = αΔT y, w = αΔT t) strains without stress, so its
+    /// forces K u equal the thermal load on every unknown, the reference node's included; plane
+    /// strain would hold εzz and stress the element.
+    #[test]
+    fn generalized_plane_strain_expands_freely_under_a_uniform_temperature() {
+        let d = isotropic(1000.0, 0.3).unwrap();
+        let thickness = THICKNESS;
+        let (alpha, dt) = (1.2e-5, 50.0);
+        for (kind, f) in variants() {
+            let xyz = element(kind);
+            let e = Plane::new(kind, &xyz, f, GENERALIZED).unwrap();
+            let thermal = ThermalStrain { alpha: [alpha; 3], delta: vec![dt; xyz.len()] };
+            let u: Vec<[f64; 2]> = xyz.iter().map(|p| [alpha * dt * p[0], alpha * dt * p[1]]).collect();
+            let q = [alpha * dt * thickness, 0.0, 0.0];
+            for p in e.stresses_with_reference(&d, &u, &q, Some(&thermal)).unwrap() {
+                assert!(p.stress.iter().all(|s| s.abs() < 1e-9), "{kind:?} {f:?}: {:?}", p.stress);
+            }
+            let (nodes, reference) = e.thermal_load(&d, &thermal).unwrap();
+            let load: Vec<f64> = nodes.iter().flatten().chain(&reference).copied().collect();
+            let flat: Vec<f64> = u.iter().flatten().chain(&q).copied().collect();
+            let ku = times(&e.stiffness(&d).unwrap(), &flat);
+            let scale = load.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            for (a, b) in ku.iter().zip(&load) {
+                assert!((a - b).abs() < 1e-10 * scale, "{kind:?} {f:?}: {ku:?} {load:?}");
+            }
+        }
+    }
+
+    /// What generalized plane strain refuses: hybrid elements, a reference point off the
+    /// numbers, nonlinear and initial-stress use.
+    #[test]
+    fn what_generalized_plane_strain_refuses() {
+        let xyz = element(ElementKind::Quad8);
+        assert!(matches!(Plane::new(ElementKind::Quad8, &xyz, Formulation::Hybrid { pressures: 1 }, GENERALIZED), Err(Error::NotSupported(_))));
+        let bad = Theory::GeneralizedPlaneStrain { thickness: 1.0, reference: [f64::NAN, 0.0] };
+        assert!(Plane::new(ElementKind::Quad8, &xyz, Formulation::Full, bad).is_err());
+        let e = Plane::new(ElementKind::Quad8, &xyz, Formulation::Full, GENERALIZED).unwrap();
+        assert!(matches!(e.geometric_stiffness(&[[0.0; 6]; 9]), Err(Error::NotSupported(_))));
     }
 }

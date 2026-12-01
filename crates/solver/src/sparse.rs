@@ -288,6 +288,22 @@ pub fn add_diagonal<T: Scalar>(k: &mut Csr<T>, layout: &DofLayout, nodes: &[usiz
     Ok(())
 }
 
+/// Add an element matrix over the global unknowns `dofs` (row-major, `dofs.len()` wide), every
+/// pair of which must be in the pattern: an element whose slots carry different kinds (a
+/// generalized plane strain element and its reference point).
+pub fn add_dofs<T: Scalar>(k: &mut Csr<T>, dofs: &[usize], data: &[T]) -> Result<()> {
+    let width = dofs.len();
+    if data.len() != width * width {
+        return Err(Error::Internal("element matrix size".into()));
+    }
+    for (r, &i) in dofs.iter().enumerate() {
+        for (c, &j) in dofs.iter().enumerate() {
+            add_entry(k, i, j, data.get(r * width + c).copied().unwrap_or(T::ZERO))?;
+        }
+    }
+    Ok(())
+}
+
 /// Add `v` to entry (`i`, `j`), which must be in the pattern.
 pub fn add_entry<T: Scalar>(k: &mut Csr<T>, i: usize, j: usize, v: T) -> Result<()> {
     let (start, end) = (k.ptr.get(i).copied().unwrap_or(0), k.ptr.get(i + 1).copied().unwrap_or(0));
