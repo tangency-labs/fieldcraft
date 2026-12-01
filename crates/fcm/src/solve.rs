@@ -1376,7 +1376,9 @@ fn divide_nodes(
 }
 
 /// [`solve`] with the fictitious stiffness `fictitious` in place of the options', for options
-/// that are checked and the material's Lamé constants `lame`.
+/// that are checked and the material's Lamé constants `lame`. In three steps: the body on its
+/// grid ([`prepare`]), the system of its cells ([`system`]), and what is read from the solution
+/// ([`Body::finish`]).
 #[allow(clippy::too_many_arguments)]
 fn solve_at(
     surface: &BoundarySurface,
@@ -1390,6 +1392,80 @@ fn solve_at(
     marker: Option<Marker>,
     round: &Round,
 ) -> Result<Solution> {
+    let mut body = prepare(surface, material, lame, supports, loads, options, limits, fictitious, marker, round)?;
+    let solved = system(&mut body, round.before, limits)?;
+    body.finish(solved)
+}
+
+/// One body on its grid, with all that its system is added up from and its solution read with:
+/// its cells, sorted and divided, the integrals of the cut ones, and its unknowns.
+struct Body {
+    options: Options,
+    lame: Lame,
+    fictitious: f64,
+    grid: Grid,
+    shapes: Shapes,
+    /// The outward unit normal and the face of each surface triangle, and what the faces carry.
+    normals: Vec<[f64; 3]>,
+    tags: Vec<u32>,
+    faces: BTreeMap<u32, Face>,
+    /// The body force, per volume.
+    force: [f64; 3],
+    solid: Solid,
+    tree: Tree,
+    /// The pieces of surface each cell of the tree owns, and the integrals of its cut leaves.
+    pieces: Vec<Vec<Piece>>,
+    cuts: Vec<Option<Arc<CutLeaf>>>,
+    space: Space,
+    /// The matrices of the cells of each level that the surface does not cut.
+    wholes: Vec<Whole>,
+    /// The rule of the reactions, and that of a supported or loaded piece of surface.
+    surface_rule: Vec<(f64, f64)>,
+    piece_rule: Vec<(f64, f64)>,
+    /// What is known of the solve before its system is added up.
+    stats: Stats,
+}
+
+/// The solution of a [`system`], with what its cells left behind as they were added up.
+struct Solved {
+    /// Three displacement coefficients per mode.
+    u: Vec<f64>,
+    /// Of each element: its Nitsche parameter, and the fraction of its cell that its material
+    /// holds.
+    nitsche: Vec<f64>,
+    fractions: Vec<f64>,
+    stats: Stats,
+}
+
+fn too_many(unknowns: usize, limits: &Limits, refine: usize) -> Error {
+    Error::Limit(format!("{unknowns} unknowns; the limit is {} ({})", limits.max_dofs, smaller(refine)))
+}
+
+fn too_large(entries: usize, refine: usize) -> Error {
+    Error::Limit(format!("the stiffness would have {entries} entries or more; the limit is {MAX_MATRIX_ENTRIES} ({})", smaller(refine)))
+}
+
+/// The load of a body force on the unknowns of a cell, from the integrals of its shape
+/// functions.
+fn body_load(force: &[f64; 3], shape_integrals: &[f64]) -> Vec<f64> {
+    (0..3 * shape_integrals.len()).map(|row| force[row % 3] * shape_integrals.get(row / 3).copied().unwrap_or(0.0)).collect()
+}
+
+/// The first step of [`solve_at`]: the surface on the grid, the cells sorted and divided, the
+/// cut ones integrated, and the unknowns numbered as the cells find them.
+#[allow(clippy::too_many_arguments)]
+fn prepare(
+    surface: &BoundarySurface,
+    material: &Material,
+    lame: &Lame,
+    supports: &[Support],
+    loads: &[Load],
+    options: &Options,
+    limits: &Limits,
+    fictitious: f64,
+    marker: Option<Marker>,
+    round: &Round,
+) -> Result<Body> {
     let asked = &round.asked;
     let at_gaps = &round.at_gaps;
     at_gaps.set(false);
@@ -1398,8 +1474,6 @@ fn solve_at(
     let trunk = options.basis == Basis::Trunk;
     let shapes = Shapes::new(p, local_modes(p, trunk)).ok_or_else(|| Error::Internal("the cell's modes lack a vertex mode".into()))?;
     let m = shapes.len();
-    let n = 3 * m;
-    let block_size = (BLOCK_BYTES / (4 * 8 * n * n)).clamp(1, MOST_BLOCK);
 
     // The surface on the grid.
     let vertices = surface.points();
@@ -1447,7 +1521,7 @@ fn solve_at(
         normals.push(if length > 0.0 { [normal[0] / length, normal[1] / length, normal[2] / length] } else { [0.0; 3] });
         *areas.entry(*tag).or_insert(0.0) += 0.5 * length;
     }
-    let (faces, body) = conditions(supports, loads, &areas, material.density)?;
+    let (faces, force) = conditions(supports, loads, &areas, material.density)?;
     let on_surface = Surface { normals: &normals, tags: &tags, faces: &faces };
     let feature = grid::feature_flags(surface);
     let on_grid = Triangles { corners: &triangles, normals: &normals, across: surface.neighbors(), feature: &feature };
@@ -1481,16 +1555,12 @@ fn solve_at(
     // cells adds functions and takes none away (the spaces are nested), so the bounds hold for
     // the refined cells as well; what the division adds is counted below, once it is made.
     let active = kinds.iter().filter(|kind| **kind != Kind::Outside).count();
-    let too_many = |unknowns: usize| Error::Limit(format!("{unknowns} unknowns; the limit is {} ({})", limits.max_dofs, smaller(options.refine)));
-    let too_large = |entries: usize| {
-        Error::Limit(format!("the stiffness would have {entries} entries or more; the limit is {MAX_MATRIX_ENTRIES} ({})", smaller(options.refine)))
-    };
     let at_least = active.saturating_mul(m) / 8;
     if at_least.saturating_mul(3) > limits.max_dofs {
-        return Err(too_many(at_least.saturating_mul(3)));
+        return Err(too_many(at_least.saturating_mul(3), limits, options.refine));
     }
     if active.saturating_mul(m * m) / 8 > MAX_MATRIX_ENTRIES / 9 {
-        return Err(too_large((active.saturating_mul(m * m) / 8).saturating_mul(9)));
+        return Err(too_large((active.saturating_mul(m * m) / 8).saturating_mul(9), options.refine));
     }
 
     // The cells that hold material, divided where they are too coarse, each with the surface
@@ -1727,18 +1797,10 @@ fn solve_at(
     let kept = (tree.nodes.iter().zip(&cuts)).filter_map(|(cell, leaf)| Some(((cell.level, cell.ijk), Arc::clone(leaf.as_ref()?)))).collect();
     round.cuts.replace(((finest, options.separate), kept));
     let cut_of = |node: usize| cuts.get(node).and_then(|slot| slot.as_deref());
-    // The pieces of surface an island of a cell owns: all of the cell's where it has one island.
-    let pieces_of = |node: usize, island: usize| -> Cow<[Piece]> {
-        let all = pieces.get(node).map(Vec::as_slice).unwrap_or_default();
-        match cut_of(node).map(|leaf| leaf.of_piece.as_slice()).filter(|of_piece| !of_piece.is_empty()) {
-            Some(of_piece) => Cow::Owned(all.iter().zip(of_piece).filter(|(_, of)| usize::from(**of) == island).map(|(piece, _)| *piece).collect()),
-            None => Cow::Borrowed(all),
-        }
-    };
 
-    // The unknowns, numbered in a fill-reducing order: every island of a cell an element, and
-    // the functions told apart that material does not join.
-    let mut space = Space::with_islands(
+    // The unknowns: every island of a cell an element, and the functions told apart that
+    // material does not join.
+    let space = Space::with_islands(
         &tree,
         &shapes.modes,
         p,
@@ -1746,53 +1808,13 @@ fn solve_at(
         options.separate.then_some(&links[..]),
     );
     let separated = space.told_apart;
-    let elements = space.elements.len();
-    if elements == 0 {
+    if space.elements.is_empty() {
         return Err(Error::Invalid("no cell holds material: the surface must be closed and oriented outward".into()));
     }
     let unknowns = 3 * space.count;
     if unknowns > limits.max_dofs {
-        return Err(too_many(unknowns));
+        return Err(too_many(unknowns, limits, options.refine));
     }
-    // Nested dissection by elements: the functions of a cell all couple, so a separator is
-    // the functions two groups of cells share, not a layer of functions through the cells.
-    let order = {
-        let lists: Vec<&[usize]> = (0..elements).map(|element| space.functions(element)).collect();
-        let centres: Vec<[f64; 3]> = space
-            .elements
-            .iter()
-            .map(|node| tree.nodes.get(*node as usize).map_or([0.0; 3], |cell| grid.fine_centre(usize::from(cell.level), cell.position())))
-            .collect();
-        element_dissection(space.count, &lists, &centres)
-    };
-    space.renumber(&order)?;
-    let layout = DofLayout::uniform(0..space.count as u32, DofSet::TRANSLATIONS);
-    if layout.dofs() != unknowns {
-        return Err(Error::Internal("the layout does not hold three unknowns per mode".into()));
-    }
-    let (mut stiffness, stiffness_entries) = {
-        // Nine entries for each pair of functions that share a cell.
-        let lists: Vec<&[usize]> = (0..elements).map(|element| space.functions(element)).collect();
-        let graph = NodeGraph::bounded(space.count, &lists, MAX_MATRIX_ENTRIES / 9).map_err(|pairs| too_large(pairs.saturating_mul(9)))?;
-        let entries = graph.entries(&layout);
-        // A round of [`Options::adapt`] is refused here, after its cut cells are integrated and
-        // before the cell matrices are formed and the system is factored, when its factor
-        // cannot fit: the larger system of the same part is taken to have no fewer
-        // entries of the factor for each of the stiffness than the solve before it had (the
-        // fill of a nested dissection grows with the system).
-        if let Some((stiffness, factor)) = round.before.filter(|(stiffness, _)| *stiffness > 0 && entries >= *stiffness) {
-            let least = entries as f64 * factor as f64 / stiffness as f64;
-            if least > limits.max_factor_entries as f64 {
-                return Err(Error::Limit(format!(
-                    "the factorization would need {least:.0} entries or more; the limit is {} ({})",
-                    limits.max_factor_entries,
-                    smaller(options.refine)
-                )));
-            }
-        }
-        (graph.zero_matrix(&layout), entries)
-    };
-    let mut load = vec![0.0; unknowns];
 
     // A cell the surface does not cut: every one of a level has the same matrices.
     let mut whole = Vec::with_capacity(m);
@@ -1803,9 +1825,6 @@ fn solve_at(
             }
         }
     }
-    let body_load =
-        |shape_integrals: &[f64]| -> Vec<f64> { (0..n).map(|row| body[row % 3] * shape_integrals.get(row / 3).copied().unwrap_or(0.0)).collect() };
-    let outside_material = fictitious_material(&lame, fictitious);
     let wholes: Vec<Whole> = {
         let mut scratch = Scratch::default();
         let reference = cell::integrate(&shapes, &whole);
@@ -1814,20 +1833,103 @@ fn solve_at(
                 let size = grid.step(level);
                 Whole {
                     stiffness: cell::stiffness(&shapes, size, &reference.inside, &lame, &mut scratch),
-                    load: body_load(&cell::body(&shapes, size, &reference.inside, &mut scratch)),
+                    load: body_load(&force, &cell::body(&shapes, size, &reference.inside, &mut scratch)),
                 }
             })
             .collect()
     };
 
-    let missing = || Error::Internal("an element is missing".into());
-    let cell_of = |element: usize| -> Result<(usize, &Node, &Whole)> {
-        let node = space.elements.get(element).copied().ok_or_else(missing)? as usize;
-        let cell = tree.nodes.get(node).ok_or_else(missing)?;
-        Ok((node, cell, wholes.get(usize::from(cell.level)).ok_or_else(missing)?))
+    let stats = Stats {
+        cells: grid.cells,
+        inside_cells: 0,
+        cut_cells: 0,
+        unknowns,
+        exact_cells: 0,
+        depth_limited_cells: 0,
+        quadrature_points: 0,
+        stiffness_entries: 0,
+        factor_entries: 0,
+        volume: 0.0,
+        surface_volume: surface.volume(),
+        smallest_fraction: 1.0,
+        largest_nitsche: 0.0,
+        unsettled_parameters: 0,
+        bounded_parameters: 0,
+        fictitious,
+        levels: [0; MAX_REFINE + 1],
+        split_cells: cuts.iter().flatten().filter(|leaf| leaf.islands() > 1).count(),
+        separated: 3 * separated,
+        holding,
+        gap_cells: added,
+        dropped_gap_levels: 0,
+        unmeasured_cells: unmeasured,
+        unplaced_pieces,
+        turning_cells,
+        joined: false,
+        rounds: 0,
+        settled: 0.0,
+        left_out: false,
     };
-    let integrate = |element: usize| -> Result<Integrated> {
-        let (node, cell, whole) = cell_of(element)?;
+    Ok(Body {
+        options: *options,
+        lame,
+        fictitious,
+        grid,
+        shapes,
+        normals,
+        tags,
+        faces,
+        force,
+        solid,
+        tree,
+        pieces,
+        cuts,
+        space,
+        wholes,
+        surface_rule,
+        piece_rule,
+        stats,
+    })
+}
+
+fn missing() -> Error {
+    Error::Internal("an element is missing".into())
+}
+
+impl Body {
+    /// The surface as the cells see it.
+    fn surface(&self) -> Surface<'_> {
+        Surface { normals: &self.normals, tags: &self.tags, faces: &self.faces }
+    }
+
+    fn cut_of(&self, node: usize) -> Option<&CutLeaf> {
+        self.cuts.get(node).and_then(|slot| slot.as_deref())
+    }
+
+    /// The node of an element, its cell, and the matrices of the cells of its level that the
+    /// surface does not cut.
+    fn cell_of(&self, element: usize) -> Result<(usize, &Node, &Whole)> {
+        let node = self.space.elements.get(element).copied().ok_or_else(missing)? as usize;
+        let cell = self.tree.nodes.get(node).ok_or_else(missing)?;
+        Ok((node, cell, self.wholes.get(usize::from(cell.level)).ok_or_else(missing)?))
+    }
+
+    /// The pieces of surface an element owns: those of its island of its cell, which are all
+    /// of the cell's where it has one island.
+    fn pieces_of(&self, element: usize) -> Cow<'_, [Piece]> {
+        let (node, island) = (self.space.elements.get(element).map_or(usize::MAX, |node| *node as usize), self.space.island(element));
+        let all = self.pieces.get(node).map(Vec::as_slice).unwrap_or_default();
+        match self.cut_of(node).map(|leaf| leaf.of_piece.as_slice()).filter(|of_piece| !of_piece.is_empty()) {
+            Some(of_piece) => Cow::Owned(all.iter().zip(of_piece).filter(|(_, of)| usize::from(**of) == island).map(|(piece, _)| *piece).collect()),
+            None => Cow::Borrowed(all),
+        }
+    }
+
+    /// The stiffness and the load of an element, on its functions.
+    fn integrate(&self, element: usize) -> Result<Integrated> {
+        let (shapes, lame, grid, space) = (&self.shapes, &self.lame, &self.grid, &self.space);
+        let m = shapes.len();
+        let (node, cell, whole) = self.cell_of(element)?;
         let map = space.map(element);
         match cell.kind {
             Kind::Inside => {
@@ -1845,11 +1947,11 @@ fn solve_at(
         let size = grid.step(level);
         let corner = grid.fine_lo(level, cell.position());
         let island = space.island(element);
-        let leaf = cut_of(node).ok_or_else(missing)?;
+        let leaf = self.cut_of(node).ok_or_else(missing)?;
         let inside = leaf.inside.get(island).ok_or_else(missing)?;
-        let pieces = pieces_of(node, island);
+        let pieces = self.pieces_of(element);
         let mut scratch = Scratch::default();
-        let mut stiffness = cell::stiffness(&shapes, size, inside, &lame, &mut scratch);
+        let mut stiffness = cell::stiffness(shapes, size, inside, lame, &mut scratch);
         // To an island the rest of the cell is outside it: the other islands too.
         let rest;
         let outside = if leaf.inside.len() > 1 {
@@ -1861,13 +1963,13 @@ fn solve_at(
             &leaf.outside
         };
         if !outside.is_zero() {
-            let outside = cell::stiffness(&shapes, size, outside, &outside_material, &mut scratch);
+            let outside = cell::stiffness(shapes, size, outside, &fictitious_material(lame, self.fictitious), &mut scratch);
             for (total, fictitious) in stiffness.iter_mut().zip(&outside) {
                 *total += fictitious;
             }
         }
-        let mut load = body_load(&cell::body(&shapes, size, inside, &mut scratch));
-        let boundary = cell::boundary(&shapes, corner, size, &pieces, &on_surface, &lame, &piece_rule, &mut scratch);
+        let mut load = body_load(&self.force, &cell::body(shapes, size, inside, &mut scratch));
+        let boundary = cell::boundary(shapes, corner, size, &pieces, &self.surface(), lame, &self.piece_rule, &mut scratch);
         for (total, surface_load) in load.iter_mut().zip(&boundary.load) {
             *total += surface_load;
         }
@@ -1875,7 +1977,7 @@ fn solve_at(
         if !boundary.traction.is_empty() {
             // On the cell's own modes: the functions that reach it span no more
             // ([`crate::refine`]).
-            (nitsche, estimate) = cell::nitsche_parameter(&shapes, &stiffness, &boundary.traction).ok_or_else(|| {
+            (nitsche, estimate) = cell::nitsche_parameter(shapes, &stiffness, &boundary.traction).ok_or_else(|| {
                 Error::Singular(format!(
                     "cell ({}, {}, {}) of level {level} holds so little material that its stiffness is singular to working precision (move the grid with the offset, or raise the fictitious stiffness)",
                     cell.ijk[0], cell.ijk[1], cell.ijk[2]
@@ -1903,49 +2005,79 @@ fn solve_at(
             depth_limited: island == 0 && leaf.depth_limited,
         };
         Ok(Integrated { stiffness: Some(stiffness), load: Some(load), cut: Some(cut) })
+    }
+
+    /// The cells for each thread to hold at a time: four matrices of a cell each within
+    /// [`BLOCK_BYTES`].
+    fn block_size(&self) -> usize {
+        let n = 3 * self.shapes.len();
+        (BLOCK_BYTES / (4 * 8 * n * n)).clamp(1, MOST_BLOCK)
+    }
+}
+
+/// The second step of [`solve_at`]: the unknowns of `body` numbered in a fill-reducing order,
+/// its cells added up into one matrix, and the matrix factored and solved. `before` holds the
+/// entries of the stiffness and of its factor in the solve before, when there was one
+/// ([`Round::before`]).
+fn system(body: &mut Body, before: Option<(usize, usize)>, limits: &Limits) -> Result<Solved> {
+    let elements = body.space.elements.len();
+    let unknowns = 3 * body.space.count;
+    let refine = body.options.refine;
+    // Nested dissection by elements: the functions of a cell all couple, so a separator is
+    // the functions two groups of cells share, not a layer of functions through the cells.
+    let order = {
+        let (space, tree, grid) = (&body.space, &body.tree, &body.grid);
+        let lists: Vec<&[usize]> = (0..elements).map(|element| space.functions(element)).collect();
+        let centres: Vec<[f64; 3]> = space
+            .elements
+            .iter()
+            .map(|node| tree.nodes.get(*node as usize).map_or([0.0; 3], |cell| grid.fine_centre(usize::from(cell.level), cell.position())))
+            .collect();
+        element_dissection(space.count, &lists, &centres)
     };
+    body.space.renumber(&order)?;
+    let body = &*body;
+    let (space, grid) = (&body.space, &body.grid);
+    let layout = DofLayout::uniform(0..space.count as u32, DofSet::TRANSLATIONS);
+    if layout.dofs() != unknowns {
+        return Err(Error::Internal("the layout does not hold three unknowns per mode".into()));
+    }
+    let (mut stiffness, stiffness_entries) = {
+        // Nine entries for each pair of functions that share a cell.
+        let lists: Vec<&[usize]> = (0..elements).map(|element| space.functions(element)).collect();
+        let graph = NodeGraph::bounded(space.count, &lists, MAX_MATRIX_ENTRIES / 9).map_err(|pairs| too_large(pairs.saturating_mul(9), refine))?;
+        let entries = graph.entries(&layout);
+        // A round of [`Options::adapt`] is refused here, after its cut cells are integrated and
+        // before the cell matrices are formed and the system is factored, when its factor
+        // cannot fit: the larger system of the same part is taken to have no fewer
+        // entries of the factor for each of the stiffness than the solve before it had (the
+        // fill of a nested dissection grows with the system).
+        if let Some((stiffness, factor)) = before.filter(|(stiffness, _)| *stiffness > 0 && entries >= *stiffness) {
+            let least = entries as f64 * factor as f64 / stiffness as f64;
+            if least > limits.max_factor_entries as f64 {
+                return Err(Error::Limit(format!(
+                    "the factorization would need {least:.0} entries or more; the limit is {} ({})",
+                    limits.max_factor_entries,
+                    smaller(refine)
+                )));
+            }
+        }
+        (graph.zero_matrix(&layout), entries)
+    };
+    let mut load = vec![0.0; unknowns];
 
     // Assembly, elements in order.
-    let mut stats = Stats {
-        cells: grid.cells,
-        inside_cells: 0,
-        cut_cells: 0,
-        unknowns,
-        exact_cells: 0,
-        depth_limited_cells: 0,
-        quadrature_points: 0,
-        stiffness_entries,
-        factor_entries: 0,
-        volume: 0.0,
-        surface_volume: surface.volume(),
-        smallest_fraction: 1.0,
-        largest_nitsche: 0.0,
-        unsettled_parameters: 0,
-        bounded_parameters: 0,
-        fictitious,
-        levels: [0; MAX_REFINE + 1],
-        split_cells: cuts.iter().flatten().filter(|leaf| leaf.islands() > 1).count(),
-        separated: 3 * separated,
-        holding,
-        gap_cells: added,
-        dropped_gap_levels: 0,
-        unmeasured_cells: unmeasured,
-        unplaced_pieces,
-        turning_cells,
-        joined: false,
-        rounds: 0,
-        settled: 0.0,
-        left_out: false,
-    };
+    let mut stats = body.stats;
+    stats.stiffness_entries = stiffness_entries;
     let mut nitsche = vec![0.0; elements];
     let mut fractions = vec![1.0; elements];
-    for block in fieldcraft_parallel::blocks(elements, block_size) {
+    for block in fieldcraft_parallel::blocks(elements, body.block_size()) {
         let first = block.start;
-        let cells = fieldcraft_parallel::map(block.len(), |i| integrate(first + i));
+        let cells = fieldcraft_parallel::map(block.len(), |i| body.integrate(first + i));
         for (i, integrated) in cells.into_iter().enumerate() {
             let integrated = integrated?;
             let element = first + i;
-            let (_, cell, whole) = cell_of(element)?;
+            let (_, cell, whole) = body.cell_of(element)?;
             let island = space.island(element);
             let nodes = space.functions(element);
             let (cell_stiffness, cell_load) =
@@ -1996,7 +2128,7 @@ fn solve_at(
     // copied there.
     let columns = UpperColumns::from_symmetric(&stiffness);
     drop(stiffness);
-    let factor = Factor::new(&columns, limits.max_factor_entries).map_err(|e| factor_error(e, options.refine))?;
+    let factor = Factor::new(&columns, limits.max_factor_entries).map_err(|e| factor_error(e, refine))?;
     drop(columns);
     stats.factor_entries = factor.entries();
     let mut u = load;
@@ -2005,72 +2137,86 @@ fn solve_at(
     if u.iter().any(|x| !x.is_finite()) {
         return Err(Error::Singular("the solution is not finite: the stiffness is singular to working precision".into()));
     }
+    Ok(Solved { u, nitsche, fractions, stats })
+}
 
-    // The strain energy of the part: ½ uᵀ K u element by element, in the modes of its cell, with
-    // the stiffness of the part alone.
-    let mut strain_energy = 0.0;
-    let top = top_modes(&shapes.modes, p, trunk);
-    let mut surplus = Vec::with_capacity(elements);
-    for block in fieldcraft_parallel::blocks(elements, block_size) {
-        let first = block.start;
-        let energies = fieldcraft_parallel::map(block.len(), |i| {
-            let element = first + i;
-            let Ok((node, cell, whole)) = cell_of(element) else { return (0.0, 0.0) };
-            let local = space.local(element, &u);
-            let own;
-            let k = match cut_of(node).and_then(|leaf| leaf.inside.get(space.island(element))) {
-                Some(moments) => {
-                    own = cell::stiffness(&shapes, grid.step(usize::from(cell.level)), moments, &lame, &mut Scratch::default());
-                    &own
-                }
-                None => &whole.stiffness,
-            };
-            element_energies(k, &local, &top)
-        });
-        for (energy, most) in energies {
-            strain_energy += energy;
-            surplus.push(most);
+impl Body {
+    /// The third step of [`solve_at`]: what is read from the solution of the body's
+    /// [`system`], and the solution itself.
+    fn finish(self, solved: Solved) -> Result<Solution> {
+        let Solved { u, nitsche, fractions, stats } = solved;
+        let (shapes, lame, grid, space) = (&self.shapes, &self.lame, &self.grid, &self.space);
+        let elements = space.elements.len();
+        let block_size = self.block_size();
+        // The strain energy of the part: ½ uᵀ K u element by element, in the modes of its cell,
+        // with the stiffness of the part alone.
+        let mut strain_energy = 0.0;
+        let top = top_modes(&shapes.modes, self.options.degree, self.options.basis == Basis::Trunk);
+        let mut surplus = Vec::with_capacity(elements);
+        for block in fieldcraft_parallel::blocks(elements, block_size) {
+            let first = block.start;
+            let energies = fieldcraft_parallel::map(block.len(), |i| {
+                let element = first + i;
+                let Ok((node, cell, whole)) = self.cell_of(element) else { return (0.0, 0.0) };
+                let local = space.local(element, &u);
+                let own;
+                let k = match self.cut_of(node).and_then(|leaf| leaf.inside.get(space.island(element))) {
+                    Some(moments) => {
+                        own = cell::stiffness(shapes, grid.step(usize::from(cell.level)), moments, lame, &mut Scratch::default());
+                        &own
+                    }
+                    None => &whole.stiffness,
+                };
+                element_energies(k, &local, &top)
+            });
+            for (energy, most) in energies {
+                strain_energy += energy;
+                surplus.push(most);
+            }
         }
-    }
 
-    // The reactions of the supported faces.
-    let pieces_of = |element: usize| pieces_of(space.elements.get(element).map_or(usize::MAX, |node| *node as usize), space.island(element));
-    let supported: Vec<usize> = (0..elements).filter(|element| on_surface.supports(&pieces_of(*element))).collect();
-    let mut reactions: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
-    for block in fieldcraft_parallel::blocks(supported.len(), block_size) {
-        let first = block.start;
-        let cells = fieldcraft_parallel::map(block.len(), |i| {
-            let mut own: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
-            let Some(&element) = supported.get(first + i) else { return own };
-            let Ok((_, cell, _)) = cell_of(element) else { return own };
-            let level = usize::from(cell.level);
-            let local = space.local(element, &u);
-            let parameter = nitsche.get(element).copied().unwrap_or(0.0);
-            let corner = grid.fine_lo(level, cell.position());
-            cell::reaction(&shapes, corner, grid.step(level), &pieces_of(element), &on_surface, &lame, &surface_rule, parameter, &local, &mut own);
-            own
-        });
-        // Element by element, in order.
-        for own in cells {
-            for (face, force) in own {
-                let total = reactions.entry(face).or_insert([0.0; 3]);
-                for i in 0..3 {
-                    total[i] += force[i];
+        // The reactions of the supported faces.
+        let on_surface = self.surface();
+        let supported: Vec<usize> = (0..elements).filter(|element| on_surface.supports(&self.pieces_of(*element))).collect();
+        let mut reactions: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+        for block in fieldcraft_parallel::blocks(supported.len(), block_size) {
+            let first = block.start;
+            let cells = fieldcraft_parallel::map(block.len(), |i| {
+                let mut own: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+                let Some(&element) = supported.get(first + i) else { return own };
+                let Ok((_, cell, _)) = self.cell_of(element) else { return own };
+                let level = usize::from(cell.level);
+                let local = space.local(element, &u);
+                let parameter = nitsche.get(element).copied().unwrap_or(0.0);
+                let corner = grid.fine_lo(level, cell.position());
+                let pieces = self.pieces_of(element);
+                cell::reaction(shapes, corner, grid.step(level), &pieces, &on_surface, lame, &self.surface_rule, parameter, &local, &mut own);
+                own
+            });
+            // Element by element, in order.
+            for own in cells {
+                for (face, force) in own {
+                    let total = reactions.entry(face).or_insert([0.0; 3]);
+                    for i in 0..3 {
+                        total[i] += force[i];
+                    }
                 }
             }
         }
-    }
-    let reactions = reactions.into_iter().map(|(face, force)| Reaction { face, force }).collect();
+        let reactions = reactions.into_iter().map(|(face, force)| Reaction { face, force }).collect();
 
-    // The cells of several islands, for reading the solution: which island a point is in.
-    let mut split = BTreeMap::new();
-    for (node, leaf) in cuts.iter().enumerate() {
-        if let (Some(leaf), Some(owned), Ok(node)) = (leaf.as_ref().filter(|leaf| !leaf.of_piece.is_empty()), pieces.get(node), u32::try_from(node)) {
-            split.insert(node, (owned.clone(), leaf.of_piece.clone()));
+        // The cells of several islands, for reading the solution: which island a point is in.
+        let mut split = BTreeMap::new();
+        for (node, leaf) in self.cuts.iter().enumerate() {
+            if let (Some(leaf), Some(owned), Ok(node)) =
+                (leaf.as_ref().filter(|leaf| !leaf.of_piece.is_empty()), self.pieces.get(node), u32::try_from(node))
+            {
+                split.insert(node, (owned.clone(), leaf.of_piece.clone()));
+            }
         }
+        let Body { grid, shapes, lame, tree, space, solid, .. } = self;
+        Ok(Solution { grid, shapes, lame, tree, space, solid: Arc::new(solid), split, fractions, u, stats, surplus, strain_energy, reactions })
     }
-    drop(cuts);
-    Ok(Solution { grid, shapes, lame, tree, space, solid: Arc::new(solid), split, fractions, u, stats, surplus, strain_energy, reactions })
 }
 
 #[cfg(test)]
