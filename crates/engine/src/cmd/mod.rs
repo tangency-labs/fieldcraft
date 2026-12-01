@@ -232,6 +232,7 @@ pub static ALL: &[CommandSpec] = &[
     define::FLUID_COMPONENT_LIMIT,
     define::FLUID_ABSORBING_LAYER,
     define::FLUID_REFINE,
+    define::FLUID_ACTUATOR_DISK,
     define::STEP_CREATE,
     define::STEP_EDIT,
     define::STEP_DELETE,

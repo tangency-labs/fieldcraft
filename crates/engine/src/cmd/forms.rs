@@ -1214,6 +1214,19 @@ const FAN: &[Field] = &[
         .hint("0.01"),
 ];
 
+const ACTUATOR_DISK: &[Field] = &[
+    text("name", "Name").help("The actuator disk's name, unique across zones of the domain.").req(),
+    xyz("center", "Center", D::Length).help("Center of the cylindrical actuator disk.").req(),
+    xyz("axis", "Thrust axis", D::None).help("Direction of positive axial thrust (normalised by the solver).").req().def("[1, 0, 0]"),
+    above_zero("radius", "Outer radius", D::Length).help("Outer radius of the disk.").req(),
+    positive("hub_radius", "Hub radius", D::Length)
+        .help("Optional inner hub cutout radius (0 for a full disk, smaller than outer radius).")
+        .hint("0"),
+    above_zero("thickness", "Thickness", D::Length).help("Axial thickness of the disk along its thrust axis (at least one cell size).").req(),
+    num("thrust", "Thrust", D::Force).help("Total axial thrust force along the axis (negative opposes the axis).").req(),
+    num("torque", "Swirl torque", D::Moment).help("Optional shaft swirl torque about the thrust axis (right-hand rule).").hint("0"),
+];
+
 const LIQUID_REGION: &[Field] = &[
     xyz("min", "Box min", D::Length).help("The region's corner with the smallest coordinates.").req(),
     xyz("max", "Box max", D::Length).help("The region's corner with the largest coordinates; it holds the cells whose centres it contains.").req(),
@@ -1268,6 +1281,8 @@ pub const FLUID_DOMAIN: &[Field] = &[
     rows("porous", "Vents and filters", POROUS_ZONE)
         .help("Porous resistance zones: vents, grilles, filters and perforated plates without resolving every hole."),
     rows("fans", "Fans", FAN).help("Fans: zones that raise the pressure by their pressure–flow curve; the solve finds the operating point."),
+    rows("actuator_disks", "Actuator disks", ACTUATOR_DISK)
+        .help("Cylindrical propeller and rotor momentum-source zones applying uniform axial thrust and optional swirl torque (CPU only)."),
     rows(
         "baffles",
         "Thin walls",
@@ -1334,6 +1349,21 @@ pub const FLUID_ABSORBING_LAYER: &[Field] = &[
     xyz("reference_velocity", "Reference velocity", D::Velocity)
         .help("Pressure face only: the far-field velocity the layer pulls the flow toward. Leave empty at a velocity face."),
     flag("remove", "Remove").help("Clear this face's absorbing layer; the other fields are then left out."),
+];
+
+pub const FLUID_ACTUATOR_DISK: &[Field] = &[
+    reference("domain", "Domain", C::FluidDomain).help("The fluid domain to add or edit the actuator disk on.").req(),
+    text("name", "Name").help("The actuator disk's name, unique across zones of the domain.").req(),
+    xyz("center", "Center", D::Length).help("Center of the cylindrical actuator disk.").req(),
+    xyz("axis", "Thrust axis", D::None).help("Direction of positive axial thrust (normalised by the solver).").req().def("[1, 0, 0]"),
+    above_zero("radius", "Outer radius", D::Length).help("Outer radius of the disk.").req(),
+    positive("hub_radius", "Hub radius", D::Length)
+        .help("Optional inner hub cutout radius (0 for a full disk, smaller than outer radius).")
+        .hint("0"),
+    above_zero("thickness", "Thickness", D::Length).help("Axial thickness of the disk along its thrust axis (at least one cell size).").req(),
+    num("thrust", "Thrust", D::Force).help("Total axial thrust force along the axis (negative opposes the axis).").req(),
+    num("torque", "Swirl torque", D::Moment).help("Optional shaft swirl torque about the thrust axis (right-hand rule).").hint("0"),
+    flag("remove", "Remove").help("Remove the named actuator disk from the domain; the other fields are then left out."),
 ];
 
 pub const FLUID_COMPONENT_LIMIT: &[Field] = &[
