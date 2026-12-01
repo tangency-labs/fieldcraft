@@ -7,6 +7,7 @@
 //! shows it. Each item the viewport draws on its own (bodies, surfaces, datums, boundary
 //! conditions, loads, reference points, couplings) has its own eye, and a right click on an item
 //! opens its menu ([`crate::menu`]: edit, hide, isolate, active in step, delete).
+//! Up and Down move keyboard focus through the expanded tree and scroll the focused row into view.
 //!
 //! The tree also shows where the model is in the analysis workflow
 //! ([`fieldcraft_engine::progress`]), as far as it has been reached: a node shows once it holds
@@ -853,8 +854,73 @@ struct RowResp {
     response: Option<egui::Response>,
 }
 
+/// The rows in tree order, including those outside the scroll area's clip, and their actions.
+#[derive(Default)]
+struct Tree {
+    rows: Vec<(egui::Id, Rect)>,
+    actions: Vec<Act>,
+}
+
+/// The keyboard-focused browser row in this egui context, used by workspace shortcuts.
+const FOCUSED_ROW: &str = "fc_browser_focused_row";
+
+pub(crate) fn has_keyboard_focus(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique(FOCUSED_ROW))) == Some(id)
+}
+
+impl Tree {
+    fn record_row(&mut self, ui: &egui::Ui, id: egui::Id, rect: Rect, clipped: bool) {
+        self.rows.push((id, rect));
+        // A wheel scroll can clip the focused row. Keep its focus until the user moves it.
+        if clipped && ui.memory(|m| m.has_focus(id)) {
+            ui.interact(rect, id, Sense::focusable_noninteractive());
+        }
+    }
+
+    fn navigate(&self, ui: &mut egui::Ui, accent: Color32) {
+        let focused = ui.memory(|m| m.focused().filter(|_| ui.is_enabled() && m.allows_interaction(ui.layer_id())));
+        let Some(index) = self.rows.iter().position(|(id, _)| Some(*id) == focused) else {
+            ui.data_mut(|d| d.remove::<egui::Id>(egui::Id::unique(FOCUSED_ROW)));
+            return;
+        };
+
+        let mut next = index;
+        let mut handled = false;
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return true };
+                if modifiers.any() {
+                    return true;
+                }
+                next = match key {
+                    egui::Key::ArrowUp => next.saturating_sub(1),
+                    egui::Key::ArrowDown => (next + 1).min(self.rows.len() - 1),
+                    _ => return true,
+                };
+                handled = true;
+                false
+            });
+        });
+
+        let Some(&(id, rect)) = self.rows.get(next) else { return };
+        if handled {
+            // egui sets its spatial focus direction before the UI consumes the key.
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            if next != index {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
+            ui.ctx().request_repaint();
+        }
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUSED_ROW), id));
+        if ui.is_rect_visible(rect) {
+            ui.painter().rect_stroke(rect.shrink(0.5), 3.0, Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+        }
+    }
+}
+
 /// The setup marks' column, then the kit's tree row.
-fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row) -> RowResp {
+fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree: &mut Tree) -> RowResp {
     let t = Tokens::get(app.ui.dark);
     let kit_row = kit::Row {
         depth: row.depth,
@@ -889,7 +955,13 @@ fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row) -> R
             kit::tree_row(ui, id, &kit_row)
         })
         .inner;
+    if let Some(rect) = r.rect {
+        tree.record_row(ui, id, rect, r.resp.is_none());
+    }
     let Some(resp) = r.resp else { return RowResp::default() };
+    if resp.clicked_by(egui::PointerButton::Primary) {
+        resp.request_focus();
+    }
     if row.moves
         && let (Some(rect), Some(label_left)) = (r.rect, r.label_left)
     {
@@ -918,7 +990,7 @@ fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row) -> R
 /// A row for one item: its eye when the viewport draws it on its own, selection by a click and
 /// its edit form by a double click (definitions, datums, partitions), and its menu by a right
 /// click.
-fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, target: Target, acts: &mut Vec<Act>) {
+fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, target: Target, tree: &mut Tree) {
     row.name = true;
     if let Some(item) = target.item() {
         row.eye = Some(app.session.shows(item.kind, &item.name));
@@ -929,29 +1001,29 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
         Target::View(name) => row.selected = app.session.view.current.as_ref() == Some(name),
         Target::Body(_) | Target::Surface(_) | Target::Render(_) | Target::RigidWall { .. } => {}
     }
-    let r = draw_row(app, ui, id, &row);
+    let r = draw_row(app, ui, id, &row, tree);
     // A right click selects the row its menu acts on (another item's highlight would say the
     // menu is about that one).
     if r.response.as_ref().is_some_and(egui::Response::secondary_clicked) {
-        acts.push(Act::Focus(target.clone()));
+        tree.actions.push(Act::Focus(target.clone()));
     }
     if let Some(resp) = &r.response {
         crate::frame::context_menu(resp, |ui| {
             if let Some(a) = menu::show(app, ui, &target) {
-                acts.push(Act::Menu(target.clone(), a));
+                tree.actions.push(Act::Menu(target.clone(), a));
             }
         });
     }
     if r.eye {
-        acts.push(Act::Menu(target, if row.eye == Some(true) { Action::Hide } else { Action::Show }));
+        tree.actions.push(Act::Menu(target, if row.eye == Some(true) { Action::Hide } else { Action::Show }));
     } else if r.double && matches!(target, Target::View(_)) {
-        acts.push(Act::Menu(target, Action::Restore));
+        tree.actions.push(Act::Menu(target, Action::Restore));
     } else if r.double && matches!(target, Target::Def(..) | Target::Seed(_) | Target::Render(_) | Target::RigidWall { .. }) {
-        acts.push(Act::Menu(target, Action::Edit));
+        tree.actions.push(Act::Menu(target, Action::Edit));
     } else if r.clicked {
         match target {
-            Target::Def(kind, name) => acts.push(Act::Select(kind, name)),
-            Target::Seed(edge) => acts.push(Act::SelectSeed(edge)),
+            Target::Def(kind, name) => tree.actions.push(Act::Select(kind, name)),
+            Target::Seed(edge) => tree.actions.push(Act::SelectSeed(edge)),
             Target::Body(_) | Target::Surface(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => {}
         }
     }
@@ -991,19 +1063,22 @@ fn paint_mark(p: &egui::Painter, r: Rect, status: Status, t: &Tokens) {
 /// A ghost row under a node that lacks what its stage needs: "＋ Add material…", muted, the next
 /// stage's in the accent colour. Clicking it (or Enter/Space when it has the keyboard focus)
 /// starts the stage's command; true when activated.
-fn draw_ghost(app: &mut ModelApp, ui: &mut egui::Ui, s: &StageState) -> bool {
+fn draw_ghost(app: &mut ModelApp, ui: &mut egui::Ui, s: &StageState, tree: &mut Tree) -> bool {
     let t = Tokens::get(app.ui.dark);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), kit::TREE_ROW_HEIGHT), Sense::hover());
+    let id = egui::Id::unique(("fc_row_add", ghost_region(s.stage)));
+    let clipped = !ui.is_rect_visible(r);
+    tree.record_row(ui, id, r, clipped);
     app.place(ghost_region(s.stage), r);
-    if !ui.is_rect_visible(r) {
+    if clipped {
         return false;
     }
-    let resp = ui.interact(r, egui::Id::unique(("fc_row_add", ghost_region(s.stage))), Sense::click());
+    let resp = ui.interact(r, id, Sense::click());
+    if resp.clicked_by(egui::PointerButton::Primary) {
+        resp.request_focus();
+    }
     if resp.hovered() {
         ui.painter().rect_filled(r, 3.0, t.hover);
-    }
-    if resp.has_focus() {
-        ui.painter().rect_stroke(r.shrink(0.5), 3.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
     }
     let col = if s.status == Status::Next { t.accent_ink } else { t.text_dim };
     // Aligned with the node's children: past the fold arrow and the eye's gap (as the kit's rows
@@ -1087,7 +1162,7 @@ pub(crate) fn width(remembered: f32) -> f32 {
 /// The browser tree body rendered inside the shared `panel_runtime` host card: scrolls its rows
 /// inside the allocated body rect and dispatches browser actions to `ModelApp`.
 pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
-    let mut acts: Vec<Act> = Vec::new();
+    let mut tree = Tree::default();
     let k = solidcraft_theme::Tokens::get();
     egui::ScrollArea::vertical()
         .id_salt("fc_browser_scroll")
@@ -1099,10 +1174,11 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin::symmetric(k.space_4 as i8, 0)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                rows(app, ui, &mut acts);
+                rows(app, ui, &mut tree);
+                tree.navigate(ui, Tokens::get(app.ui.dark).accent);
             });
         });
-    for a in acts {
+    for a in tree.actions {
         match a {
             Act::Fold(key) => {
                 if !app.tree_open.remove(&key) {
@@ -1200,10 +1276,10 @@ impl Item {
         Item { moves, ..Item::new(Target::Def(kind, name.to_string()), icon, name, note) }
     }
 
-    fn draw(self, app: &mut ModelApp, ui: &mut egui::Ui, depth: usize, acts: &mut Vec<Act>) {
+    fn draw(self, app: &mut ModelApp, ui: &mut egui::Ui, depth: usize, tree: &mut Tree) {
         let id = egui::Id::unique(("fc_row_item", &self.target));
         let row = Row { depth, icon: Some(self.icon), moves: self.moves, label: &self.label, note: self.note, dim: self.dim, ..Default::default() };
-        item_row(app, ui, id, row, self.target, acts);
+        item_row(app, ui, id, row, self.target, tree);
     }
 }
 
@@ -1332,15 +1408,15 @@ fn eye_flag<'u>(state: &'u mut crate::UiState, group: &str) -> Option<&'u mut bo
 }
 
 /// The ghost rows of `node`'s stages still to do.
-fn ghost_rows(app: &mut ModelApp, ui: &mut egui::Ui, stages: &[StageState], node: &str, acts: &mut Vec<Act>) {
+fn ghost_rows(app: &mut ModelApp, ui: &mut egui::Ui, stages: &[StageState], node: &str, tree: &mut Tree) {
     for s in ghosts(stages, node) {
-        if draw_ghost(app, ui, s) {
-            acts.push(Act::Start(s.command));
+        if draw_ghost(app, ui, s, tree) {
+            tree.actions.push(Act::Start(s.command));
         }
     }
 }
 
-fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     let t = Tokens::get(app.ui.dark);
     let checklist = app.setup_stages();
     let stages = reached(app, &checklist);
@@ -1353,6 +1429,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         ui,
         egui::Id::unique("fc_row_root"),
         &Row { icon: Some("ui.views"), label: &name, note: dirty.then(|| "unsaved".into()), ..Default::default() },
+        tree,
     );
     // Geometry.
     if shown(app, &stages, "geometry") {
@@ -1376,11 +1453,12 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 tip,
                 ..Default::default()
             },
+            tree,
         );
         if r.eye {
             app.ui.show_geometry = !app.ui.show_geometry;
         } else if r.fold || r.clicked {
-            acts.push(Act::Fold("geometry".into()));
+            tree.actions.push(Act::Fold("geometry".into()));
         }
         if open(app, "geometry") {
             if let Some(d) = &design {
@@ -1390,21 +1468,22 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                     ui,
                     egui::Id::unique("fc_row_design"),
                     &Row { depth: 2, icon: Some("geometry.open"), label: &label, note: Some(format!("{bodies} bodies")), ..Default::default() },
+                    tree,
                 );
                 for (i, b) in d.bodies.iter().enumerate() {
                     let row = Row { depth: 3, icon: Some("geometry.bodies"), label: &b.name, ..Default::default() };
-                    item_row(app, ui, egui::Id::unique(("fc_row_body", i)), row, Target::Body(b.name.clone()), acts);
+                    item_row(app, ui, egui::Id::unique(("fc_row_body", i)), row, Target::Body(b.name.clone()), tree);
                 }
             }
             for (i, s) in surfaces.iter().enumerate() {
                 let row = Row { depth: 2, icon: Some("geometry.import.mesh"), label: s, ..Default::default() };
-                item_row(app, ui, egui::Id::unique(("fc_row_surface", i)), row, Target::Surface(s.clone()), acts);
+                item_row(app, ui, egui::Id::unique(("fc_row_surface", i)), row, Target::Surface(s.clone()), tree);
             }
             for item in geometry_items(&app.session.model) {
-                item.draw(app, ui, 2, acts);
+                item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, "geometry", acts);
+        ghost_rows(app, ui, &stages, "geometry", tree);
     }
     // Mesh.
     if shown(app, &stages, "mesh") {
@@ -1426,11 +1505,12 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 tip,
                 ..Default::default()
             },
+            tree,
         );
         if r.eye {
             app.ui.show_mesh = !app.ui.show_mesh;
         } else if r.fold {
-            acts.push(Act::Fold("mesh".into()));
+            tree.actions.push(Act::Fold("mesh".into()));
         } else if r.clicked {
             // A click shows how the mesh was made (#343) and opens the node; again, deselects it.
             if app.selected_mesh {
@@ -1439,7 +1519,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 app.select_mesh();
             }
             if !open(app, "mesh") {
-                acts.push(Act::Fold("mesh".into()));
+                tree.actions.push(Act::Fold("mesh".into()));
             }
         }
         if open(app, "mesh") {
@@ -1455,6 +1535,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                     note: Some(format!("{nodes}")),
                     ..Default::default()
                 },
+                tree,
             );
             if r.eye {
                 app.ui.show_nodes = !app.ui.show_nodes;
@@ -1469,6 +1550,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                     ui,
                     egui::Id::unique(("fc_row_kind", kind.name())),
                     &Row { depth: 2, swatch: Some(t.element(kind)), label: kind.name(), note: Some(format!("{n}")), ..Default::default() },
+                    tree,
                 );
             }
             // Seeds on edges and faces: a click selects the seed (its properties on the right) and its
@@ -1488,23 +1570,24 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                         note: Some(format!("{}", seeds.len())),
                         ..Default::default()
                     },
+                    tree,
                 );
                 if r.fold || r.clicked {
-                    acts.push(Act::Fold("seeds".into()));
+                    tree.actions.push(Act::Fold("seeds".into()));
                 }
                 if open(app, "seeds") {
                     for (i, (edge, note)) in seeds.into_iter().enumerate() {
                         let label = format!("{} · {}", edge.body, edge.entity.name().unwrap_or_default());
                         let row = Row { depth: 3, icon: Some("mesh.seed.edge"), label: &label, note: Some(note), ..Default::default() };
-                        item_row(app, ui, egui::Id::unique(("fc_row_seed", i)), row, Target::Seed(edge), acts);
+                        item_row(app, ui, egui::Id::unique(("fc_row_seed", i)), row, Target::Seed(edge), tree);
                     }
                 }
             }
             for item in mesh_items(&app.session.model) {
-                item.draw(app, ui, 2, acts);
+                item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, "mesh", acts);
+        ghost_rows(app, ui, &stages, "mesh", tree);
     }
     // Definitions.
     for (key, label, kinds) in GROUPS {
@@ -1532,20 +1615,21 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 tip,
                 ..Default::default()
             },
+            tree,
         );
         if r.eye
             && let Some(v) = eye_flag(&mut app.ui, key)
         {
             *v = !*v;
         } else if r.fold || r.clicked {
-            acts.push(Act::Fold(key.into()));
+            tree.actions.push(Act::Fold(key.into()));
         }
         if open(app, key) {
             for item in items {
-                item.draw(app, ui, 2, acts);
+                item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, key, acts);
+        ghost_rows(app, ui, &stages, key, tree);
     }
     // Results.
     if shown(app, &stages, "results") {
@@ -1571,9 +1655,10 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 tip,
                 ..Default::default()
             },
+            tree,
         );
         if r.fold || r.clicked {
-            acts.push(Act::Fold("results".into()));
+            tree.actions.push(Act::Fold("results".into()));
         }
         if open(app, "results") {
             for (step, current) in steps {
@@ -1584,9 +1669,10 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                     ui,
                     egui::Id::unique(("fc_row_result", &step)),
                     &Row { depth: 2, icon: Some("results.deformed"), label: &label, selected, dim: !current, ..Default::default() },
+                    tree,
                 );
                 if r.clicked {
-                    acts.push(Act::ShowResult(step));
+                    tree.actions.push(Act::ShowResult(step));
                 }
             }
             if let Some(frames) = imported {
@@ -1599,19 +1685,19 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                     selected: external_shown,
                     ..Default::default()
                 };
-                let r = draw_row(app, ui, egui::Id::unique("fc_row_external_results"), &row);
+                let r = draw_row(app, ui, egui::Id::unique("fc_row_external_results"), &row, tree);
                 if let Some(resp) = r.response {
                     app.place("browser/external_results", resp.rect);
                 }
                 if r.clicked {
-                    acts.push(Act::Start("results.external.view"));
+                    tree.actions.push(Act::Start("results.external.view"));
                 }
             }
             for item in saved_items(app) {
-                item.draw(app, ui, 2, acts);
+                item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, "results", acts);
+        ghost_rows(app, ui, &stages, "results", tree);
     }
 }
 
@@ -2032,6 +2118,123 @@ pub(crate) mod tests {
         draw(app, ctx, size, vec![press(at, true)]);
         draw(app, ctx, size, vec![press(at, false)]);
         settle(app, ctx, size);
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    #[test]
+    fn arrows_move_browser_focus_without_activating_rows() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        settle(&mut app, &ctx, size);
+        let root = egui::Id::unique("fc_row_root");
+        let geometry = egui::Id::unique("fc_row_geometry");
+        let add_geometry = egui::Id::unique(("fc_row_add", ghost_region(Stage::Geometry)));
+        let focused = || ctx.memory(|m| m.focused());
+        let at = solidcraft_ui_registry::handle_at(&format!("row:{}", app.model_name())).unwrap();
+        click(&mut app, &ctx, size, at);
+        assert_eq!(focused(), Some(root));
+        assert!(has_keyboard_focus(&ctx, root));
+
+        let tree_open = app.tree_open.clone();
+        let press = |app: &mut ModelApp, key_code| draw(app, &ctx, size, vec![key(key_code)]);
+        press(&mut app, egui::Key::ArrowUp);
+        assert_eq!(focused(), Some(root));
+        press(&mut app, egui::Key::ArrowDown);
+        assert_eq!(focused(), Some(geometry));
+        press(&mut app, egui::Key::ArrowDown);
+        assert_eq!(focused(), Some(add_geometry));
+        press(&mut app, egui::Key::ArrowDown);
+        assert_eq!(focused(), Some(add_geometry));
+        press(&mut app, egui::Key::ArrowUp);
+        assert_eq!(focused(), Some(geometry));
+        assert_eq!(app.tree_open, tree_open);
+        assert!(app.dialog.is_none());
+
+        // Clicking a row gives it keyboard focus and the workspace shortcuts still work.
+        let raw = egui::RawInput { events: vec![key(egui::Key::S)], ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| app.shortcuts(ui.ctx()));
+        out.textures_delta.clear();
+        assert!(app.ui.palette);
+    }
+
+    #[test]
+    fn boundary_arrows_reveal_clipped_focused_rows() {
+        let rows = [egui::Id::unique("first"), egui::Id::unique("last")];
+        for (index, arrow, shown_offset, hidden_offset) in [(0, egui::Key::ArrowUp, 0.0, 220.0), (1, egui::Key::ArrowDown, 220.0, 0.0)] {
+            let mut app = ModelApp::new(Session::default());
+            let ctx = egui::Context::default();
+            let mut frame = |offset, events| {
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320.0, 140.0))), events, ..Default::default() };
+                let mut visible = [false; 2];
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let mut area = egui::ScrollArea::vertical().max_height(90.0);
+                    if let Some(offset) = offset {
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                    visible = area
+                        .show(ui, |ui| {
+                            let mut tree = Tree::default();
+                            let first = draw_row(&mut app, ui, rows[0], &Row { label: "First", ..Default::default() }, &mut tree);
+                            ui.add_space(240.0);
+                            let last = draw_row(&mut app, ui, rows[1], &Row { label: "Last", ..Default::default() }, &mut tree);
+                            tree.navigate(ui, Color32::BLUE);
+                            [first.response.is_some(), last.response.is_some()]
+                        })
+                        .inner;
+                });
+                out.textures_delta.clear();
+                visible
+            };
+
+            frame(Some(shown_offset), vec![]);
+            let row = rows[index];
+            ctx.memory_mut(|m| m.request_focus(row));
+            assert!(frame(None, vec![])[index]);
+            assert!(!frame(Some(hidden_offset), vec![])[index]);
+            assert!(!frame(None, vec![])[index]);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(row));
+
+            frame(None, vec![key(arrow)]);
+            // egui applies the scroll target after laying out the first repaint.
+            frame(None, vec![]);
+            assert!(frame(None, vec![])[index]);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(row));
+        }
+    }
+
+    #[test]
+    fn arrow_navigation_scrolls_and_skips_collapsed_children() {
+        let mut app = ModelApp::new(Session::default());
+        open_plate(&mut app, "arrow_navigation");
+        for i in 0..24 {
+            app.run("geometry.datum", json!({"name": format!("Plane_{i:02}"), "by": {"type": "offset", "plane": "yz", "offset": i}})).unwrap();
+        }
+        app.tree_open.insert("geometry".into());
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 440.0);
+        settle(&mut app, &ctx, size);
+        assert!(solidcraft_ui_registry::handle_at("row:Plane_23").is_none());
+        let row = egui::Id::unique(("fc_row_item", Target::Def(Def::Datum, "Plane_00".into())));
+        ctx.memory_mut(|m| m.request_focus(row));
+        for _ in 0..23 {
+            draw(&mut app, &ctx, size, vec![key(egui::Key::ArrowDown)]);
+        }
+        settle(&mut app, &ctx, size);
+        let last = egui::Id::unique(("fc_row_item", Target::Def(Def::Datum, "Plane_23".into())));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(last));
+        assert!(solidcraft_ui_registry::handle_at("row:Plane_23").is_some());
+        assert!(app.selected.is_none());
+
+        app.tree_open.remove("geometry");
+        settle(&mut app, &ctx, size);
+        let geometry = egui::Id::unique("fc_row_geometry");
+        ctx.memory_mut(|m| m.request_focus(geometry));
+        draw(&mut app, &ctx, size, vec![key(egui::Key::ArrowDown)]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(egui::Id::unique("fc_row_mesh")));
     }
 
     #[test]
