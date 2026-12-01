@@ -417,7 +417,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
             _ => {}
         }
     }
-    let can_browse = app.has_save_picker();
+    let can_save = app.has_save_picker();
+    let can_open = app.has_open_picker();
     let mut browse = false;
     let session = &app.session;
     let selection = &app.pick.selection;
@@ -427,6 +428,12 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let Some(spec) = fieldcraft_engine::find_command(d.command) else {
         app.dialog = None;
         return None;
+    };
+    let spec_id = spec.id;
+    let browse_path = match spec_id {
+        "deck.read" => Some(can_open),
+        "mesh.export.vol" => Some(can_save),
+        _ => None,
     };
     // The form's widgets are its own, keyed by this opening: the keyboard focus and typed text of
     // the form it replaces (egui drops focus from a widget no longer drawn) never land here.
@@ -507,20 +514,21 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     problems: &problems,
                     picked: picked.clone(),
                     selection: Some(selection),
+                    browse_path,
                 };
                 let out = crate::form::show(ui, t, &cx, fields, &mut obj);
                 invalid = out.invalid;
                 create = out.create;
                 hover_body = out.hover_body;
+                if out.browse.is_some() {
+                    browse = true;
+                }
                 if out.changed {
                     d.text = Value::Object(obj).to_string();
                     d.error = None;
                     d.refused = None;
                 }
                 d.touched.extend(out.touched);
-                if spec.id == "mesh.export.vol" && can_browse {
-                    browse = kit::button(ui, "Browse…", kit::Button::Normal).backing_on_hover_text("Choose the output mesh file").clicked();
-                }
             }
             _ => {
                 kit::status_line(ui, "These parameters do not fit this form: cancel it and start the command again", kit::StatusTone::Error);
@@ -583,7 +591,11 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     if cancel {
         app.close_dialog();
     } else if browse {
-        app.browse_vol_path();
+        match spec_id {
+            "mesh.export.vol" => app.browse_vol_path(),
+            "deck.read" => app.browse_deck_path(),
+            _ => {}
+        }
     } else if let Some((collection, path)) = create {
         app.create_from_form(collection, path);
     } else if action == kit::Action::Ok && ready {
@@ -1073,6 +1085,76 @@ mod tests {
         frame(&mut app, &ctx, vec![egui::Event::Paste("/mesh output/coil.vol".into())]);
         let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
         assert_eq!(params["path"], "/mesh output/coil.vol");
+    }
+
+    #[test]
+    fn read_deck_browse_button_picks_file_and_submits_deck_read() {
+        let dir = crate::files::tests::temp("context-deck-browse");
+        let deck_str = crate::files::tests::input_deck(&dir);
+
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let picked = deck_str.clone();
+        let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        app.services.pick_file = Some(Box::new(move |request| {
+            seen.borrow_mut().push(request);
+            let path = picked.clone();
+            Box::pin(async move { Some(path) })
+        }));
+
+        app.start("deck.read").unwrap();
+        let ctx = egui::Context::default();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+
+        let panel = app.layout.get("context").copied().expect("context panel is drawn");
+        let browse = solidcraft_ui_registry::rects("dialog:button:")
+            .into_iter()
+            .find(|(k, _)| k.ends_with(":Browse…"))
+            .map(|(_, r)| r)
+            .expect("Browse… button is drawn");
+        let opening = app.dialog.as_ref().unwrap().opening;
+        let path_id = egui::Id::unique(("fc_form", egui::Id::unique(("fc_form", "deck.read", opening)), "path"));
+        let path_rect = ctx.read_response(path_id).expect("path text box is drawn").rect;
+        assert!(panel.contains_rect(browse), "Browse… stays inside the form card: {browse:?} in {panel:?}");
+        assert!(browse.left() >= path_rect.right() - 1.0, "Browse… sits beside the path text box: {browse:?} vs {path_rect:?}");
+        assert!((browse.center().y - path_rect.center().y).abs() < 2.0, "Browse… aligns with the path text box: {browse:?} vs {path_rect:?}");
+        assert_eq!(solidcraft_ui_registry::count_of("dialog:ok:enabled"), Some(0.0), "OK waits for a path");
+
+        click(&mut app, &ctx, browse.center());
+        app.logic(&ctx);
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 2);
+
+        assert_eq!(requests.borrow().as_slice(), &[crate::FilePicker::Open { filters: crate::files::deck_filters() }]);
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!(params["format"], "abaqus");
+        assert_eq!(params["path"], deck_str);
+        assert_eq!(solidcraft_ui_registry::count_of("dialog:ok:enabled"), Some(1.0), "OK enables once path is picked");
+
+        let ok = solidcraft_ui_registry::rect_of("dialog:ok").expect("OK button");
+        click(&mut app, &ctx, ok.center());
+        assert!(app.loading.is_some(), "OK submits deck.read as a background job");
+        app.wait_loaded();
+        assert!(app.dialog.is_none(), "successful deck.read closes the form");
+        assert_eq!(app.reply.as_ref().map(|r| r.command.as_str()), Some("deck.read"));
+        assert_eq!(app.session.model.elements().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_deck_browse_button_is_disabled_without_picker() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.start("deck.read").unwrap();
+        let ctx = egui::Context::default();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+
+        let browse = solidcraft_ui_registry::rects("dialog:button:")
+            .into_iter()
+            .find(|(k, _)| k.ends_with(":Browse…"))
+            .map(|(_, r)| r)
+            .expect("Browse… button is drawn even without a picker");
+        click(&mut app, &ctx, browse.center());
+        assert!(app.picker.is_none());
+        assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("deck.read"));
     }
 
     /// Show on a row of Check Model selects what it names and keeps the report open above the

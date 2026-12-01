@@ -45,6 +45,9 @@ pub struct Context<'a> {
     pub picked: Picked,
     /// The view's selection, for a topology name's Pick ([`crate::selection::topology_name`]).
     pub selection: Option<&'a crate::selection::Selection>,
+    /// Whether a [`Kind::Path`] field shows a `Browse…` button beside its text box: `None` keeps
+    /// a plain text box, `Some(true)` enables the button, `Some(false)` shows it disabled.
+    pub browse_path: Option<bool>,
 }
 
 /// The mesh labels picked in the viewport.
@@ -64,6 +67,8 @@ pub struct Outcome {
     pub invalid: usize,
     /// A reference field's "Create …" was clicked: the collection to add to and the field's path.
     pub create: Option<(Collection, String)>,
+    /// A path field's `Browse…` button was clicked: the field's path (for example `"path"`).
+    pub browse: Option<String>,
     /// The paths of the fields edited this frame.
     pub touched: Vec<String>,
     /// The body whose row in a list of bodies is under the pointer (the viewport highlights it).
@@ -386,7 +391,24 @@ impl Form<'_> {
                 let mut text = value.and_then(Value::as_str).unwrap_or_default().to_string();
                 let clear = f.clearable && kit::button(ui, "Clear", kit::Button::Small).clicked();
                 let hint = if f.clearable && value.and_then(Value::as_str) == Some("") { "None" } else { f.hint };
-                let changed = fields::text(ui, id, &mut text, hint, fill(ui, &s));
+                let browse_enabled = matches!(f.kind, Kind::Path { .. }).then_some(self.cx.browse_path).flatten();
+                let width = match browse_enabled {
+                    Some(_) => {
+                        let stroke = ui.style().visuals.widgets.inactive.bg_stroke.width.max(1.0);
+                        let button = kit::ContentWidth::button(ui, "Browse…") + 2.0 * stroke + ui.spacing().item_spacing.x;
+                        (fill(ui, &s) - button).max(FIELD_MIN)
+                    }
+                    None => fill(ui, &s),
+                };
+                let changed = fields::text(ui, id, &mut text, hint, width);
+                if let Some(enabled) = browse_enabled
+                    && kit::button(ui, "Browse…", kit::Button::Enabled(enabled))
+                        .backing_on_hover_text("Choose a file")
+                        .backing_on_disabled_hover_text("File chooser is not available")
+                        .clicked()
+                {
+                    self.out.browse = Some(path.to_string());
+                }
                 if clear {
                     return Some(json!(""));
                 }
@@ -1508,6 +1530,7 @@ pub(crate) mod tests {
                         problems: &messages(form, &params),
                         picked: Picked::default(),
                         selection: None,
+                        browse_path: None,
                     };
                     ui.vertical(|ui| {
                         ui.set_max_width(width);
@@ -1787,6 +1810,7 @@ pub(crate) mod tests {
                         problems: &[],
                         picked: Picked::default(),
                         selection: None,
+                        browse_path: None,
                     };
                     ui.vertical(|ui| {
                         ui.set_max_width(crate::context::inner_width());
@@ -1884,6 +1908,7 @@ pub(crate) mod tests {
                         problems: &[],
                         picked: Picked::default(),
                         selection: None,
+                        browse_path: None,
                     };
                     ui.vertical(|ui| {
                         ui.set_max_width(width);
@@ -1991,6 +2016,7 @@ pub(crate) mod tests {
                     problems: &messages(form, &params),
                     picked: Picked::default(),
                     selection: None,
+                    browse_path: None,
                 };
                 show(ui, &Tokens::get(false), &cx, form, &mut params);
             });
@@ -2037,6 +2063,7 @@ pub(crate) mod tests {
                 problems: &[],
                 picked: Picked::default(),
                 selection: None,
+                browse_path: None,
             };
             show(ui, &Tokens::get(false), &cx, FORM, &mut params);
         });
@@ -2062,6 +2089,7 @@ pub(crate) mod tests {
             problems: &[],
             picked: Picked::default(),
             selection: None,
+            browse_path: None,
         };
         let draw = |params: &mut Map<String, Value>, events| {
             let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
@@ -2109,6 +2137,7 @@ pub(crate) mod tests {
                 problems: &[],
                 picked: Picked { nodes: vec![4, 5], ..Picked::default() },
                 selection: None,
+                browse_path: None,
             };
             show(ui, &Tokens::get(false), &cx, form, &mut params);
         });
@@ -2162,6 +2191,7 @@ pub(crate) mod tests {
                     problems: &[],
                     picked: Picked::default(),
                     selection: None,
+                    browse_path: None,
                 };
                 ui.vertical(|ui| {
                     ui.set_max_width(crate::context::inner_width());
@@ -2197,6 +2227,7 @@ pub(crate) mod tests {
                 problems: &[],
                 picked: Picked::default(),
                 selection: None,
+                browse_path: None,
             };
             ui.vertical(|ui| {
                 ui.set_max_width(crate::context::inner_width());
@@ -2312,6 +2343,7 @@ pub(crate) mod tests {
                     problems: &[],
                     picked: Picked::default(),
                     selection,
+                    browse_path: None,
                 };
                 ui.vertical(|ui| {
                     ui.set_max_width(crate::context::inner_width());
@@ -2454,5 +2486,62 @@ pub(crate) mod tests {
         assert!(step.contains("Reaction force") && step.contains("Heat flux"), "{step}");
         let deformed = drawn("results.deformed", &mm(), json!({"scale": "auto"}));
         assert!(deformed.contains("Auto"), "{deformed}");
+    }
+
+    #[test]
+    fn path_browse_button_fits_width_and_reports_field() {
+        let form = fieldcraft_engine::find_command("deck.read").and_then(|c| c.form).unwrap();
+        let ctx = egui::Context::default();
+        let mut params = schema::prefill(form, &json!({})).as_object().cloned().unwrap_or_default();
+        let names = |_: Collection| Vec::new();
+        let touched = BTreeSet::new();
+        let width = crate::context::inner_width();
+        let mut used = 0.0;
+        let mut browse_pos = None;
+        let mut clicked = None;
+        for frame in 0..4 {
+            let events = match (frame, browse_pos) {
+                (1, Some(p)) => vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+                ],
+                (2, Some(p)) => {
+                    vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]
+                }
+                _ => Vec::new(),
+            };
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let cx = Context {
+                    units: &mm(),
+                    names: &names,
+                    salt: Id::unique("deck-browse"),
+                    touched: &touched,
+                    attempted: false,
+                    refused: None,
+                    problems: &[],
+                    picked: Picked::default(),
+                    selection: None,
+                    browse_path: Some(true),
+                };
+                ui.vertical(|ui| {
+                    ui.set_max_width(width);
+                    let outcome = show(ui, &Tokens::get(false), &cx, form, &mut params);
+                    used = ui.min_rect().width();
+                    if outcome.browse.is_some() {
+                        clicked = outcome.browse;
+                    }
+                });
+            });
+            out.textures_delta.clear();
+            if frame == 0 {
+                browse_pos = out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Browse…" => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+                    _ => None,
+                });
+            }
+        }
+        assert!(used <= width + 0.5, "deck.read with Browse… fits inner width: {used} <= {width}");
+        assert!(browse_pos.is_some(), "Browse… button text is drawn");
+        assert_eq!(clicked.as_deref(), Some("path"));
     }
 }

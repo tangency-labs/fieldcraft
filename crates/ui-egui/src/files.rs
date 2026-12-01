@@ -110,6 +110,10 @@ enum PickerAction {
     VolPath {
         opening: u64,
     },
+    /// Fill the active Read Deck form and leave its format and units intact.
+    DeckPath {
+        opening: u64,
+    },
     /// File › Run Script…: run the chosen JSON script.
     Script,
 }
@@ -134,6 +138,9 @@ fn orphan() -> Filter {
 pub(crate) const DELETE_ICON: &str = "delete";
 fn script() -> Filter {
     Filter::cased("FieldCraft script (JSON)", &["json"])
+}
+fn deck() -> Filter {
+    Filter::cased("Abaqus input deck", &["inp"])
 }
 /// Largest script File › Run Script… reads (bytes), as `fieldcraft-cli run`.
 const MAX_SCRIPT_BYTES: u64 = 256 * 1024 * 1024;
@@ -174,6 +181,13 @@ fn any() -> Filter {
 #[cfg(target_os = "linux")]
 fn all_files() -> Filter {
     Filter::new("All files", &["*"])
+}
+
+pub(crate) fn deck_filters() -> Vec<Filter> {
+    let mut out = vec![deck()];
+    #[cfg(target_os = "linux")]
+    out.push(all_files());
+    out
 }
 
 /// The Open picker's filters: everything FieldCraft opens, then each type.
@@ -842,7 +856,7 @@ fn spawn(
 }
 
 impl ModelApp {
-    fn has_open_picker(&self) -> bool {
+    pub(crate) fn has_open_picker(&self) -> bool {
         self.services.pick_file.is_some() || self.services.pick_open.is_some()
     }
 
@@ -928,6 +942,15 @@ impl ModelApp {
                 let Ok(mut params) = serde_json::from_str::<Value>(&d.text) else { return false };
                 params["path"] = json!(with_extension(path, "vol"));
                 d.text = params.to_string();
+                d.error = None;
+                d.refused = None;
+                true
+            }
+            PickerAction::DeckPath { opening } => {
+                let Some(d) = self.dialog.as_mut().filter(|d| d.opening == opening && d.command == "deck.read") else { return false };
+                let Ok(mut params) = serde_json::from_str::<serde_json::Map<String, Value>>(&d.text) else { return false };
+                params.insert("path".into(), json!(path));
+                d.text = Value::Object(params).to_string();
                 d.error = None;
                 d.refused = None;
                 true
@@ -1453,6 +1476,12 @@ impl ModelApp {
         self.pick_file(FilePicker::Save { name, filters: vec![Filter::new("Netgen mesh", &["vol"])] }, PickerAction::VolPath { opening: d.opening });
     }
 
+    /// Choose an input deck file without submitting the Read Deck form.
+    pub(crate) fn browse_deck_path(&mut self) {
+        let Some(d) = self.dialog.as_ref().filter(|d| d.command == "deck.read") else { return };
+        self.pick_file(FilePicker::Open { filters: deck_filters() }, PickerAction::DeckPath { opening: d.opening });
+    }
+
     /// Write Deck: pick where to write the model as a `format` deck. Without a picker the
     /// command's form opens with the format filled in.
     pub fn write_deck(&mut self, format: &str) {
@@ -1943,7 +1972,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
+    pub(crate) fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("fieldcraft-files-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2443,7 +2472,7 @@ pub(crate) mod tests {
     }
 
     /// Original, dimensionless model data; no commercial deck or history is reused.
-    fn input_deck(dir: &Path) -> String {
+    pub(crate) fn input_deck(dir: &Path) -> String {
         let path = dir.join("original.inp");
         std::fs::write(&path, "*NODE\n1,1,0,0\n2,2,0,0\n3,1,1,0\n4,1,0,1\n*ELEMENT,TYPE=C3D4,ELSET=Solid\n10,1,2,3,4\n*MATERIAL,NAME=Steel\n*ELASTIC\n1000,0.3\n*SOLID SECTION,ELSET=Solid,MATERIAL=Steel\n*STEP\n*STATIC\n*END STEP\n").unwrap();
         path.to_string_lossy().into_owned()
@@ -3027,6 +3056,44 @@ pub(crate) mod tests {
         app.open_form("mesh.export.vol", json!({"path": "custom.vol"}));
         assert!(!app.picked_file(PickerAction::VolPath { opening: old_opening }, "stale.vol".into()));
         assert_eq!(serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap()["path"], "custom.vol");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deck_picker_populates_the_form_without_submitting_and_keeps_units() {
+        let dir = temp("deck-picker");
+        let deck_path = input_deck(&dir);
+        let mut app = ModelApp::new(Session::default());
+        app.open_form("deck.read", json!({"format": "abaqus", "units": "m-kg-s-N-Pa"}));
+        let chooser = deferred(&mut app);
+        app.browse_deck_path();
+        assert!(app.picker.is_some());
+        {
+            let requests = chooser.requests.borrow();
+            assert_eq!(requests.as_slice(), &[FilePicker::Open { filters: deck_filters() }]);
+            let FilePicker::Open { filters } = &requests[0] else { panic!("expected Open picker") };
+            assert_eq!(filters[0].extensions, ["inp", "INP"]);
+        }
+        assert!(app.loading.is_none());
+        *chooser.answer.borrow_mut() = Some(Some(deck_path.clone()));
+        app.poll_picker();
+        let selected: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!(selected["format"], "abaqus");
+        assert_eq!(selected["units"], "m-kg-s-N-Pa");
+        assert_eq!(selected["path"], deck_path);
+        assert!(app.loading.is_none(), "picking populates the form without submitting");
+
+        app.browse_deck_path();
+        assert!(app.picker.is_some());
+        assert_eq!(chooser.requests.borrow().len(), 2);
+        *chooser.answer.borrow_mut() = Some(None);
+        app.poll_picker();
+        assert_eq!(serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap(), selected);
+
+        let old_opening = app.dialog.as_ref().unwrap().opening;
+        app.open_form("deck.read", json!({"format": "abaqus", "path": "custom.inp"}));
+        assert!(!app.picked_file(PickerAction::DeckPath { opening: old_opening }, "stale.inp".into()));
+        assert_eq!(serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap()["path"], "custom.inp");
         let _ = std::fs::remove_dir_all(dir);
     }
 
