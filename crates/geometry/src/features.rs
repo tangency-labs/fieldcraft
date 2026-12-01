@@ -42,6 +42,8 @@ pub(crate) struct History {
     pub(crate) state: std::sync::Arc<ModelState>,
     /// Error per feature id, from the rebuild.
     pub(crate) errors: BTreeMap<u64, String>,
+    /// Old-to-new body name map produced by `number_split_bodies`.
+    pub(crate) body_renames: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for History {

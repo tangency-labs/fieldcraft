@@ -190,6 +190,10 @@ impl Design {
             bodies = next;
             reports.push(report);
         }
+        let mut motion = self.motion.clone();
+        if let Some(spec) = motion.as_mut() {
+            retarget_motion_to_cells(spec, &bodies);
+        }
         Ok(Design {
             name: self.name.clone(),
             bodies,
@@ -199,9 +203,116 @@ impl Design {
             opened: std::sync::Arc::clone(&self.source),
             history: self.history.clone(),
             defeat: self.defeat.clone(),
-            motion: self.motion.clone(),
+            motion,
+            motion_error: self.motion_error.clone(),
         })
     }
+}
+
+/// Retarget imported motion occurrence and joint side body lists from unpartitioned source bodies
+/// to live partition cells, attaching each joint side to the cell whose matching face (or surface)
+/// is closest to its anchor.
+pub(crate) fn retarget_motion_to_cells(motion: &mut crate::motion::MotionSpec, cells: &[Shape]) {
+    let cell_matches = |cell_name: &str, source_name: &str| {
+        cell_name == source_name || cell_name.strip_prefix(source_name).is_some_and(|rest| rest.starts_with('/'))
+    };
+    for occ in &mut motion.occurrences {
+        let mut expanded = Vec::new();
+        for bname in &occ.bodies {
+            if cells.iter().any(|c| c.name == *bname) {
+                if !expanded.contains(bname) {
+                    expanded.push(bname.clone());
+                }
+            } else {
+                let mut found = false;
+                for c in cells.iter().filter(|c| cell_matches(&c.name, bname)) {
+                    if !expanded.contains(&c.name) {
+                        expanded.push(c.name.clone());
+                    }
+                    found = true;
+                }
+                if !found && !expanded.contains(bname) {
+                    expanded.push(bname.clone());
+                }
+            }
+        }
+        occ.bodies = expanded;
+    }
+    for joint in &mut motion.joints {
+        for side in [&mut joint.a, &mut joint.b] {
+            let mut updated = Vec::new();
+            for bname in &side.bodies {
+                if cells.iter().any(|c| c.name == *bname) {
+                    if !updated.contains(bname) {
+                        updated.push(bname.clone());
+                    }
+                    continue;
+                }
+                let live: Vec<&Shape> = cells.iter().filter(|c| cell_matches(&c.name, bname)).collect();
+                if let Some(best) = pick_cell_for_anchor(&live, &side.faces, side.anchor) {
+                    if !updated.contains(&best.name) {
+                        updated.push(best.name.clone());
+                    }
+                } else if !updated.contains(bname) {
+                    updated.push(bname.clone());
+                }
+            }
+            side.bodies = updated;
+        }
+    }
+}
+
+fn pick_cell_for_anchor<'a>(live: &[&'a Shape], want_faces: &[String], anchor: [f64; 3]) -> Option<&'a Shape> {
+    if live.is_empty() {
+        return None;
+    }
+    if live.len() == 1 {
+        return live.first().copied();
+    }
+    let face_matches_any = |cell: &Shape| -> Vec<u32> {
+        if want_faces.is_empty() {
+            return Vec::new();
+        }
+        cell.faces
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                let b = base_name(&f.name);
+                want_faces.iter().any(|w| f.name == *w || b == w).then_some(u32::try_from(i).ok()).flatten()
+            })
+            .collect()
+    };
+    let cell_dist = |cell: &Shape, face_filter: &[u32]| -> f64 {
+        let tol = cell.size().map_or(1e-2, |s| (MATCH_TOLERANCE * s).max(1e-4));
+        if let Ok(mesh) = cell.tessellate(tol) {
+            let mut best = f64::INFINITY;
+            for (t, &f) in mesh.triangles.iter().zip(&mesh.tri_face) {
+                if !face_filter.is_empty() && !face_filter.contains(&f) {
+                    continue;
+                }
+                let q = |k: usize| t.get(k).and_then(|&i| mesh.positions.get(i as usize)).copied().unwrap_or([0.0; 3]);
+                best = best.min(point_triangle(anchor, q(0), q(1), q(2)));
+            }
+            if best.is_finite() {
+                return best;
+            }
+        }
+        cell.measure().map_or(f64::INFINITY, |m| {
+            let d = sub(m.centroid, anchor);
+            dot(d, d).sqrt()
+        })
+    };
+    let with_faces: Vec<(&Shape, Vec<u32>)> = live
+        .iter()
+        .filter_map(|&c| {
+            let matched = face_matches_any(c);
+            (!matched.is_empty()).then_some((c, matched))
+        })
+        .collect();
+    if !with_faces.is_empty() {
+        return with_faces.into_iter().min_by(|(ca, fa), (cb, fb)| cell_dist(ca, fa).total_cmp(&cell_dist(cb, fb))).map(|(c, _)| c);
+    }
+    live.iter().copied().min_by(|ca, cb| cell_dist(ca, &[]).total_cmp(&cell_dist(cb, &[])))
 }
 
 /// A coordinate-axis half-space tool using the kernel's box primitive, as `solid.box` does.
@@ -582,6 +693,7 @@ mod tests {
             history: None,
             defeat: None,
             motion: None,
+            motion_error: None,
         }
     }
 
@@ -842,5 +954,60 @@ mod tests {
         }
         let many = vec![cut("M", [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]); MAX_CUTS + 1];
         assert!(d.partitioned(&many).is_err());
+    }
+
+    #[test]
+    fn partitioned_design_retargets_motion_joints_to_anchor_matching_cell() {
+        let mut d = plate();
+        let body_name = d.bodies[0].name.clone();
+        let mut spec = crate::motion::MotionSpec::default();
+        spec.occurrences.push(crate::motion::ImportedOccurrence {
+            id: 1,
+            name: "PlateOcc".into(),
+            component: 1,
+            parent: 0,
+            grounded: false,
+            world_origin: [0.0; 3],
+            world_axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            bodies: vec![body_name.clone()],
+        });
+        let side = |anchor: [f64; 3]| crate::motion::ImportedJointSide {
+            occurrence: 1,
+            occurrence_name: Some("PlateOcc".into()),
+            part_occurrence: 1,
+            bodies: vec![body_name.clone()],
+            faces: Vec::new(),
+            grounded: false,
+            anchor,
+            axis_z: [0.0, 0.0, 1.0],
+            axis_x: [1.0, 0.0, 0.0],
+            resolved: true,
+            note: None,
+        };
+        spec.joints.push(crate::motion::ImportedJoint {
+            id: 1,
+            name: "span".into(),
+            kind: crate::motion::ImportedJointKind::Rigid,
+            suppressed: false,
+            a: side([5.0, 20.0, 5.0]),
+            b: side([55.0, 20.0, 5.0]),
+            anchor: [5.0, 20.0, 5.0],
+            axis_z: [0.0, 0.0, 1.0],
+            axis_x: [1.0, 0.0, 0.0],
+            values: vec![],
+            limits: vec![],
+            dynamics: vec![],
+            flip: false,
+            offset: 0.0,
+            offset_xy: [0.0, 0.0],
+            angle: 0.0,
+        });
+        d.motion = Some(spec);
+
+        let p = d.partitioned(&[cut("Mid", [30.0, 0.0, 0.0], [1.0, 0.0, 0.0])]).unwrap();
+        let retargeted = p.motion().unwrap();
+        assert_eq!(retargeted.joints[0].a.bodies, [format!("{body_name}/a")]);
+        assert_eq!(retargeted.joints[0].b.bodies, [format!("{body_name}/b")]);
+        assert_eq!(retargeted.occurrences[0].bodies, [format!("{body_name}/a"), format!("{body_name}/b")]);
     }
 }

@@ -39,6 +39,8 @@ pub struct Design {
     pub(crate) defeat: Option<std::sync::Arc<crate::defeature::Applied>>,
     /// Motion & joint definitions extracted from `.solidcraft` designs when opened.
     pub(crate) motion: Option<crate::motion::MotionSpec>,
+    /// Any parse error encountered when extracting motion definitions from `.solidcraft` bytes.
+    pub(crate) motion_error: Option<crate::Error>,
 }
 
 /// A feature of the design that failed to rebuild.
@@ -109,6 +111,11 @@ impl Design {
     pub fn motion(&self) -> Option<&crate::motion::MotionSpec> {
         self.motion.as_ref()
     }
+
+    /// Parse error recorded while extracting motion data on [`open_design`], if any.
+    pub fn motion_error(&self) -> Option<&crate::Error> {
+        self.motion_error.as_ref()
+    }
 }
 
 /// The newest design format the pinned SolidCraft reads (and the one it writes).
@@ -172,7 +179,16 @@ pub fn open_design(bytes: &[u8]) -> Result<Design> {
         return Err(crate::Error::NewerDesign { format: newer.format, reads: DESIGN_FORMAT });
     }
     let mut design = rebuild(&doc)?;
-    design.motion = crate::motion::parse_motion_spec_internal(bytes, &design.bodies, design.history.as_deref()).ok();
+    match crate::motion::parse_motion_spec_internal(bytes, &design.bodies, design.history.as_deref()) {
+        Ok(spec) => {
+            design.motion = Some(spec);
+            design.motion_error = None;
+        }
+        Err(err) => {
+            design.motion = None;
+            design.motion_error = Some(err);
+        }
+    }
     Ok(design)
 }
 
@@ -216,10 +232,11 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         m.evaluate(doc);
         Ok(m)
     })?;
-    let history = crate::features::History {
+    let mut history = crate::features::History {
         doc: doc.clone(),
         state: model.state(),
         errors: model.results.iter().filter(|r| !r.skipped).filter_map(|r| Some((r.id, r.error.clone()?))).collect(),
+        body_renames: std::collections::BTreeMap::new(),
     };
     // Placed in the world: a component's bodies through every occurrence of it (an instance is a
     // body of its own, named after its occurrence path), as SolidCraft displays and exports them.
@@ -258,6 +275,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         // pieces of a FieldCraft split, and must not change when occurrences move past each other.
         BodyNames::Exchange => Vec::new(),
     };
+    history.body_renames = renamed.iter().cloned().collect();
     let errors = errors
         .into_iter()
         .map(|mut e| {
@@ -279,6 +297,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         history: Some(std::sync::Arc::new(history)),
         defeat: None,
         motion: None,
+        motion_error: None,
     })
 }
 
@@ -562,5 +581,23 @@ mod tests {
             assert!(open_design(bytes).is_err(), "{bytes:?}");
         }
         assert!(open_design(&vec![b' '; MAX_DESIGN_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn open_design_preserves_motion_parse_error_without_failing_geometry() {
+        let container = sample::plate_design(&Plate::default()).unwrap();
+        let mut doc = solidcraft_io::read_design(&container).unwrap();
+        doc.assembly.studies.push(solidcraft_doc::motion::MotionStudy {
+            id: 1,
+            name: "BadEasing".into(),
+            steps: 10,
+            keys: vec![solidcraft_doc::motion::StudyKey { joint: 1, index: 0, points: vec![(0.0, 0.0), (10.0, 1.0)] }],
+        });
+        let mut json_val: serde_json::Value = serde_json::from_slice(&solidcraft_io::write_design(&doc).unwrap()).unwrap();
+        json_val["assembly"]["studies"][0]["keys"][0]["easings"] = serde_json::json!(["not_a_valid_easing"]);
+        let design = open_design(&serde_json::to_vec(&json_val).unwrap()).unwrap();
+        assert_eq!(design.bodies.len(), 1);
+        assert!(design.motion().is_none());
+        assert!(design.motion_error().is_some(), "expected motion parse error to be preserved on Design");
     }
 }

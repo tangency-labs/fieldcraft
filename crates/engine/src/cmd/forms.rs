@@ -727,8 +727,12 @@ pub const MOTION_IMPORT: &[Field] = &[
     )
     .help("Analysis step created for the imported joints and study drivers; none skips creating a step.")
     .def("\"nonlinear_static\""),
-    flag("include_gravity", "Gravity load").help("Add a -Z standard Earth gravity load when a static or dynamic step is created.").def("false"),
-    positive("duration", "Study duration", D::Time).help("Physical duration in seconds represented by the chosen motion study.").def("1.0"),
+    flag("include_gravity", "Gravity load")
+        .help("Add a -Z standard Earth gravity load when a static, nonlinear static, or explicit dynamic step is created (ignored for frequency and none).")
+        .def("false"),
+    positive("duration", "Study duration", D::Time)
+        .help("Physical duration in seconds represented by the chosen motion study; applies only to explicit_dynamic steps.")
+        .def("1.0"),
     choice(
         "coupling",
         "Coupling",

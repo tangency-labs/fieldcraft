@@ -535,7 +535,11 @@ pub fn parse_motion_spec(bytes: &[u8]) -> Result<MotionSpec> {
 
 /// Parse SolidCraft motion and joint data, resolving body and face references against an open [`Design`].
 pub fn parse_motion_spec_for_design(bytes: &[u8], design: &Design) -> Result<MotionSpec> {
-    parse_motion_spec_internal(bytes, &design.bodies, design.history.as_deref())
+    let mut spec = parse_motion_spec_internal(bytes, &design.opened, design.history.as_deref())?;
+    if !design.cuts.is_empty() {
+        crate::partition::retarget_motion_to_cells(&mut spec, &design.bodies);
+    }
+    Ok(spec)
 }
 
 pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history: Option<&crate::features::History>) -> Result<MotionSpec> {
@@ -545,6 +549,10 @@ pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history
     let format = raw.format.as_deref().and_then(solidcraft_doc::format::version_of);
     let occ_map: BTreeMap<u64, &RawOccurrence> = raw.occurrences.iter().map(|o| (o.id, o)).collect();
     let comp_map: BTreeMap<u64, &RawComponent> = raw.components.iter().map(|c| (c.id, c)).collect();
+    let mut first_occ_of_comp: BTreeMap<u64, u64> = BTreeMap::new();
+    for occ in &raw.occurrences {
+        first_occ_of_comp.entry(occ.component).or_insert(occ.id);
+    }
     let mut warnings = Vec::new();
 
     // Map occurrence id -> world transform (column-major 4x4) and grounded flag.
@@ -552,7 +560,7 @@ pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history
     let mut occ_grounded_map: BTreeMap<u64, bool> = BTreeMap::from([(0, true)]);
     let mut occ_path_map: BTreeMap<u64, Vec<u64>> = BTreeMap::from([(0, Vec::new())]);
     for occ in &raw.occurrences {
-        let (world, grounded, path) = walk_occurrence(&occ_map, occ.id);
+        let (world, grounded, path) = walk_occurrence(&occ_map, &first_occ_of_comp, occ.id);
         occ_world_map.insert(occ.id, world);
         occ_grounded_map.insert(occ.id, grounded);
         occ_path_map.insert(occ.id, path);
@@ -560,17 +568,23 @@ pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history
 
     // Build occurrence -> body names map from History (exact), else from Design bodies / features.
     let mut occ_bodies: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let mut occ_bodies_by_path: BTreeMap<Vec<u64>, Vec<String>> = BTreeMap::new();
     if let Some(h) = history {
         let frames = h.doc.body_frames_with_source(&h.state);
-        for (world_name, source_name, _comp, path, _m) in frames {
+        for (world_name, _source_name, _comp, path, _m) in frames {
             let target_occ = path.last().copied().unwrap_or(0);
-            let resolved_name = resolve_shape_name(bodies, &world_name, &source_name);
+            let resolved_name = resolve_shape_name(bodies, &world_name, &h.body_renames);
             let list = occ_bodies.entry(target_occ).or_default();
             if !list.contains(&resolved_name) {
-                list.push(resolved_name);
+                list.push(resolved_name.clone());
+            }
+            let path_list = occ_bodies_by_path.entry(path).or_default();
+            if !path_list.contains(&resolved_name) {
+                path_list.push(resolved_name);
             }
         }
     }
+    let occ_children = build_children_map(&raw.occurrences);
     if occ_bodies.is_empty() {
         let comp_bodies = feature_body_names(&raw.features);
         for occ in &raw.occurrences {
@@ -597,6 +611,7 @@ pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history
             }
             if found.is_empty()
                 && bodies.is_empty()
+                && !occ_children.contains_key(&occ.component)
                 && let Some(comp) = comp_map.get(&occ.component)
                 && !comp.name.is_empty()
             {
@@ -622,7 +637,6 @@ pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history
     }
 
     // Collect descendant bodies for sub-assembly occurrences that have no direct body of their own.
-    let occ_children = build_children_map(&raw.occurrences);
     let occurrences: Vec<ImportedOccurrence> = raw
         .occurrences
         .iter()
@@ -650,8 +664,34 @@ pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history
 
     let mut joints = Vec::with_capacity(raw.assembly.joints.len());
     for j in &raw.assembly.joints {
-        let side_a = resolve_joint_side(&j.name, "a", &j.a, &occ_map, &occ_world_map, &occ_grounded_map, &occ_bodies, &occ_children, bodies, history);
-        let side_b = resolve_joint_side(&j.name, "b", &j.b, &occ_map, &occ_world_map, &occ_grounded_map, &occ_bodies, &occ_children, bodies, history);
+        let side_a = resolve_joint_side(
+            &j.name,
+            "a",
+            &j.a,
+            &occ_map,
+            &occ_world_map,
+            &occ_grounded_map,
+            &occ_path_map,
+            &occ_bodies,
+            &occ_bodies_by_path,
+            &occ_children,
+            bodies,
+            history,
+        );
+        let side_b = resolve_joint_side(
+            &j.name,
+            "b",
+            &j.b,
+            &occ_map,
+            &occ_world_map,
+            &occ_grounded_map,
+            &occ_path_map,
+            &occ_bodies,
+            &occ_bodies_by_path,
+            &occ_children,
+            bodies,
+            history,
+        );
         if let Some(note) = &side_a.note {
             warnings.push(format!("joint `{}` side A: {note}", j.name));
         }
@@ -728,7 +768,7 @@ impl ImportedJointSide {
     }
 }
 
-fn walk_occurrence(occ_map: &BTreeMap<u64, &RawOccurrence>, occ_id: u64) -> (Mat4, bool, Vec<u64>) {
+fn walk_occurrence(occ_map: &BTreeMap<u64, &RawOccurrence>, first_occ_of_comp: &BTreeMap<u64, u64>, occ_id: u64) -> (Mat4, bool, Vec<u64>) {
     let mut world = IDENTITY_MAT4;
     let mut grounded = false;
     let mut path = Vec::new();
@@ -744,7 +784,14 @@ fn walk_occurrence(occ_map: &BTreeMap<u64, &RawOccurrence>, occ_id: u64) -> (Mat
         world = mat4_mul(&occ.transform, &world);
         grounded |= occ.grounded;
         path.push(occ.id);
-        cur_id = occ.parent;
+        if occ.parent == 0 {
+            break;
+        }
+        // `Occurrence.parent` is the parent component ID (matching `solidcraft_doc::Document::occurrence_of`).
+        let Some(&parent_occ_id) = first_occ_of_comp.get(&occ.parent) else {
+            break;
+        };
+        cur_id = parent_occ_id;
     }
     path.reverse();
     (world, grounded, path)
@@ -771,12 +818,12 @@ fn feature_body_names(features: &[RawFeature]) -> BTreeMap<u64, Vec<String>> {
     out
 }
 
-fn resolve_shape_name(bodies: &[Shape], world_name: &str, source_name: &str) -> String {
+fn resolve_shape_name(bodies: &[Shape], world_name: &str, body_renames: &BTreeMap<String, String>) -> String {
     if bodies.iter().any(|b| b.name == world_name) {
         return world_name.to_string();
     }
-    if bodies.iter().any(|b| b.name == source_name) {
-        return source_name.to_string();
+    if let Some(renamed) = body_renames.get(world_name) {
+        return renamed.clone();
     }
     world_name.to_string()
 }
@@ -801,13 +848,22 @@ fn match_design_body(bodies: &[Shape], source_name: &str, occ_name: &str) -> Vec
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_side_bodies(
     occ_id: u64,
     part_occ: u64,
+    full_path: &[u64],
     occ_bodies: &BTreeMap<u64, Vec<String>>,
+    occ_bodies_by_path: &BTreeMap<Vec<u64>, Vec<String>>,
     occ_map: &BTreeMap<u64, &RawOccurrence>,
     occ_children: &BTreeMap<u64, Vec<u64>>,
 ) -> Vec<String> {
+    if !full_path.is_empty()
+        && let Some(direct) = occ_bodies_by_path.get(full_path)
+        && !direct.is_empty()
+    {
+        return direct.clone();
+    }
     if let Some(direct) = occ_bodies.get(&part_occ)
         && !direct.is_empty()
     {
@@ -833,9 +889,14 @@ fn collect_side_bodies(
                 }
             }
         }
-        if let Some(occ) = occ_map.get(&id)
-            && let Some(children) = occ_children.get(&occ.component)
-        {
+        let comp_id = if id == 0 {
+            0
+        } else if let Some(occ) = occ_map.get(&id) {
+            occ.component
+        } else {
+            continue;
+        };
+        if let Some(children) = occ_children.get(&comp_id) {
             stack.extend(children.iter().copied());
         }
     }
@@ -850,7 +911,9 @@ fn resolve_joint_side(
     occ_map: &BTreeMap<u64, &RawOccurrence>,
     occ_world_map: &BTreeMap<u64, Mat4>,
     occ_grounded_map: &BTreeMap<u64, bool>,
+    occ_path_map: &BTreeMap<u64, Vec<u64>>,
     occ_bodies: &BTreeMap<u64, Vec<String>>,
+    occ_bodies_by_path: &BTreeMap<Vec<u64>, Vec<String>>,
     occ_children: &BTreeMap<u64, Vec<u64>>,
     design_bodies: &[Shape],
     history: Option<&crate::features::History>,
@@ -858,7 +921,9 @@ fn resolve_joint_side(
     let part_occ = origin.inside.last().copied().unwrap_or(origin.occurrence);
     let occ_name = occ_map.get(&origin.occurrence).map(|o| o.name.clone());
     let grounded = occ_grounded_map.get(&origin.occurrence).copied().unwrap_or(origin.occurrence == 0);
-    let bodies = collect_side_bodies(origin.occurrence, part_occ, occ_bodies, occ_map, occ_children);
+    let mut full_path = occ_path_map.get(&origin.occurrence).cloned().unwrap_or_default();
+    full_path.extend_from_slice(&origin.inside);
+    let bodies = collect_side_bodies(origin.occurrence, part_occ, &full_path, occ_bodies, occ_bodies_by_path, occ_map, occ_children);
     let faces = extract_snap_faces(&origin.snap);
 
     // 1. Primary path when SolidCraft History is present: let solidcraft_doc resolve any snap kind.
@@ -896,8 +961,7 @@ fn resolve_joint_side(
     let base_world = mat4_mul(&world_occ, &inside_mat);
     let shapes: Vec<&Shape> = bodies.iter().filter_map(|name| design_bodies.iter().find(|s| &s.name == name)).collect();
 
-    let (local_mat, resolved, note) = resolve_snap_json(&origin.snap, &shapes, &base_world, joint_name, side_label);
-    let world_mat = mat4_mul(&base_world, &local_mat);
+    let (world_mat, resolved, note) = resolve_snap_json(&origin.snap, &shapes, &base_world, joint_name, side_label);
     let (anchor, axis_x, axis_z) = frame_parts(&world_mat);
 
     ImportedJointSide {
@@ -925,6 +989,21 @@ fn resolve_inside_transform(inside: &[u64], occ_map: &BTreeMap<u64, &RawOccurren
     m
 }
 
+/// Unpack either an internally tagged (`{"type": "frame", ...}`) or externally tagged (`{"frame": {...}}`) JSON enum.
+fn unpack_snap(snap: &Value) -> (&str, &Value) {
+    if let Some(kind) = snap.get("type").and_then(Value::as_str) {
+        return (kind, snap);
+    }
+    if let Some(obj) = snap.as_object()
+        && obj.len() == 1
+        && let Some((kind, inner)) = obj.iter().next()
+        && inner.is_object()
+    {
+        return (kind.as_str(), inner);
+    }
+    ("", snap)
+}
+
 fn extract_snap_faces(snap: &Value) -> Vec<String> {
     let mut faces = Vec::new();
     let mut push = |name: &str| {
@@ -932,25 +1011,25 @@ fn extract_snap_faces(snap: &Value) -> Vec<String> {
             faces.push(name.to_string());
         }
     };
-    let kind = snap.get("type").and_then(Value::as_str).unwrap_or_default();
+    let (kind, payload) = unpack_snap(snap);
     match kind {
         "face_center" | "circle_center" => {
-            if let Some(f) = snap.get("face").and_then(Value::as_str) {
+            if let Some(f) = payload.get("face").and_then(Value::as_str) {
                 push(f);
             }
         }
         "edge" => {
-            if let Some(f) = snap.get("face").and_then(Value::as_str) {
+            if let Some(f) = payload.get("face").and_then(Value::as_str) {
                 push(f);
             }
         }
         "between_faces" => {
             for side in ["a", "b"] {
-                if let Some(f) = snap.get(side).and_then(|s| s.get("face")).and_then(Value::as_str) {
+                if let Some(f) = payload.get(side).and_then(|s| s.get("face")).and_then(Value::as_str) {
                     push(f);
                 }
             }
-            if let Some(inner) = snap.get("snap") {
+            if let Some(inner) = payload.get("snap") {
                 for f in extract_snap_faces(inner) {
                     push(&f);
                 }
@@ -961,124 +1040,123 @@ fn extract_snap_faces(snap: &Value) -> Vec<String> {
     faces
 }
 
-fn resolve_snap_json(snap: &Value, shapes: &[&Shape], _base_world: &Mat4, _joint_name: &str, _side_label: &str) -> (Mat4, bool, Option<String>) {
-    let kind = snap.get("type").and_then(Value::as_str).unwrap_or_default();
+fn resolve_snap_json(snap: &Value, shapes: &[&Shape], base_world: &Mat4, _joint_name: &str, _side_label: &str) -> (Mat4, bool, Option<String>) {
+    let (kind, payload) = unpack_snap(snap);
     match kind {
         "frame" => {
-            let origin = vec3_json(snap.get("origin")).unwrap_or([0.0; 3]);
-            let z = vec3_json(snap.get("z")).unwrap_or([0.0, 0.0, 1.0]);
-            let x = snap.get("x").and_then(|v| vec3_json(Some(v)));
+            let origin = vec3_json(payload.get("origin")).unwrap_or([0.0; 3]);
+            let z = vec3_json(payload.get("z")).unwrap_or([0.0, 0.0, 1.0]);
+            let x = payload.get("x").and_then(|v| vec3_json(Some(v)));
             match frame_mat4(origin, z, x) {
-                Some(m) => (m, true, None),
-                None => (IDENTITY_MAT4, false, Some("frame snap has degenerate axes".into())),
+                Some(m) => (mat4_mul(base_world, &m), true, None),
+                None => (*base_world, false, Some("frame snap has degenerate axes".into())),
             }
         }
         "point" => {
-            let origin = vec3_json(snap.get("point")).unwrap_or([0.0; 3]);
-            let z = snap.get("z").and_then(|v| vec3_json(Some(v))).unwrap_or([0.0, 0.0, 1.0]);
-            let x = snap.get("x").and_then(|v| vec3_json(Some(v)));
+            let origin = vec3_json(payload.get("point")).unwrap_or([0.0; 3]);
+            let z = payload.get("z").and_then(|v| vec3_json(Some(v))).unwrap_or([0.0, 0.0, 1.0]);
+            let x = payload.get("x").and_then(|v| vec3_json(Some(v)));
             match frame_mat4(origin, z, x) {
-                Some(m) => (m, true, None),
-                None => (IDENTITY_MAT4, false, Some("point snap has degenerate axes".into())),
+                Some(m) => (mat4_mul(base_world, &m), true, None),
+                None => (*base_world, false, Some("point snap has degenerate axes".into())),
             }
         }
         "face_center" => {
-            let pick = vec3_json(snap.get("pick")).unwrap_or([0.0; 3]);
-            let x = xref_dir(snap.get("x"));
-            if let Some(face_name) = snap.get("face").and_then(Value::as_str)
-                && let Some((c, n)) = find_face_center_and_normal(shapes, face_name)
-                && let Some(m) = frame_mat4(c, n, x)
+            let pick = vec3_json(payload.get("pick")).unwrap_or([0.0; 3]);
+            let x = xref_dir(payload.get("x"));
+            // `shapes` come from `Design::bodies` which are already placed in world coordinates.
+            if let Some(face_name) = payload.get("face").and_then(Value::as_str)
+                && let Some((c_world, n_world)) = find_face_center_and_normal(shapes, face_name)
+                && let Some(m) = frame_mat4(c_world, n_world, x.map(|xv| apply_vector(base_world, xv)))
             {
                 return (m, true, None);
             }
-            let m = frame_mat4(pick, [0.0, 0.0, 1.0], x).unwrap_or(IDENTITY_MAT4);
-            (m, false, Some("face_center snap resolved from pick coordinates without B-rep face geometry".into()))
+            let local = frame_mat4(pick, [0.0, 0.0, 1.0], x).unwrap_or(IDENTITY_MAT4);
+            (mat4_mul(base_world, &local), false, Some("face_center snap resolved from pick coordinates without B-rep face geometry".into()))
         }
         "circle_center" => {
-            let pick = vec3_json(snap.get("pick")).unwrap_or([0.0; 3]);
-            let x = xref_dir(snap.get("x"));
-            if let Some(face_name) = snap.get("face").and_then(Value::as_str)
-                && let Some((axis_origin, axis_dir)) = find_cylinder_axis(shapes, face_name)
+            let pick = vec3_json(payload.get("pick")).unwrap_or([0.0; 3]);
+            let x = xref_dir(payload.get("x"));
+            // `shapes` come from `Design::bodies` in world coordinates; transform `pick` and `x` into world frame too.
+            if let Some(face_name) = payload.get("face").and_then(Value::as_str)
+                && let Some((axis_origin_world, axis_dir_world)) = find_cylinder_axis(shapes, face_name)
             {
-                // Project `pick` onto the cylinder axis; if `end` is a planar face, intersect with it.
-                let mut origin = project_onto_line(pick, axis_origin, axis_dir);
-                if let Some(end_name) = snap.get("end").and_then(Value::as_str)
-                    && let Some((plane_pt, plane_n)) = find_plane_surface(shapes, end_name)
+                let pick_world = apply_point(base_world, pick);
+                let mut origin_world = project_onto_line(pick_world, axis_origin_world, axis_dir_world);
+                if let Some(end_name) = payload.get("end").and_then(Value::as_str)
+                    && let Some((plane_pt_world, plane_n_world)) = find_plane_surface(shapes, end_name)
                 {
-                    let denom = dot3(axis_dir, plane_n);
+                    let denom = dot3(axis_dir_world, plane_n_world);
                     if denom.abs() > MIN_NORM {
-                        let t = dot3(sub3(plane_pt, axis_origin), plane_n) / denom;
-                        origin = add3(axis_origin, scale3(axis_dir, t));
+                        let t = dot3(sub3(plane_pt_world, axis_origin_world), plane_n_world) / denom;
+                        origin_world = add3(axis_origin_world, scale3(axis_dir_world, t));
                     }
                 }
-                if let Some(m) = frame_mat4(origin, axis_dir, x) {
+                if let Some(m) = frame_mat4(origin_world, axis_dir_world, x.map(|xv| apply_vector(base_world, xv))) {
                     return (m, true, None);
                 }
             }
-            let m = frame_mat4(pick, [0.0, 0.0, 1.0], x).unwrap_or(IDENTITY_MAT4);
-            (m, false, Some("circle_center snap resolved from pick coordinates without B-rep cylinder geometry".into()))
+            let local = frame_mat4(pick, [0.0, 0.0, 1.0], x).unwrap_or(IDENTITY_MAT4);
+            (mat4_mul(base_world, &local), false, Some("circle_center snap resolved from pick coordinates without B-rep cylinder geometry".into()))
         }
         "edge" => {
-            let pick = vec3_json(snap.get("pick")).unwrap_or([0.0; 3]);
-            let axis_dir = snap.get("axis").and_then(|a| vec3_json(a.get("along")).or_else(|| vec3_json(a.get("fixed"))));
+            let pick = vec3_json(payload.get("pick")).unwrap_or([0.0; 3]);
+            let axis_dir = payload.get("axis").and_then(|a| vec3_json(a.get("along")).or_else(|| vec3_json(a.get("fixed"))));
             if let Some(z) = axis_dir
                 && let Some(m) = frame_mat4(pick, z, None)
             {
-                return (m, true, None);
+                return (mat4_mul(base_world, &m), true, None);
             }
-            if let Some(face_name) = snap.get("face").and_then(Value::as_str)
-                && let Some((_, n)) = find_plane_surface(shapes, face_name)
-                && let Some(m) = frame_mat4(pick, n, None)
+            if let Some(face_name) = payload.get("face").and_then(Value::as_str)
+                && let Some((_, n_world)) = find_plane_surface(shapes, face_name)
+                && let Some(m) = frame_mat4(apply_point(base_world, pick), n_world, None)
             {
                 return (m, true, None);
             }
-            (frame_mat4(pick, [0.0, 0.0, 1.0], None).unwrap_or(IDENTITY_MAT4), false, Some("edge snap fell back to pick position and +Z".into()))
+            let local = frame_mat4(pick, [0.0, 0.0, 1.0], None).unwrap_or(IDENTITY_MAT4);
+            (mat4_mul(base_world, &local), false, Some("edge snap fell back to pick position and +Z".into()))
         }
         "axis" => {
-            let pick = snap.get("pick").and_then(|v| vec3_json(Some(v))).unwrap_or([0.0; 3]);
-            let x = xref_dir(snap.get("x"));
-            if let Some(dir) = resolve_axis_ref_dir(snap.get("axis")) {
+            let pick = payload.get("pick").and_then(|v| vec3_json(Some(v))).unwrap_or([0.0; 3]);
+            let x = xref_dir(payload.get("x"));
+            if let Some(dir) = resolve_axis_ref_dir(payload.get("axis")) {
                 let origin = project_onto_line(pick, [0.0; 3], dir);
                 if let Some(m) = frame_mat4(origin, dir, x) {
-                    return (m, true, None);
+                    return (mat4_mul(base_world, &m), true, None);
                 }
             }
-            (
-                frame_mat4(pick, [0.0, 0.0, 1.0], x).unwrap_or(IDENTITY_MAT4),
-                false,
-                Some("axis snap could not resolve axis reference without full document evaluation".into()),
-            )
+            let local = frame_mat4(pick, [0.0, 0.0, 1.0], x).unwrap_or(IDENTITY_MAT4);
+            (mat4_mul(base_world, &local), false, Some("axis snap could not resolve axis reference without full document evaluation".into()))
         }
         "plane" => {
-            let pick = snap.get("pick").and_then(|v| vec3_json(Some(v))).unwrap_or([0.0; 3]);
-            let x = xref_dir(snap.get("x"));
-            if let Some(n) = resolve_origin_plane_normal(snap.get("plane")) {
+            let pick = payload.get("pick").and_then(|v| vec3_json(Some(v))).unwrap_or([0.0; 3]);
+            let x = xref_dir(payload.get("x"));
+            if let Some(n) = resolve_origin_plane_normal(payload.get("plane")) {
                 let d = dot3(pick, n);
                 let origin = sub3(pick, scale3(n, d));
                 if let Some(m) = frame_mat4(origin, n, x) {
-                    return (m, true, None);
+                    return (mat4_mul(base_world, &m), true, None);
                 }
             }
-            (
-                frame_mat4(pick, [0.0, 0.0, 1.0], x).unwrap_or(IDENTITY_MAT4),
-                false,
-                Some("plane snap could not resolve plane reference without full document evaluation".into()),
-            )
+            let local = frame_mat4(pick, [0.0, 0.0, 1.0], x).unwrap_or(IDENTITY_MAT4);
+            (mat4_mul(base_world, &local), false, Some("plane snap could not resolve plane reference without full document evaluation".into()))
         }
         "between_faces" => {
-            let pa = snap.get("a").and_then(|s| vec3_json(s.get("pick"))).unwrap_or([0.0; 3]);
-            let pb = snap.get("b").and_then(|s| vec3_json(s.get("pick"))).unwrap_or([0.0; 3]);
-            let mid = scale3(add3(pa, pb), 0.5);
-            let z = snap
+            let pa = payload.get("a").and_then(|s| vec3_json(s.get("pick"))).unwrap_or([0.0; 3]);
+            let pb = payload.get("b").and_then(|s| vec3_json(s.get("pick"))).unwrap_or([0.0; 3]);
+            let pa_world = apply_point(base_world, pa);
+            let pb_world = apply_point(base_world, pb);
+            let mid_world = scale3(add3(pa_world, pb_world), 0.5);
+            let z_world = payload
                 .get("a")
                 .and_then(|s| s.get("face"))
                 .and_then(Value::as_str)
                 .and_then(|f| find_plane_surface(shapes, f).map(|(_, n)| n))
-                .or_else(|| normalize3(sub3(pa, pb)))
+                .or_else(|| normalize3(sub3(pa_world, pb_world)))
                 .unwrap_or([0.0, 0.0, 1.0]);
-            (frame_mat4(mid, z, None).unwrap_or(IDENTITY_MAT4), false, Some("between_faces snap approximated from face picks".into()))
+            (frame_mat4(mid_world, z_world, None).unwrap_or(*base_world), false, Some("between_faces snap approximated from face picks".into()))
         }
-        other => (IDENTITY_MAT4, false, Some(format!("unsupported joint origin snap `{other}` without rebuilt timeline"))),
+        other => (*base_world, false, Some(format!("unsupported joint origin snap `{other}` without rebuilt timeline"))),
     }
 }
 
@@ -1132,10 +1210,13 @@ fn resolve_axis_ref_dir(axis: Option<&Value>) -> Option<[f64; 3]> {
     let axis = axis?;
     let name = if let Some(s) = axis.as_str() {
         s
-    } else if axis.get("type").and_then(Value::as_str) == Some("origin") {
-        axis.get("axis").and_then(Value::as_str)?
     } else {
-        return None;
+        let (kind, payload) = unpack_snap(axis);
+        if kind == "origin" {
+            payload.get("axis").and_then(Value::as_str)?
+        } else {
+            return None;
+        }
     };
     match name.to_ascii_uppercase().as_str() {
         "X" => Some([1.0, 0.0, 0.0]),
@@ -1147,10 +1228,11 @@ fn resolve_axis_ref_dir(axis: Option<&Value>) -> Option<[f64; 3]> {
 
 fn resolve_origin_plane_normal(plane: Option<&Value>) -> Option<[f64; 3]> {
     let plane = plane?;
-    if plane.get("type").and_then(Value::as_str) != Some("origin") {
+    let (kind, payload) = unpack_snap(plane);
+    if kind != "origin" {
         return None;
     }
-    match plane.get("name").and_then(Value::as_str)?.to_ascii_uppercase().as_str() {
+    match payload.get("name").and_then(Value::as_str)?.to_ascii_uppercase().as_str() {
         "XY" => Some([0.0, 0.0, 1.0]),
         "XZ" => Some([0.0, 1.0, 0.0]),
         "YZ" => Some([1.0, 0.0, 0.0]),
@@ -1239,6 +1321,22 @@ fn frame_parts(m: &Mat4) -> ([f64; 3], [f64; 3], [f64; 3]) {
     let x = normalize3(col3(m, 0)).unwrap_or([1.0, 0.0, 0.0]);
     let z = normalize3(col3(m, 2)).unwrap_or([0.0, 0.0, 1.0]);
     (origin, x, z)
+}
+
+fn apply_point(m: &Mat4, p: [f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+        m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+        m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+    ]
+}
+
+fn apply_vector(m: &Mat4, v: [f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2],
+        m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2],
+        m[0][2] * v[0] + m[1][2] * v[1] + m[2][2] * v[2],
+    ]
 }
 
 fn mat4_mul(a: &Mat4, b: &Mat4) -> Mat4 {
@@ -1391,5 +1489,239 @@ mod tests {
         assert!(parse_motion_spec(b"").is_err());
         assert!(parse_motion_spec(b"{bad").is_err());
         assert!(parse_motion_spec(b"PK\x03\x04broken").is_err());
+    }
+
+    #[test]
+    fn resolves_split_body_renames_and_preserves_exact_world_names() {
+        let b1 = crate::block([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]).unwrap();
+        let mut s1 = b1.clone();
+        s1.name = "Bracket.1".into();
+        let mut s2 = b1.clone();
+        s2.name = "Bracket.2".into();
+        let mut exact = b1;
+        exact.name = "Mount".into();
+        let bodies = [s1, s2, exact];
+        let renames = BTreeMap::from([("Bracket (1)".to_string(), "Bracket.1".to_string()), ("Bracket (1)'".to_string(), "Bracket.2".to_string())]);
+        assert_eq!(resolve_shape_name(&bodies, "Bracket (1)", &renames), "Bracket.1");
+        assert_eq!(resolve_shape_name(&bodies, "Bracket (1)'", &renames), "Bracket.2");
+        assert_eq!(resolve_shape_name(&bodies, "Mount", &renames), "Mount");
+        // Does not blindly fall back to an unrelated source name.
+        assert_eq!(resolve_shape_name(&bodies, "Unmatched (2)", &renames), "Unmatched (2)");
+    }
+
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn resolves_history_split_body_renames_end_to_end() {
+        let recipe = r#"{"commands":[
+            {"command":"solid.box","params":{"length":40,"width":20,"height":10,"corner":[0,0,0],"body_name":"Bracket"}},
+            {"command":"solid.split_body","params":{"body":"Bracket","plane":{"origin":[20,0,0],"normal":[1,0,0]}}}
+        ]}"#;
+        let bytes = crate::script_design(recipe).unwrap();
+        let mut doc = solidcraft_io::read_design(&bytes).unwrap();
+        let joint: solidcraft_doc::joints::Joint = serde_json::from_value(serde_json::json!({
+            "id": 1,
+            "name": "mount",
+            "kind": "rigid",
+            "a": {"occurrence": 0, "snap": {"type": "frame", "origin": [5.0, 10.0, 5.0], "z": [0.0, 0.0, 1.0]}},
+            "b": {"occurrence": 0, "snap": {"type": "frame", "origin": [35.0, 10.0, 5.0], "z": [0.0, 0.0, 1.0]}}
+        }))
+        .unwrap();
+        doc.assembly.joints.push(joint);
+        let updated_bytes = solidcraft_io::write_design(&doc).unwrap();
+        let design = crate::open_design(&updated_bytes).unwrap();
+        assert!(design.bodies.iter().any(|b| b.name == "Bracket.1"));
+        assert!(design.bodies.iter().any(|b| b.name == "Bracket.2"));
+        let motion = design.motion().unwrap();
+        let mut bodies = motion.joints[0].a.bodies.clone();
+        bodies.sort();
+        assert_eq!(bodies, ["Bracket.1", "Bracket.2"]);
+    }
+
+    #[test]
+    fn nested_occurrences_with_id_not_equal_component_resolve_transforms_and_child_bodies() {
+        let doc = serde_json::json!({
+            "format": "solidcraft/999",
+            "name": "NestedAsm",
+            "units": "mm",
+            "components": [
+                {"id": 1, "name": "SubAsm", "parent": 0},
+                {"id": 2, "name": "ChildPart", "parent": 1}
+            ],
+            "occurrences": [
+                {
+                    "id": 10,
+                    "component": 1,
+                    "parent": 0,
+                    "name": "SubAsm:1",
+                    "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [100.0, 0.0, 0.0, 1.0]],
+                    "grounded": true
+                },
+                {
+                    "id": 25,
+                    "component": 2,
+                    "parent": 1,
+                    "name": "ChildPart:1",
+                    "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 50.0, 0.0, 1.0]],
+                    "grounded": false
+                }
+            ],
+            "features": [
+                {"id": 1, "name": "Box", "type": "box", "component": 2, "body_name": "ChildBody"}
+            ],
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "sub_joint",
+                    "kind": "revolute",
+                    "a": {"occurrence": 10, "snap": {"type": "point", "point": [1.0, 2.0, 3.0]}},
+                    "b": {"occurrence": 25, "snap": {"type": "point", "point": [4.0, 5.0, 6.0]}}
+                }]
+            }
+        });
+        let spec = parse_motion_spec(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let occ25 = spec.occurrences.iter().find(|o| o.id == 25).unwrap();
+        assert!(occ25.grounded, "child occurrence must inherit grounded from parent occurrence id=10");
+        assert!((occ25.world_origin[0] - 100.0).abs() < 1e-12 && (occ25.world_origin[1] - 50.0).abs() < 1e-12, "{occ25:?}");
+
+        let j = &spec.joints[0];
+        assert_eq!(j.a.bodies, ["ChildBody"], "sub-assembly occurrence must gather child bodies");
+        assert!(j.b.grounded);
+        assert!((j.b.anchor[0] - 104.0).abs() < 1e-12 && (j.b.anchor[1] - 55.0).abs() < 1e-12 && (j.b.anchor[2] - 6.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fallback_face_and_circle_center_snaps_do_not_double_apply_occurrence_transform() {
+        // Placed block at [100..120, 20..40, 0..10] (already in world coordinates as in Design::bodies).
+        let mut block = crate::block([100.0, 20.0, 0.0], [120.0, 40.0, 10.0]).unwrap();
+        block.name = "PlacedBox".into();
+        let block_m = solidcraft_kernel::measure(&block.body).unwrap();
+        block.faces =
+            (0..block_m.faces).map(|i| crate::Face { name: format!("box:{i}"), exact: true, members: Vec::new(), kept_surface: None }).collect();
+        let top_face = block
+            .faces()
+            .iter()
+            .zip(block.face_surfaces().unwrap())
+            .find_map(|(f, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal[2] > 0.9).then(|| f.name.clone()))
+            .unwrap();
+
+        // Placed cylinder centred along Z at (x=110, y=30), z in [0, 10] in world coordinates.
+        let cyl_body = solidcraft_kernel::cylinder(solidcore_record::Vec3::new(110.0, 30.0, 0.0), solidcore_record::Vec3::Z, 5.0, 10.0).unwrap();
+        let cyl_m = solidcraft_kernel::measure(&cyl_body).unwrap();
+        let mut cyl = Shape {
+            name: "PlacedCyl".into(),
+            body: cyl_body,
+            faces: (0..cyl_m.faces).map(|i| crate::Face { name: format!("F{i}"), exact: true, members: Vec::new(), kept_surface: None }).collect(),
+            face_map: Vec::new(),
+            cuts: Vec::new(),
+            color: None,
+        };
+        let cyl_face = cyl
+            .faces()
+            .iter()
+            .zip(cyl.face_surfaces().unwrap())
+            .find_map(|(f, s)| matches!(s, Some(FaceSurface::Cylinder { .. })).then(|| f.name.clone()))
+            .unwrap();
+        cyl.faces.iter_mut().find(|f| f.name == cyl_face).unwrap().name = "F_cyl".into();
+
+        let doc = serde_json::json!({
+            "format": "solidcraft/999",
+            "name": "WorldBodyTest",
+            "units": "mm",
+            "components": [
+                {"id": 1, "name": "BoxComp", "parent": 0},
+                {"id": 2, "name": "CylComp", "parent": 0}
+            ],
+            "occurrences": [
+                {
+                    "id": 10,
+                    "component": 1,
+                    "parent": 0,
+                    "name": "BoxOcc",
+                    "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [100.0, 20.0, 0.0, 1.0]]
+                },
+                {
+                    "id": 20,
+                    "component": 2,
+                    "parent": 0,
+                    "name": "CylOcc",
+                    "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [100.0, 20.0, 0.0, 1.0]]
+                }
+            ],
+            "features": [
+                {"id": 1, "component": 1, "body_name": "PlacedBox"},
+                {"id": 2, "component": 2, "body_name": "PlacedCyl"}
+            ],
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "pin",
+                    "kind": "revolute",
+                    "a": {"occurrence": 10, "snap": {"type": "face_center", "pick": [10.0, 10.0, 10.0], "face": top_face}},
+                    "b": {"occurrence": 20, "snap": {"type": "circle_center", "pick": [15.0, 10.0, 7.0], "face": "F_cyl"}}
+                }]
+            }
+        });
+        let spec = parse_motion_spec_internal(&serde_json::to_vec(&doc).unwrap(), &[block, cyl], None).unwrap();
+        let j = &spec.joints[0];
+        assert!(j.a.resolved && j.b.resolved);
+        // Must stay at [110, 30, 10], NOT double-shifted to [210, 50, 10].
+        assert!(
+            (j.a.anchor[0] - 110.0).abs() < 1e-6 && (j.a.anchor[1] - 30.0).abs() < 1e-6 && (j.a.anchor[2] - 10.0).abs() < 1e-6,
+            "{:?}",
+            j.a.anchor
+        );
+        // Local pick z=7 + occurrence z=0 -> world z=7 on cylinder axis (110, 30, 7).
+        assert!(
+            (j.b.anchor[0] - 110.0).abs() < 1e-6 && (j.b.anchor[1] - 30.0).abs() < 1e-6 && (j.b.anchor[2] - 7.0).abs() < 1e-6,
+            "{:?}",
+            j.b.anchor
+        );
+    }
+
+    #[test]
+    fn decodes_both_internally_and_externally_tagged_snaps() {
+        let make_doc = |snap_a: Value, snap_b: Value| {
+            serde_json::json!({
+                "format": "solidcraft/999",
+                "name": "Tagged",
+                "units": "mm",
+                "components": [{"id": 1, "name": "A", "parent": 0}, {"id": 2, "name": "B", "parent": 0}],
+                "occurrences": [{"id": 1, "component": 1, "parent": 0, "name": "A"}, {"id": 2, "component": 2, "parent": 0, "name": "B"}],
+                "assembly": {
+                    "joints": [{
+                        "id": 1,
+                        "name": "j",
+                        "kind": "slider",
+                        "a": {"occurrence": 1, "snap": snap_a},
+                        "b": {"occurrence": 2, "snap": snap_b}
+                    }]
+                }
+            })
+        };
+
+        let internal = parse_motion_spec(
+            &serde_json::to_vec(&make_doc(
+                serde_json::json!({"type": "frame", "origin": [1.0, 2.0, 3.0], "z": [1.0, 0.0, 0.0], "x": [0.0, 1.0, 0.0]}),
+                serde_json::json!({"type": "face_center", "pick": [4.0, 5.0, 6.0], "face": "F1:root"}),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let external = parse_motion_spec(
+            &serde_json::to_vec(&make_doc(
+                serde_json::json!({"frame": {"origin": [1.0, 2.0, 3.0], "z": [1.0, 0.0, 0.0], "x": [0.0, 1.0, 0.0]}}),
+                serde_json::json!({"face_center": {"pick": [4.0, 5.0, 6.0], "face": "F1:root"}}),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(internal.joints[0].anchor, [1.0, 2.0, 3.0]);
+        assert_eq!(external.joints[0].anchor, internal.joints[0].anchor);
+        assert_eq!(external.joints[0].axis_z, [1.0, 0.0, 0.0]);
+        assert_eq!(external.joints[0].axis_x, [0.0, 1.0, 0.0]);
+        assert_eq!(external.joints[0].b.faces, ["F1:root"]);
+        assert_eq!(external.joints[0].b.anchor, internal.joints[0].b.anchor);
     }
 }
