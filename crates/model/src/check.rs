@@ -78,8 +78,9 @@ pub struct Resolved {
     pub springs: Vec<crate::ResolvedSpring>,
     /// The check's warnings (a resolved model has no errors).
     pub warnings: Vec<Diagnostic>,
-    /// How each element of a 2D section (plane stress, plane strain, axisymmetric) extends out
-    /// of its plane; empty for a model without 2D sections. A model is 2D or not as a whole.
+    /// How each element of a 2D section (plane stress, plane strain, axisymmetric, and the line
+    /// elements of an axisymmetric shell) extends out of its plane; empty for a model without 2D
+    /// sections. A model is 2D or not as a whole.
     pub planar: BTreeMap<u32, Extent>,
     /// Whether the model's axisymmetric sections carry twist (the hoop displacement as a third
     /// unknown); a model has it in all of them or in none.
@@ -100,7 +101,8 @@ impl Resolved {
         if self.planar.values().any(|e| *e == Extent::Revolved) { Some(Extent::Revolved) } else { self.planar.values().next().copied() }
     }
 
-    /// The edges of a set that belong to 2D elements: where a 2D model's surface loads act.
+    /// The edges of a set that belong to the elements of 2D sections (an axisymmetric shell
+    /// element's one edge is the element itself): where a 2D model's surface loads act.
     pub fn planar_edges(&self, set: &str) -> Vec<crate::ElementEdge> {
         self.sets.get(set).map(|s| s.edges.iter().filter(|e| self.planar.contains_key(&e.element)).copied().collect()).unwrap_or_default()
     }
@@ -185,8 +187,8 @@ impl Model {
     }
 
     /// The mesh nodes with rotational degrees of freedom: those of shells (2D elements that are
-    /// not `planar`: plane stress, plane strain or axisymmetric) and of beams. Reference points
-    /// rotate too.
+    /// not `planar`: plane stress, plane strain or axisymmetric) and of beams (`beam2`), which
+    /// includes the meridians of axisymmetric shells. Reference points rotate too.
     pub fn rotational_nodes(&self, planar: impl Fn(u32) -> bool) -> BTreeSet<u32> {
         self.elements
             .iter()
@@ -196,7 +198,8 @@ impl Model {
     }
 
     /// The mesh nodes with rotational degrees of freedom under the model's own sections: those of
-    /// shells and beams, not of plane stress, plane strain or axisymmetric elements.
+    /// shells and beams (`beam2`, and so axisymmetric shells), not of plane stress, plane strain or
+    /// axisymmetric elements.
     pub fn rotating_nodes(&self) -> BTreeSet<u32> {
         let planar: BTreeSet<u32> = self
             .sections
@@ -295,11 +298,11 @@ impl Model {
                 SectionKind::Shell { .. } | SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. } => {
                     k.dimension() == 2
                 }
-                SectionKind::Beam { .. } => k == ElementKind::Beam2,
+                SectionKind::Beam { .. } | SectionKind::AxisymmetricShell { .. } => k == ElementKind::Beam2,
                 SectionKind::Rod { .. } => matches!(k, ElementKind::Rod2 | ElementKind::Rod3),
             };
             // The linear element with an incompatible-modes formulation for this kind of section.
-            let incompatible_kind = if sec.kind.is_planar() { ElementKind::Quad4 } else { ElementKind::Hex8 };
+            let incompatible_kind = if sec.kind.is_continuum_2d() { ElementKind::Quad4 } else { ElementKind::Hex8 };
             let mut wrong = Vec::new();
             let mut not_hex8 = Vec::new();
             let mut along = Vec::new();
@@ -954,9 +957,10 @@ impl Model {
         Ok(set.nodes.iter().map(|n| (*n, scale(share))).collect())
     }
 
-    /// The rules of a 2D model: one kind of 2D model (plane or axisymmetric) and nothing else but
-    /// trusses (plane models only), in the XY plane (x ≥ 0 when axisymmetric), elements numbered
-    /// counter-clockwise.
+    /// The rules of a 2D model: one kind of 2D model (plane or axisymmetric), nothing else but
+    /// trusses (plane models only) and the meridians of axisymmetric shells, in the XY plane (x ≥ 0
+    /// when axisymmetric), elements numbered counter-clockwise; a shell meridian has no area, so it
+    /// needs two distinct nodes, not both on the axis.
     fn check_planar(&self, r: &Resolved, d: &mut Diagnostics) {
         if !r.is_planar() {
             return;
@@ -965,7 +969,12 @@ impl Model {
         // Trusses and beams join a plane model: its two in-plane translations per node, and the
         // rotation about Z at a beam's nodes.
         let line = |s: &crate::Section| matches!(s.kind, SectionKind::Rod { .. } | SectionKind::Beam { .. }) && !axisymmetric;
-        let others: Vec<&str> = self.sections.iter().filter(|(_, s)| !s.kind.is_planar() && !line(s)).map(|(n, _)| n.as_str()).collect();
+        let others: Vec<&str> = self
+            .sections
+            .iter()
+            .filter(|(_, s)| !s.kind.is_continuum_2d() && !line(s) && !matches!(s.kind, SectionKind::AxisymmetricShell { .. }))
+            .map(|(n, _)| n.as_str())
+            .collect();
         if !others.is_empty() {
             d.error(
                 "model",
@@ -982,7 +991,10 @@ impl Model {
         if twists(true) && twists(false) {
             d.error("model", "axisymmetric sections with and without twist cannot be mixed in one model");
         }
-        let (mut off_plane, mut negative_radius, mut clockwise) = (Vec::new(), Vec::new(), Vec::new());
+        if twists(true) && self.sections.values().any(|s| matches!(s.kind, SectionKind::AxisymmetricShell { .. })) {
+            d.error("model", "axisymmetric shells cannot be mixed with axisymmetric sections with twist yet (a shell node has no hoop displacement)");
+        }
+        let (mut off_plane, mut negative_radius, mut clockwise, mut on_axis): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) = Default::default();
         for &label in r.planar.keys() {
             let Some(e) = self.elements.get(&label) else { continue };
             let xyz: Vec<[f64; 3]> = e.nodes.iter().filter_map(|n| self.nodes.get(n)).map(|n| n.xyz).collect();
@@ -992,11 +1004,15 @@ impl Model {
             if axisymmetric && xyz.iter().any(|p| p[0] < 0.0) {
                 negative_radius.push(label);
             }
-            // Twice the signed area of the corner polygon (shoelace).
-            let corners = xyz.get(..e.kind.corner_count()).unwrap_or_default();
-            let area2: f64 = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
-            if !(area2 > 0.0) {
-                clockwise.push(label);
+            if e.kind.dimension() == 2 {
+                // Twice the signed area of the corner polygon (shoelace).
+                let corners = xyz.get(..e.kind.corner_count()).unwrap_or_default();
+                let area2: f64 = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+                if !(area2 > 0.0) {
+                    clockwise.push(label);
+                }
+            } else if xyz.iter().all(|p| p[0] == 0.0) || xyz.first() == xyz.last() {
+                on_axis.push(label);
             }
         }
         for (name, sec) in self.sections.iter().filter(|(_, s)| line(s)) {
@@ -1041,6 +1057,15 @@ impl Model {
                 format!(
                     "2D elements {} are clockwise or have no area in the XY plane (2D elements number their nodes counter-clockwise)",
                     first_labels(&clockwise)
+                ),
+            );
+        }
+        if !on_axis.is_empty() {
+            d.error(
+                "model",
+                format!(
+                    "axisymmetric shell elements {} lie on the axis or have no length (a meridian element needs two different nodes, at most one of them at x = 0)",
+                    first_labels(&on_axis)
                 ),
             );
         }

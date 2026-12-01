@@ -377,9 +377,11 @@ impl<'m> Deck<'m> {
             let u = uses.entry(s.material.as_str()).or_default();
             match s.kind {
                 SectionKind::Solid {} => u.solid = true,
-                SectionKind::Shell { .. } | SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. } => {
-                    u.shell = true
-                }
+                SectionKind::Shell { .. }
+                | SectionKind::PlaneStress { .. }
+                | SectionKind::PlaneStrain { .. }
+                | SectionKind::Axisymmetric { .. }
+                | SectionKind::AxisymmetricShell { .. } => u.shell = true,
                 SectionKind::Beam { .. } | SectionKind::Rod { .. } => u.line = true,
             }
         }
@@ -524,6 +526,11 @@ impl<'m> Deck<'m> {
                     self.problems.insert(format!(
                         "section `{sname}`: {} elements (Nastran's plane strain and axisymmetric cards differ between dialects; not written)",
                         sec.kind.name()
+                    ));
+                }
+                SectionKind::AxisymmetricShell { .. } => {
+                    self.problems.insert(format!(
+                        "section `{sname}`: axisymmetric shell elements (Nastran's conical shell is a Fourier-harmonic element of its own axisymmetric model; not written)"
                     ));
                 }
             }

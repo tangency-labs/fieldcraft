@@ -1137,6 +1137,9 @@ impl Deck {
                     self.line(&format!("*SOLID SECTION, ELSET={set}, MATERIAL={material}"));
                     self.numbers_line("", &[area])?;
                 }
+                SectionKind::AxisymmetricShell { .. } => {
+                    return Err(Error::Unsupported { format: FORMAT, what: format!("section `{name}`: axisymmetric shell sections (not written yet)") });
+                }
                 SectionKind::Shell { thickness, offset, points } => {
                     let offset = if offset == 0.0 { String::new() } else { format!(", OFFSET={}", number(offset)?) };
                     self.line(&format!("*SHELL SECTION, ELSET={set}, MATERIAL={material}{offset}"));

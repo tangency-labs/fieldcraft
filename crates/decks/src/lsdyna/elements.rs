@@ -166,6 +166,9 @@ pub(crate) fn elform(kind: ElementKind, section: &SectionKind, f: Formulation, s
         SectionKind::Axisymmetric { .. } => {
             no("axisymmetric sections are not written to LS-DYNA decks yet (its axisymmetric forms count loads per radian; not verified):")
         }
+        SectionKind::AxisymmetricShell { .. } => {
+            no("axisymmetric shell sections are not written to LS-DYNA decks yet (its 2D axisymmetric shell form is not verified):")
+        }
         SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } => {
             let form = if matches!(section, SectionKind::PlaneStress { .. }) { 12 } else { 13 };
             match kind {

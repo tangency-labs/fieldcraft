@@ -595,7 +595,7 @@ fn axisymmetric_sections_with_twist_take_hoop_loads_and_torques() {
     assert_eq!(serde_json::to_value(plain).unwrap(), serde_json::json!({"type": "axisymmetric"}));
     assert_eq!(serde_json::from_value::<SectionKind>(serde_json::json!({"type": "axisymmetric"})).unwrap(), plain);
     assert_eq!(serde_json::from_value::<SectionKind>(serde_json::json!({"type": "axisymmetric", "twist": true})).unwrap(), twist);
-    assert!(twist.twist() && !plain.twist() && twist.is_planar() && twist.name() == "axisymmetric");
+    assert!(twist.twist() && !plain.twist() && twist.is_continuum_2d() && twist.name() == "axisymmetric");
 
     let errors = |m: &Model| -> Vec<String> { m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.to_string()).collect() };
     let pi = std::f64::consts::PI;
@@ -655,4 +655,114 @@ fn axisymmetric_sections_with_twist_take_hoop_loads_and_torques() {
     m.add_set("one", Set { elements: vec![1], ..Set::default() }).unwrap();
     m.add_section("other", Section { set: "one".into(), material: "Steel".into(), kind: plain, formulation: Formulation::default() }).unwrap();
     assert!(errors(&m).iter().any(|e| e.contains("with and without twist")), "{:#?}", errors(&m));
+}
+
+/// A shell meridian of `beam2` elements through `points` (x = r, y = axial), one section, the
+/// sets `all` (the elements), `skin` (their edges) and `ends` (the first and last node), and a
+/// static step with an internal pressure.
+fn meridian(points: &[[f64; 2]], kind: SectionKind) -> Model {
+    let mut m = Model::default();
+    for (i, p) in points.iter().enumerate() {
+        m.set_node(i as u32 + 1, [p[0], p[1], 0.0]).unwrap();
+    }
+    let n = points.len() as u32 - 1;
+    for e in 1..=n {
+        m.set_element(e, ElementKind::Beam2, vec![e, e + 1]).unwrap();
+    }
+    m.add_set("all", Set { elements: (1..=n).collect(), ..Set::default() }).unwrap();
+    m.add_set("skin", Set { edges: (1..=n).map(|e| ElementEdge { element: e, edge: 1 }).collect(), ..Set::default() }).unwrap();
+    m.add_set("ends", Set { nodes: vec![1, n + 1], ..Set::default() }).unwrap();
+    m.add_material(
+        "Steel",
+        Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+    )
+    .unwrap();
+    m.add_section("wall", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("ends".into()) }).unwrap();
+    m.add_load("press", Load::Pressure { set: "skin".into(), magnitude: 5.0 }).unwrap();
+    let mut s = Step::new("Load", Procedure::Static {});
+    s.boundary_conditions.insert("hold".into());
+    s.loads.insert("press".into());
+    m.add_step(s, None).unwrap();
+    m
+}
+
+#[test]
+fn axisymmetric_shell_sections_sit_on_beam2_meridians() {
+    let shell = SectionKind::AxisymmetricShell { thickness: 0.01 };
+    assert_eq!(serde_json::to_value(shell).unwrap(), serde_json::json!({"type": "axisymmetric_shell", "thickness": 0.01}));
+    assert_eq!(serde_json::from_value::<SectionKind>(serde_json::json!({"type": "axisymmetric_shell", "thickness": 0.01})).unwrap(), shell);
+    assert!(serde_json::from_value::<SectionKind>(serde_json::json!({"type": "axisymmetric_shell"})).is_err(), "needs a thickness");
+    assert_eq!((shell.name(), shell.dimension(), shell.extent()), ("axisymmetric_shell", 1, Some(Extent::Revolved)));
+    assert!(!shell.is_continuum_2d() && !shell.is_continuum() && !shell.twist());
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(SectionKind::AxisymmetricShell { thickness: bad }.validate().is_err(), "{bad}");
+    }
+    for f in [
+        Formulation { incompatible_modes: true, ..Formulation::default() },
+        Formulation { hybrid: true, ..Formulation::default() },
+        Formulation { beam_theory: BeamTheory::EulerBernoulli, ..Formulation::default() },
+    ] {
+        assert!(f.validate_for(&shell).is_err(), "{f:?}");
+    }
+
+    let errors = |m: &Model| -> Vec<String> { m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.to_string()).collect() };
+    let pi = std::f64::consts::PI;
+    // A cylinder of radius 2 and height 1 in two elements, going up: the model is axisymmetric.
+    let m = meridian(&[[2.0, 0.0], [2.0, 0.5], [2.0, 1.0]], shell);
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let r = m.resolve().unwrap();
+    assert!(r.is_planar() && r.extent() == Some(Extent::Revolved) && !r.twist);
+    assert_eq!(r.planar_edges("skin"), vec![ElementEdge { element: 1, edge: 1 }, ElementEdge { element: 2, edge: 1 }]);
+    assert_eq!(m.rotating_nodes().into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
+    // A traction spreads over the surface 2π·2·1; a total force by the same weights; a ring moment about Z.
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 0.5], [2.0, 1.0]], shell);
+    m.add_load("pull", Load::Traction { set: "skin".into(), vector: [0.0, 3.0, 0.0] }).unwrap();
+    m.add_load("push", Load::Force { target: Target::Set("skin".into()), vector: [8.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    m.add_load("turn", Load::Moment { target: Target::Set("ends".into()), vector: [0.0, 0.0, 6.0], distribution: Distribution::Total }).unwrap();
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let r = m.resolve().unwrap();
+    let pull: f64 = r.nodal_loads["pull"].iter().map(|(_, v)| v[1]).sum();
+    assert!((pull - 3.0 * 4.0 * pi).abs() < 1e-9, "{pull}");
+    // The surface's weights are π, 2π, π: a quarter, a half and a quarter of the total.
+    for ((n, v), (node, want)) in r.nodal_loads["push"].iter().zip([(1, 2.0), (2, 4.0), (3, 2.0)]) {
+        assert!(*n == node && (v[0] - want).abs() < 1e-12 && v[1] == 0.0 && v[2] == 0.0, "{:?}", r.nodal_loads["push"]);
+    }
+    assert_eq!(r.nodal_loads["turn"], vec![(1, [0.0, 0.0, 3.0]), (3, [0.0, 0.0, 3.0])]);
+
+    // What the check refuses, each by name.
+    let has = |m: &Model, what: &str| errors(m).iter().any(|e| e.contains(what));
+    assert!(has(&meridian(&[[-1.0, 0.0], [2.0, 1.0]], shell), "negative x"));
+    assert!(has(&meridian(&[[0.0, 0.0], [0.0, 1.0]], shell), "on the axis"));
+    assert!(!has(&meridian(&[[0.0, 1.0], [1.0, 0.8]], shell), "on the axis"), "a pole element is fine");
+    assert!(!has(&meridian(&[[2.0, 0.0], [2.0, 1.0]], shell), "clockwise"), "a line has no area to check");
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 1.0]], shell);
+    m.set_node(2, [2.0, 1.0, 0.5]).unwrap();
+    assert!(has(&m, "off the XY plane"));
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 1.0]], shell);
+    m.add_load("bent", Load::Moment { target: Target::Set("ends".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    m.add_load("side", Load::Force { target: Target::Set("ends".into()), vector: [0.0, 0.0, 1.0], distribution: Distribution::Total }).unwrap();
+    assert!(has(&m, "about the Z axis") && has(&m, "Z component"));
+    // The section holds beam2 only.
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 1.0]], shell);
+    m.set_element(1, ElementKind::Rod2, vec![1, 2]).unwrap();
+    assert!(has(&m, "axisymmetric_shell section cannot hold elements 1"));
+
+    // Beside axisymmetric continua (shared nodes), not beside twist or plane sections.
+    for (solid, refused) in [
+        (SectionKind::Axisymmetric { twist: false }, None),
+        (SectionKind::Axisymmetric { twist: true }, Some("with twist")),
+        (SectionKind::PlaneStress { thickness: 1.0 }, Some("cannot be mixed")),
+    ] {
+        let mut m = meridian(&[[2.0, 0.0], [2.0, 1.0]], shell);
+        m.set_node(3, [1.0, 0.0, 0.0]).unwrap();
+        m.set_node(4, [1.0, 1.0, 0.0]).unwrap();
+        m.set_element(2, ElementKind::Quad4, vec![3, 1, 2, 4]).unwrap();
+        m.add_set("core", Set { elements: vec![2], ..Set::default() }).unwrap();
+        m.add_section("core", Section { set: "core".into(), material: "Steel".into(), kind: solid, formulation: Formulation::default() }).unwrap();
+        match refused {
+            None => assert!(errors(&m).is_empty(), "{:#?}", errors(&m)),
+            Some(what) => assert!(has(&m, what), "{what}: {:#?}", errors(&m)),
+        }
+    }
 }
