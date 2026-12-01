@@ -432,3 +432,48 @@ fn axisymmetric_elements_with_twist_in_every_format() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Two axisymmetric shell meridians at r = 2 with a pressure on both (their edge 1): SAX1 with the thickness, `*DLOAD` P per element
+/// with the model's sign (Abaqus: P acts along the SAX normal, node 1 → 2 turned counter-clockwise; the model's pressure pushes
+/// toward that same side), no surface.
+#[test]
+fn axisymmetric_shells_are_sax1_with_element_pressures() {
+    let mut m = Model::default();
+    for (l, xyz) in [(1, [2.0, 0.0, 0.0]), (2, [2.0, 0.5, 0.0]), (3, [2.0, 1.0, 0.0])] {
+        m.set_node(l, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+    m.set_element(2, ElementKind::Beam2, vec![2, 3]).unwrap();
+    m.add_set("shell", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+    m.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    m.add_set("press", Set { edges: vec![ElementEdge { element: 1, edge: 1 }, ElementEdge { element: 2, edge: 1 }], ..Set::default() }).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    m.add_section(
+        "shell",
+        Section {
+            set: "shell".into(),
+            material: "Steel".into(),
+            kind: SectionKind::AxisymmetricShell { thickness: 0.01 },
+            formulation: Formulation::default(),
+        },
+    )
+    .unwrap();
+    m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    m.add_load("press", Load::Pressure { set: "press".into(), magnitude: 5.0 }).unwrap();
+    let mut s = Step::new("Load", Procedure::Static {});
+    s.boundary_conditions.insert("hold".into());
+    s.loads.insert("press".into());
+    m.add_step(s, None).unwrap();
+
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("*ELEMENT, TYPE=SAX1\n"), "{deck}");
+    assert!(deck.contains("*SHELL SECTION, ELSET=shell, MATERIAL=Steel\n0.01\n"), "{deck}");
+    assert!(deck.contains("*DLOAD, OP=NEW\n1, P, 5.0\n2, P, 5.0\n"), "{deck}");
+    assert!(!deck.contains("NAME=press"), "{deck}");
+    assert!(!deck.contains("*DSLOAD"), "{deck}");
+    assert!(unsupported(nastran::write(&m)).contains("axisymmetric shell"));
+    match lsdyna::write(&m) {
+        Err(Error::Unsupported { what, .. }) => assert!(what.contains("axisymmetric shell"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+}
