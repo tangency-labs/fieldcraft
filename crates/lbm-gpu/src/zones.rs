@@ -128,6 +128,12 @@ pub(super) fn append(flow: &Flow, flags: &mut Vec<u32>) -> Result<Layout> {
                     flags.extend([x, y]);
                 }
             }
+            ZoneKind::ActuatorDisk { .. } => {
+                return Err(Error::Invalid(format!(
+                    "zone `{}`: actuator disks are not supported on the GPU yet: solve on the CPU (`backend: \"cpu\"`)",
+                    zone.name
+                )));
+            }
         }
     }
     let fan_table = index(flags.len())?;

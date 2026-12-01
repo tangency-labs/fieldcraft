@@ -151,7 +151,7 @@ results without solving again (`results.contour`, `results.frame`, `results.slic
 `results.streamlines`, `solve.probe` and the rest work at once). Little-endian:
 
 ```
-"MCRSLT08"                     magic (the results encoding's version is 08)
+"MCRSLT09"                     magic (the results encoding's version is 09)
 u32 steps
 steps × { u64 length, step name (UTF-8),
           32 bytes: SHA-256 of the definition it was solved from,
@@ -174,7 +174,7 @@ converged increment (its displacements, reactions, nodal stresses and contact st
 frequency or buckling step's modes; a heat transfer step's temperature frames, fluxes and heat
 flows; an explicit step's field frames, histories, energies, contacts and
 eroded elements; a fluid step's lattice (origin, spacing and cells), its cell fields per frame
-(velocity, pressure, temperature, and a density where the result carries one), wall forces, heat and fan and porous zone histories, run
+(velocity, pressure, temperature, and a density where the result carries one), wall forces, heat and fan, porous zone and actuator disk histories, run
 statistics and steady-state monitors. It is written in a compact binary encoding
 (`fieldcraft_io::codec`): fixed-width numbers, a `u64` count before a list or text, one byte before
 an optional value and before each field of a structure, a `u32` before a variant. The encoding
@@ -187,7 +187,7 @@ model's material is edited later. Version 04 adds these fields; earlier results 
 without results and keep the model definition. Version 06 adds a fluid frame's per-cell density
 (results read from a compressible solver; empty otherwise). Version 07 adds the three-node beam
 (element kind beam3, after hex20) and gives a beam's section forces the axes at each of its two ends. Version 08 gives each nonlinear frame the reference points' motion and reaction (generalized
-plane strain sections).
+plane strain sections). Version 09 marks a fluid zone history as an actuator disk (a flag after the fan's).
 A file with an earlier results encoding
 opens without its results: solve again.
 

@@ -318,7 +318,7 @@ pub struct Setup {
     pub thermal: Option<ThermalSetup>,
     /// The stop rule, when the step runs to steady state.
     pub steady: Option<crate::steady::SteadySetup>,
-    /// The domain's porous zones, then its fans, in lattice units.
+    /// The domain's porous zones, fans and actuator disks, in lattice units.
     pub zones: Vec<ZoneSetup>,
     /// The free surface's liquid regions, when the domain has one.
     pub surface: Option<SurfaceSetup>,
@@ -620,9 +620,16 @@ pub enum ZoneKind {
     /// A fan pushing along its axis with `sign`; its curve's `[Q, Δp]` points in lattice units
     /// (cell volumes per step, `ρ₀ Δx²/Δt²`) and its relaxation per step.
     Fan { sign: f64, curve: Vec<[f64; 2]>, relaxation: f64 },
+    /// A cylindrical actuator disk (Rankine 1865; Froude 1889; Guo, Zheng & Shi 2002) applying
+    /// total axial thrust `thrust` (`ρ₀ Δx⁴/Δt²`) along unit vector `direction` and optional
+    /// swirl torque `torque` (`ρ₀ Δx⁵/Δt²`) about `direction`, over fluid cells inside the
+    /// cylinder centred at `center` (lattice coordinates relative to `grid.origin`) with
+    /// `hub_radius <= r <= radius` and `|s| <= thickness / 2`.
+    ActuatorDisk { center: [f64; 3], direction: [f64; 3], radius: f64, hub_radius: f64, thickness: f64, thrust: f64, torque: f64 },
 }
 
-/// A fan or porous zone: the cells whose centres its box contains, `lo..=hi` along each axis.
+/// A fan, porous zone or actuator disk: the cells whose centres its box (or cylinder) contains,
+/// with `lo..=hi` bounding its cells along each axis.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZoneSetup {
     pub name: String,
@@ -632,7 +639,8 @@ pub struct ZoneSetup {
     /// The axis the flow goes through it along (its thickness and its reported flow).
     pub axis: usize,
     /// Its share of one zone of the whole model: ½ per symmetry plane it reaches (it continues
-    /// across the plane as its mirror image), else 1. A fan's curve is read at its flow over this.
+    /// across the plane as its mirror image), else 1. A fan's curve is read at its flow over this;
+    /// an actuator disk's thrust and torque in the half-model are scaled by this.
     pub share: f64,
 }
 
@@ -645,6 +653,10 @@ impl ZoneSetup {
 
     pub fn is_fan(&self) -> bool {
         matches!(self.kind, ZoneKind::Fan { .. })
+    }
+
+    pub fn is_actuator_disk(&self) -> bool {
+        matches!(self.kind, ZoneKind::ActuatorDisk { .. })
     }
 }
 
@@ -809,17 +821,19 @@ fn mirror_share(domain: &FluidDomain, min: [f64; 3], max: [f64; 3]) -> f64 {
         .fold(1.0, |share, _| share * 0.5)
 }
 
-/// The domain's porous zones and fans in lattice units.
+/// The domain's porous zones, fans and actuator disks in lattice units.
 fn zones(domain: &FluidDomain, grid: &Grid, viscosity: f64, dt: f64, density: f64) -> Result<Vec<ZoneSetup>> {
     let h = grid.spacing;
     let pressure_scale = density * h * h / (dt * dt);
     let volume_flow_scale = h * h * h / dt;
+    let force_scale = density * h.powi(4) / (dt * dt);
+    let moment_scale = force_scale * h;
     let place = |kind: &str, name: &str, min, max| {
         cell_range(grid, min, max).ok_or_else(|| {
             Error::Invalid(format!("{kind} `{name}` contains no cell centre: make it at least one spacing ({h}) thick and put it inside the box"))
         })
     };
-    let mut out = Vec::with_capacity(domain.porous.len() + domain.fans.len());
+    let mut out = Vec::with_capacity(domain.porous.len() + domain.fans.len() + domain.actuator_disks.len());
     for z in &domain.porous {
         let (lo, hi) = place("porous zone", &z.name, z.min, z.max)?;
         let axis = z.axis.index();
@@ -846,6 +860,38 @@ fn zones(domain: &FluidDomain, grid: &Grid, viscosity: f64, dt: f64, density: f6
         }
         let relaxation = f.relaxation.unwrap_or(DEFAULT_FAN_RELAXATION);
         out.push(ZoneSetup { name: f.name.clone(), kind: ZoneKind::Fan { sign, curve, relaxation }, lo, hi, axis, share });
+    }
+    for ad in &domain.actuator_disks {
+        let Some(direction) = ad.unit_axis() else {
+            return Err(Error::Invalid(format!("actuator disk `{}`: axis must be finite and non-zero", ad.name)));
+        };
+        let (min, max) = ad.bounds();
+        let (lo, hi) = place("actuator disk", &ad.name, min, max)?;
+        let share = mirror_share(domain, min, max);
+        let center = [0, 1, 2].map(|a| (ad.center[a] - grid.origin[a]) / h);
+        let radius = ad.radius / h;
+        let hub_radius = ad.hub_radius / h;
+        let thickness = ad.thickness / h;
+        let thrust = share * ad.thrust / force_scale;
+        let torque = share * ad.torque / moment_scale;
+        if !(center.iter().all(|c| c.is_finite())
+            && radius.is_finite()
+            && hub_radius.is_finite()
+            && thickness.is_finite()
+            && thrust.is_finite()
+            && torque.is_finite())
+        {
+            return Err(Error::Invalid(format!("actuator disk `{}`: its dimensions or loading do not fit this lattice", ad.name)));
+        }
+        let axis = (1..3).fold(0, |best, k| if direction[k].abs() > direction[best].abs() { k } else { best });
+        out.push(ZoneSetup {
+            name: ad.name.clone(),
+            kind: ZoneKind::ActuatorDisk { center, direction, radius, hub_radius, thickness, thrust, torque },
+            lo,
+            hi,
+            axis,
+            share,
+        });
     }
     Ok(out)
 }
@@ -1215,6 +1261,9 @@ impl Setup {
             if let Some(f) = domain.fans.first() {
                 return refuse(&format!("fans (`{}`)", f.name));
             }
+            if let Some(ad) = domain.actuator_disks.first() {
+                return refuse(&format!("actuator disks (`{}`)", ad.name));
+            }
             if newtonian.is_none() {
                 return refuse(&format!("a {} viscosity", fluid.name()));
             }
@@ -1296,6 +1345,19 @@ impl Setup {
         }
         for fan in &domain.fans {
             u_char = u_char.max((2.0 * fan.max_pressure_rise() / density).sqrt());
+        }
+        for disk in &domain.actuator_disks {
+            let area = disk.area();
+            if area > 0.0 && area.is_finite() {
+                let dp_axial = (disk.thrust / area).abs();
+                if dp_axial > 0.0 {
+                    u_char = u_char.max((2.0 * dp_axial / density).sqrt());
+                }
+                if disk.torque != 0.0 && disk.radius > 0.0 {
+                    let dp_swirl = (disk.torque / (disk.radius * area)).abs();
+                    u_char = u_char.max((2.0 * dp_swirl / density).sqrt());
+                }
+            }
         }
         let lo = pressures.iter().copied().fold(f64::INFINITY, f64::min);
         let hi = pressures.iter().copied().fold(f64::NEG_INFINITY, f64::max);

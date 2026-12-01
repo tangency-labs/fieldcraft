@@ -513,6 +513,7 @@ fn refuse_unsupported(d: &FluidDomain, notes: &mut Vec<String>) -> Result<()> {
         (d.thermal.is_some(), "heat in the fluid"),
         (!d.porous.is_empty(), "porous zones"),
         (!d.fans.is_empty(), "fans"),
+        (!d.actuator_disks.is_empty(), "actuator disks"),
         (!d.baffles.is_empty(), "thin walls (baffles)"),
         (!d.layers.is_empty(), "absorbing layers"),
         (d.free_surface.is_some(), "a free surface"),

@@ -237,7 +237,7 @@ impl RunState<'_> {
         for h in self.zones.iter_mut() {
             doubles(a, &mut h.flow, samples)?;
             doubles(a, &mut h.pressure, samples)?;
-            doubles(a, &mut h.fan_rise, if h.fan { samples } else { 0 })?;
+            doubles(a, &mut h.fan_rise, if h.fan || h.actuator_disk { samples } else { 0 })?;
         }
         fixed(a, u64::from(self.surface.is_some()))?;
         if let Some(s) = self.surface.as_mut() {

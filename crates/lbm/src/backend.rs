@@ -203,8 +203,11 @@ impl Choice {
 pub fn backend(choice: Choice, flow: Flow, setup: &Setup) -> Result<Box<dyn Backend>> {
     match choice {
         Choice::Cpu => Ok(Box::new(flow)),
-        // No device backend has the sheets' exchange yet: refused before one is asked for.
+        // No device backend has the sheets' exchange or actuator disks yet: refused before one is asked for.
         Choice::Device if flow.has_baffles() => Err(Error::Invalid("baffles are not supported on the GPU yet: solve on the CPU".into())),
+        Choice::Device if flow.has_actuator_disks() => {
+            Err(Error::Invalid("actuator disks are not supported on the GPU yet: solve on the CPU (`backend: \"cpu\"`)".into()))
+        }
         Choice::Device if setup.domain.characteristic_outlet().is_some() => {
             Err(Error::Invalid("the characteristic outflow is not supported on the GPU yet: solve on the CPU".into()))
         }
