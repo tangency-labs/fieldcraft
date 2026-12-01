@@ -21,3 +21,5 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # The real part of tests/bracket.rs: SolidCraft builds it from the oracle case's recipe.
 fieldcraft-geometry = { workspace = true, features = ["scripts"] }
+# examples/frame.rs draws its result to a PNG with the CPU rasterizer.
+fieldcraft-render = { workspace = true }
