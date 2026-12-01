@@ -11,7 +11,9 @@
 //! - `icon.vectorcraft`, `icon.svg`, `icon.png`: the full icon on its backdrop, 1024 × 1024.
 //! - `icon-small.vectorcraft`, `icon-small.svg`, `icon-small.png`: simplified artwork for 16–32 px
 //!   (no mesh or floor grid, faces edge to edge).
-//! - `icon.iconset/` (sips), `icon.icns` (iconutil) and `icon.ico` (ImageMagick).
+//! - `icon-windows.vectorcraft`, `icon-windows.svg`, `icon-windows.png`: borderless enlarged
+//!   Windows cube (no backdrop or floor grid), exported at 256 × 256 for the window icon.
+//! - `icon.iconset/` (sips), `icon.icns` (iconutil) and `icon.ico` (ImageMagick, from the borderless Windows variant).
 //! - `FieldCraft.icon/`: an Icon Composer document with separate floor-grid (Default and Dark),
 //!   and cube layers (the mesh shares the cube's); their editable sources are `layers/*.vectorcraft`.
 //! - `Assets.car`: Apple's actool compilation of `FieldCraft.icon`, when Xcode 26 or later is
@@ -111,10 +113,25 @@ struct Doc {
     layers: Vec<Layer>,
 }
 
+/// Projection parameters onto the 1024 px artboard.
+#[derive(Clone, Copy)]
+struct View {
+    centre: P2,
+    scale: f64,
+}
+
+const DEFAULT_VIEW: View = View { centre: CENTRE, scale: SCALE };
+/// Enlarged borderless Windows projection filling the 1024 px artboard (top/bottom at y = 32..992).
+const WINDOWS_VIEW: View = View { centre: [512.0, 512.0], scale: 480.0 };
+
 // ---------------------------------------------------------------- geometry
 
+fn project_with(p: P3, view: View) -> P2 {
+    [view.centre[0] + view.scale * (p[0] - p[1]) * COS30, view.centre[1] + view.scale * ((p[0] + p[1]) * 0.5 - p[2])]
+}
+
 fn project(p: P3) -> P2 {
-    [CENTRE[0] + SCALE * (p[0] - p[1]) * COS30, CENTRE[1] + SCALE * ((p[0] + p[1]) * 0.5 - p[2])]
+    project_with(p, DEFAULT_VIEW)
 }
 
 fn sub(a: P2, b: P2) -> P2 {
@@ -195,17 +212,17 @@ fn dot3(a: P3, b: P3) -> f64 {
 
 /// A circle of radius `r` around `c` in the plane spanned by the unit vectors `u` and `v`,
 /// projected: four cubic arcs (projection is affine, so the projected Béziers are exact).
-fn circle_d(c: P3, u: P3, v: P3, r: f64) -> String {
+fn circle_d_with(c: P3, u: P3, v: P3, r: f64, view: View) -> String {
     let k = 0.552_284_749_830_793_4 * r;
     let at = |t: f64| add3(add3(c, u, r * t.cos()), v, r * t.sin());
     let dir = |t: f64| add3(add3([0.0; 3], u, -t.sin()), v, t.cos());
-    let start = project(at(0.0));
+    let start = project_with(at(0.0), view);
     let mut d = format!("M{} {}", num(start[0]), num(start[1]));
     for i in 0..4 {
         let (t0, t1) = (i as f64 * FRAC_PI_2, (i + 1) as f64 * FRAC_PI_2);
-        let c1 = project(add3(at(t0), dir(t0), k));
-        let c2 = project(add3(at(t1), dir(t1), -k));
-        let p = project(at(t1));
+        let c1 = project_with(add3(at(t0), dir(t0), k), view);
+        let c2 = project_with(add3(at(t1), dir(t1), -k), view);
+        let p = project_with(at(t1), view);
         d.push_str(&format!(" C{} {} {} {} {} {}", num(c1[0]), num(c1[1]), num(c2[0]), num(c2[1]), num(p[0]), num(p[1])));
     }
     d.push_str(" Z");
@@ -267,9 +284,10 @@ fn ccw(poly: Vec<P2>) -> Vec<P2> {
 
 /// A face's outline on screen, inset at the shared edges by half the gap, wound
 /// counter-clockwise (positive area).
-fn outline_d(face: &Face, detail: Detail) -> Result<String, String> {
-    let screen: Vec<P2> = face.corners.iter().map(|&p| project(p)).collect();
-    Ok(polyline(&ccw(inset(&screen, &face.shared, detail.gap() / 2.0)?), true))
+fn outline_d_with(face: &Face, detail: Detail, view: View) -> Result<String, String> {
+    let screen: Vec<P2> = face.corners.iter().map(|&p| project_with(p, view)).collect();
+    let gap = detail.gap() * view.scale / SCALE;
+    Ok(polyline(&ccw(inset(&screen, &face.shared, gap / 2.0)?), true))
 }
 
 /// The fringe's band boundaries on a face: for each band radius that reaches the face's plane,
@@ -283,7 +301,7 @@ fn bands(face: &Face) -> Vec<(&'static str, P3, f64)> {
 
 /// The hexahedral mesh's edges on the visible faces, as path data. The interior nodes are
 /// shared, so lines run on across the face boundaries as a real structured mesh would.
-fn mesh_d() -> String {
+fn mesh_d_with(view: View) -> String {
     let cs: Vec<f64> = (1..CELLS).map(|i| -A + 2.0 * A * i as f64 / CELLS as f64).collect();
     let mut segs: Vec<(P3, P3)> = Vec::new();
     for &c in &cs {
@@ -297,7 +315,7 @@ fn mesh_d() -> String {
         segs.push(([A, c, -A], [A, c, A]));
         segs.push(([A, -A, c], [A, A, c]));
     }
-    segs.iter().map(|&(a, b)| polyline(&[project(a), project(b)], false)).collect::<Vec<_>>().join(" ")
+    segs.iter().map(|&(a, b)| polyline(&[project_with(a, view), project_with(b, view)], false)).collect::<Vec<_>>().join(" ")
 }
 
 /// Clip a segment to the axis-aligned square [lo, hi]² (Liang–Barsky).
@@ -376,11 +394,11 @@ fn colour(c: &str) -> Value {
 
 /// One face of the cube: the coldest band filling it, the warmer bands as nested discs, and a
 /// translucent shade that sets the face's tone, all clipped to the face.
-fn face_layer(face: &Face, detail: Detail) -> Result<Layer, String> {
-    let outline = outline_d(face, detail)?;
+fn face_layer_with(face: &Face, detail: Detail, view: View) -> Result<Layer, String> {
+    let outline = outline_d_with(face, detail, view)?;
     let mut shapes = vec![Shape::filled(face.name, outline.clone(), colour(FRINGE[0]))];
     for (i, (c, centre, r)) in bands(face).into_iter().enumerate() {
-        shapes.push(Shape::filled(&format!("{} band {}", face.name, i + 1), circle_d(centre, face.axes[0], face.axes[1], r), colour(c)));
+        shapes.push(Shape::filled(&format!("{} band {}", face.name, i + 1), circle_d_with(centre, face.axes[0], face.axes[1], r, view), colour(c)));
     }
     let shade = match face.tone {
         Tone::Top => Some(("#ffffff", 0.1)),
@@ -400,14 +418,23 @@ fn face_layer(face: &Face, detail: Detail) -> Result<Layer, String> {
     Ok(Layer { name, shapes, clip: Some(outline) })
 }
 
+fn part_layers_with(detail: Detail, view: View) -> Result<Vec<Layer>, String> {
+    faces().iter().map(|f| face_layer_with(f, detail, view)).collect()
+}
+
 fn part_layers(detail: Detail) -> Result<Vec<Layer>, String> {
-    faces().iter().map(|f| face_layer(f, detail)).collect()
+    part_layers_with(detail, DEFAULT_VIEW)
+}
+
+fn mesh_layer_with(view: View) -> Result<Layer, String> {
+    let clip = faces().iter().map(|f| outline_d_with(f, Detail::Full, view)).collect::<Result<Vec<_>, _>>()?.join(" ");
+    let width = 3.5 * view.scale / SCALE;
+    let stroke = Stroke { paint: colour("#0b2236"), width, cap: "butt" };
+    Ok(Layer { name: "Mesh", shapes: vec![Shape::stroked("hexahedral mesh", mesh_d_with(view), stroke, 0.45)], clip: Some(clip) })
 }
 
 fn mesh_layer() -> Result<Layer, String> {
-    let clip = faces().iter().map(|f| outline_d(f, Detail::Full)).collect::<Result<Vec<_>, _>>()?.join(" ");
-    let stroke = Stroke { paint: colour("#0b2236"), width: 3.5, cap: "butt" };
-    Ok(Layer { name: "Mesh", shapes: vec![Shape::stroked("hexahedral mesh", mesh_d(), stroke, 0.45)], clip: Some(clip) })
+    mesh_layer_with(DEFAULT_VIEW)
 }
 
 fn floor_layer(appearance: Appearance) -> Layer {
@@ -449,6 +476,19 @@ fn composite(detail: Detail, appearance: Appearance) -> Result<Doc, String> {
         (Detail::Full, Appearance::Dark) => "FieldCraft application icon (dark preview)",
         (Detail::Small, Appearance::Light) => "FieldCraft application icon, small sizes",
         (Detail::Small, Appearance::Dark) => "FieldCraft application icon, small sizes (dark preview)",
+    };
+    Ok(Doc { title, layers })
+}
+
+/// Borderless enlarged cube document for the Windows taskbar/window icon and multi-res `.ico`.
+fn windows_doc(detail: Detail) -> Result<Doc, String> {
+    let mut layers = part_layers_with(detail, WINDOWS_VIEW)?;
+    if detail == Detail::Full {
+        layers.push(mesh_layer_with(WINDOWS_VIEW)?);
+    }
+    let title = match detail {
+        Detail::Full => "FieldCraft Windows application icon",
+        Detail::Small => "FieldCraft Windows application icon, small sizes",
     };
     Ok(Doc { title, layers })
 }
@@ -533,11 +573,22 @@ fn path_str(p: &Path) -> Result<&str, String> {
 /// Pixel sizes at and below this use the small-size artwork.
 const SMALL_MAX: u32 = 32;
 
+/// Downsample a 1024 px export into `dest`.
+fn resample_from(src: &Path, px: u32, dest: &Path) -> Result<(), String> {
+    let size = px.to_string();
+    tool("sips", &["-z", &size, &size, path_str(src)?, "--out", path_str(dest)?])
+}
+
 /// Downsample the 1024 px export that suits `px` into `dest`.
 fn resample(dir: &Path, px: u32, dest: &Path) -> Result<(), String> {
     let src = dir.join(if px <= SMALL_MAX { "icon-small.png" } else { "icon.png" });
-    let size = px.to_string();
-    tool("sips", &["-z", &size, &size, path_str(&src)?, "--out", path_str(dest)?])
+    resample_from(&src, px, dest)
+}
+
+/// Downsample the 1024 px borderless Windows export that suits `px` into `dest`.
+fn resample_windows(work: &Path, px: u32, dest: &Path) -> Result<(), String> {
+    let src = work.join(if px <= SMALL_MAX { "icon-windows-small.png" } else { "icon-windows-1024.png" });
+    resample_from(&src, px, dest)
 }
 
 fn icon_json() -> Value {
@@ -600,6 +651,12 @@ pub fn run(root: &Path) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&icon_json()).map_err(|e| e.to_string())?;
     std::fs::write(bundle.join("icon.json"), json + "\n").map_err(|e| format!("icon.json: {e}"))?;
 
+    // Borderless Windows variant (source + SVG + 256 px PNG + multi-resolution .ico).
+    let win_1024 = work.join("icon-windows-1024.png");
+    vectorcraft(&windows_doc(Detail::Full)?, &dir.join("icon-windows.vectorcraft"), &[dir.join("icon-windows.svg"), win_1024.clone()])?;
+    resample_from(&win_1024, 256, &dir.join("icon-windows.png"))?;
+    vectorcraft(&windows_doc(Detail::Small)?, &dir.join("icon-windows-small.vectorcraft"), &[work.join("icon-windows-small.png")])?;
+
     // macOS iconset and icns.
     for px in [16_u32, 32, 128, 256, 512] {
         resample(&dir, px, &iconset.join(format!("icon_{px}x{px}.png")))?;
@@ -607,11 +664,11 @@ pub fn run(root: &Path) -> Result<(), String> {
     }
     tool("iconutil", &["-c", "icns", path_str(&iconset)?, "-o", path_str(&dir.join("icon.icns"))?])?;
 
-    // Windows icon.
+    // Windows icon (borderless variant).
     let mut ico_args = Vec::new();
     for px in [16_u32, 24, 32, 48, 64, 128, 256] {
         let p = work.join(format!("ico-{px}.png"));
-        resample(&dir, px, &p)?;
+        resample_windows(&work, px, &p)?;
         ico_args.push(path_str(&p)?.to_string());
     }
     ico_args.push(path_str(&dir.join("icon.ico"))?.to_string());
@@ -692,5 +749,16 @@ mod tests {
         assert_eq!(steps.iter().filter(|s| s.0 == "layer.new").count(), 5);
         // The floor grid is clipped to the backdrop, each face's fringe and the mesh to the faces.
         assert_eq!(steps.iter().filter(|s| s.0 == "layer.clippingMask.toggle").count(), 5);
+    }
+
+    #[test]
+    fn windows_documents_omit_backdrop_and_floor_and_enlarge_cube() {
+        let full = windows_doc(Detail::Full).unwrap();
+        assert_eq!(full.layers.len(), 4);
+        assert_eq!(full.layers.iter().map(|l| l.name).collect::<Vec<_>>(), vec!["Top face", "Left face", "Right face", "Mesh"]);
+        let small = windows_doc(Detail::Small).unwrap();
+        assert_eq!(small.layers.iter().map(|l| l.name).collect::<Vec<_>>(), vec!["Top face", "Left face", "Right face"]);
+        // Top vertex [-A, -A, A] projects above the default icon's top (y = 200 vs y = 32).
+        assert!(project_with([-A, -A, A], WINDOWS_VIEW)[1] < project([-A, -A, A])[1]);
     }
 }
