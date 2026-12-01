@@ -1,5 +1,5 @@
 //! fieldcraft-cli commands
-//! fieldcraft-cli run <script.json>
+//! fieldcraft-cli run <script.json> [--results]
 //! fieldcraft-cli snapshot <script.json> --out shot.png [--view V | --camera JSON] [--size WxH] [--section x|y|z[=V]] [--field F]
 //! fieldcraft-cli features
 //! fieldcraft-cli mcp [--connect ADDR | --headless] [--automation-read-root DIR] [--automation-write-root DIR]
@@ -24,8 +24,11 @@ const USAGE: &str = "\
 usage:
   fieldcraft-cli commands              list every command with its parameters
   fieldcraft-cli commands --json       the same as JSON, each command's parameters as JSON Schema
-  fieldcraft-cli run <script.json>     run a script (a JSON array of {\"command\", \"params\"})
-                                       and print the model summary
+  fieldcraft-cli run <script.json> [--results]
+                                       run a script (a JSON array of {\"command\", \"params\"})
+                                       and print the model summary; --results prints each
+                                       step's reply as a JSON array (or {results, error} when
+                                       a step fails)
   fieldcraft-cli snapshot <script.json> --out FILE.png [--view V | --camera JSON]
                       [--size WxH] [--section x|y|z[=VALUE]] [--field FIELD]
                                        run a script and draw the model to a PNG with no
@@ -132,7 +135,7 @@ fn command(args: &[String], out: &mut impl Write) -> Result<(), Error> {
         Some("crashes") => crashes::run(args.get(1..).unwrap_or(&[]), out)?,
         Some("update") => update::run(args.get(1..).unwrap_or(&[]), out)?,
         Some("snapshot") => snapshot::run(args.get(1..).unwrap_or(&[]), out)?,
-        Some("run") => run(args.get(1).ok_or_else(|| format!("run needs a script\n\n{USAGE}"))?, out)?,
+        Some("run") => run(args.get(1..).unwrap_or(&[]), out)?,
         Some("-V" | "--version") => writeln!(out, "fieldcraft-cli {}", fieldcraft_update::VERSION)?,
         Some("-h" | "--help" | "help") | None => write!(out, "{USAGE}")?,
         Some(other) => return Err(format!("unknown command `{other}`\n\n{USAGE}").into()),
@@ -229,8 +232,8 @@ pub fn picture_report(r: &fieldcraft_gpu::Renderer, shown: &fieldcraft_engine::v
     fieldcraft_mcp::picture_report(r, shown)
 }
 
-/// The session after running the script at `path`.
-fn session_of(path: &str) -> Result<Session, String> {
+/// Read and run the script at `path`, recording any solver diagnostic.
+fn run_script_file(path: &str) -> Result<(Session, fieldcraft_engine::ScriptRun), String> {
     let size = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.len();
     if size > MAX_SCRIPT_BYTES {
         return Err(format!("{path}: larger than {} MB", MAX_SCRIPT_BYTES / (1024 * 1024)));
@@ -240,19 +243,65 @@ fn session_of(path: &str) -> Result<Session, String> {
     // A failed or stopped solve leaves a record in the crash folder (docs/crash-reports.md).
     let mut session = Session::default();
     session.solver_diagnostics = fieldcraft_engine::crash::default_dir();
-    let run = session.run_script(&script);
+    let run = session.run_script_kept(&script, |_| ());
     if let Some(report) = session.take_solver_diagnostic() {
         eprintln!("fieldcraft-cli: solver diagnostic {}", report.display());
     }
-    run.map_err(|e| e.to_string())?;
+    let run = run.map_err(|e| e.to_string())?;
+    Ok((session, run))
+}
+
+/// The session after running the script at `path`.
+fn session_of(path: &str) -> Result<Session, String> {
+    let (session, run) = run_script_file(path)?;
+    if let Some(failure) = run.failure {
+        return Err(failure.into_error().to_string());
+    }
     Ok(session)
 }
 
-fn run(path: &str, out: &mut impl Write) -> Result<(), Error> {
-    let mut session = session_of(path)?;
-    let info = session.execute("model.info", &json!({})).map_err(|e| e.to_string())?;
-    writeln!(out, "{}", serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?)?;
+/// Parse `run`'s arguments: `<script.json>` and optional `--results` (in any order).
+fn run_options(args: &[String]) -> Result<(&str, bool), String> {
+    let mut script = None;
+    let mut results = false;
+    for arg in args {
+        if arg == "--results" {
+            results = true;
+        } else if arg.starts_with("--") {
+            return Err(format!("run: unknown option `{arg}`\n\n{USAGE}"));
+        } else if script.replace(arg.as_str()).is_some() {
+            return Err(format!("run takes one script, not `{arg}` too\n\n{USAGE}"));
+        }
+    }
+    let script = script.ok_or_else(|| format!("run needs a script\n\n{USAGE}"))?;
+    Ok((script, results))
+}
+
+fn write_json(out: &mut impl Write, value: &serde_json::Value) -> Result<(), Error> {
+    writeln!(out, "{}", serde_json::to_string_pretty(value).map_err(|e| e.to_string())?)?;
     Ok(())
+}
+
+fn run(args: &[String], out: &mut impl Write) -> Result<(), Error> {
+    let (path, results) = run_options(args)?;
+    let (mut session, script_run) = run_script_file(path)?;
+    if !results {
+        if let Some(failure) = script_run.failure {
+            return Err(failure.into_error().to_string().into());
+        }
+        let info = session.execute("model.info", &json!({})).map_err(|e| e.to_string())?;
+        return write_json(out, &info);
+    }
+    if let Some(failure) = script_run.failure {
+        let report = json!({
+            "results": script_run.results,
+            "error": failure.to_json(),
+        });
+        write_json(out, &report)?;
+        out.flush()?;
+        return Err(failure.into_error().to_string().into());
+    }
+    write_json(out, &serde_json::Value::Array(script_run.results))
 }
 
 #[cfg(test)]
@@ -311,6 +360,21 @@ mod tests {
             vec!["--headless=yes"],
         ] {
             assert!(opts(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn run_options_are_checked() {
+        let parse = |args: &[&str]| {
+            let v: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            run_options(&v).map(|(p, r)| (p.to_string(), r))
+        };
+        assert_eq!(parse(&["model.json"]).unwrap(), ("model.json".to_string(), false));
+        assert_eq!(parse(&["model.json", "--results"]).unwrap(), ("model.json".to_string(), true));
+        assert_eq!(parse(&["--results", "model.json"]).unwrap(), ("model.json".to_string(), true));
+        for bad in [vec![], vec!["--results"], vec!["model.json", "--unknown"], vec!["model.json", "--results=true"], vec!["a.json", "b.json"]] {
+            let v: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+            assert!(run_options(&v).is_err(), "{bad:?}");
         }
     }
 }
