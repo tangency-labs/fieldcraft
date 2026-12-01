@@ -11,6 +11,7 @@
 
 use fieldcraft_fem::axishell::AxiShell;
 use fieldcraft_fem::beam::{Beam, BeamSection};
+use fieldcraft_fem::beam3::Beam3;
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Formulation, Solid, ThermalStrain};
@@ -357,12 +358,17 @@ pub enum StructuralKernel {
     Shell(Shell),
     Beam(Beam),
     AxiShell(AxiShell),
+    /// Boxed: its geometry at five points outweighs the other kernels.
+    Beam3(Box<Beam3>),
 }
 
 impl Structural {
     pub fn kernel(&self) -> Result<StructuralKernel> {
         let k = match self.section {
             Section::Shell(s) => Shell::new(self.kind, &self.xyz, s).map(StructuralKernel::Shell),
+            Section::Beam { section, orientation } if self.kind == ElementKind::Beam3 => {
+                Beam3::new(&self.xyz, orientation, section).map(|b| StructuralKernel::Beam3(Box::new(b)))
+            }
             Section::Beam { section, orientation } => Beam::new(&self.xyz, orientation, section).map(StructuralKernel::Beam),
             Section::AxiShell(s) => AxiShell::new(&self.xyz, s).map(StructuralKernel::AxiShell),
         };
@@ -376,6 +382,7 @@ impl StructuralKernel {
             StructuralKernel::Shell(s) => s.stiffness(),
             StructuralKernel::Beam(b) => Ok(b.stiffness()),
             StructuralKernel::AxiShell(a) => a.stiffness(),
+            StructuralKernel::Beam3(b) => Ok(b.stiffness()),
         }
     }
 
@@ -388,6 +395,8 @@ impl StructuralKernel {
             (StructuralKernel::Beam(b), MassKind::Lumped) => b.lumped_mass(density),
             (StructuralKernel::AxiShell(a), MassKind::Consistent) => a.mass(density)?,
             (StructuralKernel::AxiShell(a), MassKind::Lumped) => diagonal(&a.lumped_mass(density)?),
+            (StructuralKernel::Beam3(b), MassKind::Consistent) => b.mass(density),
+            (StructuralKernel::Beam3(b), MassKind::Lumped) => b.lumped_mass(density)?,
         })
     }
 
@@ -397,6 +406,7 @@ impl StructuralKernel {
             StructuralKernel::Shell(s) => s.body_force(b),
             StructuralKernel::Beam(beam) => Ok(beam.body_force(b)),
             StructuralKernel::AxiShell(a) => a.body_force(b),
+            StructuralKernel::Beam3(beam) => Ok(beam.body_force(b)),
         }
     }
 }
