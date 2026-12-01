@@ -538,25 +538,25 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
             mesh.layout.element_dofs(&s.nodes, structural).ok_or_else(|| Error::Internal(format!("element {} degrees of freedom", s.label)))?;
         let own: Vec<f64> = dofs.iter().map(|d| u.get(*d).copied().unwrap_or(0.0)).collect();
         let ue = kind_spread(&own, s.nodes.len(), DofSet::STRUCTURAL, structural);
-        match s.kernel()? {
-            StructuralKernel::Shell(shell) => {
-                let stress = shell.stresses(&ue).map_err(at)?;
-                for (n, v) in s.nodes.iter().zip(&stress.top) {
-                    if let (Some(acc), Some(c)) = (sum.get_mut(*n), count.get_mut(*n)) {
-                        for k in 0..6 {
-                            acc[k] += v[k];
-                        }
-                        *c += 1;
-                    }
-                }
-                shells.push(ShellResult { label: s.label, kind: s.kind, stress });
-            }
+        let stress = match s.kernel()? {
+            StructuralKernel::Shell(shell) => shell.stresses(&ue).map_err(at)?,
+            StructuralKernel::AxiShell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::Beam(beam) => {
                 let forces = beam.forces(&ue, *body, *pressure).map_err(at)?;
                 let pipe = pressure.map(|p| beam.pipe_stress(&forces, p)).transpose().map_err(at)?;
                 beams.push(BeamResult { label: s.label, kind: s.kind, forces, pipe });
+                continue;
+            }
+        };
+        for (n, v) in s.nodes.iter().zip(&stress.top) {
+            if let (Some(acc), Some(c)) = (sum.get_mut(*n), count.get_mut(*n)) {
+                for k in 0..6 {
+                    acc[k] += v[k];
+                }
+                *c += 1;
             }
         }
+        shells.push(ShellResult { label: s.label, kind: s.kind, stress });
     }
     let stress: Vec<[f64; 6]> = sum.iter().zip(&count).map(|(s, c)| s.map(|v| if *c > 0 { v / f64::from(*c) } else { 0.0 })).collect();
     let von_mises = stress.iter().map(von_mises).collect();
