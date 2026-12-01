@@ -9,6 +9,7 @@
 //! per coupled reference point (points by
 //! name): translations along X, Y, Z and rotations about them.
 
+use fieldcraft_fem::axishell::AxiShell;
 use fieldcraft_fem::beam::{Beam, BeamSection};
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
@@ -330,7 +331,12 @@ struct SolidEntry {
 #[derive(Debug, Clone, Copy)]
 pub enum Section {
     Shell(ShellSection),
-    Beam { section: BeamSection, orientation: [f64; 3] },
+    Beam {
+        section: BeamSection,
+        orientation: [f64; 3],
+    },
+    /// The meridian of an axisymmetric shell ([`AxiShell`]), its mid-surface at the nodes.
+    AxiShell(ShellSection),
 }
 
 /// A shell or beam element ready for its kernel: six degrees of freedom per node.
@@ -350,6 +356,7 @@ pub struct Structural {
 pub enum StructuralKernel {
     Shell(Shell),
     Beam(Beam),
+    AxiShell(AxiShell),
 }
 
 impl Structural {
@@ -357,6 +364,7 @@ impl Structural {
         let k = match self.section {
             Section::Shell(s) => Shell::new(self.kind, &self.xyz, s).map(StructuralKernel::Shell),
             Section::Beam { section, orientation } => Beam::new(&self.xyz, orientation, section).map(StructuralKernel::Beam),
+            Section::AxiShell(s) => AxiShell::new(&self.xyz, s).map(StructuralKernel::AxiShell),
         };
         k.map_err(|e| Error::element(self.label, e))
     }
@@ -367,6 +375,7 @@ impl StructuralKernel {
         match self {
             StructuralKernel::Shell(s) => s.stiffness(),
             StructuralKernel::Beam(b) => Ok(b.stiffness()),
+            StructuralKernel::AxiShell(a) => a.stiffness(),
         }
     }
 
@@ -374,16 +383,11 @@ impl StructuralKernel {
     pub fn mass(&self, density: f64, kind: MassKind) -> fieldcraft_fem::Result<Matrix> {
         Ok(match (self, kind) {
             (StructuralKernel::Shell(s), MassKind::Consistent) => s.mass(density)?,
-            (StructuralKernel::Shell(s), MassKind::Lumped) => {
-                let diagonal = s.lumped_mass(density)?;
-                let mut m = Matrix::zeros(diagonal.len());
-                for (i, v) in diagonal.iter().enumerate() {
-                    m.add(i, i, *v);
-                }
-                m
-            }
+            (StructuralKernel::Shell(s), MassKind::Lumped) => diagonal(&s.lumped_mass(density)?),
             (StructuralKernel::Beam(b), MassKind::Consistent) => b.mass(density),
             (StructuralKernel::Beam(b), MassKind::Lumped) => b.lumped_mass(density),
+            (StructuralKernel::AxiShell(a), MassKind::Consistent) => a.mass(density)?,
+            (StructuralKernel::AxiShell(a), MassKind::Lumped) => diagonal(&a.lumped_mass(density)?),
         })
     }
 
@@ -392,7 +396,26 @@ impl StructuralKernel {
         match self {
             StructuralKernel::Shell(s) => s.body_force(b),
             StructuralKernel::Beam(beam) => Ok(beam.body_force(b)),
+            StructuralKernel::AxiShell(a) => a.body_force(b),
         }
+    }
+}
+
+/// The matrix with `values` on its diagonal.
+fn diagonal(values: &[f64]) -> Matrix {
+    let mut m = Matrix::zeros(values.len());
+    for (i, v) in values.iter().enumerate() {
+        m.add(i, i, *v);
+    }
+    m
+}
+
+/// The 2D theory a section puts its model in: its own for 2D continua, axisymmetric for the
+/// meridians of axisymmetric shells.
+fn model_theory(kind: &SectionKind) -> Option<Theory> {
+    match kind {
+        SectionKind::AxisymmetricShell { .. } => Some(Theory::Axisymmetric),
+        kind => Theory::from_section(kind),
     }
 }
 
@@ -561,7 +584,7 @@ impl Mesh {
         let mut structural = Vec::new();
         let mut warnings = Vec::new();
         // A model is 2D as a whole (the model check refuses a mix).
-        let planar = model.sections().values().find_map(|s| Theory::from_section(&s.kind));
+        let planar = model.sections().values().find_map(|s| model_theory(&s.kind));
         if matches!(planar, Some(Theory::Axisymmetric))
             && let Some(what) = model
                 .sections()
@@ -587,13 +610,7 @@ impl Mesh {
             if shell && planar.is_some() {
                 return Err(Error::NotSupported(format!("{} sections in 2D models (section `{name}`)", section.kind.name())));
             }
-            if !matches!(section.kind, SectionKind::Solid {}) && theory.is_none() && rod.is_none() && !shell && !beam {
-                return Err(Error::NotSupported(format!(
-                    "{} sections (section `{name}`); the solver has solid, 2D (plane stress, plane strain, axisymmetric) and truss elements so far",
-                    section.kind.name()
-                )));
-            }
-            if theory.is_some() != planar.is_some() && rod.is_none() && !beam {
+            if section.kind.extent().is_some() != planar.is_some() && rod.is_none() && !beam {
                 return Err(Error::NotSupported("2D and solid sections in one model".into()));
             }
             let material = model
@@ -632,6 +649,7 @@ impl Mesh {
                         orientation: *orientation,
                     })
                 }
+                SectionKind::AxisymmetricShell { thickness } => Some(Section::AxiShell(ShellSection::new(*thickness, 0.0, elastic).map_err(bad)?)),
                 _ => None,
             };
             if let Some(body) = shared {
@@ -1008,14 +1026,17 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
                     )));
                 }
                 for g in resolved.planar_edges(set) {
-                    let e = mesh.element(g.element).ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} is missing", g.element)))?;
+                    let extent = resolved
+                        .planar
+                        .get(&g.element)
+                        .copied()
+                        .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} is missing", g.element)))?;
                     let labels = model
                         .edge_nodes(g)
                         .ok_or_else(|| Error::Invalid(format!("load `{name}`: element {} edge {} is missing", g.element, g.edge)))?;
                     let idx: Vec<usize> = labels.iter().filter_map(|l| mesh.node(*l)).collect();
                     let xyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| mesh.xyz.get(*i).copied()).collect();
-                    let theory = e.theory.ok_or_else(|| Error::Internal("2D element without a theory".into()))?;
-                    let forces = edge_pressure(&xyz, theory.extent(), *magnitude)
+                    let forces = edge_pressure(&xyz, extent, *magnitude)
                         .map_err(|err| Error::element(g.element, fieldcraft_fem::Error::Invalid(err.to_string())))?;
                     for (i, v) in idx.iter().zip(forces) {
                         add(&mut f, &translations(mesh, *i)?, v);
