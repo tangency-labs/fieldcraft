@@ -190,8 +190,15 @@ impl Design {
             bodies = next;
             reports.push(report);
         }
-        let mut motion = self.motion.clone();
-        if let Some(spec) = motion.as_mut() {
+        let base_motion = if self.cuts.is_empty() {
+            self.motion.as_ref().map(|m| std::sync::Arc::new(m.clone())).or_else(|| self.base_motion.clone())
+        } else {
+            self.base_motion.clone()
+        };
+        let mut motion = base_motion.as_deref().cloned().or_else(|| self.motion.clone());
+        if let Some(spec) = motion.as_mut()
+            && !cuts.is_empty()
+        {
             retarget_motion_to_cells(spec, &bodies);
         }
         Ok(Design {
@@ -204,6 +211,7 @@ impl Design {
             history: self.history.clone(),
             defeat: self.defeat.clone(),
             motion,
+            base_motion,
             motion_error: self.motion_error.clone(),
         })
     }
@@ -310,9 +318,16 @@ fn pick_cell_for_anchor<'a>(live: &[&'a Shape], want_faces: &[String], anchor: [
         })
         .collect();
     if !with_faces.is_empty() {
-        return with_faces.into_iter().min_by(|(ca, fa), (cb, fb)| cell_dist(ca, fa).total_cmp(&cell_dist(cb, fb))).map(|(c, _)| c);
+        return with_faces
+            .into_iter()
+            .map(|(c, faces)| {
+                let d = cell_dist(c, &faces);
+                (c, d)
+            })
+            .min_by(|(_, da), (_, db)| da.total_cmp(db))
+            .map(|(c, _)| c);
     }
-    live.iter().copied().min_by(|ca, cb| cell_dist(ca, &[]).total_cmp(&cell_dist(cb, &[])))
+    live.iter().copied().map(|c| (c, cell_dist(c, &[]))).min_by(|(_, da), (_, db)| da.total_cmp(db)).map(|(c, _)| c)
 }
 
 /// A coordinate-axis half-space tool using the kernel's box primitive, as `solid.box` does.
@@ -693,6 +708,7 @@ mod tests {
             history: None,
             defeat: None,
             motion: None,
+            base_motion: None,
             motion_error: None,
         }
     }
@@ -1009,5 +1025,19 @@ mod tests {
         assert_eq!(retargeted.joints[0].a.bodies, [format!("{body_name}/a")]);
         assert_eq!(retargeted.joints[0].b.bodies, [format!("{body_name}/b")]);
         assert_eq!(retargeted.occurrences[0].bodies, [format!("{body_name}/a"), format!("{body_name}/b")]);
+
+        // Replacing partitions (including a different cut or clearing partitions) re-targets from
+        // the original unpartitioned motion spec without carrying stale `/a` or `/b` cell names.
+        let p_y = p.partitioned(&[cut("MidY", [0.0, 25.0, 0.0], [0.0, 1.0, 0.0])]).unwrap();
+        let retargeted_y = p_y.motion().unwrap();
+        assert_eq!(retargeted_y.joints[0].a.bodies, [format!("{body_name}/a")]);
+        assert_eq!(retargeted_y.joints[0].b.bodies, [format!("{body_name}/a")]);
+        assert_eq!(retargeted_y.occurrences[0].bodies, [format!("{body_name}/a"), format!("{body_name}/b")]);
+
+        let cleared = p_y.partitioned(&[]).unwrap();
+        let restored = cleared.motion().unwrap();
+        assert_eq!(restored.joints[0].a.bodies, std::slice::from_ref(&body_name));
+        assert_eq!(restored.joints[0].b.bodies, std::slice::from_ref(&body_name));
+        assert_eq!(restored.occurrences[0].bodies, [body_name]);
     }
 }

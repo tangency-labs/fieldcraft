@@ -123,6 +123,10 @@ struct ImportReport {
     warnings: Vec<String>,
 }
 
+fn validate_duration(duration: f64) -> Result<f64> {
+    if duration.is_finite() && duration > 0.0 { Ok(duration) } else { Err(EngineError::invalid("duration", "must be a positive finite number")) }
+}
+
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let prefix_raw = opt::<String>(p, "prefix")?.unwrap_or_else(|| "motion".to_string());
     let prefix = sanitize_ident(&prefix_raw, "motion");
@@ -130,10 +134,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let step_raw = opt::<String>(p, "step_type")?.unwrap_or_else(|| "nonlinear_static".to_string());
     let step_kind = StepKind::parse(&step_raw)?;
     let include_gravity = opt::<bool>(p, "include_gravity")?.unwrap_or(false);
-    let duration = opt::<f64>(p, "duration")?.unwrap_or(1.0);
-    if !(duration.is_finite() && duration > 0.0) {
-        return Err(EngineError::invalid("duration", "must be a positive finite number"));
-    }
+    let duration = validate_duration(opt::<f64>(p, "duration")?.unwrap_or(1.0))?;
     let coupling_raw = opt::<String>(p, "coupling")?.unwrap_or_else(|| "distributing".to_string());
     let requested_coupling = match coupling_raw.as_str() {
         "distributing" => CouplingKind::Distributing,
@@ -191,13 +192,14 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(build_reply(&spec, selected_study.as_ref(), &report));
     }
 
-    // Index study keys by (joint_id, dof_index).
+    // Index study keys by (joint_id, dof_index) and precompute time range once for the selected study.
     let mut study_keys: BTreeMap<(u64, usize), &ImportedStudyKey> = BTreeMap::new();
     if let Some(study) = selected_study.as_ref() {
         for key in &study.keys {
             study_keys.insert((key.joint, key.index), key);
         }
     }
+    let study_range = selected_study.as_ref().map(compute_study_time_range);
 
     // Precompute tagged face centroids in `s.model` (SI metres) for face disambiguation when a
     // joint omits explicit persistent face names.
@@ -230,6 +232,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         }
 
         let anchor_m = crate::units::geometry_point(joint.anchor);
+        let rank_b_mm = if joint.b.resolved { joint.b.anchor } else { joint.anchor };
+        let anchor_b_m = crate::units::geometry_point(rank_b_mm);
         let plan_a =
             plan_side(s, &joint.a, anchor_m, joint.anchor, &prefix, &joint.name, "a", &model_bodies, &face_centroids, None, &spec.occurrences)?;
         let side_a = match plan_a {
@@ -241,19 +245,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let tentative_a = side_a.as_ref().and_then(PlannedSide::claimed_face);
-        let plan_b = plan_side(
-            s,
-            &joint.b,
-            anchor_m,
-            joint.anchor,
-            &prefix,
-            &joint.name,
-            "b",
-            &model_bodies,
-            &face_centroids,
-            tentative_a,
-            &spec.occurrences,
-        )?;
+        let plan_b =
+            plan_side(s, &joint.b, anchor_b_m, rank_b_mm, &prefix, &joint.name, "b", &model_bodies, &face_centroids, tentative_a, &spec.occurrences)?;
         let side_b = match plan_b {
             Ok(p) => Some(p),
             Err(reason) => {
@@ -308,7 +301,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         }
 
         // Compute normalized study profiles and end-of-step displacement/rotation targets for each DOF.
-        let dof_targets = compute_joint_dof_targets(joint, selected_study.as_ref(), &study_keys, &mut report.warnings);
+        let dof_targets = compute_joint_dof_targets(joint, study_range, &study_keys, &mut report.warnings);
 
         let mat_primary = materialize_side(s, primary_plan)?;
         let mat_secondary = secondary_plan.map(|p| materialize_side(s, p)).transpose()?;
@@ -685,17 +678,12 @@ fn match_body_name(
         pick_best_cell(&cells, &side.faces, anchor_m, model_bodies, face_centroids)
     };
 
-    // 1. Exact placement identity matches take precedence over shared source body names.
+    // 1. Explicit placement identities and occurrence-qualified names take precedence over bare source body names.
     for candidate in &side.bodies {
-        if (has_placement_tag(candidate) || occ_sharing_count(candidate) <= 1)
+        if has_placement_tag(candidate)
             && let Some(found) = resolve_direct_or_cell(candidate)
         {
-            // Even when `occ_sharing_count <= 1`, guard against multiple placements existing in `model_bodies`
-            // without a placement tag when `occ_name` is present and doesn't match `found`.
-            let placement_roots = placement_roots_for(candidate, model_bodies, design);
-            if has_placement_tag(candidate) || placement_roots.len() <= 1 || occ_sharing_count(candidate) == 1 {
-                return Ok(Some(found));
-            }
+            return Ok(Some(found));
         }
         if let Some(oname) = occ_name {
             let placed = format!("{candidate} ({oname})");
@@ -1083,7 +1071,7 @@ fn record_used_profile(dof: Option<&ComputedDof>, used_profiles: &mut Vec<(Strin
 /// Per-DOF study result: `Some(ComputedDof)` if driven by a study key, else `None` (free).
 fn compute_joint_dof_targets(
     joint: &ImportedJoint,
-    study: Option<&ImportedMotionStudy>,
+    study_range: Option<(f64, f64)>,
     study_keys: &BTreeMap<(u64, usize), &ImportedStudyKey>,
     warnings: &mut Vec<String>,
 ) -> Vec<Option<ComputedDof>> {
@@ -1095,7 +1083,7 @@ fn compute_joint_dof_targets(
         };
         let is_angle = joint.kind.is_angle(idx);
         let to_si = |raw: f64| if is_angle { raw } else { crate::units::geometry_length(raw) };
-        let time_range = study_time_range(study, key);
+        let time_range = study_range.unwrap_or_else(|| time_range_from_keys(std::slice::from_ref(key), 0));
         let samples = sample_study_key(key, time_range);
         if samples.is_empty() {
             continue;
@@ -1146,10 +1134,13 @@ fn compute_joint_dof_targets(
     targets
 }
 
-fn study_time_range(study: Option<&ImportedMotionStudy>, fallback_key: &ImportedStudyKey) -> (f64, f64) {
+fn compute_study_time_range(study: &ImportedMotionStudy) -> (f64, f64) {
+    time_range_from_keys(&study.keys, study.steps)
+}
+
+fn time_range_from_keys(keys: &[ImportedStudyKey], steps: u32) -> (f64, f64) {
     let mut min_t = f64::INFINITY;
     let mut max_t = f64::NEG_INFINITY;
-    let keys: &[ImportedStudyKey] = study.map_or(std::slice::from_ref(fallback_key), |st| st.keys.as_slice());
     for k in keys {
         for p in &k.points {
             if p[0].is_finite() {
@@ -1158,7 +1149,6 @@ fn study_time_range(study: Option<&ImportedMotionStudy>, fallback_key: &Imported
             }
         }
     }
-    let steps = study.map_or(0, |st| st.steps);
     let start = if steps > 0 {
         if min_t.is_finite() { min_t.min(0.0) } else { 0.0 }
     } else if min_t.is_finite() {
@@ -1198,7 +1188,15 @@ fn sample_study_key(key: &ImportedStudyKey, time_range: (f64, f64)) -> Vec<[f64;
         let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
         let fa = ((a[0] - start_t) / span).clamp(0.0, 1.0);
         let fb = ((b[0] - start_t) / span).clamp(0.0, 1.0);
-        if fb - fa <= ZERO_TOL {
+        if fb - fa <= ZERO_TOL || out.last().is_some_and(|prev| fb <= prev[0] + ZERO_TOL) {
+            if out.len() > 1
+                && let Some(last_out) = out.last_mut()
+            {
+                if fb > last_out[0] {
+                    last_out[0] = fb;
+                }
+                last_out[1] = b[1];
+            }
             continue;
         }
         let easing = key.easings.get(seg_idx).copied().unwrap_or_default();
@@ -1226,6 +1224,9 @@ fn sample_study_key(key: &ImportedStudyKey, time_range: (f64, f64)) -> Vec<[f64;
     let fb_last = ((last[0] - start_t) / span).clamp(0.0, 1.0);
     if fb_last < 1.0 - ZERO_TOL {
         out.push([1.0, last[1]]);
+    } else if let Some(last_out) = out.last_mut() {
+        last_out[0] = 1.0;
+        last_out[1] = last[1];
     }
     out
 }
@@ -1347,6 +1348,7 @@ fn apply_joint(
                 };
                 let sign = axis[axis_idx].signum();
                 let mut vals = [Some(0.0), Some(0.0), Some(0.0), None, None, None];
+                vals[axis_idx] = None;
                 if let Some(d) = dof_targets.first().and_then(Option::as_ref) {
                     vals[axis_idx] = Some(sign * d.value_for(step_kind));
                     if let Some(ref samples) = d.explicit_samples {
@@ -2776,18 +2778,26 @@ mod tests {
     #[test]
     fn refuses_invalid_motion_duration_leaving_model_unchanged() {
         let mut s = Session::default();
-        defined_bar(&mut s);
+        let plate_bytes = fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap();
+        let tmp_plate = TempFile::new("duration_plate", &plate_bytes);
+        s.execute("geometry.open", &json!({"path": tmp_plate.path_str()})).unwrap();
+
+        // A valid duration succeeds against the open design.
+        let ok = s.execute("model.motion.import", &json!({"duration": "0.5 s", "step_type": "none"})).unwrap();
+        assert_eq!(ok["design_name"], "Plate");
+
         let before = s.model.clone();
-        for bad in [json!(0), json!(-1.5), json!("0 s"), json!("-2 s"), json!("NaN"), json!("inf")] {
+        for bad in [json!(0), json!(-1.0), json!(-1.5), json!("0 s"), json!("-2 s"), json!("NaN"), json!("inf")] {
             let err = s.execute("model.motion.import", &json!({"duration": bad})).unwrap_err();
-            assert!(!err.to_string().is_empty(), "{bad}");
+            let msg = err.to_string().to_ascii_lowercase();
+            assert!(msg.contains("duration"), "expected duration error for {bad}, got: {err}");
             assert_eq!(s.model, before, "model must stay unchanged for invalid duration {bad}");
         }
-        // Direct call bypassing form check for non-finite f64 values:
-        for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let p = json!({"duration": non_finite});
-            assert!(import(&mut s, &p).is_err());
-            assert_eq!(s.model, before);
+        // Direct numeric validator checks for non-finite and non-positive f64 values:
+        assert_eq!(validate_duration(0.5).unwrap(), 0.5);
+        for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0] {
+            let err = validate_duration(non_finite).unwrap_err();
+            assert!(err.to_string().to_ascii_lowercase().contains("duration"), "expected duration error for {non_finite}, got: {err}");
         }
     }
 
@@ -2814,5 +2824,229 @@ mod tests {
         let mut s = Session { design: Some(std::sync::Arc::new(design)), ..Session::default() };
         let err = s.execute("model.motion.import", &json!({})).unwrap_err();
         assert!(err.to_string().contains("not a readable SolidCraft document") || err.to_string().contains("invalid"), "{err}");
+    }
+
+    #[test]
+    fn separated_frame_joint_ranks_side_b_using_side_b_anchor_and_places_rp_at_joint_anchor() {
+        let mut s = Session::default();
+        setup_cantilever_body(&mut s, "Arm/a", 0.0, false);
+        setup_cantilever_body(&mut s, "Arm/b", 0.2, false);
+
+        // Side A is grounded at [0, 0, 0], while side B's snap sits on Arm/b around x=350 mm.
+        let doc = json!({
+            "format": "solidcraft/999",
+            "name": "SeparatedSlider",
+            "units": "mm",
+            "components": [{"id": 1, "name": "Ground", "parent": null}, {"id": 2, "name": "Arm", "parent": null}],
+            "occurrences": [
+                {"id": 1, "component": 1, "parent": 0, "name": "Ground", "grounded": true},
+                {"id": 2, "component": 2, "parent": 0, "name": "Arm", "grounded": false}
+            ],
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "rail",
+                    "kind": "slider",
+                    "a": {"occurrence": 1, "snap": {"frame": {"origin": [0.0, 0.0, 0.0], "z": [1.0, 0.0, 0.0], "x": [0.0, 1.0, 0.0]}}},
+                    "b": {"occurrence": 2, "snap": {"frame": {"origin": [350.0, 10.0, 10.0], "z": [1.0, 0.0, 0.0], "x": [0.0, 1.0, 0.0]}}}
+                }]
+            }
+        });
+        let tmp = TempFile::new("separated_slider", &serde_json::to_vec(&doc).unwrap());
+        let res = s.execute("model.motion.import", &json!({"path": tmp.path_str(), "step_type": "none"})).unwrap();
+        assert_eq!(res["imported_joints"].as_array().unwrap().len(), 1, "{res}");
+        let set_name = res["sets"][0].as_str().unwrap();
+        assert_eq!(s.model.set(set_name).unwrap().geometry, vec![GeometryRef::face("Arm/b", "F2:tip").unwrap()]);
+        let rp_name = res["reference_points"][0].as_str().unwrap();
+        assert_eq!(s.model.reference_point(rp_name).unwrap().xyz, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn occurrence_qualified_body_beats_bare_source_name_even_when_single_occ_shares_source() {
+        let mut s = Session::default();
+        setup_cantilever_body(&mut s, "Link", 0.0, false);
+        setup_cantilever_body(&mut s, "Link (LinkRight)", 0.3, false);
+
+        // Only one occurrence (`LinkRight`) lists source body `Link`, while the model has both
+        // `Link` and `Link (LinkRight)`. Must select `Link (LinkRight)`, not bare `Link`.
+        let doc = json!({
+            "format": "solidcraft/999",
+            "name": "QualifiedVsBare",
+            "units": "mm",
+            "components": [
+                {"id": 1, "name": "Ground", "parent": null},
+                {"id": 2, "name": "LinkComp", "parent": null}
+            ],
+            "occurrences": [
+                {"id": 1, "component": 1, "parent": 0, "name": "Ground", "grounded": true},
+                {"id": 2, "component": 2, "parent": 0, "name": "LinkRight", "grounded": false}
+            ],
+            "features": [{"id": 1, "component": 2, "body_name": "Link"}],
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "j_right",
+                    "kind": "rigid",
+                    "a": {"occurrence": 1, "snap": {"frame": {"origin": [0.3, 0.0, 0.0], "z": [0.0, 0.0, 1.0], "x": [1.0, 0.0, 0.0]}}},
+                    "b": {"occurrence": 2, "snap": {"face_center": {"face": "F1:root"}}}
+                }]
+            }
+        });
+        let tmp = TempFile::new("qual_vs_bare", &serde_json::to_vec(&doc).unwrap());
+        let res = s.execute("model.motion.import", &json!({"path": tmp.path_str(), "step_type": "none"})).unwrap();
+        assert_eq!(res["imported_joints"].as_array().unwrap().len(), 1, "{res}");
+        let set_name = res["sets"][0].as_str().unwrap();
+        assert_eq!(s.model.set(set_name).unwrap().geometry, vec![GeometryRef::face("Link (LinkRight)", "F1:root").unwrap()]);
+
+        // And when occurrence name is `LinkLeft` (no `Link (LinkLeft)` in model, but `Link (LinkRight)` exists),
+        // it must report ambiguity rather than silently picking bare `Link`.
+        let mut s_ambig = Session::default();
+        setup_cantilever_body(&mut s_ambig, "Link", 0.0, false);
+        setup_cantilever_body(&mut s_ambig, "Link (LinkRight)", 0.3, false);
+        let doc_left = json!({
+            "format": "solidcraft/999",
+            "name": "AmbigBareVsQual",
+            "units": "mm",
+            "components": [
+                {"id": 1, "name": "Ground", "parent": null},
+                {"id": 2, "name": "LinkComp", "parent": null}
+            ],
+            "occurrences": [
+                {"id": 1, "component": 1, "parent": 0, "name": "Ground", "grounded": true},
+                {"id": 2, "component": 2, "parent": 0, "name": "LinkLeft", "grounded": false}
+            ],
+            "features": [{"id": 1, "component": 2, "body_name": "Link"}],
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "j_left",
+                    "kind": "rigid",
+                    "a": {"occurrence": 1, "snap": {"frame": {"origin": [0.0, 0.0, 0.0], "z": [0.0, 0.0, 1.0], "x": [1.0, 0.0, 0.0]}}},
+                    "b": {"occurrence": 2, "snap": {"face_center": {"face": "F1:root"}}}
+                }]
+            }
+        });
+        let tmp_left = TempFile::new("ambig_bare_qual", &serde_json::to_vec(&doc_left).unwrap());
+        let res_left = s_ambig.execute("model.motion.import", &json!({"path": tmp_left.path_str(), "step_type": "none"})).unwrap();
+        assert_eq!(res_left["imported_joints"].as_array().unwrap().len(), 0, "{res_left}");
+        assert!(res_left["skipped_joints"][0]["reason"].as_str().unwrap().contains("ambiguous"), "{res_left}");
+    }
+
+    #[test]
+    fn undriven_explicit_slider_leaves_axial_dof_free_and_fixes_transverse_dofs() {
+        let mut s = Session::default();
+        setup_cantilever_body(&mut s, "Slider", 0.0, true);
+
+        let doc = json!({
+            "format": "solidcraft/999",
+            "name": "UndrivenExplicitSlider",
+            "units": "mm",
+            "components": [
+                {"id": 1, "name": "Base", "parent": null},
+                {"id": 2, "name": "Slider", "parent": null}
+            ],
+            "occurrences": [
+                {"id": 1, "component": 1, "parent": 0, "name": "Base", "grounded": true},
+                {"id": 2, "component": 2, "parent": 0, "name": "Slider", "grounded": false}
+            ],
+            "assembly": {
+                "joints": [{
+                    "id": 5,
+                    "name": "z_rail",
+                    "kind": "slider",
+                    "a": {"occurrence": 1, "snap": {"frame": {"origin": [0.0, 0.0, 0.0], "z": [0.0, 0.0, 1.0], "x": [1.0, 0.0, 0.0]}}},
+                    "b": {"occurrence": 2, "snap": {"face_center": {"face": "F1:root"}}}
+                }]
+            }
+        });
+        let tmp = TempFile::new("undriven_explicit_slider", &serde_json::to_vec(&doc).unwrap());
+        let res = s
+            .execute(
+                "model.motion.import",
+                &json!({"path": tmp.path_str(), "step_type": "explicit_dynamic", "include_gravity": true, "duration": "0.0002 s"}),
+            )
+            .unwrap();
+        let bc_name = res["boundary_conditions"][0].as_str().unwrap();
+        assert_eq!(
+            s.model.boundary_condition(bc_name),
+            Some(&BoundaryCondition::Displacement {
+                target: Target::Set(res["sets"][0].as_str().unwrap().into()),
+                values: [Some(0.0), Some(0.0), None, None, None, None],
+            })
+        );
+        let explicit_res = s.execute("solve.explicit", &json!({"step": res["step"]})).unwrap();
+        assert_eq!(explicit_res["completed"], true, "{explicit_res}");
+        assert!(explicit_res["increments"].as_u64().unwrap() > 0, "{explicit_res}");
+    }
+
+    #[test]
+    fn trailing_keyframes_within_zero_tol_preserve_final_value_across_all_steps() {
+        let doc = json!({
+            "format": "solidcraft/999",
+            "name": "CloseTrailingKeys",
+            "units": "mm",
+            "components": [{"id": 1, "name": "Base", "parent": null}, {"id": 2, "name": "Slider", "parent": null}],
+            "occurrences": [
+                {"id": 1, "component": 1, "parent": 0, "name": "Base", "grounded": true},
+                {"id": 2, "component": 2, "parent": 0, "name": "Slider", "grounded": false}
+            ],
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "slide",
+                    "kind": "slider",
+                    "a": {"occurrence": 1, "snap": {"frame": {"origin": [0.0, 0.0, 0.0], "z": [1.0, 0.0, 0.0], "x": [0.0, 1.0, 0.0]}}},
+                    "b": {"occurrence": 2, "snap": {"face_center": {"face": "F1:root"}}}
+                }],
+                "studies": [{
+                    "id": 1,
+                    "name": "EndJump",
+                    "steps": 10,
+                    "keys": [{
+                        "joint": 1,
+                        "index": 0,
+                        "points": [[0.0, 0.0], [5.0, 1.0], [10.0 - 5e-13, 2.0], [10.0, 4.0]]
+                    }]
+                }]
+            }
+        });
+        let tmp = TempFile::new("trailing_zero_tol", &serde_json::to_vec(&doc).unwrap());
+
+        // Static: final_si must equal 4.0 mm = 0.004 m.
+        let mut s_static = Session::default();
+        setup_cantilever_body(&mut s_static, "Slider", 0.0, false);
+        let res_static = s_static.execute("model.motion.import", &json!({"path": tmp.path_str(), "step_type": "static"})).unwrap();
+        let bc_static = res_static["boundary_conditions"][0].as_str().unwrap();
+        assert!(
+            matches!(s_static.model.boundary_condition(bc_static), Some(BoundaryCondition::Displacement { values, .. }) if (values[0].unwrap() - 0.004).abs() < 1e-12),
+            "static target must reach final key 0.004: {:?}",
+            s_static.model.boundary_condition(bc_static)
+        );
+
+        // NonlinearStatic: load_path must be strictly monotonic and reach [1.0, 1.0].
+        let mut s_nl = Session::default();
+        setup_cantilever_body(&mut s_nl, "Slider", 0.0, false);
+        let res_nl = s_nl.execute("model.motion.import", &json!({"path": tmp.path_str(), "step_type": "nonlinear_static"})).unwrap();
+        let step_nl = res_nl["step"].as_str().unwrap();
+        let Procedure::NonlinearStatic(nl) = &s_nl.model.step(step_nl).unwrap().procedure else { panic!() };
+        let path = nl.load_path.as_ref().unwrap();
+        assert!(path.windows(2).all(|w| w[1][0] > w[0][0]), "load_path times must be strictly monotonic: {path:?}");
+        assert!((path.last().unwrap()[0] - 1.0).abs() < 1e-12 && (path.last().unwrap()[1] - 1.0).abs() < 1e-12, "{path:?}");
+
+        // ExplicitDynamic: tabular amplitude must be strictly monotonic and reach 1.0 at duration.
+        let mut s_exp = Session::default();
+        setup_cantilever_body(&mut s_exp, "Slider", 0.0, true);
+        let res_exp =
+            s_exp.execute("model.motion.import", &json!({"path": tmp.path_str(), "step_type": "explicit_dynamic", "duration": "0.5 s"})).unwrap();
+        let bc_exp = res_exp["boundary_conditions"][0].as_str().unwrap();
+        assert!(
+            matches!(s_exp.model.boundary_condition(bc_exp), Some(BoundaryCondition::Displacement { values, .. }) if (values[0].unwrap() - 0.004).abs() < 1e-12),
+            "{:?}",
+            s_exp.model.boundary_condition(bc_exp)
+        );
+        let amp_name = s_exp.model.boundary_condition_amplitude(bc_exp).unwrap();
+        let Amplitude::Tabular { points } = s_exp.model.amplitude(amp_name).unwrap() else { panic!() };
+        assert!(points.windows(2).all(|w| w[1].time > w[0].time), "amplitude times must be strictly monotonic: {points:?}");
+        assert!((points.last().unwrap().time - 0.5).abs() < 1e-12 && (points.last().unwrap().value - 1.0).abs() < 1e-12, "{points:?}");
     }
 }

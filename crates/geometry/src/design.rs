@@ -37,8 +37,10 @@ pub struct Design {
     pub(crate) history: Option<std::sync::Arc<crate::features::History>>,
     /// The defeatures applied ([`Design::defeatured`]) and the design as opened before them.
     pub(crate) defeat: Option<std::sync::Arc<crate::defeature::Applied>>,
-    /// Motion & joint definitions extracted from `.solidcraft` designs when opened.
+    /// Motion & joint definitions extracted from `.solidcraft` designs when opened (after any partition retargeting).
     pub(crate) motion: Option<crate::motion::MotionSpec>,
+    /// Original unpartitioned motion spec as opened, before [`Design::partitioned`] retargeting.
+    pub(crate) base_motion: Option<std::sync::Arc<crate::motion::MotionSpec>>,
     /// Any parse error encountered when extracting motion definitions from `.solidcraft` bytes.
     pub(crate) motion_error: Option<crate::Error>,
 }
@@ -181,10 +183,12 @@ pub fn open_design(bytes: &[u8]) -> Result<Design> {
     let mut design = rebuild(&doc)?;
     match crate::motion::parse_motion_spec_internal(bytes, &design.bodies, design.history.as_deref()) {
         Ok(spec) => {
+            design.base_motion = Some(std::sync::Arc::new(spec.clone()));
             design.motion = Some(spec);
             design.motion_error = None;
         }
         Err(err) => {
+            design.base_motion = None;
             design.motion = None;
             design.motion_error = Some(err);
         }
@@ -297,6 +301,7 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         history: Some(std::sync::Arc::new(history)),
         defeat: None,
         motion: None,
+        base_motion: None,
         motion_error: None,
     })
 }

@@ -559,11 +559,16 @@ pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history
     let mut occ_world_map: BTreeMap<u64, Mat4> = BTreeMap::from([(0, IDENTITY_MAT4)]);
     let mut occ_grounded_map: BTreeMap<u64, bool> = BTreeMap::from([(0, true)]);
     let mut occ_path_map: BTreeMap<u64, Vec<u64>> = BTreeMap::from([(0, Vec::new())]);
+    let mut occ_incomplete_map: BTreeMap<u64, String> = BTreeMap::new();
     for occ in &raw.occurrences {
-        let (world, grounded, path) = walk_occurrence(&occ_map, &first_occ_of_comp, occ.id);
+        let (world, grounded, path, issue) = walk_occurrence(&occ_map, &first_occ_of_comp, occ.id);
         occ_world_map.insert(occ.id, world);
         occ_grounded_map.insert(occ.id, grounded);
         occ_path_map.insert(occ.id, path);
+        if let Some(reason) = issue {
+            warnings.push(reason.clone());
+            occ_incomplete_map.insert(occ.id, reason);
+        }
     }
 
     // Build occurrence -> body names map from History (exact), else from Design bodies / features.
@@ -672,6 +677,7 @@ pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history
             &occ_world_map,
             &occ_grounded_map,
             &occ_path_map,
+            &occ_incomplete_map,
             &occ_bodies,
             &occ_bodies_by_path,
             &occ_children,
@@ -686,6 +692,7 @@ pub(crate) fn parse_motion_spec_internal(bytes: &[u8], bodies: &[Shape], history
             &occ_world_map,
             &occ_grounded_map,
             &occ_path_map,
+            &occ_incomplete_map,
             &occ_bodies,
             &occ_bodies_by_path,
             &occ_children,
@@ -768,33 +775,50 @@ impl ImportedJointSide {
     }
 }
 
-fn walk_occurrence(occ_map: &BTreeMap<u64, &RawOccurrence>, first_occ_of_comp: &BTreeMap<u64, u64>, occ_id: u64) -> (Mat4, bool, Vec<u64>) {
+fn walk_occurrence(
+    occ_map: &BTreeMap<u64, &RawOccurrence>,
+    first_occ_of_comp: &BTreeMap<u64, u64>,
+    occ_id: u64,
+) -> (Mat4, bool, Vec<u64>, Option<String>) {
     let mut world = IDENTITY_MAT4;
     let mut grounded = false;
     let mut path = Vec::new();
     let mut visited = BTreeSet::new();
     let mut cur_id = occ_id;
+    let mut issue: Option<String> = None;
+    let mut reached_root = cur_id == 0;
     for _ in 0..MAX_TREE_DEPTH {
-        if cur_id == 0 || !visited.insert(cur_id) {
+        if cur_id == 0 {
+            reached_root = true;
+            break;
+        }
+        if !visited.insert(cur_id) {
+            issue = Some(format!("occurrence {occ_id} parent transform incomplete: cycle detected at occurrence {cur_id}"));
             break;
         }
         let Some(occ) = occ_map.get(&cur_id) else {
+            issue = Some(format!("occurrence {occ_id} parent transform incomplete: missing occurrence {cur_id}"));
             break;
         };
         world = mat4_mul(&occ.transform, &world);
         grounded |= occ.grounded;
         path.push(occ.id);
         if occ.parent == 0 {
+            reached_root = true;
             break;
         }
         // `Occurrence.parent` is the parent component ID (matching `solidcraft_doc::Document::occurrence_of`).
         let Some(&parent_occ_id) = first_occ_of_comp.get(&occ.parent) else {
+            issue = Some(format!("occurrence {occ_id} parent transform incomplete: missing parent component {}", occ.parent));
             break;
         };
         cur_id = parent_occ_id;
     }
+    if !reached_root && issue.is_none() {
+        issue = Some(format!("occurrence {occ_id} parent transform incomplete: exceeded max tree depth {MAX_TREE_DEPTH}"));
+    }
     path.reverse();
-    (world, grounded, path)
+    (world, grounded, path, issue)
 }
 
 fn build_children_map(occurrences: &[RawOccurrence]) -> BTreeMap<u64, Vec<u64>> {
@@ -912,6 +936,7 @@ fn resolve_joint_side(
     occ_world_map: &BTreeMap<u64, Mat4>,
     occ_grounded_map: &BTreeMap<u64, bool>,
     occ_path_map: &BTreeMap<u64, Vec<u64>>,
+    occ_incomplete_map: &BTreeMap<u64, String>,
     occ_bodies: &BTreeMap<u64, Vec<String>>,
     occ_bodies_by_path: &BTreeMap<Vec<u64>, Vec<String>>,
     occ_children: &BTreeMap<u64, Vec<u64>>,
@@ -961,7 +986,21 @@ fn resolve_joint_side(
     let base_world = mat4_mul(&world_occ, &inside_mat);
     let shapes: Vec<&Shape> = bodies.iter().filter_map(|name| design_bodies.iter().find(|s| &s.name == name)).collect();
 
-    let (world_mat, resolved, note) = resolve_snap_json(&origin.snap, &shapes, &base_world, joint_name, side_label);
+    let (world_mat, mut resolved, mut note) = resolve_snap_json(&origin.snap, &shapes, &base_world, joint_name, side_label);
+    if let Some(walk_issue) = occ_incomplete_map.get(&origin.occurrence) {
+        resolved = false;
+        note = Some(match note {
+            Some(existing) => format!("{existing}; {walk_issue}"),
+            None => walk_issue.clone(),
+        });
+    } else if origin.occurrence != 0 && !occ_map.contains_key(&origin.occurrence) {
+        resolved = false;
+        let msg = format!("occurrence {} not found in document", origin.occurrence);
+        note = Some(match note {
+            Some(existing) => format!("{existing}; {msg}"),
+            None => msg,
+        });
+    }
     let (anchor, axis_x, axis_z) = frame_parts(&world_mat);
 
     ImportedJointSide {
@@ -1044,18 +1083,36 @@ fn resolve_snap_json(snap: &Value, shapes: &[&Shape], base_world: &Mat4, _joint_
     let (kind, payload) = unpack_snap(snap);
     match kind {
         "frame" => {
-            let origin = vec3_json(payload.get("origin")).unwrap_or([0.0; 3]);
-            let z = vec3_json(payload.get("z")).unwrap_or([0.0, 0.0, 1.0]);
-            let x = payload.get("x").and_then(|v| vec3_json(Some(v)));
+            let origin = match parse_optional_vec3(payload, "origin", false) {
+                Ok(v) => v.unwrap_or([0.0; 3]),
+                Err(why) => return (*base_world, false, Some(format!("frame snap has {why}"))),
+            };
+            let z = match parse_optional_vec3(payload, "z", true) {
+                Ok(v) => v.unwrap_or([0.0, 0.0, 1.0]),
+                Err(why) => return (*base_world, false, Some(format!("frame snap has {why}"))),
+            };
+            let x = match parse_optional_vec3(payload, "x", true) {
+                Ok(v) => v,
+                Err(why) => return (*base_world, false, Some(format!("frame snap has {why}"))),
+            };
             match frame_mat4(origin, z, x) {
                 Some(m) => (mat4_mul(base_world, &m), true, None),
                 None => (*base_world, false, Some("frame snap has degenerate axes".into())),
             }
         }
         "point" => {
-            let origin = vec3_json(payload.get("point")).unwrap_or([0.0; 3]);
-            let z = payload.get("z").and_then(|v| vec3_json(Some(v))).unwrap_or([0.0, 0.0, 1.0]);
-            let x = payload.get("x").and_then(|v| vec3_json(Some(v)));
+            let origin = match parse_optional_vec3(payload, "point", false) {
+                Ok(v) => v.unwrap_or([0.0; 3]),
+                Err(why) => return (*base_world, false, Some(format!("point snap has {why}"))),
+            };
+            let z = match parse_optional_vec3(payload, "z", true) {
+                Ok(v) => v.unwrap_or([0.0, 0.0, 1.0]),
+                Err(why) => return (*base_world, false, Some(format!("point snap has {why}"))),
+            };
+            let x = match parse_optional_vec3(payload, "x", true) {
+                Ok(v) => v,
+                Err(why) => return (*base_world, false, Some(format!("point snap has {why}"))),
+            };
             match frame_mat4(origin, z, x) {
                 Some(m) => (mat4_mul(base_world, &m), true, None),
                 None => (*base_world, false, Some("point snap has degenerate axes".into())),
@@ -1083,17 +1140,31 @@ fn resolve_snap_json(snap: &Value, shapes: &[&Shape], base_world: &Mat4, _joint_
             {
                 let pick_world = apply_point(base_world, pick);
                 let mut origin_world = project_onto_line(pick_world, axis_origin_world, axis_dir_world);
-                if let Some(end_name) = payload.get("end").and_then(Value::as_str)
-                    && let Some((plane_pt_world, plane_n_world)) = find_plane_surface(shapes, end_name)
-                {
-                    let denom = dot3(axis_dir_world, plane_n_world);
-                    if denom.abs() > MIN_NORM {
-                        let t = dot3(sub3(plane_pt_world, axis_origin_world), plane_n_world) / denom;
-                        origin_world = add3(axis_origin_world, scale3(axis_dir_world, t));
+                let mut end_warning: Option<String> = None;
+                if let Some(end_val) = payload.get("end").filter(|v| !v.is_null()) {
+                    if let Some(end_name) = end_val.as_str() {
+                        if let Some((plane_pt_world, plane_n_world)) = find_plane_surface(shapes, end_name) {
+                            let denom = dot3(axis_dir_world, plane_n_world);
+                            if denom.abs() > MIN_NORM {
+                                let t = dot3(sub3(plane_pt_world, axis_origin_world), plane_n_world) / denom;
+                                origin_world = add3(axis_origin_world, scale3(axis_dir_world, t));
+                            } else {
+                                end_warning = Some(format!(
+                                    "circle_center snap end face `{end_name}` is parallel to cylinder axis; approximated from pick projection"
+                                ));
+                            }
+                        } else {
+                            end_warning = Some(format!(
+                                "circle_center snap end face `{end_name}` was not found or is not planar; approximated from pick projection"
+                            ));
+                        }
+                    } else {
+                        end_warning = Some("circle_center snap has malformed `end` reference; approximated from pick projection".into());
                     }
                 }
                 if let Some(m) = frame_mat4(origin_world, axis_dir_world, x.map(|xv| apply_vector(base_world, xv))) {
-                    return (m, true, None);
+                    let resolved = end_warning.is_none();
+                    return (m, resolved, end_warning);
                 }
             }
             let local = frame_mat4(pick, [0.0, 0.0, 1.0], x).unwrap_or(IDENTITY_MAT4);
@@ -1238,6 +1309,31 @@ fn resolve_origin_plane_normal(plane: Option<&Value>) -> Option<[f64; 3]> {
         "YZ" => Some([1.0, 0.0, 0.0]),
         _ => None,
     }
+}
+
+fn is_valid_vec3(v: [f64; 3]) -> bool {
+    v.iter().all(|c| c.is_finite())
+}
+
+fn is_valid_axis_vec3(v: [f64; 3]) -> bool {
+    is_valid_vec3(v) && dot3(v, v).sqrt() > MIN_NORM
+}
+
+fn parse_optional_vec3(payload: &Value, key: &str, axis: bool) -> std::result::Result<Option<[f64; 3]>, String> {
+    let Some(v) = payload.get(key) else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(parsed) = vec3_json(Some(v)) else {
+        return Err(format!("malformed `{key}` vector"));
+    };
+    let valid = if axis { is_valid_axis_vec3(parsed) } else { is_valid_vec3(parsed) };
+    if !valid {
+        return Err(format!("invalid `{key}` vector"));
+    }
+    Ok(Some(parsed))
 }
 
 fn vec3_json(v: Option<&Value>) -> Option<[f64; 3]> {
@@ -1723,5 +1819,167 @@ mod tests {
         assert_eq!(external.joints[0].axis_x, [0.0, 1.0, 0.0]);
         assert_eq!(external.joints[0].b.faces, ["F1:root"]);
         assert_eq!(external.joints[0].b.anchor, internal.joints[0].b.anchor);
+    }
+
+    #[test]
+    fn rejects_malformed_frame_axes_instead_of_silently_defaulting() {
+        let doc = serde_json::json!({
+            "format": "solidcraft/999",
+            "name": "MalformedFrame",
+            "units": "mm",
+            "components": [{"id": 1, "name": "A", "parent": 0}, {"id": 2, "name": "B", "parent": 0}],
+            "occurrences": [{"id": 1, "component": 1, "parent": 0, "name": "A"}, {"id": 2, "component": 2, "parent": 0, "name": "B"}],
+            "assembly": {
+                "joints": [
+                    {
+                        "id": 1,
+                        "name": "bad_z",
+                        "kind": "revolute",
+                        "a": {"occurrence": 1, "snap": {"type": "frame", "origin": [0.0, 0.0, 0.0], "z": [1.0, 0.0]}},
+                        "b": {"occurrence": 2, "snap": {"type": "frame", "origin": [0.0, 0.0, 0.0], "z": [0.0, 0.0, 1.0], "x": "bad"}}
+                    },
+                    {
+                        "id": 2,
+                        "name": "omitted_axes",
+                        "kind": "revolute",
+                        "a": {"occurrence": 1, "snap": {"type": "frame", "origin": [1.0, 2.0, 3.0]}},
+                        "b": {"occurrence": 2, "snap": {"type": "frame", "origin": [1.0, 2.0, 3.0], "z": null, "x": null}}
+                    }
+                ]
+            }
+        });
+        let spec = parse_motion_spec(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let bad = &spec.joints[0];
+        assert!(!bad.a.resolved, "malformed z must not resolve: {:?}", bad.a);
+        assert!(bad.a.note.as_deref().unwrap_or("").contains("`z`"), "{:?}", bad.a.note);
+        assert!(!bad.b.resolved, "malformed x must not resolve: {:?}", bad.b);
+        assert!(bad.b.note.as_deref().unwrap_or("").contains("`x`"), "{:?}", bad.b.note);
+
+        let omitted = &spec.joints[1];
+        assert!(omitted.a.resolved && omitted.b.resolved, "omitted/null axes should default cleanly");
+    }
+
+    #[test]
+    fn circle_center_with_missing_or_parallel_end_face_marks_unresolved_with_warning() {
+        let cyl_body = solidcraft_kernel::cylinder(solidcore_record::Vec3::new(0.0, 0.0, 0.0), solidcore_record::Vec3::Z, 5.0, 10.0).unwrap();
+        let cyl_m = solidcraft_kernel::measure(&cyl_body).unwrap();
+        let mut cyl = Shape {
+            name: "Cyl".into(),
+            body: cyl_body,
+            faces: (0..cyl_m.faces).map(|i| crate::Face { name: format!("F{i}"), exact: true, members: Vec::new(), kept_surface: None }).collect(),
+            face_map: Vec::new(),
+            cuts: Vec::new(),
+            color: None,
+        };
+        let cyl_face = cyl
+            .faces()
+            .iter()
+            .zip(cyl.face_surfaces().unwrap())
+            .find_map(|(f, s)| matches!(s, Some(FaceSurface::Cylinder { .. })).then(|| f.name.clone()))
+            .unwrap();
+        cyl.faces.iter_mut().find(|f| f.name == cyl_face).unwrap().name = "F_cyl".into();
+
+        // Also add a block whose planar face at x=0 has normal X (parallel to cylinder Z axis).
+        let mut box_shape = crate::block([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]).unwrap();
+        box_shape.name = "SideBox".into();
+        let box_m = solidcraft_kernel::measure(&box_shape.body).unwrap();
+        box_shape.faces =
+            (0..box_m.faces).map(|i| crate::Face { name: format!("B{i}"), exact: true, members: Vec::new(), kept_surface: None }).collect();
+        let parallel_face = box_shape
+            .faces()
+            .iter()
+            .zip(box_shape.face_surfaces().unwrap())
+            .find_map(|(f, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal[0].abs() > 0.9).then(|| f.name.clone()))
+            .unwrap();
+
+        let doc = serde_json::json!({
+            "format": "solidcraft/999",
+            "name": "CircleEndTest",
+            "units": "mm",
+            "components": [{"id": 1, "name": "C", "parent": 0}],
+            "occurrences": [{"id": 10, "component": 1, "parent": 0, "name": "COcc"}],
+            "features": [
+                {"id": 1, "component": 1, "body_name": "Cyl"},
+                {"id": 2, "component": 1, "body_name": "SideBox"}
+            ],
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "pin",
+                    "kind": "revolute",
+                    "a": {"occurrence": 10, "snap": {"type": "circle_center", "pick": [0.0, 0.0, 3.0], "face": "F_cyl", "end": "MissingEnd"}},
+                    "b": {"occurrence": 10, "snap": {"type": "circle_center", "pick": [0.0, 0.0, 3.0], "face": "F_cyl", "end": parallel_face}}
+                }]
+            }
+        });
+        let spec = parse_motion_spec_internal(&serde_json::to_vec(&doc).unwrap(), &[cyl, box_shape], None).unwrap();
+        let j = &spec.joints[0];
+        assert!(!j.a.resolved, "missing end face must not return resolved=true: {:?}", j.a);
+        assert!(j.a.note.as_deref().unwrap_or("").contains("MissingEnd"), "{:?}", j.a.note);
+        assert!(!j.b.resolved, "parallel end face must not return resolved=true: {:?}", j.b);
+        assert!(j.b.note.as_deref().unwrap_or("").contains("parallel"), "{:?}", j.b.note);
+        assert!(spec.warnings.iter().any(|w| w.contains("MissingEnd")));
+        assert!(spec.warnings.iter().any(|w| w.contains("parallel")));
+    }
+
+    #[test]
+    fn incomplete_occurrence_tree_warns_and_marks_history_free_frame_unresolved() {
+        // 1. Missing parent component & cycle.
+        let doc = serde_json::json!({
+            "format": "solidcraft/999",
+            "name": "BrokenTree",
+            "units": "mm",
+            "components": [
+                {"id": 1, "name": "A", "parent": 2},
+                {"id": 2, "name": "B", "parent": 1},
+                {"id": 3, "name": "Orphan", "parent": 999}
+            ],
+            "occurrences": [
+                {"id": 10, "component": 1, "parent": 2, "name": "A:1"},
+                {"id": 20, "component": 2, "parent": 1, "name": "B:1"},
+                {"id": 30, "component": 3, "parent": 999, "name": "Orphan:1"}
+            ],
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "j",
+                    "kind": "rigid",
+                    "a": {"occurrence": 10, "snap": {"type": "frame", "origin": [0.0, 0.0, 0.0], "z": [0.0, 0.0, 1.0]}},
+                    "b": {"occurrence": 30, "snap": {"type": "frame", "origin": [0.0, 0.0, 0.0], "z": [0.0, 0.0, 1.0]}}
+                }]
+            }
+        });
+        let spec = parse_motion_spec(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(!spec.joints[0].a.resolved, "cyclic parent must not mark frame resolved");
+        assert!(spec.joints[0].a.note.as_deref().unwrap_or("").contains("cycle"), "{:?}", spec.joints[0].a.note);
+        assert!(!spec.joints[0].b.resolved, "missing parent must not mark frame resolved");
+        assert!(spec.joints[0].b.note.as_deref().unwrap_or("").contains("missing parent"), "{:?}", spec.joints[0].b.note);
+        assert!(spec.warnings.iter().any(|w| w.contains("cycle")));
+        assert!(spec.warnings.iter().any(|w| w.contains("missing parent")));
+
+        // 2. Chain exceeding MAX_TREE_DEPTH.
+        let count = MAX_TREE_DEPTH + 2;
+        let comps: Vec<_> = (1..=count).map(|i| serde_json::json!({"id": i, "name": format!("C{i}"), "parent": i - 1})).collect();
+        let occs: Vec<_> = (1..=count).map(|i| serde_json::json!({"id": i, "component": i, "parent": i - 1, "name": format!("O{i}")})).collect();
+        let deep_doc = serde_json::json!({
+            "format": "solidcraft/999",
+            "name": "DeepTree",
+            "units": "mm",
+            "components": comps,
+            "occurrences": occs,
+            "assembly": {
+                "joints": [{
+                    "id": 1,
+                    "name": "deep_j",
+                    "kind": "rigid",
+                    "a": {"occurrence": count, "snap": {"type": "frame", "origin": [0.0, 0.0, 0.0], "z": [0.0, 0.0, 1.0]}},
+                    "b": {"occurrence": 0, "snap": {"type": "frame", "origin": [0.0, 0.0, 0.0], "z": [0.0, 0.0, 1.0]}}
+                }]
+            }
+        });
+        let deep_spec = parse_motion_spec(&serde_json::to_vec(&deep_doc).unwrap()).unwrap();
+        assert!(!deep_spec.joints[0].a.resolved);
+        assert!(deep_spec.joints[0].a.note.as_deref().unwrap_or("").contains("max tree depth"), "{:?}", deep_spec.joints[0].a.note);
+        assert!(deep_spec.joints[0].b.resolved);
     }
 }
