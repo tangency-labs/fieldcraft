@@ -1441,6 +1441,8 @@ pub(crate) struct Body {
     normals: Vec<[f64; 3]>,
     tags: Vec<u32>,
     faces: BTreeMap<u32, Face>,
+    /// The largest coordinate of the surface as it is solved, whatever its sign.
+    reach: f64,
     /// The body force, per volume.
     force: [f64; 3],
     solid: Solid,
@@ -1548,6 +1550,7 @@ pub(crate) fn prepare(
         };
         triangles.push([corner(t[0])?, corner(t[1])?, corner(t[2])?]);
     }
+    let reach = triangles.iter().flatten().flatten().fold(0.0f64, |most, x| most.max(x.abs()));
     let tags: Vec<u32> = (0..triangles.len()).map(|t| surface.tri_face().get(t).copied().unwrap_or(0)).collect();
     let mut normals = Vec::with_capacity(triangles.len());
     let mut areas: BTreeMap<u32, f64> = BTreeMap::new();
@@ -1921,6 +1924,7 @@ pub(crate) fn prepare(
         normals,
         tags,
         faces,
+        reach,
         force,
         solid,
         tree,
@@ -2002,6 +2006,12 @@ impl Body {
     /// The outward unit normal of a surface triangle.
     pub(crate) fn normal(&self, triangle: u32) -> Option<[f64; 3]> {
         self.normals.get(triangle as usize).copied()
+    }
+
+    /// The largest coordinate of the surface as it is solved, whatever its sign: no corner of
+    /// a triangle that a piece is cut from is farther from the origin along an axis.
+    pub(crate) fn reach(&self) -> f64 {
+        self.reach
     }
 
     /// The size of the smallest cells there are.
