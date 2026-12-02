@@ -110,16 +110,44 @@ const MOST_PATCHES: usize = 1 << 22;
 /// piece that is then held against a piece. Cells of the one body far larger than the
 /// other's would search many of them for each.
 const MOST_MEETINGS: usize = 1 << 30;
-/// What the cuts of a polygon are rounded by, as a part of the size of its two pieces. The
-/// corners are cut in floating point from coordinates that are taken from a corner of the
-/// first piece ([`meet`]), so each is right to some roundings (2⁻⁵² each) of that size,
-/// wherever the pieces are; this is 2¹² roundings and more ([`least_height`]).
-const SLIVER: f64 = 1e-12; // unit-factors: relative to the size of the pieces
-/// What the corners of the pieces themselves are rounded by, as a part of their largest
-/// coordinate: 2⁸ roundings. A corner of a piece is cut from its triangle by the planes of its
-/// cell, six at most, each cut right to a few roundings of the coordinates ([`crate::grid`]);
-/// this is above what the corners of two pieces come to together ([`least_height`]).
-const CUT: f64 = 256.0 * f64::EPSILON;
+/// What the cuts of a polygon are rounded by, as a part of the size S of its two pieces: the
+/// largest coordinate of their corners from the first corner of the first ([`least_height`]).
+/// It is counted from the operations of [`meet`], each right to half of ε of its result, to
+/// first order, as how far a corner may come to lie beyond a side of the first piece. Seen
+/// along the normal, a corner of the second piece has coordinates of (1 + √3) S at most, its
+/// own and its distance from the plane, and so has every corner that is cut between two.
+/// - 4.1 ε S, a corner of the second piece in the plane of the first: its coordinates from
+///   the first corner (a rounding of S), less the normal times its distance (a rounding of
+///   √3 S at most for the product, and one of (1 + √3) S for the difference), over the three
+///   coordinates: (3 + 3√3) / 2.
+/// - 0.9 ε S, the corner of the first piece that a side starts at: a rounding of S in each
+///   coordinate, √3 / 2.
+/// - 26.1 ε S, the side of a side that a corner is on: the triple product of the side, the
+///   corner from the side's start and the normal is six products of three numbers, each with
+///   seven roundings (the side, the corner, their product, the difference of two products,
+///   the product with the normal, two sums). They sum to at most twice the length of the
+///   side times the largest coordinate of the corner from the start, (2 + √3) S, which over
+///   the length of the side is a height of 7 (2 + √3).
+/// - 21.3 ε S for each of the five cuts a corner may go through (the three sides, the two
+///   of the tolerance): the corner between two, `from + t (to − from)`, has four roundings
+///   of the step (two of `t`, the difference, the product), which is 2 (1 + √3) S at most,
+///   and one of itself, over the three coordinates: 9 (3 + √3) / 2.
+///
+/// The sum is 137.6.
+const SLIVER: f64 = 138.0 * f64::EPSILON;
+/// What the corners of the pieces themselves are rounded by, as a part of the largest
+/// coordinate R of the surfaces of the two bodies ([`Body::reach`]): counted as above from
+/// the cut of a triangle by the planes of a cell ([`crate::grid`]). The corner where the
+/// segment from p to q crosses a plane, `p + s (q − p)`, has the plane's coordinate itself,
+/// and in each of the two others five roundings of the step (three of `s`, the difference,
+/// the product), which is 2 R at most, and one of itself: 11 roundings of R, which is
+/// 11 √2 / 2 = 7.8 ε R from the segment. The segment is between corners that the planes
+/// before have cut, and a cell has six planes, so a corner is as far from the plane of its
+/// triangle, and from the line of the side it is on, as six cuts come to: 46.7 ε R. The
+/// corners of two pieces come to twice that, 93.4 ε R. The size is that of the triangle and
+/// not of the piece: a corner cut from a long triangle is rounded by how far the triangle's
+/// own corners are, which is no farther than the body's.
+const CUT: f64 = 94.0 * f64::EPSILON;
 
 /// The two caps on finding where bonds touch: [`MOST_MEETINGS`] and [`MOST_PATCHES`], or less
 /// where a unit test holds a search to less.
@@ -384,16 +412,14 @@ fn meet(first: &[[f64; 3]; 3], normal: [f64; 3], second: &[[f64; 3]; 3], toleran
 /// in common, and it is the sum of them:
 /// - what the cuts of the polygon are rounded by, [`SLIVER`] of the size of the two pieces
 ///   from the first corner of `first`;
-/// - what the corners of the pieces are rounded by themselves, [`CUT`] of the largest
-///   coordinate of the two, each cut from its triangle where it is;
+/// - what the corners of the pieces are rounded by themselves, [`CUT`] of `reach`, the
+///   largest coordinate of the surfaces of the two bodies, whose triangles they are cut from;
 /// - `moved`, how far the two solves may have moved the two surfaces against each other when
 ///   each put its own on the planes of its grid.
 ///
 /// What it leaves out of a polygon that is one is as little: a strip of that height.
-fn least_height(first: &[[f64; 3]; 3], second: &[[f64; 3]; 3], moved: f64) -> f64 {
-    let largest = |values: &mut dyn Iterator<Item = f64>| values.fold(0.0f64, |most, x| most.max(x.abs()));
-    let size = largest(&mut first.iter().chain(second).flat_map(|corner| sub(*corner, first[0])));
-    let reach = largest(&mut first.iter().chain(second).flatten().copied());
+fn least_height(first: &[[f64; 3]; 3], second: &[[f64; 3]; 3], moved: f64, reach: f64) -> f64 {
+    let size = first.iter().chain(second).flat_map(|corner| sub(*corner, first[0])).fold(0.0f64, |most, x| most.max(x.abs()));
     moved + SLIVER * size + CUT * reach
 }
 
@@ -473,6 +499,7 @@ fn joints(bodies: &[Body], ties: &[Tie], caps: Caps) -> Result<(Joints, Vec<f64>
         // time where it was within [`SNAP`] of their size of one: a corner by √3 of that at
         // most, and twice it is above that.
         let moved = 2.0 * SNAP * (own + their);
+        let reach = one.reach().max(other.reach());
         let cells: BTreeSet<usize> = {
             let Some(slot) = by_face.get_mut(tie.flux) else { return Err(broken("a body is missing")) };
             if slot.is_none() {
@@ -517,7 +544,7 @@ fn joints(bodies: &[Body], ties: &[Tie], caps: Caps) -> Result<(Joints, Vec<f64>
                         continue;
                     }
                     let origin = piece.corners[0];
-                    for (corners, doubled) in fan(&polygon, least_height(&piece.corners, &opposite.corners, moved)) {
+                    for (corners, doubled) in fan(&polygon, least_height(&piece.corners, &opposite.corners, moved, reach)) {
                         let corners = corners.map(|corner| [0, 1, 2].map(|a| corner[a] + origin[a]));
                         if let Some(face) = one.carrying(piece) {
                             return Err(carried(tie.flux, face));
@@ -885,6 +912,8 @@ mod tests {
         let mut rounds = [Round::default(), Round::default()];
         let bodies = prepared(&parts, &lames, &ties, &[options.fictitious; 2], &mut rounds, &Limits::default(), None, ISLAND_NUMBERS).unwrap();
         assert_eq!(bodies.iter().map(|body| body.cut_cells().count()).collect::<Vec<_>>(), vec![1, 1]);
+        // Each reaches as far as the corners of its surface do.
+        assert!((bodies[0].reach() - 0.25).abs() < 1e-9 && (bodies[1].reach() - 0.5).abs() < 1e-9);
         let needed = Caps { meetings: 1 + 12 + 12 + 1 + 1 + 12 + 2 * 2, patches: 2 };
         let (found, areas) = joints(&bodies, &ties, needed).unwrap();
         assert_eq!((found.pairs.len(), found.patches.len(), found.of(0, 0).len(), found.of(1, 0).len()), (1, 2, 2, 0));
@@ -1027,15 +1056,40 @@ mod tests {
         assert!(fan(&square[..2], 1e-12).is_empty() && fan(&[], 1e-12).is_empty());
         assert!(fan(&[[f64::NAN; 3]; 3], 1e-12).is_empty() && fan(&square, f64::NAN).is_empty());
 
-        // The least height: of the size of the pieces, the same wherever they are, and what
-        // the surfaces were moved besides.
+        // The least height: of the size of the pieces, the same wherever they are; of how far
+        // the surfaces reach that they are cut from; and what the surfaces were moved besides.
         let (first, second) = ([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]], [[0.5, 0.0, 0.0], [2.5, 0.0, 0.0], [0.5, 2.0, 0.0]]);
-        assert_eq!(least_height(&first, &second, 0.0), 2.5 * SLIVER + 2.5 * CUT);
-        assert_eq!(least_height(&first, &second, 3e-10), 3e-10 + 2.5 * SLIVER + 2.5 * CUT);
-        // Far from the origin the cuts are rounded as near it, and the pieces by as much more
-        // as they are far.
+        assert_eq!(least_height(&first, &second, 0.0, 4.0), 2.5 * SLIVER + 4.0 * CUT);
+        assert_eq!(least_height(&first, &second, 3e-10, 4.0), 3e-10 + 2.5 * SLIVER + 4.0 * CUT);
         let far = |piece: [[f64; 3]; 3]| piece.map(|corner| [corner[0] + 524288.0, corner[1], corner[2] - 1048576.0]);
-        assert_eq!(least_height(&far(first), &far(second), 0.0), 2.5 * SLIVER + 1048576.0 * CUT);
+        assert_eq!(least_height(&far(first), &far(second), 0.0, 2097152.0), 2.5 * SLIVER + 2097152.0 * CUT);
+    }
+
+    /// The largest coordinate of pieces, whatever its sign: how far a surface reaches that has
+    /// no more than them.
+    fn reach(pieces: &[[[f64; 3]; 3]]) -> f64 {
+        pieces.iter().flatten().flatten().fold(0.0f64, |most, x| most.max(x.abs()))
+    }
+
+    /// A corner that a cell cuts from a triangle is rounded by the size of the triangle and
+    /// not by its own: where a triangle reaches a million times as far as the cell is wide,
+    /// the corners of what the cell cuts from it are farther from the triangle's plane than
+    /// [`CUT`] of their own coordinates, and nearer than a piece's half of [`CUT`] of the
+    /// triangle's.
+    #[test]
+    fn the_corners_of_a_piece_are_rounded_by_the_size_of_its_triangle() {
+        let far = 1048576.0;
+        // The plane goes through the origin, so a corner's distance from it is read from
+        // the corner's own small coordinates, to a rounding of them.
+        let triangle = [[0.0; 3], [far, 0.3 * far, 0.1 * far], [0.2 * far, far, -0.3 * far]];
+        let normal = cross(triangle[1], triangle[2]);
+        let length = dot(normal, normal).sqrt();
+        let corners = crate::grid::clip(&triangle, [0.35, 0.4, -0.35], [0.85, 0.9, 0.15]);
+        assert!(corners.len() >= 3, "{corners:?}");
+        let own = corners.iter().flat_map(|(corner, _)| corner).fold(0.0f64, |most, x| most.max(x.abs()));
+        let off = corners.iter().map(|(corner, _)| (dot(*corner, normal) / length).abs()).fold(0.0f64, f64::max);
+        assert!(own < 1.0 && off > CUT * own, "{off:e} from the plane, corners within {own}");
+        assert!(off < 0.5 * CUT * reach(&[triangle]), "{off:e} from the plane");
     }
 
     /// Two pieces meet in the same polygon wherever the two are: a common move of both, along
@@ -1054,7 +1108,7 @@ mod tests {
         // A triangle two of whose sides cross the first's side along x a third of the way up.
         let across = [[0.5, -1.0, 0.0], [1.5, 2.0, 0.0], [-0.25, 0.5, 0.0]];
         let up = [0.0, 0.0, 1.0];
-        let kept = fan(&meet(&first, up, &strip, 1e-9), least_height(&first, &strip, 1e-9));
+        let kept = fan(&meet(&first, up, &strip, 1e-9), least_height(&first, &strip, 1e-9, reach(&[first, strip])));
         assert_eq!(kept.len(), 1);
         assert!((kept[0].1 - width * width).abs() < 1e-12 * width * width, "{} against {}", kept[0].1, width * width);
         let crossed = meet(&first, up, &across, 1e-9);
@@ -1066,7 +1120,8 @@ mod tests {
                 assert_eq!(there, here, "moved by {by:?}");
             }
             // The strip is kept there as well: it is higher than the pieces are rounded by.
-            assert_eq!(fan(&meet(&moved(first), up, &moved(strip), 1e-9), least_height(&moved(first), &moved(strip), 1e-9)), kept, "moved by {by:?}");
+            let least = least_height(&moved(first), &moved(strip), 1e-9, reach(&[moved(first), moved(strip)]));
+            assert_eq!(fan(&meet(&moved(first), up, &moved(strip), 1e-9), least), kept, "moved by {by:?}");
         }
     }
 
@@ -1081,7 +1136,7 @@ mod tests {
         // beyond one end to beyond the other.
         let beside = [[2.5, -0.5, 0.0], [-0.5, 2.5, 0.0], [3.0, 3.0, 0.0]];
         let up = [0.0, 0.0, 1.0];
-        assert!(fan(&meet(&first, up, &beside, 1e-9), least_height(&first, &beside, 0.0)).is_empty());
+        assert!(fan(&meet(&first, up, &beside, 1e-9), least_height(&first, &beside, 0.0, reach(&[first, beside]))).is_empty());
         // (Moved in two steps each way: the second rounds the corners.)
         let moved = |piece: [[f64; 3]; 3]| piece.map(|corner| [corner[0] + 524288.0 + 0.3, corner[1] + 1048576.0 + 0.1, corner[2]]);
         let (far, far_beside) = (moved(first), moved(beside));
@@ -1090,7 +1145,7 @@ mod tests {
         // cover, and the rounding of the pieces does.
         let met = meet(&far, up, &far_beside, 1e-9);
         assert!(!fan(&met, SLIVER * 4.0).is_empty(), "{met:?}");
-        assert!(fan(&met, least_height(&far, &far_beside, 0.0)).is_empty(), "{met:?}");
+        assert!(fan(&met, least_height(&far, &far_beside, 0.0, reach(&[far, far_beside]))).is_empty(), "{met:?}");
     }
 
     /// The separate pieces of material of all the bodies of an assembly share one cap on what
