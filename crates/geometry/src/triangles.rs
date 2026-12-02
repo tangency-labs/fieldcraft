@@ -340,7 +340,7 @@ mod tests {
         // would leave the line or face out, and the surface would be open.
         let cut_obj = TET_OBJ.as_bytes()[..TET_OBJ.len() - 3].to_vec();
         let bad_ply_face = TET_PLY.replacen("3 0 3 2", "3 0 3 9", 1).into_bytes();
-        let cases: [(&str, Vec<u8>); 27] = [
+        let cases: [(&str, Vec<u8>); 28] = [
             ("x.stl", Vec::new()),
             ("x.obj", Vec::new()),
             ("x.ply", Vec::new()),
@@ -368,6 +368,8 @@ mod tests {
             ("x.ply", huge_vertex_count),
             ("x.ply", no_faces),
             ("x.step", good_stl.clone()),
+            // More nodes in one list than SolidCraft reads placements: refused before it is parsed.
+            ("x.gltf", wide_gltf(100_001)),
         ];
         let mut accepted = Vec::new();
         for (name, bytes) in cases {
@@ -375,9 +377,10 @@ mod tests {
                 accepted.push(format!("{name} ({} bytes) read as {} surfaces", bytes.len(), read.surfaces.len()));
             }
         }
-        // A glTF placing its triangle more often than SolidCraft reads (100 000 placements): the
-        // placements past the cap are left out, so the file is refused, though the first ones read.
-        match read_surfaces("x.gltf", &wide_gltf(100_001), None) {
+        // A glTF of a few nodes placing its triangle more often than SolidCraft reads (100 000
+        // placements): the placements past the cap are left out, so the file is refused, though the
+        // first ones read.
+        match read_surfaces("x.gltf", &grouped_gltf(400, 400), None) {
             Ok(_) => accepted.push("a glTF past the placement cap".to_string()),
             Err(e) => assert!(e.to_string().contains("`x.gltf`: the reader left geometry out") && e.to_string().contains("100000 placements"), "{e}"),
         }
@@ -435,8 +438,8 @@ mod tests {
         out
     }
 
-    /// A glTF of one triangle placed by `n` root nodes, side by side.
-    fn wide_gltf(n: usize) -> Vec<u8> {
+    /// A glTF of one triangle placed by `nodes` under the scene's `roots`.
+    fn gltf(roots: &[usize], nodes: &[String]) -> Vec<u8> {
         let mut buffer = Vec::new();
         for v in [[0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
             for c in v {
@@ -446,8 +449,7 @@ mod tests {
         for i in [0u16, 1, 2, 0] {
             buffer.extend(i.to_le_bytes());
         }
-        let nodes: Vec<String> = (0..n).map(|i| format!("{{\"name\":\"n{i}\",\"mesh\":0,\"translation\":[{i},0,0]}}")).collect();
-        let roots: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+        let roots: Vec<String> = roots.iter().map(usize::to_string).collect();
         format!(
             r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},{{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":6}}],"buffers":[{{"byteLength":44,"uri":"data:application/octet-stream;base64,{}"}}]}}"#,
             roots.join(","),
@@ -455,6 +457,26 @@ mod tests {
             base64(&buffer)
         )
         .into_bytes()
+    }
+
+    /// The triangle placed `n` times, by `n` root nodes side by side.
+    fn wide_gltf(n: usize) -> Vec<u8> {
+        let nodes: Vec<String> = (0..n).map(|i| format!("{{\"name\":\"n{i}\",\"mesh\":0,\"translation\":[{i},0,0]}}")).collect();
+        gltf(&(0..n).collect::<Vec<_>>(), &nodes)
+    }
+
+    /// The triangle placed `groups` × `leaves` times by `groups` + `leaves` + 1 nodes: under one
+    /// root, `groups` nodes each holding the same `leaves` leaf nodes. Each group is stretched by
+    /// its own amount, so no group is a copy of another and each is followed to its leaves.
+    fn grouped_gltf(groups: usize, leaves: usize) -> Vec<u8> {
+        let mut nodes: Vec<String> = (0..leaves).map(|i| format!(r#"{{"mesh":0,"translation":[{i},0,0]}}"#)).collect();
+        let held: Vec<String> = (0..leaves).map(|i| i.to_string()).collect();
+        for g in 1..=groups {
+            nodes.push(format!(r#"{{"children":[{}],"scale":[1,1,{g}]}}"#, held.join(",")));
+        }
+        let root: Vec<String> = (leaves..leaves + groups).map(|i| i.to_string()).collect();
+        nodes.push(format!(r#"{{"children":[{}]}}"#, root.join(",")));
+        gltf(&[leaves + groups], &nodes)
     }
 
     /// The same glTF within SolidCraft's caps reads: the count is what refuses it above.

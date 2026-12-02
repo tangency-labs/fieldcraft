@@ -4,6 +4,15 @@
     "linux-x86_64": {
       "stages": {},
       "values": {}
+    },
+    "macos-aarch64": {
+      "stages": {},
+      "values": {
+        "quality.tets": {
+          "band": 0,
+          "value": 172838
+        }
+      }
     }
   },
   "stages": {
@@ -18,7 +27,7 @@
   "values": {
     "boundary.feature_edges": {
       "band": 0,
-      "value": 1420
+      "value": 1419
     },
     "boundary.genus": {
       "band": 0,
@@ -30,7 +39,7 @@
     },
     "boundary.vertices": {
       "band": 0,
-      "value": 2773
+      "value": 2781
     },
     "build.bodies": {
       "band": 0,
@@ -42,7 +51,7 @@
     },
     "build.triangles": {
       "band": 0,
-      "value": 5426
+      "value": 5442
     },
     "cdt.cavities": {
       "band": 0,
@@ -54,19 +63,19 @@
     },
     "cdt.steiner": {
       "band": 0,
-      "value": 108
+      "value": 105
     },
     "cdt.tets": {
       "band": 0,
-      "value": 6921
+      "value": 6928
     },
     "hex.elements": {
       "band": 0,
       "value": 4986
     },
     "hex.hex20_min_sj": {
-      "band": 7.058296336301668e-10,
-      "value": 0.7048296336301668
+      "band": 7.058296336301667e-10,
+      "value": 0.7048296336301667
     },
     "hex.hex8_min_sj": {
       "band": 7.058296336301692e-10,
@@ -81,28 +90,28 @@
       "value": 63442
     },
     "octree.mean_sj": {
-      "band": 9.090671824100278e-10,
-      "value": 0.9080671824100278
+      "band": 9.090217815697296e-10,
+      "value": 0.9080217815697296
     },
     "octree.min_sj": {
-      "band": 1.1281160576199911e-10,
-      "value": 0.11181160576199911
+      "band": 1.127494646882886e-10,
+      "value": 0.1117494646882886
     },
     "octree.volume_mm3": {
-      "band": 0.00003218037540372891,
-      "value": 32180.374403728907
+      "band": 0.000032180385364666413,
+      "value": 32180.384364666406
     },
     "quality.max_dihedral_deg": {
-      "band": 1.3862326588858832e-7,
-      "value": 138.62226588858832
+      "band": 1.3821820518990458e-7,
+      "value": 138.21720518990458
     },
     "quality.min_dihedral_deg": {
-      "band": 3.1243892681713884e-8,
-      "value": 31.242892681713883
+      "band": 3.2427800500527055e-8,
+      "value": 32.42680050052705
     },
     "quality.min_radius_ratio": {
-      "band": 3.2528658392368423e-10,
-      "value": 0.3242865839236842
+      "band": 2.9264626429740765e-10,
+      "value": 0.29164626429740764
     },
     "quality.slivers": {
       "band": 0,
@@ -110,23 +119,23 @@
     },
     "quality.slivers_cdt": {
       "band": 0,
-      "value": 359
+      "value": 351
     },
     "quality.tets": {
       "band": 0,
-      "value": 173713
+      "value": 173402
     },
     "surface.enclosed_mm3": {
-      "band": 0.00003216628146702306,
-      "value": 32166.280467023054
+      "band": 0.00003216628146702483,
+      "value": 32166.280467024826
     },
     "surface.enclosed_vs_exact": {
       "band": 1e-9,
-      "value": 0.0006688968704131682
+      "value": 0.0006688968704682842
     },
     "surface.solidcraft_mm3": {
-      "band": 0.00003214477992538869,
-      "value": 32144.778925388688
+      "band": 0.000032144779925388686,
+      "value": 32144.77892538868
     }
   }
 }

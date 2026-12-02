@@ -106,12 +106,13 @@ error stream.
 
 ### Startup steps and native crashes
 
-While the app gets up, the journal keeps the step it is in: the app's own (`window`, `app setup`,
-`viewport pipelines (shader compile)`, `first frame`, and `running` once a frame was presented)
-and egui-wgpu's in between (`graphics instance`, `window surface`, `adapter request`, `adapter
-chosen`, when the renderer is recorded, `device creation`, `egui renderer (shader compile)`,
-`surface configure`, `first frame (present)`). A run that dies before `running` is reported "during startup (device creation, 1.2 s
-after launch)", so a graphics driver crash names its step.
+While the app gets up, the journal keeps the step it is in: `window` (`window (1x)` when no
+adapter draws the window with multisampling and it starts again without), `adapter selection`,
+`device creation`
+(the renderer is recorded as the adapter is picked), `app setup`, `viewport pipelines (shader
+compile)`, `first frame`, and `running` once a frame was presented. A run that dies before
+`running` is reported "during startup (device creation, 1.2 s after launch)", so a graphics
+driver crash names its step.
 
 On Windows an unhandled-exception filter (`apps/fieldcraft/src/native_crash.rs`) catches a crash
 in native code (an access violation in a graphics driver, a stack overflow): before the process

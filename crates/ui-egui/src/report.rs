@@ -288,7 +288,9 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
             .actions("", "Close", Some("Delete All"))
             .apply_enabled(!reports.is_empty())
             .show(ctx, true, |ui| {
-                // The kit's crash report list, as SolidCraft's Crash Reports window shows its own.
+                // The kit's crash report cards, as SolidCraft's Crash Reports window shows its own: a
+                // summary row with Delete and Report…, opening to the version, the command and the
+                // message, with Copy Path.
                 let k = solidcraft_theme::Tokens::get();
                 ui.spacing_mut().item_spacing.y = k.space_10;
                 kit::text(
@@ -300,31 +302,45 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
                     kit::empty_box(ui, "none", "No crash reports are saved on this computer.");
                     return;
                 }
-                kit::report_list(ui, "reports", k.control_height * 10.0 + k.space_10 * 4.0, |ui| {
-                    let last = reports.len().saturating_sub(1);
-                    for (index, r) in reports.iter().enumerate() {
-                        ui.push_id(&r.id, |ui| {
-                            ui.spacing_mut().item_spacing.y = k.space_6;
-                            ui.add_space(k.space_10);
-                            kit::report_header(ui, kind_label(&r.kind), r.count, &r.time, &format!("{} · {}", kind_label(&r.kind), r.time), |ui| {
-                                if kit::bin_button(ui, "Delete").clicked() {
-                                    act = Some(Act::Delete(r.id.clone()));
-                                }
-                                if kit::icon_label_button(ui, "Copy Path", "copy", true, false).backing_on_hover_text(&r.path).clicked() {
-                                    act = Some(Act::Copy(r.path.clone()));
-                                }
-                                if kit::icon_label_button(ui, "Report…", "bug_report", true, false).clicked() {
-                                    act = Some(Act::Report(r.id.clone()));
-                                }
-                            });
-                            kit::text(ui, &r.message, kit::Text::Report(&format!("message:{}", r.id), false));
-                            ui.add_space(k.space_6);
-                            if index != last {
-                                kit::report_divider(ui, &format!("end:{}", r.id));
-                            }
-                        });
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt(("report_list", "reports"))
+                    .content_margin(egui::Margin::ZERO)
+                    .auto_shrink([false, true])
+                    .max_height(k.control_height * 10.0 + k.space_10 * 4.0)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = k.space_8;
+                        for r in &reports {
+                            let title = kind_label(&r.kind);
+                            let subtitle = if r.count > 1 { format!("{} · {} times", r.time, r.count) } else { r.time.clone() };
+                            let fields =
+                                [("version", "Version", r.version.as_str()), ("command", "Command", r.command.as_deref().unwrap_or_default())];
+                            let (icon, ink) = match r.kind.as_str() {
+                                "unclean_exit" => ("stop", k.warning),
+                                _ => ("warning", k.form_error),
+                            };
+                            // Open or folded: the window's own state, kept by egui for this run.
+                            let open = ui.make_persistent_id(("fc_crash_report_open", &r.id));
+                            let mut expanded = ui.data(|d| d.get_temp::<bool>(open)).unwrap_or(false);
+                            kit::report_card(
+                                ui,
+                                &r.id,
+                                kit::ReportCardSummary { title, subtitle: &subtitle, icon, ink },
+                                kit::ReportCardDetails { fields: &fields, code: &r.message },
+                                &mut expanded,
+                                "Copy Path",
+                                |action, button| {
+                                    if button.clicked() {
+                                        act = Some(match action {
+                                            kit::ReportCardAction::Delete => Act::Delete(r.id.clone()),
+                                            kit::ReportCardAction::CopyPath => Act::Copy(r.path.clone()),
+                                            kit::ReportCardAction::Report => Act::Report(r.id.clone()),
+                                        });
+                                    }
+                                },
+                            );
+                            ui.data_mut(|d| d.insert_temp(open, expanded));
+                        }
+                    });
             });
             match action {
                 kit::Action::Apply => act = Some(Act::DeleteAll),

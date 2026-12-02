@@ -81,18 +81,6 @@ fn list<R>(
     hang(app, ui, key, anchor, close, |app, ui| kit::Menu::show(ui, width, |ui| add(app, ui))).map(|r| r.response.rect)
 }
 
-/// As [`menu`], for content that draws its own surface (the kit's workspace menu, the ribbon's
-/// drop-downs); clicks inside keep it open, so its rows close it themselves (or `ui.close()`).
-pub fn surface_popup<R>(
-    app: &mut crate::ModelApp,
-    ui: &Ui,
-    key: &str,
-    anchor: egui::Rect,
-    add: impl FnOnce(&mut crate::ModelApp, &mut Ui) -> R,
-) -> Option<egui::InnerResponse<R>> {
-    hang(app, ui, key, anchor, Close::OnClickOutside, add)
-}
-
 /// What closes a menu besides Escape and a click outside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Close {
@@ -139,17 +127,6 @@ fn hang<R>(
         app.ui.menu = None;
     }
     Some(egui::InnerResponse { inner, response: shown.response })
-}
-
-/// The menu a right click on `response` opens: the kit's popup, [`MENU_W`] wide, for `add`'s rows.
-pub fn context_menu<R>(response: &egui::Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    kit::Menu::context(response, |ui| {
-        let t = solidcraft_theme::Tokens::get();
-        ui.set_width((MENU_W - t.space_6 * 2.0 - 2.0).max(0.0));
-        ui.spacing_mut().item_spacing.y = 0.0;
-        add(ui)
-    })
-    .map(|r| r.inner)
 }
 
 /// A menu's width.

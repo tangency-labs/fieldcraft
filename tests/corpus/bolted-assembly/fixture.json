@@ -3,56 +3,52 @@
   "platforms": {
     "linux-x86_64": {
       "stages": {},
-      "values": {}
-    },
-    "macos-aarch64": {
-      "stages": {},
       "values": {
         "cdt.steiner": {
           "band": 0,
-          "value": 33
+          "value": 34
         },
         "cdt.tets": {
           "band": 0,
-          "value": 2120
+          "value": 2124
         },
         "octree.mean_sj": {
-          "band": 9.604788480850107e-10,
-          "value": 0.9594788480850106
+          "band": 9.604768208006702e-10,
+          "value": 0.9594768208006701
         },
         "octree.volume_mm3": {
-          "band": 0.000033007398775253715,
-          "value": 33007.39777525371
-        },
-        "quality.max_dihedral_deg": {
-          "band": 1.3599356769920244e-7,
-          "value": 135.99256769920243
+          "band": 0.00003300739738029216,
+          "value": 33007.39638029216
         },
         "quality.min_dihedral_deg": {
-          "band": 3.3054913707590746e-8,
-          "value": 33.053913707590745
+          "band": 3.272008013004889e-8,
+          "value": 32.71908013004889
         },
         "quality.min_radius_ratio": {
-          "band": 3.300045138481732e-10,
-          "value": 0.32900451384817314
+          "band": 3.486406536663718e-10,
+          "value": 0.3476406536663718
         },
         "quality.slivers_cdt": {
           "band": 0,
-          "value": 230
+          "value": 232
         },
         "quality.tets": {
           "band": 0,
-          "value": 13234
+          "value": 13489
         },
         "surface.enclosed_mm3": {
-          "band": 0.000033006333749909466,
-          "value": 33006.33274990946
+          "band": 0.000033006333142803026,
+          "value": 33006.33214280302
         },
         "surface.enclosed_vs_exact": {
           "band": 1e-9,
-          "value": 0.00022408842047512794
+          "value": 0.00022407002271819222
         }
       }
+    },
+    "macos-aarch64": {
+      "stages": {},
+      "values": {}
     }
   },
   "stages": {
@@ -103,11 +99,11 @@
     },
     "cdt.steiner": {
       "band": 0,
-      "value": 34
+      "value": 33
     },
     "cdt.tets": {
       "band": 0,
-      "value": 2124
+      "value": 2120
     },
     "hex.elements": {
       "band": 0,
@@ -126,28 +122,28 @@
       "value": 41348
     },
     "octree.mean_sj": {
-      "band": 9.604768208006702e-10,
-      "value": 0.9594768208006701
+      "band": 9.604788480850107e-10,
+      "value": 0.9594788480850106
     },
     "octree.min_sj": {
-      "band": 3.236231132985878e-10,
-      "value": 0.3226231132985878
+      "band": 3.2362311330230437e-10,
+      "value": 0.32262311330230437
     },
     "octree.volume_mm3": {
-      "band": 0.00003300739738029217,
-      "value": 33007.396380292164
+      "band": 0.00003300739877525371,
+      "value": 33007.3977752537
     },
     "quality.max_dihedral_deg": {
-      "band": 1.35307248006109e-7,
-      "value": 135.30624800610897
+      "band": 1.3620051553546864e-7,
+      "value": 136.19951553546863
     },
     "quality.min_dihedral_deg": {
-      "band": 3.272008013004889e-8,
-      "value": 32.71908013004889
+      "band": 3.3054913707590746e-8,
+      "value": 33.053913707590745
     },
     "quality.min_radius_ratio": {
-      "band": 3.486406536663718e-10,
-      "value": 0.3476406536663718
+      "band": 3.300045138481732e-10,
+      "value": 0.32900451384817314
     },
     "quality.slivers": {
       "band": 0,
@@ -155,19 +151,19 @@
     },
     "quality.slivers_cdt": {
       "band": 0,
-      "value": 232
+      "value": 230
     },
     "quality.tets": {
       "band": 0,
-      "value": 13538
+      "value": 13185
     },
     "surface.enclosed_mm3": {
-      "band": 0.000033006333142803026,
-      "value": 33006.33214280302
+      "band": 0.000033006333749909466,
+      "value": 33006.33274990946
     },
     "surface.enclosed_vs_exact": {
       "band": 1e-9,
-      "value": 0.00022407002271819222
+      "value": 0.00022408842047512794
     },
     "surface.solidcraft_mm3": {
       "band": 0.000032998939070170256,

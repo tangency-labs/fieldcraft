@@ -188,8 +188,15 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
         (offer.right(), false)
     };
     fill_overflow_rows(app, &mut out.overflow_items, !update_drawn);
+    let menus_were_open = kit::Menu::any_open(ui.ctx());
     if let Some(action) = app_bar::overflow_menu(ui.ctx(), &out.overflow_items, out.overflow_button) {
         out.actions.push(action);
+    }
+    // The kit's More menu measures itself unseen the pass it opens (egui's sizing pass), its rows
+    // not yet where they will be drawn: one more pass of this frame shows it in place, its rows
+    // published where a click (a person's or the control channel's) finds them.
+    if !menus_were_open && kit::Menu::any_open(ui.ctx()) {
+        ui.ctx().request_discard("the More menu opened: draw it where it measured itself");
     }
     for action in &out.actions {
         match action {
@@ -367,7 +374,7 @@ fn document_tab(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32
         }
     }
     let close_key = shortcut("W");
-    let menu = [app_bar::TabMenuRow::new("close", "Close", &close_key)];
+    let menu = [kit::Item::action("close", "Close", "").key(&close_key)];
     let mut strip = app_bar::TabStrip {
         tabs: vec![app_bar::DocTab { name: &name, list_name: &name, dirty, place: &place, security: None, views: &[], collapsed: false }],
         selected: 0,
