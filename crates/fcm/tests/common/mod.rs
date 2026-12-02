@@ -82,6 +82,26 @@ pub fn block(lo: [f64; 3], hi: [f64; 3]) -> BoundarySurface {
     quads.surface()
 }
 
+/// A convex polygon in the plane z = 0, its corners counter-clockwise seen from above, extruded
+/// to `height`: the side from corner i to the next is face i, the bottom is face
+/// `corners.len()` and the top the one after.
+pub fn extruded(corners: &[[f64; 2]], height: f64) -> BoundarySurface {
+    let n = corners.len();
+    let mut faces = Quads::default();
+    for i in 0..n {
+        let (a, b) = (corners[i], corners[(i + 1) % n]);
+        // To the right of the way round is out.
+        faces.add([[a[0], a[1], 0.0], [b[0], b[1], 0.0], [b[0], b[1], height], [a[0], a[1], height]], [b[1] - a[1], a[0] - b[0], 0.0], i as u32);
+    }
+    for i in 1..n.saturating_sub(1) {
+        for (z, outward, tag) in [(0.0, -1.0, n), (height, 1.0, n + 1)] {
+            let at = |corner: [f64; 2]| [corner[0], corner[1], z];
+            faces.triangle([at(corners[0]), at(corners[i]), at(corners[i + 1])], [0.0, 0.0, outward], tag as u32);
+        }
+    }
+    faces.surface()
+}
+
 /// The faces of [`quarter_tube`].
 pub const INNER: u32 = 0;
 pub const OUTER: u32 = 1;

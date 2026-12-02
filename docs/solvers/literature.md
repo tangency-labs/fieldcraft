@@ -1999,3 +1999,12 @@ edition and publisher.
   Elasticity*, 3rd ed., McGraw-Hill 1970. The first three DOIs resolved at Crossref on
   2026-12-01 and the four on which body gives the traction on 2026-12-02, with their authors,
   year, title and venue checked against the metadata there.
+- **Bodies that slide on each other** (`bonds.rs`, `Grip::Sliding`). The terms of the bond
+  with the traction and the jump of the displacement replaced by their parts along the
+  normal: the frictionless case, for bodies that do not part, of C. Annavarapu,
+  M. Hautefeuille, J. E. Dolbow, *A Nitsche stabilized finite element method for frictional
+  sliding on embedded interfaces. Part I: Single interface*, Comput. Methods Appl. Mech.
+  Engrg. 268:417–436, 2014,
+  DOI [10.1016/j.cma.2013.09.002](https://doi.org/10.1016/j.cma.2013.09.002) (resolved at
+  Crossref on 2026-12-01, with its authors, year, title and venue checked there). No
+  friction and no parting are in it: the solve stays linear.

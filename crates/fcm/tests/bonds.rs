@@ -6,16 +6,19 @@
 //! Every degree represents that exactly, so with all faces on planes of the grids, where no
 //! cell holds anything fictitious, the answer is exact to rounding on any two grids: the patch
 //! test of the bond. And whatever the grids, the bond carries the whole load: the reaction of
-//! the support behind it is the load.
+//! the support behind it is the load. Through a joint that slides the same bar goes with each
+//! block as narrow as its own Poisson's ratio makes it; bonded, the two would have to agree on
+//! their width where they meet.
 
 mod common;
 
 use common::{X_HI, X_LO, Y_HI, Y_LO, Z_HI, Z_LO, block, slide};
-use fieldcraft_fcm::{Assembly, Basis, Bond, Error, Load, Material, Options, Part, Support, solve_assembly};
+use fieldcraft_fcm::{Assembly, Basis, Bond, Error, Grip, Load, Material, Options, Part, Support, solve_assembly};
 use fieldcraft_mesh::surface::BoundarySurface;
 use fieldcraft_solver::Limits;
 
 const STEEL: Material = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
+const ALUMINIUM: Material = Material { young: 70e9, poisson: 0.33, density: 2700.0 };
 const STRESS: f64 = 100e6;
 /// Where the two blocks meet, the end of the second, and the cross-section of both.
 const MEET: f64 = 0.45;
@@ -30,8 +33,9 @@ fn blocks() -> [BoundarySurface; 2] {
 }
 
 /// The bar of the two blocks pulled at its far end, held at its near end along x and on two of
-/// its sides across, with the bond between the two named from either body.
-fn pulled(materials: [Material; 2], options: [Options; 2], swap: bool) -> Result<Assembly, Error> {
+/// its sides across, with the bond between the two named from either body and holding them as
+/// `grip` says.
+fn pulled(materials: [Material; 2], options: [Options; 2], grip: Grip, swap: bool) -> Result<Assembly, Error> {
     let surfaces = blocks();
     let near = [slide(X_LO, 0), slide(Y_LO, 1), slide(Z_LO, 2)];
     let far = [slide(Y_LO, 1), slide(Z_LO, 2)];
@@ -41,8 +45,8 @@ fn pulled(materials: [Material; 2], options: [Options; 2], swap: bool) -> Result
         Part { surface: &surfaces[1], material: materials[1], supports: &far, loads: &loads, options: options[1] },
     ];
     let (first, second) = ((0, vec![X_HI]), (1, vec![X_LO]));
-    let bond = if swap { Bond { first: second, second: first, tolerance: 1e-9 } } else { Bond { first, second, tolerance: 1e-9 } };
-    solve_assembly(&parts, &[bond], &Limits::default())
+    let (first, second) = if swap { (second, first) } else { (first, second) };
+    solve_assembly(&parts, &[Bond { first, second, tolerance: 1e-9, grip }], &Limits::default())
 }
 
 /// The largest errors of the displacement (relative to the bar's elongation) and of the stress
@@ -121,7 +125,7 @@ fn constant_stress_goes_through_a_bond_between_two_grids() {
     ] {
         for swap in [false, true] {
             let options = [grid(CELLS[0], degrees[0], bases[0]), grid(CELLS[1], degrees[1], bases[1])];
-            let assembly = pulled([STEEL; 2], options, swap).unwrap();
+            let assembly = pulled([STEEL; 2], options, Grip::Bonded, swap).unwrap();
             for solution in &assembly.solutions {
                 assert!((solution.stats.smallest_fraction - 1.0).abs() < 1e-12);
             }
@@ -140,10 +144,30 @@ fn constant_stress_goes_through_a_bond_between_two_materials() {
     let options = [Options { degree: 2, depth: 1, ..Options::new(CELLS[0]) }, Options { degree: 2, depth: 1, ..Options::new(CELLS[1]) }];
     for materials in [[stiff, soft], [soft, stiff]] {
         for swap in [false, true] {
-            let assembly = pulled(materials, options, swap).unwrap();
+            let assembly = pulled(materials, options, Grip::Bonded, swap).unwrap();
             check(&format!("moduli {:e} and {:e}, swapped {swap}", materials[0].young, materials[1].young), &assembly, materials, 1e-9);
         }
     }
+}
+
+/// The bar through a joint that slides, of unlike materials with unlike Poisson's ratios: each
+/// block has the stress and its own width, to rounding again, at unlike degrees and bases,
+/// with the traction taken from either body and the bond named from either. Bonded, the two
+/// blocks cannot both have their widths where they meet, and the stress shows it.
+#[test]
+fn constant_stress_goes_through_a_joint_that_slides() {
+    let grid = |cells: f64, degree: usize, basis: Basis| Options { degree, basis, depth: 1, ..Options::new(cells) };
+    for (materials, degrees) in [([STEEL, ALUMINIUM], [2, 2]), ([ALUMINIUM, STEEL], [2, 3]), ([STEEL, STEEL], [1, 2])] {
+        let options = [grid(CELLS[0], degrees[0], Basis::Tensor), grid(CELLS[1], degrees[1], Basis::Trunk)];
+        for swap in [false, true] {
+            let name = format!("sliding, moduli {:e} and {:e}, degrees {degrees:?}, swapped {swap}", materials[0].young, materials[1].young);
+            check(&name, &pulled(materials, options, Grip::Sliding, swap).unwrap(), materials, 1e-9);
+        }
+    }
+    let options = [grid(CELLS[0], 2, Basis::Tensor), grid(CELLS[1], 2, Basis::Tensor)];
+    let (_, stress) = errors(&pulled([STEEL, ALUMINIUM], options, Grip::Bonded, false).unwrap(), [STEEL, ALUMINIUM]);
+    println!("bonded, with unlike Poisson's ratios: stress error {stress:.2e}");
+    assert!(stress > 1e-3, "{stress:.3e}");
 }
 
 /// The grids moved off the faces, so that every face cuts through cells of its body: what is
@@ -155,7 +179,7 @@ fn constant_stress_goes_through_a_bond_between_cut_cells() {
             Options { degree, depth: 2, offset: [0.25, 0.5, 0.75], ..Options::new(0.2) },
             Options { degree, depth: 2, offset: [0.6, 0.3, 0.1], ..Options::new(0.13) },
         ];
-        let assembly = pulled([STEEL; 2], options, false).unwrap();
+        let assembly = pulled([STEEL; 2], options, Grip::Bonded, false).unwrap();
         check(&format!("cut cells, degree {degree}"), &assembly, [STEEL; 2], 5e-3);
     }
 }
@@ -188,7 +212,7 @@ fn a_bond_carries_the_load_of_the_body_it_holds() {
             },
         ];
         // The post's lower face lies on the base's upper one, which is the larger.
-        let bond = Bond { first: (0, vec![Z_HI]), second: (1, vec![Z_LO]), tolerance: 1e-9 };
+        let bond = Bond { first: (0, vec![Z_HI]), second: (1, vec![Z_LO]), tolerance: 1e-9, grip: Grip::Bonded };
         let assembly = solve_assembly(&parts, &[bond], &Limits::default()).unwrap();
         assert!((assembly.areas[0] - 0.4 * 0.3).abs() < 1e-12, "degree {degree}: area {}", assembly.areas[0]);
         let reaction = assembly.solutions[0].reactions.iter().find(|r| r.face == Z_LO).unwrap().force;
@@ -261,9 +285,9 @@ fn constant_stress_goes_through_the_bonds_of_three_bodies() {
         Part { surface: &surfaces[2], material: soft, supports: &[], loads: &pull, options: grid(0.075, 3) },
     ];
     let bonds = [
-        Bond { first: (0, vec![X_HI]), second: (1, vec![X_LO]), tolerance: 1e-9 },
-        Bond { first: (2, vec![X_LO]), second: (0, vec![X_HI]), tolerance: 1e-9 },
-        Bond { first: (1, vec![Y_HI]), second: (2, vec![Y_LO]), tolerance: 1e-9 },
+        Bond { first: (0, vec![X_HI]), second: (1, vec![X_LO]), tolerance: 1e-9, grip: Grip::Bonded },
+        Bond { first: (2, vec![X_LO]), second: (0, vec![X_HI]), tolerance: 1e-9, grip: Grip::Bonded },
+        Bond { first: (1, vec![Y_HI]), second: (2, vec![Y_LO]), tolerance: 1e-9, grip: Grip::Bonded },
     ];
     let assembly = solve_assembly(&parts, &bonds, &Limits::default()).unwrap();
     let area = ACROSS[0] * ACROSS[1];
@@ -288,8 +312,8 @@ fn constant_stress_goes_through_the_bonds_of_three_bodies() {
         Part { surface: &surfaces[2], material: stiff, supports: &[], loads: &pull, options: grid(0.15, 1) },
     ];
     let bonds = [
-        Bond { first: (0, vec![X_HI]), second: (1, vec![X_LO]), tolerance: 1e-9 },
-        Bond { first: (2, vec![X_LO]), second: (1, vec![X_HI]), tolerance: 1e-9 },
+        Bond { first: (0, vec![X_HI]), second: (1, vec![X_LO]), tolerance: 1e-9, grip: Grip::Bonded },
+        Bond { first: (2, vec![X_LO]), second: (1, vec![X_HI]), tolerance: 1e-9, grip: Grip::Bonded },
     ];
     let assembly = solve_assembly(&parts, &bonds, &Limits::default()).unwrap();
     exact(&assembly, &[(0.0, MEET, stiff), (MEET, cut, soft), (cut, END, stiff)], [(0.0, MEET), (MEET, cut), (cut, END)], "in a row");
@@ -315,7 +339,7 @@ fn faces_touch_within_a_tolerance_below_the_rounding_of_their_coordinates() {
     ];
     for tolerance in [1e-15, f64::MIN_POSITIVE] {
         for (first, second) in [((0, vec![X_HI]), (1, vec![X_LO])), ((1, vec![X_LO]), (0, vec![X_HI]))] {
-            let assembly = solve_assembly(&parts, &[Bond { first, second, tolerance }], &Limits::default()).unwrap();
+            let assembly = solve_assembly(&parts, &[Bond { first, second, tolerance, grip: Grip::Bonded }], &Limits::default()).unwrap();
             assert!((assembly.areas[0] - 0.0625).abs() < 1e-12, "tolerance {tolerance}: area {}", assembly.areas[0]);
         }
     }
@@ -332,7 +356,7 @@ fn bonds_that_cannot_be_are_refused() {
         Part { surface: &surfaces[0], material: STEEL, supports: &near, loads: &[], options },
         Part { surface: &surfaces[1], material: STEEL, supports: &[], loads: &loads, options },
     ];
-    let good = Bond { first: (0, vec![X_HI]), second: (1, vec![X_LO]), tolerance: 1e-9 };
+    let good = Bond { first: (0, vec![X_HI]), second: (1, vec![X_LO]), tolerance: 1e-9, grip: Grip::Bonded };
     let limits = Limits::default();
     assert!(solve_assembly(&parts, std::slice::from_ref(&good), &limits).is_ok());
     let invalid = |bonds: &[Bond], what: &str| {
@@ -359,7 +383,7 @@ fn bonds_that_cannot_be_are_refused() {
     // Faces in one plane that look the same way: a block that ends where the first one does.
     let within = block([MEET - 0.15, 0.0, 0.0], [MEET, ACROSS[0], ACROSS[1]]);
     let overlapping = [parts[0], Part { surface: &within, ..parts[1] }];
-    let alike = Bond { first: (0, vec![X_HI]), second: (1, vec![X_HI]), tolerance: 1e-9 };
+    let alike = Bond { first: (0, vec![X_HI]), second: (1, vec![X_HI]), tolerance: 1e-9, grip: Grip::Bonded };
     let error = solve_assembly(&overlapping, &[alike], &limits).unwrap_err();
     assert!(matches!(&error, Error::Invalid(message) if message.contains("joins nothing")), "{error}");
     // A face that is bonded carries no support and no load where it is, in either body.

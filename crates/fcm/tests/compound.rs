@@ -16,7 +16,7 @@
 mod common;
 
 use common::{AT_X0, AT_Y0, AT_Z0, AT_Z1, INNER, OUTER, quarter_tube, slide};
-use fieldcraft_fcm::{Assembly, Bond, Load, Material, Options, Part, Support, solve_assembly};
+use fieldcraft_fcm::{Assembly, Bond, Grip, Load, Material, Options, Part, Support, solve_assembly};
 use fieldcraft_solver::Limits;
 
 const STEEL: Material = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
@@ -56,7 +56,7 @@ fn compound(materials: [Material; 2], segments: [usize; 2], options: [Options; 2
     // The chords of both faces lie inside the circle they share, no farther from each other
     // than the coarser ones' sagitta: twice that, to be above it.
     let tolerance = 2.0 * sagitta(RADII[1], segments[0]).max(sagitta(RADII[1], segments[1]));
-    let bond = Bond { first: (0, vec![OUTER]), second: (1, vec![INNER]), tolerance };
+    let bond = Bond { first: (0, vec![OUTER]), second: (1, vec![INNER]), tolerance, grip: Grip::Bonded };
     solve_assembly(&parts, &[bond], &Limits::default()).unwrap()
 }
 

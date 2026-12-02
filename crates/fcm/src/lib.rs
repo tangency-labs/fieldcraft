@@ -68,11 +68,13 @@
 //!    for are done, when one moves the solution by no more than [`Options::settle`], when no
 //!    cell is left to divide, or when one would be too large or could not be solved.
 //! 9. **Several bodies** ([`solve_assembly`], `bonds.rs`): each on a grid of its own, and
-//!    bonded where the faces a [`Bond`] names touch, by Nitsche's method for an interface over
-//!    the area the two faces share; one system for them all.
+//!    joined where the faces a [`Bond`] names touch, by Nitsche's method for an interface over
+//!    the area the two faces share: bonded, or sliding on each other without friction
+//!    ([`Grip`]); one system for them all.
 //!
-//! This is a first version: linear elastic, isotropic, static, and bodies that are bonded or
-//! apart (they do not slide on each other or part). Thin sheet is costly:
+//! This is a first version: linear elastic, isotropic, static, and bodies that are bonded,
+//! slide on each other, or are apart (they do not part where they are joined, and there is no
+//! friction). Thin sheet is costly:
 //! every cell carries the full degree through the thickness, where a plate needs two, and
 //! cells many sheet thicknesses across resolve a plate's bending slowly. Its accuracy is
 //! bounded by the tessellation of curved faces, by the fictitious stiffness, which shows in the
@@ -115,6 +117,7 @@ mod solve;
 mod space;
 
 pub use bonds::{Assembly, Bond, MAX_BONDS, MAX_PARTS, Part, solve_assembly};
+pub use cell::Grip;
 pub use grid::{MAX_DEPTH, MAX_REFINE};
 pub use legendre::MAX_DEGREE;
 pub use solve::{Basis, Change, Load, Material, Options, Reaction, Solution, Stats, Support, solve};
