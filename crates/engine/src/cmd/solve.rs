@@ -113,7 +113,7 @@ pub const SETTINGS: CommandSpec = CommandSpec {
 pub const HISTORY: CommandSpec = CommandSpec {
     id: "solve.history",
     label: "Result Histories",
-    params: r#"{"step": "Impact", "every": 1, "sets": ["top"], "node": 21} — the time histories of a solved explicit step: time, increment, energies, momentum, constraint force, the normal force across each contact (in `contacts` order) and the history nodes' displacement and velocity; or the frame histories of a nonlinear static step (one frame per converged increment, from load factor 0): `frames` (indices for results.frame), `load_factor` and, per set of `sets` (default the sets of the step's boundary conditions), the mean displacement of its nodes and the sum of their reactions per frame (a force–travel curve), with `node` that node's displacement too; `every` keeps one sample in so many (by default enough to return at most 10000)"#,
+    params: r#"{"step": "Impact", "every": 1, "sets": ["top"], "node": 21} — the time histories of a solved explicit step: time, increment, energies, momentum, constraint force, the normal force across each contact (in `contacts` order) and the history nodes' displacement and velocity; or the frame histories of a nonlinear static step (one frame per converged increment, from load factor 0): `frames` (indices for results.frame), `load_factor` and, per set of `sets` (default the sets of the step's boundary conditions), the mean displacement of its nodes and the sum of their reactions per frame (a force–travel curve), `reference_points` (each point's displacement and reaction per frame), with `node` that node's displacement too; `every` keeps one sample in so many (by default enough to return at most 10000)"#,
     form: Some(super::forms::SOLVE_HISTORY),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -593,8 +593,8 @@ fn history(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-/// solve.history of a nonlinear static step: per frame the load factor and, per set, the mean
-/// displacement of its nodes and their reaction sum.
+/// solve.history of a nonlinear static step: per frame the load factor, per set the mean
+/// displacement of its nodes and their reaction sum, and per reference point its displacement and reaction.
 fn nonlinear_history(s: &Session, step: &str, r: &fieldcraft_solver::StaticResult, p: &Value) -> Result<Value> {
     let frames = r.nonlinear.as_ref().map(|h| h.frames.as_slice()).unwrap_or_default();
     let every = match opt::<u64>(p, "every")? {
@@ -635,12 +635,27 @@ fn nonlinear_history(s: &Session, step: &str, r: &fieldcraft_solver::StaticResul
         }
         sets.push(json!({"set": name, "nodes": at.len(), "displacement": displacement, "reaction": reaction}));
     }
+    let points: Vec<Value> = r
+        .reference_points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let at = |k: usize| frames.get(k).and_then(|f| f.reference_points.get(i));
+            json!({
+                "name": p.name,
+                "label": p.label,
+                "displacement": picked.iter().map(|k| at(*k).map(|q| q.displacement)).collect::<Vec<_>>(),
+                "reaction": picked.iter().map(|k| at(*k).map(|q| q.reaction)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     let mut out = json!({
         "step": step,
         "every": every,
         "frames": picked,
         "load_factor": picked.iter().map(|k| frames.get(*k).map(|f| f.load_factor)).collect::<Vec<_>>(),
         "sets": sets,
+        "reference_points": points,
     });
     if let Some((label, i)) = node {
         out["node"] =
@@ -4070,6 +4085,58 @@ pub(crate) mod tests {
         assert!(s.execute("solve.nonlinear", &json!({"step": "Bend"})).is_err(), "a linear step");
         let all = s.execute("solve.run", &json!({})).unwrap();
         assert_eq!(all["steps"].as_array().map(Vec::len), Some(3), "{all}");
+    }
+
+    /// solve.history of a nonlinear step lists each reference point's motion and reaction per frame.
+    #[test]
+    fn nonlinear_history_follows_the_reference_points() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.block", "params": {"body": "Strip", "kind": "quad8", "corners": [[0, 0, 0], [10.0, 0, 0], [10.0, 5.0, 0], [0, 5.0, 0]], "divisions": [2, 1], "edges": [{"corners": [1, 2], "name": "y0"}, {"corners": [4, 1], "name": "x0"}]}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Strip", "face": "area"}]}},
+            {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Strip", "edge": "x0"}]}},
+            {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Strip", "edge": "y0"}]}},
+            {"command": "model.material.create", "params": {"name": "Rubber", "elastic": {"type": "isotropic", "young": 10.0, "poisson": 0.3}, "hyperelastic": {"type": "neo_hookean"}}},
+            {"command": "model.reference_point.create", "params": {"name": "RP", "xyz": [0, 0, 0]}},
+            {"command": "model.section.create", "params": {"name": "strip", "set": "all", "material": "Rubber", "kind": {"type": "generalized_plane_strain", "thickness": 2.0}, "reference_point": "RP"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "sx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "sy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "pull", "type": "displacement", "target": {"reference_point": "RP"}, "values": [null, null, 2.0, 0.0, 0.0, null]}},
+            {"command": "model.step.create", "params": {"name": "Stretch", "procedure": {"type": "nonlinear_static"}, "boundary_conditions": ["sx", "sy", "pull"], "loads": []}},
+        ])).unwrap();
+        let r = s.execute("solve.nonlinear", &json!({"step": "Stretch"})).unwrap();
+        let h = s.execute("solve.history", &json!({"step": "Stretch"})).unwrap();
+        let points = h["reference_points"].as_array().unwrap();
+        assert_eq!(points.len(), 1, "{h}");
+        assert_eq!(points[0]["name"], "RP", "{h}");
+        let frames = h["frames"].as_array().unwrap().len();
+        for key in ["displacement", "reaction"] {
+            let series = points[0][key].as_array().unwrap();
+            assert_eq!(series.len(), frames, "{key}");
+            assert!(series.iter().all(|v| v.as_array().is_some_and(|c| c.len() == 6)), "{key}");
+        }
+        assert!(points[0]["displacement"][0].as_array().unwrap().iter().all(|v| v.as_f64() == Some(0.0)), "{h}");
+        assert!(points[0]["reaction"][0].as_array().unwrap().iter().all(|v| v.as_f64() == Some(0.0)), "{h}");
+        let last = frames - 1;
+        let end = &r["reference_points"][0];
+        assert_eq!(points[0]["displacement"][last][2], end["displacement"][2], "{h}");
+        assert_eq!(points[0]["reaction"][last][2], end["reaction"][2], "{h}");
+        let axial: Vec<f64> = points[0]["reaction"].as_array().unwrap().iter().map(|q| q[2].as_f64().unwrap()).collect();
+        assert!(axial.windows(2).all(|w| w[1] > w[0]), "{axial:?}");
+
+        let mut plain = Session::default();
+        cantilever(&mut plain);
+        plain
+            .run_script(&json!([
+                {"command": "model.section.edit", "params": {"name": "bar", "set": "all", "material": "Mat", "kind": {"type": "solid"}, "formulation": {}}},
+                {"command": "model.step.create", "params": {"name": "Large", "procedure": {"type": "nonlinear_static", "initial_increment": 0.25},
+                    "boundary_conditions": ["clamp"], "loads": ["push"]}},
+                {"command": "model.load.edit", "params": {"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -15]}},
+            ]))
+            .unwrap();
+        plain.execute("solve.nonlinear", &json!({"step": "Large"})).unwrap();
+        let none = plain.execute("solve.history", &json!({"step": "Large"})).unwrap();
+        assert_eq!(none["reference_points"], json!([]), "{none}");
     }
 
     /// Two blocks pressed together across a contact pair, as commands.

@@ -1,0 +1,66 @@
+{
+ "title": "Uniaxial stretch of a Mooney–Rivlin generalized plane strain section to λ = 1.5",
+ "kind": "theory",
+ "source": "Closed form of the compressible Mooney–Rivlin model W = c₁₀ (Ī₁ − 3) + c₀₁ (Ī₂ − 3) + κ/2 (J − 1)², c₀₁ = 0.5, in uniaxial stress (G. A. Holzapfel, Nonlinear Solid Mechanics, Wiley 2000, §6.5), the stretch λ = 1.5 applied through the bounding planes of a generalized plane strain section",
+ "quantities": [
+  {
+   "id": "force",
+   "quantity": "axial force N on the reference point, A₀ = 50 mm²",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/reaction/2"
+   },
+   "value": 157.7049564812162,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "sigma",
+   "quantity": "axial Cauchy stress σzz at the corner (10, 5), stretch λ = 1.5",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Stretch",
+     "at": [
+      [
+       10,
+       5,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": 4.068908152347038,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "lateral",
+   "quantity": "lateral displacement u_x at the corner (10, 5), 10 (l − 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Stretch",
+     "at": [
+      [
+       10,
+       5,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -1.195621066409126,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "axial": {
+      "band": 1.9139680328076e-9,
+      "value": -1.9139675392951094
+    },
+    "moment": {
+      "band": 1.774229786097621e-7,
+      "value": 177.42297860976208
+    }
+  }
+}

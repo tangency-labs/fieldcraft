@@ -152,6 +152,7 @@ of its forces.
 | hybrid quad4, quad8, tri6 (plane strain, axisymmetric) | mean dilatation: θ = ∫ J dV₀ / V₀ with the hoop stretch, p = U′(θ), stiffness U″ g gᵀ / V₀ |
 | hybrid hex8, hex20, tet10 | Simo–Taylor–Pister three-field form on the linear hybrid elements' pressure fields (θ the projection of J, p the projection of U′(θ)); needs the neo-Hookean option (St Venant–Kirchhoff has no volumetric split) |
 | plane strain, axisymmetric (tri3, tri6, quad4, quad8) | total Lagrangian with F₃₃ = 1 or r/R (hoop column N/r, geometric term τ_θθ N_a N_b/r²) |
+| generalized plane strain (tri3, tri6, quad4, quad8; hybrid refused) | total Lagrangian with F₃₃ = λz = 1 + r(x)·q at the current position (ring-sector reading of Rivlin's flexure); the point's forces and tangent are symmetric for a hyperelastic material; pressure and contact refused with nonlinear geometry |
 | hex8 and quad4 incompatible modes (plane strain, axisymmetric) | enhanced assumed strain (Simo & Armero 1992): F = I + Σ u_a ⊗ ∇₀N_a + Σ α_k ⊗ G̃_k with the linear element's mapped mode gradients; the modes α solved element by element at every evaluation (bounded local Newton iteration from the last converged α) and condensed into the consistent tangent; an hourglass check stops the step in large compression (see Limitations) |
 | plane stress | refused |
 | trusses, shells, beams | refused |
@@ -553,7 +554,8 @@ Tests:
 - P. Wriggers, S. Reese. *A note on enhanced strain methods for large deformations.* CMAME 135:201–209, 1996.
 - S. Glaser, F. Armero. *On the formulation of enhanced strain finite elements in finite deformations.* Engineering Computations 14(7):759–791, 1997.
 - S. Reese, P. Wriggers, B. D. Reddy. *A new locking-free brick element technique for large deformation problems in elasticity.* Computers & Structures 75(3):291–304, 2000.
-- G. A. Holzapfel. *Nonlinear Solid Mechanics*, Wiley 2000 (eqs. 6.168, 6.193).
+- G. A. Holzapfel. *Nonlinear Solid Mechanics*, Wiley 2000 (eqs. 6.168, 6.193; §6.4–6.5 for the uniaxial closed forms).
+- R. S. Rivlin. *Large elastic deformations of isotropic materials V: the problem of flexure.* Proc. R. Soc. A 195:463–473, 1949; R. W. Ogden. *Non-linear Elastic Deformations.* Dover, 1997, §5.2.4.
 - T. J. R. Hughes. *The Finite Element Method*, Dover 2000 (§4.3–4.5).
 - J. C. Nagtegaal, D. M. Parks, J. R. Rice. *On numerically accurate finite element solutions in the fully plastic range.* CMAME 4(2):153–177, 1974.
 - F. Brezzi, M. Fortin. *Mixed and Hybrid Finite Element Methods*, Springer 1991 (ch. VI).
