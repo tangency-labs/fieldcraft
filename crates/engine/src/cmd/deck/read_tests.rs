@@ -244,3 +244,116 @@ fn the_session_import_caps_bound_the_read() {
     assert!(s.execute("deck.read", &json!({"format":"abaqus","path":path,"units":"mm-t-s-N-MPa"})).is_ok());
     assert_eq!(s.limits.max_import_nodes, 12, "the new document keeps the session's caps");
 }
+
+/// Relative agreement of a solve before and after a write → read round trip: the deck carries
+/// every number exactly (`numbers_read_back_exactly` in the decks tests), so the two solves differ
+/// only by round-off; the bar the other round-trip tests here use.
+const ROUND_TRIP: f64 = 1e-12;
+
+/// Equal within [`ROUND_TRIP`] relative to `scale`, the magnitude the values are measured against.
+fn close(a: f64, b: f64, scale: f64) -> bool {
+    (a - b).abs() <= scale * ROUND_TRIP
+}
+
+/// The oracle's recipe with `solve.static` and (optionally) the commands it names dropped, plus `model.units`
+/// first so its millimetre and MPa numbers mean what they say.
+fn recipe_commands(recipe: &str, dropped: impl Fn(&Value) -> bool) -> Value {
+    let commands: Vec<Value> = serde_json::from_str::<Vec<Value>>(recipe).unwrap().into_iter().filter(|command| !dropped(command)).collect();
+    let mut script = vec![json!({"command":"model.units","params":{"system":"mm-t-s-N-MPa"}})];
+    script.extend(commands);
+    Value::Array(script)
+}
+
+fn is_command(command: &Value, id: &str) -> bool {
+    command["command"].as_str() == Some(id)
+}
+
+/// Two oracle recipes in generalized plane strain: the model's section, reference point and reference-point
+/// loads survive deck.write and deck.read, and the static solve gives the same displacements.
+#[test]
+fn generalized_plane_strain_oracle_models_read_back_and_solve_the_same() {
+    let cases = [
+        ("tension", include_str!("../../../../../tests/oracle/generalized-plane-strain-tension/recipe.json")),
+        ("bending", include_str!("../../../../../tests/oracle/generalized-plane-strain-bending/recipe.json")),
+    ];
+    for (case, recipe) in cases {
+        let dir = folder();
+        let path = dir.join(format!("{case}.inp"));
+        let mut s = Session::default();
+        s.run_script(&recipe_commands(recipe, |command| is_command(command, "solve.static"))).unwrap();
+        let before_point = s.model.reference_points().values().next().cloned().unwrap();
+        let original = s.execute("solve.static", &json!({})).unwrap();
+        s.execute("deck.write", &json!({"format":"abaqus","path":path})).unwrap();
+        s.execute("deck.read", &json!({"format":"abaqus","path":path,"units":"mm-t-s-N-MPa"})).unwrap();
+
+        let points: Vec<_> = s.model.reference_points().values().collect();
+        assert_eq!(points.len(), 1, "{case}: one reference point");
+        assert_eq!(points[0].label, before_point.label, "{case}: label");
+        assert!(points[0].xyz.iter().zip(before_point.xyz).all(|(a, b)| close(*a, b, 1.0)), "{case}: xyz {:?}", points[0].xyz);
+        let sections: Vec<_> = s.model.sections().values().collect();
+        assert_eq!(sections.len(), 1, "{case}: one section");
+        assert!(matches!(sections[0].kind, fieldcraft_model::SectionKind::GeneralizedPlaneStrain { .. }), "{case}");
+        assert!(sections[0].reference_point.is_some(), "{case}: the section names its reference point");
+        let loads_on_point = s.model.steps()[0]
+            .loads
+            .iter()
+            .filter(|name| {
+                use fieldcraft_model::{Load, Target};
+                matches!(
+                    s.model.load(name),
+                    Some(Load::Force { target: Target::ReferencePoint(_), .. } | Load::Moment { target: Target::ReferencePoint(_), .. })
+                )
+            })
+            .count();
+        assert!(loads_on_point >= 1, "{case}: a load on the reference point");
+
+        let resumed = s.execute("solve.static", &json!({})).unwrap();
+        let scale = original["max_displacement"]["value"].as_f64().unwrap();
+        assert_eq!(original["max_displacement"]["node"], resumed["max_displacement"]["node"], "{case}");
+        assert!(close(scale, resumed["max_displacement"]["value"].as_f64().unwrap(), scale), "{case}: max displacement");
+        let (before, after) = (&original["reference_points"][0]["displacement"], &resumed["reference_points"][0]["displacement"]);
+        for (a, b) in before.as_array().unwrap().iter().zip(after.as_array().unwrap()) {
+            assert!(close(a.as_f64().unwrap(), b.as_f64().unwrap(), scale), "{case}: reference point {before} vs {after}");
+        }
+    }
+}
+
+/// The NAFEMS LE7 axisymmetric shell (its pressure swapped for a ring force) keeps its shell section and its
+/// beam2 meridian through deck.write and deck.read, and solves the same.
+#[test]
+fn axisymmetric_shell_model_reads_back_and_solves_the_same() {
+    let dir = folder();
+    let path = dir.join("shell.inp");
+    let recipe = include_str!("../../../../../tests/oracle/nafems-le7-axisymmetric-shell/recipe.json");
+    let dropped = |command: &Value| {
+        is_command(command, "solve.static") || is_command(command, "model.step.create") || command["params"]["name"].as_str() == Some("pressure")
+    };
+    let mut script = recipe_commands(recipe, dropped);
+    let ring = json!([
+        {"command":"model.load.create","params":{"name":"ring","type":"force","target":{"set":"F"},"vector":[1.0,0,0]}},
+        {"command":"model.step.create","params":{"name":"Ring","procedure":{"type":"static"},"boundary_conditions":["F","A"],"loads":["ring"]}}
+    ]);
+    script.as_array_mut().unwrap().extend(ring.as_array().unwrap().iter().cloned());
+    let mut s = Session::default();
+    s.run_script(&script).unwrap();
+    let section = s.model.sections().values().next().unwrap().clone();
+    let original = s.execute("solve.static", &json!({"step":"Ring"})).unwrap();
+    s.execute("deck.write", &json!({"format":"abaqus","path":path})).unwrap();
+    s.execute("deck.read", &json!({"format":"abaqus","path":path,"units":"mm-t-s-N-MPa"})).unwrap();
+
+    let read = s.model.sections().values().next().unwrap();
+    match (&read.kind, &section.kind) {
+        (
+            fieldcraft_model::SectionKind::AxisymmetricShell { thickness: got },
+            fieldcraft_model::SectionKind::AxisymmetricShell { thickness: want },
+        ) => {
+            assert!(close(*got, *want, *want), "thickness {got} vs {want}");
+        }
+        other => panic!("section kind: {other:?}"),
+    }
+    assert!(s.model.elements().values().all(|element| element.kind == fieldcraft_model::ElementKind::Beam2), "every element is beam2");
+    let resumed = s.execute("solve.static", &json!({"step":"Ring"})).unwrap();
+    let scale = original["max_displacement"]["value"].as_f64().unwrap();
+    assert_eq!(original["max_displacement"]["node"], resumed["max_displacement"]["node"]);
+    assert!(close(scale, resumed["max_displacement"]["value"].as_f64().unwrap(), scale), "max displacement");
+}
