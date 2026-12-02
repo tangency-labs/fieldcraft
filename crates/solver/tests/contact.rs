@@ -175,7 +175,13 @@ impl Blocks {
         self.model
             .add_section(
                 "solid",
-                Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() },
+                Section {
+                    set: "all".into(),
+                    material: "Mat".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
             )
             .unwrap();
         self.model.add_step(Step::new("Step", Procedure::NonlinearStatic(settings)), None).unwrap();
@@ -799,7 +805,16 @@ fn tied(lower_kind: ElementKind, upper_kind: ElementKind, distorted: bool, proce
     b.model.add_set("all", Set { elements: all, ..Set::default() }).unwrap();
     b.model.add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young: 1000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
     b.model
-        .add_section("solid", Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
+        .add_section(
+            "solid",
+            Section {
+                set: "all".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
         .unwrap();
     b.model.add_step(Step::new("Step", procedure), None).unwrap();
     b.face_set("lower_top", &low, |x| near(x[2], 1.0));
@@ -902,7 +917,16 @@ fn tied_conductor(lower: ElementKind, lower_n: [usize; 3], graded: bool, upper: 
         };
         b.model.add_material(name, material).unwrap();
         b.model
-            .add_section(name, Section { set: name.into(), material: name.into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
+            .add_section(
+                name,
+                Section {
+                    set: name.into(),
+                    material: name.into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
             .unwrap();
     }
     b.model.add_step(Step::new("Step", procedure), None).unwrap();
@@ -985,7 +1009,16 @@ fn transient_heat_through_a_tie_is_the_single_body_s() {
     single.model.add_material("Mat", Material { density: Some(1.0), thermal: Some(thermal), ..Material::default() }).unwrap();
     single
         .model
-        .add_section("solid", Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
+        .add_section(
+            "solid",
+            Section {
+                set: "all".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
         .unwrap();
     single.model.add_step(Step::new("Step", tr.clone()), None).unwrap();
     hold_temperature(&mut single, "hot", 100.0, |x| near(x[2], 2.0));
@@ -1060,6 +1093,7 @@ fn c_ring(finite: bool, closing: f64) -> (Blocks, StaticResult) {
                 material: "Rubber".into(),
                 kind: SectionKind::Solid {},
                 formulation: Formulation { hybrid: true, ..Formulation::default() },
+                reference_point: None,
             },
         )
         .unwrap();
@@ -1158,6 +1192,7 @@ fn a_rubber_bellows_folds_onto_itself() {
                 material: "Rubber".into(),
                 kind: SectionKind::Solid {},
                 formulation: Formulation { hybrid: true, ..Formulation::default() },
+                reference_point: None,
             },
         )
         .unwrap();
@@ -1212,6 +1247,7 @@ fn planar_c_ring(closing: f64, threads: usize) -> (Blocks, StaticResult) {
         material: "Rubber".into(),
         kind: SectionKind::PlaneStrain { thickness: 0.2 },
         formulation: Formulation { hybrid: true, ..Formulation::default() },
+        reference_point: None,
     };
     b.model.add_section("ring", section).unwrap();
     let settings = NonlinearStatic { initial_increment: 0.1, max_increments: 200, ..NonlinearStatic::default() };
@@ -1279,7 +1315,13 @@ fn what_2d_contact_refuses() {
     m.add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young: 1.0, poisson: 0.3 }), ..Material::default() }).unwrap();
     m.add_section(
         "s",
-        Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::PlaneStrain { thickness: 1.0 }, formulation: Formulation::default() },
+        Section {
+            set: "all".into(),
+            material: "Mat".into(),
+            kind: SectionKind::PlaneStrain { thickness: 1.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
     )
     .unwrap();
     m.add_step(Step::new("Step", Procedure::NonlinearStatic(NonlinearStatic::default())), None).unwrap();

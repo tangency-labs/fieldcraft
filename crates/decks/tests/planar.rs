@@ -39,7 +39,7 @@ fn plate(kind: SectionKind, element: ElementKind, formulation: Formulation) -> M
         Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), density: Some(7.85e-9), ..Material::default() },
     )
     .unwrap();
-    m.add_section("plate", Section { set: "all".into(), material: "Steel".into(), kind, formulation }).unwrap();
+    m.add_section("plate", Section { set: "all".into(), material: "Steel".into(), kind, formulation, reference_point: None }).unwrap();
     m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
     m.add_load("press", Load::Pressure { set: "right".into(), magnitude: 5.0 }).unwrap();
     let axis = if matches!(kind, SectionKind::Axisymmetric { .. }) { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
@@ -157,9 +157,195 @@ fn lsdyna_writes_one_point_plane_forms_and_refuses_the_rest() {
         other => panic!("{other:?}"),
     };
     assert!(why(&plate(SectionKind::PlaneStress { thickness: 2.0 }, ElementKind::Quad4, Formulation::default())).contains("one point"));
-    assert!(why(&plate(SectionKind::Axisymmetric { twist: false }, ElementKind::Tri3, red)).contains("axisymmetric"));
+    assert!(why(&plate(SectionKind::Axisymmetric { twist: false }, ElementKind::Tri3, red)).contains("centrifugal"));
     assert!(why(&plate(SectionKind::PlaneStrain { thickness: 2.0 }, ElementKind::Tri3, red)).contains("per unit thickness"));
     assert!(why(&plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Tri3, red)).contains("centrifugal"));
+}
+
+/// Plane strain quad4 in LS-DYNA is form 13 with NIP 4 and no *HOURGLASS; reduced, hybrid and incompatible-mode plane elements are refused by name.
+#[test]
+fn lsdyna_plane_strain_quad4_is_form_13_with_nip_4() {
+    let full = Formulation::default();
+    let red = Formulation { integration: Integration::Reduced, ..Formulation::default() };
+    let mut m = plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, full);
+    restep(&mut m, &["press"]);
+    let deck = lsdyna::write(&m).unwrap().text;
+    let sections = cards(&deck, "*SECTION_SHELL");
+    assert_eq!(sections[0][1..], ["13", "", "4"], "{deck}");
+    assert!(!deck.contains("*HOURGLASS"), "{deck}");
+    let mut m = plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, red);
+    restep(&mut m, &["press"]);
+    assert!(unsupported(lsdyna::write(&m).map(|w| w.text)).contains("ELFORM 13) is written fully integrated only"));
+    let hybrid = Formulation { hybrid: true, ..Formulation::default() };
+    let incompatible = Formulation { incompatible_modes: true, ..Formulation::default() };
+    for (kind, element, f) in [
+        (SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, hybrid),
+        (SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, incompatible),
+        (SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Tri3, hybrid),
+        (SectionKind::PlaneStress { thickness: 1.0 }, ElementKind::Quad4, incompatible),
+    ] {
+        let mut m = plate(kind, element, f);
+        restep(&mut m, &["press"]);
+        let why = unsupported(lsdyna::write(&m).map(|w| w.text));
+        assert!(why.contains("no incompatible-mode or hybrid variant"), "{kind:?} {element:?}: {why}");
+    }
+}
+
+/// The fields of a deck line, 20 columns each, trimmed (as the LS-DYNA reader in tests/lsdyna.rs splits them).
+fn fields(line: &str) -> Vec<&str> {
+    (0..line.len()).step_by(20).map(|i| line[i..(i + 20).min(line.len())].trim()).collect()
+}
+
+/// The fields of each card under `keyword`: the lines after it, up to the next `*` line, without `$` comments.
+fn cards<'a>(deck: &'a str, keyword: &str) -> Vec<Vec<&'a str>> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in deck.lines() {
+        if line == keyword {
+            inside = true;
+        } else if line.starts_with('*') {
+            inside = false;
+        } else if inside && !line.starts_with('$') {
+            out.push(fields(line));
+        }
+    }
+    out
+}
+
+/// Replaces the plate's step with one that holds `hold` and carries the given loads.
+fn restep(m: &mut Model, loads: &[&str]) {
+    m.remove_step("Load").unwrap();
+    let mut s = Step::new("Load", Procedure::Static {});
+    s.boundary_conditions.insert("hold".into());
+    s.loads.extend(loads.iter().map(|l| l.to_string()));
+    m.add_step(s, None).unwrap();
+}
+
+/// Axisymmetric tri3 and quad4 are ELFORM 15 parts whose nodal loads are the model's ring totals over 2π (a bore pressure p on radius a and height h sums to p a h per radian).
+#[test]
+fn lsdyna_writes_axisymmetric_solids_as_form_15_with_loads_per_radian() {
+    let ring = SectionKind::Axisymmetric { twist: false };
+    let full = Formulation::default();
+    let red = Formulation { integration: Integration::Reduced, ..Formulation::default() };
+    // A ring force 12 along Y on node 3 (r = 3) and the pressure 5 on the right edge (r = 3, height 1).
+    let mut m = plate(ring, ElementKind::Quad4, full);
+    m.add_set("rim", Set { nodes: vec![3], ..Set::default() }).unwrap();
+    m.add_load("ring", Load::Force { target: Target::Set("rim".into()), vector: [0.0, 12.0, 0.0], distribution: Distribution::Total }).unwrap();
+    restep(&mut m, &["press", "ring"]);
+    let deck = lsdyna::write(&m).unwrap().text;
+    let sections = cards(&deck, "*SECTION_SHELL");
+    assert_eq!(sections.len(), 2, "{deck}");
+    assert_eq!(sections[0].len(), 4, "{deck}");
+    assert_eq!(sections[0][1..], ["15", "", "4"], "{deck}");
+    assert_eq!(sections[1], ["0.0"], "{deck}");
+    assert!(!deck.contains("*HOURGLASS") && !deck.contains("*LOAD_SEGMENT"), "{deck}");
+    assert!(deck.contains("*BOUNDARY_SPC_SET_ID"), "{deck}");
+    let elements = cards(&deck, "*ELEMENT_SHELL");
+    assert_eq!(elements.len(), 2, "{deck}");
+    assert_eq!(elements[0][2..], ["1", "2", "5", "4"], "{deck}");
+    assert_eq!(elements[1][2..], ["2", "3", "6", "5"], "{deck}");
+    let sets = cards(&deck, "*LOAD_NODE_SET");
+    assert_eq!(sets.len(), 1, "{deck}");
+    assert_eq!(sets[0][1], "2", "{deck}");
+    let v: f64 = sets[0][3].parse().unwrap();
+    assert!((v * std::f64::consts::TAU - 12.0).abs() < 1e-12, "{v}");
+    let points = cards(&deck, "*LOAD_NODE_POINT");
+    assert_eq!(points.len(), 2, "{deck}");
+    let mut total = 0.0;
+    for p in &points {
+        assert_eq!(p[1], "1", "{deck}");
+        let f: f64 = p[3].parse().unwrap();
+        assert!((f + 7.5).abs() < 1e-12, "{f}");
+        total += f;
+    }
+    assert_eq!(points.iter().map(|p| p[0]).collect::<Vec<_>>(), ["3", "6"], "{deck}");
+    assert!((total + 5.0 * 3.0 * 1.0).abs() < 1e-12, "{total}");
+
+    // The bore: pressure 5 on the edge at r = 1 (nodes 4 and 1, height 1) pushes +X, a total of 5 per radian.
+    let mut m = plate(ring, ElementKind::Quad4, full);
+    m.add_set("bore", Set { edges: vec![ElementEdge { element: 1, edge: 4 }], ..Set::default() }).unwrap();
+    m.add_load("inner", Load::Pressure { set: "bore".into(), magnitude: 5.0 }).unwrap();
+    m.add_boundary_condition(
+        "floor",
+        BoundaryCondition::Displacement { target: Target::Set("left".into()), values: [None, Some(0.0), None, None, None, None] },
+    )
+    .unwrap();
+    m.remove_step("Load").unwrap();
+    let mut s = Step::new("Load", Procedure::Static {});
+    s.boundary_conditions.insert("floor".into());
+    s.loads.insert("inner".into());
+    m.add_step(s, None).unwrap();
+    let deck = lsdyna::write(&m).unwrap().text;
+    let points = cards(&deck, "*LOAD_NODE_POINT");
+    assert_eq!(points.iter().map(|p| p[0]).collect::<Vec<_>>(), ["1", "4"], "{deck}");
+    assert!(points.iter().all(|p| p[1] == "1"), "{deck}");
+    let total: f64 = points.iter().map(|p| p[3].parse::<f64>().unwrap()).sum();
+    assert!((total - 5.0).abs() < 1e-12, "{total}");
+    assert!(!cards(&deck, "*LOAD_NODE_SET").iter().any(|c| c[1] == "2"), "{deck}");
+
+    // Reduced quad4 is refused: no public text names the hourglass control of a 2D solid form in an implicit step.
+    let mut m = plate(ring, ElementKind::Quad4, red);
+    restep(&mut m, &["press"]);
+    assert!(unsupported(lsdyna::write(&m).map(|w| w.text)).contains("which hourglass control acts"));
+
+    // Tri3: form 15 at one point, no hourglass, and each element ends n1 n2 n3 n3.
+    let mut m = plate(ring, ElementKind::Tri3, full);
+    restep(&mut m, &["press"]);
+    let deck = lsdyna::write(&m).unwrap().text;
+    assert_eq!(cards(&deck, "*SECTION_SHELL")[0][1..], ["15"], "{deck}");
+    assert!(!deck.contains("*HOURGLASS"), "{deck}");
+    for e in cards(&deck, "*ELEMENT_SHELL") {
+        assert_eq!(e[4], e[5], "{deck}");
+    }
+
+    let why = |m: &Model| unsupported(lsdyna::write(m).map(|w| w.text));
+    let mut m = plate(SectionKind::Axisymmetric { twist: true }, ElementKind::Tri3, full);
+    restep(&mut m, &["press"]);
+    assert!(why(&m).contains("has no hoop displacement"));
+    let mut m = plate(ring, ElementKind::Quad4, Formulation { incompatible_modes: true, ..full });
+    restep(&mut m, &["press"]);
+    assert!(why(&m).contains("has no incompatible-mode or hybrid variant"));
+    let mut m = plate(ring, ElementKind::Quad4, full);
+    restep(&mut m, &["press"]);
+    let mass = fieldcraft_model::PointMass { target: Target::Set("left".into()), mass: Some(fieldcraft_model::Mass::Isotropic(1.0)), inertia: None };
+    m.add_mass("ballast", mass).unwrap();
+    assert!(why(&m).contains("point masses, springs and dashpots in an axisymmetric model"));
+    for (name, spring) in [
+        (
+            "mount",
+            fieldcraft_model::Spring::Spring {
+                first: Target::Set("left".into()),
+                second: None,
+                direction: fieldcraft_model::Direction::Dof(2),
+                stiffness: 50.0,
+            },
+        ),
+        (
+            "damper",
+            fieldcraft_model::Spring::Dashpot {
+                first: Target::Set("left".into()),
+                second: None,
+                direction: fieldcraft_model::Direction::Dof(2),
+                coefficient: 5.0,
+            },
+        ),
+    ] {
+        let mut m = plate(ring, ElementKind::Quad4, full);
+        restep(&mut m, &["press"]);
+        m.add_spring(name, spring).unwrap();
+        assert!(why(&m).contains("point masses, springs and dashpots in an axisymmetric model"), "{name}");
+    }
+    // A quadratic quad on [1, 3] × [0, 1] with its mid-side nodes 7 (3, 0.5) and 8 (1, 0.5) and the midside nodes 2 and 5.
+    let mut m = plate(ring, ElementKind::Quad4, full);
+    m.set_node(7, [3.0, 0.5, 0.0]).unwrap();
+    m.set_node(8, [1.0, 0.5, 0.0]).unwrap();
+    m.set_element(9, ElementKind::Quad8, vec![1, 3, 6, 4, 2, 7, 5, 8]).unwrap();
+    m.add_set("q8", Set { elements: vec![9], ..Set::default() }).unwrap();
+    m.add_section("q8", Section { set: "q8".into(), material: "Steel".into(), kind: ring, formulation: full, reference_point: None }).unwrap();
+    restep(&mut m, &["press"]);
+    assert!(why(&m).contains("LS-DYNA's 2D forms are linear"));
+    // With the centrifugal load still in the step, the model is refused for it.
+    assert!(why(&plate(ring, ElementKind::Quad4, full)).contains("centrifugal"));
 }
 
 /// The plane stress plate with a beam along its bottom edge (nodes 1, 2, 3), the left edge held
@@ -170,13 +356,28 @@ fn stiffened(formulation: Formulation) -> Model {
     m.set_element(11, ElementKind::Beam2, vec![2, 3]).unwrap();
     m.add_set("rib", Set { elements: vec![10, 11], ..Set::default() }).unwrap();
     let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 2.0, height: 4.0 }, orientation: [0.0, 0.0, 1.0] };
-    m.add_section("rib", Section { set: "rib".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_section("rib", Section { set: "rib".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+        .unwrap();
     m.remove_step("Load").unwrap();
     let mut s = Step::new("Load", Procedure::Static {});
     s.boundary_conditions.insert("hold".into());
     s.loads.insert("press".into());
     m.add_step(s, None).unwrap();
     m
+}
+
+/// A three-node beam along the plate's bottom edge is the planar B22, and reads back as beam3.
+#[test]
+fn three_node_beams_of_a_2d_model_are_b22() {
+    use fieldcraft_model::units::Preset;
+    let mut m = stiffened(Formulation::default());
+    m.replace_set("rib", Set { elements: vec![10], ..Set::default() }).unwrap();
+    m.remove_element(11).unwrap();
+    m.set_element(10, ElementKind::Beam3, vec![1, 3, 2]).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("*ELEMENT, TYPE=B22\n10, 1, 2, 3\n"), "{deck}");
+    let read = fieldcraft_decks::abaqus::read_in(&deck, Preset::MmTonneS).unwrap();
+    assert_eq!(read.model.element(10).map(|e| (e.kind, e.nodes.clone())), Some((ElementKind::Beam3, vec![1, 3, 2])));
 }
 
 #[test]
@@ -425,10 +626,144 @@ fn axisymmetric_elements_with_twist_in_every_format() {
     m.set_boundary_condition_active("Load", "turn", true).unwrap();
     assert!(unsupported(abaqus::write(&m)).contains("hoop displacement"));
 
-    // Nastran and LS-DYNA write no axisymmetric elements, with twist or without.
+    // Nastran writes no axisymmetric elements; LS-DYNA none with twist.
     assert!(unsupported(nastran::write(&plate(twist, ElementKind::Quad4, full))).contains("differ between dialects"));
     match lsdyna::write(&plate(twist, ElementKind::Tri3, red)) {
-        Err(Error::Unsupported { what, .. }) => assert!(what.contains("axisymmetric"), "{what}"),
+        Err(Error::Unsupported { what, .. }) => assert!(what.contains("has no hoop displacement"), "{what}"),
         other => panic!("{other:?}"),
     }
+}
+
+/// Abaqus writes an axisymmetric shell as SAX1 with element pressures; Nastran and LS-DYNA refuse it, each naming why.
+#[test]
+fn axisymmetric_shells_are_sax1_with_element_pressures() {
+    let mut m = Model::default();
+    for (l, xyz) in [(1, [2.0, 0.0, 0.0]), (2, [2.0, 0.5, 0.0]), (3, [2.0, 1.0, 0.0])] {
+        m.set_node(l, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+    m.set_element(2, ElementKind::Beam2, vec![2, 3]).unwrap();
+    m.add_set("shell", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+    m.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    m.add_set("press", Set { edges: vec![ElementEdge { element: 1, edge: 1 }, ElementEdge { element: 2, edge: 1 }], ..Set::default() }).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    m.add_section(
+        "shell",
+        Section {
+            set: "shell".into(),
+            material: "Steel".into(),
+            kind: SectionKind::AxisymmetricShell { thickness: 0.01 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    m.add_load("press", Load::Pressure { set: "press".into(), magnitude: 5.0 }).unwrap();
+    let mut s = Step::new("Load", Procedure::Static {});
+    s.boundary_conditions.insert("hold".into());
+    s.loads.insert("press".into());
+    m.add_step(s, None).unwrap();
+
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("*ELEMENT, TYPE=SAX1\n"), "{deck}");
+    assert!(deck.contains("*SHELL SECTION, ELSET=shell, MATERIAL=Steel\n0.01\n"), "{deck}");
+    assert!(deck.contains("*DLOAD, OP=NEW\n1, P, 5.0\n2, P, 5.0\n"), "{deck}");
+    assert!(!deck.contains("NAME=press"), "{deck}");
+    assert!(!deck.contains("*DSLOAD"), "{deck}");
+    let why = unsupported(nastran::write(&m));
+    assert!(
+        why.contains(
+            "section `shell`: axisymmetric shell beam2 elements (Nastran's conical shell CCONEAX belongs to its AXIC model of rings and harmonics, which takes no GRID and no other element; not written)"
+        ),
+        "{why}"
+    );
+    let why = unsupported(lsdyna::write(&m).map(|d| d.text));
+    assert!(
+        why.contains(
+            "section `shell`: LS-DYNA's public manuals give the cards of its 2D axisymmetric shell (*SECTION_BEAM ELFORM 8) and not its formulation, so a deck cannot be shown to match this element; not written for beam2"
+        ),
+        "{why}"
+    );
+}
+
+/// The plate in generalized plane strain about reference point `RP` (node 900), pulled along Z
+/// on it.
+fn generalized(f: Formulation) -> Model {
+    let mut m = plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, f);
+    m.add_reference_point("RP", fieldcraft_model::ReferencePoint { xyz: [2.0, 0.5, 0.0], label: 900 }).unwrap();
+    let section = Section {
+        set: "all".into(),
+        material: "Steel".into(),
+        kind: SectionKind::GeneralizedPlaneStrain { thickness: 1.0 },
+        formulation: f,
+        reference_point: Some("RP".into()),
+    };
+    m.replace_section("plate", section).unwrap();
+    m.add_load("pull", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, 0.0, 7.0], distribution: Distribution::Total })
+        .unwrap();
+    m.set_load_active("Load", "pull", true).unwrap();
+    m
+}
+
+/// Abaqus writes generalized plane strain as CPEG elements whose section names the reference
+/// node (REF NODE) and gives the initial length between the bounding planes; the reference
+/// node's degree of freedom 3 takes the axial force. Nastran and LS-DYNA name what they cannot
+/// write.
+#[test]
+fn generalized_plane_strain_in_every_deck() {
+    let im = Formulation { incompatible_modes: true, ..Formulation::default() };
+    let red = Formulation { integration: Integration::Reduced, ..Formulation::default() };
+    for (f, want) in [(Formulation::default(), "CPEG4"), (im, "CPEG4I"), (red, "CPEG4R")] {
+        let deck = abaqus::write(&generalized(f)).unwrap();
+        assert!(deck.contains(&format!("*ELEMENT, TYPE={want}\n")), "{want}\n{deck}");
+        assert!(deck.contains("*SOLID SECTION, ELSET=all, MATERIAL=Steel, REF NODE=900\n1.0\n"), "{deck}");
+        assert!(deck.contains("\n900, "), "the reference node is written: {deck}");
+        assert!(deck.contains("900, 3, 7.0"), "{deck}");
+    }
+    // Abaqus's fibre length t₀ + Δu_z + Δφ_x (y − Y₀) − Δφ_y (x − X₀) (Theory Guide 2016,
+    // §3.2.7) has FieldCraft's signs, so a moment on the point is CLOAD on 4 and 5 as it is.
+    let mut m = generalized(Formulation::default());
+    m.add_load("bend", Load::Moment { target: Target::ReferencePoint("RP".into()), vector: [3.0, -2.0, 0.0], distribution: Distribution::Total })
+        .unwrap();
+    m.set_load_active("Load", "bend", true).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("900, 4, 3.0") && deck.contains("900, 5, -2.0"), "{deck}");
+    let why = unsupported(nastran::write(&generalized(Formulation::default())));
+    assert!(
+        why.contains(
+            "section `plate`: generalized plane strain quad4 elements (MSC Nastran has no 2D solid with a reference grid; Simcenter Nastran's PGPLSN is read only by its SOL 401, which is not written; not written)"
+        ),
+        "{why}"
+    );
+    let why = unsupported(lsdyna::write(&generalized(red)).map(|d| d.text));
+    assert!(
+        why.contains(
+            "section `plate`: LS-DYNA's 2D element forms are plane stress, plane strain and axisymmetric (ELFORM 12 to 15), none with a reference node for the out-of-plane stretch and rotations of generalized plane strain; there is no form for quad4"
+        ),
+        "{why}"
+    );
+}
+
+/// A nonlinear static step on a generalized plane strain model: Abaqus takes CPEG elements under NLGEOM (its fibre
+/// length is measured at the current position, as the model's), Nastran and LS-DYNA still refuse the section.
+#[test]
+fn generalized_plane_strain_in_a_nonlinear_step() {
+    for nonlinear_geometry in [true, false] {
+        let mut m = generalized(Formulation::default());
+        let mut step = m.step("Load").unwrap().clone();
+        step.procedure = fieldcraft_model::Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic { nonlinear_geometry, ..Default::default() });
+        m.replace_step(step).unwrap();
+        let deck = abaqus::write(&m).unwrap();
+        let nlgeom = if nonlinear_geometry { "YES" } else { "NO" };
+        assert!(deck.contains(&format!("*STEP, NAME=Load, NLGEOM={nlgeom}, INC=")), "{nlgeom}");
+        assert!(deck.contains("*ELEMENT, TYPE=CPEG4\n"));
+        assert!(deck.contains("*SOLID SECTION, ELSET=all, MATERIAL=Steel, REF NODE=900\n1.0\n"));
+        assert!(deck.contains("900, 3, 7.0"));
+    }
+    let m = generalized(Formulation::default());
+    let why = unsupported(nastran::write(&m));
+    assert!(why.contains("generalized plane strain"), "{why}");
+    let why = unsupported(lsdyna::write(&m).map(|d| d.text));
+    assert!(why.contains("generalized plane strain"), "{why}");
 }

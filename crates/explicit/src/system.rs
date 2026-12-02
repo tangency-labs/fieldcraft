@@ -172,8 +172,19 @@ pub struct System {
     pub contacts: Vec<Interface>,
     /// Velocity per degree of freedom at the start (prescribed velocities included).
     pub initial_velocity: Vec<f64>,
-    /// Constant external force per degree of freedom.
+    /// Constant external force per degree of freedom (of the loads that follow no amplitude).
     pub external: Vec<f64>,
+    /// The amplitudes the step's loads and prescribed displacements follow, by name (in the
+    /// order first met).
+    pub amplitudes: Vec<(String, fieldcraft_model::Amplitude)>,
+    /// The external force per degree of freedom of the loads following each amplitude (an index
+    /// into `amplitudes`): it acts times a(t) ([`System::applied_force`]).
+    pub scaled_external: Vec<(usize, Vec<f64>)>,
+    /// Prescribed displacements that follow an amplitude: (degree of freedom, amplitude index,
+    /// value U). The displacement is U (a(t) − a(0)) from the undeformed start, so the velocity
+    /// over an increment [t, t + Δt] is U (a(t + Δt) − a(t)) / Δt ([`System::amplitude_rates`]);
+    /// the node starts at rest.
+    pub scaled_prescribed: Vec<(usize, usize, f64)>,
     /// Nodes whose histories are recorded.
     pub history_nodes: Vec<usize>,
     pub hourglass: HourglassKind,
@@ -335,6 +346,9 @@ impl System {
             contacts: Vec::new(),
             initial_velocity: vec![0.0; dofs],
             external: vec![0.0; dofs],
+            amplitudes: Vec::new(),
+            scaled_external: Vec::new(),
+            scaled_prescribed: Vec::new(),
             history_nodes: Vec::new(),
             hourglass: settings.hourglass.kind,
             hourglass_coefficient: settings.hourglass.coefficient,
@@ -578,11 +592,16 @@ impl System {
     }
 
     /// Prescribed velocities from the step's boundary conditions: zero for held degrees of
-    /// freedom, value / end time for a displacement reached over the step.
+    /// freedom, value / end time for a displacement reached over the step; a displacement that
+    /// follows an amplitude is listed in `scaled_prescribed` instead (its slot stays `None`: the
+    /// velocity is not a constant, and the symmetry planes below read it as prescribed all the
+    /// same).
     fn prescribe(&mut self, model: &Model, resolved: &Resolved, step: &Step, end_time: f64) -> Result<()> {
         let mut normals: std::collections::BTreeMap<usize, Vec<[f64; 3]>> = std::collections::BTreeMap::new();
+        let mut scaled_dofs = std::collections::BTreeSet::new();
         for name in &step.boundary_conditions {
             let bc = model.boundary_condition(name).ok_or_else(|| invalid(format!("boundary condition `{name}` is missing")))?;
+            let amplitude = self.amplitude_slot(model, model.boundary_condition_amplitude(name));
             if let Target::ReferencePoint(rp) = bc.target() {
                 return Err(Error::NotSupported(format!("boundary conditions on reference points (`{name}` on `{rp}`)")));
             }
@@ -623,12 +642,23 @@ impl System {
                 let Some(node) = self.node(label) else { continue };
                 for kind in self.layout.kinds(node).iter() {
                     let Some((dof, value)) = kind.number().and_then(|dof| Some((dof, bc.value(dof)?))) else { continue };
+                    let index = self.layout.dof(node, kind).ok_or_else(|| Error::Internal("dof index".into()))?;
+                    let slot = self.prescribed.get_mut(index).ok_or_else(|| Error::Internal("dof index".into()))?;
+                    // A degree of freedom following an amplitude is prescribed by that condition alone.
+                    if scaled_dofs.contains(&index) || (amplitude.is_some() && slot.is_some()) {
+                        return Err(invalid(format!(
+                            "node {label} direction {dof} is prescribed by boundary condition `{name}` and another, one of them following an amplitude"
+                        )));
+                    }
+                    if let Some(k) = amplitude {
+                        scaled_dofs.insert(index);
+                        self.scaled_prescribed.push((index, k, value));
+                        continue;
+                    }
                     let velocity = value / end_time;
                     if !velocity.is_finite() {
                         return Err(invalid(format!("boundary condition `{name}`: the velocity {value} / {end_time} is not finite")));
                     }
-                    let index = self.layout.dof(node, kind).ok_or_else(|| Error::Internal("dof index".into()))?;
-                    let slot = self.prescribed.get_mut(index).ok_or_else(|| Error::Internal("dof index".into()))?;
                     match *slot {
                         Some(old) if old != velocity => {
                             return Err(invalid(format!(
@@ -640,19 +670,32 @@ impl System {
                 }
             }
         }
+        for (k, (name, a)) in self.amplitudes.iter().enumerate() {
+            let start = a.value(0.0);
+            if start != 0.0 && self.scaled_prescribed.iter().any(|p| p.1 == k) {
+                self.warnings.push(format!(
+                    "amplitude `{name}` is {start} at the start of the step, which starts undeformed: the displacements that follow it move by their value times a(t) − a(0)"
+                ));
+            }
+        }
         // Each node's planes: orthonormal free parts, or rows the prescribed velocities satisfy.
+        // A degree of freedom that follows an amplitude is held like a prescribed one, but its
+        // velocity is U times that amplitude's rate: a row it fills must be satisfied by each
+        // amplitude's share alone (and by the constant velocities), for the rates are free to differ.
         for (node, rows) in normals {
             let p = [0, 1, 2].map(|k| self.prescribed.get(NODE_DOFS * node + k).copied().flatten());
+            let scaled = [0, 1, 2].map(|k| self.scaled_prescribed.iter().find(|s| s.0 == NODE_DOFS * node + k).map(|s| (s.1, s.2)));
+            let held = [0, 1, 2].map(|k| p[k].is_some() || scaled[k].is_some());
             let mut done: Vec<SymmetryRow> = Vec::new();
             for n in rows {
                 let mut c = n;
                 for r in &done {
-                    let f: f64 = (0..3).map(|k| r.q[k] * if p[k].is_none() { c[k] } else { 0.0 }).sum();
+                    let f: f64 = (0..3).map(|k| r.q[k] * if held[k] { 0.0 } else { c[k] }).sum();
                     for k in 0..3 {
                         c[k] -= f * r.c[k];
                     }
                 }
-                let q = [0, 1, 2].map(|k| if p[k].is_none() { c[k] } else { 0.0 });
+                let q = [0, 1, 2].map(|k| if held[k] { 0.0 } else { c[k] });
                 let length = q.iter().map(|x| x * x).sum::<f64>().sqrt();
                 if length > REPEATED {
                     done.push(SymmetryRow { node, q: q.map(|x| x / length), c: c.map(|x| x / length) });
@@ -661,9 +704,20 @@ impl System {
                 // Nothing free is left: the prescribed velocities must satisfy the row.
                 let along: f64 = (0..3).map(|k| c[k] * p[k].unwrap_or(0.0)).sum();
                 let size: f64 = (0..3).map(|k| (n[k] * p[k].unwrap_or(0.0)).abs()).sum();
+                let label = self.labels.get(node).copied().unwrap_or_default();
                 if along.abs() > ROUND_OFF * size {
-                    let label = self.labels.get(node).copied().unwrap_or_default();
                     return Err(invalid(format!("node {label} moves off a symmetry plane (normal {n:?}) by its prescribed velocities")));
+                }
+                // The same for the displacements that follow each amplitude, one amplitude at a time.
+                for (a, (name, _)) in self.amplitudes.iter().enumerate() {
+                    let share = |k: usize| scaled[k].filter(|s| s.0 == a).map_or(0.0, |s| s.1);
+                    let along: f64 = (0..3).map(|k| c[k] * share(k)).sum();
+                    let size: f64 = (0..3).map(|k| (n[k] * share(k)).abs()).sum();
+                    if along.abs() > ROUND_OFF * size {
+                        return Err(invalid(format!(
+                            "node {label} moves off a symmetry plane (normal {n:?}) by its displacements that follow amplitude `{name}`"
+                        )));
+                    }
                 }
             }
             self.planes.extend(done);
@@ -716,12 +770,18 @@ impl System {
         Ok(())
     }
 
-    /// The constant load vector: forces and tractions as the model distributes them, consistent
-    /// pressure loads, gravity and body forces with the lumped (row-sum) weights.
+    /// The load vectors: forces and tractions as the model distributes them, consistent
+    /// pressure loads, gravity and body forces with the lumped (row-sum) weights; constant, or
+    /// one per amplitude for the loads that follow one.
     fn load(&mut self, model: &Model, resolved: &Resolved, step: &Step) -> Result<()> {
-        let mut f = std::mem::take(&mut self.external);
+        let mut constant = std::mem::take(&mut self.external);
         for name in &step.loads {
             let load = model.load(name).ok_or_else(|| invalid(format!("load `{name}` is missing")))?;
+            let amplitude = self.amplitude_slot(model, model.load_amplitude(name));
+            let mut f = match amplitude {
+                Some(_) => vec![0.0; constant.len()],
+                None => std::mem::take(&mut constant),
+            };
             let off_mesh = |l: u32| invalid(format!("load `{name}`: node {l} belongs to no element"));
             match load {
                 Load::Force { target: Target::ReferencePoint(rp), .. } => {
@@ -791,9 +851,53 @@ impl System {
                     });
                 }
             }
+            match amplitude {
+                Some(k) => match self.scaled_external.iter_mut().find(|(i, _)| *i == k) {
+                    Some((_, g)) => g.iter_mut().zip(&f).for_each(|(g, x)| *g += x),
+                    None => self.scaled_external.push((k, f)),
+                },
+                None => constant = f,
+            }
         }
-        self.external = f;
+        self.external = constant;
         Ok(())
+    }
+
+    /// The index in `amplitudes` of amplitude `name`, added when first met; `None` for no name
+    /// (or one the model lacks, which the model check refuses).
+    fn amplitude_slot(&mut self, model: &Model, name: Option<&str>) -> Option<usize> {
+        let name = name?;
+        if let Some(i) = self.amplitudes.iter().position(|(n, _)| n == name) {
+            return Some(i);
+        }
+        let a = model.amplitude(name)?.clone();
+        self.amplitudes.push((name.to_string(), a));
+        Some(self.amplitudes.len() - 1)
+    }
+
+    /// The external force at time `t` into `out` (as long as the degrees of freedom): the
+    /// constant loads plus a(t) times the loads following each amplitude, one pass per amplitude.
+    pub fn applied_force(&self, t: f64, out: &mut [f64]) {
+        for (o, e) in out.iter_mut().zip(&self.external) {
+            *o = *e;
+        }
+        for (k, g) in &self.scaled_external {
+            let a = self.amplitudes.get(*k).map_or(0.0, |(_, a)| a.value(t));
+            for (o, x) in out.iter_mut().zip(g) {
+                *o += a * x;
+            }
+        }
+    }
+
+    /// Each amplitude's mean rate over [t, t + dt], (a(t + dt) − a(t)) / dt, into `rates`; at the
+    /// end of the step (dt = 0) over the increment before it, [t − before, t].
+    pub fn amplitude_rates(&self, t: f64, dt: f64, before: f64, rates: &mut Vec<f64>) {
+        rates.clear();
+        // The increment's own length, which the displacement update multiplies back.
+        let (t0, t1, length) = if dt > 0.0 { (t, t + dt, dt) } else { (t - before, t, before) };
+        for (_, a) in &self.amplitudes {
+            rates.push(if length > 0.0 { (a.value(t1) - a.value(t0)) / length } else { 0.0 });
+        }
     }
 
     /// Visit the elements (all, or those listed): their nodes, nodal volumes and density.
@@ -833,6 +937,12 @@ impl System {
         for (v, p) in self.initial_velocity.iter_mut().zip(&self.prescribed) {
             if let Some(p) = p {
                 *v = *p;
+            }
+        }
+        // A displacement that follows an amplitude starts at rest.
+        for &(dof, _, _) in &self.scaled_prescribed {
+            if let Some(v) = self.initial_velocity.get_mut(dof) {
+                *v = 0.0;
             }
         }
         for row in &self.planes {

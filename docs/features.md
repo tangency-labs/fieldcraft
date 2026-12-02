@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-105 ready, 26 coming soon.
+107 ready, 25 coming soon.
 
 ## Geometry
 
@@ -14,6 +14,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 |---|---|---|---|
 | Import | Open Design — Open a SolidCraft design or CAD file (STEP, IGES, FreeCAD, Rhino) with named faces and placed bodies | ready | `geometry.open` |
 | Import | Triangle Mesh — Read a triangle surface (3MF, STL, OBJ, PLY, glTF) | ready | `geometry.import.mesh` |
+| Export | Export Named STEP — Write placed CAD bodies and named geometry sets to a flat STEP file | ready | `geometry.export.step` |
 | Inspect | Bodies — List the open design's bodies, volumes and named faces, edges and vertices | ready | `geometry.bodies`, `geometry.centre`, `geometry.features` |
 | Inspect | Tessellate — Tessellate a body into a face-tagged boundary surface | ready | `geometry.tessellate` |
 | Inspect | Check Geometry — Short edges, small and sliver faces and near faces against the element size, located | ready | `geometry.check` |
@@ -80,7 +81,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Materials | Thermal — A material with conductivity, specific heat and expansion, for heat transfer and thermal stress | ready | `model.material.create {"thermal":{}}` |
 | Materials | Electromagnetic — A material's relative permittivity and permeability, for cavity steps | ready | `model.material.create {"elastic":null,"electromagnetic":{}}` |
 | Materials | Equation of State — Polynomial, ideal gas, Mie–Grüneisen, JWL and tabulated equations of state | coming soon (M11) |  |
-| Sections | Section — Solid, shell, beam, rod or 2D (plane stress, plane strain, axisymmetric) section assigned to a set, with its element formulation | ready | `model.section.create`, `model.section.edit`, `model.section.delete` |
+| Sections | Section — Solid, shell, beam, rod, 2D (plane stress, plane strain, axisymmetric) or axisymmetric shell section assigned to a set, with its element formulation | ready | `model.section.create`, `model.section.edit`, `model.section.delete` |
 | Sections | Composite — Composite layups and continuum shells | coming soon (M8) |  |
 | Sections | Orientation — Material orientations | coming soon (M8) |  |
 | Sets | Set — A set of nodes, elements and faces, or of named geometry that survives remeshing | ready | `model.set.create`, `model.set.edit`, `model.set.delete`, `model.set.resolve` |
@@ -99,7 +100,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Steps | Step — A linear or nonlinear static, frequency, heat or explicit step with its output | ready | `model.step.create`, `model.step.edit`, `model.step.delete` |
 | Steps | Activate — Choose which loads and boundary conditions act in a step | ready | `model.step.activate` |
 | Steps | Step Table — The step by load and boundary condition table | ready | `model.activity` |
-| Procedures | Amplitude — Time and frequency amplitudes | coming soon (M7) |  |
+| Procedures | Amplitude — A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps | ready | `model.amplitude.create {"type":"tabular"}`, `model.amplitude.edit`, `model.amplitude.delete` |
 | Procedures | Nonlinear — A nonlinear static step: large deformation, increments and load paths | ready | `model.step.create {"procedure":{"type":"nonlinear_static"}}` |
 | Procedures | Explicit — An explicit dynamic step: impact and fast transients by central differences | ready | `model.step.create {"procedure":{"type":"explicit_dynamic"}}` |
 | Procedures | Cavity — The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity | ready | `model.step.create {"procedure":{"type":"cavity"}}` |

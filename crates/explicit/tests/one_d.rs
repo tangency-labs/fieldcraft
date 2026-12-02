@@ -217,7 +217,13 @@ fn velocity_wave_in_a_truss_bar() {
             .unwrap();
         m.add_section(
             "bar",
-            Section { set: "bar".into(), material: "Mat".into(), kind: SectionKind::Rod { area }, formulation: Formulation::default() },
+            Section {
+                set: "bar".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Rod { area },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
         )
         .unwrap();
         let all: Vec<u32> = m.nodes().keys().copied().collect();
@@ -283,7 +289,13 @@ fn whirling_mass_on_a_corotational_rod() {
         .unwrap();
     m.add_section(
         "rod",
-        Section { set: "rod".into(), material: "Mat".into(), kind: SectionKind::Rod { area: 1.0 }, formulation: Formulation::default() },
+        Section {
+            set: "rod".into(),
+            material: "Mat".into(),
+            kind: SectionKind::Rod { area: 1.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
     )
     .unwrap();
     let pivot = set(&mut m, "pivot", &[1]);
@@ -330,7 +342,8 @@ fn mass_scaling_slows_the_waves_as_the_added_density_says() {
         m.add_material("Mat", Material { elastic: Some(Elastic::Isotropic { young: 1.0, poisson: 0.0 }), density: Some(1.0), ..Material::default() })
             .unwrap();
         let formulation = Formulation { integration: Integration::Reduced, ..Formulation::default() };
-        m.add_section("bar", Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation }).unwrap();
+        m.add_section("bar", Section { set: "all".into(), material: "Mat".into(), kind: SectionKind::Solid {}, formulation, reference_point: None })
+            .unwrap();
         let mut step = ExplicitDynamic::new(10.0);
         step.initial_velocities = vec![InitialVelocity { set: "all".into(), velocity: [0.01, 0.0, 0.0] }];
         step.mass_scaling = scaled.map(|t| MassScaling { target_increment: t, set: None });
@@ -356,4 +369,183 @@ fn mass_scaling_slows_the_waves_as_the_added_density_says() {
         "{:?}",
         scaled.controlling
     );
+}
+
+/// A mass on a spring to the ground pulled by a force that follows the ramp a(t) = t / T, from
+/// rest: m ẍ + k x = F t / T gives x = (F/k)(t/T − sin ωt / (ωT)). With k = 200, m = 0.5
+/// (ω = 20), F = 10 and T three periods (≈ 0.942), the quasi-static part reaches F/k = 0.05 and
+/// the oscillation's amplitude is F/(kωT) ≈ 2.65e-3; central differences at 2 % of the stable
+/// increment follow it to a phase error of about (ωΔt)²/24 per radian.
+#[test]
+fn spring_mass_under_a_ramp_amplitude() {
+    let (k, m, f) = (200.0f64, 0.5, 10.0);
+    let omega = (k / m).sqrt();
+    let end = 3.0 * 2.0 * PI / omega;
+    let mut model = model(step(end, 0.02, "n", [0.0; 3]));
+    model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    let n = set(&mut model, "n", &[1]);
+    model.add_spring("k", Spring::Spring { first: n.clone(), second: None, direction: Direction::Dof(1), stiffness: k }).unwrap();
+    model.add_mass("m", PointMass { target: n.clone(), mass: Some(Mass::Isotropic(m)), inertia: None }).unwrap();
+    hold(&mut model, "yz", n.clone(), [None, Some(0.0), Some(0.0), None, None, None]);
+    let ramp = Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }] };
+    model.add_amplitude("ramp", ramp).unwrap();
+    model.add_load("pull", Load::Force { target: n, vector: [f, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    model.set_load_amplitude("pull", Some("ramp")).unwrap();
+    model.set_load_active("Dynamic", "pull", true).unwrap();
+    let r = solve(&mut model);
+    let exact = |t: f64| f / k * (t / end - (omega * t).sin() / (omega * end));
+    let samples = trace(&r, 0);
+    let worst = samples.iter().map(|(t, x)| (x - exact(*t)).abs()).fold(0.0, f64::max);
+    eprintln!("ramp amplitude: worst error {:.2e} of F/k over {} samples", worst / (f / k), samples.len());
+    assert!(samples.len() > 100);
+    assert!(worst < 1e-3 * f / k, "worst {worst:e}");
+    // The force did the work of the spring's energy plus the kinetic energy at the end.
+    assert!(r.energy.external > 0.0, "{:?}", r.energy);
+}
+
+/// The applied force at any time is a(t) F exactly, and only on the loaded direction.
+#[test]
+fn applied_force_is_the_amplitude_times_the_load() {
+    let f = 7.0;
+    let mut model = Model::default();
+    let settings = ExplicitDynamic::new(1.0);
+    model.add_step(Step::new("Dynamic", Procedure::ExplicitDynamic(settings.clone())), None).unwrap();
+    model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    let n = set(&mut model, "n", &[1]);
+    model.add_spring("k", Spring::Spring { first: n.clone(), second: None, direction: Direction::Dof(1), stiffness: 1.0 }).unwrap();
+    model.add_mass("m", PointMass { target: n.clone(), mass: Some(Mass::Isotropic(1.0)), inertia: None }).unwrap();
+    let a = Amplitude::SmoothStep { start_time: 0.0, start_value: 0.0, end_time: 1.0, end_value: 1.0 };
+    model.add_amplitude("s", a.clone()).unwrap();
+    model.add_load("pull", Load::Force { target: n, vector: [f, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    model.set_load_amplitude("pull", Some("s")).unwrap();
+    model.set_load_active("Dynamic", "pull", true).unwrap();
+    let resolved = model.resolve().unwrap();
+    let step = model.step("Dynamic").unwrap();
+    let sys = fieldcraft_explicit::system::System::new(&model, &resolved, step, &settings, &Limits::default()).unwrap();
+    assert!(sys.external.iter().all(|x| *x == 0.0), "the load is not in the constant part");
+    let mut out = vec![1.0; sys.dofs()];
+    // a(0.5) = 0.5 (the midpoint), a(0.25) = s(¼) = 0.103515625.
+    for t in [0.0, 0.1, 0.25, 0.5, 0.8, 1.0, 2.0] {
+        sys.applied_force(t, &mut out);
+        assert_eq!(out[0], a.value(t) * f, "t = {t}");
+        assert_eq!((out[1], out[2]), (0.0, 0.0));
+    }
+    sys.applied_force(0.5, &mut out);
+    assert_eq!(out[0], 3.5);
+    sys.applied_force(0.25, &mut out);
+    assert_eq!(out[0], 0.103_515_625 * 7.0);
+}
+
+/// A displacement prescribed through a smooth step from (0, 0) to (T, 1) is U a(t) at every
+/// increment, to round-off, starting at rest.
+#[test]
+fn prescribed_displacement_follows_a_smooth_step() {
+    let (end, u) = (0.5, 0.2);
+    let mut model = model(step(end, 0.05, "n", [0.0; 3]));
+    model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    let n = set(&mut model, "n", &[1]);
+    model.add_spring("k", Spring::Spring { first: n.clone(), second: None, direction: Direction::Dof(1), stiffness: 100.0 }).unwrap();
+    model.add_mass("m", PointMass { target: n.clone(), mass: Some(Mass::Isotropic(1.0)), inertia: None }).unwrap();
+    let a = Amplitude::SmoothStep { start_time: 0.0, start_value: 0.0, end_time: end, end_value: 1.0 };
+    model.add_amplitude("s", a.clone()).unwrap();
+    hold(&mut model, "drive", n, [Some(u), Some(0.0), Some(0.0), None, None, None]);
+    model.set_boundary_condition_amplitude("drive", Some("s")).unwrap();
+    let r = solve(&mut model);
+    let samples = trace(&r, 0);
+    assert!(samples.len() > 10);
+    for (t, x) in &samples {
+        assert!((x - u * a.value(*t)).abs() < 1e-12, "t = {t}: {x} vs {}", u * a.value(*t));
+    }
+    let (t_last, x_last) = samples.last().copied().unwrap();
+    assert!((t_last - end).abs() < 1e-12 && (x_last - u).abs() < 1e-12);
+    assert_eq!(r.history.velocity[0][0][0], 0.0, "it starts at rest");
+}
+
+/// A unit mass on the plane x + y = 0 (normal (1, 1, 0)/√2), pushed along x by a force and driven
+/// by `drive` (displacement conditions on its node, each with the amplitude it follows). A spring
+/// along z gives the solver an increment (z is driven in these tests, so it never acts).
+fn on_inclined_plane(
+    end: f64,
+    force: f64,
+    drive: &[(&str, [Option<f64>; 6], Option<&str>)],
+) -> std::result::Result<ExplicitResult, fieldcraft_explicit::Error> {
+    let mut model = model(step(end, 0.05, "n", [0.0; 3]));
+    model.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    let n = set(&mut model, "n", &[1]);
+    model.add_spring("k", Spring::Spring { first: n.clone(), second: None, direction: Direction::Dof(3), stiffness: 100.0 }).unwrap();
+    model.add_mass("m", PointMass { target: n.clone(), mass: Some(Mass::Isotropic(1.0)), inertia: None }).unwrap();
+    model.add_amplitude("s", Amplitude::SmoothStep { start_time: 0.0, start_value: 0.0, end_time: end, end_value: 1.0 }).unwrap();
+    model
+        .add_amplitude("r", Amplitude::Tabular { points: vec![AmplitudePoint { time: 0.0, value: 0.0 }, AmplitudePoint { time: end, value: 1.0 }] })
+        .unwrap();
+    let plane = Symmetry::from_normal([1.0, 1.0, 0.0]).unwrap();
+    model.add_boundary_condition("plane", BoundaryCondition::Symmetry { target: n.clone(), plane }).unwrap();
+    model.set_boundary_condition_active("Dynamic", "plane", true).unwrap();
+    if force != 0.0 {
+        model.add_load("push", Load::Force { target: n.clone(), vector: [force, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+        model.set_load_active("Dynamic", "push", true).unwrap();
+    }
+    for (name, values, amplitude) in drive {
+        hold(&mut model, name, n.clone(), *values);
+        model.set_boundary_condition_amplitude(name, *amplitude).unwrap();
+    }
+    let settings = PENDING.with(|p| p.borrow_mut().take()).unwrap();
+    let mut step = model.step("Dynamic").unwrap().clone();
+    step.procedure = Procedure::ExplicitDynamic(settings);
+    model.replace_step(step).unwrap();
+    solve_explicit(&model, None, &Limits::default())
+}
+
+/// A node on the inclined plane x + y = 0 driven along z through a smooth step keeps both: at
+/// every increment n · u = (u_x + u_y)/√2 = 0 and u_z = U (a(t) − a(0)) = U a(t). The force
+/// F = 2 along x has the component F/√2 along the plane's direction (1, −1, 0)/√2; with unit mass
+/// the node accelerates at F/√2 along it, u_t = F t²/(2√2), so u_x = −u_y = F t²/4 = t²/2: 0.125 at
+/// t = 0.5 (the central difference scheme is exact for a constant acceleration).
+#[test]
+fn inclined_plane_holds_under_a_displacement_that_follows_an_amplitude() {
+    let (end, u, f) = (0.5, 0.2, 2.0);
+    let a = Amplitude::SmoothStep { start_time: 0.0, start_value: 0.0, end_time: end, end_value: 1.0 };
+    let r = on_inclined_plane(end, f, &[("lift", [None, None, Some(u), None, None, None], Some("s"))]).unwrap();
+    assert!(r.history.time.len() > 10);
+    for (t, d) in r.history.time.iter().zip(&r.history.displacement) {
+        let d = d[0];
+        let normal = (d[0] + d[1]) / 2.0f64.sqrt();
+        assert!(normal.abs() < 1e-12, "t = {t}: n·u = {normal}");
+        assert!((d[2] - u * a.value(*t)).abs() < 1e-12, "t = {t}: u_z = {} vs {}", d[2], u * a.value(*t));
+        let want = f * t * t / 4.0;
+        assert!((d[0] - want).abs() < 1e-6 + 1e-3 * want, "t = {t}: u_x = {} vs {want}", d[0]);
+    }
+    let last = r.history.displacement.last().unwrap()[0];
+    assert!((last[0] - 0.125).abs() < 1e-3 && (last[1] + 0.125).abs() < 1e-3 && (last[2] - u).abs() < 1e-12, "{last:?}");
+}
+
+/// In the same plane, x and y driven by amplitudes leave nothing free along the normal: U_x = 0.1
+/// and U_y = −0.1 following one amplitude satisfy n · u = 0 at every time and are accepted (u_x =
+/// −u_y = 0.1 a(t)); U_x = 0.1 following `s` while y follows `r` (U_y = −0.1) would meet the plane
+/// only if the two amplitudes were equal, so it is refused, naming the amplitude; and so is U_x =
+/// 0.1 with y held at 0 by a plain condition.
+#[test]
+fn inclined_plane_with_every_translation_driven_by_amplitudes() {
+    let end = 0.5;
+    let a = Amplitude::SmoothStep { start_time: 0.0, start_value: 0.0, end_time: end, end_value: 1.0 };
+    let r = on_inclined_plane(end, 0.0, &[("slide", [Some(0.1), Some(-0.1), Some(0.0), None, None, None], Some("s"))]).unwrap();
+    for (t, d) in r.history.time.iter().zip(&r.history.displacement) {
+        let d = d[0];
+        assert!(((d[0] + d[1]) / 2.0f64.sqrt()).abs() < 1e-12, "t = {t}: {d:?}");
+        assert!((d[0] - 0.1 * a.value(*t)).abs() < 1e-12 && (d[1] + 0.1 * a.value(*t)).abs() < 1e-12, "t = {t}: {d:?}");
+    }
+    let apart = on_inclined_plane(
+        end,
+        0.0,
+        &[("dx", [Some(0.1), None, None, None, None, None], Some("s")), ("dy", [None, Some(-0.1), None, None, None, None], Some("r"))],
+    );
+    let e = apart.unwrap_err().to_string();
+    assert!(e.contains("moves off a symmetry plane") && e.contains("amplitude `s`"), "{e}");
+    let held = on_inclined_plane(
+        end,
+        0.0,
+        &[("dx", [Some(0.1), None, None, None, None, None], Some("s")), ("dy", [None, Some(0.0), None, None, None, None], None)],
+    );
+    let e = held.unwrap_err().to_string();
+    assert!(e.contains("moves off a symmetry plane"), "{e}");
 }

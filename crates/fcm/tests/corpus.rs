@@ -5,9 +5,16 @@
 //! None of these parts has a closed-form stress. What is asserted is what must hold for any
 //! part: the solve finishes, the cells hold the volume the surface encloses ([`VOLUME`]), the
 //! clamped face carries the weight (the reaction is density × gravity × volume, straight up, to
-//! [`REACTION`]), the strain energy is positive and the displacement is finite everywhere on the
-//! surface. The change of the strain energy from degree 2 to degree 3 on the same grid is
-//! printed as a measure of how far degree 2 is from converged.
+//! [`REACTION`], or [`REACTION_AT_GAPS`] with cells divided where gaps end), the strain energy
+//! is positive and the displacement is finite everywhere on the surface. The change of the
+//! strain energy from degree 2 to degree 3 on the same grid is printed as a measure of how far
+//! degree 2 is from converged. Degree 3 is solved a second time with the cells divided once
+//! where the surface is curved (`Options::refine`), and a third time with the cells divided
+//! where gaps end as well (`Options::gaps`), which must hold the same. Where a cell holds
+//! separate pieces of material (`Options::separate`: the fins of the heat sink, the ribs) the
+//! line says how many cells do. The corpus has bodies of each kind, which is asserted: some
+//! whose cells are divided where the surface is curved, some with more cells again where gaps
+//! end, and some with cells of several pieces.
 //!
 //! The numbers are in the consistent set millimetre, newton, megapascal (and tonne).
 
@@ -31,6 +38,10 @@ const VOLUME: f64 = 1e-6;
 /// The relative error of the reaction. Equilibrium holds for the discrete solution whatever the
 /// grid, so this is the rounding of the solve (4e-12 at most over the corpus).
 const REACTION: f64 = 1e-9;
+/// The same with cells divided where gaps end. Some of them then hold a hundred-millionth of
+/// their volume, as little as the fictitious stiffness is of the material's, and the
+/// factorization loses digits there: 2e-8 on the bent tube with three levels at its gaps.
+const REACTION_AT_GAPS: f64 = 1e-6;
 
 struct Row {
     part: String,
@@ -38,10 +49,10 @@ struct Row {
     failed: bool,
 }
 
-fn run(surface: &BoundarySurface, clamped: u32, cell: f64, degree: usize) -> Result<(Solution, f64), String> {
+fn run(surface: &BoundarySurface, clamped: u32, cell: f64, degree: usize, refine: usize, gaps: usize) -> Result<(Solution, f64), String> {
     let supports = [Support { face: clamped, fixed: [true; 3], value: [0.0; 3] }];
     let loads = [Load::Gravity { acceleration: [0.0, 0.0, -GRAVITY] }];
-    let options = Options { degree, offset: [0.37, 0.21, 0.43], ..Options::new(cell) };
+    let options = Options { degree, refine, gaps, offset: [0.37, 0.21, 0.43], ..Options::new(cell) };
     let started = Instant::now();
     match catch_unwind(AssertUnwindSafe(|| solve(surface, &STEEL, &supports, &loads, &options, &Limits::default()))) {
         Ok(Ok(solution)) => Ok((solution, started.elapsed().as_secs_f64())),
@@ -65,6 +76,9 @@ fn every_corpus_part_solves_under_its_own_weight() {
     }
     parts.sort();
     let mut rows: Vec<Row> = Vec::new();
+    // The bodies with cells divided where the surface is curved, with more cells again where
+    // gaps end, and with cells that hold separate pieces of material.
+    let (mut curved, mut at_gaps, mut apart) = (0usize, 0usize, 0usize);
     for part in &parts {
         let name = part.file_name().unwrap().to_string_lossy().into_owned();
         let script = std::fs::read_to_string(part.join("recipe.json")).unwrap();
@@ -124,10 +138,17 @@ fn every_corpus_part_solves_under_its_own_weight() {
             );
             let mut failed = false;
             let mut energies = Vec::new();
-            for degree in [2, 3] {
-                match run(&surface, clamped, cell, degree) {
+            // The cells of the solve with the cells divided where the surface is curved, and
+            // what the solves of this body show of each kind.
+            let mut shows = [false; 3];
+            for (degree, refine, gaps) in [(2, 0, 0), (3, 0, 0), (3, 1, 0), (3, 1, 3)] {
+                let mut divided = if refine > 0 { format!(" divided {refine}") } else { String::new() };
+                if gaps > 0 {
+                    divided += &format!(" and {gaps} where gaps end");
+                }
+                match run(&surface, clamped, cell, degree, refine, gaps) {
                     Err(e) => {
-                        line += &format!(" | p{degree}: {e}");
+                        line += &format!(" | p{degree}{divided}: {e}");
                         failed = true;
                     }
                     Ok((solution, seconds)) => {
@@ -142,12 +163,40 @@ fn every_corpus_part_solves_under_its_own_weight() {
                                 _ => lost += 1,
                             }
                         }
-                        energies.push(solution.strain_energy);
-                        let bad = !(volume_error < VOLUME) || !(reaction_error < REACTION) || lost > 0 || !(solution.strain_energy > 0.0);
+                        if refine == 0 {
+                            energies.push(solution.strain_energy);
+                        }
+                        if refine > 0 && gaps == 0 {
+                            shows[0] |= stats.levels[1..].iter().sum::<usize>() > 0;
+                        }
+                        shows[1] |= stats.gap_cells > 0;
+                        shows[2] |= stats.split_cells > 0 && stats.separated > 0 && !stats.joined;
+                        // The pieces of material told apart, and whether that could not be solved.
+                        let apart = match (stats.split_cells, stats.separated, stats.joined) {
+                            (_, _, true) => ", JOINED".to_string(),
+                            (0, 0, _) => String::new(),
+                            (cells, unknowns, _) => {
+                                format!(
+                                    ", {cells} cells of several pieces ({unknowns} unknowns more, {} cells still hold a gap's sides together)",
+                                    stats.holding
+                                )
+                            }
+                        };
+                        // The wider bound only where cells were divided at gaps
+                        // ([`fieldcraft_fcm::Stats::gap_cells`]): a solve that gave those levels
+                        // up, or found no gap, is held to the other.
+                        let balanced = reaction_error < if stats.gap_cells > 0 { REACTION_AT_GAPS } else { REACTION };
+                        // No search for the widths of gaps runs into its cap on these parts.
+                        let bad = !(volume_error < VOLUME)
+                            || !balanced
+                            || lost > 0
+                            || !(solution.strain_energy > 0.0)
+                            || stats.joined
+                            || stats.unmeasured_cells > 0;
                         let note = |count: usize, what: &str| if count == 0 { String::new() } else { format!(", {count} {what}") };
                         failed |= bad;
                         line += &format!(
-                            " | p{degree}: {}+{} cells, {} unknowns, {seconds:.1} s, volume error {volume_error:.1e}, reaction error {reaction_error:.1e}, smallest fraction {:.0e}, largest displacement {largest:.2e} mm, energy {:.4e}{}{}{}{}{}",
+                            " | p{degree}{divided}: {}+{} cells, {} unknowns, {seconds:.1} s, volume error {volume_error:.1e}, reaction error {reaction_error:.1e}, smallest fraction {:.0e}, largest displacement {largest:.2e} mm, energy {:.4e}{apart}{}{}{}{}{}{}{}",
                             stats.inside_cells,
                             stats.cut_cells,
                             stats.unknowns,
@@ -157,6 +206,8 @@ fn every_corpus_part_solves_under_its_own_weight() {
                             note(stats.unsettled_parameters, "supported cells with an eigenvalue that had not settled"),
                             note(stats.bounded_parameters, "supported cells with a bound for an eigenvalue"),
                             note(stats.depth_limited_cells, "cells at the octree's depth"),
+                            note(stats.unplaced_pieces, "pieces of surface put with the largest piece of material"),
+                            note(stats.dropped_gap_levels, "levels at gaps given up"),
                             if bad { " ← CHECK" } else { "" }
                         );
                     }
@@ -167,6 +218,9 @@ fn every_corpus_part_solves_under_its_own_weight() {
             }
             println!("{label}: {line}");
             rows.push(Row { part: label, line, failed });
+            for (count, shown) in [&mut curved, &mut at_gaps, &mut apart].into_iter().zip(shows) {
+                *count += usize::from(shown);
+            }
         }
     }
     let failed: Vec<&Row> = rows.iter().filter(|r| r.failed).collect();
@@ -174,6 +228,14 @@ fn every_corpus_part_solves_under_its_own_weight() {
     for row in &failed {
         println!("  {}: {}", row.part, row.line);
     }
+    println!(
+        "{curved} bodies with cells divided where the surface is curved, {at_gaps} with more cells where gaps end, {apart} with cells of several pieces"
+    );
     assert!(!rows.is_empty(), "no part in {}", root.display());
+    // What the solves with `refine`, `gaps` and `separate` are run for happens on some body.
+    assert!(
+        curved > 0 && at_gaps > 0 && apart > 0,
+        "no body of the corpus divides a cell ({curved}), divides one where a gap ends ({at_gaps}) or tells pieces apart ({apart})"
+    );
     assert!(failed.is_empty(), "{} of {} bodies fail a check (the lines above)", failed.len(), rows.len());
 }

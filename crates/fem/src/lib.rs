@@ -27,7 +27,8 @@
 //!   bodies of revolution);
 //! - [`shell`]: flat MITC4 quadrilateral and MITC3 triangle shells with a drilling rotation, six
 //!   degrees of freedom per node;
-//! - [`beam`]: two-node Timoshenko beams with profile section properties;
+//! - [`beam`]: two-node Timoshenko and Euler–Bernoulli beams with profile section properties;
+//! - [`beam3`]: the three-node Timoshenko beam, straight or curved, with assumed strains;
 //! - [`pipe`]: pressure inside and around a pipe: Lamé's wall stresses and the loads on its beam;
 //! - [`frame`]: local axes of shells and beams and the rotation of their matrices;
 //! - [`face`]: consistent nodal forces of pressure on element faces;
@@ -63,8 +64,10 @@
 // Matrix kernels over fixed small dimensions read as the textbook formulas with index loops.
 #![allow(clippy::needless_range_loop)]
 
+pub mod axishell;
 pub mod basis;
 pub mod beam;
+pub mod beam3;
 pub mod constitutive;
 pub mod contact;
 pub mod dense;

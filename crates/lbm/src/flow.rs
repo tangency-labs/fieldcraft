@@ -967,6 +967,8 @@ struct SaState {
     substeps: Option<u32>,
     /// Whether the model's sources act ([`Flow::set_sa_model`]; off: ν̃'s transport alone).
     model: bool,
+    /// ν̃ held at this field after every step's transport and wall law ([`Flow::hold_sa_nu_tilde`]).
+    held: Option<Vec<f64>>,
 }
 
 /// Cells per parallel block of the collision and the streaming: about a 256th of the grid, so a
@@ -1719,7 +1721,7 @@ impl Flow {
                 let distance = crate::distance::WallDistance::new(&grid, mask, &surface, periodic, &setup.limits)?;
                 let inflow = sa.inflow_ratio * nu;
                 let field = SaField::new(sides, mask.to_vec(), inflow, inflow)?;
-                Some(SaState { field, distance, vorticity: filled(n, 0.0, "vorticities")?, substeps: None, model: true })
+                Some(SaState { field, distance, vorticity: filled(n, 0.0, "vorticities")?, substeps: None, model: true, held: None })
             }
         };
         open.shrink_to_fit();
@@ -2019,7 +2021,9 @@ impl Flow {
             + bytes(&self.cell_u)
             + bytes(&self.cell_nu_t)
             + bytes(&self.gradient_u)
-            + self.sa.as_ref().map_or(0, |s| s.field.heap_bytes() + bytes(&s.vorticity) + size_of_val(s.distance.as_slice()) as u64)
+            + self.sa.as_ref().map_or(0, |s| {
+                s.field.heap_bytes() + bytes(&s.vorticity) + s.held.as_ref().map_or(0, bytes) + size_of_val(s.distance.as_slice()) as u64
+            })
             + bytes(&self.zone_of)
             + bytes(&self.open_scratch)
             + bytes(&self.characteristic)
@@ -2269,6 +2273,25 @@ impl Flow {
             Some(sa) => sa.field.set_nu_tilde(values),
             None => Err(Error::Invalid("the flow has no Spalart–Allmaras model".into())),
         }
+    }
+
+    /// With the Spalart–Allmaras model: hold ν̃ at `values` (lattice units, one finite value per cell, 0 kept outside
+    /// the fluid) after every step's transport and wall law. Refused in a checkpoint and on the GPU.
+    #[doc(hidden)]
+    pub fn hold_sa_nu_tilde(&mut self, mut values: Vec<f64>) -> Result<()> {
+        let Some(sa) = &mut self.sa else {
+            return Err(Error::Invalid("the flow has no Spalart–Allmaras model".into()));
+        };
+        sa.field.set_nu_tilde(&values)?;
+        values.copy_from_slice(sa.field.nu_tilde());
+        sa.held = Some(values);
+        Ok(())
+    }
+
+    /// Whether ν̃ is held at a given field ([`Flow::hold_sa_nu_tilde`]).
+    #[doc(hidden)]
+    pub fn sa_nu_tilde_held(&self) -> bool {
+        self.sa.as_ref().is_some_and(|s| s.held.is_some())
     }
 
     /// The body acceleration in lattice units.
@@ -3016,6 +3039,9 @@ impl Flow {
                 .collect::<Result<_>>()?;
             sa.field.impose(&fixed)?;
         }
+        if let Some(values) = &sa.held {
+            sa.field.set_nu_tilde(values)?;
+        }
         Ok(())
     }
 
@@ -3684,6 +3710,9 @@ impl crate::backend::Backend for Flow {
         use crate::checkpoint::{boolean, doubles, f64, fixed, u64, vectors};
         if !self.characteristic.is_empty() {
             return Err(Error::Invalid("not supported yet: a checkpoint of a characteristic outlet".into()));
+        }
+        if self.sa_nu_tilde_held() {
+            return Err(Error::Invalid("not supported yet: a checkpoint with ν̃ held at a given field".into()));
         }
         // Streaming targets are allocated once, not cloned into a separate snapshot.
         self.targets()?;

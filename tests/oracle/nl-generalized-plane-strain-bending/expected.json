@@ -1,0 +1,33 @@
+{
+ "title": "Finite bending of a strip into a ring sector, generalized plane strain at finite strain",
+ "kind": "theory",
+ "source": "Finite bending of a block into a ring sector, plane strain across the width: the semi-inverse reduction (R. S. Rivlin, Proc. R. Soc. A 195:463–473, 1949; R. W. Ogden, Non-linear Elastic Deformations, §5.2.4) integrated for the compressible neo-Hookean law; it tends to Rivlin's incompressible closed form as K/μ grows",
+ "quantities": [
+  {
+   "id": "moment",
+   "quantity": "bending moment M_x about the reference point, N · mm",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/reaction/3"
+   },
+   "value": 177.42288129219,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "quad8 converges at order 4 in the moment (errors 8.3e-6 and 5.5e-7 on 8 and 16 elements through the thickness in the element's prototype)"
+  },
+  {
+   "id": "axial",
+   "quantity": "axial displacement w of the reference point (fibre stretch through the thickness), mm",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/displacement/2"
+   },
+   "value": -1.9139680328076,
+   "tolerance": {
+    "relative": 1e-05
+   },
+   "reason": "quad8 converges at order 4 in w as in the moment (error 2.6e-7 on 16 elements through the thickness in the element's prototype)"
+  }
+ ]
+}

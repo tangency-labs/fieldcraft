@@ -138,7 +138,7 @@ impl ModelApp {
             panel_rects: _,
             timeline,
             // Keyed by the model revision they were read at.
-            element_counts: _,
+            mesh_rows,
             properties: _,
             mesh_made: _,
             search,
@@ -177,6 +177,7 @@ impl ModelApp {
         *tree_open = TREE_OPEN.into_iter().map(str::to_string).collect();
         timeline_open.clear();
         *timeline = None;
+        *mesh_rows = Default::default();
         *selected = None;
         *selected_seed = None;
         *selected_mesh = false;

@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Prism", "kind": "quad8", "corners": [[0, 0, 0], [20.0, 0, 0], [20.0, 10.0, 0], [0, 10.0, 0]], "divisions": [4, 2], "vertices": {"1": "A", "2": "B"}}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Prism", "face": "area"}]}},
+ {"command": "model.set.create", "params": {"name": "pin", "geometry": [{"body": "Prism", "vertex": "A"}]}},
+ {"command": "model.set.create", "params": {"name": "roll", "geometry": [{"body": "Prism", "vertex": "B"}]}},
+ {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}}},
+ {"command": "model.reference_point.create", "params": {"name": "RP", "xyz": [10.0, 5.0, 0]}},
+ {"command": "model.section.create", "params": {"name": "prism", "set": "all", "material": "Steel", "kind": {"type": "generalized_plane_strain", "thickness": 1.0}, "reference_point": "RP"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "pin", "type": "displacement", "target": {"set": "pin"}, "values": [0.0, 0.0, null, null, null, null]}},
+ {"command": "model.boundary_condition.create", "params": {"name": "roll", "type": "displacement", "target": {"set": "roll"}, "values": [null, 0.0, null, null, null, null]}},
+ {"command": "model.load.create", "params": {"name": "M", "type": "moment", "target": {"reference_point": "RP"}, "vector": [1000.0, 0, 0]}},
+ {"command": "model.step.create", "params": {"name": "Bend", "procedure": {"type": "static"}, "boundary_conditions": ["pin", "roll"], "loads": ["M"]}},
+ {"command": "solve.static", "params": {}, "id": "solve"}
+]

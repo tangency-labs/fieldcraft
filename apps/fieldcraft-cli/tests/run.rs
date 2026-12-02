@@ -1,10 +1,33 @@
 //! `fieldcraft-cli run` on a saved model: a project with a saved render writes its clip with no
 //! script of its own beyond opening it and naming the render (#646).
 
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 use fieldcraft_engine::Session;
-use serde_json::json;
+use serde_json::{Value, json};
+
+/// A folder removed when the test ends, passed or not.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-cli-run-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cli(crash_dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fieldcraft-cli")).args(args).env("FIELDCRAFT_CRASH_DIR", crash_dir).output().unwrap()
+}
 
 #[test]
 fn a_saved_render_writes_its_clip_from_the_cli() {
@@ -48,4 +71,109 @@ fn a_saved_render_writes_its_clip_from_the_cli() {
     }
     assert!(!d.join("clip_00005.png").exists());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn run_with_results_prints_each_command_reply_in_order() {
+    let dir = TempDir::new("results-ok");
+    let script = dir.0.join("ok.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}},
+            {"command": "model.info", "params": {}},
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let script_arg = script.to_str().unwrap();
+
+    // Flag after or before the script path prints a JSON array of each step's reply in order.
+    for args in [[script_arg, "--results"], ["--results", script_arg]] {
+        let out = cli(&dir.0, &["run", args[0], args[1]]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        let replies: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let arr = replies.as_array().expect("expected JSON array for --results");
+        assert_eq!(arr.len(), 3);
+        assert_eq!(arr[0], json!({"label": 1}));
+        assert_eq!(arr[1], json!({"label": 2}));
+        assert_eq!(arr[2]["nodes"], 2);
+    }
+
+    // Without --results, default output (`model.info`) is unchanged.
+    let out = cli(&dir.0, &["run", script_arg]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let summary: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(summary.is_object(), "expected model.info object without --results, got {summary}");
+    assert_eq!(summary["nodes"], 2);
+
+    // An empty script with --results prints an empty JSON array.
+    let empty = dir.0.join("empty.json");
+    std::fs::write(&empty, "[]").unwrap();
+    let out = cli(&dir.0, &["run", empty.to_str().unwrap(), "--results"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let replies: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(replies, json!([]));
+}
+
+#[test]
+fn run_with_results_on_step_failure_prints_prior_replies_and_error() {
+    let dir = TempDir::new("results-fail");
+    let script = dir.0.join("fail.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]}},
+            {"command": "mesh.node.add", "params": {"label": 5, "xyz": [2, 0, 0]}},
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let script_arg = script.to_str().unwrap();
+
+    // With --results: non-zero exit, prior replies preserved, and {step, command, error}.
+    let out = cli(&dir.0, &["run", script_arg, "--results"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("step 3 (mesh.element.add)"), "{stderr}");
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(printed["results"], json!([{"label": 1}, {"label": 2}]));
+    assert_eq!(printed["error"]["step"], 3);
+    assert_eq!(printed["error"]["command"], "mesh.element.add");
+    assert!(printed["error"]["error"].as_str().is_some_and(|e| !e.is_empty()), "{printed}");
+
+    // Without --results: non-zero exit, error on stderr, nothing on stdout.
+    let plain = cli(&dir.0, &["run", script_arg]);
+    assert_eq!(plain.status.code(), Some(1));
+    assert!(plain.stdout.is_empty(), "expected empty stdout on failure without --results");
+    assert!(String::from_utf8_lossy(&plain.stderr).contains("step 3 (mesh.element.add)"));
+
+    // A step missing `command` omits `command` in `error` while preserving prior replies.
+    let nameless = dir.0.join("nameless.json");
+    std::fs::write(&nameless, json!([{"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}}, {"params": {}}]).to_string()).unwrap();
+    let out = cli(&dir.0, &["run", nameless.to_str().unwrap(), "--results"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("step 2: no `command`"));
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(printed["results"], json!([{"label": 1}]));
+    assert_eq!(printed["error"], json!({"step": 2, "error": "no `command`"}));
+}
+
+#[test]
+fn run_rejects_bad_arguments() {
+    let dir = TempDir::new("bad-args");
+    let script = dir.0.join("one.json");
+    std::fs::write(&script, "[]").unwrap();
+    let s = script.to_str().unwrap();
+
+    for args in [vec!["run"], vec!["run", "--results"], vec!["run", s, "--unknown"], vec!["run", s, s]] {
+        let out = cli(&dir.0, &args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
 }

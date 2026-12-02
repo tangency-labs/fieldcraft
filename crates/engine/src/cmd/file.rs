@@ -185,7 +185,7 @@ fn open_sample(s: &mut Session, p: &Value) -> Result<Value> {
 /// A file of at most `max` bytes, through FieldCraft's file edge ([`fieldcraft_io::fs`]: the disk,
 /// or the page's files in the browser).
 pub(crate) fn read_file(path: &str, max: u64) -> Result<Vec<u8>> {
-    Ok(fieldcraft_io::fs::read_capped(Path::new(path), max)?)
+    fieldcraft_io::fs::read_capped(Path::new(path), max).map_err(|e| super::typed_path::explain_missing(path, e).into())
 }
 
 /// `path` made absolute against the working folder (as given where there is none).
@@ -1884,7 +1884,7 @@ mod tests {
     #[test]
     fn older_result_encodings_open_without_their_results() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results");
-        for encoding in ["MCRSLT01", "MCRSLT02", "MCRSLT03", "MCRSLT04", "MCRSLT05"] {
+        for encoding in ["MCRSLT01", "MCRSLT02", "MCRSLT03", "MCRSLT04", "MCRSLT05", "MCRSLT06", "MCRSLT07"] {
             for (name, step) in [("cantilever", "Bend"), ("couette", "Shear"), ("impact", "Impact")] {
                 let bytes = std::fs::read(fixtures.join(encoding).join(format!("{name}.fieldcraft"))).unwrap();
                 let file = fieldcraft_io::read(&bytes).unwrap();

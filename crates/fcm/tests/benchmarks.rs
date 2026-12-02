@@ -28,6 +28,11 @@
 //!   2 % from degree 3 on. At ν = 0.4999 and degrees 4 and 5 the default fictitious stiffness
 //!   leaves the system singular to working precision, and the solver raises it a hundred times
 //!   and says so ([`fieldcraft_fcm::Stats::fictitious`]).
+//!
+//! Kirsch's plate and LE1 are also solved with local refinement (`Options::refine`): a coarse
+//! grid whose cells are divided at the hole, or towards the end of the ellipse where it is
+//! curved most, as far as the limit of the degree asks (`Options::turn_limit`, which comes from
+//! another case: `tests/turning.rs`). They meet the same tolerances at degrees 3 and 4.
 
 mod common;
 
@@ -39,20 +44,46 @@ use fieldcraft_mesh::surface::BoundarySurface;
 use fieldcraft_solver::Limits;
 
 const OFF_GRID: [f64; 3] = [0.37, 0.21, 0.43];
+/// More levels of refinement than any of these cases takes: the cells are divided until they
+/// resolve the surface, and no further ([`divided_until_resolved`] asserts it).
+const LEVELS: usize = 5;
 
 /// Solve; a solve that fails, fails the test.
 fn run(case: &str, surface: &BoundarySurface, material: &Material, supports: &[Support], loads: &[Load], options: &Options) -> (Solution, String) {
     let started = Instant::now();
     let solution = solve(surface, material, supports, loads, options, &Limits::default())
         .unwrap_or_else(|e| panic!("{case}: cell {}, degree {}: {e}", options.cell_size, options.degree));
+    // With refinement, the cells of each level.
+    let levels = if options.refine > 0 { format!(", cells by level {:?}", solution.stats.levels) } else { String::new() };
     let run = format!(
-        "{case}: cell {}, degree {}: {} unknowns, {:.1} s",
+        "{case}: cell {}, degree {}{levels}: {} unknowns, {:.1} s",
         options.cell_size,
         options.degree,
         solution.stats.unknowns,
         started.elapsed().as_secs_f64()
     );
     (solution, run)
+}
+
+/// The levels a cell of the size `cell` is divided by until the surface, of the radius of
+/// curvature `radius` where it is curved most, turns across it by no more than the limit of
+/// the degree and the basis (`Options::turn_limit`).
+fn levels_to_resolve(cell: f64, radius: f64, degree: usize, basis: Basis) -> usize {
+    let limit = Options { degree, basis, ..Options::new(cell) }.turn_limit();
+    (0..LEVELS).find(|level| cell / f64::from(1u32 << level) <= limit * radius).unwrap_or(LEVELS)
+}
+
+/// With [`LEVELS`] allowed, the cells are divided until they resolve the surface, and no
+/// further: there are cells of the level `deepest`, none of a level beyond it, and no cell is
+/// left across which the surface turns more than the limit.
+fn divided_until_resolved(case: &str, solution: &Solution, deepest: usize) {
+    let stats = &solution.stats;
+    assert!(
+        deepest < LEVELS && stats.levels[deepest] > 0 && stats.levels[deepest + 1..].iter().all(|cells| *cells == 0) && stats.turning_cells == 0,
+        "{case}: cells by level {:?}, {} cells the surface still turns across; the deepest level should be {deepest}",
+        stats.levels,
+        stats.turning_cells
+    );
 }
 
 /// The error of `value` as a fraction of `target`.
@@ -86,14 +117,14 @@ fn turn(i: usize, segments: usize) -> (f64, f64) {
 }
 
 /// A quarter of a square plate of half width 30 with a hole of radius 1, pulled along x, in
-/// plane strain on the trunk space: the errors of σ_xx at the top of the hole (of 3) and of σ_yy
-/// at its side (of −1), case by case.
-fn kirsch(cases: &[(f64, usize)]) -> Vec<[f64; 2]> {
+/// plane strain: the errors of σ_xx at the top of the hole (of 3) and of σ_yy at its side (of
+/// −1), for each cell size, degree and number of levels of refinement.
+fn kirsch(basis: Basis, cases: &[(f64, usize, usize)]) -> Vec<[f64; 2]> {
     const SEGMENTS: usize = 128;
     let half = 30.0;
     let material = Material { young: 1000.0, poisson: 0.3, density: 0.0 };
     let mut errors = Vec::new();
-    for &(cell, degree) in cases {
+    for &(cell, degree, refine) in cases {
         // Plane strain: one cell thick, with both faces on grid planes.
         let at = 0.5 * cell;
         let surface = strip(
@@ -114,8 +145,12 @@ fn kirsch(cases: &[(f64, usize)]) -> Vec<[f64; 2]> {
         let supports = [slide(AT_X0, 0), slide(AT_Y0, 1), slide(AT_Z0, 2), slide(AT_Z1, 2)];
         let loads = [Load::Traction { face: OUTER_A, traction: [1.0, 0.0, 0.0] }];
         // The grid is off the part in x and y.
-        let options = Options { degree, basis: Basis::Trunk, offset: [0.37, 0.21, 0.0], ..Options::new(cell) };
-        let (solution, run) = run("kirsch, trunk space", &surface, &material, &supports, &loads, &options);
+        let options = Options { degree, basis, refine, offset: [0.37, 0.21, 0.0], ..Options::new(cell) };
+        let (solution, run) = run("kirsch", &surface, &material, &supports, &loads, &options);
+        if refine > 0 {
+            // The hole has the radius 1.
+            divided_until_resolved(&run, &solution, levels_to_resolve(cell, 1.0, degree, basis));
+        }
         let top = solution.stress([0.0, 1.0, at]).unwrap()[0];
         let side = solution.stress([1.0, 0.0, at]).unwrap()[1];
         println!("{run}; σ_xx at the top of the hole {}, σ_yy at its side {}", percent(top, 3.0), percent(side, -1.0));
@@ -130,9 +165,21 @@ fn kirsch(cases: &[(f64, usize)]) -> Vec<[f64; 2]> {
 #[test]
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn kirsch_plate_with_a_hole() {
-    let errors = kirsch(&[(1.0, 5), (1.0, 6), (1.0, 7)]);
+    let errors = kirsch(Basis::Trunk, &[(1.0, 5, 0), (1.0, 6, 0), (1.0, 7, 0)]);
     converges("σ_xx at the top of the hole", &errors.iter().map(|e| e[0]).collect::<Vec<f64>>(), 0.02);
     converges("σ_yy at the side of the hole", &errors.iter().map(|e| e[1]).collect::<Vec<f64>>(), 0.03);
+}
+
+/// The same plate with local refinement (`Options::refine`): cells as large as the hole's
+/// radius and twice as large, divided at the hole as far as their degree asks. A uniform grid
+/// of this plate cannot have the four cells a radius degree 3 needs (the system would not
+/// fit); divided at the hole only, both stresses are within the tolerances.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn kirsch_plate_with_a_hole_refined() {
+    for [top, side] in kirsch(Basis::Tensor, &[(1.0, 3, LEVELS), (1.0, 4, LEVELS), (2.0, 3, LEVELS), (2.0, 4, LEVELS)]) {
+        assert!(top.abs() < 0.02 && side.abs() < 0.03, "σ_xx at the top of the hole {top:+.2e}, σ_yy at its side {side:+.2e}");
+    }
 }
 
 #[test]
@@ -162,6 +209,18 @@ fn nafems_le1_elliptic_membrane() {
             errors.push(error(stress, 92.7));
         }
         converges(&format!("σ_yy at D on cells of {cell}"), &errors, 0.01);
+    }
+    // With local refinement: the inner ellipse has the radius of curvature 0.5 at D and 4 at
+    // its other end, so the cells are divided towards D, as far as their degree asks. The
+    // membrane is three cells of 0.5 wide; on cells of 1, one or two across it, dividing the
+    // cells at D does not make up for the rest and degree 3 is 1.1 % low.
+    for (cell, degree) in [(0.5, 3), (0.5, 4)] {
+        let options = Options { degree, refine: LEVELS, offset: OFF_GRID, ..Options::new(cell) };
+        let (solution, run) = run("le1, refined", &surface, &material, &supports, &loads, &options);
+        divided_until_resolved(&run, &solution, levels_to_resolve(cell, 0.5, degree, Basis::Tensor));
+        let stress = solution.stress([2.0, 0.0, 0.0]).unwrap()[1];
+        println!("{run}; σ_yy at D {} MPa", percent(stress, 92.7));
+        assert!(error(stress, 92.7).abs() < 0.01, "cells of {cell} divided, degree {degree}: σ_yy at D {stress}");
     }
 }
 

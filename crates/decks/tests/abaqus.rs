@@ -59,7 +59,8 @@ fn cantilever_mesh() -> Model {
     m.add_set("tip", faces(&[(4, 4)])).unwrap();
     m.add_material("Steel", steel()).unwrap();
     let formulation = Formulation { incompatible_modes: true, ..Formulation::default() };
-    m.add_section("beam", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation }).unwrap();
+    m.add_section("beam", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation, reference_point: None })
+        .unwrap();
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
     m
 }
@@ -97,7 +98,7 @@ fn plate() -> Model {
     m.add_material("Aluminium", aluminium).unwrap();
     let kind = SectionKind::Shell { thickness: 2.0, offset: 0.5, points: 5 };
     let formulation = Formulation { integration: Integration::Reduced, ..Formulation::default() };
-    m.add_section("plate", Section { set: "skin".into(), material: "Aluminium".into(), kind, formulation }).unwrap();
+    m.add_section("plate", Section { set: "skin".into(), material: "Aluminium".into(), kind, formulation, reference_point: None }).unwrap();
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("edge".into()) }).unwrap();
     m.add_boundary_condition("sym", BoundaryCondition::Symmetry { target: Target::Set("mid".into()), plane: Symmetry::X }).unwrap();
     m.add_load("wind", Load::Pressure { set: "top".into(), magnitude: 0.01 }).unwrap();
@@ -137,7 +138,8 @@ fn general_frame(girder: BeamProfile) -> Model {
         m.set_element(e, ElementKind::Beam2, nodes.to_vec()).unwrap();
         m.add_set(name, elements([e])).unwrap();
         let kind = SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] };
-        m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+        m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+            .unwrap();
     }
     m.add_set("foot", Set { nodes: vec![1], ..Set::default() }).unwrap();
     m.add_set("end", Set { nodes: vec![3], ..Set::default() }).unwrap();
@@ -529,7 +531,7 @@ fn one_element(kind: ElementKind) -> Model {
     } else {
         (SectionKind::Shell { thickness: 1.0, offset: 0.0, points: 5 }, Formulation { integration: Integration::Reduced, ..Formulation::default() })
     };
-    m.add_section("s", Section { set: "all".into(), material: "Steel".into(), kind: section, formulation }).unwrap();
+    m.add_section("s", Section { set: "all".into(), material: "Steel".into(), kind: section, formulation, reference_point: None }).unwrap();
     m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
     m.add_step(step("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }, &["fix"], &[]), None).unwrap();
     m
@@ -651,8 +653,17 @@ fn largest_labels_longest_numbers_and_names_fit_a_line() {
         Material { elastic: Some(Elastic::Isotropic { young: ugly.abs(), poisson: 0.3 }), density: Some(1.0), ..Material::default() },
     )
     .unwrap();
-    m.add_section(&long, Section { set: long.clone(), material: long.clone(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        &long,
+        Section {
+            set: long.clone(),
+            material: long.clone(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.add_reference_point(&long, ReferencePoint { xyz: [ugly; 3], label: 0 }).unwrap();
     m.add_coupling(&long, Coupling { reference_point: long.clone(), set: long.clone(), kind: CouplingKind::Kinematic, dofs: Dofs::all() }).unwrap();
     m.add_boundary_condition(&long, BoundaryCondition::Fixed { target: Target::Set(long.clone()) }).unwrap();
@@ -739,7 +750,7 @@ fn unsupported(m: &Model) -> String {
 fn with_section(kind: ElementKind, section: SectionKind, integration: Integration) -> Model {
     let mut m = one_element(kind);
     let formulation = Formulation { integration, ..Formulation::default() };
-    m.replace_section("s", Section { set: "all".into(), material: "Steel".into(), kind: section, formulation }).unwrap();
+    m.replace_section("s", Section { set: "all".into(), material: "Steel".into(), kind: section, formulation, reference_point: None }).unwrap();
     m
 }
 
@@ -753,7 +764,11 @@ fn what_abaqus_cannot_express_is_named() {
     tri6.set_element(1, ElementKind::Tri6, (1..=6).collect()).unwrap();
     tri6.add_set("all", elements([1])).unwrap();
     tri6.add_material("Steel", steel()).unwrap();
-    tri6.add_section("s", Section { set: "all".into(), material: "Steel".into(), kind: shell, formulation: Formulation::default() }).unwrap();
+    tri6.add_section(
+        "s",
+        Section { set: "all".into(), material: "Steel".into(), kind: shell, formulation: Formulation::default(), reference_point: None },
+    )
+    .unwrap();
     tri6.add_step(step("Modes", Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }, &[], &[]), None).unwrap();
     assert!(unsupported(&tri6).contains("tri6 shells"));
 
@@ -805,9 +820,17 @@ fn orthotropic_solids_beams_and_rods_are_written() {
     f.add_material("Steel", steel()).unwrap();
     let i = BeamProfile::I { height: 100.0, width: 50.0, web: 5.0, flange: 8.0 };
     let beam = SectionKind::Beam { profile: i, orientation: [0.0, 1.0, 0.0] };
-    f.add_section("b", Section { set: "beam".into(), material: "Steel".into(), kind: beam, formulation: Formulation::default() }).unwrap();
+    f.add_section(
+        "b",
+        Section { set: "beam".into(), material: "Steel".into(), kind: beam, formulation: Formulation::default(), reference_point: None },
+    )
+    .unwrap();
     let rod = SectionKind::Rod { area: 50.0 };
-    f.add_section("r", Section { set: "rod".into(), material: "Steel".into(), kind: rod, formulation: Formulation::default() }).unwrap();
+    f.add_section(
+        "r",
+        Section { set: "rod".into(), material: "Steel".into(), kind: rod, formulation: Formulation::default(), reference_point: None },
+    )
+    .unwrap();
     f.add_boundary_condition("pin", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
     f.add_step(step("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: Some(500.0) }, &["pin"], &[]), None).unwrap();
     let deck = abaqus::write(&f).unwrap();
@@ -822,7 +845,8 @@ fn orthotropic_solids_beams_and_rods_are_written() {
     }
     // An Euler–Bernoulli section: the cubic beam, with the same profile.
     let shear_rigid = Formulation { beam_theory: BeamTheory::EulerBernoulli, ..Formulation::default() };
-    f.replace_section("b", Section { set: "beam".into(), material: "Steel".into(), kind: beam, formulation: shear_rigid }).unwrap();
+    f.replace_section("b", Section { set: "beam".into(), material: "Steel".into(), kind: beam, formulation: shear_rigid, reference_point: None })
+        .unwrap();
     let deck = abaqus::write(&f).unwrap();
     for expected in [
         "*ELEMENT, TYPE=B33\n1, 1, 2\n",
@@ -851,7 +875,8 @@ fn pipes() -> Model {
         m.set_element(e, ElementKind::Beam2, vec![e, e + 1]).unwrap();
         m.add_set(name, elements([e])).unwrap();
         let kind = SectionKind::Beam { profile, orientation: [0.0, 0.0, 1.0] };
-        m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+        m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+            .unwrap();
     }
     m.add_set("line", elements([1, 2])).unwrap();
     m.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
@@ -1167,4 +1192,39 @@ fn a_distributing_coupling_writes_nodal_weights_on_faces() {
         .unwrap();
     let err = abaqus::write(&m).unwrap_err().to_string();
     assert!(err.contains("on none of the set's element faces"), "{err}");
+}
+
+/// A curved three-node beam: B32 in Abaqus's node order (end, middle, end), read back as beam3
+/// in the model's; an Euler–Bernoulli beam3 and the Nastran and LS-DYNA decks, whose beams have two nodes,
+/// are refused by name.
+#[test]
+fn three_node_beams_are_b32_or_refused_by_name() {
+    let mut m = Model::default();
+    for (label, xyz) in [(1, [100.0, 0.0, 0.0]), (2, [0.0, 100.0, 0.0]), (3, [70.710_678, 70.710_678, 0.0])] {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.add_material("Steel", steel()).unwrap();
+    m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+    m.add_set("arc", elements([1])).unwrap();
+    m.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 10.0, height: 20.0 }, orientation: [0.0, 0.0, 1.0] };
+    m.add_section("arc", Section { set: "arc".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+        .unwrap();
+    m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
+    m.add_step(step("Load", Procedure::Static {}, &["clamp"], &[]), None).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("*ELEMENT, TYPE=B32\n1, 1, 3, 2\n"), "{deck}");
+    assert!(deck.contains("*BEAM SECTION, SECTION=RECT, ELSET=arc, MATERIAL=Steel\n10.0, 20.0\n0.0, 0.0, 1.0\n"), "{deck}");
+    let read = abaqus::read_in(&deck, fieldcraft_model::units::Preset::MmTonneS).unwrap();
+    assert_eq!(read.model.element(1).map(|e| (e.kind, e.nodes.clone())), Some((ElementKind::Beam3, vec![1, 2, 3])));
+    for (format, what) in [("Nastran", nastran::write(&m)), ("LS-DYNA", lsdyna::write(&m).map(|w| w.text))] {
+        match what {
+            Err(Error::Unsupported { what, .. }) => assert!(what.contains("beam3") || what.contains("three-node"), "{format}: {what}"),
+            other => panic!("{format}: expected unsupported, got {other:?}"),
+        }
+    }
+    let mut section = m.section("arc").unwrap().clone();
+    section.formulation.beam_theory = BeamTheory::EulerBernoulli;
+    m.replace_section("arc", section).unwrap();
+    assert!(abaqus::write(&m).is_err());
 }

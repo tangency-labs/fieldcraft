@@ -6,6 +6,10 @@
 //! error. In an axisymmetric model with twist a force or traction may have a Z (hoop) component,
 //! and a moment on a set is a torque about the Y axis, spread over element edges by the weights
 //! of a shear that grows with the radius (about r² ds per edge).
+//! An axisymmetric shell element takes a pressure or traction on its edge (the element itself); a
+//! positive pressure pushes against the element's normal (the direction from its first node to
+//! its second turned 90° clockwise), as on a 2D element's edge, and a moment at its nodes is about
+//! Z, a total over the circumference.
 
 use std::collections::BTreeMap;
 
@@ -278,6 +282,14 @@ impl Model {
 
     pub fn replace_load(&mut self, name: &str, load: Load) -> Result<()> {
         self.check_load(name, &load)?;
+        if let Some(a) = self.load_amplitudes.get(name)
+            && !load.takes_amplitude()
+        {
+            return Err(Error::Invalid(format!(
+                "load `{name}` follows amplitude `{a}`, which a {} load does not take: remove the amplitude first",
+                load.kind()
+            )));
+        }
         replace_existing(&mut self.loads, "load", name, load)
     }
 
@@ -286,10 +298,12 @@ impl Model {
         self.steps.iter().filter(|s| s.loads.contains(name)).map(|s| format!("step `{}`", s.name)).collect()
     }
 
-    /// Remove a load that no step lists.
+    /// Remove a load that no step lists (and the amplitude it follows, if any, lets go of it).
     pub fn remove_load(&mut self, name: &str) -> Result<()> {
         not_in_use("load", name, self.load_users(name))?;
-        remove_existing(&mut self.loads, "load", name).map(|_| ())
+        remove_existing(&mut self.loads, "load", name)?;
+        self.load_amplitudes.remove(name);
+        Ok(())
     }
 }
 

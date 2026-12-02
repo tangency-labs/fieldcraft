@@ -18,6 +18,7 @@ mod image;
 mod initial;
 mod linearize;
 pub(crate) mod mesh;
+mod step;
 
 pub use datum::edit_params as datum_edit_params;
 pub use datum::preview as datum_preview;
@@ -56,6 +57,7 @@ pub(crate) mod stitch;
 mod supports;
 mod symmetry;
 mod tags;
+mod typed_path;
 pub mod update;
 pub(crate) mod view;
 pub(crate) mod views;
@@ -76,6 +78,7 @@ pub static ALL: &[CommandSpec] = &[
     library::LIST,
     library::ADD,
     geometry::OPEN,
+    step::EXPORT,
     geometry::BODIES,
     geometry::FEATURES,
     geometry::CENTRE,
@@ -207,6 +210,9 @@ pub static ALL: &[CommandSpec] = &[
     define::LOAD_CREATE,
     define::LOAD_EDIT,
     define::LOAD_DELETE,
+    define::AMPLITUDE_CREATE,
+    define::AMPLITUDE_EDIT,
+    define::AMPLITUDE_DELETE,
     initial::MAP,
     initial::DELETE,
     define::FLUID_DOMAIN_CREATE,
@@ -352,9 +358,10 @@ fn path_param<'a>(p: &'a Value, key: &str) -> Result<&'a str> {
 /// A required path parameter naming a file (or folder) the command reads or writes: the path
 /// to use, checked against the session's [`Session::file_access`] (as given while unconfined;
 /// resolved, links followed, when confined). A command that also needs the requested name
-/// can use [`path_param`] and [`Session::checked_path`] separately.
+/// can use [`path_param`] and [`Session::checked_path`] separately, but passes the text through
+/// [`typed_path::resolve`] first, as this does (quotes, `~`, `file://` and surrounding whitespace).
 pub(crate) fn file_param(s: &Session, p: &Value, key: &str, access: Access) -> Result<String> {
-    s.checked_path(path_param(p, key)?, access)
+    s.checked_path(&typed_path::resolve(path_param(p, key)?), access)
 }
 
 /// An optional number parameter.

@@ -36,7 +36,8 @@ pub enum Preset {
 type Row = (Quantity, [&'static str; 5]);
 
 /// The presets' units. `presets_are_consistent` checks every entry against the preset's base
-/// units, so a typo here fails the tests rather than a deck.
+/// units (an electrical one, which no preset has a base unit for, against its SI unit), so a
+/// typo here fails the tests rather than a deck.
 const TABLE: &[Row] = {
     use Quantity as Q;
     &[
@@ -88,6 +89,9 @@ const TABLE: &[Row] = {
         (Q::ThermalContactResistance, ["m²·K/W", "mm²·K/mW", "mm²·K/kW", "mm²·K/W", "in·s·°F/lbf"]),
         (Q::HeatFlux, ["W/m²", "mW/mm²", "kW/mm²", "W/mm²", "lbf/(in·s)"]),
         (Q::HeatGeneration, ["W/m³", "mW/mm³", "kW/mm³", "W/mm³", "lbf/(in²·s)"]),
+        // No preset has a current base unit (nothing electrical enters a deck), so electrical units
+        // stay SI in every one: a bare conductivity is S/m whatever the system, as it always was.
+        (Q::ElectricalConductivity, ["S/m", "S/m", "S/m", "S/m", "S/m"]),
     ]
 };
 
@@ -323,7 +327,8 @@ mod tests {
     }
 
     /// Every preset unit is the product of the preset's base units raised to the quantity's
-    /// dimension: the system is consistent.
+    /// dimension: the system is consistent. The presets have no current base: an electrical
+    /// quantity is in its SI unit in each.
     #[test]
     fn presets_are_consistent() {
         for preset in Preset::ALL {
@@ -331,6 +336,10 @@ mod tests {
             let (l, m, t, th) = (base(Quantity::Length), base(Quantity::Mass), base(Quantity::Time), base(Quantity::TemperatureDifference));
             for &q in Quantity::ALL {
                 let d = q.dimension();
+                if d.current != 0 {
+                    assert_eq!(preset.symbol(q), q.si_symbol(), "{preset:?} {q:?}");
+                    continue;
+                }
                 let want = l.powi(d.length.into()) * m.powi(d.mass.into()) * t.powi(d.time.into()) * th.powi(d.temperature.into());
                 let got = Unit::parse(preset.symbol(q)).unwrap().factor();
                 assert!((got - want).abs() <= 1e-12 * want, "{preset:?} {q:?}: {} is {got}, the base units give {want}", preset.symbol(q));

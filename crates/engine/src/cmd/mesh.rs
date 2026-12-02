@@ -51,7 +51,7 @@ pub const NODE_REMOVE: CommandSpec = CommandSpec {
 pub const ELEMENT_ADD: CommandSpec = CommandSpec {
     id: "mesh.element.add",
     label: "Add Element",
-    params: r#"{"label": 1, "kind": "rod2|beam2|tri3|tri6|quad4|quad8|tet4|tet10|wedge6|pyramid5|hex8|hex20", "nodes": [labels]} — adds or replaces"#,
+    params: r#"{"label": 1, "kind": "rod2|beam2|beam3|tri3|tri6|quad4|quad8|tet4|tet10|wedge6|pyramid5|hex8|hex20", "nodes": [labels]} — adds or replaces"#,
     form: Some(super::forms::ELEMENT_ADD),
     kind: CommandKind::Model,
     requires: &[Requirement::Nodes],
@@ -1993,6 +1993,138 @@ mod tests {
             assert!(edges.len() >= 5 && edges.iter().all(|e| names.iter().any(|n| n == e)), "{face}: {edges:?}");
         }
         assert_eq!(meshed, 2, "the top and bottom faces are flat and parallel to XY; the sides and hole are not");
+    }
+
+    #[test]
+    fn planar_polygon_body_set_resolves_checks_and_solves() {
+        for (kind, name, expected_body) in [("quad4", Some("Strip"), "Strip"), ("tri3", None, "Plane")] {
+            let mut s = Session::default();
+            let mut planar = json!({"polygon": [[0, 0], [10, 0], [10, 4], [0, 4]], "size": 1.0, "kind": kind});
+            if let Some(n) = name {
+                planar["name"] = json!(n);
+            }
+            let r = s.execute("mesh.planar", &planar).unwrap();
+            let count = r["elements"].as_u64().unwrap();
+
+            s.execute("model.set.create", &json!({"name": "whole_body", "geometry": [{"body": expected_body}]})).unwrap();
+            s.execute("model.set.create", &json!({"name": "whole_face", "geometry": [{"body": expected_body, "face": "area"}]})).unwrap();
+            let by_body = s.execute("model.set.resolve", &json!({"name": "whole_body"})).unwrap();
+            let by_face = s.execute("model.set.resolve", &json!({"name": "whole_face"})).unwrap();
+            let used_nodes: std::collections::BTreeSet<u32> = s.model.elements().values().flat_map(|e| e.nodes.iter().copied()).collect();
+            assert_eq!(by_body["elements"]["count"], count);
+            assert_eq!(by_body["nodes"]["count"], used_nodes.len());
+            assert_eq!(by_body, by_face);
+
+            for (cmd, params) in [
+                ("model.set.create", json!({"name": "left", "geometry": [{"body": expected_body, "edge": "e4"}]})),
+                ("model.set.create", json!({"name": "right", "geometry": [{"body": expected_body, "edge": "e2"}]})),
+                ("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}})),
+                (
+                    "model.section.create",
+                    json!({"name": "plate", "set": "whole_body", "material": "Steel", "kind": {"type": "plane_stress", "thickness": 2.0}}),
+                ),
+                ("model.boundary_condition.create", json!({"name": "hold", "type": "fixed", "target": {"set": "left"}})),
+                ("model.load.create", json!({"name": "pull", "type": "traction", "set": "right", "vector": [10.0, 0.0, 0.0]})),
+                ("model.step.create", json!({"name": "Pull", "procedure": {"type": "static"}, "boundary_conditions": ["hold"], "loads": ["pull"]})),
+            ] {
+                s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+            }
+            let check = s.execute("model.check", &json!({})).unwrap();
+            assert_eq!(check["ready"], true, "{check}");
+            assert_eq!(check["errors"], 0, "{check}");
+            let solved = s.execute("solve.static", &json!({})).unwrap();
+            let total = solved["reaction_total"][0].as_f64().unwrap();
+            assert!((total + 80.0).abs() < 1e-6, "{kind}: {solved}");
+
+            // A body that is genuinely absent from the mesh is still refused by resolve and check.
+            s.execute("model.set.create", &json!({"name": "missing", "geometry": [{"body": "Ghost"}]})).unwrap();
+            let err = s.execute("model.set.resolve", &json!({"name": "missing"})).unwrap_err().to_string();
+            assert!(err.contains("body Ghost is not on the mesh"), "{err}");
+            let check = s.execute("model.check", &json!({})).unwrap();
+            assert_eq!(check["ready"], false);
+            let msgs: Vec<String> = check["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].as_str().unwrap().to_string()).collect();
+            assert!(msgs.iter().any(|m| m.contains("body Ghost is not on the mesh")), "{msgs:#?}");
+            assert!(msgs.iter().any(|m| m.contains("the mesh has no body Ghost")), "{msgs:#?}");
+
+            s.execute("mesh.tag.clear", &json!({})).unwrap();
+            let cleared = s.execute("model.set.resolve", &json!({"name": "whole_body"})).unwrap_err().to_string();
+            assert!(cleared.contains(&format!("body {expected_body} is not on the mesh (the mesh carries no geometry tags)")), "{cleared}");
+        }
+    }
+
+    #[test]
+    fn planar_design_body_face_body_set_resolves_checks_and_solves() {
+        use std::sync::Arc;
+
+        use fieldcraft_geometry::sample::{Plate, plate_design};
+        use fieldcraft_geometry::{FaceSurface, open_design};
+
+        let design = open_design(&plate_design(&Plate::default()).unwrap()).unwrap();
+        let body = &design.bodies[0];
+        let face = body
+            .faces()
+            .iter()
+            .zip(body.face_surfaces().unwrap())
+            .find(|(_, surface)| matches!(surface, Some(FaceSurface::Plane { normal, point }) if normal[2] > 0.5 && point[2] > 9.0))
+            .expect("plate design has a top XY-parallel face")
+            .0
+            .name
+            .clone();
+        let mut s = Session { design: Some(Arc::new(design)), ..Session::default() };
+
+        let r = s.execute("mesh.planar", &json!({"body": "Body1", "face": face, "tolerance": 0.2, "size": 4.0, "kind": "quad8"})).unwrap();
+
+        s.execute("model.set.create", &json!({"name": "body_set", "geometry": [{"body": "Body1"}]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "face_set", "geometry": [{"body": "Body1", "face": face}]})).unwrap();
+        let by_body = s.execute("model.set.resolve", &json!({"name": "body_set"})).unwrap();
+        let by_face = s.execute("model.set.resolve", &json!({"name": "face_set"})).unwrap();
+        assert_eq!(by_body["elements"]["count"], r["elements"]);
+        assert_eq!(by_body["nodes"]["count"], r["nodes"]);
+        assert_eq!(by_body, by_face);
+
+        let max_x = s.model.nodes().values().map(|n| n.xyz[0]).fold(0.0_f64, f64::max);
+        let edges: Vec<String> = r["edges"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect();
+        let mut left_edge = None;
+        let mut right_edge = None;
+        for (idx, edge) in edges.iter().enumerate() {
+            let tmp = format!("edge_{idx}");
+            s.execute("model.set.create", &json!({"name": tmp, "geometry": [{"body": "Body1", "edge": edge}]})).unwrap();
+            let resolved = s.model.resolve_set(&tmp).unwrap();
+            if resolved.nodes.iter().all(|n| s.model.node(*n).unwrap().xyz[0].abs() < 1e-6) {
+                left_edge = Some(tmp);
+            } else if resolved.nodes.iter().all(|n| (s.model.node(*n).unwrap().xyz[0] - max_x).abs() < 1e-6) {
+                right_edge = Some(tmp);
+            }
+        }
+        let left_edge = left_edge.expect("x = 0 boundary edge");
+        let right_edge = right_edge.expect("x = width boundary edge");
+
+        for (cmd, params) in [
+            ("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}})),
+            (
+                "model.section.create",
+                json!({"name": "plate", "set": "body_set", "material": "Steel", "kind": {"type": "plane_stress", "thickness": 10.0}}),
+            ),
+            ("model.boundary_condition.create", json!({"name": "hold", "type": "fixed", "target": {"set": left_edge}})),
+            ("model.load.create", json!({"name": "pull", "type": "traction", "set": right_edge, "vector": [10.0, 0.0, 0.0]})),
+            ("model.step.create", json!({"name": "Pull", "procedure": {"type": "static"}, "boundary_conditions": ["hold"], "loads": ["pull"]})),
+        ] {
+            s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+        }
+
+        let check = s.execute("model.check", &json!({})).unwrap();
+        assert_eq!(check["ready"], true, "{check}");
+        assert_eq!(check["errors"], 0, "{check}");
+
+        let solved = s.execute("solve.static", &json!({})).unwrap();
+        let total = solved["reaction_total"][0].as_f64().unwrap();
+        // 10 MPa over depth 30 mm and thickness 10 mm = 3000 N.
+        assert!((total + 3000.0).abs() < 1e-4, "{solved}");
+
+        // Missing body refusal on a design-backed planar mesh.
+        s.execute("model.set.create", &json!({"name": "other", "geometry": [{"body": "OtherBody"}]})).unwrap();
+        let err = s.execute("model.set.resolve", &json!({"name": "other"})).unwrap_err().to_string();
+        assert!(err.contains("body OtherBody is not on the mesh"), "{err}");
     }
 }
 

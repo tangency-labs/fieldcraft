@@ -265,6 +265,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Open a SolidCraft design or CAD file (STEP, IGES, FreeCAD, Rhino) with named faces and placed bodies",
     ),
     ready("geometry.import.mesh", "Triangle Mesh", Geometry, "Import", "Read a triangle surface (3MF, STL, OBJ, PLY, glTF)"),
+    ready("geometry.export.step", "Export Named STEP", Geometry, "Export", "Write placed CAD bodies and named geometry sets to a flat STEP file"),
     ready_more(
         "geometry.bodies",
         "Bodies",
@@ -560,7 +561,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Section",
         Properties,
         "Sections",
-        "Solid, shell, beam, rod or 2D (plane stress, plane strain, axisymmetric) section assigned to a set, with its element formulation",
+        "Solid, shell, beam, rod, 2D (plane stress, plane strain, axisymmetric) or axisymmetric shell section assigned to a set, with its element formulation",
         &["model.section.edit", "model.section.delete"],
     ),
     soon("model.section.composite", "Composite", Properties, "Sections", "M8", "Composite layups and continuum shells"),
@@ -587,7 +588,20 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready("model.step.activate", "Activate", Steps, "Steps", "Choose which loads and boundary conditions act in a step"),
     ready("model.activity", "Step Table", Steps, "Steps", "The step by load and boundary condition table"),
-    soon("model.amplitude", "Amplitude", Steps, "Procedures", "M7", "Time and frequency amplitudes"),
+    // An entry of its own (its icon's id) running the create command, its form opening on the
+    // tabular kind.
+    Capability {
+        more: &["model.amplitude.edit", "model.amplitude.delete"],
+        ..variant(
+            "model.amplitude",
+            "Amplitude",
+            Steps,
+            "Procedures",
+            "A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps",
+            "model.amplitude.create",
+            r#"{"type": "tabular"}"#,
+        )
+    },
     variant(
         "model.step.nonlinear",
         "Nonlinear",

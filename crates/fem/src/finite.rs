@@ -52,6 +52,14 @@
 //! radial motion; Bonet & Wood 2008, §9.5). Plane stress (whose thickness change needs a local
 //! iteration for σ_zz = 0) is refused.
 //!
+//! **Generalized plane strain** (between two bounding planes, the relative motion (w, θx, θy) of
+//! a reference node): F₃₃ = λz = 1 + r(x) · q with r at the point's current position, so the
+//! fibre between the planes stretches along its arc (a ring sector: exact for any angle between
+//! the planes). The out-of-plane strain enters the in-plane forces through z and its geometric
+//! terms; small strain takes r at the reference position. Sources: S. Li, S.-H. Lim, Composites
+//! Part A 36:353–365, 2005 (the planes); Bonet & Wood 2008, §9.5; R. S. Rivlin, Proc. R. Soc. A
+//! 195:463–473, 1949 (the sector as finite bending). Hybrid elements stay refused.
+//!
 //! **Incompatible modes** (hex8, quad4): the enhanced assumed strain form of J. C. Simo,
 //! F. Armero, *Geometrically non-linear enhanced strain mixed methods and the method of
 //! incompatible modes*, IJNME 33(7):1413–1449, 1992, in which the incompatible-mode element is
@@ -92,7 +100,7 @@ use crate::constitutive::{MaterialModel, Response, add_pressure, logarithmic_str
 use crate::dense::{Cholesky, Matrix, inverse3};
 use crate::element::{Formulation, PointStress, Solid, accumulate_symmetric, b_block};
 use crate::hybrid::pressure_basis;
-use crate::plane::{Column, Plane, Theory, sub_block};
+use crate::plane::{Column, GENERALIZED_DOFS, Plane, Theory, sub_block};
 use crate::rotation::{IDENTITY, Mat3};
 use crate::{Error, Result};
 
@@ -344,7 +352,9 @@ fn enhanced<P>(
 /// the stored ones, `evaluate` giving the uncondensed forces and tangent over the nodes and
 /// the modes (as extra nodes after them in its `u`) with the material history only. The
 /// hourglass check runs on elastic materials at finite strain when the tangent is asked for;
-/// `hourglass` gives the element's hourglass modes at `u` and its name then.
+/// `hourglass` gives the element's hourglass modes at `u` and its name then. `extra` counts the
+/// outer unknowns after the nodes' (a generalized plane strain reference node), ordered before
+/// the modes.
 #[allow(clippy::too_many_arguments)]
 fn condensed<const N: usize, P>(
     m: &MaterialModel,
@@ -352,6 +362,7 @@ fn condensed<const N: usize, P>(
     xyz: &[[f64; 3]],
     kin: Kinematics,
     modes: usize,
+    extra: usize,
     committed: &[f64],
     updated: &mut [f64],
     tangent: bool,
@@ -365,7 +376,7 @@ fn condensed<const N: usize, P>(
     let check = check.as_ref().map(|(patterns, kind)| (patterns.as_slice(), kind.as_str()));
     let mut extended = u.to_vec();
     let (scale, floor) = mode_scales(u, xyz);
-    let (finite, points, alpha) = enhanced(N * u.len(), stored, scale, floor, tangent, check, |alpha| {
+    let (finite, points, alpha) = enhanced(N * u.len() + extra, stored, scale, floor, tangent, check, |alpha| {
         extended.truncate(u.len());
         extended.extend(alpha.as_chunks::<N>().0);
         evaluate(&extended, material, updated)
@@ -563,7 +574,7 @@ impl Solid<'_> {
             return self.evaluate_points(m, u, kin, thermal, committed, updated, tangent);
         }
         let hourglass = || Ok((hex8_hourglass(self.xyz, u)?, self.ty.kind.name().to_string()));
-        condensed(m, u, self.xyz, kin, modes, committed, updated, tangent, hourglass, |u, material, updated| {
+        condensed(m, u, self.xyz, kin, modes, 0, committed, updated, tangent, hourglass, |u, material, updated| {
             self.evaluate_points(m, u, kin, thermal, material, updated, true)
         })
     }
@@ -765,10 +776,19 @@ impl Solid<'_> {
 }
 
 impl Plane<'_> {
+    /// Generalized plane strain has no initial-stress (buckling) form yet.
+    fn refuse_generalized(&self) -> Result<()> {
+        if self.theory.generalized_dofs() > 0 {
+            return Err(Error::NotSupported("generalized plane strain elements in buckling steps".into()));
+        }
+        Ok(())
+    }
+
     /// The initial-stress stiffness of a 2D element (u, v per node) for the stresses of
     /// [`Plane::stresses_with`] at its stiffness points: the in-plane term and, axisymmetric,
     /// the hoop stress's σ_θθ N_a N_b / r² on the radial motion.
     pub fn geometric_stiffness(&self, stress: &[[f64; 6]]) -> Result<Matrix> {
+        self.refuse_generalized()?;
         let rule = self.rule().points();
         if stress.len() != rule.len() {
             return Err(Error::Invalid(format!("{} stresses for {} integration points", stress.len(), rule.len())));
@@ -793,6 +813,19 @@ impl Plane<'_> {
     }
 }
 
+/// The out-of-plane fibre of one point of a generalized plane strain element: λz = 1 + r · q with
+/// r = (1, y − y_r, −(x − x_r)) / t at the point's current position (its reference position at small strain).
+struct Fibre {
+    /// ε_zz per unit (w, θx, θy): r / λz (r at small strain).
+    row: [f64; GENERALIZED_DOFS],
+    /// ε_zz per unit (u, v) of a node, per unit of its shape function: (−θy, θx) / (t λz); zero at small strain.
+    slope: [f64; 2],
+    /// 1 / (t λz), the factor of the fibre stretch's second variation; zero at small strain.
+    cross: f64,
+    /// The nodes' shape function values (the incompatible modes move no material point).
+    values: Vec<f64>,
+}
+
 /// The kinematics of one point of a 2D element in a nonlinear step: F, det F_m, the volume share, the strain columns (current at finite strain), the small strain,
 /// the temperature and the reference position.
 struct PlaneKinematics {
@@ -806,6 +839,8 @@ struct PlaneKinematics {
     strain: [f64; 6],
     heat: Heat,
     x: [f64; 3],
+    /// Generalized plane strain only.
+    fibre: Option<Fibre>,
 }
 
 /// One integration point of a 2D element in a nonlinear step: the total deformation gradient,
@@ -844,12 +879,14 @@ impl Plane<'_> {
     }
 
     /// Per point: F, J, the reference position, the small strain and the response; the forces
-    /// and the tangent.
+    /// and the tangent over the nodes' (u, v), then the reference node's (w, θx, θy) in
+    /// `reference` (generalized plane strain; empty otherwise).
     #[allow(clippy::too_many_arguments)]
     fn nonlinear_points(
         &self,
         m: &MaterialModel,
         u: &[[f64; 2]],
+        reference: &[f64],
         kin: Kinematics,
         thermal: Option<&Temperature>,
         committed: &[f64],
@@ -857,29 +894,37 @@ impl Plane<'_> {
         tangent: bool,
     ) -> Result<(Finite, Vec<PlanePoint>)> {
         self.check_nonlinear(m, u, kin)?;
+        let extra = self.theory.generalized_dofs();
+        if reference.len() != extra {
+            return Err(Error::Invalid(format!("{} reference node unknowns for a 2D element with {extra}", reference.len())));
+        }
+        if reference.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("the reference node's motion must be finite".into()));
+        }
         if let Some(t) = thermal {
             t.check(self.ty.nodes)?;
         }
         let modes = self.dofs().internal.incompatible_modes;
         check_history(m, self.rule().points().len(), modes, committed, updated)?;
         if modes == 0 {
-            return self.evaluate_points(m, u, None, kin, thermal, committed, updated, tangent);
+            return self.evaluate_points(m, u, reference, None, kin, thermal, committed, updated, tangent);
         }
         let columns = self.incompatible_columns(&self.points()?)?;
         let hourglass = || Ok((quad4_hourglass(self.xyz, u)?, format!("2D {}", self.ty.kind.name())));
-        condensed(m, u, self.xyz, kin, modes, committed, updated, tangent, hourglass, |u, material, updated| {
-            self.evaluate_points(m, u, Some(&columns), kin, thermal, material, updated, true)
+        condensed(m, u, self.xyz, kin, modes, extra, committed, updated, tangent, hourglass, |u, material, updated| {
+            self.evaluate_points(m, u, reference, Some(&columns), kin, thermal, material, updated, true)
         })
     }
 
-    /// [`Self::nonlinear_points`] over the nodes and, with the incompatible modes' strain
-    /// `columns` at the points, the modes α after them in `u` (uncondensed), with the
-    /// material history only.
+    /// [`Self::nonlinear_points`] over the nodes, the reference node and, with the incompatible
+    /// modes' strain `columns` at the points, the modes α after them in `u` (uncondensed: their
+    /// forces and tangent come last), with the material history only.
     #[allow(clippy::too_many_arguments)]
     fn evaluate_points(
         &self,
         m: &MaterialModel,
         u: &[[f64; 2]],
+        reference: &[f64],
         columns: Option<&[[Column; 2]]>,
         kin: Kinematics,
         thermal: Option<&Temperature>,
@@ -890,12 +935,17 @@ impl Plane<'_> {
         let n = self.ty.nodes;
         let rule = self.rule().points();
         let len = m.history_len();
-        let ndof = 2 * u.len();
+        let extra = self.theory.generalized_dofs();
+        let inplane = 2 * u.len();
+        let ndof = inplane + extra;
+        // The unknowns after the nodes' 2n are the reference node's, then the modes'.
+        let place = |i: usize| if i < 2 * n { i } else { i + extra };
         let mut force = vec![0.0; ndof];
-        let mut k = tangent.then(|| Matrix::zeros(ndof));
+        // The in-plane block, as plane strain builds it; the out-of-plane terms go to `fibres`.
+        let mut k = tangent.then(|| Matrix::zeros(inplane));
+        let mut fibres = (tangent && extra > 0).then(|| Matrix::zeros(ndof));
         let axisymmetric = self.theory == Theory::Axisymmetric;
         let small = kin == Kinematics::Small;
-        // The kinematics of every point first: the mixed element's pressure needs them all.
         let mut kinematics = Vec::with_capacity(rule.len());
         let mut cols: Vec<Column> = Vec::with_capacity(n + 2);
         for (i, p) in rule.iter().enumerate() {
@@ -917,11 +967,28 @@ impl Plane<'_> {
                     f[2][2] += ua[0] * g[2];
                 }
             }
+            // λz = 1 + r · q with r at the point's current position (its reference position at
+            // small strain); the modes move no point, so they do not enter the position.
+            let values = at.shape.values().get(..n).unwrap_or_default();
+            let mut row = None;
+            if extra > 0 {
+                let mut x = at.x;
+                if !small {
+                    for (ua, na) in u.iter().zip(values) {
+                        x[0] += na * ua[0];
+                        x[1] += na * ua[1];
+                    }
+                }
+                let r = self.theory.generalized_row(x).ok_or_else(|| Error::Invalid("the reference node's strain row".into()))?;
+                f[2][2] += r.iter().zip(reference).map(|(r, q)| r * q).sum::<f64>();
+                row = Some(r);
+            }
             let heat = Heat::at(thermal, at.shape.values())?;
             let point = if small {
                 let strain = heat.mechanical_strain(&small_strain(&f));
                 let volume = 1.0 + strain[0] + strain[1] + strain[2];
-                PlaneKinematics { f, j: 1.0, dilatation: volume, dv: at.dv, current: cols.to_vec(), strain, heat, x: at.x }
+                let fibre = row.map(|row| Fibre { row, slope: [0.0; 2], cross: 0.0, values: values.to_vec() });
+                PlaneKinematics { f, j: 1.0, dilatation: volume, dv: at.dv, current: cols.to_vec(), strain, heat, x: at.x, fibre }
             } else {
                 let det2 = f[0][0] * f[1][1] - f[0][1] * f[1][0];
                 let j = det2 * f[2][2];
@@ -931,8 +998,15 @@ impl Plane<'_> {
                 let inv = [[f[1][1] / det2, -f[0][1] / det2], [-f[1][0] / det2, f[0][0] / det2]];
                 let current: Vec<[f64; 3]> =
                     cols.iter().map(|g| [g[0] * inv[0][0] + g[1] * inv[1][0], g[0] * inv[0][1] + g[1] * inv[1][1], g[2] / f[2][2]]).collect();
+                // ε_zz per unit of each unknown: κ = 1 / (t λz) = r₀ / λz.
+                let lz = f[2][2];
+                let fibre = row.map(|row| {
+                    let cross = row[0] / lz;
+                    let (thx, thy) = (reference.get(1).copied().unwrap_or(0.0), reference.get(2).copied().unwrap_or(0.0));
+                    Fibre { row: row.map(|r| r / lz), slope: [-thy * cross, thx * cross], cross, values: values.to_vec() }
+                });
                 let j = j / heat.volume();
-                PlaneKinematics { f, j, dilatation: j, dv: at.dv * heat.volume(), current, strain: [0.0; 6], heat, x: at.x }
+                PlaneKinematics { f, j, dilatation: j, dv: at.dv * heat.volume(), current, strain: [0.0; 6], heat, x: at.x, fibre }
             };
             kinematics.push(point);
         }
@@ -956,10 +1030,10 @@ impl Plane<'_> {
             let (dv, current) = (p.dv, &p.current);
             let tau = [r.stress[0], r.stress[1], r.stress[2], r.stress[3]];
             for (a, g) in current.iter().enumerate() {
-                if let Some(x) = force.get_mut(2 * a) {
+                if let Some(x) = force.get_mut(place(2 * a)) {
                     *x += dv * (g[0] * tau[0] + g[2] * tau[2] + g[1] * tau[3]);
                 }
-                if let Some(x) = force.get_mut(2 * a + 1) {
+                if let Some(x) = force.get_mut(place(2 * a + 1)) {
                     *x += dv * (g[1] * tau[1] + g[0] * tau[3]);
                 }
             }
@@ -976,8 +1050,68 @@ impl Plane<'_> {
                     }
                 }
             }
+            if let Some(fibre) = &p.fibre {
+                // ε_zz per unit of every unknown (z) and B̂ᵀ c[:, zz] (c2), in the unknowns' order.
+                let mut z = vec![0.0; ndof];
+                let mut c2 = vec![0.0; ndof];
+                for (a, g) in current.iter().enumerate() {
+                    let na = fibre.values.get(a).copied().unwrap_or(0.0);
+                    for (dof, zz, cc) in [
+                        (place(2 * a), fibre.slope[0] * na, g[0] * r.tangent[0][2] + g[1] * r.tangent[3][2]),
+                        (place(2 * a + 1), fibre.slope[1] * na, g[1] * r.tangent[1][2] + g[0] * r.tangent[3][2]),
+                    ] {
+                        if let (Some(x), Some(y)) = (z.get_mut(dof), c2.get_mut(dof)) {
+                            *x = zz;
+                            *y = cc;
+                        }
+                    }
+                }
+                for (q, rq) in fibre.row.iter().enumerate() {
+                    if let Some(x) = z.get_mut(2 * n + q) {
+                        *x = *rq;
+                    }
+                }
+                for (x, zi) in force.iter_mut().zip(&z) {
+                    *x += dv * zi * tau[2];
+                }
+                if let Some(k) = fibres.as_mut() {
+                    // c₂ z + z c₂ + (c_zz,zz + τzz) z z (no τzz at small strain), mirrored: exactly symmetric.
+                    let czz = r.tangent[2][2] + if small { 0.0 } else { tau[2] };
+                    for (i, (zi, ci)) in z.iter().zip(&c2).enumerate() {
+                        for (j, (zj, cj)) in z.iter().zip(&c2).enumerate().skip(i) {
+                            let v = dv * (ci * zj + zi * cj + czz * (zi * zj));
+                            k.add(i, j, v);
+                            if j != i {
+                                k.add(j, i, v);
+                            }
+                        }
+                    }
+                    // The second variation Δδλz = (Δθx δv − Δθy δu + δθx Δv − δθy Δu) / t (zero at small strain).
+                    let (ix, iy) = (2 * n + 1, 2 * n + 2);
+                    for (a, na) in fibre.values.iter().enumerate() {
+                        let s = dv * tau[2] * na * fibre.cross;
+                        let (iu, iv) = (2 * a, 2 * a + 1);
+                        k.add(iv, ix, s);
+                        k.add(ix, iv, s);
+                        k.add(iu, iy, -s);
+                        k.add(iy, iu, -s);
+                    }
+                }
+            }
             out.push(PlanePoint { f: p.f, j: p.j, x: p.x, response: r });
         }
+        // The in-plane block into its places.
+        let k = match (k, fibres) {
+            (Some(k), Some(mut full)) => {
+                for i in 0..inplane {
+                    for j in 0..inplane {
+                        full.add(place(i), place(j), k.get(i, j));
+                    }
+                }
+                Some(full)
+            }
+            (k, _) => k,
+        };
         Ok((Finite { force, tangent: k }, out))
     }
 
@@ -1027,12 +1161,14 @@ impl Plane<'_> {
     }
 
     /// Internal forces (u, v per node) and (with `tangent`) the tangent stiffness at nodal
-    /// displacements `u`, as for [`Solid::finite_strain`].
+    /// displacements `u`, as for [`Solid::finite_strain`]. A generalized plane strain element
+    /// needs its reference node: use [`Self::nonlinear_with_reference`].
     pub fn finite_strain(&self, m: &MaterialModel, u: &[[f64; 2]], committed: &[f64], updated: &mut [f64], tangent: bool) -> Result<Finite> {
-        Ok(self.nonlinear_points(m, u, Kinematics::Finite, None, committed, updated, tangent)?.0)
+        Ok(self.nonlinear_points(m, u, &[], Kinematics::Finite, None, committed, updated, tangent)?.0)
     }
 
-    /// As [`Solid::nonlinear`], on the 2D element.
+    /// As [`Solid::nonlinear`], on the 2D element. A generalized plane strain element needs its
+    /// reference node's motion: use [`Self::nonlinear_with_reference`].
     #[allow(clippy::too_many_arguments)]
     pub fn nonlinear(
         &self,
@@ -1044,7 +1180,26 @@ impl Plane<'_> {
         updated: &mut [f64],
         tangent: bool,
     ) -> Result<Finite> {
-        Ok(self.nonlinear_points(m, u, kin, thermal, committed, updated, tangent)?.0)
+        Ok(self.nonlinear_points(m, u, &[], kin, thermal, committed, updated, tangent)?.0)
+    }
+
+    /// [`Self::nonlinear`] with the reference node's (w, θx, θy) of a generalized plane strain
+    /// element in `reference` (empty for the other theories): forces and tangent over the nodes'
+    /// (u, v), then (N, M_x, M_y) on the reference node. Errors: `Invalid` for a wrong count or a
+    /// value that is not finite, `Degenerate` when a fibre's stretch is not positive.
+    #[allow(clippy::too_many_arguments)]
+    pub fn nonlinear_with_reference(
+        &self,
+        m: &MaterialModel,
+        u: &[[f64; 2]],
+        reference: &[f64],
+        kin: Kinematics,
+        thermal: Option<&Temperature>,
+        committed: &[f64],
+        updated: &mut [f64],
+        tangent: bool,
+    ) -> Result<Finite> {
+        Ok(self.nonlinear_points(m, u, reference, kin, thermal, committed, updated, tangent)?.0)
     }
 
     /// The Cauchy stress and the total strain at every integration point, as the solid
@@ -1057,8 +1212,21 @@ impl Plane<'_> {
         thermal: Option<&Temperature>,
         committed: &[f64],
     ) -> Result<Vec<PointStress>> {
+        self.nonlinear_stresses_with_reference(m, u, &[], kin, thermal, committed)
+    }
+
+    /// [`Self::nonlinear_stresses`] with the reference node's (w, θx, θy) in `reference`.
+    pub fn nonlinear_stresses_with_reference(
+        &self,
+        m: &MaterialModel,
+        u: &[[f64; 2]],
+        reference: &[f64],
+        kin: Kinematics,
+        thermal: Option<&Temperature>,
+        committed: &[f64],
+    ) -> Result<Vec<PointStress>> {
         let mut scratch = committed.to_vec();
-        let (_, points) = self.nonlinear_points(m, u, kin, thermal, committed, &mut scratch, false)?;
+        let (_, points) = self.nonlinear_points(m, u, reference, kin, thermal, committed, &mut scratch, false)?;
         points
             .iter()
             .map(|p| {
@@ -1335,17 +1503,17 @@ mod tests {
                 for kin in [Kinematics::Finite, Kinematics::Small] {
                     let u = |scale: f64| -> Vec<[f64; 2]> { displacement(x.len(), scale).iter().map(|v| [v[0], v[1]]).collect() };
                     let mut committed = vec![0.0; points * HISTORY];
-                    plane.nonlinear_points(&m, &u(0.03), kin, None, &vec![0.0; points * HISTORY], &mut committed, false).unwrap();
+                    plane.nonlinear_points(&m, &u(0.03), &[], kin, None, &vec![0.0; points * HISTORY], &mut committed, false).unwrap();
                     assert!((0..points).all(|p| committed[p * HISTORY + PLASTIC_STRAIN] > 0.0), "{theory:?} {kind:?} {kin:?}");
                     let at = u(0.06);
-                    let k = plane.nonlinear_points(&m, &at, kin, None, &committed, &mut committed.clone(), true).unwrap().0.tangent.unwrap();
+                    let k = plane.nonlinear_points(&m, &at, &[], kin, None, &committed, &mut committed.clone(), true).unwrap().0.tangent.unwrap();
                     let scale = k.data.iter().fold(0.0f64, |a, v| a.max(v.abs()));
                     let h = 1e-8;
                     for j in 0..2 * x.len() {
                         let shifted = |s: f64| {
                             let mut v = at.clone();
                             v[j / 2][j % 2] += s;
-                            plane.nonlinear_points(&m, &v, kin, None, &committed, &mut committed.clone(), false).unwrap().0.force
+                            plane.nonlinear_points(&m, &v, &[], kin, None, &committed, &mut committed.clone(), false).unwrap().0.force
                         };
                         let (p, q) = (shifted(h), shifted(-h));
                         for i in 0..2 * x.len() {
@@ -1540,6 +1708,198 @@ mod tests {
         assert!(matches!(stress.finite_strain(&svk, &[[0.0; 2]; 4], &[0.0; 4], &mut [0.0; 4], true), Err(Error::NotSupported(_))));
     }
 
+    /// Central-difference check of a generalized plane strain element at (u, q) from the history `committed`.
+    fn check_gps_tangent(plane: &Plane<'_>, m: &MaterialModel, u: &[[f64; 2]], q: &[f64], committed: &[f64], kin: Kinematics, h: f64, tol: f64) {
+        let force =
+            |v: &[[f64; 2]], r: &[f64]| plane.nonlinear_with_reference(m, v, r, kin, None, committed, &mut committed.to_vec(), false).unwrap().force;
+        let k = plane.nonlinear_with_reference(m, u, q, kin, None, committed, &mut committed.to_vec(), true).unwrap().tangent.unwrap();
+        let scale = k.data.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        let n = u.len();
+        for j in 0..2 * n + GENERALIZED_DOFS {
+            let shifted = |s: f64| {
+                let (mut v, mut r) = (u.to_vec(), q.to_vec());
+                if j < 2 * n {
+                    v[j / 2][j % 2] += s;
+                } else {
+                    r[j - 2 * n] += s;
+                }
+                force(&v, &r)
+            };
+            let (p, c) = (shifted(h), shifted(-h));
+            for i in 0..2 * n + GENERALIZED_DOFS {
+                let numeric = (p[i] - c[i]) / (2.0 * h);
+                assert!((numeric - k.get(i, j)).abs() < tol * scale, "{kin:?} {i} {j}: {numeric} vs {}", k.get(i, j));
+            }
+        }
+        for i in 0..k.n {
+            for j in 0..k.n {
+                assert!((k.get(i, j) - k.get(j, i)).abs() <= 1e-12 * scale, "symmetric {i} {j}");
+            }
+        }
+    }
+
+    /// The history of a generalized plane strain element after a step to (u, q) from rest.
+    fn gps_history(plane: &Plane<'_>, m: &MaterialModel, u: &[[f64; 2]], q: &[f64]) -> Vec<f64> {
+        let mut committed = vec![0.0; plane.nonlinear_history_len(m)];
+        let rest = vec![0.0; committed.len()];
+        plane.nonlinear_with_reference(m, u, q, Kinematics::Finite, None, &rest, &mut committed, false).unwrap();
+        committed
+    }
+
+    /// The generalized plane strain tangent over (u, v, w, θx, θy) is the derivative of the forces and symmetric, at rest it is the linear stiffness, and at q = 0 the nodal part is plane strain's.
+    #[test]
+    fn generalized_plane_strain_tangents_are_the_derivative_of_the_forces() {
+        let quad8 = [
+            [1.0, 0.0, 0.0],
+            [2.0, 0.1, 0.0],
+            [2.2, 1.0, 0.0],
+            [0.9, 1.1, 0.0],
+            [1.5, 0.0, 0.0],
+            [2.1, 0.55, 0.0],
+            [1.5, 1.1, 0.0],
+            [0.95, 0.5, 0.0],
+        ];
+        let tri6: Vec<[f64; 3]> = quad8[..3].iter().copied().chain([[1.5, 0.05, 0.0], [2.1, 0.55, 0.0], [1.6, 0.5, 0.0]]).collect();
+        let theory = Theory::GeneralizedPlaneStrain { thickness: 0.7, reference: [0.4, 1.9] };
+        let plain = Theory::PlaneStrain { thickness: 0.7 };
+        let neo = MaterialModel::NeoHookean { shear: 300.0, bulk: 3000.0 };
+        let svk = MaterialModel::StVenantKirchhoff(Box::new(isotropic(1000.0, 0.3).unwrap()));
+        let mr = MaterialModel::Polynomial { name: "Mooney–Rivlin", c: [100.0, 50.0, 0.0, 0.0], bulk: 3000.0 };
+        let q = [0.09, 0.05, -0.04];
+        let elements: [(ElementKind, &[[f64; 3]], Formulation); 6] = [
+            (ElementKind::Quad8, &quad8, Formulation::Full),
+            (ElementKind::Quad8, &quad8, Formulation::Reduced),
+            (ElementKind::Quad4, &quad8[..4], Formulation::Full),
+            (ElementKind::Tri3, &quad8[..3], Formulation::Full),
+            (ElementKind::Tri6, &tri6, Formulation::Full),
+            (ElementKind::Quad4, &quad8[..4], Formulation::IncompatibleModes),
+        ];
+        for (kind, x, formulation) in elements {
+            let plane = Plane::new(kind, x, formulation, theory).unwrap();
+            let n = x.len();
+            let u: Vec<[f64; 2]> = displacement(n, 0.06).iter().map(|v| [v[0], v[1]]).collect();
+            let u_first: Vec<[f64; 2]> = displacement(n, 0.03).iter().map(|v| [v[0], v[1]]).collect();
+            for m in [&neo, &svk, &mr] {
+                let history = gps_history(&plane, m, &u_first, &[0.5 * q[0], 0.5 * q[1], 0.5 * q[2]]);
+                check_gps_tangent(&plane, m, &u, &q, &history, Kinematics::Finite, 1e-6, 1e-6);
+            }
+
+            // At rest, with the St Venant–Kirchhoff law, the tangent is the linear stiffness.
+            let rest = vec![[0.0; 2]; n];
+            let zero_history = vec![0.0; plane.nonlinear_history_len(&svk)];
+            let at_rest = plane
+                .nonlinear_with_reference(&svk, &rest, &[0.0; 3], Kinematics::Finite, None, &zero_history, &mut zero_history.clone(), true)
+                .unwrap();
+            let linear = plane.stiffness(&isotropic(1000.0, 0.3).unwrap()).unwrap();
+            let k0 = at_rest.tangent.unwrap();
+            assert_eq!(k0.n, 2 * n + GENERALIZED_DOFS);
+            for (a, b) in k0.data.iter().zip(&linear.data) {
+                assert!((a - b).abs() < 1e-9 * 1000.0, "{kind:?} {formulation:?}: {a} vs {b}");
+            }
+            assert!(at_rest.force.iter().all(|f| f.abs() < 1e-9));
+            // At q = 0 the nodal forces and tangent are plane strain's, bit for bit (the modes' local solve
+            // to round-off for the incompatible element).
+            let plain_plane = Plane::new(kind, x, formulation, plain).unwrap();
+            let history = gps_history(&plane, &neo, &u_first, &[0.0; 3]);
+            let gps = plane.nonlinear_with_reference(&neo, &u, &[0.0; 3], Kinematics::Finite, None, &history, &mut history.clone(), true).unwrap();
+            let pl = plain_plane.nonlinear(&neo, &u, Kinematics::Finite, None, &history, &mut history.clone(), true).unwrap();
+            let (gk, pk) = (gps.tangent.unwrap(), pl.tangent.unwrap());
+            let scale = pk.data.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+            for i in 0..2 * n {
+                if formulation == Formulation::IncompatibleModes {
+                    assert!((gps.force[i] - pl.force[i]).abs() <= 1e-9 * scale, "{kind:?} force {i}");
+                } else {
+                    assert!(gps.force[i] == pl.force[i], "{kind:?} {formulation:?} force {i}");
+                }
+                for j in 0..2 * n {
+                    if formulation == Formulation::IncompatibleModes {
+                        assert!((gk.get(i, j) - pk.get(i, j)).abs() <= 1e-9 * scale, "{kind:?} tangent {i} {j}");
+                    } else {
+                        assert!(gk.get(i, j) == pk.get(i, j), "{kind:?} {formulation:?} tangent {i} {j}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The small-strain and the finite-strain plastic tangents of generalized plane strain are the derivative of the forces, reference unknowns included.
+    #[test]
+    fn generalized_plane_strain_small_strain_and_plastic_tangents() {
+        use crate::elastoplastic::{HISTORY, PLASTIC_STRAIN};
+        use fieldcraft_model::{Elastic, Hardening, Plastic};
+        let quad8 = [
+            [1.0, 0.0, 0.0],
+            [2.0, 0.1, 0.0],
+            [2.2, 1.0, 0.0],
+            [0.9, 1.1, 0.0],
+            [1.5, 0.0, 0.0],
+            [2.1, 0.55, 0.0],
+            [1.5, 1.1, 0.0],
+            [0.95, 0.5, 0.0],
+        ];
+        let theory = Theory::GeneralizedPlaneStrain { thickness: 2.0, reference: [0.4, 1.9] };
+        let plane = Plane::new(ElementKind::Quad8, &quad8, Formulation::Full, theory).unwrap();
+        let points = plane.rule().points().len();
+        let u = |scale: f64| -> Vec<[f64; 2]> { displacement(8, scale).iter().map(|v| [v[0], v[1]]).collect() };
+        let q = [0.09, 0.05, -0.04];
+        for hardening in [Hardening::Isotropic, Hardening::Kinematic] {
+            let j2 = crate::plasticity::J2::from_model(
+                &Elastic::Isotropic { young: 1000.0, poisson: 0.3 },
+                Some(&Plastic::Bilinear { yield_stress: 5.0, hardening_modulus: 50.0, hardening }),
+                None,
+            )
+            .unwrap();
+            let m = MaterialModel::Plastic(std::sync::Arc::new(j2));
+            for kin in [Kinematics::Finite, Kinematics::Small] {
+                let mut committed = vec![0.0; points * HISTORY];
+                let half = [0.5 * q[0], 0.5 * q[1], 0.5 * q[2]];
+                plane.nonlinear_with_reference(&m, &u(0.03), &half, kin, None, &vec![0.0; points * HISTORY], &mut committed, false).unwrap();
+                assert!((0..points).all(|p| committed[p * HISTORY + PLASTIC_STRAIN] > 0.0), "{kin:?}");
+                check_gps_tangent(&plane, &m, &u(0.06), &q, &committed, kin, 1e-8, 1e-5);
+            }
+        }
+    }
+
+    /// Generalized plane strain refuses a reference motion of the wrong length or not finite, a fibre that crosses its planes, and its buckling and no-reference forms by name.
+    #[test]
+    fn generalized_plane_strain_refuses_hostile_reference_motion() {
+        let quad8 = [
+            [1.0, 0.0, 0.0],
+            [2.0, 0.1, 0.0],
+            [2.2, 1.0, 0.0],
+            [0.9, 1.1, 0.0],
+            [1.5, 0.0, 0.0],
+            [2.1, 0.55, 0.0],
+            [1.5, 1.1, 0.0],
+            [0.95, 0.5, 0.0],
+        ];
+        let neo = MaterialModel::NeoHookean { shear: 300.0, bulk: 3000.0 };
+        let u: Vec<[f64; 2]> = displacement(8, 0.06).iter().map(|v| [v[0], v[1]]).collect();
+        let plane =
+            Plane::new(ElementKind::Quad8, &quad8, Formulation::Full, Theory::GeneralizedPlaneStrain { thickness: 0.7, reference: [0.4, 1.9] })
+                .unwrap();
+        assert!(matches!(plane.nonlinear_with_reference(&neo, &u, &[0.0; 2], Kinematics::Finite, None, &[], &mut [], false), Err(Error::Invalid(_))));
+        assert!(matches!(
+            plane.nonlinear_with_reference(&neo, &u, &[f64::NAN, 0.0, 0.0], Kinematics::Finite, None, &[], &mut [], false),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            plane.nonlinear_with_reference(&neo, &u, &[-2.0 * 0.7, 0.0, 0.0], Kinematics::Finite, None, &[], &mut [], false),
+            Err(Error::Degenerate(_))
+        ));
+        assert!(matches!(plane.nonlinear(&neo, &u, Kinematics::Finite, None, &[], &mut [], false), Err(Error::Invalid(_))));
+        assert!(matches!(plane.geometric_stiffness(&[]), Err(Error::NotSupported(_))));
+
+        // Free growth by 1.2 in every direction: the thermal stretch alone, so the forces vanish.
+        let grown =
+            Plane::new(ElementKind::Quad8, &quad8, Formulation::Full, Theory::GeneralizedPlaneStrain { thickness: 0.7, reference: [0.0, 0.0] })
+                .unwrap();
+        let affine: Vec<[f64; 2]> = quad8.iter().map(|p| [0.2 * p[0], 0.2 * p[1]]).collect();
+        let heat = Temperature { alpha: [0.1; 3], reference: 0.0, nodal: vec![2.0; 8] };
+        let f = grown.nonlinear_with_reference(&neo, &affine, &[0.2 * 0.7, 0.0, 0.0], Kinematics::Finite, Some(&heat), &[], &mut [], false).unwrap();
+        assert!(f.force.iter().all(|v| v.abs() < 1e-9 * 300.0), "{:?}", f.force);
+    }
+
     /// Incompatible-mode quad4, plane strain and axisymmetric: the condensed tangent is the
     /// derivative of the forces (the modes re-solved, from rest and from stored modes), elastic
     /// and plastic, and at rest it is the linear element's stiffness.
@@ -1563,17 +1923,17 @@ mod tests {
             for (m, kin) in [(&neo, Kinematics::Finite), (&svk, Kinematics::Finite), (&plastic, Kinematics::Finite), (&plastic, Kinematics::Small)] {
                 let len = plane.nonlinear_history_len(m);
                 let mut committed = vec![0.0; len];
-                plane.nonlinear_points(m, &u(0.03), kin, None, &vec![0.0; len], &mut committed, false).unwrap();
+                plane.nonlinear_points(m, &u(0.03), &[], kin, None, &vec![0.0; len], &mut committed, false).unwrap();
                 assert!(committed[len - 4..].iter().any(|a| *a != 0.0), "the modes are stored");
                 let at = u(0.06);
-                let k = plane.nonlinear_points(m, &at, kin, None, &committed, &mut committed.clone(), true).unwrap().0.tangent.unwrap();
+                let k = plane.nonlinear_points(m, &at, &[], kin, None, &committed, &mut committed.clone(), true).unwrap().0.tangent.unwrap();
                 let scale = k.data.iter().fold(0.0f64, |a, v| a.max(v.abs()));
                 let h = if kin == Kinematics::Small { 1e-8 } else { 1e-6 };
                 for j in 0..8 {
                     let shifted = |s: f64| {
                         let mut v = at.clone();
                         v[j / 2][j % 2] += s;
-                        plane.nonlinear_points(m, &v, kin, None, &committed, &mut committed.clone(), false).unwrap().0.force
+                        plane.nonlinear_points(m, &v, &[], kin, None, &committed, &mut committed.clone(), false).unwrap().0.force
                     };
                     let (p, q) = (shifted(h), shifted(-h));
                     for i in 0..8 {
@@ -1713,7 +2073,7 @@ mod tests {
         // K* without the check.
         let tangent = |u: &[[f64; 3]]| -> Matrix {
             let none = || Ok((Vec::new(), String::new()));
-            let (finite, _) = condensed(&m, u, &x, Kinematics::Finite, 9, &[0.0; 9], &mut [0.0; 9], true, none, |u, material, updated| {
+            let (finite, _) = condensed(&m, u, &x, Kinematics::Finite, 9, 0, &[0.0; 9], &mut [0.0; 9], true, none, |u, material, updated| {
                 im.evaluate_points(&m, u, Kinematics::Finite, None, material, updated, true)
             })
             .unwrap();

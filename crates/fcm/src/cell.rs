@@ -114,6 +114,11 @@ impl Surface<'_> {
         self.faces.get(&tag).map(|face| (tag, face, normal))
     }
 
+    /// The face of a piece that is supported or loaded.
+    pub fn carrying(&self, piece: &Piece) -> Option<u32> {
+        self.face(piece).filter(|(_, face, _)| face.supported() || face.loaded()).map(|(tag, _, _)| tag)
+    }
+
     /// Whether any of the pieces is supported.
     pub fn supports(&self, pieces: &[Piece]) -> bool {
         pieces.iter().any(|piece| self.face(piece).is_some_and(|(_, face, _)| face.supported()))
@@ -269,30 +274,32 @@ pub(crate) fn piece_rule(p: usize) -> Vec<(f64, f64)> {
     gauss_legendre(3 * p + 1)
 }
 
-/// Visit the quadrature points of a flat piece: the point's natural coordinates in the cell at
-/// `lo` of size `h`, and its weight (an area).
-fn piece_points(piece: &Piece, lo: [f64; 3], h: f64, rule: &[(f64, f64)], mut visit: impl FnMut([f64; 3], f64)) {
-    let [a, b, c] = piece.corners;
+/// Visit the quadrature points of a flat triangle, `rule` along each of its two directions (the
+/// square collapsed onto the triangle at its first corner): the point and its weight (an area).
+pub(crate) fn triangle_points(corners: &[[f64; 3]; 3], rule: &[(f64, f64)], mut visit: impl FnMut([f64; 3], f64)) {
+    let [a, b, c] = *corners;
     let doubled = cross(sub(b, a), sub(c, a));
     let doubled = dot(doubled, doubled).sqrt();
     for (gs, ws) in rule {
         let s = 0.5 * (gs + 1.0);
         for (gt, wt) in rule {
             let t = 0.5 * (gt + 1.0);
-            let mut xi = [0.0; 3];
-            for i in 0..3 {
-                let x = (1.0 - s) * a[i] + s * ((1.0 - t) * b[i] + t * c[i]);
-                xi[i] = 2.0 * (x - lo[i]) / h - 1.0;
-            }
-            visit(xi, 0.25 * ws * wt * doubled * s);
+            let x = [0, 1, 2].map(|i| (1.0 - s) * a[i] + s * ((1.0 - t) * b[i] + t * c[i]));
+            visit(x, 0.25 * ws * wt * doubled * s);
         }
     }
+}
+
+/// Visit the quadrature points of a flat piece: the point's natural coordinates in the cell at
+/// `lo` of size `h`, and its weight (an area).
+fn piece_points(piece: &Piece, lo: [f64; 3], h: f64, rule: &[(f64, f64)], mut visit: impl FnMut([f64; 3], f64)) {
+    triangle_points(&piece.corners, rule, |x, weight| visit([0, 1, 2].map(|i| 2.0 * (x[i] - lo[i]) / h - 1.0), weight));
 }
 
 /// The traction coefficients of a surface with normal `n`: component i of the traction of a
 /// displacement with the gradient ∂u_k/∂x_c is Σ C[i][k][c] ∂u_k/∂x_c, with
 /// C[i][k][c] = λ nᵢ δ_kc + μ n_k δᵢc + μ δᵢ_k n_c, zero where component i is not fixed.
-fn traction_coefficients(n: [f64; 3], fixed: [bool; 3], lame: &Lame) -> [[[f64; 3]; 3]; 3] {
+pub(crate) fn traction_coefficients(n: [f64; 3], fixed: [bool; 3], lame: &Lame) -> [[[f64; 3]; 3]; 3] {
     let mut c = [[[0.0; 3]; 3]; 3];
     for i in 0..3 {
         if !fixed[i] {
@@ -341,20 +348,25 @@ pub(crate) struct Boundary {
     pub traction: Vec<f64>,
 }
 
-/// The pieces of one face that share a normal: every surface integral over them has the same
-/// coefficients, so their quadrature points are summed into one set of moments.
+/// The pieces of one face that share a normal, or the pieces another body holds that share
+/// one, of whatever face: every surface integral over them has the same coefficients, so
+/// their quadrature points are summed into one set of moments.
 struct Flat {
     normal: [f64; 3],
     face: Face,
-    /// The group's pieces, as indices into the cell's, in the cell's order.
+    /// The group's pieces, as indices into the cell's, in the cell's order; or into the pieces
+    /// that are held by another body, when the group is of those.
     pieces: Vec<usize>,
+    held: bool,
 }
 
 impl Flat {
-    /// The moments of the group's pieces, summed in their order. They are built when the group
-    /// is integrated, so one group's moments are held at a time.
-    fn moments(&self, shapes: &Shapes, lo: [f64; 3], h: f64, pieces: &[Piece], rule: &[(f64, f64)]) -> Moments {
+    /// The moments of the group's pieces, summed in their order: `pieces` are the cell's, and
+    /// `held` those another body holds. They are built when the group is integrated, so one
+    /// group's moments are held at a time.
+    fn moments(&self, shapes: &Shapes, lo: [f64; 3], h: f64, pieces: &[Piece], held: &[Piece], rule: &[(f64, f64)]) -> Moments {
         let mut moments = Moments::new(&shapes.tables);
+        let pieces = if self.held { held } else { pieces };
         for piece in self.pieces.iter().filter_map(|at| pieces.get(*at)) {
             piece_points(piece, lo, h, rule, |xi, w| moments.add(xi, w));
         }
@@ -362,15 +374,28 @@ impl Flat {
     }
 }
 
-/// The flat groups of the pieces that carry something, in the order the pieces name them.
-fn flats(pieces: &[Piece], surface: &Surface) -> Vec<Flat> {
+/// The flat groups of the pieces that carry something, in the order the pieces name them, and
+/// then those of the pieces `held` by another body: every component of the displacement is
+/// held on them, with nothing prescribed.
+fn flats(pieces: &[Piece], held: &[Piece], surface: &Surface) -> Vec<Flat> {
     let mut groups: Vec<Flat> = Vec::new();
     // A group by its face and the bits of its normal.
     let mut found: BTreeMap<(u32, [u64; 3]), usize> = BTreeMap::new();
     for (at, piece) in pieces.iter().enumerate() {
         let Some((tag, face, normal)) = surface.face(piece) else { continue };
         let group = *found.entry((tag, normal.map(f64::to_bits))).or_insert_with(|| {
-            groups.push(Flat { normal, face: *face, pieces: Vec::new() });
+            groups.push(Flat { normal, face: *face, pieces: Vec::new(), held: false });
+            groups.len() - 1
+        });
+        if let Some(group) = groups.get_mut(group) {
+            group.pieces.push(at);
+        }
+    }
+    let mut found: BTreeMap<[u64; 3], usize> = BTreeMap::new();
+    for (at, piece) in held.iter().enumerate() {
+        let Some(normal) = surface.normals.get(piece.triangle as usize).copied() else { continue };
+        let group = *found.entry(normal.map(f64::to_bits)).or_insert_with(|| {
+            groups.push(Flat { normal, face: Face { fixed: [true; 3], ..Face::default() }, pieces: Vec::new(), held: true });
             groups.len() - 1
         });
         if let Some(group) = groups.get_mut(group) {
@@ -381,13 +406,18 @@ fn flats(pieces: &[Piece], surface: &Surface) -> Vec<Flat> {
 }
 
 /// Integrate the loads and supports of the pieces a cell owns, with `rule` along each direction
-/// of a piece ([`piece_rule`]). The support matrices are empty when none of the pieces is
-/// supported.
+/// of a piece ([`piece_rule`]), and what holds the pieces `held`: parts of the cell's pieces
+/// where another body holds every component of the displacement to its own
+/// ([`crate::bonds`]), which is a support of them all with nothing prescribed as far as this
+/// cell's own functions go. The support matrices are empty when none of the pieces is
+/// supported and none is held.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn boundary(
     shapes: &Shapes,
     lo: [f64; 3],
     h: f64,
     pieces: &[Piece],
+    held: &[Piece],
     surface: &Surface,
     lame: &Lame,
     rule: &[(f64, f64)],
@@ -395,7 +425,7 @@ pub(crate) fn boundary(
 ) -> Boundary {
     let m = shapes.len();
     let n = 3 * m;
-    let size = if surface.supports(pieces) { n * n } else { 0 };
+    let size = if surface.supports(pieces) || !held.is_empty() { n * n } else { 0 };
     let mut out = Boundary {
         load: vec![0.0; n],
         consistency: vec![0.0; size],
@@ -408,9 +438,9 @@ pub(crate) fn boundary(
     let tables = &shapes.tables;
     // Of each mode pair: ∫ Nₐ N_b, ∫ ∂_c Nₐ N_b and ∫ ∂_c Nₐ ∂_d N_b over a group.
     let (mut values, mut slopes, mut gradients) = (vec![0.0; size / 9], vec![0.0; size / 3], vec![0.0; size]);
-    for group in flats(pieces, surface) {
+    for group in flats(pieces, held, surface) {
         let (face, normal) = (&group.face, group.normal);
-        let group_moments = group.moments(shapes, lo, h, pieces, rule);
+        let group_moments = group.moments(shapes, lo, h, pieces, held, rule);
         if group_moments.is_zero() {
             continue;
         }
@@ -641,24 +671,25 @@ pub(crate) fn field(shapes: &Shapes, xi: [f64; 3], h: f64, u: &[f64]) -> ([f64; 
     (displacement, gradient)
 }
 
+/// The Gauss points of a whole cell of degree `p`, all inside.
+#[cfg(test)]
+pub(crate) fn whole(p: usize) -> Vec<QuadPoint> {
+    let rule = gauss_legendre(p + 1);
+    let mut points = Vec::new();
+    for (z, wz) in &rule {
+        for (y, wy) in &rule {
+            for (x, wx) in &rule {
+                points.push(QuadPoint { xi: [*x, *y, *z], weight: wx * wy * wz, inside: true });
+            }
+        }
+    }
+    points
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::space::local_modes;
-
-    /// The Gauss points of a whole cell, all inside.
-    fn whole(p: usize) -> Vec<QuadPoint> {
-        let rule = gauss_legendre(p + 1);
-        let mut points = Vec::new();
-        for (z, wz) in &rule {
-            for (y, wy) in &rule {
-                for (x, wx) in &rule {
-                    points.push(QuadPoint { xi: [*x, *y, *z], weight: wx * wy * wz, inside: true });
-                }
-            }
-        }
-        points
-    }
 
     fn shapes(p: usize, trunk: bool) -> Shapes {
         Shapes::new(p, local_modes(p, trunk)).unwrap()
@@ -786,7 +817,7 @@ mod tests {
         let surface = Surface { normals: &normals, tags: &[3, 3, 5], faces: &faces };
         let rule = piece_rule(p);
         let mut scratch = Scratch::default();
-        let b = boundary(&shapes, lo, h, &pieces, &surface, &lame, &rule, &mut scratch);
+        let b = boundary(&shapes, lo, h, &pieces, &[], &surface, &lame, &rule, &mut scratch);
 
         let (mut values, mut gradients) = (vec![0.0; m], vec![[0.0; 3]; m]);
         let (mut load, mut consistency_load, mut penalty_load) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
@@ -836,6 +867,20 @@ mod tests {
         close("consistency", &b.consistency, &consistency);
         close("penalty", &b.penalty, &penalty);
         close("traction", &b.traction, &traction);
+
+        // Pieces held by another body are a support of every component with nothing
+        // prescribed: the same matrices to the bit, no load, and what the cell's own pieces
+        // carry besides.
+        let all = BTreeMap::from([(3u32, Face { fixed: [true; 3], ..Face::default() })]);
+        let supported = boundary(&shapes, lo, h, &pieces[..2], &[], &Surface { faces: &all, ..surface }, &lame, &rule, &mut scratch);
+        let none = BTreeMap::new();
+        let held = boundary(&shapes, lo, h, &[], &pieces[..2], &Surface { faces: &none, ..surface }, &lame, &rule, &mut scratch);
+        assert_eq!((&held.consistency, &held.penalty, &held.traction), (&supported.consistency, &supported.penalty, &supported.traction));
+        assert!(held.load.iter().chain(&held.consistency_load).chain(&held.penalty_load).all(|x| *x == 0.0));
+        let both = boundary(&shapes, lo, h, &pieces[2..], &pieces[..2], &surface, &lame, &rule, &mut scratch);
+        let loaded = boundary(&shapes, lo, h, &pieces[2..], &[], &surface, &lame, &rule, &mut scratch);
+        assert!(loaded.traction.is_empty() && loaded.load.iter().any(|x| *x != 0.0));
+        assert_eq!((&both.load, &both.traction), (&loaded.load, &supported.traction));
     }
 
     /// The rule of a piece is exact for the moments of a piece inclined to all three axes: more
@@ -877,7 +922,7 @@ mod tests {
             ];
             let mut scratch = Scratch::default();
             let k = stiffness(&shapes, h, &integrate(&shapes, &whole(p)).inside, &lame, &mut scratch);
-            let b = boundary(&shapes, [0.0; 3], h, &pieces, &surface, &lame, &piece_rule(p), &mut scratch);
+            let b = boundary(&shapes, [0.0; 3], h, &pieces, &[], &surface, &lame, &piece_rule(p), &mut scratch);
             // The vertex modes sum to one, so the x rows and columns of their penalty matrix
             // sum to the area of the face.
             let n = 3 * shapes.len();

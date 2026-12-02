@@ -590,8 +590,8 @@ pub struct ModelApp {
     pub panel_rects: Vec<(String, egui::Rect)>,
     /// The timeline's items and the journal state they were built for.
     timeline: Option<((u64, usize, (usize, usize)), std::sync::Arc<Vec<timeline::Item>>)>,
-    /// The browser's element counts and the model revision they were counted at.
-    element_counts: Option<(u64, Vec<(fieldcraft_model::ElementKind, usize)>)>,
+    /// The browser's mesh rows, grouped by body and cached by model revision.
+    mesh_rows: (Option<u64>, Arc<[browser::MeshRow]>),
     /// The selected definition's property rows and what they were read for.
     /// The selected definition's rows, by (revision, display units, kind, name).
     properties: Option<((u64, String, browser::Def, String), std::sync::Arc<Vec<(String, String)>>)>,
@@ -715,7 +715,7 @@ impl ModelApp {
             layout: std::collections::BTreeMap::new(),
             panel_rects: Vec::new(),
             timeline: None,
-            element_counts: None,
+            mesh_rows: Default::default(),
             search: None,
             properties: None,
             mesh_made: None,
@@ -849,7 +849,9 @@ impl ModelApp {
             self.follow_stage(id);
         }
         match &r {
-            Ok(v) if v.is_null() || (changed && id != "deck.read") || display => self.set_status(reply::done(id, label, &params, v), false),
+            Ok(v) if v.is_null() || (changed && !matches!(id, "deck.read" | "mesh.clear")) || display => {
+                self.set_status(reply::done(id, label, &params, v), false)
+            }
             // Saving and writing a deck say what they wrote, in a sentence (A4-6).
             Ok(v) if let Some(line) = reply::sentence(id, v) => self.set_status(line, false),
             // A reply reads as one line; the whole of a rich one shows in the context panel (the
@@ -2488,7 +2490,7 @@ impl ModelApp {
     /// (Ctrl/Cmd+S), save as (Ctrl/Cmd+Shift+S) and delete the browser's selection (Delete),
     /// unless a text field has the keyboard (it undoes its own typing).
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|m| m.focused().is_some()) {
+        if ctx.memory(|m| m.focused()).is_some_and(|id| !browser::has_keyboard_focus(ctx, id)) {
             return;
         }
         // Settings is modal: its search takes the typing, and nothing acts on the model behind it.

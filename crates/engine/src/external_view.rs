@@ -413,10 +413,9 @@ pub fn scene(
         })
     };
     let cells = frame.grid.cells.iter().enumerate().filter(|(_, c)| visible(c));
-    let midpoints = cells.clone().filter(|(_, c)| c.vtk_type == 21).count();
-    let scratch = midpoints.saturating_mul(size_of::<fieldcraft_render::DisplayLine>()).saturating_add(if cut.is_some() { xyz.len() } else { 0 });
+    let scratch = if cut.is_some() { xyz.len() } else { 0 };
     let Some(mesh_budget) = mesh_budget.checked_sub(scratch) else {
-        return limited(xyz, palette, "section or quadratic line elements");
+        return limited(xyz, palette, "section");
     };
     let elements = cells.clone().filter_map(|(id, c)| Some((u32::try_from(id).ok()?, element(c.vtk_type)?, c.points.as_slice())));
     let mut drawn = match DisplayMesh::from_indexed(xyz, elements, mesh_budget) {
@@ -434,22 +433,6 @@ pub fn scene(
         drawn.bounds = Aabb3::EMPTY;
         for node in &drawn.nodes {
             drawn.bounds.add(node.p);
-        }
-    }
-    // A quadratic line passes through its middle node in VTK (end, end, middle).
-    if drawn.lines.try_reserve_exact(midpoints).is_err() {
-        return limited(xyz, palette, "quadratic line elements");
-    }
-    for i in 0..drawn.lines.len() {
-        if let Some(l) = drawn.lines.get_mut(i).filter(|l| l.kind == ElementKind::Rod3)
-            && let Some(&mid) = frame.grid.cells.get(l.element as usize).and_then(|c| c.points.get(2))
-            && let Some(&p) = xyz.get(mid as usize)
-        {
-            let mid_p = Vec3::from(p);
-            let end = fieldcraft_render::DisplayLine { a: mid_p, nodes: [mid, l.nodes[1]], ..*l };
-            l.b = mid_p;
-            l.nodes[1] = mid;
-            drawn.lines.push(end);
         }
     }
 

@@ -1,0 +1,17 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "szz_bottom": {
+      "band": 3.0000000000000136e-9,
+      "value": -3.0000000000000133
+    },
+    "szz_top": {
+      "band": 3.0000000000000004e-9,
+      "value": 2.9999999999999973
+    },
+    "theta": {
+      "band": 2.8571428571428574e-15,
+      "value": 2.8571428571428543e-6
+    }
+  }
+}

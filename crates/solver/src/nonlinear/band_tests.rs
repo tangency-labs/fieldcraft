@@ -24,7 +24,13 @@ fn blocks() -> Model {
     model
         .add_section(
             "Solid",
-            Section { set: "all".into(), material: "Elastic".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() },
+            Section {
+                set: "all".into(),
+                material: "Elastic".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
         )
         .unwrap();
     model
@@ -86,7 +92,6 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         iterations: 0,
         factor_entries: 0,
         committed: vec![Vec::new(); mesh.elements.len()],
-        path_dependent: false,
         undeformed: None,
         contact: problem.contacts.iter().map(Interface::committed).collect(),
         reference: vec![0.; mesh.dofs()],

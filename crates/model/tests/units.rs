@@ -1,6 +1,6 @@
 //! The unit table against hand-computed values.
 
-use fieldcraft_model::units::{DisplaySystem, Preset, Quantity, Unit, UnitError, ValueInput};
+use fieldcraft_model::units::{Dimension, DisplaySystem, Preset, Quantity, Unit, UnitError, ValueInput};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1e-300)
@@ -246,4 +246,49 @@ fn a_temperature_override_carries_to_the_per_degree_units() {
     // SI shown in °C: per-degree units in °C (the same step as K).
     let si = DisplaySystem::new(Preset::MKgS).with_override(Q::Temperature, "°C").unwrap();
     assert_eq!((si.symbol(Q::ThermalConductivity), si.to_si(Q::TemperatureDifference, 3.0).unwrap()), ("W/(m·°C)", 3.0));
+}
+
+/// Electrical conductivity: L⁻³ M⁻¹ T³ I², stored in S/m, shown in S/m by every preset (none
+/// has a current base unit, and a bare number has always been S/m), typed with any unit of its
+/// dimension, and exact in decimal.
+#[test]
+fn electrical_conductivity_is_siemens_per_metre_in_every_preset() {
+    use Quantity as Q;
+    let q = Q::ElectricalConductivity;
+    assert_eq!((q.name(), q.si_symbol()), ("electrical_conductivity", "S/m"));
+    assert_eq!(q.dimension(), Dimension::new(-3, -1, 3, 0).with_current(2));
+    assert_eq!(Q::from_name("electrical_conductivity"), Some(q));
+    // Copper's 5.8e7 S/m reads and shows as typed in every preset: stored files and bare numbers keep their SI meaning.
+    for preset in Preset::ALL {
+        let d = DisplaySystem::new(preset);
+        assert_eq!(d.symbol(q), "S/m", "{preset:?}");
+        assert_eq!(d.to_si(q, 5.8e7).unwrap(), 5.8e7, "{preset:?}");
+        assert_eq!(d.express(q, 5.8e7).unwrap(), 5.8e7, "{preset:?}");
+        assert_eq!(q.parse("5.8e7", &d).unwrap(), 5.8e7, "{preset:?}");
+        assert_eq!(q.format(5.8e7, &d).unwrap(), "5.8e7 S/m", "{preset:?}");
+    }
+    // Typed with a unit, in any spelling of the dimension (S = A²·s³/(kg·m²)).
+    let d = DisplaySystem::default();
+    for text in ["5.8e7 S/m", "58 MS/m", "5.8e4 S/mm", "580000 S/cm", "58000 kS/m", "5.8e10 mS/m", "5.8e7 A²·s³/(kg·m³)", "5.8e7 S·m⁻¹"] {
+        assert!(close(q.parse(text, &d).unwrap(), 5.8e7), "{text}");
+    }
+    // A display override: 58 MS/m in, 58 MS/m out, exact; and it stores as an override.
+    let mega = d.clone().with_override(q, "MS/m").unwrap();
+    assert_eq!(mega.symbol(q), "MS/m");
+    assert_eq!(mega.to_si(q, 58.0).unwrap(), 5.8e7);
+    assert_eq!(mega.express(q, 5.8e7).unwrap(), 58.0);
+    assert_eq!(q.parse("58", &mega).unwrap(), 5.8e7);
+    assert_eq!(q.format(5.8e7, &mega).unwrap(), "58 MS/m");
+    assert_eq!(q.parse(&q.format(3.8e7, &mega).unwrap(), &mega).unwrap(), 3.8e7);
+    let stored = serde_json::to_value(&mega).unwrap();
+    assert_eq!(stored, serde_json::json!({"preset": "mm-t-s-N-MPa", "overrides": {"electrical_conductivity": "MS/m"}}));
+    assert_eq!(serde_json::from_value::<DisplaySystem>(stored).unwrap(), mega);
+    // Another quantity's units, a conductance (no per metre) and a bare current are refused.
+    for text in ["5.8e7 W/(m·K)", "5.8e7 S", "5.8e7 A", "5.8e7 S/m²", "5.8e7 m/S", "5.8e7 ms/m"] {
+        assert!(q.parse(text, &d).is_err(), "{text}");
+    }
+    assert!(d.clone().with_override(q, "W/(m·K)").is_err());
+    assert!(Q::ThermalConductivity.parse("5 S/m", &d).is_err());
+    assert!(q.parse("inf S/m", &d).is_err());
+    assert!(Unit::parse("A").is_ok_and(|u| u.dimension() == Dimension::CURRENT));
 }

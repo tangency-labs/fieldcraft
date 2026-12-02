@@ -1,0 +1,33 @@
+{
+ "title": "MacNeal–Harder curved beam, six beam3 elements",
+ "kind": "benchmark",
+ "source": "MacNeal and Harder, 'A proposed standard set of problems to test finite element accuracy', Finite Elements in Analysis and Design 1 (1985) 3–20: Fig. 5 (p. 7) geometry and material; Table 3 (p. 10) theoretical tip displacements",
+ "quantities": [
+  {
+   "id": "in_plane",
+   "quantity": "tip displacement along the in-plane load",
+   "measure": {
+    "from": "in_plane",
+    "pointer": "/nodes/0/displacement/1"
+   },
+   "value": 0.08734,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "MacNeal and Harder grade an element A within 2% of the theoretical value (p. 14); the Reissner beam's own closed form (Castigliano with axial, shear and bending energy, and torsion out of the plane) is 0.088601 in the plane (+1.44% of the target) and 0.500560 out of it (-0.33%), and six beam3 elements are within 1e-5 of it"
+  },
+  {
+   "id": "out_of_plane",
+   "quantity": "tip displacement along the out-of-plane load",
+   "measure": {
+    "from": "out_of_plane",
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": 0.5022,
+   "tolerance": {
+    "relative": 0.02
+   },
+   "reason": "MacNeal and Harder grade an element A within 2% of the theoretical value (p. 14); the Reissner beam's own closed form (Castigliano with axial, shear and bending energy, and torsion out of the plane) is 0.088601 in the plane (+1.44% of the target) and 0.500560 out of it (-0.33%), and six beam3 elements are within 1e-5 of it"
+  }
+ ]
+}

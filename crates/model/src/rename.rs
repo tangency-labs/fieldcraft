@@ -7,7 +7,8 @@
 //! couplings, boundary conditions, loads, point masses and springs; boundary conditions and
 //! loads by the steps they are active in; steps by the nonlinear steps whose imperfection is one
 //! of their buckling modes; fluid domains by fluid steps; datum planes by the partitions that
-//! cut by them. Partitions are not renamed: their cut faces are named after them.
+//! cut by them; amplitudes by the loads and boundary conditions that follow them (whose own
+//! renames carry the attachment along). Partitions are not renamed: their cut faces are named after them.
 
 use std::collections::BTreeMap;
 
@@ -30,6 +31,7 @@ pub enum Kind {
     Spring,
     FluidDomain,
     Datum,
+    Amplitude,
 }
 
 impl Kind {
@@ -50,6 +52,7 @@ impl Kind {
             Kind::Spring => "spring",
             Kind::FluidDomain => "fluid domain",
             Kind::Datum => "datum",
+            Kind::Amplitude => "amplitude",
         }
     }
 }
@@ -109,6 +112,7 @@ impl Model {
             Kind::Spring => rekey(&mut self.springs, what, from, to)?,
             Kind::FluidDomain => rekey(&mut self.fluid_domains, what, from, to)?,
             Kind::Datum => rekey(&mut self.datums, what, from, to)?,
+            Kind::Amplitude => rekey(&mut self.amplitudes, what, from, to)?,
             Kind::Step => {
                 if self.steps.iter().any(|s| s.name == to) {
                     return Err(Error::Invalid(format!("step `{to}` already exists")));
@@ -136,6 +140,7 @@ impl Model {
             Kind::Spring => self.springs.contains_key(name),
             Kind::FluidDomain => self.fluid_domains.contains_key(name),
             Kind::Datum => self.datums.contains_key(name),
+            Kind::Amplitude => self.amplitudes.contains_key(name),
             Kind::Step => self.steps.iter().any(|s| s.name == name),
         };
         if found { Ok(()) } else { Err(Error::NotFound(format!("{} `{name}`", kind.word()))) }
@@ -185,6 +190,11 @@ impl Model {
                         }
                     }
                 }
+                if !set {
+                    for s in self.sections.values_mut() {
+                        swap_opt(&mut s.reference_point, from, to);
+                    }
+                }
                 for m in self.masses.values_mut() {
                     swap_target(&mut m.target, kind, from, to);
                 }
@@ -212,6 +222,10 @@ impl Model {
                 }
             }
             Kind::BoundaryCondition | Kind::Load => {
+                let attached = if kind == Kind::Load { &mut self.load_amplitudes } else { &mut self.boundary_condition_amplitudes };
+                if let Some(a) = attached.remove(from) {
+                    attached.insert(to.to_string(), a);
+                }
                 for step in &mut self.steps {
                     let active = if kind == Kind::Load { &mut step.loads } else { &mut step.boundary_conditions };
                     if active.remove(from) {
@@ -239,6 +253,11 @@ impl Model {
                     if let Procedure::Fluid { domain, .. } = &mut step.procedure {
                         swap(domain, from, to);
                     }
+                }
+            }
+            Kind::Amplitude => {
+                for a in self.load_amplitudes.values_mut().chain(self.boundary_condition_amplitudes.values_mut()) {
+                    swap(a, from, to);
                 }
             }
             Kind::Datum => {
@@ -302,8 +321,17 @@ mod tests {
             m.add_set(s, Set { nodes: vec![1], ..Set::default() }).unwrap();
         }
         m.add_material("m", Material { elastic: Some(crate::Elastic::Isotropic { young: 1.0, poisson: 0.3 }), ..Material::default() }).unwrap();
-        m.add_section("sec", Section { set: "s".into(), material: "m".into(), kind: crate::SectionKind::Solid {}, formulation: Default::default() })
-            .unwrap();
+        m.add_section(
+            "sec",
+            Section {
+                set: "s".into(),
+                material: "m".into(),
+                kind: crate::SectionKind::Solid {},
+                formulation: Default::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
         m.add_reference_point("rp", ReferencePoint { xyz: [0.0; 3], label: 0 }).unwrap();
         m.add_coupling("c", Coupling { reference_point: "rp".into(), set: "s".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() }).unwrap();
         m.add_tie("tie", Tie::new("s", "t")).unwrap();

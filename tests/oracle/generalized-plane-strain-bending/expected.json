@@ -1,0 +1,66 @@
+{
+ "title": "Long prism in pure bending about an in-plane axis, generalized plane strain",
+ "kind": "theory",
+ "source": "Pure bending of a prismatic bar, S. P. Timoshenko, J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §102",
+ "quantities": [
+  {
+   "id": "theta",
+   "quantity": "relative rotation of the bounding planes about X, θx = M t/(E I) (reference point, degree of freedom 4)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/displacement/3"
+   },
+   "value": 2.8571428571428573e-06,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "pure bending with the anticlastic in-plane motion is a quadratic displacement field and a linear εzz, which quad8 on a rectangle holds exactly, so only the round-off of the solve remains"
+  },
+  {
+   "id": "szz_top",
+   "quantity": "bending stress σzz = M (y − y_c)/I at the top corner (20, 10)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "at": [
+      [
+       20.0,
+       10.0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": 3.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "pure bending with the anticlastic in-plane motion is a quadratic displacement field and a linear εzz, which quad8 on a rectangle holds exactly, so only the round-off of the solve remains"
+  },
+  {
+   "id": "szz_bottom",
+   "quantity": "bending stress at the bottom corner (0, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "at": [
+      [
+       0,
+       0,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": -3.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "pure bending with the anticlastic in-plane motion is a quadratic displacement field and a linear εzz, which quad8 on a rectangle holds exactly, so only the round-off of the solve remains"
+  }
+ ]
+}

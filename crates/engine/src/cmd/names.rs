@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use fieldcraft_geometry::{Design, Shape};
+use fieldcraft_geometry::{Design, Shape, partition::base_name};
 use fieldcraft_model::{ElementFace, Entity, GeometryRef, Model};
 use serde_json::{Value, json};
 
@@ -86,7 +86,7 @@ pub(crate) struct Refused {
 
 /// The bodies of `design` a reference to `body` reaches: the body, or the cells partitions cut
 /// it into.
-fn bodies_for<'a>(design: &'a Design, body: &str) -> Vec<&'a Shape> {
+pub(super) fn bodies_for<'a>(design: &'a Design, body: &str) -> Vec<&'a Shape> {
     design.bodies.iter().filter(|b| b.name == body || (design.source_of(&b.name) == Some(body) && b.name != body)).collect()
 }
 
@@ -95,38 +95,66 @@ fn selects(r: &GeometryRef, have: &str) -> bool {
     GeometryRef::new(r.body.clone(), r.entity.clone().with_name(have)).is_ok_and(|g| r.selects(&g))
 }
 
+/// The current face indices selected by persistent face names and their merged members.
+pub(super) struct FaceNames<'a> {
+    by_name: BTreeMap<&'a str, Vec<(usize, &'a str)>>,
+}
+
+impl<'a> FaceNames<'a> {
+    pub(super) fn new(shape: &'a Shape) -> Self {
+        let mut by_name: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        for (index, face) in shape.faces().iter().enumerate() {
+            for name in std::iter::once(&face.name).chain(&face.members).map(String::as_str) {
+                by_name.entry(name).or_default().push((index, name));
+                let base = base_name(name);
+                if base != name {
+                    by_name.entry(base).or_default().push((index, name));
+                }
+            }
+        }
+        Self { by_name }
+    }
+
+    pub(super) fn indices<'b>(&'b self, reference: &'b GeometryRef) -> impl Iterator<Item = usize> + 'b {
+        let candidates = match &reference.entity {
+            Entity::Face(name) => self.by_name.get(name.as_str()),
+            _ => None,
+        };
+        candidates.into_iter().flatten().filter_map(move |&(index, name)| selects(reference, name).then_some(index))
+    }
+}
+
 /// The names of a design's bodies, found once per body.
 struct Names<'a> {
     design: &'a Design,
-    /// Per body: its faces' names (and a merged face's members'), its edges' and its vertices'.
-    bodies: BTreeMap<String, [Vec<String>; 3]>,
+    faces: BTreeMap<&'a str, FaceNames<'a>>,
+    /// Per body: its edges' and its vertices' names.
+    edges_and_vertices: BTreeMap<&'a str, [Vec<String>; 2]>,
 }
 
 impl<'a> Names<'a> {
     fn new(design: &'a Design) -> Self {
-        Names { design, bodies: BTreeMap::new() }
+        Self { design, faces: BTreeMap::new(), edges_and_vertices: BTreeMap::new() }
     }
 
-    /// Whether the design has what `r` names.
+    /// Whether the design has what the reference names.
     fn resolves(&mut self, r: &GeometryRef) -> bool {
         let bodies = bodies_for(self.design, &r.body);
-        if r.entity == Entity::Body {
-            return !bodies.is_empty() || self.design.source_of(&r.body).is_some();
+        match r.entity {
+            Entity::Body => !bodies.is_empty() || self.design.source_of(&r.body).is_some(),
+            Entity::Face(_) => bodies.into_iter().any(|b| self.faces.entry(&b.name).or_insert_with(|| FaceNames::new(b)).indices(r).next().is_some()),
+            Entity::Edge(_) | Entity::Vertex(_) => {
+                let k = usize::from(matches!(r.entity, Entity::Vertex(_)));
+                bodies.into_iter().any(|b| {
+                    let names = self.edges_and_vertices.entry(&b.name).or_insert_with(|| {
+                        let edges = b.edges().map(|es| es.into_iter().map(|e| e.name).collect()).unwrap_or_default();
+                        let vertices = b.vertices().map(|vs| vs.into_iter().map(|v| v.name).collect()).unwrap_or_default();
+                        [edges, vertices]
+                    });
+                    names.get(k).is_some_and(|n| n.iter().any(|have| selects(r, have)))
+                })
+            }
         }
-        let k = match r.entity {
-            Entity::Face(_) => 0,
-            Entity::Edge(_) => 1,
-            _ => 2,
-        };
-        bodies.iter().any(|b| {
-            let names = self.bodies.entry(b.name.clone()).or_insert_with(|| {
-                let faces = b.faces().iter().flat_map(|f| std::iter::once(f.name.clone()).chain(f.members.iter().cloned())).collect();
-                let edges = b.edges().map(|es| es.into_iter().map(|e| e.name).collect()).unwrap_or_default();
-                let vertices = b.vertices().map(|vs| vs.into_iter().map(|v| v.name).collect()).unwrap_or_default();
-                [faces, edges, vertices]
-            });
-            names.get(k).is_some_and(|n| n.iter().any(|have| selects(r, have)))
-        })
     }
 }
 

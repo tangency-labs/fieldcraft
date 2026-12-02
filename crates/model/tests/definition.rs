@@ -60,8 +60,17 @@ fn defined() -> Model {
         Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
     )
     .unwrap();
-    m.add_section("bar", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "bar",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.add_reference_point("RP", ReferencePoint { xyz: [3.0, 0.5, 0.5], label: 0 }).unwrap();
     m.add_coupling("load-pad", Coupling { reference_point: "RP".into(), set: "end".into(), kind: CouplingKind::Distributing, dofs: Dofs::all() })
         .unwrap();
@@ -125,8 +134,17 @@ fn the_check_names_what_is_missing() {
     m.add_load("twist", Load::Moment { target: Target::Set("end".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
     m.add_material("Soft", Material { elastic: Some(Elastic::Isotropic { young: 2.1e17, poisson: 0.3 }), density: None, ..Material::default() })
         .unwrap();
-    m.add_section("again", Section { set: "side".into(), material: "Soft".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "again",
+        Section {
+            set: "side".into(),
+            material: "Soft".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.add_section(
         "shell",
         Section {
@@ -134,6 +152,7 @@ fn the_check_names_what_is_missing() {
             material: "Steel".into(),
             kind: SectionKind::Shell { thickness: 1.0, offset: 0.0, points: 5 },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
@@ -155,8 +174,17 @@ fn the_check_names_what_is_missing() {
 
     // Two sections over the same elements, and an element with none.
     let mut m = defined();
-    m.add_section("twice", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "twice",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     m.set_node(50, [9.0, 9.0, 9.0]).unwrap();
     m.set_node(51, [10.0, 9.0, 9.0]).unwrap();
     m.set_element(9, ElementKind::Rod2, vec![50, 51]).unwrap();
@@ -173,6 +201,7 @@ fn the_check_names_what_is_missing() {
             material: "Steel".into(),
             kind: SectionKind::Solid {},
             formulation: Formulation { incompatible_modes: true, ..Formulation::default() },
+            reference_point: None,
         },
     )
     .unwrap();
@@ -191,6 +220,7 @@ fn the_check_names_what_is_missing() {
             material: "Steel".into(),
             kind: SectionKind::Beam { profile, orientation: [-3.0, 0.0, 0.0] },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
@@ -211,6 +241,7 @@ fn a_pipe_pressure_needs_pipes_with_a_bore() {
         material: "Steel".into(),
         kind: SectionKind::Beam { profile, orientation: [0.0, 0.0, 1.0] },
         formulation: Formulation::default(),
+        reference_point: None,
     };
     m.add_section("run", section(BeamProfile::Circle { radius: 0.02 })).unwrap();
     m.add_load("steam", Load::PipePressure { set: "run".into(), internal: 1e6, external: 0.0 }).unwrap();
@@ -229,6 +260,38 @@ fn a_pipe_pressure_needs_pipes_with_a_bore() {
     // Renaming the set follows into the load.
     m.rename(rename::Kind::Set, "none", "anchor").unwrap();
     assert_eq!(m.load("steam").and_then(Load::set), Some("anchor"));
+}
+
+/// A beam section takes three-node beams; the check refuses an orientation along the tangent at
+/// either end, the Euler–Bernoulli theory and a pipe pressure on them.
+#[test]
+fn three_node_beams_are_checked() {
+    let mut m = Model::default();
+    for (label, xyz) in [(1, [1.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0]), (3, [0.8, 0.6, 0.0])] {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+    m.add_set("arc", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+    let section = |orientation, theory| Section {
+        set: "arc".into(),
+        material: "Steel".into(),
+        kind: SectionKind::Beam { profile: BeamProfile::Pipe { radius: 0.02, thickness: 0.002 }, orientation },
+        formulation: Formulation { beam_theory: theory, ..Formulation::default() },
+        reference_point: None,
+    };
+    let errors = |m: &Model| m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.message).collect::<Vec<_>>();
+    m.add_section("arc", section([0.0, 0.0, 1.0], BeamTheory::Timoshenko)).unwrap();
+    assert!(errors(&m).is_empty(), "{:?}", errors(&m));
+    // The tangent at node 1 is x′(−1) ∝ −3x₁ − x₂ + 4x₃ = (0.2, 1.4, 0) (the chord is (−1, 1, 0)).
+    m.replace_section("arc", section([0.2, 1.4, 0.0], BeamTheory::Timoshenko)).unwrap();
+    assert!(errors(&m).iter().any(|e| e.contains("parallel to elements 1")), "{:?}", errors(&m));
+    m.replace_section("arc", section([0.0, 0.0, 1.0], BeamTheory::EulerBernoulli)).unwrap();
+    assert!(errors(&m).iter().any(|e| e.contains("beam3 elements 1 are Timoshenko beams")), "{:?}", errors(&m));
+    m.replace_section("arc", section([0.0, 0.0, 1.0], BeamTheory::Timoshenko)).unwrap();
+    m.add_load("steam", Load::PipePressure { set: "arc".into(), internal: 1e6, external: 0.0 }).unwrap();
+    assert!(errors(&m).iter().any(|e| e.contains("a pipe pressure on beam3 elements (1) is not supported yet")), "{:?}", errors(&m));
 }
 
 #[test]
@@ -267,6 +330,7 @@ fn definitions_refer_only_to_existing_items_and_cannot_be_deleted_while_used() {
         material: material.into(),
         kind: SectionKind::Solid {},
         formulation: Formulation::default(),
+        reference_point: None,
     };
     assert!(matches!(m.add_section("x", section("nope", "Steel")), Err(Error::NotFound(_))));
     assert!(matches!(m.add_section("x", section("all", "Nope")), Err(Error::NotFound(_))));
@@ -396,8 +460,17 @@ fn a_total_force_on_a_face_is_the_same_on_every_mesh() {
         Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
     )
     .unwrap();
-    m.add_section("block", Section { set: "all".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "block",
+        Section {
+            set: "all".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     let force = |distribution| Load::Force { target: Target::Set("end".into()), vector: [100.0, 0.0, -50.0], distribution };
     m.add_load("total", force(Distribution::Total)).unwrap();
     m.add_load("each", force(Distribution::PerNode)).unwrap();
@@ -489,7 +562,8 @@ fn plate(kind: SectionKind, x0: f64) -> Model {
         Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
     )
     .unwrap();
-    m.add_section("plate", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default() }).unwrap();
+    m.add_section("plate", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+        .unwrap();
     m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
     m.add_load("pull", Load::Traction { set: "right".into(), vector: [10.0, 0.0, 0.0] }).unwrap();
     m.add_load("total", Load::Force { target: Target::Set("right".into()), vector: [0.0, 6.0, 0.0], distribution: Distribution::Total }).unwrap();
@@ -539,6 +613,7 @@ fn two_dimensional_models_resolve_edges_and_check_their_rules() {
             material: "Steel".into(),
             kind: SectionKind::PlaneStress { thickness: 1.0 },
             formulation: Formulation { incompatible_modes: true, ..Formulation::default() },
+            reference_point: None,
         },
     )
     .unwrap();
@@ -548,8 +623,17 @@ fn two_dimensional_models_resolve_edges_and_check_their_rules() {
     }
     m.set_element(9, ElementKind::Tet4, vec![11, 12, 13, 14]).unwrap();
     m.add_set("tet", Set { elements: vec![9], ..Set::default() }).unwrap();
-    m.add_section("tet", Section { set: "tet".into(), material: "Steel".into(), kind: SectionKind::Solid {}, formulation: Formulation::default() })
-        .unwrap();
+    m.add_section(
+        "tet",
+        Section {
+            set: "tet".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
     assert!(errors(&m).iter().any(|e| e.contains("cannot be mixed")), "{:#?}", errors(&m));
     // Pressure on an edge set of a 2D model is fine; on nothing it is an error.
     let mut m = plate(SectionKind::PlaneStress { thickness: 1.0 }, 0.0);
@@ -595,7 +679,7 @@ fn axisymmetric_sections_with_twist_take_hoop_loads_and_torques() {
     assert_eq!(serde_json::to_value(plain).unwrap(), serde_json::json!({"type": "axisymmetric"}));
     assert_eq!(serde_json::from_value::<SectionKind>(serde_json::json!({"type": "axisymmetric"})).unwrap(), plain);
     assert_eq!(serde_json::from_value::<SectionKind>(serde_json::json!({"type": "axisymmetric", "twist": true})).unwrap(), twist);
-    assert!(twist.twist() && !plain.twist() && twist.is_planar() && twist.name() == "axisymmetric");
+    assert!(twist.twist() && !plain.twist() && twist.is_continuum_2d() && twist.name() == "axisymmetric");
 
     let errors = |m: &Model| -> Vec<String> { m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.to_string()).collect() };
     let pi = std::f64::consts::PI;
@@ -653,6 +737,344 @@ fn axisymmetric_sections_with_twist_take_hoop_loads_and_torques() {
     // Twist and no twist in one model.
     let mut m = plate(twist, 0.0);
     m.add_set("one", Set { elements: vec![1], ..Set::default() }).unwrap();
-    m.add_section("other", Section { set: "one".into(), material: "Steel".into(), kind: plain, formulation: Formulation::default() }).unwrap();
+    m.add_section(
+        "other",
+        Section { set: "one".into(), material: "Steel".into(), kind: plain, formulation: Formulation::default(), reference_point: None },
+    )
+    .unwrap();
     assert!(errors(&m).iter().any(|e| e.contains("with and without twist")), "{:#?}", errors(&m));
+}
+
+/// A shell meridian of `beam2` elements through `points` (x = r, y = axial), one section, the
+/// sets `all` (the elements), `skin` (their edges) and `ends` (the first and last node), and a
+/// static step with an internal pressure.
+fn meridian(points: &[[f64; 2]], kind: SectionKind) -> Model {
+    let mut m = Model::default();
+    for (i, p) in points.iter().enumerate() {
+        m.set_node(i as u32 + 1, [p[0], p[1], 0.0]).unwrap();
+    }
+    let n = points.len() as u32 - 1;
+    for e in 1..=n {
+        m.set_element(e, ElementKind::Beam2, vec![e, e + 1]).unwrap();
+    }
+    m.add_set("all", Set { elements: (1..=n).collect(), ..Set::default() }).unwrap();
+    m.add_set("skin", Set { edges: (1..=n).map(|e| ElementEdge { element: e, edge: 1 }).collect(), ..Set::default() }).unwrap();
+    m.add_set("ends", Set { nodes: vec![1, n + 1], ..Set::default() }).unwrap();
+    m.add_material(
+        "Steel",
+        Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+    )
+    .unwrap();
+    m.add_section("wall", Section { set: "all".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None })
+        .unwrap();
+    m.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::Set("ends".into()) }).unwrap();
+    m.add_load("press", Load::Pressure { set: "skin".into(), magnitude: 5.0 }).unwrap();
+    let mut s = Step::new("Load", Procedure::Static {});
+    s.boundary_conditions.insert("hold".into());
+    s.loads.insert("press".into());
+    m.add_step(s, None).unwrap();
+    m
+}
+
+#[test]
+fn axisymmetric_shell_sections_sit_on_beam2_meridians() {
+    let shell = SectionKind::AxisymmetricShell { thickness: 0.01 };
+    assert_eq!(serde_json::to_value(shell).unwrap(), serde_json::json!({"type": "axisymmetric_shell", "thickness": 0.01}));
+    assert_eq!(serde_json::from_value::<SectionKind>(serde_json::json!({"type": "axisymmetric_shell", "thickness": 0.01})).unwrap(), shell);
+    assert!(serde_json::from_value::<SectionKind>(serde_json::json!({"type": "axisymmetric_shell"})).is_err(), "needs a thickness");
+    assert_eq!((shell.name(), shell.dimension(), shell.extent()), ("axisymmetric_shell", 1, Some(Extent::Revolved)));
+    assert!(!shell.is_continuum_2d() && !shell.is_continuum() && !shell.twist());
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(SectionKind::AxisymmetricShell { thickness: bad }.validate().is_err(), "{bad}");
+    }
+    for f in [
+        Formulation { incompatible_modes: true, ..Formulation::default() },
+        Formulation { hybrid: true, ..Formulation::default() },
+        Formulation { beam_theory: BeamTheory::EulerBernoulli, ..Formulation::default() },
+    ] {
+        assert!(f.validate_for(&shell).is_err(), "{f:?}");
+    }
+
+    let errors = |m: &Model| -> Vec<String> { m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.to_string()).collect() };
+    let pi = std::f64::consts::PI;
+    // A cylinder of radius 2 and height 1 in two elements, going up: the model is axisymmetric.
+    let m = meridian(&[[2.0, 0.0], [2.0, 0.5], [2.0, 1.0]], shell);
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let r = m.resolve().unwrap();
+    assert!(r.is_planar() && r.extent() == Some(Extent::Revolved) && !r.twist);
+    assert_eq!(r.planar_edges("skin"), vec![ElementEdge { element: 1, edge: 1 }, ElementEdge { element: 2, edge: 1 }]);
+    assert_eq!(m.rotating_nodes().into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
+    // A traction spreads over the surface 2π·2·1; a total force by the same weights; a ring moment about Z.
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 0.5], [2.0, 1.0]], shell);
+    m.add_load("pull", Load::Traction { set: "skin".into(), vector: [0.0, 3.0, 0.0] }).unwrap();
+    m.add_load("push", Load::Force { target: Target::Set("skin".into()), vector: [8.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    m.add_load("turn", Load::Moment { target: Target::Set("ends".into()), vector: [0.0, 0.0, 6.0], distribution: Distribution::Total }).unwrap();
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let r = m.resolve().unwrap();
+    let pull: f64 = r.nodal_loads["pull"].iter().map(|(_, v)| v[1]).sum();
+    assert!((pull - 3.0 * 4.0 * pi).abs() < 1e-9, "{pull}");
+    // The surface's weights are π, 2π, π: a quarter, a half and a quarter of the total.
+    for ((n, v), (node, want)) in r.nodal_loads["push"].iter().zip([(1, 2.0), (2, 4.0), (3, 2.0)]) {
+        assert!(*n == node && (v[0] - want).abs() < 1e-12 && v[1] == 0.0 && v[2] == 0.0, "{:?}", r.nodal_loads["push"]);
+    }
+    assert_eq!(r.nodal_loads["turn"], vec![(1, [0.0, 0.0, 3.0]), (3, [0.0, 0.0, 3.0])]);
+
+    // What the check refuses, each by name.
+    let has = |m: &Model, what: &str| errors(m).iter().any(|e| e.contains(what));
+    assert!(has(&meridian(&[[-1.0, 0.0], [2.0, 1.0]], shell), "negative x"));
+    assert!(has(&meridian(&[[0.0, 0.0], [0.0, 1.0]], shell), "on the axis"));
+    assert!(!has(&meridian(&[[0.0, 1.0], [1.0, 0.8]], shell), "on the axis"), "a pole element is fine");
+    assert!(!has(&meridian(&[[2.0, 0.0], [2.0, 1.0]], shell), "clockwise"), "a line has no area to check");
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 1.0]], shell);
+    m.set_node(2, [2.0, 1.0, 0.5]).unwrap();
+    assert!(has(&m, "off the XY plane"));
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 1.0]], shell);
+    m.add_load("bent", Load::Moment { target: Target::Set("ends".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    m.add_load("side", Load::Force { target: Target::Set("ends".into()), vector: [0.0, 0.0, 1.0], distribution: Distribution::Total }).unwrap();
+    assert!(has(&m, "about the Z axis") && has(&m, "Z component"));
+    // The section holds beam2 only.
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 1.0]], shell);
+    m.set_element(1, ElementKind::Rod2, vec![1, 2]).unwrap();
+    assert!(has(&m, "axisymmetric_shell section cannot hold elements 1"));
+
+    // Beside axisymmetric continua (shared nodes), not beside twist or plane sections.
+    for (solid, refused) in [
+        (SectionKind::Axisymmetric { twist: false }, None),
+        (SectionKind::Axisymmetric { twist: true }, Some("with twist")),
+        (SectionKind::PlaneStress { thickness: 1.0 }, Some("cannot be mixed")),
+    ] {
+        let mut m = meridian(&[[2.0, 0.0], [2.0, 1.0]], shell);
+        m.set_node(3, [1.0, 0.0, 0.0]).unwrap();
+        m.set_node(4, [1.0, 1.0, 0.0]).unwrap();
+        m.set_element(2, ElementKind::Quad4, vec![3, 1, 2, 4]).unwrap();
+        m.add_set("core", Set { elements: vec![2], ..Set::default() }).unwrap();
+        m.add_section(
+            "core",
+            Section { set: "core".into(), material: "Steel".into(), kind: solid, formulation: Formulation::default(), reference_point: None },
+        )
+        .unwrap();
+        match refused {
+            None => assert!(errors(&m).is_empty(), "{:#?}", errors(&m)),
+            Some(what) => assert!(has(&m, what), "{what}: {:#?}", errors(&m)),
+        }
+    }
+}
+
+#[test]
+fn whole_body_sets_resolve_beam3_and_axisymmetric_shell_meridians() {
+    let errors = |m: &Model| -> Vec<String> { m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.to_string()).collect() };
+
+    // #1245: three-node Timoshenko beams tagged on a body's edge resolve through a whole-body set.
+    let mut m = Model::default();
+    for (label, xyz) in
+        [(1, [1.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0]), (3, [0.8, 0.6, 0.0]), (4, [0.0, 1.0, 0.0]), (5, [-1.0, 0.0, 0.0]), (6, [-0.8, 0.6, 0.0])]
+    {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+    m.set_element(2, ElementKind::Beam3, vec![4, 5, 6]).unwrap();
+    let rib = m.geometry_tag(&GeometryRef::new("Arch", Entity::Edge("rib".into())).unwrap()).unwrap();
+    m.tag_element(1, rib).unwrap();
+    m.tag_element(2, rib).unwrap();
+    m.add_set("arch", Set::of_geometry(vec![GeometryRef::body("Arch").unwrap()])).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210e9, poisson: 0.3 }), ..Material::default() }).unwrap();
+    m.add_section(
+        "arch",
+        Section {
+            set: "arch".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Beam { profile: BeamProfile::Pipe { radius: 0.02, thickness: 0.002 }, orientation: [0.0, 0.0, 1.0] },
+            formulation: Formulation { beam_theory: BeamTheory::Timoshenko, ..Formulation::default() },
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let resolved = m.resolve_set("arch").unwrap();
+    assert_eq!(resolved.elements, vec![1, 2]);
+    assert_eq!(resolved.nodes, vec![1, 2, 3, 4, 5, 6]);
+    assert!(resolved.edges.is_empty());
+
+    // #1244: axisymmetric shell sections on beam2 meridians resolve through a whole-body set while
+    // edge loads still resolve on the tagged element edges.
+    let shell = SectionKind::AxisymmetricShell { thickness: 0.01 };
+    let mut m = meridian(&[[2.0, 0.0], [2.0, 0.5], [2.0, 1.0]], shell);
+    let wall = m.geometry_tag(&GeometryRef::new("Vessel", Entity::Edge("wall".into())).unwrap()).unwrap();
+    for e in 1..=2 {
+        m.tag_element(e, wall).unwrap();
+        m.tag_element_edge(e, 1, wall).unwrap();
+    }
+    m.replace_set("all", Set::of_geometry(vec![GeometryRef::body("Vessel").unwrap()])).unwrap();
+    m.replace_set("skin", Set::of_geometry(vec![GeometryRef::new("Vessel", Entity::Edge("wall".into())).unwrap()])).unwrap();
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let body = m.resolve_set("all").unwrap();
+    assert_eq!(body.elements, vec![1, 2]);
+    assert_eq!(body.nodes, vec![1, 2, 3]);
+    assert!(body.edges.is_empty());
+    let r = m.resolve().unwrap();
+    assert!(r.is_planar() && r.extent() == Some(Extent::Revolved));
+    assert_eq!(r.planar_edges("skin"), vec![ElementEdge { element: 1, edge: 1 }, ElementEdge { element: 2, edge: 1 }]);
+}
+
+#[test]
+fn body_sets_resolve_2d_and_1d_meshes_and_refuse_missing_bodies() {
+    let errors = |m: &Model| -> Vec<String> { m.check().into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.to_string()).collect() };
+
+    // A 2D model whose section set names the body directly rather than its face.
+    let mut m = plate(SectionKind::PlaneStress { thickness: 2.0 }, 0.0);
+    m.replace_set("all", Set::of_geometry(vec![GeometryRef::body("Plate").unwrap()])).unwrap();
+    assert!(errors(&m).is_empty(), "{:#?}", errors(&m));
+    let all = m.resolve_set("all").unwrap();
+    assert_eq!(all.elements, vec![1, 2]);
+    assert_eq!(all.nodes, vec![1, 2, 3, 4, 5, 6]);
+    assert!(all.faces.is_empty());
+    assert!(all.edges.is_empty());
+    let r = m.resolve().unwrap();
+    assert!(r.is_planar());
+    assert_eq!(r.sets["all"].elements, vec![1, 2]);
+
+    // A body set still does not supply boundary edges to a pressure load.
+    m.add_load("bad", Load::Pressure { set: "all".into(), magnitude: 1.0 }).unwrap();
+    assert!(errors(&m).iter().any(|e| e.contains("load `bad`") && e.contains("no element faces")), "{:#?}", errors(&m));
+
+    // Multi-face 2D body, a second 2D body, a 1D beam body, and tags that do not form a body.
+    let mut m = Model::default();
+    for (l, xyz) in [
+        (1, [0.0, 0.0, 0.0]),
+        (2, [1.0, 0.0, 0.0]),
+        (3, [0.0, 1.0, 0.0]),
+        (4, [1.0, 1.0, 0.0]),
+        (5, [2.0, 0.0, 0.0]),
+        (6, [2.0, 1.0, 0.0]),
+        (7, [5.0, 0.0, 0.0]),
+        (8, [6.0, 0.0, 0.0]),
+        (9, [5.0, 1.0, 0.0]),
+        (10, [0.0, 0.0, 2.0]),
+        (11, [1.0, 0.0, 2.0]),
+    ] {
+        m.set_node(l, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+    m.set_element(2, ElementKind::Quad4, vec![2, 5, 6, 4]).unwrap();
+    m.set_element(3, ElementKind::Tri3, vec![7, 8, 9]).unwrap();
+    m.set_element(4, ElementKind::Beam2, vec![10, 11]).unwrap();
+    let f1 = m.geometry_tag(&GeometryRef::face("ShellBody", "f1").unwrap()).unwrap();
+    let f2 = m.geometry_tag(&GeometryRef::face("ShellBody", "f2").unwrap()).unwrap();
+    let other = m.geometry_tag(&GeometryRef::face("OtherBody", "area").unwrap()).unwrap();
+    let span = m.geometry_tag(&GeometryRef::new("Truss", Entity::Edge("span".into())).unwrap()).unwrap();
+    let edge_only = m.geometry_tag(&GeometryRef::new("EdgeOnly", Entity::Edge("e".into())).unwrap()).unwrap();
+    let vertex_only = m.geometry_tag(&GeometryRef::new("VertexOnly", Entity::Vertex("v".into())).unwrap()).unwrap();
+    m.tag_element(1, f1).unwrap();
+    m.tag_element(2, f2).unwrap();
+    m.tag_element(3, other).unwrap();
+    m.tag_element(4, span).unwrap();
+    m.tag_element_edge(1, 1, edge_only).unwrap();
+    m.tag_node(7, vertex_only).unwrap();
+
+    m.add_set("shell", Set::of_geometry(vec![GeometryRef::body("ShellBody").unwrap()])).unwrap();
+    m.add_set("other", Set::of_geometry(vec![GeometryRef::body("OtherBody").unwrap()])).unwrap();
+    m.add_set("truss", Set::of_geometry(vec![GeometryRef::body("Truss").unwrap()])).unwrap();
+    m.add_set("missing", Set::of_geometry(vec![GeometryRef::body("Missing").unwrap()])).unwrap();
+    m.add_set("edge_only", Set::of_geometry(vec![GeometryRef::body("EdgeOnly").unwrap()])).unwrap();
+    m.add_set("vertex_only", Set::of_geometry(vec![GeometryRef::body("VertexOnly").unwrap()])).unwrap();
+
+    let shell = m.resolve_set("shell").unwrap();
+    assert_eq!(shell.elements, vec![1, 2]);
+    assert_eq!(shell.nodes, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(m.resolve_set("other").unwrap().elements, vec![3]);
+    assert_eq!(m.resolve_set("truss").unwrap().elements, vec![4]);
+
+    // A Shell section over a 2D body set passes model.check.
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+    m.add_section(
+        "shell",
+        Section {
+            set: "shell".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Shell { thickness: 0.01, offset: 0.0, points: 3 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    assert!(!errors(&m).iter().any(|e| e.contains("section `shell`") || e.contains("set `shell`")), "{:#?}", errors(&m));
+
+    for (set, body) in [("missing", "Missing"), ("edge_only", "EdgeOnly"), ("vertex_only", "VertexOnly")] {
+        let e = m.resolve_set(set).unwrap_err().to_string();
+        assert!(e.contains(&format!("body {body} is not on the mesh")), "{set}: {e}");
+        assert!(!e.contains("carries no geometry tags"), "{set}: {e}");
+    }
+    let diag: Vec<String> = m.check().into_iter().map(|d| d.to_string()).collect();
+    assert!(diag.iter().any(|t| t.contains("set `missing`: body Missing is not on the mesh")), "{diag:#?}");
+    assert!(diag.iter().any(|t| t.contains("set `missing`: resolves to nothing on the current mesh: the mesh has no body Missing")), "{diag:#?}");
+
+    // Removing a face-backed 2D body leaves its Face tag interned while another body stays meshed;
+    // the removed body must be reported as not on the mesh rather than falsely present.
+    m.remove_body_mesh("OtherBody");
+    assert!(!m.classification().has_set_tags(&GeometryRef::body("OtherBody").unwrap()));
+    let e = m.resolve_set("other").unwrap_err().to_string();
+    assert!(e.contains("body OtherBody is not on the mesh"), "{e}");
+    let diag: Vec<String> = m.check().into_iter().map(|d| d.to_string()).collect();
+    assert!(diag.iter().any(|t| t.contains("set `other`: body OtherBody is not on the mesh")), "{diag:#?}");
+    assert!(diag.iter().any(|t| t.contains("set `other`: resolves to nothing on the current mesh: the mesh has no body OtherBody")), "{diag:#?}");
+
+    // Clearing all geometry tags reports that the mesh carries no tags.
+    m.clear_geometry_tags();
+    let e = m.resolve_set("shell").unwrap_err().to_string();
+    assert!(e.contains("body ShellBody is not on the mesh (the mesh carries no geometry tags)"), "{e}");
+}
+
+#[test]
+fn body_sets_resolve_only_the_bodys_own_dimension_on_mixed_meshes() {
+    let mut m = Model::default();
+    for (l, xyz) in [
+        (1, [0.0, 0.0, 0.0]),
+        (2, [1.0, 0.0, 0.0]),
+        (3, [0.0, 1.0, 0.0]),
+        (4, [0.0, 0.0, 1.0]),
+        (5, [0.0, 0.0, 2.0]),
+        (6, [1.0, 0.0, 2.0]),
+        (7, [1.0, 1.0, 2.0]),
+        (8, [0.0, 1.0, 2.0]),
+        (9, [2.0, 0.0, 2.0]),
+    ] {
+        m.set_node(l, xyz).unwrap();
+    }
+    // Solid body with a Tet4 solid, plus a Tri3 shell on a face and a Beam2 on an edge.
+    m.set_element(1, ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+    m.set_element(2, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+    m.set_element(3, ElementKind::Beam2, vec![1, 2]).unwrap();
+    let solid_body = m.geometry_tag(&GeometryRef::body("MixedSolid").unwrap()).unwrap();
+    let solid_face = m.geometry_tag(&GeometryRef::face("MixedSolid", "top").unwrap()).unwrap();
+    let solid_edge = m.geometry_tag(&GeometryRef::new("MixedSolid", Entity::Edge("ridge".into())).unwrap()).unwrap();
+    m.tag_element(1, solid_body).unwrap();
+    m.tag_element_face(1, 1, solid_face).unwrap();
+    m.tag_element(2, solid_face).unwrap();
+    m.tag_element(3, solid_edge).unwrap();
+
+    // 2D sheet body with a Quad4 on its face plus a Beam2 stiffener on an edge.
+    m.set_element(4, ElementKind::Quad4, vec![5, 6, 7, 8]).unwrap();
+    m.set_element(5, ElementKind::Beam2, vec![6, 9]).unwrap();
+    let sheet_face = m.geometry_tag(&GeometryRef::face("MixedSheet", "area").unwrap()).unwrap();
+    let sheet_edge = m.geometry_tag(&GeometryRef::new("MixedSheet", Entity::Edge("rim".into())).unwrap()).unwrap();
+    m.tag_element(4, sheet_face).unwrap();
+    m.tag_element(5, sheet_edge).unwrap();
+
+    m.add_set("solid_body", Set::of_geometry(vec![GeometryRef::body("MixedSolid").unwrap()])).unwrap();
+    m.add_set("solid_face", Set::of_geometry(vec![GeometryRef::face("MixedSolid", "top").unwrap()])).unwrap();
+    m.add_set("solid_edge", Set::of_geometry(vec![GeometryRef::new("MixedSolid", Entity::Edge("ridge".into())).unwrap()])).unwrap();
+    m.add_set("sheet_body", Set::of_geometry(vec![GeometryRef::body("MixedSheet").unwrap()])).unwrap();
+    m.add_set("sheet_edge", Set::of_geometry(vec![GeometryRef::new("MixedSheet", Entity::Edge("rim".into())).unwrap()])).unwrap();
+
+    let solid = m.resolve_set("solid_body").unwrap();
+    assert_eq!(solid.elements, vec![1]);
+    assert_eq!(solid.faces, vec![ElementFace { element: 1, face: 1 }]);
+    assert_eq!(m.resolve_set("solid_face").unwrap().elements, vec![2]);
+    assert_eq!(m.resolve_set("solid_edge").unwrap().elements, vec![3]);
+
+    let sheet = m.resolve_set("sheet_body").unwrap();
+    assert_eq!(sheet.elements, vec![4]);
+    assert_eq!(sheet.nodes, vec![5, 6, 7, 8]);
+    assert_eq!(m.resolve_set("sheet_edge").unwrap().elements, vec![5]);
 }

@@ -72,7 +72,7 @@ use fieldcraft_model::{BoundaryCondition, Model, Procedure, Resolved};
 use num_complex::Complex64;
 
 use crate::analysis::{Stats, TOLERANCE};
-use crate::cavity::{LossyFace, SPEED_OF_LIGHT, Tet, VACUUM_PERMEABILITY, factor_error, restrict, tetrahedra, walls};
+use crate::cavity::{LossyFace, SPEED_OF_LIGHT, Tet, VACUUM_PERMEABILITY, element_dofs, factor_error, restrict, tetrahedra, walls};
 use crate::cholesky::{FactorError, UpperColumns};
 use crate::ldlt::LdltFactor;
 use crate::ordering::fill_reducing_order;
@@ -549,7 +549,7 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
                 metals.len() - 1
             }
         };
-        let dofs = layout.element_dofs(s, order.kinds()).unwrap_or_default();
+        let dofs = element_dofs(&layout, s, order.kinds(), *element)?;
         if let Some((_, b)) = metals.get_mut(at) {
             for (i, di) in dofs.iter().enumerate() {
                 for (jj, dj) in dofs.iter().enumerate() {
@@ -571,7 +571,7 @@ fn sweep(model: &Model, step: Option<&str>, limits: &Limits, keep_fields: bool) 
                 return Err(Error::Internal("a port face's element out of range".into()));
             };
             let g = geometry(e, face, t.label)?;
-            let dofs = layout.element_dofs(s, order.kinds()).unwrap_or_default();
+            let dofs = element_dofs(&layout, s, order.kinds(), t.label)?;
             for (l, x, w) in &g.points {
                 let mode = p.mode(*x);
                 for (d, v) in dofs.iter().zip(e.values(*l)) {

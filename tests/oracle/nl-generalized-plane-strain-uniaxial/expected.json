@@ -1,0 +1,79 @@
+{
+ "title": "Uniaxial stretch of a neo-Hookean generalized plane strain section to λ = 2",
+ "kind": "theory",
+ "source": "Closed form of the compressible neo-Hookean model W = μ/2 (Ī₁ − 3) + κ/2 (J − 1)² in uniaxial stress (G. A. Holzapfel, Nonlinear Solid Mechanics, Wiley 2000, §6.4–6.5), the stretch λ = 2 applied through the bounding planes of a generalized plane strain section",
+ "quantities": [
+  {
+   "id": "force",
+   "quantity": "axial force N = σzz l² A₀ on the reference point, A₀ = 50 mm² (the corner's current area in the section)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/reaction/2"
+   },
+   "value": 266.469168579071,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "sigma",
+   "quantity": "axial Cauchy stress σzz at the corner (10, 5), stretch λ = 2",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Stretch",
+     "at": [
+      [
+       10,
+       5,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/stress/2"
+   },
+   "value": 8.060135422196785,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "lateral",
+   "quantity": "lateral displacement u_x at the corner (10, 5), 10 (l − 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Stretch",
+     "at": [
+      [
+       10,
+       5,
+       0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": -1.868562805727786,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  },
+  {
+   "id": "moment",
+   "quantity": "moment about the reference point, N · 2.5 l (the force acts at the current centroid)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reference_points/0/reaction/3"
+   },
+   "value": 541.6943271276627,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "a homogeneous deformation every element represents exactly: the tolerance only admits rounding and the Newton tolerance"
+  }
+ ]
+}

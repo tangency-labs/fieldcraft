@@ -28,7 +28,7 @@ Conversion goes at the command/file boundary; storage becomes SI.
 | `pvt.rs` | Tait b1, b7; b2; b3; b4, b8; b5; b6; b9 (#159) | **specific volume** (m³/kg); **specific volume per temperature** (m³/(kg·K)); pressure; expansion (1/ΔT); temperature (absolute); **temperature per pressure** (K/Pa); **inverse pressure** (1/Pa) — the four new quantities follow the display system's volume, mass, pressure and temperature step (`units/display.rs`) |
 | `sections.rs` | profile dims, shell thickness/offset, 2D thickness, area | length, area |
 | `loads.rs` | force, moment, traction, pressure, gravity, body force, centrifugal ω/point, surface flux, film, sink, heat source power, temperature | force, moment, pressure, acceleration, force/volume, angular velocity, heat flux, HTC, temperature, heat generation |
-| `bcs.rs` | displacement `[Option<f64>; 6]` (3 lengths + 3 rotations rad), temperature | length, angle, temperature |
+| `bcs.rs` | displacement `[Option<f64>; 6]` (3 lengths + 3 rotations rad), temperature, conductor `conductivity` (#1190) | length, angle, temperature, **electrical conductivity** (S/m; S/m in every preset, so bare numbers keep their meaning) |
 | `steps.rs` | frequency min/max_hz, buckle shift, end_time/increments/intervals, initial velocity, rigid wall point, hourglass/bulk viscosity coefs, heat theta/initial_temperature, imperfection scale, displacement control | frequency, time, velocity, length, temperature (coefs dimensionless) |
 | `contact.rs` | μ static/kinetic, penalty_scale; **decay (time per length)** | dimensionless; s/m |
 | `discrete.rs` | point mass, inertia, spring stiffness, dashpot coefficient | mass, mass·length², stiffness, damping |

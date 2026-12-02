@@ -45,6 +45,13 @@ pub struct Solid {
     buckets: Vec<Vec<u32>>,
 }
 
+/// By the number of triangles it keeps.
+impl std::fmt::Debug for Solid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Solid").field("triangles", &self.triangles.len()).finish_non_exhaustive()
+    }
+}
+
 /// The sign of `orient2d(a, b, p)` for `p` perturbed by `(δ, δ²)` in its two coordinates.
 /// `orient2d` is affine in `p` with gradient `(a_v − b_v, b_u − a_u)`, so when it is zero the
 /// sign is that of the first nonzero gradient component; both are zero only when `a = b`.

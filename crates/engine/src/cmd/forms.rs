@@ -47,6 +47,7 @@ pub const MASS_DELETE: &[Field] = existing!("Point mass", C::Mass);
 pub const SPRING_DELETE: &[Field] = existing!("Spring", C::Spring);
 pub const BOUNDARY_CONDITION_DELETE: &[Field] = existing!("Boundary condition", C::BoundaryCondition);
 pub const LOAD_DELETE: &[Field] = existing!("Load", C::Load);
+pub const AMPLITUDE_DELETE: &[Field] = existing!("Amplitude", C::Amplitude);
 pub const FLUID_DOMAIN_DELETE: &[Field] = existing!("Fluid domain", C::FluidDomain);
 pub const CONTACT_DELETE: &[Field] = existing!("Contact", C::Contact);
 pub const TIE_DELETE: &[Field] = existing!("Tie", C::Tie);
@@ -479,17 +480,34 @@ pub const SECTION: &[Field] = &[
                     .hint("1 mm")],
             ),
             variant(
+                "generalized_plane_strain",
+                "Generalized plane strain",
+                &[positive("thickness", "Thickness", D::Length)
+                    .help("Distance between the slice's bounding planes, which may move apart and rotate; results are per this length.")
+                    .hint("1 mm")],
+            ),
+            variant(
                 "axisymmetric",
                 "Axisymmetric",
                 &[flag("twist", "Twist")
                     .help("A third unknown per node, the hoop displacement, so the body can be twisted about its axis (torque loads).")
                     .def("false")],
             ),
+            variant(
+                "axisymmetric_shell",
+                "Axisymmetric shell",
+                &[positive("thickness", "Thickness", D::Length)
+                    .help("Wall thickness of the shell of revolution; its beam2 meridians lie on the mid-surface.")
+                    .req()],
+            ),
         ],
     )
-    .help("What the elements are: solids, shells, beams, rods or 2D elements.")
+    .help("What the elements are: solids, shells, beams, rods, 2D elements or axisymmetric shells.")
     .req()
     .def(r#"{"type": "solid"}"#),
+    reference("reference_point", "Reference point", C::ReferencePoint).help(
+        "Generalized plane strain only: the point whose Z motion and rotations about X and Y are the bounding planes' (axial force and bending moments act on it).",
+    ),
     group(
         "formulation",
         "Formulation",
@@ -637,7 +655,9 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                     target("target", "Faces")
                         .help("A set of element faces on a metal wall, which is not meshed: it absorbs power through its surface resistance (cavity steps: each mode's quality factor).")
                         .req(),
-                    positive("conductivity", "Conductivity", D::None).help("Electrical conductivity in S/m: copper ≈ 5.8e7, aluminium ≈ 3.8e7, brass ≈ 1.6e7.").req().hint("S/m"),
+                    positive("conductivity", "Conductivity", D::Of(Quantity::ElectricalConductivity))
+                        .help("Electrical conductivity σ: copper ≈ 5.8e7 S/m, aluminium ≈ 3.8e7 S/m, brass ≈ 1.6e7 S/m (\"58 MS/m\" carries its unit).")
+                        .req(),
                     positive("permeability", "Relative permeability", D::None).help("The metal's relative permeability: 1 for copper, aluminium, silver and gold.").hint("1"),
                 ],
             ),
@@ -677,6 +697,9 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
     .help("What is held: everything fixed, given displacements, a symmetry plane, a temperature, a perfect conductor, a conductor, a waveguide port, a frictionless support or a cylindrical support.")
     .req()
     .def("\"fixed\""),
+    reference("amplitude", "Amplitude", C::Amplitude)
+        .help("A time history that scales a prescribed displacement or temperature in explicit dynamic and transient heat steps: the value times its factor at each time. Steps without a time refuse it.")
+        .hint("none: the value as given"),
 ];
 
 /// `model.boundary_condition.remote`: a region that follows a remote point's prescribed motion.
@@ -810,6 +833,68 @@ pub const LOAD: &[Field] = &[
     .help("What kind of load: forces, pressures, gravity, heat and more.")
     .req()
     .def("\"force\""),
+    reference("amplitude", "Amplitude", C::Amplitude)
+        .help("A time history that scales a force, moment, traction, pressure, gravity, body force, surface flux or heat source in explicit dynamic and transient heat steps: the load times its factor at each time. Steps without a time refuse it.")
+        .hint("none: the load in full"),
+];
+
+/// An amplitude: a factor as a function of the step time.
+pub const AMPLITUDE: &[Field] = &[
+    NAME,
+    variants(
+        "",
+        "Type",
+        &[
+            variant(
+                "tabular",
+                "Tabular",
+                &[rows_up_to(
+                    "points",
+                    "Points",
+                    &[
+                        num("time", "Time", D::Time).help("The step time of the point; the times rise strictly.").req(),
+                        num("value", "Factor", D::None).help("The factor at that time.").req(),
+                    ],
+                    fieldcraft_model::MAX_AMPLITUDE_POINTS,
+                )
+                .help("(time, factor) points: linear between them, held at the first and last factors outside them. One point is a constant.")
+                .req()],
+            ),
+            variant(
+                "smooth_step",
+                "Smooth step",
+                &[
+                    num("start_time", "Start time", D::Time).help("Where the step leaves its start factor.").req().def("0"),
+                    num("start_value", "Start factor", D::None).help("The factor up to the start time.").req().def("0"),
+                    num("end_time", "End time", D::Time).help("Where it reaches its end factor; after the start time.").req(),
+                    num("end_value", "End factor", D::None).help("The factor from the end time on.").req().def("1"),
+                ],
+            ),
+            variant(
+                "periodic",
+                "Periodic",
+                &[
+                    positive("frequency", "Circular frequency ω", D::AngularVelocity).help("ω in radians per time unit: 2π over the period.").req(),
+                    num("start_time", "Start time", D::Time).help("t0: the series starts here; before it the factor is A0.").def("0"),
+                    num("a0", "Mean A0", D::None).help("The constant term, and the factor before the start time.").req().def("0"),
+                    rows_up_to(
+                        "terms",
+                        "Terms",
+                        &[
+                            num("a", "Aₙ (cosine)", D::None).help("Coefficient of cos nω(t − t0).").req(),
+                            num("b", "Bₙ (sine)", D::None).help("Coefficient of sin nω(t − t0).").req(),
+                        ],
+                        fieldcraft_model::MAX_PERIODIC_TERMS,
+                    )
+                    .help("Term n (n = 1, 2, …): Aₙ cos nω(t − t0) + Bₙ sin nω(t − t0).")
+                    .req(),
+                ],
+            ),
+        ],
+    )
+    .help("Tabular points, a smooth step with no jump in rate or acceleration at its ends, or a Fourier series.")
+    .req()
+    .def("\"tabular\""),
 ];
 
 const EMISSIVITY: Field = above("emissivity", "Emissivity", D::None, 0.0, 1.0)
@@ -1470,6 +1555,7 @@ pub const RENAME: &[Field] = &[
             ("spring", "Spring"),
             ("fluid_domain", "Fluid domain"),
             ("datum", "Datum"),
+            ("amplitude", "Amplitude"),
         ],
     )
     .help("What kind of definition to rename.")
@@ -1536,6 +1622,7 @@ const UNIT_OVERRIDES: &[Field] = &[
         .hint("m²·K/W in SI"),
     text("heat_flux", "Heat flux").help("Shows and takes heat flux values in this unit.").hint("W/m² in SI"),
     text("heat_generation", "Heat generation").help("Shows and takes heat generation values in this unit.").hint("W/m³ in SI"),
+    text("electrical_conductivity", "Electrical conductivity").help("Shows and takes electrical conductivity values in this unit.").hint("S/m in SI"),
 ];
 
 pub const UNITS: &[Field] = &[
@@ -2187,6 +2274,7 @@ pub const ELEMENT_ADD: &[Field] = &[
         &[
             ("rod2", "rod2"),
             ("beam2", "beam2"),
+            ("beam3", "beam3"),
             ("tri3", "tri3"),
             ("tri6", "tri6"),
             ("quad4", "quad4"),
@@ -2401,6 +2489,9 @@ pub const TAG: &[Field] = &[
 ];
 
 // ---- Geometry and files ----
+
+pub const EXPORT_STEP: &[Field] =
+    &[path("path", "STEP file", true).help("Save the current bodies with their CAD and geometry set names to a new .step or .stp file.").req()];
 
 pub const OPEN_DESIGN: &[Field] = &[
     path("path", "Design", false).help("The SolidCraft, STEP or IGES file to open.").req(),

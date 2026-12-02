@@ -1,0 +1,14 @@
+[
+ {"command": "mesh.block", "params": {"body": "Strip", "kind": "quad8", "corners": [[0, 0, 0], [10.0, 0, 0], [10.0, 5.0, 0], [0, 5.0, 0]], "divisions": [2, 1], "edges": [{"corners": [1, 2], "name": "y0"}, {"corners": [4, 1], "name": "x0"}]}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Strip", "face": "area"}]}},
+ {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Strip", "edge": "x0"}]}},
+ {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Strip", "edge": "y0"}]}},
+ {"command": "model.material.create", "params": {"name": "Rubber", "elastic": {"type": "isotropic", "young": 10.0, "poisson": 0.3}, "hyperelastic": {"type": "mooney_rivlin", "c01": 0.5}}},
+ {"command": "model.reference_point.create", "params": {"name": "RP", "xyz": [0, 0, 0]}},
+ {"command": "model.section.create", "params": {"name": "strip", "set": "all", "material": "Rubber", "kind": {"type": "generalized_plane_strain", "thickness": 2.0}, "reference_point": "RP"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "sx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "sy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "pull", "type": "displacement", "target": {"reference_point": "RP"}, "values": [null, null, 1.0, 0.0, 0.0, null]}},
+ {"command": "model.step.create", "params": {"name": "Stretch", "procedure": {"type": "nonlinear_static"}, "boundary_conditions": ["sx", "sy", "pull"], "loads": []}},
+ {"command": "solve.nonlinear", "params": {"step": "Stretch"}, "id": "solve"}
+]

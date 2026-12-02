@@ -161,7 +161,7 @@ fn directional(d: &mut Option<Directional>, q: Q, f: &mut dyn FnMut(Q, &mut f64)
 
 impl Quantities for Section {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
-        let Section { set: _, material: _, kind, formulation: _ } = self;
+        let Section { set: _, material: _, kind, formulation: _, reference_point: _ } = self;
         match kind {
             SectionKind::Solid {} | SectionKind::Axisymmetric { .. } => {}
             SectionKind::Shell { thickness, offset: _, points: _ } => f(Q::Length, thickness),
@@ -195,7 +195,10 @@ impl Quantities for Section {
                 }
             },
             SectionKind::Rod { area } => f(Q::Area, area),
-            SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } => f(Q::Length, thickness),
+            SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } | SectionKind::GeneralizedPlaneStrain { thickness } => {
+                f(Q::Length, thickness)
+            }
+            SectionKind::AxisymmetricShell { thickness } => f(Q::Length, thickness),
         }
     }
 }
@@ -242,9 +245,9 @@ impl Quantities for BoundaryCondition {
             BoundaryCondition::Fixed { target: _ }
             | BoundaryCondition::Symmetry { target: _, plane: _ }
             | BoundaryCondition::PerfectConductor { target: _ } => {}
-            // Conductivity has no quantity of its own (the units carry no electric current): it is
-            // given and stored in S/m; the permeability is a ratio.
-            BoundaryCondition::Conductor { target: _, conductivity: _, permeability: _ } => {}
+            // The conductivity is an electrical conductivity (stored in S/m, like every quantity in
+            // SI); the permeability is a ratio.
+            BoundaryCondition::Conductor { target: _, conductivity, permeability: _ } => f(Q::ElectricalConductivity, conductivity),
             BoundaryCondition::WaveguidePort { target: _, port: _ } => {}
             // Three displacements, then three rotations.
             BoundaryCondition::Displacement { target: _, values } => {
@@ -617,6 +620,27 @@ impl Quantities for MeshPlan {
     }
 }
 
+impl Quantities for Amplitude {
+    fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
+        // The values are factors: dimensionless.
+        match self {
+            Amplitude::Tabular { points } => {
+                for p in points {
+                    f(Q::Time, &mut p.time);
+                }
+            }
+            Amplitude::SmoothStep { start_time, start_value: _, end_time, end_value: _ } => {
+                f(Q::Time, start_time);
+                f(Q::Time, end_time);
+            }
+            Amplitude::Periodic { frequency, start_time, a0: _, terms: _ } => {
+                f(Q::AngularVelocity, frequency);
+                f(Q::Time, start_time);
+            }
+        }
+    }
+}
+
 impl Model {
     /// Every dimensional number of the model, mesh included, with its quantity.
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
@@ -637,6 +661,9 @@ impl Model {
             springs,
             boundary_conditions,
             loads,
+            amplitudes,
+            load_amplitudes: _,
+            boundary_condition_amplitudes: _,
             initial_fields,
             fluid_domains,
             steps,
@@ -671,6 +698,7 @@ impl Model {
         springs.values_mut().for_each(|x| x.quantities(f));
         boundary_conditions.values_mut().for_each(|x| x.quantities(f));
         loads.values_mut().for_each(|x| x.quantities(f));
+        amplitudes.values_mut().for_each(|x| x.quantities(f));
         for field in initial_fields.values_mut() {
             match field {
                 InitialField::Temperature { values, source: _ } => values.values_mut().for_each(|v| f(Q::Temperature, v)),
@@ -755,6 +783,7 @@ impl Model {
         keep_map(&self.springs, &c.springs, &b.springs, &mut out.springs);
         keep_map(&self.boundary_conditions, &c.boundary_conditions, &b.boundary_conditions, &mut out.boundary_conditions);
         keep_map(&self.loads, &c.loads, &b.loads, &mut out.loads);
+        keep_map(&self.amplitudes, &c.amplitudes, &b.amplitudes, &mut out.amplitudes);
         keep_map(&self.initial_fields, &c.initial_fields, &b.initial_fields, &mut out.initial_fields);
         keep_map(&self.fluid_domains, &c.fluid_domains, &b.fluid_domains, &mut out.fluid_domains);
         keep_list(&self.steps, &c.steps, &b.steps, &mut out.steps);
@@ -808,7 +837,11 @@ mod tests {
             crate::Material { elastic: Some(crate::Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..crate::Material::default() },
         )
         .unwrap();
-        m.add_section("b", Section { set: "all".into(), material: "Steel".into(), kind, formulation: crate::Formulation::default() }).unwrap();
+        m.add_section(
+            "b",
+            Section { set: "all".into(), material: "Steel".into(), kind, formulation: crate::Formulation::default(), reference_point: None },
+        )
+        .unwrap();
         let mm = crate::units::DisplaySystem::new(crate::units::Preset::MmTonneS);
         let shown = m.converted(&|q, v| mm.express(q, v).ok()).unwrap();
         let SectionKind::Beam { profile, .. } = shown.section("b").unwrap().kind else { panic!("a beam section") };

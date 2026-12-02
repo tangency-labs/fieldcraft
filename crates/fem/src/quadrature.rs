@@ -24,10 +24,12 @@ pub struct Point {
     pub weight: f64,
 }
 
+/// The two-point Gauss–Legendre rule on [−1, 1]: ξ = ∓1/√3, weights 1.
+pub const GAUSS2: [(f64, f64); 2] = [(-0.577_350_269_189_625_8, 1.0), (0.577_350_269_189_625_8, 1.0)];
+
 /// Gauss–Legendre abscissae and weights on [−1, 1], `n` in 1..=4 (clamped).
 pub fn gauss_legendre(n: usize) -> &'static [(f64, f64)] {
     const G1: [(f64, f64); 1] = [(0.0, 2.0)];
-    const G2: [(f64, f64); 2] = [(-0.577_350_269_189_625_8, 1.0), (0.577_350_269_189_625_8, 1.0)];
     const G3: [(f64, f64); 3] = [(-0.774_596_669_241_483_4, 5.0 / 9.0), (0.0, 8.0 / 9.0), (0.774_596_669_241_483_4, 5.0 / 9.0)];
     const G4: [(f64, f64); 4] = [
         (-0.861_136_311_594_052_6, 0.347_854_845_137_453_9),
@@ -37,7 +39,7 @@ pub fn gauss_legendre(n: usize) -> &'static [(f64, f64)] {
     ];
     match n {
         0 | 1 => &G1,
-        2 => &G2,
+        2 => &GAUSS2,
         3 => &G3,
         _ => &G4,
     }

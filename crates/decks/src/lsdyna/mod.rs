@@ -73,10 +73,17 @@
 //! without cases.
 //!
 //! 2D models (plane stress and plane strain in the XY plane) are `*SECTION_SHELL` parts with
-//! ELFORM 12 and 13 ([`elements`]); plane strain is per unit thickness in LS-DYNA, so only a
+//! ELFORM 12 (one point, shell hourglass control) and 13 (fully integrated, NIP 4)
+//! ([`elements`]); plane strain is per unit thickness in LS-DYNA, so only a
 //! thickness of 1 is written; pressures on 2D element edges are the consistent nodal forces
 //! (`*LOAD_NODE_POINT`). Trusses and beams in a 2D model are refused by name: LS-DYNA's 2D
-//! analyses take its 2D element forms only.
+//! analyses take its 2D element forms only. An axisymmetric model (x the radius, Y the axis, as in
+//! the model) is written as `*SECTION_SHELL` ELFORM 15, the volume-weighted solid (Keyword Manual
+//! Vol. I R14, `*SECTION_SHELL` Remarks 6 and 11); its nodal loads and edge pressures are written
+//! per radian, the model's totals divided by 2π, because form 15 reads loads per radian (`*LOAD_NODE`
+//! Remark 3), so its reaction forces come back per radian. Twist, form 14 and the quadratic kinds are
+//! not written; generalized plane strain and the 2D axisymmetric shell have no form written here
+//! and are refused by name.
 //!
 //! What LS-DYNA cannot take is an [`Error::Unsupported`] naming the item: beam profiles whose
 //! shear areas differ by direction, beams of plastic or orthotropic materials and Euler–Bernoulli
@@ -92,8 +99,9 @@ mod elements;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_model::{
-    BeamProfile, BeamProperties, BoundaryCondition, ContactSurfaces, CouplingKind, Diagnostic, Dofs, Elastic, Element, ElementKind, Hardening,
-    InitialPenetration, Load, Material, Model, OutputVariable, Plastic, Procedure, Resolved, ResolvedDirection, Section, SectionKind, Step, Target,
+    BeamProfile, BeamProperties, BoundaryCondition, ContactSurfaces, CouplingKind, Diagnostic, Dofs, Elastic, Element, ElementKind, Extent,
+    Hardening, InitialPenetration, Load, Material, Model, OutputVariable, Plastic, Procedure, Resolved, ResolvedDirection, Section, SectionKind,
+    Step, Target,
 };
 
 use crate::{Error, Result};
@@ -143,6 +151,8 @@ struct Part<'a> {
     section: &'a Section,
     kind: ElementKind,
     elform: i32,
+    /// NIP of the *SECTION_SHELL card ([`elements::Elform::nip`]).
+    nip: Option<u32>,
     material: u32,
     hourglass: Option<u32>,
     /// A beam section's properties ([`beam_properties`]).
@@ -253,6 +263,7 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
     let materials: BTreeMap<&str, u32> = used.into_iter().enumerate().map(|(i, m)| Ok((m, id(i)?))).collect::<Result<_>>()?;
     // Everything LS-DYNA cannot express, reported at once.
     let mut refused = crate::thermal_items(model);
+    refused.extend(crate::amplitude_items(model));
     let mut parts = Vec::new();
     let mut hourglasses: BTreeMap<Hourglass, u32> = BTreeMap::new();
     for (name, sec) in model.sections() {
@@ -293,6 +304,7 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
                 section: sec,
                 kind,
                 elform: f.elform,
+                nip: f.nip,
                 material: materials.get(sec.material.as_str()).copied().unwrap_or_default(),
                 hourglass,
                 beam,
@@ -647,13 +659,30 @@ fn parts(d: &mut Deck, plan: &Plan) -> Result<()> {
             }
             SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } => {
                 d.line("*SECTION_SHELL");
-                d.header(&["secid", "elform"]);
-                d.card([Field::from(p.id), Field::from(p.elform)]);
+                match p.nip {
+                    // A fully integrated form 13 names its 2 × 2 rule (NIP 4).
+                    Some(nip) => {
+                        d.header(&["secid", "elform", "shrf", "nip"]);
+                        d.card([Field::from(p.id), Field::from(p.elform), Field::Blank, Field::from(nip)]);
+                    }
+                    None => {
+                        d.header(&["secid", "elform"]);
+                        d.card([Field::from(p.id), Field::from(p.elform)]);
+                    }
+                }
                 d.header(&["t1", "t2", "t3", "t4"]);
                 d.card([Field::from(thickness), Field::from(thickness), Field::from(thickness), Field::from(thickness)]);
             }
             SectionKind::Axisymmetric { .. } => {
-                return Err(broken(format!("section `{}`: axisymmetric sections have no LS-DYNA formulation", p.name)));
+                d.line("*SECTION_SHELL");
+                d.header(&["secid", "elform", "shrf", "nip"]);
+                d.card([Field::from(p.id), Field::from(p.elform), Field::Blank, p.nip.map_or(Field::Blank, Field::from)]);
+                // Form 15 ignores the thicknesses; the card must be there, so T1 is the keyword's default.
+                d.header(&["t1"]);
+                d.card([Field::from(0.0)]);
+            }
+            SectionKind::AxisymmetricShell { .. } | SectionKind::GeneralizedPlaneStrain { .. } => {
+                return Err(broken(format!("section `{}`: {} sections have no LS-DYNA formulation", p.name, p.section.kind.name())));
             }
         }
     }
@@ -875,6 +904,14 @@ fn discrete(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan) -> Result<()
     if r.masses.is_empty() && r.springs.is_empty() {
         return Ok(());
     }
+    // Form 15 counts nodal quantities per radian; the model does not say whether a point mass or
+    // spring in an axisymmetric model is a ring total, so neither is written there.
+    if r.extent() == Some(Extent::Revolved) {
+        return Err(Error::Unsupported {
+            format: FORMAT,
+            what: "point masses, springs and dashpots in an axisymmetric model (LS-DYNA's form 15 counts nodal quantities per radian, and the model does not define these as ring totals)".into(),
+        });
+    }
     let limit = |what: &str| Error::Limit(format!("no {what} id left for point masses, springs and dashpots"));
     let mut eid = model.elements().keys().next_back().copied().unwrap_or(0);
     let mut next_eid = || -> Result<u32> {
@@ -1082,13 +1119,19 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
         boundary_condition(d, r, plan, b, bc, is_static, n, constraint_id)?;
     }
     if is_static {
+        // Form 15 reads nodal loads per radian; the model's are totals over the circumference.
+        let per_radian = r.extent() == Some(Extent::Revolved);
+        let share = if per_radian { 1.0 / std::f64::consts::TAU } else { 1.0 };
+        if per_radian && !loads.is_empty() {
+            d.comment("axisymmetric: nodal loads are per radian (the model's ring totals over 2 pi); LS-DYNA reports forces per radian");
+        }
         let mut gravity = [0.0f64; 3];
         let mut pointwise = Vec::new();
         let mut edge_pressures = Vec::new();
         for (name, load) in &loads {
             match load {
                 Load::Force { .. } | Load::Moment { .. } if plan.uniform.contains_key(name.as_str()) => {
-                    on_node_set(d, plan, name, matches!(load, Load::Moment { .. }), n);
+                    on_node_set(d, plan, name, matches!(load, Load::Moment { .. }), n, share);
                 }
                 Load::Force { .. } | Load::Moment { .. } | Load::Traction { .. } => pointwise.push(*name),
                 Load::Pressure { .. } if r.is_planar() => edge_pressures.push(name.as_str()),
@@ -1118,6 +1161,9 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
             *point.entry(key).or_default() += v;
         }
         point.retain(|_, v| *v != 0.0);
+        for v in point.values_mut() {
+            *v *= share;
+        }
         if !point.is_empty() {
             d.line("*LOAD_NODE_POINT");
             d.header(&["nid", "dof", "lcid", "sf"]);
@@ -1215,7 +1261,7 @@ fn id_card(d: &mut Deck, id: &mut u32, heading: &str) {
 }
 
 /// A force or moment with one value on every node of its set ([`Plan::uniform`]), on the node set.
-fn on_node_set(d: &mut Deck, plan: &Plan, name: &str, moment: bool, lcid: u32) {
+fn on_node_set(d: &mut Deck, plan: &Plan, name: &str, moment: bool, lcid: u32, share: f64) {
     let Some(&(v, sid)) = plan.uniform.get(name) else { return };
     d.comment(&format!("load `{name}`"));
     d.line("*LOAD_NODE_SET");
@@ -1223,7 +1269,7 @@ fn on_node_set(d: &mut Deck, plan: &Plan, name: &str, moment: bool, lcid: u32) {
     let first = if moment { 4 } else { 1 };
     for (dof, c) in (first..).zip(v) {
         if c != 0.0 {
-            d.card([Field::from(sid), Field::from(dof_code(dof)), Field::from(lcid), Field::from(c)]);
+            d.card([Field::from(sid), Field::from(dof_code(dof)), Field::from(lcid), Field::from(c * share)]);
         }
     }
 }

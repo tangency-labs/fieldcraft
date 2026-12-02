@@ -113,7 +113,7 @@ pub const SETTINGS: CommandSpec = CommandSpec {
 pub const HISTORY: CommandSpec = CommandSpec {
     id: "solve.history",
     label: "Result Histories",
-    params: r#"{"step": "Impact", "every": 1, "sets": ["top"], "node": 21} — the time histories of a solved explicit step: time, increment, energies, momentum, constraint force, the normal force across each contact (in `contacts` order) and the history nodes' displacement and velocity; or the frame histories of a nonlinear static step (one frame per converged increment, from load factor 0): `frames` (indices for results.frame), `load_factor` and, per set of `sets` (default the sets of the step's boundary conditions), the mean displacement of its nodes and the sum of their reactions per frame (a force–travel curve), with `node` that node's displacement too; `every` keeps one sample in so many (by default enough to return at most 10000)"#,
+    params: r#"{"step": "Impact", "every": 1, "sets": ["top"], "node": 21} — the time histories of a solved explicit step: time, increment, energies, momentum, constraint force, the normal force across each contact (in `contacts` order) and the history nodes' displacement and velocity; or the frame histories of a nonlinear static step (one frame per converged increment, from load factor 0): `frames` (indices for results.frame), `load_factor` and, per set of `sets` (default the sets of the step's boundary conditions), the mean displacement of its nodes and the sum of their reactions per frame (a force–travel curve), `reference_points` (each point's displacement and reaction per frame), with `node` that node's displacement too; `every` keeps one sample in so many (by default enough to return at most 10000)"#,
     form: Some(super::forms::SOLVE_HISTORY),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -175,7 +175,7 @@ pub const FLUID: CommandSpec = CommandSpec {
 pub const PROBE: CommandSpec = CommandSpec {
     id: "solve.probe",
     label: "Probe Results",
-    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (N, V_y, V_z, T, M_y, M_z in its axes; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), the shape of mode `mode` with its rotations (frequency, from 1), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall)"#,
+    params: r#"{"step": "Load", "nodes": [1, 2] (or "set": "fillet", a set's nodes), "mode": 1, "frame": 0} — the stored result at nodes (with `max_von_mises`, the largest among them, for static steps): displacement, rotation, reaction, reaction moment, stress, principal stresses (the values, largest first, without their directions) and von Mises (static, with `elements` each element's results: solid, 2D and truss nodal stresses (and, in a nonlinear step, the equivalent plastic strain at the integration points of a plastic element), shell section forces (N, M, Q per length in the element's axes) and bottom, middle and top stresses, beam end forces (`ends`: N, V_y, V_z, T, M_y, M_z at each end in that end's `axes`, which differ along a curved beam3; a pipe under a pipe pressure also gives `pipe`: the wall's `radial` and `hoop` stresses at the bore and at the outside, and its `axial` stress N/A at the two ends)), the shape of mode `mode` with its rotations (frequency, from 1), or displacement and velocity in field frame `frame` (explicit, from 0; the last by default) at `nodes` (or at the nodes nearest to points: "at": [[x, y, z], ...], lowest label on a tie, each entry then giving its `xyz` and `distance`) and, with `elements` (explicit), each element's stress, von Mises stress, strain, equivalent plastic strain, damage, temperature and whether it has eroded; a coupled reference point's label gives its six displacements (translations, rotations) and reactions (forces, moments). Heat transfer steps: `frame` selects temperature and heat_flux together (from 0, the last by default); reaction is included only in the last frame, including the sole frame of a steady step. Fluid steps: {"step": "Flow", "points": [[x, y, z]], "frame": 10 (default the last)} gives velocity, pressure and (with heat) temperature in the cells at the points; {"step": "Flow", "forces": ["x_min", "F2:top", "Body1/F2:top"]} gives those walls' force histories and {"step": "Flow", "heat": ["y_min"]} the heat into them over time (power, positive into the wall); {"step": "Flow", "line": {"from": [x, y, z], "to": [x, y, z], "count": 65 (default one point per cell spacing), "field": "velocity_x|velocity_y|velocity_z|speed|pressure|temperature|fill|wall_heat_flux", "face": "x_min" (wall_heat_flux: the box wall the line lies on)}, "frame": 10} gives the field at `count` points evenly along the line (`xyz`; trilinear between the cell centres, null outside the fluid; within half a cell of a box face the nearest cell centre's value, so a temperature line run onto a held wall reads the first cell, not the wall) and its `max` and `min` with their `xyz`, located between the samples by the parabola through the extreme sample and its neighbours; `wall_heat_flux` is the heat per area into a box wall (positive into the wall): at a held temperature from the second-order one-sided difference through the wall and the two cell layers beside it, at a flux face its flux, at an adiabatic face zero; `fill` is a free surface's fill level, 1 liquid to 0 gas; {"step": "Flow", "front": {"axis": "x", "end": "max", "at": [[x, y, z], …]}} gives a free surface's liquid front: the liquid's extent along the axis at every history time (the `max` (default) or `min` face of the cells at least half full) and its `volume`, and per point in `at` the time the extent first reached the point's coordinate along the axis, coming or going (`arrivals`; between two samples by linear interpolation; null when it never did); {"step": "Flow", "depth": {"axis": "z", "at": [[x, y, z], …]}, "frame": 10} gives, per point, the liquid in the column of cells through it along the axis in that frame (the fill levels summed times the spacing: a wave gauge's depth, a collapsing column's height at its wall)"#,
     form: Some(super::forms::SOLVE_PROBE),
     kind: CommandKind::Model,
     requires: &[Requirement::Result],
@@ -593,8 +593,8 @@ fn history(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-/// solve.history of a nonlinear static step: per frame the load factor and, per set, the mean
-/// displacement of its nodes and their reaction sum.
+/// solve.history of a nonlinear static step: per frame the load factor, per set the mean
+/// displacement of its nodes and their reaction sum, and per reference point its displacement and reaction.
 fn nonlinear_history(s: &Session, step: &str, r: &fieldcraft_solver::StaticResult, p: &Value) -> Result<Value> {
     let frames = r.nonlinear.as_ref().map(|h| h.frames.as_slice()).unwrap_or_default();
     let every = match opt::<u64>(p, "every")? {
@@ -635,12 +635,27 @@ fn nonlinear_history(s: &Session, step: &str, r: &fieldcraft_solver::StaticResul
         }
         sets.push(json!({"set": name, "nodes": at.len(), "displacement": displacement, "reaction": reaction}));
     }
+    let points: Vec<Value> = r
+        .reference_points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let at = |k: usize| frames.get(k).and_then(|f| f.reference_points.get(i));
+            json!({
+                "name": p.name,
+                "label": p.label,
+                "displacement": picked.iter().map(|k| at(*k).map(|q| q.displacement)).collect::<Vec<_>>(),
+                "reaction": picked.iter().map(|k| at(*k).map(|q| q.reaction)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     let mut out = json!({
         "step": step,
         "every": every,
         "frames": picked,
         "load_factor": picked.iter().map(|k| frames.get(*k).map(|f| f.load_factor)).collect::<Vec<_>>(),
         "sets": sets,
+        "reference_points": points,
     });
     if let Some((label, i)) = node {
         out["node"] =
@@ -4072,6 +4087,58 @@ pub(crate) mod tests {
         assert_eq!(all["steps"].as_array().map(Vec::len), Some(3), "{all}");
     }
 
+    /// solve.history of a nonlinear step lists each reference point's motion and reaction per frame.
+    #[test]
+    fn nonlinear_history_follows_the_reference_points() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.block", "params": {"body": "Strip", "kind": "quad8", "corners": [[0, 0, 0], [10.0, 0, 0], [10.0, 5.0, 0], [0, 5.0, 0]], "divisions": [2, 1], "edges": [{"corners": [1, 2], "name": "y0"}, {"corners": [4, 1], "name": "x0"}]}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Strip", "face": "area"}]}},
+            {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Strip", "edge": "x0"}]}},
+            {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Strip", "edge": "y0"}]}},
+            {"command": "model.material.create", "params": {"name": "Rubber", "elastic": {"type": "isotropic", "young": 10.0, "poisson": 0.3}, "hyperelastic": {"type": "neo_hookean"}}},
+            {"command": "model.reference_point.create", "params": {"name": "RP", "xyz": [0, 0, 0]}},
+            {"command": "model.section.create", "params": {"name": "strip", "set": "all", "material": "Rubber", "kind": {"type": "generalized_plane_strain", "thickness": 2.0}, "reference_point": "RP"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "sx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "sy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "pull", "type": "displacement", "target": {"reference_point": "RP"}, "values": [null, null, 2.0, 0.0, 0.0, null]}},
+            {"command": "model.step.create", "params": {"name": "Stretch", "procedure": {"type": "nonlinear_static"}, "boundary_conditions": ["sx", "sy", "pull"], "loads": []}},
+        ])).unwrap();
+        let r = s.execute("solve.nonlinear", &json!({"step": "Stretch"})).unwrap();
+        let h = s.execute("solve.history", &json!({"step": "Stretch"})).unwrap();
+        let points = h["reference_points"].as_array().unwrap();
+        assert_eq!(points.len(), 1, "{h}");
+        assert_eq!(points[0]["name"], "RP", "{h}");
+        let frames = h["frames"].as_array().unwrap().len();
+        for key in ["displacement", "reaction"] {
+            let series = points[0][key].as_array().unwrap();
+            assert_eq!(series.len(), frames, "{key}");
+            assert!(series.iter().all(|v| v.as_array().is_some_and(|c| c.len() == 6)), "{key}");
+        }
+        assert!(points[0]["displacement"][0].as_array().unwrap().iter().all(|v| v.as_f64() == Some(0.0)), "{h}");
+        assert!(points[0]["reaction"][0].as_array().unwrap().iter().all(|v| v.as_f64() == Some(0.0)), "{h}");
+        let last = frames - 1;
+        let end = &r["reference_points"][0];
+        assert_eq!(points[0]["displacement"][last][2], end["displacement"][2], "{h}");
+        assert_eq!(points[0]["reaction"][last][2], end["reaction"][2], "{h}");
+        let axial: Vec<f64> = points[0]["reaction"].as_array().unwrap().iter().map(|q| q[2].as_f64().unwrap()).collect();
+        assert!(axial.windows(2).all(|w| w[1] > w[0]), "{axial:?}");
+
+        let mut plain = Session::default();
+        cantilever(&mut plain);
+        plain
+            .run_script(&json!([
+                {"command": "model.section.edit", "params": {"name": "bar", "set": "all", "material": "Mat", "kind": {"type": "solid"}, "formulation": {}}},
+                {"command": "model.step.create", "params": {"name": "Large", "procedure": {"type": "nonlinear_static", "initial_increment": 0.25},
+                    "boundary_conditions": ["clamp"], "loads": ["push"]}},
+                {"command": "model.load.edit", "params": {"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -15]}},
+            ]))
+            .unwrap();
+        plain.execute("solve.nonlinear", &json!({"step": "Large"})).unwrap();
+        let none = plain.execute("solve.history", &json!({"step": "Large"})).unwrap();
+        assert_eq!(none["reference_points"], json!([]), "{none}");
+    }
+
     /// Two blocks pressed together across a contact pair, as commands.
     pub(crate) fn pressed_blocks(s: &mut Session) {
         let script = json!([
@@ -4343,6 +4410,45 @@ pub(crate) mod tests {
         ] {
             assert!(s.execute("model.boundary_condition.create", &bad).is_err(), "{bad}");
         }
+    }
+
+    /// A conductor's conductivity goes through the units: a bare number is S/m in every
+    /// preset, as it was before the quantity existed; a value with its unit converts; an override
+    /// of the display unit applies to bare numbers and to what a form shows; the model keeps S/m.
+    #[test]
+    fn a_conductivity_is_typed_in_its_unit_and_stored_in_siemens_per_metre() {
+        use fieldcraft_model::BoundaryCondition;
+        let mut s = Session::default();
+        cavity_box(&mut s, "tet4", [2, 1, 2]);
+        let edit = |s: &mut Session, conductivity: Value| {
+            s.execute(
+                "model.boundary_condition.edit",
+                &json!({"name": "pec", "type": "conductor", "target": {"set": "walls"}, "conductivity": conductivity}),
+            )
+        };
+        let stored = |s: &Session| match s.model.boundary_condition("pec") {
+            Some(BoundaryCondition::Conductor { conductivity, .. }) => Some(*conductivity),
+            _ => None,
+        };
+        for system in ["mm-t-s-N-MPa", "m-kg-s-N-Pa", "mm-kg-ms-kN-GPa", "mm-g-ms-N-MPa", "in-lbf-s-psi"] {
+            s.execute("model.units", &json!({"system": system})).unwrap();
+            for typed in [json!(5.8e7), json!("58 MS/m"), json!("5.8e4 S/mm"), json!({"value": 58, "unit": "MS/m"})] {
+                edit(&mut s, typed.clone()).unwrap_or_else(|e| panic!("{system} {typed}: {e}"));
+                assert_eq!(stored(&s), Some(5.8e7), "{system} {typed}");
+            }
+        }
+        // A conductivity of another dimension, or a conductance, is refused and changes nothing.
+        for bad in [json!("15 W/(m*K)"), json!("5.8e7 S"), json!("copper")] {
+            assert!(edit(&mut s, bad.clone()).is_err(), "{bad}");
+            assert_eq!(stored(&s), Some(5.8e7), "{bad}");
+        }
+        // Shown in MS/m: a bare 38 is aluminium's 3.8e7 S/m, and a form is filled with 38.
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa", "overrides": {"electrical_conductivity": "MS/m"}})).unwrap();
+        edit(&mut s, json!(38)).unwrap();
+        assert_eq!(stored(&s), Some(3.8e7));
+        let definition = json!({"name": "pec", "type": "conductor", "target": {"set": "walls"}, "conductivity": 3.8e7});
+        let shown = crate::units::shown_params("model.boundary_condition.create", &definition, s.units()).unwrap();
+        assert_eq!(shown["conductivity"], json!(38.0), "{shown}");
     }
 
     /// A driven step and its waveguide ports through the commands: defined, checked, refused when

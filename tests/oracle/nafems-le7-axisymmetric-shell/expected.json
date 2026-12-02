@@ -1,0 +1,31 @@
+{
+ "title": "NAFEMS LE7 axisymmetric cylinder/sphere under pressure (axisymmetric shell)",
+ "kind": "benchmark",
+ "source": "NAFEMS, The Standard NAFEMS Benchmarks, TNSB Rev. 3, October 1990, test LE7 (target: axial stress 25.86 MPa on the outer surface at D, R = 1.0125, Z = 1.4034, from axisymmetric thin-shell theory), as reproduced in the ESRD StressCheck Benchmarks Guide 'The Standard NAFEMS Benchmarks: Linear Elastic Tests' (2018), p. 23; the far-field membrane stresses from thin-shell theory (Timoshenko & Woinowsky-Krieger, Theory of Plates and Shells, 2nd ed., 1959, §114)",
+ "quantities": [
+  {
+   "id": "syy_D",
+   "quantity": "axial stress σ_yy at D (mid-surface 1.0, 1.4034), outer surface",
+   "measure": {"command": "solve.probe", "params": {"step": "Pressure", "at": [[1.0, 1.4034, 0]]}, "pointer": "/nodes/0/stress/1"},
+   "value": 25.86,
+   "tolerance": {"relative": 0.01},
+   "reason": "the target is published to four figures for the thin-shell model of the vessel, the model of this case; ours converges to −0.21% (README)"
+  },
+  {
+   "id": "syy_F",
+   "quantity": "axial stress σ_yy at F (1.0, 0), outer surface: the membrane p R/(2t)",
+   "measure": {"command": "solve.probe", "params": {"step": "Pressure", "at": [[1.0, 0.0, 0]]}, "pointer": "/nodes/0/stress/1"},
+   "value": 20.0,
+   "tolerance": {"relative": 1e-4},
+   "reason": "theory: twelve decay lengths from the junction the wall is in its membrane state, whose axial force the elements carry exactly; the bending left there is e^(−12) of the junction's"
+  },
+  {
+   "id": "szz_F",
+   "quantity": "hoop stress σ_zz at F (1.0, 0), outer surface: the membrane p R/t",
+   "measure": {"command": "solve.probe", "params": {"step": "Pressure", "at": [[1.0, 0.0, 0]]}, "pointer": "/nodes/0/stress/2"},
+   "value": 40.0,
+   "tolerance": {"relative": 1e-4},
+   "reason": "theory, as syy_F"
+  }
+ ]
+}
