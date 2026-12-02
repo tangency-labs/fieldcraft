@@ -10,6 +10,9 @@
 //! intrinsic units: callers choose a consistent preset; the model stores SI.
 //! Recognized material behaviors keep the active material even when their data are reported
 //! unread. Other model options and unrecognized keywords end that context.
+//! CPEG sections name their reference node (`REF NODE=`), which becomes a reference point; SAX
+//! sections take an odd Simpson point count of at least three, which a closed-form section equals
+//! (*SOLID SECTION, *SHELL SECTION; Analysis User's Guide 2016 §28.1.3, §29.6.9).
 
 mod history;
 mod lex;
@@ -18,7 +21,7 @@ mod types;
 use crate::Result;
 use fieldcraft_model::progress;
 use fieldcraft_model::units::{Preset, Quantity};
-use fieldcraft_model::{BeamProfile, DisplaySystem, Elastic, ElementEdge, ElementFace, Material, Model, Section, SectionKind, Set};
+use fieldcraft_model::{BeamProfile, DisplaySystem, Elastic, ElementEdge, ElementFace, Material, Model, ReferencePoint, Section, SectionKind, Set};
 use lex::{Block, canonical, error, fields, unquote};
 use std::collections::{BTreeMap, BTreeSet};
 use types::{Family, Type};
@@ -36,6 +39,12 @@ pub const MAX_UNKNOWN_SHOWN: usize = 100;
 const MAX_SET_DEPTH: usize = 128;
 /// Constant properties/sections need at most ten entries today; bound before collecting data.
 const MAX_PROPERTY_VALUES: usize = 32;
+/// Integration points of a shell section when the data omit them (Abaqus Keywords Reference,
+/// `*SHELL SECTION`: the default is five, with Simpson's rule).
+const DEFAULT_SHELL_POINTS: f64 = 5.0;
+/// Initial length between the bounding planes of a generalized plane strain section when the
+/// data omit it: one unit (Abaqus Analysis User's Guide, §28.1.3), in the deck's own units.
+const DEFAULT_GPS_LENGTH: f64 = 1.0;
 
 /// An unread option; line is its original one-based physical keyword line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +71,8 @@ pub struct Read {
     pub unknown_count: usize,
     pub warnings: Vec<String>,
     pub(crate) transforms: Vec<TransformRecord>,
+    /// Node-set names (upper case) that name a generalized plane strain reference node, with that node's label.
+    pub(crate) reference_sets: BTreeMap<String, u32>,
 }
 
 /// Storage and work bounds, checked before each node, element or set member is stored. A host
@@ -603,7 +614,7 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
                 block.only(match k {
                     "SHELLSECTION" => &["ELSET", "MATERIAL", "OFFSET"],
                     "BEAMSECTION" => &["ELSET", "MATERIAL", "SECTION"],
-                    _ => &["ELSET", "MATERIAL"],
+                    _ => &["ELSET", "MATERIAL", "REFNODE"],
                 })?;
                 let set = key(block.required("ELSET")?, line)?;
                 let material = key(block.required("MATERIAL")?, line)?;
@@ -669,6 +680,8 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
             }
         }
     }
+    let mut reference_sets = BTreeMap::new();
+    let reference_by_line = reference_nodes(&mut model, &sections, &types, &expanded_elements, &mut expanded_nodes, &mut reference_sets, &surfaces)?;
     let mut sets: BTreeMap<String, Set> = BTreeMap::new();
     for (name, labels) in &expanded_nodes {
         progress::check()?;
@@ -712,7 +725,7 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
                         .filter(|v| *v > 0)
                         .ok_or_else(|| error(line, format!("invalid surface face `{face}`")))?
                 };
-                let valid = if matches!(typ.family, Family::Stress | Family::Strain | Family::Axis) {
+                let valid = if matches!(typ.family, Family::Stress | Family::Strain | Family::GeneralizedStrain | Family::Axis) {
                     if super::edge_id(typ.kind, id).is_some() {
                         set.edges.push(ElementEdge { element: l, edge: id });
                         true
@@ -762,10 +775,11 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
             typ = Some(*current);
         }
         let typ = typ.ok_or_else(|| error(line, "section has no elements"))?;
-        if matches!(typ.family, Family::Stress | Family::Strain | Family::Axis) {
+        if matches!(typ.family, Family::Stress | Family::Strain | Family::GeneralizedStrain | Family::Axis | Family::AxisymmetricShell) {
             has_planar = true;
         }
         let kind = section_kind(&section, typ, &units)?;
+        let reference_point = reference_by_line.get(&line).cloned();
         let material = mat_names
             .get(&section.material)
             .filter(|name| model.material(name).is_some())
@@ -773,7 +787,7 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
         let set = names.get(&section.set).ok_or_else(|| error(line, "missing section set spelling"))?;
         let name = format!("Section{}", model.sections().len() + 1);
         model
-            .add_section(&name, Section { set: set.clone(), material: material.clone(), kind, formulation: typ.formulation, reference_point: None })
+            .add_section(&name, Section { set: set.clone(), material: material.clone(), kind, formulation: typ.formulation, reference_point })
             .map_err(|e| error(line, e.to_string()))?;
     }
     let mut unassigned = 0usize;
@@ -802,13 +816,117 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
             "{unassigned} mesh elements have no section: their input family/formulation is not stored on the mesh element. Assign compatible sections before analysis; reduced/hybrid/shell/plane context is not retained without them."
         ));
     }
-    Ok(Read { model, unknown, unknown_all, unknown_count, warnings, transforms })
+    Ok(Read { model, unknown, unknown_all, unknown_count, warnings, transforms, reference_sets })
+}
+
+/// Generalized plane strain reference nodes. Each `*SOLID SECTION` of such elements names its
+/// reference node by label or by a one-node set. The node leaves the mesh and becomes the
+/// reference point `RP<label>` at its coordinates; a node set naming it may hold no other node.
+/// Returns each such section's point name by its line.
+fn reference_nodes(
+    model: &mut Model,
+    sections: &[SectionRecord],
+    types: &BTreeMap<u32, (Type, usize)>,
+    expanded_elements: &BTreeMap<String, Vec<u32>>,
+    expanded_nodes: &mut BTreeMap<String, Vec<u32>>,
+    reference_sets: &mut BTreeMap<String, u32>,
+    surfaces: &[Surface],
+) -> Result<BTreeMap<usize, String>> {
+    let mut points: BTreeMap<u32, (String, [f64; 3], usize)> = BTreeMap::new();
+    let mut by_line = BTreeMap::new();
+    for section in sections.iter().filter(|s| s.keyword == "SOLIDSECTION") {
+        progress::check()?;
+        let line = section.line;
+        let first = expanded_elements.get(&section.set).and_then(|labels| labels.first());
+        let Some(typ) = first.and_then(|l| types.get(l)).map(|(t, _)| *t) else { continue };
+        if typ.family != Family::GeneralizedStrain {
+            continue;
+        }
+        let value = section
+            .params
+            .get("REFNODE")
+            .and_then(|v| v.as_deref())
+            .ok_or_else(|| error(line, "*SOLID SECTION of generalized plane strain elements needs REF NODE="))?;
+        let node = if value.bytes().next().is_some_and(|c| c.is_ascii_digit()) {
+            label(value, line)?
+        } else {
+            match expanded_nodes.get(&key(value, line)?).map(Vec::as_slice) {
+                Some([only]) => *only,
+                Some(_) => return Err(error(line, format!("REF NODE node set `{value}` must hold exactly one node"))),
+                None => return Err(error(line, format!("REF NODE names missing node set `{value}`"))),
+            }
+        };
+        let xyz = model.node(node).ok_or_else(|| error(line, format!("reference node {node} is not a node of the model")))?.xyz;
+        let name = format!("RP{node}");
+        by_line.insert(line, name.clone());
+        points.entry(node).or_insert((name, xyz, line));
+    }
+    let mut named = Vec::new();
+    for (name, nodes) in expanded_nodes.iter() {
+        let Some((&node, (_, _, line))) = nodes.iter().find_map(|n| points.get_key_value(n)) else { continue };
+        if nodes.len() != 1 {
+            return Err(error(
+                *line,
+                format!("node set `{name}` holds reference node {node} with other nodes: the model keeps reference points out of node sets"),
+            ));
+        }
+        if expanded_elements.contains_key(name) || surfaces.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+            return Err(error(*line, format!("reference node set `{name}` also names elements or a surface")));
+        }
+        reference_sets.insert(name.clone(), node);
+        named.push(name.clone());
+    }
+    for name in &named {
+        expanded_nodes.remove(name);
+    }
+    for (node, (_, _, line)) in &points {
+        model.remove_node(*node).map_err(|e| error(*line, format!("generalized plane strain reference node {node} cannot leave the mesh: {e}")))?;
+    }
+    for (node, (name, xyz, line)) in points {
+        model.add_reference_point(&name, ReferencePoint { xyz, label: node }).map_err(|e| error(line, e.to_string()))?;
+    }
+    Ok(by_line)
+}
+
+/// The point count of a shell's `*SHELL SECTION` data: an integer in 1..=MAX_SHELL_POINTS, five
+/// when absent (the Abaqus default).
+fn shell_points(values: &[f64], line: usize) -> Result<u32> {
+    let points = values.get(1).copied().unwrap_or(DEFAULT_SHELL_POINTS);
+    if points.fract() != 0.0 || points < 1.0 || points > f64::from(fieldcraft_model::sections::MAX_SHELL_POINTS) {
+        return Err(error(line, "invalid shell integration point count"));
+    }
+    Ok(points as u32)
 }
 
 fn section_kind(raw: &SectionRecord, typ: Type, units: &DisplaySystem) -> Result<SectionKind> {
     let v = &raw.values;
     let line = raw.line;
     let len = |value: f64| quantity(units, Quantity::Length, value, line);
+    if raw.keyword == "SHELLSECTION" && typ.family == Family::AxisymmetricShell {
+        if v.is_empty() || v.len() > 2 {
+            return Err(error(line, "*SHELL SECTION of axisymmetric shells needs the thickness and optional point count"));
+        }
+        // Simpson's rule (the default and the only rule read) needs an odd count of at least three
+        // (`*SHELL SECTION` data line); only then does it give the closed-form section's resultants.
+        let points = shell_points(v, line)?;
+        if points < 3 || points.is_multiple_of(2) {
+            return Err(error(line, "an axisymmetric shell's Simpson point count must be odd and at least 3"));
+        }
+        if raw.params.get("OFFSET").and_then(|x| x.as_deref()).map(|x| number(x, line)).transpose()?.unwrap_or_default() != 0.0 {
+            return Err(error(line, "an axisymmetric shell's nodes are its mid-surface; OFFSET is not read"));
+        }
+        return Ok(SectionKind::AxisymmetricShell { thickness: len(v.first().copied().unwrap_or_default())? });
+    }
+    if raw.keyword == "SOLIDSECTION" && typ.family == Family::GeneralizedStrain {
+        if v.len() > 3 {
+            return Err(error(line, "generalized plane strain *SOLID SECTION takes at most three values: length, initial angles"));
+        }
+        if v.iter().skip(1).any(|angle| *angle != 0.0) {
+            return Err(error(line, "initial rotations of the bounding planes (REF NODE data) are not supported: the model starts them parallel"));
+        }
+        let thickness = len(v.first().copied().unwrap_or(DEFAULT_GPS_LENGTH))?;
+        return Ok(SectionKind::GeneralizedPlaneStrain { thickness });
+    }
     if raw.keyword == "BEAMSECTION" {
         if !matches!(typ.family, Family::Beam | Family::PlanarBeam) {
             return Err(error(line, "*BEAM SECTION needs B31, B33 or B21 elements"));
@@ -857,14 +975,11 @@ fn section_kind(raw: &SectionRecord, typ: Type, units: &DisplaySystem) -> Result
         if typ.family != Family::Shell || v.is_empty() || v.len() > 2 {
             return Err(error(line, "*SHELL SECTION needs shell elements, thickness and optional point count"));
         }
-        let points = v.get(1).copied().unwrap_or(5.0);
-        if points.fract() != 0.0 || points < 1.0 || points > f64::from(fieldcraft_model::sections::MAX_SHELL_POINTS) {
-            return Err(error(line, "invalid shell integration point count"));
-        }
+        let points = shell_points(v, line)?;
         let offset = raw.params.get("OFFSET").and_then(|x| x.as_deref()).map(|x| number(x, line)).transpose()?.unwrap_or_default();
-        return Ok(SectionKind::Shell { thickness: len(v.first().copied().unwrap_or_default())?, offset, points: points as u32 });
+        return Ok(SectionKind::Shell { thickness: len(v.first().copied().unwrap_or_default())?, offset, points });
     }
-    if matches!(typ.family, Family::Beam | Family::PlanarBeam | Family::Shell) {
+    if matches!(typ.family, Family::Beam | Family::PlanarBeam | Family::Shell | Family::AxisymmetricShell) {
         return Err(error(line, "*SOLID SECTION does not match these elements"));
     }
     if v.len() > 1 {

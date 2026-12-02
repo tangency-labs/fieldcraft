@@ -71,14 +71,23 @@ the current document; save existing work before running it in a session you are 
 - `SOLID SECTION`, `SHELL SECTION` and the writer's `BEAM SECTION` profiles: rectangle, circle,
   pipe, centred symmetric I, and equal-thickness box. Thickness, rod area, shell offset/points
   and beam orientation are retained where representable.
+- Generalized plane strain: `CPEG3`, `CPEG4`, `CPEG4I`, `CPEG4R`, `CPEG6`, `CPEG8` and `CPEG8R`
+  with `*SOLID SECTION, REF NODE=`. The reference node is a label or a node set holding exactly
+  that node; it leaves the mesh and becomes the reference point `RP<label>` at its coordinates.
+  The data line gives the length between the bounding planes (default one unit) with zero initial
+  angles.
+- Axisymmetric shells: `SAX1` with `*SHELL SECTION`, thickness and optional point count. The point
+  count must be odd and at least three (Simpson's rule) and then has no effect: the model
+  integrates a homogeneous section in closed form, which such a rule gives exactly. A smaller or
+  even count is refused.
 - The writer's linear history: `STEP` with `STATIC`, `FREQUENCY` or `BUCKLE`, plus `BOUNDARY`
   and `CLOAD`. Boundary targets may be node labels or node sets; supported fixed, symmetry,
   displacement and concentrated force/moment forms are converted to the corresponding model
   objects.
 
 The reader inverts the writer's supported solid, shell, planar, beam and truss element types:
-tet4/tet10/wedge6/pyramid5/hex8/hex20; tri3/quad4/quad8 shells; plane stress, plane strain and
-axisymmetric triangles/quadrilaterals; B31 and B33 beams, the planar B21 (Timoshenko) and two-/three-node trusses. Encoded reduced,
+tet4/tet10/wedge6/pyramid5/hex8/hex20; tri3/quad4/quad8 shells; plane stress, plane strain,
+generalized plane strain and axisymmetric triangles/quadrilaterals; SAX1 axisymmetric shells; B31 and B33 beams, the planar B21 (Timoshenko) and two-/three-node trusses. Encoded reduced,
 incompatible-mode and hybrid formulations are assigned to sections. A section mixing full and
 reduced hex elements is refused by name instead of being guessed or split.
 
@@ -128,6 +137,12 @@ buckling step after any general step remains unread, even when that step carried
 `BUCKLE` block without `EIGENSOLVER` is read when its data line holds only the number of modes: the format's default solver for
 buckling is not Lanczos, but with that single field the request is the same. An explicitly named
 solver other than Lanczos stays unread.
+
+Refused, with their line: a generalized plane strain section without `REF NODE=`, a reference
+node that is missing or used by an element, a node set of more than one node, a reference node in
+a node set with other nodes, and a nonzero initial angle (the model starts the bounding planes
+parallel). `OFFSET` on `SAX1` is refused: the shell's nodes are its mid-surface. `SAX2` is refused
+until the writer writes it. `REF NODE` on a plane strain element is ignored, as the format states.
 
 ## Unread data and refusals
 
@@ -221,6 +236,10 @@ The syntax and supported options follow Dassault Systemes' public documentation,
 and version: the "Input syntax rules" chapter of the *Abaqus 2017 Analysis User's Guide*, and
 the `*NODE`, `*ELEMENT`, `*NSET`, `*SURFACE`, `*ELASTIC` and `*SOLID SECTION` entries of the
 *Abaqus 2017 Keywords Reference Guide* and its `*BEAM SECTION` entry in the 2025 edition.
+Generalized plane strain and axisymmetric shells follow the `*SOLID SECTION` and `*SHELL SECTION`
+entries (`REF NODE`, the data lines) of the *Abaqus 2016 Keywords Reference Guide* and §28.1.3
+"Two-dimensional solid element library" and §29.6.9 "Axisymmetric shell element library" of the
+*Abaqus 2016 Analysis User's Guide*.
 
 The analysis history follows the `*STEP`, `*STATIC`, `*FREQUENCY`, `*BUCKLE`, `*BOUNDARY`,
 `*CLOAD` and `*TRANSFORM` entries of the *Abaqus 6.11 Keywords Reference Manual* and these
