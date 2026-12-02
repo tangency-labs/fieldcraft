@@ -885,6 +885,7 @@ fn whole_body_sets_resolve_beam3_and_axisymmetric_shell_meridians() {
             material: "Steel".into(),
             kind: SectionKind::Beam { profile: BeamProfile::Pipe { radius: 0.02, thickness: 0.002 }, orientation: [0.0, 0.0, 1.0] },
             formulation: Formulation { beam_theory: BeamTheory::Timoshenko, ..Formulation::default() },
+            reference_point: None,
         },
     )
     .unwrap();
@@ -993,6 +994,7 @@ fn body_sets_resolve_2d_and_1d_meshes_and_refuse_missing_bodies() {
             material: "Steel".into(),
             kind: SectionKind::Shell { thickness: 0.01, offset: 0.0, points: 3 },
             formulation: Formulation::default(),
+            reference_point: None,
         },
     )
     .unwrap();
