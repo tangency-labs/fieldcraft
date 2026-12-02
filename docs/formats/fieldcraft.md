@@ -151,7 +151,7 @@ results without solving again (`results.contour`, `results.frame`, `results.slic
 `results.streamlines`, `solve.probe` and the rest work at once). Little-endian:
 
 ```
-"MCRSLT07"                     magic (the results encoding's version is 07)
+"MCRSLT08"                     magic (the results encoding's version is 08)
 u32 steps
 steps × { u64 length, step name (UTF-8),
           32 bytes: SHA-256 of the definition it was solved from,
@@ -186,7 +186,8 @@ Port mass and sensible-heat transport therefore use the properties of the saved 
 model's material is edited later. Version 04 adds these fields; earlier results encodings open
 without results and keep the model definition. Version 06 adds a fluid frame's per-cell density
 (results read from a compressible solver; empty otherwise). Version 07 adds the three-node beam
-(element kind beam3, after hex20) and gives a beam's section forces the axes at each of its two ends.
+(element kind beam3, after hex20) and gives a beam's section forces the axes at each of its two ends. Version 08 gives each nonlinear frame the reference points' motion and reaction (generalized
+plane strain sections).
 A file with an earlier results encoding
 opens without its results: solve again.
 

@@ -6,9 +6,10 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
+use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_model::{
-    BoundaryCondition, Distribution, Elastic, ElementEdge, ElementKind, Formulation, Integration, Load, Material, Model, Procedure, Section,
-    SectionKind, Set, Step, Symmetry, Target,
+    BoundaryCondition, Distribution, Elastic, ElementEdge, ElementKind, Formulation, Hyperelastic, Integration, Load, Material, Model,
+    NonlinearStatic, Procedure, Section, SectionKind, Set, Step, Symmetry, Target, Tolerances,
 };
 use fieldcraft_solver::{FrequencyOptions, Limits, StaticResult, solve_buckle, solve_frequency, solve_nonlinear, solve_static};
 
@@ -1184,14 +1185,12 @@ fn a_held_reference_point_is_plane_strain() {
     }
 }
 
-/// What generalized plane strain refuses: nonlinear and buckling steps, and a load on its
-/// reference point in a direction it does not have.
+/// What generalized plane strain refuses: buckling steps, and a load on its reference point in a
+/// direction it does not have.
 #[test]
 fn generalized_plane_strain_is_refused_where_it_has_no_formulation() {
-    for (procedure, what) in [
-        (Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic::default()), "nonlinear"),
-        (Procedure::Buckle { modes: 1, shift: None }, "buckling"),
-    ] {
+    {
+        let (procedure, what) = (Procedure::Buckle { modes: 1, shift: None }, "buckling");
         let mut g = grid([1, 2], ElementKind::Quad4, |p| [p[0], p[1]]);
         g.define(STRAIN, 1000.0, 0.25, None, full(), procedure.clone());
         generalize(&mut g, 1.0, [0.5, 0.5], full());
@@ -1212,4 +1211,395 @@ fn generalized_plane_strain_is_refused_where_it_has_no_formulation() {
     g.load("side", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total });
     let e = solve_static(&g.model, None, &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("load `side`") && e.contains("axial force along Z"), "{e}");
+}
+
+/// The closed form of a uniaxial stretch λ of a decoupled Mooney–Rivlin bar (c01 = 0: neo-Hookean)
+/// with lateral stretch l and the Cauchy stresses (lateral zero, axial): (l, σzz).
+fn uniaxial(c10: f64, c01: f64, kappa: f64, lambda: f64) -> (f64, f64) {
+    let sigma = |l: f64| -> (f64, f64) {
+        let j = lambda * l * l;
+        let s = j.powf(-2.0 / 3.0);
+        let (bt, bz) = (s * l * l, s * lambda * lambda);
+        let a = c10 + c01 * (2.0 * bt + bz);
+        let t = |b: f64| a * b - c01 * b * b;
+        let mean = (2.0 * t(bt) + t(bz)) / 3.0;
+        ((2.0 / j) * (t(bt) - mean) + kappa * (j - 1.0), (2.0 / j) * (t(bz) - mean) + kappa * (j - 1.0))
+    };
+    let (mut lo, mut hi) = (0.3f64, 1.0f64);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if sigma(mid).0 < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let l = 0.5 * (lo + hi);
+    (l, sigma(l).1)
+}
+
+/// A quarter prism 10 × 5 of the grid, its section generalized plane strain of thickness `t`
+/// about the origin, with the hyperelastic law `option` and the stretch `lambda` prescribed on
+/// its reference point's Uz.
+fn stretched_prism(kind: ElementKind, f: Formulation, option: Option<Hyperelastic>, lambda: f64, t: f64, procedure: Procedure) -> Grid {
+    let mut g = grid([2, 2], kind, |p| [10.0 * p[0], 5.0 * p[1]]);
+    g.define(STRAIN, 10.0, 0.3, None, f, procedure);
+    g.model
+        .replace_material(
+            "Mat",
+            Material { elastic: Some(Elastic::Isotropic { young: 10.0, poisson: 0.3 }), hyperelastic: option, ..Material::default() },
+        )
+        .unwrap();
+    generalize(&mut g, t, [0.0, 0.0], f);
+    g.symmetry("x0", Symmetry::X, |p| near(p[0], 0.0));
+    g.symmetry("y0", Symmetry::Y, |p| near(p[1], 0.0));
+    g.bc(
+        "pull",
+        BoundaryCondition::Displacement {
+            target: Target::ReferencePoint("RP".into()),
+            values: [None, None, Some((lambda - 1.0) * t), Some(0.0), Some(0.0), None],
+        },
+    );
+    g
+}
+
+fn solve_nonlinear_grid(g: &Grid) -> StaticResult {
+    solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap()
+}
+
+/// A hyperelastic prism stretched along its axis through its reference point: axial force, lateral stretch, stress and strain of the closed form at four stretches.
+#[test]
+fn a_prism_in_generalized_plane_strain_stretches_as_the_closed_form() {
+    let (young, nu, t, area) = (10.0f64, 0.3f64, 2.0f64, 50.0f64);
+    let mu = young / (2.0 * (1.0 + nu));
+    let kappa = young / (3.0 * (1.0 - 2.0 * nu));
+    let (l, s) = uniaxial(mu / 2.0, 0.0, kappa, 2.0);
+    assert!((l / 0.8131437194272214 - 1.0).abs() < 1e-12 && (s / 8.060135422196785 - 1.0).abs() < 1e-12, "{l} {s}");
+    assert!((s * l * l * area / 266.469168579071 - 1.0).abs() < 1e-12);
+    let (l, s) = uniaxial(mu / 2.0 - 0.5, 0.5, kappa, 2.0);
+    assert!((l / 0.8047991159933897 - 1.0).abs() < 1e-12 && (s / 7.385080855187076 - 1.0).abs() < 1e-12, "{l} {s}");
+    assert!((s * l * l * area / 239.1664406173276 - 1.0).abs() < 1e-12);
+    let (l, s) = uniaxial(mu / 2.0, 0.0, kappa, 1.5);
+    assert!((s * l * l * area / 169.1985831182756 - 1.0).abs() < 1e-12);
+
+    let kinds = [
+        (ElementKind::Quad8, full(), "quad8"),
+        (ElementKind::Quad8, reduced(), "quad8 reduced"),
+        (ElementKind::Quad4, full(), "quad4"),
+        (ElementKind::Quad4, incompatible(), "quad4 incompatible"),
+        (ElementKind::Tri6, full(), "tri6"),
+        (ElementKind::Tri3, full(), "tri3"),
+    ];
+    let laws = [
+        (Hyperelastic::NeoHookean {}, mu / 2.0, 0.0, "neo-Hookean"),
+        (Hyperelastic::MooneyRivlin { c01: 0.5 }, mu / 2.0 - 0.5, 0.5, "Mooney–Rivlin"),
+    ];
+    for (kind, f, _name) in kinds {
+        for (option, c10, c01, law) in laws {
+            for lambda in [1.1, 1.25, 1.5, 2.0] {
+                let g = stretched_prism(kind, f, Some(option), lambda, t, Procedure::NonlinearStatic(NonlinearStatic::default()));
+                let r = solve_nonlinear_grid(&g);
+                let (l, sz) = uniaxial(c10, c01, kappa, lambda);
+                let n_axial = sz * l * l * area;
+                let what = format!("{law} {kind:?} λ {lambda}");
+                let rp = r.reference_points.iter().find(|p| p.name == "RP").unwrap();
+                let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * b.abs();
+                assert!(close(rp.reaction[2], n_axial), "{what}: N {} vs {n_axial}", rp.reaction[2]);
+                assert!(rp.displacement[2] == (lambda - 1.0) * t, "{what}: w {}", rp.displacement[2]);
+                assert!(close(rp.reaction[3], n_axial * 2.5 * l), "{what}: Mx {} vs {}", rp.reaction[3], n_axial * 2.5 * l);
+                assert!(close(rp.reaction[4], -n_axial * 5.0 * l), "{what}: My {} vs {}", rp.reaction[4], -n_axial * 5.0 * l);
+                let corner = at(&r, g.nodes_where(|p| near(p[0], 1.0) && near(p[1], 1.0))[0]);
+                let u = r.displacement[corner];
+                assert!(close(u[0], 10.0 * (l - 1.0)) && close(u[1], 5.0 * (l - 1.0)), "{what}: corner {u:?}");
+                for p in r.elements.iter().flat_map(|el| &el.points) {
+                    assert!(close(p.stress[2], sz), "{what}: σzz {} vs {sz}", p.stress[2]);
+                    assert!(close(p.strain[2], lambda.ln()), "{what}: εzz {} vs {}", p.strain[2], lambda.ln());
+                    assert!(p.stress[0].abs() + p.stress[1].abs() + p.stress[3].abs() < 1e-6 * sz, "{what}: {:?}", p.stress);
+                }
+            }
+        }
+    }
+}
+
+/// The semi-inverse flexure of a block of thickness h at curvature k (Rivlin 1949; Ogden 1997, §5.2.4):
+/// the fibre radius r0 at Y = 0 and the moment per unit width M = ∫ P₂ r dY, for the material `m`.
+/// The shooting on r0 starts at `r0_guess`.
+fn flexure(m: &MaterialModel, k: f64, h: f64, r0_guess: f64) -> (f64, f64) {
+    // P₁, P₂ and dP₁/dl₁ at the stretches l1 (along Y) and l2 = k r (along Z).
+    let stresses = |l1: f64, l2: f64| {
+        let r = m.response(&[[1.0, 0.0, 0.0], [0.0, l1, 0.0], [0.0, 0.0, l2]], None, &[], &mut []).unwrap();
+        (r.stress[1] / l1, r.stress[2] / l2, (r.tangent[1][1] + r.stress[1]) / (l1 * l1))
+    };
+    let l1_of = |p1: f64, l2: f64, guess: f64| {
+        let mut l1 = guess;
+        for _ in 0..60 {
+            let (q1, _, dq1) = stresses(l1, l2);
+            let step = (q1 - p1) / dq1;
+            l1 -= step;
+            if step.abs() <= 1e-15 * l1 {
+                break;
+            }
+        }
+        l1
+    };
+    // The state (r, P₁, M) with r′ = l₁, P₁′ = k P₂, M′ = P₂ r; `guess` carries the last stretch.
+    let rhs = |r: f64, p1: f64, guess: &mut f64| {
+        let l1 = l1_of(p1, k * r, *guess);
+        *guess = l1;
+        let (_, p2, _) = stresses(l1, k * r);
+        (l1, k * p2, p2 * r)
+    };
+    let integrate = |r0: f64| -> (f64, f64) {
+        const STEPS: usize = 4000;
+        let dy = h / STEPS as f64;
+        let mut guess = 1.0 / (k * r0);
+        let (mut r, mut p1, mut mo) = (r0, 0.0, 0.0);
+        for _ in 0..STEPS {
+            let a = rhs(r, p1, &mut guess);
+            let b = rhs(r + 0.5 * dy * a.0, p1 + 0.5 * dy * a.1, &mut guess);
+            let c = rhs(r + 0.5 * dy * b.0, p1 + 0.5 * dy * b.1, &mut guess);
+            let d = rhs(r + dy * c.0, p1 + dy * c.1, &mut guess);
+            r += dy / 6.0 * (a.0 + 2.0 * b.0 + 2.0 * c.0 + d.0);
+            p1 += dy / 6.0 * (a.1 + 2.0 * b.1 + 2.0 * c.1 + d.1);
+            mo += dy / 6.0 * (a.2 + 2.0 * b.2 + 2.0 * c.2 + d.2);
+        }
+        (p1, mo)
+    };
+    // Secant on r0 for P₁(h) = 0.
+    let (mut x0, mut x1) = (r0_guess, r0_guess * (1.0 + 1e-4));
+    let (mut f0, mut f1) = (integrate(x0).0, integrate(x1).0);
+    for _ in 0..60 {
+        let x2 = x1 - f1 * (x1 - x0) / (f1 - f0);
+        let done = (x2 - x1).abs() <= 1e-15 * x1;
+        x0 = x1;
+        f0 = f1;
+        x1 = x2;
+        if done {
+            break;
+        }
+        f1 = integrate(x1).0;
+    }
+    (x1, integrate(x1).1)
+}
+
+/// Rivlin's closed-form moment per unit width of the flexure of a block into a ring sector (incompressible).
+fn rivlin(mu: f64, k: f64, h: f64) -> f64 {
+    let la2 = -k * h + (k * k * h * h + 1.0).sqrt();
+    let (la, lb) = (la2.sqrt(), 1.0 / la2.sqrt());
+    let f = |l: f64| l.powi(4) / 4.0 + l.ln() - l * l;
+    -(mu / (2.0 * k * k)) * ((f(lb) - f(la)) - (la2 + 1.0 / la2 - 2.0) * (lb * lb - la2) / 2.0)
+}
+
+/// A block bent between its bounding planes at k h = 1: moment and axial motion converge at order 4 to the semi-inverse solution (the fibre stretch is taken at the current position).
+#[test]
+fn a_strip_in_generalized_plane_strain_bends_as_a_ring_sector() {
+    let (young, nu, t, h, width, theta) = (10.0f64, 0.3f64, 5.0f64, 10.0f64, 2.5f64, 0.5f64);
+    let k = theta / t;
+    let mu = young / (2.0 * (1.0 + nu));
+    let kappa = young / (3.0 * (1.0 - 2.0 * nu));
+    // The shooting's start: r0 = λ_a / k with λ_a² = −kh + √(k²h² + 1) (Rivlin's limit).
+    let guess = (-k * h + (k * k * h * h + 1.0).sqrt()).sqrt() / k;
+    let (r0, m_per_width) = flexure(&MaterialModel::NeoHookean { shear: mu, bulk: kappa }, k, h, guess);
+    assert!((width * m_per_width / 177.42288129219 - 1.0).abs() < 1e-10, "{}", width * m_per_width);
+    assert!(((theta * r0 - t) / -1.9139680328076 - 1.0).abs() < 1e-10, "{}", theta * r0 - t);
+    let (_, m_stiff) = flexure(&MaterialModel::NeoHookean { shear: mu, bulk: 1e4 * mu }, k, h, r0);
+    let riv = rivlin(mu, k, h);
+    assert!((m_stiff / riv - 1.0).abs() < 2e-4, "{m_stiff} vs {riv}");
+
+    // Relative errors of the reaction moment M_x and of the fibre's axial motion w at ny cells.
+    let error = |ny: usize| -> (f64, f64) {
+        let mut g = grid([1, ny], ElementKind::Quad8, |p| [width * p[0], 10.0 * p[1]]);
+        let tight = Tolerances { force: 1e-10, displacement: 1e-10, energy: 1e-20 };
+        g.define(STRAIN, young, nu, None, full(), Procedure::NonlinearStatic(NonlinearStatic { tolerances: tight, ..NonlinearStatic::default() }));
+        g.model
+            .replace_material(
+                "Mat",
+                Material {
+                    elastic: Some(Elastic::Isotropic { young, poisson: nu }),
+                    hyperelastic: Some(Hyperelastic::NeoHookean {}),
+                    ..Material::default()
+                },
+            )
+            .unwrap();
+        generalize(&mut g, t, [0.0, 0.0], full());
+        g.symmetry("width", Symmetry::X, |_| true);
+        g.symmetry("base", Symmetry::Y, |p| near(p[1], 0.0));
+        g.bc(
+            "bend",
+            BoundaryCondition::Displacement { target: Target::ReferencePoint("RP".into()), values: [None, None, None, Some(theta), Some(0.0), None] },
+        );
+        let r = solve_nonlinear_grid(&g);
+        let rp = r.reference_points.iter().find(|p| p.name == "RP").unwrap();
+        assert!(rp.reaction[2] == 0.0, "the free axial motion carries no reaction: {}", rp.reaction[2]);
+        (rp.reaction[3] / 177.42288129219 - 1.0, rp.displacement[2] / -1.9139680328076 - 1.0)
+    };
+    let (e8, _) = error(8);
+    let (e16, w16) = error(16);
+    assert!(e16.abs() <= 1e-5 && e8.abs() / e16.abs() >= 2f64.powf(3.5), "moment errors {e8} {e16}");
+    assert!(w16.abs() <= 1e-5, "w error {w16}");
+}
+
+/// A small axial force and moment on a reference point: the nonlinear generalized plane strain result is the linear one to first order in the strain.
+#[test]
+fn a_small_load_in_a_nonlinear_step_is_the_linear_result() {
+    let (e, nu, t, b, h) = (2e5, 0.3, 2.0, 2.0, 1.0);
+    let area = b * h;
+    let force = 1e-7 * e * area;
+    let run = |procedure: Procedure| {
+        let mut g = grid([2, 2], ElementKind::Quad8, |p| [b * p[0], h * p[1]]);
+        g.define(STRAIN, e, nu, None, full(), procedure);
+        generalize(&mut g, t, [1.0, 0.5], full());
+        pin(&mut g);
+        g.load("N", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [0.0, 0.0, force], distribution: Distribution::Total });
+        g.load("M", Load::Moment { target: Target::ReferencePoint("RP".into()), vector: [0.004, -0.004, 0.0], distribution: Distribution::Total });
+        g
+    };
+    // Default tolerances and increments: a force tolerance below the residual's resolution
+    // (about 2e-9 of the force scale here) could not be met in double precision.
+    let linear = run(Procedure::Static {}).solve();
+    let nonlinear = solve_nonlinear_grid(&run(Procedure::NonlinearStatic(NonlinearStatic::default())));
+    let scale = linear.displacement.iter().flatten().chain(&reference(&linear)[2..5]).fold(0.0f64, |m, v| m.max(v.abs()));
+    let nl_rp = nonlinear.reference_points.iter().find(|p| p.name == "RP").unwrap();
+    let lin_rp = reference(&linear);
+    let mut worst: f64 = 0.0;
+    for (a, b) in nonlinear.displacement.iter().flatten().zip(linear.displacement.iter().flatten()) {
+        worst = worst.max((a - b).abs());
+    }
+    for (a, b) in nl_rp.displacement.iter().zip(&lin_rp).skip(2).take(3) {
+        worst = worst.max((a - b).abs());
+    }
+    assert!(worst <= 1e-5 * scale, "{worst} against {scale}");
+}
+
+/// With its reference point held a generalized plane strain model takes the Newton iterations of plane strain and gives the same displacements and stresses.
+#[test]
+fn a_held_reference_point_is_plane_strain_in_a_nonlinear_step() {
+    let (young, nu, t) = (10.0, 0.3, 1.0);
+    let make = |generalized: bool| {
+        let mut g = grid([3, 2], ElementKind::Quad8, |p| [2.0 * p[0] + 0.3 * p[1], p[1]]);
+        let nonlinear = Procedure::NonlinearStatic(NonlinearStatic::default());
+        g.define(SectionKind::PlaneStrain { thickness: t }, young, nu, None, full(), nonlinear);
+        g.model
+            .replace_material(
+                "Mat",
+                Material {
+                    elastic: Some(Elastic::Isotropic { young, poisson: nu }),
+                    hyperelastic: Some(Hyperelastic::NeoHookean {}),
+                    ..Material::default()
+                },
+            )
+            .unwrap();
+        if generalized {
+            generalize(&mut g, t, [0.7, 0.2], full());
+            g.bc("planes", BoundaryCondition::Fixed { target: Target::ReferencePoint("RP".into()) });
+        }
+        g.fixed("root", |p| near(p[0], 0.0));
+        let tip = g.nodes_where(|p| near(p[0], 1.0));
+        g.model.add_set("tip", Set { nodes: tip, ..Set::default() }).unwrap();
+        g.load("pull", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.2, 0.0], distribution: Distribution::Total });
+        g
+    };
+    let a = solve_nonlinear_grid(&make(false));
+    let b = solve_nonlinear_grid(&make(true));
+    let (ia, ib) = (a.nonlinear.as_ref().unwrap().iterations, b.nonlinear.as_ref().unwrap().iterations);
+    eprintln!("held reference: plane strain {ia} iterations, generalized {ib}");
+    assert_eq!(ia, ib, "the Newton iterations of plane strain and of the held generalized section");
+    assert!(a.displacement == b.displacement, "displacements");
+    assert!(a.stress == b.stress, "stresses");
+    let rp = b.reference_points.iter().find(|p| p.name == "RP").unwrap();
+    assert!(rp.reaction[2] != 0.0, "the held planes carry the axial stress: {:?}", rp.reaction);
+}
+
+/// Pressure and contact on a generalized plane strain section are refused by name with nonlinear geometry, and hostile reference motion is an error.
+#[test]
+fn generalized_plane_strain_refuses_pressure_and_contact_with_nonlinear_geometry() {
+    let build = |nonlinear_geometry: bool, pressure: bool| {
+        let mut g = grid([1, 2], ElementKind::Quad4, |p| [p[0], p[1]]);
+        let procedure = Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry, ..NonlinearStatic::default() });
+        g.define(STRAIN, 10.0, 0.3, None, full(), procedure);
+        if nonlinear_geometry {
+            g.model
+                .replace_material(
+                    "Mat",
+                    Material {
+                        elastic: Some(Elastic::Isotropic { young: 10.0, poisson: 0.3 }),
+                        hyperelastic: Some(Hyperelastic::NeoHookean {}),
+                        ..Material::default()
+                    },
+                )
+                .unwrap();
+        }
+        generalize(&mut g, 1.0, [0.5, 0.5], full());
+        g.fixed("bottom", |p| near(p[1], 0.0));
+        g.bc("planes", BoundaryCondition::Fixed { target: Target::ReferencePoint("RP".into()) });
+        g.edge_set("top", |p| near(p[1], 1.0));
+        if pressure {
+            g.load("p", Load::Pressure { set: "top".into(), magnitude: 1.0 });
+        }
+        g
+    };
+    let e = solve_nonlinear(&build(true, true).model, Some("Step"), &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("not supported yet") && e.contains("pressure") && e.contains("generalized plane strain"), "{e}");
+    assert!(solve_nonlinear(&build(false, true).model, Some("Step"), &Limits::default()).is_ok());
+
+    let mut touching = build(true, false);
+    touching
+        .model
+        .add_contact("touch", fieldcraft_model::Contact::new(fieldcraft_model::ContactSurfaces::General { surface: Some("top".into()) }))
+        .unwrap();
+    let e = solve_nonlinear(&touching.model, Some("Step"), &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("contact") && e.contains("generalized plane strain"), "{e}");
+
+    // A prescribed Uz that folds the fibres (λz ≤ 0 at r = 1/t, q = −2t) is an error, not a panic.
+    let mut folded = stretched_prism(
+        ElementKind::Quad8,
+        full(),
+        Some(Hyperelastic::NeoHookean {}),
+        1.0,
+        2.0,
+        Procedure::NonlinearStatic(NonlinearStatic::default()),
+    );
+    folded
+        .model
+        .replace_boundary_condition(
+            "pull",
+            BoundaryCondition::Displacement {
+                target: Target::ReferencePoint("RP".into()),
+                values: [None, None, Some(-2.0 * 2.0), Some(0.0), Some(0.0), None],
+            },
+        )
+        .unwrap();
+    assert!(solve_nonlinear(&folded.model, Some("Step"), &Limits::default()).is_err());
+
+    // The cap on increments bounds the solve.
+    let capped_step = Procedure::NonlinearStatic(NonlinearStatic { max_increments: 1, initial_increment: 0.01, ..NonlinearStatic::default() });
+    let capped = stretched_prism(ElementKind::Quad8, full(), Some(Hyperelastic::NeoHookean {}), 1.5, 2.0, capped_step);
+    assert!(solve_nonlinear(&capped.model, Some("Step"), &Limits::default()).is_err());
+}
+
+/// Each frame of a nonlinear step carries the reference points' motion and reaction.
+#[test]
+fn the_reference_point_is_in_every_frame() {
+    let (t, lambda) = (2.0, 1.5);
+    let g = stretched_prism(
+        ElementKind::Quad8,
+        full(),
+        Some(Hyperelastic::NeoHookean {}),
+        lambda,
+        t,
+        Procedure::NonlinearStatic(NonlinearStatic::default()),
+    );
+    let r = solve_nonlinear_grid(&g);
+    let h = r.nonlinear.clone().unwrap();
+    for frame in &h.frames {
+        assert_eq!(frame.reference_points.len(), 1);
+    }
+    assert!(h.frames[0].reference_points[0].displacement.iter().all(|v| *v == 0.0));
+    let last = h.frames.last().unwrap();
+    let rp = &r.reference_points[0];
+    assert!(last.reference_points[0].displacement == rp.displacement && last.reference_points[0].reaction == rp.reaction);
+    for frame in &h.frames {
+        let w = frame.reference_points[0].displacement[2];
+        assert!((w - frame.load_factor * (lambda - 1.0) * t).abs() < 1e-12, "{w} at {}", frame.load_factor);
+    }
 }
