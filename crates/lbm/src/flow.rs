@@ -158,7 +158,7 @@ use crate::lattice::{C, Q, W, c, equilibrium, moving_wall, opposite};
 use crate::outlet::{Action, Outlets, Populations};
 use crate::rheology::{Clamp, Clamps, Rheology};
 use crate::sa::{SaField, SaInput, Side};
-use crate::setup::{MAX_LATTICE_SPEED, Obstacle, PhaseSetup, Setup, ZoneKind, ZoneSetup};
+use crate::setup::{GHOST_LAYERS, MAX_LATTICE_SPEED, Obstacle, PhaseSetup, Setup, ZoneKind, ZoneSetup};
 use crate::surface::{Kind, Surface, SurfaceReport};
 use crate::voxel::{Grid, TriangleTree, voxelise};
 use crate::wall::Walls;
@@ -362,7 +362,7 @@ struct CellState {
 
 /// The density and momentum of populations `fq` (summed in direction order).
 #[inline(always)]
-fn density_momentum(fq: &[f64; Q]) -> (f64, [f64; 3]) {
+pub(crate) fn density_momentum(fq: &[f64; Q]) -> (f64, [f64; 3]) {
     let (mut rho, mut j) = (0.0, [0.0; 3]);
     for (q, v) in fq.iter().enumerate() {
         let cq = C[q];
@@ -882,6 +882,10 @@ pub struct Flow {
     /// With it, the cells that collide: the fluid cells less the boundary nodes (empty
     /// otherwise: every fluid cell collides).
     bulk: Vec<bool>,
+    /// In a refined run, the cells this level owns (empty: all): not its ghost layers inside the interface faces, which
+    /// the level above fills, nor the cells a finer level covers, which that level refills. Ghost and covered cells
+    /// collide and stream like any other; they are left out of the mass, the cell count and the wall forces.
+    owned: Vec<bool>,
     /// A shear-dependent fluid: each cell's relaxation time from its own shear rate.
     rheology: Option<Rheology>,
     /// With one: the cells whose relaxation time was clamped, low and high, in the last
@@ -1319,12 +1323,31 @@ impl Flow {
 
         // The links that do not stream from the neighbour the shifted copies read.
         let mut links: Vec<Link> = Vec::new();
+        let refined_interface = setup.level.map_or([false; 6], |l| l.interface);
+        let owned = match setup.level {
+            None => Vec::new(),
+            Some(level) => {
+                let mut owned = filled(n, true, "owned cells")?;
+                let cells = grid.cells;
+                for cell in 0..n {
+                    let ijk = grid.coords(cell);
+                    let ghost = (0..3).any(|a| {
+                        (level.interface[2 * a] && ijk[a] < GHOST_LAYERS) || (level.interface[2 * a + 1] && ijk[a] + GHOST_LAYERS >= cells[a])
+                    });
+                    let covered = level.covered.is_some_and(|(lo, hi)| (0..3).all(|a| lo[a] <= ijk[a] && ijk[a] <= hi[a]));
+                    if let (true, Some(o)) = (ghost || covered, owned.get_mut(cell)) {
+                        *o = false;
+                    }
+                }
+                owned
+            }
+        };
         let mut fluid_cells = 0;
         for cell in 0..n {
             if !fluid[cell] {
                 continue;
             }
-            if !is_node(cell) {
+            if !is_node(cell) && owned.get(cell).copied().unwrap_or(true) {
                 fluid_cells += 1;
             }
             let ijk = grid.coords(cell);
@@ -1399,7 +1422,10 @@ impl Flow {
                                 _ => Rule::Bounce { group: face.index() as u32, du: 0.0 },
                             }
                         };
-                        if let Some(face) = crossed_faces().find(|f| wall_velocity(*f).is_some()) {
+                        if crossed_faces().any(|f| refined_interface.get(f.index()).copied().unwrap_or(false)) {
+                            // Beyond a refinement interface: the placeholder of `Rule::Open`, which the fill of the level above replaces.
+                            Rule::Open
+                        } else if let Some(face) = crossed_faces().find(|f| wall_velocity(*f).is_some()) {
                             if is_node(cell) {
                                 // From outside the box into a boundary node: not needed, eq. 14
                                 // overwrites it (a placeholder, no force).
@@ -1755,6 +1781,7 @@ impl Flow {
             trace_bulk_one: setup.trace_bulk_one,
             nodes: on_node.then(|| WallNodes::new(node_list, nu, node_law, rows, grid.len(), layer_cells)),
             bulk,
+            owned,
             rheology: setup.rheology.clone(),
             clamps: Clamps::default(),
             acceleration: setup.acceleration,
@@ -2075,6 +2102,12 @@ impl Flow {
         self.collides().get(cell).copied().unwrap_or(false)
     }
 
+    /// Whether this level owns `cell` (every cell of a run without levels): not a ghost layer inside an interface, nor
+    /// a cell a finer level covers.
+    pub fn is_owned(&self, cell: usize) -> bool {
+        self.owned.get(cell).copied().unwrap_or(true)
+    }
+
     /// The cells that collide: the fluid cells, less the boundary nodes of the on-node
     /// wall-function bounce.
     fn collides(&self) -> &[bool] {
@@ -2363,7 +2396,7 @@ impl Flow {
         let n = self.n;
         let s = self.stride;
         let mut m = 0.0;
-        for cell in (0..n).filter(|c| self.is_fluid(*c)) {
+        for cell in (0..n).filter(|c| self.is_fluid(*c) && self.is_owned(*c)) {
             for q in 0..Q {
                 m += self.f[q * s + cell];
             }
@@ -3383,13 +3416,18 @@ impl Flow {
         // loop over the links did this on one thread, a fixed part of every step), each batch's
         // shares then summed per group in link order, as that loop summed them.
         self.forces.fill([0.0; 3]);
-        let (f, g, wall_velocity, forces) = (&self.f, &self.g, &self.wall_velocity, &mut self.forces);
+        let (f, g, wall_velocity, forces, owned) = (&self.f, &self.g, &self.wall_velocity, &mut self.forces, &self.owned);
         for batch in self.links.chunks(LINK_BATCH) {
             let Some(terms) = self.link_terms.get_mut(..batch.len()) else { continue };
             parallel::chunks_mut(terms, LINK_BLOCK, |k, terms| {
                 for (term, link) in terms.iter_mut().zip(batch.get(k * LINK_BLOCK..).unwrap_or_default()) {
                     let (cell, q) = (link.cell as usize, link.q as usize);
                     let cq = c(q);
+                    // A ghost or covered cell's wall link carries no force: the level that owns the cell accounts for it.
+                    if !owned.get(cell).copied().unwrap_or(true) {
+                        *term = [0.0; 3];
+                        continue;
+                    }
                     *term = match link.rule {
                         // c_out f* − c_in f' with c_out = −c_q (subtracted below).
                         Rule::Bounce { du, .. } => {
@@ -3745,6 +3783,7 @@ impl crate::backend::Backend for Flow {
             trace_bulk_one,
             nodes,
             bulk: _,
+            owned: _,
             rheology,
             clamps,
             acceleration,
@@ -3982,7 +4021,9 @@ impl crate::backend::Backend for Flow {
             return Err(Error::Invalid(format!("axis {axis} is not x, y or z")));
         }
         // In cell order, so the sum is the same on every thread count.
-        let sum: f64 = (0..self.n).filter_map(|c| self.moments(c)).map(|(_, u)| u.get(axis).copied().unwrap_or(0.0)).sum();
+        // Over the owned cells, as `fluid_cells` counts them: a refined level's ghost and covered cells are not its flow.
+        let sum: f64 =
+            (0..self.n).filter(|&c| self.is_owned(c)).filter_map(|c| self.moments(c)).map(|(_, u)| u.get(axis).copied().unwrap_or(0.0)).sum();
         Ok(sum / self.fluid_cells.max(1) as f64)
     }
 
