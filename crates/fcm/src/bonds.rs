@@ -63,8 +63,11 @@
 //! for the blocks between the bodies ([`couple`]), all by one rule that is exact for the
 //! functions of both bodies; the normal is no polynomial, so nothing is exact there.
 //!
-//! A joint that slides holds less than a bond. Bodies that it leaves free to slide or to turn
-//! have no static solution; the system is then singular, and the solve is refused as that.
+//! A joint that slides holds less than a bond. Bodies that the supports and the joints leave
+//! free to slide or to turn have no static solution, and the step is refused once Γ is found
+//! and before its system is put together, with the bodies that can move and how they do in
+//! one of the motions that are left ([`free::free_motions`]): a rigid motion strains nothing,
+//! so it is free when no support and no joint resists it, whatever the bodies are made of.
 //!
 //! **Which body gives the traction.** β is an eigenvalue of A's cell: it grows with A's
 //! stiffness over the size of the cell, and K_BB puts it on B's functions as well. Taken from
@@ -142,6 +145,8 @@ use crate::grid::{Piece, SNAP, cross, dot, sub};
 use crate::islands::Sets;
 use crate::solve::{self, BLOCK_BYTES, Body, ISLAND_NUMBERS, Load, MOST_BLOCK, Marker, Material, Options, Round, Solution, Support};
 use crate::{Error, Result};
+
+mod free;
 
 /// Bodies of one solve, at most.
 pub const MAX_PARTS: usize = 64;
@@ -395,6 +400,14 @@ impl Joints {
             (Some(first), Some(last)) if from < to => self.patches.get(first.patches.start..last.patches.end).unwrap_or_default(),
             _ => &[],
         }
+    }
+
+    /// Every triangle of Γ with the two bodies it joins, the one whose traction is taken first.
+    fn held(&self) -> impl Iterator<Item = (usize, usize, &Hold)> + '_ {
+        self.pairs.iter().flat_map(|pair| {
+            let patches = self.patches.get(pair.patches.clone()).unwrap_or_default();
+            patches.iter().map(move |patch| (pair.first.0, pair.second.0, patch))
+        })
     }
 
     /// For each pair a bond couples, the functions of its two elements as the `bodies` number
@@ -910,8 +923,8 @@ fn couple_by(one: &Body, element: usize, other: &Body, at: usize, patches: &[Hol
 /// Solve several bodies as one linear static step, joined where the faces a [`Bond`] names
 /// touch: bonded, or sliding on each other ([`Grip`]). A body needs supports of its own, or
 /// bonds that lead to a body that has some; one with neither is refused before anything is
-/// solved. Supports and joints that leave a body a way to slide or to turn are refused as a
-/// singular system.
+/// solved. Supports and joints that leave a body a way to slide or to turn are refused as
+/// well, with the bodies that can move and how they do in one of the motions that are left.
 ///
 /// Fails like a single body's solve ([`crate::solve()`]), for any of the bodies and for the
 /// system of them all, and with [`Error::Invalid`] for a bond that names what is not there,
@@ -1001,6 +1014,9 @@ fn solve_marked(parts: &[Part], bonds: &[Bond], limits: &Limits, marker: Option<
     // What a body's solve keeps for the next one: the integrals of its cut cells, which the
     // fictitious stiffness does not change.
     let mut rounds: Vec<Round> = parts.iter().map(|_| Round::default()).collect();
+    // Whether the supports and the joints leave a body free is still to be seen: once, for it
+    // is the same at every fictitious stiffness.
+    let mut unseen = true;
     let mut attempt = |fictitious: &[f64]| -> Result<Assembly> {
         let mut bodies = prepared(parts, &lames, &ties, fictitious, &mut rounds, limits, marker, ISLAND_NUMBERS)?;
         let (joints, areas) = joints(&bodies, &ties, CAPS)?;
@@ -1008,6 +1024,11 @@ fn solve_marked(parts: &[Part], bonds: &[Bond], limits: &Limits, marker: Option<
             return Err(Error::Invalid(format!(
                 "bond {bond} joins nothing: the faces it names do not touch within its tolerance, or do not face each other"
             )));
+        }
+        if std::mem::take(&mut unseen)
+            && let Some(refusal) = free::left_free(&free::free_motions(parts, &bodies, &joints)?)
+        {
+            return Err(refusal);
         }
         let solved = solve::system(&mut bodies, &joints, None, limits)?;
         let solutions = bodies.into_iter().zip(solved).map(|(body, solved)| body.finish(solved)).collect::<Result<_>>()?;
@@ -1040,7 +1061,7 @@ mod tests {
 
     /// A box from `lo` to `hi`: the face at the lower end of axis a has the tag 2a, the one at
     /// its upper end 2a + 1.
-    fn block(lo: [f64; 3], hi: [f64; 3]) -> BoundarySurface {
+    pub(super) fn block(lo: [f64; 3], hi: [f64; 3]) -> BoundarySurface {
         blocks(&[(lo, [0, 1, 2].map(|a| hi[a] - lo[a]))])
     }
 

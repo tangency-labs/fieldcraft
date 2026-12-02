@@ -444,15 +444,19 @@ keeps no unit, only a consistent set.
    without friction instead (`Grip::Sliding`): only the component across the faces is made
    equal, with the traction along the normal, and the cells get the terms of a support of
    that one component. Such a joint pulls as well as it pushes (the bodies do not part), and
-   bodies it leaves free to slide or to turn are refused as a singular system. The normal is
-   that of the triangles of the body whose traction is taken, or, where either of the two
-   faces is named by `Part::curved` with the cylinder, sphere, cone or torus it lies on, that
-   surface's at every point: across its facets a pin could not turn in its hole. Such a face
-   is integrated point by point, in the cells and between the bodies by one rule; a surface
-   whose numbers cannot be is refused, and that the face lies on it is not checked. An
-   assembly has neither the rounds of item 8 nor what one body's solve falls back on (fewer
-   levels where gaps end, the pieces joined): it is refused with the limit, or as singular;
-   the fictitious stiffness is raised for every body as for one.
+   bodies that supports and joints leave free to slide or to turn are refused before the
+   solve, with how many rigid motions are free, the bodies that can move, and how they do in
+   one of the motions: bodies that a bond holds together move as one, and the rigid motions
+   that no restraint resists are the null space of a matrix of six rows for each such group,
+   found by a Cholesky decomposition with complete pivoting. The normal is that of the
+   triangles of the body whose traction is taken, or, where either of the two faces is named
+   by `Part::curved` with the cylinder, sphere, cone or torus it lies on, that surface's at
+   every point: across its facets a pin could not turn in its hole. Such a face is integrated
+   point by point, in the cells and between the bodies by one rule; a surface whose numbers
+   cannot be is refused, and that the face lies on it is not checked. An assembly has neither
+   the rounds of item 8 nor what one body's solve falls back on (fewer levels where gaps end,
+   the pieces joined): it is refused with the limit, or as singular; the fictitious stiffness
+   is raised for every body as for one.
 
 The stress at a point is the derivative of the polynomial of the cell that holds it (a point
 on the plane between two cells is read in the first of them whose material reaches it, and in
@@ -488,10 +492,13 @@ compound cylinder of two tubes against its closed form, with the orders of conve
 through the bond (`compound.rs`). Bodies that slide: a bar of unlike materials pulled through
 a joint, each block as narrow as its own Poisson's ratio makes it (`bonds.rs`); a block
 pressed along a joint that leaves the one beneath it alone, a uniform pressure through a
-joint inclined to both grids, a pin that slides along its hole and turns in it, and a plate
-that turns on its pin as a lever, of which the pin takes none of the turning (`sliding.rs`);
-two tubes that slide across a cylinder against the compound cylinder's closed form, with the
-orders of convergence through the joint (`compound.rs`).
+joint inclined to both grids, a pin that slides along its hole and, held along the hole
+alone, is refused as free to turn in it, and a plate that turns on its pin as a lever, of
+which the pin takes none of the turning (`sliding.rs`); two tubes that slide across a
+cylinder against the compound cylinder's closed form, with the orders of convergence through
+the joint (`compound.rs`). Bodies left free: the rigid motions that supports and joints leave
+blocks, bonded and sliding, a body on a cylinder and one on a sphere (the unit tests of
+`bonds/free.rs`).
 
 ## Explicit solver
 

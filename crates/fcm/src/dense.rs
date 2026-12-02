@@ -32,6 +32,63 @@ pub(crate) enum Estimate {
     Bound,
 }
 
+/// The vectors that the symmetric positive semi-definite `a` (n × n, row-major) gives no
+/// energy: a basis of its null space, one vector for every unit of rank it lacks, each with a
+/// one in a place of its own and nothing in the others' places.
+///
+/// By the Cholesky decomposition with complete pivoting ([`pivoted_factor`]): the largest of
+/// the diagonal that is left is the next pivot, P A Pᵀ = RᵀR, and the decomposition stops when
+/// that largest is no more than a tolerance. What is left then is taken for nothing, and every
+/// column left is free: with R₁₁ the factor's columns at the pivots and R₁₂ the others, the
+/// vector of a column left has a one there and −R₁₁⁻¹ R₁₂ of its column in the pivots' places.
+/// The decomposition of such a matrix is analysed by N. J. Higham, *Analysis of the Cholesky
+/// decomposition of a semi-definite matrix*, in Reliable Numerical Computation, Oxford
+/// University Press 1990, pp. 161–186.
+///
+/// The tolerance is n (ε + `off`) times the largest diagonal entry of `a`. n ε of it is the
+/// cutoff of [`low_rank_factor`], for a matrix that is what it should be; it is twice what
+/// LAPACK's `DPSTRF` takes when it is given none (its documentation: "N*U*MAX( A(K,K) )", U
+/// the rounding unit, half of ε). `off` is what the entries of `a` may be off by, as a
+/// fraction of its largest diagonal entry (they are sums that were rounded): such a change of
+/// a symmetric matrix of n rows moves no eigenvalue by more than n times it (its norm is no
+/// more than n times its largest entry, and by Weyl's inequality no eigenvalue moves by more
+/// than the norm). That is why the tolerance has this form. It is no bound of the pivots
+/// that are left, which are not eigenvalues: what the decomposition leaves of a matrix that
+/// lacks rank is its change times a factor that depends on the matrix (Higham's analysis).
+///
+/// `None` when `a` is not n × n, holds a number that is none, or `off` is no fraction.
+pub(crate) fn null_space(a: &[f64], n: usize, off: f64) -> Option<Vec<Vec<f64>>> {
+    if a.len() != n * n || a.iter().any(|x| !x.is_finite()) || !(off >= 0.0 && off.is_finite()) {
+        return None;
+    }
+    let (factor, pivots) = pivoted_factor(a, n, n as f64 * (f64::EPSILON + off));
+    let mut left = vec![true; n];
+    for pivot in &pivots {
+        left[*pivot] = false;
+    }
+    // No row of the factor where nothing was factored (and no chunks of no numbers).
+    let rows: Vec<&[f64]> = factor.chunks_exact(n.max(1)).collect();
+    let mut free = Vec::with_capacity(n - pivots.len());
+    for column in (0..n).filter(|column| left[*column]) {
+        // R₁₁ y = the column of R₁₂, from the last pivot back.
+        let mut held: Vec<f64> = rows.iter().map(|row| row[column]).collect();
+        for (k, row) in rows.iter().enumerate().rev() {
+            let mut value = held[k];
+            for later in k + 1..pivots.len() {
+                value -= row[pivots[later]] * held[later];
+            }
+            held[k] = value / row[pivots[k]];
+        }
+        let mut vector = vec![0.0; n];
+        for (pivot, value) in pivots.iter().zip(&held) {
+            vector[*pivot] = -value;
+        }
+        vector[column] = 1.0;
+        free.push(vector);
+    }
+    Some(free)
+}
+
 /// Factor the symmetric positive definite `a` (n × n) in place: its lower triangle becomes L
 /// with A = L Lᵀ (the upper triangle is left as it was). False when a pivot is not positive.
 pub(crate) fn cholesky(a: &mut [f64], n: usize) -> bool {
@@ -89,17 +146,28 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// ([`largest_eigenvalue`]) by no more than that over the smallest eigenvalue of the stiffness:
 /// a part n² ε cond(V) of Λ at most, where the Nitsche parameter 2Λ leaves a factor of two.
 pub(crate) fn low_rank_factor(h: &[f64], n: usize) -> Vec<f64> {
+    pivoted_factor(h, n, n as f64 * f64::EPSILON).0
+}
+
+/// The Cholesky factorization with diagonal pivoting of the symmetric positive semidefinite
+/// `h` (n × n) as far as its numerical rank r: the factor F (r rows of n, row-major) with
+/// FᵀF = H, and the pivots in their order. Each step takes the largest diagonal entry left as
+/// its pivot, and the factorization stops when none left exceeds `fraction` times the largest
+/// of H. A row of F is zero at the pivots before its own, so in the pivots' order F is upper
+/// triangular. Nothing when `h` is not n × n or its largest diagonal entry is no positive
+/// number.
+fn pivoted_factor(h: &[f64], n: usize, fraction: f64) -> (Vec<f64>, Vec<usize>) {
     let mut factor: Vec<f64> = Vec::new();
+    let mut pivots: Vec<usize> = Vec::new();
     if n == 0 || h.len() != n * n {
-        return factor;
+        return (factor, pivots);
     }
     let mut diagonal: Vec<f64> = (0..n).map(|i| h[i * n + i]).collect();
     let largest = diagonal.iter().copied().fold(0.0, f64::max);
     if !(largest > 0.0) || !largest.is_finite() {
-        return factor;
+        return (factor, pivots);
     }
-    let small = n as f64 * f64::EPSILON * largest;
-    let mut pivots: Vec<usize> = Vec::new();
+    let small = fraction * largest;
     for _ in 0..n {
         // The first of the largest entries, so the order never depends on rounding ties.
         let (mut pivot, mut value) = (0, 0.0);
@@ -137,7 +205,7 @@ pub(crate) fn low_rank_factor(h: &[f64], n: usize) -> Vec<f64> {
         pivots.push(pivot);
         factor.extend_from_slice(&row);
     }
-    factor
+    (factor, pivots)
 }
 
 /// The largest eigenvalue λ of H x = λ (L Lᵀ) x for a symmetric positive semidefinite `h` and
@@ -263,6 +331,43 @@ fn largest_of(mut s: Vec<f64>, r: usize, mut y: Vec<f64>) -> Option<(f64, Estima
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The null space of BᵀB is that of B. With two rows of four numbers it has two vectors,
+    /// each with a one in a place of its own and nothing in the other's; with the rows of the
+    /// unit matrix added it has none; and of the matrix of nothing it is every unit vector.
+    #[test]
+    fn the_null_space_of_a_matrix_that_lacks_rank() {
+        let rows = [[1.0, 2.0, -1.0, 0.5], [0.0, 1.0, 3.0, -2.0]];
+        let gram = |rows: &[[f64; 4]]| -> Vec<f64> { (0..16).map(|at| rows.iter().map(|row| row[at / 4] * row[at % 4]).sum()).collect() };
+        let free = null_space(&gram(&rows), 4, 0.0).unwrap();
+        assert_eq!(free.len(), 2);
+        for vector in &free {
+            for row in rows {
+                assert!(dot(&row, vector).abs() < 1e-14, "{vector:?}");
+            }
+            assert_eq!(vector.iter().filter(|x| **x == 1.0).count(), 1, "{vector:?}");
+        }
+        let own = |vector: &[f64]| vector.iter().position(|x| *x == 1.0).unwrap();
+        assert_ne!(own(&free[0]), own(&free[1]));
+        assert_eq!((free[0][own(&free[1])], free[1][own(&free[0])]), (0.0, 0.0));
+        // Whole: nothing is free.
+        let mut whole = rows.to_vec();
+        whole.extend((0..4).map(|i| std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 })));
+        assert!(null_space(&gram(&whole), 4, 0.0).unwrap().is_empty());
+        // Entries known to be off by more than the two smallest pivots leave both free.
+        let mut nearly = gram(&rows);
+        nearly[0] += 1e-9;
+        nearly[5] += 1e-9;
+        assert!(null_space(&nearly, 4, 0.0).unwrap().is_empty());
+        assert_eq!(null_space(&nearly, 4, 1e-8).unwrap().len(), 2);
+        // Nothing at all: every motion is free. And what is no matrix is refused.
+        let free = null_space(&[0.0; 9], 3, 0.0).unwrap();
+        assert_eq!(free, vec![vec![1.0, 0.0, 0.0], vec![0.0, 1.0, 0.0], vec![0.0, 0.0, 1.0]]);
+        assert!(null_space(&[], 0, 0.0).unwrap().is_empty());
+        assert!(null_space(&[1.0, 0.0, 0.0], 2, 0.0).is_none());
+        assert!(null_space(&[f64::NAN], 1, 0.0).is_none());
+        assert!(null_space(&[1.0], 1, f64::NAN).is_none());
+    }
 
     #[test]
     fn cholesky_and_the_largest_eigenvalue_of_a_pencil() {

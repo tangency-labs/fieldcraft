@@ -225,8 +225,12 @@ fn a_pin_slides_along_its_hole_and_turns_in_it() {
     // Held along the hole alone, the pin can turn about it: no static solution.
     let along = [slide(AT_Z0, 2)];
     for round in [[true, true], [true, false], [false, true]] {
-        let refused = solve(&along, round);
-        assert!(matches!(&refused, Err(Error::Singular(_))), "{round:?}: {:?}", refused.map(|assembly| assembly.areas));
+        let refusal = solve(&along, round).map(|assembly| assembly.areas).unwrap_err().to_string();
+        assert!(
+            refusal.contains("leave the bodies 1 of their rigid motions")
+                && refusal.contains("Bodies that can move: 1. In one of the motions body 1 turns about (0.000, 0.000, 1.000). Hold"),
+            "{round:?}: {refusal}"
+        );
     }
     // Held across the facets, it cannot: the two polygons lock.
     assert!(solve(&along, [false; 2]).is_ok());
