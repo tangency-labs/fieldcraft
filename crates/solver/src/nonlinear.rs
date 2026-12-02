@@ -31,9 +31,8 @@
 //!   for the solution of nonlinear finite element equations*, CMAME 22:59–85, 1980);
 //!
 //! or when the force residual is a thousandth of its tolerance (round-off: no correction can
-//! improve it). With path-dependent materials, an increment that starts within the force
-//! tolerance (a predictor that already solved it) waives the energy criterion, whose reference
-//! would be round-off.
+//! improve it). An increment that starts within the force tolerance (a predictor that already
+//! solved it) waives the energy criterion, whose reference would be round-off.
 //!
 //! **Norms by kind of freedom.** Rotations (today those of coupled reference points; shells and
 //! beams are refused) are radians and their residuals moments, so neither shares a norm with the
@@ -692,8 +691,6 @@ struct Run<'a> {
     /// Every element's material history at the end of the last converged increment
     /// (integration points × the material's history length).
     committed: Vec<Vec<f64>>,
-    /// Whether a material keeps history (the tangent predictor and its convergence rules).
-    path_dependent: bool,
     /// How the undeformed model's tangent factors (Cholesky), once asked.
     undeformed: Option<std::result::Result<(), FactorError>>,
     /// The contacts' multipliers per secondary node (the last converged increment's, or the
@@ -925,10 +922,9 @@ impl Run<'_> {
             Some(Err(Failure::Cutback(_))) | None => (q0.to_vec(), self.state(q0, lambda, true)?),
         };
         let mut r = self.residual(&eval);
-        // With path-dependent materials, an increment that starts within the force tolerance (a
-        // predictor that already solved it) has only round-off left for the energy criterion to
-        // measure against: it is waived.
-        let started_converged = self.path_dependent && self.force_floor.is_some() && self.force_within(&r, tol.force);
+        // An increment that starts within the force tolerance (a predictor that already solved it)
+        // has only round-off left for the energy criterion to measure against: it is waived.
+        let started_converged = self.force_floor.is_some() && self.force_within(&r, tol.force);
         let prescribed = (size * self.prescribed.0, size * self.prescribed.1);
         // The energy criterion's reference: the first correction's work, or the tangent
         // predictor's when the increment started from one that is still in use.
@@ -1437,7 +1433,6 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>) -> R
         iterations: 0,
         factor_entries: 0,
         committed,
-        path_dependent,
         undeformed: None,
         contact: problem.contacts.iter().map(Interface::committed).collect(),
         reference: vec![0.0; mesh.dofs()],
