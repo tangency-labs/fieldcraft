@@ -497,6 +497,8 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
             let name = s("name").unwrap_or_default().to_string();
             let target = match kind {
                 Some("body") => crate::menu::Target::Body(name),
+                Some("mesh") if app.session.model.classification().body_dimension(&name).is_some() => crate::menu::Target::Mesh(name),
+                Some("mesh") => return err("no mesh for the named body"),
                 Some("surface") => crate::menu::Target::Surface(name),
                 Some(k) => match serde_json::from_value::<crate::browser::Def>(json!(k)) {
                     Ok(def) => crate::menu::Target::Def(def, name),

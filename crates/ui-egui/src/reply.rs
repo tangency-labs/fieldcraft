@@ -296,9 +296,10 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
     // longest key.
     kit::scope(ui, |ui| {
         ui.add_space(4.0);
-        if kit::button(ui, "Run again", kit::Button::Normal)
-            .backing_on_hover_text(format!("{} again, with the same parameters", reply.label))
-            .clicked()
+        if reply.command != "mesh.clear"
+            && kit::button(ui, "Run again", kit::Button::Normal)
+                .backing_on_hover_text(format!("{} again, with the same parameters", reply.label))
+                .clicked()
         {
             acts.push(Act::Rerun);
         }
