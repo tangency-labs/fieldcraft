@@ -36,14 +36,15 @@ pub(crate) enum Keyword {
 }
 
 impl Keyword {
-    pub(crate) fn of(kind: ElementKind) -> Keyword {
-        match kind {
+    pub(crate) fn of(kind: ElementKind) -> Option<Keyword> {
+        Some(match kind {
             ElementKind::Hex20 => Keyword::SolidH20,
             ElementKind::Tet4 | ElementKind::Tet10 | ElementKind::Wedge6 | ElementKind::Pyramid5 | ElementKind::Hex8 => Keyword::Solid,
             ElementKind::Tri3 | ElementKind::Tri6 | ElementKind::Quad4 | ElementKind::Quad8 => Keyword::Shell,
             ElementKind::Rod2 | ElementKind::Rod3 => Keyword::Beam,
             ElementKind::Beam2 | ElementKind::Beam3 => Keyword::BeamOrientation,
-        }
+            ElementKind::Pyramid13 => return None,
+        })
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -57,9 +58,10 @@ impl Keyword {
     }
 }
 
-/// Positions in the model's node list, in LS-DYNA's order (repeats for degenerate forms).
-pub(crate) fn order(kind: ElementKind) -> &'static [usize] {
-    match kind {
+/// Positions in the model's node list, in LS-DYNA's order (repeats for degenerate forms), or
+/// `None` for a kind LS-DYNA has no element for.
+pub(crate) fn order(kind: ElementKind) -> Option<&'static [usize]> {
+    Some(match kind {
         ElementKind::Rod2 | ElementKind::Beam2 => &[0, 1],
         ElementKind::Rod3 | ElementKind::Beam3 => &[0, 1, 2],
         ElementKind::Tri3 => &[0, 1, 2, 2],
@@ -71,14 +73,15 @@ pub(crate) fn order(kind: ElementKind) -> &'static [usize] {
         ElementKind::Wedge6 => &[1, 0, 3, 4, 2, 2, 5, 5],
         // The degenerate hexahedron: the base, then the apex four times.
         ElementKind::Pyramid5 => &[0, 1, 2, 3, 4, 4, 4, 4],
+        ElementKind::Pyramid13 => return None,
         ElementKind::Hex8 => &[0, 1, 2, 3, 4, 5, 6, 7],
         ElementKind::Hex20 => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-    }
+    })
 }
 
 /// The element's node labels in LS-DYNA's order.
 pub(crate) fn connectivity(kind: ElementKind, nodes: &[u32]) -> Option<Vec<u32>> {
-    order(kind).iter().map(|&i| nodes.get(i).copied()).collect()
+    order(kind)?.iter().map(|&i| nodes.get(i).copied()).collect()
 }
 
 /// Hourglass control a reduced-integration formulation needs (`*HOURGLASS`).
@@ -154,6 +157,7 @@ pub(crate) fn elform(kind: ElementKind, section: &SectionKind, f: Formulation, s
                 _ if reduced && kind.is_quadratic() => no("there is no reduced-integration form of"),
                 ElementKind::Tet10 => plain(16),
                 ElementKind::Hex20 => plain(23),
+                ElementKind::Pyramid13 => Err(format!("section `{section_name}`: LS-DYNA has no 13-node pyramid element (pyramid13)")),
                 _ => no("a solid section cannot hold"),
             }
         }
@@ -235,12 +239,17 @@ mod tests {
     #[test]
     fn every_kind_maps_every_node_once_except_degenerate_repeats() {
         for kind in ElementKind::ALL {
-            let o = order(kind);
+            let nodes: Vec<u32> = (1..=kind.node_count() as u32).collect();
+            let Some(o) = order(kind) else {
+                assert_eq!(kind, ElementKind::Pyramid13);
+                assert!(Keyword::of(kind).is_none());
+                assert!(connectivity(kind, &nodes).is_none());
+                continue;
+            };
             let mut seen: Vec<usize> = o.to_vec();
             seen.sort_unstable();
             seen.dedup();
             assert_eq!(seen, (0..kind.node_count()).collect::<Vec<_>>(), "{}", kind.name());
-            let nodes: Vec<u32> = (1..=kind.node_count() as u32).collect();
             assert_eq!(connectivity(kind, &nodes).unwrap().len(), o.len());
             assert!(connectivity(kind, &nodes[..1]).is_none());
         }
@@ -250,6 +259,7 @@ mod tests {
     fn formulations_map_or_say_why_not() {
         let solid = SectionKind::Solid {};
         let full = Formulation::default();
+        assert!(elform(ElementKind::Pyramid13, &solid, full, "sphere").unwrap_err().contains("pyramid13"));
         let reduced = Formulation { integration: Integration::Reduced, ..full };
         let im = Formulation { incompatible_modes: true, ..full };
         let hybrid = Formulation { hybrid: true, ..full };

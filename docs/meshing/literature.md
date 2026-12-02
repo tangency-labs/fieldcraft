@@ -1267,9 +1267,13 @@ faces, so a region need not be sweepable between two parallel faces.
   conformability*, AMD Vol. 220, Trends in Unstructured Mesh Generation, ASME 1997, 123–129. The
   tet mesher keeps the pyramids' sides as frozen boundary faces (A3's refinement and improvement
   refuse to change them).
-- **Pyramid element**: L. Bedrosian, *Shape functions and integration formulas for
+- **Linear pyramid element**: L. Bedrosian, *Shape functions and integration formulas for
   three-dimensional finite element analysis*, IJNME 35(1):95–108, 1992 (rational functions, a
   collapsed Gauss rule).
+- **Quadratic pyramid element**: M. Bergot, G. Cohen, M. Duruflé, *Higher-order finite elements
+  for hybrid meshes using new nodal pyramidal elements*, Journal of Scientific Computing 42:345–381,
+  2010 ([DOI](https://doi.org/10.1007/s10915-009-9334-9)). The 13-node serendipity subspace has a
+  serendipity quadrilateral trace on the base and complete quadratic triangle traces on the sides.
 - **Decomposition into sweepable cells**: cutting a part so most of it sweeps and a remainder goes
   to a free mesher, as in T. D. Blacker, *The Cooper Tool*, Proc. 5th International Meshing
   Roundtable, 13–29, 1996 (B4, B8); here the remainder is the box round the features the

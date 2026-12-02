@@ -284,6 +284,7 @@ fn element(vtk: u8) -> Option<ElementKind> {
         23 => Quad8,
         24 => Tet10,
         25 => Hex20,
+        27 => Pyramid13,
         _ => return None,
     })
 }

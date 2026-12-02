@@ -272,6 +272,22 @@ fn pyramids() {
 }
 
 #[test]
+fn quadratic_pyramid_is_certified_and_detects_curved_inversion() {
+    let corners = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0.5, 0.5, 1.]];
+    let edges = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4), (3, 4)];
+    let mut nodes = corners.to_vec();
+    for (a, b) in edges {
+        nodes.push(std::array::from_fn(|k| 0.5 * (corners[a][k] + corners[b][k])));
+    }
+    let q = element_quality(ElementKind::Pyramid13, &nodes).unwrap();
+    assert_eq!(q.validity(), Some(Validity::Valid));
+    assert!(close(q.size, 1.0 / 3.0), "{}", q.size);
+    nodes[5][2] = 2.0;
+    let q = element_quality(ElementKind::Pyramid13, &nodes).unwrap();
+    assert_eq!(q.validity(), Some(Validity::Invalid));
+}
+
+#[test]
 fn shells() {
     let h = 3.0_f64.sqrt() / 2.0;
     let q = element_quality(ElementKind::Tri3, &[[0., 0., 0.], [1., 0., 0.], [0.5, h, 0.]]).unwrap();

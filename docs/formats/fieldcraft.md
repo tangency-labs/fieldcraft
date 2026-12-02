@@ -141,7 +141,7 @@ tagged nodes × { u32 node, u32 tag }
 ```
 
 Element kind codes: 1 rod2, 2 beam2, 3 tri3, 4 tri6, 5 quad4, 6 quad8, 7 tet4, 8 tet10, 9 wedge6,
-10 hex8, 11 hex20, 12 rod3, 13 pyramid5, 14 beam3. Node order is the model's (Abaqus/VTK). A tag indexes the entity list, which
+10 hex8, 11 hex20, 12 rod3, 13 pyramid5, 14 beam3, 15 pyramid13. Node order is the model's (Abaqus/VTK). A tag indexes the entity list, which
 lists each geometry entity once. Coordinates keep every bit (signed zero included).
 
 ## `results.bin`
@@ -151,7 +151,7 @@ results without solving again (`results.contour`, `results.frame`, `results.slic
 `results.streamlines`, `solve.probe` and the rest work at once). Little-endian:
 
 ```
-"MCRSLT11"                     magic (the results encoding's version is 11)
+"MCRSLT12"                     magic (the results encoding's version is 12)
 u32 steps
 steps × { u64 length, step name (UTF-8),
           32 bytes: SHA-256 of the definition it was solved from,
@@ -164,8 +164,7 @@ Kind 1 holds a frequency step's result with a last field, `buckling`, that is em
 frequency step and holds what the eigenproblem found (negative load factors, shift) for a buckling
 step, whose modes' eigenvalues are load factors. In memory they are two result types, a frequency
 result and a buckling result: reading splits kind 1 by that field, so a file written before the
-buckling result had a type of its own opens its buckling steps as buckling results, and a file
-written now keeps the layout older versions read (the version in the magic did not change).
+buckling result had a type of its own opens its buckling steps as buckling results.
 
 The result is the solver's own, every number in SI and every bit kept: a static step's
 displacements, rotations, reactions, nodal, element and integration point stresses, shell and
@@ -193,14 +192,14 @@ plane strain sections). Version 09 marks a fluid zone history as an actuator dis
 A file with an earlier results encoding
 opens without its results: solve again.
 
-Version 10 adds kind 6, a harmonic step's result. Kinds 0 to 5 are the same bytes as in version 09
-(their result types did not change), so a version 09 part is read as a version 10 one: its results
-open, current or stale as usual, with no warning. This departs on purpose from the earlier bumps,
-which dropped the older results: a bump that only adds a kind leaves the earlier bytes readable.
-Versions 08 and before still open without their results. A version 09 reader opens a version 10
-file's results part as it does any encoding it does not know, without its results, and a newer
-encoding's warning says it is newer; a model that holds a `harmonic` step needs a reader that knows
-that step type, whatever its results encoding.
+Version 10 adds kind 6, a harmonic step's result, and version 11 kind 7, a magnetostatic step's
+result. Version 12 adds the pyramid13 element kind. Each of these three encodes the kinds before it
+as its predecessor does, so a version 11 part is read as a version 12 one: its results open,
+current or stale as usual, with no warning. Versions 10 and before open without their results. A
+version 11 reader opens a version 12 file's results part as it does any encoding it does not know,
+without its results, and a newer encoding's warning says it is newer; a model that holds a
+`harmonic` or `magnetostatic` step needs a reader that knows that step type, whatever its results
+encoding.
 
 The definition hash is the SHA-256 of what solving the step reads (the mesh, the definitions the
 step uses and the step itself, as their JSON) and of the hashes of the geometry files the model is

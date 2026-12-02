@@ -5,7 +5,7 @@
 //! Little-endian:
 //!
 //! ```text
-//! "MCRSLT11"                     magic, 8 bytes (the results encoding's version is 11)
+//! "MCRSLT12"                     magic, 8 bytes (the results encoding's version is 12)
 //! u32 steps
 //! steps × { u64 length, step name (UTF-8),
 //!           32 bytes: SHA-256 of the definition it was solved from ([`definition_hash`]),
@@ -14,21 +14,18 @@
 //!           u64 length, the result in the [`crate::codec`] encoding }   names ascending
 //! ```
 //!
-//! **Version 11** adds kind 7, a magnetostatic step's nodal potential and field. Kinds 0 to 6 are
-//! encoded as in version 10 (which added kind 6, a harmonic step's frames: one per frequency, the
-//! real and imaginary parts of the response), so a part of version 10 ([`PREVIOUS`]) is read as
-//! it is; a version 10 reader opens a version 11 file without its results, as it does any other
-//! encoding, rather than refusing an unknown kind. This departs on purpose from the earlier
-//! bumps, which dropped the older results: those changed the bytes of a kind, these only add a
-//! kind. Version 09 and before open without their results.
+//! **Version 12** adds the pyramid13 element kind and encodes every result as version 11 does, so a
+//! part of version 11 ([`PREVIOUS`]) is read as it is; a version 11 reader opens a version 12 file
+//! without its results, as it does any other encoding. Version 11 added kind 7, a magnetostatic
+//! step's nodal potential and field; version 10 added kind 6, a harmonic step's frames. Version 10
+//! and before are other encodings: they open without their results.
 //!
 //! **Kind 1** holds the modes of a frequency step or of a buckling step, in the layout this
 //! encoding always gave a frequency result (`Modal`): its last field is `None` for a frequency
 //! step and what the eigenproblem found (negative load factors, shift) for a buckling step. In
 //! memory they are two types, [`fieldcraft_solver::FrequencyResult`] and
 //! [`fieldcraft_solver::BucklingResult`]; reading splits kind 1 by that last field, so files
-//! written before the buckling result had a type of its own open as buckling results, and files
-//! written now open in versions that predate it. The version in the magic is therefore unchanged.
+//! written before the buckling result had a type of its own open as buckling results.
 //!
 //! The result is what the solver reported, every number in SI: a static step's displacements,
 //! rotations, reactions, stresses (nodal, element and integration point, shells and beams),
@@ -60,12 +57,12 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Geometry, MAX_FILE_BYTES, Result, codec, invalid};
 
-/// The magic bytes the part starts with (the `11` is the results encoding's version).
-pub const MAGIC: &[u8; 8] = b"MCRSLT11";
+/// The magic bytes the part starts with (the `12` is the results encoding's version).
+pub const MAGIC: &[u8; 8] = b"MCRSLT12";
 
-/// The encoding before [`MAGIC`]: the same bytes for every kind it has (0 to 6), so it is read
+/// The encoding before [`MAGIC`]: the same bytes for every kind it has (0 to 7), so it is read
 /// as this one.
-pub const PREVIOUS: &[u8; 8] = b"MCRSLT10";
+pub const PREVIOUS: &[u8; 8] = b"MCRSLT11";
 
 /// The version number in a results magic (`MCRSLTnn`), when it has one.
 fn version(magic: &[u8]) -> Option<u32> {

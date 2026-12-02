@@ -198,7 +198,21 @@ fn checked(kind: ElementKind, xyz: &[[f64; 3]], p: &[[f64; 3]]) -> Result<(Optio
     }
     let jacobian::Jacobian { columns, det } = jacobian::jacobian(kind, p)?;
     let floor = jacobian::admissible_floor(&columns);
+    let volume = if kind == ElementKind::Pyramid13 {
+        let mut weight = bernstein::Bernstein::zero(&[
+            bernstein::Factor { dim: 1, deg: 0 },
+            bernstein::Factor { dim: 1, deg: 0 },
+            bernstein::Factor { dim: 1, deg: 2 },
+        ])?;
+        weight.set([0, 0, 0], 4.0);
+        Some(det.mul(&weight)?.integral())
+    } else {
+        None
+    };
     let mut check = jacobian::certify(det, floor)?;
+    if let Some(volume) = volume {
+        check.volume = volume;
+    }
     if kind == ElementKind::Pyramid5 {
         // The determinant lives on the base's unit square; the pyramid's reference volume is 4/3
         // of it (jacobian.rs).
@@ -278,7 +292,7 @@ fn generic_quality(kind: ElementKind, xyz: &[[f64; 3]], p: &[[f64; 3]]) -> Resul
             let edges = [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5)];
             vec![(Metric::ScaledJacobian, shape::wedge_scaled_jacobian(c)), (Metric::EdgeRatio, shape::edge_ratio(&c, &edges))]
         }
-        ElementKind::Pyramid5 => {
+        ElementKind::Pyramid5 | ElementKind::Pyramid13 => {
             let c: [[f64; 3]; 5] = corners(p)?;
             let edges = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4), (3, 4)];
             vec![(Metric::ScaledJacobian, shape::pyramid_scaled_jacobian(c)), (Metric::EdgeRatio, shape::edge_ratio(&c, &edges))]

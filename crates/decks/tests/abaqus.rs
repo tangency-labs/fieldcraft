@@ -786,6 +786,18 @@ fn unsupported(m: &Model) -> String {
     }
 }
 
+#[test]
+fn pyramid13_is_refused_by_name() {
+    let section = Section {
+        set: "all".into(),
+        material: "Steel".into(),
+        kind: SectionKind::Solid {},
+        formulation: Formulation::default(),
+        reference_point: None,
+    };
+    assert!(fieldcraft_decks::abaqus::element_type(ElementKind::Pyramid13, &section).unwrap_err().contains("pyramid13"));
+}
+
 fn with_section(kind: ElementKind, section: SectionKind, integration: Integration) -> Model {
     let mut m = one_element(kind);
     let formulation = Formulation { integration, ..Formulation::default() };

@@ -114,9 +114,9 @@ use fieldcraft_model::units::Preset;
 pub(crate) const FORMAT: &str = "LS-DYNA";
 
 /// The positions of an element's model-order nodes in the order LS-DYNA takes them (repeats
-/// for degenerate forms), for readers and checks of written decks.
+/// for degenerate forms), for readers and checks of written decks. Empty for unsupported kinds.
 pub fn node_order(kind: ElementKind) -> &'static [usize] {
-    elements::order(kind)
+    elements::order(kind).unwrap_or_default()
 }
 
 /// A written deck.
@@ -728,7 +728,8 @@ fn parts(d: &mut Deck, plan: &Plan) -> Result<()> {
 fn element_cards(d: &mut Deck, plan: &Plan) -> Result<()> {
     let mut by_keyword: BTreeMap<Keyword, Vec<(u32, &Part, &Element)>> = BTreeMap::new();
     for p in &plan.parts {
-        by_keyword.entry(Keyword::of(p.kind)).or_default().extend(p.elements.iter().map(|(label, el)| (*label, p, *el)));
+        let keyword = Keyword::of(p.kind).ok_or_else(|| broken(format!("no LS-DYNA keyword for {}", p.kind.name())))?;
+        by_keyword.entry(keyword).or_default().extend(p.elements.iter().map(|(label, el)| (*label, p, *el)));
     }
     for (keyword, mut elements) in by_keyword {
         elements.sort_unstable_by_key(|e| e.0);

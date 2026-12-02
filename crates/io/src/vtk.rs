@@ -38,9 +38,12 @@ pub fn cell_type(kind: ElementKind) -> u8 {
         ElementKind::Tet4 => 10,                      // VTK_TETRA
         ElementKind::Tet10 => 24,                     // VTK_QUADRATIC_TETRA
         ElementKind::Wedge6 => 13,                    // VTK_WEDGE
-        ElementKind::Pyramid5 => 14,                  // VTK_PYRAMID
-        ElementKind::Hex8 => 12,                      // VTK_HEXAHEDRON
-        ElementKind::Hex20 => 25,                     // VTK_QUADRATIC_HEXAHEDRON
+        // VTK_QUADRATIC_PYRAMID: corners 0–3, apex 4, base-edge mids 5–8, apex-edge mids 9–12,
+        // the model's order (https://vtk.org/doc/nightly/html/classvtkQuadraticPyramid.html).
+        ElementKind::Pyramid13 => 27,
+        ElementKind::Pyramid5 => 14, // VTK_PYRAMID
+        ElementKind::Hex8 => 12,     // VTK_HEXAHEDRON
+        ElementKind::Hex20 => 25,    // VTK_QUADRATIC_HEXAHEDRON
     }
 }
 
@@ -366,6 +369,21 @@ mod tests {
                 [0., 0.5, 0.5],
             ],
             ElementKind::Wedge6 => &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [0., 1., 1.]],
+            ElementKind::Pyramid13 => &[
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+                [0.5, 0.5, 1.],
+                [0.5, 0., 0.],
+                [1., 0.5, 0.],
+                [0.5, 1., 0.],
+                [0., 0.5, 0.],
+                [0.25, 0.25, 0.5],
+                [0.75, 0.25, 0.5],
+                [0.75, 0.75, 0.5],
+                [0.25, 0.75, 0.5],
+            ],
             ElementKind::Pyramid5 => &[[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0.5, 0.5, 1.]],
             ElementKind::Hex8 => &[[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
             ElementKind::Hex20 => &[
@@ -453,8 +471,8 @@ mod tests {
             assert_eq!(written, e.nodes, "{kind:?}");
         }
         let ids: Vec<u8> = ElementKind::ALL.iter().map(|&k| cell_type(k)).collect();
-        // rod2, rod3, beam2, beam3, tri3, tri6, quad4, quad8, tet4, tet10, wedge6, pyramid5, hex8, hex20
-        assert_eq!(ids, [3, 21, 3, 21, 5, 22, 9, 23, 10, 24, 13, 14, 12, 25]);
+        // rod2, rod3, beam2, beam3, tri3, tri6, quad4, quad8, tet4, tet10, wedge6, pyramid5, hex8, hex20, pyramid13
+        assert_eq!(ids, [3, 21, 3, 21, 5, 22, 9, 23, 10, 24, 13, 14, 12, 25, 27]);
     }
 
     /// The points of the one cell as written, in VTK's order.

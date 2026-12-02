@@ -71,6 +71,7 @@ pub enum Basis {
     Wedge6,
     Wedge15,
     Pyramid5,
+    Pyramid13,
     Hex8,
     Hex20,
     Hex27,
@@ -157,7 +158,7 @@ fn lagrange2(t: Jet, c: f64) -> Jet {
 }
 
 impl Basis {
-    pub const ALL: [Basis; 15] = [
+    pub const ALL: [Basis; 16] = [
         Basis::Line2,
         Basis::Line3,
         Basis::Tri3,
@@ -170,6 +171,7 @@ impl Basis {
         Basis::Wedge6,
         Basis::Wedge15,
         Basis::Pyramid5,
+        Basis::Pyramid13,
         Basis::Hex8,
         Basis::Hex20,
         Basis::Hex27,
@@ -189,6 +191,7 @@ impl Basis {
             Basis::Wedge6 => "wedge6",
             Basis::Wedge15 => "wedge15",
             Basis::Pyramid5 => "pyramid5",
+            Basis::Pyramid13 => "pyramid13",
             Basis::Hex8 => "hex8",
             Basis::Hex20 => "hex20",
             Basis::Hex27 => "hex27",
@@ -208,6 +211,7 @@ impl Basis {
             ElementKind::Tet10 => Basis::Tet10,
             ElementKind::Wedge6 => Basis::Wedge6,
             ElementKind::Pyramid5 => Basis::Pyramid5,
+            ElementKind::Pyramid13 => Basis::Pyramid13,
             ElementKind::Hex8 => Basis::Hex8,
             ElementKind::Hex20 => Basis::Hex20,
         }
@@ -229,6 +233,7 @@ impl Basis {
             Basis::Line3 | Basis::Tri3 => 3,
             Basis::Quad4 | Basis::Tet4 => 4,
             Basis::Pyramid5 => 5,
+            Basis::Pyramid13 => 13,
             Basis::Tri6 | Basis::Wedge6 => 6,
             Basis::Quad8 | Basis::Hex8 => 8,
             Basis::Quad9 => 9,
@@ -245,7 +250,7 @@ impl Basis {
             Basis::Line2 | Basis::Line3 => 2,
             Basis::Tri3 | Basis::Tri6 => 3,
             Basis::Quad4 | Basis::Quad8 | Basis::Quad9 | Basis::Tet4 | Basis::Tet10 => 4,
-            Basis::Pyramid5 => 5,
+            Basis::Pyramid5 | Basis::Pyramid13 => 5,
             Basis::Wedge6 | Basis::Wedge15 => 6,
             Basis::Hex8 | Basis::Hex20 | Basis::Hex27 => 8,
         }
@@ -284,6 +289,7 @@ impl Basis {
             Basis::Wedge6 => WEDGE_CORNERS.to_vec(),
             Basis::Wedge15 => with_midsides(&WEDGE_CORNERS, ElementKind::Wedge6.edges()),
             Basis::Pyramid5 => PYRAMID_CORNERS.to_vec(),
+            Basis::Pyramid13 => with_midsides(&PYRAMID_CORNERS, ElementKind::Pyramid5.edges()),
             Basis::Hex8 => HEX_CORNERS.to_vec(),
             Basis::Hex20 => with_midsides(&HEX_CORNERS, ElementKind::Hex20.edges()),
             Basis::Hex27 => {
@@ -412,6 +418,28 @@ impl Basis {
                     };
                     set(&mut n, 6 + e, v);
                 }
+            }
+            Basis::Pyramid13 => {
+                // A 13-function subspace of the quadratic pyramid space of Bergot, Cohen &
+                // Duruflé (2010), which has 14: P2 + span(r, xr, yr), r = xy/(1-z). It
+                // restricts to Q8 on the base and P2 on the triangular faces.
+                let d = 1.0 - x[2];
+                let r = if d.v.abs() > 0.0 { x[0] * x[1] / d } else { Jet::constant(0.0) };
+                let base = [
+                    (d * d - x[0] * x[0] - d * x[1] + x[0] * r) * 0.5,
+                    (d * d - x[1] * x[1] + d * x[0] - x[1] * r) * 0.5,
+                    (d * d - x[0] * x[0] + d * x[1] - x[0] * r) * 0.5,
+                    (d * d - x[1] * x[1] - d * x[0] + x[1] * r) * 0.5,
+                ];
+                let mut side = [Jet::constant(0.0); 4];
+                for (i, c) in PYRAMID_CORNERS.iter().take(4).enumerate() {
+                    let corner = (d + x[0] * c[0] + x[1] * c[1] + r * (c[0] * c[1])) * 0.25;
+                    side[i] = corner * x[2] * 4.0;
+                    set(&mut n, 5 + i, base[i]);
+                    set(&mut n, 9 + i, side[i]);
+                    set(&mut n, i, corner - (base[i] + base[(i + 3) % 4] + side[i]) * 0.5);
+                }
+                set(&mut n, 4, x[2] - side.iter().copied().fold(Jet::constant(0.0), |a, b| a + b) * 0.5);
             }
             Basis::Pyramid5 => {
                 let d = 1.0 - x[2];
@@ -587,6 +615,32 @@ mod tests {
                 for c in 0..3 {
                     assert!(s.hessians().iter().map(|h| h[a][c]).sum::<f64>().abs() < 1e-12, "{}", b.name());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn pyramid13_matches_quad8_and_tri6_on_shared_faces() {
+        // Base ordering is the same as Quad8, and side 0-1-4 is Tri6.
+        for [a, b] in [[0.0, 0.0], [0.37, -0.22], [-0.75, 0.63]] {
+            let p = Basis::Pyramid13.eval([a, b, 0.0]);
+            let q = Basis::Quad8.eval([a, b, 0.0]);
+            for (pyramid, quad) in [0, 1, 2, 3, 5, 6, 7, 8].into_iter().enumerate() {
+                assert!((p.n[quad] - q.n[pyramid]).abs() < 1e-13);
+            }
+            for i in [4, 9, 10, 11, 12] {
+                assert!(p.n[i].abs() < 1e-13);
+            }
+        }
+        for [a, b] in [[0.1, 0.2], [0.3, 0.4], [0.6, 0.1]] {
+            // Tri6 natural coordinates a,b interpolate vertices 1 and apex.
+            let p = Basis::Pyramid13.eval([-1.0 + 2.0 * a + b, -1.0 + b, b]);
+            let tri = Basis::Tri6.eval([a, b, 0.0]);
+            for (i, pyramid) in [0, 1, 4, 5, 10, 9].into_iter().enumerate() {
+                assert!((p.n[pyramid] - tri.n[i]).abs() < 1e-13);
+            }
+            for i in [2, 3, 6, 7, 8, 11, 12] {
+                assert!(p.n[i].abs() < 1e-13);
             }
         }
     }

@@ -341,6 +341,45 @@ fn hostile_files_are_refused_cleanly() {
 }
 
 #[test]
+fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
+    let prior_codes = [
+        (ElementKind::Rod2, 1),
+        (ElementKind::Beam2, 2),
+        (ElementKind::Tri3, 3),
+        (ElementKind::Tri6, 4),
+        (ElementKind::Quad4, 5),
+        (ElementKind::Quad8, 6),
+        (ElementKind::Tet4, 7),
+        (ElementKind::Tet10, 8),
+        (ElementKind::Wedge6, 9),
+        (ElementKind::Hex8, 10),
+        (ElementKind::Hex20, 11),
+        (ElementKind::Rod3, 12),
+        (ElementKind::Pyramid5, 13),
+        (ElementKind::Beam3, 14),
+        (ElementKind::Pyramid13, 15),
+    ];
+    assert_eq!(mesh::KIND_CODES, prior_codes);
+    let mut model = Model::default();
+    for i in 1..=13 {
+        model.set_node(i, [i as f64, 0.0, 0.0]).unwrap();
+    }
+    model.set_element(1, ElementKind::Pyramid5, (1..=5).collect()).unwrap();
+    model.set_element(2, ElementKind::Pyramid13, (1..=13).collect()).unwrap();
+    let bytes = mesh::encode(&model).unwrap();
+    let mut decoded = Model::default();
+    mesh::decode_into(&mut decoded, &bytes).unwrap();
+    assert_eq!(decoded, model);
+}
+
+#[test]
+fn prior_results_version_is_detected_without_decoding_it() {
+    use fieldcraft_io::results::{self, Decoded};
+    assert_eq!(results::MAGIC, b"MCRSLT12");
+    assert!(matches!(results::decode(b"MCRSLT09").unwrap(), Decoded::OtherVersion(version) if version == "MCRSLT09"));
+}
+
+#[test]
 fn mesh_part_rejects_what_the_model_rejects() {
     let f = sample();
     let good = mesh::encode(&f.model).unwrap();
@@ -974,16 +1013,16 @@ fn harmonic_results_round_trip_and_encoding_08_still_opens() {
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
     assert_eq!(with_results(&back, &again), bytes);
     let part = parts(&bytes)[4].1.clone();
-    assert_eq!(&part[..8], b"MCRSLT11");
-    assert_eq!(results::MAGIC, b"MCRSLT11");
+    assert_eq!(&part[..8], b"MCRSLT12");
+    assert_eq!(results::MAGIC, b"MCRSLT12");
     let kind_at = 12 + 8 + "Shake".len() + 32;
     assert_eq!(part[kind_at], 6, "a harmonic result is kind 6");
 
-    // Encoding 10 wrote kinds 0 to 6 in the bytes this one writes them: it opens with its results.
+    // Encoding 11 wrote kinds 0 to 7 in the bytes this one writes them: it opens with its results.
     let heat = StepResult::Heat(heat_result());
     let mut previous = results::encode(&[("Heat", StoredRef { definition: [7; 32], result: SolvedRef::Implicit(&heat) })]).unwrap();
     previous[..8].copy_from_slice(results::PREVIOUS);
-    let Decoded::Results(opened) = results::decode(&previous).unwrap() else { panic!("encoding 10 is read") };
+    let Decoded::Results(opened) = results::decode(&previous).unwrap() else { panic!("encoding 11 is read") };
     let re = results::encode(&[("Heat", StoredRef { definition: [7; 32], result: opened[0].result.as_ref() })]).unwrap();
     assert_eq!(&re[8..], &previous[8..]);
     let file = read(&with_part(&bytes, "results.bin", previous)).unwrap();
@@ -991,7 +1030,7 @@ fn harmonic_results_round_trip_and_encoding_08_still_opens() {
 
     // A newer encoding opens without its results and says it is newer; an older one only that it
     // is another.
-    for (magic, newer) in [(b"MCRSLT12", true), (b"MCRSLT07", false)] {
+    for (magic, newer) in [(b"MCRSLT13", true), (b"MCRSLT07", false)] {
         let mut other = part.clone();
         other[..8].copy_from_slice(magic);
         assert_eq!(results::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));

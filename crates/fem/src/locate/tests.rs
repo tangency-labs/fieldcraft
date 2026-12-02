@@ -1,7 +1,14 @@
 use super::*;
 
-const SOLIDS: [ElementKind; 6] =
-    [ElementKind::Tet4, ElementKind::Tet10, ElementKind::Wedge6, ElementKind::Pyramid5, ElementKind::Hex8, ElementKind::Hex20];
+const SOLIDS: [ElementKind; 7] = [
+    ElementKind::Tet4,
+    ElementKind::Tet10,
+    ElementKind::Wedge6,
+    ElementKind::Pyramid5,
+    ElementKind::Pyramid13,
+    ElementKind::Hex8,
+    ElementKind::Hex20,
+];
 
 fn mapped(kind: ElementKind, xyz: &[[f64; 3]], natural: [f64; 3]) -> [f64; 3] {
     let shape = Basis::of(kind).eval(natural);
@@ -13,7 +20,7 @@ fn linear(x: [f64; 3]) -> f64 {
 }
 
 #[test]
-fn linear_patch_all_six_solids_and_every_node() {
+fn linear_patch_all_solids_and_every_node() {
     for kind in SOLIDS {
         // Nonsymmetric, rotated/sheared affine map detects transposed inverse mistakes.
         let xyz: Vec<_> = Basis::of(kind)
@@ -218,7 +225,7 @@ fn outward_bounds_union_and_interval_extensions_enclose_samples() {
         assert!(xyz.iter().chain(&shifted).all(|x| both.contains(*x)));
         let xi = center(kind);
         let interval = interval_weights(kind, xi.map(Interval::point));
-        let actual = if kind == ElementKind::Pyramid5 {
+        let actual = if matches!(kind, ElementKind::Pyramid5 | ElementKind::Pyramid13) {
             Basis::of(kind).eval([xi[0] * (1.0 - xi[2]), xi[1] * (1.0 - xi[2]), xi[2]])
         } else {
             Basis::of(kind).eval(xi)
@@ -232,12 +239,13 @@ fn outward_bounds_union_and_interval_extensions_enclose_samples() {
         for (out, x) in rel.iter_mut().zip(xyz) {
             *out = [0, 1, 2].map(|k| Interval::point(x[k]).sub(Interval::point(origin[k])));
         }
-        let xi_eval = if kind == ElementKind::Pyramid5 { [xi[0] * (1.0 - xi[2]), xi[1] * (1.0 - xi[2]), xi[2]] } else { xi };
+        let xi_eval =
+            if matches!(kind, ElementKind::Pyramid5 | ElementKind::Pyramid13) { [xi[0] * (1.0 - xi[2]), xi[1] * (1.0 - xi[2]), xi[2]] } else { xi };
         let shape = Basis::of(kind).eval(xi_eval);
         let (pos_exact, jac_exact) = geometry(&shape, xyz);
         let (pos_int, jac_int) = interval_map_and_jacobian(kind, &rel[..xyz.len()], xi.map(Interval::point));
         // The pyramid interval chart is the collapsed one (r, s, t) -> (r(1-t), s(1-t), t): chain rule.
-        let jac_exact = if kind == ElementKind::Pyramid5 {
+        let jac_exact = if matches!(kind, ElementKind::Pyramid5 | ElementKind::Pyramid13) {
             let omt = 1.0 - xi[2];
             [0, 1, 2].map(|a| {
                 [0, 1, 2].map(|k| match a {
