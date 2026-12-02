@@ -174,12 +174,14 @@ impl Kernel<'_> {
 
     /// Nonlinear internal forces and tangent ([`fieldcraft_fem::finite`]) for the element's
     /// displacements `u` (its degrees of freedom in order: 3 per node, or 2 for 2D elements),
-    /// total Lagrangian or with small strain.
+    /// total Lagrangian or with small strain. `reference` is a generalized plane strain
+    /// element's (w, θx, θy), empty for the others.
     #[allow(clippy::too_many_arguments)]
     pub fn nonlinear(
         &self,
         m: &MaterialModel,
         u: &[f64],
+        reference: &[f64],
         kin: Kinematics,
         thermal: Option<&Temperature>,
         committed: &[f64],
@@ -187,8 +189,9 @@ impl Kernel<'_> {
         tangent: bool,
     ) -> fieldcraft_fem::Result<fieldcraft_fem::finite::Finite> {
         match self {
-            Kernel::Solid(s) => s.nonlinear(m, u.as_chunks::<3>().0, kin, thermal, committed, updated, tangent),
-            Kernel::Plane(p) => p.nonlinear(m, u.as_chunks::<2>().0, kin, thermal, committed, updated, tangent),
+            Kernel::Solid(s) if reference.is_empty() => s.nonlinear(m, u.as_chunks::<3>().0, kin, thermal, committed, updated, tangent),
+            Kernel::Solid(_) => Err(fieldcraft_fem::Error::Invalid("reference node unknowns on a solid element".into())),
+            Kernel::Plane(p) => p.nonlinear_with_reference(m, u.as_chunks::<2>().0, reference, kin, thermal, committed, updated, tangent),
             Kernel::Twist(_) => Err(twist_unsupported()),
         }
     }
@@ -214,13 +217,15 @@ impl Kernel<'_> {
         &self,
         m: &MaterialModel,
         u: &[f64],
+        reference: &[f64],
         kin: Kinematics,
         thermal: Option<&Temperature>,
         committed: &[f64],
     ) -> fieldcraft_fem::Result<Vec<PointStress>> {
         match self {
-            Kernel::Solid(s) => s.nonlinear_stresses(m, u.as_chunks::<3>().0, kin, thermal, committed),
-            Kernel::Plane(p) => p.nonlinear_stresses(m, u.as_chunks::<2>().0, kin, thermal, committed),
+            Kernel::Solid(s) if reference.is_empty() => s.nonlinear_stresses(m, u.as_chunks::<3>().0, kin, thermal, committed),
+            Kernel::Solid(_) => Err(fieldcraft_fem::Error::Invalid("reference node unknowns on a solid element".into())),
+            Kernel::Plane(p) => p.nonlinear_stresses_with_reference(m, u.as_chunks::<2>().0, reference, kin, thermal, committed),
             Kernel::Twist(_) => Err(twist_unsupported()),
         }
     }

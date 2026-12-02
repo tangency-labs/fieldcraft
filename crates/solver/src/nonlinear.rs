@@ -34,8 +34,9 @@
 //! improve it). An increment that starts within the force tolerance (a predictor that already
 //! solved it) waives the energy criterion, whose reference would be round-off.
 //!
-//! **Norms by kind of freedom.** Rotations (today those of coupled reference points; shells and
-//! beams are refused) are radians and their residuals moments, so neither shares a norm with the
+//! **Norms by kind of freedom.** Rotations (those of reference points: coupled ones, and a
+//! generalized plane strain section's Rx and Ry, whose Uz is a translation; shells and beams are
+//! refused) are radians and their residuals moments, so neither shares a norm with the
 //! translations (metres, newtons): a mixed norm would change with the unit system and with the
 //! part's size, since a moment scales as a force times a length and a rotation not at all. Each
 //! kind is measured against its own scale, as the field-by-field checks of nonlinear finite
@@ -74,8 +75,10 @@
 //! result reports the skew part's size relative to the load stiffness when it is not small.
 //!
 //! **Elements.** Solids (tet4, tet10, wedge6, hex8, hex20 full and reduced, hybrid hex8, hex20
-//! and tet10, incompatible-mode hex8) and 2D plane strain and axisymmetric elements (quad4 with
-//! incompatible modes too), total Lagrangian ([`fieldcraft_fem::finite`]); without nonlinear
+//! and tet10, incompatible-mode hex8) and 2D plane strain, generalized plane strain and axisymmetric
+//! elements (quad4 with incompatible modes too), total Lagrangian ([`fieldcraft_fem::finite`]),
+//! a generalized plane strain section's reference point (w, θx, θy) being unknowns of the Newton
+//! system; pressure and contact on such a section are refused with nonlinear geometry; without nonlinear
 //! geometry an element of a plastic material takes the same loops with small strain, and an
 //! elastic one its linear stiffness (K u). Incompatible-mode elements keep their enhanced modes
 //! after the material history and solve them element by element at every evaluation, so the
@@ -119,6 +122,7 @@ use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
+use fieldcraft_fem::plane::GENERALIZED_DOFS;
 use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
@@ -138,8 +142,8 @@ use crate::cholesky::FactorError;
 use crate::constraints::Reduction;
 use crate::contact::{self, ContactResult, Interface};
 use crate::ldlt::{Kind, Symmetric};
-use crate::sparse::{Csr, NodeGraph, add_block, add_entry};
-use crate::system::{Mesh, add_element_thermal_loads, loads, temperature_loads, translation_block, translations};
+use crate::sparse::{Csr, NodeGraph, add_block, add_dofs, add_entry};
+use crate::system::{Elem, Mesh, add_element_thermal_loads, loads, temperature_loads, translation_block, translations};
 use crate::{Error, Limits, Result};
 
 #[cfg(test)]
@@ -219,6 +223,14 @@ pub struct CriticalPoint {
     pub negative_after: usize,
 }
 
+/// The motion and reaction of a reference point at the end of an increment: translations then
+/// rotations, forces then moments, as [`crate::analysis::PointResult`].
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PointFrame {
+    pub displacement: [f64; 6],
+    pub reaction: [f64; 6],
+}
+
 /// The displacements, reactions, stresses and contact state at the end of a converged increment.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
@@ -229,6 +241,10 @@ pub struct Frame {
     /// force), by index; nodes left out carry none. Sparse: only supported or prescribed nodes
     /// appear, so a frame costs little beyond its displacements.
     pub reaction: Vec<(usize, [f64; 3])>,
+    /// The reference points' motion and reaction, in [`StaticResult::reference_points`] order;
+    /// empty without reference points.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_points: Vec<PointFrame>,
     /// The stress at the increment's converged and committed state, averaged at the nodes as
     /// [`StaticResult::stress`] is (Cauchy stresses), per node in [`StaticResult::nodes`] order;
     /// empty when the step's output does not request stress or once the step's frames hold
@@ -482,7 +498,9 @@ impl Problem<'_> {
         };
         let material = self.materials.get(e).ok_or_else(|| Error::Internal("element material".into()))?;
         let mut updated = committed.to_vec();
-        let r = kernel.nonlinear(material, &ue, kin, self.temperature(e, lambda).as_ref(), committed, &mut updated, tangent).map_err(at)?;
+        let (nodal, reference) = split_reference(el, &ue);
+        let r =
+            kernel.nonlinear(material, nodal, reference, kin, self.temperature(e, lambda).as_ref(), committed, &mut updated, tangent).map_err(at)?;
         Ok((r.force, r.tangent, updated))
     }
 
@@ -561,8 +579,16 @@ impl Problem<'_> {
                     }
                 }
                 if let (Some(k), Some(ke)) = (k.as_mut(), ke) {
-                    let kinds = self.element_kinds.get(e).copied().ok_or_else(|| Error::Internal("element kinds".into()))?;
-                    add_block(k, layout, &el.nodes, kinds, &ke.data)?;
+                    match el.reference {
+                        Some(_) => {
+                            let dofs = self.element_dofs.get(e).ok_or_else(|| Error::Internal("element degrees of freedom".into()))?;
+                            add_dofs(k, dofs, &ke.data)?;
+                        }
+                        None => {
+                            let kinds = self.element_kinds.get(e).copied().ok_or_else(|| Error::Internal("element kinds".into()))?;
+                            add_block(k, layout, &el.nodes, kinds, &ke.data)?;
+                        }
+                    }
                 }
             }
         }
@@ -1124,6 +1150,13 @@ impl Run<'_> {
     }
 }
 
+/// An element's unknowns split into its nodes' and its reference point's (w, θx, θy), which
+/// come last (none for an element without a reference point).
+fn split_reference<'u>(el: &Elem, ue: &'u [f64]) -> (&'u [f64], &'u [f64]) {
+    let count = if el.reference.is_some() { GENERALIZED_DOFS } else { 0 };
+    ue.split_at(ue.len().saturating_sub(count))
+}
+
 /// Refuse what nonlinear steps cannot take yet, and warn about what they simplify.
 fn check_supported(model: &Model, mesh: &Mesh, step: &Step, settings: &NonlinearStatic, warnings: &mut Vec<String>) -> Result<()> {
     let at = |what: String| Error::NotSupported(format!("{what} in nonlinear steps (step `{}`)", step.name));
@@ -1145,6 +1178,18 @@ fn check_supported(model: &Model, mesh: &Mesh, step: &Step, settings: &Nonlinear
         return Err(at(format!("centrifugal loads (load `{name}`), which depend on the deformed position")));
     }
     plasticity(model, step, warnings)?;
+    if settings.nonlinear_geometry && !mesh.generalized.is_empty() {
+        if let Some(name) = step.loads.iter().find(|n| matches!(model.load(n), Some(Load::Pressure { .. }))) {
+            return Err(at(format!(
+                "pressure on generalized plane strain sections with nonlinear geometry, whose loaded area follows the out-of-plane stretch (load `{name}`)"
+            )));
+        }
+        if let Some(name) = model.contacts().keys().next() {
+            return Err(at(format!(
+                "contact on generalized plane strain sections with nonlinear geometry, whose contact area follows the out-of-plane stretch (`{name}`)"
+            )));
+        }
+    }
     if let Some(name) = model.contacts().keys().next()
         && settings.arc_length.is_some()
     {
@@ -1339,9 +1384,6 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>) -> R
         return Err(Error::Internal("nonlinear static step".into()));
     };
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
-    if !mesh.generalized.is_empty() {
-        return Err(Error::NotSupported("generalized plane strain sections in nonlinear steps".into()));
-    }
     let mut warnings: Vec<String> =
         notes.into_iter().chain(resolved.warnings.iter().map(ToString::to_string)).chain(mesh.warnings.iter().cloned()).collect();
     check_supported(model, &mesh, step, settings, &mut warnings)?;
@@ -1368,14 +1410,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>) -> R
     };
     let contacts = Interface::all(model, &resolved, &mesh, settings.nonlinear_geometry, &mut warnings)?;
     let element_kinds = mesh.elements.iter().map(|e| Ok(e.kernel()?.dofs().node)).collect::<Result<Vec<_>>>()?;
-    let element_dofs = mesh
-        .elements
-        .iter()
-        .zip(&element_kinds)
-        .map(|(e, kinds)| {
-            mesh.layout.element_dofs(&e.nodes, *kinds).ok_or_else(|| Error::Internal(format!("element {} degrees of freedom", e.label)))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let element_dofs = mesh.elements.iter().zip(&element_kinds).map(|(e, kinds)| e.dofs(&mesh.layout, *kinds)).collect::<Result<Vec<_>>>()?;
     let mut problem = Problem {
         mesh: &mesh,
         red: &red,
@@ -1458,20 +1493,24 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>) -> R
         if frames_full {
             return Ok(());
         }
-        let reaction: Vec<(usize, [f64; 3])> = if reacted {
+        let (reaction, point_reaction): (Vec<(usize, [f64; 3])>, Vec<[f64; 6]>) = if reacted {
             let out_of_balance: Vec<f64> = at.internal.iter().zip(&at.external).map(|(a, b)| a - b).collect();
-            split(&red.reactions_of(&out_of_balance), &mesh).0.into_iter().enumerate().filter(|(_, f)| f.iter().any(|c| *c != 0.0)).collect()
+            let (nodes, _, points) = split(&red.reactions_of(&out_of_balance), &mesh);
+            let reaction = nodes.into_iter().enumerate().filter(|(_, f)| f.iter().any(|c| *c != 0.0)).collect();
+            (reaction, points)
         } else {
-            Vec::new()
+            (Vec::new(), vec![[0.0; 6]; mesh.points.len()])
         };
-        let these = values.saturating_add(reaction.len().saturating_mul(4));
+        let these = values.saturating_add(reaction.len().saturating_mul(4)).saturating_add(12 * mesh.points.len());
         if frame_values.saturating_add(these) > MAX_FRAME_VALUES {
             warnings.push(format!("the frames stop at load factor {lambda}: the step keeps at most {MAX_FRAME_VALUES} values"));
             frames_full = true;
             return Ok(());
         }
         frame_values += these;
-        let displacement = split(u, &mesh).0;
+        let (displacement, _, point_motion) = split(u, &mesh);
+        let reference_points =
+            point_motion.into_iter().zip(point_reaction).map(|(displacement, reaction)| PointFrame { displacement, reaction }).collect();
         if !fields_full && field_values.saturating_add(fields) > MAX_FIELD_VALUES {
             warnings.push(format!(
                 "the frames keep their stress and contact fields up to the one before load factor {lambda}: the step keeps at most {MAX_FIELD_VALUES} field values"
@@ -1487,7 +1526,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>) -> R
             let stress = if frame_stress { stresses(&mesh, &problem, u, &displacement, lambda, &at.history)?.1 } else { Vec::new() };
             (stress, contacts)
         };
-        history.frames.push(Frame { load_factor: lambda, displacement, reaction, stress, contacts });
+        history.frames.push(Frame { load_factor: lambda, displacement, reaction, reference_points, stress, contacts });
         Ok(())
     };
     keep_frame(&mut history, 0.0, &vec![0.0; mesh.dofs()], &undeformed, false, &mut warnings)?;
@@ -1718,18 +1757,19 @@ fn stresses(
         let el = mesh.elements.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
         let at = |err| Error::element(el.label, err);
         let ue = problem.element_vector(i, u);
+        let (nodal, reference) = split_reference(el, &ue);
         let kernel = el.kernel()?;
         let history = committed.get(i).map(Vec::as_slice).unwrap_or_default();
         let material = problem.materials.get(i).ok_or_else(|| Error::Internal("element material".into()))?;
         let points = match problem.kinematics(i) {
-            Some(kin) => kernel.nonlinear_stresses(material, &ue, kin, problem.temperature(i, lambda).as_ref(), history),
+            Some(kin) => kernel.nonlinear_stresses(material, nodal, reference, kin, problem.temperature(i, lambda).as_ref(), history),
             None => {
                 let per_node: Vec<[f64; 3]> = el.nodes.iter().map(|n| displacement.get(*n).copied().unwrap_or_default()).collect();
                 let thermal = problem.field.as_deref().and_then(|f| el.thermal_strain(f, &[])).map(|mut t| {
                     t.delta.iter_mut().for_each(|d| *d *= lambda);
                     t
                 });
-                kernel.stresses_with(&el.d, &per_node, thermal.as_ref())
+                kernel.stresses_from(&el.d, &per_node, reference, thermal.as_ref(), None)
             }
         }
         .map_err(at)?;
