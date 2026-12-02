@@ -15,7 +15,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.hex.generate",
     label: "Hex Mesh",
-    params: r#"{"body": "Body1" (default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default 1/25 of the bounding-box diagonal), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal)} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks. Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts and quality; a body no structured method fits is an error that says why"#,
+    params: r#"{"body": "Body1" (default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default 1/25 of the bounding-box diagonal), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal)} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts and quality; a body no structured method fits is an error that says why"#,
     form: Some(super::forms::HEX_GENERATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -159,7 +159,7 @@ pub const HEX_SWEEP: CommandSpec = CommandSpec {
 pub const HEX_MAPPED: CommandSpec = CommandSpec {
     id: "mesh.hex.mapped",
     label: "Mapped Hex Mesh",
-    params: r#"the parameters of mesh.hex.generate without "method" — mesh.hex.generate with the mapped method: a six-sided block (six faces of four edges, three edges at each of eight corners)"#,
+    params: r#"the parameters of mesh.hex.generate without "method" — mesh.hex.generate with the mapped method: a six-sided block (six faces of four edges, three edges at each of eight corners) or a seven-block mesh of a sphere"#,
     form: Some(super::forms::HEX_MAPPED),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -351,13 +351,19 @@ pub(super) fn hex_body(p: &Value, b: &Input, method: HexMethod, quadratic: bool,
     let surface_options = super::mesh::surface_options(p, &b.mesh)?;
     let surface = hex_surface(&surface_options, b).map_err(|e| EngineError::context(format!("body `{}`", b.name), e))?;
     let chord = if b.surfaces.is_empty() { 0.0 } else { number(p, "tolerance")?.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * b.diagonal) };
+    let defaults = HexOptions::default();
+    let sphere_cube_ratio = number(p, "sphere_cube_ratio")?.unwrap_or(defaults.sphere_cube_ratio);
+    if sphere_cube_ratio >= 1.0 {
+        return Err(EngineError::invalid("sphere_cube_ratio", "must be strictly between 0 and 1"));
+    }
     let options = HexOptions {
         method,
         quadratic,
         chordal_tolerance: chord,
         max_elements: fieldcraft_model::MAX_ELEMENTS / 8,
         seeds: b.seeds.clone(),
-        ..HexOptions::default()
+        sphere_cube_ratio,
+        ..defaults
     };
     let field = sizing.field(&b.name, h)?;
     hex_mesh(&surface, &b.surfaces, &field, &options).map_err(|e| EngineError::of_body(&b.name, e))
@@ -443,6 +449,28 @@ mod tests {
         let mut s = Session::default();
         s.execute("geometry.open", &json!({"path": path})).unwrap();
         (dir, s)
+    }
+
+    #[test]
+    fn structured_hex_commands_map_a_sphere() {
+        let script = json!({"commands": [{"command": "solid.sphere", "params": {"radius": 10.0, "body_name": "Ball"}}]});
+        let bytes = fieldcraft_geometry::script_design(&script.to_string()).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+
+        for (command, order, kind) in [("mesh.hex.generate", 1, "hex8"), ("mesh.hex.mapped", 2, "hex20")] {
+            let reply = s.execute(command, &json!({"body": "Ball", "size": 3.0, "order": order, "sphere_cube_ratio": 0.6})).unwrap();
+            let body = &reply["bodies"][0];
+            assert_eq!(body["method"], "mapped", "{reply}");
+            assert_eq!(body["kind"], kind, "{reply}");
+            assert!(body["quality"]["min_scaled_jacobian"].as_f64().unwrap() > 0.0, "{reply}");
+            assert!(body["boundary_faces"].as_u64().unwrap() > 0, "{reply}");
+        }
+        for value in [json!(0), json!(1), json!(-0.1), json!("large")] {
+            let error = s.execute("mesh.hex.generate", &json!({"body": "Ball", "sphere_cube_ratio": value})).unwrap_err();
+            assert!(error.to_string().contains("sphere_cube_ratio"), "{error}");
+        }
     }
 
     #[test]

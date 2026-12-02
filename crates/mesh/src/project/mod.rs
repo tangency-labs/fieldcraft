@@ -382,6 +382,28 @@ pub(crate) fn project_ordered(
     opts: &ProjectOptions,
     order: smooth::Order,
 ) -> Result<ProjectedMesh> {
+    project_ordered_with_field(t, surface, g, opts, order, opts.field.as_ref().map(|f| f as &dyn crate::size::SizeField))
+}
+
+/// Project using a caller-supplied size field.
+pub(crate) fn project_mesh_with_field(
+    t: &Topology,
+    surface: &BoundarySurface,
+    g: &dyn Geometry,
+    opts: &ProjectOptions,
+    field: &dyn crate::size::SizeField,
+) -> Result<ProjectedMesh> {
+    project_ordered_with_field(t, surface, g, opts, smooth::Order::Sequential, Some(field))
+}
+
+fn project_ordered_with_field(
+    t: &Topology,
+    surface: &BoundarySurface,
+    g: &dyn Geometry,
+    opts: &ProjectOptions,
+    order: smooth::Order,
+    field: Option<&dyn crate::size::SizeField>,
+) -> Result<ProjectedMesh> {
     t.check()?;
     if !(opts.size > 0.0 && opts.size.is_finite()) {
         return Err(Error::invalid(crate::message!["the element size must be a positive number, got ", crate::message::length(opts.size)]));
@@ -601,7 +623,7 @@ pub(crate) fn project_ordered(
                     line.push(x);
                 }
                 // The edge's length in element sizes.
-                let measured = match &opts.field {
+                let measured = match field {
                     Some(f) if len > tol => crate::size::ideal_divisions(f, &line)?,
                     _ => len / opts.size,
                 };

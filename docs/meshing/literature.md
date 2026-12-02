@@ -1140,7 +1140,9 @@ of 2.5D bodies).**
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**
 - **Citation.** W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.*
   Applied Mathematics and Computation 10–11:171–233, 1982.
-- **Use.** Interior nodes of a logical cube from its six face grids (`hex::mapped`).
+- **Use.** Interior nodes of a logical cube from its six face grids (`hex::mapped`). A body
+  bounded by one spherical face uses the seven-block sphere template (B9), with its inner
+  cube and six radially projected outer blocks.
 
 **B8.8 Multi-block meshing of partitioned parts.** **Verdict: BUILD ON (conforming cells).**
 - **Citations.** J. F. Thompson, B. K. Soni, N. P. Weatherill (eds.). *Handbook of Grid Generation.* CRC Press,
@@ -1168,6 +1170,11 @@ onto points, then smoothed). No code, manual or text of any commercial mesher wa
   W. J. Gordon, C. A. Hall, *Construction of curvilinear co-ordinate systems and applications to
   mesh generation*, IJNME 7(4):461–477, 1973; W. J. Gordon, L. C. Thiel, *Transfinite mappings and
   their application to grid generation*, Appl. Math. Comput. 10–11:171–233, 1982.
+- **Cubed sphere**: C. Ronchi, R. Iacono, P. S. Paolucci, *The “cubed sphere”: a new method
+  for the solution of partial differential equations in spherical geometry*, J. Comput. Phys.
+  124:93–114, 1996. [DOI 10.1006/jcph.1996.0047](https://doi.org/10.1006/jcph.1996.0047).
+  Each outer block maps a cube face onto one spherical panel by central projection. An
+  inner cube fills the centre, with shared face grids joining it to the six panels.
 - **Elliptic smoothing**: A. M. Winslow, *Numerical solution of the quasilinear Poisson equation
   in a nonuniform triangle mesh*, J. Comput. Phys. 2:149–172, 1967; J. F. Thompson, Z. U. A. Warsi,
   C. W. Mastin, *Numerical Grid Generation: Foundations and Applications*, North-Holland 1985
