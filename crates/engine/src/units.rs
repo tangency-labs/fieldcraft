@@ -599,6 +599,8 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/nodes/*/velocity", Dim::Velocity),
             ("/sets/*/displacement", Dim::Length),
             ("/sets/*/reaction", Dim::Force),
+            ("/reference_points/*/displacement", Dim::Motion),
+            ("/reference_points/*/reaction", Dim::Reaction),
             ("/node/displacement", Dim::Length),
         ],
     ),

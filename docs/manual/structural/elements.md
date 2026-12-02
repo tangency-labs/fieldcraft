@@ -300,8 +300,17 @@ share one or have their own. A uniform εzz is an equilibrium state every elemen
 linear εzz with a linear in-plane field is not (σxx then varies), so the bending state is the
 anticlastic quadratic one, which quad8 and tri6 hold exactly. The reference point carries no mass:
 in frequency steps the bounding planes' motion has no inertia (the slice's out-of-plane inertia is
-left out, as plane strain leaves it out). Hybrid, nonlinear and
-buckling use are refused.
+left out, as plane strain leaves it out). Hybrid and buckling use are refused.
+
+**In nonlinear steps** (nonlinear geometry on): the bounding planes are fixed in space, and a fibre
+runs between them along an arc, so λz = 1 + r(x)·q at the current position x; the element is total
+Lagrangian with F = diag(F₂, λz), and N and the moments are taken about the reference point at the
+current positions. This is the ring-sector reading of Rivlin's flexure (Rivlin 1949; Ogden 1997,
+§5.2.4). Its tangent is symmetric for a hyperelastic material. The materials of the 2D path are accepted (the
+hyperelastic laws are the ones verified here), and quad4 incompatible modes are supported; hybrid is refused. The point is a point of space: a force on
+it acts where the section now is, so for pure tension hold the section at the point (symmetry planes
+through it, or a pin there) or hold Rx and Ry. With nonlinear geometry, pressure and contact on the
+section are refused (#1282).
 
 **Axisymmetric with twist** (`crate::twist`): with `"twist": true` each node carries a third
 unknown, the hoop displacement u_θ on the model's Z (degree of freedom 3). The element strains are
@@ -571,7 +580,7 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | plane stress tri3, tri6, quad4, quad8 | yes | yes | refused | refused | refused |
 | plane strain, axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
-| generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | refused | refused |
+| generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
 | shell tri3, quad4 | yes | refused | refused | refused | refused |
 | axisymmetric shell beam2 | yes | refused | refused | refused | refused |
 | beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | refused |
@@ -821,6 +830,9 @@ four: equilibrium does not depend on the formulation.
 | Generalized plane strain: Lamé cylinder with free ends and with closed ends (end-cap force on the reference point) | theory (Timoshenko & Goodier 1970, §33) | u_r: quad8 0.002 %, tri6 0.033 %, quad4 incompatible 0.10 %; εz: free < 3·10⁻¹⁴, closed quad8 7.7·10⁻⁶, quad4 incompatible 4·10⁻³ (its straight edges miss the annulus area) | 1 % (u_r) | `lame_thick_cylinder_with_free_and_closed_ends`, `lame-cylinder-generalized-plane-strain` (oracle) |
 | Generalized plane strain: patch test (linear in-plane field, prescribed w), every element | theory | stress < 10⁻¹⁷ E | exact | `generalized_plane_strain_patch_test`, `generalized_plane_strain_reproduces_a_linear_out_of_plane_strain` |
 | Generalized plane strain with the reference point held is plane strain (static and the first four frequencies); freed, every frequency drops (2–8 % here) | theory | displacements 10⁻¹², frequencies 10⁻⁹ | exact | `a_held_reference_point_is_plane_strain`, `generalized_plane_strain_held_at_its_reference_is_plane_strain` |
+| Generalized plane strain, nonlinear: free prism under stretch (neo-Hookean, Mooney–Rivlin, λ = 2 and 1.5), each element | theory: Holzapfel 2000 §6.4–6.5, compressible closed form in uniaxial stress | axial force, σzz, lateral displacement | 10⁻⁶ rel. (oracle); see the solver test | `a_prism_in_generalized_plane_strain_stretches_as_the_closed_form`, `nl-generalized-plane-strain-uniaxial` and `nl-generalized-plane-strain-mooney-rivlin` (oracle) |
+| Generalized plane strain, nonlinear: finite bending of a strip into a ring sector, quad8, ny 8 and 16 through the thickness | theory: Rivlin 1949, Ogden 1997 §5.2.4, integrated for the compressible law | moment and axial displacement; Rivlin's closed form at K/μ = 10⁴ | oracle: 10⁻⁵ rel. | `a_strip_in_generalized_plane_strain_bends_as_a_ring_sector`, `nl-generalized-plane-strain-bending` (oracle) |
+| Generalized plane strain, nonlinear: the reference point held is plane strain, same iterations and identical displacements and stresses | theory | `==` on displacements and nodal stresses | exact | `a_held_reference_point_is_plane_strain_in_a_nonlinear_step` |
 | Solid circular shaft in torsion, axisymmetric with twist (Saint-Venant), quad4 2 × 4 | theory (Timoshenko & Goodier 1970, ch. 10) | u_θ and τ_zθ to the round-off of the solve (τ_rθ −1.4·10⁻¹³ at 80 MPa) | round-off | `shaft-torsion-axisymmetric` (oracle) |
 | Hollow circular shaft in torsion, axisymmetric with twist, quad8 2 × 5 | theory (Timoshenko & Goodier 1970, ch. 10) | u_θ and τ_zθ to round-off | round-off | `shaft-torsion-hollow-axisymmetric` (oracle) |
 | Torsion of shafts (solid and hollow) and conical shaft, axisymmetric with twist, tri3 to quad8 | theory | solid shaft quad8 u 3.7·10⁻¹⁵; conical shaft quad8 u 6.6·10⁻⁵; tube under hoop traction quad8 2.3·10⁻⁵ → 1.7·10⁻⁶ (quad4 3.2·10⁻³) | as stated | `crates/solver/tests/plane.rs` |
@@ -852,8 +864,7 @@ explicit, engine and io test suites hashed identically before and after.
 - Axisymmetric twist: linear static and frequency steps only; hoop body forces are refused.
   Nastran decks take no axisymmetric section; LS-DYNA decks take those without twist (tri3, fully integrated quad4); the Abaqus deck writes CGAX
   elements and refuses a non-zero prescribed hoop displacement and incompatible modes.
-- Generalized plane strain: linear static and frequency steps only (no hybrid, nonlinear or
-  buckling form); the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
+- Generalized plane strain: linear static, frequency and nonlinear static steps; no hybrid or buckling form; with nonlinear geometry, pressure and contact on the section are refused by name (the loaded area follows the out-of-plane stretch, #1282); the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
   not read CPEG elements.
 - Axisymmetric shells: two-node, isotropic, homogeneous, mid-surface at the nodes (no offset);
   linear static and frequency steps only; no twist, thermal strain, centrifugal load or heat
@@ -918,6 +929,8 @@ explicit, engine and io test suites hashed identically before and after.
 - G. R. Cowper. *The shear coefficient in Timoshenko's beam theory.* J. Appl. Mech. 33(2):335–340, 1966.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
 - S. Li, S.-H. Lim. *Variational principles for generalized plane strain problems and their applications.* Composites Part A 36(3):353–365, 2005.
+- R. S. Rivlin. *Large elastic deformations of isotropic materials V: the problem of flexure.* Proc. R. Soc. A 195:463–473, 1949.
+- R. W. Ogden. *Non-linear Elastic Deformations.* Dover, 1997, §5.2.4.
 - C. P. Sparks. *The influence of tension, pressure and weight on pipe and riser deformations and stresses.* J. Energy Resources Technology 106(1):46–54, 1984.
 - W. D. Pilkey. *Analysis and Design of Elastic Beams.* Wiley, 2002.
 - R. H. MacNeal, R. L. Harder. *A proposed standard set of problems to test finite element accuracy.* Finite Elements in Analysis and Design 1(1):3–20, 1985.
