@@ -125,18 +125,13 @@ fn clear_meshes(s: &mut Session, p: &Value) -> Result<Value> {
 /// its element count. Other bodies the design lacks (mirror images, imported surfaces, blocks)
 /// are not stale.
 pub(crate) fn stale(model: &Model, design: &fieldcraft_geometry::Design) -> Vec<(String, usize)> {
-    let cell = |name: &str| -> bool {
-        let Some(source) = design.source_of(name) else { return false };
-        let rest = name.get(source.len()..).unwrap_or_default();
-        rest.split('/').skip(1).all(|seg| seg.strip_prefix(['a', 'b']).is_some_and(|k| k.bytes().all(|c| c.is_ascii_digit())))
-    };
     model
         .classification()
         .entities()
         .iter()
         .filter(|g| matches!(g.entity, fieldcraft_model::geometry::Entity::Body))
         .map(|g| g.body.as_str())
-        .filter(|b| design.body(b).is_none() && cell(b))
+        .filter(|b| design.body(b).is_none() && super::names::partition_source(design, b).is_some())
         .filter_map(|b| {
             let n = model.body_elements(b).len();
             (n > 0).then(|| (b.to_string(), n))

@@ -90,6 +90,18 @@ pub(super) fn bodies_for<'a>(design: &'a Design, body: &str) -> Vec<&'a Shape> {
     design.bodies.iter().filter(|b| b.name == body || (design.source_of(&b.name) == Some(body) && b.name != body)).collect()
 }
 
+/// The original CAD body for a body name or a partition-cell path (`Base/a/b1`).
+pub(super) fn partition_source<'a>(design: &'a Design, name: &str) -> Option<&'a str> {
+    let source = design.source_of(name)?;
+    let path = name.strip_prefix(source)?;
+    path.split('/').skip(1).all(|cell| cell.strip_prefix(['a', 'b']).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))).then_some(source)
+}
+
+/// Whether this name belongs to an open CAD body's partition tree but names no current cell.
+pub(super) fn missing_partition_cell(design: &Design, body: &str) -> bool {
+    partition_source(design, body).is_some_and(|source| source != body) && bodies_for(design, body).is_empty()
+}
+
 /// Whether `name` (with its body and kind taken from `r`) selects `have`.
 fn selects(r: &GeometryRef, have: &str) -> bool {
     GeometryRef::new(r.body.clone(), r.entity.clone().with_name(have)).is_ok_and(|g| r.selects(&g))
@@ -141,7 +153,7 @@ impl<'a> Names<'a> {
     fn resolves(&mut self, r: &GeometryRef) -> bool {
         let bodies = bodies_for(self.design, &r.body);
         match r.entity {
-            Entity::Body => !bodies.is_empty() || self.design.source_of(&r.body).is_some(),
+            Entity::Body => !bodies.is_empty(),
             Entity::Face(_) => bodies.into_iter().any(|b| self.faces.entry(&b.name).or_insert_with(|| FaceNames::new(b)).indices(r).next().is_some()),
             Entity::Edge(_) | Entity::Vertex(_) => {
                 let k = usize::from(matches!(r.entity, Entity::Vertex(_)));
