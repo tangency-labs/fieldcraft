@@ -2265,6 +2265,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fieldcraft-spacemouse"
+version = "0.9.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fieldcraft-testkit"
 version = "0.9.1"
 dependencies = [

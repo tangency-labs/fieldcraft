@@ -32,6 +32,7 @@ fieldcraft-update = { path = "crates/update" }
 fieldcraft-gpu = { path = "crates/gpu" }
 fieldcraft-lbm-gpu = { path = "crates/lbm-gpu" }
 fieldcraft-mesh-gpu = { path = "crates/mesh-gpu" }
+fieldcraft-spacemouse = { path = "crates/spacemouse" }
 
 # foundation
 thiserror = "2"
