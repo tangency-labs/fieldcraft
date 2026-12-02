@@ -1,0 +1,7 @@
+{
+  "format_version": 1,
+  "take": "rest",
+  "device": {"name": "Universal Receiver", "vid": 9583, "pid": 50770},
+  "full_scale_hint": 250,
+  "samples": []
+}

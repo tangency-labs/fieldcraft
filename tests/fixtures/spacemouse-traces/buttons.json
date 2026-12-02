@@ -1,0 +1,18 @@
+{
+  "format_version": 1,
+  "take": "buttons",
+  "device": {"name": "Universal Receiver", "vid": 9583, "pid": 50770},
+  "full_scale_hint": 250,
+  "samples": [
+    {"t_ms": 571.603, "axes": [0, 0, 0, 0, 0, 0], "buttons": 1},
+    {"t_ms": 795.811, "axes": [0, 0, 0, 0, 0, 0], "buttons": 0},
+    {"t_ms": 1430.815, "axes": [0, 0, 0, 0, 0, 0], "buttons": 2},
+    {"t_ms": 1664.811, "axes": [0, 0, 0, 0, 0, 0], "buttons": 0},
+    {"t_ms": 2632.803, "axes": [0, 0, 0, 0, 0, 0], "buttons": 1},
+    {"t_ms": 2824.854, "axes": [0, 0, 0, 0, 0, 0], "buttons": 0},
+    {"t_ms": 3529.921, "axes": [0, 0, 0, 0, 0, 0], "buttons": 2},
+    {"t_ms": 3816.427, "axes": [0, 0, 0, 0, 0, 0], "buttons": 0},
+    {"t_ms": 4787.248, "axes": [0, 0, 0, 0, 0, 0], "buttons": 1},
+    {"t_ms": 8689.640, "axes": [0, 0, 0, 0, 0, 0], "buttons": 0}
+  ]
+}
