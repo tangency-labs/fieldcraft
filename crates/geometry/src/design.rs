@@ -10,8 +10,8 @@ use solidcraft_kernel::{KernelError, guard};
 
 use crate::{Face, Result, Shape};
 
-/// The grid centres are matched on, relative to their spread.
-const GRID: f64 = 1e-6; // unit-factors: relative to the spread
+/// The grid centres are ordered on, relative to their spread (or a body's size).
+pub(crate) const GRID: f64 = 1e-6; // unit-factors: relative to the spread
 
 /// Largest design file opened (SolidCraft's own limit).
 pub const MAX_DESIGN_BYTES: usize = solidcraft_io::MAX_DESIGN_BYTES;

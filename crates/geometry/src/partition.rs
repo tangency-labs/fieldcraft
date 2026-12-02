@@ -87,8 +87,12 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn lexical(a: &[f64; 3], b: &[f64; 3]) -> std::cmp::Ordering {
-    a.iter().zip(b).map(|(x, y)| x.total_cmp(y)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+/// Centres in x, then y, then z order, on a grid of [`crate::design::GRID`] times `size`: centres
+/// that agree but for round-off go by the next axis, not by the round-off.
+fn lexical(a: &[f64; 3], b: &[f64; 3], size: f64) -> std::cmp::Ordering {
+    let grid = size * crate::design::GRID;
+    let key = |c: &[f64; 3]| c.map(|v| (v / grid).round());
+    key(a).iter().zip(&key(b)).map(|(x, y)| x.total_cmp(y)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
 }
 
 /// The plane of a cut, with its unit normal.
@@ -338,7 +342,7 @@ fn split(body: &Shape, plane: &Plane, n: [f64; 3], cut: &Cut) -> Result<Split> {
         shape.faces = (0..m.faces).map(|_| Face { name: String::new(), exact: false, members: Vec::new(), kept_surface: None }).collect();
         cells.push((negative, m.centroid, shape));
     }
-    cells.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| lexical(&a.1, &b.1)));
+    cells.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| lexical(&a.1, &b.1, size)));
     let mut faces = 0;
     let count = |neg: bool| cells.iter().filter(|c| c.0 == neg).count();
     let (na, nb) = (count(true), count(false));
@@ -528,7 +532,7 @@ fn name_faces(cell: &mut Shape, parent: &Faces, cut: &Cut, n: [f64; 3], size: f6
     }
     // Several pieces of one face on the cell: numbered by position.
     let mut order: Vec<usize> = (0..count).collect();
-    order.sort_by(|&a, &b| lexical(centroid.get(a).unwrap_or(&[0.0; 3]), centroid.get(b).unwrap_or(&[0.0; 3])));
+    order.sort_by(|&a, &b| lexical(centroid.get(a).unwrap_or(&[0.0; 3]), centroid.get(b).unwrap_or(&[0.0; 3]), size));
     let bases: Vec<String> = names.iter().map(|(nm, _)| base_name(nm).to_string()).collect();
     let mut numbered = vec![None; count];
     for (i, base) in bases.iter().enumerate() {
@@ -560,6 +564,17 @@ fn name_faces(cell: &mut Shape, parent: &Faces, cut: &Cut, n: [f64; 3], size: f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two centres that agree in x and y but for round-off go by z, below first; centres apart by
+    /// more than the grid go by x.
+    #[test]
+    fn centres_equal_but_for_round_off_go_by_the_next_axis() {
+        let size = 100.0;
+        let (below, above) = ([50.0 + 1e-12, 30.0, 5.0], [50.0, 30.0 - 1e-12, 15.0]);
+        assert_eq!(lexical(&below, &above, size), std::cmp::Ordering::Less);
+        assert_eq!(lexical(&above, &below, size), std::cmp::Ordering::Greater);
+        assert_eq!(lexical(&[49.0, 90.0, 90.0], &[50.0, 0.0, 0.0], size), std::cmp::Ordering::Less);
+    }
     use crate::open_design;
     use crate::sample::{self, Plate};
 
