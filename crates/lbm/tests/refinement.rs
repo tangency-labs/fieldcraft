@@ -3,51 +3,11 @@
 
 mod common;
 
+use common::refined::*;
 use common::*;
 use fieldcraft_lbm::refine::Refined;
-use fieldcraft_lbm::{Error, Limits, Obstacle, Setup};
-use fieldcraft_model::{BoxFaces, Collision, FaceCondition, FluidDomain, Model, Refinement};
-
-const PERIODIC: FaceCondition = FaceCondition::Periodic {};
-
-fn periodic_all(mut d: FluidDomain) -> FluidDomain {
-    d.faces = BoxFaces { x_min: PERIODIC, x_max: PERIODIC, y_min: PERIODIC, y_max: PERIODIC, z_min: PERIODIC, z_max: PERIODIC };
-    d
-}
-
-fn level(l: u32, min: [f64; 3], max: [f64; 3]) -> Refinement {
-    Refinement { level: l, min, max }
-}
-
-fn refined(m: &Model, obstacles: &[Obstacle]) -> (Vec<Setup>, Refined) {
-    let setups = Setup::levels(m, None, obstacles, &Limits::default()).expect("the refined setup");
-    let r = Refined::new(&setups, obstacles).expect("the refined flow");
-    (setups, r)
-}
-
-/// Every owned fluid cell of every level, as (level, cell).
-fn owned(r: &Refined) -> Vec<(usize, usize)> {
-    r.levels()
-        .iter()
-        .enumerate()
-        .flat_map(|(l, f)| (0..f.grid().len()).filter(move |&c| f.is_fluid(c) && f.is_owned(c)).map(move |c| (l, c)))
-        .collect()
-}
-
-/// A level's velocity in model units at a cell.
-fn model_velocity(setups: &[Setup], r: &Refined, l: usize, c: usize) -> ([f64; 3], f64) {
-    let (rho, u) = r.levels()[l].moments(c).expect("a fluid cell has moments");
-    let s = setups[l].velocity_scale();
-    (u.map(|v| v * s), rho)
-}
-
-/// The relative round-off of one [`Refined::mass`]: on each level a running sum of the 19 populations of every owned
-/// cell, then a sum over the levels scaled by exact powers of two. A recursive sum of k non-negative terms is within
-/// γ_(k−1) ≈ (k − 1) ε/2 of their total (Higham, *Accuracy and Stability of Numerical Algorithms*, 2002, §4.2).
-fn mass_round_off(r: &Refined) -> f64 {
-    let largest = r.levels().iter().map(|f| (0..f.grid().len()).filter(|&c| f.is_fluid(c) && f.is_owned(c)).count()).max().unwrap_or(0);
-    (19 * largest + r.levels().len()) as f64 * f64::EPSILON / 2.0
-}
+use fieldcraft_lbm::{Error, Limits, Setup};
+use fieldcraft_model::{Collision, FaceCondition, Refinement};
 
 fn run_uniform(collision: Collision, steps: f64, side: f64, boxes: Vec<Refinement>) {
     let mut d = periodic_all(domain([0.0; 3], [side; 3], 1.0));
@@ -93,35 +53,6 @@ fn three_levels_keep_a_uniform_stream() {
     run_uniform(Collision::Trt, 100.0, 16.0, vec![level(1, [4.0; 3], [12.0; 3]), level(2, [6.0; 3], [10.0; 3])]);
 }
 
-/// The plane Poiseuille profile of a channel with the refined box parallel to the plates. Returns the largest errors
-/// over the owned cells (streamwise relative to umax, cross components in lattice units).
-fn poiseuille_errors(refined_box: [[f64; 3]; 2], dx: f64, nu: f64, umax: f64, collision: Collision) -> (f64, f64) {
-    let a = 8.0 * nu * umax;
-    let mut d = domain([0.0; 3], [2.0 * dx, 1.0, 2.0 * dx], dx);
-    d.faces.x_min = PERIODIC;
-    d.faces.x_max = PERIODIC;
-    d.faces.z_min = PERIODIC;
-    d.faces.z_max = PERIODIC;
-    d.acceleration = [a, 0.0, 0.0];
-    d.refinement = vec![level(1, refined_box[0], refined_box[1])];
-    let m = model(1.0, nu, d, collide(4.0 / nu, dx * dx, None, collision));
-    let (setups, mut r) = refined(&m, &[]);
-    r.synchronise().unwrap();
-    for _ in 0..setups[0].steps {
-        r.step().unwrap();
-    }
-    let (mut streamwise, mut cross) = (0.0f64, 0.0f64);
-    for (l, c) in owned(&r) {
-        let y = r.levels()[l].grid().centre(c)[1];
-        let exact = a / (2.0 * nu) * y * (1.0 - y);
-        let (u, _) = model_velocity(&setups, &r, l, c);
-        streamwise = streamwise.max((u[0] - exact).abs() / umax);
-        let (_, lattice) = r.levels()[l].moments(c).expect("a fluid cell has moments");
-        cross = cross.max(lattice[1].abs()).max(lattice[2].abs());
-    }
-    (streamwise, cross)
-}
-
 /// Plane Poiseuille is exact to round-off on both levels with the box parallel to the plates, at the lower plate, at the
 /// upper plate and in the middle (TRT, default Λ; Schornbaum & Rüde 2016 §5.1; the bar of `verification.rs`).
 #[test]
@@ -132,7 +63,7 @@ fn plane_poiseuille_is_exact_on_both_levels_with_the_box_parallel_to_the_plates(
         ("upper plate", [[0.0, 6.0 * dx, 0.0], [2.0 * dx, 1.0, 2.0 * dx]]),
         ("middle", [[0.0, 3.0 * dx, 0.0], [2.0 * dx, 5.0 * dx, 2.0 * dx]]),
     ] {
-        let (streamwise, cross) = poiseuille_errors(refined_box, dx, 0.1, 0.4, Collision::Trt);
+        let (streamwise, cross) = poiseuille_errors(vec![level(1, refined_box[0], refined_box[1])], dx, 0.1, 0.4, Collision::Trt);
         println!("poiseuille, box at the {place}: streamwise {streamwise:e}, cross {cross:e}");
         assert!(streamwise < 1e-10, "{place}: streamwise error {streamwise}");
         assert!(cross < 1e-14, "{place}: cross velocity {cross}");
@@ -217,56 +148,13 @@ fn couette_flow_is_linear_and_the_wall_shear_is_mu_u_over_h_on_both_levels() {
     }
 }
 
-/// Taylor–Green flow with half the box refined on the grids `ns`: the weighted velocity error (Qi et al. eq. 21) and the
-/// relative mass drift of each.
-fn taylor_green(collision: Collision, ns: &[usize]) -> (Vec<f64>, Vec<f64>) {
+/// Taylor–Green with half the box refined on the grids `ns`: every order within 0.2 of 2 (`hrr.rs`'s bar) and the mass
+/// drift falling at least as fast as the error.
+fn assert_taylor_green_second_order(collision: Collision, ns: &[usize]) {
     let l = 2.0 * std::f64::consts::PI;
-    let (nu, u0) = (0.1, 0.1);
-    let mut errors = Vec::new();
-    let mut drifts = Vec::new();
-    for &n in ns {
-        let dx = l / n as f64;
-        let dt = dx * dx;
-        let mut d = periodic_all(domain([0.0; 3], [l, l, dx], dx));
-        d.refinement = vec![level(1, [l / 4.0, 0.0, 0.0], [3.0 * l / 4.0, l, dx])];
-        let m = model(1.0, nu, d, collide(1.0 / (2.0 * nu), dt, None, collision));
-        let (setups, mut r) = refined(&m, &[]);
-        let k = dt / dx;
-        for lv in 0..r.levels().len() {
-            let grid = *r.levels()[lv].grid();
-            r.level_mut(lv).expect("a level").set_equilibrium(|c| {
-                let p = grid.centre(c);
-                let (x, y): (f64, f64) = (p[0], p[1]);
-                let u = [-u0 * k * x.cos() * y.sin(), u0 * k * x.sin() * y.cos(), 0.0];
-                let rho = 1.0 - 3.0 * (u0 * k).powi(2) * ((2.0 * x).cos() + (2.0 * y).cos()) / 4.0;
-                (rho, u)
-            });
-        }
-        r.synchronise().unwrap();
-        let mass0 = r.mass();
-        for _ in 0..setups[0].steps {
-            r.step().unwrap();
-        }
-        let t = setups[0].steps as f64 * dt;
-        let decay = (-2.0 * nu * t).exp();
-        let (mut num, mut den) = (0.0, 0.0);
-        for (lv, c) in owned(&r) {
-            let p = r.levels()[lv].grid().centre(c);
-            let exact = -u0 * decay * p[0].cos() * p[1].sin();
-            let w = 0.125f64.powi(lv as i32);
-            let (u, _) = model_velocity(&setups, &r, lv, c);
-            num += w * (u[0] - exact).powi(2);
-            den += w * exact * exact;
-        }
-        errors.push((num / den).sqrt());
-        drifts.push(((r.mass() - mass0) / mass0).abs());
-    }
-    (errors, drifts)
-}
-
-/// Every order within 0.2 of 2 (`hrr.rs`'s bar) and the mass drift falling at least as fast as the error.
-fn assert_second_order(collision: Collision, errors: &[f64], drifts: &[f64]) {
-    let (order, drift_order) = (orders(errors, 2.0), orders(drifts, 2.0));
+    let (errors, drifts): (Vec<f64>, Vec<f64>) =
+        ns.iter().map(|&n| taylor_green(vec![level(1, [l / 4.0, 0.0, 0.0], [3.0 * l / 4.0, l, l / n as f64])], n, collision)).unzip();
+    let (order, drift_order) = (orders(&errors, 2.0), orders(&drifts, 2.0));
     println!("taylor-green {collision:?}: errors {errors:?} orders {order:?} drifts {drifts:?} drift orders {drift_order:?}");
     assert!(order.iter().all(|o| (o - 2.0).abs() < 0.2), "{collision:?} order {order:?}");
     assert!(drift_order.iter().all(|o| *o > 1.8), "{collision:?} drift order {drift_order:?}");
@@ -276,8 +164,7 @@ fn assert_second_order(collision: Collision, errors: &[f64], drifts: &[f64]) {
 #[test]
 fn taylor_green_is_second_order_with_half_the_box_refined() {
     for collision in COLLISIONS {
-        let (errors, drifts) = taylor_green(collision, &[16, 32]);
-        assert_second_order(collision, &errors, &drifts);
+        assert_taylor_green_second_order(collision, &[16, 32]);
     }
 }
 
@@ -286,8 +173,7 @@ fn taylor_green_is_second_order_with_half_the_box_refined() {
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn taylor_green_is_second_order_on_three_grids() {
     for collision in COLLISIONS {
-        let (errors, drifts) = taylor_green(collision, &[16, 32, 64]);
-        assert_second_order(collision, &errors, &drifts);
+        assert_taylor_green_second_order(collision, &[16, 32, 64]);
     }
 }
 
