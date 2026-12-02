@@ -1,5 +1,5 @@
 use super::*;
-use fieldcraft_model::{ElementKind as K, Integration};
+use fieldcraft_model::{ElementKind as K, Formulation, Integration, Procedure, Step};
 
 #[test]
 fn constant_property_collection_refuses_excess_at_its_actual_data_line() {
@@ -384,4 +384,179 @@ fn caller_limits_refuse_nodes_elements_and_members_at_their_line() {
     assert!(message.contains("line 7") && message.contains("element limit of 0"), "{message}");
     let message = read_limited("*NSET,NSET=A,GENERATE\n1,1000\n", Preset::MKgS, Limits { members: 10, ..Limits::default() }).unwrap_err().to_string();
     assert!(message.contains("line 2") && message.contains("member limit"), "{message}");
+}
+
+/// Eight plate nodes shared by the generalized plane strain tests (corners, then mid-sides).
+const PLATE_NODES: &str = "*NODE\n1,0.,0.\n2,2.,0.\n3,2.,1.\n4,0.,1.\n5,1.,0.\n6,2.,0.5\n7,1.,1.\n8,0.,0.5\n";
+
+/// One element of `element` on `nodes` in an `all` set, with its section's keyword tail `section`.
+fn planar_deck(element: &str, nodes: &str, section: &str, data: &str) -> String {
+    format!(
+        "{PLATE_NODES}*NODE\n900,1.,0.5,0.\n*ELEMENT,TYPE={element},ELSET=all\n1,{nodes}\n*MATERIAL,NAME=Steel\n*ELASTIC\n210000.,0.3\n*SOLID SECTION,ELSET=all,MATERIAL=Steel{section}\n{data}\n"
+    )
+}
+
+#[test]
+fn generalized_plane_strain_elements_read_with_their_reference_point() {
+    let cases = [
+        ("CPEG3", "1,2,3", K::Tri3, Formulation::default()),
+        ("CPEG6", "1,2,3,5,6,7", K::Tri6, Formulation::default()),
+        ("CPEG4", "1,2,3,4", K::Quad4, Formulation::default()),
+        ("CPEG4I", "1,2,3,4", K::Quad4, Formulation { incompatible_modes: true, ..Formulation::default() }),
+        ("CPEG4R", "1,2,3,4", K::Quad4, Formulation { integration: Integration::Reduced, ..Formulation::default() }),
+        ("CPEG8", "1,2,3,4,5,6,7,8", K::Quad8, Formulation::default()),
+        ("CPEG8R", "1,2,3,4,5,6,7,8", K::Quad8, Formulation { integration: Integration::Reduced, ..Formulation::default() }),
+    ];
+    for (element, nodes, kind, formulation) in cases {
+        let got = read(&planar_deck(element, nodes, ",REF NODE=900", "1.5")).unwrap_or_else(|e| panic!("{element}: {e}"));
+        assert!(got.model.node(900).is_none(), "{element}: the reference node is not a mesh node");
+        assert_eq!(got.model.reference_points().len(), 1, "{element}");
+        let point = got.model.reference_point("RP900").unwrap();
+        assert_eq!((point.label, point.xyz), (900, [1.0, 0.5, 0.0]), "{element}");
+        let section = got.model.sections().values().next().unwrap();
+        assert_eq!(section.kind, SectionKind::GeneralizedPlaneStrain { thickness: 1.5 }, "{element}");
+        assert_eq!(section.reference_point.as_deref(), Some("RP900"), "{element}");
+        assert_eq!(section.formulation, formulation, "{element}");
+        assert_eq!(got.model.element(1).unwrap().kind, kind, "{element}");
+    }
+}
+
+#[test]
+fn reference_node_by_node_set_and_defaults() {
+    let by_set = planar_deck("CPEG4", "1,2,3,4", ",REF NODE=RPSET", "2., 0., 0.").replace("*MATERIAL", "*NSET,NSET=RPSET\n900\n*MATERIAL");
+    let got = read(&by_set).unwrap();
+    assert_eq!(got.reference_sets.get("RPSET"), Some(&900));
+    assert!(got.model.set("RPSET").is_none());
+    assert_eq!(got.model.reference_point("RP900").map(|p| p.label), Some(900));
+    assert_eq!(got.model.sections().values().next().unwrap().kind, SectionKind::GeneralizedPlaneStrain { thickness: 2.0 });
+    let empty = planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", ",");
+    assert_eq!(read(&empty).unwrap().model.sections().values().next().unwrap().kind, SectionKind::GeneralizedPlaneStrain { thickness: 1.0 });
+}
+
+#[test]
+fn generalized_plane_strain_refusals() {
+    let refused = [
+        (planar_deck("CPEG4", "1,2,3,4", "", "1.5"), "needs REF NODE="),
+        (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=901", "1.5"), "reference node 901"),
+        (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=1", "1.5"), "is used by element"),
+        (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", "1., 0.01, 0."), "the model starts them parallel"),
+        (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", "1., 0., 0., 0."), "at most three values"),
+        (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=RPSET", "1.5").replace("*MATERIAL", "*NSET,NSET=RPSET\n900,8\n*MATERIAL"), "exactly one node"),
+        (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", "1.5").replace("*MATERIAL", "*NSET,NSET=Mixed\n900,8\n*MATERIAL"), "out of node sets"),
+    ];
+    for (deck, message) in refused {
+        let got = read(&deck).err().unwrap_or_else(|| panic!("{message}: accepted"));
+        let text = got.to_string();
+        assert!(text.contains("line ") && text.contains(message), "{message}: {text}");
+    }
+}
+
+#[test]
+fn reference_node_is_ignored_by_plane_strain_elements() {
+    let got = read(&planar_deck("CPE4", "1,2,3,4", ",REF NODE=900", "1.5")).unwrap();
+    assert!(got.model.node(900).is_some());
+    assert!(got.model.reference_points().is_empty());
+    assert_eq!(got.model.sections().values().next().unwrap().kind, SectionKind::PlaneStrain { thickness: 1.5 });
+}
+
+/// Two SAX1 meridians at r = 2 (nodes 1 to 3) with the given `*SHELL SECTION` tail.
+fn shell_deck(element: &str, keyword: &str, shell: &str) -> String {
+    format!(
+        "*NODE\n1,2.,0.\n2,2.,0.5\n3,2.,1.\n*ELEMENT,TYPE={element},ELSET=shell\n1,1,2\n2,2,3\n*MATERIAL,NAME=Steel\n*ELASTIC\n210000.,0.3\n*{keyword},ELSET=shell,MATERIAL=Steel{shell}\n0.01\n"
+    )
+}
+
+#[test]
+fn axisymmetric_shell_elements_read() {
+    let got = read(&shell_deck("SAX1", "SHELL SECTION", "")).unwrap();
+    assert_eq!(got.model.sections().values().next().unwrap().kind, SectionKind::AxisymmetricShell { thickness: 0.01 });
+    assert_eq!(got.model.element(1).unwrap().kind, K::Beam2);
+    let with_points = shell_deck("SAX1", "SHELL SECTION", "").replace("0.01\n", "0.01, 5\n");
+    assert_eq!(read(&with_points).unwrap().model.sections().values().next().unwrap().kind, SectionKind::AxisymmetricShell { thickness: 0.01 });
+    for bad in [
+        shell_deck("SAX1", "SHELL SECTION", "").replace("0.01\n", "0.01, 0\n"),
+        shell_deck("SAX1", "SHELL SECTION", "").replace("0.01\n", "0.01, 2.5\n"),
+        shell_deck("SAX1", "SHELL SECTION", "").replace("0.01\n", "0.01, 1\n"),
+        shell_deck("SAX1", "SHELL SECTION", "").replace("0.01\n", "0.01, 4\n"),
+        shell_deck("SAX1", "SHELL SECTION", ", OFFSET=0.5"),
+        shell_deck("SAX1", "SOLID SECTION", ""),
+        shell_deck("SAX2", "SHELL SECTION", ""),
+    ] {
+        assert!(read(&bad).is_err(), "{bad}");
+    }
+    let message = read(&shell_deck("SAX2", "SHELL SECTION", "")).unwrap_err().to_string();
+    assert!(message.contains("unsupported element type"), "{message}");
+}
+
+#[test]
+fn the_writers_generalized_plane_strain_and_shell_decks_read_back() {
+    let mut plate = Model::default();
+    for (l, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [2.0, 0.0, 0.0]), (3, [2.0, 1.0, 0.0]), (4, [0.0, 1.0, 0.0])] {
+        plate.set_node(l, xyz).unwrap();
+    }
+    plate.set_element(1, K::Quad4, vec![1, 2, 3, 4]).unwrap();
+    plate.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+    plate.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    plate.add_reference_point("RP", fieldcraft_model::ReferencePoint { xyz: [1.0, 0.5, 0.0], label: 900 }).unwrap();
+    plate
+        .add_section(
+            "plate",
+            Section {
+                set: "all".into(),
+                material: "Steel".into(),
+                kind: SectionKind::GeneralizedPlaneStrain { thickness: 1.0 },
+                formulation: Formulation::default(),
+                reference_point: Some("RP".into()),
+            },
+        )
+        .unwrap();
+
+    let mut shells = Model::default();
+    for (l, xyz) in [(1, [2.0, 0.0, 0.0]), (2, [2.0, 0.5, 0.0]), (3, [2.0, 1.0, 0.0])] {
+        shells.set_node(l, xyz).unwrap();
+    }
+    shells.set_element(1, K::Beam2, vec![1, 2]).unwrap();
+    shells.set_element(2, K::Beam2, vec![2, 3]).unwrap();
+    shells.add_set("shell", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+    shells.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    shells
+        .add_section(
+            "shell",
+            Section {
+                set: "shell".into(),
+                material: "Steel".into(),
+                kind: SectionKind::AxisymmetricShell { thickness: 0.01 },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+
+    plate.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    let back = read(&super::super::write(&plate, Preset::MKgS).unwrap()).unwrap().model;
+    assert_eq!(back.nodes().len(), plate.nodes().len());
+    assert!(back.node(900).is_none());
+    for (l, n) in plate.nodes() {
+        assert_eq!(back.node(*l).map(|x| x.xyz), Some(n.xyz), "node {l}");
+    }
+    assert_eq!(back.element(1).map(|e| (e.kind, e.nodes.clone())), plate.element(1).map(|e| (e.kind, e.nodes.clone())));
+    assert_eq!(back.materials().keys().collect::<Vec<_>>(), plate.materials().keys().collect::<Vec<_>>());
+    let (a, b) = (plate.sections().values().next().unwrap(), back.sections().values().next().unwrap());
+    assert_eq!((a.kind, a.formulation), (b.kind, b.formulation));
+    let point = b.reference_point.as_deref().and_then(|name| back.reference_point(name));
+    assert_eq!(point.map(|p| (p.label, p.xyz)), Some((900, [1.0, 0.5, 0.0])));
+
+    shells.add_step(Step::new("Load", Procedure::Static {}), None).unwrap();
+    let back = read(&super::super::write(&shells, Preset::MKgS).unwrap()).unwrap().model;
+    assert_eq!(back.element(2).map(|e| e.kind), Some(K::Beam2));
+    let (a, b) = (shells.sections().values().next().unwrap(), back.sections().values().next().unwrap());
+    assert_eq!((a.kind, a.formulation), (b.kind, b.formulation));
+}
+
+/// A section over CPEG and CPE elements is refused: one section has one element family.
+#[test]
+fn a_section_mixing_generalized_and_plain_plane_strain_is_refused() {
+    let deck = planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", "1.").replace("*MATERIAL", "*ELEMENT,TYPE=CPE3,ELSET=all\n2,1,2,3\n*MATERIAL");
+    let message = read(&deck).unwrap_err().to_string();
+    assert!(message.contains("mixes element types"), "{message}");
 }

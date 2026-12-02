@@ -13,6 +13,10 @@ pub(super) enum Family {
     PlanarBeam,
     Rod,
     PlanarRod,
+    /// Generalized plane strain (CPEG): the plane strain family with a reference node.
+    GeneralizedStrain,
+    /// Axisymmetric shell meridian (SAX1), whose section is the thickness alone.
+    AxisymmetricShell,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +33,8 @@ impl Type {
             (Family::Solid, t)
         } else if let Some(t) = normalized.strip_prefix("CPS") {
             (Family::Stress, t)
+        } else if let Some(t) = normalized.strip_prefix("CPEG") {
+            (Family::GeneralizedStrain, t)
         } else if let Some(t) = normalized.strip_prefix("CPE") {
             (Family::Strain, t)
         } else if let Some(t) = normalized.strip_prefix("CAX") {
@@ -45,6 +51,8 @@ impl Type {
             (Family::PlanarBeam, "2")
         } else if normalized == "B22" {
             (Family::PlanarBeam, "3")
+        } else if let Some(t) = normalized.strip_prefix("SAX") {
+            (Family::AxisymmetricShell, t)
         } else if let Some(t) = normalized.strip_prefix('S') {
             (Family::Shell, t)
         } else {
@@ -66,10 +74,12 @@ impl Type {
             (Family::Solid, "5") => K::Pyramid5,
             (Family::Solid, "8") => K::Hex8,
             (Family::Solid, "20") => K::Hex20,
-            (Family::Shell | Family::Stress | Family::Strain | Family::Axis, "3") => K::Tri3,
-            (Family::Stress | Family::Strain | Family::Axis, "6") => K::Tri6,
-            (Family::Shell | Family::Stress | Family::Strain | Family::Axis, "4") => K::Quad4,
-            (Family::Shell | Family::Stress | Family::Strain | Family::Axis, "8") => K::Quad8,
+            (Family::Shell | Family::Stress | Family::Strain | Family::GeneralizedStrain | Family::Axis, "3") => K::Tri3,
+            (Family::Stress | Family::Strain | Family::GeneralizedStrain | Family::Axis, "6") => K::Tri6,
+            (Family::Shell | Family::Stress | Family::Strain | Family::GeneralizedStrain | Family::Axis, "4") => K::Quad4,
+            (Family::Shell | Family::Stress | Family::Strain | Family::GeneralizedStrain | Family::Axis, "8") => K::Quad8,
+            (Family::AxisymmetricShell, "1") => K::Beam2,
+            (Family::AxisymmetricShell, "2") => K::Beam3,
             (Family::Rod | Family::PlanarRod, "2") => K::Rod2,
             (Family::Rod | Family::PlanarRod, "3") => K::Rod3,
             (Family::Beam | Family::PlanarBeam, "2") => K::Beam2,
@@ -106,6 +116,8 @@ impl Type {
             Family::Shell => SectionKind::Shell { thickness, offset: 0.0, points: 5 },
             Family::Stress => SectionKind::PlaneStress { thickness },
             Family::Strain => SectionKind::PlaneStrain { thickness },
+            Family::GeneralizedStrain => SectionKind::GeneralizedPlaneStrain { thickness },
+            Family::AxisymmetricShell => SectionKind::AxisymmetricShell { thickness },
             Family::Axis => SectionKind::Axisymmetric { twist: false },
             Family::Rod | Family::PlanarRod => SectionKind::Rod { area: thickness },
             Family::Beam | Family::PlanarBeam => {
