@@ -925,6 +925,9 @@ pub struct Flow {
     /// the collision (for the finite-difference gradient; empty otherwise).
     sigma: f64,
     gradient_u: Vec<[f64; 3]>,
+    /// In a refined run: velocities the next step's gradient pass takes for these cells in place of their own (a
+    /// spent ghost layer's, interpolated from the level below); taken once.
+    held_u: Vec<(u32, [f64; 3])>,
     /// Whether σ is dynamic (set per cell from the subgrid model, [`crate::hrr`]), and then its
     /// smallest and mean value over the fluid cells in the last collision.
     dynamic: bool,
@@ -1807,6 +1810,7 @@ impl Flow {
             } else {
                 Vec::new()
             },
+            held_u: Vec::new(),
             periodic,
             fan_rise: vec![0.0; setup.zones.len()],
             zones: setup.zones.clone(),
@@ -2256,6 +2260,16 @@ impl Flow {
     /// are the periodic images ([`crate::hrr`]).
     pub fn periodic(&self) -> [bool; 3] {
         self.periodic
+    }
+
+    /// Whether the collision reads finite differences of the neighbours' velocities (the hybrid collision, Vreman's model).
+    pub(crate) fn gradients(&self) -> bool {
+        !self.gradient_u.is_empty()
+    }
+
+    /// Replaces the velocities the next gradient pass takes for the given cells (see `held_u`); empty without gradients.
+    pub(crate) fn hold_velocities(&mut self, held: Vec<(u32, [f64; 3])>) {
+        self.held_u = if self.gradients() { held } else { Vec::new() };
     }
 
     /// The turbulent Prandtl number of Smagorinsky's model (its turbulent diffusivity ν_t / Pr_t).
@@ -3024,6 +3038,11 @@ impl Flow {
                 }
             }
         });
+        for (cell, u) in self.held_u.drain(..) {
+            if let Some(slot) = self.gradient_u.get_mut(cell as usize) {
+                *slot = u;
+            }
+        }
     }
 
     /// With the Spalart–Allmaras model: each cell's vorticity from the finite-difference gradient
@@ -3811,6 +3830,7 @@ impl crate::backend::Backend for Flow {
             sigma,
             // Each cell's velocity before the collision, rebuilt from `f` at the start of a step.
             gradient_u: _,
+            held_u: _,
             dynamic,
             sigma_stats,
             periodic,

@@ -29,9 +29,24 @@
 //! is the centre value plus `∇²u/8`; `centre` removes that term, exact for every quadratic; the plain mean is not.
 //!
 //! # Time loop
-//! `advance(l)`: level `l` steps, then, if a finer level exists, that level steps twice, `restrict(l)` fills level `l`'s
-//! covered cells from it, and `fill(l)` refills its ghosts. One `step` is one coarse step; a level's momentum exchange
-//! is in its own lattice units, scaled by `8^-L` into level 0's, the mass likewise.
+//! `advance(l)`: level `l` steps, then, if a finer level exists, that level steps twice with `hold(l)` between its two
+//! steps, `restrict(l)` fills level `l`'s covered cells from it, and `fill(l)` refills its ghosts. One `step` is one
+//! coarse step; a level's momentum exchange is in its own lattice units, scaled by `8^-L` into level 0's, the mass
+//! likewise. One step of three levels runs `S0, S1, S2, h1, S2, R1, F1, h0, S1, S2, h1, S2, R1, F1, R0, F0` (S a step,
+//! h a hold, R a restriction, F a fill, the digit the coarser level of the pair). The restrictions run finest pair
+//! first, so each reads cells restricted one recursion deeper. A fill reads level `l`'s owned cells and the covered
+//! ring just restricted, never its own ghosts, so the fills of two pairs touch disjoint cells. `synchronise` is the same
+//! order at one time, and `Refined::new` ends with it.
+//!
+//! # Finite differences at an interface
+//! The hybrid collision's strain rate and Vreman's gradient are centred differences of the neighbours' velocities,
+//! gathered before each collision. A coarse cell under a finer box reads the covered ring's velocity, which `restrict`
+//! set from the fine cells that cover it (Schukmann et al. 2023, §4). A finer level's outermost ghost layer is spent at
+//! its second step: its populations from beyond the grid are placeholders, yet the inner layer's centred difference
+//! reads its velocity. That velocity is held at `½ (u(t) + u(t + Δt_c))` (Schukmann et al. 2023, §3.2 eq. 53), `u(t)`
+//! the value the last fill gave and `u(t + Δt_c)` the coarser level's state after its step, interpolated at the ghost's
+//! point. Only the velocity the difference reads is replaced; populations are never interpolated in time (Qi et al.
+//! 2019, §2.2).
 
 use crate::flow::{Flow, Group, density_momentum, filled};
 use crate::lattice::{CS2, Q, W, c, equilibrium};
@@ -81,6 +96,10 @@ struct Covered {
 struct Pair {
     ghosts: Vec<Ghost>,
     covered: Vec<Covered>,
+    /// Positions in `ghosts`, ascending, of the outermost ghost layer.
+    outer: Vec<u32>,
+    /// Each outer ghost's velocity as the last fill gave it, in `outer`'s order.
+    outer_u: Vec<[f64; 3]>,
     down: [f64; 2],
     up: [f64; 2],
 }
@@ -101,7 +120,7 @@ impl<'a> View<'a> {
             f: &flow.f,
             stride: flow.stride,
             tau_plus: 1.0 / omega_plus,
-            regularized: flow.collision() == Collision::Regularized,
+            regularized: flow.collision().is_regularized(),
             acceleration: flow.acceleration(),
         }
     }
@@ -250,32 +269,54 @@ fn centre(u: &[[f64; 3]; 8], s: &[[f64; 6]; 8]) -> [f64; 3] {
     })
 }
 
-/// A ghost's populations: its eight sources in the mirrored frame of its block (`u' = d u`, `S' = d d S`), the state
-/// interpolated there, composed with the coarse-to-fine factors. `None` when a source's density fails.
-fn ghost_populations(coarse: &View, g: &Ghost, acceleration: [f64; 3], down: [f64; 2]) -> Option<[f64; Q]> {
-    let mut rho = [0.0; 8];
-    let mut u = [[0.0; 3]; 8];
-    let mut s = [[0.0; 6]; 8];
-    let mut m = [[0.0; Q]; 8];
+/// A ghost's eight coarse sources: their densities, non-equilibria, and velocities and strains in the mirrored frame
+/// of the ghost's block (`u' = d u`, `S' = d d S`).
+struct Sources {
+    rho: [f64; 8],
+    u: [[f64; 3]; 8],
+    s: [[f64; 6]; 8],
+    m: [[f64; Q]; 8],
+}
+
+/// The sources of ghost `g`. `None` when a source's density fails.
+fn gather(coarse: &View, g: &Ghost) -> Option<Sources> {
+    let mut src = Sources { rho: [0.0; 8], u: [[0.0; 3]; 8], s: [[0.0; 6]; 8], m: [[0.0; Q]; 8] };
     let d = g.d.map(f64::from);
     for o in 0..8 {
         let fq = coarse.populations(g.sources[o] as usize)?;
         let n = node(&fq, coarse.acceleration, coarse.tau_plus, coarse.regularized)?;
-        rho[o] = n.rho;
-        m[o] = n.m;
+        src.rho[o] = n.rho;
+        src.m[o] = n.m;
         for i in 0..3 {
-            u[o][i] = d[i] * n.u[i];
+            src.u[o][i] = d[i] * n.u[i];
         }
         for (k, &(i, j)) in PAIRS.iter().enumerate() {
-            s[o][k] = d[i] * d[j] * n.s[k];
+            src.s[o][k] = d[i] * d[j] * n.s[k];
         }
     }
+    Some(src)
+}
+
+/// A ghost's populations: its eight sources in the mirrored frame of its block, the state interpolated there, composed
+/// with the coarse-to-fine factors. `None` when a source's density fails.
+fn ghost_populations(coarse: &View, g: &Ghost, acceleration: [f64; 3], down: [f64; 2]) -> Option<[f64; Q]> {
+    let src = gather(coarse, g)?;
+    let d = g.d.map(f64::from);
     let w = weights(g.t);
-    let rho_i: f64 = (0..8).map(|o| w[o] * rho[o]).sum();
-    let m_i: [f64; Q] = std::array::from_fn(|q| (0..8).map(|o| w[o] * m[o][q]).sum());
-    let u_mirrored = interpolate(&u, &s, g.t);
+    let rho_i: f64 = (0..8).map(|o| w[o] * src.rho[o]).sum();
+    let m_i: [f64; Q] = std::array::from_fn(|q| (0..8).map(|o| w[o] * src.m[o][q]).sum());
+    let u_mirrored = interpolate(&src.u, &src.s, g.t);
     let u_i = [0, 1, 2].map(|i| d[i] * u_mirrored[i]);
     Some(compose(rho_i, u_i, &m_i, down, acceleration))
+}
+
+/// A ghost's velocity from the coarse level's current state: its sources interpolated at its point, in the block's
+/// frame. `None` when a source's density fails.
+fn ghost_velocity(coarse: &View, g: &Ghost) -> Option<[f64; 3]> {
+    let src = gather(coarse, g)?;
+    let d = g.d.map(f64::from);
+    let u = interpolate(&src.u, &src.s, g.t);
+    Some([0, 1, 2].map(|i| d[i] * u[i]))
 }
 
 /// A covered coarse cell's populations: its children's mean state, composed with the fine-to-coarse factors.
@@ -340,10 +381,14 @@ fn couple(coarse_setup: &Setup, fine_setup: &Setup, coarse: &Flow, fine: &Flow) 
     }
     let inside = |v: i64, a: usize| v >= 0 && v < na[a];
     let mut ghosts = Vec::new();
+    let mut outer = Vec::new();
     for cell in 0..fine.grid.len() {
         let ijk = fine.grid.coords(cell).map(|v| v as i64);
         if !(0..3).any(|a| ijk[a] < g_lo[a] || ijk[a] >= nb[a] - g_hi[a]) {
             continue;
+        }
+        if (0..3).any(|a| (g_lo[a] > 0 && ijk[a] == 0) || (g_hi[a] > 0 && ijk[a] == nb[a] - 1)) {
+            outer.push(ghosts.len() as u32);
         }
         let (mut parent, mut sign, mut side) = ([0i64; 3], [0i64; 3], [0i8; 3]);
         for a in 0..3 {
@@ -402,12 +447,13 @@ fn couple(coarse_setup: &Setup, fine_setup: &Setup, coarse: &Flow, fine: &Flow) 
         covered_cells.push(Covered { cell: cell as u32, children });
     }
     let (down, up) = factors(coarse, fine);
-    Ok(Pair { ghosts, covered: covered_cells, down, up })
+    let outer_u = vec![[0.0; 3]; outer.len()];
+    Ok(Pair { ghosts, covered: covered_cells, outer, outer_u, down, up })
 }
 
 /// The refusals of a refined run that later changes lift one by one.
 fn refuse(s: &Setup) -> Result<()> {
-    let what = if !matches!(s.collision, Collision::Trt | Collision::Regularized) {
+    let what = if !matches!(s.collision, Collision::Trt | Collision::Regularized | Collision::Hrr) {
         Some(format!("the `{}` collision", s.collision.name()))
     } else if s.turbulent() {
         Some("a turbulence model".to_string())
@@ -445,13 +491,15 @@ impl Refined {
             return Err(Error::Invalid("the levels do not share their force groups".into()));
         }
         let longest = pairs.iter().map(|p| p.ghosts.len().max(p.covered.len())).max().unwrap_or(0);
-        Ok(Refined {
+        let mut refined = Refined {
             sums: levels.iter().map(|_| vec![[0.0; 3]; groups]).collect(),
             levels,
             pairs,
             forces: vec![[0.0; 3]; groups],
             scratch: filled(longest, [0.0; Q], "refinement transfer cells")?,
-        })
+        };
+        refined.synchronise()?;
+        Ok(refined)
     }
 
     /// The levels' flows, coarsest first.
@@ -524,6 +572,7 @@ impl Refined {
         }
         if l + 1 < self.levels.len() {
             self.advance(l + 1)?;
+            self.hold(l)?;
             self.advance(l + 1)?;
             self.restrict(l)?;
             self.fill(l)?;
@@ -531,10 +580,33 @@ impl Refined {
         Ok(())
     }
 
+    /// Holds level `l + 1`'s outermost ghost velocities for its second step: the mean of the velocity the last fill gave
+    /// each and the coarse level's current state at its point (Schukmann et al. 2023, §3.2 eq. 53). Nothing without
+    /// gradients on the finer level.
+    fn hold(&mut self, l: usize) -> Result<()> {
+        let Refined { levels, pairs, .. } = self;
+        let pair = pairs.get(l).ok_or_else(|| Error::Invalid(format!("no refinement coupling at level {l}")))?;
+        let (below, above) = levels.split_at_mut(l + 1);
+        let coarse = below.last().ok_or_else(|| Error::Invalid(format!("no refinement level {l}")))?;
+        let fine = above.first_mut().ok_or_else(|| Error::Invalid(format!("no refinement level {}", l + 1)))?;
+        if !fine.gradients() {
+            return Ok(());
+        }
+        let source = View::of(coarse);
+        let mut held = Vec::with_capacity(pair.outer.len());
+        for (&gi, &u_then) in pair.outer.iter().zip(pair.outer_u.iter()) {
+            let ghost = pair.ghosts.get(gi as usize).ok_or_else(|| Error::Invalid("an outer ghost is outside its level".into()))?;
+            let u_now = ghost_velocity(&source, ghost).ok_or_else(unstable_interface)?;
+            held.push((ghost.cell, [0, 1, 2].map(|a| 0.5 * (u_then[a] + u_now[a]))));
+        }
+        fine.hold_velocities(held);
+        Ok(())
+    }
+
     /// Level `l`'s ghost layers, from level `l` (the coupling `l` to `l + 1`).
     fn fill(&mut self, l: usize) -> Result<()> {
         let Refined { levels, pairs, scratch, .. } = self;
-        let pair = pairs.get(l).ok_or_else(|| Error::Invalid(format!("no refinement coupling at level {l}")))?;
+        let pair = pairs.get_mut(l).ok_or_else(|| Error::Invalid(format!("no refinement coupling at level {l}")))?;
         let (below, above) = levels.split_at_mut(l + 1);
         let coarse = below.last().ok_or_else(|| Error::Invalid(format!("no refinement level {l}")))?;
         let fine = above.first_mut().ok_or_else(|| Error::Invalid(format!("no refinement level {}", l + 1)))?;
@@ -555,6 +627,10 @@ impl Refined {
         }
         for (g, p) in pair.ghosts.iter().zip(out.iter()) {
             store(fine, g.cell as usize, p)?;
+        }
+        for (slot, &gi) in pair.outer_u.iter_mut().zip(pair.outer.iter()) {
+            let cell = pair.ghosts.get(gi as usize).ok_or_else(|| Error::Invalid("an outer ghost is outside its level".into()))?.cell;
+            *slot = fine.moments(cell as usize).ok_or_else(unstable_interface)?.1;
         }
         Ok(())
     }

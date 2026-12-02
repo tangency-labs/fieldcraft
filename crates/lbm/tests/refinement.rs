@@ -235,26 +235,16 @@ fn a_refined_run_is_the_same_on_one_and_many_threads() {
 #[test]
 fn refined_runs_refuse_what_is_not_supported_yet() {
     assert!(matches!(Refined::new(&[], &[]), Err(Error::Invalid(_))));
-    let boxed = |collision: Collision, turbulence: Option<fieldcraft_model::Turbulence>| {
-        let mut d = periodic_all(domain([0.0; 3], [8.0; 3], 1.0));
-        d.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
-        model(1.0, 0.1, d, {
-            let mut p = collide(1.0, 1.0, None, collision);
-            if let fieldcraft_model::Procedure::Fluid { turbulence: t, .. } = &mut p {
-                *t = turbulence;
-            }
-            p
-        })
-    };
-    for (what, m) in [
-        ("HRR", boxed(Collision::Hrr, None)),
-        ("a turbulence model", boxed(Collision::Trt, Some(fieldcraft_model::Turbulence::Vreman { constant: 0.1, prandtl: 0.9, wall_model: None }))),
-    ] {
-        let setups = Setup::levels(&m, None, &[], &Limits::default()).expect("setup");
-        match Refined::new(&setups, &[]) {
-            Err(Error::Invalid(msg)) => assert!(msg.contains("not supported yet"), "{what}: {msg}"),
-            other => panic!("{what}: expected a refusal, got {:?}", other.map(|_| ())),
-        }
+    let mut d = periodic_all(domain([0.0; 3], [8.0; 3], 1.0));
+    d.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
+    let mut p = collide(1.0, 1.0, None, Collision::Trt);
+    if let fieldcraft_model::Procedure::Fluid { turbulence, .. } = &mut p {
+        *turbulence = Some(fieldcraft_model::Turbulence::Vreman { constant: 0.1, prandtl: 0.9, wall_model: None });
+    }
+    let setups = Setup::levels(&model(1.0, 0.1, d, p), None, &[], &Limits::default()).expect("setup");
+    match Refined::new(&setups, &[]) {
+        Err(Error::Invalid(msg)) => assert!(msg.contains("not supported yet"), "a turbulence model: {msg}"),
+        other => panic!("a turbulence model: expected a refusal, got {:?}", other.map(|_| ())),
     }
     let mut d = periodic_all(domain([0.0; 3], [8.0; 3], 1.0));
     d.refinement = vec![level(1, [2.0; 3], [6.0; 3])];

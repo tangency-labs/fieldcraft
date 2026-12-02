@@ -39,7 +39,10 @@
 //! derivative is the first-order one-sided difference with the other neighbour,
 //! `u(i+1) − u(i)` or `u(i) − u(i−1)`; with neither, it is 0. This is our choice for every kind
 //! of boundary. Jacob et al. use one-sided first-order differences where neighbours are missing
-//! at their grid-refinement interfaces (§3) and state no wall treatment.
+//! at their grid-refinement interfaces (§3) and state no wall treatment. In a refined run the
+//! coarse neighbour under a finer box is the restricted covered cell, and a spent ghost layer's
+//! velocity is the level below's, interpolated in space and linearly in time (Schukmann et al.
+//! 2023, §3.2 eq. 53 and §4; `crate::refine`).
 //!
 //! **Hyperviscosity.** The centred difference's leading error, `∂ g + Δx²/6 ∂³ g`, makes the
 //! blend add a bi-Laplacian dissipation; at leading order (their eq. 47)
