@@ -858,9 +858,10 @@ pub struct Flow {
     turbulent_prandtl: f64,
     /// Vreman's model constant c = 2.5 C_s² (0: not this model; [`crate::vreman`]).
     vreman: f64,
-    /// With heat and an eddy viscosity: each fluid cell's eddy viscosity of the last collision
-    /// (lattice units), for the temperature lattice (empty otherwise).
-    cell_nu_t: Vec<f64>,
+    /// With heat, or in a refined run, and an eddy viscosity: each fluid cell's eddy viscosity of the last collision
+    /// (lattice units; under dynamic σ the model's, which is not in the rate), for the temperature lattice and the level
+    /// transfers (empty otherwise).
+    pub(crate) cell_nu_t: Vec<f64>,
     /// The largest eddy viscosity over the fluid's own of the last collision (0 without one).
     eddy_ratio: f64,
     /// The Spalart–Allmaras model: ν̃, each cell's wall distance and vorticity.
@@ -1773,7 +1774,11 @@ impl Flow {
             smagorinsky: setup.smagorinsky,
             turbulent_prandtl: setup.turbulent_prandtl,
             vreman: setup.vreman,
-            cell_nu_t: if setup.turbulent() && setup.thermal.is_some() { filled(n, 0.0, "eddy viscosities")? } else { Vec::new() },
+            cell_nu_t: if setup.turbulent() && (setup.thermal.is_some() || setup.level.is_some()) {
+                filled(n, 0.0, "eddy viscosities")?
+            } else {
+                Vec::new()
+            },
             eddy_ratio: 0.0,
             sa,
             walls,
@@ -2205,6 +2210,25 @@ impl Flow {
     /// `1/τ⁺` and `1/τ⁻`.
     pub fn omegas(&self) -> (f64, f64) {
         (self.omega_plus, self.omega_minus)
+    }
+
+    /// The eddy viscosity in the rate cell `cell` last collided with, or a level transfer gave it (lattice units): 0
+    /// without a record, and under dynamic σ, where the subgrid model stays out of the rate.
+    pub(crate) fn eddy_in_rate(&self, cell: usize) -> f64 {
+        if self.dynamic {
+            return 0.0;
+        }
+        self.cell_nu_t.get(cell).copied().unwrap_or(0.0)
+    }
+
+    /// A level transfer's eddy viscosity for the cell it refilled (see [`Flow::eddy_in_rate`]).
+    pub(crate) fn set_eddy_in_rate(&mut self, cell: usize, nu_t: f64) {
+        if self.dynamic {
+            return;
+        }
+        if let Some(slot) = self.cell_nu_t.get_mut(cell) {
+            *slot = nu_t;
+        }
     }
 
     /// The collision operator.

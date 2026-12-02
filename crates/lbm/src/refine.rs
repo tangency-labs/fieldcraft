@@ -28,6 +28,17 @@
 //! **Fine to coarse.** The children of a coarse cell sit at `±½` of their own spacing, so the mean of their velocities
 //! is the centre value plus `∇²u/8`; `centre` removes that term, exact for every quadratic; the plain mean is not.
 //!
+//! # Eddy viscosity
+//! With a subgrid model a cell's total relaxation time is `τ⁺ = τ₀⁺ + 3ν_t` (Hou et al. 1996; Vreman 2004), so a
+//! transfer scales each source's non-equilibrium by the source's own `τ`: `m' = r τ' Σ_o w_o m_o/τ_o`, `r` the time ratio
+//! (Touil, Ricot & Lévêque 2014, eq. 15b–15c with the total relaxation time of their eq. 5; Lagrava et al. 2012, eq. 26–30).
+//! The receiver's `ν_t` is the sources' average scaled by `½` to the finer level and by `2` to the coarser one, the
+//! subgrid models' `Δ²` at the receiver's own spacing for the strain the transfer hands over (Touil et al. eq. 16–17).
+//! Touil et al. eq. 18 closes that step with `2^(-1/3)` instead, from the inertial-range law `δu(Δ) ~ Δ^(1/3)`: a
+//! smooth flow has the `Δ²` ratio exactly, and the receiver's collision uses its own model at its own spacing, so the
+//! two values differ by `2^(2/3)` in `ν_t'`. A cell's record holds the `ν_t` of its last collision, the one its transfer
+//! reads; under dynamic σ the model's `ν_t` stays out of the rate and the record reads 0 (`Flow::eddy_in_rate`).
+//!
 //! # Time loop
 //! `advance(l)`: level `l` steps, then, if a finer level exists, that level steps twice with `hold(l)` between its two
 //! steps, `restrict(l)` fills level `l`'s covered cells from it, and `fill(l)` refills its ghosts. One `step` is one
@@ -64,6 +75,15 @@ const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 
 /// The index in [`PAIRS`] of the symmetric entry (i, a).
 const SYM: [[usize; 3]; 3] = [[0, 3, 4], [3, 1, 5], [4, 5, 2]];
 
+/// Δt_fine/Δt_coarse under acoustic scaling at ratio 2 (Qi et al. 2019, eq. 8), and its inverse.
+const TO_FINE: f64 = 0.5;
+const TO_COARSE: f64 = 2.0;
+
+/// A cell's lattice eddy viscosity over its parent's for the same strain rate: (Δ_f/Δ_c)² Δt_f/Δt_c (Δx_c/Δx_f)² = ½, and
+/// its inverse (the subgrid models' Δ² at the cell's own spacing; see the module's "Eddy viscosity").
+const NU_T_TO_FINE: f64 = 0.5;
+const NU_T_TO_COARSE: f64 = 2.0;
+
 /// The flows of a refined domain's levels, coarsest first, advanced together.
 pub struct Refined {
     levels: Vec<Flow>,
@@ -72,7 +92,7 @@ pub struct Refined {
     sums: Vec<Vec<[f64; 3]>>,
     forces: Vec<[f64; 3]>,
     /// The transfer results of one pass, one entry per ghost or covered cell.
-    scratch: Vec<[f64; Q]>,
+    scratch: Vec<Moved>,
 }
 
 /// A finer level's ghost cell: its populations come from eight coarse sources.
@@ -91,8 +111,7 @@ struct Covered {
     children: [u32; 8],
 }
 
-/// The coupling of level L with level L + 1: the transfer tables and the relaxation factors (`down` coarse to fine,
-/// `up` fine to coarse; the symmetric and the antisymmetric part of the TRT operator).
+/// The coupling of level L with level L + 1: the transfer tables.
 struct Pair {
     ghosts: Vec<Ghost>,
     covered: Vec<Covered>,
@@ -100,29 +119,28 @@ struct Pair {
     outer: Vec<u32>,
     /// Each outer ghost's velocity as the last fill gave it, in `outer`'s order.
     outer_u: Vec<[f64; 3]>,
-    down: [f64; 2],
-    up: [f64; 2],
 }
 
-/// A level's populations and the constants its transfers read.
+/// A level's populations and the constants its transfers read as a source.
 struct View<'a> {
+    flow: &'a Flow,
     f: &'a [f64],
     stride: usize,
-    tau_plus: f64,
+    tau0: f64,
+    magic: f64,
     regularized: bool,
     acceleration: [f64; 3],
 }
 
 impl<'a> View<'a> {
     fn of(flow: &'a Flow) -> View<'a> {
-        let (omega_plus, _) = flow.omegas();
-        View {
-            f: &flow.f,
-            stride: flow.stride,
-            tau_plus: 1.0 / omega_plus,
-            regularized: flow.collision().is_regularized(),
-            acceleration: flow.acceleration(),
-        }
+        let (tau0, magic) = relaxation(flow);
+        View { flow, f: &flow.f, stride: flow.stride, tau0, magic, regularized: flow.collision().is_regularized(), acceleration: flow.acceleration() }
+    }
+
+    /// A cell's total relaxation time τ⁺: the molecular one plus 3ν_t of the eddy viscosity it last collided with.
+    fn tau_plus(&self, cell: usize) -> f64 {
+        self.tau0 + 3.0 * self.flow.eddy_in_rate(cell)
     }
 
     fn populations(&self, cell: usize) -> Option<[f64; Q]> {
@@ -131,6 +149,50 @@ impl<'a> View<'a> {
             *v = *self.f.get(q * self.stride + cell)?;
         }
         Some(out)
+    }
+}
+
+/// A level's molecular τ⁺ and its magic number Λ = (τ⁺ − ½)(τ⁻ − ½), as the collision sets them.
+fn relaxation(flow: &Flow) -> (f64, f64) {
+    let (omega_plus, omega_minus) = flow.omegas();
+    let tau0 = 1.0 / omega_plus;
+    (tau0, (tau0 - 0.5) * (1.0 / omega_minus - 0.5))
+}
+
+/// The antisymmetric relaxation time of a cell with total `tau_plus` and magic number `magic`.
+fn tau_minus(tau_plus: f64, magic: f64) -> f64 {
+    0.5 + magic / (tau_plus - 0.5)
+}
+
+/// A receiving level's constants: its molecular τ⁺ and magic number, its acceleration, and the transfer's time and
+/// eddy-viscosity factors.
+#[derive(Clone, Copy)]
+struct Receiver {
+    tau0: f64,
+    magic: f64,
+    acceleration: [f64; 3],
+    time: f64,
+    nu: f64,
+}
+
+impl Receiver {
+    fn of(flow: &Flow, time: f64, nu: f64) -> Receiver {
+        let (tau0, magic) = relaxation(flow);
+        Receiver { tau0, magic, acceleration: flow.acceleration(), time, nu }
+    }
+}
+
+/// A transferred cell: its populations and the eddy viscosity it takes (lattice units of its level).
+#[derive(Clone, Copy)]
+struct Moved {
+    f: [f64; Q],
+    nu: f64,
+}
+
+impl Moved {
+    /// The marker of a failed transfer: a NaN population.
+    fn failed() -> Moved {
+        Moved { f: [f64::NAN; Q], nu: 0.0 }
     }
 }
 
@@ -192,21 +254,22 @@ fn quadratic_form(p: &[f64; 6], v: [f64; 3]) -> f64 {
     sum
 }
 
-/// The populations of a cell with density `rho`, velocity `u` and non-equilibrium `m`, the TRT factors `k` (symmetric,
-/// antisymmetric), in acceleration `a`.
-fn compose(rho: f64, u: [f64; 3], m: &[f64; Q], k: [f64; 2], a: [f64; 3]) -> [f64; Q] {
+/// The populations of a cell with density `rho`, velocity `u` and non-equilibrium `m`, in acceleration `a`.
+fn compose(rho: f64, u: [f64; 3], m: &[f64; Q], a: [f64; 3]) -> [f64; Q] {
     let source = guo_source(a.map(|x| rho * x), u);
-    let eq = |q: usize| equilibrium(q, rho, u);
-    let mut out = [0.0; Q];
-    out[0] = eq(0) + k[0] * m[0] - 0.5 * source[0];
+    std::array::from_fn(|q| equilibrium(q, rho, u) + m[q] - 0.5 * source[q])
+}
+
+/// Scales a non-equilibrium by the TRT factors: `k[0]` on its symmetric part, `k[1]` on its antisymmetric one.
+fn rescale(m: &mut [f64; Q], k: [f64; 2]) {
+    m[0] *= k[0];
     for q in (1..Q).step_by(2) {
         let o = q + 1;
         let sym = 0.5 * (m[q] + m[o]);
         let anti = 0.5 * (m[q] - m[o]);
-        out[q] = eq(q) + k[0] * sym + k[1] * anti - 0.5 * source[q];
-        out[o] = eq(o) + k[0] * sym - k[1] * anti - 0.5 * source[o];
+        m[q] = k[0] * sym + k[1] * anti;
+        m[o] = k[0] * sym - k[1] * anti;
     }
-    out
 }
 
 /// The trilinear weights of a unit cube's point `t`: corner `o` has `Π_a (o_a ? t_a : 1 − t_a)`.
@@ -269,24 +332,36 @@ fn centre(u: &[[f64; 3]; 8], s: &[[f64; 6]; 8]) -> [f64; 3] {
     })
 }
 
-/// A ghost's eight coarse sources: their densities, non-equilibria, and velocities and strains in the mirrored frame
-/// of the ghost's block (`u' = d u`, `S' = d d S`).
+/// The state of a receiving cell's eight sources: densities, non-equilibria, total relaxation times and eddy
+/// viscosities, and velocities and strains in the receiver's frame (`u' = d u`, `S' = d d S`).
 struct Sources {
     rho: [f64; 8],
     u: [[f64; 3]; 8],
     s: [[f64; 6]; 8],
     m: [[f64; Q]; 8],
+    tau_plus: [f64; 8],
+    tau_minus: [f64; 8],
+    nu: [f64; 8],
 }
 
-/// The sources of ghost `g`. `None` when a source's density fails.
-fn gather(coarse: &View, g: &Ghost) -> Option<Sources> {
-    let mut src = Sources { rho: [0.0; 8], u: [[0.0; 3]; 8], s: [[0.0; 6]; 8], m: [[0.0; Q]; 8] };
-    let d = g.d.map(f64::from);
-    for o in 0..8 {
-        let fq = coarse.populations(g.sources[o] as usize)?;
-        let n = node(&fq, coarse.acceleration, coarse.tau_plus, coarse.regularized)?;
+/// The state of eight source cells, mirrored by `d` (`[1.0; 3]` for a covered cell's children). `None` when a source's
+/// density fails or its total relaxation time is not a finite number above ½.
+fn gather(view: &View, cells: &[u32; 8], d: [f64; 3]) -> Option<Sources> {
+    let mut src =
+        Sources { rho: [0.0; 8], u: [[0.0; 3]; 8], s: [[0.0; 6]; 8], m: [[0.0; Q]; 8], tau_plus: [0.0; 8], tau_minus: [0.0; 8], nu: [0.0; 8] };
+    for (o, &cell) in cells.iter().enumerate() {
+        let cell = cell as usize;
+        let fq = view.populations(cell)?;
+        let tau = view.tau_plus(cell);
+        if !(tau.is_finite() && tau > 0.5) {
+            return None;
+        }
+        let n = node(&fq, view.acceleration, tau, view.regularized)?;
         src.rho[o] = n.rho;
         src.m[o] = n.m;
+        src.tau_plus[o] = tau;
+        src.tau_minus[o] = tau_minus(tau, view.magic);
+        src.nu[o] = (tau - view.tau0) / 3.0;
         for i in 0..3 {
             src.u[o][i] = d[i] * n.u[i];
         }
@@ -297,45 +372,55 @@ fn gather(coarse: &View, g: &Ghost) -> Option<Sources> {
     Some(src)
 }
 
-/// A ghost's populations: its eight sources in the mirrored frame of its block, the state interpolated there, composed
-/// with the coarse-to-fine factors. `None` when a source's density fails.
-fn ghost_populations(coarse: &View, g: &Ghost, acceleration: [f64; 3], down: [f64; 2]) -> Option<[f64; Q]> {
-    let src = gather(coarse, g)?;
+/// The receiver's populations and eddy viscosity from sources `src` with weights `w`, their density `rho` and velocity
+/// `u` (in the receiver's frame). Each source's non-equilibrium is scaled by `(time τ'/τ_o, time τ'⁻/τ_o⁻)`, with τ' the
+/// receiver's total relaxation time and ν' = `nu` Σ_o w_o ν_o. `None` unless τ' is a finite number above ½.
+fn receive(src: &Sources, w: &[f64; 8], rho: f64, u: [f64; 3], dst: Receiver) -> Option<Moved> {
+    let nu = dst.nu * (0..8).map(|o| w[o] * src.nu[o]).sum::<f64>();
+    let tau = dst.tau0 + 3.0 * nu;
+    if !(tau.is_finite() && tau > 0.5) {
+        return None;
+    }
+    let tau_m = tau_minus(tau, dst.magic);
+    let mut m = [0.0; Q];
+    for o in 0..8 {
+        let mut mo = src.m[o];
+        rescale(&mut mo, [dst.time * tau / src.tau_plus[o], dst.time * tau_m / src.tau_minus[o]]);
+        for q in 0..Q {
+            m[q] += w[o] * mo[q];
+        }
+    }
+    Some(Moved { f: compose(rho, u, &m, dst.acceleration), nu })
+}
+
+/// A ghost's populations and eddy viscosity: its eight sources in the mirrored frame of its block, the state interpolated
+/// there, then received at the finer level's constants.
+fn ghost_moved(coarse: &View, g: &Ghost, dst: Receiver) -> Option<Moved> {
     let d = g.d.map(f64::from);
+    let src = gather(coarse, &g.sources, d)?;
     let w = weights(g.t);
-    let rho_i: f64 = (0..8).map(|o| w[o] * src.rho[o]).sum();
-    let m_i: [f64; Q] = std::array::from_fn(|q| (0..8).map(|o| w[o] * src.m[o][q]).sum());
-    let u_mirrored = interpolate(&src.u, &src.s, g.t);
-    let u_i = [0, 1, 2].map(|i| d[i] * u_mirrored[i]);
-    Some(compose(rho_i, u_i, &m_i, down, acceleration))
+    let rho: f64 = (0..8).map(|o| w[o] * src.rho[o]).sum();
+    let u_block = interpolate(&src.u, &src.s, g.t);
+    let u = [0, 1, 2].map(|i| d[i] * u_block[i]);
+    receive(&src, &w, rho, u, dst)
 }
 
 /// A ghost's velocity from the coarse level's current state: its sources interpolated at its point, in the block's
-/// frame. `None` when a source's density fails.
+/// frame. `None` as [`gather`].
 fn ghost_velocity(coarse: &View, g: &Ghost) -> Option<[f64; 3]> {
-    let src = gather(coarse, g)?;
     let d = g.d.map(f64::from);
+    let src = gather(coarse, &g.sources, d)?;
     let u = interpolate(&src.u, &src.s, g.t);
     Some([0, 1, 2].map(|i| d[i] * u[i]))
 }
 
-/// A covered coarse cell's populations: its children's mean state, composed with the fine-to-coarse factors.
-fn covered_populations(fine: &View, cv: &Covered, acceleration: [f64; 3], up: [f64; 2]) -> Option<[f64; Q]> {
-    let mut rho = 0.0;
-    let mut u = [[0.0; 3]; 8];
-    let mut s = [[0.0; 6]; 8];
-    let mut m = [0.0; Q];
-    for o in 0..8 {
-        let fq = fine.populations(cv.children[o] as usize)?;
-        let n = node(&fq, fine.acceleration, fine.tau_plus, fine.regularized)?;
-        rho += n.rho / 8.0;
-        u[o] = n.u;
-        s[o] = n.s;
-        for (q, mq) in m.iter_mut().enumerate() {
-            *mq += n.m[q] / 8.0;
-        }
-    }
-    Some(compose(rho, centre(&u, &s), &m, up, acceleration))
+/// A covered coarse cell's populations and eddy viscosity: its children's mean state (the centre velocity), received at
+/// the coarser level's constants. `None` as [`gather`] and [`receive`].
+fn covered_moved(fine: &View, cv: &Covered, dst: Receiver) -> Option<Moved> {
+    let src = gather(fine, &cv.children, [1.0; 3])?;
+    let w = [0.125; 8];
+    let rho: f64 = (0..8).map(|o| w[o] * src.rho[o]).sum();
+    receive(&src, &w, rho, centre(&src.u, &src.s), dst)
 }
 
 /// The error of a failed transfer: a density stopped being a positive number at an interface.
@@ -345,22 +430,15 @@ fn unstable_interface() -> Error {
     )
 }
 
-/// Writes one cell's 19 populations.
-fn store(flow: &mut Flow, cell: usize, p: &[f64; Q]) -> Result<()> {
+/// Writes one cell's 19 populations and its eddy viscosity record.
+fn store(flow: &mut Flow, cell: usize, moved: &Moved) -> Result<()> {
     let stride = flow.stride;
-    for (q, v) in p.iter().enumerate() {
+    for (q, v) in moved.f.iter().enumerate() {
         let slot = flow.f.get_mut(q * stride + cell).ok_or_else(|| Error::Invalid("a refinement transfer cell is outside its level".into()))?;
         *slot = *v;
     }
+    flow.set_eddy_in_rate(cell, moved.nu);
     Ok(())
-}
-
-/// The relaxation factors of a pair: `down` maps coarse populations to fine ones, `up` back.
-fn factors(coarse: &Flow, fine: &Flow) -> ([f64; 2], [f64; 2]) {
-    let (cp, cm) = coarse.omegas();
-    let (fp, fm) = fine.omegas();
-    let (tau_cp, tau_cm, tau_fp, tau_fm) = (1.0 / cp, 1.0 / cm, 1.0 / fp, 1.0 / fm);
-    ([tau_fp / (2.0 * tau_cp), tau_fm / (2.0 * tau_cm)], [2.0 * tau_cp / tau_fp, 2.0 * tau_cm / tau_fm])
 }
 
 /// The coupling of a level (`coarse`) with the finer level above it (`fine`), every table in cell order.
@@ -446,17 +524,14 @@ fn couple(coarse_setup: &Setup, fine_setup: &Setup, coarse: &Flow, fine: &Flow) 
         }
         covered_cells.push(Covered { cell: cell as u32, children });
     }
-    let (down, up) = factors(coarse, fine);
     let outer_u = vec![[0.0; 3]; outer.len()];
-    Ok(Pair { ghosts, covered: covered_cells, outer, outer_u, down, up })
+    Ok(Pair { ghosts, covered: covered_cells, outer, outer_u })
 }
 
 /// The refusals of a refined run that later changes lift one by one.
 fn refuse(s: &Setup) -> Result<()> {
     let what = if !matches!(s.collision, Collision::Trt | Collision::Regularized | Collision::Hrr) {
         Some(format!("the `{}` collision", s.collision.name()))
-    } else if s.turbulent() {
-        Some("a turbulence model".to_string())
     } else if s.walls.is_interpolated() {
         Some("interpolated walls".to_string())
     } else if !s.obstacles.is_empty() {
@@ -496,7 +571,7 @@ impl Refined {
             levels,
             pairs,
             forces: vec![[0.0; 3]; groups],
-            scratch: filled(longest, [0.0; Q], "refinement transfer cells")?,
+            scratch: filled(longest, Moved { f: [0.0; Q], nu: 0.0 }, "refinement transfer cells")?,
         };
         refined.synchronise()?;
         Ok(refined)
@@ -611,22 +686,18 @@ impl Refined {
         let coarse = below.last().ok_or_else(|| Error::Invalid(format!("no refinement level {l}")))?;
         let fine = above.first_mut().ok_or_else(|| Error::Invalid(format!("no refinement level {}", l + 1)))?;
         let source = View::of(coarse);
-        let acceleration = fine.acceleration();
+        let dst = Receiver::of(fine, TO_FINE, NU_T_TO_FINE);
         let out = scratch.get_mut(..pair.ghosts.len()).ok_or_else(|| Error::Invalid("the transfer scratch is too short".into()))?;
         parallel::chunks_mut(out, TRANSFER_BLOCK, |k, chunk| {
             for (i, o) in chunk.iter_mut().enumerate() {
-                *o = pair
-                    .ghosts
-                    .get(k * TRANSFER_BLOCK + i)
-                    .and_then(|g| ghost_populations(&source, g, acceleration, pair.down))
-                    .unwrap_or([f64::NAN; Q]);
+                *o = pair.ghosts.get(k * TRANSFER_BLOCK + i).and_then(|g| ghost_moved(&source, g, dst)).unwrap_or_else(Moved::failed);
             }
         });
-        if out.iter().any(|p| p[0].is_nan()) {
+        if out.iter().any(|m| m.f[0].is_nan()) {
             return Err(unstable_interface());
         }
-        for (g, p) in pair.ghosts.iter().zip(out.iter()) {
-            store(fine, g.cell as usize, p)?;
+        for (g, m) in pair.ghosts.iter().zip(out.iter()) {
+            store(fine, g.cell as usize, m)?;
         }
         for (slot, &gi) in pair.outer_u.iter_mut().zip(pair.outer.iter()) {
             let cell = pair.ghosts.get(gi as usize).ok_or_else(|| Error::Invalid("an outer ghost is outside its level".into()))?.cell;
@@ -643,22 +714,18 @@ impl Refined {
         let coarse = below.last_mut().ok_or_else(|| Error::Invalid(format!("no refinement level {l}")))?;
         let fine = above.first().ok_or_else(|| Error::Invalid(format!("no refinement level {}", l + 1)))?;
         let children = View::of(fine);
-        let acceleration = coarse.acceleration();
+        let dst = Receiver::of(coarse, TO_COARSE, NU_T_TO_COARSE);
         let out = scratch.get_mut(..pair.covered.len()).ok_or_else(|| Error::Invalid("the transfer scratch is too short".into()))?;
         parallel::chunks_mut(out, TRANSFER_BLOCK, |k, chunk| {
             for (i, o) in chunk.iter_mut().enumerate() {
-                *o = pair
-                    .covered
-                    .get(k * TRANSFER_BLOCK + i)
-                    .and_then(|cv| covered_populations(&children, cv, acceleration, pair.up))
-                    .unwrap_or([f64::NAN; Q]);
+                *o = pair.covered.get(k * TRANSFER_BLOCK + i).and_then(|cv| covered_moved(&children, cv, dst)).unwrap_or_else(Moved::failed);
             }
         });
-        if out.iter().any(|p| p[0].is_nan()) {
+        if out.iter().any(|m| m.f[0].is_nan()) {
             return Err(unstable_interface());
         }
-        for (cv, p) in pair.covered.iter().zip(out.iter()) {
-            store(coarse, cv.cell as usize, p)?;
+        for (cv, m) in pair.covered.iter().zip(out.iter()) {
+            store(coarse, cv.cell as usize, m)?;
         }
         Ok(())
     }
@@ -670,7 +737,7 @@ mod tests {
     use crate::lattice::{W, equilibrium};
     use crate::setup::Setup;
     use crate::{Error, Limits};
-    use fieldcraft_model::{Collision, FluidDomain, Material, Model, Procedure, Refinement, Step};
+    use fieldcraft_model::{Collision, FluidDomain, Material, Model, Procedure, Refinement, Step, Turbulence};
 
     /// The manufactured field: u_i(x) = a_i + Σ_a b_ia x_a + Σ_{a≤b} c_iab x_a x_b, with the coefficients of each
     /// component in the order a_i, b_i0..b_i2, c_i00, c_i01, c_i02, c_i11, c_i12, c_i22.
@@ -903,7 +970,7 @@ mod tests {
     }
 
     /// A model of the unit tests: fluid `Fluid` of kinematic viscosity `nu`, the domain `d`, one fluid step.
-    fn model_of(d: FluidDomain, nu: f64) -> Model {
+    fn model_of(d: FluidDomain, nu: f64, turbulence: Option<Turbulence>) -> Model {
         let mut m = Model::default();
         m.add_material(
             "Fluid",
@@ -920,7 +987,7 @@ mod tests {
             magic: None,
             sigma: None,
             collision: Some(Collision::Trt),
-            turbulence: None,
+            turbulence,
             steady: None,
             walls: Default::default(),
             inlet_ramp: None,
@@ -932,6 +999,11 @@ mod tests {
 
     /// The box `[3, 0, 2]..[6, 4, 6]` of an 8-cube of walls, one level of refinement (the piece's test 10 domain).
     fn refined_pair() -> (Vec<Setup>, Refined) {
+        refined_pair_with(None)
+    }
+
+    /// [`refined_pair`] with a subgrid model on both levels.
+    fn refined_pair_with(turbulence: Option<Turbulence>) -> (Vec<Setup>, Refined) {
         let d = FluidDomain {
             material: "Fluid".into(),
             min: [0.0; 3],
@@ -951,9 +1023,160 @@ mod tests {
             layers: Vec::new(),
             refinement: vec![Refinement { level: 1, min: [3.0, 0.0, 2.0], max: [6.0, 4.0, 6.0] }],
         };
-        let m = model_of(d, 0.1);
+        let m = model_of(d, 0.1, turbulence);
         let setups = Setup::levels(&m, None, &[], &Limits::default()).unwrap_or_default();
         let r = Refined::new(&setups, &[]).unwrap();
         (setups, r)
+    }
+
+    /// The eddy viscosity of the eddy-viscosity tests: `0.02 + Σ_a 1e-3 f_a x_a`, `x` in level-0 cell units, the same
+    /// field on every level.
+    fn eddy_at(x: [f64; 3]) -> f64 {
+        let fixed = |k: usize| ((k * 37) % 23) as f64 / 23.0 - 0.5;
+        0.02 + (0..3).map(|a| 1e-3 * fixed(33 + a) * x[a]).sum::<f64>()
+    }
+
+    /// A transfer scales each cell's non-equilibrium by its own total relaxation time, with the eddy viscosity of Touil,
+    /// Ricot & Lévêque 2014 (eq. 15b–15c, 16): the ghosts' flux is `τ'·S_fine` with `ν' = ½ ν_coarse`, the covered
+    /// cells' `τ'·2 S_fine` with `ν' = 2 ν_fine`, and each receives that eddy viscosity in its record.
+    #[test]
+    fn a_transfer_scales_by_each_cells_own_relaxation_time() {
+        let smagorinsky = Turbulence::Smagorinsky { constant: 0.17, prandtl: 0.9, van_driest: None, wall_model: None };
+        let (setups, mut r) = refined_pair_with(Some(smagorinsky));
+        let origin = setups[0].grid.origin;
+        let h0 = setups[0].grid.spacing;
+        let fixed = |k: usize| ((k * 37) % 23) as f64 / 23.0 - 0.5;
+        let amp: [[f64; 10]; 3] = std::array::from_fn(|i| std::array::from_fn(|k| 2e-3 * fixed(10 * i + k)));
+        let basis = |x: [f64; 3]| [1.0, x[0], x[1], x[2], x[0] * x[0], x[1] * x[1], x[2] * x[2], x[0] * x[1], x[1] * x[2], x[0] * x[2]];
+        let dbasis = |x: [f64; 3], axis: usize| -> [f64; 10] {
+            let (x0, y, z) = (x[0], x[1], x[2]);
+            match axis {
+                0 => [0.0, 1.0, 0.0, 0.0, 2.0 * x0, 0.0, 0.0, y, 0.0, z],
+                1 => [0.0, 0.0, 1.0, 0.0, 0.0, 2.0 * y, 0.0, x0, z, 0.0],
+                _ => [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0 * z, 0.0, y, x0],
+            }
+        };
+        let dot = |row: &[f64; 10], v: &[f64; 10]| row.iter().zip(v).map(|(p, q)| p * q).sum::<f64>();
+        let velocity = |x: [f64; 3]| {
+            let b = basis(x);
+            [0, 1, 2].map(|i| dot(&amp[i], &b))
+        };
+        // The strain rate in PAIRS order of a field at `level_scale` (lattice units of that level).
+        let strain = |x: [f64; 3], level_scale: f64| -> [f64; 6] {
+            let grad = |i: usize, a: usize| level_scale * dot(&amp[i], &dbasis(x, a));
+            std::array::from_fn(|k| {
+                let (i, j) = PAIRS[k];
+                0.5 * (grad(i, j) + grad(j, i))
+            })
+        };
+        // Σ_q c c m in PAIRS order.
+        let flux = |m: &[f64; Q]| -> [f64; 6] {
+            std::array::from_fn(|k| {
+                let (x, y) = PAIRS[k];
+                (0..Q).map(|q| c(q)[x] * c(q)[y] * m[q]).sum()
+            })
+        };
+        let position = |flow: &Flow, cell: usize| {
+            let p = flow.grid().centre(cell);
+            [0, 1, 2].map(|a| (p[a] - origin[a]) / h0)
+        };
+        // Each level's populations: the Chapman–Enskog state with P = −2 CS² τ S, τ = τ₀ + 3 ν_t(x), on its own grid.
+        for l in 0..r.levels.len() {
+            let level_scale = 0.5f64.powi(l as i32);
+            let flow = &mut r.levels[l];
+            let tau0 = 1.0 / flow.omegas().0;
+            let (stride, grid) = (flow.stride, *flow.grid());
+            for cell in 0..grid.len() {
+                if !flow.is_fluid(cell) {
+                    continue;
+                }
+                let x = position(flow, cell);
+                let u = velocity(x);
+                let nu = eddy_at(x);
+                let s = strain(x, level_scale);
+                let p: [[f64; 3]; 3] = std::array::from_fn(|i| {
+                    std::array::from_fn(|a| {
+                        let k = SYM[i][a];
+                        -2.0 * CS2 * (tau0 + 3.0 * nu) * s[k]
+                    })
+                });
+                let trace = p[0][0] + p[1][1] + p[2][2];
+                for q in 0..Q {
+                    let cq = c(q);
+                    let cpc: f64 = (0..3).map(|i| (0..3).map(|a| cq[i] * cq[a] * p[i][a]).sum::<f64>()).sum();
+                    flow.f[q * stride + cell] = equilibrium(q, 1.0, u) + W[q] * 4.5 * (cpc - trace / 3.0);
+                }
+                flow.set_eddy_in_rate(cell, nu);
+            }
+        }
+        let mut flux_error = 0.0f64;
+        let mut nu_error = 0.0f64;
+        let mut nu_scale = 0.0f64;
+        let mut compare = |expected_p: [f64; 6], actual_p: [f64; 6], expected_nu: f64, actual_nu: f64| {
+            for k in 0..6 {
+                flux_error = flux_error.max((actual_p[k] - expected_p[k]).abs());
+            }
+            nu_error = nu_error.max((actual_nu - expected_nu).abs());
+            nu_scale = nu_scale.max(expected_nu.abs());
+        };
+        let node_of = |r: &Refined, l: usize, cell: usize| {
+            let flow = &r.levels[l];
+            let stride = flow.stride;
+            let fq: [f64; Q] = std::array::from_fn(|q| flow.f[q * stride + cell]);
+            node(&fq, flow.acceleration(), 1.0 / flow.omegas().0, false).expect("a positive density")
+        };
+        // Ghosts of level 1 from level 0, zeroed first: ν' = ½ ν(x), τ' = τ₀' + 3 ν', flux −2 CS² τ' S_fine(x).
+        let ghosts: Vec<usize> = r.pairs[0].ghosts.iter().map(|g| g.cell as usize).collect();
+        let stride1 = r.levels[1].stride;
+        for &cell in &ghosts {
+            for q in 0..Q {
+                r.levels[1].f[q * stride1 + cell] = 0.0;
+            }
+        }
+        r.fill(0).expect("the fill");
+        let tau0_fine = 1.0 / r.levels[1].omegas().0;
+        for &cell in &ghosts {
+            let x = position(&r.levels[1], cell);
+            let tau = tau0_fine + 3.0 * 0.5 * eddy_at(x);
+            let s_fine = strain(x, 0.5);
+            let expected: [f64; 6] = std::array::from_fn(|k| -2.0 * CS2 * tau * s_fine[k]);
+            let actual = flux(&node_of(&r, 1, cell).m);
+            compare(expected, actual, 0.5 * eddy_at(x), r.levels[1].eddy_in_rate(cell));
+        }
+        // Covered cells of level 0, zeroed, from level 1: ν' = 2 ν(x), τ' = τ₀' + 3 ν', flux −2 CS² τ' 2 S_fine(x).
+        let covered: Vec<usize> = r.pairs[0].covered.iter().map(|c| c.cell as usize).collect();
+        let stride0 = r.levels[0].stride;
+        for &cell in &covered {
+            for q in 0..Q {
+                r.levels[0].f[q * stride0 + cell] = 0.0;
+            }
+        }
+        r.restrict(0).expect("the restriction");
+        let tau0_coarse = 1.0 / r.levels[0].omegas().0;
+        for &cell in &covered {
+            let x = position(&r.levels[0], cell);
+            let tau = tau0_coarse + 3.0 * 2.0 * eddy_at(x);
+            let s_fine = strain(x, 0.5);
+            let expected: [f64; 6] = std::array::from_fn(|k| -2.0 * CS2 * tau * 2.0 * s_fine[k]);
+            let actual = flux(&node_of(&r, 0, cell).m);
+            compare(expected, actual, 2.0 * eddy_at(x), r.levels[0].eddy_in_rate(cell));
+        }
+        // The flux is Σ c c (f − f^eq + S/2): its terms are populations, each at most ρ = 1, so their round-off is
+        // absolute (as test 10's density bar), not relative to the much smaller flux.
+        let bar_flux = 64.0 * f64::EPSILON;
+        let bar_nu = 64.0 * f64::EPSILON * nu_scale;
+        println!("transfer flux error {flux_error:e} (bar {bar_flux:e}), eddy error {nu_error:e} (bar {bar_nu:e})");
+        assert!(flux_error <= bar_flux, "flux error {flux_error:e} above {bar_flux:e}");
+        assert!(nu_error <= bar_nu, "eddy viscosity error {nu_error:e} above {bar_nu:e}");
+    }
+
+    /// A source whose relaxation time is not a number makes the fill of its ghost fail as unstable.
+    #[test]
+    fn a_transfer_refuses_a_relaxation_time_that_is_not_a_number() {
+        let smagorinsky = Turbulence::Smagorinsky { constant: 0.17, prandtl: 0.9, van_driest: None, wall_model: None };
+        let (_, mut r) = refined_pair_with(Some(smagorinsky));
+        let source = r.pairs[0].ghosts[0].sources[0] as usize;
+        r.levels[0].set_eddy_in_rate(source, f64::NAN);
+        assert!(matches!(r.fill(0), Err(Error::Unstable(_))));
     }
 }

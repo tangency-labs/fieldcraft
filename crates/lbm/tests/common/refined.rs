@@ -4,7 +4,7 @@
 use super::{collide, domain, model};
 use fieldcraft_lbm::refine::Refined;
 use fieldcraft_lbm::{Limits, Setup};
-use fieldcraft_model::{BoxFaces, Collision, FaceCondition, FluidDomain, Model, Refinement};
+use fieldcraft_model::{BoxFaces, Collision, FaceCondition, FluidDomain, HrrSigma, Model, Procedure, Refinement, Turbulence};
 
 pub const PERIODIC: FaceCondition = FaceCondition::Periodic {};
 
@@ -79,14 +79,14 @@ pub fn poiseuille_errors(boxes: Vec<Refinement>, dx: f64, nu: f64, umax: f64, co
 
 /// Taylor–Green's relative velocity error and mass drift at `n` cells per period on the refinement `boxes` (ν 0.1,
 /// lattice speed 0.1, the time step dx² over 1/(2ν)): a periodic box `[0, 2π]²` one cell thick in z.
-pub fn taylor_green(boxes: Vec<Refinement>, n: usize, collision: Collision) -> (f64, f64) {
+pub fn taylor_green(boxes: Vec<Refinement>, n: usize, collision: Collision, turbulence: Option<Turbulence>) -> (f64, f64) {
     let l = 2.0 * std::f64::consts::PI;
     let (nu, u0) = (0.1, 0.1);
     let dx = l / n as f64;
     let dt = dx * dx;
     let mut d = periodic_all(domain([0.0; 3], [l, l, dx], dx));
     d.refinement = boxes;
-    let m = model(1.0, nu, d, collide(1.0 / (2.0 * nu), dt, None, collision));
+    let m = model(1.0, nu, d, les(collide(1.0 / (2.0 * nu), dt, None, collision), turbulence, false));
     let (setups, mut r) = refined(&m, &[]);
     let k = dt / dx;
     for lv in 0..r.levels().len() {
@@ -117,4 +117,25 @@ pub fn taylor_green(boxes: Vec<Refinement>, n: usize, collision: Collision) -> (
     }
     let drift = ((r.mass() - mass0) / mass0).abs();
     ((num / den).sqrt(), drift)
+}
+
+/// Smagorinsky's model of the refined tests: Lilly's C_s 0.17 (the model docs).
+pub fn smagorinsky() -> Turbulence {
+    Turbulence::Smagorinsky { constant: 0.17, prandtl: 0.9, van_driest: None, wall_model: None }
+}
+
+/// Vreman's model of the refined tests: C_s 0.18 (Jacob et al. 2018, §5).
+pub fn vreman() -> Turbulence {
+    Turbulence::Vreman { constant: 0.18, prandtl: 0.9, wall_model: None }
+}
+
+/// `p` with a subgrid model and, with `dynamic`, the hybrid collision's dynamic σ (`refinement.rs`'s fluid set-up).
+pub fn les(mut p: Procedure, turbulence: Option<Turbulence>, dynamic: bool) -> Procedure {
+    if let Procedure::Fluid { turbulence: model, sigma, .. } = &mut p {
+        *model = turbulence;
+        if dynamic {
+            *sigma = Some(HrrSigma::Dynamic);
+        }
+    }
+    p
 }

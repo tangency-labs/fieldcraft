@@ -153,7 +153,7 @@ fn couette_flow_is_linear_and_the_wall_shear_is_mu_u_over_h_on_both_levels() {
 fn assert_taylor_green_second_order(collision: Collision, ns: &[usize]) {
     let l = 2.0 * std::f64::consts::PI;
     let (errors, drifts): (Vec<f64>, Vec<f64>) =
-        ns.iter().map(|&n| taylor_green(vec![level(1, [l / 4.0, 0.0, 0.0], [3.0 * l / 4.0, l, l / n as f64])], n, collision)).unzip();
+        ns.iter().map(|&n| taylor_green(vec![level(1, [l / 4.0, 0.0, 0.0], [3.0 * l / 4.0, l, l / n as f64])], n, collision, None)).unzip();
     let (order, drift_order) = (orders(&errors, 2.0), orders(&drifts, 2.0));
     println!("taylor-green {collision:?}: errors {errors:?} orders {order:?} drifts {drifts:?} drift orders {drift_order:?}");
     assert!(order.iter().all(|o| (o - 2.0).abs() < 0.2), "{collision:?} order {order:?}");
@@ -237,15 +237,6 @@ fn refined_runs_refuse_what_is_not_supported_yet() {
     assert!(matches!(Refined::new(&[], &[]), Err(Error::Invalid(_))));
     let mut d = periodic_all(domain([0.0; 3], [8.0; 3], 1.0));
     d.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
-    let mut p = collide(1.0, 1.0, None, Collision::Trt);
-    if let fieldcraft_model::Procedure::Fluid { turbulence, .. } = &mut p {
-        *turbulence = Some(fieldcraft_model::Turbulence::Vreman { constant: 0.1, prandtl: 0.9, wall_model: None });
-    }
-    let setups = Setup::levels(&model(1.0, 0.1, d, p), None, &[], &Limits::default()).expect("setup");
-    match Refined::new(&setups, &[]) {
-        Err(Error::Invalid(msg)) => assert!(msg.contains("not supported yet"), "a turbulence model: {msg}"),
-        other => panic!("a turbulence model: expected a refusal, got {:?}", other.map(|_| ())),
-    }
     let mut d = periodic_all(domain([0.0; 3], [8.0; 3], 1.0));
     d.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
     let mut p = collide(1.0, 1.0, None, Collision::Trt);
