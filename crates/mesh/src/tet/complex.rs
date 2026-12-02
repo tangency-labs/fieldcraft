@@ -1204,11 +1204,11 @@ impl TetComplex {
         Ok(Some(ids))
     }
 
-    /// Delete a tetrahedron that has exactly two boundary faces with the same tag meeting at an
-    /// edge that is not a feature edge: its two other faces become boundary faces with that tag
-    /// (the surface is retriangulated across the other diagonal of the quadrilateral). Only for a
-    /// flat tetrahedron, whose removal does not change the domain; the caller decides that.
-    /// Returns whether it was deleted.
+    /// Delete a boundary tetrahedron capping two or three boundary faces on one B-rep face: for
+    /// two boundary faces meeting at a non-feature edge, its two other faces become boundary faces
+    /// with that tag; for three boundary faces meeting at a face vertex, its single interior face
+    /// becomes a boundary face with that tag. Only for a flat tetrahedron, whose removal does not
+    /// change the domain; the caller decides that. Returns whether it was deleted.
     pub fn delete_boundary_tet(&mut self, t: u32) -> Result<bool> {
         if !self.is_live(t) {
             return Ok(false);
@@ -1217,36 +1217,67 @@ impl TetComplex {
         let ns = self.adj(t)?;
         let tags = self.tags(t)?;
         let bnd: Vec<usize> = (0..4).filter(|&k| ns[k] == NONE).collect();
-        let &[i, j] = bnd.as_slice() else { return Ok(false) };
-        let tag = tags[i];
-        if tags[j] != tag || tag == NONE {
-            return Ok(false);
-        }
-        // The two boundary faces share the edge of the two other vertices.
-        let inner: Vec<usize> = (0..4).filter(|&k| k != i && k != j).collect();
-        let &[k, l] = inner.as_slice() else { return Ok(false) };
-        if self.curve(vs[k], vs[l]).is_some() {
-            return Ok(false);
-        }
-        // The two new boundary faces share the edge of the two other vertices, which must not be
-        // on the boundary already: its tetrahedra must close round it in one ring through `t`.
-        // Otherwise the edge would end up in four boundary faces, the tetrahedra on either side
-        // joined by that edge alone (a singular stiffness; #671). This also keeps a neighbour
-        // from floating free with every face on the boundary (#438): its other face on the edge
-        // would be on the boundary already. A ring of two (both neighbours one tetrahedron, with
-        // the cap's own vertices) is no mesh at all.
-        let (a, b) = (vs[i], vs[j]);
-        let ring = match self.edge_ring_at(t, a, b)? {
-            Some(ring) if ring.closed && ns[k] != ns[l] => ring.tets.len(),
+        let inner: Vec<usize> = (0..4).filter(|&k| ns[k] != NONE).collect();
+        let tag = match bnd.as_slice() {
+            &[i, j] => {
+                let tag = tags[i];
+                if tags[j] != tag || tag == NONE || self.is_frozen(tag) {
+                    return Ok(false);
+                }
+                // The two boundary faces share the edge of the two other vertices.
+                let &[k, l] = inner.as_slice() else { return Ok(false) };
+                if self.curve(vs[k], vs[l]).is_some() {
+                    return Ok(false);
+                }
+                // The two new boundary faces share the edge of the two other vertices, which must
+                // not be on the boundary already: its tetrahedra must close round it in one ring
+                // through `t`. Otherwise the edge would end up in four boundary faces, the
+                // tetrahedra on either side joined by that edge alone (a singular stiffness; #671).
+                // This also keeps a neighbour from floating free with every face on the boundary
+                // (#438): its other face on the edge would be on the boundary already. A ring of
+                // two (both neighbours one tetrahedron, with the cap's own vertices) is no mesh at
+                // all.
+                let (a, b) = (vs[i], vs[j]);
+                let ring = match self.edge_ring_at(t, a, b)? {
+                    Some(ring) if ring.closed && ns[k] != ns[l] => ring.tets.len(),
+                    _ => return Ok(false),
+                };
+                let held = self.vtets.get(a as usize).map_or(0, |l| l.iter().filter(|&&u| self.tet(u).is_ok_and(|x| x.contains(&b))).count());
+                if ring != held {
+                    return Ok(false);
+                }
+                tag
+            }
+            &[i, j, l] => {
+                let tag = tags[i];
+                if tags[j] != tag || tags[l] != tag || tag == NONE || self.is_frozen(tag) {
+                    return Ok(false);
+                }
+                // Three boundary faces meet at the apex opposite the single interior face `m`.
+                let &[m] = inner.as_slice() else { return Ok(false) };
+                let apex = vs[m];
+                if self.kind(apex) != VertexKind::Face(tag)
+                    || [i, j, l].iter().any(|&k| self.curve(apex, vs[k]).is_some())
+                    || self.star(apex)?.len() != 1
+                {
+                    return Ok(false);
+                }
+                let n = ns[m];
+                if self.live > 2 && !self.adj(n)?.iter().any(|&x| x != NONE && x != t) {
+                    return Ok(false);
+                }
+                tag
+            }
             _ => return Ok(false),
         };
-        let held = self.vtets.get(a as usize).map_or(0, |l| l.iter().filter(|&&u| self.tet(u).is_ok_and(|x| x.contains(&b))).count());
-        if ring != held {
-            return Ok(false);
-        }
-        let raw = self.journal.recording.then(|| Box::new(self.snapshot(&[t, ns[k], ns[l]], &vs)));
-        for m in [k, l] {
-            let n = ns[m];
+        let neighbors: Vec<u32> = inner.iter().map(|&m| ns[m]).collect();
+        let raw = self.journal.recording.then(|| {
+            let mut snap = Vec::with_capacity(1 + neighbors.len());
+            snap.push(t);
+            snap.extend_from_slice(&neighbors);
+            Box::new(self.snapshot(&snap, &vs))
+        });
+        for &n in &neighbors {
             let nn = self.adj(n)?;
             let back = (0..4).find(|&x| nn[x] == t).ok_or_else(|| corrupt("neighbour does not point back"))?;
             self.set_adj(n, back, NONE)?;
@@ -1263,8 +1294,8 @@ impl TetComplex {
         if self.journal.recording {
             self.journal.steps.push(Step::Deleted { removed: Removed { vs, tags }, raw: raw.unwrap_or_default() });
         }
-        for m in [k, l] {
-            self.skin_add(ns[m])?;
+        for n in neighbors {
+            self.skin_add(n)?;
         }
         Ok(true)
     }

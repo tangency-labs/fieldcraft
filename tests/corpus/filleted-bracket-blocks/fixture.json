@@ -93,16 +93,16 @@
       "value": 32180.374479433678
     },
     "quality.max_dihedral_deg": {
-      "band": 1.3665660244053023e-7,
-      "value": 136.65560244053023
+      "band": 1.386202962052241e-7,
+      "value": 138.6192962052241
     },
     "quality.min_dihedral_deg": {
-      "band": 3.2427800500527055e-8,
-      "value": 32.42680050052705
+      "band": 3.102333729193411e-8,
+      "value": 31.022337291934107
     },
     "quality.min_radius_ratio": {
-      "band": 2.9264626429740765e-10,
-      "value": 0.29164626429740764
+      "band": 2.6915464302825977e-10,
+      "value": 0.26815464302825975
     },
     "quality.slivers": {
       "band": 0,
@@ -114,7 +114,7 @@
     },
     "quality.tets": {
       "band": 0,
-      "value": 173320
+      "value": 171419
     },
     "surface.enclosed_mm3": {
       "band": 0.000032166281467024835,

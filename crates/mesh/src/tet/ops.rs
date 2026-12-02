@@ -785,12 +785,15 @@ fn collapse_plan(
             }
             // Also keep the new triangle within 30° of the surface normal at its unmoved corners,
             // so sequential collapses cannot flatten a curved fillet past 30° from its tangents.
+            // `face_normal` points outward, whereas `n0`/`n1` (from `face_toward`) point inward.
             if let Some(geom) = geometry {
                 for &v in &g {
                     if v != b
                         && let Some(sn) = geom.face_normal(tags[k], cx.xyz(v)?)
-                        && !turns_over(sn, n0)
-                        && turns_over(sn, n1)
+                        && {
+                            let isn = measure::scale(sn, -1.0);
+                            !turns_over(isn, n0) && turns_over(isn, n1)
+                        }
                     {
                         return Ok(None);
                     }

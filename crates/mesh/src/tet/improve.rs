@@ -120,24 +120,40 @@ fn smoothing_pass(cx: &mut TetComplex, ctx: &Context, good: f64) -> Result<usize
     Ok(moved)
 }
 
-/// Delete a tetrahedron capping two boundary faces of one B-rep face that fold by at most 20°
-/// ([`ops::BOUNDARY_FLIP_COS`]): its dihedral angle at their shared edge is at least 160°, and
-/// its two other faces cover the same piece of surface.
+/// Delete a tetrahedron capping two or three boundary faces of one B-rep face that fold by at
+/// most 20° ([`ops::BOUNDARY_FLIP_COS`]): its dihedral angles at their shared edges are at least
+/// 160°, and its remaining interior faces cover the same piece of surface.
 fn delete_flat(cx: &mut TetComplex, t: u32) -> Result<bool> {
     let vs = cx.tet(t)?;
     let (ns, tags) = (cx.adj(t)?, cx.tags(t)?);
     let bnd: Vec<usize> = (0..4).filter(|&k| ns[k] == NONE).collect();
-    let &[i, j] = bnd.as_slice() else { return Ok(false) };
-    if tags[i] != tags[j] {
-        return Ok(false);
-    }
     let normal = |k: usize| -> Result<P> {
         let f = face_toward(vs, k);
         Ok(measure::triangle_normal(cx.xyz(f[0])?, cx.xyz(f[1])?, cx.xyz(f[2])?))
     };
-    // The inward normals of the two faces of such a cap point nearly the same way.
-    let (a, b) = (normal(i)?, normal(j)?);
-    if !(measure::dot(a, b) >= ops::BOUNDARY_FLIP_COS) {
+    let flat = match bnd.as_slice() {
+        &[i, j] => {
+            if tags[i] != tags[j] {
+                return Ok(false);
+            }
+            // The inward normals of the two faces of such a cap point nearly the same way.
+            let (a, b) = (normal(i)?, normal(j)?);
+            measure::dot(a, b) >= ops::BOUNDARY_FLIP_COS
+        }
+        &[i, j, l] => {
+            if tags[i] != tags[j] || tags[j] != tags[l] || tet_quality(cx, vs)? >= 0.1 {
+                return Ok(false);
+            }
+            let Some(m) = (0..4).find(|&k| ns[k] != NONE) else { return Ok(false) };
+            // `face_toward(vs, m)` points into `t`, so the inward normal of the exposed face on
+            // the neighbour is its opposite. A flat cap with two faces aligned with `base` and the
+            // third folded slightly past its edge is still a flat tent on one B-rep face.
+            let base = measure::scale(normal(m)?, -1.0);
+            [i, j, l].into_iter().filter(|&k| normal(k).is_ok_and(|n| measure::dot(n, base) >= ops::BOUNDARY_FLIP_COS)).count() >= 2
+        }
+        _ => return Ok(false),
+    };
+    if !flat {
         return Ok(false);
     }
     cx.delete_boundary_tet(t)
