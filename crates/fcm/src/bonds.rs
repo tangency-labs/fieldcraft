@@ -13,7 +13,9 @@
 //! of the two bodies' tractions, with weights that sum to one; how they are best chosen is the
 //! subject of C. Annavarapu, M. Hautefeuille, J. E. Dolbow, *A robust Nitsche's formulation for
 //! interface problems*, Comput. Methods Appl. Mech. Engrg. 225–228:44–54, 2012. Here all the
-//! weight is on one body. With A that body, B the other, Γ where they touch,
+//! weight is on one body, the one-sided form of P. Hansbo, *Nitsche's method for interface
+//! problems in computational mechanics*, GAMM-Mitteilungen 28(2):183–206, 2005 (section 3,
+//! remark 3.1). With A that body, B the other, Γ where they touch,
 //! t(u) = σ_A(u) n the traction of A's displacement on Γ and \[u\] = u_A − u_B the jump:
 //!
 //! a(u, v) += − ∫ t(u_A) · \[v\] dΓ − ∫ t(v_A) · \[u\] dΓ + β ∫ \[u\] · \[v\] dΓ.
@@ -33,10 +35,19 @@
 //! **Which body gives the traction.** β is an eigenvalue of A's cell: it grows with A's
 //! stiffness over the size of the cell, and K_BB puts it on B's functions as well. Taken from
 //! a body much stiffer than the other it would hold the softer one's functions on Γ by a
-//! stiffness far above their own, which costs the system its conditioning. So A is the body
-//! with the smaller Young's modulus, and the first one a bond names where the two are equal.
-//! The modulus is the one measure taken: the sizes of the two bodies' cells, how full the
-//! cells at Γ are and Poisson's ratio count in β as well and are not looked at.
+//! stiffness far above their own, which costs the system its conditioning. So A is the less
+//! rigid body, the one with the smaller shear modulus, and the first one a bond names where
+//! the two are equal. That is the rule of the master and slave formulation of T. Gustafsson,
+//! R. Stenberg, J. Videman, *On Nitsche's method for elastic contact problems*, SIAM J. Sci.
+//! Comput. 42(2):B425–B446, 2020 (section 3: with μ₁ ≥ μ₂ only the second, less rigid body
+//! is mortared, equation 3.27), and of method II of their *Error analysis of Nitsche's mortar
+//! method*, Numer. Math. 142(4):973–994, 2019. It is also where weights that follow the
+//! coefficients end as the contrast grows: in E. Burman, P. Zunino, *A domain decomposition
+//! method based on weighted interior penalties for advection-diffusion-reaction problems*,
+//! SIAM J. Numer. Anal. 44(4):1612–1638, 2006, the weight of a side is the other side's
+//! coefficient over the sum of the two (equation 2.22). The shear modulus is the one measure
+//! taken: the sizes of the two bodies' cells, how full the cells at Γ are and the rest of the
+//! material count in β as well and are not looked at.
 //!
 //! # Where two faces touch
 //! Γ is not drawn; it is found. The cells of each body own the pieces of its surface that lie
@@ -251,9 +262,10 @@ fn ties(parts: &[Part], bonds: &[Bond]) -> Result<Vec<Tie>> {
                 }
             }
         }
-        // The traction is taken from the softer body, and from the first where they are alike.
-        let young = |body: &usize| parts.get(*body).map_or(f64::INFINITY, |part| part.material.young);
-        let ((flux, faces), (other, others)) = if young(second) < young(first) { (&bond.second, &bond.first) } else { (&bond.first, &bond.second) };
+        // The traction is taken from the less rigid body, by its shear modulus, and from the
+        // first where they are alike.
+        let rigid = |body: &usize| parts.get(*body).and_then(|part| part.material.lame().ok()).map_or(f64::INFINITY, |lame| lame.mu);
+        let ((flux, faces), (other, others)) = if rigid(second) < rigid(first) { (&bond.second, &bond.first) } else { (&bond.first, &bond.second) };
         ties.push(Tie {
             flux: *flux,
             faces: faces.iter().copied().collect(),
@@ -1015,18 +1027,20 @@ mod tests {
         }
     }
 
-    /// The traction of a bond is taken from the softer of its two bodies, whichever the bond
-    /// names first, and from the first where they are alike.
+    /// The traction of a bond is taken from the less rigid of its two bodies, the one with the
+    /// smaller shear modulus, whichever the bond names first, and from the first where they
+    /// are alike.
     #[test]
     fn the_softer_body_gives_the_traction() {
         let surface = block([0.0; 3], [1.0; 3]);
-        let part = |young: f64| Part {
+        let of = |young: f64, poisson: f64| Part {
             surface: &surface,
-            material: Material { young, poisson: 0.3, density: 0.0 },
+            material: Material { young, poisson, density: 0.0 },
             supports: &[],
             loads: &[],
             options: Options::new(0.5),
         };
+        let part = |young: f64| of(young, 0.3);
         let bond = |first: usize, second: usize| Bond { first: (first, vec![1]), second: (second, vec![0, 2]), tolerance: 1e-9 };
         let read = |ties: Vec<Tie>| {
             (ties[0].flux, ties[0].faces.iter().copied().collect::<Vec<_>>(), ties[0].other, ties[0].others.iter().copied().collect::<Vec<_>>())
@@ -1036,6 +1050,12 @@ mod tests {
         assert_eq!(read(ties(&parts, &[bond(1, 0)]).unwrap()), (1, vec![1], 0, vec![0, 2]));
         assert_eq!(read(ties(&parts, &[bond(0, 2)]).unwrap()), (0, vec![1], 2, vec![0, 2]));
         assert_eq!(read(ties(&parts, &[bond(2, 0)]).unwrap()), (2, vec![1], 0, vec![0, 2]));
+        // The shear modulus, not Young's: 80 GPa of 200 at ν = 0.25 are below 82 GPa of 180
+        // at ν = 0.1, and the two are alike in 200 at ν = 0.25 and 160 at ν = 0.
+        let parts = [of(200e9, 0.25), of(180e9, 0.1), of(160e9, 0.0)];
+        assert_eq!(read(ties(&parts, &[bond(1, 0)]).unwrap()), (0, vec![0, 2], 1, vec![1]));
+        assert_eq!(read(ties(&parts, &[bond(0, 2)]).unwrap()).0, 0);
+        assert_eq!(read(ties(&parts, &[bond(2, 0)]).unwrap()).0, 2);
     }
 
     /// A triangle no higher than the least height is no part of where two pieces meet, and one

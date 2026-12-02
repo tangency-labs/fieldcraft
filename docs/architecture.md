@@ -420,7 +420,7 @@ keeps no unit, only a consistent set.
    its own cell size and degree, and its cells are sorted, divided and integrated as one
    body's are (items 1 to 6). A `Bond` names faces of two bodies. Where they touch, the two
    displacements are made equal weakly by Nitsche's method for an interface, with the traction
-   taken from one body alone, the one with the smaller Young's modulus: its cut cells get the
+   taken from one body alone, the one with the smaller shear modulus: its cut cells get the
    terms a support of every component would give them, with one parameter (twice the value
    taken for the largest eigenvalue of the cell's own problem, as for a support) for all that
    holds them, and the bond adds the blocks that couple the
