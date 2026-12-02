@@ -1,5 +1,5 @@
 # SolidCraft canary, nightly and on demand (#1141): builds FieldCraft against SolidCraft's newest
-# nightly tag, so drift shows up the day it lands instead of in one big repin. The pins in
+# tag, a release or a nightly, so drift shows up the day it lands instead of in one big repin. The pins in
 # Cargo.toml are SolidCraft tags (docs/architecture.md, "SolidCraft pin"); the canary job rewrites
 # them to the tag under test on the runner's checkout only. Nothing is committed.
 #
@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'SolidCraft tag to build against (vX.Y.Z or vX.Y.Z-nightly.YYYYMMDD.N.M); empty: its newest nightly'
+        description: 'SolidCraft tag to build against (vX.Y.Z or vX.Y.Z-nightly.YYYYMMDD.N.M); empty: its newest tag, release or nightly'
         required: false
         default: ''
         type: string
@@ -35,7 +35,7 @@ env:
 
 jobs:
   canary:
-    name: FieldCraft against SolidCraft's newest nightly
+    name: FieldCraft against SolidCraft's newest tag
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 60
     permissions:
@@ -68,9 +68,10 @@ jobs:
           if [ -n "$TAG_INPUT" ]; then
             tag="$TAG_INPUT"
           else
-            # Tags of the form v0.51.0-nightly.20261127.168.1; the highest version is the newest nightly.
+            # Releases (v0.54.0) and nightlies (v0.53.0-nightly.20261202.184.1, built after the release
+            # it names); the highest version under sort -V is the newest of either kind.
             tag=$(git ls-remote --tags --refs "$repo" | awk '{print $2}' | sed 's#^refs/tags/##' \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]+\.[0-9]+\.[0-9]+)?$' | sort -V | tail -1)
           fi
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]+\.[0-9]+\.[0-9]+)?$ ]]; then
             echo "not a SolidCraft tag: '$tag'" >&2
@@ -201,9 +202,8 @@ jobs:
             printf '%s\n' "$LOG"
             echo '```'
           } >"$body"
-          if ! gh label list -R "$GITHUB_REPOSITORY" --json name --jq '.[].name' | grep -qx "$label"; then
-            gh label create "$label" -R "$GITHUB_REPOSITORY" --color 5319e7 --description "SolidCraft canary verdicts"
-          fi
+          # --force: create or update, so the step is idempotent.
+          gh label create "$label" -R "$GITHUB_REPOSITORY" --color 5319e7 --description "SolidCraft canary verdicts" --force
           if [ -n "$open" ]; then
             gh issue edit "$open" -R "$GITHUB_REPOSITORY" --title "$title" --body-file "$body"
             gh issue comment "$open" -R "$GITHUB_REPOSITORY" --body "Still failing in step \`${FAILED:-unknown}\`: $RUN_URL"
