@@ -357,3 +357,40 @@ fn axisymmetric_shell_model_reads_back_and_solves_the_same() {
     assert_eq!(original["max_displacement"]["node"], resumed["max_displacement"]["node"]);
     assert!(close(scale, resumed["max_displacement"]["value"].as_f64().unwrap(), scale), "max displacement");
 }
+
+/// The solved displacement of every node of `step`, in node order.
+fn displacement_field(s: &Session, step: &str) -> Vec<(u32, [f64; 3])> {
+    match s.result(step).map(|r| r.as_ref()) {
+        Some(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(r))) => {
+            r.nodes.iter().copied().zip(r.displacement.iter().copied()).collect()
+        }
+        other => panic!("no static result for {step}: {}", other.is_some()),
+    }
+}
+
+/// NAFEMS LE7 with axisymmetric shells under its internal pressure (element `*DLOAD` P) solves to the same displacement field, node by node and sign by sign, after a round trip: a pressure read with the wrong sign or on the wrong edges would move it.
+#[test]
+fn pressurised_axisymmetric_shell_model_solves_the_same_field() {
+    let dir = folder();
+    let path = dir.join("le7-shell.inp");
+    let recipe = include_str!("../../../../../tests/oracle/nafems-le7-axisymmetric-shell/recipe.json");
+    let mut s = Session::default();
+    s.run_script(&recipe_commands(recipe, |command| is_command(command, "solve.static"))).unwrap();
+    let step = s.model.steps()[0].name.clone();
+    s.execute("solve.static", &json!({ "step": step })).unwrap();
+    let before = displacement_field(&s, &step);
+    s.execute("deck.write", &json!({"format":"abaqus","path":path,"units":"mm-t-s-N-MPa"})).unwrap();
+    let read = s.execute("deck.read", &json!({"format":"abaqus","path":path,"units":"mm-t-s-N-MPa"})).unwrap();
+    assert_eq!(read["history_imported"], true, "{read}");
+    s.execute("solve.static", &json!({ "step": step })).unwrap();
+    let after = displacement_field(&s, &step);
+    let scale = before.iter().flat_map(|(_, u)| u.iter().map(|v| v.abs())).fold(0.0, f64::max);
+    assert!(scale > 0.0);
+    assert_eq!(before.len(), after.len());
+    for ((n, u), (m, v)) in before.iter().zip(&after) {
+        assert_eq!(n, m);
+        for k in 0..3 {
+            assert!(close(u[k], v[k], scale), "node {n} component {k}: {} vs {}", u[k], v[k]);
+        }
+    }
+}
