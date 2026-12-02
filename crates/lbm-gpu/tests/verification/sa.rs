@@ -358,7 +358,8 @@ fn the_sub_steps_follow_the_field_or_are_refused() {
 }
 
 /// What the device does not run yet is refused before a device is opened, naming the model
-/// and the CPU: heat. (The setup refuses every wall model but the model's own law on both backends.)
+/// and the CPU: heat, and ν̃ held at a given field (a CPU test mode). (The setup refuses every wall model but the
+/// model's own law on both backends.)
 #[test]
 fn what_the_gpu_does_not_run_with_spalart_allmaras_is_refused_clearly() {
     let refused = |flow: &Flow| {
@@ -372,6 +373,12 @@ fn what_the_gpu_does_not_run_with_spalart_allmaras_is_refused_clearly() {
     let e = refused(&flow);
     println!("heat: {e:?}");
     assert!(e.as_deref().is_some_and(|e| e.contains("Spalart–Allmaras") && e.contains("heat") && e.contains("cpu")), "{e:?}");
+    let (_, mut held) = wall_law_column(Collision::Regularized, None, 10.0);
+    let cells = held.grid().len();
+    held.hold_sa_nu_tilde(vec![0.0; cells]).unwrap();
+    let e = refused(&held);
+    println!("held ν̃: {e:?}");
+    assert!(e.as_deref().is_some_and(|e| e.contains("Spalart–Allmaras") && e.contains("held") && e.contains("cpu")), "{e:?}");
 }
 
 // ---- The model's own wall law (`wall_model: "spalart_allmaras_bounce"`) ----
