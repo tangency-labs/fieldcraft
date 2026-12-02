@@ -1973,15 +1973,29 @@ edition and publisher.
   method takes the traction on the interface as a weighted average of the two sides', and the
   choice of the weights is the subject of C. Annavarapu, M. Hautefeuille, J. E. Dolbow, *A
   robust Nitsche's formulation for interface problems*, Comput. Methods Appl. Mech. Engrg.
-  225–228:44–54, 2012, DOI [10.1016/j.cma.2012.03.008](https://doi.org/10.1016/j.cma.2012.03.008);
-  here all the weight is on the body with the smaller Young's modulus, for the reason the
-  module gives, and the parameter is twice the value taken for the largest eigenvalue of
-  each cell's own problem, computed as for a support. The
+  225–228:44–54, 2012, DOI [10.1016/j.cma.2012.03.008](https://doi.org/10.1016/j.cma.2012.03.008).
+  Here all the weight is on one body, the one-sided form of P. Hansbo, *Nitsche's method for
+  interface problems in computational mechanics*, GAMM-Mitteilungen 28(2):183–206, 2005,
+  DOI [10.1002/gamm.201490018](https://doi.org/10.1002/gamm.201490018) (section 3, remark
+  3.1), and that body is the less rigid one, by its shear modulus: the rule of the master and
+  slave formulation of T. Gustafsson, R. Stenberg, J. Videman, *On Nitsche's method for elastic
+  contact problems*, SIAM J. Sci. Comput. 42(2):B425–B446, 2020,
+  DOI [10.1137/19M1246869](https://doi.org/10.1137/19M1246869) (section 3, equation 3.27), and
+  of method II of their *Error analysis of Nitsche's mortar method*, Numer. Math.
+  142(4):973–994, 2019,
+  DOI [10.1007/s00211-019-01039-5](https://doi.org/10.1007/s00211-019-01039-5). Weights that
+  follow the coefficients end there as the contrast grows: E. Burman, P. Zunino, *A domain
+  decomposition method based on weighted interior penalties for advection-diffusion-reaction
+  problems*, SIAM J. Numer. Anal. 44(4):1612–1638, 2006,
+  DOI [10.1137/050634736](https://doi.org/10.1137/050634736) (equation 2.22). The parameter
+  is twice the value taken for the largest eigenvalue of each cell's own problem, computed as
+  for a support. The
   interface is cut into the polygons in which a piece of the one face meets a piece of the
   other, as the segments of a mortar method are: M. A. Puso, T. A. Laursen, *A mortar
   segment-to-segment contact method for large deformation solid mechanics*, Comput. Methods
   Appl. Mech. Engrg. 193(6–8):601–629, 2004,
   DOI [10.1016/j.cma.2003.10.010](https://doi.org/10.1016/j.cma.2003.10.010). The compound
   cylinder the bond is checked on is in S. P. Timoshenko, J. N. Goodier, *Theory of
-  Elasticity*, 3rd ed., McGraw-Hill 1970. The three DOIs resolved at Crossref on 2026-12-01,
-  with their authors, year, title and venue checked against the metadata there.
+  Elasticity*, 3rd ed., McGraw-Hill 1970. The first three DOIs resolved at Crossref on
+  2026-12-01 and the four on which body gives the traction on 2026-12-02, with their authors,
+  year, title and venue checked against the metadata there.
