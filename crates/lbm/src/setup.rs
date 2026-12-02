@@ -390,11 +390,8 @@ fn refuse_refined_features(base: &Setup) -> Result<()> {
     if base.spalart_allmaras.is_some() {
         return refuse("the Spalart–Allmaras model");
     }
-    if base.wall_model.is_some() {
-        return refuse("a wall model");
-    }
-    if base.van_driest.is_some() {
-        return refuse("Van Driest's damping");
+    if base.wall_model.is_some_and(|w| w != WallModel::Musker) {
+        return refuse("a wall-function bounce");
     }
     Ok(())
 }

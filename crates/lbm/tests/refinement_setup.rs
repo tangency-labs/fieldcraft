@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use fieldcraft_lbm::refine::Refined;
 use fieldcraft_lbm::setup::AUTO_TAU_MAX;
 use fieldcraft_lbm::{Error, GHOST_LAYERS, Limits, Obstacle, Result, Setup};
 use fieldcraft_model::{
@@ -243,9 +244,23 @@ fn each_feature_a_refined_domain_lacks_is_refused_by_name() {
     let sa = Turbulence::SpalartAllmaras { prandtl: 0.9, wall_model: None, inflow_ratio: 3.0 };
     refused_by_name(&model(1.0, 0.02, two_levels(), turbulent(sa)), "the Spalart–Allmaras model");
 
-    let musker = Turbulence::Smagorinsky { constant: 0.1, prandtl: 0.9, van_driest: None, wall_model: Some(WallModel::Musker) };
-    refused_by_name(&model(1.0, 0.02, two_levels(), turbulent(musker)), "a wall model");
+    let bounce = Turbulence::Smagorinsky { constant: 0.1, prandtl: 0.9, van_driest: None, wall_model: Some(WallModel::SpaldingBounce) };
+    refused_by_name(&model(1.0, 0.02, two_levels(), turbulent(bounce)), "a wall-function bounce");
+}
 
+/// Musker's wall model and Van Driest's damping on a refined domain whose no-slip walls lie on the coarsest level (the
+/// channel's walls are outside level 1's box) set up, and the refined flow refuses them by name.
+#[test]
+fn a_wall_model_with_a_wall_on_a_coarser_level_is_refused() {
+    let musker = Turbulence::Smagorinsky { constant: 0.1, prandtl: 0.9, van_driest: None, wall_model: Some(WallModel::Musker) };
     let damped = Turbulence::Smagorinsky { constant: 0.1, prandtl: 0.9, van_driest: Some(26.0), wall_model: None };
-    refused_by_name(&model(1.0, 0.02, two_levels(), turbulent(damped)), "Van Driest's damping");
+    for turbulence in [musker, damped] {
+        let m = model(1.0, 0.02, two_levels(), turbulent(turbulence));
+        let setups = Setup::levels(&m, None, &[], &Limits::default()).expect("the refined setup");
+        let msg = match Refined::new(&setups, &[]) {
+            Ok(_) => String::from("no refusal"),
+            Err(e) => e.to_string(),
+        };
+        assert!(msg.contains("not supported yet") && msg.contains("owns a no-slip wall"), "{msg}");
+    }
 }

@@ -589,6 +589,24 @@ fn obstacles_on_the_finest_level(levels: &[Flow]) -> Result<()> {
     Ok(())
 }
 
+/// The refusal of a wall model or Van Driest's damping with a no-slip wall that a level below the finest owns: their
+/// wall distances come from the finest level's own walls, so every no-slip wall must lie inside that level.
+fn walls_on_the_finest_level(setups: &[Setup], levels: &[Flow]) -> Result<()> {
+    if !setups.iter().any(|s| s.wall_model.is_some() || s.van_driest.is_some()) {
+        return Ok(());
+    }
+    let finest = levels.len().saturating_sub(1);
+    for (l, flow) in levels.iter().enumerate().take(finest) {
+        let Some(walls) = flow.walls() else { continue };
+        if walls.wall_cells().any(|(cell, ..)| flow.is_owned(cell)) {
+            return Err(Error::Invalid(format!(
+                "not supported yet: a wall model or Van Driest's damping where refinement level {l} owns a no-slip wall: with them every no-slip wall must lie inside level {finest}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Refined {
     /// From [`Setup::levels`]' setups, level 0 first. More than one level refuses what is not supported yet.
     pub fn new(setups: &[Setup], obstacles: &[Obstacle]) -> Result<Refined> {
@@ -605,6 +623,7 @@ impl Refined {
         }
         let levels = setups.iter().map(|s| Flow::new(s, obstacles)).collect::<Result<Vec<Flow>>>()?;
         obstacles_on_the_finest_level(&levels)?;
+        walls_on_the_finest_level(setups, &levels)?;
         let pairs = setups.windows(2).zip(levels.windows(2)).map(|(s, f)| couple(&s[0], &s[1], &f[0], &f[1])).collect::<Result<Vec<Pair>>>()?;
         let groups = levels.first().map_or(0, |f| f.groups().len());
         if levels.iter().any(|f| f.groups().len() != groups) {

@@ -9,7 +9,17 @@ use common::*;
 use fieldcraft_lbm::lattice::Q;
 use fieldcraft_lbm::refine::Refined;
 use fieldcraft_lbm::{Error, Limits, Setup};
-use fieldcraft_model::{Collision, FaceCondition, Outflow, Profile, Refinement, Turbulence, WallTreatment};
+use fieldcraft_model::{Collision, FaceCondition, Outflow, Profile, Refinement, Turbulence, WallModel, WallTreatment};
+
+/// Smagorinsky with Van Driest's damping at A⁺ = 26 (E. R. Van Driest, J. Aeronaut. Sci. 23:1007, 1956).
+fn smagorinsky_van_driest() -> Turbulence {
+    Turbulence::Smagorinsky { constant: 0.17, prandtl: 0.9, van_driest: Some(26.0), wall_model: None }
+}
+
+/// Smagorinsky with Musker's wall model (Malaspinas & Sagaut 2014).
+fn smagorinsky_musker() -> Turbulence {
+    Turbulence::Smagorinsky { constant: 0.17, prandtl: 0.9, van_driest: None, wall_model: Some(WallModel::Musker) }
+}
 
 /// A uniform stream crosses three levels unchanged with the hybrid, regularised and TRT collisions, with and without Vreman's
 /// eddy viscosity and dynamic σ. Each owned cell's density and velocity are within one unit in the last place per step
@@ -271,11 +281,13 @@ fn a_fluid_at_rest_around_an_obstacle_stays_at_rest() {
 /// same model on the finer grid without refinement, bit for bit (no interface, so no transfer and no ghost layer).
 #[test]
 fn a_level_that_covers_the_domain_is_the_uniform_fine_run_bit_for_bit() {
-    let cases: [(Collision, fn() -> Turbulence, WallTreatment, bool); 4] = [
+    let cases: [(Collision, fn() -> Turbulence, WallTreatment, bool); 6] = [
         (Collision::Trt, vreman, WallTreatment::Interpolated, false),
         (Collision::Hrr, vreman, WallTreatment::Interpolated, false),
         (Collision::Hrr, vreman, WallTreatment::Halfway, true),
         (Collision::Regularized, smagorinsky, WallTreatment::Halfway, false),
+        (Collision::Hrr, smagorinsky_van_driest, WallTreatment::Halfway, false),
+        (Collision::Hrr, smagorinsky_musker, WallTreatment::Halfway, false),
     ];
     for (collision, turbulence, walls, dynamic) in cases {
         let ball = obstacle("Ball", sphere([4.0; 3], 1.5, 2), &["skin"]);

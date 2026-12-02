@@ -3165,6 +3165,7 @@ impl Flow {
         // The boundary nodes of the on-node wall-function bounce run eq. 14 instead; the gas
         // cells of a free surface hold no populations.
         let fluid = populated_mask(&self.fluid, &self.bulk, self.surface.as_ref());
+        let owned = &self.owned;
         let (zone_of, actions) = (&self.zone_of, &self.actions);
         let mut blocks = cell_blocks(&mut self.f, self.stride, n, block);
         let mut maxima = vec![0.0f64; blocks.len()];
@@ -3235,6 +3236,8 @@ impl Flow {
                 };
                 // A wall cell under the wall model relaxes with its own rate.
                 let wall_rate = wall.map(|(rate, taken)| {
+                    // A refined level's ghost or covered wall cell reports no share: its force is its owner's.
+                    let taken = if owned.get(b * block + i).copied().unwrap_or(true) { taken } else { [0.0; 3] };
                     removed.push(((b * block + i) as u32, taken));
                     rate
                 });
