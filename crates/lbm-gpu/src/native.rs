@@ -973,6 +973,9 @@ impl GpuFlow {
                         "not supported yet: the Spalart–Allmaras model on the GPU with {what}; solve on the CPU (`backend: \"cpu\"`)"
                     )))
                 };
+                if flow.sa_nu_tilde_held() {
+                    return refuse("ν̃ held at a given field (a test mode)");
+                }
                 if flow.thermal().is_some() {
                     return refuse("heat");
                 }

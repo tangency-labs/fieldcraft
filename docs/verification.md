@@ -307,6 +307,23 @@ constant), so the more rows lie in the log layer, the closer the offset comes to
   difference quotient's error at one to three cells, not the stress.)
 - Setup warns that τ⁺ 0.5001 to 0.5006 is below 0.508 (the regularized collision's stability note); the bars hold.
 
+**ν̃ held at the wall-resolved solution** (`the_wall_law_column_with_nu_tilde_held_at_the_wall_resolved_solution`,
+heavy; 350 s). The same column at Re_τ 1000.512 with ν̃ held after every step at the wall-resolved 1-D solution's
+(`Flow::hold_sa_nu_tilde`, a test mode), so the momentum equations see the model's own eddy viscosity and the error
+left is the wall layer's: the law at the first node and the link identity on every link. Asserted: the identities
+above, and every node on the profile the identities give without a flow solve, within the run's bars (Δ ≈ 6e-8 u_τ).
+The trunk test holds ν̃ at Prandtl's mixing length κ u_τ y, a field the model did not make, at Re_τ 182.088, N 4.
+
+| N per δ | y₁⁺ | C_f against wall-resolved (predicted) | link 1 → 2 | link 2 → 3 | link 3 → 4 |
+|---|---|---|---|---|---|
+| 16 | 62.5 | −0.760 % (−0.760 %) | +7.96 % | +2.41 % | +1.15 % |
+| 32 | 31.3 | −1.976 % (−1.976 %) | +11.67 % | +2.78 % | +1.28 % |
+| 64 | 15.6 | −5.707 % (−5.707 %) | +23.57 % | +4.39 % | +1.63 % |
+
+The link columns are each link's step against the solution's own over the same rows. The excess falls with the row
+index, not with Δx (8.2, 2.8, 1.4 % for 1/y on links 1, 2, 3), so refining makes it worse while the first node lies
+outside the viscous sublayer: the error of the trapezoid rule on a log profile, most of it on the first link.
+
 ### Wall-modelled LES: Malaspinas & Sagaut at Re_τ 950 (void)
 
 **Void (#1057).** The MRT collision is linearly unstable at rest below a lattice viscosity of 1.1801 × 10⁻³
