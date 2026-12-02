@@ -2007,4 +2007,6 @@ edition and publisher.
   Engrg. 268:417–436, 2014,
   DOI [10.1016/j.cma.2013.09.002](https://doi.org/10.1016/j.cma.2013.09.002) (resolved at
   Crossref on 2026-12-01, with its authors, year, title and venue checked there). No
-  friction and no parting are in it: the solve stays linear.
+  friction and no parting are in it: the solve stays linear. Where either of the two faces is
+  named with the cylinder, sphere, cone or torus it lies on, they are held across that
+  surface's normal, which is elementary geometry and has no source.

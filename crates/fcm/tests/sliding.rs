@@ -5,14 +5,17 @@
 //! `bonds.rs`):
 //!
 //! - a block pressed along one axis that rests on another: the one beneath it feels nothing;
+//! - a plate on a pin, pushed on one side and held on the other: a lever, in which the pin
+//!   takes no part of the turning (statics alone, where the round faces are named with their
+//!   cylinder);
 //! - a uniform pressure in two bodies that meet in a plane inclined to the axes: σ = −p I,
 //!   and u = −p (1 − 2ν) x / E (S. P. Timoshenko, J. N. Goodier, *Theory of Elasticity*, 3rd
 //!   ed., McGraw-Hill 1970, the hydrostatic state).
 
 mod common;
 
-use common::{X_HI, X_LO, Y_LO, Z_HI, Z_LO, block, extruded, slide};
-use fieldcraft_fcm::{Assembly, Bond, Error, Grip, Load, Material, Options, Part, Support, solve_assembly};
+use common::{AT_Z0, AT_Z1, INNER, OUTER, X_HI, X_LO, Y_LO, Z_HI, Z_LO, block, extruded, ring, slide, whole_tube};
+use fieldcraft_fcm::{Assembly, Bond, Curved, Error, Grip, Load, Material, Options, Part, Support, solve_assembly};
 use fieldcraft_solver::Limits;
 
 const STEEL: Material = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
@@ -39,8 +42,8 @@ fn a_block_pressed_along_the_joint_leaves_the_one_beneath_it_alone() {
     let options = |cells: f64, degree: usize| Options { degree, depth: 1, ..Options::new(cells) };
     let solve = |grip: Grip, degrees: [usize; 2]| -> Result<Assembly, Error> {
         let parts = [
-            Part { surface: &base, material: STEEL, supports: &held, loads: &[], options: options(0.2, degrees[0]) },
-            Part { surface: &rider, material: ALUMINIUM, supports: &guided, loads: &pressed, options: options(0.1, degrees[1]) },
+            Part { surface: &base, material: STEEL, supports: &held, loads: &[], options: options(0.2, degrees[0]), curved: &[] },
+            Part { surface: &rider, material: ALUMINIUM, supports: &guided, loads: &pressed, options: options(0.1, degrees[1]), curved: &[] },
         ];
         solve_assembly(&parts, &[Bond { first: (0, vec![Z_HI]), second: (1, vec![Z_LO]), tolerance: 1e-9, grip }], &Limits::default())
     };
@@ -113,6 +116,7 @@ fn a_pressure_goes_through_an_inclined_joint_that_slides() {
                     supports: &on_wedge,
                     loads: &squeeze_wedge,
                     options: Options { degree, ..Options::new(0.1) },
+                    curved: &[],
                 },
                 Part {
                     surface: &rest,
@@ -120,6 +124,7 @@ fn a_pressure_goes_through_an_inclined_joint_that_slides() {
                     supports: &on_rest,
                     loads: &squeeze_rest,
                     options: Options { degree, offset: [0.3, 0.6, 0.0], ..Options::new(0.13) },
+                    curved: &[],
                 },
             ];
             let bond = Bond { first: (0, vec![1]), second: (1, vec![4]), tolerance: 1e-9, grip };
@@ -149,4 +154,154 @@ fn a_pressure_goes_through_an_inclined_joint_that_slides() {
             assert!(displacement < tolerance && stress < tolerance, "degree {degree}, {grip:?}: {displacement:.3e}, {stress:.3e}");
         }
     }
+}
+
+/// A pin in the hole of a ring that is held on its outside. The pin slides in the hole: pulled
+/// along it from an end that is held, with Poisson's ratio zero so that it stays as thick as
+/// it is, it has its uniform stress and the ring feels nothing (the cells of both are cut by
+/// round faces, so to what their fictitious material leaves). And the pin turns in the hole:
+/// held along the hole alone, nothing keeps it from turning, and the step is refused, also with
+/// the cylinder named on the hole alone, which is not the body whose traction is taken; the
+/// facets of the two round faces hold the pin like a spline where the cylinder is not named.
+#[test]
+fn a_pin_slides_along_its_hole_and_turns_in_it() {
+    let (bore, hole, outside, length) = (0.04, 0.1, 0.2, 0.2);
+    let (around, pin) = (whole_tube(hole, outside, length, 48), whole_tube(bore, hole, length, 40));
+    let axis = Curved::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0] };
+    let (of_hole, of_pin) = ([(INNER, axis)], [(OUTER, axis)]);
+    let slender = Material { poisson: 0.0, ..ALUMINIUM };
+    let held = [Support { face: OUTER, fixed: [true; 3], value: [0.0; 3] }];
+    let pulled = [Load::Traction { face: AT_Z1, traction: [0.0, 0.0, STRESS] }];
+    // The facets of 40 to the circle are the farther from it: twice their sagitta.
+    let tolerance = 2.0 * hole * (1.0 - libm::cos(std::f64::consts::PI / 40.0));
+    let solve = |on_pin: &[Support], round: [bool; 2]| {
+        let parts = [
+            Part {
+                surface: &around,
+                material: STEEL,
+                supports: &held,
+                loads: &[],
+                options: Options { degree: 2, offset: [0.3, 0.6, 0.2], ..Options::new(0.05) },
+                curved: if round[0] { &of_hole } else { &[] },
+            },
+            Part {
+                surface: &pin,
+                material: slender,
+                supports: on_pin,
+                loads: &pulled,
+                options: Options { degree: 2, offset: [0.7, 0.2, 0.5], ..Options::new(0.04) },
+                curved: if round[1] { &of_pin } else { &[] },
+            },
+        ];
+        solve_assembly(&parts, &[Bond { first: (0, vec![INNER]), second: (1, vec![OUTER]), tolerance, grip: Grip::Sliding }], &Limits::default())
+    };
+    // Held at its lower end in every component, the pin is pulled and the ring is left alone.
+    let fixed = [Support { face: AT_Z0, fixed: [true; 3], value: [0.0; 3] }];
+    let assembly = solve(&fixed, [true; 2]).unwrap();
+    // The section of the pin as its 40 facets have it.
+    let section = 20.0 * libm::sin(std::f64::consts::TAU / 40.0) * (hole * hole - bore * bore);
+    let force = STRESS * section;
+    let mut most = 0.0f64;
+    for angle in [0.3f64, 1.7, 3.1, 4.9] {
+        let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+        for (r, z) in [(0.06, 0.05), (0.08, 0.15), (0.095, 0.1)] {
+            let (u, s) = assembly.solutions[1].at([r * cos, r * sin, z]).unwrap();
+            assert!(finite(&u, &s));
+            most = most.max((s[2] - STRESS).abs() / STRESS).max((u[2] - STRESS * z / slender.young).abs() / (STRESS * length / slender.young));
+            most = [s[0], s[1], s[3], s[4], s[5]].iter().fold(most, |most, other| most.max(other.abs() / STRESS));
+        }
+        for (r, z) in [(0.105, 0.05), (0.15, 0.1), (0.19, 0.18)] {
+            let (u, s) = assembly.solutions[0].at([r * cos, r * sin, z]).unwrap();
+            assert!(finite(&u, &s));
+            most = s.iter().fold(most, |most, stress| most.max(stress.abs() / STRESS));
+        }
+    }
+    let on_ring = assembly.solutions[0].reactions.iter().find(|r| r.face == OUTER).unwrap().force;
+    let on_pin = assembly.solutions[1].reactions.iter().find(|r| r.face == AT_Z0).unwrap().force;
+    println!("the pin pulled along its hole: errors {most:.2e}; reactions {on_ring:?} on the ring and {on_pin:?} on the pin, of {force:.4e}");
+    assert!(most < 5e-3, "{most:.3e}");
+    assert!(on_ring.iter().all(|reaction| reaction.abs() < 5e-3 * force), "{on_ring:?}");
+    assert!((on_pin[2] + force).abs() < 5e-3 * force, "{on_pin:?}");
+    // Held along the hole alone, the pin can turn about it: no static solution.
+    let along = [slide(AT_Z0, 2)];
+    for round in [[true, true], [true, false], [false, true]] {
+        let refused = solve(&along, round);
+        assert!(matches!(&refused, Err(Error::Singular(_))), "{round:?}: {:?}", refused.map(|assembly| assembly.areas));
+    }
+    // Held across the facets, it cannot: the two polygons lock.
+    assert!(solve(&along, [false; 2]).is_ok());
+}
+
+/// A plate that turns freely on its pin. A square plate with a round hole sits on a pin that
+/// is held at one end; it is pushed along y on its side at x = a, and held along y on its side
+/// at x = −a. The round faces slide on their cylinder, and a force across a cylinder has no
+/// moment about its axis: the pin takes no part of the turning. So the moments about the axis
+/// leave the held side the load itself, F, and the forces leave the pin −2F: a lever, by
+/// statics alone, whatever the two are made of. It holds with the cylinder named on both
+/// faces or on either. Not named, the facets of the two round faces lock, the pin takes a part
+/// of the turning, and the held side has less than the load.
+#[test]
+fn a_plate_turns_freely_on_its_pin() {
+    const RIGHT: u32 = 6;
+    const LEFT: u32 = 7;
+    let (bore, hole, half, length) = (0.04, 0.1, 0.2, 0.2);
+    // The hole in 48 facets, and the square's sides in 12 equal parts each, from the middle of
+    // the side at x = a round to it.
+    let plate = ring(
+        48,
+        length,
+        |i| {
+            let angle = std::f64::consts::TAU * i as f64 / 48.0;
+            let (side, along) = ((i + 6) % 48 / 12, half * (((i + 6) % 12) as f64 / 6.0 - 1.0));
+            let on_square = [[half, along], [-along, half], [-half, -along], [along, -half]][side];
+            ([hole * libm::cos(angle), hole * libm::sin(angle)], on_square)
+        },
+        |from, to| match (from[0], to[0]) {
+            (x, also) if x == half && also == half => RIGHT,
+            (x, also) if x == -half && also == -half => LEFT,
+            _ => OUTER,
+        },
+    );
+    let pin = whole_tube(bore, hole, length, 40);
+    let axis = Curved::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0] };
+    let (of_hole, of_pin) = ([(INNER, axis)], [(OUTER, axis)]);
+    let on_plate = [slide(AT_Z0, 2), slide(LEFT, 1)];
+    let pushed = [Load::Traction { face: RIGHT, traction: [0.0, STRESS, 0.0] }];
+    let on_pin = [Support { face: AT_Z0, fixed: [true; 3], value: [0.0; 3] }];
+    let force = STRESS * 2.0 * half * length;
+    let tolerance = 2.0 * hole * (1.0 - libm::cos(std::f64::consts::PI / 40.0));
+    // The reactions of the held side and of the pin's held end, as parts of the load.
+    let reactions = |round: [bool; 2]| {
+        let parts = [
+            Part {
+                surface: &plate,
+                material: STEEL,
+                supports: &on_plate,
+                loads: &pushed,
+                options: Options { degree: 2, offset: [0.3, 0.6, 0.2], ..Options::new(0.1) },
+                curved: if round[0] { &of_hole } else { &[] },
+            },
+            Part {
+                surface: &pin,
+                material: ALUMINIUM,
+                supports: &on_pin,
+                loads: &[],
+                options: Options { degree: 2, offset: [0.7, 0.2, 0.5], ..Options::new(0.08) },
+                curved: if round[1] { &of_pin } else { &[] },
+            },
+        ];
+        let bond = Bond { first: (0, vec![INNER]), second: (1, vec![OUTER]), tolerance, grip: Grip::Sliding };
+        let assembly = solve_assembly(&parts, &[bond], &Limits::default()).unwrap();
+        let of = |body: usize, face: u32| assembly.solutions[body].reactions.iter().find(|r| r.face == face).unwrap().force.map(|r| r / force);
+        (of(0, LEFT), of(1, AT_Z0))
+    };
+    for round in [[true, true], [true, false], [false, true]] {
+        let (side, end) = reactions(round);
+        println!("a plate on its pin, the cylinder named {round:?}: the held side has {side:?} of the load and the pin {end:?}");
+        assert!((side[1] - 1.0).abs() < 1e-9 && side[0] == 0.0 && side[2] == 0.0, "{round:?}: {side:?}");
+        assert!((end[1] + 2.0).abs() < 1e-9 && end[0].abs() < 1e-9 && end[2].abs() < 1e-9, "{round:?}: {end:?}");
+    }
+    let (side, end) = reactions([false; 2]);
+    println!("held across the facets: the held side has {side:?} of the load and the pin {end:?}");
+    assert!(side[1] < 0.9, "{side:?}");
 }

@@ -48,8 +48,20 @@
 //! pushes, and it is no contact. The tangential traction of the exact solution vanishes on Γ,
 //! so the terms are consistent as a bond's are. A's cells get them as those of a support of
 //! the one component across the face ([`crate::cell`]); the blocks that couple the two bodies
-//! have n nᵀ where a bond's have the unit matrix. The normal is that of A's triangle, which is
-//! the face's where the face is flat.
+//! have n nᵀ where a bond's have the unit matrix.
+//!
+//! **The normal of a curved face.** The triangles of a round face are flat, and held across
+//! every one of them a pin could not turn in its hole: the facets would lock it like a
+//! spline. Where one of the two faces that slide on each other is named by [`Part::curved`]
+//! with the surface it lies on (a cylinder, a sphere, a cone, a torus), the normal is that
+//! surface's at every point ([`Curved`]), and the pin turns and slides; it does not matter
+//! which of the two bodies names it, and where both do, the surface of the body whose traction
+//! is taken counts. Where neither is named the normal is that of A's triangle, which is right
+//! for a flat face, and for one swept along a line as far as sliding along the line goes. With
+//! a normal that changes over a triangle nothing can be summed before the normal is known, so
+//! such a face is integrated point by point: for A's own cells (`cell::across_surface`) and
+//! for the blocks between the bodies ([`couple`]), all by one rule that is exact for the
+//! functions of both bodies; the normal is no polynomial, so nothing is exact there.
 //!
 //! A joint that slides holds less than a bond. Bodies that it leaves free to slide or to turn
 //! have no static solution; the system is then singular, and the solve is refused as that.
@@ -109,11 +121,12 @@
 //!
 //! # What is not there
 //! The bodies do not part under tension, and where they slide there is no friction. A curved
-//! face that slides has the normals of its triangles, which hold it across every one of them: a
-//! pin held so cannot turn in its hole. What a single body's solve falls back on (fewer levels
-//! where gaps end when the step is too large, the pieces of material joined when one of them is
-//! held by nothing) an assembly does not: it is refused with the limit, or as singular. The
-//! rounds that follow the solution ([`Options::adapt`]) are not run over several bodies.
+//! face that slides and is not named with its surface is held across its facets. A face that
+//! slides on a curved surface takes as many times the work of a flat one as its triangles have
+//! quadrature points. What a single body's solve falls back on (fewer levels where gaps end
+//! when the step is too large, the pieces of material joined when one of them is held by
+//! nothing) an assembly does not: it is refused with the limit, or as singular. The rounds that
+//! follow the solution ([`Options::adapt`]) are not run over several bodies.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -123,7 +136,7 @@ use fieldcraft_mesh::surface::BoundarySurface;
 use fieldcraft_solver::Limits;
 use fieldcraft_solver::sparse::{Csr, add_block};
 
-use crate::cell::{self, Grip, Hold, Lame};
+use crate::cell::{self, Curved, Grip, Hold, Lame, Way};
 use crate::gauss::gauss_legendre;
 use crate::grid::{Piece, SNAP, cross, dot, sub};
 use crate::islands::Sets;
@@ -202,6 +215,12 @@ pub struct Part<'a> {
     pub loads: &'a [Load],
     /// The grid of this body, and its degree.
     pub options: Options,
+    /// The faces that lie on a cylinder, a sphere, a cone or a torus, each with its surface.
+    /// Where such a face slides on another body ([`Grip::Sliding`]), or another body's face on
+    /// it, the two are held across that surface's normal; a face that is listed by neither
+    /// body is held across its triangles, which is right for a flat one. A surface whose
+    /// numbers cannot be is refused; that the face lies on it is not checked.
+    pub curved: &'a [(u32, Curved)],
 }
 
 /// Two bodies joined where faces of theirs touch.
@@ -245,6 +264,26 @@ struct Tie {
     others: BTreeSet<u32>,
     tolerance: f64,
     grip: Grip,
+    /// Where the two slide: the curved surfaces that faces of the first body lie on
+    /// ([`Part::curved`]), and those of the other's faces.
+    curved: BTreeMap<u32, Curved>,
+    facing: BTreeMap<u32, Curved>,
+}
+
+impl Tie {
+    /// How the bond holds a piece of the first body's triangle `own` where it lies on the
+    /// other's triangle `theirs`. Where the two slide and either face is named with a curved
+    /// surface, across that surface: the first body's before the other's.
+    fn way(&self, one: &Body, own: u32, other: &Body, theirs: u32) -> Way {
+        if self.grip == Grip::Bonded {
+            return Way::Whole;
+        }
+        let named = |body: &Body, triangle: u32, surfaces: &BTreeMap<u32, Curved>| body.face(triangle).and_then(|face| surfaces.get(&face)).copied();
+        match named(one, own, &self.curved).or_else(|| named(other, theirs, &self.facing)) {
+            Some(surface) => Way::AcrossSurface { surface, points: 3 * one.shapes().p.max(other.shapes().p) + 1 },
+            None => Way::Across,
+        }
+    }
 }
 
 fn broken(what: &str) -> Error {
@@ -259,10 +298,27 @@ fn ties(parts: &[Part], bonds: &[Bond]) -> Result<Vec<Tie>> {
     if bonds.len() > MAX_BONDS {
         return Err(Error::Invalid(format!("an assembly has at most {MAX_BONDS} bonds; this one has {}", bonds.len())));
     }
+    // The faces each body has, read from its triangles when a curved surface or a bond first
+    // names one of them.
+    let mut present: Vec<Option<BTreeSet<u32>>> = vec![None; parts.len()];
+    // The curved surfaces of each body's faces, a face once.
+    let mut curved: Vec<BTreeMap<u32, Curved>> = Vec::with_capacity(parts.len());
+    for ((body, part), present) in parts.iter().enumerate().zip(&mut present) {
+        let mut surfaces = BTreeMap::new();
+        for (face, surface) in part.curved {
+            if !present.get_or_insert_with(|| part.surface.tri_face().iter().copied().collect()).contains(face) {
+                return Err(Error::Invalid(format!("a curved surface is given for face {face} of body {body}, which its surface does not have")));
+            }
+            let surface =
+                surface.checked().map_err(|what| Error::Invalid(format!("the curved surface of face {face} of body {body} cannot be: {what}")))?;
+            if surfaces.insert(*face, surface).is_some() {
+                return Err(Error::Invalid(format!("face {face} of body {body} is given two curved surfaces")));
+            }
+        }
+        curved.push(surfaces);
+    }
     // A face of a body against another body, once: named twice, it would be bonded twice.
     let mut named: BTreeSet<(usize, usize, u32)> = BTreeSet::new();
-    // The faces each body has, read from its triangles when a bond first names the body.
-    let mut present: Vec<Option<BTreeSet<u32>>> = vec![None; parts.len()];
     let mut ties = Vec::with_capacity(bonds.len());
     for bond in bonds {
         if !(bond.tolerance > 0.0 && bond.tolerance.is_finite()) {
@@ -292,6 +348,11 @@ fn ties(parts: &[Part], bonds: &[Bond]) -> Result<Vec<Tie>> {
         // first where they are alike.
         let rigid = |body: &usize| parts.get(*body).and_then(|part| part.material.lame().ok()).map_or(f64::INFINITY, |lame| lame.mu);
         let ((flux, faces), (other, others)) = if rigid(second) < rigid(first) { (&bond.second, &bond.first) } else { (&bond.first, &bond.second) };
+        // The surfaces count where the two slide: a bond holds every component.
+        let surfaces = |body: &usize, faces: &[u32]| -> BTreeMap<u32, Curved> {
+            let named = curved.get(*body).filter(|_| bond.grip == Grip::Sliding);
+            faces.iter().filter_map(|face| Some((*face, *named?.get(face)?))).collect()
+        };
         ties.push(Tie {
             flux: *flux,
             faces: faces.iter().copied().collect(),
@@ -299,6 +360,8 @@ fn ties(parts: &[Part], bonds: &[Bond]) -> Result<Vec<Tie>> {
             others: others.iter().copied().collect(),
             tolerance: bond.tolerance,
             grip: bond.grip,
+            curved: surfaces(flux, faces),
+            facing: surfaces(other, others),
         });
     }
     Ok(ties)
@@ -602,7 +665,7 @@ fn joints(bodies: &[Body], ties: &[Tie], caps: Caps) -> Result<(Joints, Vec<f64>
                         found.push((
                             (tie.flux, own),
                             (tie.other, theirs),
-                            Hold { piece: Piece { corners, triangle: piece.triangle }, grip: tie.grip },
+                            Hold { piece: Piece { corners, triangle: piece.triangle }, way: tie.way(one, piece.triangle, other, opposite.triangle) },
                         ));
                         *area += 0.5 * doubled;
                     }
@@ -624,6 +687,9 @@ fn joints(bodies: &[Body], ties: &[Tie], caps: Caps) -> Result<(Joints, Vec<f64>
     Ok((joints, areas))
 }
 
+/// The six products of two components of a vector: which two each is of.
+const PAIRS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
+
 /// The points of a rule along each direction of a triangle of Γ between a body of degree
 /// `first`, whose traction is taken, and one of degree `second`. On a patch inclined to the
 /// axes of both grids a function of degree p is a polynomial of the degree 3p, and the area
@@ -638,7 +704,8 @@ fn rule_points(first: usize, second: usize) -> usize {
 /// `element` of the body `one`, whose traction is taken, and then those of the element `at` of
 /// the body `other`, three unknowns a function and row-major. It holds K_AB of the module with
 /// its transpose and K_BB, for the parameter `beta` of the first element; that element's own
-/// block is in its matrix already ([`Body`]). Integrated exactly ([`rule_points`]).
+/// block is in its matrix already ([`Body`]). Integrated exactly ([`rule_points`]) where the
+/// normal does not change over a patch; by the rule of [`Way::AcrossSurface`] where it does.
 fn couple(one: &Body, element: usize, other: &Body, at: usize, patches: &[Hold], beta: f64) -> Result<Vec<f64>> {
     couple_by(one, element, other, at, patches, beta, &gauss_legendre(rule_points(one.shapes().p, other.shapes().p)))
 }
@@ -660,10 +727,61 @@ fn couple_by(one: &Body, element: usize, other: &Body, at: usize, patches: &[Hol
     let (mut slopes, mut products, mut slid) = (vec![0.0; 3 * m * n], vec![0.0; m * n], Vec::new());
     let (mut values, mut gradients) = (vec![0.0; m], vec![[0.0; 3]; m]);
     let (mut theirs, mut unused) = (vec![0.0; n], vec![[0.0; 3]; n]);
-    for flat in patches.chunk_by(|first, second| first.piece.triangle == second.piece.triangle && first.grip == second.grip) {
+    // Of the patches that slide on a curved surface: ∫ N_b N_c n_k n_l of the second's modes,
+    // for the six products of two components of the normal and for c from b on (the rest is
+    // its mirror). K_BB is β times it. Empty until there is such a patch.
+    let mut round: Vec<f64> = Vec::new();
+    let mut round_rule: Vec<(f64, f64)> = Vec::new();
+    let alike = |first: &Hold, second: &Hold| first.piece.triangle == second.piece.triangle && first.way == second.way;
+    for flat in patches.chunk_by(alike) {
         let Some(head) = flat.first() else { continue };
         let Some(normal) = one.normal(head.piece.triangle) else { return Err(broken("a patch names a missing triangle")) };
-        let sliding = head.grip == Grip::Sliding;
+        let sliding = match head.way {
+            Way::Whole => false,
+            Way::Across => true,
+            Way::AcrossSurface { surface, points } => {
+                // Held across a curved surface: the normal is the surface's at every point, so
+                // nothing is summed before the normal is known. For a function a of the first
+                // body in the component k, τ is its traction along the normal and ν = Nₐ n_k
+                // its displacement along it; against a function b of the second in the
+                // component l, K_AB has ∫ (τ − β ν) n_l N_b and K_BB ∫ β N_b N_c n_k n_l.
+                if round_rule.len() != points {
+                    round_rule = gauss_legendre(points);
+                }
+                round.resize(6 * n * n, 0.0);
+                let lame = one.lame();
+                for patch in flat {
+                    cell::triangle_points(&patch.piece.corners, &round_rule, |x, weight| {
+                        cell::eval(shapes, cell::natural(x, lo, size), 2.0 / size, &mut values, &mut gradients);
+                        cell::eval(others, cell::natural(x, corner, step), 2.0 / step, &mut theirs, &mut unused);
+                        let n_at = surface.normal(x, normal);
+                        for a in 0..m {
+                            let tau = cell::across_traction(gradients[a], n_at, lame);
+                            for k in 0..3 {
+                                let held = weight * (tau[k] - beta * values[a] * n_at[k]);
+                                let out = (3 * a + k) * 3 * n;
+                                for b in 0..n {
+                                    for l in 0..3 {
+                                        across[out + 3 * b + l] += held * n_at[l] * theirs[b];
+                                    }
+                                }
+                            }
+                        }
+                        let weights = PAIRS.map(|(k, l)| weight * n_at[k] * n_at[l]);
+                        for b in 0..n {
+                            for c in b..n {
+                                let square = theirs[b] * theirs[c];
+                                let Some(sums) = round.get_mut(6 * (b * n + c)..6 * (b * n + c) + 6) else { continue };
+                                for (sum, product) in sums.iter_mut().zip(weights) {
+                                    *sum += square * product;
+                                }
+                            }
+                        }
+                    });
+                }
+                continue;
+            }
+        };
         slopes.iter_mut().chain(&mut products).for_each(|sum| *sum = 0.0);
         if sliding {
             slid.clear();
@@ -672,8 +790,8 @@ fn couple_by(one: &Body, element: usize, other: &Body, at: usize, patches: &[Hol
         let squares = if sliding { &mut slid } else { &mut mass };
         for patch in flat {
             cell::triangle_points(&patch.piece.corners, rule, |x, weight| {
-                cell::eval(shapes, [0, 1, 2].map(|i| 2.0 * (x[i] - lo[i]) / size - 1.0), 2.0 / size, &mut values, &mut gradients);
-                cell::eval(others, [0, 1, 2].map(|i| 2.0 * (x[i] - corner[i]) / step - 1.0), 2.0 / step, &mut theirs, &mut unused);
+                cell::eval(shapes, cell::natural(x, lo, size), 2.0 / size, &mut values, &mut gradients);
+                cell::eval(others, cell::natural(x, corner, step), 2.0 / step, &mut theirs, &mut unused);
                 for a in 0..m {
                     let (value, gradient) = (weight * values[a], gradients[a].map(|slope| weight * slope));
                     for b in 0..n {
@@ -727,6 +845,21 @@ fn couple_by(one: &Body, element: usize, other: &Body, at: usize, patches: &[Hol
                         across[out + l] += (0..3).map(|c| coefficients[l][k][c] * slopes[(3 * a + c) * n + b]).sum::<f64>();
                     }
                     across[out + k] -= beta * products[a * n + b];
+                }
+            }
+        }
+    }
+    // K_BB of where the two slide on a curved surface.
+    if !round.is_empty() {
+        for b in 0..n {
+            for c in 0..n {
+                let from = 6 * (b.min(c) * n + b.max(c));
+                for (at, (k, l)) in PAIRS.into_iter().enumerate() {
+                    let value = beta * round[from + at];
+                    own[(3 * b + k) * 3 * n + 3 * c + l] += value;
+                    if k != l {
+                        own[(3 * b + l) * 3 * n + 3 * c + k] += value;
+                    }
                 }
             }
         }
@@ -936,8 +1069,8 @@ mod tests {
         for (degrees, cells) in [([1, 1], [0.25, 0.125]), ([2, 3], [0.25, 0.125]), ([3, 2], [0.125, 0.25])] {
             let options = |at: usize| Options { degree: degrees[at], refine: 2, depth: 1, ..Options::new(cells[at]) };
             let parts = [
-                Part { surface: &surfaces[0], material: steel, supports: &near, loads: &[], options: options(0) },
-                Part { surface: &surfaces[1], material: steel, supports: &far, loads: &loads, options: options(1) },
+                Part { surface: &surfaces[0], material: steel, supports: &near, loads: &[], options: options(0), curved: &[] },
+                Part { surface: &surfaces[1], material: steel, supports: &far, loads: &loads, options: options(1), curved: &[] },
             ];
             let bond = Bond { first: (0, vec![1]), second: (1, vec![0]), tolerance: 1e-9, grip: Grip::Bonded };
             let assembly = solve_marked(&parts, &[bond], &Limits::default(), Some(&marker)).unwrap();
@@ -984,8 +1117,8 @@ mod tests {
         let held = [Support { face: 0, fixed: [true; 3], value: [0.0; 3] }];
         let options = Options { degree: 1, depth: 1, ..Options::new(0.25) };
         let parts = [
-            Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options },
-            Part { surface: &surfaces[1], material: steel, supports: &[], loads: &[], options },
+            Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options, curved: &[] },
+            Part { surface: &surfaces[1], material: steel, supports: &[], loads: &[], options, curved: &[] },
         ];
         let bond = Bond { first: (0, vec![1]), second: (1, vec![0]), tolerance: 1e-9, grip: Grip::Bonded };
         let ties = ties(&parts, std::slice::from_ref(&bond)).unwrap();
@@ -1033,8 +1166,9 @@ mod tests {
                 supports: &held,
                 loads: &[],
                 options: Options { degree: 2, offset: [0.0, 0.1, 0.1], ..Options::new(1.0) },
+                curved: &[],
             },
-            Part { surface: &against, material: steel, supports: &[], loads: &[], options: Options { degree: 1, ..Options::new(0.5) } },
+            Part { surface: &against, material: steel, supports: &[], loads: &[], options: Options { degree: 1, ..Options::new(0.5) }, curved: &[] },
         ];
         // The wafer's lower face is face 6 of the first body; the block's upper x face meets it.
         for bond in [
@@ -1076,12 +1210,12 @@ mod tests {
         let surfaces = [block([0.0; 3], [0.25; 3]), block([0.25, 0.0, 0.0], [0.5, 0.25, 0.25])];
         let held = [Support { face: 0, fixed: [true; 3], value: [0.0; 3] }];
         let bond = Bond { first: (0, vec![1]), second: (1, vec![0]), tolerance: 1e-9, grip: Grip::Bonded };
-        let patch = Hold { piece: Piece { corners: [[0.05, 0.02, 0.2], [0.22, 0.06, 0.03], [0.08, 0.21, 0.11]], triangle: 0 }, grip: Grip::Bonded };
+        let patch = Hold { piece: Piece { corners: [[0.05, 0.02, 0.2], [0.22, 0.06, 0.03], [0.08, 0.21, 0.11]], triangle: 0 }, way: Way::Whole };
         for degrees in [[2, 1], [1, 2], [2, 2]] {
             let options = |at: usize| Options { degree: degrees[at], depth: 1, ..Options::new(0.25) };
             let parts = [
-                Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options: options(0) },
-                Part { surface: &surfaces[1], material: steel, supports: &[], loads: &[], options: options(1) },
+                Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options: options(0), curved: &[] },
+                Part { surface: &surfaces[1], material: steel, supports: &[], loads: &[], options: options(1), curved: &[] },
             ];
             let ties = ties(&parts, std::slice::from_ref(&bond)).unwrap();
             let (lames, mut rounds) = ([steel.lame().unwrap(); 2], [Round::default(), Round::default()]);
@@ -1098,6 +1232,79 @@ mod tests {
         }
     }
 
+    /// Two cubes side by side that slide on each other, of the degrees given, with the curved
+    /// surfaces the two are named with: the bond as it was checked, and the cubes on their
+    /// grids.
+    fn sliding_cubes(degrees: [usize; 2], curved: [&[(u32, Curved)]; 2], grip: Grip) -> (Tie, Vec<Body>) {
+        let steel = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
+        let surfaces = [block([0.0; 3], [0.25; 3]), block([0.25, 0.0, 0.0], [0.5, 0.25, 0.25])];
+        let held = [Support { face: 0, fixed: [true; 3], value: [0.0; 3] }];
+        let options = |at: usize| Options { degree: degrees[at], depth: 1, ..Options::new(0.25) };
+        let parts = [
+            Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options: options(0), curved: curved[0] },
+            Part { surface: &surfaces[1], material: steel, supports: &[], loads: &[], options: options(1), curved: curved[1] },
+        ];
+        let bond = Bond { first: (0, vec![1]), second: (1, vec![0]), tolerance: 1e-9, grip };
+        let mut ties = ties(&parts, std::slice::from_ref(&bond)).unwrap();
+        let (lames, mut rounds) = ([steel.lame().unwrap(); 2], [Round::default(), Round::default()]);
+        let bodies = prepared(&parts, &lames, &ties, &[options(0).fictitious; 2], &mut rounds, &Limits::default(), None, ISLAND_NUMBERS).unwrap();
+        (ties.remove(0), bodies)
+    }
+
+    /// Where two bodies slide and either of the two faces is named with a curved surface, a
+    /// piece is held across that surface, whichever body names it, by the rule of the higher
+    /// of the two degrees; where neither is, across its own plane; and bonded, in every
+    /// component whatever is named.
+    #[test]
+    fn a_piece_slides_on_the_surface_either_face_is_named_with() {
+        let cylinder = Curved::Cylinder { origin: [0.25, 0.1, 0.0], axis: [0.0, 0.0, 2.0] };
+        let other = Curved::Sphere { centre: [0.5, 0.1, 0.1] };
+        let on = |body: &Body, face: u32| (0..12).find(|triangle| body.face(*triangle) == Some(face)).unwrap();
+        for (degrees, points) in [([2, 1], 7), ([1, 3], 10)] {
+            let unit = Curved::Cylinder { origin: [0.25, 0.1, 0.0], axis: [0.0, 0.0, 1.0] };
+            for (curved, expected) in [
+                ([&[(1, cylinder)][..], &[][..]], Way::AcrossSurface { surface: unit, points }),
+                ([&[][..], &[(0, cylinder)][..]], Way::AcrossSurface { surface: unit, points }),
+                ([&[(1, cylinder)][..], &[(0, other)][..]], Way::AcrossSurface { surface: unit, points }),
+                // A surface of a face the bond does not name counts for nothing.
+                ([&[(3, cylinder)][..], &[(5, other)][..]], Way::Across),
+                ([&[][..], &[][..]], Way::Across),
+            ] {
+                let (tie, bodies) = sliding_cubes(degrees, curved, Grip::Sliding);
+                assert_eq!(tie.way(&bodies[0], on(&bodies[0], 1), &bodies[1], on(&bodies[1], 0)), expected, "{degrees:?}, {curved:?}");
+            }
+            let (tie, bodies) = sliding_cubes(degrees, [&[(1, cylinder)], &[(0, other)]], Grip::Bonded);
+            assert_eq!(tie.way(&bodies[0], on(&bodies[0], 1), &bodies[1], on(&bodies[1], 0)), Way::Whole);
+        }
+    }
+
+    /// The blocks between two bodies where a patch slides on a curved surface, on a triangle
+    /// inclined to all three axes. On a sphere so large that its normal is the triangle's own
+    /// to a billionth they are those of the patch held across the triangle's plane
+    /// ([`the_blocks_of_a_joint_that_slides_hold_what_is_across_it`]), entry by entry and so
+    /// with every entry of n nᵀ, between unlike degrees either way round; on a cylinder near
+    /// the patch they are others.
+    #[test]
+    fn a_patch_that_slides_on_a_curved_surface_is_coupled_across_its_normal() {
+        let piece = Piece { corners: [[0.15, 0.1, 0.125], [0.06, 0.24, 0.1], [0.09, 0.08, 0.25]], triangle: 3 };
+        for (degrees, points) in [([2, 1], 7), ([1, 2], 7)] {
+            let bodies = tilted(degrees);
+            let normal = bodies[0].normal(3).unwrap();
+            let beta = 210e9 / 0.5;
+            let block = |way: Way| couple(&bodies[0], 0, &bodies[1], 0, &[Hold { piece, way }], beta).unwrap();
+            let flat = block(Way::Across);
+            let far =
+                block(Way::AcrossSurface { surface: Curved::Sphere { centre: [0, 1, 2].map(|i| piece.corners[0][i] - 1e9 * normal[i]) }, points });
+            let near = block(Way::AcrossSurface { surface: Curved::Cylinder { origin: [0.0; 3], axis: [0.0, 1.0, 0.0] }, points });
+            let scale = flat.iter().fold(0.0f64, |most, x| most.max(x.abs()));
+            let apart = |other: &[f64]| flat.iter().zip(other).fold(0.0f64, |most, (a, b)| most.max((a - b).abs())) / scale;
+            assert!(scale > 0.0 && apart(&far) < 1e-7, "{degrees:?}: {:.2e}", apart(&far));
+            assert!(apart(&near) > 1e-3, "{degrees:?}: {:.2e}", apart(&near));
+            // And both are other than the blocks of a bond.
+            assert!(apart(&block(Way::Whole)) > 1e-3);
+        }
+    }
+
     /// The traction of a bond is taken from the less rigid of its two bodies, the one with the
     /// smaller shear modulus, whichever the bond names first, and from the first where they
     /// are alike.
@@ -1110,6 +1317,7 @@ mod tests {
             supports: &[],
             loads: &[],
             options: Options::new(0.5),
+            curved: &[],
         };
         let part = |young: f64| of(young, 0.3);
         let bond = |first: usize, second: usize| Bond { first: (first, vec![1]), second: (second, vec![0, 2]), tolerance: 1e-9, grip: Grip::Bonded };
@@ -1141,8 +1349,8 @@ mod tests {
         let held = [Support { face: 0, fixed: [true; 3], value: [0.0; 3] }];
         let options = |at: usize| Options { degree: degrees[at], depth: 1, ..Options::new(0.5) };
         let parts = [
-            Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options: options(0) },
-            Part { surface: &surfaces[1], material: steel, supports: &[], loads: &[], options: options(1) },
+            Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options: options(0), curved: &[] },
+            Part { surface: &surfaces[1], material: steel, supports: &[], loads: &[], options: options(1), curved: &[] },
         ];
         let bond = Bond { first: (0, vec![3]), second: (1, vec![0]), tolerance: 1e-9, grip: Grip::Sliding };
         let ties = ties(&parts, std::slice::from_ref(&bond)).unwrap();
@@ -1174,7 +1382,7 @@ mod tests {
             assert!(one.map(0).is_none() && other.map(0).is_none());
             let (first, width) = (3 * one.shapes().len(), 3 * (one.shapes().len() + other.shapes().len()));
             let beta = 210e9 / 0.5;
-            let block = couple(one, 0, other, 0, &[Hold { piece, grip: Grip::Sliding }], beta).unwrap();
+            let block = couple(one, 0, other, 0, &[Hold { piece, way: Way::Across }], beta).unwrap();
             assert_eq!(block.len(), width * width);
             // The numbers of a displacement that is `field` in the component k: its values at
             // the corners of the cell on the modes of the corners (a function that is linear
@@ -1331,8 +1539,8 @@ mod tests {
         let held = [Support { face: 2, fixed: [true; 3], value: [0.0; 3] }, Support { face: 8, fixed: [true; 3], value: [0.0; 3] }];
         let options = Options { degree: 2, offset: [0.0, 0.1, 0.1], ..Options::new(1.0) };
         let parts = [
-            Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options },
-            Part { surface: &surfaces[1], material: steel, supports: &held, loads: &[], options },
+            Part { surface: &surfaces[0], material: steel, supports: &held, loads: &[], options, curved: &[] },
+            Part { surface: &surfaces[1], material: steel, supports: &held, loads: &[], options, curved: &[] },
         ];
         let lames = [steel.lame().unwrap(); 2];
         let on_grids = |islands: usize| {

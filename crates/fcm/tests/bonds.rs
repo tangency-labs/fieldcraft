@@ -13,7 +13,7 @@
 mod common;
 
 use common::{X_HI, X_LO, Y_HI, Y_LO, Z_HI, Z_LO, block, slide};
-use fieldcraft_fcm::{Assembly, Basis, Bond, Error, Grip, Load, Material, Options, Part, Support, solve_assembly};
+use fieldcraft_fcm::{Assembly, Basis, Bond, Curved, Error, Grip, Load, Material, Options, Part, Support, solve_assembly};
 use fieldcraft_mesh::surface::BoundarySurface;
 use fieldcraft_solver::Limits;
 
@@ -41,8 +41,8 @@ fn pulled(materials: [Material; 2], options: [Options; 2], grip: Grip, swap: boo
     let far = [slide(Y_LO, 1), slide(Z_LO, 2)];
     let loads = [Load::Traction { face: X_HI, traction: [STRESS, 0.0, 0.0] }];
     let parts = [
-        Part { surface: &surfaces[0], material: materials[0], supports: &near, loads: &[], options: options[0] },
-        Part { surface: &surfaces[1], material: materials[1], supports: &far, loads: &loads, options: options[1] },
+        Part { surface: &surfaces[0], material: materials[0], supports: &near, loads: &[], options: options[0], curved: &[] },
+        Part { surface: &surfaces[1], material: materials[1], supports: &far, loads: &loads, options: options[1], curved: &[] },
     ];
     let (first, second) = ((0, vec![X_HI]), (1, vec![X_LO]));
     let (first, second) = if swap { (second, first) } else { (first, second) };
@@ -202,6 +202,7 @@ fn a_bond_carries_the_load_of_the_body_it_holds() {
                 supports: &held,
                 loads: &[],
                 options: Options { degree, offset: offsets[0], ..Options::new(0.19) },
+                curved: &[],
             },
             Part {
                 surface: &post,
@@ -209,6 +210,7 @@ fn a_bond_carries_the_load_of_the_body_it_holds() {
                 supports: &[],
                 loads: &loads,
                 options: Options { degree, offset: offsets[1], ..Options::new(0.11) },
+                curved: &[],
             },
         ];
         // The post's lower face lies on the base's upper one, which is the larger.
@@ -280,9 +282,9 @@ fn constant_stress_goes_through_the_bonds_of_three_bodies() {
         block([MEET, half, 0.0], [END, ACROSS[0], ACROSS[1]]),
     ];
     let parts = [
-        Part { surface: &surfaces[0], material: stiff, supports: &near, loads: &[], options: grid(0.15, 2) },
-        Part { surface: &surfaces[1], material: soft, supports: &on_z, loads: &pull, options: grid(0.1, 2) },
-        Part { surface: &surfaces[2], material: soft, supports: &[], loads: &pull, options: grid(0.075, 3) },
+        Part { surface: &surfaces[0], material: stiff, supports: &near, loads: &[], options: grid(0.15, 2), curved: &[] },
+        Part { surface: &surfaces[1], material: soft, supports: &on_z, loads: &pull, options: grid(0.1, 2), curved: &[] },
+        Part { surface: &surfaces[2], material: soft, supports: &[], loads: &pull, options: grid(0.075, 3), curved: &[] },
     ];
     let bonds = [
         Bond { first: (0, vec![X_HI]), second: (1, vec![X_LO]), tolerance: 1e-9, grip: Grip::Bonded },
@@ -307,9 +309,9 @@ fn constant_stress_goes_through_the_bonds_of_three_bodies() {
         block([cut, 0.0, 0.0], [END, ACROSS[0], ACROSS[1]]),
     ];
     let parts = [
-        Part { surface: &surfaces[0], material: stiff, supports: &near, loads: &[], options: grid(0.15, 2) },
-        Part { surface: &surfaces[1], material: soft, supports: &[], loads: &[], options: grid(0.1, 3) },
-        Part { surface: &surfaces[2], material: stiff, supports: &[], loads: &pull, options: grid(0.15, 1) },
+        Part { surface: &surfaces[0], material: stiff, supports: &near, loads: &[], options: grid(0.15, 2), curved: &[] },
+        Part { surface: &surfaces[1], material: soft, supports: &[], loads: &[], options: grid(0.1, 3), curved: &[] },
+        Part { surface: &surfaces[2], material: stiff, supports: &[], loads: &pull, options: grid(0.15, 1), curved: &[] },
     ];
     let bonds = [
         Bond { first: (0, vec![X_HI]), second: (1, vec![X_LO]), tolerance: 1e-9, grip: Grip::Bonded },
@@ -334,8 +336,8 @@ fn faces_touch_within_a_tolerance_below_the_rounding_of_their_coordinates() {
     let loads = [Load::Traction { face: X_HI, traction: [STRESS, 0.0, 0.0] }];
     let options = Options { degree: 1, ..Options::new(0.25) };
     let parts = [
-        Part { surface: &surfaces[0], material: STEEL, supports: &held, loads: &[], options },
-        Part { surface: &surfaces[1], material: STEEL, supports: &[], loads: &loads, options },
+        Part { surface: &surfaces[0], material: STEEL, supports: &held, loads: &[], options, curved: &[] },
+        Part { surface: &surfaces[1], material: STEEL, supports: &[], loads: &loads, options, curved: &[] },
     ];
     for tolerance in [1e-15, f64::MIN_POSITIVE] {
         for (first, second) in [((0, vec![X_HI]), (1, vec![X_LO])), ((1, vec![X_LO]), (0, vec![X_HI]))] {
@@ -353,8 +355,8 @@ fn bonds_that_cannot_be_are_refused() {
     let loads = [Load::Traction { face: X_HI, traction: [STRESS, 0.0, 0.0] }];
     let options = Options { degree: 1, ..Options::new(0.15) };
     let parts = [
-        Part { surface: &surfaces[0], material: STEEL, supports: &near, loads: &[], options },
-        Part { surface: &surfaces[1], material: STEEL, supports: &[], loads: &loads, options },
+        Part { surface: &surfaces[0], material: STEEL, supports: &near, loads: &[], options, curved: &[] },
+        Part { surface: &surfaces[1], material: STEEL, supports: &[], loads: &loads, options, curved: &[] },
     ];
     let good = Bond { first: (0, vec![X_HI]), second: (1, vec![X_LO]), tolerance: 1e-9, grip: Grip::Bonded };
     let limits = Limits::default();
@@ -370,6 +372,21 @@ fn bonds_that_cannot_be_are_refused() {
     invalid(&[good.clone(), good.clone()], "more than once");
     for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         invalid(&[Bond { tolerance, ..good.clone() }], "tolerance");
+    }
+    // A curved surface for a face that is not there, two for one face, and surfaces whose
+    // numbers cannot be.
+    let (z, cylinder) = ([0.0, 0.0, 1.0], Curved::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0] });
+    for (curved, what) in [
+        (vec![(77, cylinder)], "which its surface does not have"),
+        (vec![(X_HI, cylinder), (X_HI, cylinder)], "two curved surfaces"),
+        (vec![(X_HI, Curved::Cylinder { origin: [0.0; 3], axis: [0.0; 3] })], "its axis has no direction"),
+        (vec![(X_HI, Curved::Sphere { centre: [f64::NAN, 0.0, 0.0] })], "is no number"),
+        (vec![(X_HI, Curved::Cone { apex: [0.0; 3], axis: z, half_angle: 2.0 })], "half angle"),
+        (vec![(X_HI, Curved::Torus { centre: [0.0; 3], axis: z, major: -1.0 })], "radius of its ring"),
+    ] {
+        let named = [Part { curved: &curved, ..parts[0] }, parts[1]];
+        let error = solve_assembly(&named, std::slice::from_ref(&good), &limits).unwrap_err();
+        assert!(matches!(&error, Error::Invalid(message) if message.contains(what)), "{what}: {error}");
     }
     // Faces that are apart, and faces that touch but look the same way.
     invalid(&[Bond { first: (0, vec![X_LO]), ..good.clone() }], "joins nothing");

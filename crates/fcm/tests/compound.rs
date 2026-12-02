@@ -16,7 +16,7 @@
 mod common;
 
 use common::{AT_X0, AT_Y0, AT_Z0, AT_Z1, INNER, OUTER, quarter_tube, slide};
-use fieldcraft_fcm::{Assembly, Bond, Grip, Load, Material, Options, Part, Support, solve_assembly};
+use fieldcraft_fcm::{Assembly, Bond, Curved, Grip, Load, Material, Options, Part, Support, solve_assembly};
 use fieldcraft_solver::Limits;
 
 const STEEL: Material = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
@@ -43,20 +43,31 @@ fn sagitta(radius: f64, segments: usize) -> f64 {
     radius * (1.0 - libm::cos(std::f64::consts::FRAC_PI_4 / segments as f64))
 }
 
+/// The cylinder the two tubes meet on.
+const AXIS: Curved = Curved::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0] };
+
 /// The two tubes bonded, the inner one of `materials[0]` and tessellated into `segments[0]`
 /// strips to the quarter circle, the outer one likewise, each on the grid `options` has for it.
 fn compound(materials: [Material; 2], segments: [usize; 2], options: [Options; 2]) -> Assembly {
+    joined(materials, segments, options, Grip::Bonded, [false; 2])
+}
+
+/// [`compound`], with the two tubes held as `grip` says where they meet, and the face of each
+/// that meets the other named with their cylinder where `round` says so.
+fn joined(materials: [Material; 2], segments: [usize; 2], options: [Options; 2], grip: Grip, round: [bool; 2]) -> Assembly {
     let tubes = [quarter_tube(RADII[0], RADII[1], LENGTH, segments[0]), quarter_tube(RADII[1], RADII[2], LENGTH, segments[1])];
     let supports = sliding();
     let loads = [Load::Pressure { face: INNER, pressure: PRESSURE }];
+    let (outside, inside) = ([(OUTER, AXIS)], [(INNER, AXIS)]);
+    let curved: [&[(u32, Curved)]; 2] = [if round[0] { &outside } else { &[] }, if round[1] { &inside } else { &[] }];
     let parts = [
-        Part { surface: &tubes[0], material: materials[0], supports: &supports, loads: &loads, options: options[0] },
-        Part { surface: &tubes[1], material: materials[1], supports: &supports, loads: &[], options: options[1] },
+        Part { surface: &tubes[0], material: materials[0], supports: &supports, loads: &loads, options: options[0], curved: curved[0] },
+        Part { surface: &tubes[1], material: materials[1], supports: &supports, loads: &[], options: options[1], curved: curved[1] },
     ];
     // The chords of both faces lie inside the circle they share, no farther from each other
     // than the coarser ones' sagitta: twice that, to be above it.
     let tolerance = 2.0 * sagitta(RADII[1], segments[0]).max(sagitta(RADII[1], segments[1]));
-    let bond = Bond { first: (0, vec![OUTER]), second: (1, vec![INNER]), tolerance, grip: Grip::Bonded };
+    let bond = Bond { first: (0, vec![OUTER]), second: (1, vec![INNER]), tolerance, grip };
     solve_assembly(&parts, &[bond], &Limits::default()).unwrap()
 }
 
@@ -180,6 +191,32 @@ fn two_tubes_bonded_across_a_cylinder() {
     }
 }
 
+/// Two tubes that slide on each other across the cylinder have the solution of the two bonded:
+/// the pressure is axisymmetric, so there is no shear on the cylinder for a bond to carry. The
+/// faces are held across the cylinder's normal at every point, with the cylinder named on both
+/// tubes, on the inner one alone and on the outer one alone: on the tube whose traction is
+/// taken, and on the other.
+#[test]
+fn two_tubes_that_slide_across_a_cylinder() {
+    let segments = [32, 24];
+    for (name, materials, round) in [
+        ("steel in steel", [STEEL; 2], [true, true]),
+        ("steel in aluminium", [STEEL, ALUMINIUM], [true, false]),
+        ("aluminium in steel", [ALUMINIUM, STEEL], [false, true]),
+        ("aluminium in steel, named on the inner", [ALUMINIUM, STEEL], [true, false]),
+    ] {
+        let options = [
+            Options { degree: 3, offset: [0.37, 0.21, 0.43], ..Options::new(0.05) },
+            Options { degree: 3, offset: [0.11, 0.63, 0.29], ..Options::new(0.04) },
+        ];
+        let (displacement, stress) = mean_errors(&joined(materials, segments, options, Grip::Sliding, round), materials);
+        println!("{name}, sliding: displacement error {displacement:.2e}, stress error {stress:.2e}");
+        // The bounds of the bonded tubes: the errors are theirs.
+        assert!(displacement < 5e-4, "{name}: displacement error {displacement:.3e}");
+        assert!(stress < 5e-3, "{name}: stress error {stress:.3e}");
+    }
+}
+
 /// Half an order: what an observed order may be below the theoretical one.
 const ORDER_MARGIN: f64 = 0.5;
 
@@ -203,6 +240,12 @@ const ORDER_MARGIN: f64 = 0.5;
 #[test]
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn the_error_falls_at_the_order_of_the_degree_through_a_bond() {
+    orders(Grip::Bonded, [false; 2], "");
+}
+
+/// The orders of convergence of the two tubes held as `grip` says where they meet
+/// ([`joined`]), asserted and printed with `label`.
+fn orders(grip: Grip, round: [bool; 2], label: &str) {
     let materials = [STEEL, ALUMINIUM];
     let cells = [0.025, 0.0125];
     for (degree, segments) in [(1, [512, 384]), (2, [512, 384]), (3, [1024, 768])] {
@@ -212,12 +255,22 @@ fn the_error_falls_at_the_order_of_the_degree_through_a_bond() {
                 Options { degree, offset: [0.37, 0.21, 0.43], ..Options::new(cell) },
                 Options { degree, offset: [0.11, 0.63, 0.29], ..Options::new(0.8 * cell) },
             ];
-            mean_errors(&compound(materials, segments, options), materials)
+            mean_errors(&joined(materials, segments, options, grip, round), materials)
         });
         let order = |errors: [f64; 2]| (errors[0] / errors[1]).ln() / (cells[0] / cells[1]).ln();
         let (displacement, stress) = (order(errors.map(|error| error.0)), order(errors.map(|error| error.1)));
-        println!("degree {degree}: order {displacement:.2} of the displacement, {stress:.2} of the stress");
+        println!("degree {degree}{label}: order {displacement:.2} of the displacement, {stress:.2} of the stress");
         assert!(displacement > degree as f64 + 1.0 - ORDER_MARGIN, "degree {degree}: the displacement converges at order {displacement:.2}");
         assert!(stress > degree as f64 - ORDER_MARGIN, "degree {degree}: the stress converges at order {stress:.2}");
     }
+}
+
+/// The orders of convergence through a joint that slides on a cylinder, as
+/// `the_error_falls_at_the_order_of_the_degree_through_a_bond` has them for a bond: the same
+/// tubes, materials, grids and tessellations, with the faces that meet held across the
+/// cylinder's normal at every point.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn the_error_falls_at_the_order_of_the_degree_through_a_joint_that_slides() {
+    orders(Grip::Sliding, [true; 2], ", sliding");
 }

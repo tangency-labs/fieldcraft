@@ -107,7 +107,7 @@ pub const MAX_DEPTH: usize = 8;
 /// `Stats::levels` and the tables of `refine::Transfer` are sized by it.
 pub const MAX_REFINE: usize = 6;
 
-pub(crate) use fieldcraft_fem::frame::{cross, dot, sub};
+pub(crate) use fieldcraft_fem::frame::{cross, dot, sub, unit};
 
 /// Whether cells of the size `step` along an axis that runs from `from` to `to` have planes
 /// the coordinates there resolve ([`RESOLVED`]) and the exact predicates read apart

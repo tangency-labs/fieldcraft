@@ -2003,6 +2003,11 @@ impl Body {
         &self.lame
     }
 
+    /// The face a surface triangle is of.
+    pub(crate) fn face(&self, triangle: u32) -> Option<u32> {
+        self.tags.get(triangle as usize).copied()
+    }
+
     /// The outward unit normal of a surface triangle.
     pub(crate) fn normal(&self, triangle: u32) -> Option<[f64; 3]> {
         self.normals.get(triangle as usize).copied()

@@ -62,13 +62,14 @@
 //! (1 − s) A + s ((1 − t) B + t C) with weight 2 · area · s. The points of the pieces of one
 //! face that share a normal are summed into Legendre moments like the volume's, and the support
 //! matrices follow from the integrals of Nₐ N_b, ∂_c Nₐ N_b and ∂_c Nₐ ∂_d N_b of each mode pair
-//! over them.
+//! over them. A piece that slides on a curved surface has a normal of its own at every point
+//! and is the exception: its terms are summed point by point ([`across_surface`]).
 
 use std::collections::BTreeMap;
 
 use crate::dense::{self, Estimate};
 use crate::gauss::gauss_legendre;
-use crate::grid::{Piece, QuadPoint, cross, dot, sub};
+use crate::grid::{Piece, QuadPoint, cross, dot, sub, unit};
 use crate::legendre::shape;
 use crate::moments::{self, Moments, SLOPE_SLOPE, SLOPE_VALUE, Scratch, Tables, VALUE_SLOPE, VALUE_VALUE};
 
@@ -114,11 +115,126 @@ pub enum Grip {
     Sliding,
 }
 
+/// The curved surface a face lies on, where the triangles of the face only approximate it. A
+/// face that slides on another body holds across itself, along its normal, and the triangles
+/// of a round face have normals that a round face has not: a pin held across every facet of
+/// its hole cannot turn in it. With the surface named, the normal at a point of a triangle is
+/// the surface's there. Points and lengths are in the unit of the body's surface. Nothing
+/// checks that the face lies on the surface it is named with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Curved {
+    /// The cylinder about the line through `origin` along `axis`.
+    Cylinder {
+        origin: [f64; 3],
+        axis: [f64; 3],
+    },
+    Sphere {
+        centre: [f64; 3],
+    },
+    /// The cone with this apex about `axis` (which points into the cone), opening by
+    /// `half_angle` (radians) to each side of it.
+    Cone {
+        apex: [f64; 3],
+        axis: [f64; 3],
+        half_angle: f64,
+    },
+    /// The torus whose ring, of the radius `major`, lies about `axis` around `centre`.
+    Torus {
+        centre: [f64; 3],
+        axis: [f64; 3],
+        major: f64,
+    },
+}
+
+impl Curved {
+    /// The surface with its axis a unit vector, or what is wrong with its numbers: one that is
+    /// none, an axis without a direction, a cone that opens by no angle between nothing and a
+    /// right angle, a ring without a radius.
+    pub(crate) fn checked(self) -> std::result::Result<Self, &'static str> {
+        let place = |point: [f64; 3]| if point.iter().all(|c| c.is_finite()) { Ok(point) } else { Err("a point of it is no number") };
+        let direction = |axis: [f64; 3]| unit(axis).ok_or("its axis has no direction");
+        Ok(match self {
+            Curved::Cylinder { origin, axis } => Curved::Cylinder { origin: place(origin)?, axis: direction(axis)? },
+            Curved::Sphere { centre } => Curved::Sphere { centre: place(centre)? },
+            Curved::Cone { apex, axis, half_angle } => {
+                if !(half_angle > 0.0 && half_angle < std::f64::consts::FRAC_PI_2) {
+                    return Err("its half angle is not between nothing and a right angle");
+                }
+                Curved::Cone { apex: place(apex)?, axis: direction(axis)?, half_angle }
+            }
+            Curved::Torus { centre, axis, major } => {
+                if !(major > 0.0 && major.is_finite()) {
+                    return Err("the radius of its ring is no positive length");
+                }
+                Curved::Torus { centre: place(centre)?, axis: direction(axis)?, major }
+            }
+        })
+    }
+
+    /// The unit normal of the surface at the point of it nearest to `x`, on the side `facet`
+    /// points to (the normal of the triangle `x` is on); `facet` itself where the surface has
+    /// no normal (on its axis, at a sphere's centre, on a torus's ring) or is given by numbers
+    /// that are none, or so large that their squares are.
+    pub(crate) fn normal(&self, x: [f64; 3], facet: [f64; 3]) -> [f64; 3] {
+        // The unit vector from the line through `from` along `axis` out to `x`, and the axis.
+        let radial = |from: [f64; 3], axis: [f64; 3]| {
+            let axis = unit(axis)?;
+            let to = sub(x, from);
+            let along = dot(to, axis);
+            Some((unit([0, 1, 2].map(|i| to[i] - along * axis[i]))?, axis))
+        };
+        let normal = match *self {
+            Curved::Cylinder { origin, axis } => radial(origin, axis).map(|(out, _)| out),
+            Curved::Sphere { centre } => unit(sub(x, centre)),
+            // Out of the cone: the radial direction turned towards the apex by the half angle.
+            Curved::Cone { apex, axis, half_angle } => {
+                let (cos, sin) = (libm::cos(half_angle), libm::sin(half_angle));
+                radial(apex, axis).and_then(|(out, axis)| unit([0, 1, 2].map(|i| cos * out[i] - sin * axis[i])))
+            }
+            // From the nearest point of the ring.
+            Curved::Torus { centre, axis, major } => {
+                radial(centre, axis).and_then(|(out, _)| unit([0, 1, 2].map(|i| x[i] - centre[i] - major * out[i])))
+            }
+        };
+        normal.map_or(facet, |normal| if dot(normal, facet) < 0.0 { normal.map(|c| -c) } else { normal })
+    }
+}
+
+/// How another body holds a part of a piece.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Way {
+    /// In every component: the two are bonded.
+    Whole,
+    /// Across the piece's own plane: the two slide on each other.
+    Across,
+    /// Across the curved surface that the piece's face, or the face it slides on, is named
+    /// with ([`crate::Part::curved`]): the two slide, and the piece has a normal of its own at
+    /// every point. `points` is the number of points along each direction of the rule that
+    /// all of the piece's terms are integrated by, in this body's cell and between the two
+    /// bodies: 3p + 1 for the higher of the two bodies' degrees, which is exact for every
+    /// product of two functions of either ([`piece_rule`]). One rule, so that the penalty of
+    /// the two bodies' displacements apart is one square.
+    AcrossSurface { surface: Curved, points: usize },
+}
+
+impl Way {
+    /// How the two hold each other where the piece is held one way all over; nothing where it
+    /// has a normal of its own at every point.
+    fn flat(&self) -> Option<Grip> {
+        match self {
+            Way::Whole => Some(Grip::Bonded),
+            Way::Across => Some(Grip::Sliding),
+            Way::AcrossSurface { .. } => None,
+        }
+    }
+}
+
 /// A part of a cell's piece of surface where another body holds it, and how.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Hold {
     pub piece: Piece,
-    pub grip: Grip,
+    pub way: Way,
 }
 
 /// The surface of the part as the cells see it.
@@ -317,7 +433,12 @@ pub(crate) fn triangle_points(corners: &[[f64; 3]; 3], rule: &[(f64, f64)], mut 
 /// Visit the quadrature points of a flat piece: the point's natural coordinates in the cell at
 /// `lo` of size `h`, and its weight (an area).
 fn piece_points(piece: &Piece, lo: [f64; 3], h: f64, rule: &[(f64, f64)], mut visit: impl FnMut([f64; 3], f64)) {
-    triangle_points(&piece.corners, rule, |x, weight| visit([0, 1, 2].map(|i| 2.0 * (x[i] - lo[i]) / h - 1.0), weight));
+    triangle_points(&piece.corners, rule, |x, weight| visit(natural(x, lo, h), weight));
+}
+
+/// The natural coordinates of the point `x` in the cell at `lo` of size `h`.
+pub(crate) fn natural(x: [f64; 3], lo: [f64; 3], h: f64) -> [f64; 3] {
+    [0, 1, 2].map(|i| 2.0 * (x[i] - lo[i]) / h - 1.0)
 }
 
 /// The traction coefficients of a surface with normal `n`: component i of the traction of a
@@ -338,6 +459,14 @@ pub(crate) fn traction_coefficients(n: [f64; 3], fixed: [bool; 3], lame: &Lame) 
         }
     }
     c
+}
+
+/// The traction along the unit normal `n` of a displacement that has the gradient `d` in its
+/// component k, for each k: n · σ n = λ d_k + 2μ n_k (n · d). [`across_coefficients`] has its
+/// coefficients, times the normal.
+pub(crate) fn across_traction(d: [f64; 3], n: [f64; 3], lame: &Lame) -> [f64; 3] {
+    let slope = dot(d, n);
+    [0, 1, 2].map(|k| lame.lambda * d[k] + 2.0 * lame.mu * n[k] * slope)
 }
 
 /// The traction coefficients of a surface with the unit normal `n` that is held across itself
@@ -422,6 +551,8 @@ impl Flat {
 /// The flat groups of the pieces that carry something, in the order the pieces name them, and
 /// then those of the pieces `held` by another body, with nothing prescribed: every component
 /// of the displacement where the two are bonded, and the one across the face where they slide.
+/// The pieces that slide on a curved surface have a normal at every point and are in no group
+/// ([`across_surface`]).
 fn flats(pieces: &[Piece], held: &[Hold], surface: &Surface) -> Vec<Flat> {
     let mut groups: Vec<Flat> = Vec::new();
     // A group by its face and the bits of its normal.
@@ -438,9 +569,9 @@ fn flats(pieces: &[Piece], held: &[Hold], surface: &Surface) -> Vec<Flat> {
     }
     let mut found: BTreeMap<(Grip, [u64; 3]), usize> = BTreeMap::new();
     for (at, part) in held.iter().enumerate() {
-        let Some(normal) = surface.normals.get(part.piece.triangle as usize).copied() else { continue };
-        let group = *found.entry((part.grip, normal.map(f64::to_bits))).or_insert_with(|| {
-            groups.push(Flat { normal, face: Face { fixed: [true; 3], ..Face::default() }, pieces: Vec::new(), held: Some(part.grip) });
+        let (Some(grip), Some(normal)) = (part.way.flat(), surface.normals.get(part.piece.triangle as usize).copied()) else { continue };
+        let group = *found.entry((grip, normal.map(f64::to_bits))).or_insert_with(|| {
+            groups.push(Flat { normal, face: Face { fixed: [true; 3], ..Face::default() }, pieces: Vec::new(), held: Some(grip) });
             groups.len() - 1
         });
         if let Some(group) = groups.get_mut(group) {
@@ -603,7 +734,74 @@ pub(crate) fn boundary(
             }
         }
     }
+    across_surface(shapes, lo, h, held, surface, lame, &mut out);
     out
+}
+
+/// Add what holds the pieces of `held` that slide on a curved surface
+/// ([`Way::AcrossSurface`]) to the support matrices of a cell: the terms of a face held across
+/// itself ([`across_coefficients`]) with the normal of the surface at each quadrature point.
+/// For a function a in the component k, τ is its traction along the normal
+/// ([`across_traction`]) and ν = Nₐ n_k its displacement along it; the traction matrix has
+/// ∫ τ τ′, the penalty ∫ ν ν′ and the consistency −∫ (τ ν′ + ν τ′). The normal is no
+/// polynomial, so no rule is exact for them; the one taken is exact for the functions.
+///
+/// Every point adds to every entry of three matrices, which is most of the work of such a
+/// cell. The matrices are symmetric, those of the flat groups to rounding, so the points add
+/// to the upper triangles alone and the lower ones are copied from them at the end, which
+/// makes the matrices of such a cell symmetric to the bit.
+fn across_surface(shapes: &Shapes, lo: [f64; 3], h: f64, held: &[Hold], surface: &Surface, lame: &Lame, out: &mut Boundary) {
+    let m = shapes.len();
+    let n = 3 * m;
+    if out.traction.len() != n * n {
+        return;
+    }
+    let (mut values, mut gradients) = (vec![0.0; m], vec![[0.0; 3]; m]);
+    let (mut traction, mut along) = (vec![0.0; n], vec![0.0; n]);
+    let mut rule: Vec<(f64, f64)> = Vec::new();
+    let mut any = false;
+    for part in held {
+        let Way::AcrossSurface { surface: curved, points } = part.way else { continue };
+        let Some(facet) = surface.normals.get(part.piece.triangle as usize) else { continue };
+        if rule.len() != points {
+            rule = gauss_legendre(points);
+        }
+        any = true;
+        triangle_points(&part.piece.corners, &rule, |x, weight| {
+            eval(shapes, natural(x, lo, h), 2.0 / h, &mut values, &mut gradients);
+            let normal = curved.normal(x, *facet);
+            for (a, (value, gradient)) in values.iter().zip(&gradients).enumerate() {
+                let tau = across_traction(*gradient, normal, lame);
+                for k in 0..3 {
+                    traction[3 * a + k] = tau[k];
+                    along[3 * a + k] = value * normal[k];
+                }
+            }
+            for i in 0..n {
+                let (tau, nu) = (weight * traction[i], weight * along[i]);
+                let (Some(traction), Some(along)) = (traction.get(i..), along.get(i..)) else { continue };
+                let row = i * n + i..(i + 1) * n;
+                if let Some(sums) = out.traction.get_mut(row.clone()) {
+                    sums.iter_mut().zip(traction).for_each(|(sum, t)| *sum += tau * t);
+                }
+                if let Some(sums) = out.consistency.get_mut(row.clone()) {
+                    sums.iter_mut().zip(traction).zip(along).for_each(|((sum, t), a)| *sum -= tau * a + nu * t);
+                }
+                if let Some(sums) = out.penalty.get_mut(row) {
+                    sums.iter_mut().zip(along).for_each(|(sum, a)| *sum += nu * a);
+                }
+            }
+        });
+    }
+    if any {
+        for matrix in [&mut out.traction, &mut out.consistency, &mut out.penalty] {
+            for i in 0..n {
+                for j in 0..i {
+                    matrix[i * n + j] = matrix[j * n + i];
+                }
+            }
+        }
+    }
 }
 
 /// The Nitsche parameter β = 2Λ of a cell with stiffness `k` and traction matrix `h` (both
@@ -929,7 +1127,7 @@ mod tests {
         let all = BTreeMap::from([(3u32, Face { fixed: [true; 3], ..Face::default() })]);
         let supported = boundary(&shapes, lo, h, &pieces[..2], &[], &Surface { faces: &all, ..surface }, &lame, &rule, &mut scratch);
         let none = BTreeMap::new();
-        let bonded = [Hold { piece: pieces[0], grip: Grip::Bonded }, Hold { piece: pieces[1], grip: Grip::Bonded }];
+        let bonded = [Hold { piece: pieces[0], way: Way::Whole }, Hold { piece: pieces[1], way: Way::Whole }];
         let held = boundary(&shapes, lo, h, &[], &bonded, &Surface { faces: &none, ..surface }, &lame, &rule, &mut scratch);
         assert_eq!((&held.consistency, &held.penalty, &held.traction), (&supported.consistency, &supported.penalty, &supported.traction));
         assert!(held.load.iter().chain(&held.consistency_load).chain(&held.penalty_load).all(|x| *x == 0.0));
@@ -944,7 +1142,7 @@ mod tests {
         let up = [[0.0, 0.0, 1.0]];
         let along_z = BTreeMap::from([(3u32, Face { fixed: [false, false, true], ..Face::default() })]);
         let supported = boundary(&shapes, lo, h, &flat, &[], &Surface { normals: &up, tags: &[3], faces: &along_z }, &lame, &rule, &mut scratch);
-        let sliding = [Hold { piece: flat[0], grip: Grip::Sliding }];
+        let sliding = [Hold { piece: flat[0], way: Way::Across }];
         let held = boundary(&shapes, lo, h, &[], &sliding, &Surface { normals: &up, tags: &[3], faces: &none }, &lame, &rule, &mut scratch);
         close("sliding consistency", &held.consistency, &supported.consistency);
         close("sliding penalty", &held.penalty, &supported.penalty);
@@ -953,7 +1151,7 @@ mod tests {
         // Held across an inclined face, a mode's own terms are those of the bonded face with
         // the traction and the displacement taken along the normal: no more of either than
         // the bonded face holds.
-        let inclined = [Hold { piece: pieces[0], grip: Grip::Sliding }];
+        let inclined = [Hold { piece: pieces[0], way: Way::Across }];
         let across = boundary(&shapes, lo, h, &[], &inclined, &Surface { faces: &none, ..surface }, &lame, &rule, &mut scratch);
         let whole = boundary(&shapes, lo, h, &[], &bonded[..1], &Surface { faces: &none, ..surface }, &lame, &rule, &mut scratch);
         let trace = |matrix: &[f64]| (0..n).map(|i| matrix[i * n + i]).sum::<f64>();
@@ -963,6 +1161,140 @@ mod tests {
         for a in 0..m {
             let (held, of_one) = ((0..3).map(|k| across.penalty[(3 * a + k) * n + 3 * a + k]).sum::<f64>(), whole.penalty[3 * a * n + 3 * a]);
             assert!((held - of_one).abs() <= 1e-12 * of_one.abs().max(1e-300), "mode {a}: {held} against {of_one}");
+        }
+    }
+
+    /// The normal of a face on a cylinder, a sphere, a cone and a torus is the surface's at the
+    /// point, on the side its triangle looks to; where the surface has none, the triangle's.
+    #[test]
+    fn a_curved_face_has_its_surfaces_normal() {
+        let close = |found: [f64; 3], expected: [f64; 3]| (0..3).all(|i| (found[i] - expected[i]).abs() < 1e-13);
+        let (out, inward) = ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+        // A cylinder about z through (1, 2, ·): at (4, 6, 7) the normal is (3, 4, 0) / 5, out of
+        // it for a triangle that looks out and into it for one that looks in (a hole).
+        let cylinder = Curved::Cylinder { origin: [1.0, 2.0, -5.0], axis: [0.0, 0.0, 3.0] };
+        assert!(close(cylinder.normal([4.0, 6.0, 7.0], out), [0.6, 0.8, 0.0]));
+        assert!(close(cylinder.normal([4.0, 6.0, 7.0], inward), [-0.6, -0.8, 0.0]));
+        // A sphere about (1, 1, 1).
+        let sphere = Curved::Sphere { centre: [1.0; 3] };
+        assert!(close(sphere.normal([1.0, 4.0, 5.0], [0.0, 1.0, 0.0]), [0.0, 0.6, 0.8]));
+        assert!(close(sphere.normal([1.0, 4.0, 5.0], [0.0, -1.0, 0.0]), [0.0, -0.6, -0.8]));
+        // An axis inclined to all three axes, and two directions across it and each other.
+        let (axis, across, other) = ([1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0], [2.0 / 3.0, -2.0 / 3.0, 1.0 / 3.0], [2.0 / 3.0, 1.0 / 3.0, -2.0 / 3.0]);
+        let sum = |start: [f64; 3], first: (f64, [f64; 3]), second: (f64, [f64; 3])| {
+            [0, 1, 2].map(|i| start[i] + first.0 * first.1[i] + second.0 * second.1[i])
+        };
+        // A cone from (0.5, −1, 2) about that axis that opens by 30°: 1.7 along its side, the
+        // normal is away from the axis and back towards the apex. The axis has any length.
+        let (apex, half_angle) = ([0.5, -1.0, 2.0], std::f64::consts::FRAC_PI_6);
+        let (sin, cos) = (libm::sin(half_angle), libm::cos(half_angle));
+        let cone = Curved::Cone { apex, axis: axis.map(|c| 4.0 * c), half_angle };
+        let on_cone = sum(apex, (1.7 * cos, axis), (1.7 * sin, across));
+        assert!(close(cone.normal(on_cone, across), sum([0.0; 3], (cos, across), (-sin, axis))));
+        assert!(close(cone.normal(on_cone, across.map(|c| -c)), sum([0.0; 3], (-cos, across), (sin, axis))));
+        // A torus about that axis around (−1, 0.5, 3) with a ring of radius 3: 0.4 from the
+        // ring, 0.9 radians out of its plane, the normal is from the ring to the point.
+        let (centre, major) = ([-1.0, 0.5, 3.0], 3.0);
+        let slanted = Curved::Torus { centre, axis, major };
+        let (up, level) = (libm::sin(0.9), libm::cos(0.9));
+        let on_torus = sum(centre, (major + 0.4 * level, other), (0.4 * up, axis));
+        assert!(close(slanted.normal(on_torus, axis), sum([0.0; 3], (level, other), (up, axis))));
+        assert!(close(slanted.normal(on_torus, axis.map(|c| -c)), sum([0.0; 3], (-level, other), (-up, axis))));
+        // No normal: on the axis, at the centre, on the ring, and from numbers that are none.
+        let torus = Curved::Torus { centre: [0.0; 3], axis: [0.0, 0.0, 1.0], major: 3.0 };
+        let facet = [0.0, 0.6, 0.8];
+        assert_eq!(cylinder.normal([1.0, 2.0, 9.0], facet), facet);
+        assert_eq!(sphere.normal([1.0; 3], facet), facet);
+        assert_eq!(torus.normal([3.0, 0.0, 0.0], facet), facet);
+        assert_eq!(Curved::Cylinder { origin: [0.0; 3], axis: [0.0; 3] }.normal([1.0, 0.0, 0.0], facet), facet);
+        assert_eq!(Curved::Cone { apex: [0.0; 3], axis: [0.0, 0.0, 1.0], half_angle: f64::NAN }.normal([1.0, 0.0, 1.0], facet), facet);
+        assert_eq!(Curved::Sphere { centre: [f64::INFINITY; 3] }.normal([1.0, 0.0, 1.0], facet), facet);
+        assert_eq!(Curved::Sphere { centre: [1e200, 0.0, 0.0] }.normal([1.0, 0.0, 1.0], facet), facet);
+    }
+
+    /// A surface whose numbers can be is taken with its axis a unit vector; one whose numbers
+    /// cannot be is refused, with what is wrong.
+    #[test]
+    fn a_curved_surface_is_checked() {
+        let z = [0.0, 0.0, 1.0];
+        assert_eq!(
+            Curved::Cylinder { origin: [1.0, 2.0, -5.0], axis: [0.0, 0.0, 3.0] }.checked(),
+            Ok(Curved::Cylinder { origin: [1.0, 2.0, -5.0], axis: z })
+        );
+        assert!(Curved::Sphere { centre: [1.0; 3] }.checked().is_ok());
+        assert!(Curved::Cone { apex: [0.0; 3], axis: z, half_angle: 0.5 }.checked().is_ok());
+        assert!(Curved::Torus { centre: [0.0; 3], axis: z, major: 3.0 }.checked().is_ok());
+        for (surface, what) in [
+            (Curved::Cylinder { origin: [0.0; 3], axis: [0.0; 3] }, "axis"),
+            (Curved::Cylinder { origin: [0.0; 3], axis: [f64::NAN, 0.0, 1.0] }, "axis"),
+            (Curved::Cylinder { origin: [0.0; 3], axis: [1e200, 0.0, 0.0] }, "axis"),
+            (Curved::Cylinder { origin: [0.0, f64::INFINITY, 0.0], axis: z }, "point"),
+            (Curved::Sphere { centre: [f64::NAN; 3] }, "point"),
+            (Curved::Cone { apex: [0.0; 3], axis: z, half_angle: 0.0 }, "half angle"),
+            (Curved::Cone { apex: [0.0; 3], axis: z, half_angle: std::f64::consts::FRAC_PI_2 }, "half angle"),
+            (Curved::Cone { apex: [0.0; 3], axis: z, half_angle: f64::NAN }, "half angle"),
+            (Curved::Cone { apex: [0.0; 3], axis: [0.0; 3], half_angle: 0.5 }, "axis"),
+            (Curved::Torus { centre: [0.0; 3], axis: z, major: 0.0 }, "radius"),
+            (Curved::Torus { centre: [0.0; 3], axis: z, major: f64::INFINITY }, "radius"),
+            (Curved::Torus { centre: [f64::NAN; 3], axis: z, major: 1.0 }, "point"),
+        ] {
+            let refusal = surface.checked().unwrap_err();
+            assert!(refusal.contains(what), "{surface:?}: {refusal}");
+        }
+    }
+
+    /// A piece that slides on a curved surface is held across the surface's normal at every
+    /// point. On a sphere so large that its normal is the piece's own to a billionth, that is
+    /// the piece held across itself, entry by entry of the three matrices: in a grid plane, and
+    /// inclined to all three axes, where every entry of n nᵀ counts. On a cylinder about an
+    /// axis near the piece it is not, and the terms are still those of a displacement and a
+    /// traction along one direction at each point: the penalty of a function's three
+    /// components together is the function's own.
+    #[test]
+    fn a_piece_that_slides_on_a_curved_surface_is_held_across_its_normal() {
+        let lame = Lame { lambda: 1.3, mu: 0.7 };
+        let (p, h, lo) = (2, 0.5, [0.1, -0.2, 0.3]);
+        let shapes = shapes(p, false);
+        let n = 3 * shapes.len();
+        let at = |x: f64, y: f64, z: f64| [lo[0] + x * h, lo[1] + y * h, lo[2] + z * h];
+        let none = BTreeMap::new();
+        let rule = piece_rule(p);
+        let mut scratch = Scratch::default();
+        let mut held = |piece: Piece, way: Way| {
+            let [a, b, c] = piece.corners;
+            let normal = unit(cross(sub(b, a), sub(c, a))).unwrap();
+            let surface = Surface { normals: &[normal], tags: &[3], faces: &none };
+            (boundary(&shapes, lo, h, &[], &[Hold { piece, way }], &surface, &lame, &rule, &mut scratch), normal)
+        };
+        let across = |surface: Curved| Way::AcrossSurface { surface, points: 3 * p + 1 };
+        let scale = |matrix: &[f64]| matrix.iter().fold(0.0f64, |most, x| most.max(x.abs()));
+        let apart = |found: &[f64], expected: &[f64]| found.iter().zip(expected).fold(0.0f64, |most, (a, b)| most.max((a - b).abs()));
+        let level = Piece { corners: [at(0.1, 0.2, 0.4), at(0.9, 0.1, 0.4), at(0.3, 0.8, 0.4)], triangle: 0 };
+        let tilted = Piece { corners: [at(0.1, 0.2, 0.9), at(0.9, 0.1, 0.3), at(0.3, 0.8, 0.1)], triangle: 0 };
+        for piece in [level, tilted] {
+            let (flat, normal) = held(piece, Way::Across);
+            let (far, _) = held(piece, across(Curved::Sphere { centre: [0, 1, 2].map(|i| piece.corners[0][i] - 1e9 * normal[i]) }));
+            for (name, found, expected) in [
+                ("consistency", &far.consistency, &flat.consistency),
+                ("penalty", &far.penalty, &flat.penalty),
+                ("traction", &far.traction, &flat.traction),
+            ] {
+                let apart = apart(found, expected);
+                assert!(scale(expected) > 0.0 && apart < 1e-7 * scale(expected), "{name}: {apart:.2e} of {:.2e}", scale(expected));
+            }
+        }
+        // About an axis along y a little under the piece, the normal turns across the piece.
+        let (flat, _) = held(level, Way::Across);
+        let (round, _) = held(level, across(Curved::Cylinder { origin: at(0.4, 0.0, 0.4 - 0.6), axis: [0.0, 1.0, 0.0] }));
+        assert!(apart(&round.penalty, &flat.penalty) > 1e-3 * scale(&flat.penalty));
+        let (whole, _) = held(level, Way::Whole);
+        for a in 0..shapes.len() {
+            let (held, of_one) = ((0..3).map(|k| round.penalty[(3 * a + k) * n + 3 * a + k]).sum::<f64>(), whole.penalty[3 * a * n + 3 * a]);
+            assert!((held - of_one).abs() <= 1e-12 * of_one.abs().max(1e-300), "mode {a}: {held} against {of_one}");
+        }
+        // The matrices are symmetric to the bit.
+        for matrix in [&round.consistency, &round.penalty, &round.traction] {
+            assert!((0..n).all(|i| (0..i).all(|j| matrix[i * n + j] == matrix[j * n + i])));
         }
     }
 
