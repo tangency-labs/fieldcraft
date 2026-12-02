@@ -2010,3 +2010,17 @@ edition and publisher.
   friction and no parting are in it: the solve stays linear. Where either of the two faces is
   named with the cylinder, sphere, cone or torus it lies on, they are held across that
   surface's normal, which is elementary geometry and has no source.
+- **Bodies left free to move** (`bonds/free.rs`, `free_motions`; `dense.rs`, `null_space`). The
+  rigid motions that no support and no joint resists are the null space of a positive
+  semi-definite matrix, found by the Cholesky decomposition with complete pivoting, which
+  N. J. Higham analyses in *Analysis of the Cholesky decomposition of a semi-definite matrix*,
+  in Reliable Numerical Computation, Oxford University Press 1990, pp. 161–186,
+  DOI [10.1093/oso/9780198535645.003.0010](https://doi.org/10.1093/oso/9780198535645.003.0010).
+  It stops at n ε times the largest diagonal entry, the cutoff `low_rank_factor` has on the same
+  factorization and twice what LAPACK's `DPSTRF` documents as its default (n times the rounding
+  unit, which is half of ε), widened by what the entries may be off by.
+  They are compensated sums (W. Kahan's), whose error does not grow with the number of terms:
+  D. Goldberg, *What every computer scientist should know about floating-point arithmetic*,
+  ACM Computing Surveys 23(1):5–48, 1991, theorem 8,
+  DOI [10.1145/103162.103163](https://doi.org/10.1145/103162.103163). The two DOIs resolved at
+  Crossref on 2026-12-02, with their authors, year, title and venue checked there.
