@@ -1,0 +1,1602 @@
+{
+  "format_version": 1,
+  "about": "Frozen results of crates/ui-egui/tests/spacemouse_replay.rs: per trace and frame rate, [measured, limit] for every metric (see the module docs there). Rewrite with FIELDCRAFT_BLESS=1 only on a deliberate change of the motion code.",
+  "traces": {
+    "buttons": {
+      "144hz": {
+        "drift_px": [0e0, 0e0]
+      },
+      "144hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "30hz": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "30hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "60hz": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "60hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      }
+    },
+    "orbit": {
+      "144hz": {
+        "accel_rel": [5.02846e1, 7.59269e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [1.05496e-1, 1.78244e-1],
+        "jitter_gain": [9.8709e-1, 1.58064e0],
+        "latency_ms": [5.55556e1, 8.83333e1],
+        "rest_ms": [1.64204e2, 2.71306e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.42367e-2, 4.13551e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [4.77389e1, 7.21084e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.17346e-3, 3.76019e-3],
+        "fps_err_ortho": [6.76029e-4, 3.01404e-3],
+        "jitter_cv": [1.06936e-1, 1.80404e-1],
+        "jitter_gain": [9.88471e-1, 1.58271e0],
+        "latency_ms": [5.29339e1, 8.44009e1],
+        "rest_ms": [1.71573e2, 2.82359e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.41894e-2, 4.12842e-2]
+      },
+      "30hz": {
+        "accel_rel": [2.68717e1, 4.08075e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.07836e-3, 1.11175e-2],
+        "fps_err_ortho": [3.99098e-3, 7.98647e-3],
+        "jitter_cv": [1.06479e-1, 1.79718e-1],
+        "jitter_gain": [9.88499e-1, 1.58275e0],
+        "latency_ms": [6.66667e1, 1.05e2],
+        "rest_ms": [1.78093e2, 2.92139e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.50736e-2, 4.26104e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [3.08683e1, 4.68024e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.48076e-3, 4.22114e-3],
+        "fps_err_ortho": [9.97118e-4, 3.49568e-3],
+        "jitter_cv": [1.06761e-1, 1.80142e-1],
+        "jitter_gain": [9.84948e-1, 1.57742e0],
+        "latency_ms": [5.93142e1, 9.39713e1],
+        "rest_ms": [1.57439e2, 2.61158e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.21834e-2, 3.82751e-2]
+      },
+      "60hz": {
+        "accel_rel": [3.85934e1, 5.83901e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.60166e-3, 5.90249e-3],
+        "fps_err_ortho": [1.53444e-3, 4.30166e-3],
+        "jitter_cv": [1.05929e-1, 1.78893e-1],
+        "jitter_gain": [9.88724e-1, 1.58309e0],
+        "latency_ms": [5e1, 8e1],
+        "rest_ms": [1.61426e2, 2.67139e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.37052e-2, 4.05578e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [3.43706e1, 5.20559e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.00549e-3, 6.50823e-3],
+        "fps_err_ortho": [1.63407e-3, 4.45111e-3],
+        "jitter_cv": [1.04436e-1, 1.76654e-1],
+        "jitter_gain": [9.84302e-1, 1.57645e0],
+        "latency_ms": [5.20122e1, 8.30183e1],
+        "rest_ms": [1.72515e2, 2.83772e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.37341e-2, 4.06011e-2]
+      }
+    },
+    "rest": {
+      "144hz": {
+        "drift_px": [0e0, 0e0]
+      },
+      "144hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "30hz": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "30hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "60hz": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "60hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      }
+    },
+    "rx-fast": {
+      "144hz": {
+        "accel_rel": [1.41673e1, 2.1751e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [6.56882e-2, 1.18532e-1],
+        "jitter_gain": [6.16903e-1, 1.02535e0],
+        "latency_ms": [2.77778e1, 4.66667e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [1.52066e1, 2.33098e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.44361e-3, 5.66542e-3],
+        "fps_err_ortho": [2.16715e-3, 5.25073e-3],
+        "jitter_cv": [6.62138e-2, 1.19321e-1],
+        "jitter_gain": [6.18064e-1, 1.0271e0],
+        "latency_ms": [2.47488e1, 4.21232e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "30hz": {
+        "accel_rel": [1.43507e1, 2.2026e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.38408e-2, 2.27612e-2],
+        "fps_err_ortho": [1.31095e-2, 2.16643e-2],
+        "jitter_cv": [7.55202e-2, 1.3328e-1],
+        "jitter_gain": [6.97044e-1, 1.14557e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [1.65844e1, 2.53766e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.90263e-2, 3.05395e-2],
+        "fps_err_ortho": [1.8139e-2, 2.92085e-2],
+        "jitter_cv": [7.19683e-2, 1.27952e-1],
+        "jitter_gain": [6.96318e-1, 1.14448e0],
+        "latency_ms": [2.6469e1, 4.47036e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz": {
+        "accel_rel": [1.30094e1, 2.00142e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.57325e-3, 8.85987e-3],
+        "fps_err_ortho": [4.1471e-3, 8.22064e-3],
+        "jitter_cv": [6.63678e-2, 1.19552e-1],
+        "jitter_gain": [6.36753e-1, 1.05513e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [1.18684e1, 1.83026e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [5.77587e-3, 1.06638e-2],
+        "fps_err_ortho": [5.2887e-3, 9.93305e-3],
+        "jitter_cv": [6.97993e-2, 1.24699e-1],
+        "jitter_gain": [6.60422e-1, 1.09063e0],
+        "latency_ms": [1.89931e1, 3.34897e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      }
+    },
+    "rx-slow": {
+      "144hz": {
+        "accel_rel": [1.0597e1, 1.63954e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [7.62623e-2, 1.34393e-1],
+        "jitter_gain": [1.32472e0, 2.08709e0],
+        "latency_ms": [1.38889e1, 2.58333e1],
+        "rest_ms": [1.03176e1, 4.04763e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.05712e-6, 2.00046e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [9.88393e0, 1.53259e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.54696e-4, 2.38204e-3],
+        "fps_err_ortho": [2.25545e-4, 2.33832e-3],
+        "jitter_cv": [7.63506e-2, 1.34526e-1],
+        "jitter_gain": [1.32469e0, 2.08703e0],
+        "latency_ms": [1.11898e1, 2.17847e1],
+        "rest_ms": [6.45829e0, 3.46874e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "30hz": {
+        "accel_rel": [7.26602e0, 1.1399e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.70111e-4, 2.55517e-3],
+        "fps_err_ortho": [3.23903e-4, 2.48586e-3],
+        "jitter_cv": [7.81757e-2, 1.37264e-1],
+        "jitter_gain": [1.26517e0, 1.99775e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [6.30953e1, 1.19643e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.98667e-6, 2.00045e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [9.20324e0, 1.43049e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [5.66909e-4, 2.85036e-3],
+        "fps_err_ortho": [5.75541e-4, 2.86331e-3],
+        "jitter_cv": [7.05446e-2, 1.25817e-1],
+        "jitter_gain": [1.23811e0, 1.95716e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz": {
+        "accel_rel": [9.97238e0, 1.54586e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [7.32562e-4, 3.09884e-3],
+        "fps_err_ortho": [6.34091e-4, 2.95114e-3],
+        "jitter_cv": [7.75474e-2, 1.36321e-1],
+        "jitter_gain": [1.29849e0, 2.04774e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [2.9762e1, 6.9643e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [4.77869e-6, 2.00072e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [1.16818e1, 1.80227e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.68548e-3, 4.52821e-3],
+        "fps_err_ortho": [1.62561e-3, 4.43842e-3],
+        "jitter_cv": [7.10077e-2, 1.26512e-1],
+        "jitter_gain": [1.26142e0, 1.99213e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [3.01744e1, 7.02615e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [8.98038e-7, 2.00013e-2]
+      }
+    },
+    "ry-fast": {
+      "144hz": {
+        "accel_rel": [1.74934e1, 2.67402e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [3.15954e-1, 4.93932e-1],
+        "jitter_gain": [6.49988e-1, 1.07498e0],
+        "latency_ms": [4.86111e1, 7.79167e1],
+        "rest_ms": [4.61718e1, 9.42577e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.12867e-4, 2.03193e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [1.72546e1, 2.63819e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.06479e-3, 8.09718e-3],
+        "fps_err_ortho": [4.0527e-3, 8.07905e-3],
+        "jitter_cv": [3.26828e-1, 5.10241e-1],
+        "jitter_gain": [6.76957e-1, 1.11544e0],
+        "latency_ms": [4.09766e1, 6.64648e1],
+        "rest_ms": [4.62764e1, 9.44146e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.82519e-4, 2.02738e-2]
+      },
+      "30hz": {
+        "accel_rel": [8.13165e0, 1.26975e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.36621e-2, 2.24931e-2],
+        "fps_err_ortho": [1.44584e-2, 2.36877e-2],
+        "jitter_cv": [4.42788e-1, 6.84181e-1],
+        "jitter_gain": [8.335e-1, 1.35025e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [5.17273e1, 1.02591e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.76677e-4, 2.0265e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [9.40091e0, 1.46014e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.01072e-2, 3.21608e-2],
+        "fps_err_ortho": [2.17452e-2, 3.46177e-2],
+        "jitter_cv": [4.3013e-1, 6.65196e-1],
+        "jitter_gain": [8.28947e-1, 1.34342e0],
+        "latency_ms": [5.58365e1, 8.87548e1],
+        "rest_ms": [5.20153e1, 1.03023e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.70676e-4, 2.0256e-2]
+      },
+      "60hz": {
+        "accel_rel": [1.3994e1, 2.14909e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.32478e-3, 1.14872e-2],
+        "fps_err_ortho": [6.96724e-3, 1.24509e-2],
+        "jitter_cv": [3.65152e-1, 5.67728e-1],
+        "jitter_gain": [7.3678e-1, 1.20517e0],
+        "latency_ms": [5e1, 8e1],
+        "rest_ms": [3.50607e1, 7.7591e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.83639e-4, 2.02755e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [1.15439e1, 1.78159e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [5.57619e-3, 1.03643e-2],
+        "fps_err_ortho": [4.83538e-3, 9.25307e-3],
+        "jitter_cv": [3.47114e-1, 5.40671e-1],
+        "jitter_gain": [6.74856e-1, 1.11228e0],
+        "latency_ms": [3.73876e1, 6.10815e1],
+        "rest_ms": [3.90667e1, 8.36001e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.70794e-4, 2.02562e-2]
+      }
+    },
+    "ry-slow": {
+      "144hz": {
+        "accel_rel": [1.18324e1, 1.82486e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [5.09605e-1, 7.84408e-1],
+        "jitter_gain": [9.37701e-1, 1.50655e0],
+        "latency_ms": [3.47222e1, 5.70833e1],
+        "rest_ms": [2.44347e1, 6.1652e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.78234e-6, 2.00042e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [1.25713e1, 1.93569e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.73861e-4, 2.71079e-3],
+        "fps_err_ortho": [4.50516e-4, 2.67577e-3],
+        "jitter_cv": [5.10076e-1, 7.85114e-1],
+        "jitter_gain": [9.3345e-1, 1.50018e0],
+        "latency_ms": [3.27051e1, 5.40576e1],
+        "rest_ms": [2.31603e1, 5.97405e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.022e-6, 2.0003e-2]
+      },
+      "30hz": {
+        "accel_rel": [8.6407e0, 1.34611e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.09354e-3, 5.14031e-3],
+        "fps_err_ortho": [1.60745e-3, 4.41117e-3],
+        "jitter_cv": [5.16838e-1, 7.95257e-1],
+        "jitter_gain": [9.58138e-1, 1.53721e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [9.60904e0, 1.49136e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.13502e-3, 5.20254e-3],
+        "fps_err_ortho": [1.65544e-3, 4.48316e-3],
+        "jitter_cv": [5.42898e-1, 8.34347e-1],
+        "jitter_gain": [9.62716e-1, 1.54407e0],
+        "latency_ms": [3.21025e1, 5.31537e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz": {
+        "accel_rel": [1.18184e1, 1.82276e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.80063e-4, 2.57009e-3],
+        "fps_err_ortho": [3.63838e-4, 2.54576e-3],
+        "jitter_cv": [5.18872e-1, 7.98308e-1],
+        "jitter_gain": [9.4943e-1, 1.52414e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [1.17255e1, 1.80882e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.36606e-3, 5.54909e-3],
+        "fps_err_ortho": [2.34994e-3, 5.52491e-3],
+        "jitter_cv": [5.1246e-1, 7.8869e-1],
+        "jitter_gain": [9.40072e-1, 1.51011e0],
+        "latency_ms": [1.30136e1, 2.45203e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      }
+    },
+    "rz-fast": {
+      "144hz": {
+        "accel_rel": [1.63765e1, 2.50648e1],
+        "drift_px": [0e0, 0e0],
+        "rest_ms": [2.53361e1, 6.30042e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.02216e-4, 2.01533e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [1.58484e1, 2.42726e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.71862e-3, 4.57792e-3],
+        "fps_err_ortho": [1.73809e-3, 4.60714e-3],
+        "rest_ms": [2.44998e1, 6.17497e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [9.6275e-5, 2.01444e-2]
+      },
+      "30hz": {
+        "accel_rel": [9.98245e0, 1.54737e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [9.33643e-3, 1.60046e-2],
+        "fps_err_ortho": [8.63536e-3, 1.4953e-2],
+        "rest_ms": [3.9225e1, 8.38375e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.74758e-4, 2.02621e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [1.26051e1, 1.94076e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.18976e-3, 8.28464e-3],
+        "fps_err_ortho": [4.8532e-3, 9.27979e-3],
+        "rest_ms": [2.63626e1, 6.45438e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz": {
+        "accel_rel": [1.43769e1, 2.20654e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.67576e-3, 9.01364e-3],
+        "fps_err_ortho": [4.56988e-3, 8.85483e-3],
+        "rest_ms": [2.25583e1, 5.88375e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.01157e-4, 2.01517e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [1.43921e1, 2.20882e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.80283e-3, 1.22042e-2],
+        "fps_err_ortho": [7.21679e-3, 1.28252e-2],
+        "rest_ms": [1.38502e1, 4.57753e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      }
+    },
+    "rz-slow": {
+      "144hz": {
+        "accel_rel": [4.40651e1, 6.65976e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [2.05742e-1, 3.28613e-1],
+        "jitter_gain": [9.15772e-1, 1.47366e0],
+        "latency_ms": [3.47222e1, 5.70833e1],
+        "rest_ms": [3.12139e1, 7.18208e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.48509e-5, 2.00223e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [4.65301e1, 7.02951e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [8.68793e-4, 3.30319e-3],
+        "fps_err_ortho": [8.28403e-4, 3.2426e-3],
+        "jitter_cv": [2.07815e-1, 3.31722e-1],
+        "jitter_gain": [9.11632e-1, 1.46745e0],
+        "latency_ms": [5.24172e1, 8.36258e1],
+        "rest_ms": [3.58088e1, 7.87133e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.38265e-5, 2.00207e-2]
+      },
+      "30hz": {
+        "accel_rel": [9.91842e0, 1.53776e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.92294e-2, 3.08442e-2],
+        "fps_err_ortho": [1.90718e-2, 3.06077e-2],
+        "jitter_cv": [1.83745e-1, 2.95617e-1],
+        "jitter_gain": [9.1312e-1, 1.46968e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [1.91563e1, 2.92345e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.8664e-2, 2.9996e-2],
+        "fps_err_ortho": [1.88257e-2, 3.02385e-2],
+        "jitter_cv": [2.23879e-1, 3.55818e-1],
+        "jitter_gain": [9.39674e-1, 1.50951e0],
+        "latency_ms": [2.6469e1, 4.47036e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz": {
+        "accel_rel": [3.06765e1, 4.65148e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.82661e-3, 7.73992e-3],
+        "fps_err_ortho": [4.12472e-3, 8.18708e-3],
+        "jitter_cv": [2.09219e-1, 3.33829e-1],
+        "jitter_gain": [9.24585e-1, 1.48688e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [3.18582e1, 4.82872e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.2992e-3, 1.14488e-2],
+        "fps_err_ortho": [6.63339e-3, 1.19501e-2],
+        "jitter_cv": [2.2093e-1, 3.51395e-1],
+        "jitter_gain": [9.11457e-1, 1.46719e0],
+        "latency_ms": [5.27467e1, 8.41201e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      }
+    },
+    "syn-combined": {
+      "144hz": {
+        "accel_rel": [3.32195e0, 5.48292e0],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [5.2232e-2, 9.83479e-2],
+        "jitter_gain": [7.34666e-1, 1.202e0],
+        "latency_ms": [2.08333e1, 3.625e1],
+        "rest_ms": [6.17222e1, 1.17583e2],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [8.84156e-4, 2.13262e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [3.29208e0, 5.43812e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.26097e-4, 2.33915e-3],
+        "fps_err_ortho": [2.24892e-4, 2.33734e-3],
+        "jitter_cv": [5.17757e-2, 9.76635e-2],
+        "jitter_gain": [7.41248e-1, 1.21187e0],
+        "latency_ms": [2.81856e1, 4.72784e1],
+        "rest_ms": [5.69973e1, 1.10496e2],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [9.51944e-4, 2.14279e-2]
+      },
+      "30hz": {
+        "accel_rel": [6.40257e0, 1.01038e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.14188e-3, 6.71282e-3],
+        "fps_err_ortho": [3.12766e-3, 6.69149e-3],
+        "jitter_cv": [5.41658e-2, 1.01249e-1],
+        "jitter_gain": [8.08594e-1, 1.31289e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [5.2e1, 1.03e2],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [5.91822e-4, 2.08877e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [5.46723e0, 8.70085e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.54142e-3, 5.81213e-3],
+        "fps_err_ortho": [2.5294e-3, 5.79409e-3],
+        "jitter_cv": [5.98407e-2, 1.09761e-1],
+        "jitter_gain": [8.2613e-1, 1.33919e0],
+        "latency_ms": [3.54231e1, 5.81346e1],
+        "rest_ms": [7.92435e1, 1.43865e2],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [7.22099e-4, 2.10831e-2]
+      },
+      "60hz": {
+        "accel_rel": [4.97595e0, 7.96393e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [9.99684e-4, 3.49953e-3],
+        "fps_err_ortho": [9.95565e-4, 3.49335e-3],
+        "jitter_cv": [5.47323e-2, 1.02098e-1],
+        "jitter_gain": [7.66948e-1, 1.25042e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [5.2e1, 1.03e2],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.05747e-3, 2.15862e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [4.6083e0, 7.41245e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.05345e-3, 3.58018e-3],
+        "fps_err_ortho": [1.04866e-3, 3.573e-3],
+        "jitter_cv": [5.59935e-2, 1.0399e-1],
+        "jitter_gain": [7.79653e-1, 1.26948e0],
+        "latency_ms": [4.00889e1, 6.51333e1],
+        "rest_ms": [5.9548e1, 1.14322e2],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [9.88997e-4, 2.14835e-2]
+      }
+    },
+    "syn-hold-noisy-tx": {
+      "144hz": {
+        "accel_rel": [9.70868e0, 1.5063e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [2.76585e-2, 6.14877e-2],
+        "jitter_gain": [5.87973e-1, 9.8196e-1],
+        "latency_ms": [6.94444e0, 1.54167e1],
+        "rest_ms": [2.13889e1, 5.70833e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.14152e-4, 2.04712e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [9.04817e0, 1.40723e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [7.00298e-4, 3.05045e-3],
+        "fps_err_ortho": [6.80036e-4, 3.02005e-3],
+        "jitter_cv": [2.5101e-2, 5.76516e-2],
+        "jitter_gain": [5.71201e-1, 9.56802e-1],
+        "latency_ms": [5.32232e0, 1.29835e1],
+        "rest_ms": [2.28637e1, 5.92956e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.8337e-4, 2.02751e-2]
+      },
+      "30hz": {
+        "accel_rel": [9.67868e0, 1.5018e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.50402e-3, 7.25603e-3],
+        "fps_err_ortho": [3.4279e-3, 7.14184e-3],
+        "jitter_cv": [2.97316e-2, 6.45974e-2],
+        "jitter_gain": [7.06138e-1, 1.15921e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [2e1, 5.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [7.28031e0, 1.14205e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.81402e-3, 4.72103e-3],
+        "fps_err_ortho": [1.74613e-3, 4.61919e-3],
+        "jitter_cv": [3.83192e-2, 7.74788e-2],
+        "jitter_gain": [7.53285e-1, 1.22993e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [4.03435e1, 8.55152e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.88199e-4, 2.05823e-2]
+      },
+      "60hz": {
+        "accel_rel": [8.60125e0, 1.34019e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.66482e-3, 4.49723e-3],
+        "fps_err_ortho": [1.66627e-3, 4.49941e-3],
+        "jitter_cv": [3.30714e-2, 6.96071e-2],
+        "jitter_gain": [6.68139e-1, 1.10221e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [2e1, 5.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.84675e-4, 2.0427e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [8.0509e0, 1.25763e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.55072e-4, 2.68261e-3],
+        "fps_err_ortho": [4.33825e-4, 2.65074e-3],
+        "jitter_cv": [3.09729e-2, 6.64593e-2],
+        "jitter_gain": [6.58939e-1, 1.08841e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [2.16788e1, 5.75182e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.86965e-4, 2.02804e-2]
+      }
+    },
+    "syn-ramp-tz": {
+      "144hz": {
+        "accel_rel": [4.39177e0, 7.08765e0],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [6.59241e-2, 1.18886e-1],
+        "jitter_gain": [8.14721e-1, 1.32208e0],
+        "latency_ms": [2.08333e1, 3.625e1],
+        "rest_ms": [3.58333e1, 7.875e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.35951e-4, 2.05039e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [4.20693e0, 6.81039e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.22604e-4, 2.33391e-3],
+        "fps_err_ortho": [2.14754e-4, 2.32213e-3],
+        "jitter_cv": [6.53256e-2, 1.17988e-1],
+        "jitter_gain": [8.2097e-1, 1.33146e0],
+        "latency_ms": [2.13367e1, 3.70051e1],
+        "rest_ms": [3.83581e1, 8.25372e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.45274e-4, 2.03679e-2]
+      },
+      "30hz": {
+        "accel_rel": [4.78883e0, 7.68325e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.07372e-3, 5.11057e-3],
+        "fps_err_ortho": [2.00059e-3, 5.00089e-3],
+        "jitter_cv": [6.78602e-2, 1.2179e-1],
+        "jitter_gain": [8.84419e-1, 1.42663e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [4e1, 8.5e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.34708e-4, 2.05021e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [3.99591e0, 6.49386e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.94401e-3, 4.91602e-3],
+        "fps_err_ortho": [1.87546e-3, 4.8132e-3],
+        "jitter_cv": [7.40753e-2, 1.31113e-1],
+        "jitter_gain": [8.97765e-1, 1.44665e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [3.13553e1, 7.20329e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.74319e-4, 2.05615e-2]
+      },
+      "60hz": {
+        "accel_rel": [4.09985e0, 6.64978e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [5.64406e-4, 2.84661e-3],
+        "fps_err_ortho": [5.44504e-4, 2.81676e-3],
+        "jitter_cv": [6.8783e-2, 1.23174e-1],
+        "jitter_gain": [8.45699e-1, 1.36855e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [4e1, 8.5e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.83043e-4, 2.04246e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [3.97363e0, 6.46044e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.01999e-3, 3.52999e-3],
+        "fps_err_ortho": [9.84024e-4, 3.47604e-3],
+        "jitter_cv": [7.00206e-2, 1.25031e-1],
+        "jitter_gain": [8.57176e-1, 1.38576e0],
+        "latency_ms": [1.53741e1, 2.80611e1],
+        "rest_ms": [4.7548e1, 9.6322e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.82888e-4, 2.02743e-2]
+      }
+    },
+    "syn-rest-noise": {
+      "144hz": {
+        "drift_px": [0e0, 0e0]
+      },
+      "144hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "30hz": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "30hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "60hz": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      },
+      "60hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3]
+      }
+    },
+    "syn-rest-silent": {
+      "144hz": {
+        "drift_px": [0e0, 0e0],
+        "reversals_all": [0e0, 0e0]
+      },
+      "144hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3],
+        "reversals_all": [0e0, 0e0]
+      },
+      "30hz": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3],
+        "reversals_all": [0e0, 0e0]
+      },
+      "30hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3],
+        "reversals_all": [0e0, 0e0]
+      },
+      "60hz": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3],
+        "reversals_all": [0e0, 0e0]
+      },
+      "60hz-jitter": {
+        "drift_px": [0e0, 0e0],
+        "fps_err": [0e0, 2e-3],
+        "fps_err_ortho": [0e0, 2e-3],
+        "reversals_all": [0e0, 0e0]
+      }
+    },
+    "syn-rot-yaw-pitch": {
+      "144hz": {
+        "accel_rel": [8.06954e0, 1.26043e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [3.71912e-2, 7.57868e-2],
+        "jitter_gain": [5.66878e-1, 9.50317e-1],
+        "latency_ms": [5.55556e1, 8.83333e1],
+        "pivot_err_px": [1.94019e-12, 1.00291e-9],
+        "rest_ms": [2.66111e1, 6.49167e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [6.22997e-4, 2.09345e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [9.71946e0, 1.50792e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.52545e-6, 2.00379e-3],
+        "fps_err_ortho": [2.05433e-6, 2.00308e-3],
+        "jitter_cv": [3.65329e-2, 7.47993e-2],
+        "jitter_gain": [5.63401e-1, 9.45102e-1],
+        "latency_ms": [5.61047e1, 8.9157e1],
+        "pivot_err_px": [1.62576e-12, 1.00244e-9],
+        "rest_ms": [2.74716e1, 6.62075e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [6.94498e-4, 2.10417e-2]
+      },
+      "30hz": {
+        "accel_rel": [4.65498e0, 7.48246e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.14935e-4, 2.9224e-3],
+        "fps_err_ortho": [5.00229e-4, 2.75034e-3],
+        "jitter_cv": [4.62959e-2, 8.94438e-2],
+        "jitter_gain": [6.56772e-1, 1.08516e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "pivot_err_px": [1.05735e-12, 1.00159e-9],
+        "rest_ms": [2.8e1, 6.7e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [4.81841e0, 7.72761e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.09201e-4, 2.4638e-3],
+        "fps_err_ortho": [2.51522e-4, 2.37728e-3],
+        "jitter_cv": [4.05436e-2, 8.08155e-2],
+        "jitter_gain": [6.4874e-1, 1.07311e0],
+        "latency_ms": [3.88601e1, 6.32902e1],
+        "pivot_err_px": [1.24148e-12, 1.00186e-9],
+        "rest_ms": [3.81271e1, 8.21906e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.01924e-3, 2.15289e-2]
+      },
+      "60hz": {
+        "accel_rel": [6.54579e0, 1.03187e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.07219e-4, 2.46083e-3],
+        "fps_err_ortho": [2.4991e-4, 2.37487e-3],
+        "jitter_cv": [3.90048e-2, 7.85072e-2],
+        "jitter_gain": [5.96277e-1, 9.94416e-1],
+        "latency_ms": [5e1, 8e1],
+        "pivot_err_px": [1.79485e-12, 1.00269e-9],
+        "rest_ms": [2.8e1, 6.7e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [5.41278e-4, 2.08119e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [7.48242e0, 1.17236e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.61014e-4, 2.24152e-3],
+        "fps_err_ortho": [1.30977e-4, 2.19647e-3],
+        "jitter_cv": [3.86047e-2, 7.7907e-2],
+        "jitter_gain": [5.93554e-1, 9.90331e-1],
+        "latency_ms": [4.21611e1, 6.82416e1],
+        "pivot_err_px": [1.33067e-12, 1.002e-9],
+        "rest_ms": [2.44602e1, 6.16903e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [6.13874e-4, 2.09208e-2]
+      }
+    },
+    "syn-step-tx": {
+      "144hz": {
+        "accel_rel": [1.06859e2, 1.60789e2],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [7.15534e-8, 2.00001e-2],
+        "latency_ms": [1.38889e1, 2.58333e1],
+        "rest_ms": [3.57778e1, 7.86667e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.6046e-3, 2.54069e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [9.92944e1, 1.49442e2],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [5.74277e-4, 2.86142e-3],
+        "fps_err_ortho": [5.54027e-4, 2.83104e-3],
+        "jitter_cv": [6.39143e-8, 2.00001e-2],
+        "latency_ms": [1.55782e1, 2.83673e1],
+        "rest_ms": [3.58824e1, 7.88236e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.55191e-3, 2.53279e-2]
+      },
+      "30hz": {
+        "accel_rel": [3e1, 4.55e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [5.35121e-3, 1.00268e-2],
+        "fps_err_ortho": [5.16251e-3, 9.74377e-3],
+        "jitter_cv": [1.41922e-8, 2e-2],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [4.13333e1, 8.7e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [7.46041e-3, 3.11906e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [2.84387e1, 4.31581e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.94084e-3, 6.41126e-3],
+        "fps_err_ortho": [2.83714e-3, 6.25571e-3],
+        "jitter_cv": [1.2704e-8, 2e-2],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [4.16213e1, 8.7432e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [6.94345e-3, 3.04152e-2]
+      },
+      "60hz": {
+        "accel_rel": [5.7856e1, 8.7284e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.46653e-3, 5.6998e-3],
+        "fps_err_ortho": [2.37956e-3, 5.56934e-3],
+        "jitter_cv": [2.83116e-8, 2e-2],
+        "latency_ms": [1.66667e1, 3e1],
+        "rest_ms": [4.13333e1, 8.7e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.8528e-3, 2.57792e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [5.13502e1, 7.75253e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.20767e-4, 2.63115e-3],
+        "fps_err_ortho": [4.0593e-4, 2.60889e-3],
+        "jitter_cv": [2.38181e-8, 2e-2],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [4.5173e1, 9.27595e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [4.14933e-3, 2.6224e-2]
+      }
+    },
+    "syn-zoom-ty": {
+      "144hz": {
+        "accel_rel": [4.63571e0, 7.45357e0],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [3.4438e-1, 5.3657e-1],
+        "jitter_gain": [9.84792e-1, 1.57719e0],
+        "latency_ms": [3.47222e1, 5.70833e1],
+        "rest_ms": [4.47222e1, 9.20833e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [5.01299e-4, 2.07519e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [4.5095e0, 7.26425e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.44919e-5, 2.05174e-3],
+        "fps_err_ortho": [2.24983e-5, 2.03375e-3],
+        "jitter_cv": [3.43338e-1, 5.35007e-1],
+        "jitter_gain": [9.85515e-1, 1.57827e0],
+        "latency_ms": [3.83884e1, 6.25826e1],
+        "rest_ms": [4.43986e1, 9.15978e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [5.4724e-4, 2.08209e-2]
+      },
+      "30hz": {
+        "accel_rel": [1.04892e1, 1.62338e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.99278e-4, 2.74892e-3],
+        "fps_err_ortho": [3.25686e-4, 2.48853e-3],
+        "jitter_cv": [3.47149e-1, 5.40723e-1],
+        "jitter_gain": [9.88221e-1, 1.58233e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [6e1, 1.15e2],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [8.30564e-5, 2.01246e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [1.11314e1, 1.71971e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [5.28409e-4, 2.79261e-3],
+        "fps_err_ortho": [3.4469e-4, 2.51704e-3],
+        "jitter_cv": [3.49868e-1, 5.44802e-1],
+        "jitter_gain": [9.88371e-1, 1.58256e0],
+        "latency_ms": [3.58774e1, 5.88161e1],
+        "rest_ms": [4.48641e1, 9.22962e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.87914e-4, 2.05819e-2]
+      },
+      "60hz": {
+        "accel_rel": [7.66e0, 1.199e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.67648e-4, 2.25147e-3],
+        "fps_err_ortho": [1.09355e-4, 2.16403e-3],
+        "jitter_cv": [3.44982e-1, 5.37472e-1],
+        "jitter_gain": [9.86348e-1, 1.57952e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [4.33333e1, 9e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.56968e-4, 2.05355e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [7.86009e0, 1.22901e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.84311e-4, 2.27647e-3],
+        "fps_err_ortho": [1.20224e-4, 2.18034e-3],
+        "jitter_cv": [3.44069e-1, 5.36103e-1],
+        "jitter_gain": [9.87439e-1, 1.58116e0],
+        "latency_ms": [3.55187e1, 5.8278e1],
+        "rest_ms": [4.8209e1, 9.73135e1],
+        "reversals_all": [0e0, 0e0],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.8256e-4, 2.04238e-2]
+      }
+    },
+    "tilt-pan": {
+      "144hz": {
+        "accel_rel": [5.21186e1, 7.86779e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [2.09984e-1, 3.34977e-1],
+        "jitter_gain": [9.74537e-1, 1.56181e0],
+        "latency_ms": [2.08333e1, 3.625e1],
+        "rest_ms": [1.74863e2, 2.87295e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.30816e-2, 5.46224e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [5.52101e1, 8.33151e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.60001e-3, 4.40001e-3],
+        "fps_err_ortho": [1.47282e-3, 4.20923e-3],
+        "jitter_cv": [2.08759e-1, 3.33139e-1],
+        "jitter_gain": [9.77683e-1, 1.56652e0],
+        "latency_ms": [1.95942e1, 3.43913e1],
+        "rest_ms": [1.66483e2, 2.74725e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.16994e-2, 5.2549e-2]
+      },
+      "30hz": {
+        "accel_rel": [2.42079e1, 3.68118e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.16601e-2, 1.94902e-2],
+        "fps_err_ortho": [1.15017e-2, 1.92526e-2],
+        "jitter_cv": [2.06828e-1, 3.30242e-1],
+        "jitter_gain": [9.70322e-1, 1.55548e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [1.81808e2, 2.97711e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.33102e-2, 5.49652e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [2.33851e1, 3.55777e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.08443e-2, 1.82665e-2],
+        "fps_err_ortho": [1.08643e-2, 1.82964e-2],
+        "jitter_cv": [2.08153e-1, 3.32229e-1],
+        "jitter_gain": [9.83007e-1, 1.57451e0],
+        "latency_ms": [3.60435e1, 5.90652e1],
+        "rest_ms": [1.73809e2, 2.85714e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.2738e-2, 5.4107e-2]
+      },
+      "60hz": {
+        "accel_rel": [3.72454e1, 5.63681e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [5.7045e-3, 1.05567e-2],
+        "fps_err_ortho": [5.07151e-3, 9.60727e-3],
+        "jitter_cv": [2.09675e-1, 3.34512e-1],
+        "jitter_gain": [9.78123e-1, 1.56718e0],
+        "latency_ms": [1.66667e1, 3e1],
+        "rest_ms": [1.65141e2, 2.72712e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.11441e-2, 5.17162e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [3.39266e1, 5.13898e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.87005e-3, 1.23051e-2],
+        "fps_err_ortho": [6.52797e-3, 1.17919e-2],
+        "jitter_cv": [2.06476e-1, 3.29714e-1],
+        "jitter_gain": [9.66293e-1, 1.54944e0],
+        "latency_ms": [1.23591e1, 2.35387e1],
+        "rest_ms": [1.6754e2, 2.7631e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.20604e-2, 5.30907e-2]
+      }
+    },
+    "twitchy": {
+      "144hz": {
+        "accel_rel": [7.90802e1, 1.1912e2],
+        "drift_px": [0e0, 0e0],
+        "rest_ms": [2.30667e2, 3.71001e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.0157e-2, 3.52356e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [7.30106e1, 1.10016e2],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.46991e-3, 4.20486e-3],
+        "fps_err_ortho": [1.43351e-3, 4.15027e-3],
+        "rest_ms": [2.28985e2, 3.68477e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.00946e-2, 3.51418e-2]
+      },
+      "30hz": {
+        "accel_rel": [2.86902e1, 4.35353e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [7.15725e-3, 1.27359e-2],
+        "fps_err_ortho": [6.96595e-3, 1.24489e-2],
+        "rest_ms": [1.89001e2, 3.08501e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [7.41319e-3, 3.11198e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [2.49258e1, 3.78888e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.84514e-3, 9.26771e-3],
+        "fps_err_ortho": [4.79268e-3, 9.18902e-3],
+        "rest_ms": [1.8749e2, 3.06235e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [8.32423e-3, 3.24863e-2]
+      },
+      "60hz": {
+        "accel_rel": [4.899e1, 7.3985e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [5.46413e-3, 1.01962e-2],
+        "fps_err_ortho": [5.34975e-3, 1.00246e-2],
+        "rest_ms": [2.05667e2, 3.33501e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [9.03371e-3, 3.35506e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [5.01329e1, 7.56993e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.47583e-3, 4.21375e-3],
+        "fps_err_ortho": [1.38471e-3, 4.07707e-3],
+        "rest_ms": [2.28058e2, 3.67086e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [9.3436e-3, 3.40154e-2]
+      }
+    },
+    "tx-fast": {
+      "144hz": {
+        "accel_rel": [9.55201e0, 1.4828e1],
+        "drift_px": [0e0, 0e0],
+        "rest_ms": [1.70549e2, 2.80823e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.04734e-2, 3.571e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [1.0307e1, 1.59605e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.66572e-3, 4.49858e-3],
+        "fps_err_ortho": [1.61202e-3, 4.41803e-3],
+        "rest_ms": [1.71329e2, 2.81994e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.06142e-2, 3.59213e-2]
+      },
+      "30hz": {
+        "accel_rel": [8.16804e0, 1.27521e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.30425e-4, 2.94564e-3],
+        "fps_err_ortho": [6.2436e-4, 2.93654e-3],
+        "rest_ms": [1.70549e2, 2.80823e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.15763e-2, 3.73644e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [9.9556e0, 1.54334e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.80641e-3, 4.70962e-3],
+        "fps_err_ortho": [1.83349e-3, 4.75024e-3],
+        "rest_ms": [1.78396e2, 2.92594e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [8.91201e-3, 3.3368e-2]
+      },
+      "60hz": {
+        "accel_rel": [9.53463e0, 1.48019e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.54842e-3, 5.82263e-3],
+        "fps_err_ortho": [2.46926e-3, 5.70389e-3],
+        "rest_ms": [1.70549e2, 2.80823e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.03617e-2, 3.55425e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [9.01404e0, 1.40211e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.83356e-3, 4.75034e-3],
+        "fps_err_ortho": [1.80883e-3, 4.71324e-3],
+        "rest_ms": [1.70406e2, 2.8061e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.13618e-2, 3.70427e-2]
+      }
+    },
+    "tx-slow": {
+      "144hz": {
+        "accel_rel": [9.15846e1, 1.37877e2],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [9.89228e-2, 1.68384e-1],
+        "jitter_gain": [8.87607e-1, 1.43141e0],
+        "latency_ms": [6.94444e0, 1.54167e1],
+        "rest_ms": [1.57193e2, 2.6079e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.53359e-2, 4.30039e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [8.85991e1, 1.33399e2],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.30223e-4, 2.64533e-3],
+        "fps_err_ortho": [4.20906e-4, 2.63136e-3],
+        "jitter_cv": [1.01452e-1, 1.72178e-1],
+        "jitter_gain": [8.86633e-1, 1.42995e0],
+        "latency_ms": [1.68644e1, 3.02966e1],
+        "rest_ms": [1.55274e2, 2.57911e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.53285e-2, 4.29927e-2]
+      },
+      "30hz": {
+        "accel_rel": [2.88634e1, 4.37952e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.59688e-3, 4.39532e-3],
+        "fps_err_ortho": [1.61206e-3, 4.41809e-3],
+        "jitter_cv": [1.05739e-1, 1.78609e-1],
+        "jitter_gain": [9.16099e-1, 1.47415e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [1.78027e2, 2.9204e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.68954e-2, 4.53431e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [3.01028e1, 4.56542e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.59286e-3, 4.38929e-3],
+        "fps_err_ortho": [1.56364e-3, 4.34547e-3],
+        "jitter_cv": [1.04206e-1, 1.76308e-1],
+        "jitter_gain": [9.21395e-1, 1.48209e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [1.70028e2, 2.80042e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.64441e-2, 4.46661e-2]
+      },
+      "60hz": {
+        "accel_rel": [5.3072e1, 8.0108e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.11109e-4, 2.91666e-3],
+        "fps_err_ortho": [6.17861e-4, 2.92679e-3],
+        "jitter_cv": [1.00601e-1, 1.70902e-1],
+        "jitter_gain": [8.98367e-1, 1.44755e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [1.6136e2, 2.6704e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.49003e-2, 4.23504e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [6.02569e1, 9.08853e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.7611e-3, 4.64166e-3],
+        "fps_err_ortho": [1.77363e-3, 4.66044e-3],
+        "jitter_cv": [1.00411e-1, 1.70616e-1],
+        "jitter_gain": [9.00544e-1, 1.45082e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [1.63759e2, 2.70638e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.55193e-2, 4.3279e-2]
+      }
+    },
+    "ty-fast": {
+      "144hz": {
+        "accel_rel": [8.47822e0, 1.32173e1],
+        "drift_px": [0e0, 0e0],
+        "rest_ms": [5.25792e1, 1.03869e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [7.23911e-4, 2.10859e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [8.06286e0, 1.25943e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.82803e-4, 3.0242e-3],
+        "fps_err_ortho": [6.81811e-4, 3.02272e-3],
+        "rest_ms": [5.22573e1, 1.03386e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [8.27727e-4, 2.12416e-2]
+      },
+      "30hz": {
+        "accel_rel": [7.0532e0, 1.10798e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.21413e-3, 1.13212e-2],
+        "fps_err_ortho": [6.25e-3, 1.1375e-2],
+        "rest_ms": [4.2857e1, 8.92855e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [6.30768e-4, 2.09462e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [6.11764e0, 9.67646e0],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [7.71049e-3, 1.35657e-2],
+        "fps_err_ortho": [7.71632e-3, 1.35745e-2],
+        "rest_ms": [6.17575e1, 1.17636e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.46845e-4, 2.03703e-2]
+      },
+      "60hz": {
+        "accel_rel": [7.88045e0, 1.23207e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.20232e-3, 3.80348e-3],
+        "fps_err_ortho": [1.2053e-3, 3.80795e-3],
+        "rest_ms": [5.95237e1, 1.14285e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [5.91409e-4, 2.08871e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [7.49413e0, 1.17412e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.30208e-3, 6.95312e-3],
+        "fps_err_ortho": [3.26538e-3, 6.89807e-3],
+        "rest_ms": [4.88195e1, 9.82293e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [5.28372e-4, 2.07926e-2]
+      }
+    },
+    "ty-slow": {
+      "144hz": {
+        "accel_rel": [3.32514e1, 5.0377e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [7.38417e-2, 1.30763e-1],
+        "jitter_gain": [8.90115e-1, 1.43517e0],
+        "latency_ms": [3.47222e1, 5.70833e1],
+        "rest_ms": [1.62531e2, 2.68796e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.32574e-2, 5.4886e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [3.3039e1, 5.00585e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.63014e-4, 2.54452e-3],
+        "fps_err_ortho": [3.52025e-4, 2.52804e-3],
+        "jitter_cv": [7.22178e-2, 1.28327e-1],
+        "jitter_gain": [9.22051e-1, 1.48308e0],
+        "latency_ms": [3.07e1, 5.105e1],
+        "rest_ms": [1.61095e2, 2.66643e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.32813e-2, 5.4922e-2]
+      },
+      "30hz": {
+        "accel_rel": [2.04209e1, 3.11313e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.6891e-3, 4.53366e-3],
+        "fps_err_ortho": [1.60577e-3, 4.40865e-3],
+        "jitter_cv": [7.27135e-2, 1.2907e-1],
+        "jitter_gain": [9.87468e-1, 1.5812e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [1.7642e2, 2.89629e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.47056e-2, 5.70585e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [2.07046e1, 3.15569e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.08966e-3, 5.13449e-3],
+        "fps_err_ortho": [2.07732e-3, 5.11598e-3],
+        "jitter_cv": [7.18199e-2, 1.2773e-1],
+        "jitter_gain": [9.77996e-1, 1.56699e0],
+        "latency_ms": [3.79863e1, 6.19794e1],
+        "rest_ms": [1.68421e2, 2.77632e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.40623e-2, 5.60934e-2]
+      },
+      "60hz": {
+        "accel_rel": [2.72206e1, 4.13309e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [6.69689e-4, 3.00453e-3],
+        "fps_err_ortho": [6.70163e-4, 3.00525e-3],
+        "jitter_cv": [7.41309e-2, 1.31196e-1],
+        "jitter_gain": [9.07106e-1, 1.46066e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [1.59753e2, 2.6463e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.25006e-2, 5.37508e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [2.89035e1, 4.38553e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.17065e-3, 5.25598e-3],
+        "fps_err_ortho": [2.1317e-3, 5.19755e-3],
+        "jitter_cv": [7.08204e-2, 1.26231e-1],
+        "jitter_gain": [9.43817e-1, 1.51573e0],
+        "latency_ms": [3.07239e1, 5.10859e1],
+        "rest_ms": [1.62152e2, 2.68228e2],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.341e-2, 5.5115e-2]
+      }
+    },
+    "tz-fast": {
+      "144hz": {
+        "accel_rel": [1.66181e1, 2.54271e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [7.22742e-2, 1.28411e-1],
+        "jitter_gain": [7.02253e-1, 1.15338e0],
+        "latency_ms": [2.08333e1, 3.625e1],
+        "rest_ms": [2.92424e1, 6.88637e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.07205e-5, 2.00461e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [1.36003e1, 2.09005e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.0185e-4, 2.45278e-3],
+        "fps_err_ortho": [3.11682e-4, 2.46752e-3],
+        "jitter_cv": [8.05819e-2, 1.40873e-1],
+        "jitter_gain": [7.2396e-1, 1.18594e0],
+        "latency_ms": [1.62512e1, 2.93767e1],
+        "rest_ms": [3.82689e1, 8.24033e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [3.10646e-5, 2.00466e-2]
+      },
+      "30hz": {
+        "accel_rel": [1.06755e1, 1.65132e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.53477e-3, 5.80216e-3],
+        "fps_err_ortho": [2.45388e-3, 5.68082e-3],
+        "jitter_cv": [8.50298e-2, 1.47545e-1],
+        "jitter_gain": [8.43442e-1, 1.36516e0],
+        "latency_ms": [3.33333e1, 5.5e1],
+        "rest_ms": [4.7298e1, 9.5947e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.65454e-6, 2.00025e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [1.29022e1, 1.98532e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [3.68474e-3, 7.52711e-3],
+        "fps_err_ortho": [3.53062e-3, 7.29593e-3],
+        "jitter_cv": [1.11686e-1, 1.87528e-1],
+        "jitter_gain": [9.00172e-1, 1.45026e0],
+        "latency_ms": [2.49541e1, 4.24311e1],
+        "rest_ms": [4.77945e1, 9.66917e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [6.57157e-7, 2.0001e-2]
+      },
+      "60hz": {
+        "accel_rel": [1.32441e1, 2.03661e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [8.55377e-4, 3.28306e-3],
+        "fps_err_ortho": [8.24148e-4, 3.23622e-3],
+        "jitter_cv": [9.5345e-2, 1.63018e-1],
+        "jitter_gain": [7.9916e-1, 1.29874e0],
+        "latency_ms": [1.66667e1, 3e1],
+        "rest_ms": [4.7298e1, 9.5947e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [1.77703e-5, 2.00267e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [1.17542e1, 1.81312e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [2.35303e-4, 2.35295e-3],
+        "fps_err_ortho": [1.78752e-4, 2.26813e-3],
+        "jitter_cv": [6.92738e-2, 1.23911e-1],
+        "jitter_gain": [7.39813e-1, 1.20972e0],
+        "latency_ms": [1.60783e1, 2.91174e1],
+        "rest_ms": [3.89563e1, 8.34344e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [2.1004e-5, 2.00315e-2]
+      }
+    },
+    "tz-slow": {
+      "144hz": {
+        "accel_rel": [1.45283e1, 2.22925e1],
+        "drift_px": [0e0, 0e0],
+        "jitter_cv": [1.13977e-1, 1.90966e-1],
+        "jitter_gain": [7.92782e-1, 1.28917e0],
+        "latency_ms": [6.94444e0, 1.54167e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "144hz-jitter": {
+        "accel_rel": [1.54986e1, 2.37479e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [4.21251e-5, 2.06319e-3],
+        "fps_err_ortho": [4.76887e-5, 2.07153e-3],
+        "jitter_cv": [1.14147e-1, 1.91221e-1],
+        "jitter_gain": [7.86683e-1, 1.28003e0],
+        "latency_ms": [8.19167e0, 1.72875e1],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "30hz": {
+        "accel_rel": [1.23538e1, 1.90307e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.82194e-3, 4.7329e-3],
+        "fps_err_ortho": [1.60123e-3, 4.40185e-3],
+        "jitter_cv": [1.19446e-1, 1.99168e-1],
+        "jitter_gain": [8.81286e-1, 1.42193e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "30hz-jitter": {
+        "accel_rel": [1.00755e1, 1.56133e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.36691e-3, 4.05036e-3],
+        "fps_err_ortho": [1.35762e-3, 4.03642e-3],
+        "jitter_cv": [1.44708e-1, 2.37062e-1],
+        "jitter_gain": [8.8984e-1, 1.43476e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz": {
+        "accel_rel": [1.58177e1, 2.42265e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.05459e-3, 3.58188e-3],
+        "fps_err_ortho": [9.94743e-4, 3.49211e-3],
+        "jitter_cv": [1.2503e-1, 2.07545e-1],
+        "jitter_gain": [8.39255e-1, 1.35888e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      },
+      "60hz-jitter": {
+        "accel_rel": [1.29525e1, 1.99287e1],
+        "drift_px": [0e0, 0e0],
+        "fps_err": [1.9009e-3, 4.85136e-3],
+        "fps_err_ortho": [1.81539e-3, 4.72309e-3],
+        "jitter_cv": [1.10759e-1, 1.86139e-1],
+        "jitter_gain": [8.17816e-1, 1.32672e0],
+        "latency_ms": [0e0, 5e0],
+        "rest_ms": [0e0, 2.5e1],
+        "reversals_tail": [0e0, 0e0],
+        "tail_frac": [0e0, 2e-2]
+      }
+    }
+  }
+}

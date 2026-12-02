@@ -53,6 +53,8 @@ mod results;
 pub(crate) mod seeds;
 pub(crate) mod sizes;
 pub(crate) mod solve;
+mod spacemouse;
+pub mod spacemouse_driver;
 pub(crate) mod stitch;
 mod supports;
 mod symmetry;
@@ -102,6 +104,10 @@ pub static ALL: &[CommandSpec] = &[
     views::RESTORE,
     views::DELETE,
     views::LIST,
+    spacemouse::SETTINGS,
+    spacemouse::SET,
+    spacemouse::BUTTON_SET,
+    spacemouse_driver::STATUS,
     image::SAVE,
     datum::PARTITION,
     datum::DATUM_SUPPRESS,

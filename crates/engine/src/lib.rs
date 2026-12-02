@@ -25,6 +25,7 @@ pub mod machine;
 pub use cmd::analytic_surfaces;
 pub use cmd::file::OpenFileKind;
 pub use cmd::replace::{MESHERS, Replacement, replacement, thousands};
+pub use cmd::spacemouse_driver::use_installed_driver_folder;
 pub use cmd::update::enable_checks as enable_update_checks;
 /// Write an output (a picture, an export) where a user named, never over a model or design.
 pub use fieldcraft_io::fs::write_output;
@@ -458,6 +459,10 @@ pub struct Session {
     pub path_index: path::Cache,
     /// Last successful path query, in SI reference coordinates. Never journalled or saved.
     pub path_plot: Option<Arc<path::Plot>>,
+    /// The user's 3D mouse settings (`view.spacemouse.*`): a preference, not the model's, so
+    /// neither journalled, saved with the model nor undone; a file replacing the session keeps
+    /// them. The desktop app keeps them in its preferences and applies them to the device.
+    pub spacemouse: fieldcraft_spacemouse::DevicePrefs,
 }
 
 impl Session {
@@ -944,6 +949,7 @@ impl Session {
             origin: self.origin,
             default_units: self.default_units.clone(),
             camera_requests: self.camera_requests,
+            spacemouse: self.spacemouse,
             ..Session::default()
         }
     }

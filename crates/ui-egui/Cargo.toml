@@ -32,7 +32,13 @@ log = { workspace = true }
 web-time = { workspace = true }
 png = { workspace = true }
 
-# The installed fonts for the characters the interface's faces lack (`fonts`): the desktop only.
+# 3D-mouse settings and motion processing (pure, builds everywhere): the browser keeps the settings
+# too (Settings › 3D Mouse, view.spacemouse.*), it only has no device to apply them to.
+fieldcraft-spacemouse = { workspace = true }
+
+# The installed fonts for the characters the interface's faces lack (`fonts`), and the 3D mouse's
+# HID device layer: the desktop only; the browser build has none of them.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 fontdb = { workspace = true }
 skrifa = { workspace = true }
+fieldcraft-spacemouse-hid = { workspace = true }

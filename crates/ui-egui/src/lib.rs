@@ -64,6 +64,9 @@ pub mod scene;
 pub mod selection;
 pub mod settings;
 pub mod shell;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod spacemouse;
+pub mod spacemouse_settings;
 pub mod start;
 pub mod status_bar;
 pub mod theme;
@@ -599,6 +602,12 @@ pub struct ModelApp {
     mesh_made: Option<((u64, String), std::sync::Arc<Vec<(String, Value, Vec<(String, String)>)>>)>,
     /// The search's query and its results.
     search: Option<(String, std::sync::Arc<Vec<palette::Hit>>)>,
+    /// The 3D mouse, when the desktop app reads one ([`ModelApp::with_spacemouse`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    spacemouse: Option<spacemouse::Nav>,
+    /// 3D mouse settings changed while a slider is dragged, not written to the preferences file
+    /// yet ([`ModelApp::settle_spacemouse_prefs`]).
+    spacemouse_unsaved: bool,
 }
 
 struct PrefsRetry {
@@ -719,6 +728,9 @@ impl ModelApp {
             search: None,
             properties: None,
             mesh_made: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            spacemouse: None,
+            spacemouse_unsaved: false,
         }
     }
 
@@ -733,6 +745,7 @@ impl ModelApp {
         self.recent = files::Recent::load(services.recent_path.clone());
         self.prefs = files::Prefs::load(services.prefs.as_ref());
         self.session.default_units = self.prefs.units.clone();
+        self.session.spacemouse = self.prefs.spacemouse;
         self.ui.nav_preset = self.prefs.nav_preset.clone();
         self.ui.reverse_zoom = self.prefs.reverse_zoom;
         self.ui.browser_width = self.prefs.browser_width;
@@ -2398,6 +2411,8 @@ impl ModelApp {
             self.styled = Some(self.ui.dark);
         }
         self.drain_control(ctx);
+        // A `view.spacemouse.set` (the control channel, the command search) is kept and applied.
+        self.sync_spacemouse();
         if self.poll_loading() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }

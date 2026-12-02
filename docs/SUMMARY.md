@@ -6,6 +6,7 @@
 
 - [Examples](examples.md)
 - [AI agents (MCP)](mcp.md)
+- [3D mouse](manual/3d-mouse.md)
 - [Units](units.md)
 - [File paths](file-paths.md)
 - [Read an Abaqus input deck](abaqus-import.md)
