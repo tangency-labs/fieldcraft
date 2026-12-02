@@ -139,6 +139,8 @@
 //! is t₀ + Δu_z + Δφ_x (y − Y₀) − Δφ_y (x − X₀), with Δu_z, Δφ_x, Δφ_y degrees of freedom 3, 4
 //! and 5 of that node (Abaqus Theory Guide 2016, §3.2.7): FieldCraft's w, θx, θy with the same
 //! signs, so the point's force and moments go to CLOAD on 3, 4 and 5 as they are.
+//! In a nonlinear step with NLGEOM both measure the fibre at the point's current position and report the
+//! logarithmic strain ln(t/t₀), so the mapping holds at finite strain (the same section of the Theory Guide).
 //!
 //! 2D models: Abaqus's axisymmetric elements, like the model, take r = x and the axis along Y,
 //! and their concentrated loads are totals over the circumference; a 2D section's thickness is
