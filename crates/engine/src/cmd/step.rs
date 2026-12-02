@@ -155,6 +155,42 @@ mod tests {
     }
 
     #[test]
+    fn model_check_and_step_export_agree_when_a_partition_cell_is_removed() {
+        let (_dir, mut s, path, _) = airbox();
+        s.execute("geometry.datum", &json!({"name":"Mid","by":{"type":"offset","plane":"yz","offset":2.5}})).unwrap();
+        s.execute("geometry.partition", &json!({"name":"Half","datum":"Mid"})).unwrap();
+        s.execute("model.set.create", &json!({"name":"cell","geometry":[{"body":"Box"},{"body":"Box/a"}]})).unwrap();
+
+        let check = s.execute("model.check", &json!({})).unwrap();
+        let is_missing_cell = |d: &Value| d["message"].as_str().is_some_and(|message| message.contains("no longer has partition cell"));
+        assert!(!check["diagnostics"].as_array().unwrap().iter().any(is_missing_cell));
+        let reply = s.execute("geometry.export.step", &json!({"path":path.with_file_name("partitioned.step")})).unwrap();
+        assert_eq!(reply["bodies"], 2);
+
+        s.execute("geometry.partition.suppress", &json!({"name":"Half"})).unwrap();
+        s.execute("model.set.create", &json!({"name":"mesh_only","geometry":[{"body":"Box/imported"}]})).unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap();
+        let missing: Vec<_> = check["diagnostics"].as_array().unwrap().iter().filter(|d| is_missing_cell(d)).collect();
+        assert_eq!(check["ready"], false);
+        assert_eq!(missing.len(), 1, "{check}");
+        assert_eq!(missing[0]["severity"], "error");
+        assert_eq!(missing[0]["subject"], "set `cell`");
+        assert!(missing[0]["message"].as_str().unwrap().contains("`Box/a`"));
+
+        let error = s.execute("geometry.export.step", &json!({"path":path})).unwrap_err().to_string();
+        assert!(error.contains("missing CAD body `Box/a`"), "{error}");
+        assert!(!path.exists());
+
+        // An imported surface may have the same spelling as an old CAD cell.
+        let surface = path.with_extension("obj");
+        std::fs::write(&surface, "o Box/a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let reply = s.execute("geometry.import.mesh", &json!({"path":surface})).unwrap();
+        assert_eq!(reply["surfaces"][0]["name"], "Box/a");
+        let check = s.execute("model.check", &json!({})).unwrap();
+        assert!(!check["diagnostics"].as_array().unwrap().iter().any(is_missing_cell), "{check}");
+    }
+
+    #[test]
     fn a_set_on_a_merged_face_member_names_the_whole_boundary() {
         let (_dir, mut s, path, faces) = airbox();
         let refs: Vec<_> = faces.as_array().unwrap().iter().map(|f| json!({"body":"Box","face":f["name"]})).collect();
