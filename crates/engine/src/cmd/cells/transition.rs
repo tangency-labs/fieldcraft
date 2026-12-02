@@ -8,8 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_mesh::cdt::{CdtOptions, tetrahedralize};
+use fieldcraft_mesh::quality::{Validity, element_validity};
 use fieldcraft_mesh::surface::BoundarySurface;
-use fieldcraft_mesh::tet::{QualityMesh, QualityOptions, quality_mesh};
+use fieldcraft_mesh::tet::{Order, QualityMesh, QualityOptions, quality_mesh};
 use fieldcraft_mesh::transition::{Transition, apex_points, pyramid_surface};
 use fieldcraft_model::{ElementKind, GeometryRef, Model};
 use serde_json::{Value, json};
@@ -24,11 +25,17 @@ const AREA_MATCH: f64 = 1e-3; // unit-factors: relative to the cut's area
 /// A tet cell meshed against the pyramids on its hex neighbours' faces.
 pub(super) struct Pyramids {
     pub(super) tets: BodyTets,
-    transition: Transition,
-    /// Each pyramid's base: the hex nodes of its face, oriented into the tet cell.
-    bases: Vec<[u32; 4]>,
+    connectivity: PyramidConnectivity,
     /// The interfaces it makes (reply entries).
     pub(super) interfaces: Vec<Value>,
+}
+
+struct PyramidConnectivity {
+    /// Existing hex node labels keyed by the tetrahedral points they replace.
+    shared: BTreeMap<u32, u32>,
+    /// Pyramid nodes in element order, as tetrahedral point indices.
+    elements: Vec<Vec<u32>>,
+    kind: ElementKind,
 }
 
 /// The base name of a cut face (`partition:P:a` of `partition:P:a#1`): its partition and side.
@@ -54,7 +61,9 @@ pub(super) fn mesh_with_pyramids(
     // The hex element faces across each of the cell's cut faces.
     let sides = super::sides(model, hex);
     let mut cut: Vec<u32> = Vec::new();
-    let mut quads: Vec<[u32; 4]> = Vec::new();
+    let mut quads = Vec::new();
+    let mut bases = Vec::new();
+    let order = if options.order == Order::Quadratic { 8 } else { 4 };
     let mut interfaces = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     for (i, name) in input.face_names.iter().enumerate() {
@@ -70,10 +79,11 @@ pub(super) fn mesh_with_pyramids(
             }
             for f in &other.faces {
                 let nodes = model.face_nodes(*f).unwrap_or_default();
-                let Ok(q) = <[u32; 4]>::try_from(nodes.as_slice()) else {
-                    return Ok(Err(format!("`{}` has quadratic or non-quadrilateral faces on the cut; pyramid transitions are linear", other.body)));
+                let Some(q) = nodes.get(..4).and_then(|corners| <[u32; 4]>::try_from(corners).ok()).filter(|_| nodes.len() == order) else {
+                    return Ok(Err(format!("`{}` has cut faces that do not match the tetrahedral mesh order", other.body)));
                 };
                 quads.push(q);
+                bases.push(nodes);
             }
             interfaces.push((partition.to_string(), other.body.clone(), other.faces.len()));
         }
@@ -119,51 +129,152 @@ pub(super) fn mesh_with_pyramids(
         let mesh = quality_mesh(&region, &tets, analytic, &o)?;
         Ok((mesh, t, tets.steiner.len(), tets.stats.cavities, region.volume()))
     };
-    let (mesh, transition, steiner, cavities, volume) = match built() {
+    let (mut mesh, transition, steiner, cavities, volume) = match built() {
         Ok(x) => x,
         Err(fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(EngineError::Model(fieldcraft_model::Error::Cancelled)),
         Err(e) if e.kind() == Some(fieldcraft_mesh::Kind::Limit) => return Err(e.into()),
         Err(e) => return Ok(Err(crate::units::mesh_error_text(&e, display))),
     };
-    if let Err(e) = apex_points(&mesh, &transition) {
-        return Ok(Err(crate::units::mesh_error_text(&e, display)));
-    }
+    let connectivity = match pyramid_connectivity(model, &mut mesh, &transition, &bases, tag) {
+        Ok(connectivity) => connectivity,
+        Err(fieldcraft_mesh::Error::Model(fieldcraft_model::Error::Cancelled)) => return Err(fieldcraft_model::Error::Cancelled.into()),
+        Err(e) => return Ok(Err(crate::units::mesh_error_text(&e, display))),
+    };
     let tets = BodyTets::new(input.name.clone(), input.face_names.clone(), mesh, steiner, cavities, volume);
     let interfaces = interfaces
         .into_iter()
         .map(|(partition, other, faces)| json!({"partition": partition, "cells": [other, input.name], "joined": "pyramids", "pyramids": faces}))
         .collect();
-    Ok(Ok(Pyramids { tets, transition, bases: quads, interfaces }))
+    Ok(Ok(Pyramids { tets, connectivity, interfaces }))
 }
 
-/// Add the cell's tetrahedra and pyramids to `model`: the tetrahedra's nodes on the hex faces
-/// are the hex nodes, the pyramids join them to the apexes.
-pub(super) fn add(model: &mut Model, mut c: Pyramids) -> Result<(usize, usize)> {
-    let tag = c.tets.face_names.len() as u32;
-    let apexes = apex_points(&c.tets.mesh, &c.transition).map_err(|e| EngineError::Params(e.to_string()))?;
-    // The pyramid sides are inside the part: no geometry face.
-    c.tets.mesh.boundary.retain(|b| b.face != tag);
-    let (first_node, _) = add_tets(model, &c.tets.name, &c.tets.face_names, &c.tets.mesh)?;
-    // The tet mesh keeps the hex nodes' coordinates exactly: merge its copies into them.
-    let hex: BTreeMap<[u64; 3], u32> = c.bases.iter().flatten().filter_map(|&n| model.node(n).map(|x| (x.xyz.map(f64::to_bits), n))).collect();
-    let mut merge = BTreeMap::new();
-    for (i, x) in c.tets.mesh.points.iter().enumerate() {
-        if let Some(&h) = hex.get(&x.map(f64::to_bits)) {
-            merge.insert(first_node + i as u32, h);
+fn edge_key(a: u32, b: u32) -> [u32; 2] {
+    [a.min(b), a.max(b)]
+}
+
+/// Match by corner indices so midside nodes keep their identities even when the hex and tet
+/// projected an edge differently. The hex owns the base edges and the tets own the apex edges.
+fn pyramid_connectivity(
+    model: &Model,
+    mesh: &mut QualityMesh,
+    transition: &Transition,
+    bases: &[Vec<u32>],
+    internal_tag: u32,
+) -> fieldcraft_mesh::Result<PyramidConnectivity> {
+    use fieldcraft_mesh::Error;
+
+    let apexes = apex_points(mesh, transition)?;
+    let quadratic = mesh.kind == ElementKind::Tet10;
+    let kind = if quadratic { ElementKind::Pyramid13 } else { ElementKind::Pyramid5 };
+    let mut corners = BTreeMap::new();
+    let mut mids = BTreeMap::new();
+    for face in mesh.boundary.iter().filter(|f| f.face == internal_tag) {
+        let e = mesh.elements.get(face.tet as usize).ok_or_else(|| Error::Failed("pyramid side has no tetrahedron".into()))?;
+        for &v in e.iter().take(4) {
+            let point = mesh.points.get(v as usize).ok_or_else(|| Error::Failed("pyramid side has an invalid corner".into()))?;
+            corners.insert(point.map(f64::to_bits), v);
+        }
+        if quadratic {
+            for &edge in ElementKind::Tet10.edges() {
+                let &[a, b, mid] = edge else { return Err(Error::Failed("invalid tet10 edge order".into())) };
+                let (Some(&i), Some(&j), Some(&m)) = (e.get(a), e.get(b), e.get(mid)) else {
+                    return Err(Error::Failed("pyramid side has a tetrahedron without its midside nodes".into()));
+                };
+                mids.insert(edge_key(i, j), m);
+            }
         }
     }
-    let shared = merge.len();
+
+    let mut shared = BTreeMap::new();
+    let mut adjusted = BTreeSet::new();
+    let mut elements = Vec::with_capacity(bases.len());
+    let mut share = |local: u32, hex: u32| -> fieldcraft_mesh::Result<()> {
+        let xyz = model.node(hex).ok_or_else(|| Error::Failed("pyramid base node is missing".into()))?.xyz;
+        // Separately meshed hex cells label a node on their common edge twice: the tet node takes
+        // the first label, and `join` merges the coincident hex nodes afterwards.
+        if let Some(previous) = shared.insert(local, hex).filter(|&previous| previous != hex) {
+            if model.node(previous).map(|n| n.xyz) != Some(xyz) {
+                return Err(Error::Failed("a transition node has conflicting hex nodes".into()));
+            }
+            shared.insert(local, previous);
+        }
+        let point = mesh.points.get_mut(local as usize).ok_or_else(|| Error::Failed("pyramid node is out of range".into()))?;
+        if *point != xyz {
+            *point = xyz;
+            adjusted.insert(local);
+        }
+        Ok(())
+    };
+    for (base, apex) in bases.iter().zip(apexes) {
+        fieldcraft_model::progress::check()?;
+        let mut nodes = Vec::with_capacity(kind.node_count());
+        for &hex in base.iter().take(4) {
+            let v = model
+                .node(hex)
+                .and_then(|n| corners.get(&n.xyz.map(f64::to_bits)).copied())
+                .ok_or_else(|| Error::Failed("a pyramid base corner is missing from the tet mesh".into()))?;
+            share(v, hex)?;
+            nodes.push(v);
+        }
+        nodes.push(apex);
+        if quadratic {
+            let [a, b, c, d, _] = <[u32; 5]>::try_from(nodes.as_slice()).map_err(|_| Error::Failed("pyramid has an incomplete base".into()))?;
+            let base_edges = [[a, b], [b, c], [c, d], [d, a]];
+            let side_edges = [a, b, c, d].map(|v| [v, apex]);
+            for (i, [u, v]) in base_edges.into_iter().chain(side_edges).enumerate() {
+                let mid = mids.get(&edge_key(u, v)).copied().ok_or_else(|| Error::Failed("a pyramid edge is missing from the tet mesh".into()))?;
+                if let Some(&hex) = base.get(4 + i) {
+                    share(mid, hex)?;
+                }
+                nodes.push(mid);
+            }
+        }
+        elements.push(nodes);
+    }
+
+    if quadratic {
+        let validate = |kind, nodes: &[u32]| -> fieldcraft_mesh::Result<()> {
+            fieldcraft_model::progress::check()?;
+            let xyz = nodes
+                .iter()
+                .map(|&node| mesh.points.get(node as usize).copied().ok_or_else(|| Error::Failed("pyramid transition point is out of range".into())))
+                .collect::<fieldcraft_mesh::Result<Vec<_>>>()?;
+            if element_validity(kind, &xyz)?.validity != Validity::Valid {
+                return Err(Error::Failed("the quadratic pyramid transition would create an invalid element".into()));
+            }
+            Ok(())
+        };
+        for nodes in &elements {
+            validate(kind, nodes)?;
+        }
+        if !adjusted.is_empty() {
+            for nodes in &mesh.elements {
+                if nodes.iter().any(|n| adjusted.contains(n)) {
+                    validate(mesh.kind, nodes)?;
+                }
+            }
+        }
+    }
+    Ok(PyramidConnectivity { shared, elements, kind })
+}
+
+/// Add the cell's tetrahedra and pyramids, sharing their interface nodes with the hex mesh.
+pub(super) fn add(model: &mut Model, mut c: Pyramids) -> Result<(usize, usize)> {
+    let tag = c.tets.face_names.len() as u32;
+    c.tets.mesh.boundary.retain(|b| b.face != tag);
+    let (first_node, _) = add_tets(model, &c.tets.name, &c.tets.face_names, &c.tets.mesh)?;
+    let PyramidConnectivity { shared, elements, kind } = c.connectivity;
+    let merge = shared.iter().map(|(&local, &hex)| (first_node + local, hex)).collect();
     model.merge_nodes(&merge)?;
-    let (_, first) = crate::cmd::fresh_labels(model, 0, c.bases.len())?;
+    let (_, first) = crate::cmd::fresh_labels(model, 0, elements.len())?;
     let body = model.geometry_tag(&GeometryRef::body(c.tets.name.as_str())?)?;
-    for (k, (base, apex)) in c.bases.iter().zip(apexes).enumerate() {
+    for (k, nodes) in elements.iter().enumerate() {
         let label = first + k as u32;
-        let mut nodes = base.to_vec();
-        nodes.push(first_node + apex);
-        model.set_element(label, ElementKind::Pyramid5, nodes)?;
+        let nodes = nodes.iter().map(|&i| shared.get(&i).copied().unwrap_or(first_node + i)).collect();
+        model.set_element(label, kind, nodes)?;
         model.tag_element(label, body)?;
     }
-    Ok((c.tets.mesh.elements.len() + c.bases.len(), c.tets.mesh.points.len() - shared))
+    Ok((c.tets.mesh.elements.len() + elements.len(), c.tets.mesh.points.len() - shared.len()))
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
