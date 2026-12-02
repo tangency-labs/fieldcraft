@@ -56,6 +56,7 @@ mod layered;
 mod mapped;
 mod region;
 mod section;
+mod sphere;
 mod sweep;
 mod tie;
 
@@ -154,6 +155,8 @@ impl HexMethod {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HexOptions {
     pub method: HexMethod,
+    /// Inner cube circumradius as a fraction of the radius of a mapped sphere.
+    pub sphere_cube_ratio: f64,
     /// Hex20 (mid-edge nodes on the geometry) instead of hex8.
     pub quadratic: bool,
     /// The chordal tolerance the boundary surface was tessellated with (0 when exact): copies of a
@@ -174,6 +177,7 @@ impl Default for HexOptions {
     fn default() -> Self {
         HexOptions {
             method: HexMethod::Auto,
+            sphere_cube_ratio: 0.5,
             quadratic: false,
             chordal_tolerance: 0.0,
             max_elements: 5_000_000,
@@ -416,7 +420,9 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                 Err(e) if e.kind() == Some(crate::Kind::Limit) => return Err(e),
                 Err(e) => last = Some(e),
             },
-            _ => match mapped::mesh(&ctx).and_then(|raw| finish(&Cells::one(&ctx), raw, method)) {
+            _ => match (if sphere::recognizes(&ctx) { sphere::mesh(&ctx) } else { mapped::mesh(&ctx) })
+                .and_then(|raw| finish(&Cells::one(&ctx), raw, method))
+            {
                 Ok(mesh) => return Ok(mesh),
                 Err(e) if e.kind() == Some(crate::Kind::Limit) => return Err(e),
                 Err(e) => last = Some(e),

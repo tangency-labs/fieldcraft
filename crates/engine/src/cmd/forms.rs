@@ -1790,6 +1790,10 @@ const HEX_SIZE: Field = positive("size", "Element size", D::Length).help("Target
 const HEX_ORDER: Field =
     int("order", "Order", 1, 2).help("1: linear hex8. 2: quadratic hex20, more accurate in bending.").def("1").hint("1: hex8, 2: hex20");
 
+const SPHERE_CUBE_RATIO: Field = positive("sphere_cube_ratio", "Sphere cube ratio", D::None)
+    .help("Mapped spheres only. Inner cube corner distance from the centre as a fraction of the sphere radius, strictly between 0 and 1.")
+    .hint("0.5");
+
 pub const HEX_GENERATE: &[Field] = &[
     BODY,
     HEX_SIZE,
@@ -1805,6 +1809,7 @@ pub const HEX_GENERATE: &[Field] = &[
     )
     .notes(HEX_METHOD_NOTES)
     .def("\"auto\""),
+    SPHERE_CUBE_RATIO,
     TOLERANCE,
     WELD,
     WELD_DISTANCE,
@@ -1818,7 +1823,7 @@ const HEX_METHOD_NOTES: &[(&str, &str)] = &[
     ("extrude", "Extrude: the body must be one cross-section carried along a straight direction (levels allowed)."),
     ("sweep", "Sweep: a source face carried to a target face through four-sided linking faces."),
     ("revolve", "Revolve: the body must be one cross-section turned around an axis."),
-    ("mapped", "Mapped: the body must have six sides, each with four edges (curved faces allowed)."),
+    ("mapped", "Mapped: either six sides with four edges each or a body bounded by one spherical face."),
 ];
 
 pub const HEX_SWEEP: &[Field] = &[
@@ -1835,7 +1840,7 @@ pub const HEX_SWEEP: &[Field] = &[
     FEATURE_ANGLE,
 ];
 
-pub const HEX_MAPPED: &[Field] = &[BODY, HEX_SIZE, HEX_ORDER, TOLERANCE, WELD, WELD_DISTANCE, FEATURE_ANGLE];
+pub const HEX_MAPPED: &[Field] = &[BODY, HEX_SIZE, HEX_ORDER, SPHERE_CUBE_RATIO, TOLERANCE, WELD, WELD_DISTANCE, FEATURE_ANGLE];
 
 pub const HEX_BLOCKS: &[Field] = &[
     references("bodies", "Cells", C::Body)

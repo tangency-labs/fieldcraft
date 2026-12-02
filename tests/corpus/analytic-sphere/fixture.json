@@ -1,10 +1,6 @@
 {
   "note": "The corpus part's accepted results, written by `cargo xtask corpus --bless` (docs/meshing/corpus.md). A stage whose outcome changes, or a value outside its band, fails the corpus run and CI's heavy job. `platforms` lists what each platform blessed measured differently.",
   "platforms": {
-    "linux-x86_64": {
-      "stages": {},
-      "values": {}
-    },
     "macos-aarch64": {
       "stages": {},
       "values": {}
@@ -14,7 +10,7 @@
     "boundary": "ok",
     "build": "ok",
     "cdt": "ok",
-    "hex": "no: not supported yet",
+    "hex": "ok: mapped",
     "octree": "ok",
     "quality": "ok",
     "surface": "ok"
@@ -63,6 +59,18 @@
     "cdt.tets": {
       "band": 0,
       "value": 5410
+    },
+    "hex.elements": {
+      "band": 0,
+      "value": 3400
+    },
+    "hex.hex20_min_sj": {
+      "band": 7.261110038390045e-10,
+      "value": 0.7251110038390044
+    },
+    "hex.hex8_min_sj": {
+      "band": 7.261110038390051e-10,
+      "value": 0.7251110038390051
     },
     "octree.hexes": {
       "band": 0,
@@ -113,8 +121,8 @@
       "value": -0.0032902407227041867
     },
     "surface.solidcraft_mm3": {
-      "band": 0.00003351032264009135,
-      "value": 33510.321640091344
+      "band": 0.000033510322638291134,
+      "value": 33510.32163829113
     }
   }
 }
