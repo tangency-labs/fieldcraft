@@ -634,6 +634,8 @@ acts on a 2D solid form in an implicit step. Its nodal loads and edge pressures 
 totals divided by 2π (`*LOAD_NODE` Remark 3), so the reaction forces LS-DYNA reports come back per radian. Twist,
 incompatible modes, hybrid, tri6 and quad8 are refused by name, and so are point masses, springs and dashpots in an
 axisymmetric LS-DYNA deck (the model does not define them as ring totals). Nastran still writes no axisymmetric solid.
+Plane strain quad4 is LS-DYNA's form 13 fully integrated (NIP 4), its reduced quad4 refused, because no public text names the hourglass control of a 2D solid form in an implicit step; plane
+stress (form 12, a shell-class form) keeps one point with the shell stiffness hourglass control (`*HOURGLASS` Remark 10).
 beam3 is B32 (B22 in a 2D model) with the same beam sections, its nodes in Abaqus's order (end, middle,
 end, as rod3 is written to T3D3); Nastran's CBEAM and LS-DYNA's beams have two nodes, so those decks
 refuse it by name.

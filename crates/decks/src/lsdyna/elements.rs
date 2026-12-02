@@ -115,12 +115,13 @@ pub(crate) struct Elform {
 /// its area, second moments, torsion constant and shear area; no integration rule applies; an
 /// Euler–Bernoulli section has no counterpart, the resultant beam always taking a shear area). 2D (in the XY plane): plane stress 12, one point only (quad4 written for
 /// reduced integration with hourglass control, full integration refused); plane strain 13, quad4
-/// reduced with hourglass control (its NIP 4 form is not written yet); tri3 at one point (exact).
+/// with NIP 4 (2 × 2 Gauss) and reduced quad4 refused, as for form 15; tri3 at one point (exact).
 /// Axisymmetric: ELFORM 15 (the volume-weighted solid, the only one fit for implicit linear and
 /// eigenvalue analysis, *SECTION_SHELL Remark 11), tri3 at one point, quad4 with NIP 4 (2 × 2
-/// Gauss, which the manual's version history calls selective-reduced). Reduced quad4 on form 15 is
-/// refused: the public manuals do not state which hourglass control acts on a 2D solid form in an
-/// implicit step (*HOURGLASS, *CONTROL_HOURGLASS). Twist (no hoop displacement),
+/// Gauss, which the manual's version history calls selective-reduced). Reduced quad4 on forms 13 and 15
+/// is refused: those forms are 2D solids (Keyword Manual Vol. I R14, Appendix A), and the public
+/// manuals do not state which hourglass control acts on a 2D solid form in an implicit step
+/// (*HOURGLASS, *CONTROL_HOURGLASS); full integration needs none. Twist (no hoop displacement),
 /// incompatible modes, hybrid and the quadratic kinds have no form; form 14 is never written. Quadratic
 /// 2D elements are not written. The 2D axisymmetric shell (beam form 8) is not written, its
 /// formulation being unpublished, and generalized plane strain has no form (LS-DYNA Keyword User's
@@ -207,14 +208,20 @@ pub(crate) fn elform(kind: ElementKind, section: &SectionKind, f: Formulation, s
         SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } => {
             let form = if matches!(section, SectionKind::PlaneStress { .. }) { 12 } else { 13 };
             match kind {
+                ElementKind::Tri3 | ElementKind::Quad4 if f.hybrid || f.incompatible_modes => {
+                    no("LS-DYNA's plane forms (*SECTION_SHELL ELFORM 12 and 13) have no incompatible-mode or hybrid variant for")
+                }
                 ElementKind::Tri3 => plain(form),
-                ElementKind::Quad4 if reduced => Ok(Elform { elform: form, hourglass: Some(Hourglass::Shell), nip: None }),
+                // Plane stress (form 12) is shell-class: its reduced quad4 takes the shell stiffness
+                // hourglass control, which *HOURGLASS Remark 10 gives for shells in implicit analysis.
+                ElementKind::Quad4 if reduced && form == 12 => Ok(Elform { elform: form, hourglass: Some(Hourglass::Shell), nip: None }),
                 ElementKind::Quad4 if form == 12 => no(
                     "LS-DYNA's plane stress form (*SECTION_SHELL ELFORM 12) integrates at one point only (NIP 4 exists for forms 13 and 15 only; set the section's integration to reduced) for",
                 ),
-                ElementKind::Quad4 => no(
-                    "plane strain quad4 with full integration (ELFORM 13 with NIP 4) is not written yet; set the section's integration to reduced for",
+                ElementKind::Quad4 if reduced => no(
+                    "LS-DYNA's public manuals do not state which hourglass control acts on its 2D solid forms in an implicit step, so its plane strain form (*SECTION_SHELL ELFORM 13) is written fully integrated only (set the section's integration to full) for",
                 ),
+                ElementKind::Quad4 => Ok(Elform { elform: form, hourglass: None, nip: Some(FULL_2D_POINTS) }),
                 _ => no("LS-DYNA's 2D forms are linear; there is no form for"),
             }
         }
@@ -286,7 +293,13 @@ mod tests {
         assert_eq!(elform(ElementKind::Quad4, &ring, full, "s").unwrap(), Elform { elform: 15, hourglass: None, nip: Some(4) });
         assert!(elform(ElementKind::Quad4, &ring, reduced, "s").unwrap_err().contains("which hourglass control acts"));
         assert!(elform(ElementKind::Quad4, &SectionKind::PlaneStress { thickness: 1.0 }, full, "s").unwrap_err().contains("ELFORM 12"));
-        assert!(elform(ElementKind::Quad4, &SectionKind::PlaneStrain { thickness: 1.0 }, full, "s").unwrap_err().contains("ELFORM 13 with NIP 4"));
+        let strain = SectionKind::PlaneStrain { thickness: 1.0 };
+        assert_eq!(elform(ElementKind::Quad4, &strain, full, "s").unwrap(), Elform { elform: 13, hourglass: None, nip: Some(4) });
+        assert!(elform(ElementKind::Quad4, &strain, reduced, "s").unwrap_err().contains("ELFORM 13) is written fully integrated only"));
+        assert_eq!(
+            elform(ElementKind::Quad4, &SectionKind::PlaneStress { thickness: 1.0 }, reduced, "s").unwrap(),
+            Elform { elform: 12, hourglass: Some(Hourglass::Shell), nip: None }
+        );
         assert!(elform(ElementKind::Quad4, &ring, im, "disk").unwrap_err().ends_with("variant for quad4"));
         assert!(elform(ElementKind::Quad4, &ring, hybrid, "disk").unwrap_err().ends_with("variant for quad4"));
         assert!(elform(ElementKind::Quad8, &ring, full, "disk").unwrap_err().ends_with("there is no form for quad8"));
