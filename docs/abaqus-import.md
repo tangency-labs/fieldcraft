@@ -84,6 +84,14 @@ the current document; save existing work before running it in a session you are 
   and `CLOAD`. Boundary targets may be node labels or node sets; supported fixed, symmetry,
   displacement and concentrated force/moment forms are converted to the corresponding model
   objects.
+- Element pressures, `DLOAD` on an element label or element set: `P` on an axisymmetric shell
+  (SAX) is a pressure on its meridian, positive along Abaqus's positive normal (node 1 → node 2
+  turned 90° counter-clockwise; Analysis User's Guide 2016, §29.6.9), the side the model's edge
+  pressure pushes toward, so the sign carries over; `Pn` on a 2D continuum element is a pressure
+  on its edge n, positive against that facet's outward normal (§34.4.3), as the model's. Each
+  target and edge becomes one edge set, shared by the steps that load it; a zero pressure is no
+  load. Other `DLOAD` types, `P` on other elements, `Pn` on an edge an element lacks and pressures
+  in a frequency step leave the step unread with a warning.
 
 The reader inverts the writer's supported solid, shell, planar, beam and truss element types:
 tet4/tet10/wedge6/pyramid5/hex8/hex20; tri3/quad4/quad8 shells; plane stress, plane strain,
