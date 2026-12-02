@@ -43,7 +43,14 @@
 //!   model's edge
 //!   integration gives. Plane strain and axisymmetric elements are not written: their cards
 //!   (`PPLANE`/`PLPLANE` with `CPLSTN*`/`CQUADX`, `CTRIAX6`, `PAXI`) differ between Nastran
-//!   dialects, so a deck could not be read the same everywhere;
+//!   dialects, so a deck could not be read the same everywhere. Generalized plane strain has no
+//!   card in the solutions written here: MSC Nastran has no 2D solid with a reference grid, and
+//!   Simcenter Nastran's PGPLSN (CPLSTNi with a control grid) is read by its SOL 401 only
+//!   (Simcenter Nastran Quick Reference Guide, PGPLSN; Multi-Step Nonlinear User's Guide,
+//!   "Generalized plane strain (SOL 401)"); the conical shell lives in the AXIC model, which takes no GRID and no other element; both
+//!   are reported by name with the element kinds (MSC Nastran 2022.2 Quick Reference Guide: AXIC
+//!   Remark 1, CCONEAX Remarks 1 and 2, PSHLN2 Remark 7; MSC Nastran 2022.2 Reference Guide §5.3.3,
+//!   the conical shell element);
 //! - centrifugal loads: `RFORCE` about an axis through the origin of the basic system (speed in
 //!   revolutions per time unit);
 //! - point masses: `CONM1`, the node's 6 × 6 mass matrix (the masses per direction on the
@@ -443,6 +450,10 @@ impl<'m> Deck<'m> {
             let ids = self.materials.get(sec.material.as_str()).copied().unwrap_or_default();
             let elements = r.sets.get(&sec.set).map(|s| s.elements.as_slice()).unwrap_or_default();
             let kind_of = |e: u32| model.element(e).map(|el| el.kind);
+            // The section's element kinds, for messages: "tri3, quad4".
+            let kinds = || {
+                elements.iter().filter_map(|e| kind_of(*e)).map(ElementKind::name).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ")
+            };
             match sec.kind {
                 SectionKind::Solid {} => {
                     let Some(mid) = ids.isotropic.or(ids.solid) else { continue };
@@ -527,15 +538,22 @@ impl<'m> Deck<'m> {
                     };
                     self.add_property(sname, Property::Membrane { mid, thickness, mcid }, elements.iter().copied())?;
                 }
-                SectionKind::PlaneStrain { .. } | SectionKind::GeneralizedPlaneStrain { .. } | SectionKind::Axisymmetric { .. } => {
+                SectionKind::PlaneStrain { .. } | SectionKind::Axisymmetric { .. } => {
                     self.problems.insert(format!(
                         "section `{sname}`: {} elements (Nastran's plane strain and axisymmetric cards differ between dialects; not written)",
                         sec.kind.name()
                     ));
                 }
+                SectionKind::GeneralizedPlaneStrain { .. } => {
+                    self.problems.insert(format!(
+                        "section `{sname}`: generalized plane strain {} elements (MSC Nastran has no 2D solid with a reference grid; Simcenter Nastran's PGPLSN is read only by its SOL 401, which is not written; not written)",
+                        kinds()
+                    ));
+                }
                 SectionKind::AxisymmetricShell { .. } => {
                     self.problems.insert(format!(
-                        "section `{sname}`: axisymmetric shell elements (Nastran's conical shell is a Fourier-harmonic element of its own axisymmetric model; not written)"
+                        "section `{sname}`: axisymmetric shell {} elements (Nastran's conical shell CCONEAX belongs to its AXIC model of rings and harmonics, which takes no GRID and no other element; not written)",
+                        kinds()
                     ));
                 }
             }

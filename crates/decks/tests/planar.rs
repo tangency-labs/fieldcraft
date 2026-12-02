@@ -448,9 +448,7 @@ fn axisymmetric_elements_with_twist_in_every_format() {
     }
 }
 
-/// Two axisymmetric shell meridians at r = 2 with a pressure on both (their edge 1): SAX1 with the thickness, `*DLOAD` P per element
-/// with the model's sign (Abaqus: P acts along the SAX normal, node 1 → 2 turned counter-clockwise; the model's pressure pushes
-/// toward that same side), no surface.
+/// Abaqus writes an axisymmetric shell as SAX1 with element pressures; Nastran and LS-DYNA refuse it, each naming why.
 #[test]
 fn axisymmetric_shells_are_sax1_with_element_pressures() {
     let mut m = Model::default();
@@ -487,11 +485,20 @@ fn axisymmetric_shells_are_sax1_with_element_pressures() {
     assert!(deck.contains("*DLOAD, OP=NEW\n1, P, 5.0\n2, P, 5.0\n"), "{deck}");
     assert!(!deck.contains("NAME=press"), "{deck}");
     assert!(!deck.contains("*DSLOAD"), "{deck}");
-    assert!(unsupported(nastran::write(&m)).contains("axisymmetric shell"));
-    match lsdyna::write(&m) {
-        Err(Error::Unsupported { what, .. }) => assert!(what.contains("axisymmetric shell"), "{what}"),
-        other => panic!("{other:?}"),
-    }
+    let why = unsupported(nastran::write(&m));
+    assert!(
+        why.contains(
+            "section `shell`: axisymmetric shell beam2 elements (Nastran's conical shell CCONEAX belongs to its AXIC model of rings and harmonics, which takes no GRID and no other element; not written)"
+        ),
+        "{why}"
+    );
+    let why = unsupported(lsdyna::write(&m).map(|d| d.text));
+    assert!(
+        why.contains(
+            "section `shell`: LS-DYNA's public manuals give the cards of its 2D axisymmetric shell (*SECTION_BEAM ELFORM 8) and not its formulation, so a deck cannot be shown to match this element; not written for beam2"
+        ),
+        "{why}"
+    );
 }
 
 /// The plate in generalized plane strain about reference point `RP` (node 900), pulled along Z
@@ -537,7 +544,17 @@ fn generalized_plane_strain_in_every_deck() {
     let deck = abaqus::write(&m).unwrap();
     assert!(deck.contains("900, 4, 3.0") && deck.contains("900, 5, -2.0"), "{deck}");
     let why = unsupported(nastran::write(&generalized(Formulation::default())));
-    assert!(why.contains("generalized_plane_strain"), "{why}");
+    assert!(
+        why.contains(
+            "section `plate`: generalized plane strain quad4 elements (MSC Nastran has no 2D solid with a reference grid; Simcenter Nastran's PGPLSN is read only by its SOL 401, which is not written; not written)"
+        ),
+        "{why}"
+    );
     let why = unsupported(lsdyna::write(&generalized(red)).map(|d| d.text));
-    assert!(why.contains("generalized plane strain"), "{why}");
+    assert!(
+        why.contains(
+            "section `plate`: LS-DYNA's 2D element forms are plane stress, plane strain and axisymmetric (ELFORM 12 to 15), none with a reference node for the out-of-plane stretch and rotations of generalized plane strain; there is no form for quad4"
+        ),
+        "{why}"
+    );
 }

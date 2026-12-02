@@ -109,7 +109,11 @@ pub(crate) struct Elform {
 /// its area, second moments, torsion constant and shear area; no integration rule applies; an
 /// Euler–Bernoulli section has no counterpart, the resultant beam always taking a shear area). 2D (in the XY plane): plane stress 12, plane strain 13, both one-point
 /// forms on quad4 (written for reduced integration, with hourglass control) and tri3 (exact at one
-/// point); quadratic 2D elements and axisymmetric sections have no form written here.
+/// point); quadratic 2D elements and axisymmetric sections have no form written here. The 2D
+/// axisymmetric shell (beam form 8) is not written, its formulation being unpublished, and
+/// generalized plane strain has no form (LS-DYNA Keyword User's Manual Vol. I, R14:
+/// `*SECTION_BEAM` ELFORM 8 and its Remarks 1 and 9, `*SECTION_SHELL` ELFORM 12–15; the R14
+/// Theory Manual has no section on beam forms 7 and 8).
 /// What it cannot express is the reason, naming the section.
 pub(crate) fn elform(kind: ElementKind, section: &SectionKind, f: Formulation, section_name: &str) -> Result<Elform, String> {
     let plain = |elform| Ok(Elform { elform, hourglass: None });
@@ -167,10 +171,16 @@ pub(crate) fn elform(kind: ElementKind, section: &SectionKind, f: Formulation, s
         SectionKind::Axisymmetric { .. } => {
             no("axisymmetric sections are not written to LS-DYNA decks yet (its axisymmetric forms count loads per radian; not verified):")
         }
-        SectionKind::AxisymmetricShell { .. } => {
-            no("axisymmetric shell sections are not written to LS-DYNA decks yet (its 2D axisymmetric shell form is not verified):")
-        }
-        SectionKind::GeneralizedPlaneStrain { .. } => no("generalized plane strain sections are not written to LS-DYNA decks yet:"),
+        SectionKind::AxisymmetricShell { .. } => match kind {
+            ElementKind::Beam2 => no(
+                "LS-DYNA's public manuals give the cards of its 2D axisymmetric shell (*SECTION_BEAM ELFORM 8) and not its formulation, so a deck cannot be shown to match this element; not written for",
+            ),
+            ElementKind::Beam3 => no("LS-DYNA's 2D axisymmetric shell (*SECTION_BEAM ELFORM 8) has two nodes; there is no counterpart for"),
+            _ => no("an axisymmetric shell section cannot hold"),
+        },
+        SectionKind::GeneralizedPlaneStrain { .. } => no(
+            "LS-DYNA's 2D element forms are plane stress, plane strain and axisymmetric (ELFORM 12 to 15), none with a reference node for the out-of-plane stretch and rotations of generalized plane strain; there is no form for",
+        ),
         SectionKind::PlaneStress { .. } | SectionKind::PlaneStrain { .. } => {
             let form = if matches!(section, SectionKind::PlaneStress { .. }) { 12 } else { 13 };
             match kind {
@@ -232,5 +242,16 @@ mod tests {
         let shear_rigid = Formulation { beam_theory: BeamTheory::EulerBernoulli, ..full };
         let e = elform(ElementKind::Beam2, &beam, shear_rigid, "frame").unwrap_err();
         assert!(e.contains("section `frame`: the Euler–Bernoulli beam theory has no LS-DYNA counterpart") && e.ends_with("for beam2"), "{e}");
+        let ring = SectionKind::AxisymmetricShell { thickness: 1.0 };
+        let e = elform(ElementKind::Beam2, &ring, full, "dome").unwrap_err();
+        assert!(e.starts_with("section `dome`: LS-DYNA's public manuals give the cards") && e.ends_with("not written for beam2"), "{e}");
+        let e = elform(ElementKind::Beam3, &ring, full, "dome").unwrap_err();
+        assert!(e.contains("has two nodes") && e.ends_with("for beam3"), "{e}");
+        assert!(elform(ElementKind::Quad4, &ring, full, "dome").unwrap_err().ends_with("an axisymmetric shell section cannot hold quad4"));
+        let gps = SectionKind::GeneralizedPlaneStrain { thickness: 1.0 };
+        for k in [ElementKind::Tri3, ElementKind::Tri6, ElementKind::Quad4, ElementKind::Quad8] {
+            let e = elform(k, &gps, full, "prism").unwrap_err();
+            assert!(e.contains("none with a reference node") && e.ends_with(&format!("there is no form for {}", k.name())), "{e}");
+        }
     }
 }

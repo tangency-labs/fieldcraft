@@ -616,15 +616,33 @@ Generalized plane strain goes to Abaqus as CPEG3, CPEG6, CPEG4 (4I, 4R) and CPEG
 `*SOLID SECTION, …, REF NODE=` the reference point's node label and the data line's first value
 the initial length between the bounding planes (the section's thickness); the reference point's
 degrees of freedom 3, 4 and 5 take its loads and conditions. Nastran and LS-DYNA decks refuse it
-by name (not written yet).
+by name: MSC Nastran has no 2D solid with a reference grid, and Simcenter Nastran's PGPLSN
+(CPLSTNi with a control grid) is read only by its SOL 401, which is not written; and
+LS-DYNA's 2D forms (plane stress 12, plane strain 13, the axisymmetric solids 14 and 15) have no
+reference node.
 A planar beam is B21, a Timoshenko beam (the model check refuses an Euler–Bernoulli beam and a pipe pressure in a 2D model).
 An axisymmetric shell is SAX1 with a `*SHELL SECTION` of its thickness; its pressure is `*DLOAD` P per element with the
 same sign (Abaqus's positive normal of an axisymmetric shell is node 1 → node 2 turned 90° counter-clockwise, and its P
-pushes along it). Nastran's conical shell is an element of its own harmonic axisymmetric model and is not written; the
-LS-DYNA writer refuses the section by name.
+pushes along it). The Nastran deck refuses it: Nastran's conical shell (CCONEAX) belongs to its AXIC model of rings
+and harmonics, which takes no GRID and no other element, so it cannot be a section of the deck written here. The
+LS-DYNA deck refuses it: LS-DYNA's 2D axisymmetric shell (`*SECTION_BEAM` ELFORM 8) has its cards in the public
+manuals and not its formulation, so a deck could not be shown to match this element.
 beam3 is B32 (B22 in a 2D model) with the same beam sections, its nodes in Abaqus's order (end, middle,
 end, as rod3 is written to T3D3); Nastran's CBEAM and LS-DYNA's beams have two nodes, so those decks
 refuse it by name.
+
+2D sections with a reference point and shells of revolution, by format:
+
+| Element | Abaqus | Nastran | LS-DYNA |
+|---|---|---|---|
+| generalized plane strain tri3, tri6, quad4, quad8 | CPEG3, CPEG6, CPEG4 (4I, 4R), CPEG8 (8R), `REF NODE=` | refused: MSC has no 2D solid with a reference grid; Simcenter's PGPLSN is SOL 401 only | refused: no 2D form with a reference node |
+| axisymmetric shell beam2 | SAX1, `*DLOAD` P | refused: CCONEAX exists only in the AXIC model (no GRID, no other element) | refused: ELFORM 8's formulation is not published |
+| axisymmetric shell beam3 (not in the model yet) | not written: the model has no such element yet | refused as beam2: CCONEAX exists only in the AXIC model | refused: its 2D shell has two nodes |
+
+Sources: MSC Nastran 2022.2 Quick Reference Guide, AXIC Remark 1, CCONEAX Remarks 1 and 2 and PSHLN2 Remark 7, and
+MSC Nastran 2022.2 Reference Guide §5.3.3 (the conical shell element); Simcenter Nastran 2512 Quick Reference Guide, PGPLSN, and
+Multi-Step Nonlinear User's Guide, "Generalized plane strain (SOL 401)"; LS-DYNA Keyword User's Manual Vol. I (R14), *SECTION_BEAM ELFORM 8 with Remarks 1 and 9,
+*ELEMENT_BEAM and *SECTION_SHELL ELFORM 12–15; LS-DYNA Theory Manual (R14), which has no section on beam forms 7 and 8.
 
 ## Algorithm
 

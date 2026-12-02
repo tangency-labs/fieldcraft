@@ -76,7 +76,8 @@
 //! ELFORM 12 and 13 ([`elements`]); plane strain is per unit thickness in LS-DYNA, so only a
 //! thickness of 1 is written; pressures on 2D element edges are the consistent nodal forces
 //! (`*LOAD_NODE_POINT`). Trusses and beams in a 2D model are refused by name: LS-DYNA's 2D
-//! analyses take its 2D element forms only.
+//! analyses take its 2D element forms only. Generalized plane strain and the 2D axisymmetric
+//! shell have no form written here and are refused by name too.
 //!
 //! What LS-DYNA cannot take is an [`Error::Unsupported`] naming the item: beam profiles whose
 //! shear areas differ by direction, beams of plastic or orthotropic materials and Euler–Bernoulli
