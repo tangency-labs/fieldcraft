@@ -92,7 +92,6 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         iterations: 0,
         factor_entries: 0,
         committed: vec![Vec::new(); mesh.elements.len()],
-        path_dependent: false,
         undeformed: None,
         contact: problem.contacts.iter().map(Interface::committed).collect(),
         reference: vec![0.; mesh.dofs()],

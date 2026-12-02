@@ -808,3 +808,62 @@ fn arc_length_on_a_coupled_reference_point_follows_the_same_path_in_any_units_an
         }
     }
 }
+
+/// A lightly loaded elastic plane-strain strip (strain about 1e-7) converges in every increment of a nonlinear step and gives the linear answer: its second increment starts from an extrapolation that already solved it, which once left the energy criterion only round-off to measure.
+#[test]
+fn a_nearly_linear_elastic_step_converges_past_its_first_increment() {
+    // quad8, 2 × 2 over [0, 2] × [0, 1], plane strain 2 thick, x = 0 held, a total force 0.04 along X on x = 2.
+    let mut m = Model::default();
+    let (nx, ny) = (2usize, 2usize);
+    let label = |i: usize, j: usize| (1 + i + (2 * nx + 1) * j) as u32;
+    for j in 0..=2 * ny {
+        for i in 0..=2 * nx {
+            m.set_node(label(i, j), [2.0 * i as f64 / (2 * nx) as f64, j as f64 / (2 * ny) as f64, 0.0]).unwrap();
+        }
+    }
+    let mut next = 1;
+    for cj in 0..ny {
+        for ci in 0..nx {
+            let (i, j) = (2 * ci, 2 * cj);
+            let corners = [label(i, j), label(i + 2, j), label(i + 2, j + 2), label(i, j + 2)];
+            let mids = [label(i + 1, j), label(i + 2, j + 1), label(i + 1, j + 2), label(i, j + 1)];
+            m.set_element(next, ElementKind::Quad8, corners.into_iter().chain(mids).collect()).unwrap();
+            next += 1;
+        }
+    }
+    let all: Vec<u32> = m.elements().keys().copied().collect();
+    m.add_set("all", Set { elements: all, ..Set::default() }).unwrap();
+    m.add_material("Mat", Material { elastic: Some(iso(2e5, 0.3)), ..Material::default() }).unwrap();
+    let section = Section {
+        set: "all".into(),
+        material: "Mat".into(),
+        kind: SectionKind::PlaneStrain { thickness: 2.0 },
+        formulation: Formulation::default(),
+        reference_point: None,
+    };
+    m.add_section("s", section).unwrap();
+    let on = |x: f64| -> Vec<u32> { m.nodes().iter().filter(|(_, n)| near(n.xyz[0], x)).map(|(l, _)| *l).collect() };
+    let (root, tip) = (on(0.0), on(2.0));
+    m.add_set("root", Set { nodes: root, ..Set::default() }).unwrap();
+    m.add_set("tip", Set { nodes: tip.clone(), ..Set::default() }).unwrap();
+    m.add_boundary_condition("root", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    m.add_load("pull", Load::Force { target: Target::Set("tip".into()), vector: [0.04, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    let step = |name: &str, procedure: Procedure| {
+        let mut s = Step::new(name, procedure);
+        s.boundary_conditions.insert("root".into());
+        s.loads.insert("pull".into());
+        s
+    };
+    m.add_step(step("Linear", Procedure::Static {}), None).unwrap();
+    m.add_step(step("Step", nonlinear()), None).unwrap();
+
+    let linear = solve_static(&m, Some("Linear"), &Limits::default()).unwrap();
+    let r = solve_nonlinear(&m, Some("Step"), &Limits::default()).unwrap();
+    let history = r.nonlinear.as_ref().unwrap();
+    assert!(history.increments.iter().all(|i| i.converged), "{:?}", history.increments.iter().map(|i| &i.cutback).collect::<Vec<_>>());
+    let largest = linear.displacement.iter().map(|u| u[0].abs()).fold(0.0, f64::max);
+    for l in tip {
+        let (a, b) = (r.displacement[at(&r, l)][0], linear.displacement[at(&linear, l)][0]);
+        assert!((a - b).abs() <= 1e-5 * largest, "node {l}: {a} vs {b}");
+    }
+}
