@@ -394,13 +394,18 @@ fn time_step(case: &Case, n: usize) -> f64 {
 /// The column of `n` cells per δ: the model, δ = 1 and u_τ = 1 physically, ν = 1/Re_τ, the body force u_τ²/δ.
 /// Returns the setup and the flow, started from the law's profile and ν̃ = κ u_τ y (1 − y/2) (wall units).
 fn channel(case: &Case, n: usize) -> (Setup, Flow) {
+    channel_on(case, n, Collision::Regularized)
+}
+
+/// [`channel`] on `collision`.
+fn channel_on(case: &Case, n: usize, collision: Collision) -> (Setup, Flow) {
     let dx = 1.0 / n as f64;
     let mut d = domain([0.0; 3], [dx, 2.0 + dx, dx], dx);
     for f in [&mut d.faces.x_min, &mut d.faces.x_max, &mut d.faces.z_min, &mut d.faces.z_max] {
         *f = FaceCondition::Periodic {};
     }
     d.acceleration = [1.0, 0.0, 0.0];
-    let mut p = collide(LONGEST as f64, time_step(case, n), None, Collision::Regularized);
+    let mut p = collide(LONGEST as f64, time_step(case, n), None, collision);
     if let Procedure::Fluid { turbulence, .. } = &mut p {
         *turbulence = Some(Turbulence::SpalartAllmaras { prandtl: 0.9, wall_model: Some(WallModel::SpalartAllmarasBounce), inflow_ratio: 3.0 });
     }
@@ -457,8 +462,9 @@ struct Settled {
 /// Run the column of `n` cells per δ until the distance left to its steady state is at most `tolerance` (in u_τ).
 /// Per δ/u_τ the largest change of u⁺ is Δ_k; once its ratio ρ = Δ_k/Δ_{k−1} is below 1 and settled, what is left is
 /// the geometric tail Δ_k ρ/(1 − ρ). Panics, with the last change and ratio, after `LONGEST` δ/u_τ. With `held`
-/// (χ = ν̃/ν per row 0 … 2N), ν̃ is held at that field ([`Flow::hold_sa_nu_tilde`]).
-fn settle(case: &Case, n: usize, tolerance: f64, held: Option<&[f64]>) -> Settled {
+/// (χ = ν̃/ν per row 0 … 2N), ν̃ is held at that field ([`Flow::hold_sa_nu_tilde`]); with `first_link`, the wall
+/// law's first link is on ([`Flow::set_sa_first_link`]).
+fn settle(case: &Case, n: usize, tolerance: f64, held: Option<&[f64]>, first_link: bool) -> Settled {
     let (setup, mut flow) = channel(case, n);
     let grid = *flow.grid();
     let ut = 1.0 / setup.velocity_scale();
@@ -470,6 +476,7 @@ fn settle(case: &Case, n: usize, tolerance: f64, held: Option<&[f64]>) -> Settle
         }
         flow.hold_sa_nu_tilde(nu_tilde).unwrap();
     }
+    flow.set_sa_first_link(first_link).unwrap();
     let per_time = (1.0 / time_step(case, n)).round() as u64;
     let column: Vec<usize> = (0..=2 * n).map(|j| grid.index([0, j, 0])).collect();
     let profile = |flow: &Flow| -> Vec<f64> { column.iter().map(|&c| flow.moments(c).map_or(0.0, |(_, u)| u[0] / ut)).collect() };
@@ -512,8 +519,8 @@ fn settle(case: &Case, n: usize, tolerance: f64, held: Option<&[f64]>) -> Settle
     let share: Vec<f64> = (1..=SHARE_ROWS.min(n - 1))
         .map(|j| {
             let cell = column[j];
-            // Each cell relaxes with its own rate, its eddy viscosity included: τ⁺ = ½ + 3 (ν + ν_t).
-            let omega = 1.0 / (0.5 + 3.0 * (nu + nu * nu_t(nu_tilde[j] / nu)));
+            // Each cell relaxes with its own rate, the eddy viscosity the collision reads included: τ⁺ = ½ + 3 (ν + ν_t).
+            let omega = 1.0 / (0.5 + 3.0 * (nu + flow.spalart_allmaras().unwrap().nu_t(cell, nu)));
             let pi_xy: f64 = (0..Q).map(|q| f64::from(C[q][0]) * f64::from(C[q][1]) * flow.population(q, cell)).sum();
             let rho = flow.moments(cell).map_or(f64::NAN, |(r, _)| r);
             (1.0 - 0.5 * omega) * (-pi_xy) / (rho * a * (n - j) as f64)
@@ -551,12 +558,18 @@ fn nodes_linf(run: &Settled, n: usize, y1: f64, reference: &Exact) -> f64 {
 }
 
 /// The identities of a settled run (the bars are the derivations in the comments; Δ is the run's last change).
-/// `held` is the χ per row a run held ν̃ at, if it did.
-fn check(case: &Case, n: usize, run: &Settled, held: Option<&[f64]>) {
+/// `held` is the χ per row a run held ν̃ at, if it did; with `first_link` the first nodes relax with the first link's
+/// viscosity (`fieldcraft_lbm::sa_layer`), from the walls' friction, the body force and the second nodes' ν + ν_t.
+fn check(case: &Case, n: usize, run: &Settled, held: Option<&[f64]>, first_link: bool) {
     let delta = run.change;
     let eps = f64::EPSILON;
     let (ut, nu, a) = (run.ut, run.nu, run.a);
-    let ne = |j: usize| nu + fieldcraft_lbm::sa::nu_t(run.nu_tilde[j], nu);
+    let model = |j: usize| nu + fieldcraft_lbm::sa::nu_t(run.nu_tilde[j], nu);
+    let ne = |j: usize| match (first_link, j) {
+        (true, 1) => fieldcraft_lbm::sa_layer::first_node_viscosity(run.friction[0], a, nu, model(2)).unwrap(),
+        (true, j) if j == 2 * n - 1 => fieldcraft_lbm::sa_layer::first_node_viscosity(run.friction[2 * n], a, nu, model(j - 1)).unwrap(),
+        _ => model(j),
+    };
 
     // 1. The turbulent branch, ν̃ ≥ 0 on the fluid rows, and the symmetry of the profile.
     assert!(run.eddy_ratio > 0.0 && run.u[n] < 0.5 * case.re_tau, "N {n}: laminar (U_c⁺ {}, ν_t/ν {})", run.u[n], run.eddy_ratio);
@@ -698,8 +711,8 @@ fn the_1d_solutions_are_turbulent_and_second_order() {
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn the_wall_law_channel_settles_on_the_laws_stress() {
     for (case, n) in [(&LM_180, 6usize), (&LM_1000, 10)] {
-        let run = settle(case, n, 1e-6, None);
-        check(case, n, &run, None);
+        let run = settle(case, n, 1e-6, None, false);
+        check(case, n, &run, None, false);
         let (wr, law, as_run) = solutions(case, n);
         report(case, n, &run, &wr, &law, &as_run);
     }
@@ -717,8 +730,8 @@ fn the_wall_law_channel_against_the_wall_resolved_solution() {
     let y1 = re / n as f64;
     one_d_order("wall law N 10 at Re_τ 1000.512", re, case.reference_cells - case.reference_cells / n, y1, KAPPA * y1, u_plus(y1));
     for (case, n) in [(&LM_180, 3usize), (&LM_1000, 16), (&LM_1000, 32)] {
-        let run = settle(case, n, 1e-6, None);
-        check(case, n, &run, None);
+        let run = settle(case, n, 1e-6, None, false);
+        check(case, n, &run, None, false);
         let (wr, law, as_run) = solutions(case, n);
         report(case, n, &run, &wr, &law, &as_run);
     }
@@ -746,14 +759,14 @@ fn chi_at_face(solution: &Reference, re_tau: f64, y: f64) -> f64 {
 }
 
 /// The steady column's u⁺ at nodes 0 … N with ν̃ held at `chi`, from `check`'s identities alone: U₁ = u⁺(y₁⁺), then the
-/// trapezoid identity on every link.
-fn trapezoid_nodes(re_tau: f64, n: usize, chi: &[f64]) -> Vec<f64> {
+/// trapezoid identity on every link, the first by `first` (u⁺) if given.
+fn trapezoid_nodes(re_tau: f64, n: usize, chi: &[f64], first: Option<f64>) -> Vec<f64> {
     let y1 = re_tau / n as f64;
     let g = |j: usize| (1.0 - j as f64 * y1 / re_tau) / (1.0 + nu_t(chi[j]));
     let mut u = vec![0.0; n + 1];
     u[1] = u_plus(y1);
     for j in 1..n {
-        u[j + 1] = u[j] + 0.5 * y1 * (g(j) + g(j + 1));
+        u[j + 1] = u[j] + first.filter(|_| j == 1).unwrap_or(0.5 * y1 * (g(j) + g(j + 1)));
     }
     u
 }
@@ -815,8 +828,8 @@ fn the_column_with_a_mixing_length_steps_by_the_trapezoid_rule() {
     let (case, n) = (&LM_180, 4usize);
     let re = case.re_tau;
     let chi = held_column(n, re, |y| KAPPA * y);
-    let run = settle(case, n, 1e-6, Some(&chi));
-    check(case, n, &run, Some(&chi));
+    let run = settle(case, n, 1e-6, Some(&chi), false);
+    check(case, n, &run, Some(&chi), false);
     let y1 = re / n as f64;
     // The continuum increment by composite Simpson in ln y (the integrand is smooth there).
     let continuum = |j: usize| {
@@ -852,9 +865,9 @@ fn the_wall_law_column_with_nu_tilde_held_at_the_wall_resolved_solution() {
         assert_eq!(m % n, 0, "N {n} shares no faces with the reference grid of {m}");
         let y1 = re / n as f64;
         let chi = held_column(n, re, |y| chi_at_face(&solution, re, y));
-        let run = settle(case, n, 1e-6, Some(&chi));
-        check(case, n, &run, Some(&chi));
-        let predicted = trapezoid_nodes(re, n, &chi);
+        let run = settle(case, n, 1e-6, Some(&chi), false);
+        check(case, n, &run, Some(&chi), false);
+        let predicted = trapezoid_nodes(re, n, &chi, None);
         let bars = node_bars(&run, re, n);
         for j in 1..=n {
             let off = (run.u[j] - predicted[j]).abs();
@@ -881,5 +894,109 @@ fn the_wall_law_column_with_nu_tilde_held_at_the_wall_resolved_solution() {
                 100.0 * ((run.u[j + 1] - run.u[j]) / (at(j + 1) - at(j)) - 1.0)
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The first link (fieldcraft_lbm::sa_layer).
+// ---------------------------------------------------------------------------------------------
+
+/// The first link is refused where its identity was not derived (the hybrid collision) and with a checkpoint; off, the
+/// flow is the one it would be without it, bit for bit; on, it sets every first node's viscosity.
+#[test]
+fn the_first_link_is_refused_outside_its_premises_and_off_changes_nothing() {
+    let (_, mut hybrid) = channel_on(&LM_180, 3, Collision::Hrr);
+    assert!(hybrid.set_sa_first_link(true).unwrap_err().to_string().contains("regularized"));
+    let steps = 200;
+    let (_, mut plain) = channel(&LM_180, 3);
+    let (_, mut off) = channel(&LM_180, 3);
+    off.set_sa_first_link(true).unwrap();
+    off.set_sa_first_link(false).unwrap();
+    let (_, mut on) = channel(&LM_180, 3);
+    on.set_sa_first_link(true).unwrap();
+    let refused = fieldcraft_lbm::Backend::checkpoint(&mut on, &mut Sink(Vec::new())).unwrap_err().to_string();
+    assert!(refused.contains("first link"), "{refused}");
+    for _ in 0..steps {
+        plain.step().unwrap();
+        off.step().unwrap();
+        on.step().unwrap();
+    }
+    let cells = plain.grid().len();
+    let populations =
+        |f: &Flow| -> Vec<u64> { (0..Q).flat_map(|q| (0..cells).map(move |c| (q, c))).map(|(q, c)| f.population(q, c).to_bits()).collect() };
+    assert!(populations(&plain) == populations(&off), "off is not the plain flow bit for bit");
+    assert!(populations(&plain) != populations(&on));
+    // Two walls, one first node each, every step.
+    let report = on.sa_first_link_report();
+    assert_eq!(report.applied + report.kept, 2 * steps);
+    assert!(report.applied > 0, "{report:?}");
+}
+
+/// With ν̃ held at Prandtl's mixing length and the first link on, the column settles on the identities of `check` with
+/// the first nodes at the first link's viscosity, so the first link steps by the law's layer and the others by the
+/// trapezoid rule.
+#[test]
+fn the_column_with_the_first_link_steps_by_the_law_on_its_first_link() {
+    let (case, n) = (&LM_180, 4usize);
+    let re = case.re_tau;
+    let chi = held_column(n, re, |y| KAPPA * y);
+    let run = settle(case, n, 1e-6, Some(&chi), true);
+    check(case, n, &run, Some(&chi), true);
+    let law = fieldcraft_lbm::sa_layer::first_link_step(run.friction[0], run.a, run.nu).unwrap() / run.ut;
+    println!("N {n}: link 1 → 2: lattice {:.6} u_τ, the law's layer {law:.6} u_τ", run.u[2] - run.u[1]);
+}
+
+/// The wall-law column with ν̃ held at the wall-resolved solution's and the first link on: Re_τ 1000.512 at N 16, 32 and
+/// 64, settled to 1e-6 u_τ. The identities of `check` hold, and every node lies on [`trapezoid_nodes`] with the
+/// first link's step, within [`node_bars`]; the C_f against the wall-resolved solution is reported beside the one
+/// without the first link.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn the_first_link_with_nu_tilde_held_at_the_wall_resolved_solution() {
+    let case = &LM_1000;
+    let (re, m) = (case.re_tau, case.reference_cells);
+    let solution = reference(re, m, 0.0, 0.0, 0.0, Some(&start(re, m, 0.0)));
+    let wr_bulk = wall_resolved(case).bulk(re);
+    let cf_pct = |bulk: f64| 100.0 * ((wr_bulk / bulk).powi(2) - 1.0);
+    for n in [16usize, 32, 64] {
+        let y1 = re / n as f64;
+        let chi = held_column(n, re, |y| chi_at_face(&solution, re, y));
+        let run = settle(case, n, 1e-6, Some(&chi), true);
+        check(case, n, &run, Some(&chi), true);
+        // The first link's step in wall units: u_τ = ν = 1 and one cell y₁⁺, so the body force along the wall is 1/Re_τ per
+        // wall unit and y₁⁺/Re_τ per cell, and the step scales by y₁⁺ (lattice velocity per u_τ).
+        let (ut, nu) = (run.ut, run.nu);
+        let first = fieldcraft_lbm::sa_layer::first_link_step(ut, run.a, nu).unwrap() / ut;
+        let predicted = trapezoid_nodes(re, n, &chi, Some(first));
+        let bars = node_bars(&run, re, n);
+        for j in 1..=n {
+            let off = (run.u[j] - predicted[j]).abs();
+            assert!(off <= bars[j], "N {n}: node {j} is {off:.3e} u_τ from the predicted profile (bar {:.3e})", bars[j]);
+        }
+        let without = nodes_bulk(&trapezoid_nodes(re, n, &chi, None), re, n);
+        println!(
+            "Re_τ {re}, N {n} (y₁⁺ {y1:.3}), ν̃ held, first link on: settled after {} δ/u_τ, Δ {:.3e} u_τ; C_f {:+.3} % (predicted {:+.3} %, without the first link {:+.3} %); link 1 → 2 {:.4} u_τ (the solution's {:.4})",
+            run.time,
+            run.change,
+            cf_pct(lattice_bulk(&run, n, y1, re, WALL_SHARE.sqrt())),
+            cf_pct(nodes_bulk(&predicted, re, n)),
+            cf_pct(without),
+            run.u[2] - run.u[1],
+            solution.u[2 * m / n] - solution.u[m / n]
+        );
+    }
+}
+
+/// The wall law with the model's own ν̃ and the first link on, at the grids of the runs without it (Re_τ 182.088 at
+/// N 6, Re_τ 1000.512 at N 10, 16 and 32), settled to 1e-6 u_τ: the identities of `check`, and the profile reported
+/// against the wall-resolved solution, the law alone and Lee & Moser.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn the_wall_law_channel_with_the_first_link() {
+    for (case, n) in [(&LM_180, 6usize), (&LM_1000, 10), (&LM_1000, 16), (&LM_1000, 32)] {
+        let run = settle(case, n, 1e-6, None, true);
+        check(case, n, &run, None, true);
+        let (wr, law, as_run) = solutions(case, n);
+        report(case, n, &run, &wr, &law, &as_run);
     }
 }

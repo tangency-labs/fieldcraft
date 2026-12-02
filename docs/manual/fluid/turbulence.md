@@ -204,6 +204,19 @@ to the centre line, and C_f is +19 % or +41 % above the wall-resolved model's; u
 node is a small fraction of δ. The channel against the wall-resolved model and Lee and Moser is in
 [verification](../../verification.md).
 
+**The first link** (`Flow::set_sa_first_link`, solver API, off by default; `crates/lbm/src/sa_layer.rs`). In a
+steady layer the regularized collision steps the velocity from node j to node j + 1 by exactly
+½ (T_j/ν_j + T_{j+1}/ν_{j+1}), the trapezoid rule on the nodes' shear (T the total stress, ν = ν + ν_t; derived in the
+module). On a log profile that is high by 8.2, 2.8 and 1.4 % on the first three links, an error per row that
+refinement does not remove while the first node lies above the viscous sublayer. On, the first fluid node relaxes
+with ν₁* = T₁/(2ΔU* − T₂/ν₂), ΔU* the law's own step over the link: the integral of T/(ν + ν_t) on the model's ν̃,
+κ u_τ y (1 + a β y) with the first-order taper a = 0.9058 derived from the model's constants (β the stress gradient
+over the wall stress), by 16-point Gauss–Legendre. ν̃, the traction and every other node are untouched. It needs the
+regularized collision (the identity's premise) and two cells or more per wall; the GPU and a checkpoint refuse it.
+The on-node wall refuses heat, so the first node's viscosity never reaches an eddy thermal diffusivity. A node keeps
+the model's ν_t where the rule has no positive answer (no wall stress, a stress that changes sign by the second node),
+counted in `Flow::sa_first_link_report`. Its effect in the channel is in [verification](../../verification.md).
+
 Refused, with a message that names the model: another wall model (`musker`, `spalding_bounce`:
 another law's stress would disagree with the ν̃ the model keeps at the wall), interpolated walls and
 the hybrid collision's dynamic σ (both backends); on the GPU also heat, fans and porous zones, and a box face with two kinds of cell (an
@@ -502,6 +515,9 @@ docs/verification.md and summarised in [Large-eddy simulation](les.md).
 ## References
 
 - P. R. Spalart, S. R. Allmaras. *A one-equation turbulence model for aerodynamic flows.* La Recherche Aérospatiale 1994(1):5–21; first as AIAA-92-0439, 1992, doi:10.2514/6.1992-439 (the wall law: its eqs. 7–9).
+- S. V. Patankar. *Numerical Heat Transfer and Fluid Flow.* Hemisphere, 1980, §4.2-3 (the harmonic face diffusivity of two volumes in series).
+- L. N. Trefethen. *Approximation Theory and Approximation Practice.* SIAM, 2013, ch. 19 (Gauss quadrature's convergence in the Bernstein ellipse).
+- P. J. Davis, P. Rabinowitz. *Methods of Numerical Integration.* 2nd ed., Academic Press, 1984, §2.7 (Gauss–Legendre nodes).
 - S. R. Allmaras, F. T. Johnson, P. R. Spalart. *Modifications and clarifications for the implementation of the Spalart–Allmaras turbulence model.* ICCFD7-1902, 2012.
 - P. F. Felzenszwalb, D. P. Huttenlocher. *Distance transforms of sampled functions.* Theory of Computing 8:415–428, 2012.
 - A. W. Vreman. *An eddy-viscosity subgrid-scale model for turbulent shear flow: Algebraic theory and applications.* Phys. Fluids 16(10):3670–3681, 2004. doi:[10.1063/1.1785131](https://doi.org/10.1063/1.1785131)

@@ -973,6 +973,17 @@ struct SaState {
     model: bool,
     /// ν̃ held at this field after every step's transport and wall law ([`Flow::hold_sa_nu_tilde`]).
     held: Option<Vec<f64>>,
+    /// With the first link on ([`Flow::set_sa_first_link`]): each wall node's second node, in the nodes' order.
+    first_link: Option<Vec<usize>>,
+    first_link_report: SaFirstLinkReport,
+}
+
+/// How often the first link's rule ([`crate::sa_layer`]) set a first node's viscosity, and how often a node kept the
+/// model's own because the rule had no positive answer there ([`Flow::sa_first_link_report`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SaFirstLinkReport {
+    pub applied: u64,
+    pub kept: u64,
 }
 
 /// Cells per parallel block of the collision and the streaming: about a 256th of the grid, so a
@@ -1747,7 +1758,16 @@ impl Flow {
                 let distance = crate::distance::WallDistance::new(&grid, mask, &surface, periodic, &setup.limits)?;
                 let inflow = sa.inflow_ratio * nu;
                 let field = SaField::new(sides, mask.to_vec(), inflow, inflow)?;
-                Some(SaState { field, distance, vorticity: filled(n, 0.0, "vorticities")?, substeps: None, model: true, held: None })
+                Some(SaState {
+                    field,
+                    distance,
+                    vorticity: filled(n, 0.0, "vorticities")?,
+                    substeps: None,
+                    model: true,
+                    held: None,
+                    first_link: None,
+                    first_link_report: SaFirstLinkReport::default(),
+                })
             }
         };
         open.shrink_to_fit();
@@ -2325,6 +2345,78 @@ impl Flow {
     #[doc(hidden)]
     pub fn sa_nu_tilde_held(&self) -> bool {
         self.sa.as_ref().is_some_and(|s| s.held.is_some())
+    }
+
+    /// Turn the first link of the Spalart–Allmaras wall law on or off ([`crate::sa_layer`]): on, each first fluid node
+    /// of the on-node wall relaxes with the viscosity that steps the velocity to the second node by the law's own
+    /// layer; off (the default), with the model's ν + ν_t, bit for bit. Refused unless the flow has Han's on-node wall
+    /// with the model's own law (`spalart_allmaras_bounce`) and the regularized collision, the rule's premises, and
+    /// every wall's second node is a fluid node of no wall (N ≥ 2 cells per wall). Not part of a checkpoint (one with
+    /// it on is refused); the GPU backend refuses the flow.
+    pub fn set_sa_first_link(&mut self, on: bool) -> Result<()> {
+        let Some(sa) = &mut self.sa else {
+            return Err(Error::Invalid("the first link needs the Spalart–Allmaras model".into()));
+        };
+        if !on {
+            sa.first_link = None;
+            sa.field.set_nu_t_override(Vec::new());
+            return Ok(());
+        }
+        let seconds = self.first_link_seconds()?;
+        if let Some(sa) = &mut self.sa {
+            sa.first_link = Some(seconds);
+        }
+        Ok(())
+    }
+
+    /// Each wall node's second node for the first link, in the nodes' order, or why the first link is refused
+    /// ([`Flow::set_sa_first_link`]).
+    fn first_link_seconds(&self) -> Result<Vec<usize>> {
+        let Some(nodes) = self.nodes.as_ref().filter(|n| n.law() == NodeLaw::SpalartAllmaras) else {
+            return Err(Error::Invalid("the first link needs Han's on-node wall with the Spalart–Allmaras law (`spalart_allmaras_bounce`)".into()));
+        };
+        if self.collision != Collision::Regularized {
+            return Err(Error::Invalid(format!(
+                "not supported yet: the first link with the {:?} collision; its link identity is derived for the regularized collision",
+                self.collision
+            )));
+        }
+        let node_cells: Vec<usize> = nodes.nodes().iter().map(|w| w.cell as usize).collect();
+        let mut firsts: Vec<usize> = nodes.nodes().iter().map(|w| w.interior as usize).collect();
+        let mut seconds = Vec::with_capacity(firsts.len());
+        for w in nodes.nodes() {
+            let axis = usize::from(w.axis);
+            let mut p = self.grid.coords(w.interior as usize);
+            let next = p.get(axis).and_then(|&c| c.checked_add_signed(isize::from(w.inward)));
+            let second = next.filter(|&c| c < self.grid.cells.get(axis).copied().unwrap_or(0)).map(|c| {
+                p[axis] = c;
+                self.grid.index(p)
+            });
+            match second.filter(|&c| self.is_fluid(c) && !node_cells.contains(&c) && !firsts.contains(&c)) {
+                Some(c) => seconds.push(c),
+                None => {
+                    return Err(Error::Invalid(
+                        "not supported yet: the first link where a wall's second node is a wall's node or first node (fewer than 2 cells per wall)"
+                            .into(),
+                    ));
+                }
+            }
+        }
+        firsts.sort_unstable();
+        if firsts.windows(2).any(|w| w[0] == w[1]) {
+            return Err(Error::Invalid("not supported yet: the first link where two walls share a first node".into()));
+        }
+        Ok(seconds)
+    }
+
+    /// Whether the first link's rule is on ([`Flow::set_sa_first_link`]).
+    pub fn sa_first_link(&self) -> bool {
+        self.sa.as_ref().is_some_and(|s| s.first_link.is_some())
+    }
+
+    /// The first link's counts since the flow was built ([`SaFirstLinkReport`]).
+    pub fn sa_first_link_report(&self) -> SaFirstLinkReport {
+        self.sa.as_ref().map(|s| s.first_link_report).unwrap_or_default()
     }
 
     /// The body acceleration in lattice units.
@@ -3075,6 +3167,23 @@ impl Flow {
         if let Some(values) = &sa.held {
             sa.field.set_nu_tilde(values)?;
         }
+        // The first link (crate::sa_layer): each first node's viscosity from the wall's friction, the body force along
+        // its stress and the second node's ν + ν_t.
+        if let (Some(seconds), Some(nodes)) = (&sa.first_link, &self.nodes) {
+            let mut over = Vec::with_capacity(seconds.len());
+            for (w, &second) in nodes.nodes().iter().zip(seconds) {
+                let tau = w.stress.iter().map(|s| s * s).sum::<f64>().sqrt();
+                let along = if tau > 0.0 { (0..3).map(|d| self.acceleration[d] * w.stress[d] / tau).sum() } else { 0.0 };
+                match crate::sa_layer::first_node_viscosity(w.friction, along, nu, nu + sa.field.nu_t(second, nu)) {
+                    Some(v) => {
+                        over.push((w.interior as usize, v - nu));
+                        sa.first_link_report.applied += 1;
+                    }
+                    None => sa.first_link_report.kept += 1,
+                }
+            }
+            sa.field.set_nu_t_override(over);
+        }
         Ok(())
     }
 
@@ -3236,7 +3345,8 @@ impl Flow {
                     (_, Some(field)) => field.nu_t(b * block + i, nu0),
                     _ => 0.0,
                 };
-                let explicit = (nu_explicit > 0.0).then(|| 1.0 / (1.0 / wp + 3.0 * nu_explicit));
+                // Only the first link's override (ν + ν_t > 0) is ever below 0.
+                let explicit = (nu_explicit != 0.0).then(|| 1.0 / (1.0 / wp + 3.0 * nu_explicit));
                 // Smagorinsky's implicit rate of the cell's own flux (Hou et al.).
                 let flux = || crate::turbulence::flux(&fq, rho, u, force, forced);
                 let implicit = || crate::turbulence::omega(&flux(), rho, wp, cell_c);
@@ -3751,6 +3861,9 @@ impl crate::backend::Backend for Flow {
         }
         if self.sa_nu_tilde_held() {
             return Err(Error::Invalid("not supported yet: a checkpoint with ν̃ held at a given field".into()));
+        }
+        if self.sa_first_link() {
+            return Err(Error::Invalid("not supported yet: a checkpoint with the Spalart–Allmaras first link on".into()));
         }
         // Streaming targets are allocated once, not cloned into a separate snapshot.
         self.targets()?;
