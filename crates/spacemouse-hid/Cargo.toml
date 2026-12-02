@@ -1,0 +1,23 @@
+[package]
+name = "fieldcraft-spacemouse-hid"
+description = "FieldCraft's 3D mouse device layer: finds HID multi-axis controllers, reads them read-only on a background thread and decodes their reports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# Native only: the browser build gets an empty crate (no HID access, no threads).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+async-hid = "0.5.3"
+futures-lite = { version = "2.6", default-features = false }
+log = { workspace = true }
+# Descriptor parsing, report decoding, buttons and calibration: SolidCraft's shared 3D mouse crate,
+# reached through the UI kit as `solidcraft_ui_kit::space_mouse` so FieldCraft and SolidCraft read
+# devices the same way (tangency-labs/fieldcraft#1143, docs/adr/0001-libraries.md). This crate uses
+# nothing else of the kit.
+solidcraft-ui-kit = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -16,7 +16,8 @@ v0.40, with its `solidcore-record` geometry records from the copy SolidCraft ven
 is the primary geometry source: FieldCraft opens SolidCraft designs and
 meshes from SolidCraft's tessellation, and reads face-tagged meshes SolidCraft exports. Other CAD
 exchange files (STEP, which SolidCraft's kernel already reads) can be added as secondary inputs
-through the same crate. Only `fieldcraft-geometry` may depend on SolidCraft.
+through the same crate. Only `fieldcraft-geometry` may depend on SolidCraft (exceptions: the UI
+kit below, and the 3D mouse input exception further down, accepted on #1143).
 
 **Desktop UI: SolidCraft's UI kit** (`solidcraft-ui-kit` and the `solidcraft-theme` token contract
 it draws from; same pinned commit, MIT OR Apache-2.0 from 615a4adc1f on, see below).
@@ -47,6 +48,32 @@ ship the brand artwork, name or logo without it. `deny.toml` accepts the brand l
 global allow list; any other crate under that licence needs its own recorded permission before
 FieldCraft depends on it. FieldCraft does not use `solidcraft-look` yet: whether it draws
 SolidCraft's icons and themes or its own is still the owner's decision.
+
+**3D mouse input: SolidCraft's shared 3D mouse crate, through the UI kit — accepted.** *Status:
+proposed 2026-11-26; decided by the FieldCraft maintainer (jyviko) on
+https://github.com/tangency-labs/fieldcraft/issues/1143: FieldCraft takes SolidCraft's device code
+for the device side and keeps its own motion and camera code, and rather than depending on
+`solidcraft-space-mouse` directly, both apps use it from a shared spot. SolidCraft shares it from
+v0.51.2 on (tangency-labs/solidcraft#23231): the crate is re-exported by the UI kit as
+`solidcraft_ui_kit::space_mouse`.* The SpaceMouse device layer (`crates/spacemouse-hid`) reads HID
+report descriptors, decodes input reports, names the measured devices' buttons and applies a
+per-device axis calibration with it. The crate is MIT OR Apache-2.0 (the SolidCraft workspace
+licence), has no dependencies of its own, no I/O, no `unsafe`, and builds for wasm32. Written by
+SolidCraft from the USB HID 1.11 specification and the HID Usage Tables. Why a dependency rather
+than our own parser: it is the same, already-measured reading of 3Dconnexion's and homemade
+devices that SolidCraft ships, and FieldCraft would otherwise grow a second, divergent HID
+descriptor parser and calibration. Depending on a crate is not porting code: nothing is copied.
+The exception is narrow:
+- Only `fieldcraft-spacemouse-hid` may depend on `solidcraft-ui-kit` besides the UI crate, and
+  only for `space_mouse`; it may not depend on `solidcraft-space-mouse` directly, nor on any other
+  SolidCraft crate (`cargo xtask layers`, `SOLIDCRAFT_SPACE_MOUSE`). The crates above reach its
+  calibration and button types through `fieldcraft-spacemouse-hid`'s re-exports.
+- It comes at the same tag as every other SolidCraft crate (the "SolidCraft pin",
+  docs/architecture.md), so there is one copy of it, the one SolidCraft draws with.
+- `deny.toml` needs no change: the git source is already allowed and the kit's licence is
+  permissive.
+- FieldCraft's own reader thread, hot-plug, read-only open, fixed-format fallback (Windows and
+  macOS give the reader no descriptor), motion filter and camera stay its own (ADR 0002).
 
 **Meshing: our own**, implemented from published papers (`docs/meshing/literature.md`).
 Robust predicates follow Shewchuk's adaptive-precision arithmetic (the paper; his reference

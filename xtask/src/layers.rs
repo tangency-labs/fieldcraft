@@ -62,6 +62,10 @@ pub const TABLE: &[(&str, Class)] = &[
     ("gpu", Class::Layer(7)),
     ("lbm-gpu", Class::Layer(7)),
     ("mesh-gpu", Class::Layer(7)),
+    // L7: the 3D mouse's HID device layer (native only; empty on wasm32). It reads devices with
+    // SolidCraft's shared crate through the UI kit, which brings egui and wgpu, so it sits with
+    // the UI that uses it.
+    ("spacemouse-hid", Class::Layer(7)),
     ("ui-egui", Class::Layer(7)),
     ("mcp", Class::Layer(7)),
     ("testkit", Class::Testkit),
@@ -85,6 +89,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["gpu", "lbm-gpu"],
     // So does the projection smoothing GPU device.
     &["gpu", "mesh-gpu"],
+    // The window reads the 3D mouse through its device layer.
+    &["spacemouse-hid", "ui-egui"],
 ];
 
 fn intra_layer_allowed(from: &str, to: &str) -> bool {
@@ -118,9 +124,24 @@ pub const SOLIDCRAFT_UI_KIT: (&str, &[&str]) = (
     &["solidcraft-ui-kit", "solidcraft-theme", "solidcraft-look", "solidcraft-ui-registry", "solidcraft-ui-text", "solidcraft-panel-layout"],
 );
 
-/// Whether `krate` (short name) may depend on the SolidCraft crate `dep`.
+/// The SpaceMouse device layer (maintainer's decision on tangency-labs/fieldcraft#1143,
+/// docs/adr/0001-libraries.md): it reads HID report descriptors, buttons and calibration with
+/// SolidCraft's shared 3D mouse crate, which it reaches only through the UI kit
+/// (`solidcraft_ui_kit::space_mouse`, so FieldCraft and SolidCraft read devices the same way), and
+/// uses nothing else of SolidCraft's. Short crate name, then the one SolidCraft crate it may use.
+pub const SOLIDCRAFT_SPACE_MOUSE: (&str, &str) = ("spacemouse-hid", "solidcraft-ui-kit");
+
+/// SolidCraft's shared 3D mouse crate: reached only through the UI kit (`space_mouse`), never as a
+/// direct dependency of any FieldCraft crate, the geometry gateway and the UI included.
+pub const SOLIDCRAFT_SPACE_MOUSE_CRATE: &str = "solidcraft-space-mouse";
+
+/// Whether `krate` (short name) may depend on the SolidCraft crate `dep`. The ban on
+/// [`SOLIDCRAFT_SPACE_MOUSE_CRATE`] comes before every exemption.
 fn may_use_solidcraft(krate: &str, dep: &str) -> bool {
-    krate == SOLIDCRAFT_GATEWAY || (krate == SOLIDCRAFT_UI_KIT.0 && SOLIDCRAFT_UI_KIT.1.contains(&dep))
+    dep != SOLIDCRAFT_SPACE_MOUSE_CRATE
+        && (krate == SOLIDCRAFT_GATEWAY
+            || (krate == SOLIDCRAFT_UI_KIT.0 && SOLIDCRAFT_UI_KIT.1.contains(&dep))
+            || (krate, dep) == SOLIDCRAFT_SPACE_MOUSE)
 }
 
 /// First layer allowed to use UI crates.
@@ -395,6 +416,22 @@ mod tests {
             let v = check(&[c("fieldcraft-ui-egui", &[(other, Normal, false)])]);
             assert!(matches!(v[..], [Violation::SolidCraftOutsideGeometry { .. }]), "{other}");
         }
+    }
+
+    #[test]
+    fn only_the_device_layer_reaches_the_space_mouse_crate_through_the_kit_and_nothing_else() {
+        assert!(check(&[c("fieldcraft-spacemouse-hid", &[("solidcraft-ui-kit", Normal, false)])]).is_empty());
+        // The shared crate is reached through the kit only, never directly.
+        for krate in ["fieldcraft-spacemouse-hid", "fieldcraft-spacemouse", "fieldcraft-ui-egui", "fieldcraft-engine", "fieldcraft-geometry"] {
+            let v = check(&[c(krate, &[("solidcraft-space-mouse", Normal, false)])]);
+            assert!(matches!(v[..], [Violation::SolidCraftOutsideGeometry { .. }]), "{krate}");
+        }
+        for other in ["solidcraft-kernel", "solidcraft-theme", "solidcraft-look", "solidcore-record"] {
+            let v = check(&[c("fieldcraft-spacemouse-hid", &[(other, Normal, false)])]);
+            assert!(matches!(v[..], [Violation::SolidCraftOutsideGeometry { .. }]), "{other}");
+        }
+        let v = check(&[c("fieldcraft-spacemouse", &[("solidcraft-ui-kit", Normal, false)])]);
+        assert!(matches!(v[..], [Violation::SolidCraftOutsideGeometry { .. }]));
     }
 
     #[test]
