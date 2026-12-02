@@ -9,6 +9,10 @@
 //! the model. The gizmo's axis tips turn the view to look along them. The bar and the gizmo
 //! follow SolidCraft's `viewport.rs` (MIT OR Apache-2.0), see ATTRIBUTION.md.
 //!
+//! On the desktop a 3D mouse (SpaceMouse) moves the model as if held in the hand, while the window
+//! has focus ([`crate::spacemouse`]): push to pan, pull or push to zoom, twist and tilt to turn
+//! it about the selection, the model point at the view centre or the centre of what is drawn.
+//!
 //! Selection ([`crate::selection`]): what a click would pick is highlighted under the pointer; a
 //! click selects it (Shift adds, Cmd/Ctrl adds or removes, a click on nothing clears), Escape
 //! clears. The selection bar (top centre) chooses what is picked and turns on box selection,
@@ -64,6 +68,16 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
         app.reframe = crate::framing::Reframe::merge(app.reframe, crate::framing::Reframe::IfOffscreen);
         ui.ctx().request_repaint();
     }
+    // The 3D mouse moves the camera before the mouse does (and drops a framing still waiting).
+    // An offscreen capture (`ui.capture`) draws the camera as it is: the live device queue is
+    // left for the window's next real frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !app.capturing {
+        app.spacemouse_frame(ui.ctx());
+    }
+    // A device button may have opened the 3D mouse menu.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::spacemouse::menu(app, ui);
     app.apply_reframe();
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
     let boxing = !external && app.pick.box_mode && app.pick.filter.boxes();
@@ -534,6 +548,9 @@ fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: 
         let alt = ui.input(|i| i.modifiers.alt) && scroll != 0.0;
         let step = (f64::from(scroll) * ZOOM_PER_POINT).exp();
         let sized = alt && ((app.relaxing() && app.relax_scale_radius(step)) || (app.moving_nodes() && app.node_move_scale_radius(step)));
+        // The 3Dconnexion driver, running alongside, can turn cap motion into wheel events.
+        #[cfg(not(target_arch = "wasm32"))]
+        let sized = sized || (scroll != 0.0 && app.spacemouse_wheel_blocked());
         if !sized && (factor - 1.0).abs() > NO_ZOOM {
             let anchor = at.and_then(|p| {
                 app.surface_point(p).or_else(|| app.cam.target_plane_point(f64::from(p.x - rect.left()), f64::from(p.y - rect.top()), w, h))
@@ -567,9 +584,13 @@ fn zoom_sign(app: &ModelApp) -> f64 {
     if app.ui.reverse_zoom { -1.0 } else { 1.0 }
 }
 
-/// The orbit's pivot, while orbiting: a small ring with a dot.
+/// The orbit's pivot, while orbiting with the mouse or the 3D mouse: a small ring with a dot.
 fn pivot_marker(app: &ModelApp, painter: &egui::Painter, t: &Tokens) {
-    if let Some(at) = app.viewport.orbit_pivot.and_then(|p| to_screen(app, p)) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let pivot = app.viewport.orbit_pivot.or_else(|| app.spacemouse_marker());
+    #[cfg(target_arch = "wasm32")]
+    let pivot = app.viewport.orbit_pivot;
+    if let Some(at) = pivot.and_then(|p| to_screen(app, p)) {
         painter.circle_filled(at, 2.5, t.accent);
         painter.circle_stroke(at, 6.0, Stroke::new(1.5, t.accent));
     }

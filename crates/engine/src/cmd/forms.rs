@@ -2767,6 +2767,83 @@ pub const IMAGE_SAVE: &[Field] = &[
     group("camera", "Camera", CAMERA).help("The camera the picture is taken with: where it looks from and at.").hint("the viewport's camera"),
 ];
 pub const VIEW_NAME: &[Field] = &[reference("name", "View", C::SavedView).help("The saved view.").req()];
+
+// ---- The 3D mouse (view.spacemouse.set) ----
+
+const SPACEMOUSE_GAIN: &[Field] = &[
+    range("pan_x", "Pan left/right", D::None, 0.0, 10.0).help("Sensitivity of panning left and right, 0 to 10; 1 is the default rate."),
+    range("pan_y", "Pan up/down", D::None, 0.0, 10.0).help("Sensitivity of panning up and down, 0 to 10."),
+    range("zoom", "Zoom", D::None, 0.0, 10.0).help("Sensitivity of zooming (pushing and pulling the cap), 0 to 10."),
+    range("rot_x", "Tilt", D::None, 0.0, 10.0).help("Sensitivity of tilting the model forward and back, 0 to 10."),
+    range("rot_y", "Spin", D::None, 0.0, 10.0).help("Sensitivity of spinning the model about the vertical, 0 to 10."),
+    range("rot_z", "Roll", D::None, 0.0, 10.0).help("Sensitivity of rolling (the view stays upright, so roll is not used yet), 0 to 10."),
+];
+const fn spacemouse_flags(what: &'static str) -> [Field; 6] {
+    [
+        flag("pan_x", "Pan left/right").help(what),
+        flag("pan_y", "Pan up/down").help(what),
+        flag("zoom", "Zoom").help(what),
+        flag("rot_x", "Tilt").help(what),
+        flag("rot_y", "Spin").help(what),
+        flag("rot_z", "Roll").help(what),
+    ]
+}
+const SPACEMOUSE_INVERT: &[Field] = &spacemouse_flags("Move the other way on this motion.");
+const SPACEMOUSE_MUTED: &[Field] = &spacemouse_flags("Turn this motion off: the cap no longer moves the view this way.");
+const SPACEMOUSE_SMOOTHING: &[Field] = &[
+    flag("enabled", "Smoothing").help("Filter the device's noise (1 euro filter); off passes each reading straight through."),
+    range("min_cutoff_hz", "Steadiness cutoff (Hz)", D::None, 0.05, 50.0)
+        .help("Filter cutoff while the cap is nearly still, in hertz: lower is steadier but lags more. Default 2."),
+    range("beta", "Speed response", D::None, 0.0, 100.0).help("How quickly the filter opens up on fast moves: higher lags less. Default 4."),
+    range("derivative_cutoff_hz", "Speed cutoff (Hz)", D::None, 0.05, 50.0).help("Cutoff of the filter's speed estimate, in hertz. Default 1."),
+];
+pub const SPACEMOUSE_SET: &[Field] = &[
+    flag("enabled", "3D mouse").help("Read a 3D mouse at all; off closes the device in the desktop app."),
+    range("full_scale", "Full scale (counts)", D::None, 50.0, 2000.0)
+        .help("Raw device counts that read as a firm push, 50 to 2000; smaller makes the cap more sensitive. Default 350."),
+    range("speed", "Overall speed", D::None, 0.0, 10.0).help("Multiplies every motion, 0 to 10. Default 1."),
+    range("dead_zone", "Dead zone", D::None, 0.0, 0.5)
+        .help("How far the cap moves before the view does, as a fraction of a firm push, 0 to 0.5. Default 0.05."),
+    range("curve", "Response curve", D::None, 0.0, 1.0)
+        .help("0 is linear; towards 1 small movements are gentler while a firm push still reaches full speed. Default 0.4."),
+    group("gain", "Sensitivity", SPACEMOUSE_GAIN).help("Sensitivity per motion, multiplying the overall speed."),
+    group("invert", "Invert", SPACEMOUSE_INVERT).help("Motions that move the other way."),
+    group("muted", "Off", SPACEMOUSE_MUTED).help("Motions turned off."),
+    choice("lock", "Lock", &[("none", "None"), ("rotation_only", "Rotate only"), ("pan_only", "Pan and zoom only")])
+        .help("Rotate only ignores pan and zoom; pan and zoom only ignores rotation."),
+    choice("dominant", "Dominant axis", &[("off", "Off"), ("soft", "Soft"), ("strongest", "Strongest only")])
+        .help("Off uses every axis; soft damps the weaker ones; strongest only moves on the strongest axis alone."),
+    range("dominance_threshold", "Dominance threshold", D::None, 0.05, 0.9)
+        .help("For soft dominance: how weak, against the strongest, an axis may be before it is damped, 0.05 to 0.9. Default 0.5."),
+    choice("mapping", "Mapping", &[("physical", "Twist turns the model"), ("tilt_turns", "Tilt turns the model")]).help(
+        "How the cap's axes turn the model: twisting the cap turns it the way the cap turns (physical), or tilting the cap left or right turns it.",
+    ),
+    group("smoothing", "Smoothing", SPACEMOUSE_SMOOTHING).help("The noise filter."),
+    flag("reset", "Reset to defaults").help("Put every 3D mouse setting back to its default first, then apply the others given."),
+];
+/// The actions a 3D mouse button can do (`fieldcraft_spacemouse::ButtonAction`, by id), and `default`.
+pub const SPACEMOUSE_BUTTON_ACTIONS: &[(&str, &str)] = &[
+    ("default", "Its default"),
+    ("none", "Nothing"),
+    ("menu", "Open the 3D mouse menu"),
+    ("fit", "Fit to view"),
+    ("view_front", "Front"),
+    ("view_back", "Back"),
+    ("view_top", "Top"),
+    ("view_bottom", "Bottom"),
+    ("view_left", "Left"),
+    ("view_right", "Right"),
+    ("view_iso", "Isometric"),
+    ("rotation_lock", "Rotate only on or off"),
+    ("pan_lock", "Pan and zoom only on or off"),
+];
+pub const SPACEMOUSE_BUTTON_SET: &[Field] = &[
+    int("button", "Button", 1, 32)
+        .help("The button by the number the device reports, 1 to 32 (the 3D Mouse settings page names each one; on a SpaceMouse Wireless 1 is the left button)."),
+    choice("action", "Action", SPACEMOUSE_BUTTON_ACTIONS)
+        .help("What pressing it does: fit, a standard view, the 3D mouse menu, a lock switched on or off, nothing, or `default` for what the device does by default."),
+    flag("reset", "Restore button defaults").help("Put every button back to its device's default first, then apply `button` and `action` if given."),
+];
 const RENDER_ALL_FRAMES: Field = choice("", "All frames", &[("all", "All frames")]);
 const RENDER_FRAME_RANGE: Field = tuple_from("", "Range", &["From", "To"], 2, true, 0.0);
 

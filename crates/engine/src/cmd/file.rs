@@ -483,6 +483,7 @@ impl Session {
         opened.solver_diagnostics = self.solver_diagnostics.take();
         opened.origin = self.origin;
         opened.default_units = self.default_units.clone();
+        opened.spacemouse = self.spacemouse;
         // The hosts count camera requests across documents.
         opened.camera_requests = self.camera_requests;
         opened.clear_history();

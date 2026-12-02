@@ -3,7 +3,8 @@
 //! Defaults, OK / Cancel / Apply over a snapshot); [`ModelApp`] is its [`Host`]. The pages are
 //! drawn only with the kit's `settings_*` helpers, in FieldCraft's words (`locales/en.json`,
 //! `settings.*`), and are grouped as SolidCraft's window groups its pages: General first on its
-//! own, then a group of FieldCraft's own (Privacy, Updates). SolidCraft's Appearance, Layout,
+//! own with the 3D Mouse page ([`crate::spacemouse_settings`]), then a group of FieldCraft's own
+//! (Privacy, Updates). SolidCraft's Appearance, Layout,
 //! Graphics and Navigation pages join from the kit once their bodies and words are kit code.
 //!
 //! A change takes effect and is kept as it is made, through the same setters the rest of the
@@ -28,7 +29,7 @@ use crate::shell::HistoryDock;
 pub const PREFIX: &str = "prefs";
 
 /// The pages, in the list's order. A page's control-channel name is its handle's last part,
-/// lower-cased (`general`, `privacy`, `updates`).
+/// lower-cased (`general`, `mouse3d`, `privacy`, `updates`).
 pub const PAGES: &[Page<ModelApp>] = &[
     Page::Host(HostPage {
         icon: kit::Icon::Kit("prefs_general"),
@@ -38,6 +39,15 @@ pub const PAGES: &[Page<ModelApp>] = &[
         scroll: true,
         draw: general,
         defaults: general_defaults,
+    }),
+    Page::Host(HostPage {
+        icon: kit::Icon::Kit("prefs_mouse3d"),
+        label: "settings.mouse3d",
+        group: None,
+        handle: "prefs:page:Mouse3d",
+        scroll: true,
+        draw: crate::spacemouse_settings::page,
+        defaults: crate::spacemouse_settings::defaults,
     }),
     Page::Host(HostPage {
         icon: kit::Icon::Kit("shield"),
@@ -111,6 +121,8 @@ pub struct Snapshot {
     usage_automation: bool,
     update_check: bool,
     update_skip: String,
+    /// The 3D mouse page's settings.
+    spacemouse: fieldcraft_spacemouse::DevicePrefs,
 }
 
 impl Snapshot {
@@ -126,6 +138,7 @@ impl Snapshot {
             usage_automation: app.prefs.usage_automation,
             update_check: app.prefs.update_check,
             update_skip: app.prefs.update_skip.clone(),
+            spacemouse: app.prefs.spacemouse,
         }
     }
 
@@ -155,6 +168,9 @@ impl Snapshot {
         }
         if (app.prefs.update_check, app.prefs.update_skip.as_str()) != (self.update_check, self.update_skip.as_str()) {
             app.set_update_prefs(self.update_check, Some(self.update_skip.clone()));
+        }
+        if app.prefs.spacemouse != self.spacemouse {
+            app.set_spacemouse_prefs(self.spacemouse);
         }
         app.save_prefs();
     }
@@ -189,6 +205,7 @@ impl Host for ModelApp {
             && now.usage_automation == snapshot.usage_automation
             && now.update_check == snapshot.update_check
             && now.update_skip == snapshot.update_skip
+            && now.spacemouse == snapshot.spacemouse
     }
 
     fn restore(&mut self, snapshot: &Snapshot) -> Result<(), String> {
@@ -199,6 +216,7 @@ impl Host for ModelApp {
     /// Every change is kept as it is made; Apply makes sure the window's own preferences are too.
     fn apply(&mut self) -> Result<(), String> {
         self.settings_edited = Edited::default();
+        self.settle_spacemouse_prefs();
         self.save_prefs();
         Ok(())
     }
@@ -214,6 +232,15 @@ impl ModelApp {
         let page = self.settings.section;
         self.settings.open_at(page, PAGES.len());
         self.ui.menu = None;
+    }
+
+    /// Open Settings at the page `name` (`mouse3d`, as `ui.settings` names it), or at the page it
+    /// last showed for a name that is no page.
+    pub fn open_settings_page(&mut self, name: &str) {
+        if let Some(index) = (0..PAGES.len()).find(|i| page_name(*i).as_deref() == Some(name)) {
+            self.settings.section = index;
+        }
+        self.open_settings();
     }
 }
 
@@ -288,11 +315,11 @@ pub fn from_control(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     let at = match p.get("page") {
         None => None,
         Some(name) => {
-            let name = name.as_str().ok_or("`page` must be a page name: general, privacy or updates")?;
+            let name = name.as_str().ok_or("`page` must be a page name: general, mouse3d, privacy or updates")?;
             Some(
                 (0..PAGES.len())
                     .find(|i| page_name(*i).as_deref() == Some(name))
-                    .ok_or_else(|| format!("no Settings page {name:?} (general, privacy, updates)"))?,
+                    .ok_or_else(|| format!("no Settings page {name:?} (general, mouse3d, privacy, updates)"))?,
             )
         }
     };

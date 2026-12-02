@@ -389,6 +389,11 @@ pub struct Prefs {
     /// malformed numbers (such as `1e400`) or future payloads never drop other preferences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_layout: Option<RawJson>,
+    /// The 3D mouse (Settings › 3D Mouse, `view.spacemouse.*`): on or off, its full scale and the
+    /// motion settings. Read field by field: a value this version cannot read takes its default
+    /// and the others are kept; a section that is no object at all reads as the defaults.
+    #[serde(deserialize_with = "known_or_default")]
+    pub spacemouse: fieldcraft_spacemouse::DevicePrefs,
 }
 
 /// Raw JSON text kept unparsed by [`Prefs`] so malformed numbers or unknown schemas inside
@@ -432,9 +437,12 @@ pub enum PrefsSaveOutcome {
 }
 
 /// A preference as saved, or its default when this version cannot read it (a value a newer
-/// FieldCraft saved): the other preferences keep theirs.
+/// FieldCraft saved, or a number no `f64` holds such as `1e400` from a hand edit): the other
+/// preferences keep theirs. The value is taken as raw text first, so even a number that cannot be
+/// parsed fails only this preference, never the whole file.
 fn known_or_default<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
-    Ok(serde_json::from_value(<Value as serde::Deserialize>::deserialize(d)?).unwrap_or_default())
+    let raw = <Box<serde_json::value::RawValue> as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_str(raw.get()).unwrap_or_default())
 }
 
 impl Default for Prefs {
@@ -459,6 +467,7 @@ impl Default for Prefs {
             show_donate_button: true,
             show_discord_button: true,
             panel_layout: None,
+            spacemouse: fieldcraft_spacemouse::DevicePrefs::default(),
         }
     }
 }
@@ -468,6 +477,8 @@ impl Prefs {
     pub fn load(store: Option<&PrefsStore>) -> Prefs {
         let mut prefs: Prefs = store.and_then(|s| (s.load)()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         prefs.language = crate::i18n::validate_preference(&prefs.language).unwrap_or_else(|_| crate::i18n::ENGLISH.into());
+        // Out-of-range numbers (a hand edit) are clamped, non-finite ones take their default.
+        prefs.spacemouse = prefs.spacemouse.sanitised();
         prefs
     }
 
@@ -1315,6 +1326,8 @@ impl ModelApp {
         // Its commands come from where the window's do now (the job may have started from the
         // command search or the control channel).
         session.origin = self.session.origin;
+        // The 3D mouse settings are the window's preferences; a job's copy may predate a change.
+        session.spacemouse = self.session.spacemouse;
         let old = std::mem::replace(&mut self.session, session);
         off_thread("fieldcraft drop".into(), move || drop(old));
         self.model_changed();
@@ -2268,6 +2281,20 @@ pub(crate) mod tests {
         std::fs::write(&file, br#"{"reverse_zoom": true, "history_dock": "top"}"#).unwrap();
         let prefs = Prefs::load(Some(&store));
         assert_eq!((prefs.reverse_zoom, prefs.history_dock), (true, crate::shell::HistoryDock::Top), "a known dock is read");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A number no `f64` holds in the 3D mouse section (a hand edit) resets that section only:
+    /// every other preference is kept.
+    #[test]
+    fn an_unreadable_number_in_the_3d_mouse_section_keeps_the_other_preferences() {
+        let dir = temp("prefs-spacemouse");
+        let file = dir.join("prefs.json");
+        let store = PrefsStore::file(file.clone());
+        std::fs::write(&file, br#"{"reverse_zoom": true, "spacemouse": {"enabled": false, "full_scale": 1e400}}"#).unwrap();
+        let prefs = Prefs::load(Some(&store));
+        assert!(prefs.reverse_zoom, "the other preferences are kept");
+        assert_eq!(prefs.spacemouse, fieldcraft_spacemouse::DevicePrefs::default());
         let _ = std::fs::remove_dir_all(dir);
     }
 

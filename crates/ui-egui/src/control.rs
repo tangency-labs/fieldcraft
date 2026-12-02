@@ -316,6 +316,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 }),
                 "privacy": privacy_json(app),
                 "settings": crate::settings::describe(app),
+                "spacemouse": crate::spacemouse_settings::describe(app),
                 "updates": app.update_json(),
                 "recent": app.recent.paths,
                 "version": crate::VERSION,

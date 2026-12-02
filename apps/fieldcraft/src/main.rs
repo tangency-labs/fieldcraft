@@ -395,7 +395,15 @@ fn main() -> eframe::Result {
             };
             // Updates (docs/updates.md): checked at most daily when on, installed only on a click.
             fieldcraft_engine::enable_update_checks(true);
+            // The 3Dconnexion driver profile that view.spacemouse.driver.status reads is the
+            // installed one only here, and never in a run driven by automation (`--control`),
+            // which keeps out of the user's saved state.
+            if args.control.is_none() {
+                fieldcraft_engine::use_installed_driver_folder();
+            }
             app = app.with_updates(update::host(cc.egui_ctx.clone(), args.control.is_some()));
+            // The 3D mouse (SpaceMouse), read directly over HID; nothing happens without one.
+            app = app.with_spacemouse(&cc.egui_ctx);
             app.custom_titlebar = CUSTOM_TITLEBAR;
             app.integrated_titlebar = cfg!(target_os = "macos");
             if let Some(rs) = &cc.wgpu_render_state {

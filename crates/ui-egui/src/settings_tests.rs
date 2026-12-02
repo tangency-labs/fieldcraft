@@ -142,9 +142,12 @@ fn every_page_is_reachable_from_the_list_and_through_search() {
         click(&mut app, &ctx, page.handle);
         assert_eq!(app.settings.section, index, "{} shows its page", page.handle);
     }
-    for (word, index, row) in
-        [("units", 0, "Display units"), ("anonymous", 1, "Share anonymous usage"), ("automatically", 2, "Check for updates automatically")]
-    {
+    for (word, index, row) in [
+        ("units", 0, "Display units"),
+        ("dead", 1, "Dead zone"),
+        ("anonymous", 2, "Share anonymous usage"),
+        ("automatically", 3, "Check for updates automatically"),
+    ] {
         let other = (index + 1) % PAGES.len();
         app.settings.section = other;
         frames(&mut app, &ctx, 2);
@@ -552,4 +555,59 @@ fn cancel_restores_floating_history_placement_after_dock_change() {
         let snap = panels.history_placement_snapshot().unwrap();
         assert_eq!(snap.section.unwrap().1, SectionLocation::Floating { origin: Point { x: 90.0, y: 140.0 } });
     });
+}
+
+/// The 3D Mouse page: a click changes the setting at once (in the session and on disk), the
+/// page's Restore Defaults and Cancel put it back, and `ui.inspect` reports it.
+#[test]
+fn the_3d_mouse_page_changes_restores_and_reports() {
+    let prefs = Temp::new("mouse3d");
+    let ctx = egui::Context::default();
+    let mut app = ModelApp::new(Session::default()).with_services(Services { prefs: Some(prefs.store()), ..Default::default() });
+    let reply = from_control(&mut app, &json!({"page": "mouse3d"})).unwrap();
+    assert_eq!(reply["page"], "mouse3d");
+    let drawn = frames(&mut app, &ctx, 3);
+    for label in ["Use a 3D mouse", "Overall speed", "Dead zone", "Response curve", "Smooth the motion", "Reset 3D mouse settings"] {
+        assert!(drawn.iter().any(|d| d.label == label), "{label} is drawn");
+    }
+    assert!(drawn.iter().any(|d| d.label == "Use a 3D mouse" && d.hover.is_some()), "a setting has its hover");
+    // The page scrolls: the switch at its top is in view.
+    click_label(&mut app, &ctx, &drawn, "Use a 3D mouse");
+    assert!(!app.prefs.spacemouse.enabled, "the click applies");
+    assert!(!app.session.spacemouse.enabled, "the commands see it");
+    assert!(!prefs.saved().spacemouse.enabled, "and it is kept");
+    // The page's Restore Defaults (the footer's, as the in-page button does) puts every setting back.
+    app.session.execute("view.spacemouse.set", &json!({"smoothing": {"enabled": false}})).unwrap();
+    frames(&mut app, &ctx, 2);
+    assert!(!app.prefs.spacemouse.motion.smoothing.enabled);
+    from_control(&mut app, &json!({"press": "defaults"})).unwrap();
+    assert_eq!(app.prefs.spacemouse, fieldcraft_spacemouse::DevicePrefs::default());
+    assert_eq!(prefs.saved().spacemouse, fieldcraft_spacemouse::DevicePrefs::default());
+    // A command's change shows on the page and is kept; Cancel puts back what the window found.
+    app.session.execute("view.spacemouse.set", &json!({"speed": 2.5})).unwrap();
+    frames(&mut app, &ctx, 2);
+    assert_eq!(prefs.saved().spacemouse.motion.speed, 2.5);
+    click(&mut app, &ctx, "prefs:cancel");
+    assert_eq!(app.prefs.spacemouse, fieldcraft_spacemouse::DevicePrefs::default());
+    assert_eq!(prefs.saved().spacemouse, fieldcraft_spacemouse::DevicePrefs::default());
+    let inspect = crate::spacemouse_settings::describe(&app);
+    assert_eq!(inspect["status"], "unavailable", "no device reader in tests");
+    assert_eq!(inspect["settings"]["speed"], 1.0);
+    assert_eq!(describe(&app)["values"]["spacemouse"]["enabled"], true);
+}
+
+/// The 3D Mouse page drawn without a window (`ui.capture`'s path). With
+/// `FIELDCRAFT_SETTINGS_CAPTURE` naming a PNG file the picture is written there.
+#[test]
+fn the_3d_mouse_page_draws_offscreen() {
+    let prefs = Temp::new("mouse3d-capture");
+    let mut app = ModelApp::new(Session::default()).with_services(Services { prefs: Some(prefs.store()), ..Default::default() });
+    from_control(&mut app, &json!({"page": "mouse3d"})).unwrap();
+    let size = crate::capture::CaptureSize { width: SCREEN.x, height: SCREEN.y, scale: 1.0 };
+    let image = app.capture(size).expect("the window draws offscreen");
+    assert_eq!(image.size, [SCREEN.x as usize, SCREEN.y as usize]);
+    if let Ok(path) = std::env::var("FIELDCRAFT_SETTINGS_CAPTURE") {
+        let reply = crate::control::capture_to(&mut app, size, Some(&path));
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
 }

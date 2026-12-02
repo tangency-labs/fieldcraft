@@ -73,3 +73,6 @@ edit them by hand.
 Every report the device sent, with its time in milliseconds since the take started, the six raw
 axis values, and the button state. Nothing else: no screen content, no keystrokes, no mouse
 movement. The exact format is in the `README.md` next to the traces.
+
+Using a 3D mouse in FieldCraft, its settings and the 3Dconnexion driver's buttons are covered in
+the manual: [3D mouse](manual/3d-mouse.md).

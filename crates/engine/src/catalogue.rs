@@ -877,9 +877,20 @@ pub static CATALOGUE: &[Capability] = &[
         &["file.recovery.list", "file.recovery.discard"],
     ),
     // Hide, show and isolate act on the browser's items, from their eyes and item menus; saved
-    // views are also saved and shown from the Results panel's Views row.
+    // views are also saved and shown from the Results panel's Views row. The 3D mouse settings
+    // are Settings › 3D Mouse in the app; the search finds them here too.
     Capability {
-        more: &["view.save", "view.restore", "view.delete", "view.list", "view.image.save"],
+        more: &[
+            "view.save",
+            "view.restore",
+            "view.delete",
+            "view.list",
+            "view.image.save",
+            "view.spacemouse.settings",
+            "view.spacemouse.set",
+            "view.spacemouse.button.set",
+            "view.spacemouse.driver.status",
+        ],
         ..covering(
             "view.show_all",
             "Show All",
