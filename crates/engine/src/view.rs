@@ -108,7 +108,7 @@ impl Palette {
             ElementKind::Hex8 | ElementKind::Hex20 => self.hex,
             ElementKind::Tet4 | ElementKind::Tet10 => self.tet,
             ElementKind::Wedge6 => self.wedge,
-            ElementKind::Pyramid5 => self.pyramid,
+            ElementKind::Pyramid5 | ElementKind::Pyramid13 => self.pyramid,
             ElementKind::Tri3 | ElementKind::Tri6 | ElementKind::Quad4 | ElementKind::Quad8 => self.shell,
             ElementKind::Rod2 | ElementKind::Rod3 | ElementKind::Beam2 | ElementKind::Beam3 => self.line_element,
         }

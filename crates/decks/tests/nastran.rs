@@ -221,6 +221,7 @@ fn solid(kind: ElementKind) -> Vec<[f64; 3]> {
     let corners: Vec<[f64; 3]> = match kind {
         ElementKind::Tet4 | ElementKind::Tet10 => vec![[0.0, 0.0, 0.0], [2.0, 0.1, 0.0], [0.2, 1.5, 0.1], [0.3, 0.2, 1.7]],
         ElementKind::Wedge6 => vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.1], [0.1, 1.5, 0.0], [0.1, 0.1, 1.2], [2.1, 0.0, 1.3], [0.0, 1.6, 1.1]],
+        ElementKind::Pyramid13 => vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0], [1.0, 1.0, 2.0]],
         _ => vec![
             [0.0, 0.0, 0.0],
             [2.0, 0.1, 0.0],
@@ -567,6 +568,17 @@ fn solids_keep_nastran_node_order_and_positive_jacobians() {
     let m = one_element(ElementKind::Hex20);
     let model_order: Vec<[f64; 3]> = m.element(7).unwrap().nodes.iter().map(|n| m.node(*n).unwrap().xyz).collect();
     assert!(check_nastran_solid("CHEXA", &model_order).unwrap_err().contains("G13"));
+}
+
+#[test]
+fn pyramid13_writes_a_thirteen_grid_cpyram_in_model_edge_order() {
+    let model = one_element(ElementKind::Pyramid13);
+    let deck = nastran::write(&model).unwrap();
+    let parsed = read(&deck);
+    let card = parsed.cards("CPYRAM").next().expect("CPYRAM card");
+    assert_eq!(int(&card[0]), 7);
+    let nodes: Vec<u32> = card[2..15].iter().map(|field| int(field)).collect();
+    assert_eq!(nodes, model.element(7).unwrap().nodes);
 }
 
 // ---------------------------------------------------------------------------------------------

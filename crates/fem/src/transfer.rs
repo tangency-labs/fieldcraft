@@ -65,7 +65,7 @@ pub struct Hit {
 impl Locator {
     /// A locator over solid elements given by kind and node coordinates (in the model's node
     /// order). Only the solid kinds the kernels have are accepted (tet4, tet10, wedge6, pyramid5,
-    /// hex8, hex20); a node count that does not match the kind, or a coordinate that is not
+    /// pyramid13, hex8, hex20); a node count that does not match the kind, or a coordinate that is not
     /// finite, is refused.
     pub fn new(elements: Vec<(ElementKind, Vec<[f64; 3]>)>) -> Result<Locator> {
         let mut out = Vec::with_capacity(elements.len());

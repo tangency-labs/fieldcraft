@@ -1942,11 +1942,11 @@ mod tests {
         }
     }
 
-    /// The previous results encoding (MCRSLT10, before magnetostatic results) is read as it was: its
+    /// The previous results encoding (MCRSLT11, before pyramid13) is read as it was: its
     /// files open with their results and no note.
     #[test]
     fn results_of_the_previous_encoding_still_open() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT10");
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT11");
         for (name, steps) in [
             ("cantilever", &["Bend", "Modes"][..]),
             ("couette", &["Shear"]),
@@ -2007,7 +2007,7 @@ mod tests {
     #[test]
     fn older_result_encodings_open_without_their_results() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results");
-        for encoding in ["MCRSLT01", "MCRSLT02", "MCRSLT03", "MCRSLT04", "MCRSLT05", "MCRSLT06", "MCRSLT07", "MCRSLT08", "MCRSLT09"] {
+        for encoding in ["MCRSLT01", "MCRSLT02", "MCRSLT03", "MCRSLT04", "MCRSLT05", "MCRSLT06", "MCRSLT07", "MCRSLT08", "MCRSLT09", "MCRSLT10"] {
             for (name, step) in [("cantilever", "Bend"), ("couette", "Shear"), ("impact", "Impact")] {
                 let bytes = std::fs::read(fixtures.join(encoding).join(format!("{name}.fieldcraft"))).unwrap();
                 let file = fieldcraft_io::read(&bytes).unwrap();

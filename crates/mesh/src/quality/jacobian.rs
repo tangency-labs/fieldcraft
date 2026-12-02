@@ -26,6 +26,10 @@
 //!   (t − ½) B_t`, all bilinear in (s, t) and constant along each line to the apex, so the
 //!   determinant is a polynomial of degree (3, 3) on the square and the element's volume is
 //!   4/3 of its integral there.
+//! - pyramid13: the quadratic collapsed map uses the same 13-node rational basis as the
+//!   FEM element. Dividing its two tangential derivatives by the collapse factor gives
+//!   polynomial physical Jacobian columns on the cube; certify their determinant there.
+//!   The volume integrates that determinant with weight 4(1−ζ)².
 //! - hex8/hex20: face 1-2-3-4, then 5-6-7-8 above it; mid-side nodes 9–12 on the edges of 1-2-3-4,
 //!   13–16 on those of 5-6-7-8, 17–20 on edges 1-5, 2-6, 3-7, 4-8.
 
@@ -251,9 +255,99 @@ fn pyramid_columns(xyz: &[[f64; 3]]) -> Result<[[Bernstein; 3]; 3]> {
     Ok(columns)
 }
 
+/// The pyramid13 map in collapsed coordinates: a bilinear base and apex, corrected
+/// by the base-edge and side-edge deviations. Its normalized physical Jacobian
+/// columns are tensor polynomials of degree (2, 2, 1) in the unit cube.
+fn pyramid13_columns(xyz: &[[f64; 3]]) -> Result<[[Bernstein; 3]; 3]> {
+    if xyz.len() < 13 {
+        return Err(Error::Invalid("pyramid13 needs 13 nodes".into()));
+    }
+    let mut values = [[[[[0.0; 3]; 3]; 2]; 3]; 3];
+    let signs = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let edges = [(0, 1), (1, 2), (2, 3), (3, 0)];
+    for (a, plane) in values.iter_mut().enumerate() {
+        for (b, line) in plane.iter_mut().enumerate() {
+            for (c, point) in line.iter_mut().enumerate() {
+                let (u, v, t) = (a as f64 - 1.0, b as f64 - 1.0, c as f64);
+                let w = 1.0 - t;
+                let mut base = [0.0; 3];
+                let mut du = [0.0; 3];
+                let mut dv = [0.0; 3];
+                let mut dt = [0.0; 3];
+                for (i, (su, sv)) in signs.iter().copied().enumerate() {
+                    let l = 0.25 * (1.0 + su * u) * (1.0 + sv * v);
+                    let lu = 0.25 * su * (1.0 + sv * v);
+                    let lv = 0.25 * sv * (1.0 + su * u);
+                    for k in 0..3 {
+                        let delta = xyz[9 + i][k] - 0.5 * (xyz[i][k] + xyz[4][k]);
+                        base[k] += l * xyz[i][k];
+                        du[k] += lu * (xyz[i][k] + 4.0 * t * delta);
+                        dv[k] += lv * (xyz[i][k] + 4.0 * t * delta);
+                        dt[k] += 4.0 * (1.0 - 2.0 * t) * l * delta;
+                    }
+                }
+                let shape = [
+                    (0.5 * (1.0 - u * u) * (1.0 - v), -u * (1.0 - v), -0.5 * (1.0 - u * u)),
+                    (0.5 * (1.0 + u) * (1.0 - v * v), 0.5 * (1.0 - v * v), -(1.0 + u) * v),
+                    (0.5 * (1.0 - u * u) * (1.0 + v), -u * (1.0 + v), 0.5 * (1.0 - u * u)),
+                    (0.5 * (1.0 - u) * (1.0 - v * v), -0.5 * (1.0 - v * v), -(1.0 - u) * v),
+                ];
+                for (i, (x, y)) in edges.iter().copied().enumerate() {
+                    let (f, fu, fv) = shape[i];
+                    for k in 0..3 {
+                        let delta = xyz[5 + i][k] - 0.5 * (xyz[x][k] + xyz[y][k]);
+                        du[k] += w * fu * delta;
+                        dv[k] += w * fv * delta;
+                        dt[k] -= 2.0 * w * f * delta;
+                    }
+                }
+                for k in 0..3 {
+                    let z = xyz[4][k] - base[k] + dt[k] + u * du[k] + v * dv[k];
+                    point[0][k] = du[k];
+                    point[1][k] = dv[k];
+                    point[2][k] = z;
+                }
+            }
+        }
+    }
+    let factors = [Factor { dim: 1, deg: 2 }, Factor { dim: 1, deg: 2 }, Factor { dim: 1, deg: 1 }];
+    let mut out = std::array::from_fn(|_| std::array::from_fn(|_| Bernstein::zero(&factors)));
+    for (column, component) in out.iter_mut().enumerate() {
+        for axis in 0..2 {
+            for i in 0..3 {
+                for j in 0..2 {
+                    let indices = |n| if axis == 0 { (n, i, j) } else { (i, n, j) };
+                    let (a, b, c) = indices(0);
+                    let lo = values[a][b][c][column];
+                    let (a, b, c) = indices(1);
+                    let mid = values[a][b][c][column];
+                    let (a, b, c) = indices(2);
+                    let hi = values[a][b][c][column];
+                    let (a, b, c) = indices(1);
+                    values[a][b][c][column] = quadratic_control(lo, mid, hi);
+                }
+            }
+        }
+        for (k, poly) in component.iter_mut().enumerate() {
+            let poly = poly.as_mut().map_err(|e| Error::Invalid(e.to_string()))?;
+            for (a, plane) in values.iter().enumerate() {
+                for (b, line) in plane.iter().enumerate() {
+                    for (c, point) in line.iter().enumerate() {
+                        poly.set([a, b, c], point[column][k]);
+                    }
+                }
+            }
+        }
+    }
+    let [[a, b, c], [d, e, f], [g, h, i]] = out;
+    Ok([[a?, b?, c?], [d?, e?, f?], [g?, h?, i?]])
+}
+
 /// The Jacobian of a solid element whose node coordinates are already checked.
 pub(crate) fn jacobian(kind: ElementKind, xyz: &[[f64; 3]]) -> Result<Jacobian> {
-    let columns = if kind == ElementKind::Pyramid5 {
+    let columns = if kind == ElementKind::Pyramid13 {
+        pyramid13_columns(xyz)?
+    } else if kind == ElementKind::Pyramid5 {
         pyramid_columns(xyz)?
     } else {
         let (_, dirs) = domain(kind)?;

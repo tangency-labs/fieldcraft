@@ -75,7 +75,7 @@ pub struct ElementType {
 }
 
 /// The element table.
-pub static ELEMENT_TYPES: [ElementType; 6] = [
+pub static ELEMENT_TYPES: [ElementType; 7] = [
     ElementType {
         kind: ElementKind::Tet4,
         family: Family::Tetrahedron,
@@ -121,6 +121,17 @@ pub static ELEMENT_TYPES: [ElementType; 6] = [
         incompatible_modes: false,
     },
     ElementType {
+        kind: ElementKind::Pyramid13,
+        family: Family::Pyramid,
+        nodes: 13,
+        corners: 5,
+        shape: shape::pyramid13,
+        full: Rule::Pyramid(3),
+        reduced: None,
+        mass: Rule::Pyramid(4),
+        incompatible_modes: false,
+    },
+    ElementType {
         kind: ElementKind::Hex8,
         family: Family::Hexahedron,
         nodes: 8,
@@ -146,10 +157,9 @@ pub static ELEMENT_TYPES: [ElementType; 6] = [
 
 /// The table row of an element kind.
 pub fn element_type(kind: ElementKind) -> Result<&'static ElementType> {
-    ELEMENT_TYPES
-        .iter()
-        .find(|t| t.kind == kind)
-        .ok_or_else(|| Error::NotSupported(format!("{} elements (the solver has tet4, tet10, wedge6, pyramid5, hex8 and hex20 so far)", kind.name())))
+    ELEMENT_TYPES.iter().find(|t| t.kind == kind).ok_or_else(|| {
+        Error::NotSupported(format!("{} elements (the solver has tet4, tet10, wedge6, pyramid5, pyramid13, hex8 and hex20 so far)", kind.name()))
+    })
 }
 
 /// How a solid element is formulated.
@@ -182,10 +192,15 @@ impl Formulation {
                 return Err(Error::NotSupported("hybrid elements with incompatible modes or reduced integration".into()));
             }
             return crate::hybrid::pressures(kind).map(|pressures| Formulation::Hybrid { pressures }).ok_or_else(|| {
-                Error::NotSupported(format!(
-                    "hybrid {} elements (with one pressure per element the linear tetrahedron and wedge still lock; use hex8, hex20 or tet10)",
-                    kind.name()
-                ))
+                Error::NotSupported(match kind {
+                    ElementKind::Pyramid5 | ElementKind::Pyramid13 => {
+                        format!("hybrid {} elements (pyramids have no pressure formulation; use hex8, hex20 or tet10)", kind.name())
+                    }
+                    _ => format!(
+                        "hybrid {} elements (with one pressure per element the linear tetrahedron and wedge still lock; use hex8, hex20 or tet10)",
+                        kind.name()
+                    ),
+                })
             });
         }
         if f.incompatible_modes {

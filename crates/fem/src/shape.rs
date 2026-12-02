@@ -123,6 +123,11 @@ pub fn pyramid5(xi: [f64; 3]) -> Shape {
     crate::basis::Basis::Pyramid5.eval(xi)
 }
 
+/// Thirteen-node quadratic pyramid, corners then base and side edge midpoints.
+pub fn pyramid13(xi: [f64; 3]) -> Shape {
+    crate::basis::Basis::Pyramid13.eval(xi)
+}
+
 /// Twenty-node serendipity hexahedron.
 pub fn hex20(xi: [f64; 3]) -> Shape {
     let mut s = Shape::new(20);
