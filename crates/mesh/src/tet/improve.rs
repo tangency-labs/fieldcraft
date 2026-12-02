@@ -131,8 +131,8 @@ fn delete_flat(cx: &mut TetComplex, t: u32) -> Result<bool> {
         let f = face_toward(vs, k);
         Ok(measure::triangle_normal(cx.xyz(f[0])?, cx.xyz(f[1])?, cx.xyz(f[2])?))
     };
-    let flat = match bnd.as_slice() {
-        &[i, j] => {
+    let flat = match *bnd.as_slice() {
+        [i, j] => {
             if tags[i] != tags[j] {
                 return Ok(false);
             }
@@ -140,7 +140,7 @@ fn delete_flat(cx: &mut TetComplex, t: u32) -> Result<bool> {
             let (a, b) = (normal(i)?, normal(j)?);
             measure::dot(a, b) >= ops::BOUNDARY_FLIP_COS
         }
-        &[i, j, l] => {
+        [i, j, l] => {
             if tags[i] != tags[j] || tags[j] != tags[l] || tet_quality(cx, vs)? >= 0.1 {
                 return Ok(false);
             }

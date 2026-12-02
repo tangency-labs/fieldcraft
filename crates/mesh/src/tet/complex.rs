@@ -1218,14 +1218,14 @@ impl TetComplex {
         let tags = self.tags(t)?;
         let bnd: Vec<usize> = (0..4).filter(|&k| ns[k] == NONE).collect();
         let inner: Vec<usize> = (0..4).filter(|&k| ns[k] != NONE).collect();
-        let tag = match bnd.as_slice() {
-            &[i, j] => {
+        let tag = match *bnd.as_slice() {
+            [i, j] => {
                 let tag = tags[i];
                 if tags[j] != tag || tag == NONE || self.is_frozen(tag) {
                     return Ok(false);
                 }
                 // The two boundary faces share the edge of the two other vertices.
-                let &[k, l] = inner.as_slice() else { return Ok(false) };
+                let [k, l] = *inner.as_slice() else { return Ok(false) };
                 if self.curve(vs[k], vs[l]).is_some() {
                     return Ok(false);
                 }
@@ -1248,13 +1248,13 @@ impl TetComplex {
                 }
                 tag
             }
-            &[i, j, l] => {
+            [i, j, l] => {
                 let tag = tags[i];
                 if tags[j] != tag || tags[l] != tag || tag == NONE || self.is_frozen(tag) {
                     return Ok(false);
                 }
                 // Three boundary faces meet at the apex opposite the single interior face `m`.
-                let &[m] = inner.as_slice() else { return Ok(false) };
+                let [m] = *inner.as_slice() else { return Ok(false) };
                 let apex = vs[m];
                 if self.kind(apex) != VertexKind::Face(tag)
                     || [i, j, l].iter().any(|&k| self.curve(apex, vs[k]).is_some())
