@@ -1,0 +1,883 @@
+//! Refined levels: the flows of a refined domain advanced together.
+//!
+//! Each level is a [`Flow`] on its own grid, twice as fine as the level below. A finer level's two ghost layers are
+//! filled from the level above, and the coarser cells under a finer box are refilled from their eight children, once
+//! per step of the coarser level (Qi, Klimach & Roller 2019, §2.2), in the order of Schornbaum & Rüde's Algorithm 1
+//! (SIAM J. Sci. Comput. 38:C96, 2016, arXiv 1508.07982).
+//!
+//! # Transfers
+//! A cell's state is its density, its velocity `u = (Σ f c + F/2)/ρ` (Guo's scheme) and its non-equilibrium
+//! `m_q = f_q − f^eq_q + S_q/2`, with Guo's source `S_q` (Guo, Zheng & Shi 2002). With the force the lattice
+//! populations' non-equilibrium is `f − f^eq = −τ (D f^eq − S) − S/2`: the `S/2` is the half step of Guo's scheme, not
+//! part of the gradient, so `m = −τ (D f^eq − S)` is the quantity proportional to τ that scales between levels. Under acoustic scaling ρ and u are
+//! the same numbers on both levels while every derivative halves, so `m` scales per part of the two-relaxation-time
+//! operator: `m^±_fine = (τ^±_fine / 2τ^±_coarse) m^±_coarse` (Dupuis & Chopard 2003; Lagrava, Malaspinas, Latt &
+//! Chopard 2012, eq. 26–30). A transferred population is `f^eq(ρ, u) + k⁺ m⁺ + k⁻ m⁻ − S/2` (`compose`). A cell's
+//! strain is `S_ab = −P_ab / (2ρ c_s² τ⁺)` with `P_ab = Σ c_a c_b m_q` (Qi, eq. 6).
+//!
+//! **Coarse to fine (eight sources).** A ghost cell lies at `ξ = t` in the unit cube of eight coarse cells, with
+//! `t_a = ¼ s_a d_a`: `s_a` is its child sign and `d_a` the side the block lies on (±1; the block is mirrored by `d`).
+//! With the trilinear weights `w_o = Π_a (o_a ? t_a : 1 − t_a)`, the density and `m` are `Σ_o w_o (·)_o`, exact for
+//! linear fields. The velocity is `u(ξ) = Σ_o w_o u_o + ½ Σ_a D_a t_a (t_a − 1)`, with `D_a = ∂²u/∂x_a²`: the bubble
+//! `ξ_a(ξ_a − 1)` vanishes at the eight corners and so carries no cell value, and the quadratic it adds is exact once
+//! `D` is. The second derivatives come from the corner strains: `∂²u_i/∂x_i² = ∂S_ii/∂x_i`, and for a ≠ i,
+//! `∂²u_i/∂x_a² = 2 ∂S_ia/∂x_a − ∂²u_a/∂x_a∂x_i` with the mixed derivative from the velocities. Geier, Greiner &
+//! Korvink (2009) give the bubble-function interpolation on a square, which Qi, Klimach & Roller (2019) extend to four
+//! sources; the eight-source form in three dimensions is FieldCraft's (#1107). `second` and `interpolate` implement it.
+//!
+//! **Fine to coarse.** The children of a coarse cell sit at `±½` of their own spacing, so the mean of their velocities
+//! is the centre value plus `∇²u/8`; `centre` removes that term, exact for every quadratic; the plain mean is not.
+//!
+//! # Time loop
+//! `advance(l)`: level `l` steps, then, if a finer level exists, that level steps twice, `restrict(l)` fills level `l`'s
+//! covered cells from it, and `fill(l)` refills its ghosts. One `step` is one coarse step; a level's momentum exchange
+//! is in its own lattice units, scaled by `8^-L` into level 0's, the mass likewise.
+
+use crate::flow::{Flow, Group, density_momentum, filled};
+use crate::lattice::{CS2, Q, W, c, equilibrium};
+use crate::setup::{GHOST_LAYERS, LevelSetup, Obstacle, Setup};
+use crate::{Error, Result};
+use fieldcraft_model::Collision;
+use fieldcraft_parallel as parallel;
+
+/// Cells per parallel task of a transfer (as `flow.rs`'s `OPEN_BLOCK`).
+const TRANSFER_BLOCK: usize = 1024;
+
+/// The symmetric pairs of a strain rate, in the order xx yy zz xy xz yz.
+const PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
+
+/// The index in [`PAIRS`] of the symmetric entry (i, a).
+const SYM: [[usize; 3]; 3] = [[0, 3, 4], [3, 1, 5], [4, 5, 2]];
+
+/// The flows of a refined domain's levels, coarsest first, advanced together.
+pub struct Refined {
+    levels: Vec<Flow>,
+    pairs: Vec<Pair>,
+    /// Each level's momentum sums over one coarse step, by group.
+    sums: Vec<Vec<[f64; 3]>>,
+    forces: Vec<[f64; 3]>,
+    /// The transfer results of one pass, one entry per ghost or covered cell.
+    scratch: Vec<[f64; Q]>,
+}
+
+/// A finer level's ghost cell: its populations come from eight coarse sources.
+struct Ghost {
+    cell: u32,
+    sources: [u32; 8],
+    /// The side of the coarse block the ghost lies on, per axis (±1).
+    d: [i8; 3],
+    /// The ghost's position in the block's unit cube, per axis (±¼).
+    t: [f64; 3],
+}
+
+/// A coarse cell under a finer box: its populations come from its eight children.
+struct Covered {
+    cell: u32,
+    children: [u32; 8],
+}
+
+/// The coupling of level L with level L + 1: the transfer tables and the relaxation factors (`down` coarse to fine,
+/// `up` fine to coarse; the symmetric and the antisymmetric part of the TRT operator).
+struct Pair {
+    ghosts: Vec<Ghost>,
+    covered: Vec<Covered>,
+    down: [f64; 2],
+    up: [f64; 2],
+}
+
+/// A level's populations and the constants its transfers read.
+struct View<'a> {
+    f: &'a [f64],
+    stride: usize,
+    tau_plus: f64,
+    regularized: bool,
+    acceleration: [f64; 3],
+}
+
+impl<'a> View<'a> {
+    fn of(flow: &'a Flow) -> View<'a> {
+        let (omega_plus, _) = flow.omegas();
+        View {
+            f: &flow.f,
+            stride: flow.stride,
+            tau_plus: 1.0 / omega_plus,
+            regularized: flow.collision() == Collision::Regularized,
+            acceleration: flow.acceleration(),
+        }
+    }
+
+    fn populations(&self, cell: usize) -> Option<[f64; Q]> {
+        let mut out = [0.0; Q];
+        for (q, v) in out.iter_mut().enumerate() {
+            *v = *self.f.get(q * self.stride + cell)?;
+        }
+        Some(out)
+    }
+}
+
+/// One cell's state for a transfer.
+struct Node {
+    rho: f64,
+    u: [f64; 3],
+    m: [f64; Q],
+    /// The strain rate in [`PAIRS`] order.
+    s: [f64; 6],
+}
+
+/// Guo's source of force `force` at velocity `u`, per direction.
+fn guo_source(force: [f64; 3], u: [f64; 3]) -> [f64; Q] {
+    let uf = u[0] * force[0] + u[1] * force[1] + u[2] * force[2];
+    std::array::from_fn(|q| {
+        let cq = c(q);
+        let cf = cq[0] * force[0] + cq[1] * force[1] + cq[2] * force[2];
+        let cu = cq[0] * u[0] + cq[1] * u[1] + cq[2] * u[2];
+        W[q] * (3.0 * cf + 9.0 * cu * cf - 3.0 * uf)
+    })
+}
+
+/// The state of a cell whose populations are `fq`, in acceleration `a`: `None` unless its density is a positive number.
+/// The regularised collision reads only the second moment of `m`, so under it `m` is rebuilt from that moment.
+fn node(fq: &[f64; Q], a: [f64; 3], tau_plus: f64, regularized: bool) -> Option<Node> {
+    let (rho, j) = density_momentum(fq);
+    if !(rho > 0.0 && rho.is_finite()) {
+        return None;
+    }
+    let force = a.map(|x| rho * x);
+    let u = [0, 1, 2].map(|k| (j[k] + 0.5 * force[k]) / rho);
+    let source = guo_source(force, u);
+    let mut m: [f64; Q] = std::array::from_fn(|q| fq[q] - equilibrium(q, rho, u) + 0.5 * source[q]);
+    let mut p = [0.0; 6];
+    for (q, mq) in m.iter().enumerate() {
+        let cq = c(q);
+        for (k, &(x, y)) in PAIRS.iter().enumerate() {
+            p[k] += cq[x] * cq[y] * mq;
+        }
+    }
+    if regularized {
+        let trace = p[0] + p[1] + p[2];
+        for (q, mq) in m.iter_mut().enumerate() {
+            *mq = W[q] * 4.5 * (quadratic_form(&p, c(q)) - trace / 3.0);
+        }
+    }
+    let s = p.map(|v| -v / (2.0 * CS2 * tau_plus * rho));
+    Some(Node { rho, u, m, s })
+}
+
+/// `c · P · c` for the symmetric tensor `p` in [`PAIRS`] order.
+fn quadratic_form(p: &[f64; 6], v: [f64; 3]) -> f64 {
+    let mut sum = 0.0;
+    for (k, &(x, y)) in PAIRS.iter().enumerate() {
+        let twice = if x == y { 1.0 } else { 2.0 };
+        sum += twice * p[k] * v[x] * v[y];
+    }
+    sum
+}
+
+/// The populations of a cell with density `rho`, velocity `u` and non-equilibrium `m`, the TRT factors `k` (symmetric,
+/// antisymmetric), in acceleration `a`.
+fn compose(rho: f64, u: [f64; 3], m: &[f64; Q], k: [f64; 2], a: [f64; 3]) -> [f64; Q] {
+    let source = guo_source(a.map(|x| rho * x), u);
+    let eq = |q: usize| equilibrium(q, rho, u);
+    let mut out = [0.0; Q];
+    out[0] = eq(0) + k[0] * m[0] - 0.5 * source[0];
+    for q in (1..Q).step_by(2) {
+        let o = q + 1;
+        let sym = 0.5 * (m[q] + m[o]);
+        let anti = 0.5 * (m[q] - m[o]);
+        out[q] = eq(q) + k[0] * sym + k[1] * anti - 0.5 * source[q];
+        out[o] = eq(o) + k[0] * sym - k[1] * anti - 0.5 * source[o];
+    }
+    out
+}
+
+/// The trilinear weights of a unit cube's point `t`: corner `o` has `Π_a (o_a ? t_a : 1 − t_a)`.
+fn weights(t: [f64; 3]) -> [f64; 8] {
+    std::array::from_fn(|o| (0..3).map(|a| if (o >> a) & 1 == 1 { t[a] } else { 1.0 - t[a] }).product())
+}
+
+/// `D[i][a] = ∂²u_i/∂x_a²` of the quadratic through eight cells at the corners of a unit cube (corner
+/// `o = o_x + 2 o_y + 4 o_z`), from their velocities `u` and strain rates `s`: the diagonal is `¼ Σ_o σ_i S_o,ii`, and
+/// off it `D[i][a] = ½ Σ_o σ_a S_o,ia − ½ Σ_o σ_a σ_i u_o,a`, with `σ_a = 2 o_a − 1`.
+fn second(u: &[[f64; 3]; 8], s: &[[f64; 6]; 8]) -> [[f64; 3]; 3] {
+    let sigma = |o: usize, a: usize| if (o >> a) & 1 == 1 { 1.0 } else { -1.0 };
+    let mut d = [[0.0; 3]; 3];
+    for i in 0..3 {
+        let mut diagonal = 0.0;
+        for o in 0..8 {
+            diagonal += sigma(o, i) * s[o][SYM[i][i]];
+        }
+        d[i][i] = 0.25 * diagonal;
+        for a in 0..3 {
+            if a == i {
+                continue;
+            }
+            let (mut strain, mut mixed) = (0.0, 0.0);
+            for o in 0..8 {
+                strain += sigma(o, a) * s[o][SYM[i][a]];
+                mixed += sigma(o, a) * sigma(o, i) * u[o][a];
+            }
+            d[i][a] = 0.5 * strain - 0.5 * mixed;
+        }
+    }
+    d
+}
+
+/// The velocity at the unit cube's point `t` from its corner velocities and strain rates: the trilinear part plus the
+/// bubble terms `½ D_a t_a (t_a − 1)`.
+fn interpolate(u: &[[f64; 3]; 8], s: &[[f64; 6]; 8], t: [f64; 3]) -> [f64; 3] {
+    let d = second(u, s);
+    let w = weights(t);
+    let mut out = [0.0; 3];
+    for (o, uo) in u.iter().enumerate() {
+        for i in 0..3 {
+            out[i] += w[o] * uo[i];
+        }
+    }
+    for i in 0..3 {
+        for a in 0..3 {
+            out[i] += 0.5 * d[i][a] * t[a] * (t[a] - 1.0);
+        }
+    }
+    out
+}
+
+/// The velocity at the centre of eight children sitting at `±½` of their spacing: their mean less `∇²u/8`.
+fn centre(u: &[[f64; 3]; 8], s: &[[f64; 6]; 8]) -> [f64; 3] {
+    let d = second(u, s);
+    [0, 1, 2].map(|i| {
+        let mean: f64 = u.iter().map(|uo| uo[i]).sum::<f64>() / 8.0;
+        mean - 0.125 * (0..3).map(|a| d[i][a]).sum::<f64>()
+    })
+}
+
+/// A ghost's populations: its eight sources in the mirrored frame of its block (`u' = d u`, `S' = d d S`), the state
+/// interpolated there, composed with the coarse-to-fine factors. `None` when a source's density fails.
+fn ghost_populations(coarse: &View, g: &Ghost, acceleration: [f64; 3], down: [f64; 2]) -> Option<[f64; Q]> {
+    let mut rho = [0.0; 8];
+    let mut u = [[0.0; 3]; 8];
+    let mut s = [[0.0; 6]; 8];
+    let mut m = [[0.0; Q]; 8];
+    let d = g.d.map(f64::from);
+    for o in 0..8 {
+        let fq = coarse.populations(g.sources[o] as usize)?;
+        let n = node(&fq, coarse.acceleration, coarse.tau_plus, coarse.regularized)?;
+        rho[o] = n.rho;
+        m[o] = n.m;
+        for i in 0..3 {
+            u[o][i] = d[i] * n.u[i];
+        }
+        for (k, &(i, j)) in PAIRS.iter().enumerate() {
+            s[o][k] = d[i] * d[j] * n.s[k];
+        }
+    }
+    let w = weights(g.t);
+    let rho_i: f64 = (0..8).map(|o| w[o] * rho[o]).sum();
+    let m_i: [f64; Q] = std::array::from_fn(|q| (0..8).map(|o| w[o] * m[o][q]).sum());
+    let u_mirrored = interpolate(&u, &s, g.t);
+    let u_i = [0, 1, 2].map(|i| d[i] * u_mirrored[i]);
+    Some(compose(rho_i, u_i, &m_i, down, acceleration))
+}
+
+/// A covered coarse cell's populations: its children's mean state, composed with the fine-to-coarse factors.
+fn covered_populations(fine: &View, cv: &Covered, acceleration: [f64; 3], up: [f64; 2]) -> Option<[f64; Q]> {
+    let mut rho = 0.0;
+    let mut u = [[0.0; 3]; 8];
+    let mut s = [[0.0; 6]; 8];
+    let mut m = [0.0; Q];
+    for o in 0..8 {
+        let fq = fine.populations(cv.children[o] as usize)?;
+        let n = node(&fq, fine.acceleration, fine.tau_plus, fine.regularized)?;
+        rho += n.rho / 8.0;
+        u[o] = n.u;
+        s[o] = n.s;
+        for (q, mq) in m.iter_mut().enumerate() {
+            *mq += n.m[q] / 8.0;
+        }
+    }
+    Some(compose(rho, centre(&u, &s), &m, up, acceleration))
+}
+
+/// The error of a failed transfer: a density stopped being a positive number at an interface.
+fn unstable_interface() -> Error {
+    Error::Unstable(
+        "the flow went unstable at a refinement interface: a density stopped being a positive number; lower the time step, refine the spacing or move the refinement box".into(),
+    )
+}
+
+/// Writes one cell's 19 populations.
+fn store(flow: &mut Flow, cell: usize, p: &[f64; Q]) -> Result<()> {
+    let stride = flow.stride;
+    for (q, v) in p.iter().enumerate() {
+        let slot = flow.f.get_mut(q * stride + cell).ok_or_else(|| Error::Invalid("a refinement transfer cell is outside its level".into()))?;
+        *slot = *v;
+    }
+    Ok(())
+}
+
+/// The relaxation factors of a pair: `down` maps coarse populations to fine ones, `up` back.
+fn factors(coarse: &Flow, fine: &Flow) -> ([f64; 2], [f64; 2]) {
+    let (cp, cm) = coarse.omegas();
+    let (fp, fm) = fine.omegas();
+    let (tau_cp, tau_cm, tau_fp, tau_fm) = (1.0 / cp, 1.0 / cm, 1.0 / fp, 1.0 / fm);
+    ([tau_fp / (2.0 * tau_cp), tau_fm / (2.0 * tau_cm)], [2.0 * tau_cp / tau_fp, 2.0 * tau_cm / tau_fm])
+}
+
+/// The coupling of a level (`coarse`) with the finer level above it (`fine`), every table in cell order.
+fn couple(coarse_setup: &Setup, fine_setup: &Setup, coarse: &Flow, fine: &Flow) -> Result<Pair> {
+    let LevelSetup { covered, .. } = coarse_setup.level.ok_or_else(|| Error::Invalid("a refined level has no level record".into()))?;
+    let (clo, chi) = covered.ok_or_else(|| Error::Invalid("a level below a finer one covers no cells".into()))?;
+    let LevelSetup { index: fine_index, interface, .. } =
+        fine_setup.level.ok_or_else(|| Error::Invalid("a refined level has no level record".into()))?;
+    let g_lo: [i64; 3] = [0, 1, 2].map(|a| if interface[2 * a] { GHOST_LAYERS as i64 } else { 0 });
+    let g_hi: [i64; 3] = [0, 1, 2].map(|a| if interface[2 * a + 1] { GHOST_LAYERS as i64 } else { 0 });
+    let nb = fine.grid.cells.map(|v| v as i64);
+    let na = coarse.grid.cells.map(|v| v as i64);
+    let (clo, chi) = (clo.map(|v| v as i64), chi.map(|v| v as i64));
+    for a in 0..3 {
+        if nb[a] != 2 * (chi[a] + 1 - clo[a]) + g_lo[a] + g_hi[a] {
+            return Err(Error::Invalid(format!("level {fine_index}'s grid does not fit the cells level {} says it covers", fine_index - 1)));
+        }
+    }
+    let inside = |v: i64, a: usize| v >= 0 && v < na[a];
+    let mut ghosts = Vec::new();
+    for cell in 0..fine.grid.len() {
+        let ijk = fine.grid.coords(cell).map(|v| v as i64);
+        if !(0..3).any(|a| ijk[a] < g_lo[a] || ijk[a] >= nb[a] - g_hi[a]) {
+            continue;
+        }
+        let (mut parent, mut sign, mut side) = ([0i64; 3], [0i64; 3], [0i8; 3]);
+        for a in 0..3 {
+            let r = ijk[a] - g_lo[a];
+            parent[a] = clo[a] + r.div_euclid(2);
+            sign[a] = 2 * r.rem_euclid(2) - 1;
+            side[a] = if inside(parent[a] + sign[a], a) || coarse.periodic[a] {
+                sign[a] as i8
+            } else if inside(parent[a] - sign[a], a) {
+                (-sign[a]) as i8
+            } else {
+                return Err(Error::Invalid(format!(
+                    "level {} is one cell across a face that is not periodic: a refined level needs two",
+                    fine_index - 1
+                )));
+            };
+        }
+        let mut sources = [0u32; 8];
+        for (o, slot) in sources.iter_mut().enumerate() {
+            let mut p = [0usize; 3];
+            for a in 0..3 {
+                let v = parent[a] + ((o >> a) & 1) as i64 * i64::from(side[a]);
+                let v = if coarse.periodic[a] { v.rem_euclid(na[a]) } else { v };
+                if !inside(v, a) {
+                    return Err(Error::Invalid("a refinement transfer reads outside its coarse level".into()));
+                }
+                p[a] = v as usize;
+            }
+            let index = coarse.grid.index(p);
+            if !coarse.is_fluid(index) {
+                return Err(Error::Invalid(format!(
+                    "refinement level {fine_index}: a cell its ghost layers are filled from is solid on level {}",
+                    fine_index - 1
+                )));
+            }
+            *slot = index as u32;
+        }
+        let t = [0, 1, 2].map(|a| 0.25 * f64::from(sign[a] as i8 * side[a]));
+        ghosts.push(Ghost { cell: cell as u32, sources, d: side, t });
+    }
+    let mut covered_cells = Vec::new();
+    for cell in 0..coarse.grid.len() {
+        let ijk = coarse.grid.coords(cell).map(|v| v as i64);
+        if !(0..3).all(|a| clo[a] <= ijk[a] && ijk[a] <= chi[a]) {
+            continue;
+        }
+        let mut children = [0u32; 8];
+        for (o, slot) in children.iter_mut().enumerate() {
+            let p: [usize; 3] = std::array::from_fn(|a| (g_lo[a] + 2 * (ijk[a] - clo[a]) + ((o >> a) & 1) as i64) as usize);
+            let index = fine.grid.index(p);
+            if !fine.is_fluid(index) {
+                return Err(Error::Invalid(format!("refinement level {fine_index}: a cell under the box is solid")));
+            }
+            *slot = index as u32;
+        }
+        covered_cells.push(Covered { cell: cell as u32, children });
+    }
+    let (down, up) = factors(coarse, fine);
+    Ok(Pair { ghosts, covered: covered_cells, down, up })
+}
+
+/// The refusals of a refined run that later changes lift one by one.
+fn refuse(s: &Setup) -> Result<()> {
+    let what = if !matches!(s.collision, Collision::Trt | Collision::Regularized) {
+        Some(format!("the `{}` collision", s.collision.name()))
+    } else if s.turbulent() {
+        Some("a turbulence model".to_string())
+    } else if s.walls.is_interpolated() {
+        Some("interpolated walls".to_string())
+    } else if !s.obstacles.is_empty() {
+        Some("obstacles".to_string())
+    } else {
+        None
+    };
+    match what {
+        Some(what) => Err(Error::Invalid(format!("not supported yet: {what} on a refined domain"))),
+        None => Ok(()),
+    }
+}
+
+impl Refined {
+    /// From [`Setup::levels`]' setups, level 0 first. More than one level refuses what is not supported yet.
+    pub fn new(setups: &[Setup], obstacles: &[Obstacle]) -> Result<Refined> {
+        if setups.is_empty() {
+            return Err(Error::Invalid("a refined run needs at least one level".into()));
+        }
+        if setups.len() > 1 {
+            for (k, s) in setups.iter().enumerate() {
+                if s.level.map(|l| l.index) != Some(k as u32) {
+                    return Err(Error::Invalid("the levels are not in order".into()));
+                }
+                refuse(s)?;
+            }
+        }
+        let levels = setups.iter().map(|s| Flow::new(s, obstacles)).collect::<Result<Vec<Flow>>>()?;
+        let pairs = setups.windows(2).zip(levels.windows(2)).map(|(s, f)| couple(&s[0], &s[1], &f[0], &f[1])).collect::<Result<Vec<Pair>>>()?;
+        let groups = levels.first().map_or(0, |f| f.groups().len());
+        if levels.iter().any(|f| f.groups().len() != groups) {
+            return Err(Error::Invalid("the levels do not share their force groups".into()));
+        }
+        let longest = pairs.iter().map(|p| p.ghosts.len().max(p.covered.len())).max().unwrap_or(0);
+        Ok(Refined {
+            sums: levels.iter().map(|_| vec![[0.0; 3]; groups]).collect(),
+            levels,
+            pairs,
+            forces: vec![[0.0; 3]; groups],
+            scratch: filled(longest, [0.0; Q], "refinement transfer cells")?,
+        })
+    }
+
+    /// The levels' flows, coarsest first.
+    pub fn levels(&self) -> &[Flow] {
+        &self.levels
+    }
+
+    /// A level's flow, to give it an initial state; call [`Refined::synchronise`] afterwards.
+    pub fn level_mut(&mut self, level: usize) -> Option<&mut Flow> {
+        self.levels.get_mut(level)
+    }
+
+    /// Refills every covered cell from the level below it, finest first, then every ghost layer from the level above,
+    /// coarsest first.
+    pub fn synchronise(&mut self) -> Result<()> {
+        for l in (0..self.pairs.len()).rev() {
+            self.restrict(l)?;
+        }
+        for l in 0..self.pairs.len() {
+            self.fill(l)?;
+        }
+        Ok(())
+    }
+
+    /// One time step of level 0, and the steps of the finer levels that fill it.
+    pub fn step(&mut self) -> Result<()> {
+        for s in &mut self.sums {
+            s.fill([0.0; 3]);
+        }
+        self.advance(0)?;
+        for (g, force) in self.forces.iter_mut().enumerate() {
+            *force = [0.0; 3];
+            for (l, sums) in self.sums.iter().enumerate() {
+                let scale = 0.125f64.powi(l as i32);
+                if let Some(s) = sums.get(g) {
+                    for a in 0..3 {
+                        force[a] += s[a] * scale;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The fluid's mass in level-0 cell volumes: each level's owned mass, scaled by `8^-L`.
+    pub fn mass(&self) -> f64 {
+        self.levels.iter().enumerate().fold(0.0, |m, (l, f)| m + f.mass() * 0.125f64.powi(l as i32))
+    }
+
+    /// The momentum the last step gave each force group (level 0's groups), in level-0 lattice units.
+    pub fn forces(&self) -> &[[f64; 3]] {
+        &self.forces
+    }
+
+    /// The force groups, the same on every level (level 0's).
+    pub fn groups(&self) -> &[Group] {
+        self.levels.first().map_or(&[], |f| f.groups())
+    }
+
+    /// One step of level `l`, its momentum added to the sums; then, under a finer level, two of its steps, the
+    /// restriction and the fill (Schornbaum & Rüde's Algorithm 1).
+    fn advance(&mut self, l: usize) -> Result<()> {
+        let flow = self.levels.get_mut(l).ok_or_else(|| Error::Invalid(format!("no refinement level {l}")))?;
+        flow.step()?;
+        let sums = self.sums.get_mut(l).ok_or_else(|| Error::Invalid(format!("no momentum sums for level {l}")))?;
+        for (sum, f) in sums.iter_mut().zip(flow.forces()) {
+            for a in 0..3 {
+                sum[a] += f[a];
+            }
+        }
+        if l + 1 < self.levels.len() {
+            self.advance(l + 1)?;
+            self.advance(l + 1)?;
+            self.restrict(l)?;
+            self.fill(l)?;
+        }
+        Ok(())
+    }
+
+    /// Level `l`'s ghost layers, from level `l` (the coupling `l` to `l + 1`).
+    fn fill(&mut self, l: usize) -> Result<()> {
+        let Refined { levels, pairs, scratch, .. } = self;
+        let pair = pairs.get(l).ok_or_else(|| Error::Invalid(format!("no refinement coupling at level {l}")))?;
+        let (below, above) = levels.split_at_mut(l + 1);
+        let coarse = below.last().ok_or_else(|| Error::Invalid(format!("no refinement level {l}")))?;
+        let fine = above.first_mut().ok_or_else(|| Error::Invalid(format!("no refinement level {}", l + 1)))?;
+        let source = View::of(coarse);
+        let acceleration = fine.acceleration();
+        let out = scratch.get_mut(..pair.ghosts.len()).ok_or_else(|| Error::Invalid("the transfer scratch is too short".into()))?;
+        parallel::chunks_mut(out, TRANSFER_BLOCK, |k, chunk| {
+            for (i, o) in chunk.iter_mut().enumerate() {
+                *o = pair
+                    .ghosts
+                    .get(k * TRANSFER_BLOCK + i)
+                    .and_then(|g| ghost_populations(&source, g, acceleration, pair.down))
+                    .unwrap_or([f64::NAN; Q]);
+            }
+        });
+        if out.iter().any(|p| p[0].is_nan()) {
+            return Err(unstable_interface());
+        }
+        for (g, p) in pair.ghosts.iter().zip(out.iter()) {
+            store(fine, g.cell as usize, p)?;
+        }
+        Ok(())
+    }
+
+    /// Level `l`'s covered cells, from level `l + 1`.
+    fn restrict(&mut self, l: usize) -> Result<()> {
+        let Refined { levels, pairs, scratch, .. } = self;
+        let pair = pairs.get(l).ok_or_else(|| Error::Invalid(format!("no refinement coupling at level {l}")))?;
+        let (below, above) = levels.split_at_mut(l + 1);
+        let coarse = below.last_mut().ok_or_else(|| Error::Invalid(format!("no refinement level {l}")))?;
+        let fine = above.first().ok_or_else(|| Error::Invalid(format!("no refinement level {}", l + 1)))?;
+        let children = View::of(fine);
+        let acceleration = coarse.acceleration();
+        let out = scratch.get_mut(..pair.covered.len()).ok_or_else(|| Error::Invalid("the transfer scratch is too short".into()))?;
+        parallel::chunks_mut(out, TRANSFER_BLOCK, |k, chunk| {
+            for (i, o) in chunk.iter_mut().enumerate() {
+                *o = pair
+                    .covered
+                    .get(k * TRANSFER_BLOCK + i)
+                    .and_then(|cv| covered_populations(&children, cv, acceleration, pair.up))
+                    .unwrap_or([f64::NAN; Q]);
+            }
+        });
+        if out.iter().any(|p| p[0].is_nan()) {
+            return Err(unstable_interface());
+        }
+        for (cv, p) in pair.covered.iter().zip(out.iter()) {
+            store(coarse, cv.cell as usize, p)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lattice::{W, equilibrium};
+    use crate::setup::Setup;
+    use crate::{Error, Limits};
+    use fieldcraft_model::{Collision, FluidDomain, Material, Model, Procedure, Refinement, Step};
+
+    /// The manufactured field: u_i(x) = a_i + Σ_a b_ia x_a + Σ_{a≤b} c_iab x_a x_b, with the coefficients of each
+    /// component in the order a_i, b_i0..b_i2, c_i00, c_i01, c_i02, c_i11, c_i12, c_i22.
+    struct Quadratic {
+        k: [[f64; 10]; 3],
+    }
+
+    const QPAIRS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
+
+    impl Quadratic {
+        /// All 30 coefficients non-zero, from the fixed list of the piece's brief.
+        fn manufactured() -> Quadratic {
+            let mut k = [[0.0; 10]; 3];
+            for (i, row) in k.iter_mut().enumerate() {
+                for (j, v) in row.iter_mut().enumerate() {
+                    *v = (((10 * i + j) * 37) % 23) as f64 / 23.0 - 0.5;
+                }
+            }
+            Quadratic { k }
+        }
+
+        fn velocity(&self, x: [f64; 3]) -> [f64; 3] {
+            [0, 1, 2].map(|i| {
+                let row = &self.k[i];
+                let mut v = row[0];
+                for a in 0..3 {
+                    v += row[1 + a] * x[a];
+                }
+                for (p, &(a, b)) in QPAIRS.iter().enumerate() {
+                    v += row[4 + p] * x[a] * x[b];
+                }
+                v
+            })
+        }
+
+        /// ∂u_i/∂x_a at `x`.
+        fn grad(&self, i: usize, a: usize, x: [f64; 3]) -> f64 {
+            let row = &self.k[i];
+            let mut g = row[1 + a];
+            for (p, &(pa, pb)) in QPAIRS.iter().enumerate() {
+                if pa == a {
+                    g += row[4 + p] * x[pb];
+                }
+                if pb == a {
+                    g += row[4 + p] * x[pa];
+                }
+            }
+            g
+        }
+
+        /// The symmetric strain rate at `x` in the order xx yy zz xy xz yz.
+        fn strain(&self, x: [f64; 3]) -> [f64; 6] {
+            SYM_PAIRS.map(|(i, a)| 0.5 * (self.grad(i, a, x) + self.grad(a, i, x)))
+        }
+
+        /// ∂²u_i/∂x_a², constant for a quadratic.
+        fn second_derivative(&self, i: usize, a: usize) -> f64 {
+            let p = QPAIRS.iter().position(|&pair| pair == (a, a)).unwrap_or(0);
+            2.0 * self.k[i][4 + p]
+        }
+    }
+
+    /// The symmetric entries of a strain rate: xx yy zz xy xz yz.
+    const SYM_PAIRS: [(usize, usize); 6] = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
+
+    fn corner(o: usize) -> [f64; 3] {
+        [(o & 1) as f64, ((o >> 1) & 1) as f64, ((o >> 2) & 1) as f64]
+    }
+
+    /// A unit cube's corner values of a field: its velocities and strain rates.
+    fn cube(field: &Quadratic, shift: f64) -> ([[f64; 3]; 8], [[f64; 6]; 8]) {
+        let x = |o: usize| corner(o).map(|v| v + shift);
+        (std::array::from_fn(|o| field.velocity(x(o))), std::array::from_fn(|o| field.strain(x(o))))
+    }
+
+    fn largest(u: &[[f64; 3]; 8]) -> f64 {
+        u.iter().flatten().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    #[test]
+    fn the_eight_source_stencil_reproduces_every_quadratic_velocity() {
+        let field = Quadratic::manufactured();
+        let (u, s) = cube(&field, 0.0);
+        let bar = 64.0 * f64::EPSILON * largest(&u);
+        for signs in 0..8usize {
+            let t = [0, 1, 2].map(|a| if (signs >> a) & 1 == 1 { 0.25 } else { -0.25 });
+            let rec = interpolate(&u, &s, t);
+            let exact = field.velocity(t);
+            for i in 0..3 {
+                assert!((rec[i] - exact[i]).abs() <= bar, "component {i} at t {t:?}: {} vs {}", rec[i], exact[i]);
+            }
+        }
+        // The test sees the strain: one corner's strain off by 0.1 % moves the reconstruction.
+        let mut s2 = s;
+        s2[5] = s2[5].map(|v| v * 1.001);
+        let t = [0.25, -0.25, 0.25];
+        let moved = interpolate(&u, &s2, t);
+        let exact = field.velocity(t);
+        assert!((0..3).any(|i| (moved[i] - exact[i]).abs() > bar), "a 0.1 % strain change must show above round-off");
+    }
+
+    #[test]
+    fn the_restriction_takes_the_centre_value_of_a_quadratic() {
+        let field = Quadratic::manufactured();
+        // The children sit at ±½ of their own spacing, the centre at the origin.
+        let (u, s) = cube(&field, -0.5);
+        let bar = 64.0 * f64::EPSILON * largest(&u);
+        let centre = centre(&u, &s);
+        let exact = field.velocity([0.0; 3]);
+        let mean = [0, 1, 2].map(|i| u.iter().map(|uo| uo[i]).sum::<f64>() / 8.0);
+        for i in 0..3 {
+            assert!((centre[i] - exact[i]).abs() <= bar, "centre {i}: {} vs {}", centre[i], exact[i]);
+            let laplace: f64 = (0..3).map(|a| field.second_derivative(i, a)).sum();
+            assert!((mean[i] - exact[i] - laplace / 8.0).abs() <= bar, "plain mean {i} differs by the Laplacian over 8");
+        }
+        assert!((0..3).any(|i| (mean[i] - exact[i]).abs() > bar), "the plain mean misses the centre value");
+    }
+
+    /// The transfers carry a quadratic velocity and a linear density exactly, both ways, on the two levels (bar: 64 ε of
+    /// the field's largest velocity).
+    #[test]
+    fn the_transfers_reproduce_a_quadratic_velocity_and_a_linear_density() {
+        let (setups, mut r) = refined_pair();
+        let origin = setups[0].grid.origin;
+        let h0 = setups[0].grid.spacing;
+        let fixed = |k: usize| ((k * 37) % 23) as f64 / 23.0 - 0.5;
+        let amp: [[f64; 10]; 3] = std::array::from_fn(|i| std::array::from_fn(|k| 2e-3 * fixed(10 * i + k)));
+        let rc = [1.0, 2e-4 * fixed(30), 2e-4 * fixed(31), 2e-4 * fixed(32)];
+        let basis = |x: [f64; 3]| [1.0, x[0], x[1], x[2], x[0] * x[0], x[1] * x[1], x[2] * x[2], x[0] * x[1], x[1] * x[2], x[0] * x[2]];
+        let dbasis = |x: [f64; 3], axis: usize| -> [f64; 10] {
+            let (x0, y, z) = (x[0], x[1], x[2]);
+            match axis {
+                0 => [0.0, 1.0, 0.0, 0.0, 2.0 * x0, 0.0, 0.0, y, 0.0, z],
+                1 => [0.0, 0.0, 1.0, 0.0, 0.0, 2.0 * y, 0.0, x0, z, 0.0],
+                _ => [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0 * z, 0.0, y, x0],
+            }
+        };
+        let dot = |row: &[f64; 10], v: &[f64; 10]| row.iter().zip(v).map(|(p, q)| p * q).sum::<f64>();
+        let velocity = |x: [f64; 3]| {
+            let b = basis(x);
+            [0, 1, 2].map(|i| dot(&amp[i], &b))
+        };
+        let density = |x: [f64; 3]| rc[0] + rc[1] * x[0] + rc[2] * x[1] + rc[3] * x[2];
+        // A cell's centre in level-0 cell units.
+        let position = |flow: &Flow, cell: usize| {
+            let p = flow.grid().centre(cell);
+            [0, 1, 2].map(|a| (p[a] - origin[a]) / h0)
+        };
+        let mut scale = 0.0f64;
+        for l in 0..r.levels.len() {
+            for cell in 0..r.levels[l].grid().len() {
+                if r.levels[l].is_fluid(cell) {
+                    scale = velocity(position(&r.levels[l], cell)).iter().fold(scale, |m, v| m.max(v.abs()));
+                }
+            }
+        }
+        // Each level's populations: the Chapman–Enskog state of the field on that level's grid.
+        for l in 0..r.levels.len() {
+            let level_scale = 0.5f64.powi(l as i32);
+            let flow = &mut r.levels[l];
+            let tau = 1.0 / flow.omegas().0;
+            let (stride, grid) = (flow.stride, *flow.grid());
+            for cell in 0..grid.len() {
+                if !flow.is_fluid(cell) {
+                    continue;
+                }
+                let x = position(flow, cell);
+                let (rho, u) = (density(x), velocity(x));
+                let grad = |i: usize, a: usize| level_scale * dot(&amp[i], &dbasis(x, a));
+                let strain: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|a| 0.5 * (grad(i, a) + grad(a, i))));
+                let p: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|a| -2.0 * CS2 * tau * rho * strain[i][a]));
+                let trace = p[0][0] + p[1][1] + p[2][2];
+                for q in 0..Q {
+                    let cq = c(q);
+                    let cpc: f64 = (0..3).map(|i| (0..3).map(|a| cq[i] * cq[a] * p[i][a]).sum::<f64>()).sum();
+                    let value = equilibrium(q, rho, u) + W[q] * 4.5 * (cpc - trace / 3.0);
+                    flow.f[q * stride + cell] = value;
+                }
+            }
+        }
+        let bar_u = 64.0 * f64::EPSILON * scale;
+        let bar_rho = 64.0 * f64::EPSILON;
+        let check = |r: &Refined, l: usize, cell: usize| {
+            let flow = &r.levels[l];
+            let stride = flow.stride;
+            let fq: [f64; Q] = std::array::from_fn(|q| flow.f[q * stride + cell]);
+            let n = node(&fq, flow.acceleration(), 1.0 / flow.omegas().0, false).expect("a positive density");
+            let x = position(flow, cell);
+            assert!((n.rho - density(x)).abs() <= bar_rho, "density at level {l} cell {cell}: {} vs {}", n.rho, density(x));
+            for i in 0..3 {
+                assert!((n.u[i] - velocity(x)[i]).abs() <= bar_u, "velocity {i} at level {l} cell {cell}");
+            }
+        };
+        // Ghosts from level 0, zeroed first.
+        let ghosts: Vec<usize> = r.pairs[0].ghosts.iter().map(|g| g.cell as usize).collect();
+        let stride1 = r.levels[1].stride;
+        for &cell in &ghosts {
+            for q in 0..Q {
+                r.levels[1].f[q * stride1 + cell] = 0.0;
+            }
+        }
+        r.fill(0).expect("the fill");
+        for &cell in &ghosts {
+            check(&r, 1, cell);
+        }
+        // Covered cells of level 0, zeroed, from level 1.
+        let covered: Vec<usize> = r.pairs[0].covered.iter().map(|c| c.cell as usize).collect();
+        let stride0 = r.levels[0].stride;
+        for &cell in &covered {
+            for q in 0..Q {
+                r.levels[0].f[q * stride0 + cell] = 0.0;
+            }
+        }
+        r.restrict(0).expect("the restriction");
+        for &cell in &covered {
+            check(&r, 0, cell);
+        }
+    }
+
+    /// A source cell whose populations are lost makes the fill of its ghost fail as unstable.
+    #[test]
+    fn a_transfer_reports_a_lost_density() {
+        let (_, mut r) = refined_pair();
+        let source = r.pairs[0].ghosts[0].sources[0] as usize;
+        let stride = r.levels[0].stride;
+        for q in 0..Q {
+            r.levels[0].f[q * stride + source] = 0.0;
+        }
+        assert!(matches!(r.fill(0), Err(Error::Unstable(_))));
+    }
+
+    /// A model of the unit tests: fluid `Fluid` of kinematic viscosity `nu`, the domain `d`, one fluid step.
+    fn model_of(d: FluidDomain, nu: f64) -> Model {
+        let mut m = Model::default();
+        m.add_material(
+            "Fluid",
+            Material { density: Some(1.0), fluid: Some(fieldcraft_model::Fluid::Newtonian { viscosity: nu }), ..Material::default() },
+        )
+        .unwrap_or_default();
+        m.add_fluid_domain("Flow", d).unwrap_or_default();
+        let p = Procedure::Fluid {
+            domain: "Flow".into(),
+            end_time: Some(1.0),
+            steps: None,
+            time_step: Some(1.0),
+            frames: 2,
+            magic: None,
+            sigma: None,
+            collision: Some(Collision::Trt),
+            turbulence: None,
+            steady: None,
+            walls: Default::default(),
+            inlet_ramp: None,
+            trace_bulk_one: false,
+        };
+        m.add_step(Step::new("Run", p), None).unwrap_or_default();
+        m
+    }
+
+    /// The box `[3, 0, 2]..[6, 4, 6]` of an 8-cube of walls, one level of refinement (the piece's test 10 domain).
+    fn refined_pair() -> (Vec<Setup>, Refined) {
+        let d = FluidDomain {
+            material: "Fluid".into(),
+            min: [0.0; 3],
+            max: [8.0; 3],
+            spacing: 1.0,
+            faces: Default::default(),
+            obstacles: vec![],
+            surfaces: vec![],
+            initial_velocity: [0.0; 3],
+            acceleration: [0.0; 3],
+            tolerance: None,
+            thermal: None,
+            porous: vec![],
+            fans: vec![],
+            baffles: vec![],
+            free_surface: None,
+            layers: Vec::new(),
+            refinement: vec![Refinement { level: 1, min: [3.0, 0.0, 2.0], max: [6.0, 4.0, 6.0] }],
+        };
+        let m = model_of(d, 0.1);
+        let setups = Setup::levels(&m, None, &[], &Limits::default()).unwrap_or_default();
+        let r = Refined::new(&setups, &[]).unwrap();
+        (setups, r)
+    }
+}
