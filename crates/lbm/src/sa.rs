@@ -271,6 +271,9 @@ pub struct SaField {
     /// coefficient sum, and the next sub-step's ν̃.
     rates: Vec<(f64, f64)>,
     next: Vec<f64>,
+    /// Cells (sorted) whose eddy viscosity the momentum equations read from here in place of ν̃ f_v1
+    /// ([`SaField::set_nu_t_override`]).
+    nu_t_override: Vec<(usize, f64)>,
 }
 
 /// The bytes a field takes per cell: ν̃, its six faces, its fluid flag and the scratch.
@@ -304,7 +307,7 @@ impl SaField {
         }
         let rates = crate::flow::filled(n, (0.0, 0.0), "Spalart–Allmaras rates")?;
         let next = crate::flow::filled(n, 0.0, "Spalart–Allmaras ν̃")?;
-        Ok(SaField { nu_tilde, sides, fluid, inflow, rates, next })
+        Ok(SaField { nu_tilde, sides, fluid, inflow, rates, next, nu_t_override: Vec::new() })
     }
 
     /// A field on a box of `dims` cells (x fastest), `fluid` per cell, each box face of `faces`
@@ -390,9 +393,24 @@ impl SaField {
         Ok(())
     }
 
-    /// The eddy viscosity ν_t = max(0, ν̃ f_v1) of `cell` (0 outside the field).
+    /// The eddy viscosity the momentum equations read at `cell`: the override where one is set (it may be below 0,
+    /// with ν + ν_t above 0), else ν_t = max(0, ν̃ f_v1) (0 outside the field).
     pub fn nu_t(&self, cell: usize, nu: f64) -> f64 {
+        if !self.nu_t_override.is_empty()
+            && let Ok(k) = self.nu_t_override.binary_search_by_key(&cell, |&(c, _)| c)
+            && let Some(&(_, v)) = self.nu_t_override.get(k)
+        {
+            return v;
+        }
         nu_t(self.nu_tilde.get(cell).copied().unwrap_or(0.0), nu)
+    }
+
+    /// Replace the eddy viscosity the momentum equations read at these cells (`(cell, ν_t)`; ν̃ and its transport
+    /// are untouched); an empty list clears it. Not part of a checkpoint: the caller sets it every step.
+    pub fn set_nu_t_override(&mut self, mut values: Vec<(usize, f64)>) {
+        values.sort_by_key(|&(c, _)| c);
+        values.dedup_by_key(|&mut (c, _)| c);
+        self.nu_t_override = values;
     }
 
     /// The bytes its arrays hold (their capacities).
@@ -401,7 +419,8 @@ impl SaField {
             + self.sides.capacity() * size_of::<[Side; 6]>()
             + self.fluid.capacity()
             + self.rates.capacity() * size_of::<(f64, f64)>()
-            + self.next.capacity() * size_of::<f64>()) as u64
+            + self.next.capacity() * size_of::<f64>()
+            + self.nu_t_override.capacity() * size_of::<(usize, f64)>()) as u64
     }
 
     /// Save or restore ν̃ (the faces, fluid cells and inflow value are fixed by the setup and

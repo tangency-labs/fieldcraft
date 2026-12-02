@@ -792,6 +792,9 @@ impl GpuFlow {
                         "not supported yet: the Spalart–Allmaras model on the GPU with {what}; solve on the CPU (`backend: \"cpu\"`)"
                     )))
                 };
+                if flow.sa_first_link() {
+                    return refuse("the first link of the wall law (`set_sa_first_link`)");
+                }
                 if flow.sa_nu_tilde_held() {
                     return refuse("ν̃ held at a given field (a test mode)");
                 }

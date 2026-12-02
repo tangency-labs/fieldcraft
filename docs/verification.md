@@ -374,6 +374,29 @@ The link columns are each link's step against the solution's own over the same r
 index, not with Δx (8.2, 2.8, 1.4 % for 1/y on links 1, 2, 3), so refining makes it worse while the first node lies
 outside the viscous sublayer: the error of the trapezoid rule on a log profile, most of it on the first link.
 
+**The first link** (`Flow::set_sa_first_link`, `crates/lbm/src/sa_layer.rs`: the first node relaxes with the viscosity
+that makes the link identity step by the law's own layer). Asserted, with ν̃ held as above
+(`the_first_link_with_nu_tilde_held_at_the_wall_resolved_solution`, heavy, 319 s): the identities with that viscosity
+at the first nodes, and every node on the predicted profile within the run's bars. With the model's own ν̃
+(`the_wall_law_channel_with_the_first_link`, heavy, 78 s): the identities; the rest reported. Trunk: refused with the
+hybrid collision and in a checkpoint, off bit for bit the flow without it, and the mixing-length column.
+
+| Re_τ | N per δ | C_f against wall-resolved, ν̃ held: off → on | the model's ν̃: off → on | lattice − law (as run), L∞ (u_τ): off → on |
+|---|---|---|---|---|
+| 182.088 | 6 | — | +9.85 % → +10.13 % | 6.7e-2 → 9.1e-2 |
+| 1000.512 | 10 | — | +2.50 % → +3.18 % | 3.2e-2 → 1.06e-1 |
+| 1000.512 | 16 | −0.760 % → +1.410 % | +1.15 % → +1.98 % | 4.7e-2 → 8.0e-2 |
+| 1000.512 | 32 | −1.976 % → +0.351 % | −0.38 % → +0.91 % | 1.26e-1 → 3.2e-2 |
+| 1000.512 | 64 | −5.707 % → −0.541 % | not run | — |
+
+(The "off" column of the model's own ν̃ is develop's run of the tests above, 2026-12-01.) With ν̃ held, the first link's
+step is the layer's to the quadrature's round-off. What is left against the wall-resolved solution is then the law's
+own error: its first-link step is 5.6, 2.4 and 0.7 % below the solution's at N 16, 32 and 64 (ν̃ in the resolved
+solution falls below κ u_τ y faster than the stress). On the coarser grids the trapezoid error had cancelled part of
+that, so C_f moves away from the wall-resolved value there. With the model's own ν̃, C_f moves up by 0.3 to 1.3
+points at every grid run. The first link removes a lattice error and leaves the law's own; it does not bring these
+grids closer to the wall-resolved model.
+
 ### Wall-modelled LES: Malaspinas & Sagaut at Re_τ 950 (void)
 
 **Void (#1057).** The MRT collision is linearly unstable at rest below a lattice viscosity of 1.1801 × 10⁻³
