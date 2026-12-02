@@ -1,0 +1,15 @@
+[package]
+name = "fieldcraft-spacemouse"
+description = "FieldCraft 3D-mouse motion processing: dead zone, response curve, low-latency smoothing, dominant axis and locks, turning six raw axes into a camera-agnostic motion command (pure, no I/O)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
