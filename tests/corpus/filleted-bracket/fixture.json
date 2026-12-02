@@ -22,7 +22,7 @@
   "values": {
     "boundary.feature_edges": {
       "band": 0,
-      "value": 216
+      "value": 210
     },
     "boundary.genus": {
       "band": 0,
@@ -34,7 +34,7 @@
     },
     "boundary.vertices": {
       "band": 0,
-      "value": 999
+      "value": 1007
     },
     "build.bodies": {
       "band": 0,
@@ -46,7 +46,7 @@
     },
     "build.triangles": {
       "band": 0,
-      "value": 2002
+      "value": 2018
     },
     "cdt.cavities": {
       "band": 0,
@@ -58,39 +58,39 @@
     },
     "cdt.steiner": {
       "band": 0,
-      "value": 18
+      "value": 10
     },
     "cdt.tets": {
       "band": 0,
-      "value": 2827
+      "value": 2820
     },
     "octree.hexes": {
       "band": 0,
-      "value": 30701
+      "value": 30681
     },
     "octree.mean_sj": {
-      "band": 9.63631214981987e-10,
-      "value": 0.9626312149819868
+      "band": 9.637415169809822e-10,
+      "value": 0.962741516980982
     },
     "octree.min_sj": {
-      "band": 3.021752457175009e-10,
-      "value": 0.3011752457175009
+      "band": 3.036045856311318e-10,
+      "value": 0.3026045856311318
     },
     "octree.volume_mm3": {
-      "band": 0.000032178423222377184,
-      "value": 32178.42222237718
+      "band": 0.0000321768472927873,
+      "value": 32176.846292787293
     },
     "quality.max_dihedral_deg": {
-      "band": 1.3652074768564264e-7,
-      "value": 136.51974768564264
+      "band": 1.4000727944715353e-7,
+      "value": 140.00627944715353
     },
     "quality.min_dihedral_deg": {
-      "band": 3.379699652950518e-8,
-      "value": 33.795996529505175
+      "band": 3.1495128509853794e-8,
+      "value": 31.494128509853788
     },
     "quality.min_radius_ratio": {
-      "band": 2.9408092491897437e-10,
-      "value": 0.29308092491897436
+      "band": 3.3121655573970107e-10,
+      "value": 0.33021655573970105
     },
     "quality.slivers": {
       "band": 0,
@@ -98,19 +98,19 @@
     },
     "quality.slivers_cdt": {
       "band": 0,
-      "value": 286
+      "value": 275
     },
     "quality.tets": {
       "band": 0,
-      "value": 7044
+      "value": 7014
     },
     "surface.enclosed_mm3": {
-      "band": 0.00003216797837790319,
-      "value": 32167.977377903186
+      "band": 0.00003216644282659462,
+      "value": 32166.44182659461
     },
     "surface.enclosed_vs_exact": {
       "band": 1e-9,
-      "value": 0.0007216864971233269
+      "value": 0.0006739166458464849
     },
     "surface.solidcraft_mm3": {
       "band": 0.00003214477992538869,

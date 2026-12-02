@@ -1009,12 +1009,11 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
     if r.response.as_ref().is_some_and(egui::Response::secondary_clicked) {
         tree.actions.push(Act::Focus(target.clone()));
     }
-    if let Some(resp) = &r.response {
-        crate::frame::context_menu(resp, |ui| {
-            if let Some(a) = menu::show(app, ui, &target) {
-                tree.actions.push(Act::Menu(target.clone(), a));
-            }
-        });
+    if let Some(resp) = &r.response
+        && kit::Menu::context_active(resp)
+        && let Some(a) = kit::Menu::context_items(resp, &menu::items(app, &target)).as_ref().and_then(menu::picked)
+    {
+        tree.actions.push(Act::Menu(target.clone(), a));
     }
     if r.eye {
         tree.actions.push(Act::Menu(target, if row.eye == Some(true) { Action::Hide } else { Action::Show }));

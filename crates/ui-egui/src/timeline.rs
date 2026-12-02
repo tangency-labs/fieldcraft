@@ -378,7 +378,10 @@ impl history_bar::Contents for Steps<'_> {
                         self.run(strip, run, open);
                     }
                 }
-                Entry::End => strip.end_tray(),
+                Entry::End => {
+                    // Its right edge places drops into the tray; nothing is dropped on this bar.
+                    let _ = strip.end_tray();
+                }
             }
         }
     }

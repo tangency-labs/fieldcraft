@@ -24,7 +24,7 @@ use fieldcraft_spacemouse::{AxisMapping, ButtonAction, ButtonDefaults, ButtonMap
 use serde_json::{Value, json};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
-use solidcraft_ui_text::tr;
+use solidcraft_ui_text::{tr, tr_by_id};
 
 use crate::ModelApp;
 
@@ -383,7 +383,7 @@ fn driver_state(app: &mut ModelApp, ctx: &egui::Context) -> DriverState {
 
 /// A slider row with its hover; true when it changed the value.
 fn slider_row(ui: &mut egui::Ui, label: &str, hint: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, slider: kit::Slider) -> bool {
-    kit::row(ui, tr(label), |ui| kit::slider(ui, value, range, slider).backing_on_hover_text(tr(hint)).changed())
+    kit::row(ui, tr(label), |ui| kit::slider(ui, value, range, slider).backing_on_hover_text(tr_by_id(hint)).changed())
 }
 
 /// Segments in a row; the chosen one is `options[selected]`. True when another was chosen.
@@ -480,7 +480,7 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut ModelApp) {
         });
         kit::settings_section(ui, "speed", tr("settings.mouse3d_speed"), |ui| {
             let labels = ["settings.mouse3d_overall", "settings.mouse3d_pan", "settings.mouse3d_zoom", "settings.mouse3d_rotate"];
-            let width = labels.iter().map(|l| kit::ContentWidth::label(ui, tr(l))).fold(0.0, f32::max);
+            let width = labels.iter().map(|l| kit::ContentWidth::label(ui, tr_by_id(l))).fold(0.0, f32::max);
             kit::settings_form(ui, width, |ui| {
                 let speed = kit::Slider { step: Some(0.05), format: times, ..Default::default() };
                 slider_row(ui, "settings.mouse3d_overall", "settings.mouse3d_overall_hint", &mut p.motion.speed, 0.0..=MAX_GAIN, speed);
@@ -513,7 +513,7 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut ModelApp) {
                 // Roll has no row: the camera keeps the view upright, so it would be a control
                 // that does nothing (the note under the table says so).
                 for (c, (label, hint)) in MOTIONS.iter().enumerate().filter(|(c, _)| *c != ROLL) {
-                    let name = tr(label);
+                    let name = tr_by_id(label);
                     ui.push_id(("fc_mouse3d_axis", c), |ui| {
                         table.row(ui, &c.to_string(), false, |row| {
                             row.cell(|ui| kit::text(ui, name, kit::Text::Cell));
@@ -522,7 +522,7 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut ModelApp) {
                                 kit::live_axis_bar_in(ui, rect, shown[c], zone);
                             });
                             row.cell(|ui| {
-                                kit::checkbox(ui, "", &mut invert[c]).backing_on_hover_text(tr(hint));
+                                kit::checkbox(ui, "", &mut invert[c]).backing_on_hover_text(tr_by_id(hint));
                             });
                             row.cell(|ui| {
                                 kit::settings_number(ui, &mut gain[c], 0.0..=MAX_GAIN, 0.05)
@@ -545,7 +545,7 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut ModelApp) {
         });
         kit::settings_section(ui, "response", tr("settings.mouse3d_response"), |ui| {
             let labels = ["settings.mouse3d_curve", "settings.mouse3d_dead_zone"];
-            let width = labels.iter().map(|l| kit::ContentWidth::label(ui, tr(l))).fold(0.0, f32::max);
+            let width = labels.iter().map(|l| kit::ContentWidth::label(ui, tr_by_id(l))).fold(0.0, f32::max);
             kit::settings_form(ui, width, |ui| {
                 let curve = kit::Slider { step: Some(0.05), ..Default::default() };
                 slider_row(ui, "settings.mouse3d_curve", "settings.mouse3d_curve_hint", &mut p.motion.curve, 0.0..=1.0, curve);

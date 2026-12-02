@@ -18,6 +18,7 @@ mod terminate;
 mod update;
 mod usage;
 
+use eframe::{egui_wgpu, wgpu};
 use fieldcraft_engine::autosave::{self, Autosaver};
 use fieldcraft_engine::{Session, crash, logfile};
 use fieldcraft_ui_egui::{FilePicker, ModelApp, Services};
@@ -265,17 +266,39 @@ fn start_reporting() -> Vec<crash::Summary> {
     crashed
 }
 
-/// egui-wgpu is about to start a step of getting the graphics device and the window's surface
-/// up: the crash journal keeps it, and the adapter once it is picked (#299).
-fn startup_step(step: &'static str, detail: &str) {
-    if step == eframe::egui_wgpu::STEP_ADAPTER_CHOSEN {
-        crash::set_environment(&format!("Renderer: {detail}"));
-    }
-    crash::phase(step);
+/// The adapter a window drawn at [`MSAA`] takes: the first by `power`'s order of hardware device
+/// types whose window and depth formats take [`MSAA`] samples. OpenGL is left out, as SolidCraft's
+/// egui-wgpu did before v0.52 (its multisampling is the driver's). None: [`main`] starts at 1x.
+fn msaa_adapter(power: wgpu::PowerPreference, adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+    use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+    crash::phase("adapter selection");
+    let order = match power {
+        wgpu::PowerPreference::LowPower => [IntegratedGpu, DiscreteGpu, VirtualGpu, Other],
+        _ => [DiscreteGpu, IntegratedGpu, VirtualGpu, Other],
+    };
+    let samples = u32::from(MSAA);
+    let multisamples = |a: &wgpu::Adapter| {
+        // The formats egui-wgpu will draw the window and its depth in on this adapter.
+        let colour = surface.map_or(Ok(wgpu::TextureFormat::Rgba8Unorm), |s| egui_wgpu::preferred_framebuffer_format(&s.get_capabilities(a).formats));
+        let depth = egui_wgpu::depth_format_from_bits(DEPTH_BITS, 0);
+        colour.is_ok_and(|c| std::iter::once(c).chain(depth).all(|f| a.get_texture_format_features(f).flags.sample_count_supported(samples)))
+    };
+    adapters
+        .iter()
+        .filter(|a| a.get_info().backend != wgpu::Backend::Gl && multisamples(a))
+        .filter_map(|a| Some((order.iter().position(|t| *t == a.get_info().device_type)?, a)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, a)| a.clone())
+        .ok_or_else(|| format!("no hardware adapter draws the window at {MSAA}x"))
+}
+
+/// The renderer's line in the log and the crash journal.
+fn renderer(info: &wgpu::AdapterInfo) -> String {
+    format!("{:?} {} ({})", info.backend, info.name, info.driver)
 }
 
 /// Command-line options.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Args {
     /// The sample to open (`--sample [NAME]`).
     sample: Option<String>,
@@ -346,9 +369,25 @@ fn main() -> eframe::Result {
     // module on Windows, and on every system the startup step the app was in.
     #[cfg(windows)]
     native_crash::install();
-    eframe::egui_wgpu::set_startup_hook(startup_step);
     crash::phase("window");
-    let options = eframe::NativeOptions {
+    match eframe::run_native("FieldCraft", options(MSAA), creator(args.clone(), crashed.clone(), MSAA)) {
+        // No adapter draws the window at 4x: once, the same process starts it at 1x on whichever
+        // adapter egui-wgpu picks, OpenGL and CPU renderers among them. eframe keeps its event
+        // loop for a second `run_native` (`NativeOptions::run_and_return`, on by default).
+        Err(eframe::Error::Wgpu(egui_wgpu::WgpuError::CustomNativeAdapterSelectionError(e))) => {
+            log::warn!("graphics: {e}; starting at 1x");
+            crash::phase("window (1x)");
+            eframe::run_native("FieldCraft", options(1), creator(args, crashed, 1))
+        }
+        result => result,
+    }
+}
+
+/// The window's options, drawn at `samples` per pixel: at [`MSAA`], on the adapter
+/// [`msaa_adapter`] picks. The crash journal names the adapter and the device creation step, so a
+/// crash inside the driver says where it happened (#299).
+fn options(samples: u16) -> eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("FieldCraft")
             .with_app_id(APP_ID)
@@ -368,86 +407,101 @@ fn main() -> eframe::Result {
         // #632), and the fit above needs to know which monitor the window is on.
         centered: true,
         depth_buffer: DEPTH_BITS,
-        multisampling: MSAA,
+        multisampling: samples,
         // FieldCraft finds a missing character in the installed fonts itself (`system_fonts`), so
         // eframe's stand-in, which only logs, stays out.
         system_font_fallback: false,
         ..Default::default()
     };
-    eframe::run_native(
-        "FieldCraft",
-        options,
-        Box::new(move |cc| {
-            crash::phase("app setup");
-            let mut session = Session::default();
-            // The window's model: its commands go into the crash journal.
-            session.crash_journal = crash::enabled();
-            // Ordinary solver failures are recorded beside the crash reports (docs/crash-reports.md).
-            session.solver_diagnostics = crash::enabled().then(crash::default_dir).flatten();
-            let mut app = ModelApp::new(session).with_services(services(cc));
-            // Anonymous usage: asked once, recorded only when the user agreed (docs/privacy.md).
-            let usage = match usage::host(args.control.is_some()) {
-                Some(host) => {
-                    app = app.with_usage(host);
-                    usage::start()
-                }
-                None => None,
-            };
-            // Updates (docs/updates.md): checked at most daily when on, installed only on a click.
-            fieldcraft_engine::enable_update_checks(true);
-            // The 3Dconnexion driver profile that view.spacemouse.driver.status reads is the
-            // installed one only here, and never in a run driven by automation (`--control`),
-            // which keeps out of the user's saved state.
-            if args.control.is_none() {
-                fieldcraft_engine::use_installed_driver_folder();
+    if let egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
+        if samples > 1 {
+            let power = create.power_preference;
+            create.native_adapter_selector = Some(std::sync::Arc::new(move |adapters, surface| msaa_adapter(power, adapters, surface)));
+        }
+        let device = create.device_descriptor.clone();
+        create.device_descriptor = std::sync::Arc::new(move |adapter: &wgpu::Adapter| {
+            crash::set_environment(&format!("Renderer: {}", renderer(&adapter.get_info())));
+            crash::phase("device creation");
+            device(adapter)
+        });
+    }
+    options
+}
+
+/// The app, made once the window and its graphics device are up, its viewport drawn at `samples`.
+fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16) -> eframe::AppCreator<'static> {
+    Box::new(move |cc| {
+        crash::phase("app setup");
+        let mut session = Session::default();
+        // The window's model: its commands go into the crash journal.
+        session.crash_journal = crash::enabled();
+        // Ordinary solver failures are recorded beside the crash reports (docs/crash-reports.md).
+        session.solver_diagnostics = crash::enabled().then(crash::default_dir).flatten();
+        let mut app = ModelApp::new(session).with_services(services(cc));
+        // Anonymous usage: asked once, recorded only when the user agreed (docs/privacy.md).
+        let usage = match usage::host(args.control.is_some()) {
+            Some(host) => {
+                app = app.with_usage(host);
+                usage::start()
             }
-            app = app.with_updates(update::host(cc.egui_ctx.clone(), args.control.is_some()));
-            // The 3D mouse (SpaceMouse), read directly over HID; nothing happens without one.
-            app = app.with_spacemouse(&cc.egui_ctx);
-            app.custom_titlebar = CUSTOM_TITLEBAR;
-            app.integrated_titlebar = cfg!(target_os = "macos");
-            if let Some(rs) = &cc.wgpu_render_state {
-                let info = rs.adapter.get_info();
-                log::info!("graphics {:?} {} ({}), MSAA {}x (requested {MSAA}x)", info.backend, info.name, info.driver, rs.msaa_samples);
-                crash::set_environment(&format!("Renderer: {:?} {} ({}), MSAA {}x", info.backend, info.name, info.driver, rs.msaa_samples));
-                crash::phase("viewport pipelines (shader compile)");
-                app.set_wgpu(rs, DEPTH_BITS, rs.msaa_samples, &cc.egui_ctx);
-                // The graphics driver is loaded now; it may have put its own exception filter
-                // in front of ours.
-                #[cfg(windows)]
-                native_crash::reinstall();
+            None => None,
+        };
+        // Updates (docs/updates.md): checked at most daily when on, installed only on a click.
+        fieldcraft_engine::enable_update_checks(true);
+        // The 3Dconnexion driver profile that view.spacemouse.driver.status reads is the
+        // installed one only here, and never in a run driven by automation (`--control`),
+        // which keeps out of the user's saved state.
+        if args.control.is_none() {
+            fieldcraft_engine::use_installed_driver_folder();
+        }
+        app = app.with_updates(update::host(cc.egui_ctx.clone(), args.control.is_some()));
+        // The 3D mouse (SpaceMouse), read directly over HID; nothing happens without one.
+        app = app.with_spacemouse(&cc.egui_ctx);
+        app.custom_titlebar = CUSTOM_TITLEBAR;
+        app.integrated_titlebar = cfg!(target_os = "macos");
+        if let Some(rs) = &cc.wgpu_render_state {
+            // eframe made its render pass at the `multisampling` it was given.
+            let samples = u32::from(samples);
+            let line = format!("{}, MSAA {samples}x", renderer(&rs.adapter.get_info()));
+            log::info!("graphics {line}");
+            crash::set_environment(&format!("Renderer: {line}"));
+            crash::phase("viewport pipelines (shader compile)");
+            app.set_wgpu(rs, DEPTH_BITS, samples, &cc.egui_ctx);
+            // The graphics driver is loaded now; it may have put its own exception filter
+            // in front of ours.
+            #[cfg(windows)]
+            native_crash::reinstall();
+        }
+        // `kill` or Ctrl-C closes the window as Close does: autosaved, no crash (#248).
+        let ctx = cc.egui_ctx.clone();
+        if let Err(e) = terminate::watch(move || {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.request_repaint();
+        }) {
+            log::warn!("termination signals: {e}");
+        }
+        if let Some(port) = args.control {
+            app = app.with_control(control_server::start(port, cc.egui_ctx.clone()));
+        }
+        if let Some(name) = &args.sample {
+            app.open_sample(name);
+        }
+        for f in &args.files {
+            app.open_path(f);
+        }
+        app.launch_start();
+        let autosaver = autosave::default_dir().and_then(|dir| {
+            let listed = app.session.execute("file.recovery.list", &serde_json::json!({"dir": dir}));
+            let recoverable = listed.ok().and_then(|v| v.as_array().map(Vec::len)).unwrap_or(0);
+            if recoverable > 0 {
+                app.set_status(format!("{recoverable} autosaved model(s) can be recovered: File › Recover…"), false);
             }
-            // `kill` or Ctrl-C closes the window as Close does: autosaved, no crash (#248).
-            let ctx = cc.egui_ctx.clone();
-            if let Err(e) = terminate::watch(move || {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                ctx.request_repaint();
-            }) {
-                log::warn!("termination signals: {e}");
-            }
-            if let Some(port) = args.control {
-                app = app.with_control(control_server::start(port, cc.egui_ctx.clone()));
-            }
-            if let Some(name) = &args.sample {
-                app.open_sample(name);
-            }
-            for f in &args.files {
-                app.open_path(f);
-            }
-            app.launch_start();
-            let autosaver = autosave::default_dir().and_then(|dir| {
-                let listed = app.session.execute("file.recovery.list", &serde_json::json!({"dir": dir}));
-                let recoverable = listed.ok().and_then(|v| v.as_array().map(Vec::len)).unwrap_or(0);
-                if recoverable > 0 {
-                    app.set_status(format!("{recoverable} autosaved model(s) can be recovered: File › Recover…"), false);
-                }
-                Autosaver::new(&dir).map_err(|e| log::warn!("autosave unavailable: {e}")).ok()
-            });
-            app.announce_crashes(&crashed);
-            crash::phase("first frame");
-            Ok(Box::new(App { app, autosaver, autosaved_at: 0.0, frames: 0, global_coords_ok: None, usage }))
-        }),
-    )
+            Autosaver::new(&dir).map_err(|e| log::warn!("autosave unavailable: {e}")).ok()
+        });
+        app.announce_crashes(&crashed);
+        crash::phase("first frame");
+        Ok(Box::new(App { app, autosaver, autosaved_at: 0.0, frames: 0, global_coords_ok: None, usage }))
+    })
 }
 
 #[cfg(test)]

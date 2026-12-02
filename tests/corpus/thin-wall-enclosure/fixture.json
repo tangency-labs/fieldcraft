@@ -34,7 +34,7 @@
     },
     "boundary.vertices": {
       "band": 0,
-      "value": 703
+      "value": 705
     },
     "build.bodies": {
       "band": 0,
@@ -46,7 +46,7 @@
     },
     "build.triangles": {
       "band": 0,
-      "value": 1402
+      "value": 1406
     },
     "cdt.cavities": {
       "band": 0,
@@ -58,11 +58,11 @@
     },
     "cdt.steiner": {
       "band": 0,
-      "value": 101
+      "value": 92
     },
     "cdt.tets": {
       "band": 0,
-      "value": 2095
+      "value": 2078
     },
     "hex.elements": {
       "band": 0,
@@ -77,16 +77,16 @@
       "value": 0.7071067811865474
     },
     "quality.max_dihedral_deg": {
-      "band": 1.4455104429335417e-7,
-      "value": 144.55004429335418
+      "band": 1.4216346378306315e-7,
+      "value": 142.16246378306315
     },
     "quality.min_dihedral_deg": {
-      "band": 3.1631189556233e-8,
-      "value": 31.630189556233
+      "band": 3.136064230924452e-8,
+      "value": 31.359642309244517
     },
     "quality.min_radius_ratio": {
-      "band": 2.643869860877851e-10,
-      "value": 0.2633869860877851
+      "band": 2.9073568907952846e-10,
+      "value": 0.28973568907952846
     },
     "quality.slivers": {
       "band": 0,
@@ -94,19 +94,19 @@
     },
     "quality.slivers_cdt": {
       "band": 0,
-      "value": 533
+      "value": 548
     },
     "quality.tets": {
       "band": 0,
-      "value": 28743
+      "value": 30010
     },
     "surface.enclosed_mm3": {
-      "band": 0.000015564000999999812,
-      "value": 15563.99999999981
+      "band": 0.00001556400099999985,
+      "value": 15563.999999999847
     },
     "surface.enclosed_vs_exact": {
       "band": 1e-9,
-      "value": -1.2154645204881076e-14
+      "value": -9.817213434711638e-15
     },
     "surface.solidcraft_mm3": {
       "band": 0.000015564000999999974,

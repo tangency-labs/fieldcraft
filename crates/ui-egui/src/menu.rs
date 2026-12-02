@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use crate::ModelApp;
 use crate::browser::Def;
 use solidcraft_ui_kit as kit;
-use solidcraft_ui_kit::BackingTooltipExt as _;
 
 /// What the menu is for.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -133,93 +132,87 @@ pub fn disabled_tip(target: &Target, action: &Action) -> Option<&'static str> {
     }
 }
 
-/// Draw the menu's entries for `target`; the entry clicked.
-pub fn show(app: &ModelApp, ui: &mut egui::Ui, target: &Target) -> Option<Action> {
-    let mut chosen = None;
-    let mut entry = |ui: &mut egui::Ui, enabled: bool, label: &str, action: Action| {
-        let mut row = kit::MenuItem::new(label, label, "");
-        row.enabled = enabled;
-        let mut response = row.show(ui);
-        if enabled {
-            if let Some(hover) = tip(target, &action) {
-                response = response.backing_on_hover_text(hover);
-            }
-        } else if let Some(hover) = disabled_tip(target, &action) {
-            response = response.backing_on_disabled_hover_text(hover);
-        }
-        if response.clicked() {
-            chosen = Some(action);
-        }
+/// The menu's entries for `target` as the kit's menu items, each with its hover text; [`picked`]
+/// reads the one chosen.
+pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
+    let mut items = Vec::new();
+    let mut entry = |enabled: bool, id: &str, label: &str, action: Action| {
+        let hover = if enabled { tip(target, &action) } else { disabled_tip(target, &action).map(str::to_string) };
+        items.push(kit::Item { tip: hover, ..kit::Item::action(id, label, "").on(enabled) });
     };
     if let Target::Def(def, name) = target {
-        entry(ui, def.edit_command(&app.session.model, name).is_some(), "Edit…", Action::Edit);
+        entry(def.edit_command(&app.session.model, name).is_some(), "edit", "Edit…", Action::Edit);
         if def.apply(&app.session.model, name).is_some() {
-            entry(ui, true, "Apply…", Action::Apply);
+            entry(true, "apply", "Apply…", Action::Apply);
         }
         if def.rename_kind().is_some() {
-            entry(ui, true, "Rename…", Action::Rename);
+            entry(true, "rename", "Rename…", Action::Rename);
         }
         if let Some((_, suppressed)) = suppression(app, *def, name) {
-            entry(ui, true, if suppressed { "Unsuppress" } else { "Suppress" }, Action::Suppress(!suppressed));
+            let (id, label) = if suppressed { ("unsuppress", "Unsuppress") } else { ("suppress", "Suppress") };
+            entry(true, id, label, Action::Suppress(!suppressed));
         }
     }
     match target {
-        Target::Seed(_) | Target::Render(_) => entry(ui, true, "Edit…", Action::Edit),
-        Target::View(_) => entry(ui, true, "Restore", Action::Restore),
-        Target::RigidWall { step, index } => entry(ui, rigid_wall_params(app, step, *index).is_some(), "Edit…", Action::Edit),
+        Target::Seed(_) | Target::Render(_) => entry(true, "edit", "Edit…", Action::Edit),
+        Target::View(_) => entry(true, "restore", "Restore", Action::Restore),
+        Target::RigidWall { step, index } => entry(rigid_wall_params(app, step, *index).is_some(), "edit", "Edit…", Action::Edit),
         Target::Def(..) | Target::Body(_) | Target::Mesh(_) | Target::Surface(_) => {}
     }
     if let Some(item) = target.item() {
         if app.session.shows(item.kind, &item.name) {
-            entry(ui, true, "Hide", Action::Hide);
+            entry(true, "hide", "Hide", Action::Hide);
         } else {
-            entry(ui, true, "Show", Action::Show);
+            entry(true, "show", "Show", Action::Show);
         }
-        entry(ui, true, "Isolate", Action::Isolate);
+        entry(true, "isolate", "Isolate", Action::Isolate);
     }
     if !app.session.view.is_empty() {
-        entry(ui, true, "Show All", Action::ShowAll);
+        entry(true, "show_all", "Show All", Action::ShowAll);
     }
-    let steps = activity(app, target);
+    let steps: Vec<kit::Item> = activity(app, target)
+        .into_iter()
+        .map(|(step, on)| {
+            let hover = tip(target, &Action::Active { step: step.clone(), active: !on });
+            kit::Item { tip: hover, ..kit::Item::action(&format!("{ACTIVE}{step}"), &step, "").checked(on) }
+        })
+        .collect();
     if !steps.is_empty() {
-        let mut item = kit::MenuItem::new("active_in_step", "Active in step", "model.step.activate");
-        item.submenu = true;
-        kit::Menu::item_button(ui, &item, |ui| {
-            kit::scope(ui, |ui| {
-                for (step, on) in steps {
-                    let mut checked = on;
-                    let action = Action::Active { step: step.clone(), active: !on };
-                    let mut response = kit::checkbox(ui, &step, &mut checked);
-                    if let Some(hover) = tip(target, &action) {
-                        response = response.backing_on_hover_text(hover);
-                    }
-                    if response.changed() {
-                        chosen = Some(Action::Active { step, active: checked });
-                        ui.close();
-                    }
-                }
-            });
-        });
+        items.push(kit::Item::submenu("active_in_step", "Active in step", "model.step.activate", steps));
     }
     if let Some(hover) = tip(target, &Action::Delete) {
         if !matches!(target, Target::Mesh(_)) || !app.session.view.is_empty() {
-            kit::Menu::separator(ui);
+            items.push(kit::Item::sep());
         }
         let label = match target {
             Target::Mesh(_) => "Delete Mesh",
             Target::Seed(_) | Target::RigidWall { .. } => "Delete",
             _ => "Delete…",
         };
-        let mut row = kit::MenuItem::new("delete", label, "");
-        row.danger = true;
-        if row.show(ui).backing_on_hover_text(hover).clicked() {
-            chosen = Some(Action::Delete);
-        }
+        items.push(kit::Item { tip: Some(hover), danger: true, ..kit::Item::action("delete", label, "") });
     }
-    if chosen.is_some() {
-        ui.close();
-    }
-    chosen
+    items
+}
+
+/// The prefix of an "Active in step" row's id; the step's name follows.
+const ACTIVE: &str = "active:";
+
+/// The action of the menu entry `item` ([`items`]); a step's row turns its step on or off.
+pub fn picked(item: &kit::Item) -> Option<Action> {
+    Some(match item.id.as_str() {
+        "edit" => Action::Edit,
+        "apply" => Action::Apply,
+        "rename" => Action::Rename,
+        "suppress" => Action::Suppress(true),
+        "unsuppress" => Action::Suppress(false),
+        "restore" => Action::Restore,
+        "hide" => Action::Hide,
+        "show" => Action::Show,
+        "isolate" => Action::Isolate,
+        "show_all" => Action::ShowAll,
+        "delete" => Action::Delete,
+        id => Action::Active { step: id.strip_prefix(ACTIVE)?.to_string(), active: !item.checked? },
+    })
 }
 
 /// Do what the menu entry chosen asks.
