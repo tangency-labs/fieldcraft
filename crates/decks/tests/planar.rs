@@ -162,6 +162,35 @@ fn lsdyna_writes_one_point_plane_forms_and_refuses_the_rest() {
     assert!(why(&plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Tri3, red)).contains("centrifugal"));
 }
 
+/// Plane strain quad4 in LS-DYNA is form 13 with NIP 4 and no *HOURGLASS; reduced, hybrid and incompatible-mode plane elements are refused by name.
+#[test]
+fn lsdyna_plane_strain_quad4_is_form_13_with_nip_4() {
+    let full = Formulation::default();
+    let red = Formulation { integration: Integration::Reduced, ..Formulation::default() };
+    let mut m = plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, full);
+    restep(&mut m, &["press"]);
+    let deck = lsdyna::write(&m).unwrap().text;
+    let sections = cards(&deck, "*SECTION_SHELL");
+    assert_eq!(sections[0][1..], ["13", "", "4"], "{deck}");
+    assert!(!deck.contains("*HOURGLASS"), "{deck}");
+    let mut m = plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, red);
+    restep(&mut m, &["press"]);
+    assert!(unsupported(lsdyna::write(&m).map(|w| w.text)).contains("ELFORM 13) is written fully integrated only"));
+    let hybrid = Formulation { hybrid: true, ..Formulation::default() };
+    let incompatible = Formulation { incompatible_modes: true, ..Formulation::default() };
+    for (kind, element, f) in [
+        (SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, hybrid),
+        (SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Quad4, incompatible),
+        (SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Tri3, hybrid),
+        (SectionKind::PlaneStress { thickness: 1.0 }, ElementKind::Quad4, incompatible),
+    ] {
+        let mut m = plate(kind, element, f);
+        restep(&mut m, &["press"]);
+        let why = unsupported(lsdyna::write(&m).map(|w| w.text));
+        assert!(why.contains("no incompatible-mode or hybrid variant"), "{kind:?} {element:?}: {why}");
+    }
+}
+
 /// The fields of a deck line, 20 columns each, trimmed (as the LS-DYNA reader in tests/lsdyna.rs splits them).
 fn fields(line: &str) -> Vec<&str> {
     (0..line.len()).step_by(20).map(|i| line[i..(i + 20).min(line.len())].trim()).collect()

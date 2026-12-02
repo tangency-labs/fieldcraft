@@ -73,7 +73,8 @@
 //! without cases.
 //!
 //! 2D models (plane stress and plane strain in the XY plane) are `*SECTION_SHELL` parts with
-//! ELFORM 12 and 13 ([`elements`]); plane strain is per unit thickness in LS-DYNA, so only a
+//! ELFORM 12 (one point, shell hourglass control) and 13 (fully integrated, NIP 4)
+//! ([`elements`]); plane strain is per unit thickness in LS-DYNA, so only a
 //! thickness of 1 is written; pressures on 2D element edges are the consistent nodal forces
 //! (`*LOAD_NODE_POINT`). Trusses and beams in a 2D model are refused by name: LS-DYNA's 2D
 //! analyses take its 2D element forms only. An axisymmetric model (x the radius, Y the axis, as in
@@ -658,8 +659,17 @@ fn parts(d: &mut Deck, plan: &Plan) -> Result<()> {
             }
             SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } => {
                 d.line("*SECTION_SHELL");
-                d.header(&["secid", "elform"]);
-                d.card([Field::from(p.id), Field::from(p.elform)]);
+                match p.nip {
+                    // A fully integrated form 13 names its 2 × 2 rule (NIP 4).
+                    Some(nip) => {
+                        d.header(&["secid", "elform", "shrf", "nip"]);
+                        d.card([Field::from(p.id), Field::from(p.elform), Field::Blank, Field::from(nip)]);
+                    }
+                    None => {
+                        d.header(&["secid", "elform"]);
+                        d.card([Field::from(p.id), Field::from(p.elform)]);
+                    }
+                }
                 d.header(&["t1", "t2", "t3", "t4"]);
                 d.card([Field::from(thickness), Field::from(thickness), Field::from(thickness), Field::from(thickness)]);
             }
