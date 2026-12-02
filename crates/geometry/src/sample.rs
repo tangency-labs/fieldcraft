@@ -102,9 +102,9 @@ pub fn plate_design(p: &Plate) -> Result<Vec<u8>> {
     for c in [Coincident { p: p0, q: 0 }, Horizontal { l: l0 }, Horizontal { l: l2 }, Vertical { l: l1 }, Vertical { l: l3 }] {
         sk.add_constraint(c, None).map_err(failed)?;
     }
-    let width = doc.new_model_param("width", "mm");
+    let width = doc.new_model_param("width", "mm").map_err(failed)?;
     sk.add_constraint(ConstraintKind::Length { l: l0, value: p.width }, Some(width)).map_err(failed)?;
-    let depth = doc.new_model_param(&format!("{} mm", p.depth), "mm");
+    let depth = doc.new_model_param(&format!("{} mm", p.depth), "mm").map_err(failed)?;
     sk.add_constraint(ConstraintKind::Length { l: l1, value: p.depth }, Some(depth)).map_err(failed)?;
     let outline = sketch_on_xy(&mut doc, sk, "Outline")?;
     doc.add_feature(extrude(outline, "thickness", Operation::NewBody), Some("Plate")).map_err(failed)?;
