@@ -744,3 +744,26 @@ fn generalized_plane_strain_in_every_deck() {
         "{why}"
     );
 }
+
+/// A nonlinear static step on a generalized plane strain model: Abaqus takes CPEG elements under NLGEOM (its fibre
+/// length is measured at the current position, as the model's), Nastran and LS-DYNA still refuse the section.
+#[test]
+fn generalized_plane_strain_in_a_nonlinear_step() {
+    for nonlinear_geometry in [true, false] {
+        let mut m = generalized(Formulation::default());
+        let mut step = m.step("Load").unwrap().clone();
+        step.procedure = fieldcraft_model::Procedure::NonlinearStatic(fieldcraft_model::NonlinearStatic { nonlinear_geometry, ..Default::default() });
+        m.replace_step(step).unwrap();
+        let deck = abaqus::write(&m).unwrap();
+        let nlgeom = if nonlinear_geometry { "YES" } else { "NO" };
+        assert!(deck.contains(&format!("*STEP, NAME=Load, NLGEOM={nlgeom}, INC=")), "{nlgeom}");
+        assert!(deck.contains("*ELEMENT, TYPE=CPEG4\n"));
+        assert!(deck.contains("*SOLID SECTION, ELSET=all, MATERIAL=Steel, REF NODE=900\n1.0\n"));
+        assert!(deck.contains("900, 3, 7.0"));
+    }
+    let m = generalized(Formulation::default());
+    let why = unsupported(nastran::write(&m));
+    assert!(why.contains("generalized plane strain"), "{why}");
+    let why = unsupported(lsdyna::write(&m).map(|d| d.text));
+    assert!(why.contains("generalized plane strain"), "{why}");
+}
