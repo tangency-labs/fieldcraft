@@ -58,6 +58,13 @@
 //! the value the last fill gave and `u(t + Δt_c)` the coarser level's state after its step, interpolated at the ghost's
 //! point. Only the velocity the difference reads is replaced; populations are never interpolated in time (Qi et al.
 //! 2019, §2.2).
+//!
+//! # Obstacles
+//! Every level voxelises the obstacles on its own grid, but only the finest level owns an obstacle's wall links: a
+//! coarser level that owns one is refused (`obstacles_on_the_finest_level`). A coarse cell under the box with solid
+//! children is refilled from its fluid children alone, their plain mean (`Covered::count`): the eight-corner second
+//! derivative needs all eight. Such a cell is at least two parent cells from the box's inner face, so no fill source
+//! and no cell an owned coarse cell streams from is one; it is kept for the output and so that no coarse cell runs free.
 
 use crate::flow::{Flow, Group, density_momentum, filled};
 use crate::lattice::{CS2, Q, W, c, equilibrium};
@@ -105,10 +112,12 @@ struct Ghost {
     t: [f64; 3],
 }
 
-/// A coarse cell under a finer box: its populations come from its eight children.
+/// A coarse cell under a finer box: its populations come from its children. The first `count` children are fluid; the
+/// rest repeat the first, and carry no weight.
 struct Covered {
     cell: u32,
     children: [u32; 8],
+    count: u8,
 }
 
 /// The coupling of level L with level L + 1: the transfer tables.
@@ -414,13 +423,25 @@ fn ghost_velocity(coarse: &View, g: &Ghost) -> Option<[f64; 3]> {
     Some([0, 1, 2].map(|i| d[i] * u[i]))
 }
 
-/// A covered coarse cell's populations and eddy viscosity: its children's mean state (the centre velocity), received at
-/// the coarser level's constants. `None` as [`gather`] and [`receive`].
+/// A covered coarse cell's populations and eddy viscosity, received at the coarser level's constants: the centre velocity
+/// of its eight children, or with solid children the mean of its fluid ones. `None` as [`gather`] and [`receive`].
 fn covered_moved(fine: &View, cv: &Covered, dst: Receiver) -> Option<Moved> {
     let src = gather(fine, &cv.children, [1.0; 3])?;
-    let w = [0.125; 8];
+    let count = usize::from(cv.count);
+    let w: [f64; 8] = std::array::from_fn(|o| if o < count { 1.0 / f64::from(cv.count) } else { 0.0 });
     let rho: f64 = (0..8).map(|o| w[o] * src.rho[o]).sum();
-    receive(&src, &w, rho, centre(&src.u, &src.s), dst)
+    let u = if cv.count == 8 {
+        centre(&src.u, &src.s)
+    } else {
+        let mut mean = [0.0; 3];
+        for (o, uo) in src.u.iter().enumerate() {
+            for i in 0..3 {
+                mean[i] += w[o] * uo[i];
+            }
+        }
+        mean
+    };
+    receive(&src, &w, rho, u, dst)
 }
 
 /// The error of a failed transfer: a density stopped being a positive number at an interface.
@@ -513,16 +534,30 @@ fn couple(coarse_setup: &Setup, fine_setup: &Setup, coarse: &Flow, fine: &Flow) 
         if !(0..3).all(|a| clo[a] <= ijk[a] && ijk[a] <= chi[a]) {
             continue;
         }
+        if !coarse.is_fluid(cell) {
+            continue;
+        }
         let mut children = [0u32; 8];
-        for (o, slot) in children.iter_mut().enumerate() {
+        let mut count = 0usize;
+        for o in 0..8 {
             let p: [usize; 3] = std::array::from_fn(|a| (g_lo[a] + 2 * (ijk[a] - clo[a]) + ((o >> a) & 1) as i64) as usize);
             let index = fine.grid.index(p);
             if !fine.is_fluid(index) {
-                return Err(Error::Invalid(format!("refinement level {fine_index}: a cell under the box is solid")));
+                continue;
             }
-            *slot = index as u32;
+            if let Some(slot) = children.get_mut(count) {
+                *slot = index as u32;
+                count += 1;
+            }
         }
-        covered_cells.push(Covered { cell: cell as u32, children });
+        let first = match children.first() {
+            Some(&first) if count > 0 => first,
+            _ => continue,
+        };
+        for slot in children.iter_mut().skip(count) {
+            *slot = first;
+        }
+        covered_cells.push(Covered { cell: cell as u32, children, count: count as u8 });
     }
     let outer_u = vec![[0.0; 3]; outer.len()];
     Ok(Pair { ghosts, covered: covered_cells, outer, outer_u })
@@ -530,19 +565,28 @@ fn couple(coarse_setup: &Setup, fine_setup: &Setup, coarse: &Flow, fine: &Flow) 
 
 /// The refusals of a refined run that later changes lift one by one.
 fn refuse(s: &Setup) -> Result<()> {
-    let what = if !matches!(s.collision, Collision::Trt | Collision::Regularized | Collision::Hrr) {
-        Some(format!("the `{}` collision", s.collision.name()))
-    } else if s.walls.is_interpolated() {
-        Some("interpolated walls".to_string())
-    } else if !s.obstacles.is_empty() {
-        Some("obstacles".to_string())
-    } else {
-        None
-    };
-    match what {
-        Some(what) => Err(Error::Invalid(format!("not supported yet: {what} on a refined domain"))),
-        None => Ok(()),
+    if !matches!(s.collision, Collision::Trt | Collision::Regularized | Collision::Hrr) {
+        return Err(Error::Invalid(format!("not supported yet: the `{}` collision on a refined domain", s.collision.name())));
     }
+    Ok(())
+}
+
+/// The refusal of an obstacle's wall that a level below the finest owns: the finest level must hold every obstacle.
+/// Refuses an obstacle whose wall a coarser level owns: its force is the finest level's momentum exchange alone.
+fn obstacles_on_the_finest_level(levels: &[Flow]) -> Result<()> {
+    let finest = levels.len().saturating_sub(1);
+    for (l, flow) in levels.iter().enumerate().take(finest) {
+        for link in flow.links() {
+            let Some(g) = link.rule.wall_group() else { continue };
+            let Some(body) = flow.groups().get(g as usize).and_then(|group| group.body.as_deref()) else { continue };
+            if flow.is_owned(link.cell as usize) {
+                return Err(Error::Invalid(format!(
+                    "not supported yet: obstacle `{body}` outside the finest refinement level: level {l} owns part of its wall; grow level {finest}'s box (and the boxes around it) to hold the obstacle"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Refined {
@@ -560,6 +604,7 @@ impl Refined {
             }
         }
         let levels = setups.iter().map(|s| Flow::new(s, obstacles)).collect::<Result<Vec<Flow>>>()?;
+        obstacles_on_the_finest_level(&levels)?;
         let pairs = setups.windows(2).zip(levels.windows(2)).map(|(s, f)| couple(&s[0], &s[1], &f[0], &f[1])).collect::<Result<Vec<Pair>>>()?;
         let groups = levels.first().map_or(0, |f| f.groups().len());
         if levels.iter().any(|f| f.groups().len() != groups) {

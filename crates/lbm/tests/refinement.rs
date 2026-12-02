@@ -231,34 +231,10 @@ fn a_refined_run_is_the_same_on_one_and_many_threads() {
     }
 }
 
-/// The refusals of a refined run that PR 5 lifts one by one.
+/// A refined run needs at least one level.
 #[test]
 fn refined_runs_refuse_what_is_not_supported_yet() {
     assert!(matches!(Refined::new(&[], &[]), Err(Error::Invalid(_))));
-    let mut d = periodic_all(domain([0.0; 3], [8.0; 3], 1.0));
-    d.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
-    let mut d = periodic_all(domain([0.0; 3], [8.0; 3], 1.0));
-    d.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
-    let mut p = collide(1.0, 1.0, None, Collision::Trt);
-    if let fieldcraft_model::Procedure::Fluid { walls, .. } = &mut p {
-        *walls = fieldcraft_model::WallTreatment::Interpolated;
-    }
-    let setups = Setup::levels(&model(1.0, 0.1, d, p), None, &[], &Limits::default()).expect("setup");
-    match Refined::new(&setups, &[]) {
-        Err(Error::Invalid(msg)) => assert!(msg.contains("not supported yet"), "interpolated walls: {msg}"),
-        other => panic!("interpolated walls: expected a refusal, got {:?}", other.map(|_| ())),
-    }
-    // An obstacle two level-0 cells clear of the box (the 6-cube box's inner face at 6, the block from 8).
-    let mut d = periodic_all(domain([0.0; 3], [12.0; 3], 1.0));
-    d.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
-    d.obstacles = vec!["Block".into()];
-    let m = model(1.0, 0.1, d, collide(1.0, 1.0, None, Collision::Trt));
-    let block = obstacle("Block", cuboid([8.0; 3], [9.0; 3]), &CUBOID_FACES);
-    let setups = Setup::levels(&m, None, std::slice::from_ref(&block), &Limits::default()).expect("setup");
-    match Refined::new(&setups, std::slice::from_ref(&block)) {
-        Err(Error::Invalid(msg)) => assert!(msg.contains("not supported yet"), "obstacles: {msg}"),
-        other => panic!("obstacles: expected a refusal, got {:?}", other.map(|_| ())),
-    }
 }
 
 /// A run without levels is the flow itself, bit for bit.

@@ -6,8 +6,10 @@ mod common;
 
 use common::refined::*;
 use common::*;
+use fieldcraft_lbm::lattice::Q;
 use fieldcraft_lbm::refine::Refined;
-use fieldcraft_model::{Collision, FaceCondition};
+use fieldcraft_lbm::{Error, Limits, Setup};
+use fieldcraft_model::{Collision, FaceCondition, Outflow, Profile, Refinement, Turbulence, WallTreatment};
 
 /// A uniform stream crosses three levels unchanged with the hybrid, regularised and TRT collisions, with and without Vreman's
 /// eddy viscosity and dynamic σ. Each owned cell's density and velocity are within one unit in the last place per step
@@ -217,4 +219,224 @@ fn a_refined_les_channel_runs() {
             assert!(ratios.iter().all(|&e| e > 0.0), "{collision:?}: eddy ratios {ratios:?}");
         }
     }
+}
+
+/// Fluid at rest around a sphere inside the finest level stays at rest on levels 0 and 1, with halfway and interpolated
+/// walls under TRT and HRR; the sphere's group sums to no force within the round-off of its links.
+#[test]
+fn a_fluid_at_rest_around_an_obstacle_stays_at_rest() {
+    let cases = [
+        (Collision::Trt, WallTreatment::Halfway),
+        (Collision::Trt, WallTreatment::Interpolated),
+        (Collision::Hrr, WallTreatment::Halfway),
+        (Collision::Hrr, WallTreatment::Interpolated),
+    ];
+    for (collision, walls) in cases {
+        let mut d = periodic_all(domain([0.0; 3], [12.0; 3], 1.0));
+        d.refinement = vec![level(1, [2.0; 3], [10.0; 3]), level(2, [4.0; 3], [8.0; 3])];
+        d.obstacles = vec!["Ball".into()];
+        let ball = obstacle("Ball", sphere([6.0; 3], 1.0, 2), &["skin"]);
+        let m = model(1.0, 0.1, d, with_walls(collide(40.0, 1.0, None, collision), walls));
+        let (setups, mut r) = refined(&m, std::slice::from_ref(&ball));
+        let mass0 = r.mass();
+        for _ in 0..setups[0].steps {
+            r.step().unwrap();
+        }
+        let eps = f64::EPSILON * setups[0].steps as f64;
+        for (l, f) in r.levels().iter().enumerate().take(2) {
+            let bar = eps * (1u64 << l) as f64;
+            for c in (0..f.grid().len()).filter(|&c| f.is_fluid(c)) {
+                let (rho, u) = f.moments(c).expect("a fluid cell has moments");
+                assert!(
+                    (rho - 1.0).abs() <= bar && u.iter().all(|v| v.abs() <= bar),
+                    "{collision:?} {walls:?}: level {l} cell {c}: rho {rho}, u {u:?}, bar {bar:e}"
+                );
+            }
+        }
+        let drift = ((r.mass() - mass0) / mass0).abs();
+        let mass_bar = eps * 4.0 + 2.0 * mass_round_off(&r);
+        assert!(drift <= mass_bar, "{collision:?} {walls:?}: mass drift {drift:e} over {mass_bar:e}");
+        let g = r.groups().iter().position(|g| g.body.as_deref() == Some("Ball")).expect("the sphere's group");
+        let finest = r.levels().last().expect("a level");
+        let links = finest.links().iter().filter(|k| k.rule.wall_group() == Some(g as u32) && finest.is_owned(k.cell as usize)).count();
+        let force_bar = eps * 4.0 * links as f64;
+        for a in 0..3 {
+            let force = r.forces()[g][a];
+            assert!(force.abs() <= force_bar, "{collision:?} {walls:?}: force {a} {force:e} over {force_bar:e} ({links} links)");
+        }
+    }
+}
+
+/// A level that covers the whole domain is the uniform fine run: its populations and its sphere's forces are those of the
+/// same model on the finer grid without refinement, bit for bit (no interface, so no transfer and no ghost layer).
+#[test]
+fn a_level_that_covers_the_domain_is_the_uniform_fine_run_bit_for_bit() {
+    let cases: [(Collision, fn() -> Turbulence, WallTreatment, bool); 4] = [
+        (Collision::Trt, vreman, WallTreatment::Interpolated, false),
+        (Collision::Hrr, vreman, WallTreatment::Interpolated, false),
+        (Collision::Hrr, vreman, WallTreatment::Halfway, true),
+        (Collision::Regularized, smagorinsky, WallTreatment::Halfway, false),
+    ];
+    for (collision, turbulence, walls, dynamic) in cases {
+        let ball = obstacle("Ball", sphere([4.0; 3], 1.5, 2), &["skin"]);
+        let with_boxes = |spacing: f64, dt: f64, boxes: Vec<Refinement>| {
+            let mut d = domain([0.0; 3], [8.0; 3], spacing);
+            d.faces.x_min = PERIODIC;
+            d.faces.x_max = PERIODIC;
+            d.faces.z_min = PERIODIC;
+            d.faces.z_max = PERIODIC;
+            d.acceleration = [1.0 / 65536.0, 0.0, 0.0];
+            d.obstacles = vec!["Ball".into()];
+            d.refinement = boxes;
+            let p = with_walls(les(collide(10.0, dt, None, collision), Some(turbulence()), dynamic), walls);
+            model(1.0, 0.03125, d, p)
+        };
+        let m = with_boxes(1.0, 1.0, vec![level(1, [0.0; 3], [8.0; 3])]);
+        let (_, mut r) = refined(&m, std::slice::from_ref(&ball));
+        let (_, mut reference) = prepare(&with_boxes(0.5, 0.5, Vec::new()), std::slice::from_ref(&ball));
+        for k in 0..10 {
+            r.step().unwrap();
+            reference.step().unwrap();
+            let first = reference.forces().to_vec();
+            reference.step().unwrap();
+            let second = reference.forces();
+            for (g, (f1, f2)) in first.iter().zip(second).enumerate() {
+                for a in 0..3 {
+                    assert!(
+                        r.forces()[g][a] == (f1[a] + f2[a]) * 0.125,
+                        "{collision:?} {walls:?} dynamic {dynamic}: step {k} group {g} axis {a}: {} against {}",
+                        r.forces()[g][a],
+                        (f1[a] + f2[a]) * 0.125
+                    );
+                }
+            }
+        }
+        let fine = &r.levels()[1];
+        for c in 0..fine.grid().len() {
+            for q in 0..Q {
+                let (got, want) = (fine.population(q, c), reference.population(q, c));
+                assert!(got == want, "{collision:?} {walls:?} dynamic {dynamic}: cell {c} direction {q}: {got:e} against {want:e}");
+            }
+        }
+    }
+}
+
+/// Obstacles outside the finest level are refused by name: one level below the last that owns part of an obstacle's
+/// wall; an obstacle across an interface is refused by the setup.
+#[test]
+fn obstacles_outside_the_finest_level_and_across_an_interface_are_refused() {
+    // (a) A block outside the one refined box.
+    let mut d = periodic_all(domain([0.0; 3], [12.0; 3], 1.0));
+    d.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
+    d.obstacles = vec!["Block".into()];
+    let m = model(1.0, 0.1, d, collide(1.0, 1.0, None, Collision::Trt));
+    let block = obstacle("Block", cuboid([8.0; 3], [9.0; 3]), &CUBOID_FACES);
+    let setups = Setup::levels(&m, None, std::slice::from_ref(&block), &Limits::default()).expect("setup");
+    refused_outside_the_finest(&setups, std::slice::from_ref(&block), "(a)");
+
+    // (b) A sphere inside level 1 and outside level 2, with level 2 the finest.
+    let mut d = periodic_all(domain([0.0; 3], [16.0; 3], 1.0));
+    d.refinement = vec![level(1, [2.0; 3], [14.0; 3]), level(2, [4.0; 3], [8.0; 3])];
+    d.obstacles = vec!["Ball".into()];
+    let m = model(1.0, 0.1, d, collide(1.0, 1.0, None, Collision::Trt));
+    let ball = obstacle("Ball", sphere([6.0, 10.5, 6.0], 0.5, 2), &["skin"]);
+    let setups = Setup::levels(&m, None, std::slice::from_ref(&ball), &Limits::default()).expect("setup");
+    refused_outside_the_finest(&setups, std::slice::from_ref(&ball), "(b)");
+
+    // (c) A sphere across level 1's face.
+    let mut d = periodic_all(domain([0.0; 3], [12.0; 3], 1.0));
+    d.refinement = vec![level(1, [2.0; 3], [10.0; 3])];
+    d.obstacles = vec!["Ball".into()];
+    let m = model(1.0, 0.1, d, collide(1.0, 1.0, None, Collision::Trt));
+    let ball = obstacle("Ball", sphere([2.0, 6.0, 6.0], 1.0, 2), &["skin"]);
+    match Setup::levels(&m, None, std::slice::from_ref(&ball), &Limits::default()) {
+        Err(Error::Invalid(msg)) => assert!(msg.contains("crosses the interface of refinement level 1"), "(c): {msg}"),
+        other => panic!("(c): expected a refusal, got {:?}", other.map(|_| ())),
+    }
+}
+
+/// The refusal of an obstacle the finest level does not own: level l < the last owns a link into its surface.
+fn refused_outside_the_finest(setups: &[Setup], obstacles: &[fieldcraft_lbm::Obstacle], case: &str) {
+    match Refined::new(setups, obstacles) {
+        Err(Error::Invalid(msg)) => {
+            assert!(msg.contains("not supported yet") && msg.contains("outside the finest refinement level"), "{case}: {msg}")
+        }
+        other => panic!("{case}: expected a refusal, got {:?}", other.map(|_| ())),
+    }
+}
+
+/// A refined cylinder with interpolated walls and the hybrid collision runs 200 steps with every owned density finite
+/// and positive (a smoke test; the box's clearance is two parent cells on each side).
+#[test]
+fn a_refined_les_cylinder_runs() {
+    let mut d = domain([0.0; 3], [24.0, 12.0, 2.0], 1.0);
+    d.faces.x_min = FaceCondition::Velocity { velocity: [0.05, 0.0, 0.0], profile: Profile::Uniform };
+    d.faces.x_max = FaceCondition::Pressure { pressure: 0.0, outflow: Outflow::Uniform, sigma: None };
+    d.faces.y_min = FaceCondition::Slip {};
+    d.faces.y_max = FaceCondition::Slip {};
+    d.faces.z_min = PERIODIC;
+    d.faces.z_max = PERIODIC;
+    d.initial_velocity = [0.05, 0.0, 0.0];
+    d.obstacles = vec!["Cylinder".into()];
+    d.refinement = vec![level(1, [4.0, 2.0, 0.0], [14.0, 10.0, 2.0]), level(2, [6.0, 4.0, 0.0], [12.0, 8.0, 2.0])];
+    let m = model(
+        1.0,
+        1.3077e-4 / 3.0,
+        d,
+        with_walls(les(collide(200.0, 1.0, None, Collision::Hrr), Some(vreman()), false), WallTreatment::Interpolated),
+    );
+    let body = obstacle("Cylinder", cylinder([8.0, 6.0], 1.0, -1.0, 3.0, 256), &["side", "bottom", "top"]);
+    let (setups, mut r) = refined(&m, std::slice::from_ref(&body));
+    let g = r.groups().iter().position(|g| g.body.as_deref() == Some("Cylinder")).expect("the cylinder's group");
+    let mut drag = Vec::new();
+    for step in 0..setups[0].steps {
+        r.step().unwrap_or_else(|e| panic!("step {step}: {e:?}"));
+        drag.push(r.forces()[g][0]);
+    }
+    for (l, c) in owned(&r) {
+        let (_, rho) = model_velocity(&setups, &r, l, c);
+        assert!(rho.is_finite() && rho > 0.0, "level {l} cell {c}: density {rho}");
+    }
+    let densities: Vec<f64> = (0..r.levels()[0].grid().len())
+        .filter(|&c| r.levels()[0].is_fluid(c) && r.levels()[0].is_owned(c))
+        .map(|c| r.levels()[0].moments(c).map_or(f64::NAN, |m| m.0))
+        .collect();
+    let ratios: Vec<f64> = r.levels().iter().map(|f| f.eddy_viscosity_ratio()).collect();
+    let tail = &drag[drag.len().saturating_sub(50)..];
+    println!(
+        "refined cylinder: level 0 density [{:e}, {:e}], eddy ratios {ratios:?}, mean drag of the last {} steps {:e}",
+        densities.iter().copied().fold(f64::INFINITY, f64::min),
+        densities.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        tail.len(),
+        tail.iter().sum::<f64>() / tail.len().max(1) as f64
+    );
+}
+
+/// Malformed refined inputs are refused as errors: spliced setups of two domains, a domain naming an obstacle that is not
+/// given, reversed levels, and a cell cap below the refined total.
+#[test]
+fn hostile_refined_inputs_are_refused_without_panic() {
+    let mut da = periodic_all(domain([0.0; 3], [12.0; 3], 1.0));
+    da.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
+    let ma = model(1.0, 0.1, da, collide(1.0, 1.0, None, Collision::Trt));
+    let mut db = periodic_all(domain([0.0; 3], [12.0; 3], 1.0));
+    db.refinement = vec![level(1, [2.0; 3], [8.0; 3])];
+    let mb = model(1.0, 0.1, db, collide(1.0, 1.0, None, Collision::Trt));
+    let a = Setup::levels(&ma, None, &[], &Limits::default()).expect("setup a");
+    let b = Setup::levels(&mb, None, &[], &Limits::default()).expect("setup b");
+    assert!(Refined::new(&[a[0].clone(), b[1].clone()], &[]).is_err(), "spliced domains");
+    let mut reversed = a.clone();
+    reversed.reverse();
+    assert!(matches!(Refined::new(&reversed, &[]), Err(Error::Invalid(_))), "reversed levels");
+
+    let mut dn = periodic_all(domain([0.0; 3], [12.0; 3], 1.0));
+    dn.refinement = vec![level(1, [2.0; 3], [6.0; 3])];
+    dn.obstacles = vec!["Ghost".into()];
+    let mn = model(1.0, 0.1, dn, collide(1.0, 1.0, None, Collision::Trt));
+    let named = Setup::levels(&mn, None, &[], &Limits::default());
+    let outcome = named.and_then(|s| Refined::new(&s, &[]).map(|_| ()));
+    assert!(matches!(outcome, Err(Error::NotFound(_))), "a named obstacle not given: {outcome:?}");
+
+    let capped = Limits { max_cells: 10, ..Limits::default() };
+    assert!(matches!(Setup::levels(&ma, None, &[], &capped), Err(Error::Limit(_))), "the cell cap");
 }
