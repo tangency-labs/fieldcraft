@@ -157,9 +157,166 @@ fn lsdyna_writes_one_point_plane_forms_and_refuses_the_rest() {
         other => panic!("{other:?}"),
     };
     assert!(why(&plate(SectionKind::PlaneStress { thickness: 2.0 }, ElementKind::Quad4, Formulation::default())).contains("one point"));
-    assert!(why(&plate(SectionKind::Axisymmetric { twist: false }, ElementKind::Tri3, red)).contains("axisymmetric"));
+    assert!(why(&plate(SectionKind::Axisymmetric { twist: false }, ElementKind::Tri3, red)).contains("centrifugal"));
     assert!(why(&plate(SectionKind::PlaneStrain { thickness: 2.0 }, ElementKind::Tri3, red)).contains("per unit thickness"));
     assert!(why(&plate(SectionKind::PlaneStrain { thickness: 1.0 }, ElementKind::Tri3, red)).contains("centrifugal"));
+}
+
+/// The fields of a deck line, 20 columns each, trimmed (as the LS-DYNA reader in tests/lsdyna.rs splits them).
+fn fields(line: &str) -> Vec<&str> {
+    (0..line.len()).step_by(20).map(|i| line[i..(i + 20).min(line.len())].trim()).collect()
+}
+
+/// The fields of each card under `keyword`: the lines after it, up to the next `*` line, without `$` comments.
+fn cards<'a>(deck: &'a str, keyword: &str) -> Vec<Vec<&'a str>> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in deck.lines() {
+        if line == keyword {
+            inside = true;
+        } else if line.starts_with('*') {
+            inside = false;
+        } else if inside && !line.starts_with('$') {
+            out.push(fields(line));
+        }
+    }
+    out
+}
+
+/// Replaces the plate's step with one that holds `hold` and carries the given loads.
+fn restep(m: &mut Model, loads: &[&str]) {
+    m.remove_step("Load").unwrap();
+    let mut s = Step::new("Load", Procedure::Static {});
+    s.boundary_conditions.insert("hold".into());
+    s.loads.extend(loads.iter().map(|l| l.to_string()));
+    m.add_step(s, None).unwrap();
+}
+
+/// Axisymmetric tri3 and quad4 are ELFORM 15 parts whose nodal loads are the model's ring totals over 2π (a bore pressure p on radius a and height h sums to p a h per radian).
+#[test]
+fn lsdyna_writes_axisymmetric_solids_as_form_15_with_loads_per_radian() {
+    let ring = SectionKind::Axisymmetric { twist: false };
+    let full = Formulation::default();
+    let red = Formulation { integration: Integration::Reduced, ..Formulation::default() };
+    // A ring force 12 along Y on node 3 (r = 3) and the pressure 5 on the right edge (r = 3, height 1).
+    let mut m = plate(ring, ElementKind::Quad4, full);
+    m.add_set("rim", Set { nodes: vec![3], ..Set::default() }).unwrap();
+    m.add_load("ring", Load::Force { target: Target::Set("rim".into()), vector: [0.0, 12.0, 0.0], distribution: Distribution::Total }).unwrap();
+    restep(&mut m, &["press", "ring"]);
+    let deck = lsdyna::write(&m).unwrap().text;
+    let sections = cards(&deck, "*SECTION_SHELL");
+    assert_eq!(sections.len(), 2, "{deck}");
+    assert_eq!(sections[0].len(), 4, "{deck}");
+    assert_eq!(sections[0][1..], ["15", "", "4"], "{deck}");
+    assert_eq!(sections[1], ["0.0"], "{deck}");
+    assert!(!deck.contains("*HOURGLASS") && !deck.contains("*LOAD_SEGMENT"), "{deck}");
+    assert!(deck.contains("*BOUNDARY_SPC_SET_ID"), "{deck}");
+    let elements = cards(&deck, "*ELEMENT_SHELL");
+    assert_eq!(elements.len(), 2, "{deck}");
+    assert_eq!(elements[0][2..], ["1", "2", "5", "4"], "{deck}");
+    assert_eq!(elements[1][2..], ["2", "3", "6", "5"], "{deck}");
+    let sets = cards(&deck, "*LOAD_NODE_SET");
+    assert_eq!(sets.len(), 1, "{deck}");
+    assert_eq!(sets[0][1], "2", "{deck}");
+    let v: f64 = sets[0][3].parse().unwrap();
+    assert!((v * std::f64::consts::TAU - 12.0).abs() < 1e-12, "{v}");
+    let points = cards(&deck, "*LOAD_NODE_POINT");
+    assert_eq!(points.len(), 2, "{deck}");
+    let mut total = 0.0;
+    for p in &points {
+        assert_eq!(p[1], "1", "{deck}");
+        let f: f64 = p[3].parse().unwrap();
+        assert!((f + 7.5).abs() < 1e-12, "{f}");
+        total += f;
+    }
+    assert_eq!(points.iter().map(|p| p[0]).collect::<Vec<_>>(), ["3", "6"], "{deck}");
+    assert!((total + 5.0 * 3.0 * 1.0).abs() < 1e-12, "{total}");
+
+    // The bore: pressure 5 on the edge at r = 1 (nodes 4 and 1, height 1) pushes +X, a total of 5 per radian.
+    let mut m = plate(ring, ElementKind::Quad4, full);
+    m.add_set("bore", Set { edges: vec![ElementEdge { element: 1, edge: 4 }], ..Set::default() }).unwrap();
+    m.add_load("inner", Load::Pressure { set: "bore".into(), magnitude: 5.0 }).unwrap();
+    m.add_boundary_condition(
+        "floor",
+        BoundaryCondition::Displacement { target: Target::Set("left".into()), values: [None, Some(0.0), None, None, None, None] },
+    )
+    .unwrap();
+    m.remove_step("Load").unwrap();
+    let mut s = Step::new("Load", Procedure::Static {});
+    s.boundary_conditions.insert("floor".into());
+    s.loads.insert("inner".into());
+    m.add_step(s, None).unwrap();
+    let deck = lsdyna::write(&m).unwrap().text;
+    let points = cards(&deck, "*LOAD_NODE_POINT");
+    assert_eq!(points.iter().map(|p| p[0]).collect::<Vec<_>>(), ["1", "4"], "{deck}");
+    assert!(points.iter().all(|p| p[1] == "1"), "{deck}");
+    let total: f64 = points.iter().map(|p| p[3].parse::<f64>().unwrap()).sum();
+    assert!((total - 5.0).abs() < 1e-12, "{total}");
+    assert!(!cards(&deck, "*LOAD_NODE_SET").iter().any(|c| c[1] == "2"), "{deck}");
+
+    // Reduced quad4 is refused: no public text names the hourglass control of a 2D solid form in an implicit step.
+    let mut m = plate(ring, ElementKind::Quad4, red);
+    restep(&mut m, &["press"]);
+    assert!(unsupported(lsdyna::write(&m).map(|w| w.text)).contains("which hourglass control acts"));
+
+    // Tri3: form 15 at one point, no hourglass, and each element ends n1 n2 n3 n3.
+    let mut m = plate(ring, ElementKind::Tri3, full);
+    restep(&mut m, &["press"]);
+    let deck = lsdyna::write(&m).unwrap().text;
+    assert_eq!(cards(&deck, "*SECTION_SHELL")[0][1..], ["15"], "{deck}");
+    assert!(!deck.contains("*HOURGLASS"), "{deck}");
+    for e in cards(&deck, "*ELEMENT_SHELL") {
+        assert_eq!(e[4], e[5], "{deck}");
+    }
+
+    let why = |m: &Model| unsupported(lsdyna::write(m).map(|w| w.text));
+    let mut m = plate(SectionKind::Axisymmetric { twist: true }, ElementKind::Tri3, full);
+    restep(&mut m, &["press"]);
+    assert!(why(&m).contains("has no hoop displacement"));
+    let mut m = plate(ring, ElementKind::Quad4, Formulation { incompatible_modes: true, ..full });
+    restep(&mut m, &["press"]);
+    assert!(why(&m).contains("has no incompatible-mode or hybrid variant"));
+    let mut m = plate(ring, ElementKind::Quad4, full);
+    restep(&mut m, &["press"]);
+    let mass = fieldcraft_model::PointMass { target: Target::Set("left".into()), mass: Some(fieldcraft_model::Mass::Isotropic(1.0)), inertia: None };
+    m.add_mass("ballast", mass).unwrap();
+    assert!(why(&m).contains("point masses, springs and dashpots in an axisymmetric model"));
+    for (name, spring) in [
+        (
+            "mount",
+            fieldcraft_model::Spring::Spring {
+                first: Target::Set("left".into()),
+                second: None,
+                direction: fieldcraft_model::Direction::Dof(2),
+                stiffness: 50.0,
+            },
+        ),
+        (
+            "damper",
+            fieldcraft_model::Spring::Dashpot {
+                first: Target::Set("left".into()),
+                second: None,
+                direction: fieldcraft_model::Direction::Dof(2),
+                coefficient: 5.0,
+            },
+        ),
+    ] {
+        let mut m = plate(ring, ElementKind::Quad4, full);
+        restep(&mut m, &["press"]);
+        m.add_spring(name, spring).unwrap();
+        assert!(why(&m).contains("point masses, springs and dashpots in an axisymmetric model"), "{name}");
+    }
+    // A quadratic quad on [1, 3] × [0, 1] with its mid-side nodes 7 (3, 0.5) and 8 (1, 0.5) and the midside nodes 2 and 5.
+    let mut m = plate(ring, ElementKind::Quad4, full);
+    m.set_node(7, [3.0, 0.5, 0.0]).unwrap();
+    m.set_node(8, [1.0, 0.5, 0.0]).unwrap();
+    m.set_element(9, ElementKind::Quad8, vec![1, 3, 6, 4, 2, 7, 5, 8]).unwrap();
+    m.add_set("q8", Set { elements: vec![9], ..Set::default() }).unwrap();
+    m.add_section("q8", Section { set: "q8".into(), material: "Steel".into(), kind: ring, formulation: full, reference_point: None }).unwrap();
+    restep(&mut m, &["press"]);
+    assert!(why(&m).contains("LS-DYNA's 2D forms are linear"));
+    // With the centrifugal load still in the step, the model is refused for it.
+    assert!(why(&plate(ring, ElementKind::Quad4, full)).contains("centrifugal"));
 }
 
 /// The plane stress plate with a beam along its bottom edge (nodes 1, 2, 3), the left edge held
@@ -440,10 +597,10 @@ fn axisymmetric_elements_with_twist_in_every_format() {
     m.set_boundary_condition_active("Load", "turn", true).unwrap();
     assert!(unsupported(abaqus::write(&m)).contains("hoop displacement"));
 
-    // Nastran and LS-DYNA write no axisymmetric elements, with twist or without.
+    // Nastran writes no axisymmetric elements; LS-DYNA none with twist.
     assert!(unsupported(nastran::write(&plate(twist, ElementKind::Quad4, full))).contains("differ between dialects"));
     match lsdyna::write(&plate(twist, ElementKind::Tri3, red)) {
-        Err(Error::Unsupported { what, .. }) => assert!(what.contains("axisymmetric"), "{what}"),
+        Err(Error::Unsupported { what, .. }) => assert!(what.contains("has no hoop displacement"), "{what}"),
         other => panic!("{other:?}"),
     }
 }

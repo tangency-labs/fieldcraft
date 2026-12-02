@@ -627,6 +627,13 @@ pushes along it). The Nastran deck refuses it: Nastran's conical shell (CCONEAX)
 and harmonics, which takes no GRID and no other element, so it cannot be a section of the deck written here. The
 LS-DYNA deck refuses it: LS-DYNA's 2D axisymmetric shell (`*SECTION_BEAM` ELFORM 8) has its cards in the public
 manuals and not its formulation, so a deck could not be shown to match this element.
+An axisymmetric solid (tri3, quad4, without twist) is LS-DYNA's `*SECTION_SHELL` ELFORM 15, the volume-weighted solid
+(Keyword Manual Vol. I R14, `*SECTION_SHELL` Remarks 6 and 11). Its quad4 is written fully integrated, NIP 4 (2 × 2
+Gauss, `*SECTION_SHELL` NIP); reduced quad4 is refused, since the public manuals do not state which hourglass control
+acts on a 2D solid form in an implicit step. Its nodal loads and edge pressures are written per radian, the model's
+totals divided by 2π (`*LOAD_NODE` Remark 3), so the reaction forces LS-DYNA reports come back per radian. Twist,
+incompatible modes, hybrid, tri6 and quad8 are refused by name, and so are point masses, springs and dashpots in an
+axisymmetric LS-DYNA deck (the model does not define them as ring totals). Nastran still writes no axisymmetric solid.
 beam3 is B32 (B22 in a 2D model) with the same beam sections, its nodes in Abaqus's order (end, middle,
 end, as rod3 is written to T3D3); Nastran's CBEAM and LS-DYNA's beams have two nodes, so those decks
 refuse it by name.
@@ -841,7 +848,7 @@ explicit, engine and io test suites hashed identically before and after.
 - A 2D model takes no couplings and no shells; its beams have their orientation along Z; a frame of
   beams alone is a 3D model; a pipe pressure is not supported in a 2D model; an axisymmetric model takes no trusses, beams, point masses, springs or dashpots.
 - Axisymmetric twist: linear static and frequency steps only; hoop body forces are refused.
-  Nastran and LS-DYNA decks do not take axisymmetric sections; the Abaqus deck writes CGAX
+  Nastran decks take no axisymmetric section; LS-DYNA decks take those without twist (tri3, fully integrated quad4); the Abaqus deck writes CGAX
   elements and refuses a non-zero prescribed hoop displacement and incompatible modes.
 - Generalized plane strain: linear static and frequency steps only (no hybrid, nonlinear or
   buckling form); the reference point has no mass, so its motion has no inertia in frequency steps; Abaqus decks only, and the Abaqus reader does
