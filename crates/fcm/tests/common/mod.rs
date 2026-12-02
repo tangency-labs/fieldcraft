@@ -147,6 +147,16 @@ pub fn quarter_tube(inner: f64, outer: f64, length: f64, segments: usize) -> Bou
     quads.surface()
 }
 
+/// A whole tube about the z axis from z = 0 to `length`, its curved faces ([`INNER`],
+/// [`OUTER`]) `segments` flat strips around each, its ends [`AT_Z0`] and [`AT_Z1`].
+pub fn whole_tube(inner: f64, outer: f64, length: f64, segments: usize) -> BoundarySurface {
+    let at = |r: f64, i: usize| {
+        let angle = std::f64::consts::TAU * i as f64 / segments as f64;
+        [r * libm::cos(angle), r * libm::sin(angle)]
+    };
+    ring(segments, length, |i| (at(inner, i), at(outer, i)), |_, _| OUTER)
+}
+
 /// An eighth of a hollow sphere about the origin, in x, y, z ≥ 0: its curved faces ([`INNER`],
 /// [`OUTER`]) are the faces of an octahedron divided `n` times along each edge and pushed out
 /// onto the spheres, and its three cuts lie exactly in the coordinate planes ([`AT_X0`],

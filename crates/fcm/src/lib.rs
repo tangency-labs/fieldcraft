@@ -117,7 +117,7 @@ mod solve;
 mod space;
 
 pub use bonds::{Assembly, Bond, MAX_BONDS, MAX_PARTS, Part, solve_assembly};
-pub use cell::Grip;
+pub use cell::{Curved, Grip};
 pub use grid::{MAX_DEPTH, MAX_REFINE};
 pub use legendre::MAX_DEGREE;
 pub use solve::{Basis, Change, Load, Material, Options, Reaction, Solution, Stats, Support, solve};
