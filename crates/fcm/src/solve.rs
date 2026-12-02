@@ -14,7 +14,7 @@ use fieldcraft_solver::ordering::element_dissection;
 use fieldcraft_solver::sparse::{Csr, NodeGraph, add_block};
 
 use crate::bonds::Joints;
-use crate::cell::{self, Face, Lame, Shapes, Surface};
+use crate::cell::{self, Face, Hold, Lame, Shapes, Surface};
 use crate::dense::Estimate;
 use crate::gauss::gauss_legendre;
 use crate::grid::{self, Grid, MAX_DEPTH, MAX_REFINE, Piece, QuadPoint, Triangles, cross, dot, sub};
@@ -2124,8 +2124,9 @@ impl Body {
     /// The stiffness and the load of an element, on its functions. `bonded` are the parts of
     /// its pieces of surface where a bond takes the traction of this body ([`Joints::of`]):
     /// the element gets the bond's terms on its own functions, which are those of a support
-    /// that holds every component there, and one parameter for all that holds it.
-    fn integrate(&self, element: usize, bonded: &[Piece]) -> Result<Integrated> {
+    /// that holds every component there, or the one across the face where the two bodies
+    /// slide, and one parameter for all that holds it.
+    fn integrate(&self, element: usize, bonded: &[Hold]) -> Result<Integrated> {
         let (shapes, lame, grid, space) = (&self.shapes, &self.lame, &self.grid, &self.space);
         let m = shapes.len();
         let (node, cell, whole) = self.cell_of(element)?;

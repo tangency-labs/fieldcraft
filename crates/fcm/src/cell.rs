@@ -38,6 +38,11 @@
 //! of the stiffness. V is singular on the six rigid motions of the cell, where H vanishes too;
 //! they are shifted away before V is factored, which does not change Λ.
 //!
+//! **Held across a face only.** Where another body holds a piece and the two slide on each
+//! other ([`Grip::Sliding`]), one component is held, the one along the normal: tₙ(u) = n · σ(u) n
+//! and uₙ = u · n take the places of tᵢ and uᵢ in the form ([`across_coefficients`]), and β
+//! follows from them as above.
+//!
 //! **The stress on a supported face** is evaluated like anywhere else, from the cell's
 //! polynomial. The traction the support exerts, tᵢ(u) − β (uᵢ − gᵢ) on the fixed components, is
 //! what [`reaction`] integrates, and it balances the loads exactly. Correcting the stress at a
@@ -95,6 +100,25 @@ impl Face {
     pub fn loaded(&self) -> bool {
         self.pressure != 0.0 || self.traction.iter().any(|t| *t != 0.0)
     }
+}
+
+/// How two bodies hold each other where faces of theirs touch ([`crate::Bond`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Grip {
+    /// The two move together.
+    Bonded,
+    /// The two keep touching and slide along each other without friction: only the component
+    /// of the displacement across the face is the same on both, and they pull and push on each
+    /// other only across it.
+    Sliding,
+}
+
+/// A part of a cell's piece of surface where another body holds it, and how.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Hold {
+    pub piece: Piece,
+    pub grip: Grip,
 }
 
 /// The surface of the part as the cells see it.
@@ -316,6 +340,24 @@ pub(crate) fn traction_coefficients(n: [f64; 3], fixed: [bool; 3], lame: &Lame) 
     c
 }
 
+/// The traction coefficients of a surface with the unit normal `n` that is held across itself
+/// only ([`Grip::Sliding`]): what is held of the traction is its part along the normal,
+/// n (n · σ n), and component i of that is Σ C[i][k][c] ∂u_k/∂x_c with
+/// C[i][k][c] = nᵢ (λ δ_kc + 2μ n_k n_c), the normal's components of
+/// [`traction_coefficients`] summed with the normal.
+pub(crate) fn across_coefficients(n: [f64; 3], lame: &Lame) -> [[[f64; 3]; 3]; 3] {
+    let mut c = [[[0.0; 3]; 3]; 3];
+    for i in 0..3 {
+        for k in 0..3 {
+            for along in 0..3 {
+                let same = if k == along { lame.lambda } else { 0.0 };
+                c[i][k][along] = n[i] * (same + 2.0 * lame.mu * n[k] * n[along]);
+            }
+        }
+    }
+    c
+}
+
 /// The traction components i of each displacement component k of a mode with gradient `d` on a
 /// surface with normal `n`: tᵢ = λ nᵢ d_k + μ n_k dᵢ + μ δᵢ_k (d · n), zero where component i is
 /// not fixed.
@@ -348,8 +390,8 @@ pub(crate) struct Boundary {
     pub traction: Vec<f64>,
 }
 
-/// The pieces of one face that share a normal, or the pieces another body holds that share
-/// one, of whatever face: every surface integral over them has the same coefficients, so
+/// The pieces of one face that share a normal, or the pieces another body holds one way that
+/// share one, of whatever face: every surface integral over them has the same coefficients, so
 /// their quadrature points are summed into one set of moments.
 struct Flat {
     normal: [f64; 3],
@@ -357,45 +399,48 @@ struct Flat {
     /// The group's pieces, as indices into the cell's, in the cell's order; or into the pieces
     /// that are held by another body, when the group is of those.
     pieces: Vec<usize>,
-    held: bool,
+    /// How another body holds the group's pieces, when it is of those.
+    held: Option<Grip>,
 }
 
 impl Flat {
     /// The moments of the group's pieces, summed in their order: `pieces` are the cell's, and
     /// `held` those another body holds. They are built when the group is integrated, so one
     /// group's moments are held at a time.
-    fn moments(&self, shapes: &Shapes, lo: [f64; 3], h: f64, pieces: &[Piece], held: &[Piece], rule: &[(f64, f64)]) -> Moments {
+    fn moments(&self, shapes: &Shapes, lo: [f64; 3], h: f64, pieces: &[Piece], held: &[Hold], rule: &[(f64, f64)]) -> Moments {
         let mut moments = Moments::new(&shapes.tables);
-        let pieces = if self.held { held } else { pieces };
-        for piece in self.pieces.iter().filter_map(|at| pieces.get(*at)) {
-            piece_points(piece, lo, h, rule, |xi, w| moments.add(xi, w));
+        for at in &self.pieces {
+            let piece = if self.held.is_some() { held.get(*at).map(|held| &held.piece) } else { pieces.get(*at) };
+            if let Some(piece) = piece {
+                piece_points(piece, lo, h, rule, |xi, w| moments.add(xi, w));
+            }
         }
         moments
     }
 }
 
 /// The flat groups of the pieces that carry something, in the order the pieces name them, and
-/// then those of the pieces `held` by another body: every component of the displacement is
-/// held on them, with nothing prescribed.
-fn flats(pieces: &[Piece], held: &[Piece], surface: &Surface) -> Vec<Flat> {
+/// then those of the pieces `held` by another body, with nothing prescribed: every component
+/// of the displacement where the two are bonded, and the one across the face where they slide.
+fn flats(pieces: &[Piece], held: &[Hold], surface: &Surface) -> Vec<Flat> {
     let mut groups: Vec<Flat> = Vec::new();
     // A group by its face and the bits of its normal.
     let mut found: BTreeMap<(u32, [u64; 3]), usize> = BTreeMap::new();
     for (at, piece) in pieces.iter().enumerate() {
         let Some((tag, face, normal)) = surface.face(piece) else { continue };
         let group = *found.entry((tag, normal.map(f64::to_bits))).or_insert_with(|| {
-            groups.push(Flat { normal, face: *face, pieces: Vec::new(), held: false });
+            groups.push(Flat { normal, face: *face, pieces: Vec::new(), held: None });
             groups.len() - 1
         });
         if let Some(group) = groups.get_mut(group) {
             group.pieces.push(at);
         }
     }
-    let mut found: BTreeMap<[u64; 3], usize> = BTreeMap::new();
-    for (at, piece) in held.iter().enumerate() {
-        let Some(normal) = surface.normals.get(piece.triangle as usize).copied() else { continue };
-        let group = *found.entry(normal.map(f64::to_bits)).or_insert_with(|| {
-            groups.push(Flat { normal, face: Face { fixed: [true; 3], ..Face::default() }, pieces: Vec::new(), held: true });
+    let mut found: BTreeMap<(Grip, [u64; 3]), usize> = BTreeMap::new();
+    for (at, part) in held.iter().enumerate() {
+        let Some(normal) = surface.normals.get(part.piece.triangle as usize).copied() else { continue };
+        let group = *found.entry((part.grip, normal.map(f64::to_bits))).or_insert_with(|| {
+            groups.push(Flat { normal, face: Face { fixed: [true; 3], ..Face::default() }, pieces: Vec::new(), held: Some(part.grip) });
             groups.len() - 1
         });
         if let Some(group) = groups.get_mut(group) {
@@ -407,17 +452,18 @@ fn flats(pieces: &[Piece], held: &[Piece], surface: &Surface) -> Vec<Flat> {
 
 /// Integrate the loads and supports of the pieces a cell owns, with `rule` along each direction
 /// of a piece ([`piece_rule`]), and what holds the pieces `held`: parts of the cell's pieces
-/// where another body holds every component of the displacement to its own
-/// ([`crate::bonds`]), which is a support of them all with nothing prescribed as far as this
-/// cell's own functions go. The support matrices are empty when none of the pieces is
-/// supported and none is held.
+/// where another body holds the displacement to its own ([`crate::bonds`]). Where the two are
+/// bonded that is a support of every component with nothing prescribed, as far as this cell's
+/// own functions go; where they slide it is such a support of the one component across the
+/// face, its traction the part of the traction along the normal ([`across_coefficients`]).
+/// The support matrices are empty when none of the pieces is supported and none is held.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn boundary(
     shapes: &Shapes,
     lo: [f64; 3],
     h: f64,
     pieces: &[Piece],
-    held: &[Piece],
+    held: &[Hold],
     surface: &Surface,
     lame: &Lame,
     rule: &[(f64, f64)],
@@ -455,7 +501,8 @@ pub(crate) fn boundary(
         if !face.supported() || size == 0 {
             continue;
         }
-        let c = traction_coefficients(normal, face.fixed, lame);
+        let across = group.held == Some(Grip::Sliding);
+        let c = if across { across_coefficients(normal, lame) } else { traction_coefficients(normal, face.fixed, lame) };
         let g = face.value;
         // The loads of the prescribed values: −∫ tᵢ(v) gᵢ and ∫ vᵢ gᵢ.
         for along in 0..3 {
@@ -534,7 +581,15 @@ pub(crate) fn boundary(
                             consistency += c[l][k][along] * slopes[ab * 3 + along] + c[k][l][along] * slopes[ba * 3 + along];
                         }
                         let consistency = scale * consistency;
-                        let penalty = if k == l && face.fixed[k] { values[ab] } else { 0.0 };
+                        // What is held of the displacement: its fixed components, or the one
+                        // across the face.
+                        let penalty = if across {
+                            normal[k] * normal[l] * values[ab]
+                        } else if k == l && face.fixed[k] {
+                            values[ab]
+                        } else {
+                            0.0
+                        };
                         out.traction[upper] += traction;
                         out.consistency[upper] -= consistency;
                         out.penalty[upper] += penalty;
@@ -874,13 +929,41 @@ mod tests {
         let all = BTreeMap::from([(3u32, Face { fixed: [true; 3], ..Face::default() })]);
         let supported = boundary(&shapes, lo, h, &pieces[..2], &[], &Surface { faces: &all, ..surface }, &lame, &rule, &mut scratch);
         let none = BTreeMap::new();
-        let held = boundary(&shapes, lo, h, &[], &pieces[..2], &Surface { faces: &none, ..surface }, &lame, &rule, &mut scratch);
+        let bonded = [Hold { piece: pieces[0], grip: Grip::Bonded }, Hold { piece: pieces[1], grip: Grip::Bonded }];
+        let held = boundary(&shapes, lo, h, &[], &bonded, &Surface { faces: &none, ..surface }, &lame, &rule, &mut scratch);
         assert_eq!((&held.consistency, &held.penalty, &held.traction), (&supported.consistency, &supported.penalty, &supported.traction));
         assert!(held.load.iter().chain(&held.consistency_load).chain(&held.penalty_load).all(|x| *x == 0.0));
-        let both = boundary(&shapes, lo, h, &pieces[2..], &pieces[..2], &surface, &lame, &rule, &mut scratch);
+        let both = boundary(&shapes, lo, h, &pieces[2..], &bonded, &surface, &lame, &rule, &mut scratch);
         let loaded = boundary(&shapes, lo, h, &pieces[2..], &[], &surface, &lame, &rule, &mut scratch);
         assert!(loaded.traction.is_empty() && loaded.load.iter().any(|x| *x != 0.0));
         assert_eq!((&both.load, &both.traction), (&loaded.load, &supported.traction));
+
+        // Pieces that slide on another body are held across themselves: in a plane of the
+        // grid that is a support of the one component along its normal.
+        let flat = [Piece { corners: [at(0.1, 0.2, 0.4), at(0.9, 0.1, 0.4), at(0.3, 0.8, 0.4)], triangle: 0 }];
+        let up = [[0.0, 0.0, 1.0]];
+        let along_z = BTreeMap::from([(3u32, Face { fixed: [false, false, true], ..Face::default() })]);
+        let supported = boundary(&shapes, lo, h, &flat, &[], &Surface { normals: &up, tags: &[3], faces: &along_z }, &lame, &rule, &mut scratch);
+        let sliding = [Hold { piece: flat[0], grip: Grip::Sliding }];
+        let held = boundary(&shapes, lo, h, &[], &sliding, &Surface { normals: &up, tags: &[3], faces: &none }, &lame, &rule, &mut scratch);
+        close("sliding consistency", &held.consistency, &supported.consistency);
+        close("sliding penalty", &held.penalty, &supported.penalty);
+        close("sliding traction", &held.traction, &supported.traction);
+        assert!(held.traction.iter().any(|x| *x != 0.0) && held.load.iter().all(|x| *x == 0.0));
+        // Held across an inclined face, a mode's own terms are those of the bonded face with
+        // the traction and the displacement taken along the normal: no more of either than
+        // the bonded face holds.
+        let inclined = [Hold { piece: pieces[0], grip: Grip::Sliding }];
+        let across = boundary(&shapes, lo, h, &[], &inclined, &Surface { faces: &none, ..surface }, &lame, &rule, &mut scratch);
+        let whole = boundary(&shapes, lo, h, &[], &bonded[..1], &Surface { faces: &none, ..surface }, &lame, &rule, &mut scratch);
+        let trace = |matrix: &[f64]| (0..n).map(|i| matrix[i * n + i]).sum::<f64>();
+        assert!(trace(&across.penalty) > 0.0 && trace(&across.penalty) < trace(&whole.penalty));
+        assert!(trace(&across.traction) > 0.0 && trace(&across.traction) < trace(&whole.traction));
+        // The penalty of the three components together is the function's own: Σ nₖ² = 1.
+        for a in 0..m {
+            let (held, of_one) = ((0..3).map(|k| across.penalty[(3 * a + k) * n + 3 * a + k]).sum::<f64>(), whole.penalty[3 * a * n + 3 * a]);
+            assert!((held - of_one).abs() <= 1e-12 * of_one.abs().max(1e-300), "mode {a}: {held} against {of_one}");
+        }
     }
 
     /// The rule of a piece is exact for the moments of a piece inclined to all three axes: more

@@ -26,7 +26,7 @@ crates in strictly lower layers.
 | L1 | `fieldcraft-decks` | Abaqus input, Nastran bulk data and LS-DYNA keyword readers and writers, to and from `model`. Text out, no file system; `deck.write` saves it. | started |
 | L1 | `fieldcraft-render` | Display data without a GPU dependency: the visible faces, element edges and nodes of a model, the orbit camera, a CPU rasterizer for headless snapshots, geometry surfaces with their face boundaries, deformed shapes and banded contour plots of nodal results, slices, surface values and streamlines of flow fields on grids of cells, picking. | started |
 | L2 | `fieldcraft-solver` | Implicit solver: assembly from the resolved model, boundary conditions, sparse direct solution, linear static and modal analysis, stresses and reactions. | started |
-| L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh, or of several bodies, each on its own grid and bonded where faces of theirs touch. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated from the surface's triangles (exactly for the triangulated body, to rounding, where that decides the cell; by quadrature otherwise), supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Cells divided where the surface is curved and where the solution is least resolved, in one conforming basis over all levels; material a cell holds in separate pieces has unknowns of its own in each. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization. A library so far: no command reaches it yet. | started |
+| L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh, or of several bodies, each on its own grid and bonded or sliding where faces of theirs touch. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated from the surface's triangles (exactly for the triangulated body, to rounding, where that decides the cell; by quadrature otherwise), supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Cells divided where the surface is curved and where the solution is least resolved, in one conforming basis over all levels; material a cell holds in separate pieces has unknowns of its own in each. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization. A library so far: no command reaches it yet. | started |
 | L2 | `fieldcraft-explicit` | Explicit dynamics: central-difference time integration with lumped mass, one-point hex8 with hourglass control, nodal-pressure tet4, bulk viscosity, rigid walls, large deformation with objective rates, plasticity, damage and erosion, energy account, histories and field frames. | started |
 | L2 | `fieldcraft-lbm` | Lattice Boltzmann flow solver on the CPU: D3Q19 two-relaxation-time or recursive regularized scheme, bounce-back and slip walls, Zou–He inlets and outlets, convective outlets, obstacles voxelised from the face-tagged surface with exact predicates, momentum-exchange forces per face; a D3Q7 temperature lattice carried by the flow (held temperatures, heat fluxes, adiabatic faces, Boussinesq buoyancy, the heat into every face) and conjugate heat transfer: conduction through the obstacles that conduct, coupled to it at their faces. Uses `mesh` for the predicates and the boundary surface. | started |
 | L3 | `fieldcraft-fsi` | Fluid–structure coupling between the L2 solvers (later). | planned |
@@ -440,11 +440,14 @@ keeps no unit, only a consistent set.
    that nothing holds is refused by name. Also refused: a bond whose faces do not touch, a
    bond that finds a support or a load where they do (the traction is continuous there only
    when nothing else acts), and a tolerance above the smallest cell of either body.
-   `Assembly::areas` has the area each bond joins. Bodies are bonded or apart: they do not
-   slide on each other or part. An assembly has neither the rounds of item 8 nor what one
-   body's solve falls back on (fewer levels where gaps end, the pieces joined): it is
-   refused with the limit, or as singular; the fictitious stiffness is raised for every body
-   as for one.
+   `Assembly::areas` has the area each bond joins. A bond may let the two slide on each other
+   without friction instead (`Grip::Sliding`): only the component across the faces is made
+   equal, with the traction along the normal, and the cells get the terms of a support of
+   that one component. Such a joint pulls as well as it pushes (the bodies do not part), and
+   bodies it leaves free to slide or to turn are refused as a singular system. An assembly
+   has neither the rounds of item 8 nor what one body's solve falls back on (fewer levels
+   where gaps end, the pieces joined): it is refused with the limit, or as singular; the
+   fictitious stiffness is raised for every body as for one.
 
 The stress at a point is the derivative of the polynomial of the cell that holds it (a point
 on the plane between two cells is read in the first of them whose material reaches it, and in
@@ -477,7 +480,10 @@ reference and is checked for what must hold without one (`tray.rs`). Bonded bodi
 test through a bond between unlike grids, degrees, bases and materials, with divided cells at
 the bond as well, and the load a bond carries into the support behind it (`bonds.rs`); a
 compound cylinder of two tubes against its closed form, with the orders of convergence
-through the bond (`compound.rs`).
+through the bond (`compound.rs`). Bodies that slide: a bar of unlike materials pulled through
+a joint, each block as narrow as its own Poisson's ratio makes it (`bonds.rs`); a block
+pressed along a joint that leaves the one beneath it alone, and a uniform pressure through a
+joint inclined to both grids (`sliding.rs`).
 
 ## Explicit solver
 
