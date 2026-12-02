@@ -22,6 +22,8 @@ use solidcraft_ui_kit::BackingTooltipExt as _;
 pub enum Target {
     /// A body of the open design.
     Body(String),
+    /// The generated elements classified on one body.
+    Mesh(String),
     /// An imported surface.
     Surface(String),
     /// A model definition, datum or partition.
@@ -43,7 +45,7 @@ impl Target {
             Target::Body(n) => (ItemKind::Body, n),
             Target::Surface(n) => (ItemKind::Surface, n),
             Target::Def(def, n) => (def.item_kind()?, n),
-            Target::Seed(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => return None,
+            Target::Mesh(_) | Target::Seed(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => return None,
         };
         Some(ViewItem { kind, name: name.clone() })
     }
@@ -88,6 +90,7 @@ fn activity(app: &ModelApp, target: &Target) -> Vec<(String, bool)> {
 pub fn tip(target: &Target, action: &Action) -> Option<String> {
     let noun = match target {
         Target::Body(_) => "body".to_string(),
+        Target::Mesh(_) => "mesh".to_string(),
         Target::Surface(_) => "surface".to_string(),
         Target::Def(def, _) => def.label().to_lowercase(),
         Target::Seed(_) => "seed".to_string(),
@@ -96,7 +99,7 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         Target::RigidWall { .. } => "rigid wall".to_string(),
     };
     let tip = match (action, target) {
-        (Action::Edit, Target::Body(_) | Target::Surface(_) | Target::View(_)) => return None,
+        (Action::Edit, Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::View(_)) => return None,
         (Action::Edit, Target::Render(_)) => format!("Change this {noun} in its form: saving replaces it"),
         (Action::Edit, _) => format!("Change this {noun} in its form"),
         (Action::Apply, Target::Def(..)) => format!("Apply this {noun} to the mesh, in its form"),
@@ -109,6 +112,7 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         (Action::Isolate, _) => format!("Show only this {noun}"),
         (Action::ShowAll, _) => "Show everything that is hidden".to_string(),
         (Action::Active { step, .. }, Target::Def(..)) => format!("Apply this {noun} in step {step}, or leave it out of that step"),
+        (Action::Delete, Target::Mesh(body)) => format!("Remove the mesh of {body}. Undo restores it."),
         (Action::Delete, Target::Body(_) | Target::Surface(_)) => return None,
         (Action::Delete, Target::Def(..)) => format!("Delete this {noun}: asks first, listing what uses it (Delete key)"),
         (Action::Delete, Target::View(_) | Target::Render(_)) => format!("Delete this {noun}: asks first"),
@@ -163,7 +167,7 @@ pub fn show(app: &ModelApp, ui: &mut egui::Ui, target: &Target) -> Option<Action
         Target::Seed(_) | Target::Render(_) => entry(ui, true, "Edit…", Action::Edit),
         Target::View(_) => entry(ui, true, "Restore", Action::Restore),
         Target::RigidWall { step, index } => entry(ui, rigid_wall_params(app, step, *index).is_some(), "Edit…", Action::Edit),
-        Target::Def(..) | Target::Body(_) | Target::Surface(_) => {}
+        Target::Def(..) | Target::Body(_) | Target::Mesh(_) | Target::Surface(_) => {}
     }
     if let Some(item) = target.item() {
         if app.session.shows(item.kind, &item.name) {
@@ -198,8 +202,14 @@ pub fn show(app: &ModelApp, ui: &mut egui::Ui, target: &Target) -> Option<Action
         });
     }
     if let Some(hover) = tip(target, &Action::Delete) {
-        kit::Menu::separator(ui);
-        let label = if matches!(target, Target::Seed(_) | Target::RigidWall { .. }) { "Delete" } else { "Delete…" };
+        if !matches!(target, Target::Mesh(_)) || !app.session.view.is_empty() {
+            kit::Menu::separator(ui);
+        }
+        let label = match target {
+            Target::Mesh(_) => "Delete Mesh",
+            Target::Seed(_) | Target::RigidWall { .. } => "Delete",
+            _ => "Delete…",
+        };
         let mut row = kit::MenuItem::new("delete", label, "");
         row.danger = true;
         if row.show(ui).backing_on_hover_text(hover).clicked() {
@@ -284,6 +294,7 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             _ => Ok(Value::Null),
         },
         Action::Delete => match target {
+            Target::Mesh(body) => app.run("mesh.clear", json!({"bodies": [body]})),
             Target::Def(def, name) => {
                 app.ask_delete(def, &name);
                 Ok(Value::Null)
@@ -533,6 +544,7 @@ mod tests {
         let on = |entity| fieldcraft_model::GeometryRef { body: "Plate".into(), entity };
         let targets = Def::ALL.iter().map(|d| Target::Def(*d, "A".into())).chain([
             Target::Body("Plate".into()),
+            Target::Mesh("Plate".into()),
             Target::Surface("Skin".into()),
             Target::Seed(on(fieldcraft_model::Entity::Edge("E1".into()))),
             Target::Seed(on(fieldcraft_model::Entity::Face("F1".into()))),
@@ -563,6 +575,8 @@ mod tests {
         assert!(named.is_empty(), "{named:?}");
         // Each Def and every target that can be deleted has a delete entry.
         assert!(Def::ALL.iter().all(|d| tip(&Target::Def(*d, "A".into()), &Action::Delete).is_some()));
+        assert!(tip(&Target::Body("Plate".into()), &Action::Delete).is_none());
+        assert!(tip(&Target::Mesh("Plate".into()), &Action::Delete).is_some());
     }
 
     /// The window a hover test draws, tall enough for the whole results panel.
@@ -874,6 +888,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn deleting_one_of_two_hex_mesh_rows_preserves_shared_nodes_and_undo_restores_the_solve() {
+        let pair = fieldcraft_geometry::sample::step_assembly(2.0).unwrap();
+        let (design, _) = fieldcraft_geometry::open_geometry("Pair.step", &pair).unwrap();
+        let [left, right] = design.bodies.as_slice() else { panic!("expected two adjacent blocks") };
+        let (left, right) = (left.name.clone(), right.name.clone());
+        let mut session = Session::default();
+        session.design = Some(design.into());
+        let mut app = ModelApp::new(session);
+        app.run("mesh.hex.blocks", json!({"size": 1.0})).unwrap();
+        app.run_script(&json!([
+            {"command": "model.set.create", "params": {"name": "Pair", "geometry": [{"body": left},{"body": right}]}},
+            {"command": "model.set.create", "params": {"name": "Support", "geometry": [{"body": left}]}},
+            {"command": "model.set.create", "params": {"name": "Loaded", "geometry": [{"body": right}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "Solid", "kind": {"type": "solid"}, "material": "Steel", "set": "Pair"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "Support"}}},
+            {"command": "model.load.create", "params": {"name": "Pull", "type": "force", "target": {"set": "Loaded"}, "vector": [1, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Tension", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["Pull"]}}
+        ])).unwrap();
+        let kept = app.session.model.resolve_set("Support").unwrap();
+        let removed = app.session.model.resolve_set("Loaded").unwrap();
+        let shared = kept.nodes.iter().find(|n| removed.nodes.contains(n)).expect("the blocks share nodes");
+        app.run("model.set.create", json!({"name": "Interface", "nodes": [shared]})).unwrap();
+        app.run("model.set.create", json!({"name": "Inspection", "elements": [removed.elements[0]]})).unwrap();
+        app.run("solve.static", json!({"step": "Tension"})).unwrap();
+        let before = app.session.model.clone();
+
+        app.tree_open.insert("geometry".into());
+        let ctx = egui::Context::default();
+        let labels = |app: &mut ModelApp| hover_frame(app, &ctx, Vec::new()).1.into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+        let left_mesh = format!("hex8 · {left}");
+        let right_mesh = format!("hex8 · {right}");
+        hovers_drawn(&mut app, &ctx, &[("browser", &right_mesh, egui::PointerButton::Secondary)]);
+        let (_, menu) = hover_frame(&mut app, &ctx, Vec::new());
+        assert!(menu.iter().any(|(label, _)| label == &left_mesh));
+        let at = menu.iter().find(|(label, _)| label == "Delete Mesh").expect("mesh row offers Delete Mesh").1;
+        for events in click(at, egui::PointerButton::Primary) {
+            hover_frame(&mut app, &ctx, events);
+        }
+        assert_eq!(app.session.journal.last(), Some(&("mesh.clear".into(), json!({"bodies": [right]}))));
+        assert_eq!(app.display().meshed, [true, false], "the viewport still draws both CAD bodies");
+        let model = &app.session.model;
+        assert_eq!(model.nodes().keys().copied().collect::<Vec<_>>(), kept.nodes);
+        assert_eq!(model.elements().keys().copied().collect::<Vec<_>>(), kept.elements);
+        assert!(kept.elements.iter().all(|e| model.element(*e) == before.element(*e)));
+        let report = &app.reply.as_ref().unwrap().value;
+        assert_eq!(report["stale_sets"], json!(["Inspection"]));
+        assert_eq!(report["results_cleared"], json!(["Tension"]));
+        assert!(app.session.result("Tension").is_none());
+        let remaining = labels(&mut app);
+        assert!(remaining.contains(&left_mesh) && !remaining.contains(&right_mesh));
+        assert!(remaining.contains(&left) && remaining.contains(&right), "both CAD rows remain");
+
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.model, before);
+        assert!(app.session.result("Tension").is_some());
+        assert!(labels(&mut app).contains(&right_mesh));
+        app.run("edit.redo", json!({})).unwrap();
+        app.run("mesh.tet.generate", json!({"body": right, "size": 1.0})).unwrap();
+        assert!(labels(&mut app).contains(&format!("tet4 · {right}")));
+        assert_eq!(app.display().meshed, [true, true]);
+        assert_eq!(app.session.model.body_elements(&left), kept.elements);
+    }
+
     /// A seed is selected, described, edited and deleted from the browser like a definition
     /// (#352).
     #[test]
@@ -997,7 +1076,7 @@ mod tests {
                     assert_eq!(app.session.journal.last().map(|(c, _)| c.as_str()), Some("interaction.rigid_wall.delete"));
                     !crate::browser::tests::listed(&app).contains(&target)
                 }
-                Target::Body(_) | Target::Surface(_) | Target::Seed(_) => continue,
+                Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::Seed(_) => continue,
             };
             assert!(deleted, "{target:?} is gone: {:?}", app.status);
         }

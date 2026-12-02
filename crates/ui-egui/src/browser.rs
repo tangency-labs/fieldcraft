@@ -26,9 +26,11 @@
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use fieldcraft_engine::progress::{Stage, StageState, Status};
 use fieldcraft_engine::schema::Collection;
-use fieldcraft_model::Model;
+use fieldcraft_model::{ElementKind, Model};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::ModelApp;
 use crate::menu::{self, Action, Target};
@@ -999,7 +1001,7 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
         Target::Def(kind, name) => row.selected = app.selected.as_ref().is_some_and(|(k, n)| k == kind && n == name),
         Target::Seed(edge) => row.selected = app.selected_seed.as_ref() == Some(edge),
         Target::View(name) => row.selected = app.session.view.current.as_ref() == Some(name),
-        Target::Body(_) | Target::Surface(_) | Target::Render(_) | Target::RigidWall { .. } => {}
+        Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::Render(_) | Target::RigidWall { .. } => {}
     }
     let r = draw_row(app, ui, id, &row, tree);
     // A right click selects the row its menu acts on (another item's highlight would say the
@@ -1024,7 +1026,7 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
         match target {
             Target::Def(kind, name) => tree.actions.push(Act::Select(kind, name)),
             Target::Seed(edge) => tree.actions.push(Act::SelectSeed(edge)),
-            Target::Body(_) | Target::Surface(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => {}
+            Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => {}
         }
     }
 }
@@ -1199,7 +1201,9 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
             Act::Focus(target) => match target {
                 Target::Def(kind, name) => app.select_definition(Some((kind, name))),
                 Target::Seed(edge) => app.select_seed(edge),
-                Target::Body(_) | Target::Surface(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => app.select_definition(None),
+                Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => {
+                    app.select_definition(None)
+                }
             },
             Act::Menu(target, action) => menu::apply(app, target, action),
             Act::ShowResult(step) => {
@@ -1281,6 +1285,44 @@ impl Item {
         let row = Row { depth, icon: Some(self.icon), moves: self.moves, label: &self.label, note: self.note, dim: self.dim, ..Default::default() };
         item_row(app, ui, id, row, self.target, tree);
     }
+}
+
+/// A body mesh under Mesh, or an element-kind total for elements without a body.
+pub(crate) struct MeshRow {
+    body: Option<String>,
+    label: String,
+    kind: Option<ElementKind>,
+    count: usize,
+}
+
+fn mesh_rows(model: &Model) -> Vec<MeshRow> {
+    let tags = model.classification();
+    let mut bodies = BTreeMap::<&str, BTreeMap<ElementKind, usize>>::new();
+    let mut unassigned = BTreeMap::new();
+    for (label, element) in model.elements() {
+        let region = tags.elements().get(label).and_then(|t| t.region).and_then(|r| tags.entity(r));
+        let counts = match region {
+            Some(region) => bodies.entry(&region.body).or_default(),
+            None => &mut unassigned,
+        };
+        *counts.entry(element.kind).or_default() += 1;
+    }
+    let mut rows = Vec::new();
+    for (body, counts) in bodies {
+        let kinds: Vec<_> = ElementKind::ALL.into_iter().filter(|k| counts.contains_key(k)).collect();
+        let kind = match kinds.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        let names: Vec<_> = kinds.iter().map(|k| k.name()).collect();
+        rows.push(MeshRow { body: Some(body.to_string()), label: format!("{} · {body}", names.join(" + ")), kind, count: counts.values().sum() });
+    }
+    for kind in ElementKind::ALL {
+        if let Some(&count) = unassigned.get(&kind) {
+            rows.push(MeshRow { body: None, label: kind.name().to_string(), kind: Some(kind), count });
+        }
+    }
+    rows
 }
 
 /// What Geometry lists under the design: datum planes, axes and points, the partitions in the
@@ -1541,17 +1583,23 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 app.ui.show_nodes = !app.ui.show_nodes;
             }
             let revision = app.session.revision();
-            if app.element_counts.as_ref().is_none_or(|(r, _)| *r != revision) {
-                app.element_counts = Some((revision, app.session.model.element_counts()));
+            if app.mesh_rows.0 != Some(revision) {
+                app.mesh_rows = (Some(revision), mesh_rows(&app.session.model).into());
             }
-            for (kind, n) in app.element_counts.as_ref().map(|(_, c)| c.clone()).unwrap_or_default() {
-                draw_row(
-                    app,
-                    ui,
-                    egui::Id::unique(("fc_row_kind", kind.name())),
-                    &Row { depth: 2, swatch: Some(t.element(kind)), label: kind.name(), note: Some(format!("{n}")), ..Default::default() },
-                    tree,
-                );
+            for mesh in Arc::clone(&app.mesh_rows.1).iter() {
+                let row = Row {
+                    depth: 2,
+                    label: &mesh.label,
+                    swatch: mesh.kind.map(|kind| t.element(kind)),
+                    icon: mesh.kind.is_none().then_some("mesh.tet.generate"),
+                    note: Some(mesh.count.to_string()),
+                    ..Default::default()
+                };
+                if let Some(body) = &mesh.body {
+                    item_row(app, ui, egui::Id::unique(("fc_row_body_mesh", body)), row, Target::Mesh(body.clone()), tree);
+                } else {
+                    draw_row(app, ui, egui::Id::unique(("fc_row_kind", &mesh.label)), &row, tree);
+                }
             }
             // Seeds on edges and faces: a click selects the seed (its properties on the right) and its
             // edge or face in the viewport; a double click or the menu edits or deletes it.
@@ -1806,6 +1854,24 @@ pub(crate) mod tests {
         let geometry = geometry_items(&app.session.model);
         let sliver = geometry.iter().find(|i| i.label == "Sliver").and_then(|i| i.note.clone());
         assert_eq!(sliver.as_deref(), Some("Base · absorbed into F1:+z"));
+    }
+
+    #[test]
+    fn mixed_elements_share_one_body_mesh_row_and_untagged_elements_keep_their_kind_row() {
+        let mut model = Model::default();
+        for (i, xyz) in [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0.5, 0.5, 1.], [0.5, -1., 0.]].into_iter().enumerate() {
+            model.set_node(i as u32 + 1, xyz).unwrap();
+        }
+        model.set_element(1, ElementKind::Tet4, vec![1, 6, 2, 5]).unwrap();
+        model.set_element(2, ElementKind::Pyramid5, vec![1, 2, 3, 4, 5]).unwrap();
+        model.set_element(3, ElementKind::Rod2, vec![3, 4]).unwrap();
+        let region = model.geometry_tag(&fieldcraft_model::GeometryRef::body("Core").unwrap()).unwrap();
+        model.tag_element(1, region).unwrap();
+        model.tag_element(2, region).unwrap();
+        let rows = mesh_rows(&model);
+        let [mixed, loose] = rows.as_slice() else { panic!("expected a body mesh and an untagged kind") };
+        assert_eq!((mixed.body.as_deref(), mixed.label.as_str(), mixed.count), (Some("Core"), "tet4 + pyramid5 · Core", 2));
+        assert_eq!((loose.body.as_deref(), loose.label.as_str(), loose.count), (None, "rod2", 1));
     }
 
     /// The new kinds read back as their commands' parameters (in the model's SI): a size
