@@ -192,7 +192,7 @@ the version instead.
 | Nightly (03:23 UTC) and `gh workflow run CI --ref <branch>` | Everything: the full `cargo xtask ci`, heavy and oracle on Linux, the oracle with its `nightly` cases (manual runs add the macOS oracle). |
 | Weekly (Sunday) | The oracle on macOS. |
 | Daily (06:07 UTC) and `gh workflow run solidcraft-compat.yml` | `SolidCraft compatibility`: SolidCraft's latest release saves the design test recipes and `fieldcraft-geometry`'s design tests open them (docs/architecture.md, "SolidCraft pin"). |
-| Nightly (05:43 UTC) and `gh workflow run solidcraft-canary.yml --ref <branch> [-f tag=<tag>]` | `SolidCraft canary` (`solidcraft-canary.yml`): rewrites the SolidCraft pins to SolidCraft's newest nightly tag (or the `tag` input) in the runner's checkout only, runs `cargo update -p` for the solidcraft crates, then `fieldcraft-geometry`'s tests with the scripts feature, `fieldcraft-ui-egui`'s library tests, `cargo deny check licenses bans` and the meshing corpus check. A scheduled run on develop opens, updates or closes the one issue labelled `solidcraft-canary` (on a failure: the failing step's log tail); a manual run writes its verdict to its run summary only. Two jobs: the check job on Blacksmith, 60 minutes at most, holds no write token and commits nothing; the report job checks out nothing and holds `issues: write` ([SolidCraft canary](#solidcraft-canary)). |
+| Nightly (05:43 UTC) and `gh workflow run solidcraft-canary.yml --ref <branch> [-f tag=<tag>]` | `SolidCraft canary` (`solidcraft-canary.yml`): rewrites the SolidCraft pins to SolidCraft's newest tag, release or nightly (or the `tag` input) in the runner's checkout only, runs `cargo update -p` for the solidcraft crates, then `fieldcraft-geometry`'s tests with the scripts feature, `fieldcraft-ui-egui`'s library tests, `cargo deny check licenses bans` and the meshing corpus check. A scheduled run on develop opens, updates or closes the one issue labelled `solidcraft-canary` (on a failure: the failing step's log tail); a manual run writes its verdict to its run summary only. Two jobs: the check job on Blacksmith, 60 minutes at most, holds no write token and commits nothing; the report job checks out nothing and holds `issues: write` ([SolidCraft canary](#solidcraft-canary)). |
 | `gh workflow run corpus-bless.yml --ref <branch> -f parts=<names>` | `Corpus bless`: blesses the named meshing corpus parts on Linux x86_64 (the heavy job's runner and toolchain) and uploads the fixtures that changed as an artifact; it pushes nothing (docs/meshing/corpus.md, "Blessing"). |
 | Nightly (`release.yml`, when CI's nightly run on `develop` completes) | The packaging jobs and the `release` job, which publishes the nightly pre-release; no verify jobs, since the CI run that started it passed them ([Nightly builds](#nightly-builds)). Every other completed CI run on `develop` starts a `release.yml` run whose jobs are all skipped. |
 | Release (`release.yml`, push to `main` and dry runs) | `verify-ci` (full `cargo xtask ci`), `verify-heavy`, and `verify-oracle` on Linux and macOS, in parallel with the packaging jobs (macOS aarch64, Linux, Flatpak, Windows), which only upload workflow artifacts. The `release` job, the only one that signs `SHA256SUMS.txt` or creates/updates the draft, needs every verify and packaging job but Flatpak, which is not yet part of the release: a failing verify means no draft and no signature. The verify jobs restore develop's CI caches (shared keys); only `main` saves release caches. A run takes about as long as its slowest job, ~30 min with warm caches (the macOS package; it was ~55–60 min when packaging waited for verify). |
@@ -216,8 +216,8 @@ in its pull request which real GPU it ran on (as #641 and #651 did).
 
 FieldCraft's pins name a SolidCraft release tag (`tag = "v0.42.0"` in `Cargo.toml`, on every
 `solidcraft-*` and `solidcore-*` line and the two patches; docs/architecture.md, "SolidCraft pin").
-The canary (`.github/workflows/solidcraft-canary.yml`) builds against SolidCraft's newest nightly
-every night, so drift shows the day it lands instead of in one big repin.
+The canary (`.github/workflows/solidcraft-canary.yml`) builds against SolidCraft's newest tag, a
+release or a nightly, every night, so drift shows the day it lands instead of in one big repin.
 
 - **What it changes.** Only the runner's checkout: each SolidCraft `tag` line is rewritten to the
   tag under test, then `cargo update -p` moves the solidcraft crates. Nothing is committed or
@@ -231,7 +231,7 @@ every night, so drift shows the day it lands instead of in one big repin.
   failed: <step>"; any later one is titled "SolidCraft canary: <tag> breaks FieldCraft". Either
   carries the step's log tail. A green scheduled run afterwards comments on the issue and closes it.
 - **Try a tag.** `gh workflow run solidcraft-canary.yml -R tangency-labs/fieldcraft --ref <branch> -f tag=<tag>`
-  (a release such as `v0.50.0`, or a nightly); empty means the newest nightly.
+  (a release such as `v0.50.0`, or a nightly); empty means the newest tag of either kind.
 
 ### Repinning SolidCraft
 
