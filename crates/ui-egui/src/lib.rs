@@ -382,6 +382,13 @@ pub struct Probe {
     pub lines: Vec<String>,
 }
 
+impl Probe {
+    /// Whether it belongs to `plot`: read on its step, mode and frame.
+    pub fn shows_on(&self, plot: &results::Plot) -> bool {
+        self.step == plot.view.step && self.mode == plot.pick.mode && self.frame == plot.pick.frame
+    }
+}
+
 /// What a results plot was built for.
 #[derive(Clone, Debug, PartialEq)]
 struct PlotKey {
@@ -1223,9 +1230,11 @@ impl ModelApp {
         if self.reply.as_ref().is_some_and(|r| r.command == "solve.probe") {
             self.reply = None;
         }
-        let probe = self.read_probe(&reply, node, view.step, pick);
-        self.set_status(probe.lines.join("   "), false);
-        self.probe = Some(probe);
+        // The values show on the probe card and in the Results card, not again in a toast over the card.
+        if self.status.as_ref().is_some_and(|s| !s.error) {
+            self.status = None;
+        }
+        self.probe = Some(self.read_probe(&reply, node, view.step, pick));
         self.shown_units = self.session.units().label();
         Ok(())
     }
@@ -1909,6 +1918,33 @@ impl ModelApp {
         }
     }
 
+    /// Close the probe (a click on empty space, the probe's close button); true when one was open.
+    /// A probe of another step, mode or frame (not drawn) goes too, without a word.
+    pub fn close_probe(&mut self) -> bool {
+        let shown = self.shown_probe().is_some();
+        self.probe = None;
+        if shown {
+            self.set_status("Probe closed", false);
+        }
+        shown
+    }
+
+    /// The probe when the viewport draws it: one read on the step, mode and frame shown.
+    pub fn shown_probe(&mut self) -> Option<&Probe> {
+        let plot = self.plot()?;
+        self.probe.as_ref().filter(|p| p.shows_on(&plot))
+    }
+
+    /// Clear what the user picked in the viewport, the selection and the probe: Esc, Clear
+    /// selection and the selection bar's close button.
+    pub fn clear_picks(&mut self) {
+        let selected = !self.pick.selection.is_empty();
+        self.clear_selection();
+        if self.close_probe() && selected {
+            self.set_status("Selection cleared, probe closed", false);
+        }
+    }
+
     /// Pick at window point `at` and change the selection by it; a plain click on nothing clears
     /// the selection. Returns what was picked.
     pub fn select_at(&mut self, at: egui::Pos2, mode: selection::Mode) -> Option<selection::Item> {
@@ -2539,20 +2575,21 @@ impl ModelApp {
         }
     }
 
-    /// The keys of the model's workspace: Esc (a Move Nodes drag, then the selection), undo and
+    /// The keys of the model's workspace: Esc (a Move Nodes drag, then the selection and probe), undo and
     /// redo, Delete and the command search.
     fn workspace_shortcuts(&mut self, ctx: &egui::Context) {
         // Escape cancels a Move Nodes drag first.
         if self.node_drag.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.node_move_cancel();
         }
-        // Escape clears the viewport's selection first (a second one cancels an open form).
-        if !self.pick.selection.is_empty()
+        // Escape clears the viewport's selection and probe first (a second one cancels an open
+        // form).
+        if (!self.pick.selection.is_empty() || self.shown_probe().is_some())
             && self.ui.menu.is_none()
             && !self.ui.palette
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            self.clear_selection();
+            self.clear_picks();
         }
         let shortcut = |modifiers, key| egui::KeyboardShortcut::new(modifiers, key);
         let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
@@ -4551,6 +4588,81 @@ mod tests {
         draw(&mut app, vec![]);
         assert!(!app.start_shown(), "one Esc goes Back");
         assert!(!app.pick.selection.is_empty(), "the hidden selection is still there");
+    }
+
+    /// The results probe closes: Esc, a click on its close button and Clear selection close it,
+    /// as they clear a selection; a click on the model probes again. A probe of another step is
+    /// not drawn, so Esc leaves it and cancels an open form instead.
+    #[test]
+    fn the_probe_closes() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        app.run("solve.run", json!({})).unwrap();
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
+        let ctx = egui::Context::default();
+        let draw = |app: &mut ModelApp, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            });
+            out.textures_delta.clear();
+        };
+        let click = |app: &mut ModelApp, at: egui::Pos2| {
+            let press =
+                |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            draw(app, vec![egui::Event::PointerMoved(at)]);
+            draw(app, vec![press(true)]);
+            draw(app, vec![press(false)]);
+            draw(app, vec![]);
+        };
+        for _ in 0..3 {
+            draw(&mut app, vec![]);
+        }
+        assert!(app.plot().is_some(), "results are shown");
+        let tip = node_at(&app, [100.0, 0.0, 0.0]);
+        // Esc closes it, with nothing selected.
+        app.probe_node(tip).unwrap();
+        draw(&mut app, vec![]);
+        assert!(app.pick.selection.is_empty());
+        draw(
+            &mut app,
+            vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        assert!(app.probe.is_none(), "Esc closes the probe");
+        // Its close button closes it.
+        app.probe_node(tip).unwrap();
+        draw(&mut app, vec![]);
+        draw(&mut app, vec![]);
+        let close = region(&app, "probe:close");
+        assert!(region(&app, "viewport").contains_rect(close), "{close:?}");
+        click(&mut app, close.center());
+        assert!(app.probe.is_none(), "the close button closes the probe");
+        // Clear selection closes it, and the selection with it.
+        app.probe_node(tip).unwrap();
+        app.select([selection::Item::Node(tip)], selection::Mode::Replace);
+        app.clear_picks();
+        assert!(app.probe.is_none() && app.pick.selection.is_empty());
+        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("Selection cleared, probe closed"));
+        // A probe of another step is hidden: Esc cancels the open form, not the probe.
+        app.probe_node(tip).unwrap();
+        app.run("results.deformed", json!({"step": "Modes"})).unwrap();
+        assert!(app.shown_probe().is_none(), "the Load probe is not drawn on Modes");
+        app.open_form("model.reference_point.create", json!({}));
+        draw(&mut app, vec![]);
+        assert!(app.dialog.is_some(), "a form is open");
+        draw(
+            &mut app,
+            vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        draw(&mut app, vec![]);
+        assert!(app.dialog.is_none(), "Esc cancels the form");
+        assert!(app.probe.is_some(), "and leaves the hidden probe");
     }
 
     fn region(app: &ModelApp, name: &str) -> egui::Rect {

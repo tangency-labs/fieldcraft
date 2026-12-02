@@ -34,7 +34,8 @@ const LABEL_GAP: f32 = 12.0;
 const LABEL_PAD: egui::Vec2 = vec2(8.0, 4.0);
 
 /// Draw the legend, the extremes' markers and the probe when a results plot is shown. A click
-/// on the legend's Max or Min line turns the view to that node and probes it.
+/// on the legend's Max or Min line turns the view to that node and probes it; the probe's close
+/// button closes it.
 pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, t: &Tokens) {
     let Some(plot) = app.plot() else { return };
     let painter = ui.painter_at(rect);
@@ -45,7 +46,21 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, t: &Tokens) {
     // The markers and their labels keep off the legend: its Max and Min lines name a node under it.
     let covered = plot.contour.as_ref().map(|_| legend_layout(&plot, &painter, rect, beside, bar, t).frame);
     let placed = if app.ui.result_extremes { markers(app, &plot, &painter, rect, covered, t) } else { Vec::new() };
-    probe(app, &plot, &painter, rect, covered, &placed, t);
+    // The probe card keeps clear of the cards and the controls over the viewport, so its close
+    // button can be hit.
+    let avoid: Vec<Rect> = placed.iter().chain(&app.viewport.overlays).copied().collect();
+    if let Some((card, frame)) = probe(app, &plot, &painter, beside, covered, &avoid, t) {
+        let close = card.close(frame);
+        app.place("probe:close", close);
+        let r = ui.interact(close, ui.scope_id().with("fc_probe_close"), egui::Sense::click()).backing_on_hover_text("Close the probe (Esc)");
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        card.paint(&painter, frame, r.hovered(), t);
+        if r.clicked() {
+            app.close_probe();
+        }
+    }
     let mut focus = None;
     for (i, (line, node)) in extremes.into_iter().enumerate() {
         let tip = if plot.is_fluid() { "Centre this field extreme".into() } else { format!("Show and probe node {node}") };
@@ -369,16 +384,110 @@ fn legend_params(plot: &Plot, key: &str, value: Value) -> Value {
     json!({"step": plot.view.step, "field": field, "range": range})
 }
 
-/// The probed node: a marker on it and its values beside it, inside the viewport and clear of
-/// the extremes' labels `placed`.
-fn probe(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, legend: Option<Rect>, placed: &[Rect], t: &Tokens) {
-    let Some(p) = app.probe.as_ref().filter(|p| p.step == plot.view.step && p.mode == plot.pick.mode && p.frame == plot.pick.frame) else { return };
-    let Some(at) = plot.node_position(p.node).and_then(|w| crate::viewport::to_screen(app, w)) else { return };
+/// The probed node: a marker on it, and where its card goes beside it, inside the viewport and
+/// clear of the labels and controls `placed`: right of the marker, or left of it when nothing
+/// is clear on the right. Returns the card laid out and its frame, or None when it has no place
+/// (the marker alone is drawn).
+fn probe(
+    app: &ModelApp,
+    plot: &Plot,
+    painter: &egui::Painter,
+    rect: Rect,
+    legend: Option<Rect>,
+    placed: &[Rect],
+    t: &Tokens,
+) -> Option<(ProbeCard, Rect)> {
+    let p = app.probe.as_ref().filter(|p| p.shows_on(plot))?;
+    let at = plot.node_position(p.node).and_then(|w| crate::viewport::to_screen(app, w))?;
     if legend.is_some_and(|l| l.contains(at)) {
-        return;
+        return None;
+    }
+    let card = ProbeCard::lay_out(painter, p, t);
+    // Bounds that end at the marker put the card on its left (label_box).
+    let left = Rect::from_min_max(rect.min, pos2(at.x.clamp(rect.left(), rect.right()), rect.bottom()));
+    let frame = clear_label(at, card.size, rect, legend, placed).or_else(|| clear_label(at, card.size, left, legend, placed));
+    if let Some(frame) = frame {
+        painter.line_segment([at, frame.clamp(at)], Stroke::new(PROBE_LEADER, t.overlay));
     }
     painter.circle(at, 5.0, t.accent, Stroke::new(2.0, t.overlay_text));
-    label_beside(painter, at, p.lines.join("\n"), rect, legend, placed, t);
+    Some((card, frame?))
+}
+
+/// The probe card's padding, the gap between its columns and under its title, its close
+/// button's size and the inset of the button's icon and the margin of its hover backing, and
+/// the width of the leader from the marker (points).
+const PROBE_PAD: egui::Vec2 = vec2(10.0, 8.0);
+const PROBE_COLUMN_GAP: f32 = 14.0;
+const PROBE_TITLE_GAP: f32 = 6.0;
+const PROBE_CLOSE: f32 = 16.0;
+const PROBE_CLOSE_INSET: f32 = 2.0;
+const PROBE_LEADER: f32 = 1.5;
+
+/// The probe card's text laid out, and the size it takes.
+struct ProbeCard {
+    title: Arc<egui::Galley>,
+    rows: Vec<(Arc<egui::Galley>, Arc<egui::Galley>)>,
+    names_w: f32,
+    row_h: f32,
+    size: egui::Vec2,
+}
+
+impl ProbeCard {
+    fn lay_out(painter: &egui::Painter, p: &crate::Probe, t: &Tokens) -> Self {
+        let k = solidcraft_theme::Tokens::get();
+        let body = FontId::proportional(k.font_body);
+        let title = painter.layout_no_wrap(format!("Node {}", p.node), FontId::proportional(k.font_heading), t.overlay_text);
+        let rows: Vec<_> = p
+            .rows
+            .iter()
+            .map(|(what, value)| {
+                (painter.layout_no_wrap(what.clone(), body.clone(), t.text_dim), painter.layout_no_wrap(value.clone(), body.clone(), t.overlay_text))
+            })
+            .collect();
+        let names_w = rows.iter().map(|(n, _)| n.size().x).fold(0.0_f32, f32::max);
+        let values_w = rows.iter().map(|(_, v)| v.size().x).fold(0.0_f32, f32::max);
+        let row_h = rows.iter().map(|(n, v)| n.size().y.max(v.size().y)).fold(0.0_f32, f32::max);
+        let head_w = title.size().x + PROBE_COLUMN_GAP + PROBE_CLOSE;
+        let body_h = if rows.is_empty() { 0.0 } else { PROBE_TITLE_GAP * 2.0 + row_h * rows.len() as f32 };
+        let size = vec2(head_w.max(names_w + PROBE_COLUMN_GAP + values_w), title.size().y.max(PROBE_CLOSE) + body_h) + 2.0 * PROBE_PAD;
+        Self { title, rows, names_w, row_h, size }
+    }
+
+    /// The height of the card's title line: the title or the close button.
+    fn head_h(&self) -> f32 {
+        self.title.size().y.max(PROBE_CLOSE)
+    }
+
+    /// Where the close button goes on the card in `frame`: top right, on the title's line.
+    fn close(&self, frame: Rect) -> Rect {
+        let inner = frame.shrink2(PROBE_PAD);
+        Rect::from_center_size(pos2(inner.right() - PROBE_CLOSE / 2.0, inner.top() + self.head_h() / 2.0), egui::Vec2::splat(PROBE_CLOSE))
+    }
+
+    /// Paint the card in `frame`, its close button `lit` when hovered.
+    fn paint(self, painter: &egui::Painter, frame: Rect, lit: bool, t: &Tokens) {
+        let k = solidcraft_theme::Tokens::get();
+        painter.rect(frame, k.radius_sm, t.overlay, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+        let inner = frame.shrink2(PROBE_PAD);
+        let head_h = self.head_h();
+        let close = self.close(frame);
+        if lit {
+            painter.rect_filled(close.expand(PROBE_CLOSE_INSET), k.radius_sm, t.hover);
+        }
+        solidcraft_ui_kit::icons::paint_ink(painter, close.shrink(PROBE_CLOSE_INSET), "close", if lit { t.overlay_text } else { t.text_dim });
+        painter.galley(pos2(inner.left(), inner.top() + (head_h - self.title.size().y) / 2.0), self.title, t.overlay_text);
+        if self.rows.is_empty() {
+            return;
+        }
+        let rule = inner.top() + head_h + PROBE_TITLE_GAP;
+        painter.hline(inner.x_range(), rule, Stroke::new(1.0, t.border));
+        let mut y = rule + PROBE_TITLE_GAP;
+        for (name, value) in self.rows {
+            painter.galley(pos2(inner.left(), y), name, t.text_dim);
+            painter.galley(pos2(inner.left() + self.names_w + PROBE_COLUMN_GAP, y), value, t.overlay_text);
+            y += self.row_h;
+        }
+    }
 }
 
 /// Results panel body inside the hosted card: vertical scroll area with shared card padding.
@@ -752,7 +861,7 @@ fn flow_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)
 /// The probed node's values, one row each, or how to probe one; the export's parameters when
 /// its Export CSV… is clicked.
 fn probed(app: &ModelApp, plot: &Plot, ui: &mut egui::Ui) -> Option<Value> {
-    let Some(p) = app.probe.as_ref().filter(|p| p.step == plot.view.step && p.mode == plot.pick.mode && p.frame == plot.pick.frame) else {
+    let Some(p) = app.probe.as_ref().filter(|p| p.shows_on(plot)) else {
         kit::status_line(ui, "Click the model to probe a node", kit::StatusTone::Dim);
         return None;
     };

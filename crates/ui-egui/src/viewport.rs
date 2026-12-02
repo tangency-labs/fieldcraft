@@ -223,13 +223,16 @@ fn click(app: &mut ModelApp, at: Pos2, rect: Rect, mode: Mode) {
     }
 }
 
-/// A click on a results plot probes the node nearest to the face under the pointer.
+/// A click on a results plot probes the node nearest to the face under the pointer; a click on
+/// empty space closes the probe.
 fn probe_at(app: &mut ModelApp, at: Pos2, rect: Rect) {
     let Some(plot) = app.plot() else { return };
     let (origin, dir) = app.cam.ray(f64::from(at.x - rect.left()), f64::from(at.y - rect.top()), f64::from(rect.width()), f64::from(rect.height()));
     if let Some((node, _)) = plot.display.pick(origin, dir) {
         // A failure (a stale result) shows in the status bar.
         let _ = app.probe_node(node);
+    } else {
+        app.close_probe();
     }
 }
 
@@ -401,7 +404,7 @@ fn context_menu(app: &mut ModelApp, response: &egui::Response) {
     }
     let has = !app.pick.selection.is_empty();
     items.push(kit::Item { tip: Some(CREATE_SET_TIP.into()), ..kit::Item::action(CREATE_SET, "Create set from selection…", "").on(has) });
-    items.push(kit::Item::action(CLEAR_SELECTION, "Clear selection", "").key("Esc").on(has));
+    items.push(kit::Item::action(CLEAR_SELECTION, "Clear selection", "").key("Esc").on(has || app.shown_probe().is_some()));
     items.push(kit::Item::sep());
     items.extend(
         Filter::ALL
@@ -413,7 +416,7 @@ fn context_menu(app: &mut ModelApp, response: &egui::Response) {
         CREATE_SET => {
             let _ = app.create_set_from_selection();
         }
-        CLEAR_SELECTION => app.clear_selection(),
+        CLEAR_SELECTION => app.clear_picks(),
         id => {
             if let Some(f) = Filter::ALL.into_iter().find(|f| f.label() == id) {
                 app.pick.filter = f;
@@ -488,7 +491,7 @@ fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
                     let clear =
                         kit::StageAction { icon: Some("close"), label: "Clear the selection (Esc)", enabled: true, primary: false, reason: None };
                     if kit::selection_actions(ui, &text, &[clear]) == Some(0) {
-                        app.clear_selection();
+                        app.clear_picks();
                     }
                 }
             });
@@ -812,7 +815,8 @@ mod tests {
     use crate::selection::Mode;
 
     /// On a results plot a plain click probes and leaves the selection alone (its fill would hide
-    /// the contours being probed); Shift still selects, without probing (A4-7).
+    /// the contours being probed); Shift still selects, without probing (A4-7). A plain click on
+    /// empty space closes the probe.
     #[test]
     fn a_click_on_results_probes_without_selecting() {
         let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
@@ -828,6 +832,12 @@ mod tests {
         app.probe = None;
         click(&mut app, rect.center(), rect, Mode::Add);
         assert!(!app.pick.selection.is_empty() && app.probe.is_none(), "Shift selects");
+        // A plain click on empty space closes the probe and keeps the selection.
+        click(&mut app, rect.center(), rect, Mode::Replace);
+        assert!(app.probe.is_some(), "probed again");
+        click(&mut app, rect.left_top() + egui::vec2(2.0, 2.0), rect, Mode::Replace);
+        assert!(app.probe.is_none(), "a click on empty space closes the probe");
+        assert!(!app.pick.selection.is_empty(), "and leaves the selection");
     }
 
     /// The CPU viewport never asks for a texture larger than the context takes (#237: a Retina
