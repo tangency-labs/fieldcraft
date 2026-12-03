@@ -236,6 +236,11 @@ pub fn commands() -> &'static [CommandSpec] {
 }
 
 impl CommandSpec {
+    /// Keep a detailed report visible after this command changes the model.
+    pub fn shows_change_report(&self) -> bool {
+        self.id == cmd::deck::READ.id || self.id == cmd::replace::CLEAR.id
+    }
+
     /// The command as JSON for listings (`fieldcraft-cli commands --json`, the control channel's
     /// `engine.commands`, MCP `list_commands`): id, label, the parameter doc and, when described,
     /// the parameters as JSON Schema, and what it requires.

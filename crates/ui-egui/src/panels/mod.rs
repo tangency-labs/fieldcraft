@@ -1296,8 +1296,13 @@ mod tests {
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210e9, "poisson": 0.3}})).unwrap();
         app.select_definition(Some((crate::browser::Def::Material, "Steel".into())));
         app.selected_mesh = true;
-        app.reply =
-            Some(crate::reply::Reply { command: "model.info".into(), label: "Model Info".into(), params: json!({}), value: json!({"nodes": 1}) });
+        app.reply = Some(crate::reply::Reply {
+            command: "model.info".into(),
+            label: "Model Info".into(),
+            params: json!({}),
+            value: json!({"nodes": 1}),
+            can_rerun: true,
+        });
         assert!(crate::context::inspector_active(&app));
         assert_eq!(crate::context::inspector_region_key(&app), Some("context:reply"));
         crate::context::clear_inspector_top(&mut app);

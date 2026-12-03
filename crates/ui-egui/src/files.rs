@@ -1349,6 +1349,7 @@ impl ModelApp {
                 label: crate::command_label(o.command).into(),
                 params: json!({"format":o.reply["format"], "path":o.reply["path"], "units":o.reply["units"]}),
                 value: o.reply.clone(),
+                can_rerun: true,
             });
         }
         if o.command == "file.sample" && !self.session.model.steps().is_empty() {
