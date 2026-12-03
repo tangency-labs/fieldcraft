@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fieldcraft_mesh::block::BlockMesh;
 use fieldcraft_model::ElementKind;
 
+use crate::geometry::Geometry;
 use crate::vec3::{V3, add, cross, dot, norm, scale, sub};
 use crate::{Error, Limits, Result};
 
@@ -86,13 +87,12 @@ pub struct Mesh {
     faces: Vec<Face>,
     /// Number of patches (one more than the largest patch number tagged).
     patches: usize,
-    cell_face_ptr: Vec<usize>,
-    cell_face_idx: Vec<u32>,
     kinds: Vec<ElementKind>,
     /// Cell `c`'s local faces are `local_faces[local_ptr[c]..local_ptr[c + 1]]`, in `kind.faces()` order.
     local_ptr: Vec<usize>,
     /// The face index of each local face of each cell.
     local_faces: Vec<u32>,
+    geometry: Geometry,
 }
 
 /// The cells of the wall zone: hexahedra, and wedges where a layer grows from triangles.
@@ -492,18 +492,8 @@ impl Mesh {
             local_slots.into_iter().map(|s| s.ok_or_else(|| Error::Internal("a cell's local face has no face".into()))).collect::<Result<_>>()?;
 
         let (cell_face_ptr, cell_face_idx) = cell_faces(cells, &faces)?;
-        Ok(Mesh {
-            points: points.to_vec(),
-            centres,
-            volumes,
-            faces,
-            patches,
-            cell_face_ptr,
-            cell_face_idx,
-            kinds: kinds.to_vec(),
-            local_ptr,
-            local_faces,
-        })
+        let geometry = Geometry::new(&faces, &centres, &volumes, &cell_face_ptr, &cell_face_idx, patches)?;
+        Ok(Mesh { points: points.to_vec(), centres, volumes, faces, patches, kinds: kinds.to_vec(), local_ptr, local_faces, geometry })
     }
 
     /// The mesh of a structured block: its elements of `kind`, each block face tagged with `patch_of`
@@ -636,16 +626,18 @@ impl Mesh {
         self.patches
     }
 
+    /// The face geometry in flat arrays, computed once when the mesh is built.
+    pub fn geometry(&self) -> &Geometry {
+        &self.geometry
+    }
+
     pub fn cells(&self) -> usize {
         self.volumes.len()
     }
 
     /// The faces of a cell, in increasing face index.
     pub fn faces_of(&self, cell: usize) -> &[u32] {
-        match (self.cell_face_ptr.get(cell), self.cell_face_ptr.get(cell.saturating_add(1))) {
-            (Some(&start), Some(&end)) => self.cell_face_idx.get(start..end).unwrap_or(&[]),
-            _ => &[],
-        }
+        self.geometry.faces_of(cell).0
     }
 
     /// The face across `cell` from `face`: the cell face that shares no node with it (hex8: each face;

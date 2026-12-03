@@ -7,6 +7,7 @@
 //!
 //! - [`mesh`]: the face list (owner, neighbour or boundary patch, area vector, centre), cell
 //!   volumes and centroids, periodic face pairs, and the per-face geometry the operators share.
+//! - [`geometry`]: the face geometry as flat arrays, computed once per mesh.
 //! - [`gradient`]: least-squares cell gradients, exact for linear fields.
 //! - [`lines`]: lines of cells from the walls, the line preconditioner's bound and the Chebyshev
 //!   iteration count of the pressure solve.
@@ -29,6 +30,7 @@
 pub mod boundary;
 pub mod flux;
 pub mod force;
+pub mod geometry;
 pub mod gradient;
 pub mod lines;
 pub mod mesh;
