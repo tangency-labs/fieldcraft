@@ -2024,3 +2024,155 @@ edition and publisher.
   ACM Computing Surveys 23(1):5–48, 1991, theorem 8,
   DOI [10.1145/103162.103163](https://doi.org/10.1145/103162.103163). The two DOIs resolved at
   Crossref on 2026-12-02, with their authors, year, title and venue checked there.
+
+## Part U: Finite-volume flow and the zonal hybrid with the lattice (M26, #1325)
+
+The finite-volume solver `fieldcraft-fv` is the body-fitted wall zone of a zonal hybrid: a thin
+mesh of hexahedra and wedges on the body, coupled by overlap to the lattice Boltzmann solver in
+the bulk and the wake, and the core M26 builds on. This Part surveys what it is written from and
+what was weighed against it. Stage S1 is the solver alone; the coupling is S2 onwards. The DOIs
+were resolved at Crossref on 2026-12-02, their authors, year, title and venue checked there. The
+books have no DOI and are cited by title, edition and publisher. No CFD package's code was
+opened; OpenFOAM's (GPL) never is.
+
+**U1. Why a zone, and what it solves.**
+- The lattice resolves a wall layer only with cubic cells everywhere, so the cell count of a
+  resolved layer grows as the cube of the wall-normal resolution; a body-fitted zone stretches
+  its cells along the wall instead. An overlapping (overset) coupling of a finite-volume
+  Navier–Stokes solver to a lattice, unsteady and validated on aeroacoustic cases:
+  G. Suss, M. Mary, T. Le Garrec, S. Marié, *A hybrid lattice Boltzmann – Navier–Stokes method for
+  unsteady aerodynamic and aeroacoustic computations*, J. Comput. Phys. 485:112098, 2023,
+  DOI [10.1016/j.jcp.2023.112098](https://doi.org/10.1016/j.jcp.2023.112098); on curvilinear
+  overset grids, the same authors, AIAA paper 2023-3433,
+  DOI [10.2514/6.2023-3433](https://doi.org/10.2514/6.2023-3433). Their solver carries an energy
+  equation the athermal lattice lacks; the closure that mismatch needs leaves an interface
+  noise they name, and keeps their wake inside the finite-volume grid. FieldCraft's zone solves
+  the lattice's own equations instead: the isothermal, weakly compressible Navier–Stokes
+  equations with p = c_s²ρ, which the lattice recovers at second order (T. Krüger et al., *The
+  Lattice Boltzmann Method*, Springer 2017, §4.1,
+  DOI [10.1007/978-3-319-44649-3](https://doi.org/10.1007/978-3-319-44649-3); J. Latt, B. Chopard,
+  P. Albuquerque, *Spatial coupling of a lattice Boltzmann fluid model with a finite difference
+  Navier–Stokes solver*, arXiv physics/0511243, 2005, §2.3). The bulk viscosity is an input
+  set to the lattice collision's value, which depends on the collision (P. J. Dellar, *Bulk and
+  shear viscosities in lattice Boltzmann equations*, Phys. Rev. E 64:031203, 2001,
+  DOI [10.1103/physreve.64.031203](https://doi.org/10.1103/physreve.64.031203)), so sound is
+  damped alike on both sides.
+- Pressure-based rather than density-based: the pressure equation carries sound implicitly, so a
+  wall cell much thinner than a lattice cell runs at the lattice's time step; pressure as the
+  main variable stays valid down to the incompressible limit (R. I. Issa, *Solution of the
+  implicitly discretised fluid flow equations by operator-splitting*, J. Comput. Phys.
+  62(1):40–65, 1986, DOI [10.1016/0021-9991(86)90099-9](https://doi.org/10.1016/0021-9991(86)90099-9)),
+  which M26's incompressible solver is (c_s → ∞).
+- Weighed and refused: a finite-volume discretisation of the lattice Boltzmann equation itself
+  (X. Peng, H. Xi, C. Duncan, S.-H. Chou, Phys. Rev. E 59:4675–4682, 1999,
+  DOI [10.1103/physreve.59.4675](https://doi.org/10.1103/physreve.59.4675); G. Di Ilio et al.,
+  Phys. Rev. E 95:013309, 2017, DOI [10.1103/PhysRevE.95.013309](https://doi.org/10.1103/PhysRevE.95.013309)):
+  19 unknowns per cell and a time step tied to the smallest cell through the particle speed or
+  the relaxation time, tens to hundreds of sub-steps per lattice step in a wall cell.
+
+**U2. Arrangement and geometry.** Cell-centred, collocated (ρ and ρu at the cell centroids) on
+any linear solid cell through a face list (owner, neighbour or boundary patch, area vector,
+centroid), faces and cells split into triangles and tetrahedra about their vertex means for the
+area vectors, centroids and volumes; the face's area vector is computed once, so every cell's
+area vectors close exactly and a uniform stream is preserved on any mesh: J. H. Ferziger,
+M. Perić, R. L. Street, *Computational Methods for Fluid Dynamics*, 4th ed., Springer 2020,
+ch. 9, DOI [10.1007/978-3-319-99693-6](https://doi.org/10.1007/978-3-319-99693-6).
+
+**U3. Gradients.** Weighted least squares over the face neighbours, exact for linear fields on
+any cell shape, with inverse-square-distance weights, which keep the gradient accurate on the
+stretched cells of a wall layer: D. J. Mavriplis, *Revisiting the least-squares procedure for
+gradient reconstruction on unstructured meshes*, 16th AIAA CFD Conference, AIAA 2003-3986,
+DOI [10.2514/6.2003-3986](https://doi.org/10.2514/6.2003-3986). Face gradients for the viscous
+stress: the interpolated cell gradients with their component along the line of centres replaced
+by the two-point difference (Ferziger, Perić & Street 2020, §9.8).
+
+**U4. Convection.** Second-order central, no upwinding (an LES carries no numerical dissipation
+it can avoid): the momentum flux through a face is the face mass flux times the arithmetic mean
+of the two cells' velocities, the discrete form that conserves kinetic energy when the mass
+balance holds: Y. Morinishi, T. S. Lund, O. V. Vasilyev, P. Moin, *Fully conservative higher
+order finite difference schemes for incompressible flow*, J. Comput. Phys. 143(1):90–124, 1998,
+DOI [10.1006/jcph.1998.5962](https://doi.org/10.1006/jcph.1998.5962); on unstructured
+collocated meshes, K. Mahesh, G. Constantinescu, P. Moin, *A numerical method for large-eddy
+simulation in complex geometries*, J. Comput. Phys. 197(1):215–240, 2004,
+DOI [10.1016/j.jcp.2003.11.031](https://doi.org/10.1016/j.jcp.2003.11.031). The collocated
+arrangement leaves a residual kinetic-energy error from the pressure term: F. N. Felten,
+T. S. Lund, J. Comput. Phys. 215(2):465–484, 2006,
+DOI [10.1016/j.jcp.2005.11.009](https://doi.org/10.1016/j.jcp.2005.11.009); the inviscid
+Taylor–Green check measures it.
+
+**U5. Pressure–velocity coupling and time.** A fractional step: a momentum predictor with the
+old pressure gradient, then a pressure-increment equation, then the correction of cell momenta
+and face mass fluxes (J. Kim, P. Moin, *Application of a fractional-step method to
+incompressible Navier–Stokes equations*, J. Comput. Phys. 59(2):308–323, 1985,
+DOI [10.1016/0021-9991(85)90148-2](https://doi.org/10.1016/0021-9991(85)90148-2); the
+incremental form, J. van Kan, *A second-order accurate pressure-correction scheme for viscous
+incompressible flow*, SIAM J. Sci. Stat. Comput. 7(3):870–891, 1986,
+DOI [10.1137/0907059](https://doi.org/10.1137/0907059)). With p = c_s²ρ the mass balance turns
+the Poisson equation into a Helmholtz one, V δp/(c_s²Δt²) − ∇·∇δp = …, symmetric positive
+definite and constant on a fixed mesh at a fixed step, so it is factored once with the sparse
+Cholesky of Part G and each step costs two triangular solves. Face mass fluxes are rebuilt each
+step from the interpolated predicted momentum with its pressure gradient replaced by the compact
+two-point difference, which removes the collocated checkerboard (C. M. Rhie, W. L. Chow, AIAA J.
+21(11):1525–1532, 1983, DOI [10.2514/3.8284](https://doi.org/10.2514/3.8284); Y. Zang,
+R. L. Street, J. R. Koseff, *A non-staggered grid, fractional step method for time-dependent
+incompressible Navier–Stokes equations in curvilinear coordinates*, J. Comput. Phys.
+114(1):18–33, 1994, DOI [10.1006/jcph.1994.1146](https://doi.org/10.1006/jcph.1994.1146); Mahesh
+et al. 2004). Rebuilt each step, they stay within Δt·O(h²) of the cell momentum (Δt·O(h⁴) on
+uniform grids), so the kinetic-energy error is first order in Δt, as for any time-step-dependent
+momentum interpolation (F. N. Felten, T. S. Lund 2006, above); carried from step to step, as the
+time-step-consistent form does (S. K. Choi, *Note on the use of momentum interpolation method for
+unsteady flows*, Numer. Heat Transf. A 36(5):545–550, 1999,
+DOI [10.1080/104077899274679](https://doi.org/10.1080/104077899274679)), the gap would grow with
+time. The time scheme is
+single-stage and second order: a Runge–Kutta scheme's stage data would have to be interpolated
+in time at the coupling interface, and Suss et al. 2023 show that interpolating in space and in
+time together makes spurious waves. The pressure–density coupling must itself be second order
+in time: a first-order (backward Euler) Helmholtz equation damps a ten-point sound wave by 6 %
+per step at the lattice's step. The pair:
+Adams–Bashforth 2 for convection and the viscous stress, Crank–Nicolson for the pressure–density
+coupling (Kim & Moin 1985's pair). The viscous term is explicit in S1, its step refused above the
+bound from the operator's largest eigenvalue (νΔt/h² < 1/12 on squares, 1/16 on cubes, with
+ν_b = 2ν/3), and becomes implicit across the wall layer with the zone meshes. The dynamic viscosity
+is ρ_ref ν, constant, as an isothermal gas's is.
+
+**U6. Boundaries and the receiver port.** No-slip walls (moving walls give Couette flow and the
+driven lid), periodic face pairs, velocity inflow and pressure outflow (the Schäfer–Turek
+channel). The zone's outer boundary is a receiver port: its two outermost cell layers are not
+computed but imposed each step, so the first computed cell's gradient stencil reads imposed
+values only; two layers on each side is Suss et al.'s overset arrangement (AIAA 2023-3433), and
+explicit interpolation with a donor never itself a receiver is G. Chesshire, W. D. Henshaw,
+*Composite overlapping meshes for the solution of partial differential equations*, J. Comput.
+Phys. 90(1):1–64, 1990, DOI [10.1016/0021-9991(90)90196-8](https://doi.org/10.1016/0021-9991(90)90196-8).
+In S1 the port is fed closed-form fields.
+
+**U7. Wall force.** The force on the body is the sum over its wall faces of the traction
+−p n + τ n, each face's pressure and viscous stress from the same face formulas the momentum
+equation uses (Ferziger, Perić & Street 2020, §9.6), split into pressure and friction; the annular
+Couette torque checks it.
+
+**U8. Verification** (closed forms and published benchmarks, docs/verification.md). A uniform
+stream on distorted hexahedra and wedges; Couette and Poiseuille flow; the Taylor–Green vortex,
+its viscous decay and, inviscid, its kinetic-energy drift with its order in Δt; a plane sound
+wave and Suss et al.'s Gaussian pulse at c_s with the viscous decay e^(−νk²t) that the lattice's
+bulk viscosity gives (ν_b = 2ν/3); their convected vortex, set up consistently for a weakly
+compressible flow after F. Wissocq, J.-F. Boussuge, P. Sagaut, Phys. Rev. E 101:043306, 2020,
+DOI [10.1103/PhysRevE.101.043306](https://doi.org/10.1103/PhysRevE.101.043306), and the same
+vortex through the receiver port; annular Couette torque; the lid-driven cavity against
+U. Ghia, K. N. Ghia, C. T. Shin, *High-Re solutions for incompressible flow using the
+Navier–Stokes equations and a multigrid method*, J. Comput. Phys. 48(3):387–411, 1982,
+DOI [10.1016/0021-9991(82)90058-4](https://doi.org/10.1016/0021-9991(82)90058-4); and the
+cylinder in a channel, 2D-1 and 2D-2, within the bands of M. Schäfer, S. Turek et al.,
+*Benchmark computations of laminar flow around a cylinder*, 1996,
+DOI [10.1007/978-3-322-89849-4_39](https://doi.org/10.1007/978-3-322-89849-4_39).
+
+**U9. The coupling (S2 onwards, not yet implemented).** Both ways by interpolation exact for
+quadratics, of ρ, u and the zone's velocity gradient, at the same time step and with no
+interpolation in time (Suss et al. 2023). Lattice populations at the fringe are rebuilt from
+(ρ, u, ∇u) through the regularised collision's own reconstruction (J. Latt, B. Chopard,
+*Lattice Boltzmann method with regularized pre-collision distribution functions*, Math.
+Comput. Simul. 72:165–168, 2006, DOI [10.1016/j.matcom.2006.05.017](https://doi.org/10.1016/j.matcom.2006.05.017);
+J. Jacob, O. Malaspinas, P. Sagaut, J. Turbul. 19:1051–1076, 2018,
+DOI [10.1080/14685248.2018.1540879](https://doi.org/10.1080/14685248.2018.1540879)). Linear
+interpolation is refused: in a lattice it adds a viscosity proportional to the spacing (X. He,
+*Error analysis for the interpolation-supplemented lattice-Boltzmann equation scheme*, Int. J. Mod. Phys. C
+8(4):737–745, 1997, DOI [10.1142/s012918319700062x](https://doi.org/10.1142/s012918319700062x)).
