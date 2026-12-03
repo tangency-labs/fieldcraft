@@ -179,7 +179,11 @@ section 1, which is where they change.
   `#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]`, with a fast representative
   test left in the trunk gate. The `heavy` CI job runs `cargo xtask test --heavy` (every ignored
   test, benchmarks included, and the doc tests) on pull requests and merges to `develop` that reach a crate with
-  heavy tests, nightly, before every release and on demand (`gh workflow run CI --ref <branch>`). Hostile-input tests run commands on sessions with small
+  heavy tests, nightly, before every release and on demand (`gh workflow run CI --ref <branch>`). An ignored
+  test of an hour or more is named `nightly_*` (the last path segment): the heavy job skips it, and the
+  `Nightly tests` workflow (`.github/workflows/nightly-tests.yml`) runs `cargo xtask test --nightly` nightly and
+  on dispatch, apart from the CI run, with a faster representative left in heavy. The oracle's `nightly` cases
+  (`cargo xtask oracle --nightly`, in the CI run) are not these tests. Hostile-input tests run commands on sessions with small
   work caps (`Session::limits`) so refusals are instant; never lower the production caps for a
   test.
 - **Publishing**: `origin` is github.com/tangency-labs/fieldcraft. Changes land through pull requests
