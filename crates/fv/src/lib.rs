@@ -10,6 +10,7 @@
 //! - [`gradient`]: least-squares cell gradients, exact for linear fields.
 //! - [`flux`]: the face operators: mass balance, kinetic-energy-conserving convection, viscous
 //!   stress, face pressures and the compact pressure-gradient flux.
+//! - [`boundary`]: walls, inflow, outflow and receiver ports, and the port's two cell layers.
 //!
 //! # Determinism
 //! Double precision. Every per-cell sum is gathered by its cell over its faces in face order, and
@@ -20,6 +21,7 @@
 // Small dense kernels read as the textbook formulas with index loops.
 #![allow(clippy::needless_range_loop)]
 
+pub mod boundary;
 pub mod flux;
 pub mod gradient;
 pub mod mesh;
