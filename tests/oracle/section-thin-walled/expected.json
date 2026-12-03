@@ -1,0 +1,86 @@
+{
+ "title": "Thin-walled limits: a channel's shear centre, an I's warping constant, an angle's shear centre and warping",
+ "kind": "theory",
+ "source": "Thin-walled open sections: shear centre of a channel e = 3 b² t_f/(h t_w + 6 b t_f) behind the web, warping constant of a doubly symmetric I I_w = t_f b³ h²/24, shear centre of an angle at its legs' meeting point (W. D. Pilkey, Analysis and Design of Elastic Beams: Computational Methods, Wiley 2002, ch. 6; N. S. Trahair, Flexural-Torsional Buckling of Structures, E & FN Spon 1993); an angle has no primary warping, only the secondary warping across its walls, ω = −s n, so I_w = 2 ∫₀ᵇ s² ds ∫ n² dn = b³ t³/18 (V. Z. Vlasov, Thin-Walled Elastic Beams, 2nd ed., 1961, for secondary warping)",
+ "quantities": [
+  {
+   "id": "channel_shear_centre",
+   "quantity": "channel h = 100, b = 50, t = 1.25: shear centre e behind the web midline (mm)",
+   "measure": {
+    "from": "channel",
+    "pointer": "/shear_centre/0",
+    "scale": -1.0
+   },
+   "value": 18.75,
+   "tolerance": {
+    "relative": 0.002
+   },
+   "reason": "thin-wall theory leaves out terms of order (t/b)²: the solver tests measure 1.0·10⁻², 2.6·10⁻³, 6.5·10⁻⁴ at t/b = 1/10, 1/20, 1/40, a fourfold fall per halving of t; the tolerance is three times the last"
+  },
+  {
+   "id": "channel_shear_centre_z",
+   "quantity": "channel: shear centre z, on the axis of symmetry (mm)",
+   "measure": {
+    "from": "channel",
+    "pointer": "/shear_centre/1"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-05
+   },
+   "reason": "zero by symmetry; measured 10⁻⁸ mm"
+  },
+  {
+   "id": "i_warping",
+   "quantity": "I, flanges 50 × 1.25, h = 100 between their midlines, web 1.25: warping constant I_w (mm⁶)",
+   "measure": {
+    "from": "i",
+    "pointer": "/warping"
+   },
+   "value": 65104166.666666664,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "thin-wall theory leaves out terms of order (t/b)²: measured 4.3·10⁻³, 1.0·10⁻³, 2.5·10⁻⁴ at t/b = 1/10, 1/20, 1/40; the tolerance is four times the last"
+  },
+  {
+   "id": "angle_shear_centre_y",
+   "quantity": "equal angle, legs 50 from the midlines' corner, t = 1.25: shear centre y (mm)",
+   "measure": {
+    "from": "angle",
+    "pointer": "/shear_centre/0"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 0.05
+   },
+   "reason": "measured 0.041 t, 0.021 t, 0.010 t from the corner at t = 5, 2.5, 1.25 mm (second order in t/b); the tolerance is four times the last, 4 % of the wall"
+  },
+  {
+   "id": "angle_shear_centre_z",
+   "quantity": "equal angle: shear centre z (mm)",
+   "measure": {
+    "from": "angle",
+    "pointer": "/shear_centre/1"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 0.05
+   },
+   "reason": "as angle_shear_centre_y"
+  },
+  {
+   "id": "angle_warping",
+   "quantity": "equal angle: warping constant I_w, the walls' secondary warping b³ t³/18 (mm⁶)",
+   "measure": {
+    "from": "angle",
+    "pointer": "/warping"
+   },
+   "value": 13563.368055555555,
+   "tolerance": {
+    "relative": 0.003
+   },
+   "reason": "approached from below at the second order in t/b: measured 1.7·10⁻², 4.4·10⁻³, 1.1·10⁻³ at t = 5, 2.5, 1.25 mm; the tolerance is three times the last"
+  }
+ ]
+}

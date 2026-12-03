@@ -1,0 +1,29 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "angle_shear_centre_y": {
+      "band": 0.05,
+      "value": 0.00922197834329376
+    },
+    "angle_shear_centre_z": {
+      "band": 0.05,
+      "value": 0.009221978343239984
+    },
+    "angle_warping": {
+      "band": 0.000013563368055555555,
+      "value": 13548.375170468305
+    },
+    "channel_shear_centre": {
+      "band": 1.8750000000000002e-8,
+      "value": 18.737845086247276
+    },
+    "channel_shear_centre_z": {
+      "band": 0.00001,
+      "value": -7.514007851494006e-9
+    },
+    "i_warping": {
+      "band": 0.06510416666666667,
+      "value": 65088015.55246306
+    }
+  }
+}

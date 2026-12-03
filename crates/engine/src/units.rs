@@ -485,6 +485,25 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ("results.openfoam", &[("/spacing", Dim::Length), ("/end_time", Dim::Time), ("/max_speed", Dim::Velocity)]),
     ("model.initial_field.map", &[("/max_distance", Dim::Length), ("/tolerance", Dim::Length)]),
     (
+        "model.section.compute",
+        &[
+            ("/area", Dim::Area),
+            ("/centroid", Dim::Length),
+            ("/iy", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/iz", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/iyz", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/principal/angle", Dim::Of(Quantity::Angle)),
+            ("/principal/i11", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/principal/i22", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/torsion", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/shear_centre", Dim::Length),
+            ("/warping", Dim::Of(Quantity::WarpingConstant)),
+            ("/mesh/size", Dim::Length),
+            ("/convergence/warping", Dim::Of(Quantity::WarpingConstant)),
+            ("/convergence/shear_centre", Dim::Length),
+        ],
+    ),
+    (
         "model.material.specific_volume",
         &[
             ("/temperature", Dim::Temperature),

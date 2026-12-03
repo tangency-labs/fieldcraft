@@ -1,0 +1,3 @@
+[
+ {"command": "model.section.compute", "params": {"outline": [[0, 0], [30.0, 0], [15.0, 25.980762113533157]], "size": 0.5}, "id": "triangle"}
+]

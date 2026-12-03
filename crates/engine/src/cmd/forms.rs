@@ -432,6 +432,23 @@ const PROFILE: Field = variants(
 .req()
 .def(r#"{"type": "rectangle"}"#);
 
+/// Most points a section outline (with its holes) takes, and most holes.
+const SECTION_POINTS: usize = fieldcraft_solver::section::MAX_POINTS;
+const SECTION_HOLES: usize = fieldcraft_solver::section::MAX_HOLES;
+/// One hole of a section outline.
+const SECTION_HOLE: Field = table("", "Hole", D::Length, &["y", "z"], SECTION_POINTS + 1);
+
+pub const SECTION_COMPUTE: &[Field] = &[
+    table("outline", "Outline", D::Length, &["y", "z"], SECTION_POINTS + 1)
+        .help("The section's outer boundary: three or more y, z points in order round it, in the section's local axes (y along local 1, the width).")
+        .req(),
+    list("holes", "Holes", &SECTION_HOLE, SECTION_HOLES).help("Holes in the section, each an outline of three or more y, z points."),
+    positive("size", "Element size", D::Length)
+        .help("Element size of the mesh the warping function is solved on; a second solve on twice the size estimates the error.")
+        .req(),
+    int("max_elements", "Max elements", 4, 4_000_000).help("Cap on the elements of the finer mesh.").def("400000"),
+];
+
 pub const SECTION: &[Field] = &[
     NAME,
     reference("set", "Region", C::Set).help("The set of elements the section applies to.").req(),

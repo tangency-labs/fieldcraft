@@ -310,6 +310,97 @@ definition_commands!(
     exists: Section
 );
 
+pub const SECTION_COMPUTE: CommandSpec = CommandSpec {
+    id: "model.section.compute",
+    label: "Section Properties",
+    params: r#"{"outline": [[y, z], ...], "holes": [[[y, z], ...], ...], "size": 1.0, "max_elements": 400000} — the properties of a beam section given by its outline, in the section's local axes (y along local 1, the profile's width; z along local 2, its height): the outer loop and optional holes, each three or more points in order round it (either way; a last point repeating the first is dropped). Exact by Green's theorem: `area`, `centroid`, the second moments about the centroid `iy` = ∫ z² dA, `iz` = ∫ y² dA and `iyz` = ∫ y z dA, and `principal` {`angle` from local 1 to the major axis, `i11` ≥ `i22`}. From Saint-Venant's warping function, solved on quadratic triangles of about `size`: the torsion constant `torsion` (J, from above), the `shear_centre` (Trefftz) and the warping constant `warping` (I_w, about the shear centre). `mesh` is the mesh solved; `convergence` is how much a solve on twice the size differs (`torsion` relative, `warping` and `shear_centre` absolute). A doubly symmetric section's numbers are a `general` profile's (its shear areas are not computed yet). Changes nothing in the model. Refusals name loop 0 (the outline) or loop k (hole k) and the point: fewer than three points, a crossing, touching or overlapping edge, a repeated point, a hole outside the outline or inside another hole; `max_elements` caps the finer mesh (4..=4000000)"#,
+    form: Some(super::forms::SECTION_COMPUTE),
+    kind: CommandKind::Model,
+    requires: &[],
+    run: section_compute,
+};
+
+/// A section outline's `[y, z]` points (a last point that repeats the first dropped); the
+/// solver refuses loops of fewer than three points by name.
+fn section_loop(v: &Value, what: &str) -> Result<Vec<[f64; 2]>> {
+    let max = fieldcraft_solver::section::MAX_POINTS;
+    let bad = || EngineError::Params(format!("`{what}` must be a list of at most {max} [y, z] points"));
+    let raw = v.as_array().filter(|a| a.len() <= max + 1).ok_or_else(bad)?;
+    let mut points = raw
+        .iter()
+        .map(|p| match p.as_array().map(Vec::as_slice) {
+            Some([y, z]) => y.as_f64().zip(z.as_f64()).map(|(y, z)| [y, z]).filter(|c| c.iter().all(|v| v.is_finite())),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(bad)?;
+    if points.len() > 3 && points.first() == points.last() {
+        points.pop();
+    }
+    if points.len() > max {
+        return Err(bad());
+    }
+    Ok(points)
+}
+
+fn section_compute(s: &mut Session, p: &Value) -> Result<Value> {
+    use fieldcraft_solver::section;
+
+    let mut loops = vec![section_loop(p.get("outline").ok_or_else(|| EngineError::Params("give the section's `outline`".into()))?, "outline")?];
+    if let Some(h) = p.get("holes") {
+        let list = h.as_array().ok_or_else(|| EngineError::Params("`holes` must be a list of outlines".into()))?;
+        // Counted before any hole is converted: empty holes add no points to the total below.
+        if list.len() > section::MAX_HOLES {
+            return Err(EngineError::Solver(fieldcraft_solver::Error::Limit(format!(
+                "the outline has {} holes; the limit is {}",
+                list.len(),
+                section::MAX_HOLES
+            ))));
+        }
+        let max = section::MAX_POINTS;
+        let mut points = loops.iter().map(Vec::len).sum::<usize>();
+        for hole in list {
+            let hole = section_loop(hole, "holes")?;
+            // Refused as the total passes the cap, not once every hole is stored.
+            points += hole.len();
+            if points > max {
+                return Err(EngineError::Solver(fieldcraft_solver::Error::Limit(format!(
+                    "the outline has more than {max} points; the limit is {max}"
+                ))));
+            }
+            loops.push(hole);
+        }
+    }
+    let size: f64 = req(p, "size")?;
+    let max_elements = super::mesh::optional_count(p, "max_elements", 400_000, 4..=4_000_000)?;
+    let opts = section::Options { size, max_elements, max_factor_entries: fieldcraft_solver::Limits::default().max_factor_entries };
+    let threads = s.limits.threads.clamp(1, fieldcraft_parallel::MAX_THREADS);
+    let r = fieldcraft_parallel::with_threads(threads, || section::compute(&loops, &opts)).map_err(|e| match e {
+        section::Error::Mesh(e) => EngineError::Mesh(e),
+        section::Error::Solve(e) => EngineError::Solver(e),
+    })?;
+    let g = r.geometric;
+    let (angle, i11, i22) = g.principal();
+    Ok(json!({
+        "area": g.area,
+        "centroid": g.centroid,
+        "iy": g.iy,
+        "iz": g.iz,
+        "iyz": g.iyz,
+        "principal": {"angle": angle, "i11": i11, "i22": i22},
+        "torsion": r.fine.torsion,
+        "shear_centre": r.fine.shear_centre,
+        "warping": r.fine.warping,
+        "mesh": {"size": size, "elements": r.fine.elements, "nodes": r.fine.nodes},
+        "convergence": {
+            "elements": r.coarse.elements,
+            "torsion": r.torsion_change(),
+            "warping": r.warping_change(),
+            "shear_centre": r.shear_centre_change(),
+        },
+    }))
+}
+
 definition_commands!(
     "reference point",
     ReferencePoint,
@@ -1133,5 +1224,132 @@ pub(crate) mod tests {
         let r = s.execute("model.material.specific_volume", &json!({"name": "Steel", "temperature": 20, "pressure": 5})).unwrap();
         assert_eq!(r["model"], "constant");
         assert!(close(r["density"].as_f64().unwrap(), 7.85e-9) && close(r["specific_volume"].as_f64().unwrap(), 1.0 / 7.85e-9), "{r}");
+    }
+
+    /// A box section's properties by command, in the display units, leave the model unchanged.
+    #[test]
+    fn a_section_outline_gives_its_properties_in_the_display_units() {
+        let mut s = Session::default();
+        let p = json!({"outline": [[0, 0], [20, 0], [20, 60], [0, 60], [0, 0]], "holes": [[[2, 2], [18, 2], [18, 58], [2, 58]]], "size": 1});
+        let r = s.execute("model.section.compute", &p).unwrap();
+        let close = |key: &str, want: f64, tol: f64| {
+            let got = r.pointer(key).and_then(serde_json::Value::as_f64).unwrap_or(f64::NAN);
+            assert!((got - want).abs() <= tol * want.abs().max(1.0), "{key}: {got} vs {want}: {r}");
+        };
+        let b = fieldcraft_model::BeamProfile::Box { width: 20.0, height: 60.0, thickness: 2.0 }.properties(0.3);
+        close("/area", b.area, 1e-13);
+        close("/iy", b.iy, 1e-13);
+        close("/iz", b.iz, 1e-13);
+        close("/iyz", 0.0, 1e-9);
+        close("/centroid/0", 10.0, 1e-13);
+        close("/centroid/1", 30.0, 1e-13);
+        close("/principal/angle", 0.0, 1e-13);
+        close("/principal/i11", b.iy, 1e-13);
+        close("/principal/i22", b.iz, 1e-13);
+        close("/shear_centre/0", 10.0, 1e-6);
+        close("/shear_centre/1", 30.0, 1e-6);
+        // Bredt's thin-wall J (the box profile's) holds to first order in t/b (Pilkey 2002, ch. 6):
+        // t/b = 2/20 = 0.1 here.
+        close("/torsion", b.torsion, 0.1);
+        assert!(r["torsion"].as_f64().unwrap() < b.iy + b.iz);
+        assert!(
+            r["warping"].as_f64().unwrap() > 0.0 && r["mesh"]["elements"].as_u64().unwrap() > 4 * r["convergence"]["elements"].as_u64().unwrap() - 1
+        );
+        assert!(r["convergence"]["torsion"].as_f64().unwrap() < 1e-2, "{r}");
+        assert_eq!(r["units"]["second_moment_of_area"], "mm⁴", "{r}");
+        assert_eq!(r["units"]["warping_constant"], "mm⁶", "{r}");
+        assert_eq!(r["units"]["area"], "mm²", "{r}");
+        assert_eq!(r["mesh"]["size"], 1.0, "{r}");
+        assert!(s.model.sections().is_empty() && s.model.nodes().is_empty(), "nothing in the model changes");
+        // Typed with units: the same section in centimetres gives the same numbers.
+        let cm = json!({"outline": [["0 cm", "0 cm"], ["2 cm", "0 cm"], ["2 cm", "6 cm"], ["0 cm", "6 cm"]], "holes": [[["0.2 cm", "0.2 cm"], ["1.8 cm", "0.2 cm"], ["1.8 cm", "5.8 cm"], ["0.2 cm", "5.8 cm"]]], "size": "0.1 cm"});
+        let again = s.execute("model.section.compute", &cm).unwrap();
+        assert!((again["iy"].as_f64().unwrap() - b.iy).abs() < 1e-9 * b.iy, "{again}");
+    }
+
+    /// Outlines that are not sections, and work beyond the caps, are refused by name.
+    #[test]
+    fn hostile_section_outlines_are_refused_by_name() {
+        let mut s = Session::default();
+        let square = json!([[0, 0], [10, 0], [10, 10], [0, 10]]);
+        let many = vec![[0.0, 0.0]; fieldcraft_solver::section::MAX_POINTS + 2];
+        // Two holes within the cap each, over it together: refused before the second is stored.
+        let half = vec![[5.0, 5.0]; fieldcraft_solver::section::MAX_POINTS / 2 + 1];
+        for (params, says) in [
+            (json!({"outline": [[0, 0], [1, 0]], "size": 1}), "at least 3"),
+            (json!({"outline": [[0, 0], [2, 2], [2, 0], [0, 2]], "size": 0.5}), "cross"),
+            (json!({"outline": [[0, 0], [1, 0], [2, 0]], "size": 1}), "overlap"),
+            (json!({"outline": [[0, 0], [1, 0], [1, 0], [0, 1]], "size": 1}), "zero-length edge"),
+            (json!({"outline": square, "holes": [[[20, 20], [21, 20], [21, 21]]], "size": 1}), "outside the outer loop"),
+            (json!({"outline": square, "holes": [[[1, 1], [12, 1], [1, 5]]], "size": 1}), "cross"),
+            (json!({"outline": [[0, 0], [1e308, 0], [0, 1]], "size": 1}), "loop 0 point 1"),
+            (json!({"outline": [[0, 0], ["NaN", 0], [0, 1]], "size": 1}), "outline"),
+            (json!({"outline": many, "size": 1}), "100000"),
+            (json!({"outline": square, "holes": [half, half], "size": 1}), "more than 100000 points"),
+            (json!({"outline": square, "holes": vec![json!([]); fieldcraft_solver::section::MAX_HOLES + 1], "size": 1}), "holes; the limit is"),
+            (json!({"outline": square, "size": 0.1, "max_elements": 1000}), "the coarser mesh"),
+            (json!({"outline": square, "size": 0.01, "max_elements": 1000}), "at least 1000 segments"),
+            (json!({"outline": square, "size": 1e-6, "max_elements": 1000}), "divisions exceed the limit"),
+            (json!({"outline": square, "size": 1, "max_elements": 3}), "max_elements"),
+            (json!({"outline": square, "size": 0}), "size"),
+            (json!({"outline": square, "size": -1}), "size"),
+            (json!({"outline": square}), "size"),
+            (json!({"size": 1}), "outline"),
+            (json!({"outline": square, "holes": {"a": 1}, "size": 1}), "holes"),
+        ] {
+            let e = s.execute("model.section.compute", &params).unwrap_err().to_string();
+            assert!(e.contains(says), "{params}: {e}");
+        }
+    }
+
+    /// A tube's computed properties as a general profile give a cantilever P L³/(3 E I) and T L/(G J) (Timoshenko & Gere).
+    #[test]
+    fn computed_section_properties_give_a_cantilever_its_closed_form_deflections() {
+        let (outer, inner, sides) = (50.0_f64, 40.0_f64, 256);
+        let ring = |r: f64| -> Vec<[f64; 2]> {
+            (0..sides).map(|k| 2.0 * std::f64::consts::PI * f64::from(k) / f64::from(sides)).map(|a| [r * libm::cos(a), r * libm::sin(a)]).collect()
+        };
+        let mut s = Session::default();
+        let props = s.execute("model.section.compute", &json!({"outline": ring(outer), "holes": [ring(inner)], "size": 2})).unwrap();
+        let get = |k: &str| props[k].as_f64().unwrap();
+        assert!(get("iyz").abs() < 1e-9 * get("iy") && (get("iy") - get("iz")).abs() < 1e-9 * get("iy"), "{props}");
+        assert!(props["shear_centre"][0].as_f64().unwrap().abs() < 1e-6 && props["shear_centre"][1].as_f64().unwrap().abs() < 1e-6, "{props}");
+        let general = json!({"type": "general", "area": get("area"), "iy": get("iy"), "iz": get("iz"), "torsion": get("torsion"),
+            // Euler–Bernoulli beams take no shear strain, so the shear areas only need to be valid;
+            // A/2 is a thin circular tube's (shear coefficient 1/2, Timoshenko & Gere).
+            "shear_y": 0.5 * get("area"), "shear_z": 0.5 * get("area")});
+        let (length, young, poisson): (f64, f64, f64) = (500.0, 210_000.0, 0.3);
+        let (py, pz, torque) = (1000.0, -2000.0, 5.0e5);
+        let script = json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [250, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [length, 0, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "beam2", "nodes": [2, 3]}},
+            {"command": "model.set.create", "params": {"name": "tube", "elements": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [3]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": young, "poisson": poisson}}},
+            {"command": "model.section.create", "params": {"name": "tube", "set": "tube", "material": "Steel",
+                "kind": {"type": "beam", "profile": general, "orientation": [0, 1, 0]}, "formulation": {"beam_theory": "euler_bernoulli"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "force", "type": "force", "target": {"set": "tip"}, "vector": [0, py, pz], "distribution": "per_node"}},
+            {"command": "model.load.create", "params": {"name": "torque", "type": "moment", "target": {"set": "tip"}, "vector": [torque, 0, 0], "distribution": "per_node"}},
+            {"command": "model.step.create", "params": {"name": "Tip", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["force", "torque"]}},
+            {"command": "solve.static", "params": {"step": "Tip"}},
+            {"command": "solve.probe", "params": {"step": "Tip", "nodes": [3]}},
+        ]);
+        let replies = s.run_script(&script).unwrap();
+        let probe = replies.last().unwrap();
+        let at = |pointer: &str| probe.pointer(pointer).and_then(serde_json::Value::as_f64).unwrap();
+        let i = std::f64::consts::PI * (outer.powi(4) - inner.powi(4)) / 4.0;
+        let shear = young / (2.0 * (1.0 + poisson));
+        for (got, want, what) in [
+            (at("/nodes/0/displacement/1"), py * length.powi(3) / (3.0 * young * i), "u_y"),
+            (at("/nodes/0/displacement/2"), pz * length.powi(3) / (3.0 * young * i), "u_z"),
+            (at("/nodes/0/rotation/0"), torque * length / (shear * 2.0 * i), "θ_x"),
+        ] {
+            assert!((got - want).abs() < 1e-3 * want.abs(), "{what}: {got} vs the tube's {want}");
+        }
     }
 }

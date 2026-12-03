@@ -1,0 +1,85 @@
+{
+ "title": "Saint-Venant torsion constant of rectangles at aspect ratios 1, 2 and 10",
+ "kind": "theory",
+ "source": "Saint-Venant's series for a rectangle of sides a ≥ b, J = a b³/3 (1 − 192 b/(π⁵ a) Σ_{n odd} tanh(nπa/2b)/n⁵): S. P. Timoshenko and J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §109",
+ "quantities": [
+  {
+   "id": "square_torsion",
+   "quantity": "10 × 10 rectangle: torsion constant J (mm⁴)",
+   "measure": {
+    "from": "square",
+    "pointer": "/torsion"
+   },
+   "value": 1405.7701521648767,
+   "tolerance": {
+    "relative": 2e-05
+   },
+   "reason": "quadratic triangles of 0.5 mm on a 10 mm side: J converges from above at an order of 3.65 to 3.9 (the corners slow the fourth order a little), 7·10⁻⁶ or less here; the tolerance is three times that"
+  },
+  {
+   "id": "square_shear_centre_y",
+   "quantity": "10 × 10 rectangle: shear centre y, at the centroid by symmetry (mm)",
+   "measure": {
+    "from": "square",
+    "pointer": "/shear_centre/0"
+   },
+   "value": 5.0,
+   "tolerance": {
+    "absolute": 1e-05
+   },
+   "reason": "symmetric section on a mesh that is not: measured below 10⁻⁷ mm"
+  },
+  {
+   "id": "two_torsion",
+   "quantity": "20 × 10 rectangle: torsion constant J (mm⁴)",
+   "measure": {
+    "from": "two",
+    "pointer": "/torsion"
+   },
+   "value": 4573.6335450047545,
+   "tolerance": {
+    "relative": 2e-05
+   },
+   "reason": "quadratic triangles of 0.5 mm on a 10 mm side: J converges from above at an order of 3.65 to 3.9 (the corners slow the fourth order a little), 7·10⁻⁶ or less here; the tolerance is three times that"
+  },
+  {
+   "id": "two_shear_centre_y",
+   "quantity": "20 × 10 rectangle: shear centre y, at the centroid by symmetry (mm)",
+   "measure": {
+    "from": "two",
+    "pointer": "/shear_centre/0"
+   },
+   "value": 10.0,
+   "tolerance": {
+    "absolute": 1e-05
+   },
+   "reason": "symmetric section on a mesh that is not: measured below 10⁻⁷ mm"
+  },
+  {
+   "id": "ten_torsion",
+   "quantity": "100 × 10 rectangle: torsion constant J (mm⁴)",
+   "measure": {
+    "from": "ten",
+    "pointer": "/torsion"
+   },
+   "value": 31232.50374833388,
+   "tolerance": {
+    "relative": 2e-05
+   },
+   "reason": "quadratic triangles of 0.5 mm on a 10 mm side: J converges from above at an order of 3.65 to 3.9 (the corners slow the fourth order a little), 7·10⁻⁶ or less here; the tolerance is three times that"
+  },
+  {
+   "id": "ten_shear_centre_y",
+   "quantity": "100 × 10 rectangle: shear centre y, at the centroid by symmetry (mm)",
+   "measure": {
+    "from": "ten",
+    "pointer": "/shear_centre/0"
+   },
+   "value": 50.0,
+   "tolerance": {
+    "absolute": 1e-05
+   },
+   "reason": "symmetric section on a mesh that is not: measured below 10⁻⁷ mm"
+  }
+ ]
+}

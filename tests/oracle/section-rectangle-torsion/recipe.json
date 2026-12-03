@@ -1,0 +1,5 @@
+[
+ {"command": "model.section.compute", "params": {"outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "size": 0.5}, "id": "square"},
+ {"command": "model.section.compute", "params": {"outline": [[0, 0], [20, 0], [20, 10], [0, 10]], "size": 0.5}, "id": "two"},
+ {"command": "model.section.compute", "params": {"outline": [[0, 0], [100, 0], [100, 10], [0, 10]], "size": 0.5}, "id": "ten"}
+]
