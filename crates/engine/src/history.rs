@@ -16,7 +16,7 @@
 //! exceeded, the oldest undo steps go first, then the redo steps farthest from the current state.
 //! Designs and surfaces are shared ([`Arc`]), so a step only pays for those it alone keeps alive.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use fieldcraft_geometry::Design;
@@ -98,64 +98,188 @@ struct RedoStep {
 }
 
 #[derive(Debug, Clone)]
+struct ExternalState {
+    external: Option<Arc<fieldcraft_io::external::Series>>,
+    external_view: Option<crate::external_view::ExternalView>,
+    saved_external_view: Option<crate::external_view::ExternalView>,
+    external_generation: u64,
+    saved_external_generation: u64,
+}
+
+#[derive(Debug, Clone)]
+struct EditSnapshot {
+    after_revision: u64,
+    state: State,
+    journal: Vec<(String, Value)>,
+    journal_header: fieldcraft_io::JournalHeader,
+    non_journalled_base: bool,
+    preserves_undo: bool,
+    external: Option<ExternalState>,
+    bytes: usize,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct History {
     undo: VecDeque<UndoStep>,
     redo: Vec<RedoStep>,
-    /// Estimated bytes held by both stacks.
+    edit_undo: Vec<EditSnapshot>,
+    edit_redo: Vec<EditSnapshot>,
+    /// Estimated bytes held by all stacks.
     bytes: usize,
     limit: usize,
 }
 
 impl Default for History {
     fn default() -> Self {
-        History { undo: VecDeque::new(), redo: Vec::new(), bytes: 0, limit: DEFAULT_UNDO_MEMORY }
+        History { undo: VecDeque::new(), redo: Vec::new(), edit_undo: Vec::new(), edit_redo: Vec::new(), bytes: 0, limit: DEFAULT_UNDO_MEMORY }
     }
 }
 
 impl History {
-    fn push_undo(&mut self, step: UndoStep) {
-        self.bytes += step.bytes;
+    fn push_undo_untrimmed(&mut self, step: UndoStep) {
+        self.bytes = self.bytes.saturating_add(step.bytes);
         self.undo.push_back(step);
-        self.trim();
+    }
+
+    fn push_undo(&mut self, step: UndoStep, current_revision: u64) {
+        self.push_undo_untrimmed(step);
+        self.trim(current_revision);
     }
 
     fn pop_undo(&mut self) -> Option<UndoStep> {
         let step = self.undo.pop_back()?;
-        self.bytes -= step.bytes;
+        self.bytes = self.bytes.saturating_sub(step.bytes);
         Some(step)
     }
 
     fn pop_redo(&mut self) -> Option<RedoStep> {
         let step = self.redo.pop()?;
-        self.bytes -= step.bytes;
+        self.bytes = self.bytes.saturating_sub(step.bytes);
         Some(step)
     }
 
-    fn push_redo(&mut self, step: RedoStep) {
-        self.bytes += step.bytes;
+    fn push_redo_untrimmed(&mut self, step: RedoStep) {
+        self.bytes = self.bytes.saturating_add(step.bytes);
         self.redo.push(step);
-        self.trim();
+    }
+
+    fn push_redo(&mut self, step: RedoStep, current_revision: u64) {
+        self.push_redo_untrimmed(step);
+        self.trim(current_revision);
     }
 
     fn clear_redo(&mut self) {
-        self.bytes -= self.redo.iter().map(|r| r.bytes).sum::<usize>();
+        let dropped: usize = self.redo.iter().map(|r| r.bytes).sum();
+        self.bytes = self.bytes.saturating_sub(dropped);
         self.redo.clear();
     }
 
-    /// Drop the oldest undo steps, then the farthest redo steps, until within the limits.
-    fn trim(&mut self) {
-        while self.undo.len() > MAX_UNDO_STEPS || (self.bytes > self.limit && !self.undo.is_empty()) {
-            if let Some(old) = self.undo.pop_front() {
-                self.bytes -= old.bytes;
+    fn clear_edit_redo(&mut self) {
+        let dropped: usize = self.edit_redo.iter().map(|r| r.bytes).sum();
+        self.bytes = self.bytes.saturating_sub(dropped);
+        self.edit_redo.clear();
+    }
+
+    fn recompute_bytes(&mut self) {
+        let undo: usize = self.undo.iter().map(|s| s.bytes).sum();
+        let redo: usize = self.redo.iter().map(|s| s.bytes).sum();
+        let edit_undo: usize = self.edit_undo.iter().map(|s| s.bytes).sum();
+        let edit_redo: usize = self.edit_redo.iter().map(|s| s.bytes).sum();
+        self.bytes = undo.saturating_add(redo).saturating_add(edit_undo).saturating_add(edit_redo);
+    }
+
+    fn prune_unreachable_edits(&mut self, current_revision: u64) {
+        let mut reachable: BTreeSet<u64> = BTreeSet::new();
+        reachable.insert(current_revision);
+        for u in &self.undo {
+            reachable.insert(u.state.revision);
+        }
+        for r in &self.redo {
+            reachable.insert(r.state.revision);
+        }
+        let mut redo_reachable = reachable.clone();
+        let mut keep_undo = vec![false; self.edit_undo.len()];
+        for (idx, snap) in self.edit_undo.iter().enumerate().rev() {
+            if reachable.contains(&snap.after_revision) {
+                keep_undo[idx] = true;
+                reachable.insert(snap.state.revision);
             }
         }
-        let mut cut = 0;
-        while self.bytes > self.limit && cut < self.redo.len() {
-            self.bytes -= self.redo.get(cut).map_or(0, |r| r.bytes);
-            cut += 1;
+        let mut keep_iter = keep_undo.into_iter();
+        self.edit_undo.retain(|_| keep_iter.next().unwrap_or(false));
+
+        let mut keep_redo = vec![false; self.edit_redo.len()];
+        for (idx, snap) in self.edit_redo.iter().enumerate().rev() {
+            if redo_reachable.contains(&snap.after_revision) {
+                keep_redo[idx] = true;
+                redo_reachable.insert(snap.state.revision);
+            }
         }
-        self.redo.drain(..cut);
+        let mut keep_redo_iter = keep_redo.into_iter();
+        self.edit_redo.retain(|_| keep_redo_iter.next().unwrap_or(false));
+        self.recompute_bytes();
     }
+
+    /// Drop excess steps and evict edit redo, non-tip edit snapshots, oldest undo, farthest redo,
+    /// and finally tip edit snapshots until within the memory limit.
+    fn trim(&mut self, current_revision: u64) {
+        while self.undo.len() > MAX_UNDO_STEPS {
+            if let Some(old) = self.undo.pop_front() {
+                self.bytes = self.bytes.saturating_sub(old.bytes);
+            }
+        }
+        while self.edit_undo.len() > MAX_UNDO_STEPS {
+            let old = self.edit_undo.remove(0);
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+        while self.edit_redo.len() > MAX_UNDO_STEPS {
+            let old = self.edit_redo.remove(0);
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+        self.edit_redo.retain(|e| e.bytes <= self.limit);
+        self.edit_undo.retain(|e| e.bytes <= self.limit);
+        self.prune_unreachable_edits(current_revision);
+        while self.bytes > self.limit {
+            if !self.edit_redo.is_empty() {
+                let old = self.edit_redo.remove(0);
+                self.bytes = self.bytes.saturating_sub(old.bytes);
+            } else if !self.edit_undo.is_empty()
+                && (self.undo.is_empty() || self.edit_undo.first().is_some_and(|e| e.after_revision != current_revision))
+            {
+                let old = self.edit_undo.remove(0);
+                self.bytes = self.bytes.saturating_sub(old.bytes);
+            } else if let Some(old) = self.undo.pop_front() {
+                self.bytes = self.bytes.saturating_sub(old.bytes);
+                self.prune_unreachable_edits(current_revision);
+            } else if !self.redo.is_empty() {
+                let old = self.redo.remove(0);
+                self.bytes = self.bytes.saturating_sub(old.bytes);
+                self.prune_unreachable_edits(current_revision);
+            } else if !self.edit_undo.is_empty() {
+                let old = self.edit_undo.remove(0);
+                self.bytes = self.bytes.saturating_sub(old.bytes);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn json_bytes(v: &Value) -> usize {
+    match v {
+        Value::Null | Value::Bool(_) | Value::Number(_) => std::mem::size_of::<Value>(),
+        Value::String(s) => std::mem::size_of::<Value>().saturating_add(s.capacity()),
+        Value::Array(a) => a.iter().fold(std::mem::size_of::<Value>(), |acc, item| acc.saturating_add(json_bytes(item))),
+        Value::Object(m) => {
+            m.iter().fold(std::mem::size_of::<Value>(), |acc, (k, val)| acc.saturating_add(k.capacity()).saturating_add(json_bytes(val)))
+        }
+    }
+}
+
+fn journal_bytes(journal: &[(String, Value)]) -> usize {
+    journal.iter().fold(0usize, |acc, (cmd, params)| {
+        acc.saturating_add(std::mem::size_of::<(String, Value)>()).saturating_add(cmd.capacity()).saturating_add(json_bytes(params))
+    })
 }
 
 fn model_bytes(m: &Model) -> usize {
@@ -235,6 +359,26 @@ impl Session {
             || self.sources != state.sources
     }
 
+    fn external_state(&self) -> ExternalState {
+        ExternalState {
+            external: self.external.clone(),
+            external_view: self.external_view.clone(),
+            saved_external_view: self.saved_external_view.clone(),
+            external_generation: self.external_generation,
+            saved_external_generation: self.saved_external_generation,
+        }
+    }
+
+    fn swap_external_state(&mut self, ext: ExternalState) -> ExternalState {
+        ExternalState {
+            external: std::mem::replace(&mut self.external, ext.external),
+            external_view: std::mem::replace(&mut self.external_view, ext.external_view),
+            saved_external_view: std::mem::replace(&mut self.saved_external_view, ext.saved_external_view),
+            external_generation: std::mem::replace(&mut self.external_generation, ext.external_generation),
+            saved_external_generation: std::mem::replace(&mut self.saved_external_generation, ext.saved_external_generation),
+        }
+    }
+
     /// Estimated memory `state` holds beyond what the current state shares with it.
     fn kept_bytes(&self, state: &State) -> usize {
         let design = match (&state.design, &self.design) {
@@ -252,11 +396,99 @@ impl Session {
         model_bytes(&state.model).saturating_add(design).saturating_add(surfaces).saturating_add(external)
     }
 
+    fn edit_snapshot_bytes(&self, state: &State, journal: &[(String, Value)], external: Option<&ExternalState>) -> usize {
+        let ext_bytes = external
+            .filter(|ext| ext.external_generation != self.external_generation)
+            .and_then(|ext| ext.external.as_ref())
+            .map_or(0, |data| data.frames.iter().map(fieldcraft_io::external::Frame::storage_bytes).sum::<usize>());
+        self.kept_bytes(state).saturating_add(journal_bytes(journal)).saturating_add(ext_bytes)
+    }
+
+    pub(crate) fn undo_state_at(&self, index: usize) -> Option<State> {
+        self.history.undo.get(index).map(|u| u.state.clone())
+    }
+
     /// A journalled command ran from `before`: keep it as an undo step.
     pub(crate) fn record_undo(&mut self, before: State) {
         let bytes = self.kept_bytes(&before);
+        let rev = self.revision;
         self.history.clear_redo();
-        self.history.push_undo(UndoStep { state: before, bytes });
+        self.history.clear_edit_redo();
+        self.history.push_undo(UndoStep { state: before, bytes }, rev);
+    }
+
+    /// Commit an in-place journal edit: splice any untouched live-undo prefix onto `self`,
+    /// record a lean pre-edit snapshot, and prune unreachable or excess snapshots.
+    pub(crate) fn commit_edit_history(&mut self, before: &mut Session, from_start: bool, index: usize, oldest_undo: usize, replayed: usize) {
+        let preserves_undo = !from_start && index + 1 == before.journal.len() && before.history.redo.is_empty();
+        let pre_external =
+            (before.external_generation != self.external_generation || before.external_view != self.external_view).then(|| before.external_state());
+        let pre_state = State {
+            model: std::mem::take(&mut before.model),
+            design: before.design.take(),
+            surfaces: std::mem::take(&mut before.surfaces),
+            sources: std::mem::take(&mut before.sources),
+            revision: before.revision,
+            document: None,
+        };
+        let pre_journal = std::mem::take(&mut before.journal);
+        let pre_header = before.journal_header.clone();
+        let pre_non_journalled = before.non_journalled_base;
+        let prior_edit_undo = std::mem::take(&mut before.history.edit_undo);
+        if !from_start && self.history.undo.len() == replayed {
+            let prefix_len = index.saturating_sub(oldest_undo).min(before.history.undo.len());
+            let mut combined = VecDeque::with_capacity(prefix_len + self.history.undo.len());
+            combined.extend(before.history.undo.drain(..prefix_len));
+            combined.append(&mut self.history.undo);
+            self.history.undo = combined;
+        }
+        let bytes = self.edit_snapshot_bytes(&pre_state, &pre_journal, pre_external.as_ref());
+        self.history.edit_undo = prior_edit_undo;
+        self.history.edit_redo.clear();
+        self.history.edit_undo.push(EditSnapshot {
+            after_revision: self.revision,
+            state: pre_state,
+            journal: pre_journal,
+            journal_header: pre_header,
+            non_journalled_base: pre_non_journalled,
+            preserves_undo,
+            external: pre_external,
+            bytes,
+        });
+        self.history.recompute_bytes();
+        self.history.prune_unreachable_edits(self.revision);
+        self.history.trim(self.revision);
+    }
+
+    fn matching_edit_undo(&self) -> Option<usize> {
+        self.history.edit_undo.iter().rposition(|e| e.after_revision == self.revision)
+    }
+
+    fn matching_edit_redo(&self) -> Option<usize> {
+        self.history.edit_redo.iter().rposition(|e| e.after_revision == self.revision)
+    }
+
+    fn has_matching_edit_undo(&self) -> bool {
+        self.matching_edit_undo().is_some()
+    }
+
+    fn has_matching_edit_redo(&self) -> bool {
+        self.matching_edit_redo().is_some()
+    }
+
+    /// Whether `edit.undo` can undo a command or an in-place journal edit.
+    pub fn can_undo(&self) -> bool {
+        self.has_matching_edit_undo() || (!self.history.undo.is_empty() && !self.journal.is_empty())
+    }
+
+    /// Whether `edit.redo` can redo a command or an in-place journal edit.
+    pub fn can_redo(&self) -> bool {
+        self.has_matching_edit_redo() || !self.history.redo.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn edit_undo_len(&self) -> usize {
+        self.history.edit_undo.len()
     }
 
     /// Forget every undo and redo step (a new model was opened).
@@ -265,10 +497,15 @@ impl Session {
         self.history = History { limit, ..History::default() };
     }
 
+    /// The configured undo memory limit in bytes.
+    pub(crate) fn undo_limit(&self) -> usize {
+        self.history.limit
+    }
+
     /// Bound the estimated memory of the undo history (bytes); older steps beyond it go.
     pub fn set_undo_memory(&mut self, bytes: usize) {
         self.history.limit = bytes;
-        self.history.trim();
+        self.history.trim(self.revision);
     }
 
     /// The number of steps that can be undone and redone.
@@ -281,13 +518,56 @@ impl Session {
         self.history.redo.iter().rev().map(|r| &r.entry)
     }
 
+    /// Geometry sources at the end of the full journal (including any rolled-back redo entries).
+    pub(crate) fn final_sources(&self) -> &fieldcraft_io::Geometry {
+        self.history.redo.first().map_or(&self.sources, |r| &r.state.sources)
+    }
+
     fn history_report(&self, done: &str, command: &str) -> Value {
         let (undo, redo) = self.undo_depth();
         json!({done: command, "undo": undo, "redo": redo})
     }
 
-    /// Undo the last journalled command.
+    /// Roll the journal marker 1-to-1 to `target` steps (within the reachable undo/redo range)
+    /// without triggering edit-level undo/redo snapshots.
+    pub fn roll_to(&mut self, target: usize) -> Result<Value> {
+        let (undo, redo) = self.undo_depth();
+        let done = self.journal.len();
+        let oldest = done.saturating_sub(undo);
+        if target < oldest || target > done + redo {
+            return Err(EngineError::Params(format!("cannot roll to step {target} (reachable range: {oldest}..={})", done + redo)));
+        }
+        if target < done {
+            for _ in 0..(done - target) {
+                self.undo_journal_step_inner(false)?;
+            }
+            self.history.trim(self.revision);
+            self.refresh_results();
+        } else if target > done {
+            for _ in 0..(target - done) {
+                self.redo_journal_step_inner(false)?;
+            }
+            self.history.trim(self.revision);
+            self.refresh_results();
+        }
+        let (u, r) = self.undo_depth();
+        Ok(json!({"rolled_to": self.journal.len(), "undo": u, "redo": r}))
+    }
+
+    /// Undo the last journalled command or in-place journal edit.
     pub fn undo(&mut self) -> Result<Value> {
+        if self.has_matching_edit_undo() {
+            return self.undo_edit();
+        }
+        self.undo_journal_step()
+    }
+
+    /// Undo the last 1-to-1 journalled command.
+    pub(crate) fn undo_journal_step(&mut self) -> Result<Value> {
+        self.undo_journal_step_inner(true)
+    }
+
+    fn undo_journal_step_inner(&mut self, trim: bool) -> Result<Value> {
         if self.history.undo.is_empty() || self.journal.is_empty() {
             return Err(EngineError::Params("nothing to undo".into()));
         }
@@ -297,19 +577,103 @@ impl Session {
         let after = self.restore(step.state);
         let bytes = self.kept_bytes(&after);
         let command = entry.0.clone();
-        self.history.push_redo(RedoStep { state: after, entry, bytes });
+        let rev = self.revision;
+        let redo_step = RedoStep { state: after, entry, bytes };
+        if trim {
+            self.history.push_redo(redo_step, rev);
+        } else {
+            self.history.push_redo_untrimmed(redo_step);
+        }
         Ok(self.history_report("undone", &command))
     }
 
-    /// Redo the last undone command.
+    fn undo_edit(&mut self) -> Result<Value> {
+        let pos = self.matching_edit_undo().ok_or_else(|| EngineError::Params("nothing to undo".into()))?;
+        let snap = self.history.edit_undo.remove(pos);
+        self.history.edit_undo.truncate(pos);
+        let post_external = snap.external.map(|ext| self.swap_external_state(ext));
+        let post_state = self.restore(snap.state);
+        let post_journal = std::mem::replace(&mut self.journal, snap.journal);
+        let post_header = std::mem::replace(&mut self.journal_header, snap.journal_header);
+        let post_non_journalled = std::mem::replace(&mut self.non_journalled_base, snap.non_journalled_base);
+        self.history.clear_redo();
+        if !snap.preserves_undo {
+            self.history.undo.clear();
+        }
+        let bytes = self.edit_snapshot_bytes(&post_state, &post_journal, post_external.as_ref());
+        self.history.edit_redo.push(EditSnapshot {
+            after_revision: self.revision,
+            state: post_state,
+            journal: post_journal,
+            journal_header: post_header,
+            non_journalled_base: post_non_journalled,
+            preserves_undo: snap.preserves_undo,
+            external: post_external,
+            bytes,
+        });
+        self.history.recompute_bytes();
+        self.history.trim(self.revision);
+        self.refresh_results();
+        Ok(self.history_report("undone", "edit.journal.step"))
+    }
+
+    /// Redo the last undone command or in-place journal edit.
     pub fn redo(&mut self) -> Result<Value> {
+        if self.has_matching_edit_redo() {
+            return self.redo_edit();
+        }
+        self.redo_journal_step()
+    }
+
+    /// Redo the last 1-to-1 undone command.
+    pub(crate) fn redo_journal_step(&mut self) -> Result<Value> {
+        self.redo_journal_step_inner(true)
+    }
+
+    fn redo_journal_step_inner(&mut self, trim: bool) -> Result<Value> {
         let step = self.history.pop_redo().ok_or_else(|| EngineError::Params("nothing to redo".into()))?;
         let before = self.restore(step.state);
         let bytes = self.kept_bytes(&before);
         let command = step.entry.0.clone();
         self.journal.push(step.entry);
-        self.history.push_undo(UndoStep { state: before, bytes });
+        let rev = self.revision;
+        let undo_step = UndoStep { state: before, bytes };
+        if trim {
+            self.history.push_undo(undo_step, rev);
+        } else {
+            self.history.push_undo_untrimmed(undo_step);
+        }
         Ok(self.history_report("redone", &command))
+    }
+
+    fn redo_edit(&mut self) -> Result<Value> {
+        let pos = self.matching_edit_redo().ok_or_else(|| EngineError::Params("nothing to redo".into()))?;
+        let snap = self.history.edit_redo.remove(pos);
+        self.history.edit_redo.truncate(pos);
+        let pre_external = snap.external.map(|ext| self.swap_external_state(ext));
+        let pre_state = self.restore(snap.state);
+        let pre_journal = std::mem::replace(&mut self.journal, snap.journal);
+        let pre_header = std::mem::replace(&mut self.journal_header, snap.journal_header);
+        let pre_non_journalled = std::mem::replace(&mut self.non_journalled_base, snap.non_journalled_base);
+        self.history.clear_redo();
+        if !snap.preserves_undo {
+            self.history.undo.clear();
+        }
+        let bytes = self.edit_snapshot_bytes(&pre_state, &pre_journal, pre_external.as_ref());
+        self.history.edit_undo.push(EditSnapshot {
+            after_revision: self.revision,
+            state: pre_state,
+            journal: pre_journal,
+            journal_header: pre_header,
+            non_journalled_base: pre_non_journalled,
+            preserves_undo: snap.preserves_undo,
+            external: pre_external,
+            bytes,
+        });
+        self.history.recompute_bytes();
+        self.history.trim(self.revision);
+        self.refresh_results();
+        Ok(self.history_report("redone", "edit.journal.step"))
     }
 }
 
