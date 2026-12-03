@@ -5,6 +5,7 @@
 //! (Mavriplis 2003). The fit is exact for linear fields wherever the stencil spans three directions
 //! (Ferziger, Perić & Street 2020, §9.7).
 
+use crate::geometry::{CELLS_PER_TASK, Geometry, NO_CELL, fill};
 use crate::mesh::{Mesh, Side};
 use crate::vec3::{V3, dot};
 use crate::{Error, Result};
@@ -12,8 +13,11 @@ use fieldcraft_parallel::map_grained;
 
 type M3 = [[f64; 3]; 3];
 
-/// Cells per parallel task (a fixed partition: results do not depend on the thread count).
-const CELLS_PER_TASK: usize = 1024;
+/// Whether boundary patch `patch` carries a value or a difference, by its include flag (callers check first that
+/// the flags name every patch of the mesh: `check_include`).
+fn included(include: &[bool], patch: u16) -> bool {
+    include.get(usize::from(patch)).copied().unwrap_or(false)
+}
 
 /// Cell gradients by weighted least squares: the inverse normal matrix of each cell, with the
 /// boundary patches that carry a value.
@@ -23,6 +27,14 @@ pub struct LeastSquares {
 }
 
 impl LeastSquares {
+    /// Each cell's symmetric inverse normal matrix, and the patches whose faces carry a value.
+    pub fn inverse(&self) -> &[M3] {
+        &self.inverse
+    }
+    pub fn include(&self) -> &[bool] {
+        &self.include
+    }
+
     /// The factorised stencils of `mesh`. `include[p]` says whether boundary faces of patch `p`
     /// carry a value (a point at the face centre).
     pub fn new(mesh: &Mesh, include: &[bool]) -> Result<LeastSquares> {
@@ -34,17 +46,34 @@ impl LeastSquares {
     /// The gradient of each of the N components: `out[c][k]` is ∇φ_k at cell `c`. `boundary(f)`
     /// gives the value at an included boundary face `f`; it is called for no other face.
     pub fn gradient<const N: usize>(&self, mesh: &Mesh, values: &[[f64; N]], boundary: &(dyn Fn(usize) -> [f64; N] + Sync)) -> Result<Vec<[V3; N]>> {
+        let mut out = vec![[[0.0; 3]; N]; mesh.cells()];
+        self.gradient_into(mesh, values, boundary, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`LeastSquares::gradient`] into `out`, one entry per cell.
+    pub fn gradient_into<const N: usize>(
+        &self,
+        mesh: &Mesh,
+        values: &[[f64; N]],
+        boundary: &(dyn Fn(usize) -> [f64; N] + Sync),
+        out: &mut [[V3; N]],
+    ) -> Result<()> {
         check_include(mesh, &self.include)?;
-        if values.len() != mesh.cells() || self.inverse.len() != mesh.cells() {
+        if values.len() != mesh.cells() || self.inverse.len() != mesh.cells() || out.len() != mesh.cells() {
             return Err(Error::Invalid(format!(
-                "a gradient of {} cells needs {} values and its factorisation of that mesh; got {} values for {} factorised cells",
+                "a gradient of {} cells needs {} values, its factorisation of that mesh and {} outputs; got {} values for {} factorised cells and {} outputs",
+                mesh.cells(),
                 mesh.cells(),
                 mesh.cells(),
                 values.len(),
-                self.inverse.len()
+                self.inverse.len(),
+                out.len()
             )));
         }
-        map_grained(mesh.cells(), CELLS_PER_TASK, |c| cell_gradient(self, mesh, values, boundary, c)).into_iter().collect()
+        let g = mesh.geometry();
+        fill(out, CELLS_PER_TASK, |c| cell_gradient(self, g, values, boundary, c));
+        Ok(())
     }
 }
 
@@ -57,6 +86,14 @@ pub struct DifferenceFit {
 }
 
 impl DifferenceFit {
+    /// Each cell's symmetric inverse normal matrix, and the patches whose faces carry a value.
+    pub fn inverse(&self) -> &[M3] {
+        &self.inverse
+    }
+    pub fn include(&self) -> &[bool] {
+        &self.include
+    }
+
     /// The factorised fits of `mesh`. `include[p]` says whether the faces of patch `p` carry a difference.
     pub fn new(mesh: &Mesh, include: &[bool]) -> Result<DifferenceFit> {
         check_include(mesh, include)?;
@@ -64,39 +101,48 @@ impl DifferenceFit {
         Ok(DifferenceFit { inverse, include: include.to_vec() })
     }
 
-    /// Whether boundary face `f` carries a difference (its patch is included).
-    pub fn carries(&self, mesh: &Mesh, f: usize) -> bool {
-        match mesh.faces().get(f).map(|x| x.side) {
-            Some(Side::Patch(p)) => self.include.get(usize::from(p)).copied().unwrap_or(false),
-            _ => false,
-        }
+    /// Whether a boundary face on patch `patch` carries a difference (its patch is included).
+    pub(crate) fn includes_patch(&self, patch: u16) -> bool {
+        included(&self.include, patch)
     }
 
     /// The fit of the face differences `r` (one per face, along each face's delta). A face not in the fit is ignored.
     pub fn gradient(&self, mesh: &Mesh, r: &[f64]) -> Result<Vec<V3>> {
-        if r.len() != mesh.faces().len() || self.inverse.len() != mesh.cells() {
+        let mut out = vec![[0.0; 3]; mesh.cells()];
+        self.gradient_into(mesh, r, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`DifferenceFit::gradient`] into `out`, one entry per cell.
+    pub fn gradient_into(&self, mesh: &Mesh, r: &[f64], out: &mut [V3]) -> Result<()> {
+        check_include(mesh, &self.include)?;
+        if r.len() != mesh.faces().len() || self.inverse.len() != mesh.cells() || out.len() != mesh.cells() {
             return Err(Error::Invalid(format!(
-                "a difference fit of {} faces and {} cells needs {} face differences; got {}",
+                "a difference fit of {} faces and {} cells needs {} face differences and {} outputs; got {} differences and {} outputs",
                 mesh.faces().len(),
                 mesh.cells(),
                 mesh.faces().len(),
-                r.len()
+                mesh.cells(),
+                r.len(),
+                out.len()
             )));
         }
-        map_grained(mesh.cells(), CELLS_PER_TASK, |c| fit_gradient(self, mesh, r, c)).into_iter().collect()
+        let g = mesh.geometry();
+        fill(out, CELLS_PER_TASK, |c| fit_gradient(self, g, r, c));
+        Ok(())
     }
 }
 
-/// Calls `visit(face, w, d, has_difference)` for each face of cell `c` that is in the fit.
-fn fit_faces(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(usize, f64, V3, bool) -> Result<()>) -> Result<()> {
+/// Calls `visit(w, d)` for each face of cell `c` that is in the fit.
+fn fit_faces(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(f64, V3)) -> Result<()> {
     for &f in mesh.faces_of(c) {
         let fi = f as usize;
         let face = mesh.faces().get(fi).ok_or_else(|| Error::Internal(format!("face {fi} of cell {c} is out of range")))?;
         match face.side {
-            Side::Cell { .. } if face.is_self_periodic() => visit(fi, face.coeff, face.delta, false)?,
-            Side::Cell { .. } => visit(fi, 0.5 * face.coeff, face.delta, true)?,
+            Side::Cell { .. } if face.is_self_periodic() => visit(face.coeff, face.delta),
+            Side::Cell { .. } => visit(0.5 * face.coeff, face.delta),
             Side::Patch(p) => match include.get(usize::from(p)) {
-                Some(true) => visit(fi, face.coeff, face.delta, true)?,
+                Some(true) => visit(face.coeff, face.delta),
                 Some(false) => {}
                 None => return Err(Error::Invalid(format!("boundary patch {p} has no include flag"))),
             },
@@ -107,30 +153,39 @@ fn fit_faces(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(usiz
 
 fn fit_inverse(mesh: &Mesh, include: &[bool], c: usize) -> Result<M3> {
     let mut g = [[0.0f64; 3]; 3];
-    fit_faces(mesh, include, c, |_, w, d, _| {
+    fit_faces(mesh, include, c, |w, d| {
         for (i, row) in g.iter_mut().enumerate() {
             for (j, entry) in row.iter_mut().enumerate() {
                 *entry += w * d[i] * d[j];
             }
         }
-        Ok(())
     })?;
     Ok(inverse_of(&factor(&g, c)?))
 }
 
-fn fit_gradient(fit: &DifferenceFit, mesh: &Mesh, r: &[f64], c: usize) -> Result<V3> {
+/// The fit of cell `c` from the flat geometry, in face order. A self-periodic face has no difference;
+/// a face between cells counts with half its coefficient, a carried boundary face with all of it.
+fn fit_gradient(fit: &DifferenceFit, g: &Geometry, r: &[f64], c: usize) -> V3 {
     let mut b = [0.0f64; 3];
-    fit_faces(mesh, &fit.include, c, |f, w, d, has_difference| {
-        if has_difference {
-            let s = w * *r.get(f).ok_or_else(|| Error::Internal(format!("no difference for face {f}")))?;
-            for (bi, &di) in b.iter_mut().zip(d.iter()) {
-                *bi += di * s;
+    let (faces, signs) = g.faces_of(c);
+    for (&f, &sign) in faces.iter().zip(signs) {
+        let f = f as usize;
+        let w = if sign == 0.0 {
+            continue;
+        } else if g.neighbour[f] == NO_CELL {
+            if !fit.includes_patch(g.patch[f]) {
+                continue;
             }
+            g.coeff[f]
+        } else {
+            0.5 * g.coeff[f]
+        };
+        let s = w * r[f];
+        for (bi, &di) in b.iter_mut().zip(g.delta[f].iter()) {
+            *bi += di * s;
         }
-        Ok(())
-    })?;
-    let inv = fit.inverse.get(c).ok_or_else(|| Error::Internal(format!("no fit for cell {c}")))?;
-    Ok(mul(inv, b))
+    }
+    mul(&fit.inverse[c], b)
 }
 
 /// `include` must name every patch of the mesh.
@@ -141,16 +196,9 @@ fn check_include(mesh: &Mesh, include: &[bool]) -> Result<()> {
     Ok(())
 }
 
-/// Where a stencil point's value comes from.
-#[derive(Clone, Copy)]
-enum Source {
-    Cell(usize),
-    Boundary(usize),
-}
-
-/// Calls `visit(d, source)` for each stencil point of cell `c`, in face order. A self-periodic face
-/// gives two points, both with the cell's own value.
-fn for_each_point(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(V3, Source) -> Result<()>) -> Result<()> {
+/// Calls `visit(d)` for each stencil vector of cell `c`, in face order: the face delta seen from the cell,
+/// negated on the neighbour side. A self-periodic face gives two vectors, d and −d.
+fn for_each_point(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(V3) -> Result<()>) -> Result<()> {
     for &f in mesh.faces_of(c) {
         let fi = f as usize;
         let face = mesh.faces().get(fi).ok_or_else(|| Error::Internal(format!("face {fi} of cell {c} is out of range")))?;
@@ -160,18 +208,18 @@ fn for_each_point(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut
                 let nb = cell as usize;
                 let owner = face.owner as usize;
                 if owner == c && nb == c {
-                    visit(delta, Source::Cell(c))?;
-                    visit(neg(delta), Source::Cell(c))?;
+                    visit(delta)?;
+                    visit(neg(delta))?;
                 } else if owner == c {
-                    visit(delta, Source::Cell(nb))?;
+                    visit(delta)?;
                 } else if nb == c {
-                    visit(neg(delta), Source::Cell(owner))?;
+                    visit(neg(delta))?;
                 } else {
                     return Err(Error::Internal(format!("face {fi} does not touch cell {c}")));
                 }
             }
             Side::Patch(p) => match include.get(usize::from(p)) {
-                Some(true) => visit(delta, Source::Boundary(fi))?,
+                Some(true) => visit(delta)?,
                 Some(false) => {}
                 None => return Err(Error::Invalid(format!("boundary patch {p} has no include flag"))),
             },
@@ -192,7 +240,7 @@ fn weight(d: V3) -> Result<f64> {
 /// The symmetric inverse of the cell's normal matrix Σ w d dᵀ.
 fn cell_inverse(mesh: &Mesh, include: &[bool], c: usize) -> Result<M3> {
     let mut g = [[0.0f64; 3]; 3];
-    for_each_point(mesh, include, c, |d, _| {
+    for_each_point(mesh, include, c, |d| {
         let w = weight(d)?;
         for (i, row) in g.iter_mut().enumerate() {
             for (j, entry) in row.iter_mut().enumerate() {
@@ -262,36 +310,53 @@ fn inverse_of(l: &M3) -> M3 {
     inv
 }
 
-/// Gradient of each component at cell `c`: g_k = G⁻¹ Σ w d (φ_N,k − φ_P,k).
+/// Adds the stencil point `d` with weight `w` and value `vn` (against the cell's `vp`) to the right-hand side.
+fn accumulate<const N: usize>(b: &mut [[f64; 3]; N], w: f64, d: V3, vn: [f64; N], vp: [f64; N]) {
+    for (bk, (&n, &p)) in b.iter_mut().zip(vn.iter().zip(vp.iter())) {
+        let s = w * (n - p);
+        for (bi, &di) in bk.iter_mut().zip(d.iter()) {
+            *bi += di * s;
+        }
+    }
+}
+
+/// Gradient of each component at cell `c` from the flat geometry: g_k = G⁻¹ Σ w d (φ_N,k − φ_P,k), the stencil
+/// points in face order. A self-periodic face gives its two points (d and −d), both with the cell's own value.
 fn cell_gradient<const N: usize>(
     ls: &LeastSquares,
-    mesh: &Mesh,
+    g: &Geometry,
     values: &[[f64; N]],
     boundary: &(dyn Fn(usize) -> [f64; N] + Sync),
     c: usize,
-) -> Result<[V3; N]> {
-    let vp = *values.get(c).ok_or_else(|| Error::Internal(format!("no value for cell {c}")))?;
+) -> [V3; N] {
+    let vp = values[c];
     let mut b = [[0.0f64; 3]; N];
-    for_each_point(mesh, &ls.include, c, |d, source| {
-        let w = weight(d)?;
-        let vn = match source {
-            Source::Cell(nb) => *values.get(nb).ok_or_else(|| Error::Internal(format!("no value for cell {nb}")))?,
-            Source::Boundary(f) => boundary(f),
-        };
-        for (bk, (&n, &p)) in b.iter_mut().zip(vn.iter().zip(vp.iter())) {
-            let s = w * (n - p);
-            for (bi, &di) in bk.iter_mut().zip(d.iter()) {
-                *bi += di * s;
+    let (faces, signs) = g.faces_of(c);
+    for (&f, &sign) in faces.iter().zip(signs) {
+        let f = f as usize;
+        let d = g.delta[f];
+        let w = g.inv_dd[f];
+        if sign == 0.0 {
+            accumulate(&mut b, w, d, vp, vp);
+            accumulate(&mut b, w, neg(d), vp, vp);
+        } else if sign < 0.0 {
+            accumulate(&mut b, w, neg(d), values[g.owner[f] as usize], vp);
+        } else {
+            match g.neighbour[f] {
+                NO_CELL => {
+                    if included(&ls.include, g.patch[f]) {
+                        accumulate(&mut b, w, d, boundary(f), vp);
+                    }
+                }
+                n => accumulate(&mut b, w, d, values[n as usize], vp),
             }
         }
-        Ok(())
-    })?;
-    let inv = ls.inverse.get(c).ok_or_else(|| Error::Internal(format!("no factorisation for cell {c}")))?;
+    }
     let mut out = [[0.0f64; 3]; N];
     for (ok, bk) in out.iter_mut().zip(b.iter()) {
-        *ok = mul(inv, *bk);
+        *ok = mul(&ls.inverse[c], *bk);
     }
-    Ok(out)
+    out
 }
 
 fn neg(a: V3) -> V3 {
@@ -431,5 +496,19 @@ mod tests {
         let ls = LeastSquares::new(&m, &ALL).expect("factorised");
         let short = vec![[0.0f64]; m.cells() - 1];
         assert!(ls.gradient(&m, &short, &|_| [0.0]).is_err());
+    }
+
+    /// A fit whose include flags do not name every patch of the mesh it is applied to is refused, not read as "not included".
+    #[test]
+    fn a_fit_on_a_mesh_with_more_patches_is_refused() {
+        let six = box_mesh(ElementKind::Hex8, [1.0; 3], [3, 3, 3], &[]);
+        let fit = DifferenceFit::new(&six, &[false; 6]).expect("fit");
+        let block = crate::testing::box_block(ElementKind::Hex8, [1.0; 3], [3, 3, 3]);
+        let bm = fieldcraft_mesh::block::block(&block).expect("block");
+        let ten = Mesh::from_block(&bm, ElementKind::Hex8, [0, 1, 2, 3, 4, 9], &[], &crate::Limits::default()).expect("mesh");
+        let r = vec![0.0; ten.faces().len()];
+        let mut out = vec![[0.0; 3]; ten.cells()];
+        assert!(matches!(fit.gradient_into(&ten, &r, &mut out), Err(Error::Invalid(_))));
+        assert!(fit.gradient_into(&six, &vec![0.0; six.faces().len()], &mut vec![[0.0; 3]; six.cells()]).is_ok());
     }
 }
