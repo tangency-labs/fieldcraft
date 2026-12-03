@@ -11,12 +11,10 @@ workspace = true
 [dependencies]
 fieldcraft-model = { workspace = true }
 fieldcraft-fem = { workspace = true }
+# The planar mesher, which triangulates a beam section's outline (`section`).
+fieldcraft-mesh = { workspace = true }
 fieldcraft-parallel = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 num-complex = { workspace = true }
 libm = { workspace = true }
-
-[dev-dependencies]
-# The validity gate, to prove the solvers and the meshers share one criterion.
-fieldcraft-mesh = { workspace = true }
