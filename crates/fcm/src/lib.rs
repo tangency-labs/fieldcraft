@@ -55,8 +55,12 @@
 //!    cell from that cell's eigenvalue problem (no penalty number to choose), and checked by a
 //!    factorization to exceed the eigenvalue. Pressures, tractions and forces are integrated
 //!    over the face's triangles, gravity over the material of every cell.
-//! 7. **Solution**: assembled into [`fieldcraft_solver`]'s sparse matrix, ordered by its nested
-//!    dissection of the cells and factored by its Cholesky. Displacement and stress are
+//! 7. **Solution** ([`Options::solver`]): assembled into [`fieldcraft_solver`]'s sparse matrix,
+//!    ordered by its nested dissection of the cells and factored by its Cholesky. A system
+//!    whose factor would not fit is iterated on instead: the unknowns every element has to
+//!    itself are taken out (`condense.rs`), and the others are found by conjugate gradients
+//!    with an additive Schwarz preconditioner of two levels (`schwarz.rs`), stopped by an
+//!    estimate of the error in the energy norm (`iterative.rs`). Displacement and stress are
 //!    evaluated anywhere in the part from the cell's polynomial.
 //! 8. **Rounds that follow the solution** ([`Options::adapt`], off by default): the cells the
 //!    solution is least resolved in are divided as well, in rounds of solving and dividing. The
@@ -93,8 +97,12 @@
 //! conditioning and not accuracy elsewhere. The part is known by the triangles of its surface
 //! alone, so cells as small as the facets of a curved face see the facets: the surface is to be
 //! triangulated more finely than the smallest cell (the bracket of `tests/bracket.rs` is, to a
-//! two-hundredth of it). The system is factored directly, so memory grows quickly with the
-//! degree: the caps in [`solve()`] refuse a model that would not fit.
+//! two-hundredth of it). A factor's memory grows quickly with the degree and with the size of
+//! the system; one whose factor does not fit is iterated on ([`Options::solver`]), which takes
+//! more steps where a wall is many times thinner than its cells and where cells are divided,
+//! and saves nothing at degree 1.
+//! The matrix itself is held whole either way: the caps in [`solve()`] refuse a model that
+//! would not fit.
 //! [`Solution::change_from`] compares two solutions as an indicator of convergence.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
@@ -103,24 +111,29 @@
 
 mod bonds;
 mod cell;
+mod condense;
 mod dense;
 mod exact;
 mod gauss;
 mod grid;
 mod inside;
 mod islands;
+mod iterative;
 mod legendre;
 mod moments;
+mod packed;
 mod reach;
 mod refine;
+mod schwarz;
 mod solve;
 mod space;
 
 pub use bonds::{Assembly, Bond, MAX_BONDS, MAX_PARTS, Part, solve_assembly};
 pub use cell::{Curved, Grip};
 pub use grid::{MAX_DEPTH, MAX_REFINE};
+pub use iterative::{STOP_WINDOW, step_bound};
 pub use legendre::MAX_DEGREE;
-pub use solve::{Basis, Change, Load, Material, Options, Reaction, Solution, Stats, Support, solve};
+pub use solve::{Basis, Change, Load, Material, Options, Reaction, Solution, Solver, Stats, Support, solve};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
@@ -138,6 +151,33 @@ pub enum Error {
     Surface(#[from] fieldcraft_mesh::Error),
     #[error(transparent)]
     Solver(#[from] fieldcraft_solver::Error),
+}
+
+impl Error {
+    /// The refusal of a system that is singular to working precision; `found` says where that
+    /// showed.
+    pub(crate) fn singular(found: &str) -> Error {
+        Error::Singular(format!(
+            "the stiffness is singular to working precision ({found}): the supports leave a rigid motion of the part free, or a cell holds so little material that the fictitious stiffness no longer determines its unknowns"
+        ))
+    }
+}
+
+impl Error {
+    /// The stop of a command that was cancelled, as the solver crate reports it.
+    pub(crate) fn cancelled() -> Error {
+        Error::Solver(fieldcraft_solver::Error::Model(fieldcraft_model::Error::Cancelled))
+    }
+
+    /// Whether the solve stopped because its command was cancelled.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Error::Solver(fieldcraft_solver::Error::Model(fieldcraft_model::Error::Cancelled)))
+    }
+
+    /// `Err` of [`Error::cancelled`] once this thread's command was cancelled.
+    pub(crate) fn check() -> Result<()> {
+        fieldcraft_model::progress::check().map_err(|_| Error::cancelled())
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

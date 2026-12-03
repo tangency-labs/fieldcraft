@@ -13,7 +13,7 @@
 mod common;
 
 use common::{X_HI, X_LO, Y_HI, Y_LO, Z_HI, Z_LO, block, slide};
-use fieldcraft_fcm::{Assembly, Basis, Bond, Curved, Error, Grip, Load, Material, Options, Part, Support, solve_assembly};
+use fieldcraft_fcm::{Assembly, Basis, Bond, Curved, Error, Grip, Load, Material, Options, Part, Solver, Support, solve_assembly, step_bound};
 use fieldcraft_mesh::surface::BoundarySurface;
 use fieldcraft_solver::Limits;
 
@@ -132,6 +132,84 @@ fn constant_stress_goes_through_a_bond_between_two_grids() {
             check(&format!("{name}, swapped {swap}"), &assembly, [STEEL; 2], 1e-9);
         }
     }
+}
+
+/// The bar of the two blocks solved by the iteration where each part asks for it, on grids
+/// of `cells` and degrees `degrees`, for each of `cases` (a name, the offset of the grids and
+/// the tolerance of the answer) and `grips`: every two cells the bond couples are a block of
+/// the preconditioner. The stress is found to `tolerance` and the reaction, which the
+/// factorization has to a part in a million, is within η, the square root of the fictitious
+/// stiffness, of the load. The steps are no more than [`step_bound`] gives at the condition
+/// number the iteration measured.
+fn through_a_bond_by_the_iteration(cases: &[(&str, [f64; 3], f64)], grips: &[Grip], cells: [f64; 2], degrees: [usize; 2]) {
+    let eta = Options::FICTITIOUS.sqrt();
+    for (name, offset, tolerance) in cases {
+        for grip in grips {
+            let grid = |cells: f64, degree: usize, solver: Solver| Options { degree, offset: *offset, solver, ..Options::new(cells) };
+            let options = [grid(cells[0], degrees[0], Solver::Iterate), grid(cells[1], degrees[1], Solver::Iterate)];
+            let assembly = pulled([STEEL; 2], options, *grip, false).unwrap();
+            let first = assembly.solutions[0].stats;
+            for solution in &assembly.solutions {
+                let stats = &solution.stats;
+                assert!(
+                    stats.iterations > 0 && !stats.refactored && stats.iteration_error <= stats.fictitious.min(Options::FICTITIOUS),
+                    "{name}, {grip:?}: {stats:?}"
+                );
+                let bound = step_bound(stats.iteration_condition, stats.fictitious.min(Options::FICTITIOUS));
+                assert!(stats.iterations <= bound, "{name}, {grip:?}: {} steps, bound {bound}", stats.iterations);
+                assert_eq!(
+                    (stats.iterations, stats.iteration_error, stats.factor_entries),
+                    (first.iterations, first.iteration_error, first.factor_entries)
+                );
+            }
+            let (displacement, stress) = errors(&assembly, [STEEL; 2]);
+            let force = STRESS * ACROSS[0] * ACROSS[1];
+            let reaction = assembly.solutions[0].reactions.iter().find(|r| r.face == X_LO).unwrap().force[0];
+            println!(
+                "iterated, {name}, {grip:?}: {} + {} unknowns, {} steps, displacement error {displacement:.2e}, stress error {stress:.2e}, reaction {:.1e} off",
+                first.unknowns,
+                assembly.solutions[1].stats.unknowns,
+                first.iterations,
+                (reaction + force).abs() / force
+            );
+            assert!(
+                displacement < *tolerance && stress < *tolerance,
+                "{name}, {grip:?}: displacement error {displacement:.3e}, stress error {stress:.3e}"
+            );
+            assert!((reaction + force).abs() < eta * force, "{name}, {grip:?}: reaction {reaction}");
+        }
+    }
+}
+
+/// Two bodies and their bond are one system, which the iteration solves when the parts ask
+/// for it ([`Solver::Iterate`]), and parts that ask for different ways are refused. Two small
+/// grids on planes, bonded: the constant stress goes through to η.
+#[test]
+fn constant_stress_goes_through_a_bond_by_the_iteration() {
+    let eta = Options::FICTITIOUS.sqrt();
+    let grid = |solver: Solver| Options { degree: 2, solver, ..Options::new(0.15) };
+    let mixed = [grid(Solver::Iterate), grid(Solver::Factor)];
+    assert!(matches!(pulled([STEEL; 2], mixed, Grip::Bonded, false), Err(Error::Invalid(message)) if message.contains("the same solver")));
+    through_a_bond_by_the_iteration(&[("on grid planes", [0.0; 3], eta)], &[Grip::Bonded], [0.15, 0.15], [2, 2]);
+}
+
+/// The same through bonds and sliding joints, on grids of different sizes and degrees, and on
+/// cut cells (to the fictitious stiffness's own error, as by the factorization).
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn constant_stress_goes_through_bonds_and_joints_by_the_iteration() {
+    let eta = Options::FICTITIOUS.sqrt();
+    let grid = |cells: f64, degree: usize, solver: Solver| Options { degree, solver, ..Options::new(cells) };
+    for grip in [Grip::Bonded, Grip::Sliding] {
+        let mixed = [grid(CELLS[0], 2, Solver::Iterate), grid(CELLS[1], 3, Solver::Factor)];
+        assert!(matches!(pulled([STEEL; 2], mixed, grip, false), Err(Error::Invalid(message)) if message.contains("the same solver")));
+    }
+    through_a_bond_by_the_iteration(
+        &[("on grid planes", [0.0; 3], eta), ("cut cells", [0.31, 0.62, 0.13], 5e-3)],
+        &[Grip::Bonded, Grip::Sliding],
+        CELLS,
+        [2, 3],
+    );
 }
 
 /// Unlike materials, with Poisson's ratio zero so that neither wants to be narrower than the

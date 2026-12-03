@@ -12,7 +12,7 @@
 mod common;
 
 use common::{AT_X0, AT_Y0, AT_Z0, AT_Z1, INNER, X_HI, X_LO, Y_LO, Z_LO, block, quarter_tube};
-use fieldcraft_fcm::{Basis, Error, Load, Material, Options, Solution, Support, solve};
+use fieldcraft_fcm::{Basis, Error, Load, Material, Options, Solution, Solver, Support, solve, step_bound};
 use fieldcraft_solver::Limits;
 
 const STEEL: Material = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
@@ -28,8 +28,12 @@ fn sliding() -> [Support; 3] {
 }
 
 fn tension(options: &Options) -> Result<Solution, Error> {
+    tension_within(options, &Limits::default())
+}
+
+fn tension_within(options: &Options, limits: &Limits) -> Result<Solution, Error> {
     let loads = [Load::Traction { face: X_HI, traction: [STRESS, 0.0, 0.0] }];
-    solve(&block([0.0; 3], SIZE), &STEEL, &sliding(), &loads, options, &Limits::default())
+    solve(&block([0.0; 3], SIZE), &STEEL, &sliding(), &loads, options, limits)
 }
 
 /// The largest errors of the displacement (relative to the block's elongation) and of the
@@ -316,4 +320,164 @@ fn slivers_and_parts_smaller_than_a_cell() {
     let solution = tension(&coarse).unwrap();
     assert_eq!(solution.stats.cells, [1, 1, 1]);
     check("smaller than a cell", &solution, 5e-3);
+}
+
+/// The values a solution is compared by, bit for bit: its strain energy, its reactions and
+/// the displacement and stress at points through the block.
+fn bits_of(solution: &Solution) -> Vec<u64> {
+    let mut bits = vec![solution.strain_energy.to_bits()];
+    for reaction in &solution.reactions {
+        bits.extend(reaction.force.map(f64::to_bits));
+    }
+    for x in [[0.0; 3], [0.3, 0.2, 0.1], [0.41, 0.07, 0.22], SIZE] {
+        bits.extend(solution.displacement(x).unwrap().map(f64::to_bits));
+        bits.extend(solution.stress(x).unwrap().map(f64::to_bits));
+    }
+    bits
+}
+
+/// The patch solved by the iteration ([`Solver::Iterate`]): no more steps than [`step_bound`]
+/// gives at the condition number it measured, fewer entries in its factors than in the
+/// factor, and the result by `check` within `tolerance`.
+fn iterated(name: &str, options: &Options, tolerance: f64) -> Solution {
+    let solution = tension(&Options { solver: Solver::Iterate, ..*options }).unwrap();
+    let stats = &solution.stats;
+    println!(
+        "{name}: {} steps, condition {:.1}, estimate {:.1e}, {} entries in its factors",
+        stats.iterations, stats.iteration_condition, stats.iteration_error, stats.factor_entries
+    );
+    assert!(stats.iterations > 0 && !stats.refactored, "{name}: {stats:?}");
+    assert!(stats.iteration_error <= Options::FICTITIOUS && stats.fictitious == options.fictitious, "{name}: {stats:?}");
+    let bound = step_bound(stats.iteration_condition, stats.fictitious.min(Options::FICTITIOUS));
+    assert!(stats.iterations <= bound, "{name}: {} steps, bound {bound} at condition {}", stats.iterations, stats.iteration_condition);
+    let factored = tension(&Options { solver: Solver::Factor, ..*options }).unwrap();
+    assert!(factored.stats.iterations == 0 && !factored.stats.refactored && factored.stats.iteration_error == 0.0);
+    assert!(stats.factor_entries < factored.stats.factor_entries, "{name}: {} against {}", stats.factor_entries, factored.stats.factor_entries);
+    check(name, &solution, tolerance);
+    solution
+}
+
+/// Where the grid cuts the block the error is the fictitious stiffness's, as with the
+/// factorization and within the same tolerance: the iteration stops where its estimate of the
+/// error is of that order. Where every face is on a grid plane nothing is fictitious and the
+/// factorization is exact; the iteration is then exact to its tolerance η, the square root of
+/// the fictitious stiffness: of the one a step has when none is asked for, also where a larger
+/// one is asked for, which is no reason to stop sooner (a fictitious stiffness of one would
+/// otherwise end the iteration at its tenth step whatever it had found). Degree 2 here; the
+/// other degrees and the trunk space are in
+/// `the_iteration_finds_the_constant_stress_at_higher_degrees`.
+#[test]
+fn the_iteration_finds_the_constant_stress() {
+    let degree = 2;
+    iterated("iterated, cut cells, degree 2", &Options { degree, offset: [0.31, 0.62, 0.13], ..Options::new(0.125) }, 5e-3);
+    let solution = iterated("iterated, on grid planes, degree 2", &Options { degree, ..Options::new(0.125) }, Options::FICTITIOUS.sqrt());
+    assert!((solution.stats.smallest_fraction - 1.0).abs() < 1e-12);
+    iterated(
+        "iterated, on grid planes, degree 2, a fictitious stiffness of one",
+        &Options { degree, fictitious: 1.0, ..Options::new(0.125) },
+        Options::FICTITIOUS.sqrt(),
+    );
+}
+
+/// The same at degree 3 and in the trunk space.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn the_iteration_finds_the_constant_stress_at_higher_degrees() {
+    let degree = 3;
+    iterated("iterated, cut cells, degree 3", &Options { degree, offset: [0.31, 0.62, 0.13], ..Options::new(0.125) }, 5e-3);
+    let solution = iterated("iterated, on grid planes, degree 3", &Options { degree, ..Options::new(0.125) }, Options::FICTITIOUS.sqrt());
+    assert!((solution.stats.smallest_fraction - 1.0).abs() < 1e-12);
+    iterated(
+        "iterated, on grid planes, degree 3, a fictitious stiffness of one",
+        &Options { degree, fictitious: 1.0, ..Options::new(0.125) },
+        Options::FICTITIOUS.sqrt(),
+    );
+    iterated("iterated, trunk space", &Options { degree: 4, basis: Basis::Trunk, offset: [0.31, 0.62, 0.13], ..Options::new(0.125) }, 5e-3);
+}
+
+/// A system so small that factoring it takes less work than the iteration needs steps for:
+/// the iteration uses up the steps it may take and the system is factored after all, which is
+/// said. The answer is then the factorization's, exact on grid planes.
+#[test]
+fn a_system_too_small_to_iterate_on_is_factored_after_all() {
+    let options = Options { degree: 2, depth: 1, solver: Solver::Iterate, ..Options::new(0.25) };
+    let solution = tension(&options).unwrap();
+    let stats = &solution.stats;
+    assert!(stats.refactored && stats.iterations > 0 && stats.iteration_error > stats.fictitious.min(Options::FICTITIOUS), "{stats:?}");
+    check("iterated and factored after all", &solution, 1e-10);
+    // Where the factor of that fallback does not fit either, the step is refused.
+    let limits = Limits { max_factor_entries: stats.factor_entries - 1, ..Limits::default() };
+    let refused = tension_within(&options, &limits);
+    assert!(matches!(&refused, Err(Error::Limit(message)) if message.contains("did not settle")), "{:?}", refused.err());
+}
+
+/// A system whose factor does not fit its limit is iterated on when the choice is left open
+/// ([`Solver::Auto`]), and refused when it must be factored; one whose factor fits is factored
+/// either way. The limit holds the iteration's factors as well.
+#[test]
+fn a_factor_that_does_not_fit_is_not_needed() {
+    let options = Options { degree: 2, offset: [0.31, 0.62, 0.13], ..Options::new(0.125) };
+    let within = |solver: Solver, max_factor_entries: usize| {
+        tension_within(&Options { solver, ..options }, &Limits { max_factor_entries, ..Limits::default() })
+    };
+    let most = Limits::default().max_factor_entries;
+    let factored = within(Solver::Factor, most).unwrap();
+    let iterated = within(Solver::Iterate, most).unwrap();
+    let (factor, factors) = (factored.stats.factor_entries, iterated.stats.factor_entries);
+    assert!(factors < factor && iterated.stats.iterations > 0 && !iterated.stats.refactored);
+    // Left open, and the factor fits: factored, the same to the bit.
+    let open = within(Solver::Auto, factor).unwrap();
+    assert!(open.stats.iterations == 0 && open.stats.factor_entries == factor && bits_of(&open) == bits_of(&factored));
+    // An entry short: refused when it must be factored, iterated on when it may be, with the
+    // result of the iteration that was asked for.
+    assert!(matches!(within(Solver::Factor, factor - 1), Err(Error::Limit(_))));
+    let open = within(Solver::Auto, factor - 1).unwrap();
+    assert!(open.stats == iterated.stats && bits_of(&open) == bits_of(&iterated), "{:?}", open.stats);
+    // The iteration's own factors: just room for them, and an entry short.
+    assert!(bits_of(&within(Solver::Auto, factors).unwrap()) == bits_of(&iterated));
+    for solver in [Solver::Auto, Solver::Iterate] {
+        assert!(matches!(within(solver, factors - 1), Err(Error::Limit(_))), "{solver:?}");
+    }
+}
+
+/// The iteration gives the same bits on any number of threads.
+fn the_same_on_any_threads(options: &Options) {
+    let run = |threads: usize| {
+        fieldcraft_parallel::with_threads(threads, || {
+            let solution = tension(&Options { solver: Solver::Iterate, ..*options }).unwrap();
+            assert!(solution.stats.iterations > 0 && !solution.stats.refactored);
+            (bits_of(&solution), solution.stats)
+        })
+    };
+    let one = run(1);
+    assert!(one == run(2) && one == run(7));
+}
+
+/// At degree 2 on cells of 0.25.
+#[test]
+fn the_iteration_does_not_depend_on_the_threads() {
+    the_same_on_any_threads(&Options { degree: 2, offset: [0.31, 0.62, 0.13], ..Options::new(0.25) });
+}
+
+/// At degree 3 on cells of 0.125.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn the_iteration_does_not_depend_on_the_threads_at_degree_3() {
+    the_same_on_any_threads(&Options { degree: 3, offset: [0.31, 0.62, 0.13], ..Options::new(0.125) });
+}
+
+/// A block that its supports leave free to move is singular for the iteration as it is for
+/// the factorization: the coarse level of the preconditioner holds the rigid motions.
+#[test]
+fn a_block_that_nothing_holds_is_singular_for_the_iteration() {
+    let loads = [Load::Traction { face: X_HI, traction: [STRESS, 0.0, 0.0] }];
+    // Held along x alone: free to slide along y and z and to turn about x.
+    let supports = [Support { face: X_LO, fixed: [true, false, false], value: [0.0; 3] }];
+    for solver in [Solver::Factor, Solver::Iterate] {
+        for offset in [[0.0; 3], [0.31, 0.62, 0.13]] {
+            let options = Options { degree: 2, offset, solver, ..Options::new(0.125) };
+            let refused = solve(&block([0.0; 3], SIZE), &STEEL, &supports, &loads, &options, &Limits::default());
+            assert!(matches!(refused, Err(Error::Singular(_))), "{solver:?}, offset {offset:?}: {:?}", refused.err());
+        }
+    }
 }
