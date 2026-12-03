@@ -1,0 +1,79 @@
+//! Meshes for the verification cases: structured boxes from the block mesher, optionally
+//! periodic and with their interior points moved.
+#![allow(dead_code)]
+
+use fieldcraft_fv::Limits;
+use fieldcraft_fv::mesh::{Mesh, Periodic};
+use fieldcraft_mesh::block::{Block, block};
+use fieldcraft_model::ElementKind;
+
+/// Patches are the block faces: 0 z = 0, 1 z = max, 2 y = 0, 3 x = max, 4 y = max, 5 x = 0.
+pub const Z0: u16 = 0;
+pub const Z1: u16 = 1;
+pub const Y0: u16 = 2;
+pub const X1: u16 = 3;
+pub const Y1: u16 = 4;
+pub const X0: u16 = 5;
+
+/// Which axes wrap around.
+#[derive(Clone, Copy)]
+pub struct Wrap {
+    pub x: bool,
+    pub y: bool,
+    pub z: bool,
+}
+
+pub const ALL: Wrap = Wrap { x: true, y: true, z: true };
+
+/// The box [0, size] meshed with `cells` divisions; `jitter` moves every point not on the box's
+/// boundary by up to that fraction of a cell, from a fixed seed.
+pub fn box_mesh(kind: ElementKind, size: [f64; 3], cells: [usize; 3], wrap: Wrap, jitter: f64) -> Mesh {
+    let [sx, sy, sz] = size;
+    let b = Block {
+        kind,
+        corners: [[0.0, 0.0, 0.0], [sx, 0.0, 0.0], [sx, sy, 0.0], [0.0, sy, 0.0], [0.0, 0.0, sz], [sx, 0.0, sz], [sx, sy, sz], [0.0, sy, sz]],
+        divisions: cells,
+        bias: [1.0; 3],
+        curves: vec![],
+    };
+    let mut bm = block(&b).expect("block");
+    if jitter > 0.0 {
+        let h = [sx / cells[0] as f64, sy / cells[1] as f64, sz / cells[2] as f64];
+        let mut s: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let tol = 1e-9 * sx.min(sy).min(sz);
+        for p in &mut bm.points {
+            let inside = (0..3).all(|k| p[k] > tol && p[k] < size[k] - tol);
+            for k in 0..3 {
+                let r = next();
+                if inside {
+                    p[k] += jitter * h[k] * r;
+                }
+            }
+        }
+    }
+    let mut periodic = Vec::new();
+    if wrap.x {
+        periodic.push(Periodic { a: X0, b: X1, shift: [sx, 0.0, 0.0] });
+    }
+    if wrap.y {
+        periodic.push(Periodic { a: Y0, b: Y1, shift: [0.0, sy, 0.0] });
+    }
+    if wrap.z {
+        periodic.push(Periodic { a: Z0, b: Z1, shift: [0.0, 0.0, sz] });
+    }
+    Mesh::from_block(&bm, kind, [0, 1, 2, 3, 4, 5], &periodic, &Limits::default()).expect("mesh")
+}
+
+/// Largest absolute value.
+pub fn max_abs(v: impl IntoIterator<Item = f64>) -> f64 {
+    v.into_iter().fold(0.0, |a, x| a.max(x.abs()))
+}
+
+/// Observed order from errors at spacings h and h/2.
+pub fn order(coarse: f64, fine: f64) -> f64 {
+    (coarse / fine).log2()
+}

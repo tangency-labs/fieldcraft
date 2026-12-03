@@ -11,6 +11,8 @@
 //! - [`flux`]: the face operators: mass balance, kinetic-energy-conserving convection, viscous
 //!   stress, face pressures and the compact pressure-gradient flux.
 //! - [`boundary`]: walls, inflow, outflow and receiver ports, and the port's two cell layers.
+//! - [`step`]: the fractional-step solver: predictor, Helmholtz equation of the pressure
+//!   increment factored once, correction of cells and face fluxes.
 //! - [`force`]: the force and moment of the fluid on wall patches, pressure and friction apart.
 //!
 //! # Determinism
@@ -27,6 +29,7 @@ pub mod flux;
 pub mod force;
 pub mod gradient;
 pub mod mesh;
+pub mod step;
 #[cfg(test)]
 mod testing;
 mod vec3;
