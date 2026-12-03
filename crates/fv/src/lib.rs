@@ -17,6 +17,11 @@
 // Small dense kernels read as the textbook formulas with index loops.
 #![allow(clippy::needless_range_loop)]
 
+pub mod mesh;
+#[cfg(test)]
+mod testing;
+mod vec3;
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
     #[error("invalid input: {0}")]
