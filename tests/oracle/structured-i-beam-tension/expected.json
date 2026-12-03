@@ -1,0 +1,72 @@
+{
+ "title": "Structured quadratic I-beam in uniform tension",
+ "kind": "theory",
+ "source": "David Roylance, Mechanics of Materials, section 1.4 Stress-Strain Curves, axial deformation δ = PL/(AE), https://eng.libretexts.org/Bookshelves/Mechanical_Engineering/Mechanics_of_Materials_(Roylance)/01%3A_Tensile_Response_of_Materials/1.04%3A_Stress-Strain_Curves",
+ "quantities": [
+  {
+   "id": "tip_uz",
+   "quantity": "axial displacement at the tip centre",
+   "measure": {
+    "from": "probe",
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": 0.00927643784786642,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Uniform uniaxial stress with zero Poisson ratio gives u = FL/(EA)."
+  },
+  {
+   "id": "reaction_z",
+   "quantity": "total axial reaction",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reaction_total/2"
+   },
+   "value": -1000,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "The root reaction balances the applied force."
+  },
+  {
+   "id": "volume",
+   "quantity": "meshed volume in cubic millimetres",
+   "measure": {
+    "from": "mesh",
+    "pointer": "/bodies/0/volume"
+   },
+   "value": 61600,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "The exact section area is 308 mm² and the length is 200 mm."
+  },
+  {
+   "id": "invalid",
+   "quantity": "elements with an invalid Jacobian",
+   "measure": {
+    "from": "quality",
+    "pointer": "/invalid/count"
+   },
+   "value": 0,
+   "tolerance": {
+    "exact": true
+   },
+   "reason": "The mesh must be valid."
+  },
+  {
+   "id": "undetermined",
+   "quantity": "elements whose Jacobian validity is undetermined",
+   "measure": {
+    "from": "quality",
+    "pointer": "/undetermined/count"
+   },
+   "value": 0,
+   "tolerance": {
+    "exact": true
+   },
+   "reason": "The validity check must certify every element."
+  }
+ ]
+}

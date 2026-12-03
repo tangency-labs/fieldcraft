@@ -1,0 +1,33 @@
+{
+ "title": "Structured quadratic I-beam in transverse bending",
+ "kind": "theory",
+ "source": "Tomasz Wierzbicki, Structural Mechanics, section 3.5, equation 4.49, https://eng.libretexts.org/Bookshelves/Mechanical_Engineering/Structural_Mechanics_(Wierzbicki)/03%3A_Development_of_Constitutive_Equations_of_Continuum%2C_Beams_and_Plates/3.05%3A_Inconsistencies_in_the_Elementary_Beam_Theory",
+ "quantities": [
+  {
+   "id": "tip_ux",
+   "quantity": "transverse displacement at the tip centre",
+   "measure": {
+    "from": "probe",
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 9.517068267120314,
+   "tolerance": {
+    "relative": 0.05
+   },
+   "reason": "Euler–Bernoulli bending neglects shear deformation and end-load and clamp effects in the three-dimensional solid."
+  },
+  {
+   "id": "reaction_x",
+   "quantity": "total transverse reaction",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reaction_total/0"
+   },
+   "value": -1000,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "The root reaction balances the applied force."
+  }
+ ]
+}
