@@ -2,7 +2,7 @@
 
 The Material menu offers **Browse Material Library** and **Add Library Material**. The same
 actions are `model.material.library.list` and `model.material.library.add` in scripts, the CLI and
-MCP. Browse all twenty entries, or filter `family` to `steel`, `stainless`, `cast_iron`,
+MCP. Browse all twenty-eight entries, or filter `family` to `steel`, `stainless`, `cast_iron`,
 `aluminium`, `copper`, `titanium` or `fluid`. Adding an entry creates an ordinary editable
 material; it refuses a taken name.
 
@@ -27,8 +27,16 @@ not supplied by this small catalogue. No network request or external data file i
 | `EN10025-S460N` | S460N normalized fine-grain steel plate; published DoP strength minimums for nominal thickness 3-16 mm |
 | `EN10083-C45-QT` | C45+QT quenched and tempered engineering steel; Saarstahl strength minimums for diameter below 16 mm (flat thickness below 8 mm); Ovako typical physical constants |
 | `EN10083-42CrMo4-QT` | 42CrMo4+QT quenched and tempered alloy steel; Saarstahl strength minimums for diameter below 16 mm (flat thickness below 8 mm); Ovako typical physical constants |
+| `ASME-SA106-B` | SA-106 Gr. B seamless carbon steel pipe; ASME II-A (2025) minimum strengths paired with ASME II-D Metric (2025) room-temperature physical constants |
+| `ASME-SA516-70` | SA-516 Gr. 70 carbon steel pressure-vessel plate; ASME II-A (2025) minimum strengths paired with ASME II-D Metric (2025) room-temperature physical constants |
+| `API5L-X52` | API 5L X52 (L360) PSL 2 line pipe steel; API 5L 47th Ed. (2026) minimum pipe-body strengths paired with ASME II-D Metric (2025) carbon-steel room-temperature physical constants |
+| `API5L-X65` | API 5L X65 (L450) PSL 2 line pipe steel; API 5L 47th Ed. (2026) minimum pipe-body strengths paired with ASME II-D Metric (2025) carbon-steel room-temperature physical constants |
+| `ASME-SA387-11-Cl2` | SA-387 Gr. 11 Cl. 2 (1.25Cr-0.5Mo-Si) pressure-vessel plate; ASME II-A (2025) minimum strengths paired with ASME II-D Metric (2025) Group C room-temperature physical constants |
+| `ASME-SA387-22-Cl2` | SA-387 Gr. 22 Cl. 2 (2.25Cr-1Mo) pressure-vessel plate; ASME II-A (2025) minimum strengths paired with ASME II-D Metric (2025) Group D room-temperature physical constants |
 | `EN10088-14301` | 1.4301 / 304 stainless, hot-rolled plate up to 75 mm |
 | `EN10088-14401` | 1.4401 / 316 stainless, hot-rolled plate up to 75 mm |
+| `ASME-SA312-TP304` | SA-312 TP304 austenitic stainless steel pipe; ASME II-A (2025) minimum strengths paired with ASME II-D Metric (2025) Group G/Group 3 room-temperature physical constants |
+| `ASME-SA312-TP316L` | SA-312 TP316L austenitic stainless steel pipe; ASME II-A (2025) minimum strengths paired with ASME II-D Metric (2025) Group G/Group 3 room-temperature physical constants |
 | `EN1561-GJL-250` | EN-GJL-250 grey cast iron (BS EN 1561-2023); lower end of the published 103-118 GPa modulus range and 100-500 C conductivity curve; brittle (Rp0.1 listed in sheet, no Rp0.2) |
 | `EN1563-GJS-400-15` | EN-GJS-400-15 ductile cast iron (BS EN 1563 (2018)); specific heat (20-500 C) and expansion (20-400 C) are elevated-temperature interval averages; conductivity omitted (source lists only 300 C) |
 | `AA5083-H111` | Rolled 5083-H111 sheet; EN 485-2 strength minimums for 3.0-6.3 mm (Alumeco); thermal properties from Hydro 5083 sheet |
@@ -110,6 +118,14 @@ Alumeco (5083-H111 strength) and Hydro sheets (5083 thermal properties; 6063 and
 thermal and strength values);
 Cu-ETP (EN 1652, CW004A) and CuZn37 (EN 1652, CW508L) cite Wieland rolled-strip datasheets (K32 and M37) as
 isotropic approximations.
+ASME pressure-vessel and piping grades (`ASME-SA106-B`, `ASME-SA516-70`, `ASME-SA387-11-Cl2`,
+`ASME-SA387-22-Cl2`, `ASME-SA312-TP304`, `ASME-SA312-TP316L`) and API 5L line-pipe grades
+(`API5L-X52`, `API5L-X65`) pair code-minimum room-temperature strengths from ASME BPVC Section II,
+Part A (2025) or API Specification 5L (47th Edition, 2026) with room-temperature elastic, density,
+and thermal-expansion constants from ASME BPVC Section II, Part D (Metric, 2025). The ASME
+stainless pipe entries (`ASME-SA312-TP304`, `ASME-SA312-TP316L`) are kept separate from
+`EN10088-14301` and `EN10088-14401` because their standard designations, minimum strengths, and
+physical properties differ.
 Stainless physical values
 are from Outokumpu's public Core/Supra Table 7. NASA's public 1972 alloy handbooks identify the
 6061/7075 elastic constants and physical-property temperature ranges. Ti-6Al-4V combines NASA's
@@ -123,8 +139,8 @@ superseding 5J (2003); these values are deliberately not relabelled as that edit
 handbook constants do not establish current procurement requirements or design allowables.
 
 Missing properties stay absent. For example, 2024 has elasticity and density here, 6061/7075
-have no conductivity or specific heat, C45+QT/42CrMo4+QT also omit conductivity and specific
-heat (Ovako lists them only as ranges, whereas EN-GJL-250 stores the lower end of its 103-118 GPa
+have no conductivity or specific heat, C45+QT/42CrMo4+QT and the ASME/API steel entries also omit conductivity and specific
+heat (Ovako lists them only as ranges, whereas ASME II-D Table TCD is not openly checkable; EN-GJL-250 stores the lower end of its 103-118 GPa
 modulus range as a `minimum` value because solid entries require Young's modulus), 6082 has conductivity but no
 specific heat, EN-GJL-250 omits `yield` (the sheet lists Rp0.1 rather than Rp0.2), and
 EN-GJS-400-15 has no conductivity (the source lists only a single value at 300 C). Supply
