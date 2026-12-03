@@ -23,10 +23,14 @@ pub struct Reply {
     pub label: String,
     pub params: Value,
     pub value: Value,
+    pub can_rerun: bool,
 }
 
 /// The solvers whose reply is a step's summary ([`solve_summary`]).
 const SOLVES: [&str; 6] = ["solve.static", "solve.nonlinear", "solve.heat", "solve.frequency", "solve.buckle", "solve.explicit"];
+
+/// Commands whose reply never offers "Run again": clearing meshes fails on the bodies it just cleared.
+pub const NO_RERUN: [&str; 1] = ["mesh.clear"];
 
 /// Replies that only read the model, refreshed when it changes; any other reply closes then.
 pub const LIVE: [&str; 3] = ["model.check", "model.activity", "geometry.defeature.propose"];
@@ -298,7 +302,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
     // longest key.
     kit::scope(ui, |ui| {
         ui.add_space(4.0);
-        if reply.command != "mesh.clear"
+        if reply.can_rerun
             && kit::button(ui, "Run again", kit::Button::Normal)
                 .backing_on_hover_text(format!("{} again, with the same parameters", reply.label))
                 .clicked()
@@ -1252,7 +1256,7 @@ mod tests {
     fn reply_rows_share_one_value_column() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         let value = json!({"nodes": 12, "elements": 4, "boundary conditions": 2, "steps": 1});
-        app.reply = Some(Reply { command: "model.info".into(), label: "Model Info".into(), params: json!({}), value });
+        app.reply = Some(Reply { command: "model.info".into(), label: "Model Info".into(), params: json!({}), value, can_rerun: true });
         let t = Tokens::get(false);
         let ctx = egui::Context::default();
         for _ in 0..2 {
@@ -1273,7 +1277,8 @@ mod tests {
     #[test]
     fn run_again_is_the_kits_ordinary_button() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-        app.reply = Some(Reply { command: "model.info".into(), label: "Model Info".into(), params: json!({}), value: json!({"nodes": 1}) });
+        app.reply =
+            Some(Reply { command: "model.info".into(), label: "Model Info".into(), params: json!({}), value: json!({"nodes": 1}), can_rerun: true });
         let t = Tokens::get(false);
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui, &t));

@@ -929,7 +929,7 @@ mod tests {
         app.select_definition(Some((Def::Material, "Steel".into())));
         app.selected_mesh = true;
         let value = json!({"nodes": 3, "elements": 4});
-        app.reply = Some(crate::reply::Reply { command: "model.info".into(), label: "Model Info".into(), params: json!({}), value });
+        app.reply = Some(crate::reply::Reply { command: "model.info".into(), label: "Model Info".into(), params: json!({}), value, can_rerun: true });
         app
     }
 

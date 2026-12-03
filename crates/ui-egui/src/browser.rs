@@ -1590,7 +1590,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                     depth: 2,
                     label: &mesh.label,
                     swatch: mesh.kind.map(|kind| t.element(kind)),
-                    icon: mesh.kind.is_none().then_some("mesh.tet.generate"),
+                    icon: mesh.kind.is_none().then_some("geometry.import.mesh"),
                     note: Some(mesh.count.to_string()),
                     ..Default::default()
                 };
@@ -1858,18 +1858,20 @@ pub(crate) mod tests {
     #[test]
     fn mixed_elements_share_one_body_mesh_row_and_untagged_elements_keep_their_kind_row() {
         let mut model = Model::default();
-        for (i, xyz) in [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0.5, 0.5, 1.], [0.5, -1., 0.]].into_iter().enumerate() {
+        let points = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.], [0.5, 0.5, 2.]];
+        for (i, xyz) in points.into_iter().enumerate() {
             model.set_node(i as u32 + 1, xyz).unwrap();
         }
-        model.set_element(1, ElementKind::Tet4, vec![1, 6, 2, 5]).unwrap();
-        model.set_element(2, ElementKind::Pyramid5, vec![1, 2, 3, 4, 5]).unwrap();
+        model.set_element(1, ElementKind::Hex8, vec![1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        model.set_element(2, ElementKind::Pyramid5, vec![5, 6, 7, 8, 9]).unwrap();
         model.set_element(3, ElementKind::Rod2, vec![3, 4]).unwrap();
         let region = model.geometry_tag(&fieldcraft_model::GeometryRef::body("Core").unwrap()).unwrap();
         model.tag_element(1, region).unwrap();
         model.tag_element(2, region).unwrap();
         let rows = mesh_rows(&model);
         let [mixed, loose] = rows.as_slice() else { panic!("expected a body mesh and an untagged kind") };
-        assert_eq!((mixed.body.as_deref(), mixed.label.as_str(), mixed.count), (Some("Core"), "tet4 + pyramid5 · Core", 2));
+        assert_eq!((mixed.body.as_deref(), mixed.label.as_str(), mixed.count), (Some("Core"), "pyramid5 + hex8 · Core", 2));
+        assert_eq!(mixed.kind, None);
         assert_eq!((loose.body.as_deref(), loose.label.as_str(), loose.count), (None, "rod2", 1));
     }
 

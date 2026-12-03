@@ -259,6 +259,13 @@ struct Failure {
     refused: Option<(String, String)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Invocation {
+    Direct,
+    Form,
+    Once,
+}
+
 /// The form a "Create …" button left, and where the item made goes in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Back {
@@ -800,19 +807,24 @@ impl ModelApp {
     /// Run a command with JSON parameters: what every panel, the control channel and scripts
     /// do. The result or the error goes to the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        self.run_form(id, params, false).map_err(|f| f.message)
+        self.run_command(id, params, Invocation::Direct).map_err(|f| f.message)
     }
 
-    /// [`Self::run`], from a form when `form`: a refused parameter is then named by its field's
-    /// label (the engine's message names its key, which agents need).
+    /// Run a one-time action on a browser item. Its report is available after the item is removed.
+    fn run_once(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.run_command(id, params, Invocation::Once).map_err(|f| f.message)
+    }
+
+    /// In a form, name a refused parameter by its field label. Direct callers need its key.
     #[allow(clippy::disallowed_methods, reason = "the window's quick commands; long ones (`files::is_long`) start as jobs")]
-    fn run_form(&mut self, id: &str, params: Value, form: bool) -> Result<Value, Failure> {
+    fn run_command(&mut self, id: &str, params: Value, invocation: Invocation) -> Result<Value, Failure> {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
         let (revision, view) = (self.session.revision(), self.session.view.clone());
-        let label = command_label(id);
+        let spec = fieldcraft_engine::find_command(id);
+        let label = spec.map_or(id, |c| c.label);
         let r = self.session.execute(id, &params).map_err(|e| match e {
             EngineError::Param(p) => {
-                let message = if form { p.for_form() } else { p.for_agents() };
+                let message = if invocation == Invocation::Form { p.for_form() } else { p.for_agents() };
                 let shown = p.for_form();
                 Failure { refused: Some((p.path, shown)), message }
             }
@@ -875,7 +887,7 @@ impl ModelApp {
             self.follow_stage(id);
         }
         match &r {
-            Ok(v) if v.is_null() || (changed && !matches!(id, "deck.read" | "mesh.clear")) || display => {
+            Ok(v) if v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display => {
                 self.set_status(reply::done(id, label, &params, v), false)
             }
             // Saving and writing a deck say what they wrote, in a sentence (A4-6).
@@ -889,7 +901,13 @@ impl ModelApp {
                     // Kept with their units: a live reply runs again in whatever units are shown then.
                     let params = self.session.params_with_units(id, &params);
                     crate::context::opened(self, crate::context::Opened::Reply);
-                    self.reply = Some(reply::Reply { command: id.to_string(), label: label.to_string(), params, value: v.clone() });
+                    self.reply = Some(reply::Reply {
+                        command: id.to_string(),
+                        label: label.to_string(),
+                        params,
+                        value: v.clone(),
+                        can_rerun: invocation != Invocation::Once && !reply::NO_RERUN.contains(&id),
+                    });
                 }
                 self.set_status(line, false)
             }
@@ -1182,7 +1200,7 @@ impl ModelApp {
             }
             return Err(message);
         }
-        match self.run_form(command, params, true) {
+        match self.run_command(command, params, Invocation::Form) {
             Ok(v) => {
                 self.form_done();
                 Ok(v)
