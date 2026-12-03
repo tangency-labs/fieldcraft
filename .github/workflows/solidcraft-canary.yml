@@ -101,6 +101,13 @@ jobs:
             -p solidcraft-ui-text -p solidcraft-geom -p solidcraft-kernel -p solidcraft-doc \
             -p solidcraft-io -p solidcraft-engine -p solidcore-record -p solidcore-tess \
             -p egui-wgpu -p winit 2>&1 | tee "$LOGS/update.log"
+      # ui-egui's kit test runs `cargo metadata --offline`, which needs the host's locked packages
+      # downloaded, as in ci.yml.
+      - name: Fetch every locked package for this host
+        id: fetch
+        run: |
+          set -euo pipefail
+          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')" 2>&1 | tee "$LOGS/fetch.log"
       - name: Install cargo-deny
         id: deny_install
         run: cargo install cargo-deny --version 0.20.2 --locked 2>&1 | tee "$LOGS/deny_install.log"
@@ -127,7 +134,7 @@ jobs:
           LOGS: ${{ runner.temp }}/canary
           OUTCOMES: >-
             tag=${{ steps.tag.outcome }} pin=${{ steps.pin.outcome }} update=${{ steps.update.outcome }}
-            deny_install=${{ steps.deny_install.outcome }} geometry=${{ steps.geometry.outcome }}
+            fetch=${{ steps.fetch.outcome }} deny_install=${{ steps.deny_install.outcome }} geometry=${{ steps.geometry.outcome }}
             ui=${{ steps.ui.outcome }} deny=${{ steps.deny.outcome }} corpus=${{ steps.corpus.outcome }}
         run: |
           set -uo pipefail
