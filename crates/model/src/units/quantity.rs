@@ -51,7 +51,9 @@ quantities! {
     Length = "length", d(1, 0, 0, 0), "m";
     Area = "area", d(2, 0, 0, 0), "m²";
     Volume = "volume", d(3, 0, 0, 0), "m³";
+    SectionModulus = "section_modulus", d(3, 0, 0, 0), "m³";
     SecondMomentOfArea = "second_moment_of_area", d(4, 0, 0, 0), "m⁴";
+    WarpingConstant = "warping_constant", d(6, 0, 0, 0), "m⁶";
     InverseLength = "inverse_length", d(-1, 0, 0, 0), "1/m";
     Mass = "mass", d(0, 1, 0, 0), "kg";
     RotaryInertia = "rotary_inertia", d(2, 1, 0, 0), "kg·m²";
@@ -302,6 +304,21 @@ mod tests {
         assert_eq!(format_number(-20.0), "-20");
         assert_eq!(format_number(1.0 / 3.0), "0.333333");
         assert_eq!(format_number(0.0), "0");
+    }
+
+    /// A beam section's moduli (W, Z) and warping constant (I_w) have their own quantities, so a
+    /// reply names them: mm³ and mm⁶ in the millimetre presets, in³ and in⁶ in the inch one.
+    #[test]
+    fn section_moduli_and_warping_constants_convert() {
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
+        let mm = DisplaySystem::new(super::super::Preset::MmTonneS);
+        let inch = DisplaySystem::new(super::super::Preset::InLbfS);
+        assert!(close(Typed::new(1.0, "m^6").express(Quantity::WarpingConstant, &mm).unwrap(), 1e18));
+        assert!(close(Typed::new(1.0, "m^3").express(Quantity::SectionModulus, &mm).unwrap(), 1e9));
+        let inch_m = Typed::new(1.0, "in").si(Quantity::Length).unwrap();
+        assert!(close(Typed::new(1.0, "in^6").si(Quantity::WarpingConstant).unwrap(), inch_m.powi(6)));
+        assert_eq!(Quantity::WarpingConstant.format(inch_m.powi(6), &inch).unwrap(), "1 in⁶");
+        assert!(Typed::new(1.0, "mm^4").si(Quantity::WarpingConstant).is_err(), "a second moment is not a warping constant");
     }
 
     #[test]
