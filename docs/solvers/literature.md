@@ -1942,6 +1942,92 @@ edition and publisher.
   Math. 36(2):177–189, 1979, DOI [10.1137/0136016](https://doi.org/10.1137/0136016), and
   R. J. Lipton, D. J. Rose, R. E. Tarjan, *Generalized nested dissection*, SIAM J. Numer. Anal.
   16(2):346–358, 1979, DOI [10.1137/0716027](https://doi.org/10.1137/0716027).
+- **A system too large to factor** (`condense.rs`, `schwarz.rs`, `iterative.rs`). The unknowns
+  an element has to itself are eliminated first, exactly: R. J. Guyan, *Reduction of stiffness
+  and mass matrices*, AIAA J. 3(2):380, 1965,
+  DOI [10.2514/3.2874](https://doi.org/10.2514/3.2874); E. L. Wilson, *The static condensation
+  algorithm*, Int. J. Numer. Meth. Engng 8(1):198–203, 1974,
+  DOI [10.1002/nme.1620080115](https://doi.org/10.1002/nme.1620080115). The others are found
+  by conjugate gradients with an additive Schwarz preconditioner of two levels, the sum of
+  exact inverses on overlapping parts of the unknowns (A. Toselli, O. Widlund, *Domain
+  Decomposition Methods: Algorithms and Theory*, Springer 2005,
+  DOI [10.1007/b137868](https://doi.org/10.1007/b137868), chapters 2 and 3). The parts are those
+  of L. F. Pavarino, *Additive Schwarz methods for the p-version finite element method*,
+  Numer. Math. 66(1):493–515, 1993,
+  DOI [10.1007/BF01385709](https://doi.org/10.1007/BF01385709): the trilinear functions of the
+  grid as the coarse level and, for every vertex, the functions of the elements around it.
+  Its Theorem 1 bounds the condition number independently of the degree, of the number of
+  elements and of their size, for a scalar problem on a fitted mesh of squares, with the
+  extension to bricks in its section 4; for simplices, J. Schöberl, J. M. Melenk, C. Pechstein,
+  S. Zaglmayr, *Additive Schwarz preconditioning for p-version triangular and tetrahedral
+  finite elements*, IMA J. Numer. Anal. 28(1):1–24, 2008,
+  DOI [10.1093/imanum/drl046](https://doi.org/10.1093/imanum/drl046). No such bound is proved
+  for cut cells, for elasticity on them or for cells of several levels: there the choice of
+  the parts is carried over, and what holds is measured (`tests/iteration.rs`). For finite
+  cells the published preconditioners are supported by numerical experiment as well: blocks
+  by element without a coarse level, J. N. Jomo, F. de Prenter, M. Elhaddad, D. D'Angella,
+  C. V. Verhoosel, S. Kollmannsberger, J. S. Kirschke, V. Nübel, E. H. van Brummelen, E. Rank,
+  *Robust and parallel scalable iterative solutions for large-scale finite cell analyses*,
+  Finite Elem. Anal. Des. 163:14–30, 2019,
+  DOI [10.1016/j.finel.2019.01.009](https://doi.org/10.1016/j.finel.2019.01.009); a block for
+  every cut element, F. de Prenter, C. V. Verhoosel, E. H. van Brummelen, *Preconditioning
+  immersed isogeometric finite element methods with application to flow problems*, Comput.
+  Methods Appl. Mech. Engrg. 348:604–631, 2019,
+  DOI [10.1016/j.cma.2019.01.030](https://doi.org/10.1016/j.cma.2019.01.030); blocks around the
+  vertices as the smoother of a multigrid method, F. de Prenter, C. V. Verhoosel,
+  E. H. van Brummelen, J. A. Evans, C. Messe, J. Benzaken, K. Maute, *Multigrid solvers for
+  immersed finite element methods and immersed isogeometric analysis*, Comput. Mech.
+  65(3):807–838, 2020,
+  DOI [10.1007/s00466-019-01796-y](https://doi.org/10.1007/s00466-019-01796-y); and why a cut
+  cell that holds little material conditions the system badly, F. de Prenter, C. V. Verhoosel,
+  G. J. van Zwieten, E. H. van Brummelen, *Condition number analysis and preconditioning of
+  the finite cell method*, Comput. Methods Appl. Mech. Engrg. 316:297–327, 2017,
+  DOI [10.1016/j.cma.2016.07.006](https://doi.org/10.1016/j.cma.2016.07.006).
+  **The stop** is the criterion of M. Arioli, *A stopping criterion for the conjugate gradient
+  algorithm in a finite element method framework*, Numer. Math. 97(1):1–24, 2004,
+  DOI [10.1007/s00211-003-0500-y](https://doi.org/10.1007/s00211-003-0500-y) (read as the
+  report RAL-TR-2002-034): stop when the estimated energy norm of the error is no more than η
+  times that of the solution, η taken from the error of the discretisation. The estimate is
+  the sum ν of the last d terms γ (r, z) of the iteration, which is the squared energy norm of
+  the error d steps back less that of the last iterate: equation (4.4) of Z. Strakoš,
+  P. Tichý, *On error estimation in the conjugate gradient method and why it works in finite
+  precision computations*, Electron. Trans. Numer. Anal. 13:56–80, 2002 (no DOI; the journal
+  is open access), and with a preconditioner Z. Strakoš, P. Tichý, *Error estimation in
+  preconditioned conjugate gradients*, BIT Numer. Math. 45(4):789–817, 2005,
+  DOI [10.1007/s10543-005-0032-1](https://doi.org/10.1007/s10543-005-0032-1) (read as the
+  authors' preprint of 15 September 2004). In floating point the identity has, to the first
+  order in ε, two more terms, ‖x − x_j‖² − ‖x − x_{j+d}‖² = ν + ν E₁ + ‖x − x_j‖ E₂ in the
+  energy norm (Theorem 4.4 of that preprint; without a preconditioner, Theorem 10.1 of the
+  paper of 2002). The theorem assumes ε (n + c) κ(K) ≪ 1 and, for the preconditioner M,
+  ε n² κ(M) ≪ 1 (ε the rounding unit, n the unknowns, c = h √n for at most h entries in a
+  row of the matrix K, κ the condition number), and bounds |E₁| by
+  ε max(κ(K), κ(M) √κ(K)) and |E₂| by ε √κ(K) |K|^½ (|x| + max |x_i|), each times a
+  polynomial of small degree in n and d (|x| and |x_i| the Euclidean norms of the solution
+  and of the iterates, the largest of them taken, |K| the largest eigenvalue of K). The
+  signs of the two terms are not known, so in floating point ν is an estimate of the squared
+  error d steps back and not a bound of it, a good one where the d steps took most of that
+  error away and while its energy norm is much larger than |E₂|. The solver does not check
+  the two conditions, and the theorem is for a preconditioner applied through its
+  triangular factors, which the sum of solves used here is not. Arioli compares with the
+  energy of the solution as xᵀb; the paper of 2005 shows that form to be unreliable once
+  rounding has destroyed the orthogonality it rests on and gives the one used here, the sum
+  of all the terms. d = 10 is the value Arioli takes from
+  Golub and Meurant 1997 (section 3 of the report, which adds that a very ill conditioned
+  matrix with a solution that is only continuous needs a larger d). In exact arithmetic the
+  estimate is a lower bound of the squared error d steps back, and no bound of the error
+  that is left: the paper of 2005 (section 5.1) shows it poor where the iteration hardly
+  moves over d steps. η² is the fictitious stiffness α (of several bodies the smallest, and
+  the default one where that is larger): on a grid that does not match the boundary the
+  error that α adds in the energy norm is bounded by a constant
+  times √α (Dauge, Düster & Rank 2015, cited below under Verification: Theorem 4.1 of the
+  preprint hal-00850602, for the p-version on a fixed grid with exact integration and
+  displacements prescribed on the outer boundary); the constant is not known, so this sets
+  the scale of the tolerance and not a balance of two errors. The steps allowed are those
+  that cost the multiplications of factoring the same system, Σ c (c − 1) / 2 over the
+  columns of the factor with c entries each (a column takes that many to update the columns
+  after it), counted without factoring. The DOIs of this entry resolved at
+  Crossref on 2026-12-03, with their first author, year, title and venue checked against the
+  metadata there.
 - **Verification** (`crates/fcm/tests`). The orders of convergence the tests measure on Lamé's
   cylinder, h^(p+1) in the displacement and h^p in the stress, are those of halving the cells
   at a fixed degree p on a smooth solution (Szabó & Babuška 1991) and hold on cut cells: M. Dauge, A. Düster, E. Rank,
