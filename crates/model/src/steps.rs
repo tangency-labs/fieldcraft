@@ -814,6 +814,11 @@ pub struct NonlinearStatic {
     /// lengths in proportion. `None`: load control.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arc_length: Option<ArcLength>,
+    /// An earlier nonlinear static step to continue from: starts from its final displacements,
+    /// stresses, material history and contact state instead of the undeformed, stress-free model.
+    /// `None` starts undeformed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continues_from: Option<String>,
 }
 
 /// The constraint of an arc-length step.
@@ -911,6 +916,7 @@ impl Default for NonlinearStatic {
             load_paths: BTreeMap::new(),
             imperfection: None,
             arc_length: None,
+            continues_from: None,
         }
     }
 }
@@ -937,6 +943,11 @@ impl NonlinearStatic {
             }
         }
         if let Some(imp) = &self.imperfection {
+            if self.continues_from.is_some() {
+                return Err(Error::Invalid(
+                    "a continued nonlinear static step keeps the geometry of the step it continues from; it cannot also apply an imperfection".into(),
+                ));
+            }
             if !(1..=MAX_MODES).contains(&imp.mode) {
                 return Err(Error::Invalid(format!("an imperfection takes mode 1 to {MAX_MODES}, got {}", imp.mode)));
             }
@@ -965,6 +976,13 @@ impl NonlinearStatic {
         }
         if let Some(path) = &self.load_path {
             validate_load_path(path)?;
+            // What a continued step removes (loads, temperatures, supports) fades with the load
+            // factor, so a factor that falls or stops short would bring it back.
+            if self.continues_from.is_some() && !(path.windows(2).all(|w| w[1][1] >= w[0][1]) && path.last().map(|p| p[1]) == Some(1.0)) {
+                return Err(Error::Invalid(
+                    "a continued step's load path rises from 0 to 1: the loads, temperatures and supports it removes fade with the load factor, so a path that falls or stops short brings them back (give the loads that cycle their own `load_paths`)".into(),
+                ));
+            }
         }
         if self.load_paths.len() > MAX_LOAD_PATHS {
             return Err(Error::Limit(format!("a step gives at most {MAX_LOAD_PATHS} loads their own load path, got {}", self.load_paths.len())));
@@ -1869,6 +1887,33 @@ pub struct StepInputs<'a> {
     initial_fields: &'a BTreeMap<String, crate::InitialField>,
     fluid_domains: &'a BTreeMap<String, crate::FluidDomain>,
     step: &'a Step,
+    /// The buckling step whose mode perturbs the geometry, when `step` names one as its
+    /// `imperfection`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    imperfection: Option<Box<StepOwn<'a>>>,
+    /// What each earlier step of a `continues_from` chain reads of its own, nearest first. The
+    /// model-wide inputs above are written once, not per link.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    continues_from: Vec<StepOwn<'a>>,
+}
+
+/// What one step reads that is its own: the sets, boundary conditions and loads it uses.
+#[derive(Debug, Serialize)]
+struct StepOwn<'a> {
+    sets: BTreeMap<&'a str, &'a crate::Set>,
+    boundary_conditions: BTreeMap<&'a str, &'a crate::BoundaryCondition>,
+    loads: BTreeMap<&'a str, &'a crate::Load>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    load_amplitudes: BTreeMap<&'a str, &'a crate::Amplitude>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    boundary_condition_amplitudes: BTreeMap<&'a str, &'a crate::Amplitude>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    model_gravity: BTreeMap<&'a str, [f64; 3]>,
+    step: &'a Step,
+    /// The buckling step whose mode perturbs the geometry, when `step` names one as its
+    /// `imperfection`: the step's result follows its inputs too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    imperfection: Option<Box<StepOwn<'a>>>,
 }
 
 /// What a step that takes no initial fields reads of them.
@@ -1882,16 +1927,21 @@ impl Model {
     /// in). `None` when there is no such step.
     pub fn step_inputs(&self, name: &str) -> Option<StepInputs<'_>> {
         let step = self.step(name)?;
-        let reads_model_gravity = self
-            .loads
-            .iter()
-            .filter(|(n, _)| step.loads.contains(*n))
-            .any(|(_, l)| matches!(l, crate::Load::HydrostaticPressure { gravity, up, .. } if gravity.is_none() || up.is_none()));
+        let own = self.step_own(step);
+        let mut continues_from = Vec::new();
+        let mut cursor = step;
+        while let Procedure::NonlinearStatic(n) = &cursor.procedure
+            && let Some(pred) = &n.continues_from
+            && continues_from.len() < self.steps.len()
+        {
+            cursor = self.step(pred)?;
+            continues_from.push(self.step_own(cursor));
+        }
         Some(StepInputs {
             nodes: &self.nodes,
             elements: &self.elements,
             classification: &self.classification,
-            sets: self.sets.iter().filter(|(n, _)| self.step_uses_set(step, n)).map(|(n, s)| (n.as_str(), s)).collect(),
+            sets: own.sets,
             materials: &self.materials,
             sections: &self.sections,
             reference_points: &self.reference_points,
@@ -1901,6 +1951,27 @@ impl Model {
             masses: &self.masses,
             springs: &self.springs,
             connectors: &self.connectors,
+            boundary_conditions: own.boundary_conditions,
+            loads: own.loads,
+            load_amplitudes: own.load_amplitudes,
+            boundary_condition_amplitudes: own.boundary_condition_amplitudes,
+            model_gravity: own.model_gravity,
+            initial_fields: if crate::initial::acts_in(&step.procedure) { &self.initial_fields } else { &NO_FIELDS },
+            fluid_domains: &self.fluid_domains,
+            step,
+            imperfection: own.imperfection,
+            continues_from,
+        })
+    }
+
+    fn step_own<'a>(&'a self, step: &'a Step) -> StepOwn<'a> {
+        let reads_model_gravity = self
+            .loads
+            .iter()
+            .filter(|(n, _)| step.loads.contains(*n))
+            .any(|(_, l)| matches!(l, crate::Load::HydrostaticPressure { gravity, up, .. } if gravity.is_none() || up.is_none()));
+        StepOwn {
+            sets: self.sets.iter().filter(|(n, _)| self.step_uses_set(step, n)).map(|(n, s)| (n.as_str(), s)).collect(),
             boundary_conditions: self
                 .boundary_conditions
                 .iter()
@@ -1925,10 +1996,17 @@ impl Model {
             } else {
                 BTreeMap::new()
             },
-            initial_fields: if crate::initial::acts_in(&step.procedure) { &self.initial_fields } else { &NO_FIELDS },
-            fluid_domains: &self.fluid_domains,
             step,
-        })
+            imperfection: match &step.procedure {
+                Procedure::NonlinearStatic(n) => n
+                    .imperfection
+                    .as_ref()
+                    .and_then(|i| self.step(&i.step))
+                    .filter(|b| matches!(b.procedure, Procedure::Buckle { .. }))
+                    .map(|b| Box::new(self.step_own(b))),
+                _ => None,
+            },
+        }
     }
 
     /// The steps in analysis order.
@@ -1971,7 +2049,7 @@ impl Model {
         self.steps.iter_mut().find(|s| s.name == name).ok_or_else(|| Error::NotFound(format!("step `{name}`")))
     }
 
-    fn check_step(&self, step: &Step) -> Result<()> {
+    fn check_step(&self, step: &Step, at: usize) -> Result<()> {
         step.procedure.validate().map_err(|e| context("step", &step.name, e))?;
         for set in step.procedure.sets() {
             require(&self.sets, "set", set).map_err(|e| context("step", &step.name, e))?;
@@ -1992,10 +2070,49 @@ impl Model {
         for l in &step.loads {
             require(&self.loads, "load", l).map_err(|e| context("step", &step.name, e))?;
         }
-        if let Procedure::NonlinearStatic(n) = &step.procedure
-            && let Some(name) = n.load_paths.keys().find(|l| !step.loads.contains(*l))
-        {
-            return Err(context("step", &step.name, Error::Invalid(format!("load `{name}` has a load path but the step does not list it"))));
+        if let Procedure::NonlinearStatic(n) = &step.procedure {
+            if let Some(name) = n.load_paths.keys().find(|l| !step.loads.contains(*l)) {
+                return Err(context("step", &step.name, Error::Invalid(format!("load `{name}` has a load path but the step does not list it"))));
+            }
+            if let Some(pred_name) = &n.continues_from {
+                if pred_name == &step.name {
+                    return Err(context("step", &step.name, Error::Invalid("cannot continue from itself".into())));
+                }
+                let pred_idx = self.step_index(pred_name).map_err(|e| context("step", &step.name, e))?;
+                if pred_idx >= at {
+                    return Err(context("step", &step.name, Error::Invalid(format!("continues from `{pred_name}`, which does not come before it"))));
+                }
+                let pred = self.steps.get(pred_idx).ok_or_else(|| Error::NotFound(format!("step `{pred_name}`")))?;
+                let Procedure::NonlinearStatic(pn) = &pred.procedure else {
+                    return Err(context(
+                        "step",
+                        &step.name,
+                        Error::Invalid(format!(
+                            "continues from `{pred_name}`, which is a {} step, not a nonlinear_static one",
+                            pred.procedure.name()
+                        )),
+                    ));
+                };
+                if pn.nonlinear_geometry != n.nonlinear_geometry {
+                    return Err(context(
+                        "step",
+                        &step.name,
+                        Error::Invalid(format!(
+                            "continues from `{pred_name}`, so both must agree on `nonlinear_geometry` ({} vs {})",
+                            pn.nonlinear_geometry, n.nonlinear_geometry
+                        )),
+                    ));
+                }
+                if let Some(name) = n.load_paths.keys().find(|l| pred.loads.contains(*l)) {
+                    return Err(context(
+                        "step",
+                        &step.name,
+                        Error::Invalid(format!(
+                            "continues from `{pred_name}` where load `{name}` is already active; `load_paths` only applies to loads starting in this step"
+                        )),
+                    ));
+                }
+            }
         }
         if let Procedure::Harmonic(h) = &step.procedure
             && let Some(p) = h.phases.iter().find(|p| !step.loads.contains(&p.load))
@@ -2014,18 +2131,52 @@ impl Model {
         if self.steps.len() >= MAX_STEPS {
             return Err(Error::Limit(format!("a model holds at most {MAX_STEPS} steps")));
         }
-        self.check_step(&step)?;
         let at = match before {
             Some(b) => self.step_index(b)?,
             None => self.steps.len(),
         };
+        self.check_step(&step, at)?;
         self.steps.insert(at, step);
         Ok(())
     }
 
     /// Replace a step's definition (procedure, output and table entries), keeping its place.
     pub fn replace_step(&mut self, step: Step) -> Result<()> {
-        self.check_step(&step)?;
+        let at = self.step_index(&step.name)?;
+        self.check_step(&step, at)?;
+        for later in self.steps.iter().skip(at + 1) {
+            if let Procedure::NonlinearStatic(ln) = &later.procedure
+                && ln.continues_from.as_deref() == Some(step.name.as_str())
+            {
+                let Procedure::NonlinearStatic(n) = &step.procedure else {
+                    return Err(context(
+                        "step",
+                        &later.name,
+                        Error::Invalid(format!("continues from `{}`, so `{}` must remain a nonlinear_static step", step.name, step.name)),
+                    ));
+                };
+                if n.nonlinear_geometry != ln.nonlinear_geometry {
+                    return Err(context(
+                        "step",
+                        &later.name,
+                        Error::Invalid(format!(
+                            "continues from `{}`, so both must agree on `nonlinear_geometry` ({} vs {})",
+                            step.name, n.nonlinear_geometry, ln.nonlinear_geometry
+                        )),
+                    ));
+                }
+                if let Some(load) = ln.load_paths.keys().find(|l| step.loads.contains(*l)) {
+                    return Err(context(
+                        "step",
+                        &later.name,
+                        Error::Invalid(format!(
+                            "continues from `{}` where load `{load}` would be active; `load_paths` only applies to loads starting in `{}`",
+                            step.name, later.name
+                        )),
+                    ));
+                }
+            }
+        }
         let name = step.name.clone();
         *self.step_mut(&name)? = step;
         Ok(())
@@ -2033,6 +2184,20 @@ impl Model {
 
     pub fn remove_step(&mut self, name: &str) -> Result<()> {
         let i = self.step_index(name)?;
+        let referrers: Vec<String> = self
+            .steps
+            .iter()
+            .filter_map(|s| {
+                if let Procedure::NonlinearStatic(n) = &s.procedure
+                    && (n.continues_from.as_deref() == Some(name) || n.imperfection.as_ref().is_some_and(|imp| imp.step == name))
+                {
+                    Some(format!("step `{}`", s.name))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        crate::not_in_use("step", name, referrers)?;
         self.steps.remove(i);
         Ok(())
     }
@@ -2047,6 +2212,23 @@ impl Model {
     /// Make a load active or inactive in a step.
     pub fn set_load_active(&mut self, step: &str, name: &str, active: bool) -> Result<()> {
         require(&self.loads, "load", name)?;
+        if active {
+            for later in &self.steps {
+                if let Procedure::NonlinearStatic(ln) = &later.procedure
+                    && ln.continues_from.as_deref() == Some(step)
+                    && ln.load_paths.contains_key(name)
+                {
+                    return Err(context(
+                        "step",
+                        &later.name,
+                        Error::Invalid(format!(
+                            "continues from `{step}` where load `{name}` would be active; `load_paths` only applies to loads starting in `{}`",
+                            later.name
+                        )),
+                    ));
+                }
+            }
+        }
         let step = self.step_mut(step)?;
         switch(&mut step.loads, name, active);
         // A load the step no longer lists takes its own load path with it.
@@ -2624,5 +2806,139 @@ mod tests {
             o.extend(e.clone());
         }
         v
+    #[test]
+    fn continued_nonlinear_steps_validate_order_geometry_rename_and_inputs() {
+        let mut m = Model::default();
+        m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        m.add_load("p", crate::Load::Pressure { set: "s".into(), magnitude: 1.0 }).unwrap();
+        m.add_load("q", crate::Load::Pressure { set: "s".into(), magnitude: 2.0 }).unwrap();
+        m.add_step(Step::new("Lin", Procedure::Static {}), None).unwrap();
+        let mut s1 = Step::new("Preload", Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() }));
+        s1.loads.insert("p".into());
+        m.add_step(s1, None).unwrap();
+        let cont = |from: &str| NonlinearStatic { nonlinear_geometry: false, continues_from: Some(from.into()), ..NonlinearStatic::default() };
+        // Invalid targets: self, missing, non-nonlinear_static, later step, mismatched geometry, imperfection, scheduled preload.
+        assert!(m.add_step(Step::new("SelfRef", Procedure::NonlinearStatic(cont("SelfRef"))), None).is_err());
+        assert!(m.add_step(Step::new("Missing", Procedure::NonlinearStatic(cont("Nope"))), None).is_err());
+        assert!(m.add_step(Step::new("FromLin", Procedure::NonlinearStatic(cont("Lin"))), None).is_err());
+        assert!(m.add_step(Step::new("Before", Procedure::NonlinearStatic(cont("Preload"))), Some("Preload")).is_err());
+        let mismatch = NonlinearStatic { nonlinear_geometry: true, continues_from: Some("Preload".into()), ..NonlinearStatic::default() };
+        assert!(m.add_step(Step::new("Mismatch", Procedure::NonlinearStatic(mismatch)), None).is_err());
+        let with_imp = NonlinearStatic { imperfection: Some(Imperfection { step: "Lin".into(), mode: 1, scale: 0.1 }), ..cont("Preload") };
+        assert!(m.add_step(Step::new("Imp", Procedure::NonlinearStatic(with_imp)), None).is_err());
+        let mut sched = Step::new(
+            "Sched",
+            Procedure::NonlinearStatic(NonlinearStatic {
+                load_paths: BTreeMap::from([("p".to_string(), vec![[0.0, 0.0], [1.0, 1.0]])]),
+                ..cont("Preload")
+            }),
+        );
+        sched.loads.insert("p".into());
+        assert!(m.add_step(sched, None).is_err());
+
+        // Valid continuation.
+        let mut s2 = Step::new("Service", Procedure::NonlinearStatic(cont("Preload")));
+        s2.loads.insert("p".into());
+        s2.loads.insert("q".into());
+        m.add_step(s2, None).unwrap();
+
+        // Preload cannot be removed, nor switched to nonlinear_geometry=true, while Service continues from it.
+        assert!(matches!(m.remove_step("Preload"), Err(Error::InUse(_))));
+        assert!(
+            m.replace_step(Step::new(
+                "Preload",
+                Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry: true, ..NonlinearStatic::default() })
+            ))
+            .is_err()
+        );
+        // Step inputs of Service include Preload's inputs.
+        let before = serde_json::to_vec(&m.step_inputs("Service").unwrap()).unwrap();
+        m.replace_load("p", crate::Load::Pressure { set: "s".into(), magnitude: 5.0 }).unwrap();
+        let after = serde_json::to_vec(&m.step_inputs("Service").unwrap()).unwrap();
+        assert_ne!(before, after);
+        // A load only the predecessor uses counts too: Service's own loads do not change.
+        m.add_load("r", crate::Load::Pressure { set: "s".into(), magnitude: 3.0 }).unwrap();
+        m.set_load_active("Preload", "r", true).unwrap();
+        let before = serde_json::to_vec(&m.step_inputs("Service").unwrap()).unwrap();
+        m.replace_load("r", crate::Load::Pressure { set: "s".into(), magnitude: 7.0 }).unwrap();
+        let after = serde_json::to_vec(&m.step_inputs("Service").unwrap()).unwrap();
+        assert_ne!(before, after);
+        // Rename Preload -> Tighten rewrites Service.continues_from.
+        m.rename(crate::rename::Kind::Step, "Preload", "Tighten").unwrap();
+        let Procedure::NonlinearStatic(sn) = &m.step("Service").unwrap().procedure else { panic!() };
+        assert_eq!(sn.continues_from.as_deref(), Some("Tighten"));
+    }
+
+    /// A chain writes the model-wide inputs once, not once per link.
+    #[test]
+    fn a_continuation_chain_writes_the_shared_inputs_once() {
+        let mut m = Model::default();
+        for label in 1..=300 {
+            m.set_node(label, [f64::from(label), 0.0, 0.0]).unwrap();
+        }
+        let nonlinear = |from: Option<&str>| {
+            Procedure::NonlinearStatic(NonlinearStatic {
+                nonlinear_geometry: false,
+                continues_from: from.map(Into::into),
+                ..NonlinearStatic::default()
+            })
+        };
+        m.add_step(Step::new("A", nonlinear(None)), None).unwrap();
+        m.add_step(Step::new("B", nonlinear(Some("A"))), None).unwrap();
+        m.add_step(Step::new("C", nonlinear(Some("B"))), None).unwrap();
+        let size = |name: &str| serde_json::to_vec(&m.step_inputs(name).unwrap()).unwrap().len();
+        // Three links cost their step definitions, not three copies of the 300 nodes.
+        assert!(size("C") < size("A") + size("A") / 4, "{} vs {}", size("C"), size("A"));
+        assert!(size("A") < size("B") && size("B") < size("C"));
+    }
+
+    /// The step an imperfection takes its mode from is an input of the step and of everything
+    /// that continues from it; a step that does not use it is not.
+    #[test]
+    fn an_imperfect_chain_follows_its_buckling_step() {
+        let mut m = Model::default();
+        m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        m.add_load("p", crate::Load::Pressure { set: "s".into(), magnitude: 1.0 }).unwrap();
+        m.add_load("q", crate::Load::Pressure { set: "s".into(), magnitude: 2.0 }).unwrap();
+        let mut buck = Step::new("Buck", Procedure::Buckle { modes: 1, shift: None });
+        buck.loads.insert("p".into());
+        m.add_step(buck, None).unwrap();
+        let imperfect = NonlinearStatic {
+            nonlinear_geometry: false,
+            imperfection: Some(Imperfection { step: "Buck".into(), mode: 1, scale: 0.1 }),
+            ..NonlinearStatic::default()
+        };
+        m.add_step(Step::new("Root", Procedure::NonlinearStatic(imperfect)), None).unwrap();
+        let kid = NonlinearStatic { nonlinear_geometry: false, continues_from: Some("Root".into()), ..NonlinearStatic::default() };
+        m.add_step(Step::new("Kid", Procedure::NonlinearStatic(kid)), None).unwrap();
+        m.add_step(Step::new("Other", Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() })), None)
+            .unwrap();
+        let inputs = |m: &Model, name: &str| serde_json::to_vec(&m.step_inputs(name).unwrap()).unwrap();
+        let before: Vec<Vec<u8>> = ["Root", "Kid", "Other"].iter().map(|n| inputs(&m, n)).collect();
+        m.replace_load("p", crate::Load::Pressure { set: "s".into(), magnitude: 9.0 }).unwrap();
+        let after: Vec<Vec<u8>> = ["Root", "Kid", "Other"].iter().map(|n| inputs(&m, n)).collect();
+        assert_ne!(before[0], after[0], "the root's mode changed");
+        assert_ne!(before[1], after[1], "so did everything continued from it");
+        assert_eq!(before[2], after[2], "a step with no imperfection does not read the buckling step");
+    }
+
+    /// A continued step's load path rises from 0 to 1: what the step removes fades with the load
+    /// factor, so a path that falls or stops short would bring it back.
+    #[test]
+    fn a_continued_step_takes_a_rising_load_path_only() {
+        let step = |path: &[[f64; 2]], from: Option<&str>| NonlinearStatic {
+            load_path: Some(path.to_vec()),
+            continues_from: from.map(Into::into),
+            ..NonlinearStatic::default()
+        };
+        let cyclic = [[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]];
+        let short = [[0.0, 0.0], [1.0, 0.5]];
+        let rising = [[0.0, 0.0], [0.5, 0.2], [0.8, 0.2], [1.0, 1.0]];
+        for path in [&cyclic[..], &short[..]] {
+            assert!(step(path, None).validate().is_ok(), "an independent step cycles freely");
+            let e = step(path, Some("A")).validate().unwrap_err().to_string();
+            assert!(e.contains("rises from 0 to 1"), "{e}");
+        }
+        assert!(step(&rising, Some("A")).validate().is_ok());
     }
 }

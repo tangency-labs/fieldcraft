@@ -740,11 +740,6 @@ impl Model {
                         );
                     }
                 }
-                Procedure::NonlinearStatic(_) => {
-                    if s.loads.is_empty() && !prescribes_motion {
-                        d.warning(&subject, "nothing loads the model in this step");
-                    }
-                }
                 Procedure::Buckle { .. } => {
                     if s.loads.is_empty() && !prescribes_motion {
                         d.warning(&subject, "nothing loads the model in this step");
@@ -754,6 +749,11 @@ impl Model {
                             &subject,
                             "this model has contacts, which buckling steps do not carry: solve a nonlinear static or explicit dynamic step, or remove the contacts",
                         );
+                    }
+                }
+                Procedure::NonlinearStatic(n) => {
+                    if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() {
+                        d.warning(&subject, "nothing loads the model in this step");
                     }
                 }
                 Procedure::Frequency { .. } => {
