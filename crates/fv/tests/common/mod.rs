@@ -4,6 +4,7 @@
 
 use fieldcraft_fv::Limits;
 use fieldcraft_fv::mesh::{Mesh, Periodic};
+use fieldcraft_fv::step::Fluid;
 use fieldcraft_mesh::block::{Block, block};
 use fieldcraft_model::ElementKind;
 
@@ -76,4 +77,9 @@ pub fn max_abs(v: impl IntoIterator<Item = f64>) -> f64 {
 /// Observed order from errors at spacings h and h/2.
 pub fn order(coarse: f64, fine: f64) -> f64 {
     (coarse / fine).log2()
+}
+
+/// Unit reference density, no body force, and the lattice collision's bulk viscosity ν_b = 2ν/3.
+pub fn fluid(sound_speed: f64, viscosity: f64) -> Fluid {
+    Fluid { density: 1.0, sound_speed, viscosity, bulk_viscosity: 2.0 * viscosity / 3.0, body_force: [0.0; 3] }
 }

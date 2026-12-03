@@ -41,7 +41,7 @@ pub struct Face {
     pub delta: [f64; 3],
     /// Linear interpolation weight of the owner: φ_f = λ φ_P + (1 − λ) φ_N. 1 on a boundary.
     pub lambda: f64,
-    /// |S|² / (d·S): the coefficient of the compact two-point gradient flux along d.
+    /// |S|² / (d·S): the coefficient of the two-point pressure difference along d.
     pub coeff: f64,
 }
 

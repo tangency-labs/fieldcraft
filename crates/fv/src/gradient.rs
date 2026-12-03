@@ -48,6 +48,91 @@ impl LeastSquares {
     }
 }
 
+/// Per-cell fit of face differences, weighted by the faces' two-point coefficients a_f: g_c = (Σ w d dᵀ)⁻¹ Σ w d r
+/// over a cell's faces between cells (w = ½a_f) and the included boundary faces (w = a_f). A self-periodic
+/// face contributes its matrix term only (its two sides cancel in r).
+pub struct DifferenceFit {
+    inverse: Vec<M3>,
+    include: Vec<bool>,
+}
+
+impl DifferenceFit {
+    /// The factorised fits of `mesh`. `include[p]` says whether the faces of patch `p` carry a difference.
+    pub fn new(mesh: &Mesh, include: &[bool]) -> Result<DifferenceFit> {
+        check_include(mesh, include)?;
+        let inverse = map_grained(mesh.cells(), CELLS_PER_TASK, |c| fit_inverse(mesh, include, c)).into_iter().collect::<Result<Vec<M3>>>()?;
+        Ok(DifferenceFit { inverse, include: include.to_vec() })
+    }
+
+    /// Whether boundary face `f` carries a difference (its patch is included).
+    pub fn carries(&self, mesh: &Mesh, f: usize) -> bool {
+        match mesh.faces().get(f).map(|x| x.side) {
+            Some(Side::Patch(p)) => self.include.get(usize::from(p)).copied().unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// The fit of the face differences `r` (one per face, along each face's delta). A face not in the fit is ignored.
+    pub fn gradient(&self, mesh: &Mesh, r: &[f64]) -> Result<Vec<V3>> {
+        if r.len() != mesh.faces().len() || self.inverse.len() != mesh.cells() {
+            return Err(Error::Invalid(format!(
+                "a difference fit of {} faces and {} cells needs {} face differences; got {}",
+                mesh.faces().len(),
+                mesh.cells(),
+                mesh.faces().len(),
+                r.len()
+            )));
+        }
+        map_grained(mesh.cells(), CELLS_PER_TASK, |c| fit_gradient(self, mesh, r, c)).into_iter().collect()
+    }
+}
+
+/// Calls `visit(face, w, d, has_difference)` for each face of cell `c` that is in the fit.
+fn fit_faces(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(usize, f64, V3, bool) -> Result<()>) -> Result<()> {
+    for &f in mesh.faces_of(c) {
+        let fi = f as usize;
+        let face = mesh.faces().get(fi).ok_or_else(|| Error::Internal(format!("face {fi} of cell {c} is out of range")))?;
+        match face.side {
+            Side::Cell { .. } if face.is_self_periodic() => visit(fi, face.coeff, face.delta, false)?,
+            Side::Cell { .. } => visit(fi, 0.5 * face.coeff, face.delta, true)?,
+            Side::Patch(p) => match include.get(usize::from(p)) {
+                Some(true) => visit(fi, face.coeff, face.delta, true)?,
+                Some(false) => {}
+                None => return Err(Error::Invalid(format!("boundary patch {p} has no include flag"))),
+            },
+        }
+    }
+    Ok(())
+}
+
+fn fit_inverse(mesh: &Mesh, include: &[bool], c: usize) -> Result<M3> {
+    let mut g = [[0.0f64; 3]; 3];
+    fit_faces(mesh, include, c, |_, w, d, _| {
+        for (i, row) in g.iter_mut().enumerate() {
+            for (j, entry) in row.iter_mut().enumerate() {
+                *entry += w * d[i] * d[j];
+            }
+        }
+        Ok(())
+    })?;
+    Ok(inverse_of(&factor(&g, c)?))
+}
+
+fn fit_gradient(fit: &DifferenceFit, mesh: &Mesh, r: &[f64], c: usize) -> Result<V3> {
+    let mut b = [0.0f64; 3];
+    fit_faces(mesh, &fit.include, c, |f, w, d, has_difference| {
+        if has_difference {
+            let s = w * *r.get(f).ok_or_else(|| Error::Internal(format!("no difference for face {f}")))?;
+            for (bi, &di) in b.iter_mut().zip(d.iter()) {
+                *bi += di * s;
+            }
+        }
+        Ok(())
+    })?;
+    let inv = fit.inverse.get(c).ok_or_else(|| Error::Internal(format!("no fit for cell {c}")))?;
+    Ok(mul(inv, b))
+}
+
 /// `include` must name every patch of the mesh.
 fn check_include(mesh: &Mesh, include: &[bool]) -> Result<()> {
     if include.len() < mesh.patches() {

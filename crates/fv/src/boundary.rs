@@ -123,6 +123,11 @@ impl Boundaries {
         self.conditions.iter().map(|c| matches!(c, Some(Condition::Outflow { .. } | Condition::Port))).collect()
     }
 
+    /// Per patch: whether a face of it holds a given pressure (Outflow).
+    pub fn pressure_given(&self) -> Vec<bool> {
+        self.conditions.iter().map(|c| c.as_ref().and_then(Condition::pressure).is_some()).collect()
+    }
+
     /// Per patch: whether a face of it carries a velocity value for the gradients (Wall, Inflow, Port).
     pub fn velocity_given(&self) -> Vec<bool> {
         self.conditions.iter().map(|c| matches!(c, Some(Condition::Wall { .. } | Condition::Inflow { .. } | Condition::Port))).collect()
