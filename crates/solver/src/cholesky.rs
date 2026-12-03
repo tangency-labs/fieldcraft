@@ -1541,9 +1541,59 @@ pub struct Factor {
     entries: usize,
 }
 
+/// What the Cholesky factorization of a matrix takes ([`work`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Work {
+    /// Entries in L.
+    pub entries: usize,
+    /// The multiplications that form L: a column with c entries is scaled and then taken off
+    /// the columns of its c − 1 rows below the diagonal, one product for every entry of those
+    /// columns it reaches, c (c − 1) / 2 in all.
+    pub multiplications: f64,
+}
+
+/// The size of the Cholesky factor of `a` and the work of forming it, counted from the
+/// structure alone: nothing is factored and no memory is taken for the factor, so the count is
+/// there for a matrix whose factor would not fit as well. For a caller that weighs the
+/// factorization against another way to solve the system.
+pub fn work<T>(a: &UpperColumns<T>) -> Work {
+    let (_, counts) = symbolic(a);
+    Work {
+        entries: counts.iter().fold(0usize, |sum, count| sum.saturating_add(*count)),
+        multiplications: counts.iter().map(|count| *count as f64 * count.saturating_sub(1) as f64 / 2.0).sum(),
+    }
+}
+
+/// The structure of the Cholesky factor of a matrix, with none of its numbers yet
+/// ([`Factor::plan`]): how many entries the factor will hold is known, and no memory is taken
+/// for them. A caller that has another way to solve a system whose factor does not fit learns
+/// so here, and one that goes on can first free what the factorization does not read.
+pub struct Plan<'a> {
+    symbolic: Symbolic,
+    matrix: &'a UpperColumns,
+}
+
+impl Plan<'_> {
+    /// Entries in L.
+    pub fn entries(&self) -> usize {
+        self.symbolic.entries
+    }
+
+    /// The factor of the plan's matrix: [`Factor::new`] is a plan and this.
+    pub fn factor(&self) -> std::result::Result<Factor, FactorError> {
+        Factor::from_symbolic(&self.symbolic, self.matrix)
+    }
+}
+
 impl Factor {
     pub fn new(a: &UpperColumns, max_entries: usize) -> std::result::Result<Factor, FactorError> {
-        Factor::from_symbolic(&Symbolic::new(a, max_entries)?, a)
+        Factor::plan(a, max_entries)?.factor()
+    }
+
+    /// The first half of [`Factor::new`]: the structure of the factor of `a`, refused when it
+    /// would hold more than `max_entries` entries.
+    pub fn plan(a: &UpperColumns, max_entries: usize) -> std::result::Result<Plan<'_>, FactorError> {
+        Ok(Plan { symbolic: Symbolic::new(a, max_entries)?, matrix: a })
     }
 
     pub(crate) fn from_symbolic(symbolic: &Symbolic, a: &UpperColumns) -> std::result::Result<Factor, FactorError> {
@@ -1710,6 +1760,36 @@ mod tests {
         check_solve(&csr, &f, 1e-13);
         // The cap is checked before the numeric factorization.
         assert!(matches!(Factor::new(&UpperColumns::from_symmetric(&csr), 10), Err(FactorError::TooLarge { .. })));
+        // The plan alone says how large the factor is, and refuses one over the cap with that
+        // size; the factor it leads to solves the system.
+        let columns = UpperColumns::from_symmetric(&csr);
+        let plan = Factor::plan(&columns, usize::MAX).unwrap();
+        assert_eq!(plan.entries(), f.entries());
+        check_solve(&csr, &plan.factor().unwrap(), 1e-13);
+        let entries = f.entries();
+        assert!(
+            matches!(Factor::plan(&columns, entries - 1), Err(FactorError::TooLarge { entries: found, limit }) if found == entries && limit == entries - 1)
+        );
+        assert!(Factor::plan(&columns, entries).is_ok());
+        // The work, counted without the factor: its entries, and for a column with c of them
+        // c (c − 1) / 2 products. The columns are those of an elimination of the pattern in
+        // the matrix's own order, which has the fill of any postorder of it.
+        let mut pattern: Vec<Vec<bool>> = a.iter().map(|row| row.iter().map(|value| *value != 0.0).collect()).collect();
+        let mut columns_of = Vec::new();
+        for j in 0..n {
+            let below: Vec<usize> = (j + 1..n).filter(|i| pattern[*i][j]).collect();
+            for i in &below {
+                for k in &below {
+                    pattern[*i][*k] = true;
+                }
+            }
+            columns_of.push(below.len() + 1);
+        }
+        let counted = work(&columns);
+        assert_eq!(counted.entries, columns_of.iter().sum::<usize>());
+        assert_eq!(counted.entries, entries);
+        assert_eq!(counted.multiplications, columns_of.iter().map(|c| (c * (c - 1) / 2) as f64).sum::<f64>());
+        assert!(counted.multiplications > entries as f64);
         // A singular matrix (a pure Laplacian has the constant vector in its null space).
         let mut sing = a.clone();
         for (k, row) in sing.iter_mut().enumerate() {
