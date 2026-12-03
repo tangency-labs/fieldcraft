@@ -103,13 +103,13 @@ fn without_displacement(params: &Value) -> String {
 }
 
 impl ModelApp {
-    /// Whether the Move Nodes form is open.
+    /// Whether the Move Nodes form is open for a new move (not editing a History step).
     pub fn moving_nodes(&self) -> bool {
-        self.dialog.as_ref().is_some_and(|d| d.command == COMMAND)
+        self.dialog.as_ref().is_some_and(|d| d.command == COMMAND && d.edit_index.is_none())
     }
 
     fn move_params(&self) -> Option<Value> {
-        let d = self.dialog.as_ref().filter(|d| d.command == COMMAND)?;
+        let d = self.dialog.as_ref().filter(|d| d.command == COMMAND && d.edit_index.is_none())?;
         serde_json::from_str::<Value>(&d.text).ok().filter(Value::is_object)
     }
 
@@ -189,7 +189,7 @@ impl ModelApp {
 
     /// What the open Move Nodes form would do, worked out once per form text and model revision.
     pub fn node_move_preview(&self) -> Option<Arc<Preview>> {
-        let d = self.dialog.as_ref().filter(|d| d.command == COMMAND)?;
+        let d = self.dialog.as_ref().filter(|d| d.command == COMMAND && d.edit_index.is_none())?;
         let key = (self.revision, d.text.clone());
         if let Some((k, p)) = &self.node_move.borrow().preview
             && *k == key

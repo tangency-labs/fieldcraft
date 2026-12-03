@@ -91,6 +91,24 @@ pub fn items(app: &ModelApp) -> (Vec<Item>, usize) {
 /// history empty (its journal came with the file), and the oldest steps go past the undo memory.
 const BEYOND_HISTORY: &str = "older than the undo history (it came with the opened model, or is past the undo memory), so it cannot be undone";
 
+/// The last single-click History roll, so click 2 of a double-click can restore the prior tip
+/// before opening the step's edit form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RecentRoll {
+    pub step: usize,
+    pub prior_done: usize,
+    pub after_revision: u64,
+}
+
+/// The open right-click context menu on a History step chip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StepMenu {
+    pub index: usize,
+    pub revision: u64,
+    pub at: egui::Pos2,
+    pub opened: bool,
+}
+
 /// Where the History bar asks the model to go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Roll {
@@ -114,9 +132,8 @@ impl ModelApp {
         } else if target > done + redo {
             self.set_status("Nothing to redo", false);
         } else if target != done {
-            let step = if target < done { "edit.undo" } else { "edit.redo" };
-            // An error shows in the status bar.
-            let _ = self.run(step, json!({"count": done.abs_diff(target)}));
+            // An error shows in the status bar; `run_command` closes any open edit form on revision change.
+            let _ = self.run("edit.roll", json!({"to": target}));
         }
     }
 
@@ -191,8 +208,11 @@ fn paint_badge(p: &egui::Painter, item: Rect, b: Badge, t: &Tokens) {
 }
 
 /// Text for an item's tooltip: what it did, and whether a click reaches it.
-fn tip(item: &Item, reachable: bool) -> kit::StatusTip {
-    let tail = if reachable { "Click to roll the model to here".to_string() } else { format!("This command is {BEYOND_HISTORY}") };
+fn tip(item: &Item, reachable: bool, active: bool) -> kit::StatusTip {
+    let mut tail = if reachable { "Click to roll the model to here".to_string() } else { format!("This command is {BEYOND_HISTORY}") };
+    if active && fieldcraft_engine::is_journal_step_editable(&item.command) {
+        tail.push_str(" · Double-click or right-click to edit");
+    }
     kit::StatusTip { head: describe(item), error: None, warning: None, tail }
 }
 
@@ -289,8 +309,9 @@ struct Steps<'a> {
 impl Steps<'_> {
     fn step(&self, strip: &mut history_bar::Strip<'_, '_>, item: &Item) {
         let reachable = item.end >= self.oldest;
+        let active = item.end <= self.done;
         let label = describe(item);
-        let tip = || tip(item, reachable);
+        let tip = || tip(item, reachable, active);
         let step = history_bar::Step {
             id: item.start as u64,
             slot: item.start,
@@ -413,15 +434,14 @@ pub(crate) fn run_transport(app: &mut ModelApp, control: kit::HistoryTransport) 
 pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui, floating: bool) {
     let t = Tokens::get(app.ui.dark);
     let r = ui.max_rect();
-    let (roll, toggle) = strip_only(app, ui, &t, r, floating);
+    let (actions, toggle) = strip_only(app, ui, &t, r, floating);
     if let Some(start) = toggle
         && !app.timeline_open.remove(&start)
     {
         app.timeline_open.insert(start);
     }
-    if let Some(roll) = roll {
-        app.roll(roll);
-    }
+    handle_strip_actions(app, None, actions);
+    show_step_menu(app, ui);
 }
 
 /// Rectangle where the top-docked History strip sits when `history_dock == HistoryDock::Top`.
@@ -445,7 +465,7 @@ pub(crate) fn top_strip_contents(app: &mut ModelApp, ui: &mut egui::Ui, availabl
     app.place("timeline", top);
     let container = kit::Container::new(ui.ctx(), kit::Surface::Panel);
     let frame = container.frame(ui.ctx(), t.timeline, kit::frame::Side::Left);
-    let (roll, toggle, dock) = container
+    let (header_roll, actions, toggle, dock) = container
         .area(egui::Id::unique("fc_timeline_top_card"))
         .fixed_pos(top.min)
         .show(ui.ctx(), |ui| {
@@ -453,8 +473,8 @@ pub(crate) fn top_strip_contents(app: &mut ModelApp, ui: &mut egui::Ui, availabl
             kit::Container::paint_panel_frame(ui.painter(), frame, card);
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt("fc_timeline_top").max_rect(card));
             child.set_clip_rect(card);
-            let (roll, toggle, grip) = contents(app, &mut child, &t, true);
-            (roll, toggle, follow_grip(ui, &grip, top, top, bottom))
+            let (header_roll, actions, toggle, grip) = contents(app, &mut child, &t, true);
+            (header_roll, actions, toggle, follow_grip(ui, &grip, top, top, bottom))
         })
         .inner;
     if let Some(dock) = dock
@@ -467,13 +487,12 @@ pub(crate) fn top_strip_contents(app: &mut ModelApp, ui: &mut egui::Ui, availabl
     {
         app.timeline_open.insert(start);
     }
-    if let Some(roll) = roll {
-        app.roll(roll);
-    }
+    handle_strip_actions(app, header_roll, actions);
+    show_step_menu(app, ui);
 }
 
 /// Strip-only rendering for `panel_runtime` where `WorkspacePanelHost` draws the grip, title, and transport controls.
-fn strip_only(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, r: Rect, floating: bool) -> (Option<Roll>, Option<usize>) {
+fn strip_only(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, r: Rect, floating: bool) -> (Vec<history_bar::Action>, Option<usize>) {
     let mut toggle: Option<usize> = None;
     let (undo, _) = app.session.undo_depth();
     let (list, done) = cached_items(app);
@@ -489,7 +508,6 @@ fn strip_only(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, r: Rect, floati
         reorder: false,
         handles: HANDLES,
     };
-    let mut roll = None;
     let mut actions = Vec::new();
     if list.is_empty() {
         let k = solidcraft_theme::Tokens::get();
@@ -508,14 +526,7 @@ fn strip_only(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, r: Rect, floati
         actions.extend(history_bar::strip(ui, &bar, r, r, "fc_timeline_strip", &mut steps).actions);
         toggle = steps.toggle;
     }
-    for action in actions {
-        roll = match action {
-            history_bar::Action::Seek { slot, .. } => Some(Roll::To(slot)),
-            history_bar::Action::Select { step, .. } => usize::try_from(step).ok().map(|at| Roll::To(at + 1)),
-            _ => roll,
-        };
-    }
-    (roll, toggle)
+    (actions, toggle)
 }
 
 /// Where the floating History card goes in `available` (the viewport below the application
@@ -559,7 +570,12 @@ fn follow_grip(ui: &egui::Ui, grip: &egui::Response, at: Rect, top: Rect, bottom
 /// the run to open or fold, and the grip's response (the grip and the title). Its controls, a click
 /// on a command and a dragged marker undo or redo through [`ModelApp::roll`]; the journal cannot be
 /// reordered.
-fn contents(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, floating: bool) -> (Option<Roll>, Option<usize>, egui::Response) {
+fn contents(
+    app: &mut ModelApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    floating: bool,
+) -> (Option<Roll>, Vec<history_bar::Action>, Option<usize>, egui::Response) {
     let mut toggle: Option<usize> = None;
     let r = ui.max_rect();
     let (undo, _) = app.session.undo_depth();
@@ -579,7 +595,7 @@ fn contents(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, floating: bool) -
         handles: HANDLES,
     };
     let head = header(ui, r);
-    let mut roll = head.clicked.and_then(|control| match control {
+    let header_roll = head.clicked.and_then(|control| match control {
         // First and Last go as far as the history holds.
         kit::HistoryTransport::First => Some(Roll::Undo(usize::MAX)),
         kit::HistoryTransport::Back => Some(Roll::Undo(1)),
@@ -610,15 +626,109 @@ fn contents(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, floating: bool) -
         actions.extend(history_bar::strip(ui, &bar, r, strip, "fc_timeline_strip", &mut steps).actions);
         toggle = steps.toggle;
     }
-    for action in actions {
-        roll = match action {
-            history_bar::Action::Seek { slot, .. } => Some(Roll::To(slot)),
-            // A command's chip rolls the model to just after it (or says why it cannot).
-            history_bar::Action::Select { step, .. } => usize::try_from(step).ok().map(|at| Roll::To(at + 1)),
-            _ => roll,
-        };
+    (header_roll, actions, toggle, head.grip)
+}
+
+/// Apply actions emitted by `history_bar::strip` (double-click Edit, right-click Menu, or Roll).
+fn handle_strip_actions(app: &mut ModelApp, header_roll: Option<Roll>, actions: Vec<history_bar::Action>) {
+    if let Some(roll) = header_roll {
+        app.last_timeline_roll = None;
+        app.timeline_menu = None;
+        app.roll(roll);
     }
-    (roll, toggle, head.grip)
+    if let Some(step) = actions.iter().find_map(|a| match a {
+        history_bar::Action::Edit(step) => Some(*step),
+        _ => None,
+    }) {
+        app.timeline_menu = None;
+        if let Ok(at) = usize::try_from(step) {
+            if let Some(r) = app.last_timeline_roll.take()
+                && r.step == at
+                && r.after_revision == app.session.revision()
+            {
+                app.roll_to(r.prior_done);
+            }
+            if at < app.session.journal.len() {
+                app.open_journal_step_edit(at);
+            } else {
+                app.set_status("Roll forward to that step before editing it", false);
+            }
+        }
+        return;
+    }
+    if let Some((step, at)) = actions.iter().find_map(|a| match a {
+        history_bar::Action::Menu { step, at } => Some((*step, *at)),
+        _ => None,
+    }) {
+        if let Ok(index) = usize::try_from(step) {
+            app.timeline_menu = Some(StepMenu { index, revision: app.session.revision(), at, opened: true });
+        }
+        return;
+    }
+    for action in actions {
+        match action {
+            history_bar::Action::Seek { slot, .. } => {
+                app.last_timeline_roll = None;
+                app.timeline_menu = None;
+                app.roll(Roll::To(slot));
+            }
+            history_bar::Action::Select { step, .. } => {
+                app.timeline_menu = None;
+                if let Ok(at) = usize::try_from(step) {
+                    let prior_done = app.session.journal.len();
+                    app.roll(Roll::To(at + 1));
+                    if app.session.journal.len() != prior_done {
+                        app.last_timeline_roll = Some(RecentRoll { step: at, prior_done, after_revision: app.session.revision() });
+                    } else {
+                        app.last_timeline_roll = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Show the right-click context menu for a History step chip (`Edit…`, `Roll to here`).
+fn show_step_menu(app: &mut ModelApp, ui: &egui::Ui) {
+    let Some(mut menu) = app.timeline_menu.take() else {
+        return;
+    };
+    if menu.revision != app.session.revision() {
+        return;
+    }
+    let done = app.session.journal.len();
+    let cmd = app
+        .session
+        .journal
+        .get(menu.index)
+        .map(|(c, _)| c.clone())
+        .or_else(|| menu.index.checked_sub(done).and_then(|offset| app.session.redo_entries().nth(offset)).map(|(c, _)| c.clone()));
+    let Some(cmd) = cmd else {
+        return;
+    };
+    let (undo, redo) = app.session.undo_depth();
+    let oldest = done.saturating_sub(undo);
+    let target = menu.index + 1;
+    let reachable = target >= oldest && target <= done + redo && target != done;
+    let editable = menu.index < done && fieldcraft_engine::is_journal_step_editable(&cmd);
+    let items =
+        vec![kit::Item::action("timeline:edit", "Edit…", "").on(editable), kit::Item::action("timeline:roll", "Roll to here", "").on(reachable)];
+    let anchor = Rect::from_min_size(menu.at, vec2(1.0, 1.0));
+    let out = kit::Menu::popup(ui.ctx(), egui::Id::unique("fc_timeline_step_menu"), kit::MenuAnchor::Rect(anchor), &items, menu.opened);
+    menu.opened = false;
+    match out.picked.as_ref().map(|item| item.id.as_str()) {
+        Some("timeline:edit") => {
+            app.open_journal_step_edit(menu.index);
+        }
+        Some("timeline:roll") => {
+            app.roll_to(target);
+        }
+        _ if !out.close => {
+            app.timeline_menu = Some(menu);
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -667,7 +777,7 @@ mod tests {
         assert_eq!(badge("model.load.edit"), Some(Badge::Edit));
         assert_eq!(describe(&create), "Add reference point RP1");
         assert_eq!(describe(&delete), "Delete reference point RP1");
-        assert!(!tip(&delete, true).plain().contains('{'));
+        assert!(!tip(&delete, true, true).plain().contains('{'));
         let nodes = Item { end: 3, ..item("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})) };
         assert_eq!(describe(&nodes), "Add Node × 3");
     }
@@ -1004,5 +1114,446 @@ mod tests {
         // The card's area is on the Background layer, shielding pointer input from the view below.
         let hit = ctx.layer_id_at(card.center());
         assert_eq!(hit.map(|l| l.order), Some(egui::Order::Background), "{hit:?}");
+    }
+
+    fn double_click_at(ctx: &egui::Context, app: &mut ModelApp, size: egui::Vec2, at: egui::Pos2) {
+        let btn = |pressed| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() },
+            ]
+        };
+        let mut t = ctx.input(|i| i.time) + 1.0;
+        for events in [btn(true), btn(false), btn(true), btn(false), Vec::new()] {
+            t += 1.0 / 60.0;
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), time: Some(t), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        }
+    }
+
+    fn right_click_at(ctx: &egui::Context, app: &mut ModelApp, size: egui::Vec2, at: egui::Pos2) {
+        let btn = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+        frame(ctx, app, size, vec![egui::Event::PointerMoved(at)]);
+        frame(ctx, app, size, vec![btn(true)]);
+        frame(ctx, app, size, vec![btn(false)]);
+        frame(ctx, app, size, Vec::new());
+    }
+
+    #[test]
+    fn double_click_on_active_step_restores_roll_and_opens_edit_form() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [1, 0, 0]})).unwrap();
+        app.run("model.reference_point.create", json!({"name": "RP1", "xyz": [2, 0, 0]})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, Vec::new());
+        }
+        // Open the run of reference points, then double-click RP0 (index 0).
+        let run = solidcraft_ui_registry::handle_at("timeline:run:0").expect("run chip");
+        click_at(&ctx, &mut app, size, run);
+        let rp0 = solidcraft_ui_registry::handle_at("timeline:step:Add reference point RP0").expect("RP0 chip");
+        double_click_at(&ctx, &mut app, size, rp0);
+
+        // Click 1's rollback must be restored so all 3 steps stay in the journal.
+        assert_eq!(app.session.journal.len(), 3);
+        let d = app.dialog.as_ref().expect("edit form opened");
+        assert_eq!(d.command, "model.reference_point.create");
+        assert_eq!(d.edit_index, Some(0));
+        let shown: Value = serde_json::from_str(&d.text).unwrap();
+        assert_eq!(shown["name"], "RP0");
+    }
+
+    #[test]
+    fn double_click_on_undone_step_does_not_open_edit_form() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [0, 0, 0]})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        app.roll_to(1);
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, Vec::new());
+        }
+        let mat = solidcraft_ui_registry::handle_at("timeline:step:Add material Steel").expect("undone chip");
+        double_click_at(&ctx, &mut app, size, mat);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn right_click_menu_opens_edit_form_without_rolling() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [0, 0, 0]})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, Vec::new());
+        }
+        let rp0 = solidcraft_ui_registry::handle_at("timeline:step:Add reference point RP0").expect("RP0 chip");
+        right_click_at(&ctx, &mut app, size, rp0);
+        assert_eq!(app.session.journal.len(), 2, "right-click must not roll");
+        assert!(app.timeline_menu.is_some());
+        let edit_btn = solidcraft_ui_registry::handle_at("menu:Edit…").expect("Edit menu item");
+        click_at(&ctx, &mut app, size, edit_btn);
+        let d = app.dialog.as_ref().expect("edit form opened");
+        assert_eq!(d.edit_index, Some(0));
+        assert_eq!(d.command, "model.reference_point.create");
+        assert_eq!(app.selected, Some((crate::browser::Def::ReferencePoint, "RP0".to_string())));
+    }
+
+    #[test]
+    fn fast_journal_edit_submits_synchronously() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        assert!(app.open_journal_step_edit(0));
+        assert_eq!(app.selected, Some((crate::browser::Def::Material, "Steel".to_string())));
+        let mut params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        params["elastic"]["young"] = json!(220_000);
+        app.dialog.as_mut().unwrap().text = params.to_string();
+
+        app.submit_dialog();
+        assert!(app.loading.is_none());
+        assert!(app.dialog.is_none());
+        let Some(fieldcraft_model::Elastic::Isotropic { young, .. }) = app.session.model.material("Steel").unwrap().elastic.as_ref() else {
+            panic!("expected isotropic Steel");
+        };
+        assert!((young - 220_000e6).abs() < 1e-3);
+    }
+
+    #[test]
+    fn long_tail_journal_edit_dispatches_in_background_and_handles_success_and_error() {
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [{"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "Base"}}]}).to_string(),
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("fc-ui-edit-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design_path = dir.join("box.solidcraft");
+        std::fs::write(&design_path, &bytes).unwrap();
+
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": design_path.to_str().unwrap()})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        // `geometry.open` is an `is_long()` command, so editing step 1 after opening (beyond undo)
+        // replays from step 0 and dispatches in the background.
+        app.session.execute("file.save_as", &json!({"path": dir.join("m.fieldcraft").to_str().unwrap()})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": dir.join("m.fieldcraft").to_str().unwrap()})).unwrap();
+        let mut app = ModelApp::new(reopened);
+
+        assert!(app.open_journal_step_edit(1));
+        let mut params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        params["elastic"]["young"] = json!(215_000);
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        app.submit_dialog();
+        assert!(app.loading.is_some(), "long tail must dispatch in background");
+        app.wait_loaded();
+        assert!(app.dialog.is_none(), "background edit closes form on success");
+        let Some(fieldcraft_model::Elastic::Isotropic { young, .. }) = app.session.model.material("Steel").unwrap().elastic.as_ref() else {
+            panic!("expected isotropic Steel");
+        };
+        assert!((young - 215_000e6).abs() < 1e-3);
+
+        // Background failure keeps dialog open with error and leaves session untouched.
+        assert!(app.open_journal_step_edit(0));
+        let mut bad_open: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        bad_open["path"] = json!(dir.join("missing.solidcraft").to_str().unwrap());
+        app.dialog.as_mut().unwrap().text = bad_open.to_string();
+        app.submit_dialog();
+        assert!(app.loading.is_some());
+        app.wait_loaded();
+        assert!(app.dialog.as_ref().and_then(|d| d.error.as_ref()).is_some(), "error shown in open form");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn beyond_history_suppressed_chip_supports_double_click_and_right_click_edit() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [1, 0, 0]})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        let dir = std::env::temp_dir().join(format!("fc-ui-beyond-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("beyond.fieldcraft");
+        app.session.execute("file.save_as", &json!({"path": file_path.to_str().unwrap()})).unwrap();
+
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": file_path.to_str().unwrap()})).unwrap();
+        assert_eq!(reopened.undo_depth(), (0, 0));
+        let mut app = ModelApp::new(reopened);
+
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, Vec::new());
+        }
+        let rp0 = solidcraft_ui_registry::handle_at("timeline:step:Add reference point RP0").expect("suppressed RP0 chip");
+        double_click_at(&ctx, &mut app, size, rp0);
+        assert_eq!(app.dialog.as_ref().and_then(|d| d.edit_index), Some(0));
+
+        app.close_dialog();
+        assert!(app.dialog.is_none());
+        frame(&ctx, &mut app, size, Vec::new());
+
+        let rp0 = solidcraft_ui_registry::handle_at("timeline:step:Add reference point RP0").expect("suppressed RP0 chip");
+        right_click_at(&ctx, &mut app, size, rp0);
+        assert!(app.timeline_menu.is_some(), "right-click on suppressed chip opens menu");
+        let edit_btn = solidcraft_ui_registry::handle_at("menu:Edit…").expect("Edit menu item");
+        click_at(&ctx, &mut app, size, edit_btn);
+        assert_eq!(app.dialog.as_ref().and_then(|d| d.edit_index), Some(0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_mode_blocks_create_from_form_and_pending_set() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        app.run("mesh.node.add", json!({"label": 2, "xyz": [1, 0, 0]})).unwrap();
+        app.run("model.set.create", json!({"name": "Existing", "nodes": [1]})).unwrap();
+        app.run("model.boundary_condition.create", json!({"name": "BC1", "type": "fixed", "target": {"set": "Existing"}})).unwrap();
+
+        let bc_index = app.session.journal.len() - 1;
+        assert!(app.open_journal_step_edit(bc_index));
+
+        // `create_from_form` must be a no-op while editing a journal step.
+        app.create_from_form(fieldcraft_engine::schema::Collection::Set, "target/set".into());
+        let d = app.dialog.as_ref().expect("edit form stays open");
+        assert_eq!(d.command, "model.boundary_condition.create");
+        assert_eq!(d.edit_index, Some(bc_index));
+        assert!(d.back.is_none());
+
+        // Selecting an existing set's members succeeds without populating `pending_set`.
+        app.select([crate::selection::Item::Node(1)], crate::selection::Mode::Replace);
+        assert!(app.use_selection_in_dialog().is_ok());
+        assert!(app.dialog.as_ref().unwrap().pending_set.is_none());
+
+        // Selecting members with no matching set is refused in edit mode and never creates `pending_set`.
+        app.select([crate::selection::Item::Node(2)], crate::selection::Mode::Replace);
+        let err = app.use_selection_in_dialog().unwrap_err();
+        assert!(err.contains("existing set"), "{err}");
+        assert!(app.dialog.as_ref().unwrap().pending_set.is_none());
+    }
+
+    #[test]
+    fn rolling_or_mutating_journal_closes_or_rejects_stale_edit_dialog() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [0, 0, 0]})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+
+        assert!(app.open_journal_step_edit(0));
+        app.roll_to(1);
+        assert!(app.dialog.is_none(), "rolling closes edit-mode dialog");
+
+        app.roll_to(2);
+        assert!(app.open_journal_step_edit(0));
+        let mut edited: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        edited["name"] = json!("RP_STALE");
+        app.dialog.as_mut().unwrap().text = edited.to_string();
+
+        // Simulate out-of-band session mutation while the edit dialog is open.
+        app.session.execute("mesh.node.add", &json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        app.submit_dialog();
+        assert!(app.dialog.is_none(), "stale edit dialog must close on submit");
+        assert_eq!(app.session.journal[0].1["name"], "RP0");
+    }
+
+    #[test]
+    fn unit_change_closes_or_rejects_open_edit_dialog() {
+        use fieldcraft_model::units::{DisplaySystem, Preset};
+
+        let mut app = ModelApp::new(Session::default());
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [1000, 0, 0]})).unwrap();
+        assert!(app.open_journal_step_edit(0));
+
+        app.set_default_units(DisplaySystem::new(Preset::MKgS));
+        assert!(app.dialog.is_none(), "changing default units closes open edit dialog");
+
+        assert!(app.open_journal_step_edit(0));
+        // Mutate default_units directly without `follow_units`, then submit -> rejected as stale.
+        app.session.default_units = DisplaySystem::new(Preset::MmTonneS);
+        app.submit_dialog();
+        assert!(app.dialog.is_none(), "stale unit-mismatch edit dialog closes on submit");
+        let x_m = app.session.model.node(1).unwrap().xyz[0];
+        assert!((x_m - 1.0).abs() < 1e-12, "node position must remain 1.0 m: {x_m}");
+    }
+
+    #[test]
+    fn run_dialog_on_edit_form_updates_step_in_place_instead_of_appending() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+
+        assert!(app.open_journal_step_edit(0));
+        let mut params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        params["elastic"]["young"] = json!(230_000);
+        app.dialog.as_mut().unwrap().text = params.to_string();
+
+        app.run_dialog().unwrap();
+        assert!(app.dialog.is_none());
+        assert_eq!(app.session.journal.len(), 2);
+        let Some(fieldcraft_model::Elastic::Isotropic { young, .. }) = app.session.model.material("Steel").unwrap().elastic.as_ref() else {
+            panic!("expected isotropic Steel");
+        };
+        assert!((young - 230_000e6).abs() < 1e-3);
+    }
+
+    #[test]
+    fn background_edit_completion_does_not_close_later_form_for_same_command() {
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [{"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "Base"}}]}).to_string(),
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("fc-ui-edit-opening-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design_path = dir.join("box.solidcraft");
+        std::fs::write(&design_path, &bytes).unwrap();
+
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": design_path.to_str().unwrap()})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        app.session.execute("file.save_as", &json!({"path": dir.join("m.fieldcraft").to_str().unwrap()})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": dir.join("m.fieldcraft").to_str().unwrap()})).unwrap();
+        let mut app = ModelApp::new(reopened);
+
+        assert!(app.open_journal_step_edit(1));
+        let mut params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        params["elastic"]["young"] = json!(215_000);
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        app.submit_dialog();
+        assert!(app.loading.is_some());
+
+        // Open a new form for the same command while the background edit job is still running.
+        app.open_form("model.material.create", json!({"name": "NewMat"}));
+        app.wait_loaded();
+        let d = app.dialog.as_ref().expect("replacement form must remain open");
+        assert!(d.text.contains("NewMat"), "{}", d.text);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_click_roll_then_right_click_edit_preserves_downstream_steps() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [0, 0, 0]})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [1, 0, 0]})).unwrap();
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, Vec::new());
+        }
+
+        // Single-click RP0 chip rolls back to step 0 (steps 1 and 2 move to `redo`).
+        let rp0 = solidcraft_ui_registry::handle_at("timeline:step:Add reference point RP0").expect("RP0 chip");
+        click_at(&ctx, &mut app, size, rp0);
+        assert_eq!(app.session.journal.len(), 1);
+        assert_eq!(app.session.undo_depth(), (1, 2));
+
+        // Right-click RP0 -> Edit... -> rename RP0 to RP0_EDITED -> submit.
+        let rp0 = solidcraft_ui_registry::handle_at("timeline:step:Add reference point RP0").expect("RP0 chip after roll");
+        right_click_at(&ctx, &mut app, size, rp0);
+        let edit_btn = solidcraft_ui_registry::handle_at("menu:Edit…").expect("Edit menu item");
+        click_at(&ctx, &mut app, size, edit_btn);
+        let mut params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        params["name"] = json!("RP0_EDITED");
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        app.submit_dialog();
+
+        assert!(app.dialog.is_none());
+        assert_eq!(app.session.journal.len(), 3);
+        assert_eq!(app.session.undo_depth(), (3, 0));
+        assert!(app.session.model.reference_point("RP0_EDITED").is_some());
+        assert!(app.session.model.material("Steel").is_some());
+        assert!(app.session.model.node(1).is_some());
+    }
+
+    #[test]
+    fn roll_to_after_journal_edit_moves_marker_and_ctrl_z_reverts_edit() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [1, 0, 0]})).unwrap();
+
+        assert!(app.open_journal_step_edit(0));
+        let mut params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        params["elastic"]["young"] = json!(225_000);
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        app.submit_dialog();
+        assert!(app.dialog.is_none());
+
+        // Rolling the timeline marker walks 1-to-1 while preserving the edited parameter.
+        app.roll_to(1);
+        assert_eq!(app.session.journal.len(), 1);
+        assert!(app.session.model.node(1).is_none());
+        let Some(fieldcraft_model::Elastic::Isotropic { young, .. }) = app.session.model.material("Steel").unwrap().elastic.as_ref() else {
+            panic!("expected isotropic Steel");
+        };
+        assert!((young - 225_000e6).abs() < 1e-3);
+
+        app.roll_to(2);
+        assert_eq!(app.session.journal.len(), 2);
+        assert!(app.session.model.node(1).is_some());
+
+        // Ctrl+Z (`edit.undo`) at the post-edit revision reverts the Step 0 edit.
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.journal.len(), 2);
+        assert!(app.session.can_redo());
+        let Some(fieldcraft_model::Elastic::Isotropic { young, .. }) = app.session.model.material("Steel").unwrap().elastic.as_ref() else {
+            panic!("expected isotropic Steel");
+        };
+        assert!((young - 200_000e6).abs() < 1e-3);
+    }
+
+    #[test]
+    fn definition_edit_clears_mesh_and_seed_selection_and_disables_node_drag() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        app.run("mesh.node.add", json!({"label": 2, "xyz": [1, 0, 0]})).unwrap();
+        app.run("mesh.node.add", json!({"label": 3, "xyz": [0, 1, 0]})).unwrap();
+        app.run("mesh.node.add", json!({"label": 4, "xyz": [0, 0, 1]})).unwrap();
+        app.run("mesh.element.add", json!({"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]})).unwrap();
+        app.run("mesh.node.move", json!({"nodes": [1], "by": [0.1, 0.0, 0.0], "on_geometry": false})).unwrap();
+
+        app.selected_mesh = true;
+        app.selected_seed = Some(fieldcraft_model::GeometryRef::face("Base", "F1:top").unwrap());
+        assert!(app.open_journal_step_edit(0));
+        assert_eq!(app.selected, Some((crate::browser::Def::Material, "Steel".into())));
+        assert!(!app.selected_mesh);
+        assert!(app.selected_seed.is_none());
+
+        let move_idx = app.session.journal.iter().position(|(c, _)| c == "mesh.node.move").unwrap();
+        assert!(app.open_journal_step_edit(move_idx));
+        assert!(!app.moving_nodes(), "viewport node drag must be disabled while editing a History step");
+        assert!(app.node_move_preview().is_none(), "edit mode must not preview recorded move twice");
+        assert!(app.node_move_note().is_none());
+
+        app.open_form("mesh.node.move", json!({"nodes": [1], "by": [0.1, 0.0, 0.0], "on_geometry": false}));
+        assert!(app.moving_nodes());
+        assert!(app.node_move_preview().is_some(), "new move form must still compute live preview");
+    }
+
+    #[test]
+    fn stale_step_menu_closes_when_revision_changes() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, Vec::new());
+        }
+        let chip = solidcraft_ui_registry::handle_at("timeline:step:Add material Steel").expect("Steel chip");
+        right_click_at(&ctx, &mut app, size, chip);
+        assert!(app.timeline_menu.is_some());
+
+        // Mutate the session outside the History bar handlers, then render one frame -> stale menu closes.
+        app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        frame(&ctx, &mut app, size, Vec::new());
+        assert!(app.timeline_menu.is_none());
     }
 }

@@ -132,6 +132,8 @@ impl ModelApp {
             search_opening: _,
             tree_open,
             timeline_open,
+            last_timeline_roll,
+            timeline_menu,
             selected,
             selected_seed,
             selected_mesh,
@@ -189,6 +191,8 @@ impl ModelApp {
         }
         *tree_open = TREE_OPEN.into_iter().map(str::to_string).collect();
         timeline_open.clear();
+        *last_timeline_roll = None;
+        *timeline_menu = None;
         *timeline = None;
         *mesh_rows = Default::default();
         *selected = None;
