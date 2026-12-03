@@ -1,9 +1,9 @@
 //! The device backend (native targets).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
+use fieldcraft_gpu::compute::{self, ComputeDevice, Request};
 use fieldcraft_gpu::select::{self, Policy};
 use fieldcraft_lbm::backend::{Backend, Fields};
 use fieldcraft_lbm::lattice::{C, Q, W};
@@ -73,7 +73,7 @@ fn update_diagnostic_phase(phase: Option<&str>) {
         if let Some(phase) = phase {
             context.phase = phase.to_string();
         }
-        context.devices_opened = Some(DEVICES_OPENED.load(Ordering::Relaxed));
+        context.devices_opened = Some(compute::devices_opened());
         context.instances_opened = Some(select::instances_opened());
         progress.set_backend_diagnostic(Some(context));
     }
@@ -84,38 +84,6 @@ const MAX_CHUNK: u64 = 64;
 
 /// How long one wait for the device may take before the solve gives up on it.
 const DEVICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// How long a readback waits for its mapping callback before it polls the device again.
-const CALLBACK_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
-
-/// Wait for the mapping callback itself, not just the submission: another thread may have
-/// collected the callback in its poll but not invoked it yet (#800). The polling closure keeps
-/// this wait testable without a GPU or a scheduler-dependent race.
-fn wait_for_readback(
-    rx: &std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
-    timeout: std::time::Duration,
-    mut poll: impl FnMut(std::time::Duration) -> Result<()>,
-) -> Result<()> {
-    let start = std::time::Instant::now();
-    let deadline = start + timeout;
-    loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        poll(left)?;
-        match rx.recv_timeout(CALLBACK_WAIT.min(left)) {
-            Ok(mapped) => return mapped.map_err(gpu_error),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                return Err(gpu_error(format!("the readback did not complete: mapping callback timed out after {} s", timeout.as_secs())));
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(gpu_error(format!(
-                    "the readback did not complete: mapping callback disconnected after {:.3} s",
-                    start.elapsed().as_secs_f64()
-                )));
-            }
-        }
-    }
-}
 
 /// Seconds in a nanosecond: GPU timestamp periods are in nanoseconds (wgpu).
 const NANOSECOND: f64 = 1e-9; // unit-factors: wall-clock profiling time, not a model quantity
@@ -176,11 +144,6 @@ pub fn register() {
     );
 }
 
-/// The most bytes one storage buffer may hold under `limits`.
-fn buffer_cap(limits: &wgpu::Limits) -> u64 {
-    limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
-}
-
 /// The most bytes one storage buffer may hold on the adapter `FIELDCRAFT_GPU` picks (the
 /// device is requested with the adapter's own limits, see [`GpuFlow::with_options`]): asked once
 /// per process, since enumerating adapters is slow.
@@ -189,7 +152,7 @@ fn buffer_limit() -> Option<u64> {
     *LIMIT.get_or_init(|| {
         let policy = Policy::from_env().ok()?;
         let (adapter, _) = select::adapter(policy).ok()??;
-        Some(buffer_cap(&adapter.limits()))
+        Some(compute::buffer_cap(&adapter.limits()))
     })
 }
 
@@ -224,8 +187,8 @@ pub struct KernelTime {
 
 /// A prepared flow on the device.
 pub struct GpuFlow {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    /// The compute device the flow runs on, which reads its results back.
+    compute: Arc<ComputeDevice>,
     /// With [`Options::profile`]: the GPU time of each kernel so far.
     kernel_times: Option<std::cell::RefCell<std::collections::BTreeMap<&'static str, KernelTime>>>,
     /// How long compiling the kernels took for this flow (zero when the process had compiled
@@ -839,83 +802,25 @@ fn compile(device: &wgpu::Device, variant: Variant) -> Result<Kernels> {
     Ok(kernels)
 }
 
-/// A device opened for fluid solves, kept for the process with the kernels compiled on it, so a
-/// solve after the first compiles nothing (#588: DX12 keeps its compiled shaders per device, and
-/// recompiling them with FXC took 9 s per solve). Pipelines cannot outlive their device, so the
-/// device is what is kept; wgpu's pipeline cache, which could keep them across runs, is unsafe
-/// to create (and a stub on DX12).
-struct Shared {
-    /// The adapter and the features the device was opened with.
-    key: String,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    /// Set by the device-lost callback: the next solve opens a new device.
-    lost: Arc<AtomicBool>,
-    kernels: Mutex<Vec<(Variant, Arc<Kernels>)>>,
-}
+/// The kernels compiled so far, per device and variant. An entry holds its device weakly, so a
+/// retired device's kernels go with it.
+static COMPILED: Mutex<Vec<(Weak<ComputeDevice>, Variant, Arc<Kernels>)>> = Mutex::new(Vec::new());
 
-/// The devices kept so far (one per adapter and feature set).
-static DEVICES: Mutex<Vec<Arc<Shared>>> = Mutex::new(Vec::new());
-/// Successful LBM compute-device creations, including devices subsequently lost/retired.
-static DEVICES_OPENED: AtomicU64 = AtomicU64::new(0);
-
-/// The kept device for `adapter` with `features`, or a new one, opened with the adapter's buffer
-/// sizes and `storage_buffers` per compute stage.
-fn shared_device(adapter: &wgpu::Adapter, features: wgpu::Features, storage_buffers: u32) -> Result<(Arc<Shared>, bool)> {
-    let info = adapter.get_info();
-    let key = format!("{:?} {} {:04x}:{:04x} {:?} {} {features:?}", info.backend, info.name, info.vendor, info.device, info.device_type, info.driver);
-    let mut devices = DEVICES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    devices.retain(|d| !d.lost.load(Ordering::Acquire));
-    if let Some(d) = devices.iter().find(|d| d.key == key) {
-        return Ok((d.clone(), false));
+/// The kernels of `variant` on `device`, compiled by the first solve that needs them, and the seconds
+/// that took (zero when kept). Kept per device: pipelines cannot outlive it, compiling is slow (DX12 with
+/// FXC: seconds), and wgpu's pipeline cache is unsafe to create (a stub on DX12).
+fn kernels(device: &Arc<ComputeDevice>, variant: Variant) -> Result<(Arc<Kernels>, f64)> {
+    let mut built = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+    built.retain(|(d, _, _)| d.strong_count() > 0);
+    if let Some((_, _, k)) = built.iter().find(|(d, v, _)| *v == variant && std::ptr::eq(d.as_ptr(), Arc::as_ptr(device))) {
+        return Ok((k.clone(), 0.0));
     }
-    let have = adapter.limits();
-    let mut limits = wgpu::Limits::default().using_resolution(have.clone());
-    limits.max_buffer_size = have.max_buffer_size;
-    limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size;
-    // Exactly what the busiest kernel binds, so every device (the CI's lavapipe too) proves the
-    // kernels fit an adapter that allows no more.
-    limits.max_storage_buffers_per_shader_stage = storage_buffers;
-    update_diagnostic_phase(Some("device_requested"));
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("fieldcraft lbm"),
-        required_features: features,
-        required_limits: limits,
-        ..Default::default()
-    }))
-    .map_err(gpu_error)?;
-    DEVICES_OPENED.fetch_add(1, Ordering::Relaxed);
-    let lost = Arc::new(AtomicBool::new(false));
-    let flag = lost.clone();
-    device.set_device_lost_callback(move |reason, message| {
-        log::warn!("the fluid solver's GPU device was lost ({reason:?}): {message}");
-        flag.store(true, Ordering::Release);
-    });
-    let shared = Arc::new(Shared { key, device, queue, lost, kernels: Mutex::new(Vec::new()) });
-    devices.push(shared.clone());
-    Ok((shared, true))
-}
-
-impl Shared {
-    /// The kernels of `variant`, compiled on the first solve that needs them; and how long that
-    /// took (zero when they were compiled before).
-    fn kernels(&self, variant: Variant) -> Result<(Arc<Kernels>, f64)> {
-        let mut built = self.kernels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, k)) = built.iter().find(|(v, _)| *v == variant) {
-            return Ok((k.clone(), 0.0));
-        }
-        fieldcraft_model::progress::stage("Compiling the GPU kernels", None, "");
-        let start = std::time::Instant::now();
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let kernels = compile(&self.device, variant)?;
-        // Kept only when they compiled.
-        if let Some(e) = pollster::block_on(scope.pop()) {
-            return Err(gpu_error(e));
-        }
-        let kernels = Arc::new(kernels);
-        built.push((variant, kernels.clone()));
-        Ok((kernels, start.elapsed().as_secs_f64()))
-    }
+    fieldcraft_model::progress::stage("Compiling the GPU kernels", None, "");
+    let start = std::time::Instant::now();
+    let kernels = device.scoped(|d| compile(d, variant)).map_err(gpu_error)??;
+    let kernels = Arc::new(kernels);
+    built.push((Arc::downgrade(device), variant, kernels.clone()));
+    Ok((kernels, start.elapsed().as_secs_f64()))
 }
 
 impl GpuFlow {
@@ -990,9 +895,9 @@ impl GpuFlow {
         };
         fieldcraft_model::progress::backend_diagnostic(fieldcraft_model::progress::BackendDiagnostic {
             phase: "selecting_adapter".into(),
-            devices_opened: Some(DEVICES_OPENED.load(Ordering::Relaxed)),
+            devices_opened: Some(compute::devices_opened()),
             instances_opened: Some(select::instances_opened()),
-            counter_scope: "devices: successful LBM compute creations, including retired devices; viewport, meshing and external/driver devices are not counted. instances: gpu::select creations; external viewport and driver-internal instances are not counted.".into(),
+            counter_scope: "devices: successful compute-device creations in fieldcraft_gpu::compute (every solver), including retired devices; viewport and external/driver devices are not counted. instances: gpu::select creations; external viewport and driver-internal instances are not counted.".into(),
             ..Default::default()
         });
         // Validate zone values before opening a device or doing device work.
@@ -1036,8 +941,8 @@ impl GpuFlow {
         }
         let storage_buffers = reflection()?.storage_buffers;
         check_storage_buffers(info.backend, adapter.limits().max_storage_buffers_per_shader_stage, storage_buffers)?;
-        let (shared, created) = shared_device(&adapter, features, storage_buffers)?;
-        let (device, queue) = (&shared.device, &shared.queue);
+        let (compute, created) = compute::open(&adapter, Request { features, storage_buffers }).map_err(gpu_error)?;
+        let (device, queue) = (compute.device(), compute.queue());
         if let Some(progress) = fieldcraft_model::progress::current()
             && let Some(mut context) = progress.backend_diagnostic()
         {
@@ -1054,7 +959,7 @@ impl GpuFlow {
         };
         let elem = 4u64;
         let pop_bytes = elem * (Q * n) as u64;
-        let cap = buffer_cap(&device.limits());
+        let cap = compute::buffer_cap(&device.limits());
         if pop_bytes > cap {
             use fieldcraft_lbm::memory::megabytes;
             return Err(Error::Limit(format!(
@@ -1546,27 +1451,30 @@ impl GpuFlow {
         let solid_f_buf = storage("lbm solid values", &bytes_f32(solid_f));
         let solid_s_buf = storage("lbm solid state", &bytes_f32(solid_s));
 
-        let (kernels, pipeline_seconds) = shared.kernels(Variant {
-            aa,
-            inlets,
-            regularized,
-            mrt: flow.collision() == fieldcraft_model::Collision::Mrt,
-            smagorinsky: flow.smagorinsky() > 0.0,
-            wall_model: wall_count > 0 && flow.wall_model(),
-            van_driest: damping_count > 0,
-            wall_bounce: wall_count > 0 && flow.wall_bounce(),
-            on_node,
-            hrr: hybrid.is_some(),
-            vreman: flow.vreman() > 0.0,
-            dynamic: hybrid == Some(HrrSigma::Dynamic),
-            trace_bulk: flow.trace_bulk_one() && flow.hybrid_sigma().is_some(),
-            zones: zones.zones > 0,
-            interpolated,
-            sa: sa_faces.is_some(),
-            sa_law,
-            layer_rows: u32::try_from(layer_rows).map_err(|_| Error::Limit("too many layer rows for the GPU solver".into()))?,
-            quadratic,
-        })?;
+        let (kernels, pipeline_seconds) = kernels(
+            &compute,
+            Variant {
+                aa,
+                inlets,
+                regularized,
+                mrt: flow.collision() == fieldcraft_model::Collision::Mrt,
+                smagorinsky: flow.smagorinsky() > 0.0,
+                wall_model: wall_count > 0 && flow.wall_model(),
+                van_driest: damping_count > 0,
+                wall_bounce: wall_count > 0 && flow.wall_bounce(),
+                on_node,
+                hrr: hybrid.is_some(),
+                vreman: flow.vreman() > 0.0,
+                dynamic: hybrid == Some(HrrSigma::Dynamic),
+                trace_bulk: flow.trace_bulk_one() && flow.hybrid_sigma().is_some(),
+                zones: zones.zones > 0,
+                interpolated,
+                sa: sa_faces.is_some(),
+                sa_law,
+                layer_rows: u32::try_from(layer_rows).map_err(|_| Error::Limit("too many layer rows for the GPU solver".into()))?,
+                quadratic,
+            },
+        )?;
         // Every binding's buffer in bind group k (the two differ in the phase and the A–B swap).
         let resource = |binding: u32, k: usize| -> Option<&wgpu::Buffer> {
             Some(match binding {
@@ -1627,8 +1535,7 @@ impl GpuFlow {
             }
         }
         Ok(GpuFlow {
-            device: device.clone(),
-            queue: queue.clone(),
+            compute,
             kernel_times: profile.then(Default::default),
             pipeline_seconds,
             open_targets: open_f,
@@ -1713,7 +1620,7 @@ impl GpuFlow {
         }
         sa.fixed = n;
         for p in &self.params {
-            self.queue.write_buffer(p, SA_FIXED, &n.unwrap_or(0).to_le_bytes());
+            self.compute.queue().write_buffer(p, SA_FIXED, &n.unwrap_or(0).to_le_bytes());
         }
         Ok(())
     }
@@ -1726,7 +1633,7 @@ impl GpuFlow {
             return Err(Error::Invalid("the flow has no Spalart–Allmaras model".into()));
         }
         for p in &self.params {
-            self.queue.write_buffer(p, SA_PARAMS + 12, &u32::from(on).to_le_bytes());
+            self.compute.queue().write_buffer(p, SA_PARAMS + 12, &u32::from(on).to_le_bytes());
         }
         Ok(())
     }
@@ -1794,7 +1701,7 @@ impl GpuFlow {
     /// Timestamped passes are diagnostic: their extra pass boundaries and readback are not
     /// used for throughput measurements. Normally every chunk remains one compute pass.
     fn submit(&self, label: &str, commands: &[Dispatch]) -> Result<()> {
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        let mut enc = self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
         let Some(times) = &self.kernel_times else {
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None });
@@ -1802,15 +1709,15 @@ impl GpuFlow {
                     self.dispatch(&mut pass, bind, name, groups)?;
                 }
             }
-            self.queue.submit([enc.finish()]);
+            self.compute.queue().submit([enc.finish()]);
             return Ok(());
         };
         let count = u32::try_from(commands.len() * 2).map_err(|_| gpu_error("too many timestamp queries"))?;
         if count == 0 || count > wgpu::QUERY_SET_MAX_QUERIES {
             return Err(gpu_error("timestamp query count is outside the device limit"));
         }
-        let query = self.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some(label), ty: wgpu::QueryType::Timestamp, count });
-        let result = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let query = self.compute.device().create_query_set(&wgpu::QuerySetDescriptor { label: Some(label), ty: wgpu::QueryType::Timestamp, count });
+        let result = self.compute.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("lbm timestamps"),
             size: u64::from(count) * 8,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
@@ -1828,9 +1735,9 @@ impl GpuFlow {
             self.dispatch(&mut pass, bind, name, groups)?;
         }
         enc.resolve_query_set(&query, 0..count, &result, 0);
-        self.queue.submit([enc.finish()]);
+        self.compute.queue().submit([enc.finish()]);
         let bytes = self.read(&result, u64::from(count) * 8)?;
-        let period = f64::from(self.queue.get_timestamp_period());
+        let period = f64::from(self.compute.queue().get_timestamp_period());
         let mut totals = times.borrow_mut();
         for ((_, name, _), pair) in commands.iter().zip(bytes.as_chunks::<16>().0) {
             let [begin, end] = pair.as_chunks::<8>().0 else { return Err(gpu_error("invalid timestamp pair")) };
@@ -1842,47 +1749,13 @@ impl GpuFlow {
         Ok(())
     }
 
-    /// Copy `size` bytes of `src` back to the host (a copy is a multiple of the copy alignment and within the
-    /// source: a buffer of 3 floats gives its 12 bytes). Asking for more than the buffer holds is an error.
+    /// Copy `size` bytes of `src` back to the host (see [`ComputeDevice::read`]).
     fn read(&self, src: &wgpu::Buffer, size: u64) -> Result<Vec<u8>> {
-        let size =
-            readback_size(size, src.size()).ok_or_else(|| gpu_error(format!("a readback of {size} bytes from a buffer of {} bytes", src.size())))?;
-        if size == 0 {
-            return Ok(Vec::new());
-        }
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lbm readback"),
-            size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("lbm readback") });
-        enc.copy_buffer_to_buffer(src, 0, &staging, 0, size);
-        let copied = self.queue.submit([enc.finish()]);
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        // A bounded wait: a hung or lost device is an error, never a hang. The device is shared by
-        // the solves of the process ([`DEVICES`]): another solve's poll can collect this mapping's
-        // callback and run it just after this poll returns (#800), so the callback is waited for
-        // too, polling again until it has run. Each poll waits for this copy's submission only, not
-        // for whatever another solve submitted since.
-        wait_for_readback(&rx, DEVICE_TIMEOUT, |left| {
-            self.device
-                .poll(wgpu::PollType::Wait { submission_index: Some(copied.clone()), timeout: Some(left) })
-                .map(|_| ())
-                .map_err(|e| gpu_error(format!("the device did not answer within {} s: {e}", DEVICE_TIMEOUT.as_secs())))
-        })?;
-        let bytes = slice.get_mapped_range().map_err(gpu_error)?.to_vec();
-        staging.unmap();
-        Ok(bytes)
+        self.compute.read(src, 0, size, DEVICE_TIMEOUT).map_err(gpu_error)
     }
 
     fn read_f32(&self, src: &wgpu::Buffer, count: usize) -> Result<Vec<f32>> {
-        let bytes = self.read(src, 4 * count as u64)?;
-        Ok(bytes.as_chunks::<4>().0.iter().take(count).map(|b| f32::from_le_bytes(*b)).collect())
+        self.compute.read_f32(src, 0, count, DEVICE_TIMEOUT).map_err(gpu_error)
     }
 
     /// The momentum (xyz) and heat (w) each group received in the last step.
@@ -1968,12 +1841,12 @@ impl GpuFlow {
                 self.open_bytes.extend_from_slice(&value.to_le_bytes());
             }
         }
-        self.queue.write_buffer(&self.open_targets, 0, &self.open_bytes);
+        self.compute.queue().write_buffer(&self.open_targets, 0, &self.open_bytes);
     }
 
     fn advance_chunk(&mut self, steps: u64) -> Result<()> {
         let sa_slots = self.sa.as_ref().map_or(0, SaDevice::slots);
-        self.queue.write_buffer(&self.stats, 0, &bytes_u32(&[0; STATS_WORDS]));
+        self.compute.queue().write_buffer(&self.stats, 0, &bytes_u32(&[0; STATS_WORDS]));
         let mut commands = Vec::with_capacity(self.dispatches_per_step() * steps as usize + 7);
         for step in 0..steps {
             // Each fan's flow from the populations and its previous push, then its rise moved
@@ -2162,7 +2035,7 @@ impl Backend for GpuFlow {
         let acc = [a[0] as f32, a[1] as f32, a[2] as f32, if a != [0.0; 3] { 1.0 } else { 0.0 }];
         self.diagnostic_acceleration = a.map(|v| f64::from(v as f32));
         for p in &self.params {
-            self.queue.write_buffer(p, 48, &bytes_f32(&acc));
+            self.compute.queue().write_buffer(p, 48, &bytes_f32(&acc));
         }
         Ok(())
     }
@@ -2256,7 +2129,7 @@ impl Backend for GpuFlow {
         // `wall.y` follows the eight counts, the five vectors before `smag` and `smag` itself and
         // the wall cells' count: 148 bytes in.
         for p in &self.params {
-            self.queue.write_buffer(p, 148, &bytes_u32(&[axis]));
+            self.compute.queue().write_buffer(p, 148, &bytes_u32(&[axis]));
         }
         self.compute_moments()?;
         self.submit("lbm mean velocity", &[(self.current, "mean_velocity", Groups::Fixed(self.cells))])?;
@@ -2308,13 +2181,6 @@ impl Backend for GpuFlow {
     fn power_share(&self) -> &[f64] {
         self.solid.as_ref().map_or(&[], |s| &s.power_share)
     }
-}
-
-/// The bytes a readback of `size` bytes copies from a buffer of `source` bytes: `size` rounded up to the copy
-/// alignment (`wgpu::COPY_BUFFER_ALIGNMENT`), within the source (whose size is a multiple of it, so the rounding
-/// fits). `None` when more is asked than the buffer holds.
-fn readback_size(size: u64, source: u64) -> Option<u64> {
-    (size <= source).then(|| size.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT).min(source))
 }
 
 #[cfg(test)]
@@ -2400,95 +2266,7 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// A readback never copies past its source (a padding to 16 bytes overran a 3-float buffer, 12 bytes, and
-    /// wgpu's validation panicked), keeps the copy alignment, reads nothing from an empty buffer, and refuses to
-    /// read more than the buffer holds.
-    #[test]
-    fn a_readback_stays_within_its_source_and_its_alignment() {
-        use super::readback_size;
-        let align = wgpu::COPY_BUFFER_ALIGNMENT;
-        assert_eq!(readback_size(12, 12), Some(12));
-        assert_eq!(readback_size(0, 0), Some(0));
-        assert_eq!(readback_size(0, 64), Some(0));
-        for source in (0..=64).map(|k| k * align) {
-            for size in 0..=source + 2 * align {
-                match readback_size(size, source) {
-                    Some(got) => {
-                        assert!(size <= source && got >= size && got <= source && got.is_multiple_of(align), "size {size} of {source}: {got}")
-                    }
-                    None => assert!(size > source, "size {size} of {source}"),
-                }
-            }
-        }
-    }
-
     use super::*;
-
-    /// Reproduce the ownership window from #800 deterministically: the first poll returns
-    /// before another collector delivers the callback, and the next poll delivers it.
-    #[test]
-    fn readback_waits_for_a_callback_collected_by_another_poll() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut polls = 0;
-        wait_for_readback(&rx, std::time::Duration::from_secs(5), |_| {
-            polls += 1;
-            if polls == 2 {
-                tx.send(Ok(())).unwrap();
-            }
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(polls, 2);
-    }
-
-    #[test]
-    fn readback_reports_a_dropped_callback() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        drop(tx);
-        let error = wait_for_readback(&rx, DEVICE_TIMEOUT, |_| Ok(())).unwrap_err().to_string();
-        assert!(error.contains("disconnected"), "{error}");
-        assert!(!error.contains("timed out"), "{error}");
-    }
-
-    #[test]
-    fn readback_reports_callback_deadline_expiration() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut polls = 0;
-        let error = wait_for_readback(&rx, std::time::Duration::ZERO, |_| {
-            polls += 1;
-            Ok(())
-        })
-        .unwrap_err()
-        .to_string();
-        drop(tx);
-        assert_eq!(polls, 1);
-        assert!(error.contains("timed out"), "{error}");
-        assert!(!error.contains("disconnected"), "{error}");
-    }
-
-    #[test]
-    fn readback_preserves_mapping_errors() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        tx.send(Err(wgpu::BufferAsyncError)).unwrap();
-        let error = wait_for_readback(&rx, DEVICE_TIMEOUT, |_| Ok(())).unwrap_err();
-        assert_eq!(error, Error::Backend(format!("GPU: {}", wgpu::BufferAsyncError)));
-    }
-
-    #[test]
-    fn readback_preserves_poll_errors() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let expected = Error::Backend("GPU: controlled poll failure".into());
-        let error = wait_for_readback(&rx, DEVICE_TIMEOUT, |_| Err(expected.clone())).unwrap_err();
-        drop(tx);
-        assert_eq!(error, expected);
-    }
-
-    #[test]
-    fn readback_accepts_a_callback_ready_at_the_deadline() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        tx.send(Ok(())).unwrap();
-        wait_for_readback(&rx, std::time::Duration::ZERO, |_| Ok(())).unwrap();
-    }
 
     #[test]
     fn pressure_staging_refuses_oversized_buffers_before_allocation() {
