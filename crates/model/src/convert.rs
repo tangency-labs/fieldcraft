@@ -617,6 +617,7 @@ impl Quantities for Step {
                     load_paths: _,
                     imperfection,
                     arc_length,
+                    continues_from: _,
                 } = n;
                 // The buckling mode, scaled to a largest component of one, times `scale`.
                 if let Some(Imperfection { step: _, mode: _, scale }) = imperfection {

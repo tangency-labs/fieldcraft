@@ -267,10 +267,11 @@ impl Model {
             }
             Kind::Step => {
                 for step in &mut self.steps {
-                    if let Procedure::NonlinearStatic(n) = &mut step.procedure
-                        && let Some(i) = &mut n.imperfection
-                    {
-                        swap(&mut i.step, from, to);
+                    if let Procedure::NonlinearStatic(n) = &mut step.procedure {
+                        if let Some(i) = &mut n.imperfection {
+                            swap(&mut i.step, from, to);
+                        }
+                        swap_opt(&mut n.continues_from, from, to);
                     }
                 }
             }
