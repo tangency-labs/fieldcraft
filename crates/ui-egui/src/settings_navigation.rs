@@ -1,9 +1,9 @@
 //! Settings › Navigation: how the mouse and the trackpad move the view, laid out as SolidCraft's
 //! Navigation page (`crates/ui-egui/src/prefs/navigation.rs` there: the mouse mapping beside the
 //! kit's mouse figure and legend, each button's own drag, Orbit around with the kit's figures,
-//! the wheel and the trackpad), drawn with the kit's `settings_*` helpers. Every row is one
-//! FieldCraft's view puts into effect ([`crate::viewport`]); the settings are [`NavSettings`],
-//! under SolidCraft's names.
+//! the orbit style and its keys, the wheel and the trackpad), drawn with the kit's `settings_*`
+//! helpers. Every row is one FieldCraft's view puts into effect ([`crate::viewport`],
+//! [`crate::orbit`]); the settings are [`NavSettings`], under SolidCraft's names.
 //!
 //! When the kit's own Navigation page reaches FieldCraft's SolidCraft pin (SolidCraft #19540),
 //! this page gives way to it, with a host that offers these rows.
@@ -14,7 +14,7 @@ use solidcraft_ui_kit::BackingTooltipExt as _;
 use solidcraft_ui_text::tr;
 
 use crate::navigation::{
-    self, MiddleDoubleClick, NAV_PRESETS, NavButton, NavChoice, NavKeys, NavSettings, OrbitAround, TrackpadZoomModifier, WHEEL_ZOOM_SPEED,
+    self, MiddleDoubleClick, NAV_PRESETS, NavButton, NavChoice, NavKeys, NavSettings, OrbitAround, OrbitKey, TrackpadZoomModifier, WHEEL_ZOOM_SPEED,
 };
 use crate::settings::{check, note};
 use crate::{ModelApp, NavMode};
@@ -293,6 +293,30 @@ fn orbit(ui: &mut egui::Ui, app: &mut ModelApp) {
             nav.orbit_around = *a;
         }
     });
+    kit::settings_section(ui, "orbit_style", tr("settings.nav.orbit_style"), |ui| {
+        let options = [tr("settings.nav.turntable"), tr("settings.nav.free")];
+        let mut selected = usize::from(nav.free_orbit);
+        let label = tr("settings.nav.orbit_style");
+        if kit::row(ui, label, |ui| kit::settings_segments(ui, label, &mut selected, &options)) {
+            nav.free_orbit = selected == 1;
+        }
+        note(ui, "settings.nav.orbit_style_hint");
+        // Free orbit is reached as the style, or by holding the free-orbit key.
+        let free = nav.free_orbit || nav.free_orbit_key != OrbitKey::None;
+        ui.add_enabled_ui(free, |ui| {
+            check(ui, "settings.nav.free_orbit_upright", "settings.nav.free_orbit_upright_hint", &mut nav.free_orbit_upright)
+        });
+        check(ui, "settings.nav.upright_orbit_unrolls", "settings.nav.upright_orbit_unrolls_hint", &mut nav.upright_orbit_unrolls);
+        let keys = [(OrbitKey::None, "settings.nav.no_key"), (OrbitKey::Alt, "Alt/Option"), (OrbitKey::Ctrl, "Ctrl/Cmd")];
+        choose(ui, "fc_nav_free_orbit_key", "settings.nav.free_orbit_key", "settings.nav.free_orbit_key_hint", &mut nav.free_orbit_key, &keys);
+        // The Roll key's choices less the key free orbit already uses.
+        let taken = nav.free_orbit_key;
+        let roll: Vec<(OrbitKey, &str)> = keys.into_iter().filter(|(k, _)| *k == OrbitKey::None || *k != taken).collect();
+        choose(ui, "fc_nav_roll_key", "settings.nav.roll_key", "settings.nav.roll_key_hint", &mut nav.roll_key, &roll);
+        if nav.roll_key == nav.free_orbit_key {
+            nav.roll_key = OrbitKey::None;
+        }
+    });
 }
 
 fn wheel(ui: &mut egui::Ui, app: &mut ModelApp) {
@@ -347,11 +371,11 @@ mod tests {
             &app,
             Some("solidworks"),
             None,
-            Some(&json!({"mark_orbit_point": false, "orbit_around": "origin", "nav_button_map": {"extra1": "alt+orbit"}})),
+            Some(&json!({"free_orbit": true, "orbit_around": "origin", "nav_button_map": {"extra1": "alt+orbit"}})),
         )
         .unwrap();
         assert_eq!((v.nav_preset.as_str(), v.reverse_zoom), ("solidworks", true));
-        assert!(!v.navigation.mark_orbit_point && !v.navigation.right_drag_orbits);
+        assert!(v.navigation.free_orbit && !v.navigation.right_drag_orbits);
         assert_eq!(v.navigation.orbit_around, OrbitAround::Origin);
         assert_eq!(v.navigation.choice(NavButton::Extra1), Some(NavChoice { keys: NavKeys::ALT, mode: Some(NavMode::Orbit) }));
         for bad in [
@@ -359,6 +383,7 @@ mod tests {
             json!({"wheel_zoom_speed": 100.0}),
             json!({"orbit_around": "moon"}),
             json!({"nav_button_map": {"button7": "pan"}}),
+            json!({"free_orbit_key": "alt", "roll_key": "alt"}),
             json!(3),
         ] {
             assert!(change(&app, None, None, Some(&bad)).is_err(), "{bad}");

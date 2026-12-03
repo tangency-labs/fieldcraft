@@ -1181,8 +1181,15 @@ mod tests {
     fn a_mouse_drag_wins_over_the_cap_and_an_active_cap_drops_a_pending_framing() {
         let mut app = app_with_block();
         let t0 = Instant::now();
-        let drag =
-            crate::Drag { button: crate::navigation::NavButton::Left, mode: Some(crate::NavMode::Orbit), on_model: false, pivot: None, about: None };
+        let drag = crate::Drag {
+            button: crate::navigation::NavButton::Left,
+            mode: Some(crate::NavMode::Orbit),
+            on_model: false,
+            pivot: None,
+            about: None,
+            flip: false,
+            roll: false,
+        };
         app.viewport.drag = Some(drag);
         let before = app.cam;
         let at = t0 + Duration::from_millis(16);

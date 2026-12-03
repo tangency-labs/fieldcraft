@@ -51,6 +51,7 @@ pub mod links;
 pub mod menu;
 pub mod navigation;
 pub mod node_move;
+pub mod orbit;
 pub mod palette;
 pub mod panels;
 pub mod path_panel;
@@ -154,7 +155,7 @@ pub struct UiState {
     /// The wheel zooms the other way (remembered per user).
     pub reverse_zoom: bool,
     /// The rest of the Navigation settings (Settings › Navigation; remembered per user), at the top
-    /// level under SolidCraft's names, so `ui.set {"orbit_around": "origin"}` reaches one.
+    /// level under SolidCraft's names, so `ui.set {"free_orbit": true}` reaches one.
     #[serde(flatten)]
     pub navigation: navigation::NavSettings,
     /// The workspace shown, and its toolbar tab.
@@ -338,6 +339,10 @@ pub struct Drag {
     /// The point this drag orbits about whenever it orbits, chosen where it started, so an orbit
     /// resumed after the keys made it pan turns about the same point (`None`: the target).
     pub about: Option<Vec3>,
+    /// The orbit takes the other orbit style (its free-orbit key was held).
+    pub flip: bool,
+    /// The orbit rolls the view instead (its Roll key was held).
+    pub roll: bool,
 }
 
 /// The viewport's renderer state.
