@@ -2800,6 +2800,510 @@
     }
   },
   {
+    "id": "ASME-SA106-B",
+    "name": "Carbon steel pipe SA-106 Gr. B",
+    "family": "steel",
+    "designation": {
+      "standard": "ASME BPVC Section II, Part A (SA-106/SA-106M)",
+      "grade": "Grade B",
+      "condition": "Seamless carbon steel pipe for high-temperature service; code-minimum room-temperature strengths and ASME II-D Metric physical properties."
+    },
+    "properties": {
+      "young": {
+        "value": 202000000000.0,
+        "unit": "Pa",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TM-1, Carbon steels with C <= 0.30%, 25 deg C column",
+          "page": "1188"
+        },
+        "applicability": "Elastic modulus at 25 deg C for carbon steels with C <= 0.30%."
+      },
+      "poisson": {
+        "value": 0.3,
+        "unit": "1",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Carbon steels",
+          "page": "1194"
+        },
+        "applicability": "Nominal Poisson's ratio for carbon steels."
+      },
+      "expansion": {
+        "value": 1.15e-05,
+        "unit": "K\u207b\u00b9",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TE-1, Group 1 (Carbon and Low Alloy Steels), 20 deg C",
+          "page": "1156"
+        },
+        "applicability": "Instantaneous/mean thermal expansion coefficient at 20 deg C applied as a room-temperature constant."
+      },
+      "density": {
+        "value": 7750,
+        "unit": "kg/m\u00b3",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Carbon steels",
+          "page": "1194"
+        },
+        "applicability": "Nominal density of carbon steels; treated as independent of temperature."
+      },
+      "yield": {
+        "value": 240000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-106/SA-106M)",
+          "edition": "2025",
+          "location": "Tensile Requirements table, Grade B",
+          "page": "172"
+        },
+        "applicability": "Specified minimum room-temperature yield strength; informational only, not a selected safety factor, plastic law or failure criterion."
+      },
+      "tensile": {
+        "value": 415000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-106/SA-106M)",
+          "edition": "2025",
+          "location": "Tensile Requirements table, Grade B",
+          "page": "172"
+        },
+        "applicability": "Specified minimum room-temperature tensile strength; informational only, not a selected safety factor, plastic law or failure criterion."
+      }
+    }
+  },
+  {
+    "id": "ASME-SA516-70",
+    "name": "Pressure-vessel steel SA-516 Gr. 70",
+    "family": "steel",
+    "designation": {
+      "standard": "ASME BPVC Section II, Part A (SA-516/SA-516M)",
+      "grade": "Grade 70 [485]",
+      "condition": "Carbon steel pressure-vessel plate for moderate- and lower-temperature service; code-minimum room-temperature strengths and ASME II-D Metric physical properties."
+    },
+    "properties": {
+      "young": {
+        "value": 202000000000.0,
+        "unit": "Pa",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TM-1, Carbon steels with C <= 0.30%, 25 deg C column",
+          "page": "1188"
+        },
+        "applicability": "Elastic modulus at 25 deg C for carbon steels with C <= 0.30%."
+      },
+      "poisson": {
+        "value": 0.3,
+        "unit": "1",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Carbon steels",
+          "page": "1194"
+        },
+        "applicability": "Nominal Poisson's ratio for carbon steels."
+      },
+      "expansion": {
+        "value": 1.15e-05,
+        "unit": "K\u207b\u00b9",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TE-1, Group 1 (Carbon and Low Alloy Steels), 20 deg C",
+          "page": "1156"
+        },
+        "applicability": "Instantaneous/mean thermal expansion coefficient at 20 deg C applied as a room-temperature constant."
+      },
+      "density": {
+        "value": 7750,
+        "unit": "kg/m\u00b3",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Carbon steels",
+          "page": "1194"
+        },
+        "applicability": "Nominal density of carbon steels; treated as independent of temperature."
+      },
+      "yield": {
+        "value": 260000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-516/SA-516M)",
+          "edition": "2025",
+          "location": "Table 2, Tensile Requirements, Grade 70 [485]",
+          "page": "873"
+        },
+        "applicability": "Specified minimum room-temperature yield strength; informational only, not a selected safety factor, plastic law or failure criterion."
+      },
+      "tensile": {
+        "value": 485000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-516/SA-516M)",
+          "edition": "2025",
+          "location": "Table 2, Tensile Requirements, Grade 70 [485] (485-620 MPa)",
+          "page": "873"
+        },
+        "applicability": "Lower bound of specified tensile strength range (485-620 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      }
+    }
+  },
+  {
+    "id": "API5L-X52",
+    "name": "Line pipe steel API 5L X52 (L360)",
+    "family": "steel",
+    "designation": {
+      "standard": "API Specification 5L (PSL 2)",
+      "grade": "X52 / L360 (N, Q, or M)",
+      "condition": "Seamless or welded carbon-manganese line pipe; API 5L PSL 2 minimum pipe-body strengths paired with ASME II-D Metric carbon-steel physical properties."
+    },
+    "properties": {
+      "young": {
+        "value": 202000000000.0,
+        "unit": "Pa",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TM-1, Carbon steels with C <= 0.30%, 25 deg C column",
+          "page": "1188"
+        },
+        "applicability": "Carbon-steel elastic modulus at 25 deg C (API 5L does not tabulate elastic constants)."
+      },
+      "poisson": {
+        "value": 0.3,
+        "unit": "1",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Carbon steels",
+          "page": "1194"
+        },
+        "applicability": "Nominal Poisson's ratio for carbon steels."
+      },
+      "expansion": {
+        "value": 1.15e-05,
+        "unit": "K\u207b\u00b9",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TE-1, Group 1 (Carbon and Low Alloy Steels), 20 deg C",
+          "page": "1156"
+        },
+        "applicability": "Instantaneous/mean thermal expansion coefficient at 20 deg C applied as a room-temperature constant."
+      },
+      "density": {
+        "value": 7750,
+        "unit": "kg/m\u00b3",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Carbon steels",
+          "page": "1194"
+        },
+        "applicability": "Nominal density of carbon steels; treated as independent of temperature."
+      },
+      "yield": {
+        "value": 360000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "API Specification 5L, Line Pipe",
+          "edition": "47th Edition (2026)",
+          "location": "Table 7, Requirements for the Results of Tensile Tests for PSL 2 Pipe, L360/X52 (N, Q, M)",
+          "page": "33"
+        },
+        "applicability": "Specified minimum pipe-body yield strength Rt0.5 (360 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      },
+      "tensile": {
+        "value": 460000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "API Specification 5L, Line Pipe",
+          "edition": "47th Edition (2026)",
+          "location": "Table 7, Requirements for the Results of Tensile Tests for PSL 2 Pipe, L360/X52 (N, Q, M)",
+          "page": "33"
+        },
+        "applicability": "Specified minimum pipe-body tensile strength Rm (460 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      }
+    }
+  },
+  {
+    "id": "API5L-X65",
+    "name": "Line pipe steel API 5L X65 (L450)",
+    "family": "steel",
+    "designation": {
+      "standard": "API Specification 5L (PSL 2)",
+      "grade": "X65 / L450 (Q or M)",
+      "condition": "Seamless or welded high-strength line pipe; API 5L PSL 2 minimum pipe-body strengths paired with ASME II-D Metric carbon-steel physical properties."
+    },
+    "properties": {
+      "young": {
+        "value": 202000000000.0,
+        "unit": "Pa",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TM-1, Carbon steels with C <= 0.30%, 25 deg C column",
+          "page": "1188"
+        },
+        "applicability": "Carbon-steel elastic modulus at 25 deg C (API 5L does not tabulate elastic constants)."
+      },
+      "poisson": {
+        "value": 0.3,
+        "unit": "1",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Carbon steels",
+          "page": "1194"
+        },
+        "applicability": "Nominal Poisson's ratio for carbon steels."
+      },
+      "expansion": {
+        "value": 1.15e-05,
+        "unit": "K\u207b\u00b9",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TE-1, Group 1 (Carbon and Low Alloy Steels), 20 deg C",
+          "page": "1156"
+        },
+        "applicability": "Instantaneous/mean thermal expansion coefficient at 20 deg C applied as a room-temperature constant."
+      },
+      "density": {
+        "value": 7750,
+        "unit": "kg/m\u00b3",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Carbon steels",
+          "page": "1194"
+        },
+        "applicability": "Nominal density of carbon steels; treated as independent of temperature."
+      },
+      "yield": {
+        "value": 450000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "API Specification 5L, Line Pipe",
+          "edition": "47th Edition (2026)",
+          "location": "Table 7, Requirements for the Results of Tensile Tests for PSL 2 Pipe, L450/X65 (Q, M)",
+          "page": "33"
+        },
+        "applicability": "Specified minimum pipe-body yield strength Rt0.5 (450 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      },
+      "tensile": {
+        "value": 535000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "API Specification 5L, Line Pipe",
+          "edition": "47th Edition (2026)",
+          "location": "Table 7, Requirements for the Results of Tensile Tests for PSL 2 Pipe, L450/X65 (Q, M)",
+          "page": "33"
+        },
+        "applicability": "Specified minimum pipe-body tensile strength Rm (535 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      }
+    }
+  },
+  {
+    "id": "ASME-SA387-11-Cl2",
+    "name": "Cr-Mo alloy steel SA-387 Gr. 11 Cl. 2",
+    "family": "steel",
+    "designation": {
+      "standard": "ASME BPVC Section II, Part A (SA-387/SA-387M)",
+      "grade": "Grade 11 Class 2 (1.25Cr-0.5Mo-Si, UNS K11789)",
+      "condition": "Normalized and tempered Cr-Mo pressure-vessel plate (Class 2); code-minimum room-temperature strengths and ASME II-D Metric physical properties."
+    },
+    "properties": {
+      "young": {
+        "value": 204000000000.0,
+        "unit": "Pa",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TM-1, Material Group C (1.25Cr-0.5Mo-Si), 25 deg C column",
+          "page": "1188"
+        },
+        "applicability": "Elastic modulus at 25 deg C for Material Group C (1/2 to 2Cr steels)."
+      },
+      "poisson": {
+        "value": 0.3,
+        "unit": "1",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Low alloy steels (1/2Cr to 1-1/4Cr steels)",
+          "page": "1194"
+        },
+        "applicability": "Nominal Poisson's ratio for 1/2Cr to 1-1/4Cr low alloy steels."
+      },
+      "expansion": {
+        "value": 1.15e-05,
+        "unit": "K\u207b\u00b9",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TE-1, Group 1 (1.25Cr-0.5Mo-Si), 20 deg C",
+          "page": "1156"
+        },
+        "applicability": "Instantaneous/mean thermal expansion coefficient at 20 deg C applied as a room-temperature constant."
+      },
+      "density": {
+        "value": 7750,
+        "unit": "kg/m\u00b3",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Low alloy steels (1/2Cr to 1-1/4Cr steels)",
+          "page": "1194"
+        },
+        "applicability": "Nominal density of 1/2Cr to 1-1/4Cr steels; treated as independent of temperature."
+      },
+      "yield": {
+        "value": 310000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-387/SA-387M)",
+          "edition": "2025",
+          "location": "Table 3, Tensile Requirements for Class 2 Plates, Grade 11",
+          "page": "651"
+        },
+        "applicability": "Specified minimum room-temperature 0.2% offset yield strength (310 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      },
+      "tensile": {
+        "value": 515000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-387/SA-387M)",
+          "edition": "2025",
+          "location": "Table 3, Tensile Requirements for Class 2 Plates, Grade 11 (515-690 MPa)",
+          "page": "651"
+        },
+        "applicability": "Lower bound of specified tensile strength range (515-690 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      }
+    }
+  },
+  {
+    "id": "ASME-SA387-22-Cl2",
+    "name": "Cr-Mo alloy steel SA-387 Gr. 22 Cl. 2",
+    "family": "steel",
+    "designation": {
+      "standard": "ASME BPVC Section II, Part A (SA-387/SA-387M)",
+      "grade": "Grade 22 Class 2 (2.25Cr-1Mo, UNS K21590)",
+      "condition": "Normalized and tempered Cr-Mo pressure-vessel plate (Class 2); code-minimum room-temperature strengths and ASME II-D Metric physical properties."
+    },
+    "properties": {
+      "young": {
+        "value": 210000000000.0,
+        "unit": "Pa",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TM-1, Material Group D (2.25Cr-1Mo), 25 deg C column",
+          "page": "1188"
+        },
+        "applicability": "Elastic modulus at 25 deg C for Material Group D (2-1/4 to 3Cr steels)."
+      },
+      "poisson": {
+        "value": 0.3,
+        "unit": "1",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Low alloy steels (1-3/4Cr to 3Cr steels)",
+          "page": "1194"
+        },
+        "applicability": "Nominal Poisson's ratio for 1-3/4Cr to 3Cr low alloy steels."
+      },
+      "expansion": {
+        "value": 1.15e-05,
+        "unit": "K\u207b\u00b9",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TE-1, Group 1 (2.25Cr-1Mo), 20 deg C",
+          "page": "1156"
+        },
+        "applicability": "Instantaneous/mean thermal expansion coefficient at 20 deg C applied as a room-temperature constant."
+      },
+      "density": {
+        "value": 7750,
+        "unit": "kg/m\u00b3",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, Low alloy steels (1-3/4Cr to 3Cr steels)",
+          "page": "1194"
+        },
+        "applicability": "Nominal density of 1-3/4Cr to 3Cr steels; treated as independent of temperature."
+      },
+      "yield": {
+        "value": 310000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-387/SA-387M)",
+          "edition": "2025",
+          "location": "Table 3, Tensile Requirements for Class 2 Plates, Grade 22",
+          "page": "651"
+        },
+        "applicability": "Specified minimum room-temperature 0.2% offset yield strength (310 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      },
+      "tensile": {
+        "value": 515000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-387/SA-387M)",
+          "edition": "2025",
+          "location": "Table 3, Tensile Requirements for Class 2 Plates, Grade 22 (515-690 MPa)",
+          "page": "651"
+        },
+        "applicability": "Lower bound of specified tensile strength range (515-690 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      }
+    }
+  },
+  {
     "id": "EN10088-14301",
     "name": "Stainless steel 1.4301 / 304",
     "family": "stainless",
@@ -3020,6 +3524,174 @@
           "page": "7"
         },
         "applicability": "Nominal strength for this grade/product/thickness, informational only; no plasticity or damage is inferred."
+      }
+    }
+  },
+  {
+    "id": "ASME-SA312-TP304",
+    "name": "Austenitic stainless pipe SA-312 TP304",
+    "family": "stainless",
+    "designation": {
+      "standard": "ASME BPVC Section II, Part A (SA-312/SA-312M)",
+      "grade": "TP304 (18Cr-8Ni, UNS S30400)",
+      "condition": "Seamless or welded austenitic stainless steel pipe; code-minimum room-temperature strengths and ASME II-D Metric physical properties."
+    },
+    "properties": {
+      "young": {
+        "value": 195000000000.0,
+        "unit": "Pa",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TM-1, Material Group G (18Cr-8Ni), 25 deg C column",
+          "page": "1188"
+        },
+        "applicability": "Elastic modulus at 25 deg C for Material Group G austenitic stainless steels."
+      },
+      "poisson": {
+        "value": 0.31,
+        "unit": "1",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, High alloy steels (300 series)",
+          "page": "1194"
+        },
+        "applicability": "Nominal Poisson's ratio for 300-series austenitic stainless steels."
+      },
+      "expansion": {
+        "value": 1.53e-05,
+        "unit": "K\u207b\u00b9",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TE-1, Group 3 (Austenitic Stainless Steels, 18Cr-8Ni), 20 deg C",
+          "page": "1159"
+        },
+        "applicability": "Instantaneous/mean thermal expansion coefficient at 20 deg C applied as a room-temperature constant."
+      },
+      "density": {
+        "value": 8030,
+        "unit": "kg/m\u00b3",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, High alloy steels (300 series)",
+          "page": "1194"
+        },
+        "applicability": "Nominal density of 300-series austenitic stainless steels; treated as independent of temperature."
+      },
+      "yield": {
+        "value": 205000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-312/SA-312M)",
+          "edition": "2025",
+          "location": "Table 3, Tensile Requirements, TP304 (UNS S30400)",
+          "page": "459"
+        },
+        "applicability": "Specified minimum room-temperature yield strength (205 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      },
+      "tensile": {
+        "value": 515000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-312/SA-312M)",
+          "edition": "2025",
+          "location": "Table 3, Tensile Requirements, TP304 (UNS S30400)",
+          "page": "459"
+        },
+        "applicability": "Specified minimum room-temperature tensile strength (515 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      }
+    }
+  },
+  {
+    "id": "ASME-SA312-TP316L",
+    "name": "Austenitic stainless pipe SA-312 TP316L",
+    "family": "stainless",
+    "designation": {
+      "standard": "ASME BPVC Section II, Part A (SA-312/SA-312M)",
+      "grade": "TP316L (16Cr-12Ni-2Mo, UNS S31603)",
+      "condition": "Seamless or welded low-carbon austenitic stainless steel pipe; code-minimum room-temperature strengths and ASME II-D Metric physical properties."
+    },
+    "properties": {
+      "young": {
+        "value": 195000000000.0,
+        "unit": "Pa",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TM-1, Material Group G (16Cr-12Ni-2Mo), 25 deg C column",
+          "page": "1188"
+        },
+        "applicability": "Elastic modulus at 25 deg C for Material Group G austenitic stainless steels."
+      },
+      "poisson": {
+        "value": 0.31,
+        "unit": "1",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, High alloy steels (300 series)",
+          "page": "1194"
+        },
+        "applicability": "Nominal Poisson's ratio for 300-series austenitic stainless steels."
+      },
+      "expansion": {
+        "value": 1.53e-05,
+        "unit": "K\u207b\u00b9",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table TE-1, Group 3 (Austenitic Stainless Steels, 16Cr-12Ni-2Mo), 20 deg C",
+          "page": "1159"
+        },
+        "applicability": "Instantaneous/mean thermal expansion coefficient at 20 deg C applied as a room-temperature constant."
+      },
+      "density": {
+        "value": 8030,
+        "unit": "kg/m\u00b3",
+        "basis": "design",
+        "source": {
+          "document": "ASME BPVC Section II, Part D (Metric)",
+          "edition": "2025",
+          "location": "Table PRD, Ferrous Materials, High alloy steels (300 series)",
+          "page": "1194"
+        },
+        "applicability": "Nominal density of 300-series austenitic stainless steels; treated as independent of temperature."
+      },
+      "yield": {
+        "value": 170000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-312/SA-312M)",
+          "edition": "2025",
+          "location": "Table 3, Tensile Requirements, TP316L (UNS S31603)",
+          "page": "459"
+        },
+        "applicability": "Specified minimum room-temperature yield strength (170 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
+      },
+      "tensile": {
+        "value": 485000000.0,
+        "unit": "Pa",
+        "basis": "minimum",
+        "source": {
+          "document": "ASME BPVC Section II, Part A (SA-312/SA-312M)",
+          "edition": "2025",
+          "location": "Table 3, Tensile Requirements, TP316L (UNS S31603)",
+          "page": "459"
+        },
+        "applicability": "Specified minimum room-temperature tensile strength (485 MPa); informational only, not a selected safety factor, plastic law or failure criterion."
       }
     }
   },
