@@ -1,0 +1,6 @@
+[
+ {"command": "model.section.compute", "params": {"outline": [[5, 10], [25, 10], [25, 70], [5, 70]], "size": 4}, "id": "rect"},
+ {"command": "model.section.compute", "params": {"outline": [[0, 0], [60, 0], [60, 8], [8, 8], [8, 100], [0, 100]], "size": 4}, "id": "L"},
+ {"command": "model.section.compute", "params": {"outline": [[-30, 92], [-4, 92], [-4, 0], [4, 0], [4, 92], [30, 92], [30, 100], [-30, 100]], "size": 4}, "id": "T"},
+ {"command": "model.section.compute", "params": {"outline": [[0, 0], [60, 0], [60, 20], [20, 50], [0, 50]], "size": 4}, "id": "asym"}
+]

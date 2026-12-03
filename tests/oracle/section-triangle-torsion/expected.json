@@ -1,0 +1,46 @@
+{
+ "title": "Saint-Venant torsion constant and shear centre of an equilateral triangle",
+ "kind": "theory",
+ "source": "Equilateral triangle of side a: J = √3 a⁴/80, the warping function a cubic (S. P. Timoshenko and J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §110); the shear centre at the centroid by its threefold symmetry",
+ "quantities": [
+  {
+   "id": "torsion",
+   "quantity": "torsion constant J (mm⁴)",
+   "measure": {
+    "from": "triangle",
+    "pointer": "/torsion"
+   },
+   "value": 17537.014426634883,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "quadratic triangles of 0.5 mm on a 30 mm triangle: J from above, measured 8·10⁻⁸ (1.1·10⁻⁶ at 1 mm, 1.9·10⁻⁵ at 2 mm)"
+  },
+  {
+   "id": "shear_centre_y",
+   "quantity": "shear centre y (mm)",
+   "measure": {
+    "from": "triangle",
+    "pointer": "/shear_centre/0"
+   },
+   "value": 15.0,
+   "tolerance": {
+    "absolute": 3e-05
+   },
+   "reason": "on the centroid by symmetry; measured 10⁻⁸ mm off it on a mesh that is not symmetric"
+  },
+  {
+   "id": "shear_centre_z",
+   "quantity": "shear centre z (mm)",
+   "measure": {
+    "from": "triangle",
+    "pointer": "/shear_centre/1"
+   },
+   "value": 8.660254037844386,
+   "tolerance": {
+    "absolute": 3e-05
+   },
+   "reason": "as shear_centre_y"
+  }
+ ]
+}

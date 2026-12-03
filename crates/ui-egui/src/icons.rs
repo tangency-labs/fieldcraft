@@ -74,6 +74,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("results.export.vtu", "export", ""),
     ("results.animate", "play", ""),
     ("solve.probe", "measure", ""),
+    ("model.section.compute", "measure", ""),
     // A closed box, until icons of FieldCraft's own for the electromagnetic steps are drawn
     // (`cargo xtask icons`).
     ("solve.cavity", "box", ""),

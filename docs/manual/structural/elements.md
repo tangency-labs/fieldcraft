@@ -13,10 +13,10 @@ from the published literature, and the deck writers map each element to each sol
 
 | | |
 |---|---|
-| **Commands** | `model.section.create`, `model.section.edit`; `model.mass.create`, `model.spring.create` (discrete elements) |
+| **Commands** | `model.section.create`, `model.section.edit`; `model.section.compute` (a beam section's properties from its outline); `model.mass.create`, `model.spring.create` (discrete elements) |
 | **Step procedure** | every structural procedure; which elements each accepts is in [Availability by procedure](#availability-by-procedure) |
 | **Solver** | `crates/fem` kernels, assembled by `crates/solver` (implicit, CPU, f64) and `crates/explicit` |
-| **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000), incompatible modes (Wilson et al. 1973; Taylor, Beresford & Wilson 1976), mixed u–p (Hughes 2000 §4.3–4.5), MITC shells (Dvorkin & Bathe 1984; Lee & Bathe 2004), the shear-deformable axisymmetric shell frustum (Zienkiewicz, Bauer, Morgan & Oñate 1977), interdependent Timoshenko beam (Friedman & Kosmatka 1993), three-node curved Timoshenko beam with assumed strains (Bathe 2014 §5.4.1; MacNeal 1978; Stolarski & Belytschko 1982), pipes under pressure (Lamé in Timoshenko & Goodier 1970; Sparks 1984) |
+| **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000), incompatible modes (Wilson et al. 1973; Taylor, Beresford & Wilson 1976), mixed u–p (Hughes 2000 §4.3–4.5), MITC shells (Dvorkin & Bathe 1984; Lee & Bathe 2004), the shear-deformable axisymmetric shell frustum (Zienkiewicz, Bauer, Morgan & Oñate 1977), interdependent Timoshenko beam (Friedman & Kosmatka 1993), three-node curved Timoshenko beam with assumed strains (Bathe 2014 §5.4.1; MacNeal 1978; Stolarski & Belytschko 1982), pipes under pressure (Lamé in Timoshenko & Goodier 1970; Sparks 1984), beam section properties from an outline (Green's theorem; Saint-Venant's warping function, Herrmann 1965, Pilkey 2002; Trefftz 1935) |
 | **Verified by** | patch tests of every element and formulation, `patch-*`, `mh-solid-patch`, `cantilever-*`, `lame-cylinder*`, `kirsch-plate*`, `mh-thick-cylinder`, NAFEMS LE1–LE7, `scordelis-lo-roof-*`, `pinched-cylinder`, `pinched-hemisphere`, `pipe-closed-pressure`, `pipe-pressure-loop`, `nafems-le7-axisymmetric-shell`, `generalized-plane-strain-tension`, `generalized-plane-strain-bending`, `lame-cylinder-generalized-plane-strain`; `crates/solver/tests/{verification,plane,structural,hybrid,one_d,axishell}.rs` (including `euler_bernoulli_cantilever_deflection_is_exact`, `euler_bernoulli_portal_frame_matches_the_slope_deflection_solution`, `euler_bernoulli_cantilever_frequencies`), `crates/solver/tests/beam3.rs`, `mh-curved-beam3`, `beam3-pinched-ring`, `beam3-timoshenko-frequencies`, `crates/fem/src/basis.rs` tests |
 
 ## Synopsis
@@ -444,6 +444,54 @@ z = x × y (its `height` direction).
 
 ![Beam local axes from the orientation vector](../../media/manual/elements-3.svg)
 
+### Beam section properties from an outline
+
+`model.section.compute` gives the properties of any section drawn as polygons (an outer loop and
+holes) in the section's local axes, y along local 1 (the width) and z along local 2 (the height).
+It changes nothing in the model; a doubly symmetric section's numbers can be entered as a
+`general` profile.
+
+```json
+{"command": "model.section.compute", "params": {"outline": [[0, 0], [20, 0], [20, 60], [0, 60]],
+  "holes": [[[2, 2], [18, 2], [18, 58], [2, 58]]], "size": 1}}
+```
+
+- **Geometric properties, exact.** Green's theorem turns each area integral into a sum over the
+  polygon's edges (Steger 1996; Pilkey 2002, ch. 2): with c = y_i z_{i+1} − y_{i+1} z_i,
+  A = ½ Σ c, ∫ y dA = ⅙ Σ (y_i + y_{i+1}) c, ∫ y² dA = 1/12 Σ (y_i² + y_i y_{i+1} + y_{i+1}²) c,
+  ∫ y z dA = 1/24 Σ (y_i z_{i+1} + 2 y_i z_i + 2 y_{i+1} z_{i+1} + y_{i+1} z_i) c, the outer loop
+  counterclockwise and the holes clockwise. The reply gives the area, the centroid, I_y = ∫ z² dA,
+  I_z = ∫ y² dA and I_yz = ∫ y z dA about the centroid (taken with the coordinates shifted to it, so
+  a section far from the origin keeps its digits), and the principal axes: the angle θ from local 1
+  to axis 1, tan 2θ = −2 I_yz / (I_y − I_z), with I_11 ≥ I_22.
+- **Torsion.** Saint-Venant's warping function ω solves ∇²ω = 0 in the section with
+  ∂ω/∂n = z n_y − y n_z on every boundary, holes included (Herrmann 1965; Pilkey 2002, ch. 6), in
+  the weak form ∫ ∇v · ∇ω dA = ∫ (z ∂v/∂y − y ∂v/∂z) dA, on six-node triangles with straight sides
+  over the planar mesher's triangulation. The problem has only Neumann conditions, so ω is fixed up
+  to a constant: one node is held at zero, the system solved by sparse Cholesky, and ω shifted to
+  ∫ ω dA = 0. J = I_p − ∫ (z ∂ω/∂y − y ∂ω/∂z) dA is evaluated as
+  ∫ ((∂ω/∂y − z)² + (∂ω/∂z + y)²) dA, equal at the discrete solution but a sum of squares, so a
+  thin open section's J is not a small difference of large numbers. The discrete J is never below
+  the exact one (the discrete ω maximises the same functional over fewer functions).
+- **Shear centre** by Trefftz's definition (Trefftz 1935): the pole about which the warping
+  function ω_s = ω − z_s y + y_s z is orthogonal to y and z. With I_ωy = ∫ y ω dA and
+  I_ωz = ∫ z ω dA about the centroid, y_s = (I_yz I_ωy − I_z I_ωz)/D and
+  z_s = (I_y I_ωy − I_yz I_ωz)/D, D = I_y I_z − I_yz².
+- **Warping constant** I_w = ∫ ω_s² dA, referred to the shear centre with ∫ ω_s dA = 0.
+- **Convergence.** The section is solved on the mesh of twice `size` and again on that mesh split
+  uniformly (each triangle into four), and the finer solution is reported. `convergence` gives the
+  change between the two: J relative, I_w and the shear centre absolute (an angle's I_w is nearly
+  zero). Rectangles converge at an order of 3.65 to 3.9; the thin-wall formulas are met at the
+  second order in t/b.
+- Refused by name, with the loop (0 the outline, k hole k) and point: fewer than three points,
+  coordinates beyond the model limit, a repeated point or zero-length edge, crossing, touching or
+  overlapping edges, a loop with no area, a hole outside the outline or inside another hole; more
+  than 100 000 points; a mesh that would exceed `max_elements` (the finer one, default 400 000).
+- Not yet: shear areas and shear-stress coefficients (they wait for one definition of the shear
+  coefficient for the closed-form and computed profiles alike), curved boundaries (a circle is
+  entered as a polygon, so its numbers are the polygon's), plastic moduli, several materials in one
+  section, and an `outline` profile that stores the result in a section.
+
 ### Three-node beams
 
 beam3 (`crate::beam3`) is the quadratic Timoshenko beam, straight or curved, six unknowns per
@@ -837,6 +885,12 @@ four: equilibrium does not depend on the formulation.
 | Hollow circular shaft in torsion, axisymmetric with twist, quad8 2 × 5 | theory (Timoshenko & Goodier 1970, ch. 10) | u_θ and τ_zθ to round-off | round-off | `shaft-torsion-hollow-axisymmetric` (oracle) |
 | Torsion of shafts (solid and hollow) and conical shaft, axisymmetric with twist, tri3 to quad8 | theory | solid shaft quad8 u 3.7·10⁻¹⁵; conical shaft quad8 u 6.6·10⁻⁵; tube under hoop traction quad8 2.3·10⁻⁵ → 1.7·10⁻⁶ (quad4 3.2·10⁻³) | as stated | `crates/solver/tests/plane.rs` |
 | Torsional frequency, axisymmetric with twist, quad8 | theory | 1.0·10⁻⁶ relative | as stated | `crates/solver/tests/plane.rs` |
+| Beam section from an outline: area, centroid, second moments and principal axes of a rectangle, an L, a T and an asymmetric pentagon | theory (composite areas, parallel-axis theorem) | < 10⁻¹² | 10⁻¹² | `polygon_integrals_are_exact`, `section-polygon-integrals` (oracle) |
+| Beam section: Saint-Venant's torsion constant of 1 × 1, 2 × 1 and 10 × 1 rectangles | theory (Timoshenko & Goodier 1970, §109) | from above, ≤ 7·10⁻⁶ at 0.5 mm on 10 mm; order 3.65–3.9 | 2·10⁻⁵ | `rectangle_torsion_converges_to_saint_venants_series`, `section-rectangle-torsion` (oracle) |
+| Beam section: equilateral triangle, J = √3 a⁴/80, shear centre at the centroid | theory (Timoshenko & Goodier 1970, §110) | J 8·10⁻⁸, shear centre 10⁻⁸ mm | 10⁻⁶ | `equilateral_triangle_torsion`, `section-triangle-torsion` (oracle) |
+| Beam section, thin-walled limits as t/b → 0: channel shear centre 3b²t_f/(h t_w + 6 b t_f), I-section I_w = t_f b³ h²/24, equal angle shear centre at the legs' corner and I_w → b³t³/18 | theory (Pilkey 2002; Trahair 1993; Vlasov 1961) | second order in t/b: 6.5·10⁻⁴, 2.5·10⁻⁴, 0.010 t and 1.1·10⁻³ at t/b = 1/40 | 2·10⁻³, 10⁻³, 0.05 mm, 3·10⁻³ | `thin_walled_*`, `section-thin-walled` (oracle) |
+| Beam section: a moved and turned section, the same outline on 1 and 8 threads | theory | centres move with it, J and I_w within 10⁻⁴; bit-identical | as stated | `moving_and_turning_a_section_moves_its_centres_only`, `sections_are_deterministic` |
+| Beam section properties computed for a 256-sided tube, entered as a general profile: cantilever tip deflections and twist | theory (Timoshenko & Gere 1972) | within the polygon's 3·10⁻⁴ of the circular tube | 10⁻³ | `computed_section_properties_give_a_cantilever_its_closed_form_deflections` |
 | Shape functions, every family | theory | Kronecker delta, partition of unity, monomial reproduction to `degree()` with gradients and Hessians, derivatives against central differences, physical Hessians on affine and curved maps | round-off | `basis::tests`, `dof::tests`, `jet::tests` |
 
 The migration of the solvers to `DofLayout` was checked bit for bit: every result of the solver,
@@ -889,6 +943,7 @@ explicit, engine and io test suites hashed identically before and after.
 | `crates/fem/src/axishell.rs` | `AxiShell`: the two-node axisymmetric shell (stiffness, mass, body force, `stresses`) |
 | `crates/fem/src/beam.rs`, `frame.rs` | `BeamSection`, `properties`, the beam kernel and `forces`; local frames |
 | `crates/fem/src/beam3.rs` | `Beam3`: the three-node beam (assumed strains, mass, HRZ lumping, `forces`) |
+| `crates/solver/src/section.rs` | `section::compute`: a beam section's properties from its outline (Green's theorem, the warping function, the shear centre, I_w, the refinement estimate); `model.section.compute` in `crates/engine/src/cmd/define.rs` |
 | `crates/fem/src/pipe.rs` | `PipePressure`, `PipeWall` (Lamé), `PipeStress`; `Beam::pressure_load`, `Beam::pipe_stress` in `beam.rs` |
 | `crates/fem/src/truss.rs` | `Truss`, `young_modulus`, `DOFS` |
 | `crates/solver/src/system.rs` | `Mesh::new` (sections to elements), `Elem::kernel`, `Structural`, `structural_kinds`, `kind_block` |
@@ -909,6 +964,12 @@ explicit, engine and io test suites hashed identically before and after.
 - L. Bedrosian. *Shape functions and integration formulas for three-dimensional finite element analysis.* IJNME 35(1):95–108, 1992.
 - A. H. Stroud. *Approximate Calculation of Multiple Integrals.* Prentice-Hall, 1971.
 - E. Hinton, T. Rock, O. C. Zienkiewicz. *A note on mass lumping and related processes in the finite element method.* Earthquake Eng. Struct. Dyn. 4(3):245–249, 1976.
+- W. D. Pilkey. *Analysis and Design of Elastic Beams: Computational Methods.* Wiley, 2002.
+- L. R. Herrmann. *Elastic torsional analysis of irregular shapes.* J. Eng. Mech. Div. ASCE 91(EM6):11–19, 1965.
+- E. Trefftz. *Über den Schubmittelpunkt in einem durch eine Einzellast gebogenen Balken.* ZAMM 15:220–225, 1935.
+- C. Steger. *On the calculation of arbitrary moments of polygons.* Technical Report FGBV-96-05, Technische Universität München, 1996.
+- V. Z. Vlasov. *Thin-Walled Elastic Beams*, 2nd ed. Israel Program for Scientific Translations, 1961.
+- N. S. Trahair. *Flexural-Torsional Buckling of Structures.* E & FN Spon, 1993.
 - E. Hinton, J. S. Campbell. *Local and global smoothing of discontinuous finite element functions using a least squares method.* IJNME 8(3):461–480, 1974.
 - E. N. Dvorkin, K.-J. Bathe. *A continuum mechanics based four-node shell element for general nonlinear analysis.* Engineering Computations 1(1):77–88, 1984.
 - K.-J. Bathe, E. N. Dvorkin. *A four-node plate bending element based on Mindlin/Reissner plate theory and a mixed interpolation.* IJNME 21(2):367–383, 1985.

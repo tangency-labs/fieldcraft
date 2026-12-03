@@ -1,0 +1,397 @@
+{
+ "title": "Section properties of polygons: area, centroid, second moments and principal axes",
+ "kind": "theory",
+ "source": "Composite areas: each section split into rectangles (b h, b h³/12) and a triangle (A/12 (Σ yᵢ² + (Σ yᵢ)²), A/12 (Σ yᵢ zᵢ + Σ yᵢ Σ zᵢ)), moved to the centroid by the parallel-axis theorem; principal axes tan 2θ = −2 I_yz/(I_y − I_z) (W. D. Pilkey, Analysis and Design of Elastic Beams: Computational Methods, Wiley 2002, ch. 2; S. P. Timoshenko and J. M. Gere, Mechanics of Materials, Van Nostrand 1972, appendix A)",
+ "quantities": [
+  {
+   "id": "rect_area",
+   "quantity": "20 × 60 rectangle: area A (mm²)",
+   "measure": {
+    "from": "rect",
+    "pointer": "/area"
+   },
+   "value": 1200.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "rect_centroid_y",
+   "quantity": "20 × 60 rectangle: centroid y (mm)",
+   "measure": {
+    "from": "rect",
+    "pointer": "/centroid/0"
+   },
+   "value": 15.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "rect_centroid_z",
+   "quantity": "20 × 60 rectangle: centroid z (mm)",
+   "measure": {
+    "from": "rect",
+    "pointer": "/centroid/1"
+   },
+   "value": 40.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "rect_iy",
+   "quantity": "20 × 60 rectangle: I_y = ∫ z² dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "rect",
+    "pointer": "/iy"
+   },
+   "value": 360000.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "rect_iz",
+   "quantity": "20 × 60 rectangle: I_z = ∫ y² dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "rect",
+    "pointer": "/iz"
+   },
+   "value": 40000.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "rect_iyz",
+   "quantity": "20 × 60 rectangle: I_yz about the centroid, zero by symmetry (mm⁴)",
+   "measure": {
+    "from": "rect",
+    "pointer": "/iyz"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-06
+   },
+   "reason": "zero by symmetry; the absolute tolerance is rounding on second moments of order 10⁶ mm⁴"
+  },
+  {
+   "id": "L_area",
+   "quantity": "L: area A (mm²)",
+   "measure": {
+    "from": "L",
+    "pointer": "/area"
+   },
+   "value": 1216.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "L_centroid_y",
+   "quantity": "L: centroid y (mm)",
+   "measure": {
+    "from": "L",
+    "pointer": "/centroid/0"
+   },
+   "value": 14.263157894736842,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "L_centroid_z",
+   "quantity": "L: centroid z (mm)",
+   "measure": {
+    "from": "L",
+    "pointer": "/centroid/1"
+   },
+   "value": 34.26315789473684,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "L_iy",
+   "quantity": "L: I_y = ∫ z² dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "L",
+    "pointer": "/iy"
+   },
+   "value": 1248001.1228070175,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "L_iz",
+   "quantity": "L: I_z = ∫ y² dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "L",
+    "pointer": "/iz"
+   },
+   "value": 344321.1228070175,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "L_iyz",
+   "quantity": "L: I_yz = ∫ y z dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "L",
+    "pointer": "/iyz"
+   },
+   "value": -377684.2105263158,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "L_angle",
+   "quantity": "L: principal angle from local 1 to the major axis (rad)",
+   "measure": {
+    "from": "L",
+    "pointer": "/principal/angle"
+   },
+   "value": 0.3481197975659303,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "L_i11",
+   "quantity": "L: major principal moment I_11 (mm⁴)",
+   "measure": {
+    "from": "L",
+    "pointer": "/principal/i11"
+   },
+   "value": 1385062.4290382792,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "L_i22",
+   "quantity": "L: minor principal moment I_22 (mm⁴)",
+   "measure": {
+    "from": "L",
+    "pointer": "/principal/i22"
+   },
+   "value": 207259.8165757557,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "T_area",
+   "quantity": "T: area A (mm²)",
+   "measure": {
+    "from": "T",
+    "pointer": "/area"
+   },
+   "value": 1216.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "T_centroid_y",
+   "quantity": "T: centroid y (mm)",
+   "measure": {
+    "from": "T",
+    "pointer": "/centroid/0"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-10
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "T_centroid_z",
+   "quantity": "T: centroid z (mm)",
+   "measure": {
+    "from": "T",
+    "pointer": "/centroid/1"
+   },
+   "value": 65.73684210526316,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "T_iy",
+   "quantity": "T: I_y = ∫ z² dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "T",
+    "pointer": "/iy"
+   },
+   "value": 1248001.1228070175,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "T_iz",
+   "quantity": "T: I_z = ∫ y² dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "T",
+    "pointer": "/iz"
+   },
+   "value": 147925.33333333334,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "T_iyz",
+   "quantity": "T: I_yz about the centroid, zero by symmetry (mm⁴)",
+   "measure": {
+    "from": "T",
+    "pointer": "/iyz"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-06
+   },
+   "reason": "zero by symmetry; the absolute tolerance is rounding on second moments of order 10⁶ mm⁴"
+  },
+  {
+   "id": "asym_area",
+   "quantity": "asymmetric pentagon: area A (mm²)",
+   "measure": {
+    "from": "asym",
+    "pointer": "/area"
+   },
+   "value": 2400.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "asym_centroid_y",
+   "quantity": "asymmetric pentagon: centroid y (mm)",
+   "measure": {
+    "from": "asym",
+    "pointer": "/centroid/0"
+   },
+   "value": 25.833333333333332,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "asym_centroid_z",
+   "quantity": "asymmetric pentagon: centroid z (mm)",
+   "measure": {
+    "from": "asym",
+    "pointer": "/centroid/1"
+   },
+   "value": 21.25,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "asym_iy",
+   "quantity": "asymmetric pentagon: I_y = ∫ z² dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "asym",
+    "pointer": "/iy"
+   },
+   "value": 426250.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "asym_iz",
+   "quantity": "asymmetric pentagon: I_z = ∫ y² dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "asym",
+    "pointer": "/iz"
+   },
+   "value": 638333.3333333334,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "asym_iyz",
+   "quantity": "asymmetric pentagon: I_yz = ∫ y z dA about the centroid (mm⁴)",
+   "measure": {
+    "from": "asym",
+    "pointer": "/iyz"
+   },
+   "value": -167500.0,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "asym_angle",
+   "quantity": "asymmetric pentagon: principal angle from local 1 to the major axis (rad)",
+   "measure": {
+    "from": "asym",
+    "pointer": "/principal/angle"
+   },
+   "value": 1.0675940791960608,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "asym_i11",
+   "quantity": "asymmetric pentagon: major principal moment I_11 (mm⁴)",
+   "measure": {
+    "from": "asym",
+    "pointer": "/principal/i11"
+   },
+   "value": 730536.6793894195,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  },
+  {
+   "id": "asym_i22",
+   "quantity": "asymmetric pentagon: minor principal moment I_22 (mm⁴)",
+   "measure": {
+    "from": "asym",
+    "pointer": "/principal/i22"
+   },
+   "value": 334046.65394391376,
+   "tolerance": {
+    "relative": 1e-12
+   },
+   "reason": "exact by Green's theorem: the tolerance admits rounding only"
+  }
+ ]
+}

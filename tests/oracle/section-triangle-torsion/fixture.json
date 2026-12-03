@@ -1,0 +1,17 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "shear_centre_y": {
+      "band": 4.50000000048159e-8,
+      "value": 15.000000004815893
+    },
+    "shear_centre_z": {
+      "band": 3.866025403825455e-8,
+      "value": 8.660254038254546
+    },
+    "torsion": {
+      "band": 0.00001753701584938935,
+      "value": 17537.01584938935
+    }
+  }
+}
