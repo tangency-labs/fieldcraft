@@ -1,4 +1,4 @@
-//! Face operators: mass balance, convection, viscous stress, pressure and the compact pressure-gradient flux.
+//! Face operators: mass balance, convection, viscous stress, pressure and the filtered pressure-difference flux.
 //!
 //! Sources: Ferziger, Perić & Street 2020 (*Computational Methods for Fluid Dynamics*, 4th ed., doi
 //! 10.1007/978-3-319-99693-6) §9.6–9.8: face values by linear interpolation, the split S = a d + (S − a d),
@@ -7,6 +7,7 @@
 
 use fieldcraft_parallel::map_grained;
 
+use crate::gradient::DifferenceFit;
 use crate::mesh::{Face, Mesh};
 use crate::vec3::{V3, add, dot, scale, sub};
 use crate::{Error, Result};
@@ -118,24 +119,43 @@ pub fn face_normal(mesh: &Mesh, v: &[V3], boundary_v: &(dyn Fn(usize) -> V3 + Sy
     })
 }
 
-/// ∇p·S_f per face from the compact two-point difference and the non-orthogonal remainder:
-/// a (p_N − p_P) + ḡ·(S − a d), ḡ = λ g_P + (1−λ) g_N; boundary Some(p_b): a (p_b − p_P) + g_P·(S − a d); None: 0.
-pub fn compact_gradient_flux(mesh: &Mesh, p: &[f64], grad_p: &[V3], boundary_p: &(dyn Fn(usize) -> Option<f64> + Sync)) -> Result<Vec<f64>> {
+/// a_f (I − P)^order r_f per face: the part of each face's pressure difference r_f (p_N − p_P between cells,
+/// p_b − p_P on a boundary face the fit carries, with p_b = boundary_p(f); 0 elsewhere) that the two cells'
+/// fit P does not explain, times the two-point coefficient. One pass r ← (I − P) r refits the differences.
+pub fn filtered_difference_flux(
+    mesh: &Mesh,
+    fit: &DifferenceFit,
+    p: &[f64],
+    boundary_p: &(dyn Fn(usize) -> f64 + Sync),
+    order: usize,
+) -> Result<Vec<f64>> {
     check_len("pressure", p.len(), mesh.cells())?;
-    check_len("pressure gradient", grad_p.len(), mesh.cells())?;
-    per_face(mesh, |f| {
+    let mut r = per_face(mesh, |f| {
         let face = face_of(mesh, f)?;
         let o = face.owner as usize;
-        let (g, dp) = match face.neighbour() {
-            Some(n) => (blend_v(face.lambda, at(grad_p, o)?, at(grad_p, n)?), at(p, n)? - at(p, o)?),
-            None => match boundary_p(f) {
-                Some(pb) => (at(grad_p, o)?, pb - at(p, o)?),
-                None => return Ok(0.0),
-            },
-        };
-        let remainder = sub(face.area, scale(face.delta, face.coeff));
-        Ok(face.coeff * dp + dot(g, remainder))
-    })
+        match face.neighbour() {
+            _ if face.is_self_periodic() => Ok(0.0),
+            Some(n) => Ok(at(p, n)? - at(p, o)?),
+            None if fit.carries(mesh, f) => Ok(boundary_p(f) - at(p, o)?),
+            None => Ok(0.0),
+        }
+    })?;
+    for _ in 0..order {
+        let g = fit.gradient(mesh, &r)?;
+        let next = per_face(mesh, |f| {
+            let face = face_of(mesh, f)?;
+            let o = face.owner as usize;
+            let rf = at(&r, f)?;
+            match face.neighbour() {
+                _ if face.is_self_periodic() => Ok(0.0),
+                Some(n) => Ok(rf - 0.5 * dot(add(at(&g, o)?, at(&g, n)?), face.delta)),
+                None if fit.carries(mesh, f) => Ok(rf - dot(at(&g, o)?, face.delta)),
+                None => Ok(0.0),
+            }
+        })?;
+        r = next;
+    }
+    per_face(mesh, |f| Ok(face_of(mesh, f)?.coeff * at(&r, f)?))
 }
 
 /// (T v)_i = Σ_j T_ij v_j.
@@ -222,6 +242,7 @@ fn correct_gradient(mut g: T3, d: V3, du: V3) -> Result<T3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gradient::DifferenceFit;
     use crate::mesh::Side;
     use crate::testing::{jittered_box, mesh_of};
     use fieldcraft_mesh::block::Block;
@@ -318,17 +339,17 @@ mod tests {
     }
 
     #[test]
-    fn compact_flux_is_exact_for_linear_pressure() {
-        let grad = [1.0, -2.0, 4.0];
+    fn filtered_difference_of_linear_pressure_is_zero() {
+        let fit_include = [true; 6];
         for kind in [ElementKind::Hex8, ElementKind::Wedge6] {
             let m = random_mesh(kind);
+            let fit = DifferenceFit::new(&m, &fit_include).expect("fit");
             let p: Vec<f64> = m.centres().iter().map(|&x| lin(x)).collect();
-            let gp = vec![grad; m.cells()];
-            let bp = |f: usize| Some(lin(m.faces()[f].centre));
-            let flux = compact_gradient_flux(&m, &p, &gp, &bp).expect("compact flux");
+            let bp = |f: usize| lin(m.faces()[f].centre);
+            let flux = filtered_difference_flux(&m, &fit, &p, &bp, 2).expect("filtered flux");
             for (f, q) in flux.iter().enumerate() {
-                let s = m.faces()[f].area;
-                assert!((q - dot(grad, s)).abs() <= 1e-12 * dot(s, s).sqrt(), "face {f}: {q}");
+                let a = m.faces()[f].coeff;
+                assert!(q.abs() <= 1e-12 * a, "face {f}: {q}");
             }
         }
     }
@@ -384,7 +405,7 @@ mod tests {
         let n = m.cells();
         let nf = m.faces().len();
         let none_v = |_: usize| -> Option<V3> { None };
-        let none_p = |_: usize| -> Option<f64> { None };
+        let none_p = |_: usize| f64::NAN;
         let vb = |_: usize| -> V3 { [0.0; 3] };
         let pb = |_: usize| -> f64 { 0.0 };
         assert!(net_outflow(&m, &[]).is_err());
@@ -394,6 +415,7 @@ mod tests {
         assert!(face_pressure(&m, &vec![0.0; n - 1], &vec![[0.0; 3]; n], &pb).is_err());
         assert!(pressure_integral(&m, &[]).is_err());
         assert!(face_normal(&m, &vec![[0.0; 3]; n - 1], &vb).is_err());
-        assert!(compact_gradient_flux(&m, &vec![0.0; n], &vec![[0.0; 3]; n - 1], &none_p).is_err());
+        let fit = DifferenceFit::new(&m, &[true; 6]).expect("fit");
+        assert!(filtered_difference_flux(&m, &fit, &vec![0.0; n - 1], &none_p, 2).is_err());
     }
 }

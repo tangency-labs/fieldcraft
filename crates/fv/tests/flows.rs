@@ -12,10 +12,6 @@ use fieldcraft_model::ElementKind;
 use libm::{cos, exp, log2, sin};
 use std::f64::consts::PI;
 
-fn fluid(sound_speed: f64, viscosity: f64) -> Fluid {
-    Fluid { density: 1.0, sound_speed, viscosity, bulk_viscosity: 2.0 * viscosity / 3.0, body_force: [0.0; 3] }
-}
-
 fn run(solver: &mut Solver, steps: usize) {
     for _ in 0..steps {
         solver.step().expect("step");
@@ -137,7 +133,7 @@ fn taylor_green_decays_at_second_order() {
 }
 
 /// Inviscid Taylor–Green: the kinetic energy drifts by the collocated pressure error alone. Each step
-/// the face fluxes differ from the interpolated cell momentum by Δt times the gap between the compact
+/// the face fluxes differ from the interpolated cell momentum by Δt times the gap between the two-point
 /// and the interpolated Green–Gauss pressure gradients, whose symbol on a uniform grid is
 /// sin⁴(kh/2) (O(h⁴); O(h²) on general grids): the drift over a fixed time is first order in Δt, as
 /// for any time-step-dependent momentum interpolation (Felten & Lund 2006), and fourth order in h

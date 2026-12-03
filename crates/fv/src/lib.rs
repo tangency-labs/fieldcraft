@@ -9,7 +9,7 @@
 //!   volumes and centroids, periodic face pairs, and the per-face geometry the operators share.
 //! - [`gradient`]: least-squares cell gradients, exact for linear fields.
 //! - [`flux`]: the face operators: mass balance, kinetic-energy-conserving convection, viscous
-//!   stress, face pressures and the compact pressure-gradient flux.
+//!   stress, face pressures and the filtered pressure-difference flux.
 //! - [`boundary`]: walls, inflow, outflow and receiver ports, and the port's two cell layers.
 //! - [`step`]: the fractional-step solver: predictor, Helmholtz equation of the pressure
 //!   increment factored once, correction of cells and face fluxes.

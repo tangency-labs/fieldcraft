@@ -2123,17 +2123,34 @@ momentum interpolation (F. N. Felten, T. S. Lund 2006, above); carried from step
 time-step-consistent form does (S. K. Choi, *Note on the use of momentum interpolation method for
 unsteady flows*, Numer. Heat Transf. A 36(5):545–550, 1999,
 DOI [10.1080/104077899274679](https://doi.org/10.1080/104077899274679)), the gap would grow with
-time. The time scheme is
-single-stage and second order: a Runge–Kutta scheme's stage data would have to be interpolated
-in time at the coupling interface, and Suss et al. 2023 show that interpolating in space and in
-time together makes spurious waves. The pressure–density coupling must itself be second order
-in time: a first-order (backward Euler) Helmholtz equation damps a ten-point sound wave by 6 %
-per step at the lattice's step. The pair:
-Adams–Bashforth 2 for convection and the viscous stress, Crank–Nicolson for the pressure–density
-coupling (Kim & Moin 1985's pair). The viscous term is explicit in S1, its step refused above the
-bound from the operator's largest eigenvalue (νΔt/h² < 1/12 on squares, 1/16 on cubes, with
-ν_b = 2ν/3), and becomes implicit across the wall layer with the zone meshes. The dynamic viscosity
-is ρ_ref ν, constant, as an isothermal gas's is.
+time. On skewed cells the difference of the two-point and the interpolated cell pressure gradients
+is not a diffusion of the density (it anti-diffuses some directions), so the face term is
+a(I − P)² of the face pressure differences, P the per-cell least-squares fit of those differences
+weighted by the two-point coefficients a: positive semi-definite on any mesh, and the Rhie–Chow
+term's symbol on a uniform grid. The explicit pressure is centred at pⁿ + ½δp of the first pass.
+This is the solver's own construction, from a von Neumann and matrix analysis of the scheme. The
+time scheme is second order and reads no data between steps: a Runge–Kutta scheme's stage data
+would have to be interpolated in time at the coupling interface, and Suss et al. 2023 show that
+interpolating in space and in time together makes spurious waves. The pressure–density coupling
+must itself be second order in time: a first-order (backward Euler) Helmholtz equation damps a
+ten-point sound wave by 6 % per step at the lattice's step. Crank–Nicolson couples pressure and
+density (Kim & Moin 1985); a predictor with Adams–Bashforth 2 for every explicit term is followed
+by a second pass from tⁿ whose convective term is the trapezoidal mean of the convection at tⁿ and
+of the predicted state, the same factor serving both passes. Adams–Bashforth 2 convection alone
+grows a sound wave carried by the flow by 4M sin⁴(φ/2) per step (φ the Crank–Nicolson phase per
+step, M the Mach number along the wave) at any Δt, which a wall cell at the lattice's step (an
+acoustic Courant number of 14–25) cannot afford; the trapezoidal weight removes that growth. The
+viscous term stays explicit in S1, its step refused above three quarters of the bound from the
+operator's largest eigenvalue (νΔt/h² < 1/12 on squares, 1/16 on cubes, with ν_b = 2ν/3): on the
+scalar model of the two passes every root stays in the unit circle up to three quarters at
+convective numbers up to ½, and leaves it at 0.9. It becomes implicit across the wall layer before
+S3. The dynamic viscosity is ρ_ref ν, constant, as an isothermal gas's is. The rebuilt face fluxes
+carry a sixth-difference density diffusion that loses 0.94 % of a sound wave per wavelength at 10
+points per wavelength at acoustic Courant number 1/√3 (0.10 % at 16); faces-primary schemes, whose cell velocities are
+reconstructed from carried face fluxes (B. Perot, *Conservation properties of unstructured
+staggered mesh schemes*, J. Comput. Phys. 159(1):58–89, 2000,
+DOI [10.1006/jcph.2000.6424](https://doi.org/10.1006/jcph.2000.6424)), are lossless and free of
+the drift, and are studied before the coupling.
 
 **U6. Boundaries and the receiver port.** No-slip walls (moving walls give Couette flow and the
 driven lid), periodic face pairs, velocity inflow and pressure outflow (the Schäfer–Turek
