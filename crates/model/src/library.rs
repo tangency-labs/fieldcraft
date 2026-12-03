@@ -37,8 +37,16 @@ pub const CHOICES: &[(&str, &str)] = &[
     ("EN10025-S460N", "S460N structural steel"),
     ("EN10083-C45-QT", "C45+QT engineering steel"),
     ("EN10083-42CrMo4-QT", "42CrMo4+QT alloy steel"),
+    ("ASME-SA106-B", "SA-106 Gr. B carbon steel pipe"),
+    ("ASME-SA516-70", "SA-516 Gr. 70 pressure-vessel steel"),
+    ("API5L-X52", "API 5L X52 line pipe steel"),
+    ("API5L-X65", "API 5L X65 line pipe steel"),
+    ("ASME-SA387-11-Cl2", "SA-387 Gr. 11 Cl. 2 Cr-Mo steel"),
+    ("ASME-SA387-22-Cl2", "SA-387 Gr. 22 Cl. 2 Cr-Mo steel"),
     ("EN10088-14301", "1.4301 / 304 stainless steel"),
     ("EN10088-14401", "1.4401 / 316 stainless steel"),
+    ("ASME-SA312-TP304", "SA-312 TP304 stainless steel pipe"),
+    ("ASME-SA312-TP316L", "SA-312 TP316L stainless steel pipe"),
     ("EN1561-GJL-250", "EN-GJL-250 grey cast iron"),
     ("EN1563-GJS-400-15", "EN-GJS-400-15 ductile cast iron"),
     ("AA5083-H111", "5083-H111 aluminium"),
@@ -432,7 +440,7 @@ mod tests {
     #[test]
     fn catalogue_is_cited_and_materials_remain_si_in_every_display_system() {
         let all = entries().unwrap();
-        assert_eq!(all.len(), 20);
+        assert_eq!(all.len(), 28);
         validate(all).unwrap();
         for e in all {
             let material = e.material(293.15, 293.15).unwrap();
@@ -725,5 +733,47 @@ mod tests {
         let mut bad = original;
         bad[0].properties.get_mut(&Property::Density).unwrap().value = 1.2;
         assert!(validate(&bad).is_err(), "a steel as light as air");
+    }
+
+    #[test]
+    fn asme_and_api_steels_have_cited_minimum_strengths_and_room_temperature_constants() {
+        let cases = [
+            ("ASME-SA106-B", "steel", 202e9, 0.3, 1.15e-5, 7750.0, 240e6, 415e6),
+            ("ASME-SA516-70", "steel", 202e9, 0.3, 1.15e-5, 7750.0, 260e6, 485e6),
+            ("API5L-X52", "steel", 202e9, 0.3, 1.15e-5, 7750.0, 360e6, 460e6),
+            ("API5L-X65", "steel", 202e9, 0.3, 1.15e-5, 7750.0, 450e6, 535e6),
+            ("ASME-SA387-11-Cl2", "steel", 204e9, 0.3, 1.15e-5, 7750.0, 310e6, 515e6),
+            ("ASME-SA387-22-Cl2", "steel", 210e9, 0.3, 1.15e-5, 7750.0, 310e6, 515e6),
+            ("ASME-SA312-TP304", "stainless", 195e9, 0.31, 1.53e-5, 8030.0, 205e6, 515e6),
+            ("ASME-SA312-TP316L", "stainless", 195e9, 0.31, 1.53e-5, 8030.0, 170e6, 485e6),
+        ];
+
+        for (id, family, e_mod, nu, alpha, rho, sy, su) in cases {
+            let e = entry(id).unwrap();
+            assert_eq!(e.family, family);
+            assert!(close(e.value(Property::Young).unwrap(), e_mod));
+            assert!(close(e.value(Property::Poisson).unwrap(), nu));
+            assert!(close(e.value(Property::Expansion).unwrap(), alpha));
+            assert!(close(e.value(Property::Density).unwrap(), rho));
+            assert!(close(e.value(Property::Yield).unwrap(), sy));
+            assert!(close(e.value(Property::Tensile).unwrap(), su));
+            assert_eq!(e.properties[&Property::Yield].basis, Basis::Minimum);
+            assert_eq!(e.properties[&Property::Tensile].basis, Basis::Minimum);
+            assert!(e.curves.is_empty());
+            assert!(e.value(Property::Conductivity).is_none());
+            assert!(e.value(Property::SpecificHeat).is_none());
+            for d in e.properties.values() {
+                assert!(!d.source.page.trim().is_empty(), "{id} property missing checked page");
+                assert!(d.source.url.is_none());
+            }
+
+            let mat = e.material(DEFAULT_TEMPERATURE, DEFAULT_TEMPERATURE).unwrap();
+            assert!(mat.temperature_dependent.is_none());
+            assert!(mat.plastic.is_none());
+            let thermal = mat.thermal.unwrap();
+            assert!(thermal.expansion.is_some());
+            assert!(thermal.conductivity.is_none());
+            assert!(thermal.specific_heat.is_none());
+        }
     }
 }

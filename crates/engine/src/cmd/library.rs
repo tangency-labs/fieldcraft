@@ -19,7 +19,7 @@ pub const LIST: CommandSpec = CommandSpec {
 pub const ADD: CommandSpec = CommandSpec {
     id: "model.material.library.add",
     label: "Add Library Material",
-    params: r#"{"entry": "EN10025-S235|EN10025-S275|EN10025-S355|EN10025-S460N|EN10083-C45-QT|EN10083-42CrMo4-QT|EN10088-14301|EN10088-14401|EN1561-GJL-250|EN1563-GJS-400-15|AA5083-H111|AA6061-T6|AA6063-T6|AA6082-T6|AA7075-T6|AA2024-T3|Cu-ETP-R240|CuZn37-R350|Ti6Al4V-annealed|air", "name"?: "Steel" (default: entry id), "reference_temperature"?: 20 (default 20 °C; bare numbers in display units, or a value with its unit), "temperature"?: 20 (default 20 °C: where temperature-dependent properties give their constants)} — create an isotropic material (a Newtonian fluid for air) from cited properties, refusing duplicate names. Temperature curves are saved with the material: heat transfer follows its conductivity, specific heat and density curves, a fluid step with heat its viscosity curve; other solvers use the constants taken at `temperature`, with a warning when it lies outside a curve (the end value is taken). The stress-free temperature is your modelling choice. Missing data stays absent; strength data is reported but never applied as plasticity/damage/failure criteria."#,
+    params: r#"{"entry": "EN10025-S235|EN10025-S275|EN10025-S355|EN10025-S460N|EN10083-C45-QT|EN10083-42CrMo4-QT|ASME-SA106-B|ASME-SA516-70|API5L-X52|API5L-X65|ASME-SA387-11-Cl2|ASME-SA387-22-Cl2|EN10088-14301|EN10088-14401|ASME-SA312-TP304|ASME-SA312-TP316L|EN1561-GJL-250|EN1563-GJS-400-15|AA5083-H111|AA6061-T6|AA6063-T6|AA6082-T6|AA7075-T6|AA2024-T3|Cu-ETP-R240|CuZn37-R350|Ti6Al4V-annealed|air", "name"?: "Steel" (default: entry id), "reference_temperature"?: 20 (default 20 °C; bare numbers in display units, or a value with its unit), "temperature"?: 20 (default 20 °C: where temperature-dependent properties give their constants)} — create an isotropic material (a Newtonian fluid for air) from cited properties, refusing duplicate names. Temperature curves are saved with the material: heat transfer follows its conductivity, specific heat and density curves, a fluid step with heat its viscosity curve; other solvers use the constants taken at `temperature`, with a warning when it lies outside a curve (the end value is taken). The stress-free temperature is your modelling choice. Missing data stays absent; strength data is reported but never applied as plasticity/damage/failure criteria."#,
     form: Some(super::forms::MATERIAL_LIBRARY),
     kind: CommandKind::Model,
     requires: &[],
@@ -124,9 +124,11 @@ mod tests {
         let mut s = Session::default();
         let before = s.revision();
         let all = s.execute(LIST.id, &json!({})).unwrap();
-        assert_eq!(all["count"], 20);
+        assert_eq!(all["count"], 28);
         let steel = s.execute(LIST.id, &json!({"family": "steel"})).unwrap();
-        assert_eq!(steel["count"], 6);
+        assert_eq!(steel["count"], 12);
+        let stainless = s.execute(LIST.id, &json!({"family": "stainless"})).unwrap();
+        assert_eq!(stainless["count"], 4);
         let cast_iron = s.execute(LIST.id, &json!({"family": "cast_iron"})).unwrap();
         assert_eq!(cast_iron["count"], 2);
         let copper = s.execute(LIST.id, &json!({"family": "copper"})).unwrap();
@@ -318,5 +320,29 @@ mod tests {
         let sum = |v: &Value| v["nodes"].as_array().unwrap().iter().map(|n| n["reaction"].as_f64().unwrap()).sum::<f64>();
         assert!((sum(&cold).abs() - 0.75).abs() < 1e-10, "{cold}");
         assert!((sum(&cold) + sum(&hot)).abs() < 1e-10);
+    }
+
+    #[test]
+    fn asme_and_api_steels_add_with_minimum_strengths_and_absent_thermal_curves() {
+        let mut s = Session::default();
+        for id in ["ASME-SA516-70", "ASME-SA312-TP316L"] {
+            let reply = s.execute(ADD.id, &json!({"entry": id})).unwrap();
+            assert!(reply.get("warnings").is_none(), "{reply}");
+            assert_eq!(reply["curves"], json!([]));
+            let unavailable = reply["unavailable"].as_array().unwrap();
+            assert!(unavailable.contains(&json!("conductivity")));
+            assert!(unavailable.contains(&json!("specific_heat")));
+            let info = reply["not_applied"].as_array().unwrap();
+            assert!(info.iter().any(|v| v["property"] == "yield" && v["basis"] == "minimum"));
+            assert!(info.iter().any(|v| v["property"] == "tensile" && v["basis"] == "minimum"));
+
+            let mat = s.model.material(id).unwrap();
+            assert!(mat.temperature_dependent.is_none());
+            assert!(mat.plastic.is_none());
+            let thermal = mat.thermal.unwrap();
+            assert!(thermal.expansion.is_some());
+            assert!(thermal.conductivity.is_none());
+            assert!(thermal.specific_heat.is_none());
+        }
     }
 }
