@@ -2806,6 +2806,8 @@ mod tests {
             o.extend(e.clone());
         }
         v
+    }
+
     #[test]
     fn continued_nonlinear_steps_validate_order_geometry_rename_and_inputs() {
         let mut m = Model::default();

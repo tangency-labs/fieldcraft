@@ -5,7 +5,7 @@
 //! Little-endian:
 //!
 //! ```text
-//! "MCRSLT13"                     magic, 8 bytes (the results encoding's version is 13)
+//! "MCRSLT14"                     magic, 8 bytes (the results encoding's version is 14)
 //! u32 steps
 //! steps × { u64 length, step name (UTF-8),
 //!           32 bytes: SHA-256 of the definition it was solved from ([`definition_hash`]),
@@ -14,11 +14,11 @@
 //!           u64 length, the result in the [`crate::codec`] encoding }   names ascending
 //! ```
 //!
-//! **Version 13** adds the 6-DOF modal fields to kind 1 (a mode's rotational participation and
-//! effective mass; a frequency result's mass per axis, centre of mass and inertia), which changes
-//! its bytes, so a part of version 12 or before opens without its results. Version 12 added the
-//! pyramid13 element kind, version 11 kind 7 (a magnetostatic step's nodal potential and field),
-//! version 10 kind 6 (a harmonic step's frames).
+//! **Version 14** adds a nonlinear static step's end state (the state a continuing step starts
+//! from) to its history, which changes the bytes of kind 0 with nonlinear increments. Version 13
+//! added the 6-DOF modal fields to kind 1, version 12 the pyramid13 element kind, version 11 kind 7
+//! (a magnetostatic step's nodal potential and field), version 10 kind 6 (a harmonic step's
+//! frames). Version 13 and before open without their results.
 //!
 //! **Kind 1** holds the modes of a frequency step or of a buckling step, in the layout this
 //! encoding always gave a frequency result (`Modal`): its last field is `None` for a frequency
@@ -57,8 +57,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Geometry, MAX_FILE_BYTES, Result, codec, invalid};
 
-/// The magic bytes the part starts with (the `13` is the results encoding's version).
-pub const MAGIC: &[u8; 8] = b"MCRSLT13";
+/// The magic bytes the part starts with (the `14` is the results encoding's version).
+pub const MAGIC: &[u8; 8] = b"MCRSLT14";
 
 /// The version number in a results magic (`MCRSLTnn`), when it has one.
 fn version(magic: &[u8]) -> Option<u32> {
@@ -463,6 +463,37 @@ fn check_ref(r: SolvedRef<'_>) -> std::result::Result<(), String> {
                     if !f.reaction.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0)) || f.reaction.iter().any(|(i, _)| *i >= n) {
                         return Err("a frame's reactions are not at ascending nodes of the result".into());
                     }
+                }
+                let es = &h.end_state;
+                lengths(
+                    s.stats.dofs,
+                    &[
+                        ("the end state's displacement", es.u.len(), false),
+                        ("the end state's external forces", es.external.len(), false),
+                        ("the end state's dead external forces", es.dead_external.len(), false),
+                        ("the end state's internal forces", es.internal.len(), false),
+                    ],
+                )?;
+                lengths(s.elements.len(), &[("the end state's element histories", es.committed.len(), false)])?;
+                lengths(s.contacts.len(), &[("the end state's contact states", es.contact.len(), false)])?;
+                for (cc, cr) in es.contact.iter().zip(&s.contacts) {
+                    lengths(
+                        cr.nodes.len(),
+                        &[
+                            ("an end-state contact's multipliers", cc.multipliers.len(), false),
+                            ("an end-state contact's tractions", cc.traction.len(), true),
+                            ("an end-state contact's slip states", cc.slipping.len(), true),
+                        ],
+                    )?;
+                }
+                if let Some((weights, offsets)) = &es.temperatures {
+                    lengths(
+                        n,
+                        &[
+                            ("the end state's temperature weights", weights.len(), false),
+                            ("the end state's temperature offsets", offsets.len(), false),
+                        ],
+                    )?;
                 }
             }
             let frame_contacts = s.nonlinear.iter().flat_map(|h| &h.frames).flat_map(|f| &f.contacts);

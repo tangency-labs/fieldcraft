@@ -1993,7 +1993,7 @@ mod tests {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results");
         for encoding in [
             "MCRSLT01", "MCRSLT02", "MCRSLT03", "MCRSLT04", "MCRSLT05", "MCRSLT06", "MCRSLT07", "MCRSLT08", "MCRSLT09", "MCRSLT10", "MCRSLT11",
-            "MCRSLT12",
+            "MCRSLT12", "MCRSLT13",
         ] {
             for (name, step) in [("cantilever", "Bend"), ("couette", "Shear"), ("impact", "Impact")] {
                 let bytes = std::fs::read(fixtures.join(encoding).join(format!("{name}.fieldcraft"))).unwrap();

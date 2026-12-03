@@ -224,7 +224,7 @@ pub struct Interface {
 /// A contact's state carried from one converged increment to the next: per secondary node the
 /// augmented Lagrange multiplier, and with friction the tangential traction and whether the node
 /// was slipping.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
 pub struct Committed {
     pub multipliers: Vec<f64>,
     pub traction: Vec<Vec3>,

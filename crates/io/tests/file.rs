@@ -375,7 +375,7 @@ fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
 #[test]
 fn prior_results_version_is_detected_without_decoding_it() {
     use fieldcraft_io::results::{self, Decoded};
-    assert_eq!(results::MAGIC, b"MCRSLT13");
+    assert_eq!(results::MAGIC, b"MCRSLT14");
     assert!(matches!(results::decode(b"MCRSLT09").unwrap(), Decoded::OtherVersion(version) if version == "MCRSLT09"));
 }
 
@@ -585,8 +585,53 @@ fn results_round_trip_and_hostile_results_are_refused() {
         nonlinear: None,
         contacts: Vec::new(),
     };
-    let static_step = fieldcraft_solver::StepResult::Static(static_result);
+    let static_step = fieldcraft_solver::StepResult::Static(static_result.clone());
     assert_encode_refused("Static", SolvedRef::Implicit(&static_step), "the displacement has 0 values for 1");
+
+    let valid_end_state = fieldcraft_solver::nonlinear::EndState {
+        u: vec![0.0; 3],
+        external: vec![0.0; 3],
+        dead_external: vec![0.0; 3],
+        internal: vec![0.0; 3],
+        ..Default::default()
+    };
+    let base_nonlinear = fieldcraft_solver::StaticResult {
+        displacement: vec![[0.0; 3]],
+        stats: fieldcraft_solver::Stats { dofs: 3, ..Default::default() },
+        nonlinear: Some(fieldcraft_solver::nonlinear::History { end_state: valid_end_state, ..Default::default() }),
+        ..static_result
+    };
+    for (mutate, want) in [
+        (
+            (|es: &mut fieldcraft_solver::nonlinear::EndState| {
+                es.dead_external.pop().unwrap();
+            }) as fn(&mut fieldcraft_solver::nonlinear::EndState),
+            "the end state's dead external forces has 2 values for 3",
+        ),
+        (
+            |es| {
+                es.external.pop().unwrap();
+            },
+            "the end state's external forces has 2 values for 3",
+        ),
+        (
+            |es| {
+                es.internal.pop().unwrap();
+            },
+            "the end state's internal forces has 2 values for 3",
+        ),
+        (
+            |es| {
+                es.temperatures = Some((vec![1.0], Vec::new()));
+            },
+            "the end state's temperature offsets has 0 values for 1",
+        ),
+    ] {
+        let mut bad = base_nonlinear.clone();
+        mutate(&mut bad.nonlinear.as_mut().unwrap().end_state);
+        let bad_step = fieldcraft_solver::StepResult::Static(bad);
+        assert_encode_refused("Static", SolvedRef::Implicit(&bad_step), want);
+    }
 
     let frequency_result = fieldcraft_solver::FrequencyResult {
         step: "Frequency".into(),
@@ -1028,14 +1073,14 @@ fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
     assert_eq!(with_results(&back, &again), bytes);
     let part = parts(&bytes)[4].1.clone();
-    assert_eq!(&part[..8], b"MCRSLT13");
-    assert_eq!(results::MAGIC, b"MCRSLT13");
+    assert_eq!(&part[..8], b"MCRSLT14");
+    assert_eq!(results::MAGIC, b"MCRSLT14");
     let kind_at = 12 + 8 + "Shake".len() + 32;
     assert_eq!(part[kind_at], 6, "a harmonic result is kind 6");
 
     // A newer encoding opens without its results and says it is newer; an older one only that it
     // is another.
-    for (magic, newer) in [(b"MCRSLT14", true), (b"MCRSLT12", false)] {
+    for (magic, newer) in [(b"MCRSLT15", true), (b"MCRSLT13", false)] {
         let mut other = part.clone();
         other[..8].copy_from_slice(magic);
         assert_eq!(results::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));

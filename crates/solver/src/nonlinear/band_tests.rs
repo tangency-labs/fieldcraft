@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
+use crate::analysis::reduction;
 use fieldcraft_model::{Contact, ContactSurfaces, Elastic, ElementFace, ElementKind, Formulation, Material, Section, Set, Target};
 
 /// Two original unit hexes, the lower one fixed, the upper one's lateral motion fixed and its
@@ -69,7 +70,12 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         mesh: &mesh,
         red,
         couplings: FiniteCouplings::default(),
-        dead,
+        u0: Vec::new(),
+        committed0: vec![Vec::new(); mesh.elements.len()],
+        contact0: Vec::new(),
+        dead_start: vec![0.0; mesh.dofs()],
+        dead_end: dead,
+        released_free: Vec::new(),
         scheduled: Vec::new(),
         followers: Vec::new(),
         springs: None,
@@ -77,6 +83,7 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         element_dofs: mesh.elements.iter().zip(&kinds).map(|(e, k)| mesh.layout.element_dofs(&e.nodes, *k).unwrap()).collect(),
         element_kinds: kinds,
         materials: mesh.elements.iter().map(|e| MaterialModel::from_elasticity(&e.d, None)).collect(),
+        prev_temps: None,
         field: None,
         pattern: graph.zero_matrix(&mesh.layout),
         graph,

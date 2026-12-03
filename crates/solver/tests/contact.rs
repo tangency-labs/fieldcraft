@@ -1334,3 +1334,93 @@ fn what_2d_contact_refuses() {
     let e = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap_err().to_string();
     assert!(e.contains("arc-length"), "{e}");
 }
+
+/// Frictional contact across two continued steps: Step 1 presses the upper block down onto the
+/// lower block; Step 2 (`continues_from: Step`) holds the normal compression and shears the upper
+/// face tangentially, carrying the closed active set, contact pressure, and tangential traction.
+#[test]
+fn continued_contact_step_carries_frictional_preload_and_slips() {
+    let mut b = Blocks::default();
+    let lower = b.block(ElementKind::Hex8, [2, 1, 1], |p| [2.0 * p[0], p[1], p[2]]);
+    let upper = b.block(ElementKind::Hex8, [1, 1, 1], |p| [0.5 + p[0], p[1], 1.0 + p[2]]);
+    let settings = NonlinearStatic { initial_increment: 0.25, max_increment: 0.25, ..NonlinearStatic::default() };
+    b.define(1000.0, 0.3, settings.clone());
+    b.face_set("lower_top", &lower, |x| near(x[2], 1.0));
+    b.face_set("upper_bot", &upper, |x| near(x[2], 1.0));
+    b.model
+        .add_contact(
+            "pair",
+            Contact {
+                friction: Friction { static_coefficient: 0.3, kinetic: None, decay: 0.0 },
+                ..Contact::new(ContactSurfaces::Pair { main: "lower_top".into(), secondary: "upper_bot".into() })
+            },
+        )
+        .unwrap();
+    b.bc("hold_lower", [Some(0.0), Some(0.0), Some(0.0)], |x| near(x[2], 0.0));
+    b.bc("top_z", [None, Some(0.0), Some(-0.02)], |x| near(x[2], 2.0));
+    b.bc("top_x0", [Some(0.0), None, None], |x| near(x[2], 2.0));
+    b.model
+        .add_boundary_condition(
+            "top_shear",
+            BoundaryCondition::Displacement { target: Target::Set("top_x0".into()), values: [Some(0.05), Some(0.0), Some(-0.02), None, None, None] },
+        )
+        .unwrap();
+    let mut s2 = Step::new("Shear", Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Step".into()), ..settings }));
+    for bc in ["hold_lower", "top_shear"] {
+        s2.boundary_conditions.insert(bc.into());
+    }
+    b.model.add_step(s2, None).unwrap();
+
+    let r1 = solve_nonlinear(&b.model, Some("Step"), &Limits::default()).unwrap();
+    let r2 = solve_nonlinear(&b.model, Some("Shear"), &Limits::default()).unwrap();
+    let c1 = &r1.contacts[0];
+    let c2 = &r2.contacts[0];
+    assert!(c1.closed() > 0 && c2.closed() > 0, "contact closed in both steps");
+    assert!(c2.normal_force > 0.0 && c2.force[0].abs() > 0.0, "frictional shear developed: {c2:?}");
+    let limit = 0.3 * c2.normal_force;
+    assert!(c2.status.contains(&Status::Slip), "expected tangential slip: {:?}", c2.status);
+    // Finite mortar penalty / augmented-Lagrangian tangential return at the sliding transition leaves ~1–2% discrete traction residual against μN.
+    assert!((c2.force[0].abs() - limit).abs() <= 0.03 * limit, "sliding shear force {} vs μN={limit}", c2.force[0].abs());
+    let f0 = &r2.nonlinear.as_ref().unwrap().frames[0];
+    assert_eq!(f0.displacement, r1.displacement, "frame 0 of Step 2 starts from end of Step 1");
+    assert_eq!(f0.contacts.len(), r1.contacts.len());
+    assert!((f0.contacts[0].normal_force - c1.normal_force).abs() < 1e-9);
+    assert!((f0.contacts[0].force[0] - c1.force[0]).abs() < 1e-9);
+    assert_eq!(f0.contacts[0].closed(), c1.closed());
+    assert_eq!(f0.contacts[0].gap, c1.gap);
+    assert_eq!(f0.contacts[0].pressure, c1.pressure);
+    let nonzero_r1: Vec<(usize, [f64; 3])> =
+        r1.reaction.iter().enumerate().filter(|(_, f)| f.iter().any(|v| *v != 0.0)).map(|(i, f)| (i, *f)).collect();
+    assert_eq!(f0.reaction.len(), nonzero_r1.len());
+    for ((ia, fa), (ib, fb)) in f0.reaction.iter().zip(&nonzero_r1) {
+        assert_eq!(ia, ib);
+        for k in 0..3 {
+            assert!((fa[k] - fb[k]).abs() < 1e-9);
+        }
+    }
+    let upper_top = b.nodes(|x| near(x[2], 2.0));
+    for l in upper_top {
+        let i = r2.nodes.binary_search(&l).unwrap();
+        assert!((r2.displacement[i][0] - 0.05).abs() < 1e-12 && (r2.displacement[i][2] + 0.02).abs() < 1e-12);
+    }
+    // A step that holds everything still starts, in its frame zero, with the contact states the
+    // sliding step ended in (the nodes that slipped still report slip).
+    let mut s3 = Step::new(
+        "Hold",
+        Procedure::NonlinearStatic(NonlinearStatic {
+            continues_from: Some("Shear".into()),
+            initial_increment: 0.25,
+            max_increment: 0.25,
+            ..NonlinearStatic::default()
+        }),
+    );
+    for bc in ["hold_lower", "top_shear"] {
+        s3.boundary_conditions.insert(bc.into());
+    }
+    b.model.add_step(s3, None).unwrap();
+    let r3 = fieldcraft_solver::solve_nonlinear_from(&b.model, Some("Hold"), &Limits::default(), Some(&r2)).unwrap();
+    let start = &r3.nonlinear.as_ref().unwrap().frames[0].contacts[0];
+    assert_eq!(start.status, c2.status);
+    assert!(start.status.contains(&Status::Slip));
+    assert_eq!((start.normal_force, start.force), (c2.normal_force, c2.force));
+}

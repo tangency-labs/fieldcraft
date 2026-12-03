@@ -135,3 +135,52 @@ fn arc_length_steps_refuse_what_they_cannot_do() {
     }
     assert!(solve_nonlinear(&g.model, Some("Step"), &Limits::default()).is_err());
 }
+
+/// Steps that continue from an arc-length step that ended between the arch's limit points, where
+/// the tangent is indefinite: a displacement limit the inherited state already meets ends the
+/// arc-length step where it starts, and a load-controlled step starts from the indefinite
+/// equilibrium instead of refusing it as a model that can move freely.
+#[test]
+fn steps_continue_from_a_state_past_a_limit_point() {
+    let a = rise();
+    let (_, mid, _) = arch(None);
+    let first = ArcLength {
+        displacement_limit: Some(DisplacementLimit { node: mid, direction: 2, displacement: -a }),
+        max_load_factor: 10.0,
+        ..ArcLength::default()
+    };
+    let (mut g, _, _) = arch(Some(first));
+    let r1 = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    let at = r1.nodes.binary_search(&mid).unwrap();
+    let (peak, valley) = limit_points();
+    assert!((peak..=valley).contains(&-r1.displacement[at][1]), "ended between the limit points: {}", r1.displacement[at][1]);
+    let negative = r1.nonlinear.as_ref().unwrap().increments.last().map(|i| i.negative_pivots);
+    assert_eq!(negative, Some(1), "an indefinite tangent at the end");
+
+    let base = g.model.step("Step").unwrap().clone();
+    let Procedure::NonlinearStatic(settings) = &base.procedure else { panic!("the arch step") };
+    let again = |name: &str, procedure: NonlinearStatic, loads: bool| {
+        let mut s = Step::new(name, Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Step".into()), ..procedure }));
+        s.boundary_conditions = base.boundary_conditions.clone();
+        if loads {
+            s.loads = base.loads.clone();
+        }
+        s
+    };
+    // The limit it asks for is already passed: the step ends at once, where the predecessor ended.
+    let limit = ArcLength {
+        displacement_limit: Some(DisplacementLimit { node: mid, direction: 2, displacement: -0.5 * a }),
+        max_load_factor: 10.0,
+        ..ArcLength::default()
+    };
+    g.model.add_step(again("Passed", NonlinearStatic { arc_length: Some(limit), ..settings.clone() }, true), None).unwrap();
+    let r2 = fieldcraft_solver::solve_nonlinear_from(&g.model, Some("Passed"), &Limits::default(), Some(&r1)).unwrap();
+    let h2 = r2.nonlinear.as_ref().unwrap();
+    assert!(h2.increments.is_empty(), "no increment: {:?}", h2.increments);
+    assert_eq!(r2.displacement, r1.displacement);
+    // Unloading by load control from the indefinite equilibrium is not refused as a free mechanism.
+    let unload = NonlinearStatic { arc_length: None, initial_increment: 0.05, max_increment: 0.05, max_increments: 400, ..settings.clone() };
+    g.model.add_step(again("Unload", unload, false), None).unwrap();
+    let r3 = fieldcraft_solver::solve_nonlinear_from(&g.model, Some("Unload"), &Limits::default(), Some(&r1));
+    assert!(!matches!(r3, Err(fieldcraft_solver::Error::Singular(_))), "{r3:?}");
+}
