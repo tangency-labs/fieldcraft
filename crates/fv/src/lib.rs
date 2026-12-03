@@ -11,6 +11,7 @@
 //! - [`flux`]: the face operators: mass balance, kinetic-energy-conserving convection, viscous
 //!   stress, face pressures and the compact pressure-gradient flux.
 //! - [`boundary`]: walls, inflow, outflow and receiver ports, and the port's two cell layers.
+//! - [`force`]: the force and moment of the fluid on wall patches, pressure and friction apart.
 //!
 //! # Determinism
 //! Double precision. Every per-cell sum is gathered by its cell over its faces in face order, and
@@ -23,6 +24,7 @@
 
 pub mod boundary;
 pub mod flux;
+pub mod force;
 pub mod gradient;
 pub mod mesh;
 #[cfg(test)]
