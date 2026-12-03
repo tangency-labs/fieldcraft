@@ -63,8 +63,9 @@ pub(crate) fn geometry(e: &EdgeTet, face: &Face, label: u32) -> Result<FaceGeome
         return Err(Error::Internal(format!("element {label}: a boundary face is not one of its faces")));
     };
     let c = cross(sub(*pb, *pa), sub(*pc, *pa));
-    let twice = dot(c, c).sqrt();
-    if twice.is_nan() || twice <= 0.0 {
+    // |c| without squaring its parts, which underflow on a tiny face.
+    let twice = libm::hypot(libm::hypot(c[0], c[1]), c[2]);
+    if !(twice.is_finite() && twice > 0.0) {
         return Err(Error::Invalid(format!("element {label}: a boundary face has no area")));
     }
     let mut normal = c.map(|x| x / twice);
@@ -416,4 +417,19 @@ pub(crate) fn faces_of_tet([a, b, c, d]: [u32; 4]) -> [[u32; 3]; 4] {
         f.sort_unstable();
         f
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tiny_face_has_its_area() {
+        // Legs of 1e-90 m: the cross product's parts are near 1e-180, whose squares underflow.
+        let h = 1e-90;
+        let e = EdgeTet::new(Order::One, [[0.0, 0.0, 0.0], [h, 0.0, 0.0], [0.0, h, 0.0], [0.0, 0.0, h]]).unwrap();
+        let g = geometry(&e, &Face { tet: 0, corners: [0, 1, 2] }, 1).unwrap();
+        assert!((g.area / (h * h / 2.0) - 1.0).abs() < 1e-12, "{}", g.area);
+        assert_eq!(g.normal, [0.0, 0.0, -1.0]);
+    }
 }
