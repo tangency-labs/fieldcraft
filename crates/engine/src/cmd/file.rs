@@ -453,8 +453,8 @@ impl Session {
             external: file.external.map(Arc::new),
             design,
             surfaces,
-            sources,
-            journal: file.journal,
+            sources: sources.clone(),
+            journal: file.journal.clone(),
             journal_header: file.journal_header,
             revision: next_revision(),
             saved_view: file.view.clone(),
@@ -466,6 +466,7 @@ impl Session {
             run: file.run,
             ..Session::default()
         };
+        session.populate_embedded_paths(&sources, &file.journal);
         let (_, failed) = super::stitch::restitch_surfaces(&mut session.surfaces, &framed);
         warnings.extend(failed.into_iter().map(|(n, why)| format!("stitch `{n}`: {why}")));
         // The results come back current when the model is still the one they were solved from.

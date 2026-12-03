@@ -25,7 +25,7 @@ const SAME_AXIS: f64 = 1e-6; // unit-factors: relative to the body's size
 pub const OPEN: CommandSpec = CommandSpec {
     id: "geometry.open",
     label: "Open Design",
-    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, `surface_bodies` the bodies that are surfaces (open by design, enclosing no volume: a midsurface model for shell elements, mesh.shell, which tet and hex meshes cannot fill), and `warnings` says each in one line. One undo step"#,
+    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). When `path` is allowed by the session's folder roots, the file is not found on disk, and `path` matches a design copy embedded in the opened model, that embedded copy is opened instead with a warning in `warnings`. `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, `surface_bodies` the bodies that are surfaces (open by design, enclosing no volume: a midsurface model for shell elements, mesh.shell, which tet and hex meshes cannot fill), and `warnings` says each in one line. One undo step"#,
     form: Some(super::forms::OPEN_DESIGN),
     kind: CommandKind::Model,
     requires: &[],
@@ -85,7 +85,7 @@ pub const TESSELLATE: CommandSpec = CommandSpec {
 pub const IMPORT_MESH: CommandSpec = CommandSpec {
     id: "geometry.import.mesh",
     label: "Import Triangle Mesh",
-    params: r#"{"path": "part.stl", "unit"?: "in"} — adds a triangle file as surfaces, for display, reference and fluid obstacles (they are never volume-meshed: mesh the CAD file instead): each build item of a 3MF package, whose triangles keep their B-rep face tags (docs/formats/tagged-mesh.md), or each mesh of an STL, OBJ, PLY or glTF file (one face each). `unit` (a length unit of the form's list: micrometres, millimetres, centimetres, metres, inches or feet, by symbol such as µm, in or m; default millimetres) is the unit of a file that states none (STL, OBJ, PLY, a 3MF without one) and is kept with the model, so opening it again reads the file alike; a 3MF that states its unit, and glTF (metres by its specification), are read in their own, and a `unit` for them is an error. An STL is binary of exactly 84 + 50·n bytes for its header's n triangles, or ASCII; every coordinate must be a finite number. Replies the `surfaces` added, the `unit` read in and the bounding box's `size` in the display units (what shows a wrong unit), and passes on what the reader said that left nothing out; a reader that left geometry out (an OBJ line, a PLY face, a glTF part or placement past its caps) refuses the file"#,
+    params: r#"{"path": "part.stl", "unit"?: "in"} — adds a triangle file as surfaces, for display, reference and fluid obstacles (they are never volume-meshed: mesh the CAD file instead): each build item of a 3MF package, whose triangles keep their B-rep face tags (docs/formats/tagged-mesh.md), or each mesh of an STL, OBJ, PLY or glTF file (one face each). When `path` is allowed by the session's folder roots, the file is not found on disk, and `path` matches a mesh copy embedded in the opened model, that embedded copy is opened instead with a warning in `warnings`. `unit` (a length unit of the form's list: micrometres, millimetres, centimetres, metres, inches or feet, by symbol such as µm, in or m; default millimetres) is the unit of a file that states none (STL, OBJ, PLY, a 3MF without one) and is kept with the model, so opening it again reads the file alike; a 3MF that states its unit, and glTF (metres by its specification), are read in their own, and a `unit` for them is an error. An STL is binary of exactly 84 + 50·n bytes for its header's n triangles, or ASCII; every coordinate must be a finite number. Replies the `surfaces` added, the `unit` read in and the bounding box's `size` in the display units (what shows a wrong unit), and passes on what the reader said that left nothing out; a reader that left geometry out (an OBJ line, a PLY face, a glTF part or placement past its caps) refuses the file"#,
     form: Some(super::forms::IMPORT_MESH),
     kind: CommandKind::Model,
     requires: &[],
@@ -103,9 +103,22 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let path = super::typed_path::resolve(super::path_param(p, "path")?);
     let path = path.as_str();
-    let checked = s.checked_path(path, Access::Read)?;
     // A symlink's name selects the reader, including when the saved model reopens its source.
-    let bytes = super::file::read_file(&checked, design_file_limit(path) as u64)?;
+    let mut fallback_warning = None;
+    let checked = s.checked_path(path, Access::Read)?;
+    let bytes = match super::file::read_file(&checked, design_file_limit(path) as u64) {
+        Ok(b) => b,
+        Err(e @ EngineError::File(fieldcraft_io::Error::Io(_))) if super::typed_path::is_not_found(std::path::Path::new(&checked)) => {
+            match s.embedded_design_bytes(path) {
+                Some(copy) => {
+                    fallback_warning = Some(format!("design `{path}` was not found ({e}); the copy embedded in the model was opened instead"));
+                    copy.to_vec()
+                }
+                None => return Err(e),
+            }
+        }
+        Err(e) => return Err(e),
+    };
     let source = SourceFile::of(super::file::absolute(path), &bytes)?;
     let (opened, import_warnings) = open_geometry(path, &bytes)?;
     // The model's partitions cut the design again (a new model has none), and its names are
@@ -134,6 +147,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut warnings: Vec<String> = import_warnings
         .into_iter()
+        .chain(fallback_warning)
         .chain(design.errors.iter().map(|e| e.warning()))
         .chain(names.warnings())
         .chain(surface_bodies.iter().map(|b| surface_body_note(b)))
@@ -607,7 +621,7 @@ fn tessellate(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn import_mesh(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = super::file_param(s, p, "path", Access::Read)?;
+    let raw_path = super::typed_path::resolve(super::path_param(p, "path")?);
     if s.sources.meshes.len() >= fieldcraft_io::MAX_MESH_SOURCES {
         return Err(EngineError::Params(format!("a model imports at most {} meshes", fieldcraft_io::MAX_MESH_SOURCES)));
     }
@@ -619,9 +633,26 @@ fn import_mesh(s: &mut Session, p: &Value) -> Result<Value> {
             Some(unit)
         }
     };
-    let bytes = super::file::read_file(&path, tagged_mesh::MAX_FILE_BYTES as u64)?;
+    let mut fallback_warning = None;
+    let checked = s.checked_path(&raw_path, Access::Read)?;
+    let (path, bytes) = match super::file::read_file(&checked, tagged_mesh::MAX_FILE_BYTES as u64) {
+        Ok(b) => (checked, b),
+        Err(e @ EngineError::File(fieldcraft_io::Error::Io(_))) if super::typed_path::is_not_found(std::path::Path::new(&checked)) => {
+            match s.embedded_mesh_bytes(&raw_path) {
+                Some(copy) => {
+                    fallback_warning = Some(format!("mesh `{raw_path}` was not found ({e}); the copy embedded in the model was opened instead"));
+                    (raw_path, copy.to_vec())
+                }
+                None => return Err(e),
+            }
+        }
+        Err(e) => return Err(e),
+    };
     let source = SourceFile::of(super::file::absolute(&path), &bytes)?.with_unit(unit.as_ref().map(|u| u.symbol().to_string()))?;
     let triangles::Read { surfaces, mut warnings } = triangles::read_surfaces(&path, &bytes, unit.as_ref())?;
+    if let Some(w) = fallback_warning {
+        warnings.insert(0, w);
+    }
     // The unit read in and the size it gives, in the display units: what shows a wrong unit.
     let used = unit.as_ref().map_or("mm", Unit::symbol).to_string();
     let size = extent(&surfaces);

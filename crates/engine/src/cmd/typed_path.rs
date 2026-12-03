@@ -55,6 +55,16 @@ fn with_hint(message: &str, folder: Option<&Path>, no_home: bool) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_not_found(path: &Path) -> bool {
+    std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn is_not_found(path: &Path) -> bool {
+    !fieldcraft_io::fs::is_file(path) && fieldcraft_io::fs::is_empty_dir(path).unwrap_or(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn not_found(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }

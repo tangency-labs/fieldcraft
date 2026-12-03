@@ -8,7 +8,7 @@ pub(crate) mod deck;
 mod defeature;
 pub(crate) mod define;
 pub mod diagnostics;
-mod edit;
+pub(crate) mod edit;
 mod extrude;
 pub(crate) mod file;
 pub(crate) mod forms;
@@ -64,7 +64,7 @@ pub(crate) mod stitch;
 mod supports;
 mod symmetry;
 mod tags;
-mod typed_path;
+pub(crate) mod typed_path;
 pub mod update;
 pub(crate) mod view;
 pub(crate) mod views;
@@ -258,6 +258,8 @@ pub static ALL: &[CommandSpec] = &[
     file::SAMPLE,
     edit::UNDO,
     edit::REDO,
+    edit::ROLL,
+    edit::JOURNAL_STEP,
     deck::WRITE,
     deck::READ,
     openfoam::WRITE,

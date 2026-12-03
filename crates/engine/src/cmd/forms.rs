@@ -3381,6 +3381,11 @@ pub const SAMPLE: &[Field] = &[choice(
 .req()
 .def("\"cantilever\"")];
 pub const COUNT: &[Field] = &[int("count", "Count", 1, 1_000_000).help("How many steps.").def("1")];
+pub const ROLL: &[Field] = &[int("to", "Step", 0, 1_000_000_000).req().help("Journal step count to roll the model to (0..=journal + redo).")];
+pub const EDIT_JOURNAL_STEP: &[Field] = &[
+    int("index", "Step", 0, 1_000_000_000).req().help("0-based journal index of the step to edit."),
+    group("params", "Parameters", &[]).req().help("Replacement parameters for that step, in the session's input units (display units interactively, or the script header's units inside a script)."),
+];
 
 pub const DECK: &[Field] = &[
     choice("format", "Format", &[("abaqus", "Abaqus input (.inp)"), ("nastran", "Nastran bulk data (.bdf)"), ("lsdyna", "LS-DYNA keyword (.k)")])
@@ -4074,7 +4079,7 @@ mod tests {
         let (mut checked, mut failures) = (0, Vec::new());
         for c in crate::commands() {
             let Some(form) = c.form else { continue };
-            if c.id.starts_with("file.") && c.id != "file.save_as" || c.id == "edit.undo" || c.id == "edit.redo" {
+            if c.id.starts_with("file.") && c.id != "file.save_as" || c.id.starts_with("edit.") {
                 continue; // they replace or write the session's model; their forms are paths and counts
             }
             for fill_refs in [false, true] {

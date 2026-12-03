@@ -23,6 +23,7 @@ pub mod logfile;
 pub mod machine;
 
 pub use cmd::analytic_surfaces;
+pub use cmd::edit::is_journal_step_editable;
 pub use cmd::file::OpenFileKind;
 pub use cmd::replace::{MESHERS, Replacement, replacement, thousands};
 pub use cmd::spacemouse_driver::use_installed_driver_folder;
@@ -421,6 +422,16 @@ pub struct Session {
     /// Copies of the geometry files the model's file embeds, by content hash: opened where a file
     /// is missing, and embedded again when it saves packed.
     pub embedded: BTreeMap<String, Arc<Vec<u8>>>,
+    /// Packed design paths (original, resolved, and absolute) mapped to their `embedded` SHA-256
+    /// hash, so replaying `geometry.open` from step 0 falls back to `embedded` only for the
+    /// previously packed source.
+    pub(crate) embedded_design_paths: BTreeMap<String, String>,
+    /// Packed mesh paths (original, resolved, and absolute) mapped to their `embedded` SHA-256
+    /// hash, so replaying `geometry.import.mesh` from step 0 falls back to `embedded` only for
+    /// previously packed sources.
+    pub(crate) embedded_mesh_paths: BTreeMap<String, String>,
+    /// True when the session's base model was populated directly without journal commands (e.g. `deck.read`).
+    pub(crate) non_journalled_base: bool,
     /// The steps' preferred run settings (`solve.settings`): saved with the model, outside its
     /// definition, so neither journalled nor undone; the machine may override them
     /// (`FIELDCRAFT_SOLVE_BACKEND`, or a solve's own `backend`).
@@ -643,7 +654,16 @@ impl Session {
         let mut results = Vec::with_capacity(steps.len());
         let mut failure = None;
         for (i, step) in steps.iter().enumerate() {
-            let Some(id) = step.get("command").and_then(Value::as_str) else {
+            let cmd_name = step.get("command").and_then(Value::as_str);
+            if fieldcraft_model::progress::check().is_err() {
+                failure = Some(StepFailure {
+                    index: i,
+                    command: cmd_name.map(str::to_string),
+                    error: EngineError::Model(fieldcraft_model::Error::Cancelled),
+                });
+                break;
+            }
+            let Some(id) = cmd_name else {
                 failure = Some(StepFailure { index: i, command: None, error: EngineError::Params("no `command`".into()) });
                 break;
             };
@@ -980,6 +1000,83 @@ impl Session {
         self.saved_external_view = self.external_view.clone();
         self.saved_run = self.run.clone();
     }
+
+    /// Record the paths of packed geometry sources that have bytes in [`Session::embedded`],
+    /// so `geometry.open` and `geometry.import.mesh` can fall back to `embedded` during step-0
+    /// replay when the original disk path is missing (without ever falling back for a newly
+    /// entered, nonexistent path).
+    pub(crate) fn populate_embedded_paths(&mut self, sources: &fieldcraft_io::Geometry, journal: &[(String, Value)]) {
+        if let Some(design) = &sources.design
+            && self.embedded.contains_key(design.sha256())
+        {
+            let sha = design.sha256().to_string();
+            self.embedded_design_paths.insert(design.path().to_string(), sha.clone());
+            self.embedded_design_paths.insert(cmd::file::absolute(design.path()), sha.clone());
+            if let Some(raw) = journal.iter().rev().find(|(c, _)| c == "geometry.open").and_then(|(_, p)| p.get("path").and_then(Value::as_str)) {
+                let resolved = cmd::typed_path::resolve(raw);
+                let name = path_basename(design.path());
+                if !name.is_empty() && name == path_basename(&resolved) {
+                    self.embedded_design_paths.insert(resolved.clone(), sha.clone());
+                    self.embedded_design_paths.insert(cmd::file::absolute(&resolved), sha);
+                }
+            }
+        }
+        let reset_at =
+            journal.iter().rposition(|(c, p)| c == "geometry.open" && p.get("model").and_then(Value::as_str) == Some("new")).map_or(0, |idx| idx + 1);
+        let mesh_entries: Vec<&str> = journal
+            .get(reset_at..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|(c, _)| c == "geometry.import.mesh")
+            .filter_map(|(_, p)| p.get("path").and_then(Value::as_str))
+            .collect();
+        let aligned = mesh_entries.len() == sources.meshes.len();
+        for (idx, src) in sources.meshes.iter().enumerate() {
+            if !self.embedded.contains_key(src.sha256()) {
+                continue;
+            }
+            let sha = src.sha256().to_string();
+            self.embedded_mesh_paths.insert(src.path().to_string(), sha.clone());
+            self.embedded_mesh_paths.insert(cmd::file::absolute(src.path()), sha.clone());
+            if aligned && let Some(raw) = mesh_entries.get(idx) {
+                let resolved = cmd::typed_path::resolve(raw);
+                let name = path_basename(src.path());
+                if !name.is_empty() && name == path_basename(&resolved) {
+                    self.embedded_mesh_paths.insert(resolved.clone(), sha.clone());
+                    self.embedded_mesh_paths.insert(cmd::file::absolute(&resolved), sha);
+                }
+            }
+        }
+    }
+
+    /// Packed bytes for `path` when `path` matches the session's packed design source.
+    pub(crate) fn embedded_design_bytes(&self, path: &str) -> Option<&[u8]> {
+        let abs = cmd::file::absolute(path);
+        if let Some(src) = &self.sources.design
+            && (src.path() == path || src.path() == abs)
+            && let Some(bytes) = self.embedded.get(src.sha256())
+        {
+            return Some(bytes.as_slice());
+        }
+        let sha = self.embedded_design_paths.get(path).or_else(|| self.embedded_design_paths.get(&abs))?;
+        self.embedded.get(sha).map(|b| b.as_slice())
+    }
+
+    /// Packed bytes for `path` when `path` matches one of the session's packed mesh sources.
+    pub(crate) fn embedded_mesh_bytes(&self, path: &str) -> Option<&[u8]> {
+        let abs = cmd::file::absolute(path);
+        if let Some(src) = self.sources.meshes.iter().find(|src| src.path() == path || src.path() == abs)
+            && let Some(bytes) = self.embedded.get(src.sha256())
+        {
+            return Some(bytes.as_slice());
+        }
+        let sha = self.embedded_mesh_paths.get(path).or_else(|| self.embedded_mesh_paths.get(&abs))?;
+        self.embedded.get(sha).map(|b| b.as_slice())
+    }
+}
+
+fn path_basename(p: &str) -> &str {
+    p.rsplit(['/', '\\']).next().unwrap_or(p)
 }
 
 /// What [`Session::run_script_kept`] ran.
