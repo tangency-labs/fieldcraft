@@ -1074,6 +1074,12 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
                     what: format!("step `{}`: an imperfection from a buckling mode (FieldCraft computes the mode when it solves)", step.name),
                 });
             }
+            if let Some(prev) = &n.continues_from {
+                return Err(Error::Unsupported {
+                    format: FORMAT,
+                    what: format!("step `{}`: continues from step `{prev}` (LS-DYNA's implicit steps start from the undeformed state)", step.name),
+                });
+            }
             // Nonlinear with a stiffness reformation every iteration (full Newton), at most
             // `max_iterations` per increment; LS-DYNA's own convergence norms and line search.
             d.line("*CONTROL_IMPLICIT_SOLUTION");

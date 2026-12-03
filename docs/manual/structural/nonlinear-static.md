@@ -38,6 +38,7 @@ the step.
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `nonlinear_geometry` | bool | `true` | Large displacements, rotations and strains (total Lagrangian elements, follower pressure). `false` keeps small-displacement kinematics; only the materials are nonlinear. |
+| `continues_from` | step name | none (undeformed) | An earlier nonlinear static step in the step table with matching `nonlinear_geometry` whose final displacements, stresses, material history and contact state this step starts from. The continued step takes no `imperfection` of its own: it starts from the geometry the chain's first step perturbed. Its `load_path` rises from 0 to 1 (see below). |
 | `initial_increment` | (0, 1] | 0.1 | The first increment. With arc length, the first increment's load factor change, which sets the arc. |
 | `min_increment` | (0, 1] | 1e-5 | The smallest increment a cutback may reach; below it the step fails. |
 | `max_increment` | (0, 1] | 1.0 | The largest increment. `min_increment ≤ initial_increment ≤ max_increment` is required. |
@@ -79,6 +80,38 @@ load factor is piecewise linear in the step fraction, so loads and prescribed di
 come down or reverse within a step (cyclic loading).
 
 ![Load factor against step fraction: the linear ramp and a load path that unloads and reverses, with the increments ending at the path's points](../../media/manual/nonlinear-static-1.svg)
+
+### Continuing from a previous step
+
+When `continues_from` names an earlier nonlinear static step, the step starts from that
+predecessor's converged end state instead of an undeformed mesh:
+
+- **Carried state.** Total displacements u₀, element internal variables (equivalent plastic strain,
+  kinematic back stress, incompatible modes), and committed contact states (multipliers,
+  tangential tractions, slip reference displacements) are taken directly from the end of the
+  predecessor step. Frame 0 of the continued step records that starting state and its reactions.
+- **Loads and boundary conditions.** Dead loads, follower pressures, temperatures and boundary
+  conditions active in both steps ramp linearly from the values the predecessor reached to the
+  values they have in this step (a load or displacement the predecessor stopped at half of goes on
+  to its full value; it is not held at half). Newly activated loads and boundary conditions ramp
+  from zero (displacements ramp from u₀ to the new value). Loads no longer active ramp down to
+  zero over the step, and temperatures no longer active return to each material's reference
+  temperature (the temperature difference goes to zero; a temperature-dependent material is
+  evaluated at that reference, not at 0 K). A boundary condition removed since the predecessor
+  relaxes its starting reaction force `(1 − λ) R₀` smoothly to zero by `λ = 1`; an arc-length
+  step that stops before `λ = 1` still has the rest of it in its equilibrium and reports it in the
+  balance of its applied and reaction forces.
+- **Load path.** What the step removes fades with its load factor, so a continued step's
+  `load_path` rises from 0 to 1; a path that falls or stops short would bring the removed loads,
+  temperatures and supports back, and is refused. A load that must cycle in a continued step takes
+  its own path in `load_paths`.
+- **Constraints.** Ties, couplings, symmetries and supports are the step's own: the step ends on
+  them whatever displacements it starts from.
+- **Total results and staleness.** All displacements, reactions, stresses and plastic strains
+  reported by a continued step are totals across the chain. Solving a continued step reuses a
+  current predecessor result when available, or solves any unsolved ancestors in chain order; any
+  edit to a predecessor step (or its loads, boundary conditions, materials or temperatures) marks
+  every dependent continued step stale too.
 
 ### Material point
 
@@ -343,12 +376,15 @@ Decks: Abaqus `*STEP, NLGEOM=YES|NO, INC=` with `*STATIC` (initial, period 1, mi
 and `*CONTROLS, PARAMETERS=LINE SEARCH`; the neo-Hookean option as `*HYPERELASTIC, NEO HOOKE`,
 Mooney–Rivlin and Yeoh as `*HYPERELASTIC, MOONEY-RIVLIN` / `YEOH`; plasticity as `*PLASTIC`;
 arc length as `*STATIC, RIKS` (cylindrical only). Abaqus refuses a load path (it would be an
-amplitude on every load and boundary condition) and a plastic deck of several general steps
-(Abaqus carries the plastic state from one to the next; every FieldCraft step starts undeformed).
-LS-DYNA writes the ramped implicit run with full Newton (`ilimit` 1,
+amplitude on every load and boundary condition). Multiple general steps with plasticity export
+cleanly when each subsequent general step sets `continues_from` to the immediately preceding
+general step (`*BOUNDARY, OP=NEW` and `*CLOAD`/`*DSLOAD`/`*DLOAD, OP=NEW` carry, change, or
+release BCs and loads); unchained plastic general steps or continuing from a non-adjacent step are
+refused. LS-DYNA writes the ramped implicit run with full Newton (`ilimit` 1,
 `maxref`) and `*CONTROL_IMPLICIT_AUTO`, a load path as the step's curve; it refuses hyperelastic
-materials in nonlinear steps, steps without nonlinear geometry and arc-length steps. Nastran
-refuses nonlinear steps. Iteration caps and tolerances are left to each solver's own controls.
+materials in nonlinear steps, steps without nonlinear geometry, continued steps (`continues_from`)
+and arc-length steps. Nastran refuses nonlinear steps. Iteration caps and tolerances are left to
+each solver's own controls.
 
 ## Worked example
 
@@ -481,6 +517,8 @@ Tests:
 - `crates/solver/tests/nonlinear_thermal.rs`: free and fully held expansion at a thermal stretch
   of 1.2 (full and hybrid), a bar held at its ends heated past yield, the linear limit against
   the linear and coupled solvers, tangents with a temperature field.
+- `crates/solver/tests/plasticity.rs`: includes `#1304` two-step 10×1×1 bar (`0.05 mm` then `0.02 mm`, matching single-step `load_path` `-209.74 N` reaction and `0.0048721` plastic strain bit-for-bit across threads), split `j2-bauschinger` (small and finite strain), and BC-release springback.
+- `crates/solver/tests/nonlinear.rs` and `crates/solver/tests/contact.rs`: continued step carryover for dead loads, follower pressures, and frictional contact preload + tangential slip.
 - `crates/solver/tests/arc_length.rs`: the shallow arch's snap-through (path within 1.9 % of the
   closed form, both limit points, inertia 0 → 1 → 0) and the refusals.
 
