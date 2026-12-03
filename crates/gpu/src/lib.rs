@@ -8,6 +8,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capture;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod compute;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod select;
 pub mod view;
 
@@ -26,6 +28,8 @@ pub enum GpuError {
     Size(String),
     #[error("the GPU picture failed: {0}")]
     Failed(String),
+    #[error("{0}")]
+    Compute(String),
 }
 
 pub type Result<T> = std::result::Result<T, GpuError>;

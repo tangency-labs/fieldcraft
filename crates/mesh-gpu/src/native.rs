@@ -1,5 +1,8 @@
 //! The sweep device on wgpu (see the crate docs).
 
+use std::sync::Arc;
+
+use fieldcraft_gpu::compute::{self, ComputeDevice, Request};
 use fieldcraft_gpu::select::{self, Policy};
 use fieldcraft_mesh::project::device::{Move, Rule, SweepDevice, SweepMesh, register_sweep_device};
 use fieldcraft_mesh::{Error, Result};
@@ -15,6 +18,9 @@ const GROUP: u32 = 64;
 
 /// Most workgroups along one dispatch dimension.
 const MAX_GROUPS: u32 = 65_535;
+
+/// Storage bindings of `sweep.wgsl`'s busiest stage (every `var<storage>` in it; see its unit test).
+const STORAGE_BUFFERS: u32 = 8;
 
 /// How long one wait for the device may take before smoothing gives up on it.
 const DEVICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -47,8 +53,8 @@ fn index(n: usize, what: &str) -> Result<u32> {
 
 /// The free nodes of the coloured sweeps on a GPU.
 pub struct GpuSweep {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    /// The compute device the sweeps run on, which reads the moves back.
+    compute: Arc<ComputeDevice>,
     adapter: String,
     sweep: wgpu::ComputePipeline,
     scatter: wgpu::ComputePipeline,
@@ -80,16 +86,9 @@ impl GpuSweep {
             return Err(Error::Invalid(format!("{why}: no GPU device; smooth with the `cpu` or `coloured` backend")));
         };
         let info = adapter.get_info();
-        let have = adapter.limits();
-        let mut limits = wgpu::Limits::default().using_resolution(have.clone());
-        limits.max_buffer_size = have.max_buffer_size;
-        limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("fieldcraft smoothing"),
-            required_limits: limits,
-            ..Default::default()
-        }))
-        .map_err(gpu_error)?;
+        let (compute, _) =
+            compute::open(&adapter, Request { features: wgpu::Features::empty(), storage_buffers: STORAGE_BUFFERS }).map_err(gpu_error)?;
+        let device = compute.device();
         let adapter_name = format!("{}{}", info.name, if tier == select::Tier::Software { " (software)" } else { "" });
 
         // Positions relative to the centre of the nodes' box, where single precision is finest.
@@ -152,7 +151,7 @@ impl GpuSweep {
         // Every class's boundary nodes may move: room for the largest class's rest.
         let upd_room = mesh.around.len().max(1);
 
-        let cap = device.limits().max_storage_buffer_binding_size.min(device.limits().max_buffer_size);
+        let cap = compute::buffer_cap(&device.limits());
         for (what, bytes) in
             [("node positions", 16 * n), ("elements", 4 * hexes.len()), ("element lists", 4 * around.len()), ("stencils", 4 * rules.len())]
         {
@@ -254,8 +253,7 @@ impl GpuSweep {
             }
         }
         Ok(GpuSweep {
-            device,
-            queue,
+            compute,
             adapter: adapter_name,
             sweep,
             scatter,
@@ -280,20 +278,22 @@ impl GpuSweep {
         (gx, groups.div_ceil(gx), gx * GROUP)
     }
 
-    fn dispatch(&self, pipeline: &wgpu::ComputePipeline, start: u32, count: u32, copy: Option<(&wgpu::Buffer, u64)>) {
+    fn dispatch(&self, pipeline: &wgpu::ComputePipeline, start: u32, count: u32) {
+        self.compute.queue().submit([self.encode(pipeline, start, count).finish()]);
+    }
+
+    /// One dispatch of `pipeline` over `count` nodes from `start`, recorded and not yet submitted.
+    fn encode(&self, pipeline: &wgpu::ComputePipeline, start: u32, count: u32) -> wgpu::CommandEncoder {
         let (gx, gy, row) = GpuSweep::grid(count);
-        self.queue.write_buffer(&self.params, 0, &params(start, count, self.floor, self.min_move, row, self.around_base));
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fieldcraft smoothing") });
+        self.compute.queue().write_buffer(&self.params, 0, &params(start, count, self.floor, self.min_move, row, self.around_base));
+        let mut enc = self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fieldcraft smoothing") });
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fieldcraft smoothing"), timestamp_writes: None });
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_pipeline(pipeline);
             pass.dispatch_workgroups(gx, gy, 1);
         }
-        if let Some((staging, size)) = copy {
-            enc.copy_buffer_to_buffer(&self.out, 16 * u64::from(start), staging, 0, size);
-        }
-        self.queue.submit([enc.finish()]);
+        enc
     }
 }
 
@@ -307,26 +307,8 @@ impl SweepDevice for GpuSweep {
         if count == 0 {
             return Ok(Vec::new());
         }
-        let size = 16 * u64::from(count);
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("smoothing readback"),
-            size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.dispatch(&self.sweep, start, count, Some((&staging, size)));
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        // A bounded wait: a hung or lost device is an error, never a hang.
-        self.device
-            .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(DEVICE_TIMEOUT) })
-            .map_err(|e| gpu_error(format!("the device did not answer within {} s: {e}", DEVICE_TIMEOUT.as_secs())))?;
-        rx.try_recv().map_err(|_| gpu_error("the readback did not complete"))?.map_err(gpu_error)?;
-        let bytes = slice.get_mapped_range().map_err(gpu_error)?.to_vec();
-        staging.unmap();
+        let enc = self.encode(&self.sweep, start, count);
+        let bytes = self.compute.read_after(enc, &self.out, 16 * u64::from(start), 16 * u64::from(count), DEVICE_TIMEOUT).map_err(gpu_error)?;
         let o = self.origin;
         let moves = bytes
             .as_chunks::<16>()
@@ -351,10 +333,19 @@ impl SweepDevice for GpuSweep {
             let o = self.origin;
             let at: Vec<f32> = part.iter().flat_map(|(_, p)| [(p[0] - o[0]) as f32, (p[1] - o[1]) as f32, (p[2] - o[2]) as f32, 0.0]).collect();
             let nodes: Vec<u32> = part.iter().map(|(v, _)| *v).collect();
-            self.queue.write_buffer(&self.upd, 0, &bytes_f32(&at));
-            self.queue.write_buffer(&self.upd_node, 0, &bytes_u32(&nodes));
-            self.dispatch(&self.scatter, 0, count, None);
+            self.compute.queue().write_buffer(&self.upd, 0, &bytes_f32(&at));
+            self.compute.queue().write_buffer(&self.upd_node, 0, &bytes_u32(&nodes));
+            self.dispatch(&self.scatter, 0, count);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The shader's storage bindings are the ones the device is opened for.
+    #[test]
+    fn the_shader_binds_the_storage_buffers_the_device_is_opened_for() {
+        assert_eq!(super::SHADER.matches("var<storage").count(), super::STORAGE_BUFFERS as usize);
     }
 }
