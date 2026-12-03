@@ -995,9 +995,23 @@ fn nonlinear_static_steps() {
     m.replace_step(step("Bend", Procedure::NonlinearStatic(own), &["clamp"], &["tip_load"])).unwrap();
     unsupported(&m, "step `Bend`: load `tip_load`'s own load path");
 
-    m.replace_step(step("Bend", Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry: false, ..controls }), &["clamp"], &["tip_load"]))
-        .unwrap();
+    m.replace_step(step(
+        "Bend",
+        Procedure::NonlinearStatic(NonlinearStatic { nonlinear_geometry: false, ..controls.clone() }),
+        &["clamp"],
+        &["tip_load"],
+    ))
+    .unwrap();
     unsupported(&m, "a nonlinear step without nonlinear geometry");
+    let mut m_cont = m.clone();
+    m_cont.replace_step(step("Bend", Procedure::NonlinearStatic(controls.clone()), &["clamp"], &["tip_load"])).unwrap();
+    m_cont
+        .add_step(
+            step("Next", Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Bend".into()), ..controls }), &["clamp"], &["tip_load"]),
+            None,
+        )
+        .unwrap();
+    unsupported(&m_cont, "continues from step `Bend`");
     m.replace_step(step("Bend", Procedure::NonlinearStatic(NonlinearStatic::default()), &["clamp"], &["tip_load"])).unwrap();
     m.replace_material("Steel", Material { hyperelastic: Some(Hyperelastic::NeoHookean {}), ..steel() }).unwrap();
     unsupported(&m, "hyperelastic material `Steel` in a nonlinear step");

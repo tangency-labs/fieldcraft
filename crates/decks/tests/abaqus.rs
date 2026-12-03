@@ -1170,6 +1170,22 @@ fn nonlinear_plastic_steps_and_what_is_refused() {
     m.replace_step(step("Bend", Procedure::NonlinearStatic(NonlinearStatic::default()), &["clamp"], &["end"])).unwrap();
     m.add_step(step("Again", Procedure::NonlinearStatic(NonlinearStatic::default()), &["clamp"], &["end"]), None).unwrap();
     assert!(unsupported(&m).contains("plastic material `Steel` in a deck of 2 general steps"));
+    // Chained general steps export cleanly in a plastic deck, keeping, adding, or releasing BCs/loads.
+    let chain = NonlinearStatic { continues_from: Some("Bend".into()), ..NonlinearStatic::default() };
+    m.add_load("service", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 20.0, 0.0], distribution: Distribution::Total }).unwrap();
+    m.replace_step(step("Again", Procedure::NonlinearStatic(chain), &[], &["service"])).unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(
+        deck.contains("*STEP, NAME=Bend")
+            && deck.contains("*STEP, NAME=Again")
+            && deck.contains("*BOUNDARY, OP=NEW")
+            && deck.contains("*CLOAD, OP=NEW"),
+        "{deck}"
+    );
+    // Continuing from a step other than the immediately preceding general step is refused.
+    let skip = NonlinearStatic { continues_from: Some("Bend".into()), ..NonlinearStatic::default() };
+    m.add_step(step("Third", Procedure::NonlinearStatic(skip), &["clamp"], &["service"]), None).unwrap();
+    assert!(unsupported(&m).contains("not the immediately preceding general step"));
 }
 
 /// A buckling step is `*BUCKLE` with its loads as the perturbation loads; after a general step
@@ -1209,6 +1225,35 @@ fn arc_length_steps() {
     let spherical = NonlinearStatic { arc_length: Some(ArcLength { constraint: ArcConstraint::Spherical, ..arc }), ..NonlinearStatic::default() };
     m.replace_step(step("Snap", Procedure::NonlinearStatic(spherical), &["clamp"], &["end"])).unwrap();
     assert!(abaqus::write(&m).is_err());
+}
+
+/// A step after a Riks step is refused (Abaqus needs a restart), a Riks step last in a chain is written, and
+/// exporting an unrelated step of a model with a continuation chain keeps working.
+#[test]
+fn a_riks_step_ends_the_deck_and_an_unrelated_step_exports_beside_a_chain() {
+    use fieldcraft_model::{ArcLength, NonlinearStatic};
+    let mut m = cantilever_mesh();
+    m.add_load("end", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -100.0], distribution: Distribution::Total }).unwrap();
+    let riks = NonlinearStatic { arc_length: Some(ArcLength { max_load_factor: 3.0, ..ArcLength::default() }), ..NonlinearStatic::default() };
+    let after = NonlinearStatic { continues_from: Some("Snap".into()), ..NonlinearStatic::default() };
+    m.add_step(step("Snap", Procedure::NonlinearStatic(riks.clone()), &["clamp"], &["end"]), None).unwrap();
+    m.add_step(step("After", Procedure::NonlinearStatic(after), &["clamp"], &["end"]), None).unwrap();
+    assert!(unsupported(&m).contains("step `Snap`: an arc-length (Riks) step followed by step `After`"));
+    // Riks last in the chain is written.
+    let mut m = cantilever_mesh();
+    m.add_load("end", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -100.0], distribution: Distribution::Total }).unwrap();
+    let last = NonlinearStatic { continues_from: Some("Preload".into()), ..riks };
+    m.add_step(step("Preload", Procedure::NonlinearStatic(NonlinearStatic::default()), &["clamp"], &["end"]), None).unwrap();
+    m.add_step(step("Snap", Procedure::NonlinearStatic(last), &["clamp"], &["end"]), None).unwrap();
+    assert!(abaqus::write(&m).unwrap().contains("*STATIC, RIKS"));
+    // A step that does not depend on the chain exports alone; the dependent without its
+    // predecessor does not.
+    m.add_step(step("Lin", Procedure::Static {}, &["clamp"], &["end"]), Some("Preload")).unwrap();
+    let only = |names: &[&str]| fieldcraft_decks::with_steps(&m, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+    let alone = only(&["Lin"]).unwrap();
+    assert_eq!(alone.steps().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Lin"]);
+    assert!(only(&["Preload", "Snap"]).is_ok());
+    assert!(only(&["Snap"]).is_err(), "a continuing step keeps its predecessor");
 }
 
 #[test]

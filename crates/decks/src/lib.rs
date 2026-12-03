@@ -112,7 +112,8 @@ pub fn with_steps(model: &Model, names: &[String]) -> Result<Model> {
     }
     let mut out = model.clone();
     let dropped: Vec<String> = model.steps().iter().map(|s| s.name.clone()).filter(|s| !names.contains(s)).collect();
-    for name in dropped {
+    // Last first: a step that continues from another goes before its predecessor.
+    for name in dropped.into_iter().rev() {
         out.remove_step(&name)?;
     }
     Ok(out)

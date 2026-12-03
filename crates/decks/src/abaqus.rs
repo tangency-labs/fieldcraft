@@ -535,14 +535,43 @@ fn check_expressible(model: &Model) -> Result<()> {
             }
         }
     }
-    let general = model.steps().iter().filter(|s| matches!(s.procedure, Procedure::Static {} | Procedure::NonlinearStatic(_))).count();
+    let general_steps: Vec<&Step> =
+        model.steps().iter().filter(|s| matches!(s.procedure, Procedure::Static {} | Procedure::NonlinearStatic(_))).collect();
+    for (idx, step) in general_steps.iter().enumerate() {
+        if let Procedure::NonlinearStatic(n) = &step.procedure
+            && let Some(target) = &n.continues_from
+            && (idx == 0 || general_steps.get(idx - 1).map(|p| p.name.as_str()) != Some(target.as_str()))
+        {
+            bad.insert(format!(
+                "step `{}`: continues from step `{target}`, which is not the immediately preceding general step (Abaqus carries state only from the general step directly before each step)",
+                step.name
+            ));
+        }
+    }
+    // Abaqus/Standard allows no general step after a Riks step in the same analysis (it needs a
+    // restart, which the writer does not write).
+    for pair in general_steps.windows(2) {
+        if let Procedure::NonlinearStatic(n) = &pair[0].procedure
+            && n.arc_length.is_some()
+        {
+            bad.insert(format!(
+                "step `{}`: an arc-length (Riks) step followed by step `{}` (Abaqus allows no general step after a Riks step without a restart; make the arc-length step the last)",
+                pair[0].name, pair[1].name
+            ));
+        }
+    }
+    let general = general_steps.len();
+    let unchained = general_steps
+        .windows(2)
+        .any(|w| !matches!(&w[1].procedure, Procedure::NonlinearStatic(n) if n.continues_from.as_deref() == Some(w[0].name.as_str())));
     let plastic_in_use = model.sections().values().find(|s| model.material(&s.material).is_some_and(|m| m.plastic.is_some()));
     if has_nonlinear_step(model)
         && general > 1
+        && unchained
         && let Some(section) = plastic_in_use
     {
         bad.insert(format!(
-            "plastic material `{}` in a deck of {general} general steps (Abaqus carries the plastic state from one general step to the next, while every model step starts from the undeformed state; write each step to its own deck)",
+            "plastic material `{}` in a deck of {general} general steps (Abaqus carries the plastic state from one general step to the next, while independent steps start from the undeformed state; chain them with `continues_from` or write each step to its own deck)",
             section.material
         ));
     }
