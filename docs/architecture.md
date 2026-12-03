@@ -27,7 +27,7 @@ crates in strictly lower layers.
 | L1 | `fieldcraft-decks` | Abaqus input, Nastran bulk data and LS-DYNA keyword readers and writers, to and from `model`. Text out, no file system; `deck.write` saves it. | started |
 | L1 | `fieldcraft-render` | Display data without a GPU dependency: the visible faces, element edges and nodes of a model, the orbit camera, a CPU rasterizer for headless snapshots, geometry surfaces with their face boundaries, deformed shapes and banded contour plots of nodal results, slices, surface values and streamlines of flow fields on grids of cells, picking. | started |
 | L2 | `fieldcraft-solver` | Implicit solver: assembly from the resolved model, boundary conditions, sparse direct solution, linear static and modal analysis, stresses and reactions. | started |
-| L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh, or of several bodies, each on its own grid and bonded or sliding where faces of theirs touch. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated from the surface's triangles (exactly for the triangulated body, to rounding, where that decides the cell; by quadrature otherwise), supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Cells divided where the surface is curved and where the solution is least resolved, in one conforming basis over all levels; material a cell holds in separate pieces has unknowns of its own in each. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization. A library so far: no command reaches it yet. | started |
+| L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh, or of several bodies, each on its own grid and bonded or sliding where faces of theirs touch. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated from the surface's triangles (exactly for the triangulated body, to rounding, where that decides the cell; by quadrature otherwise), supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Cells divided where the surface is curved and where the solution is least resolved, in one conforming basis over all levels; material a cell holds in separate pieces has unknowns of its own in each. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization; a system whose factor would not fit is solved by conjugate gradients with a two-level additive Schwarz preconditioner. A library so far: no command reaches it yet. | started |
 | L2 | `fieldcraft-fv` | Finite-volume flow solver, the wall zone of the zonal hybrid with the lattice: isothermal weakly compressible Navier–Stokes with p = c_s²ρ, cell-centred and collocated on hex8 and wedge6 meshes through a face list, least-squares gradients (a vertex stencil at walled corners), kinetic-energy-conserving convection, a second-order fractional step (Adams–Bashforth 2 predictor, trapezoidal convective corrector, Crank–Nicolson pressure–density coupling) whose pressure Helmholtz equation is solved by line-preconditioned Chebyshev iteration with a count fixed at set-up; walls in rigid motion, pressure outflow, periodic pairs, inflow and a two-layer receiver port. `solver` gives the Cholesky pivot tolerance and, in tests, the reference factorization. A library so far: no command reaches it yet. | started |
 | L2 | `fieldcraft-explicit` | Explicit dynamics: central-difference time integration with lumped mass, one-point hex8 with hourglass control, nodal-pressure tet4, bulk viscosity, rigid walls, large deformation with objective rates, plasticity, damage and erosion, energy account, histories and field frames. | started |
 | L2 | `fieldcraft-lbm` | Lattice Boltzmann flow solver on the CPU: D3Q19 two-relaxation-time or recursive regularized scheme, bounce-back and slip walls, Zou–He inlets and outlets, convective outlets, obstacles voxelised from the face-tagged surface with exact predicates, momentum-exchange forces per face; a D3Q7 temperature lattice carried by the flow (held temperatures, heat fluxes, adiabatic faces, Boussinesq buoyancy, the heat into every face) and conjugate heat transfer: conduction through the obstacles that conduct, coupled to it at their faces. Uses `mesh` for the predicates and the boundary surface. | started |
@@ -416,10 +416,78 @@ keeps no unit, only a consistent set.
    parameter of each cell from that cell's eigenvalue problem, and checked by a factorization
    to exceed the eigenvalue. Pressures, tractions and forces are integrated over the face's
    triangles, gravity over the material.
-7. **Solution** (`solve`). Assembled cell by cell in a fixed order into `fieldcraft-solver`'s
-   sparse matrix, ordered by its nested dissection of the cells
-   (`ordering::element_dissection`) and factored by its Cholesky; the caps on cells, matrix
-   entries and factor entries refuse a model that would not fit.
+7. **Solution** (`solve`; `Options::solver`). Assembled cell by cell in a fixed order into
+   `fieldcraft-solver`'s sparse matrix, ordered by its nested dissection of the cells
+   (`ordering::element_dissection`) and factored by its Cholesky; the caps on cells and matrix
+   entries refuse a model that would not fit. A system whose factor would have more entries
+   than its cap is iterated on instead (`Solver::Auto`, the default; `Solver::Factor` refuses
+   it as before, `Solver::Iterate` iterates whatever the size; the parts of an assembly are
+   one system and are given the same choice):
+   - **The elements' own unknowns are taken out** (`condense`): a function that reaches one
+     element alone couples with that element's functions only, so its unknowns are eliminated
+     element by element, exactly (static condensation), in the matrix that is there.
+   - **Conjugate gradients on the rest** (`iterative`), preconditioned by an additive Schwarz
+     method of two levels (`schwarz`): the linear functions of every level of the grid,
+     factored sparsely, and one dense block for the elements around every vertex, with the
+     functions that reach nothing outside them. The blocks are read from what the functions
+     reach and not from the grid, so divided cells, cells laid over themselves at a gap and
+     the pairs of cells a joint couples have blocks by the same rule.
+   - **The stop.** From the tenth step on, the last ten terms γ (r, z) of the iteration are
+     summed after every step: their sum ν is the squared energy norm of the error ten steps
+     back, less that of the last iterate, and the sum ξ of all of them is the energy of what
+     the iteration has found so far, in the stiffness of the system the own unknowns are
+     taken out of (the whole system's energy, fictitious stiffness and the terms of supports
+     and joints included, less what the loads on the own unknowns store in their elements
+     alone). The iteration stops at
+     ν ≤ η² ξ (Arioli's criterion, with the sums of Strakoš and Tichý). In exact arithmetic ν
+     is a lower bound of the squared error ten steps back, and close to it where those steps
+     took most of it away; of the error that is left it is an estimate and no bound. In
+     floating point it is an estimate of both: the identity behind it then holds with two
+     rounding terms of unknown sign, which their theorems bound where the rounding unit times
+     the condition number of the system, and times that of the preconditioner, each with a
+     factor that grows with the unknowns, is small. ν is then a good estimate of the error
+     ten steps back where those steps took most of it away and while it is well above the
+     second of those terms (`iterative` states the conditions, and that they are not
+     checked).
+     η² is the fictitious stiffness of the step, the smallest of several bodies', and the
+     one a step has when none is asked for where that is larger: on cut cells that stiffness
+     adds an error of the order of its square root in the energy norm (Dauge, Düster and
+     Rank), and the iteration is taken that far.
+   - **The cap.** The iteration may take as many steps as cost the multiplications W of
+     factoring its own system, counted symbolically (`cholesky::work`); a step costs the
+     entries of the matrix that a product reads and twice those of the preconditioner's
+     factors. One that has not stopped by then gives way to that factorization
+     (`Stats::refactored`), or to a refusal where its factor does not fit. The worst case is
+     therefore the setup (condensation, and the block and coarse factors, whose entries count
+     against the cap) plus about 2 W plus the recovery of the own unknowns, not one
+     factorization's work. No constant is measured. A small system gives way readily: its
+     factorization is little work.
+   - **Singular systems** are refused as on the other path: by the elements' own unknowns, a
+     block or the coarse level failing the factorization's pivot tolerance (the rigid motions
+     of a part that nothing holds are linear, so the coarse level finds them), or by a
+     direction without stiffness in a step. The two paths do not test the same thing: each
+     takes an unknown against those it eliminated before it, in its own order, so either may
+     refuse a system the other solves.
+
+   Everything is summed in a fixed order, so the iterated solution is the same bit for bit on
+   any number of threads. `Stats::iterations` and `Stats::iteration_error` say how it went.
+   For a scalar problem on fitted grids the preconditioned condition number, and with it the
+   steps, is bounded whatever the cells and the degree (Pavarino 1993; the constant is not
+   known). No such bound is claimed here for elasticity or on cut cells: what is said of
+   them is what the tests find. `Stats::iteration_condition` is the iteration's own estimate
+   of that number (from the Lanczos coefficients of its steps, at most the number itself) and
+   `step_bound` the steps Chebyshev's bound allows at a condition number. At the estimate
+   that count holds of the run the estimate came from whatever the preconditioner, so the
+   tests that hold the steps to it check the estimate; the small systems whose condition
+   number is computed densely are held to the count at that number, which is a bound. The
+   condition number grows where a wall is many times thinner than its cells, with a nearly
+   incompressible material and on divided cells (`tests/iteration.rs`). `Stats::load_work`
+   (uᵀf, the system energy the stop is about) and `Stats::factor_error` (the energy error
+   rounding left in a factored solution, by one step of refinement) let the two paths be
+   compared on what the stop controls. At degree 1 every function is linear, the coarse level
+   is the whole system and the iteration saves nothing; at any degree the coarse level's
+   factor grows as that of trilinear elements on the same cells does, and counts against the
+   same cap.
 8. **Rounds that follow the solution** (`solve`; `Options::adapt`, off by default). Each round
    divides the cells that carry a share of the indicator's sum (the strain energy of what the
    functions of the highest degree alone carry in a cell, or the cell's whole strain energy
@@ -482,7 +550,8 @@ the first that holds it where the material of neither does), least
 accurate on the boundary of the part and in a cell that holds little material
 (`Solution::material_fraction` tells how full the cell at a point is, or the piece of material
 the point is in where the cell holds several). The statistics of every solution tell of a
-raised fictitious stiffness, pieces joined, a round left out, the cells that still hold a gap's
+raised fictitious stiffness, pieces joined, a round left out, an iteration that gave way to
+the factorization, the cells that still hold a gap's
 sides together over more than twice the widths asked for, the levels where gaps end that were
 given up for size, the pieces of surface put with a piece of material on a guess, the cells
 whose gaps were not all measured, the cut cells the levels of `Options::refine` ran out on,
@@ -516,7 +585,15 @@ which the pin takes none of the turning (`sliding.rs`); two tubes that slide acr
 cylinder against the compound cylinder's closed form, with the orders of convergence through
 the joint (`compound.rs`). Bodies left free: the rigid motions that supports and joints leave
 blocks, bonded and sliding, a body on a cylinder and one on a sphere (the unit tests of
-`bonds/free.rs`).
+`bonds/free.rs`). The iteration: the patch test, on cut cells within the tolerance the
+factorization is held to and on grid planes within the square root of the fictitious
+stiffness, a system whose factor does not fit, the same bits on one, two and seven threads,
+and a block that nothing holds refused (`patch.rs`); Lamé's tube against the factorization
+of the same step (`lame.rs`); the patch test through a bond and a joint between unlike grids
+(`bonds.rs`); the steps over three sizes of a grid and degrees 2 to 5, the strain energies
+of both paths on one step, a step whose factor does not fit the limit FieldCraft ships with,
+and the steps of thin plates, a nearly incompressible material and divided cells, some of
+which give way to the factorization (`iteration.rs`).
 
 ## Explicit solver
 
