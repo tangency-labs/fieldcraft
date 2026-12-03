@@ -260,6 +260,12 @@ pub struct ParamsDialog {
     /// The set Use selection made of the selection (`model.set.create`'s parameters): created on
     /// OK when the form still names it, so Cancel leaves the model as it was.
     pub pending_set: Option<Value>,
+    /// When editing a History step in place: its 0-based journal index (`edit.journal.step`).
+    pub edit_index: Option<usize>,
+    /// Session revision captured when the edit form opened, to reject stale submissions.
+    pub edit_revision: Option<u64>,
+    /// Display units label captured when the edit form opened, to prevent unit-mismatch replay.
+    pub edit_units: Option<String>,
 }
 
 /// A command that failed: its message, and the parameter it refused (path, form message).
@@ -635,6 +641,10 @@ pub struct ModelApp {
     pub tree_open: std::collections::BTreeSet<String>,
     /// The History runs shown one command at a time (their first journal position).
     pub timeline_open: std::collections::BTreeSet<usize>,
+    /// The last single-click History roll, so click 2 of a double-click restores it before editing.
+    pub(crate) last_timeline_roll: Option<timeline::RecentRoll>,
+    /// The open right-click menu on a History step chip.
+    pub(crate) timeline_menu: Option<timeline::StepMenu>,
     /// The definition selected in the browser: (kind, name), its properties on the right.
     pub selected: Option<(browser::Def, String)>,
     /// The edge seed selected in the browser (by its edge), its properties on the right; never
@@ -784,6 +794,8 @@ impl ModelApp {
             search_opening: false,
             tree_open: document::TREE_OPEN.into_iter().map(str::to_string).collect(),
             timeline_open: Default::default(),
+            last_timeline_roll: None,
+            timeline_menu: None,
             selected: None,
             selected_seed: None,
             selected_mesh: false,
@@ -902,6 +914,9 @@ impl ModelApp {
         // A view change (hide, show) draws the model again, as an edit does.
         if changed || self.session.view != view {
             self.model_changed();
+        }
+        if changed && id != "edit.journal.step" && self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
+            self.dialog = None;
         }
         // The results display commands reply with what is shown, which the viewport shows.
         let display = (id.starts_with("results.") && id != "results.reactions") || id == "solve.run";
@@ -1142,8 +1157,56 @@ impl ModelApp {
                 opening: self.forms_opened,
                 back: None,
                 pending_set: None,
+                edit_index: None,
+                edit_revision: None,
+                edit_units: None,
             });
         }
+    }
+
+    /// Open a command's parameter form pre-filled from journal step `index` (in display units)
+    /// for in-place editing (`edit.journal.step`).
+    pub fn open_journal_step_edit(&mut self, index: usize) -> bool {
+        let Some((cmd, params)) = self.session.journal.get(index).cloned() else {
+            self.set_status("That History step is no longer in the journal", false);
+            return false;
+        };
+        if !fieldcraft_engine::is_journal_step_editable(&cmd) {
+            self.set_status("That command cannot be edited in place", false);
+            return false;
+        }
+        let Some(spec) = fieldcraft_engine::find_command(&cmd) else {
+            return false;
+        };
+        let shown = self.session.journal_params_shown(&cmd, &params);
+        let filled = spec.form.map_or(shown.clone(), |form| fieldcraft_engine::schema::prefill(form, &shown));
+        self.follow_stage(spec.id);
+        self.forms_opened = self.forms_opened.wrapping_add(1);
+        self.refused = None;
+        crate::context::opened(self, crate::context::Opened::Form);
+        self.dialog = Some(ParamsDialog {
+            command: spec.id,
+            text: filled.to_string(),
+            error: None,
+            refused: None,
+            touched: Default::default(),
+            attempted: false,
+            opening: self.forms_opened,
+            back: None,
+            pending_set: None,
+            edit_index: Some(index),
+            edit_revision: Some(self.session.revision()),
+            edit_units: Some(self.session.units().label()),
+        });
+        if let Some(kind) = browser::Def::ALL.into_iter().find(|k| k.command("create") == spec.id || k.command("edit") == spec.id)
+            && let Some(name) = shown.get("name").and_then(Value::as_str)
+            && kind.exists(&self.session.model, name)
+        {
+            self.selected = Some((kind, name.to_string()));
+            self.selected_mesh = false;
+            self.selected_seed = None;
+        }
+        true
     }
 
     /// The parameters mesher `id` last ran with in this model (its journal), while the mesh it
@@ -1186,6 +1249,9 @@ impl ModelApp {
     /// is cancelled. A provider that opens no form (a file picker, a missing requirement) leaves
     /// the form as it was.
     pub fn create_from_form(&mut self, collection: fieldcraft_engine::schema::Collection, path: String) {
+        if self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
+            return;
+        }
         let Some(parent) = self.dialog.take() else { return };
         let before = self.session.names(collection);
         let provider = collection.requirement().provider();
@@ -1239,6 +1305,23 @@ impl ModelApp {
     /// Run the open parameter form; it closes when the command succeeds.
     #[allow(clippy::disallowed_methods, reason = "creates the form's new set, and takes it back when the form's command fails")]
     pub fn run_dialog(&mut self) -> Result<Value, String> {
+        if let Some(index) = self.dialog.as_ref().and_then(|d| d.edit_index) {
+            self.check_journal_edit_fresh(index)?;
+            let (_, params) = self.dialog_params()?;
+            return match self.run_command("edit.journal.step", json!({"index": index, "params": params}), Invocation::Form) {
+                Ok(v) => {
+                    self.form_done();
+                    Ok(v)
+                }
+                Err(Failure { message, refused }) => {
+                    if let Some(open) = self.dialog.as_mut() {
+                        open.error = Some(message.clone());
+                        open.refused = refused;
+                    }
+                    Err(message)
+                }
+            };
+        }
         let (command, params) = self.dialog_params()?;
         // The set Use selection made, when the form still names it: created first, and taken back
         // if the command then fails.
@@ -1371,6 +1454,9 @@ impl ModelApp {
             return;
         }
         self.shown_units = units;
+        if self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
+            self.dialog = None;
+        }
         if let Some(old) = self.probe.take() {
             let mut params = json!({"step": old.step, "nodes": [old.node], "mode": old.mode});
             if let Some(frame) = old.frame {
@@ -2361,6 +2447,7 @@ impl ModelApp {
     pub fn use_selection_in_dialog(&mut self) -> Result<(), String> {
         let Some(d) = self.dialog.as_ref() else { return Err("no command form is open".into()) };
         let command = d.command;
+        let editing = d.edit_index.is_some();
         if self.pick.selection.is_empty() {
             return Err("nothing is selected".into());
         }
@@ -2401,9 +2488,13 @@ impl ModelApp {
                 let base = params.get("name").and_then(Value::as_str).map(|n| format!("{n}-set"));
                 let set = self.selection_set(base.as_deref())?;
                 // A set with exactly these members is used as it is; otherwise the new one is made
-                // on OK ([`ParamsDialog::pending_set`]).
+                // on OK ([`ParamsDialog::pending_set`]) — except when editing in place, where
+                // creating a new set is not supported.
                 let (name, pending) = match selection::same_set(&self.session.model, &set) {
                     Some(existing) => (existing, None),
+                    None if editing => {
+                        return Err("cannot create a new set while editing a History step; choose an existing set".into());
+                    }
                     None => (set.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), Some(set)),
                 };
                 if let Some(open) = self.dialog.as_mut() {

@@ -48,6 +48,8 @@ pub struct Context<'a> {
     /// Whether a [`Kind::Path`] field shows a `Browse…` button beside its text box: `None` keeps
     /// a plain text box, `Some(true)` enables the button, `Some(false)` shows it disabled.
     pub browse_path: Option<bool>,
+    /// Whether reference fields with an empty collection may show a "Create …" button.
+    pub allow_create: bool,
 }
 
 /// The mesh labels picked in the viewport.
@@ -1018,6 +1020,9 @@ impl Form<'_> {
 
     /// "Create material…": opens the command that makes an item of `c`, then returns here.
     fn create_button(&mut self, ui: &mut Ui, c: Collection, path: &str) {
+        if !self.cx.allow_create {
+            return;
+        }
         let r = c.requirement();
         let text = match r.provider().ends_with(".create") {
             true => format!("Create {}…", c.label()),
@@ -1531,6 +1536,7 @@ pub(crate) mod tests {
                         picked: Picked::default(),
                         selection: None,
                         browse_path: None,
+                        allow_create: true,
                     };
                     ui.vertical(|ui| {
                         ui.set_max_width(width);
@@ -1811,6 +1817,7 @@ pub(crate) mod tests {
                         picked: Picked::default(),
                         selection: None,
                         browse_path: None,
+                        allow_create: true,
                     };
                     ui.vertical(|ui| {
                         ui.set_max_width(crate::context::inner_width());
@@ -1909,6 +1916,7 @@ pub(crate) mod tests {
                         picked: Picked::default(),
                         selection: None,
                         browse_path: None,
+                        allow_create: true,
                     };
                     ui.vertical(|ui| {
                         ui.set_max_width(width);
@@ -2017,6 +2025,7 @@ pub(crate) mod tests {
                     picked: Picked::default(),
                     selection: None,
                     browse_path: None,
+                    allow_create: true,
                 };
                 show(ui, &Tokens::get(false), &cx, form, &mut params);
             });
@@ -2064,6 +2073,7 @@ pub(crate) mod tests {
                 picked: Picked::default(),
                 selection: None,
                 browse_path: None,
+                allow_create: true,
             };
             show(ui, &Tokens::get(false), &cx, FORM, &mut params);
         });
@@ -2090,6 +2100,7 @@ pub(crate) mod tests {
             picked: Picked::default(),
             selection: None,
             browse_path: None,
+            allow_create: true,
         };
         let draw = |params: &mut Map<String, Value>, events| {
             let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
@@ -2138,6 +2149,7 @@ pub(crate) mod tests {
                 picked: Picked { nodes: vec![4, 5], ..Picked::default() },
                 selection: None,
                 browse_path: None,
+                allow_create: true,
             };
             show(ui, &Tokens::get(false), &cx, form, &mut params);
         });
@@ -2192,6 +2204,7 @@ pub(crate) mod tests {
                     picked: Picked::default(),
                     selection: None,
                     browse_path: None,
+                    allow_create: true,
                 };
                 ui.vertical(|ui| {
                     ui.set_max_width(crate::context::inner_width());
@@ -2228,6 +2241,7 @@ pub(crate) mod tests {
                 picked: Picked::default(),
                 selection: None,
                 browse_path: None,
+                allow_create: true,
             };
             ui.vertical(|ui| {
                 ui.set_max_width(crate::context::inner_width());
@@ -2344,6 +2358,7 @@ pub(crate) mod tests {
                     picked: Picked::default(),
                     selection,
                     browse_path: None,
+                    allow_create: true,
                 };
                 ui.vertical(|ui| {
                     ui.set_max_width(crate::context::inner_width());
@@ -2522,6 +2537,7 @@ pub(crate) mod tests {
                     picked: Picked::default(),
                     selection: None,
                     browse_path: Some(true),
+                    allow_create: true,
                 };
                 ui.vertical(|ui| {
                     ui.set_max_width(width);
@@ -2543,5 +2559,40 @@ pub(crate) mod tests {
         assert!(used <= width + 0.5, "deck.read with Browse… fits inner width: {used} <= {width}");
         assert!(browse_pos.is_some(), "Browse… button text is drawn");
         assert_eq!(clicked.as_deref(), Some("path"));
+    }
+
+    #[test]
+    fn create_button_is_hidden_when_allow_create_is_false() {
+        let form = fieldcraft_engine::find_command("model.section.create").and_then(|c| c.form).unwrap();
+        let ctx = egui::Context::default();
+        let draw = |allow_create: bool| {
+            let mut params = Map::new();
+            let names = |_: Collection| Vec::new();
+            let touched = BTreeSet::new();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let cx = Context {
+                    units: &mm(),
+                    names: &names,
+                    salt: Id::unique(("create-btn", allow_create)),
+                    touched: &touched,
+                    attempted: false,
+                    refused: None,
+                    problems: &[],
+                    picked: Picked::default(),
+                    selection: None,
+                    browse_path: None,
+                    allow_create,
+                };
+                show(ui, &Tokens::get(false), &cx, form, &mut params);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(t.galley.text().to_string()) } else { None })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(draw(true).contains("Create set"));
+        assert!(!draw(false).contains("Create set"));
     }
 }

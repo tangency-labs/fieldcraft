@@ -681,8 +681,8 @@ pub struct Loading {
     done: String,
     /// The file it opens, for the recent list.
     recent: Option<String>,
-    /// The command form that started it: closed when it succeeds, showing the error when not.
-    form: Option<&'static str>,
+    /// The command form and opening id that started it: closed when it succeeds, showing the error when not.
+    form: Option<(&'static str, u64)>,
     /// The finished session copy and the command's reply.
     rx: Inbox<Finished>,
     /// The work, while it waits to run on the window thread (the web, which has no threads).
@@ -761,7 +761,7 @@ fn finished(command: &str, done: &str, took: &str, reply: &Value, units: &fieldc
             let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
             format!("{done}: {n} {kind}{q} in {took} — Mesh › Quality checks them")
         }
-        _ if is_long(command) && !opens(command) => format!("{done} in {took}"),
+        _ if command == "edit.journal.step" || (is_long(command) && !opens(command)) => format!("{done} in {took}"),
         _ => done.to_string(),
     }
 }
@@ -799,7 +799,7 @@ pub struct Opened {
     reply: Value,
     done: String,
     recent: Option<String>,
-    form: Option<&'static str>,
+    form: Option<(&'static str, u64)>,
 }
 
 /// What waits for an answer about unsaved changes.
@@ -1151,6 +1151,10 @@ impl ModelApp {
     /// command succeeds and shows the error when it fails.
     /// A mesher that would replace a body's mesh asks first ([`Prompt::ReplaceMesh`]).
     pub fn submit_dialog(&mut self) {
+        if let Some(edit_index) = self.dialog.as_ref().and_then(|d| d.edit_index) {
+            self.submit_journal_edit(edit_index);
+            return;
+        }
         let Ok((command, mut params)) = self.dialog_params() else { return };
         if command == "deck.read" && self.has_unsaved_work() {
             self.freeze_deck_units(command, &mut params);
@@ -1162,6 +1166,58 @@ impl ModelApp {
             return;
         }
         self.submit_now();
+    }
+
+    pub(crate) fn check_journal_edit_fresh(&mut self, index: usize) -> Result<(), String> {
+        let current_units = self.session.units().label();
+        let stale = self.dialog.as_ref().is_none_or(|d| {
+            d.edit_revision != Some(self.session.revision())
+                || d.edit_units.as_deref() != Some(current_units.as_str())
+                || self.session.journal.get(index).map(|(c, _)| c.as_str()) != Some(d.command)
+        });
+        if stale {
+            self.dialog = None;
+            let msg = "History or display units changed while the edit form was open; reopen the step to edit it".to_string();
+            self.set_status(msg.clone(), true);
+            return Err(msg);
+        }
+        Ok(())
+    }
+
+    fn submit_journal_edit(&mut self, index: usize) {
+        if self.check_journal_edit_fresh(index).is_err() {
+            return;
+        }
+        let Ok((command, params)) = self.dialog_params() else { return };
+        let opening = self.dialog.as_ref().map(|d| d.opening);
+        let (undo_len, _) = self.session.undo_depth();
+        let oldest_undo = self.session.journal.len().saturating_sub(undo_len);
+        let replay_start = if index < oldest_undo { 0 } else { index };
+        const LONG_REPLAY_STEPS: usize = 64;
+        let replay_steps = self.session.journal.len().saturating_sub(replay_start) + self.session.undo_depth().1;
+        let tail_is_long = replay_steps > LONG_REPLAY_STEPS
+            || self.session.journal.get(replay_start..).is_some_and(|slice| slice.iter().any(|(c, _)| is_long(c)))
+            || self.session.redo_entries().any(|(c, _)| is_long(c));
+        let edit_params = json!({"index": index, "params": params});
+        if !tail_is_long {
+            match self.run_command("edit.journal.step", edit_params, crate::Invocation::Form) {
+                Ok(_) => self.form_done(),
+                Err(crate::Failure { message, refused }) => {
+                    if let Some(open) = self.dialog.as_mut() {
+                        open.error = Some(message);
+                        open.refused = refused;
+                    }
+                }
+            }
+            return;
+        }
+        let label = crate::command_label(command);
+        if self.begin_job("edit.journal.step", edit_params, format!("Updating {label}"), format!("Updated {label}"), None)
+            && let Some(l) = self.loading.as_mut()
+        {
+            // Match `(d.command, d.opening)` so `poll_loading` closes only the submitting form.
+            l.form = opening.map(|o| (command, o));
+        }
     }
 
     /// Answer [`Prompt::ReplaceMesh`]: run the form (replacing the mesh), or leave it open.
@@ -1209,10 +1265,11 @@ impl ModelApp {
             }
             _ => (label.clone(), format!("{label} done")),
         };
+        let opening = self.dialog.as_ref().map(|d| d.opening);
         if self.begin_job(command, params, title, done, path)
             && let Some(l) = self.loading.as_mut()
         {
-            l.form = Some(command);
+            l.form = opening.map(|o| (command, o));
         }
     }
 
@@ -1418,7 +1475,7 @@ impl ModelApp {
                 self.session.path_plot = plot;
                 self.session.path_index = index;
                 self.restore_path_plot();
-                if self.dialog.as_ref().is_some_and(|d| l.form == Some(d.command)) {
+                if self.dialog.as_ref().is_some_and(|d| l.form == Some((d.command, d.opening))) {
                     self.form_done();
                 }
                 let done = reply.get("path").and_then(Value::as_str).map_or(l.done, |p| format!("Wrote {}", file_name(p)));
@@ -1443,7 +1500,7 @@ impl ModelApp {
             Some(Err(e)) => {
                 let what = l.recent.as_deref().map_or_else(|| l.title.clone(), file_name);
                 self.set_status(format!("{what}: {e}"), true);
-                if let Some(d) = self.dialog.as_mut().filter(|d| l.form == Some(d.command)) {
+                if let Some(d) = self.dialog.as_mut().filter(|d| l.form == Some((d.command, d.opening))) {
                     d.error = Some(e);
                 }
             }
@@ -1468,7 +1525,8 @@ impl ModelApp {
         // command search or the control channel).
         session.origin = self.session.origin;
         session.usage = self.session.usage.clone();
-        // The 3D mouse settings are the window's preferences; a job's copy may predate a change.
+        // The window's preferences outlive a background job that started before a change.
+        session.default_units = self.session.default_units.clone();
         session.spacemouse = self.session.spacemouse;
         let old = std::mem::replace(&mut self.session, session);
         off_thread("fieldcraft drop".into(), move || drop(old));
@@ -1477,8 +1535,10 @@ impl ModelApp {
         if let Some(p) = &o.recent {
             self.recent.add(p);
         }
-        if self.dialog.as_ref().is_some_and(|d| o.form == Some(d.command)) {
+        if self.dialog.as_ref().is_some_and(|d| o.form == Some((d.command, d.opening))) {
             self.form_done();
+        } else if o.command != "edit.journal.step" && self.dialog.as_ref().is_some_and(|d| d.edit_index.is_some()) {
+            self.dialog = None;
         }
         let warnings: Vec<&str> = o.reply.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
         let mut done = o.done;

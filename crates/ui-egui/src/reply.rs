@@ -130,6 +130,7 @@ pub fn sentence(command: &str, v: &Value) -> Option<String> {
         }
         "edit.undo" => v["undone"].as_str().map(|c| format!("Undid {}", crate::command_label(c))),
         "edit.redo" => v["redone"].as_str().map(|c| format!("Redid {}", crate::command_label(c))),
+        "edit.journal.step" => v["command"].as_str().map(|c| format!("Updated {}", crate::command_label(c))),
         _ => None,
     }
 }
@@ -190,7 +191,7 @@ pub fn done(command: &str, label: &str, params: &Value, v: &Value) -> String {
             label.map(|l| format!("Opened the {l} sample"))
         }
         "solve.run" => v.get("steps").and_then(Value::as_array).map(|s| format!("Solved {}", plural(s.len() as u64, "step"))),
-        "edit.undo" | "edit.redo" => sentence(command, v),
+        "edit.undo" | "edit.redo" | "edit.journal.step" => sentence(command, v),
         c if c.starts_with("solve.") => Some(format!("Solved {step}", step = params["step"].as_str().unwrap_or("the step"))),
         _ => None,
     };

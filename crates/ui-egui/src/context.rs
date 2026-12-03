@@ -451,8 +451,13 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let side = kit::frame::Side::Right;
     let frame = kit::Panel::feature_frame(&ctx, kit::LayoutMode::current(&ctx), side);
     // The card keeps its id across openings; its fields are keyed by `form_id`.
-    let card = kit::Panel::new(spec.label, egui::Id::unique(FORM), anchor, bounds, side, frame).width(WIDTH);
-    let heading = kit::FeatureOptions { icon: spec.id, title: spec.label, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
+    let editing = d.edit_index.is_some();
+    let title = match d.edit_index {
+        Some(index) => format!("Edit {} (Step {})", spec.label, index + 1),
+        None => spec.label.to_string(),
+    };
+    let card = kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame).width(WIDTH);
+    let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
     let mut out = (false, kit::Action::None);
     let mut attempted = false;
     let shown = card.window(&ctx).show(&ctx, |ui| {
@@ -462,6 +467,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
             ui.vertical(|ui| {
                 let tip = match target {
                     selection::Target::Members => "The selection becomes the set's members (geometry by name, the mesh by label)",
+                    selection::Target::Set | selection::Target::TargetSet if editing => {
+                        "Names an existing set matching the selection (cannot create a new set while editing a History step)"
+                    }
                     selection::Target::Set | selection::Target::TargetSet => {
                         "Names a set of the selection here: an existing set with the same members, or a new one made on OK"
                     }
@@ -516,6 +524,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     picked: picked.clone(),
                     selection: Some(selection),
                     browse_path,
+                    allow_create: !editing,
                 };
                 let out = crate::form::show(ui, t, &cx, fields, &mut obj);
                 invalid = out.invalid;
@@ -612,7 +621,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
             "deck.read" => app.browse_deck_path(),
             _ => {}
         }
-    } else if let Some((collection, path)) = create {
+    } else if !editing && let Some((collection, path)) = create {
         app.create_from_form(collection, path);
     } else if action == kit::Action::Ok && ready {
         app.submit_dialog();
