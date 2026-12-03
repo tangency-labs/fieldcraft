@@ -91,6 +91,61 @@ fn box_extrudes_into_a_grid() {
     assert_eq!(m.boundary.len(), 52);
 }
 
+#[test]
+fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_faces() {
+    let surface = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
+    let brep = Brep::new(&surface, &[]).unwrap();
+    let tree = TriangleTree::new(&surface).unwrap();
+    let mut nodes: Vec<P> = (0..27).map(|i| [(i % 3) as f64 * 0.5, ((i / 3) % 3) as f64 * 0.5, (i / 9) as f64 * 0.5]).collect();
+    nodes[13] = [0.28, 0.28, 0.5];
+    let hexes: Vec<[u32; 8]> = [0, 1, 3, 4, 9, 10, 12, 13].map(|i| [i, i + 1, i + 4, i + 3, i + 9, i + 10, i + 13, i + 12]).to_vec();
+    let before = hexes
+        .iter()
+        .map(|ids| {
+            let q = element_quality(ElementKind::Hex8, &ids.map(|n| nodes[n as usize])).unwrap();
+            assert_eq!(q.validity(), Some(crate::quality::Validity::Valid));
+            q.get(Metric::ScaledJacobian).unwrap()
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(before < 0.3);
+    for quadratic in [false, true] {
+        let opts = HexOptions { quadratic, ..HexOptions::default() };
+        let ctx = Ctx::new(&brep, &tree, &UniformSize(0.5), &opts).unwrap();
+        let run = || {
+            let raw = Raw { nodes: nodes.clone(), hexes: hexes.clone(), description: message!["skewed cube"], optimize_volume: true };
+            finish(&Cells::one(&ctx), raw, HexMethod::Mapped).unwrap()
+        };
+        let m = run();
+        assert_eq!(m, run());
+        check(&m, 1.0);
+        assert!(m.report.min_scaled_jacobian > before + 0.1, "{}", m.report.min_scaled_jacobian);
+        for b in &m.boundary {
+            let f = brep.faces.iter().find(|f| f.id == b.brep_face).unwrap();
+            let (p, normal) = f.plane.unwrap();
+            let ids = m.element(b.element as usize).unwrap();
+            for &i in m.kind.faces()[b.face as usize - 1] {
+                assert!(dot(sub(m.nodes[ids[i] as usize], p), normal).abs() < 1e-12);
+            }
+        }
+    }
+}
+
+#[test]
+fn keeps_the_original_measurement_when_a_candidate_fails_or_does_not_improve() {
+    let s = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
+    let mesh = hex_mesh(&s, &[], &UniformSize(1.0), &HexOptions::default()).unwrap();
+    let measure = |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.boundary, 1.0, crate::quality::VOLUME_TOLERANCE);
+    let before = measure(&mesh.nodes).unwrap();
+    assert!(before.improvement(measure(&mesh.nodes)).unwrap().is_none());
+
+    let mut collapsed = mesh.nodes.clone();
+    collapsed.fill([0.0; 3]);
+    let invalid = measure(&collapsed);
+    assert!(invalid.is_err());
+    assert!(before.improvement(invalid).unwrap().is_none());
+    assert!(matches!(before.improvement(Err(fieldcraft_model::Error::Cancelled.into())), Err(Error::Model(fieldcraft_model::Error::Cancelled))));
+}
+
 /// Finer near the face x = 4: 0.25 within 0.5 of it, 1 elsewhere.
 struct FineAtEnd;
 

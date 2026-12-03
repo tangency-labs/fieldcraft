@@ -54,6 +54,7 @@ pub(crate) mod geom;
 mod interval;
 mod layered;
 mod mapped;
+mod optimize;
 mod region;
 mod section;
 mod sphere;
@@ -347,6 +348,8 @@ pub(crate) struct Raw {
     pub nodes: Vec<P>,
     pub hexes: Vec<[u32; 8]>,
     pub description: Message,
+    /// Prisms optimise their common section, so their volume nodes stay in straight columns.
+    pub optimize_volume: bool,
 }
 
 /// Refinements of the cross-section curves tried when a face mesher fails (each halves them).
@@ -402,7 +405,9 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                     // The cross-section is laid out once per frame; refinement retries reuse it.
                     let prepared = match layered::prepare(std::slice::from_ref(&ctx), setup) {
                         Ok(p) => p,
-                        Err(e) if e.kind() == Some(crate::Kind::Limit) => return Err(e),
+                        Err(e) if stops_dispatch(&e) => {
+                            return Err(e);
+                        }
                         Err(e) => {
                             last = Some(e);
                             continue;
@@ -410,21 +415,23 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                     };
                     match with_refinement(&ctx, method, |refine| layered::mesh(std::slice::from_ref(&ctx), &prepared, refine).map(|m| m.0)) {
                         Ok(mesh) => return Ok(mesh),
-                        Err(e) if e.kind() == Some(crate::Kind::Limit) => return Err(e),
+                        Err(e) if stops_dispatch(&e) => {
+                            return Err(e);
+                        }
                         Err(e) => last = Some(e),
                     }
                 }
             }
             HexMethod::Sweep => match with_refinement(&ctx, method, |refine| sweep::mesh(&ctx, refine)) {
                 Ok(mesh) => return Ok(mesh),
-                Err(e) if e.kind() == Some(crate::Kind::Limit) => return Err(e),
+                Err(e) if stops_dispatch(&e) => return Err(e),
                 Err(e) => last = Some(e),
             },
             _ => match (if sphere::recognizes(&ctx) { sphere::mesh(&ctx) } else { mapped::mesh(&ctx) })
                 .and_then(|raw| finish(&Cells::one(&ctx), raw, method))
             {
                 Ok(mesh) => return Ok(mesh),
-                Err(e) if e.kind() == Some(crate::Kind::Limit) => return Err(e),
+                Err(e) if stops_dispatch(&e) => return Err(e),
                 Err(e) => last = Some(e),
             },
         }
@@ -490,6 +497,10 @@ fn with_refinement(ctx: &Ctx, method: HexMethod, run: impl Fn(u32) -> Result<Raw
         }
     }
     Err(last)
+}
+
+fn stops_dispatch(e: &Error) -> bool {
+    e.kind() == Some(crate::Kind::Limit) || matches!(e, Error::Model(fieldcraft_model::Error::Cancelled))
 }
 
 /// An error's message without the "not supported yet" prefix (for the combined reasons).
@@ -619,7 +630,7 @@ struct Skin {
 /// boundary (a free internal face: cells that do not conform there), and the mesh boundary must
 /// be a closed 2-manifold of quadrilaterals (every edge on exactly two).
 fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
-    let Raw { mut nodes, hexes, description } = raw;
+    let Raw { mut nodes, hexes, mut description, optimize_volume } = raw;
     let first = cells.ctxs.first().ok_or_else(|| Error::Failed("no cell to finish".into()))?;
     let opts = first.opts;
     if hexes.is_empty() {
@@ -714,60 +725,105 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
             connectivity.extend_from_slice(h);
         }
     }
-    let npe = kind.node_count();
-    let coords = |e: usize| -> Result<Vec<P>> { connectivity.get(e * npe..(e + 1) * npe).unwrap_or(&[]).iter().map(|&i| at(&nodes, i)).collect() };
+    let surface_volume: f64 = cells.ctxs.iter().map(|c| c.brep.surface.volume()).sum();
+    let slack = 2.0 * fidelity + crate::quality::VOLUME_TOLERANCE * surface_volume.abs();
+    let mut measured = measure_mesh(&nodes, &connectivity, kind, &boundary, surface_volume, slack).map_err(|e| match e {
+        Error::Model(_) => e,
+        _ => Error::failed(plain(&e).then(message![" ("]).then(description.clone()).then(message![")"])),
+    })?;
+    let (candidate, status) =
+        if optimize_volume { optimize::improve(cells, &nodes, &connectivity, kind, &skin, &measured.scores)? } else { (None, None) };
+    if let Some(candidate) = candidate {
+        // Apply the original CAD-fidelity allowance to the new mesh too. A relocation may not
+        // increase the permitted volume error by changing the approximation of the skin.
+        if let Some(after) = measured.improvement(measure_mesh(&candidate, &connectivity, kind, &boundary, surface_volume, slack))? {
+            nodes = candidate;
+            measured = after;
+        } else {
+            description = description.then(message!["; quality optimisation kept the original mesh"]);
+        }
+    }
+    if let Some(status) = status {
+        description = description.then(message!["; "]).then(status);
+    }
+    let report = HexReport {
+        method,
+        description,
+        min_scaled_jacobian: measured.min(),
+        mean_scaled_jacobian: measured.scores.iter().sum::<f64>() / hexes.len() as f64,
+        volume: measured.gate.volume,
+        surface_volume,
+        gate: measured.gate,
+    };
+    Ok(HexMesh { nodes, kind, connectivity, boundary, report })
+}
+
+struct Measured {
+    scores: Vec<f64>,
+    gate: GateReport,
+}
+
+impl Measured {
+    fn min(&self) -> f64 {
+        self.scores.iter().copied().fold(f64::INFINITY, f64::min)
+    }
+
+    fn improvement(&self, candidate: Result<Self>) -> Result<Option<Self>> {
+        match candidate {
+            Ok(after) if after.min() > self.min() + crate::relax::ROUND_OFF => Ok(Some(after)),
+            Err(e @ Error::Model(fieldcraft_model::Error::Cancelled)) => Err(e),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// The same certified validity, tiling and volume checks before and after relaxation.
+fn measure_mesh(
+    nodes: &[P],
+    connectivity: &[u32],
+    kind: ElementKind,
+    boundary: &[BoundaryFace],
+    surface_volume: f64,
+    slack: f64,
+) -> Result<Measured> {
+    let coords = |ids: &[u32]| -> Result<Vec<P>> {
+        ids.iter().map(|&i| nodes.get(i as usize).copied().ok_or_else(|| Error::Failed(format!("node {i} out of range")))).collect()
+    };
+    let elements = connectivity.chunks_exact(kind.node_count());
     // The volume the mesh's own boundary encloses: equal to the elements' total exactly when they
     // tile it without overlapping.
     let mut enclosed = 0.0;
-    for b in &boundary {
-        let x = coords(b.element as usize)?;
+    for b in boundary {
+        let ids = elements.clone().nth(b.element as usize).ok_or_else(|| Error::Failed("boundary face without an element".into()))?;
         let local = kind.faces().get(b.face as usize - 1).copied().unwrap_or(&[]);
-        let face: Vec<P> = local.iter().filter_map(|&i| x.get(i).copied()).collect();
+        let face = coords(&local.iter().filter_map(|&i| ids.get(i).copied()).collect::<Vec<_>>())?;
         enclosed += face_flux(&face);
     }
     // One certified pass: every element's quality, with its Jacobian check for the gate.
-    let (mut min_sj, mut sum_sj) = (f64::INFINITY, 0.0);
-    let mut checks = Vec::with_capacity(hexes.len());
-    for e in 0..hexes.len() {
-        let q = element_quality(kind, &coords(e)?)?;
-        let sj = q.get(Metric::ScaledJacobian).unwrap_or(-1.0);
-        min_sj = min_sj.min(sj);
-        sum_sj += sj;
+    let mut scores = Vec::with_capacity(elements.len());
+    let mut checks = Vec::with_capacity(elements.len());
+    for (e, ids) in elements.enumerate() {
+        let q = element_quality(kind, &coords(ids)?)?;
+        scores.push(q.get(Metric::ScaledJacobian).unwrap_or(-1.0));
         checks.push((e as u32 + 1, q.jacobian.ok_or_else(|| Error::Failed("an element was not certified".into()))?));
     }
     let gate = validity_gate_checks(
         checks.iter().map(|(l, c)| (*l, c)),
         &GateOptions { expected_volume: Some(enclosed), volume_tolerance: crate::quality::VOLUME_TOLERANCE },
     )?
-    .into_result()
-    .map_err(|e| Error::failed(plain(&e).then(message![" ("]).then(description.clone()).then(message![")"])))?;
-    let surface_volume: f64 = cells.ctxs.iter().map(|c| c.brep.surface.volume()).sum();
-    let slack = 2.0 * fidelity + crate::quality::VOLUME_TOLERANCE * surface_volume.abs();
+    .into_result()?;
     if (gate.volume - surface_volume).abs() > slack {
-        return Err(Error::failed(
-            crate::message![
-                "the mesh volume ",
-                crate::message::volume(gate.volume),
-                " differs from the boundary's ",
-                crate::message::volume(surface_volume),
-                " by more than the gap between them allows (",
-                crate::message::volume(slack),
-                "): the mesh does not fill the body ("
-            ]
-            .then(description)
-            .then(message![")"]),
-        ));
+        return Err(Error::failed(crate::message![
+            "the mesh volume ",
+            crate::message::volume(gate.volume),
+            " differs from the boundary's ",
+            crate::message::volume(surface_volume),
+            " by more than the gap between them allows (",
+            crate::message::volume(slack),
+            "): the mesh does not fill the body"
+        ]));
     }
-    let report = HexReport {
-        method,
-        description,
-        min_scaled_jacobian: min_sj,
-        mean_scaled_jacobian: sum_sj / hexes.len().max(1) as f64,
-        volume: gate.volume,
-        surface_volume,
-        gate,
-    };
-    Ok(HexMesh { nodes, kind, connectivity, boundary, report })
+    Ok(Measured { scores, gate })
 }
 
 /// `∫ x n_x dA` over a quad4 or quad8 face (outward normal): its contribution to the enclosed

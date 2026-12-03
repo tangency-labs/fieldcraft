@@ -19,6 +19,80 @@ pub(crate) struct Section {
     pub schemes: Vec<Scheme>,
 }
 
+/// Relax across artificial cuts in a single-section extrusion. Boundary nodes stay on the
+/// section outline. Only nodes inside a straight outline segment may slide along it.
+pub(super) fn improve(nodes: &mut [Q], regions: &[Vec<[u32; 4]>]) -> Result<Option<crate::message::Message>> {
+    let quads: Vec<_> = regions.iter().flatten().copied().collect();
+    let minimum = |nodes: &[Q], quads: &[[u32; 4]]| -> Result<f64> {
+        let mut worst = f64::INFINITY;
+        for q in quads {
+            let p = q.map(|i| nodes[i as usize]);
+            let quality = crate::quality::planar_quad_quality(&p)?;
+            if quality.validity() != Some(crate::quality::Validity::Valid) {
+                return Ok(-1.0);
+            }
+            worst = worst.min(quality.get(crate::quality::Metric::ScaledJacobian).unwrap_or(-1.0));
+        }
+        Ok(worst)
+    };
+    let before = minimum(nodes, &quads)?;
+    let floor = super::optimize::QUALITY_FLOOR;
+    if before <= 0.0 || before >= floor {
+        return Ok(None);
+    }
+    if nodes.len() > crate::relax::MAX_NODES {
+        return Ok(Some(crate::message![format!("cross-section quality optimisation skipped at the {}-node limit", crate::relax::MAX_NODES)]));
+    }
+    let mut uses = HashMap::new();
+    for q in &quads {
+        for i in 0..4 {
+            let (a, b) = (q[i], q[(i + 1) % 4]);
+            *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    let mut rim = vec![Vec::new(); nodes.len()];
+    for ((a, b), count) in uses {
+        if count == 1 {
+            rim[a as usize].push(b as usize);
+            rim[b as usize].push(a as usize);
+        }
+    }
+    let straight: Vec<bool> = rim
+        .iter_mut()
+        .enumerate()
+        .map(|(i, adjacent)| {
+            adjacent.sort_unstable();
+            let &[a, b] = adjacent.as_slice() else { return Ok(false) };
+            Ok(crate::predicates::orient2d_finite(nodes[a], nodes[i], nodes[b])? == crate::predicates::Sign::Zero)
+        })
+        .collect::<Result<_>>()?;
+    let project = |current: &[Q], i: usize, trial: Q| match rim.get(i)?.as_slice() {
+        [] => Some(trial),
+        &[a, b] if straight[i] => {
+            // Keep this node between its two neighbours on the same line.
+            let (a, b) = (current[a], current[b]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let t = ((trial[0] - a[0]) * d[0] + (trial[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]);
+            (0.0 < t && t < 1.0).then(|| [a[0] + t * d[0], a[1] + t * d[1]])
+        }
+        _ => None,
+    };
+    let mut candidate = nodes.to_vec();
+    let limits = crate::quad::smooth::Limits { floor, project: &project };
+    let (_, converged) = crate::quad::smooth::smooth_to(&mut candidate, &quads, 0, super::optimize::SWEEPS, &limits)?;
+    let mut status = if converged {
+        crate::message!["cross-section quality optimisation converged"]
+    } else {
+        crate::message!["cross-section quality optimisation reached its sweep limit"]
+    };
+    if minimum(&candidate, &quads)? > before + crate::relax::ROUND_OFF {
+        nodes.copy_from_slice(&candidate);
+    } else {
+        status = status.then(crate::message![" and kept the original section"]);
+    }
+    Ok(Some(status))
+}
+
 /// The scheme of each filled region (`used`), its constraints added to `ia` (one variable per
 /// curve of the arrangement, by curve index).
 pub(crate) fn schemes(arr: &Arrangement, used: &[bool], ia: &mut Intervals) -> Vec<Scheme> {
@@ -135,5 +209,53 @@ fn region_error(r: usize, e: Error) -> Error {
     match e {
         Error::Limit(m) => Error::Limit(m),
         other => Error::Failed(format!("cross-section region {r}: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn min_quality(nodes: &[Q], regions: &[Vec<[u32; 4]>]) -> f64 {
+        regions
+            .iter()
+            .flatten()
+            .map(|q| {
+                let quality = crate::quality::planar_quad_quality(&q.map(|i| nodes[i as usize])).unwrap();
+                assert_eq!(quality.validity(), Some(crate::quality::Validity::Valid));
+                quality.get(crate::quality::Metric::ScaledJacobian).unwrap()
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn section_with_an_internal_cut_improves_and_preserves_the_outline() {
+        // Two blocks meet along the skewed cut through nodes 1, 4 and 7.
+        let original = vec![[0.0, 0.0], [0.15, 0.0], [2.0, 0.0], [0.0, 0.2], [0.75, 0.2], [2.0, 0.2], [0.0, 0.4], [0.15, 0.4], [2.0, 0.4]];
+        let regions = vec![vec![[0, 1, 4, 3], [3, 4, 7, 6]], vec![[1, 2, 5, 4], [4, 5, 8, 7]]];
+        let before = min_quality(&original, &regions);
+        let mut after = original.clone();
+        assert!(improve(&mut after, &regions).unwrap().is_some());
+        assert!(min_quality(&after, &regions) > before);
+        for i in [0, 2, 6, 8] {
+            assert_eq!(after[i], original[i], "corner {i} moved");
+        }
+        for (i, axis, value) in [(1, 1, 0.0), (7, 1, 0.4), (3, 0, 0.0), (5, 0, 2.0)] {
+            assert_eq!(after[i][axis], value, "rim node {i} left its segment");
+            assert!((0.0..=[0.4, 2.0][axis]).contains(&after[i][1 - axis]));
+        }
+        assert_ne!(after[4], original[4], "internal cut did not move");
+        assert_ne!(after[1], original[1], "the cut endpoint did not slide");
+    }
+
+    #[test]
+    fn an_immovable_poor_section_keeps_its_original_nodes() {
+        let mut nodes = vec![[0.0, 0.0], [2.0, 0.0], [3.0, 0.2], [1.0, 0.2]];
+        let original = nodes.clone();
+        let regions = vec![vec![[0, 1, 2, 3]]];
+        assert!(min_quality(&nodes, &regions) < super::super::optimize::QUALITY_FLOOR);
+        let status = improve(&mut nodes, &regions).unwrap().unwrap();
+        assert_eq!(nodes, original);
+        assert!(status.to_string().contains("kept the original section"), "{status}");
     }
 }

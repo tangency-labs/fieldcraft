@@ -62,5 +62,6 @@ pub(super) fn mesh(ctx: &Ctx<'_>) -> Result<Raw> {
         nodes: projected.nodes,
         hexes: projected.hexes,
         description: crate::message![format!("seven-block mapped sphere (cube ratio {ratio})")],
+        optimize_volume: true,
     })
 }
