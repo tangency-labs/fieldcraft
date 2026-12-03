@@ -54,6 +54,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("explicit", Class::Layer(2)),
     ("lbm", Class::Layer(2)),
     ("fcm", Class::Layer(2)),
+    ("fv", Class::Layer(2)),
     // L3: coupling between solvers (`fsi`, later).
     // L4 and up: the document, files, commands, UI.
     ("doc", Class::Layer(4)),
@@ -81,6 +82,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     // The finite cell solver assembles into the implicit solver's sparse matrices and factors
     // with its Cholesky.
     &["solver", "fcm"],
+    // The finite-volume flow solver factors its pressure equation with the same Cholesky.
+    &["solver", "fv"],
     // The window draws through the GPU crate's pipelines.
     &["gpu", "ui-egui"],
     // The MCP server's headless screenshots draw with them too.

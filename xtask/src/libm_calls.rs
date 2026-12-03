@@ -16,7 +16,7 @@ use std::path::Path;
 use crate::rust_source;
 
 /// The CPU result crates: a result they compute is the same bits on every platform.
-const CPU_CRATES: &[&str] = &["decks", "engine", "explicit", "fcm", "fem", "lbm", "mesh", "model", "solver"];
+const CPU_CRATES: &[&str] = &["decks", "engine", "explicit", "fcm", "fem", "fv", "lbm", "mesh", "model", "solver"];
 
 /// The per-line exemption for a call that feeds no result.
 const MARKER: &str = "// libm: not a result:";
