@@ -18,3 +18,7 @@ fieldcraft-solver = { workspace = true }
 # Portable transcendental functions (the same bits on every platform).
 libm = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# The cylinder-wake example draws its pictures with the bitmap font, caption bar and PNG encoder.
+fieldcraft-render = { workspace = true }

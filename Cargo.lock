@@ -2193,6 +2193,7 @@ dependencies = [
  "fieldcraft-mesh",
  "fieldcraft-model",
  "fieldcraft-parallel",
+ "fieldcraft-render",
  "fieldcraft-solver",
  "libm",
  "thiserror 2.0.21",

@@ -12,7 +12,7 @@ pub mod caption;
 pub mod contour;
 mod display;
 pub mod flow;
-mod font;
+pub mod font;
 pub mod glyphs;
 pub mod pick;
 mod raster;
