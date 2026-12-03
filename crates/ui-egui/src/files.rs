@@ -365,6 +365,10 @@ pub struct Prefs {
     pub nav_preset: String,
     /// The wheel zooms the other way.
     pub reverse_zoom: bool,
+    /// The rest of the Navigation settings ([`crate::navigation::NavSettings`], under SolidCraft's
+    /// names). One this version cannot read gives the defaults; the other preferences keep theirs.
+    #[serde(deserialize_with = "known_or_default")]
+    pub navigation: crate::navigation::NavSettings,
     /// Share anonymous usage (docs/privacy.md); `None` until the user is asked.
     pub usage_sharing: Option<bool>,
     /// Count commands run by scripts and AI agents (MCP) too.
@@ -464,6 +468,7 @@ impl Default for Prefs {
         Prefs {
             nav_preset: crate::navigation::DEFAULT_PRESET.into(),
             reverse_zoom: false,
+            navigation: crate::navigation::NavSettings::default(),
             usage_sharing: None,
             usage_automation: true,
             install_id: String::new(),
@@ -493,6 +498,7 @@ impl Prefs {
         prefs.language = crate::i18n::validate_preference(&prefs.language).unwrap_or_else(|_| crate::i18n::ENGLISH.into());
         // Out-of-range numbers (a hand edit) are clamped, non-finite ones take their default.
         prefs.spacemouse = prefs.spacemouse.sanitised();
+        prefs.navigation = std::mem::take(&mut prefs.navigation).sanitized();
         prefs
     }
 
@@ -2348,6 +2354,18 @@ pub(crate) mod tests {
         std::fs::write(&file, format!(r#"{{"reverse_zoom": true, "units": {}}}"#, serde_json::to_string(&si).unwrap())).unwrap();
         let prefs = Prefs::load(Some(&store));
         assert_eq!((prefs.reverse_zoom, prefs.units), (true, si), "known units are read");
+        // A number no `Value` holds resets only its own preference: the consent and the other
+        // preferences are kept.
+        for field in ["navigation", "units", "history_dock"] {
+            let bad = if field == "navigation" { r#"{"wheel_zoom_speed": 1e400}"# } else { "1e400" };
+            std::fs::write(&file, format!(r#"{{"status_bar": true, "usage_sharing": true, "install_id": "abc", "{field}": {bad}}}"#)).unwrap();
+            let prefs = Prefs::load(Some(&store));
+            assert_eq!(
+                (prefs.status_bar, prefs.usage_sharing, prefs.install_id.as_str(), prefs.navigation.wheel_zoom_speed),
+                (true, Some(true), "abc", 1.0),
+                "{field}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

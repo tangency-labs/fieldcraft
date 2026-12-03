@@ -223,6 +223,7 @@ impl UiState {
             status_bar: _,
             nav_preset: _,
             reverse_zoom: _,
+            navigation: _,
             workspace: _,
             tab: _,
             // The command search is the window's.
@@ -255,11 +256,18 @@ impl Viewport {
             overlays: _,
             recheck: _,
             // A drag in progress keeps its gesture; what it turns about goes.
-            drag: _,
-            orbit_pivot,
+            drag,
+            gesture_pivot,
+            scroll_orbiting,
+            marker,
             menu_target,
         } = self;
-        *orbit_pivot = None;
+        if let Some(d) = drag {
+            d.pivot = None;
+        }
+        *gesture_pivot = None;
+        *scroll_orbiting = false;
+        *marker = None;
         *menu_target = None;
     }
 }

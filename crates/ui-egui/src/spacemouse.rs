@@ -681,8 +681,9 @@ impl ModelApp {
     fn spacemouse_step(&mut self, sample: Option<MotionSample>, now: Instant, focused: bool) -> bool {
         let Some(nav) = self.spacemouse.as_mut() else { return false };
         let Some(m) = nav.step(sample, now, focused) else { return false };
-        // A mouse drag that navigates wins; the cap's smoothing runs on so nothing jumps after.
-        if self.viewport.drag.is_some() {
+        // A mouse drag that navigates wins; the cap's smoothing runs on so nothing jumps after. A
+        // drag that does nothing to the camera (a button the preset leaves free) leaves the cap be.
+        if self.viewport.drag.is_some_and(|d| d.mode.is_some()) {
             return true;
         }
         // A document just opened: its home view comes first (`apply_reframe`, once the viewport
@@ -1180,16 +1181,24 @@ mod tests {
     fn a_mouse_drag_wins_over_the_cap_and_an_active_cap_drops_a_pending_framing() {
         let mut app = app_with_block();
         let t0 = Instant::now();
-        app.viewport.drag = Some(crate::NavMode::Orbit);
+        let drag =
+            crate::Drag { button: crate::navigation::NavButton::Left, mode: Some(crate::NavMode::Orbit), on_model: false, pivot: None, about: None };
+        app.viewport.drag = Some(drag);
         let before = app.cam;
         let at = t0 + Duration::from_millis(16);
         assert!(app.spacemouse_step(Some(sample([FULL, 0, 0, 0, 0, 0], at)), at, true), "still moving: keep repainting");
         assert_eq!(app.cam, before, "the mouse drag navigates alone");
-        app.viewport.drag = None;
-        app.reframe = Some(crate::framing::Reframe::Fit);
+        // A held button that does nothing to the camera (a right drag in Blender) leaves the cap be.
+        app.viewport.drag = Some(crate::Drag { mode: None, ..drag });
         let at = at + Duration::from_millis(16);
         assert!(app.spacemouse_step(Some(sample([FULL, 0, 0, 0, 0, 0], at)), at, true));
-        assert_ne!(app.cam, before);
+        assert_ne!(app.cam, before, "the cap moves the view");
+        app.viewport.drag = None;
+        app.reframe = Some(crate::framing::Reframe::Fit);
+        let before = app.cam;
+        let at = at + Duration::from_millis(16);
+        assert!(app.spacemouse_step(Some(sample([FULL, 0, 0, 0, 0, 0], at)), at, true));
+        assert_ne!(app.cam, before, "the cap moves the view and the framing is dropped");
         assert!(app.reframe.is_none());
     }
 

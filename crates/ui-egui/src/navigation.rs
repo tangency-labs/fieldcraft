@@ -8,13 +8,22 @@
 //! (`solidcraft_ui_kit::nav_bar`); the display menu is FieldCraft's own (its switches and slider
 //! are more than the kit's slot menus hold).
 //!
-//! The presets after FieldCraft's own follow SolidCraft's `crates/ui-egui/src/prefs.rs`
-//! (`NavPreset`, `NavBinding`, `NAV_PRESETS`; MIT OR Apache-2.0), see ATTRIBUTION.md. In every
+//! The presets after FieldCraft's own are SolidCraft's, all thirteen, with their bindings, chords
+//! and what choosing one sets (`crates/ui-egui/src/prefs.rs`: `NavPreset`, `NAV_PRESETS`,
+//! `choose_nav_preset`, `nav_mode`, `nav_chord`; MIT OR Apache-2.0), see ATTRIBUTION.md. In every
 //! preset a left drag the preset does not bind does what the navigation bar's mode says (orbit
 //! by default), and a Ctrl (Cmd) + left drag that starts on empty space orbits, unless the
 //! preset binds Ctrl + left itself (SolidCraft #471).
+//!
+//! [`NavSettings`] holds the rest of SolidCraft's Navigation preferences that FieldCraft's view
+//! puts into effect (orbit around, each button's own drag, the wheel and the trackpad), under SolidCraft's names and saved values. It and the preset
+//! table stand in for the UI kit's navigation model until FieldCraft's SolidCraft pin carries it
+//! (SolidCraft #19540): then both go, and the kit's `NavigationSettings` takes their place.
+
+use std::collections::BTreeMap;
 
 use egui::{Rect, pos2, vec2};
+use serde::{Deserialize, Serialize};
 use solidcraft_ui_kit::{self as kit, BackingTooltipExt as _};
 
 use crate::{ModelApp, NavMode, Style};
@@ -241,16 +250,21 @@ fn display_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
     crate::frame::menu_separator(ui);
     crate::frame::menu_heading(ui, "Navigation");
     kit::scope(ui, |ui| {
-        let current = preset(&app.ui.nav_preset);
-        let labels: Vec<&str> = NAV_PRESETS.iter().map(|p| p.label).collect();
-        let mut selected = NAV_PRESETS.iter().position(|p| p.id == current.id).unwrap_or(0);
-        kit::choice_row(ui, "Preset", "fc_nav_preset", &mut selected, &labels).backing_on_hover_text(current.help);
-        if let Some(p) = NAV_PRESETS.get(selected).filter(|p| p.id != current.id) {
-            app.ui.nav_preset = p.id.into();
-            app.ui.reverse_zoom = p.reverse_zoom;
-        }
+        preset_row(ui, app, "Preset");
         kit::checkbox(ui, "Reverse zoom", &mut app.ui.reverse_zoom).backing_on_hover_text("The wheel zooms the other way");
     });
+}
+
+/// The mouse mapping's row, `label` and its presets, each with its help on hover; choosing one
+/// does what [`choose_preset`] does. The display menu and Settings › Navigation share it.
+pub(crate) fn preset_row(ui: &mut egui::Ui, app: &mut ModelApp, label: &str) {
+    let current = preset(&app.ui.nav_preset);
+    let labels: Vec<&str> = NAV_PRESETS.iter().map(|p| p.label).collect();
+    let mut selected = NAV_PRESETS.iter().position(|p| p.id == current.id).unwrap_or(0);
+    kit::choice_row(ui, label, "fc_nav_preset", &mut selected, &labels).backing_on_hover_text(current.help);
+    if let Some(p) = NAV_PRESETS.get(selected).filter(|p| p.id != current.id) {
+        choose_preset(&mut app.ui.nav_preset, &mut app.ui.reverse_zoom, &mut app.ui.navigation, p);
+    }
 }
 
 /// A menu row that shows or hides something: a checked menu row, flipped by a click.
@@ -264,12 +278,49 @@ fn toggle_row(ui: &mut egui::Ui, label: &str, on: &mut bool) -> egui::Response {
     r
 }
 
-/// A mouse button that can drag the camera.
+/// A mouse button that can drag the camera: the three every mouse has and the two side buttons
+/// (SolidCraft's `NavButton` less its buttons 6 to 16, which egui does not report).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavButton {
     Left,
     Middle,
     Right,
+    /// The side "back" button.
+    Extra1,
+    /// The side "forward" button.
+    Extra2,
+}
+
+impl NavButton {
+    /// Every button, in the order the Navigation page lists them.
+    pub const ALL: [NavButton; 5] = [NavButton::Left, NavButton::Middle, NavButton::Right, NavButton::Extra1, NavButton::Extra2];
+
+    /// The name the setting (`nav_button_map`) and the control channel use, as SolidCraft's.
+    pub fn id(self) -> &'static str {
+        match self {
+            NavButton::Left => "left",
+            NavButton::Middle => "middle",
+            NavButton::Right => "right",
+            NavButton::Extra1 => "extra1",
+            NavButton::Extra2 => "extra2",
+        }
+    }
+
+    /// The button a setting's name names.
+    pub fn from_id(id: &str) -> Option<NavButton> {
+        Self::ALL.into_iter().find(|b| b.id() == id)
+    }
+
+    /// The button egui reports for this one.
+    pub fn pointer(self) -> egui::PointerButton {
+        match self {
+            NavButton::Left => egui::PointerButton::Primary,
+            NavButton::Middle => egui::PointerButton::Middle,
+            NavButton::Right => egui::PointerButton::Secondary,
+            NavButton::Extra1 => egui::PointerButton::Extra1,
+            NavButton::Extra2 => egui::PointerButton::Extra2,
+        }
+    }
 }
 
 /// Modifier keys a binding needs held (others may be held too).
@@ -281,14 +332,71 @@ pub struct NavKeys {
 }
 
 impl NavKeys {
-    const NONE: NavKeys = NavKeys { shift: false, ctrl: false, alt: false };
-    const SHIFT: NavKeys = NavKeys { shift: true, ctrl: false, alt: false };
-    const CTRL: NavKeys = NavKeys { shift: false, ctrl: true, alt: false };
-    const SHIFT_ALT: NavKeys = NavKeys { shift: true, ctrl: false, alt: true };
+    pub const NONE: NavKeys = NavKeys { shift: false, ctrl: false, alt: false };
+    pub const SHIFT: NavKeys = NavKeys { shift: true, ctrl: false, alt: false };
+    pub const CTRL: NavKeys = NavKeys { shift: false, ctrl: true, alt: false };
+    pub const ALT: NavKeys = NavKeys { shift: false, ctrl: false, alt: true };
+    pub const SHIFT_ALT: NavKeys = NavKeys { shift: true, ctrl: false, alt: true };
 
     /// All of these keys are held (Ctrl is Cmd on macOS).
-    fn held(self, m: egui::Modifiers) -> bool {
+    pub fn held(self, m: egui::Modifiers) -> bool {
         (!self.shift || m.shift) && (!self.ctrl || m.ctrl || m.command) && (!self.alt || m.alt)
+    }
+}
+
+/// What the user chose for dragging a button on the Navigation page: the keys that must be held
+/// and the camera move (`None`: Nothing). Saved as SolidCraft saves it, `shift+orbit`, `pan`,
+/// `ctrl+alt+zoom`, `none`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NavChoice {
+    pub keys: NavKeys,
+    pub mode: Option<NavMode>,
+}
+
+impl NavChoice {
+    /// The choice a setting's text names.
+    pub fn parse(text: &str) -> Option<NavChoice> {
+        let mut keys = NavKeys::NONE;
+        let mut rest = text;
+        loop {
+            if let Some(r) = rest.strip_prefix("shift+") {
+                keys.shift = true;
+                rest = r;
+            } else if let Some(r) = rest.strip_prefix("ctrl+") {
+                keys.ctrl = true;
+                rest = r;
+            } else if let Some(r) = rest.strip_prefix("alt+") {
+                keys.alt = true;
+                rest = r;
+            } else {
+                break;
+            }
+        }
+        let mode = match rest {
+            "orbit" => Some(Orbit),
+            "pan" => Some(Pan),
+            "zoom" => Some(Zoom),
+            "none" => None,
+            _ => return None,
+        };
+        Some(NavChoice { keys, mode })
+    }
+
+    /// The setting's text.
+    pub fn text(self) -> String {
+        let mut out = String::new();
+        for (on, name) in [(self.keys.shift, "shift+"), (self.keys.ctrl, "ctrl+"), (self.keys.alt, "alt+")] {
+            if on {
+                out.push_str(name);
+            }
+        }
+        out.push_str(match self.mode {
+            Some(Orbit) => "orbit",
+            Some(Pan) => "pan",
+            Some(Zoom) => "zoom",
+            None => "none",
+        });
+        out
     }
 }
 
@@ -304,22 +412,74 @@ const fn bind(button: NavButton, keys: NavKeys, mode: NavMode) -> NavBinding {
     NavBinding { button, keys, mode }
 }
 
+/// What a two-finger trackpad scroll does in a preset, with Two-finger scroll pans on
+/// (SolidCraft's `TrackpadScroll`, #15079 there).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackpadScroll {
+    /// Bare and Shift scrolls both pan.
+    Pans,
+    /// Shift + two fingers orbits; bare two fingers pan (Fusion).
+    ShiftOrbits,
+    /// Bare two fingers orbit; Shift + two fingers pans (Blender).
+    BareOrbits,
+}
+
+impl TrackpadScroll {
+    /// Whether a two-finger scroll with `shift` held orbits.
+    pub fn orbits(self, shift: bool) -> bool {
+        match self {
+            TrackpadScroll::Pans => false,
+            TrackpadScroll::ShiftOrbits => shift,
+            TrackpadScroll::BareOrbits => !shift,
+        }
+    }
+}
+
 /// A mouse mapping: its bindings, most specific first (the first one whose button is dragged
-/// with all its keys held wins).
+/// with all its keys held wins), and what choosing it sets.
 pub struct NavPreset {
     pub id: &'static str,
     pub label: &'static str,
-    /// What the mouse does, for the settings menu.
+    /// What the mouse does, for the settings.
     pub help: &'static str,
     /// Choosing the preset turns the wheel the other way.
     pub reverse_zoom: bool,
+    /// Dragging down zooms in instead of out.
+    pub reverse_drag_zoom: bool,
+    /// Choosing the preset sets what a middle double-click does (`None` leaves it).
+    pub middle_double_click: Option<MiddleDoubleClick>,
+    /// Choosing the preset sets Right drag orbits (`None` leaves it).
+    pub right_drag_orbits: Option<bool>,
     pub bindings: &'static [NavBinding],
+    /// While the middle button drags, holding one of these buttons too does its mode instead (NX:
+    /// middle + right pans, middle + left zooms). Empty: a second button changes nothing.
+    pub chords: &'static [(NavButton, NavMode)],
+    /// What a two-finger scroll does.
+    pub trackpad: TrackpadScroll,
+    /// Moving the pointer with no button pressed navigates, by the keys held (Touchpad).
+    pub buttonless: bool,
+    /// The preset's zoom drag can go sideways, right to zoom in (Maya, with Maya: horizontal drag
+    /// zoom on).
+    pub sideways_zoom: bool,
 }
 
 impl NavPreset {
     /// What dragging `button` with `mods` held does, if the preset binds it.
     pub fn mode(&self, button: NavButton, mods: egui::Modifiers) -> Option<NavMode> {
         self.bindings.iter().find(|b| b.button == button && b.keys.held(mods)).map(|b| b.mode)
+    }
+
+    /// What moving the pointer with no button does (the Touchpad preset): Shift alone pans,
+    /// Alt (Option) alone orbits; any other keys, or any other preset, nothing.
+    pub fn motion_mode(&self, mods: egui::Modifiers) -> Option<NavMode> {
+        if !self.buttonless || mods.ctrl || mods.command || mods.mac_cmd {
+            return None;
+        }
+        match (mods.shift, mods.alt) {
+            (true, false) => Some(Pan),
+            (false, true) => Some(Orbit),
+            _ => None,
+        }
     }
 }
 
@@ -329,52 +489,104 @@ use NavMode::{Orbit, Pan, Zoom};
 /// The id of the default preset.
 pub const DEFAULT_PRESET: &str = "fieldcraft";
 
-/// The mouse mappings. The first is the default.
-pub const NAV_PRESETS: [NavPreset; 7] = [
+/// A preset with the fields most presets leave alone.
+const fn preset_of(id: &'static str, label: &'static str, help: &'static str, bindings: &'static [NavBinding]) -> NavPreset {
     NavPreset {
-        id: DEFAULT_PRESET,
-        label: "FieldCraft",
-        help: "Left drag does the navigation bar's mode (orbit, pan or zoom); right, middle or Shift+left drag pans",
+        id,
+        label,
+        help,
         reverse_zoom: false,
-        bindings: &[bind(Left, NavKeys::SHIFT, Pan), bind(Right, NavKeys::NONE, Pan), bind(Middle, NavKeys::NONE, Pan)],
+        reverse_drag_zoom: false,
+        middle_double_click: None,
+        right_drag_orbits: None,
+        bindings,
+        chords: &[],
+        trackpad: TrackpadScroll::Pans,
+        buttonless: false,
+        sideways_zoom: false,
+    }
+}
+
+/// The mouse mappings: FieldCraft's own first (the default), then SolidCraft's, in its order and
+/// with its bindings (`crates/ui-egui/src/prefs.rs`, `NAV_PRESETS`). Each follows the product's
+/// public navigation documentation; no product code or assets are used.
+pub const NAV_PRESETS: [NavPreset; 14] = [
+    preset_of(
+        DEFAULT_PRESET,
+        "FieldCraft",
+        "Left drag does the navigation bar's mode (orbit, pan or zoom); right, middle or Shift+left drag pans",
+        &[bind(Left, NavKeys::SHIFT, Pan), bind(Right, NavKeys::NONE, Pan), bind(Middle, NavKeys::NONE, Pan)],
+    ),
+    NavPreset {
+        trackpad: TrackpadScroll::ShiftOrbits,
+        ..preset_of(
+            "fusion",
+            "Fusion",
+            "Middle drag pans, Shift+middle orbits, right drag orbits",
+            &[bind(Middle, NavKeys::SHIFT, Orbit), bind(Middle, NavKeys::NONE, Pan), bind(Right, NavKeys::NONE, Orbit)],
+        )
     },
     NavPreset {
-        id: "fusion",
-        label: "Fusion",
-        help: "Middle drag pans, Shift+middle orbits, right drag orbits",
-        reverse_zoom: false,
-        bindings: &[bind(Middle, NavKeys::SHIFT, Orbit), bind(Middle, NavKeys::NONE, Pan), bind(Right, NavKeys::NONE, Orbit)],
+        right_drag_orbits: Some(true),
+        ..preset_of(
+            "right-drag-orbit",
+            "Onshape (Right-drag orbit)",
+            "Right drag orbits; middle drag or Ctrl/Cmd+right drag pans; wheel zooms",
+            &[bind(Right, NavKeys::CTRL, Pan), bind(Right, NavKeys::NONE, Orbit), bind(Middle, NavKeys::NONE, Pan)],
+        )
     },
     NavPreset {
-        id: "solidworks",
-        label: "SolidWorks",
-        help: "Middle drag orbits, Ctrl+middle pans, Shift+middle zooms, right drag orbits",
         reverse_zoom: true,
-        bindings: &[
-            bind(Middle, NavKeys::CTRL, Pan),
-            bind(Middle, NavKeys::SHIFT, Zoom),
-            bind(Middle, NavKeys::NONE, Orbit),
-            bind(Right, NavKeys::NONE, Orbit),
-        ],
+        middle_double_click: Some(MiddleDoubleClick::Fit),
+        right_drag_orbits: Some(false),
+        ..preset_of(
+            "solidworks",
+            "SolidWorks",
+            "Middle drag orbits, Ctrl+middle pans, Shift+middle zooms; right drag orbits with Right drag orbits on (choosing SolidWorks turns it off)",
+            &[
+                bind(Middle, NavKeys::CTRL, Pan),
+                bind(Middle, NavKeys::SHIFT, Zoom),
+                bind(Middle, NavKeys::NONE, Orbit),
+                bind(Right, NavKeys::NONE, Orbit),
+            ],
+        )
     },
     NavPreset {
-        id: "inventor",
-        label: "Inventor",
-        help: "Middle drag pans, Shift+middle orbits, Ctrl+middle zooms, right drag orbits",
-        reverse_zoom: false,
-        bindings: &[
+        reverse_drag_zoom: true,
+        ..preset_of(
+            "creo",
+            "Creo",
+            "Middle drag orbits, Shift+middle pans, Ctrl+middle drag vertically zooms (down to zoom in); scroll the wheel to zoom",
+            &[bind(Middle, NavKeys::CTRL, Zoom), bind(Middle, NavKeys::SHIFT, Pan), bind(Middle, NavKeys::NONE, Orbit)],
+        )
+    },
+    NavPreset {
+        middle_double_click: Some(MiddleDoubleClick::Fit),
+        right_drag_orbits: Some(false),
+        chords: &[(Right, Pan), (Left, Zoom)],
+        ..preset_of(
+            "nx",
+            "NX",
+            "Middle drag orbits, middle + right drag or Shift+middle pans, middle + left drag or Ctrl+middle zooms; right drag leaves the camera",
+            &[bind(Middle, NavKeys::SHIFT, Pan), bind(Middle, NavKeys::CTRL, Zoom), bind(Middle, NavKeys::NONE, Orbit)],
+        )
+    },
+    preset_of(
+        "inventor",
+        "Inventor",
+        "Middle drag pans, Shift+middle orbits, Ctrl+middle zooms, right drag orbits",
+        &[
             bind(Middle, NavKeys::SHIFT, Orbit),
             bind(Middle, NavKeys::CTRL, Zoom),
             bind(Middle, NavKeys::NONE, Pan),
             bind(Right, NavKeys::NONE, Orbit),
         ],
-    },
-    NavPreset {
-        id: "alias",
-        label: "Alias",
-        help: "Shift+Alt+left drag orbits, Shift+Alt+middle pans, Shift+Alt+right zooms; middle drag also pans and right drag orbits",
-        reverse_zoom: false,
-        bindings: &[
+    ),
+    preset_of(
+        "alias",
+        "Alias",
+        "Shift+Alt+left drag orbits, Shift+Alt+middle pans, Shift+Alt+right zooms; middle drag also pans and right drag orbits",
+        &[
             bind(Left, NavKeys::SHIFT_ALT, Orbit),
             bind(Middle, NavKeys::SHIFT_ALT, Pan),
             bind(Right, NavKeys::SHIFT_ALT, Zoom),
@@ -382,26 +594,59 @@ pub const NAV_PRESETS: [NavPreset; 7] = [
             bind(Middle, NavKeys::NONE, Pan),
             bind(Right, NavKeys::NONE, Orbit),
         ],
+    ),
+    NavPreset {
+        sideways_zoom: true,
+        ..preset_of(
+            "maya",
+            "Maya",
+            "Alt+left drag orbits, Alt+middle pans, Alt+right zooms; middle drag also pans",
+            &[bind(Left, NavKeys::ALT, Orbit), bind(Middle, NavKeys::ALT, Pan), bind(Right, NavKeys::ALT, Zoom), bind(Middle, NavKeys::NONE, Pan)],
+        )
     },
     NavPreset {
-        id: "tinkercad",
-        label: "Tinkercad",
-        help: "Right drag orbits, middle or Shift+right drag pans",
-        reverse_zoom: false,
-        bindings: &[bind(Right, NavKeys::SHIFT, Pan), bind(Right, NavKeys::NONE, Orbit), bind(Middle, NavKeys::NONE, Pan)],
+        trackpad: TrackpadScroll::BareOrbits,
+        ..preset_of(
+            "blender",
+            "Blender",
+            "Middle drag orbits, Shift+middle pans, Ctrl+middle zooms; right drag leaves the camera alone",
+            &[bind(Middle, NavKeys::SHIFT, Pan), bind(Middle, NavKeys::CTRL, Zoom), bind(Middle, NavKeys::NONE, Orbit)],
+        )
     },
-    NavPreset {
-        id: "openscad",
-        label: "OpenSCAD",
-        help: "Left drag orbits; right or middle drag pans, Shift+right or Shift+middle drag zooms",
-        reverse_zoom: false,
-        bindings: &[
+    preset_of(
+        "tinkercad",
+        "Tinkercad",
+        "Right drag orbits, middle or Shift+right drag pans",
+        &[bind(Right, NavKeys::SHIFT, Pan), bind(Right, NavKeys::NONE, Orbit), bind(Middle, NavKeys::NONE, Pan)],
+    ),
+    preset_of(
+        "openscad",
+        "OpenSCAD",
+        "Left drag orbits; right or middle drag pans, Shift+right or Shift+middle drag zooms",
+        &[
             bind(Left, NavKeys::NONE, Orbit),
             bind(Right, NavKeys::SHIFT, Zoom),
             bind(Middle, NavKeys::SHIFT, Zoom),
             bind(Right, NavKeys::NONE, Pan),
             bind(Middle, NavKeys::NONE, Pan),
         ],
+    ),
+    // Ctrl+left orbit is the drag from empty space every preset has: as a binding it would also
+    // take a Ctrl+click on the model, which adds to the selection.
+    preset_of(
+        "hfss",
+        "HFSS",
+        "Alt+left drag pans, Shift+Alt+left zooms, Ctrl+left drag on empty space orbits",
+        &[bind(Left, NavKeys::SHIFT_ALT, Zoom), bind(Left, NavKeys::ALT, Pan)],
+    ),
+    NavPreset {
+        buttonless: true,
+        ..preset_of(
+            "touchpad",
+            "Touchpad",
+            "Hold Shift and move the pointer to pan; hold Alt/Option and move it to orbit. No mouse button is needed. Vertical scroll zooms.",
+            &[bind(Middle, NavKeys::NONE, Pan), bind(Right, NavKeys::NONE, Orbit)],
+        )
     },
 ];
 
@@ -410,15 +655,212 @@ pub fn preset(id: &str) -> &'static NavPreset {
     NAV_PRESETS.iter().find(|p| p.id == id).unwrap_or(&NAV_PRESETS[0])
 }
 
-/// What a drag of `button` with `mods` held does under `preset`: the preset's binding; else, for
-/// the left button, an orbit when only Ctrl (Cmd) is held and the drag starts off the model,
-/// nothing in box selection (the drag draws the box), and the navigation bar's mode `bar`
-/// otherwise. `None`: the drag does not move the camera.
-pub fn drag_mode(preset: &NavPreset, button: NavButton, mods: egui::Modifiers, bar: NavMode, boxing: bool, on_model: bool) -> Option<NavMode> {
-    if let Some(m) = preset.mode(button, mods) {
+/// What an orbit turns about (Orbit around). The names are SolidCraft's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrbitAround {
+    /// The world origin, kept still on screen.
+    Origin,
+    /// The view's centre: what Pan moves and Fit frames.
+    ViewCentre,
+    /// The model point under the cursor when the drag began, or the centre of what is drawn from
+    /// empty space (FieldCraft's default, as it always was; SolidCraft's is the view's centre).
+    Cursor,
+}
+
+/// What a middle-button double-click in the view does. Saved as SolidCraft saves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MiddleDoubleClick {
+    /// The home view, framing the model.
+    Home,
+    /// Frame the model, keeping the orientation.
+    Fit,
+    Off,
+}
+
+/// The key that alone turns a two-finger vertical scroll into a zoom (Zoom with two-finger scroll
+/// while holding). Saved as SolidCraft saves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackpadZoomModifier {
+    Cmd,
+    Alt,
+    Ctrl,
+    Off,
+}
+
+impl TrackpadZoomModifier {
+    pub const ALL: [TrackpadZoomModifier; 4] = [Self::Cmd, Self::Alt, Self::Ctrl, Self::Off];
+
+    /// Whether this key, and only it, is held.
+    pub fn held_alone(self, mods: egui::Modifiers) -> bool {
+        let want = match self {
+            Self::Cmd => egui::Modifiers::COMMAND,
+            Self::Alt => egui::Modifiers::ALT,
+            Self::Ctrl => egui::Modifiers::CTRL,
+            Self::Off => return false,
+        };
+        mods.matches_exact(want)
+    }
+}
+
+/// The slowest and fastest Mouse wheel zoom speed (SolidCraft's range).
+pub const WHEEL_ZOOM_SPEED: (f32, f32) = (0.25, 4.0);
+
+/// The Navigation settings FieldCraft's view puts into effect beyond the preset and the wheel's
+/// direction (which keep their own keys, `nav_preset` and `reverse_zoom`). Every name and saved
+/// value is SolidCraft's (its `NavigationSettings`, moving into the UI kit in SolidCraft #19540),
+/// so FieldCraft can take the kit's model in this one's place once it lands. Saved under
+/// `navigation` in the preferences; a value this version cannot read gives that field's default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NavSettings {
+    /// A right drag that the mouse mapping makes an orbit orbits; off, it leaves the camera alone.
+    pub right_drag_orbits: bool,
+    /// The user's own drag for a button, by its [`NavButton::id`], as [`NavChoice::text`]; a
+    /// button not listed does what the preset says.
+    pub nav_button_map: BTreeMap<String, String>,
+    /// What a middle-button double-click does.
+    pub middle_double_click: MiddleDoubleClick,
+    /// What an orbit turns about.
+    pub orbit_around: OrbitAround,
+    /// Mark the point an orbit turns about while it turns (not the view's centre).
+    pub mark_orbit_point: bool,
+    /// A drag keeps what it started as (its mode) until the button is released.
+    pub nav_drag_keeps_mode: bool,
+    /// A multiplier on how far a wheel notch zooms ([`WHEEL_ZOOM_SPEED`]).
+    pub wheel_zoom_speed: f32,
+    /// The wheel and a pinch zoom toward the point under the cursor; off, toward the view's centre.
+    pub zoom_to_cursor: bool,
+    /// A two-finger scroll pans (or orbits, by the preset) instead of zooming. Off by default in
+    /// FieldCraft, where scrolling has always zoomed (on in SolidCraft).
+    pub trackpad_pan: bool,
+    /// The key that alone makes a two-finger vertical scroll zoom.
+    pub trackpad_zoom_modifier: TrackpadZoomModifier,
+    /// Horizontal two-finger scrolling pans the other way.
+    pub pan_reverse_x: bool,
+    /// Vertical two-finger scrolling pans the other way.
+    pub pan_reverse_y: bool,
+    /// A two-finger scroll that orbits turns the other way.
+    pub orbit_reverse: bool,
+    /// Maya's Alt+right drag zooms with sideways motion (right zooms in).
+    pub maya_horizontal_zoom: bool,
+}
+
+impl Default for NavSettings {
+    fn default() -> Self {
+        NavSettings {
+            right_drag_orbits: true,
+            nav_button_map: BTreeMap::new(),
+            middle_double_click: MiddleDoubleClick::Home,
+            orbit_around: OrbitAround::Cursor,
+            mark_orbit_point: true,
+            nav_drag_keeps_mode: true,
+            wheel_zoom_speed: 1.0,
+            zoom_to_cursor: true,
+            trackpad_pan: false,
+            trackpad_zoom_modifier: TrackpadZoomModifier::Off,
+            pan_reverse_x: false,
+            pan_reverse_y: false,
+            orbit_reverse: false,
+            maya_horizontal_zoom: true,
+        }
+    }
+}
+
+impl NavSettings {
+    /// Whether the settings are ones the page could have made, naming the first rule broken: the
+    /// zoom speed in its range, and each button entry a button and a drag this version reads. The
+    /// control channel's changes are checked with it.
+    pub fn validate(&self) -> Result<(), String> {
+        let (lo, hi) = WHEEL_ZOOM_SPEED;
+        if !(lo..=hi).contains(&self.wheel_zoom_speed) {
+            return Err(format!("`wheel_zoom_speed` must be {lo}–{hi}: {}", self.wheel_zoom_speed));
+        }
+        if let Some((button, choice)) = self.nav_button_map.iter().find(|(b, c)| NavButton::from_id(b).is_none() || NavChoice::parse(c).is_none()) {
+            let buttons = NavButton::ALL.map(NavButton::id).join(", ");
+            return Err(format!("`nav_button_map` entries are a button ({buttons}) and a drag such as \"shift+orbit\": {button:?}: {choice:?}"));
+        }
+        Ok(())
+    }
+
+    /// These settings with what a hand-edited or newer file may hold made usable ([`Self::validate`]'s
+    /// rules): the zoom speed held to its range, and only button entries this version reads.
+    pub fn sanitized(mut self) -> NavSettings {
+        let (lo, hi) = WHEEL_ZOOM_SPEED;
+        self.wheel_zoom_speed = if self.wheel_zoom_speed.is_finite() { self.wheel_zoom_speed.clamp(lo, hi) } else { 1.0 };
+        self.nav_button_map.retain(|button, choice| NavButton::from_id(button).is_some() && NavChoice::parse(choice).is_some());
+        self
+    }
+
+    /// The user's own drag for `button`, if they chose one.
+    pub fn choice(&self, button: NavButton) -> Option<NavChoice> {
+        self.nav_button_map.get(button.id()).and_then(|t| NavChoice::parse(t))
+    }
+
+    /// Set (or, with `None`, clear) the user's own drag for `button`.
+    pub fn set_choice(&mut self, button: NavButton, choice: Option<NavChoice>) {
+        match choice {
+            Some(c) => self.nav_button_map.insert(button.id().into(), c.text()),
+            None => self.nav_button_map.remove(button.id()),
+        };
+    }
+}
+
+/// Pick `preset` as the Navigation page does: it, the wheel's direction, and, where the preset
+/// names them, Middle double-click and Right drag orbits (SolidCraft's `choose_nav_preset`).
+pub fn choose_preset(preset_id: &mut String, reverse_zoom: &mut bool, nav: &mut NavSettings, p: &NavPreset) {
+    *preset_id = p.id.into();
+    *reverse_zoom = p.reverse_zoom;
+    if let Some(double_click) = p.middle_double_click {
+        nav.middle_double_click = double_click;
+    }
+    if let Some(orbits) = p.right_drag_orbits {
+        nav.right_drag_orbits = orbits;
+    }
+}
+
+/// What dragging `button` with `mods` held does under the settings, before the left button's own
+/// rules: the user's choice for the button when there is one, else the preset's binding, with
+/// Right drag orbits off leaving the right button alone (SolidCraft's `nav_mode`).
+pub fn button_mode(nav: &NavSettings, preset: &NavPreset, button: NavButton, mods: egui::Modifiers) -> Option<NavMode> {
+    if let Some(choice) = nav.choice(button) {
+        return choice.mode.filter(|_| choice.keys.held(mods));
+    }
+    let mode = preset.mode(button, mods);
+    if button == Right && mode == Some(Orbit) && !nav.right_drag_orbits {
+        return None;
+    }
+    mode
+}
+
+/// What a middle drag with `other` held too does: the preset's chord, unless the user mapped the
+/// middle button themselves.
+pub fn chord_mode(nav: &NavSettings, preset: &NavPreset, other: NavButton) -> Option<NavMode> {
+    if nav.choice(Middle).is_some() {
+        return None;
+    }
+    preset.chords.iter().find(|(b, _)| *b == other).map(|(_, m)| *m)
+}
+
+/// What a drag of `button` with `mods` held does: [`button_mode`]; else, for the left button, an
+/// orbit when only Ctrl (Cmd) is held and the drag starts off the model, nothing in box selection
+/// (the drag draws the box), and the navigation bar's mode `bar` otherwise. `None`: the drag does
+/// not move the camera.
+pub fn drag_mode(
+    nav: &NavSettings,
+    preset: &NavPreset,
+    button: NavButton,
+    mods: egui::Modifiers,
+    bar: NavMode,
+    boxing: bool,
+    on_model: bool,
+) -> Option<NavMode> {
+    if let Some(m) = button_mode(nav, preset, button, mods) {
         return Some(m);
     }
-    if button != Left {
+    if button != Left || nav.choice(Left).is_some() {
         return None;
     }
     let ctrl_only = NavKeys::CTRL.held(mods) && !mods.shift && !mods.alt;
@@ -517,14 +959,22 @@ mod tests {
     #[test]
     fn presets_bind_as_listed() {
         let shift_alt = Modifiers { shift: true, alt: true, ..NONE };
-        let cases: [(&str, &[(NavButton, Modifiers, Option<NavMode>)]); 7] = [
+        let alt = Modifiers::ALT;
+        let cases: [(&str, &[(NavButton, Modifiers, Option<NavMode>)]); 14] = [
             ("fieldcraft", &[(Left, SHIFT, Some(Pan)), (Right, NONE, Some(Pan)), (Middle, NONE, Some(Pan)), (Left, NONE, None)]),
             ("fusion", &[(Middle, NONE, Some(Pan)), (Middle, SHIFT, Some(Orbit)), (Right, NONE, Some(Orbit)), (Left, NONE, None)]),
+            ("right-drag-orbit", &[(Right, NONE, Some(Orbit)), (Right, CTRL, Some(Pan)), (Middle, NONE, Some(Pan))]),
             ("solidworks", &[(Middle, NONE, Some(Orbit)), (Middle, CTRL, Some(Pan)), (Middle, SHIFT, Some(Zoom)), (Right, NONE, Some(Orbit))]),
+            ("creo", &[(Middle, NONE, Some(Orbit)), (Middle, SHIFT, Some(Pan)), (Middle, CTRL, Some(Zoom)), (Right, NONE, None)]),
+            ("nx", &[(Middle, NONE, Some(Orbit)), (Middle, SHIFT, Some(Pan)), (Middle, CTRL, Some(Zoom)), (Right, NONE, None)]),
             ("inventor", &[(Middle, NONE, Some(Pan)), (Middle, SHIFT, Some(Orbit)), (Middle, CTRL, Some(Zoom)), (Right, NONE, Some(Orbit))]),
             ("alias", &[(Left, shift_alt, Some(Orbit)), (Middle, shift_alt, Some(Pan)), (Right, shift_alt, Some(Zoom)), (Middle, NONE, Some(Pan))]),
+            ("maya", &[(Left, alt, Some(Orbit)), (Middle, alt, Some(Pan)), (Right, alt, Some(Zoom)), (Middle, NONE, Some(Pan)), (Left, NONE, None)]),
+            ("blender", &[(Middle, NONE, Some(Orbit)), (Middle, SHIFT, Some(Pan)), (Middle, CTRL, Some(Zoom)), (Right, NONE, None)]),
             ("tinkercad", &[(Right, NONE, Some(Orbit)), (Right, SHIFT, Some(Pan)), (Middle, NONE, Some(Pan)), (Left, NONE, None)]),
             ("openscad", &[(Left, NONE, Some(Orbit)), (Right, NONE, Some(Pan)), (Right, SHIFT, Some(Zoom)), (Middle, SHIFT, Some(Zoom))]),
+            ("hfss", &[(Left, alt, Some(Pan)), (Left, shift_alt, Some(Zoom)), (Left, CTRL, None), (Middle, NONE, None)]),
+            ("touchpad", &[(Middle, NONE, Some(Pan)), (Right, NONE, Some(Orbit))]),
         ];
         for (id, binds) in cases {
             let p = preset(id);
@@ -533,22 +983,114 @@ mod tests {
                 assert_eq!(p.mode(button, mods), want, "{id}: {button:?} {mods:?}");
             }
         }
+        let mut ids: Vec<&str> = NAV_PRESETS.iter().map(|p| p.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), NAV_PRESETS.len(), "ids are unique");
         assert_eq!(preset("no such preset").id, DEFAULT_PRESET);
-        assert!(preset("solidworks").reverse_zoom);
+        assert!(preset("solidworks").reverse_zoom && preset("creo").reverse_drag_zoom);
+        assert_eq!(preset("nx").chords, &[(Right, Pan), (Left, Zoom)]);
+        assert_eq!(preset("touchpad").motion_mode(SHIFT), Some(Pan));
+        assert_eq!(preset("touchpad").motion_mode(alt), Some(Orbit));
+        assert_eq!(preset("touchpad").motion_mode(Modifiers { shift: true, ctrl: true, ..NONE }), None);
+        assert_eq!(preset("fusion").motion_mode(SHIFT), None);
     }
 
     /// An unbound left drag does the bar's mode; Ctrl+left off the model orbits in every preset
     /// (in box selection too); box selection keeps the plain left drag for the box.
     #[test]
     fn left_drag_follows_the_bar_and_ctrl_orbits_from_empty_space() {
+        let nav = NavSettings::default();
         for p in &NAV_PRESETS {
-            assert_eq!(drag_mode(p, Left, CTRL, Pan, true, false), Some(Orbit), "{}", p.id);
-            assert_eq!(drag_mode(p, Left, CTRL, Pan, false, true), Some(p.mode(Left, CTRL).unwrap_or(Pan)), "{}", p.id);
+            assert_eq!(drag_mode(&nav, p, Left, CTRL, Pan, true, false), Some(Orbit), "{}", p.id);
+            assert_eq!(drag_mode(&nav, p, Left, CTRL, Pan, false, true), Some(p.mode(Left, CTRL).unwrap_or(Pan)), "{}", p.id);
         }
         let fc = preset(DEFAULT_PRESET);
-        assert_eq!(drag_mode(fc, Left, NONE, Zoom, false, true), Some(Zoom));
-        assert_eq!(drag_mode(fc, Left, NONE, Orbit, true, false), None);
-        assert_eq!(drag_mode(fc, Left, SHIFT, Orbit, false, false), Some(Pan));
-        assert_eq!(drag_mode(preset("fusion"), Right, CTRL, Orbit, false, false), Some(Orbit));
+        assert_eq!(drag_mode(&nav, fc, Left, NONE, Zoom, false, true), Some(Zoom));
+        assert_eq!(drag_mode(&nav, fc, Left, NONE, Orbit, true, false), None);
+        assert_eq!(drag_mode(&nav, fc, Left, SHIFT, Orbit, false, false), Some(Pan));
+        assert_eq!(drag_mode(&nav, preset("fusion"), Right, CTRL, Orbit, false, false), Some(Orbit));
+    }
+
+    /// A button the user mapped does their choice (with its key, or nothing without it) in every
+    /// preset; Right drag orbits off leaves a preset's right orbit to the menu; NX's chords give
+    /// way to a middle button of the user's own.
+    #[test]
+    fn the_users_own_buttons_and_right_drag_orbits() {
+        let mut nav = NavSettings::default();
+        let fusion = preset("fusion");
+        nav.set_choice(NavButton::Extra1, Some(NavChoice { keys: NavKeys::NONE, mode: Some(Orbit) }));
+        nav.set_choice(Middle, Some(NavChoice { keys: NavKeys::SHIFT, mode: Some(Zoom) }));
+        assert_eq!(drag_mode(&nav, fusion, NavButton::Extra1, NONE, Pan, false, false), Some(Orbit));
+        assert_eq!(drag_mode(&nav, fusion, Middle, SHIFT, Pan, false, false), Some(Zoom));
+        assert_eq!(drag_mode(&nav, fusion, Middle, NONE, Pan, false, false), None, "the key is needed");
+        assert_eq!(drag_mode(&nav, fusion, NavButton::Extra2, NONE, Pan, false, false), None, "unmapped side button");
+        assert_eq!(chord_mode(&nav, preset("nx"), Right), None);
+        nav.set_choice(Middle, None);
+        assert_eq!(chord_mode(&nav, preset("nx"), Right), Some(Pan));
+        assert_eq!(chord_mode(&nav, fusion, Right), None);
+        nav.right_drag_orbits = false;
+        assert_eq!(drag_mode(&nav, fusion, Right, NONE, Pan, false, false), None);
+        assert_eq!(drag_mode(&nav, preset(DEFAULT_PRESET), Right, NONE, Pan, false, false), Some(Pan), "a right pan stays");
+        nav.set_choice(Left, Some(NavChoice { keys: NavKeys::ALT, mode: Some(Pan) }));
+        assert_eq!(drag_mode(&nav, fusion, Left, NONE, Orbit, false, true), None, "a mapped left button is the user's");
+        for text in ["shift+orbit", "pan", "ctrl+alt+zoom", "none", "shift+ctrl+alt+pan"] {
+            assert_eq!(NavChoice::parse(text).map(NavChoice::text).as_deref(), Some(text));
+        }
+        assert_eq!(NavChoice::parse("meta+orbit"), None);
+    }
+
+    /// Choosing a preset sets the wheel and, where the preset names them, the middle double-click
+    /// and Right drag orbits, as SolidCraft's Preferences does.
+    #[test]
+    fn choosing_a_preset_sets_what_it_names() {
+        let (mut id, mut reverse, mut nav) = (String::new(), false, NavSettings::default());
+        choose_preset(&mut id, &mut reverse, &mut nav, preset("solidworks"));
+        assert_eq!((id.as_str(), reverse, nav.middle_double_click, nav.right_drag_orbits), ("solidworks", true, MiddleDoubleClick::Fit, false));
+        choose_preset(&mut id, &mut reverse, &mut nav, preset("fusion"));
+        assert_eq!((id.as_str(), reverse, nav.middle_double_click, nav.right_drag_orbits), ("fusion", false, MiddleDoubleClick::Fit, false), "kept");
+        choose_preset(&mut id, &mut reverse, &mut nav, preset("right-drag-orbit"));
+        assert!(nav.right_drag_orbits);
+    }
+
+    /// The settings save under SolidCraft's names and values, read a file from before they existed
+    /// (defaults), and make hostile values usable.
+    #[test]
+    fn settings_save_under_solidcrafts_names() {
+        let v = serde_json::to_value(NavSettings::default()).unwrap();
+        for key in [
+            "right_drag_orbits",
+            "nav_button_map",
+            "middle_double_click",
+            "orbit_around",
+            "mark_orbit_point",
+            "nav_drag_keeps_mode",
+            "wheel_zoom_speed",
+            "zoom_to_cursor",
+            "trackpad_pan",
+            "trackpad_zoom_modifier",
+            "pan_reverse_x",
+            "pan_reverse_y",
+            "orbit_reverse",
+            "maya_horizontal_zoom",
+        ] {
+            assert!(v.get(key).is_some(), "{key}");
+        }
+        assert_eq!((v["middle_double_click"].as_str(), v["orbit_around"].as_str()), (Some("home"), Some("cursor")));
+        assert_eq!(serde_json::from_str::<NavSettings>("{}").unwrap(), NavSettings::default());
+        let odd: NavSettings = serde_json::from_value(serde_json::json!({
+            "wheel_zoom_speed": 1e30,
+            "nav_button_map": {"left": "shift+orbit", "button9": "pan", "right": "spin"},
+            "orbit_around": "view_centre",
+        }))
+        .unwrap();
+        assert!(odd.validate().is_err() && NavSettings::default().validate().is_ok());
+        let odd = odd.sanitized();
+        assert_eq!(odd.validate(), Ok(()));
+        assert_eq!(odd.wheel_zoom_speed, WHEEL_ZOOM_SPEED.1);
+        assert_eq!(odd.nav_button_map.len(), 1);
+        assert_eq!(odd.orbit_around, OrbitAround::ViewCentre);
+        let nan = NavSettings { wheel_zoom_speed: f32::NAN, ..NavSettings::default() }.sanitized();
+        assert_eq!(nan.wheel_zoom_speed, 1.0);
     }
 }

@@ -3,9 +3,11 @@
 //! Defaults, OK / Cancel / Apply over a snapshot); [`ModelApp`] is its [`Host`]. The pages are
 //! drawn only with the kit's `settings_*` helpers, in FieldCraft's words (`locales/en.json`,
 //! `settings.*`), and are grouped as SolidCraft's window groups its pages: General first on its
-//! own with the 3D Mouse page ([`crate::spacemouse_settings`]), then a group of FieldCraft's own
-//! (Privacy, Updates). SolidCraft's Appearance, Layout,
-//! Graphics and Navigation pages join from the kit once their bodies and words are kit code.
+//! own, then Navigation ([`crate::settings_navigation`], SolidCraft's Navigation page with the rows
+//! FieldCraft's view puts into effect) and the 3D Mouse page ([`crate::spacemouse_settings`]), then
+//! a group of FieldCraft's own (Privacy, Updates). SolidCraft's Appearance, Layout and Graphics
+//! pages, and its Navigation page itself, join from the kit once their bodies and words are kit
+//! code.
 //!
 //! A change takes effect and is kept as it is made, through the same setters the rest of the
 //! window uses ([`ModelApp::set_default_units`], [`ModelApp::set_usage`],
@@ -29,7 +31,7 @@ use crate::shell::HistoryDock;
 pub const PREFIX: &str = "prefs";
 
 /// The pages, in the list's order. A page's control-channel name is its handle's last part,
-/// lower-cased (`general`, `mouse3d`, `privacy`, `updates`).
+/// lower-cased (`general`, `navigation`, `mouse3d`, `privacy`, `updates`).
 pub const PAGES: &[Page<ModelApp>] = &[
     Page::Host(HostPage {
         icon: kit::Icon::Kit("prefs_general"),
@@ -39,6 +41,15 @@ pub const PAGES: &[Page<ModelApp>] = &[
         scroll: true,
         draw: general,
         defaults: general_defaults,
+    }),
+    Page::Host(HostPage {
+        icon: kit::Icon::Kit("prefs_navigation"),
+        label: "settings.navigation",
+        group: None,
+        handle: "prefs:page:Navigation",
+        scroll: true,
+        draw: crate::settings_navigation::page,
+        defaults: crate::settings_navigation::defaults,
     }),
     Page::Host(HostPage {
         icon: kit::Icon::Kit("prefs_mouse3d"),
@@ -123,6 +134,8 @@ pub struct Snapshot {
     update_skip: String,
     /// The 3D mouse page's settings.
     spacemouse: fieldcraft_spacemouse::DevicePrefs,
+    /// The Navigation page's settings.
+    navigation: crate::settings_navigation::Values,
 }
 
 impl Snapshot {
@@ -139,6 +152,7 @@ impl Snapshot {
             update_check: app.prefs.update_check,
             update_skip: app.prefs.update_skip.clone(),
             spacemouse: app.prefs.spacemouse,
+            navigation: crate::settings_navigation::Values::of(app),
         }
     }
 
@@ -172,6 +186,7 @@ impl Snapshot {
         if app.prefs.spacemouse != self.spacemouse {
             app.set_spacemouse_prefs(self.spacemouse);
         }
+        self.navigation.put_back(app);
         app.save_prefs();
     }
 }
@@ -206,6 +221,7 @@ impl Host for ModelApp {
             && now.update_check == snapshot.update_check
             && now.update_skip == snapshot.update_skip
             && now.spacemouse == snapshot.spacemouse
+            && now.navigation == snapshot.navigation
     }
 
     fn restore(&mut self, snapshot: &Snapshot) -> Result<(), String> {
@@ -307,6 +323,11 @@ struct Change {
     usage_automation: Option<bool>,
     update_check: Option<bool>,
     update_skip: Option<String>,
+    /// The Navigation page: the preset (by id), the wheel's direction, and the other settings by
+    /// SolidCraft's names (`{"mark_orbit_point": false, "orbit_around": "origin"}`).
+    nav_preset: Option<String>,
+    reverse_zoom: Option<bool>,
+    navigation: Option<Value>,
 }
 
 /// `ui.settings`: open Settings (at `page`), change what its pages change (`set`), or press a
@@ -315,17 +336,23 @@ pub fn from_control(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     let at = match p.get("page") {
         None => None,
         Some(name) => {
-            let name = name.as_str().ok_or("`page` must be a page name: general, mouse3d, privacy or updates")?;
+            let name = name.as_str().ok_or("`page` must be a page name: general, navigation, mouse3d, privacy or updates")?;
             Some(
                 (0..PAGES.len())
                     .find(|i| page_name(*i).as_deref() == Some(name))
-                    .ok_or_else(|| format!("no Settings page {name:?} (general, mouse3d, privacy, updates)"))?,
+                    .ok_or_else(|| format!("no Settings page {name:?} (general, navigation, mouse3d, privacy, updates)"))?,
             )
         }
     };
     let change = match p.get("set") {
         None => None,
         Some(set) => Some(serde_json::from_value::<Change>(set.clone()).map_err(|e| format!("`set`: {e}"))?),
+    };
+    let navigation = match &change {
+        Some(c) if c.nav_preset.is_some() || c.reverse_zoom.is_some() || c.navigation.is_some() => {
+            Some(crate::settings_navigation::change(app, c.nav_preset.as_deref(), c.reverse_zoom, c.navigation.as_ref())?)
+        }
+        _ => None,
     };
     let press = match p.get("press").map(|b| b.as_str()) {
         None => None,
@@ -364,6 +391,10 @@ pub fn from_control(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     window::hold(app);
     if let Some(change) = change {
         change_to(app, change);
+    }
+    if let Some(navigation) = navigation {
+        navigation.put_back(app);
+        app.save_prefs();
     }
     if let Some(button) = press {
         window::press(app, PAGES, button)?;
@@ -411,12 +442,12 @@ fn change_to(app: &mut ModelApp, c: Change) {
 }
 
 /// A checkbox with its hover; true when it was clicked.
-fn check(ui: &mut egui::Ui, label: &str, hint: &str, on: &mut bool) -> bool {
+pub(crate) fn check(ui: &mut egui::Ui, label: &str, hint: &str, on: &mut bool) -> bool {
     kit::checkbox(ui, tr(label), on).backing_on_hover_text(tr(hint)).changed()
 }
 
 /// A dim paragraph under a page's settings.
-fn note(ui: &mut egui::Ui, id: &str) {
+pub(crate) fn note(ui: &mut egui::Ui, id: &str) {
     kit::text(ui, tr(id), kit::Text::Note(id));
 }
 

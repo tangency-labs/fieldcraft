@@ -144,9 +144,10 @@ fn every_page_is_reachable_from_the_list_and_through_search() {
     }
     for (word, index, row) in [
         ("units", 0, "Display units"),
-        ("dead", 1, "Dead zone"),
-        ("anonymous", 2, "Share anonymous usage"),
-        ("automatically", 3, "Check for updates automatically"),
+        ("two-finger", 1, "Two-finger scroll pans"),
+        ("dead", 2, "Dead zone"),
+        ("anonymous", 3, "Share anonymous usage"),
+        ("automatically", 4, "Check for updates automatically"),
     ] {
         let other = (index + 1) % PAGES.len();
         app.settings.section = other;
