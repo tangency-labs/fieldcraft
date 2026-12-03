@@ -8,6 +8,8 @@
 //! - [`mesh`]: the face list (owner, neighbour or boundary patch, area vector, centre), cell
 //!   volumes and centroids, periodic face pairs, and the per-face geometry the operators share.
 //! - [`gradient`]: least-squares cell gradients, exact for linear fields.
+//! - [`flux`]: the face operators: mass balance, kinetic-energy-conserving convection, viscous
+//!   stress, face pressures and the compact pressure-gradient flux.
 //!
 //! # Determinism
 //! Double precision. Every per-cell sum is gathered by its cell over its faces in face order, and
@@ -18,6 +20,7 @@
 // Small dense kernels read as the textbook formulas with index loops.
 #![allow(clippy::needless_range_loop)]
 
+pub mod flux;
 pub mod gradient;
 pub mod mesh;
 #[cfg(test)]
