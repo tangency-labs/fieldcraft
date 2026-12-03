@@ -75,6 +75,11 @@ pub(crate) fn cbrt(x: f64) -> f64 {
     }
     if x < 0.0 { -r } else { r }
 }
+/// `a` scaled to unit length (`None` for a zero or non-finite vector).
+pub(crate) fn unit(a: P) -> Option<P> {
+    let l = norm(a);
+    (l > 0.0 && l.is_finite()).then(|| scale(a, 1.0 / l))
+}
 pub(crate) fn add(a: P, b: P) -> P {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }

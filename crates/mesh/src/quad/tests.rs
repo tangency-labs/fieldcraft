@@ -599,3 +599,15 @@ fn oriented_loops_turn_the_outer_loop_counterclockwise_and_the_holes_clockwise()
     assert!(refused(vec![vec![[0.0, 0.0], [f64::NAN, 0.0], [0.0, 1.0]]]).contains("loop 0 point 1"));
     assert!(refused(vec![vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]]).contains("zero-length edge"));
 }
+
+#[test]
+fn the_outer_loop_is_found_in_any_order_even_far_from_the_origin() {
+    // A tiny square with a hole, 2^-28 across at (1, 1): about the origin both shoelace sums
+    // would round to nothing.
+    let h = 2f64.powi(-28);
+    let square = |a: f64, b: f64| vec![[1.0 + a, 1.0 + a], [1.0 + b, 1.0 + a], [1.0 + b, 1.0 + b], [1.0 + a, 1.0 + b]];
+    let (outer, hole) = (square(0.0, h), square(h / 4.0, 3.0 * h / 4.0));
+    let r = domain::region(&[hole.clone(), outer.clone()]).unwrap();
+    let first: Vec<u32> = r.loops[0].iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    assert_eq!(first, vec![4, 5, 6, 7], "the outer square keeps its ids and comes first");
+}
