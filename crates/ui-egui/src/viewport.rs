@@ -29,7 +29,7 @@ use crate::menu::{self, Target};
 use crate::navigation::{self, NavButton};
 use crate::selection::{Filter, Mode};
 use crate::theme::Tokens;
-use crate::{ModelApp, NavMode};
+use crate::{Drag, ModelApp, NavMode};
 use solidcraft_ui_kit as kit;
 
 /// Wheel zoom per point scrolled.
@@ -500,96 +500,306 @@ fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
     app.place("selection_bar", shown.response.rect);
 }
 
-/// Camera navigation. A drag's effect is chosen when it starts ([`navigation::drag_mode`]: the
-/// preset's bindings, the bar's mode for the left button); an orbit turns about the model point
-/// under the press, or the centre of what is drawn when it starts on empty space, and keeps that
-/// point still on screen. The wheel (raw, so a notch zooms in full on the frame it arrives) and a
-/// pinch zoom toward the model point under the cursor, or the point at the target's depth.
+/// Camera navigation, as the Navigation settings say ([`navigation::NavSettings`]). A drag's
+/// effect is chosen when it starts ([`navigation::drag_mode`]: the user's own drag for the button,
+/// the preset's bindings, the bar's mode for the left button), and with A drag keeps the
+/// navigation it started with off, again as the keys change; a second button held during a
+/// middle drag does the preset's chord. An orbit turns about what Orbit around says (the model
+/// point under the press, the origin, or the view's centre), keeping it still on screen. The
+/// wheel (raw, so a notch zooms in full on the frame it arrives) and a pinch zoom, at the wheel's
+/// speed, toward the model point under the cursor (Zoom toward the cursor) or the view's centre;
+/// with Two-finger scroll pans on, a trackpad's scroll pans or orbits.
 fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: Rect, boxing: bool) {
-    let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
+    let h = f64::from(rect.height());
     let (mods, press) = ui.input(|i| (i.modifiers, i.pointer.press_origin()));
-    for (pressed, button) in [
-        (egui::PointerButton::Primary, NavButton::Left),
-        (egui::PointerButton::Middle, NavButton::Middle),
-        (egui::PointerButton::Secondary, NavButton::Right),
-    ] {
-        // A Move Nodes drag is no navigation.
-        if response.drag_started_by(pressed) && app.node_drag.is_none() {
-            let at = press.or(response.interact_pointer_pos());
-            let preset = navigation::preset(&app.ui.nav_preset);
-            // The pick is needed only for an orbit's pivot and an unbound Ctrl + left drag.
-            let picked = preset.mode(button, mods).is_none() && button == NavButton::Left && (mods.ctrl || mods.command);
-            let hit = if picked { at.and_then(|a| app.surface_point(a)) } else { None };
-            app.viewport.drag = navigation::drag_mode(preset, button, mods, app.nav, boxing, hit.is_some());
-            app.viewport.orbit_pivot = None;
-            if app.viewport.drag == Some(NavMode::Orbit) {
-                let hit = if picked { hit } else { at.and_then(|a| app.surface_point(a)) };
-                app.viewport.orbit_pivot = Some(hit.unwrap_or_else(|| app.drawn_centre()));
-            }
+    let preset = navigation::preset(&app.ui.nav_preset);
+    app.viewport.marker = None;
+    // A Move Nodes drag is no navigation.
+    let started: Vec<NavButton> = NavButton::ALL.into_iter().filter(|b| response.drag_started_by(b.pointer()) && app.node_drag.is_none()).collect();
+    for &button in &started {
+        // Buttons pressed together start their drags on one frame, the last one listed owning it,
+        // except that a middle drag keeps a button its preset chords with (NX's middle + right):
+        // the chord applies whichever button went down first.
+        let chorded = button != NavButton::Middle
+            && started.contains(&NavButton::Middle)
+            && navigation::chord_mode(&app.ui.navigation, preset, button).is_some();
+        if !chorded {
+            start_drag(app, preset, button, mods, press.or(response.interact_pointer_pos()), boxing);
         }
     }
     let d = response.drag_delta();
     let (dx, dy) = (f64::from(d.x), f64::from(d.y));
-    if response.dragged() && (dx != 0.0 || dy != 0.0) {
-        match app.viewport.drag {
-            Some(NavMode::Orbit) => match app.viewport.orbit_pivot {
-                Some(p) => app.cam.orbit_about(p, dx, dy),
-                None => app.cam.orbit(dx, dy),
-            },
-            Some(NavMode::Pan) => app.cam.pan(dx, dy, h),
-            Some(NavMode::Zoom) => app.cam.zoom_at((dy * ZOOM_PER_POINT * 4.0 * zoom_sign(app)).exp(), None),
-            None => {}
+    if response.dragged() && app.viewport.drag.is_some() {
+        if !app.ui.navigation.nav_drag_keeps_mode {
+            follow_keys(app, preset, mods);
+        }
+        if let Some(drag) = app.viewport.drag {
+            let mode = chord(app, ui, preset, drag).or(drag.mode);
+            if mode == Some(NavMode::Orbit) {
+                app.viewport.marker = drag.pivot;
+            }
+            if dx != 0.0 || dy != 0.0 {
+                match mode {
+                    Some(NavMode::Orbit) => turn(app, drag.pivot, dx, dy),
+                    Some(NavMode::Pan) => app.cam.pan(dx, dy, h),
+                    Some(NavMode::Zoom) => {
+                        let along = drag_zoom_travel(app, preset, dx, dy);
+                        app.cam.zoom_at((along * ZOOM_PER_POINT * 4.0).exp(), None);
+                    }
+                    None => {}
+                }
+            }
         }
     }
     if !response.dragged() {
         app.viewport.drag = None;
-        app.viewport.orbit_pivot = None;
     }
     if response.double_clicked() || (response.hovered() && ui.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.is_none())) {
         app.fit_view();
     }
+    if response.double_clicked_by(egui::PointerButton::Middle) {
+        match app.ui.navigation.middle_double_click {
+            navigation::MiddleDoubleClick::Home => app.home_view(),
+            navigation::MiddleDoubleClick::Fit => app.fit_view(),
+            navigation::MiddleDoubleClick::Off => {}
+        }
+    }
+    // The Touchpad preset: moving the pointer with no button pressed pans (Shift) or orbits (Alt),
+    // an orbit about what Orbit around names under the pointer as the motion began.
+    let (moved, any_down, hover) = ui.input(|i| (i.pointer.delta(), i.pointer.any_down(), i.pointer.hover_pos()));
+    let motion = if response.hovered() && !any_down && moved != Vec2::ZERO { preset.motion_mode(mods) } else { None };
+    let mut gesture_orbits = motion == Some(NavMode::Orbit);
+    let mut scroll_orbits = false;
+    match motion {
+        Some(NavMode::Pan) => app.cam.pan(f64::from(moved.x), f64::from(moved.y), h),
+        Some(NavMode::Orbit) => gesture_orbit(app, hover, moved),
+        _ => {}
+    }
     // The wheel belongs to the topmost surface under the pointer: a panel, card or menu over the
     // viewport (docked, floating or transient: `Shell::covered`, or an egui layer above the
     // viewport's) scrolls itself, and the viewport does not zoom under it.
-    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let pointer = response.hover_pos();
     let covered = pointer.is_some_and(|p| app.shell.covered().any(|r| r.contains(p)) || ui.ctx().layer_id_at(p).is_some_and(|l| l != ui.layer_id()));
     if response.hovered() && !covered {
         let options = ui.ctx().options(|o| o.input_options);
-        let (scroll, pinch, at) = ui.input(|i| (wheel_points(i, &options), i.zoom_delta(), i.pointer.hover_pos()));
-        let factor = (-f64::from(scroll) * ZOOM_PER_POINT * zoom_sign(app)).exp() / f64::from(pinch).max(MIN_PINCH);
-        // Alt + scroll sizes the Relax Nodes sphere, or the Move Nodes radius, instead of zooming.
-        let alt = ui.input(|i| i.modifiers.alt) && scroll != 0.0;
-        let step = (f64::from(scroll) * ZOOM_PER_POINT).exp();
-        let sized = alt && ((app.relaxing() && app.relax_scale_radius(step)) || (app.moving_nodes() && app.node_move_scale_radius(step)));
+        let (scroll, pinch, at) = ui.input(|i| {
+            (
+                scroll_parts(&i.events, options.line_scroll_speed, options.zoom_modifier, i.viewport_rect().height()),
+                i.zoom_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        // Alt + scroll sizes the Relax Nodes sphere, or the Move Nodes radius, before the scroll
+        // zooms or moves the view: a trackpad's vertical scroll as well as the wheel's, by the
+        // keys held with each scroll (Alt let go before the frame runs still sizes).
+        let vertical = scroll.wheel + scroll.trackpad.iter().map(|(d, _)| d.y).sum::<f32>();
+        let step = (f64::from(scroll.alt_vertical) * ZOOM_PER_POINT).exp();
+        let sized = scroll.alt_vertical != 0.0
+            && ((app.relaxing() && app.relax_scale_radius(step)) || (app.moving_nodes() && app.node_move_scale_radius(step)));
         // The 3Dconnexion driver, running alongside, can turn cap motion into wheel events.
         #[cfg(not(target_arch = "wasm32"))]
-        let sized = sized || (scroll != 0.0 && app.spacemouse_wheel_blocked());
-        if !sized && (factor - 1.0).abs() > NO_ZOOM {
-            let anchor = at.and_then(|p| {
-                app.surface_point(p).or_else(|| app.cam.target_plane_point(f64::from(p.x - rect.left()), f64::from(p.y - rect.top()), w, h))
-            });
-            app.cam.zoom_at(factor, anchor);
+        let sized = sized || (vertical != 0.0 && app.spacemouse_wheel_blocked());
+        let per_point = -ZOOM_PER_POINT * f64::from(app.ui.navigation.wheel_zoom_speed) * zoom_sign(app);
+        if !sized {
+            // Each trackpad scroll in turn, as its own keys say, so a pan after a zoom in the
+            // same frame moves by the zoomed distance.
+            for &(delta, keys) in &scroll.trackpad {
+                let nav = &app.ui.navigation;
+                match trackpad_scroll(nav, preset, keys) {
+                    NavMode::Zoom => scroll_zoom(app, (f64::from(delta.y) * per_point).exp(), at, rect),
+                    NavMode::Orbit => {
+                        let sign = if nav.orbit_reverse { -1.0 } else { 1.0 };
+                        gesture_orbit(app, at, delta * sign);
+                        gesture_orbits = true;
+                        scroll_orbits = true;
+                    }
+                    NavMode::Pan => {
+                        let sx = if nav.pan_reverse_x { -1.0 } else { 1.0 };
+                        let sy = if nav.pan_reverse_y { -1.0 } else { 1.0 };
+                        app.cam.pan(f64::from(delta.x) * sx, f64::from(delta.y) * sy, h);
+                    }
+                }
+            }
+            scroll_zoom(app, (f64::from(scroll.wheel) * per_point).exp() / f64::from(pinch).max(MIN_PINCH), at, rect);
         }
+    }
+    // A two-finger scroll's orbit goes on, its point kept through frames with no scroll, until the
+    // pointer moves, a button goes down or the keys held no longer make a scroll orbit.
+    app.viewport.scroll_orbiting = scroll_orbits
+        || (app.viewport.scroll_orbiting && moved == Vec2::ZERO && !any_down && trackpad_scroll(&app.ui.navigation, preset, mods) == NavMode::Orbit);
+    if gesture_orbits {
+        app.viewport.marker = app.viewport.gesture_pivot.flatten();
+    } else if !app.viewport.scroll_orbiting && preset.motion_mode(mods) != Some(NavMode::Orbit) {
+        // The gesture is over; a pause in a scroll orbit, or with the Touchpad preset's orbit key
+        // still held, is not.
+        app.viewport.gesture_pivot = None;
     }
 }
 
-/// This frame's wheel and trackpad scrolling, vertical, in points, as it arrived: egui's smoothed
-/// delta spreads a notch over the next frames and loses its tail when no more frames come (a
-/// hidden window). Lines count as egui counts them; scrolling with the zoom modifier is egui's
-/// zoom ([`egui::InputState::zoom_delta`]) and left out.
-fn wheel_points(i: &egui::InputState, options: &egui::InputOptions) -> f32 {
-    i.events
-        .iter()
-        .filter_map(|e| match e {
-            egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.matches_any(options.zoom_modifier) => Some(match unit {
-                egui::MouseWheelUnit::Point => delta.y,
-                egui::MouseWheelUnit::Line => delta.y * options.line_scroll_speed,
-                egui::MouseWheelUnit::Page => delta.y * i.viewport_rect().height(),
-            }),
-            _ => None,
-        })
-        .filter(|d| d.is_finite())
-        .sum()
+/// What a two-finger scroll with `keys` held does: with Two-finger scroll pans on it moves the
+/// view (a pan, or an orbit where the preset says so), unless the zoom key is held alone; off, or
+/// in the Touchpad preset, it zooms.
+fn trackpad_scroll(nav: &navigation::NavSettings, preset: &navigation::NavPreset, keys: egui::Modifiers) -> NavMode {
+    if !nav.trackpad_pan || preset.buttonless || nav.trackpad_zoom_modifier.held_alone(keys) {
+        NavMode::Zoom
+    } else if preset.trackpad.orbits(keys.shift) {
+        NavMode::Orbit
+    } else {
+        NavMode::Pan
+    }
+}
+
+/// Zooms the view by `factor` (a wheel, pinch or scroll), about the point under the pointer with
+/// Zoom to cursor on, else about the view's centre.
+fn scroll_zoom(app: &mut ModelApp, factor: f64, at: Option<Pos2>, rect: Rect) {
+    if !factor.is_finite() || (factor - 1.0).abs() <= NO_ZOOM {
+        return;
+    }
+    let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
+    let anchor = at
+        .filter(|_| app.ui.navigation.zoom_to_cursor)
+        .and_then(|p| app.surface_point(p).or_else(|| app.cam.target_plane_point(f64::from(p.x - rect.left()), f64::from(p.y - rect.top()), w, h)));
+    app.cam.zoom_at(factor, anchor);
+}
+
+/// A drag of `button` starts: what it does, and for an orbit what it turns about. A left drag that draws a selection box (box selection,
+/// with no camera binding for its keys) is left to the box: no camera drag starts.
+fn start_drag(app: &mut ModelApp, preset: &navigation::NavPreset, button: NavButton, mods: egui::Modifiers, at: Option<Pos2>, boxing: bool) {
+    // Whether it starts on the model matters only to an unbound left drag that Ctrl (Cmd) makes an
+    // orbit: now, or later for a drag that follows the keys.
+    let nav = &app.ui.navigation;
+    let follows = !nav.nav_drag_keeps_mode;
+    let picked = button == NavButton::Left
+        && nav.choice(NavButton::Left).is_none()
+        && (follows || navigation::button_mode(nav, preset, button, mods).is_none() && (mods.ctrl || mods.command));
+    let on_model = picked && at.and_then(|a| app.surface_point(a)).is_some();
+    let mode = navigation::drag_mode(&app.ui.navigation, preset, button, mods, app.nav, boxing, on_model);
+    if boxing && button == NavButton::Left && mode.is_none() {
+        app.viewport.drag = None;
+        return;
+    }
+    let orbits = mode == Some(NavMode::Orbit);
+    let about = if orbits || follows { orbit_pivot(app, at) } else { None };
+    app.viewport.drag = Some(Drag { button, mode, on_model, pivot: if orbits { about } else { None }, about });
+}
+
+/// What an orbit about `at` turns about, by Orbit around: the model point under it (or the centre
+/// of what is drawn, from empty space or with no point), the origin, or the view's centre
+/// (`None`: the camera's target).
+fn orbit_pivot(app: &mut ModelApp, at: Option<Pos2>) -> Option<Vec3> {
+    match app.ui.navigation.orbit_around {
+        navigation::OrbitAround::Cursor => Some(at.and_then(|a| app.surface_point(a)).unwrap_or_else(|| app.drawn_centre())),
+        navigation::OrbitAround::Origin => Some(Vec3::ZERO),
+        navigation::OrbitAround::ViewCentre => None,
+    }
+}
+
+/// An orbit by a gesture with no drag (a trackpad's scroll, the Touchpad preset's Alt + motion),
+/// about the point Orbit around names under `at` when the gesture began (kept for the gesture).
+fn gesture_orbit(app: &mut ModelApp, at: Option<Pos2>, step: Vec2) {
+    let pivot = match app.viewport.gesture_pivot {
+        Some(pivot) => pivot,
+        None => {
+            let pivot = orbit_pivot(app, at);
+            app.viewport.gesture_pivot = Some(pivot);
+            pivot
+        }
+    };
+    turn(app, pivot, f64::from(step.x), f64::from(step.y));
+}
+
+/// Turn the camera by a pointer step `(dx, dy)` in points about `pivot`, kept still on screen, or
+/// about the target. The model follows the pointer.
+fn turn(app: &mut ModelApp, pivot: Option<Vec3>, dx: f64, dy: f64) {
+    match pivot {
+        Some(p) => app.cam.orbit_about(p, dx, dy),
+        None => app.cam.orbit(dx, dy),
+    }
+}
+
+/// With A drag keeps the navigation it started with off: the keys held now decide what the drag
+/// does (a left drag by the same rules as it started, from where it started; a box selection is
+/// no camera drag and keeps drawing its box). Each orbit of the drag turns about the point chosen
+/// where it started.
+fn follow_keys(app: &mut ModelApp, preset: &navigation::NavPreset, mods: egui::Modifiers) {
+    let Some(mut drag) = app.viewport.drag else { return };
+    drag.mode = navigation::drag_mode(&app.ui.navigation, preset, drag.button, mods, app.nav, false, drag.on_model);
+    drag.pivot = if drag.mode == Some(NavMode::Orbit) { drag.about } else { None };
+    app.viewport.drag = Some(drag);
+}
+
+/// A middle drag with another button held too: the preset's chord for that button (NX).
+fn chord(app: &ModelApp, ui: &egui::Ui, preset: &navigation::NavPreset, drag: Drag) -> Option<NavMode> {
+    if drag.button != NavButton::Middle {
+        return None;
+    }
+    [NavButton::Right, NavButton::Left]
+        .into_iter()
+        .filter(|b| ui.input(|i| i.pointer.button_down(b.pointer())))
+        .find_map(|b| navigation::chord_mode(&app.ui.navigation, preset, b))
+}
+
+/// How far a zoom drag zooms out, in points: the drag down (Creo's preset: up), or, in a preset
+/// whose zoom drag goes sideways with that setting on (Maya), to the left. Independent of the
+/// wheel's direction, as SolidCraft's.
+fn drag_zoom_travel(app: &ModelApp, preset: &navigation::NavPreset, dx: f64, dy: f64) -> f64 {
+    let along = if preset.sideways_zoom && app.ui.navigation.maya_horizontal_zoom { -dx } else { dy };
+    if preset.reverse_drag_zoom { -along } else { along }
+}
+
+/// This frame's scrolling as it arrived (egui's smoothed delta spreads a notch over the next
+/// frames and loses its tail when no more frames come, a hidden window), in points: a mouse
+/// wheel's vertical scrolling, and a trackpad's two-finger scrolls (both ways), each with the keys
+/// held with it, one entry per run of scrolls with the same keys, in order (a scroll keeps what
+/// its own keys make it, though the keys change within a frame). Scrolling with egui's zoom
+/// modifier is egui's zoom ([`egui::InputState::zoom_delta`]) and is left out. `alt_vertical`
+/// is the vertical scrolling of both made with Alt held.
+struct Scroll {
+    wheel: f32,
+    trackpad: Vec<(Vec2, egui::Modifiers)>,
+    alt_vertical: f32,
+}
+
+fn scroll_parts(events: &[egui::Event], line_scroll_speed: f32, zoom_modifier: egui::Modifiers, page: f32) -> Scroll {
+    let mut s = Scroll { wheel: 0.0, trackpad: Vec::new(), alt_vertical: 0.0 };
+    for e in events {
+        if let egui::Event::MouseWheel { unit, delta, modifiers, source, .. } = e
+            && !modifiers.matches_any(zoom_modifier)
+            && delta.is_finite()
+        {
+            // A trackpad, as the platform says, or, when it doesn't, scrolling in points.
+            let trackpad = match source {
+                egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum => true,
+                egui::MouseWheelSource::Wheel => false,
+                egui::MouseWheelSource::Unknown => *unit == egui::MouseWheelUnit::Point,
+            };
+            let points = match unit {
+                egui::MouseWheelUnit::Point => *delta,
+                egui::MouseWheelUnit::Line => *delta * line_scroll_speed,
+                egui::MouseWheelUnit::Page => *delta * page,
+            };
+            if !points.is_finite() {
+                continue;
+            }
+            if modifiers.alt {
+                s.alt_vertical += points.y;
+            }
+            if !trackpad {
+                s.wheel += points.y;
+            } else if let Some(last) = s.trackpad.last_mut().filter(|(d, keys)| keys == modifiers && (*d + points).is_finite()) {
+                last.0 += points;
+            } else {
+                s.trackpad.push((points, *modifiers));
+            }
+        }
+    }
+    if !s.wheel.is_finite() {
+        s.wheel = 0.0;
+    }
+    if !s.alt_vertical.is_finite() {
+        s.alt_vertical = 0.0;
+    }
+    s
 }
 
 /// −1 when the wheel is reversed (the preference), else 1.
@@ -597,12 +807,17 @@ fn zoom_sign(app: &ModelApp) -> f64 {
     if app.ui.reverse_zoom { -1.0 } else { 1.0 }
 }
 
-/// The orbit's pivot, while orbiting with the mouse or the 3D mouse: a small ring with a dot.
+/// The point the view is orbiting about this frame (a drag or a gesture, not a pan a chord makes
+/// of it, and not the view's centre, or the 3D mouse's), with Mark the orbit point on: a small ring
+/// with a dot.
 fn pivot_marker(app: &ModelApp, painter: &egui::Painter, t: &Tokens) {
+    if !app.ui.navigation.mark_orbit_point {
+        return;
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    let pivot = app.viewport.orbit_pivot.or_else(|| app.spacemouse_marker());
+    let pivot = app.viewport.marker.or_else(|| app.spacemouse_marker());
     #[cfg(target_arch = "wasm32")]
-    let pivot = app.viewport.orbit_pivot;
+    let pivot = app.viewport.marker;
     if let Some(at) = pivot.and_then(|p| to_screen(app, p)) {
         painter.circle_filled(at, 2.5, t.accent);
         painter.circle_stroke(at, 6.0, Stroke::new(1.5, t.accent));
@@ -838,6 +1053,49 @@ mod tests {
         click(&mut app, rect.left_top() + egui::vec2(2.0, 2.0), rect, Mode::Replace);
         assert!(app.probe.is_none(), "a click on empty space closes the probe");
         assert!(!app.pick.selection.is_empty(), "and leaves the selection");
+    }
+
+    /// With A drag keeps the navigation it started with off, a left camera drag follows the keys
+    /// as they change: Shift pans in FieldCraft's preset, and letting go goes back to the bar's
+    /// orbit, about the point the drag started on (not the one under the pointer now).
+    #[test]
+    fn a_left_camera_drag_follows_the_keys_when_asked() {
+        use crate::navigation::{self, NavButton};
+        use crate::{Drag, NavMode};
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.ui.navigation.nav_drag_keeps_mode = false;
+        app.nav = NavMode::Orbit;
+        let preset = navigation::preset(navigation::DEFAULT_PRESET);
+        let p = Some(fieldcraft_render::Vec3::new(1.0, 2.0, 3.0));
+        let drag = Drag { button: NavButton::Left, mode: Some(NavMode::Orbit), on_model: true, pivot: p, about: p };
+        app.viewport.drag = Some(drag);
+        super::follow_keys(&mut app, preset, egui::Modifiers::SHIFT);
+        assert_eq!(app.viewport.drag.map(|d| (d.mode, d.pivot)), Some((Some(NavMode::Pan), None)));
+        super::follow_keys(&mut app, preset, egui::Modifiers::NONE);
+        assert_eq!(app.viewport.drag.map(|d| (d.mode, d.pivot)), Some((Some(NavMode::Orbit), p)));
+    }
+
+    /// A left drag that starts on the model and follows the keys stays on the model: Ctrl pressed
+    /// later doesn't make it the orbit a Ctrl drag from empty space is.
+    #[test]
+    fn a_left_drag_from_the_model_keeps_its_place_when_ctrl_comes_later() {
+        use crate::NavMode;
+        use crate::navigation::{self, NavButton};
+        let corners = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10]];
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("mesh.block", serde_json::json!({"body": "Bar", "kind": "hex8", "corners": corners, "divisions": [2, 2, 2]})).unwrap();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        app.viewport.rect = Some(rect);
+        app.set_view(fieldcraft_render::StandardView::Iso);
+        app.fit_view();
+        assert!(app.surface_point(rect.center()).is_some(), "the block is under the centre");
+        app.ui.navigation.nav_drag_keeps_mode = false;
+        app.nav = NavMode::Pan;
+        let preset = navigation::preset(navigation::DEFAULT_PRESET);
+        super::start_drag(&mut app, preset, NavButton::Left, egui::Modifiers::NONE, Some(rect.center()), false);
+        assert_eq!(app.viewport.drag.map(|d| (d.mode, d.on_model)), Some((Some(NavMode::Pan), true)));
+        super::follow_keys(&mut app, preset, egui::Modifiers::CTRL);
+        assert_eq!(app.viewport.drag.map(|d| d.mode), Some(Some(NavMode::Pan)), "still the bar's pan");
     }
 
     /// The CPU viewport never asks for a texture larger than the context takes (#237: a Retina

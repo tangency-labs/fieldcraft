@@ -63,6 +63,7 @@ pub mod samples;
 pub mod scene;
 pub mod selection;
 pub mod settings;
+mod settings_navigation;
 pub mod shell;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod spacemouse;
@@ -152,6 +153,10 @@ pub struct UiState {
     pub nav_preset: String,
     /// The wheel zooms the other way (remembered per user).
     pub reverse_zoom: bool,
+    /// The rest of the Navigation settings (Settings › Navigation; remembered per user), at the top
+    /// level under SolidCraft's names, so `ui.set {"orbit_around": "origin"}` reaches one.
+    #[serde(flatten)]
+    pub navigation: navigation::NavSettings,
     /// The workspace shown, and its toolbar tab.
     pub workspace: Workspace,
     pub tab: Tab,
@@ -186,6 +191,7 @@ impl Default for UiState {
             status_bar: false,
             nav_preset: navigation::DEFAULT_PRESET.into(),
             reverse_zoom: false,
+            navigation: navigation::NavSettings::default(),
             workspace: Workspace::default(),
             tab: Tab::default(),
             palette: false,
@@ -326,6 +332,21 @@ pub struct PickState {
     checked: Option<u64>,
 }
 
+/// A drag moving the camera: its button, what it does, chosen as it starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drag {
+    pub button: navigation::NavButton,
+    /// What the drag does (`None`: nothing to the camera).
+    pub mode: Option<NavMode>,
+    /// A left drag started on the model (a Ctrl + left drag from empty space orbits).
+    pub on_model: bool,
+    /// The point an orbit turns about, drawn as a marker while orbiting (`None`: the target).
+    pub pivot: Option<Vec3>,
+    /// The point this drag orbits about whenever it orbits, chosen where it started, so an orbit
+    /// resumed after the keys made it pan turns about the same point (`None`: the target).
+    pub about: Option<Vec3>,
+}
+
 /// The viewport's renderer state.
 #[derive(Default)]
 pub struct Viewport {
@@ -355,10 +376,17 @@ pub struct Viewport {
     /// Frames left in which the model is framed again if part of it is out of the free part
     /// ([`framing::RECHECK_FRAMES`]).
     pub recheck: u8,
-    /// What the current drag does to the camera, chosen when it starts.
-    pub drag: Option<NavMode>,
-    /// The point the current orbit turns about (drawn as a marker while orbiting).
-    pub orbit_pivot: Option<Vec3>,
+    /// The drag moving the camera, chosen when it starts.
+    pub drag: Option<Drag>,
+    /// The point a trackpad or buttonless orbit turns about, chosen as the gesture begins and kept
+    /// while it goes on (`Some(None)`: the camera's target).
+    pub gesture_pivot: Option<Option<Vec3>>,
+    /// A two-finger scroll is orbiting: its point stays while the scroll goes on, through frames
+    /// with no scroll, until the pointer moves, a button goes down or the keys stop it orbiting.
+    pub scroll_orbiting: bool,
+    /// The point the view orbits about this frame, drawn as a marker (`None`: not orbiting, or
+    /// about the view's centre).
+    pub marker: Option<Vec3>,
     /// The item the open context menu was opened on (a datum or a partition), if any.
     pub menu_target: Option<menu::Target>,
 }
@@ -768,6 +796,7 @@ impl ModelApp {
         self.session.spacemouse = self.prefs.spacemouse;
         self.ui.nav_preset = self.prefs.nav_preset.clone();
         self.ui.reverse_zoom = self.prefs.reverse_zoom;
+        self.ui.navigation = self.prefs.navigation.clone();
         self.ui.browser_width = self.prefs.browser_width;
         self.ui.browser_collapsed = self.prefs.browser_collapsed;
         self.ui.browser_float = self.prefs.browser_float;
@@ -2898,6 +2927,7 @@ impl ModelApp {
         let u = &self.ui;
         let ui_changed = u.nav_preset != p.nav_preset
             || u.reverse_zoom != p.reverse_zoom
+            || u.navigation != p.navigation
             || u.browser_width != p.browser_width
             || u.browser_collapsed != p.browser_collapsed
             || u.browser_float != p.browser_float
@@ -2914,6 +2944,7 @@ impl ModelApp {
         let mut next = self.prefs.clone();
         next.nav_preset = self.ui.nav_preset.clone();
         next.reverse_zoom = self.ui.reverse_zoom;
+        next.navigation = self.ui.navigation.clone();
         next.browser_width = self.ui.browser_width;
         next.browser_collapsed = self.ui.browser_collapsed;
         next.browser_float = self.ui.browser_float;
