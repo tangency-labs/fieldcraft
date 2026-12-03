@@ -573,3 +573,29 @@ fn free_triangle_mesh_of_a_plate_with_a_hole() {
     assert!(free_tri_mesh(std::slice::from_ref(&outer), &UniformSize(0.001), &QuadOptions { max_elements: 100, ..opts() }).is_err());
     assert!(free_tri_mesh(&[vec![[0.0, 0.0], [f64::NAN, 0.0], [0.0, 1.0]]], &UniformSize(0.5), &opts()).is_err());
 }
+
+/// The loops come back as given, the outer one counterclockwise and the holes clockwise, and
+/// every region the meshers refuse is refused here by the same check.
+#[test]
+fn oriented_loops_turn_the_outer_loop_counterclockwise_and_the_holes_clockwise() {
+    let outer = rect(0.0, 0.0, 10.0, 6.0, 2, 2);
+    let hole = circle(4.0, 3.0, 1.5, 7);
+    for (o, h) in [(outer.clone(), hole.clone()), (outer.iter().rev().copied().collect(), hole.iter().rev().copied().collect::<Vec<_>>())] {
+        let loops = oriented_loops(&[o.clone(), h.clone()]).unwrap();
+        assert_eq!(loops.len(), 2);
+        assert!(signed_area(&loops[0]) > 0.0 && signed_area(&loops[1]) < 0.0);
+        let mut got: Vec<[f64; 2]> = loops[0].clone();
+        let mut want = o.clone();
+        got.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        want.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        assert_eq!(got, want, "the same points");
+    }
+    let refused = |loops: Vec<Vec<[f64; 2]>>| oriented_loops(&loops).unwrap_err().to_string();
+    assert!(refused(vec![vec![[0.0, 0.0], [1.0, 0.0]]]).contains("at least 3"));
+    assert!(refused(vec![vec![[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]]]).contains("cross"));
+    // A loop with no area folds back on itself.
+    assert!(refused(vec![vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]]).contains("overlap"));
+    assert!(refused(vec![outer.clone(), circle(20.0, 3.0, 1.0, 6)]).contains("outside the outer loop"));
+    assert!(refused(vec![vec![[0.0, 0.0], [f64::NAN, 0.0], [0.0, 1.0]]]).contains("loop 0 point 1"));
+    assert!(refused(vec![vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]]).contains("zero-length edge"));
+}

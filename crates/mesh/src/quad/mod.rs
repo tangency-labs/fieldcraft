@@ -160,6 +160,23 @@ pub fn free_quad_mesh(loops: &[Vec<[f64; 2]>], size: &dyn SizeField, opts: &Quad
     free::mesh(loops, size, opts)
 }
 
+/// The loops of a planar region checked as the free meshers check them, and oriented: the outer
+/// loop counterclockwise, the holes clockwise. `loops[0]` is the outer boundary, the others are
+/// holes, each listing its points once (not closed), in either orientation. Refused, naming the
+/// loop and point: fewer than three points, a coordinate that is not finite or is beyond the
+/// model limit, a repeated point or zero-length edge, edges that cross, touch or overlap, a loop
+/// whose points are all collinear (no area), a hole outside the outer loop or inside another
+/// hole; too many points or loops is a limit. Every decision is an exact predicate, so a region
+/// accepted here is meshed by [`free_tri_mesh`] and [`free_quad_mesh`] without a second opinion.
+pub fn oriented_loops(loops: &[Vec<[f64; 2]>]) -> Result<Vec<Vec<[f64; 2]>>> {
+    let region = domain::region(loops)?;
+    region
+        .loops
+        .iter()
+        .map(|l| l.iter().map(|v| region.pts.get(*v as usize).copied().ok_or_else(|| Error::Failed("loop point out of range".into()))).collect())
+        .collect()
+}
+
 /// A planar triangle mesh.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TriMesh {
