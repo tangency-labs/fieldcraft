@@ -202,7 +202,7 @@ pub fn hex_mesh_swept_cells(cells: &[Cell], field: &dyn SizeField, opts: &HexOpt
             fieldcraft_model::progress::check()?;
             let prepared = match super::layered::prepare(&ctxs, setup) {
                 Ok(p) => p,
-                Err(e) if e.kind() == Some(crate::Kind::Limit) => return Err(e),
+                Err(e) if super::stops_dispatch(&e) => return Err(e),
                 Err(e) => {
                     last = Some(e);
                     continue;
@@ -218,7 +218,7 @@ pub fn hex_mesh_swept_cells(cells: &[Cell], field: &dyn SizeField, opts: &HexOpt
                         let interfaces = shared_faces(&mesh, &element_cell);
                         return Ok(CellsMesh { mesh, element_cell, blocks: Vec::new(), interfaces });
                     }
-                    Err(e) if e.kind() == Some(crate::Kind::Limit) => return Err(e),
+                    Err(e) if super::stops_dispatch(&e) => return Err(e),
                     Err(e) if e.kind() == Some(crate::Kind::Failed) => last = Some(e),
                     Err(e) => {
                         last = Some(e);
@@ -800,7 +800,7 @@ impl Builder<'_, '_, '_> {
             if shared == 1 { "" } else { "s" }
         )];
         let nodes = std::mem::take(&mut self.nodes);
-        Ok((Raw { nodes, hexes, description }, element_cell, blocks))
+        Ok((Raw { nodes, hexes, description, optimize_volume: true }, element_cell, blocks))
     }
 
     /// The nodes of edge `e` from vertex `u`.

@@ -932,6 +932,23 @@ That ordering and the budget are also our own; no paper prescribes them.
 - **Knupp 2001.** *Algebraic mesh quality metrics.* SIAM J. Sci. Comput. 23(1):193–218. Corner-Jacobian scaled Jacobian and
   shape metrics for hexes, wedges and quads.
 
+**B6.7 Structured hex quality optimisation (implemented in `fieldcraft-mesh::hex`).**
+
+- The quality-guarded Laplacian and local max–min searches described in B7a apply to the finished
+  structured mesh. The 0.5 scaled-Jacobian screening floor follows
+  [Stimpson et al., *The Verdict Geometric Quality Library*, SAND2007-1751, §7.11](https://doi.org/10.2172/901967).
+- For a straight planar prism, the corner scaled Jacobian is the section's scaled Jacobian:
+  the third Jacobian column is orthogonal to the section and its length cancels in the scaling.
+  The sweep relaxes the assembled section across artificial cuts before copying it to the layers.
+  Boundary points on straight segments stay ordered along those segments, and section corners
+  stay fixed.
+- The volume search starts from a certified mesh. It holds cell interfaces, vertices and seeded
+  boundaries, and uses the original tagged surfaces and trim curves for boundary moves. To raise
+  the minimum, it moves corners of the elements at that minimum, including ties within roundoff,
+  and checks all their incident elements. The final mesh must improve the minimum scaled Jacobian
+  and pass the certified validity, tiling and volume checks again. General source-to-target sweeps
+  keep their least-squares placement because the loft corpus case gains less than 0.001 from
+  volume relaxation at roughly three times the structured meshing cost.
 
 ### B7. Planar quadrilateral meshing
 

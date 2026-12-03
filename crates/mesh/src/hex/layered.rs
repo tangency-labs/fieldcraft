@@ -619,7 +619,7 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
         };
         Ok(pts3.iter().map(|p| frame.coords(wall.and_then(|s| s.project(*p)).unwrap_or(*p)).0).collect())
     };
-    let section::Section { nodes: nodes2, quads: region_quads, schemes } =
+    let section::Section { nodes: mut nodes2, quads: region_quads, schemes } =
         section::mesh(arr, used, schemes, &counts, &place, &plane_field, &ctx.opts.quad)?;
     // Layer coordinates.
     let mut heights: Vec<f64> = Vec::new();
@@ -653,6 +653,18 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     if count > ctx.opts.max_elements {
         return Err(Error::Limit(format!("the mesh would have {count} hexahedra; the limit is {}", ctx.opts.max_elements)));
     }
+    // The quad map of a right prism is independent of its height, so the section's validity and
+    // corner quality carry through the layers. Leave coplanar seams to the face-tagged volume
+    // pass, which can distinguish the two faces sharing the same plane.
+    let planar_section = matches!(frame, Frame::Translate { .. })
+        && intervals.len() == 1
+        && ctxs.len() == 1
+        && ctx.brep.faces.iter().all(|f| f.plane.is_some())
+        && ctx.brep.edges.iter().all(|e| {
+            let [a, b] = e.faces.map(|i| ctx.brep.faces[i].plane);
+            matches!((a, b), (Some((_, n)), Some((_, m))) if !parallel(n, m))
+        });
+    let improvement = if planar_section && ctx.opts.seeds.is_empty() { section::improve(&mut nodes2, &region_quads)? } else { None };
     // Hexahedra, with nodes made as first used.
     let mut nodes: Vec<P> = Vec::new();
     let mut node_at: HashMap<(u32, usize), u32> = HashMap::new();
@@ -683,7 +695,7 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     let filled_regions = used.iter().filter(|&&u| u).count();
     let structured = schemes.iter().zip(used.iter()).filter(|(s, u)| **u && **s != Scheme::Free).count();
     let bodies = if ctxs.len() > 1 { format!(" ({} cells together)", ctxs.len()) } else { String::new() };
-    let description = frame.describe().then(message![format!(
+    let mut description = frame.describe().then(message![format!(
         "{bodies}: {} level{}, {} region{} ({} structured, {} free), {} layer{}",
         levels.len(),
         if levels.len() == 1 { "" } else { "s" },
@@ -694,7 +706,10 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
         total_layers.saturating_sub(usize::from(!frame.periodic())),
         if total_layers == 2 { "" } else { "s" },
     )]);
-    Ok((Raw { nodes, hexes, description }, cells))
+    if let Some(status) = improvement {
+        description = description.then(message!["; "]).then(status);
+    }
+    Ok((Raw { nodes, hexes, description, optimize_volume: !planar_section }, cells))
 }
 
 /// The edge seeds as a layered mesh takes them: on the cross-section's curves (seeds of edges
