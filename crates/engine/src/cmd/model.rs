@@ -102,15 +102,17 @@ fn units(s: &mut Session, p: &Value) -> Result<Value> {
 fn check(s: &mut Session, _: &Value) -> Result<Value> {
     let mut diagnostics = s.model.check();
     if let Some(design) = s.design.as_deref() {
+        let surfaces: BTreeSet<_> = s.surfaces.iter().map(|surface| surface.name.as_str()).collect();
         for (set, definition) in s.model.sets() {
             let bodies: BTreeSet<_> = definition
                 .geometry
                 .iter()
-                .filter(|reference| matches!(reference.entity, Entity::Body | Entity::Face(_)))
+                // An imported surface can supply a body or face, but has no persistent CAD edges or vertices.
+                .filter(|reference| matches!(reference.entity, Entity::Edge(_) | Entity::Vertex(_)) || !surfaces.contains(reference.body.as_str()))
                 .map(|reference| reference.body.as_str())
                 .collect();
             for body in bodies {
-                if super::names::missing_partition_cell(design, body) && !s.surfaces.iter().any(|surface| surface.name == body) {
+                if super::names::missing_partition_cell(design, body) {
                     diagnostics.push(Diagnostic {
                         severity: Severity::Error,
                         subject: format!("set `{set}`"),

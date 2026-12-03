@@ -160,6 +160,11 @@ mod tests {
         s.execute("geometry.datum", &json!({"name":"Mid","by":{"type":"offset","plane":"yz","offset":2.5}})).unwrap();
         s.execute("geometry.partition", &json!({"name":"Half","datum":"Mid"})).unwrap();
         s.execute("model.set.create", &json!({"name":"cell","geometry":[{"body":"Box"},{"body":"Box/a"}]})).unwrap();
+        let cell = s.design.as_deref().unwrap().body("Box/a").unwrap();
+        let edge = cell.edges().unwrap().into_iter().next().unwrap().name;
+        let vertex = cell.vertices().unwrap().into_iter().next().unwrap().name;
+        s.execute("model.set.create", &json!({"name":"edge","geometry":[{"body":"Box/a","edge":edge}]})).unwrap();
+        s.execute("model.set.create", &json!({"name":"vertex","geometry":[{"body":"Box/a","vertex":vertex}]})).unwrap();
 
         let check = s.execute("model.check", &json!({})).unwrap();
         let is_missing_cell = |d: &Value| d["message"].as_str().is_some_and(|message| message.contains("no longer has partition cell"));
@@ -172,22 +177,28 @@ mod tests {
         let check = s.execute("model.check", &json!({})).unwrap();
         let missing: Vec<_> = check["diagnostics"].as_array().unwrap().iter().filter(|d| is_missing_cell(d)).collect();
         assert_eq!(check["ready"], false);
-        assert_eq!(missing.len(), 1, "{check}");
-        assert_eq!(missing[0]["severity"], "error");
-        assert_eq!(missing[0]["subject"], "set `cell`");
-        assert!(missing[0]["message"].as_str().unwrap().contains("`Box/a`"));
+        assert_eq!(missing.len(), 3, "{check}");
+        for (diagnostic, subject) in missing.into_iter().zip(["set `cell`", "set `edge`", "set `vertex`"]) {
+            assert_eq!(diagnostic["severity"], "error");
+            assert_eq!(diagnostic["subject"], subject);
+            assert!(diagnostic["message"].as_str().unwrap().contains("`Box/a`"));
+        }
 
         let error = s.execute("geometry.export.step", &json!({"path":path})).unwrap_err().to_string();
         assert!(error.contains("missing CAD body `Box/a`"), "{error}");
         assert!(!path.exists());
 
-        // An imported surface may have the same spelling as an old CAD cell.
+        // A same-named imported surface can supply analysis geometry. STEP still needs the CAD body.
         let surface = path.with_extension("obj");
         std::fs::write(&surface, "o Box/a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
         let reply = s.execute("geometry.import.mesh", &json!({"path":surface})).unwrap();
         assert_eq!(reply["surfaces"][0]["name"], "Box/a");
         let check = s.execute("model.check", &json!({})).unwrap();
-        assert!(!check["diagnostics"].as_array().unwrap().iter().any(is_missing_cell), "{check}");
+        let missing: Vec<_> = check["diagnostics"].as_array().unwrap().iter().filter(|d| is_missing_cell(d)).map(|d| &d["subject"]).collect();
+        assert_eq!(missing, [&json!("set `edge`"), &json!("set `vertex`")], "{check}");
+        let error = s.execute("geometry.export.step", &json!({"path":path})).unwrap_err().to_string();
+        assert!(error.contains("missing CAD body `Box/a`"), "{error}");
+        assert!(!path.exists());
     }
 
     #[test]
