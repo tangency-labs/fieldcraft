@@ -96,6 +96,43 @@ fn a_square_post_extrudes_up_to_a_sphere_cap_along_its_normal() {
     }
 }
 
+/// A quarter of a tube (radii 20 and 30, 40 tall, x ≥ 0 and y ≥ 0): hex layers through the wall from the curved
+/// inner face, meshed here, to the outer one (#1267).
+#[test]
+fn a_curved_source_face_is_meshed_here_and_extruded_through_a_wall() {
+    let (a, b) = (20.0 / 2f64.sqrt(), 30.0 / 2f64.sqrt());
+    let (_d, mut s) = open(json!([
+        {"command": "sketch.create", "params": {"plane": "XY"}},
+        {"command": "sketch.arc.three_point", "params": {"start": [20, 0], "through": [a, a], "end": [0, 20]}},
+        {"command": "sketch.line", "params": {"points": [[0, 20], [0, 30]]}},
+        {"command": "sketch.arc.three_point", "params": {"start": [0, 30], "through": [b, b], "end": [30, 0]}},
+        {"command": "sketch.line", "params": {"points": [[30, 0], [20, 0]]}},
+        {"command": "sketch.finish", "params": {}},
+        {"command": "solid.extrude", "params": {"distance": 40, "body_name": "Tube"}},
+    ]));
+    let radius_is = |r: f64| move |f: &FaceSurface| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - r).abs() < 1e-6);
+    let inner = faces(&s, "Tube", radius_is(20.0));
+    let outer = faces(&s, "Tube", radius_is(30.0));
+    assert_eq!((inner.len(), outer.len()), (1, 1), "{inner:?} {outer:?}");
+    let planes = faces(&s, "Tube", |f| matches!(f, FaceSurface::Plane { .. }));
+    let r = s.execute("mesh.hex.extrude", &json!({"source": inner, "to_surface": outer, "sides": planes, "layers": 4, "size": 2.0})).unwrap();
+    assert_eq!(r["section"]["from"], "meshed", "{r}");
+    assert!(r["quality"]["min_scaled_jacobian"].as_f64().unwrap() >= 0.5, "{r}");
+    assert!(r["max_target_gap"].as_f64().unwrap() < 1e-6, "{r}");
+    let exact = std::f64::consts::FRAC_PI_4 * (30.0f64.powi(2) - 20.0f64.powi(2)) * 40.0;
+    let volume = r["volume"].as_f64().unwrap();
+    assert!((volume - exact).abs() < 2e-3 * exact, "{volume} vs {exact}");
+    for (name, face, radius) in [("In", &inner[0], 20.0), ("Out", &outer[0], 30.0)] {
+        let on = nodes_on(&mut s, name, face);
+        assert!(on.len() > 100, "{name}: {}", on.len());
+        for p in on {
+            assert!((p[0].hypot(p[1]) - radius).abs() < 1e-6, "{name} {p:?}");
+        }
+    }
+    let q = s.execute("mesh.quality", &json!({})).unwrap();
+    assert_eq!(q["invalid"]["count"], 0, "{q}");
+}
+
 #[test]
 fn the_extrusion_conforms_with_the_neighbour_it_starts_from() {
     let (_d, mut s) = parts();

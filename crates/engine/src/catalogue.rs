@@ -430,7 +430,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Extrude to Surface",
         Mesh,
         "Structured Hex",
-        "Hex layers from a meshed or planar section up to a curved target surface, following the side faces",
+        "Hex layers from a meshed, planar or curved section up to a curved target surface, following the side faces",
     ),
     ready_more(
         "mesh.plan",

@@ -252,7 +252,7 @@ pub fn analytic_surfaces(shape: &fieldcraft_geometry::Shape) -> Vec<Option<Analy
     shape.projection_surfaces().unwrap_or_default().into_iter().map(|f| f.map(analytic_surface)).collect()
 }
 
-fn analytic_surface(f: fieldcraft_geometry::FaceSurface) -> AnalyticSurface {
+pub(crate) fn analytic_surface(f: fieldcraft_geometry::FaceSurface) -> AnalyticSurface {
     use fieldcraft_geometry::FaceSurface as F;
     match f {
         F::Plane { normal, point } => AnalyticSurface::Plane { normal, point },

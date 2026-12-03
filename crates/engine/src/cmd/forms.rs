@@ -2227,7 +2227,7 @@ const fn face_rows(key: &'static str, label: &'static str) -> Field {
 
 pub const HEX_EXTRUDE: &[Field] = &[
     face_rows("source", "Source")
-        .help("The section: faces already meshed (by this body or a neighbour, whose nodes are shared), or one planar face meshed here. Pick it, then Use as source.")
+        .help("The section: faces already meshed (by this body or a neighbour, whose nodes are shared), or one face meshed here (planar or curved). Pick it, then Use as source.")
         .hint("pick the source face"),
     reference("source_set", "Source set", C::Set).help("Instead of Source: a set of quadrilaterals (a 2D mesh, or hex element faces)."),
     face_rows("to_surface", "Target surface")

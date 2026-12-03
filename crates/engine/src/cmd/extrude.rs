@@ -27,7 +27,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_EXTRUDE: CommandSpec = CommandSpec {
     id: "mesh.hex.extrude",
     label: "Extrude to Surface",
-    params: r#"{"source": [{"body": "Post", "face": "F1"}] (the section: faces already meshed, by this body or a neighbour, or one planar face meshed here) or "source_set": "Section" (a set of quad shell elements or element faces, such as a 2D mesh), "to_surface": [{"body": "Wall", "face": "F7"}] (the target faces the last layer lies on), "sides": [{"body": "Post", "face": "F3"}, …] (optional: the faces the section's sides follow), "direction": [0, 0, 1] or "normal": true (each node along the section's normal toward the target; the default), "layers": 8 or "size": 2.0 (layer thickness, a length; also the size of a section meshed here; default 1/25 of the paths' extent), "bias": 1.0 (last layer's thickness over the first's, 0.001 to 1000), "body": "Post" (the body the elements fill; default: the first source face's body), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of each body's diagonal)} — replaces `body`'s mesh with hex8 layers stacked on the section, each node along its own straight path, the last layer on the target surface; with `sides`, every layer's boundary nodes lie on the side faces (which need not be straight) and the interior follows them. A section taken from an existing mesh keeps its nodes, so the extrusion conforms with the neighbour across it. Boundary element faces are tagged with `body`'s source, target and side faces. Reports the layers, counts, quality, the target gap and where the section came from; a path that misses the target, or elements that would invert, is an error that says where"#,
+    params: r#"{"source": [{"body": "Post", "face": "F1"}] (the section: faces already meshed, by this body or a neighbour, or one face meshed here, planar or curved) or "source_set": "Section" (a set of quad shell elements or element faces, such as a 2D mesh), "to_surface": [{"body": "Wall", "face": "F7"}] (the target faces the last layer lies on), "sides": [{"body": "Post", "face": "F3"}, …] (optional: the faces the section's sides follow), "direction": [0, 0, 1] or "normal": true (each node along the section's normal toward the target; the default), "layers": 8 or "size": 2.0 (layer thickness, a length; also the size of a section meshed here; default 1/25 of the paths' extent), "bias": 1.0 (last layer's thickness over the first's, 0.001 to 1000), "body": "Post" (the body the elements fill; default: the first source face's body), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of each body's diagonal)} — replaces `body`'s mesh with hex8 layers stacked on the section, each node along its own straight path, the last layer on the target surface; with `sides`, every layer's boundary nodes lie on the side faces (which need not be straight) and the interior follows them. A section taken from an existing mesh keeps its nodes, so the extrusion conforms with the neighbour across it. Boundary element faces are tagged with `body`'s source, target and side faces. Reports the layers, counts, quality, the target gap and where the section came from; a path that misses the target, or elements that would invert, is an error that says where"#,
     form: Some(super::forms::HEX_EXTRUDE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -141,13 +141,15 @@ struct Section {
     labels: Vec<Option<u32>>,
     quads: Vec<[u32; 4]>,
     from: &'static str,
+    /// Why a four-sided curved face was meshed free instead of mapped, when it was.
+    mapped_fallback: Option<String>,
 }
 
 impl Section {
     /// A section of model nodes: each label once, in order of first use.
     fn of_labels(model: &Model, quads: &[[u32; 4]], from: &'static str) -> Result<Section> {
         let mut index: BTreeMap<u32, u32> = BTreeMap::new();
-        let mut s = Section { nodes: Vec::new(), labels: Vec::new(), quads: Vec::with_capacity(quads.len()), from };
+        let mut s = Section { nodes: Vec::new(), labels: Vec::new(), quads: Vec::with_capacity(quads.len()), from, mapped_fallback: None };
         for q in quads {
             let mut local = [0u32; 4];
             for (slot, &l) in local.iter_mut().zip(q) {
@@ -245,14 +247,13 @@ fn neighbour_quads(model: &Model, geometry: &Faces, source: &[u32], exclude: &st
     out
 }
 
-/// A quad mesh of one planar face of `shape` of about `size`.
-fn mesh_planar_face(shape: &Shape, face: u32, size: f64, tolerance: f64) -> Result<Section> {
+/// A quad mesh of one face of `shape` of about `size`: planar faces by the planar mesher in the
+/// face's plane, curved ones by the curved-face mesher ([`fieldcraft_mesh::quad::curved`]) with
+/// the nodes on the face's exact surface where it has one.
+fn mesh_source_face(shape: &Shape, face: u32, size: f64, tolerance: f64) -> Result<Section> {
     let surfaces = shape.face_surfaces()?;
     let Some(Some(FaceSurface::Plane { normal, point })) = surfaces.get(face as usize).copied() else {
-        return Err(EngineError::Params(format!(
-            "the source face of body `{}` is not meshed and not planar: mesh it first (a 2D mesh, or a neighbouring body's mesh)",
-            shape.name
-        )));
+        return mesh_curved_face(shape, face, surfaces.get(face as usize).copied().flatten(), size, tolerance);
     };
     let n = unit(normal).ok_or_else(|| EngineError::Params("the source face has no normal".into()))?;
     let t = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
@@ -282,7 +283,26 @@ fn mesh_planar_face(shape: &Shape, face: u32, size: f64, tolerance: f64) -> Resu
             _ => Err(EngineError::Params("the section mesher made an element that is not a quadrilateral".into())),
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(Section { labels: vec![None; nodes.len()], nodes, quads, from: "meshed" })
+    Ok(Section { labels: vec![None; nodes.len()], nodes, quads, from: "meshed", mapped_fallback: None })
+}
+
+/// A quad mesh of one curved face of `shape` (exact surface `surface`, if it has one).
+fn mesh_curved_face(shape: &Shape, face: u32, surface: Option<FaceSurface>, size: f64, tolerance: f64) -> Result<Section> {
+    let mesh = shape.tessellate(tolerance)?;
+    let body = fieldcraft_mesh::quad::curved::BodyFace {
+        positions: &mesh.positions,
+        triangles: &mesh.triangles,
+        tri_face: &mesh.tri_face,
+        face,
+        surface: surface.map(super::mesh::analytic_surface),
+        // Points are the same point within the tessellation's weld distance, not its chordal
+        // tolerance (a face thinner than the tolerance would collapse).
+        tolerance: mesh.weld_distance,
+    };
+    let opts = fieldcraft_mesh::quad::QuadOptions { max_elements: MAX_SECTION_QUADS, ..Default::default() };
+    let m = fieldcraft_mesh::quad::curved::face_quad_mesh(&body, size, &opts)?;
+    let mesh = m.mesh;
+    Ok(Section { labels: vec![None; mesh.nodes.len()], nodes: mesh.nodes, quads: mesh.quads, from: "meshed", mapped_fallback: m.mapped_fallback })
 }
 
 fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
@@ -413,7 +433,7 @@ fn hex_extrude(s: &mut Session, p: &Value) -> Result<Value> {
                     let shape = s.design.as_deref().and_then(|d| d.body(&name)).ok_or_else(|| EngineError::Params(format!("no body `{name}`")))?;
                     let extent = shape.size()?;
                     let h = size.unwrap_or(DEFAULT_RELATIVE_SIZE * extent);
-                    mesh_planar_face(shape, f, h, tolerance.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * extent))?
+                    mesh_source_face(shape, f, h, tolerance.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * extent))?
                 }
             }
         }
@@ -497,7 +517,7 @@ fn hex_extrude(s: &mut Session, p: &Value) -> Result<Value> {
     s.model = model;
     let reply = json!({
         "body": body,
-        "section": {"from": section.from, "quadrilaterals": section.quads.len(), "nodes": n_src, "shared_nodes": section.labels.iter().flatten().count()},
+        "section": {"from": section.from, "quadrilaterals": section.quads.len(), "nodes": n_src, "shared_nodes": section.labels.iter().flatten().count(), "mapped_fallback": section.mapped_fallback},
         "layers": m.layers,
         "kind": "hex8",
         "elements": m.hexes.len(),
