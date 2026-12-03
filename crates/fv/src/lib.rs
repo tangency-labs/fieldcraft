@@ -8,6 +8,8 @@
 //! - [`mesh`]: the face list (owner, neighbour or boundary patch, area vector, centre), cell
 //!   volumes and centroids, periodic face pairs, and the per-face geometry the operators share.
 //! - [`gradient`]: least-squares cell gradients, exact for linear fields.
+//! - [`lines`]: lines of cells from the walls, the line preconditioner's bound and the Chebyshev
+//!   iteration count of the pressure solve.
 //! - [`flux`]: the face operators: mass balance, kinetic-energy-conserving convection, viscous
 //!   stress, face pressures and the filtered pressure-difference flux.
 //! - [`boundary`]: walls, inflow, outflow and receiver ports, and the port's two cell layers.
@@ -28,6 +30,7 @@ pub mod boundary;
 pub mod flux;
 pub mod force;
 pub mod gradient;
+pub mod lines;
 pub mod mesh;
 pub mod step;
 #[cfg(test)]
@@ -62,6 +65,11 @@ pub struct Limits {
     pub max_factor_entries: usize,
     /// Time steps of one run.
     pub max_steps: usize,
+    /// Cells of one line: one device thread solves a line in sequence; a longer walk is split, which
+    /// costs only the coupling across the cut (the bound counts it).
+    pub max_line_cells: usize,
+    /// Chebyshev iterations of one pressure solve, fixed at set-up from the line bound.
+    pub max_solve_iterations: usize,
 }
 
 impl Limits {
@@ -71,10 +79,20 @@ impl Limits {
     /// The lattice solver's cap on steps (`fieldcraft_lbm::Limits::MAX_STEPS`): the coupled zone runs
     /// in step with it.
     pub const MAX_STEPS: usize = 10_000_000;
+    /// A work cap on one line thread's sequential sweep, not an accuracy setting: a split line stays valid.
+    pub const MAX_LINE_CELLS: usize = 1024;
+    /// A work cap on one pressure solve; a mesh and time step needing more are refused at set-up.
+    pub const MAX_SOLVE_ITERATIONS: usize = 10_000;
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { max_cells: Limits::MAX_CELLS, max_factor_entries: Limits::MAX_FACTOR_ENTRIES, max_steps: Limits::MAX_STEPS }
+        Limits {
+            max_cells: Limits::MAX_CELLS,
+            max_factor_entries: Limits::MAX_FACTOR_ENTRIES,
+            max_steps: Limits::MAX_STEPS,
+            max_line_cells: Limits::MAX_LINE_CELLS,
+            max_solve_iterations: Limits::MAX_SOLVE_ITERATIONS,
+        }
     }
 }

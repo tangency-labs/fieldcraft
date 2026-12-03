@@ -88,6 +88,11 @@ pub struct Mesh {
     patches: usize,
     cell_face_ptr: Vec<usize>,
     cell_face_idx: Vec<u32>,
+    kinds: Vec<ElementKind>,
+    /// Cell `c`'s local faces are `local_faces[local_ptr[c]..local_ptr[c + 1]]`, in `kind.faces()` order.
+    local_ptr: Vec<usize>,
+    /// The face index of each local face of each cell.
+    local_faces: Vec<u32>,
 }
 
 /// The cells of the wall zone: hexahedra, and wedges where a layer grows from triangles.
@@ -293,6 +298,8 @@ impl Mesh {
         let mut by_key: BTreeMap<Vec<u32>, usize> = BTreeMap::new();
         let mut raw: Vec<RawFace> = Vec::new();
         let mut at = 0usize;
+        let mut local_ptr = Vec::with_capacity(cells + 1);
+        let mut local_total = 0usize;
         for (c, &kind) in kinds.iter().enumerate() {
             if !CELL_KINDS.contains(&kind) {
                 return Err(Error::NotSupported(format!("finite-volume cells are hex8 and wedge6, not {}", kind.name())));
@@ -314,6 +321,8 @@ impl Mesh {
             centres.push(scale(moment, 1.0 / volume));
 
             let cell = index32(c)?;
+            local_ptr.push(local_total);
+            local_total += kind.faces().len();
             for (k, local) in kind.faces().iter().enumerate() {
                 let face_nodes: Vec<u32> = local
                     .iter()
@@ -344,6 +353,7 @@ impl Mesh {
         if at != connectivity.len() {
             return Err(Error::Invalid(format!("the connectivity holds {} nodes, but the cells take {at}", connectivity.len())));
         }
+        local_ptr.push(local_total);
 
         // Boundary tags: each boundary face exactly once, no tag on an interior face.
         let mut boundary_face: BTreeMap<(u32, u8), usize> = BTreeMap::new();
@@ -381,6 +391,7 @@ impl Mesh {
         let mut paired = vec![false; patches];
         let mut removed = vec![false; raw.len()];
         let mut side_of: Vec<Option<Side>> = vec![None; raw.len()];
+        let mut removed_from: Vec<Option<usize>> = vec![None; raw.len()];
         for pair in periodic {
             let (a, b) = (usize::from(pair.a), usize::from(pair.b));
             if a == b || a >= patches || b >= patches {
@@ -434,17 +445,20 @@ impl Mesh {
                     return Err(Error::Invalid(format!("periodic patches {} and {}: a partner face is matched twice", pair.a, pair.b)));
                 }
                 removed[bi] = true;
+                removed_from[bi] = Some(ai);
                 side_of[ai] = Some(Side::Cell { cell: raw[bi].owner, shift: scale(pair.shift, -1.0) });
             }
         }
 
         // Interior faces in the owners' order, then the boundary faces in theirs.
         let mut faces: Vec<Face> = Vec::with_capacity(raw.len());
+        let mut raw_to_face: Vec<Option<u32>> = vec![None; raw.len()];
         for want_interior in [true, false] {
             for (i, f) in raw.iter().enumerate() {
                 if removed[i] || f.neighbour.is_some() != want_interior {
                     continue;
                 }
+                raw_to_face[i] = Some(index32(faces.len())?);
                 let side = match f.neighbour {
                     Some((cell, _)) => Side::Cell { cell, shift: [0.0; 3] },
                     None => match side_of[i] {
@@ -463,8 +477,33 @@ impl Mesh {
             face.coeff = coeff;
         }
 
+        // A removed partner face is the face its surviving partner became, seen from its own owner.
+        let mut local_slots: Vec<Option<u32>> = vec![None; local_total];
+        for (i, f) in raw.iter().enumerate() {
+            let face = raw_to_face[i]
+                .or_else(|| removed_from[i].and_then(|a| raw_to_face[a]))
+                .ok_or_else(|| Error::Internal(format!("raw face {i} has no face")))?;
+            set_local_slot(&local_ptr, &mut local_slots, f.owner, f.local, face)?;
+            if let Some((cell, local)) = f.neighbour {
+                set_local_slot(&local_ptr, &mut local_slots, cell, local, face)?;
+            }
+        }
+        let local_faces: Vec<u32> =
+            local_slots.into_iter().map(|s| s.ok_or_else(|| Error::Internal("a cell's local face has no face".into()))).collect::<Result<_>>()?;
+
         let (cell_face_ptr, cell_face_idx) = cell_faces(cells, &faces)?;
-        Ok(Mesh { points: points.to_vec(), centres, volumes, faces, patches, cell_face_ptr, cell_face_idx })
+        Ok(Mesh {
+            points: points.to_vec(),
+            centres,
+            volumes,
+            faces,
+            patches,
+            cell_face_ptr,
+            cell_face_idx,
+            kinds: kinds.to_vec(),
+            local_ptr,
+            local_faces,
+        })
     }
 
     /// The mesh of a structured block: its elements of `kind`, each block face tagged with `patch_of`
@@ -609,6 +648,16 @@ impl Mesh {
         }
     }
 
+    /// The face across `cell` from `face`: the cell face that shares no node with it (hex8: each face;
+    /// wedge6: the two triangles). None for a wedge's quad, or when `face` is not one of the cell's.
+    pub fn opposite(&self, cell: usize, face: usize) -> Option<usize> {
+        let (&start, &end) = (self.local_ptr.get(cell)?, self.local_ptr.get(cell.checked_add(1)?)?);
+        let slots = self.local_faces.get(start..end)?;
+        let k = slots.iter().position(|&f| f as usize == face)?;
+        let j = opposite_local(*self.kinds.get(cell)?, k)?;
+        slots.get(j).map(|&f| f as usize)
+    }
+
     /// Whether `cell` is the owner of `face` (else its neighbour).
     pub fn owns(&self, cell: usize, face: usize) -> bool {
         self.faces.get(face).is_some_and(|f| f.owner as usize == cell)
@@ -651,6 +700,33 @@ fn face_coefficients(face: &Face, centres: &[V3], index: usize) -> Result<(V3, f
     Ok((delta, lambda, coeff))
 }
 
+/// The local face of `kind` that shares no node with local face `k`, when exactly one does.
+fn opposite_local(kind: ElementKind, k: usize) -> Option<usize> {
+    let faces = kind.faces();
+    let mine = faces.get(k)?;
+    let mut found = None;
+    for (j, other) in faces.iter().enumerate() {
+        if j == k || other.iter().any(|n| mine.contains(n)) {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(j);
+    }
+    found
+}
+
+/// Records `face` as local face `local` of `cell`; each slot is set once.
+fn set_local_slot(local_ptr: &[usize], local_slots: &mut [Option<u32>], cell: u32, local: u8, face: u32) -> Result<()> {
+    let base = *local_ptr.get(cell as usize).ok_or_else(|| Error::Internal(format!("cell {cell} has no local faces")))?;
+    let slot = local_slots.get_mut(base + usize::from(local)).ok_or_else(|| Error::Internal(format!("cell {cell} local face {local} is missing")))?;
+    if slot.replace(face).is_some() {
+        return Err(Error::Internal(format!("cell {cell} local face {local} is set twice")));
+    }
+    Ok(())
+}
+
 /// Compressed rows of each cell's faces in increasing index; a face whose two sides are one cell is listed once.
 fn cell_faces(cells: usize, faces: &[Face]) -> Result<(Vec<usize>, Vec<u32>)> {
     let neighbour = |f: &Face| match f.side {
@@ -683,7 +759,7 @@ fn cell_faces(cells: usize, faces: &[Face]) -> Result<(Vec<usize>, Vec<u32>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{PATCH_OF_FACE, box_block, jitter};
+    use crate::testing::{PATCH_OF_FACE, box_block, box_mesh, jitter};
     use fieldcraft_mesh::block::{self, Block, Curve};
     use std::f64::consts::PI;
 
@@ -794,6 +870,35 @@ mod tests {
             }
             assert!((f.lambda - 0.5).abs() <= 1e-14);
         }
+    }
+
+    /// The opposite of a hex face is the face it shares no node with; a wedge's triangles oppose each other and its quads have none.
+    #[test]
+    fn opposite_faces_of_hex_and_wedge() {
+        let hex = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [2, 2, 2], &[]);
+        for &f in hex.faces_of(0) {
+            let f = f as usize;
+            let g = hex.opposite(0, f).expect("a hex face has an opposite");
+            assert_ne!(f, g);
+            assert_eq!(hex.opposite(0, g), Some(f));
+            let (s1, s2) = (hex.faces()[f].area, hex.faces()[g].area);
+            assert!(norm(cross(s1, s2)) < 1e-12, "faces {f} and {g} are not parallel");
+        }
+        let wedge = box_mesh(ElementKind::Wedge6, [1.0, 1.0, 1.0], [1, 1, 1], &[]);
+        let is_triangle = |f: usize| wedge.faces()[f].area[0].abs() < 1e-12 && wedge.faces()[f].area[1].abs() < 1e-12;
+        for &f in wedge.faces_of(0) {
+            let f = f as usize;
+            if is_triangle(f) {
+                let g = wedge.opposite(0, f).expect("a triangle has an opposite");
+                assert!(g != f && is_triangle(g));
+            } else {
+                assert_eq!(wedge.opposite(0, f), None);
+            }
+        }
+        let thin = box_mesh(ElementKind::Hex8, [3.0, 3.0, 1.0], [3, 3, 1], &[Periodic { a: 0, b: 1, shift: [0.0, 0.0, 1.0] }]);
+        let z = thin.faces_of(0).iter().map(|&f| f as usize).find(|&f| thin.faces()[f].area[2].abs() > 1e-12).expect("a z face");
+        assert_eq!(thin.opposite(0, z), Some(z));
+        assert_eq!(thin.opposite(0, thin.faces().len()), None);
     }
 
     /// A quarter annulus with arc edges: the volume converges at second order in the angular divisions.
