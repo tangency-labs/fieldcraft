@@ -193,6 +193,59 @@ pub struct FaceBoundary {
 /// the face must lie in a plane of constant Z (within `tolerance`); points of neighbouring faces
 /// within `tolerance` are the same point.
 pub fn face_boundary(positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &[u32], face: u32, tolerance: f64) -> Result<FaceBoundary> {
+    let f = face_curves(positions, triangles, tri_face, face, tolerance)?;
+    let z = f.triangles.first().and_then(|w| f.points.get(w[0] as usize)).map_or(0.0, |p| p[2]);
+    let flat = f
+        .triangles
+        .iter()
+        .flatten()
+        .filter_map(|v| f.points.get(*v as usize))
+        .all(|p| (p[2] - z).abs() <= tolerance.max(ROUND_OFF * (1.0 + z.abs())));
+    if !flat {
+        return Err(Error::Invalid("the face does not lie in a plane parallel to XY (a 2D model lies in the XY plane)".into()));
+    }
+    let mut loops: Vec<(f64, Vec<Curve>)> = f
+        .loops
+        .into_iter()
+        .map(|curves| {
+            let ring: Vec<[f64; 3]> = curves.iter().flat_map(|c| c.points.iter().copied()).collect();
+            let n = ring.len();
+            let area = (0..n).map(|i| ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1]).sum::<f64>() / 2.0;
+            let curves = curves.into_iter().map(|c| Curve { id: c.id, points: c.points.iter().map(|p| [p[0], p[1]]).collect() }).collect();
+            (area.abs(), curves)
+        })
+        .collect();
+    // The outer loop encloses the most area.
+    let outer = (0..loops.len()).max_by(|&a, &b| loops[a].0.total_cmp(&loops[b].0).then(b.cmp(&a))).unwrap_or(0);
+    let mut out = Vec::with_capacity(loops.len());
+    if outer < loops.len() {
+        out.push(loops.remove(outer).1);
+    }
+    out.extend(loops.into_iter().map(|l| l.1));
+    Ok(FaceBoundary { loops: out, z })
+}
+
+/// A boundary curve in space: a polyline from its start to the start of the next curve of its
+/// loop (the end point is not repeated), and the neighbouring face across it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Curve3 {
+    pub id: Option<u32>,
+    pub points: Vec<[f64; 3]>,
+}
+
+/// One face of a welded triangulation: the welded points, the face's own triangles, and its
+/// boundary loops split into curves.
+pub(crate) struct FaceCurves {
+    pub points: Vec<[f64; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+    pub loops: Vec<Vec<Curve3>>,
+}
+
+/// The boundary of face `face` of a triangulated body, in space: the tessellation is welded
+/// (points of neighbouring faces within `tolerance` are the same point), and each boundary loop
+/// is split into curves where the neighbouring face changes or the boundary turns by more than
+/// [`CORNER_ANGLE`], so corners stay nodes of the mesh.
+pub(crate) fn face_curves(positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &[u32], face: u32, tolerance: f64) -> Result<FaceCurves> {
     if !(tolerance >= 0.0 && tolerance.is_finite()) {
         return Err(Error::invalid(crate::message!["tolerance must be a non-negative number, got ", crate::message::length(tolerance)]));
     }
@@ -205,20 +258,53 @@ pub fn face_boundary(positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &
     // One weld of the whole tessellation: each face's copies of a shared point become one point,
     // so neighbours meet on welded edges.
     let welded = weld(positions, triangles, 0.0, tolerance)?;
-    let xyz = welded.points;
     let face_of = |t: usize| welded.source_triangle.get(t).and_then(|s| tri_face.get(*s as usize)).copied();
     let mine: Vec<[u32; 3]> = welded.triangles.iter().enumerate().filter(|(t, _)| face_of(*t) == Some(face)).map(|(_, w)| *w).collect();
     if mine.is_empty() {
         return Err(Error::Invalid(format!("face {face} has no triangles")));
     }
-    let z = mine.first().and_then(|w| xyz.get(w[0] as usize)).map_or(0.0, |p| p[2]);
-    let flat = mine.iter().flatten().filter_map(|v| xyz.get(*v as usize)).all(|p| (p[2] - z).abs() <= tolerance.max(ROUND_OFF * (1.0 + z.abs())));
-    if !flat {
-        return Err(Error::Invalid("the face does not lie in a plane parallel to XY (a 2D model lies in the XY plane)".into()));
+    let xyz = &welded.points;
+    let corner = CORNER_ANGLE.to_degrees();
+    let mut loops = Vec::new();
+    for (chain, ids) in boundary_chains(&welded.triangles, &face_of, &mine, face)? {
+        let n = chain.len();
+        let at = |i: usize| chain.get(i % n).and_then(|v| xyz.get(*v as usize)).copied().unwrap_or_default();
+        let id = |i: usize| ids.get(i % n).copied().flatten();
+        // A curve starts where the neighbour changes or the boundary turns sharply.
+        let starts: Vec<bool> = (0..n)
+            .map(|i| {
+                let (p, q, r) = (at(i + n - 1), at(i), at(i + 1));
+                id(i) != id(i + n - 1) || crate::vec3::angle_deg(crate::vec3::sub(q, p), crate::vec3::sub(r, q)) > corner
+            })
+            .collect();
+        let first = starts.iter().position(|s| *s).unwrap_or(0);
+        let mut curves: Vec<Curve3> = Vec::new();
+        for k in 0..n {
+            let i = (first + k) % n;
+            if starts[i] || curves.is_empty() {
+                curves.push(Curve3 { id: id(i), points: Vec::new() });
+            }
+            if let Some(c) = curves.last_mut() {
+                c.points.push(at(i));
+            }
+        }
+        loops.push(curves);
     }
+    Ok(FaceCurves { points: welded.points, triangles: mine, loops })
+}
+
+/// The boundary loops of one face of a welded triangulation (`mine`: the face's triangles), each
+/// a chain of vertex ids started at its smallest, with the face across each of its edges
+/// (`ids[i]` for the edge from `chain[i]` to the next; `None` where no other face is there).
+fn boundary_chains(
+    triangles: &[[u32; 3]],
+    face_of: &dyn Fn(usize) -> Option<u32>,
+    mine: &[[u32; 3]],
+    face: u32,
+) -> Result<Vec<(Vec<u32>, Vec<Option<u32>>)>> {
     // Boundary edges: directed edges whose reverse is not in the face.
     let mut directed: BTreeMap<(u32, u32), usize> = BTreeMap::new();
-    for w in &mine {
+    for w in mine {
         for k in 0..3 {
             *directed.entry((w[k], w[(k + 1) % 3])).or_default() += 1;
         }
@@ -234,7 +320,7 @@ pub fn face_boundary(positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &
     }
     // Neighbours: the other faces' welded edges, by their ends.
     let mut other_faces: BTreeMap<(u32, u32), u32> = BTreeMap::new();
-    for (t, w) in welded.triangles.iter().enumerate() {
+    for (t, w) in triangles.iter().enumerate() {
         let Some(f) = face_of(t).filter(|f| *f != face) else { continue };
         for k in 0..3 {
             let (a, b) = (w[k], w[(k + 1) % 3]);
@@ -243,7 +329,7 @@ pub fn face_boundary(positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &
     }
     let neighbour = |a: u32, b: u32| other_faces.get(&(a.min(b), a.max(b))).copied();
     // Chain the boundary into loops, each started at its smallest vertex id.
-    let mut loops: Vec<(f64, Vec<Curve>)> = Vec::new();
+    let mut out = Vec::new();
     let mut unused: BTreeMap<u32, u32> = next.clone();
     while let Some((&start, _)) = unused.iter().next() {
         let mut chain = vec![start];
@@ -261,41 +347,11 @@ pub fn face_boundary(positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &
                 return Err(Error::Failed("boundary chaining did not close".into()));
             }
         }
-        let at = |i: usize| chain.get(i % chain.len()).and_then(|v| xyz.get(*v as usize)).copied().unwrap_or_default();
         let n = chain.len();
         let ids: Vec<Option<u32>> = (0..n).map(|i| neighbour(chain[i], chain[(i + 1) % n])).collect();
-        // A curve starts where the neighbour changes or the boundary turns sharply.
-        let starts: Vec<bool> = (0..n)
-            .map(|i| {
-                let (p, q, r) = (at(i + n - 1), at(i), at(i + 1));
-                let (u, w) = ([q[0] - p[0], q[1] - p[1]], [r[0] - q[0], r[1] - q[1]]);
-                let turn = crate::vec3::atan2(u[0] * w[1] - u[1] * w[0], u[0] * w[0] + u[1] * w[1]).abs();
-                ids[i] != ids[(i + n - 1) % n] || turn > CORNER_ANGLE
-            })
-            .collect();
-        let first = starts.iter().position(|s| *s).unwrap_or(0);
-        let mut curves: Vec<Curve> = Vec::new();
-        for k in 0..n {
-            let i = (first + k) % n;
-            let p = at(i);
-            if starts[i] || curves.is_empty() {
-                curves.push(Curve { id: ids[i], points: Vec::new() });
-            }
-            if let Some(c) = curves.last_mut() {
-                c.points.push([p[0], p[1]]);
-            }
-        }
-        let area: f64 = (0..n).map(|i| at(i)[0] * at(i + 1)[1] - at(i + 1)[0] * at(i)[1]).sum::<f64>() / 2.0;
-        loops.push((area.abs(), curves));
+        out.push((chain, ids));
     }
-    // The outer loop encloses the most area.
-    let outer = (0..loops.len()).max_by(|&a, &b| loops[a].0.total_cmp(&loops[b].0).then(b.cmp(&a))).unwrap_or(0);
-    let mut out = Vec::with_capacity(loops.len());
-    if outer < loops.len() {
-        out.push(loops.remove(outer).1);
-    }
-    out.extend(loops.into_iter().map(|l| l.1));
-    Ok(FaceBoundary { loops: out, z })
+    Ok(out)
 }
 
 #[cfg(test)]

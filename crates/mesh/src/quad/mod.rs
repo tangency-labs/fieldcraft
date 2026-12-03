@@ -68,6 +68,7 @@
 //!   [`Error::Invalid`]; size and work limits are [`Error::Limit`].
 
 mod cdt;
+pub mod curved;
 mod domain;
 mod free;
 mod guard;
@@ -153,8 +154,8 @@ pub struct MappedMesh {
 
 /// Free all-quadrilateral mesh of a planar region (see the module docs for the method).
 ///
-/// `loops[0]` is the outer boundary, the others are holes; each loop lists its boundary nodes
-/// once (not closed), in either orientation, with an even count. `size` sets the interior
+/// The loop enclosing the most is the outer boundary, the others are holes; each loop lists its
+/// boundary nodes once (not closed), in either orientation, with an even count. `size` sets the interior
 /// density; the boundary density is the given nodes.
 pub fn free_quad_mesh(loops: &[Vec<[f64; 2]>], size: &dyn SizeField, opts: &QuadOptions) -> Result<QuadMesh> {
     free::mesh(loops, size, opts)
@@ -227,6 +228,11 @@ pub fn free_tri_mesh(loops: &[Vec<[f64; 2]>], size: &dyn SizeField, opts: &QuadO
 /// Opposite sides need the same number of divisions. The grid is transfinite interpolation
 /// ([`transfinite_grid`]); a grid that folds is an error.
 pub fn mapped_quad_mesh(boundary: &[[f64; 2]], corners: [usize; 4], opts: &QuadOptions) -> Result<MappedMesh> {
+    mapped_or_fold(boundary, corners, opts)?.map_err(Fold::into_error)
+}
+
+/// [`mapped_quad_mesh`], with a grid that folds as the inner [`Fold`].
+pub(crate) fn mapped_or_fold(boundary: &[[f64; 2]], corners: [usize; 4], opts: &QuadOptions) -> Result<std::result::Result<MappedMesh, Fold>> {
     let region = domain::region(&[boundary.to_vec()])?;
     let n = boundary.len();
     if let Some(c) = corners.iter().find(|&&c| c >= n) {
@@ -291,18 +297,37 @@ pub fn mapped_quad_mesh(boundary: &[[f64; 2]], corners: [usize; 4], opts: &QuadO
     if quads.len() > opts.max_elements {
         return Err(Error::Limit(format!("the mesh would have {} quadrilaterals; the limit is {}", quads.len(), opts.max_elements)));
     }
-    let mesh = finish(nodes, quads, n, &QuadOptions { smoothing_sweeps: 0, ..opts.clone() }, QuadStats::default())?;
-    Ok(MappedMesh { mesh, nu, nv, grid })
+    let mesh = match finish_or_fold(nodes, quads, n, &QuadOptions { smoothing_sweeps: 0, ..opts.clone() }, QuadStats::default())? {
+        Ok(mesh) => mesh,
+        Err(fold) => return Ok(Err(fold)),
+    };
+    Ok(Ok(MappedMesh { mesh, nu, nv, grid }))
+}
+
+/// A mesh refused because elements fold: the one refusal a caller may answer with another
+/// scheme (every other error is not about this scheme and must propagate).
+#[derive(Debug)]
+pub(crate) struct Fold(pub Error);
+
+impl Fold {
+    pub(crate) fn into_error(self) -> Error {
+        self.0
+    }
 }
 
 /// Smooth (free nodes only), gate every element with the exact validity test and measure.
-pub(crate) fn finish(
+pub(crate) fn finish(nodes: Vec<[f64; 2]>, quads: Vec<[u32; 4]>, boundary_nodes: usize, opts: &QuadOptions, stats: QuadStats) -> Result<QuadMesh> {
+    finish_or_fold(nodes, quads, boundary_nodes, opts, stats)?.map_err(Fold::into_error)
+}
+
+/// [`finish`], with folded elements as the inner [`Fold`] and every other error as the outer.
+pub(crate) fn finish_or_fold(
     mut nodes: Vec<[f64; 2]>,
     quads: Vec<[u32; 4]>,
     boundary_nodes: usize,
     opts: &QuadOptions,
     mut stats: QuadStats,
-) -> Result<QuadMesh> {
+) -> Result<std::result::Result<QuadMesh, Fold>> {
     // Constructed nodes (mid nodes, centres) stay in the predicates' domain.
     for n in nodes.iter_mut() {
         *n = [snap_to_domain(n[0]), snap_to_domain(n[1])];
@@ -332,18 +357,18 @@ pub(crate) fn finish(
     }
     if invalid > 0 {
         let at = first_invalid.and_then(|e| quads.get(e)).and_then(|q| nodes.get(q[0] as usize)).copied().unwrap_or_default();
-        return Err(Error::failed(crate::message![
+        return Ok(Err(Fold(Error::failed(crate::message![
             format!("{invalid} of {} quadrilaterals are inverted or degenerate (first near ", quads.len()),
             crate::message::point(at),
             "); refine the boundary there or use a finer size"
-        ]));
+        ]))));
     }
     if !quads.is_empty() {
         stats.min_scaled_jacobian = sj;
         stats.max_skew = skew;
         stats.max_aspect_ratio = aspect;
     }
-    Ok(QuadMesh { nodes, quads, boundary_nodes, stats })
+    Ok(Ok(QuadMesh { nodes, quads, boundary_nodes, stats }))
 }
 
 #[cfg(test)]

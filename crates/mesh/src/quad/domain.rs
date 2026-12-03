@@ -43,8 +43,9 @@ pub(crate) fn admissible(c: [f64; 2]) -> Result<[f64; 2]> {
     Ok([snap_to_domain(c[0]), snap_to_domain(c[1])])
 }
 
-/// Validate loops given as point lists (the first is the outer boundary, the rest are holes, in
-/// either orientation). Point ids number the points in input order, loop by loop.
+/// Validate loops given as point lists (the one enclosing the most area is the outer boundary,
+/// the rest are holes; any order and either orientation). Point ids number the points in input
+/// order, loop by loop; `Region::loops[0]` is the outer loop.
 pub(crate) fn region(input: &[Vec<[f64; 2]>]) -> Result<Region> {
     if input.is_empty() {
         return Err(Error::Invalid("a region needs an outer boundary loop".into()));
@@ -71,6 +72,21 @@ pub(crate) fn region(input: &[Vec<[f64; 2]>]) -> Result<Region> {
         loops.push(ids);
     }
     let p2 = pts.iter().map(|c| Point2::new(c[0], c[1])).collect::<Result<Vec<_>>>()?;
+    // The outer loop first: the one enclosing the most area (ties: the earliest). The shoelace
+    // sum runs about the loop's first point, so tiny loops far from the origin keep their area.
+    let enclosed = |l: &Vec<u32>| {
+        let n = l.len();
+        let o = l.first().and_then(|&v| pts.get(v as usize)).copied().unwrap_or([0.0; 2]);
+        (0..n)
+            .filter_map(|i| Some((pts.get(*l.get(i)? as usize)?, pts.get(*l.get((i + 1) % n)? as usize)?)))
+            .map(|(a, b)| (a[0] - o[0]) * (b[1] - o[1]) - (b[0] - o[0]) * (a[1] - o[1]))
+            .sum::<f64>()
+            .abs()
+    };
+    let areas: Vec<f64> = loops.iter().map(enclosed).collect();
+    let outer = (0..loops.len()).max_by(|&a, &b| areas[a].total_cmp(&areas[b]).then(b.cmp(&a))).unwrap_or(0);
+    let first = loops.remove(outer);
+    loops.insert(0, first);
     let mut r = Region { pts, p2, loops };
     check_distinct(&r)?;
     check_simple(&r)?;

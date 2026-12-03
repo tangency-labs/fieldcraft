@@ -1027,6 +1027,34 @@ input points), Steiner points kept half the local spacing from the boundary.
   is exact: a planar bilinear quad's Jacobian is affine in each reference coordinate, so four exact `orient2d` corner
   tests decide it.
 
+**B7.6 Curved faces: meshing in a conformal flattening** (`quad::curved`, #1267). **Verdict: BUILD ON.**
+- B. Lévy, S. Petitjean, N. Ray, J. Maillot. *Least squares conformal maps for automatic texture atlas
+  generation.* ACM Transactions on Graphics 21(3):362–371 (SIGGRAPH 2002). DOI
+  [10.1145/566654.566590](https://doi.org/10.1145/566654.566590). The face's tessellation is mapped to the plane
+  by minimising the conformal energy, two triangle rows of the Cauchy–Riemann condition (its eq. (6)), with two
+  boundary vertices pinned; a conformal map keeps angles, so a good planar quad is a good quad on the face and
+  only the scale varies (the size field is scaled by it). This is the discrete chart of the survey's P3.1
+  ([shell-quad-literature.md](shell-quad-literature.md)), used for every face, with mapped faces first (P2 step
+  4) and the existing free mesher for the rest; the cross-field point placement (P3.4) and cleanup (P3.6) are
+  later steps on the same chart.
+- M. R. Hestenes, E. Stiefel. *Methods of conjugate gradients for solving linear systems.* J. Res. Nat. Bur.
+  Standards 49(6):409–436, 1952. DOI [10.6028/jres.049.044](https://doi.org/10.6028/jres.049.044); Å. Björck,
+  *Numerical Methods for Least Squares Problems*, SIAM 1996, §7.4 (CGLS). The least squares problem is solved by
+  conjugate gradients on the normal equations with unit-length columns, iteration-capped and in a fixed order.
+- C. C. Paige, M. A. Saunders. *LSQR: an algorithm for sparse linear equations and sparse least squares.* ACM
+  TOMS 8(1):43–71, 1982, §6 (the stopping tests); N. J. Higham, *Accuracy and Stability of Numerical Algorithms*,
+  2nd ed., SIAM 2002, Lemma 3.1 (`γ_k ≈ kε`, the rounding of a `k`-term dot product). The CGLS iteration stops by
+  Paige and Saunders' two backward-error tests with the data's relative error set to that rounding for the matrix's
+  densest column.
+- B. T. Smith. *Eigenvalues of a symmetric 3×3 matrix.* Communications of the ACM 4(4):168, 1961. The start of the
+  iteration projects the face onto its best plane, whose normal is the smallest eigenvector of the points'
+  covariance, from the closed trigonometric solution of the characteristic cubic.
+- C. Ericson. *Real-Time Collision Detection.* Morgan Kaufmann 2005, §7.1 (uniform grids). Point location between
+  the tessellation and its flattening, and boundary nodes on the tessellation's edges, use a uniform grid of buckets.
+- Checks: every flat triangle counterclockwise and no two flat boundary edges crossing (exact `orient2d`), so a
+  face that wraps round (a whole tube) is refused rather than meshed folded; every quad corner turning left about
+  the face normal (exact sign of a tetrahedron's volume).
+
 ### B7a. Node relaxation of a finished mesh (implemented in `fieldcraft-mesh::relax`, `mesh.node.relax`)
 
 - **Method.** Smart Laplacian (S. Canann, J. Tristano, M. Staten, *An approach to combined Laplacian and
