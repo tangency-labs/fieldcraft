@@ -30,6 +30,7 @@
 //!
 //! The same moments serve any subset of the tensor-product modes (`Options::basis`).
 
+use crate::dense::dot;
 use crate::gauss::gauss_legendre;
 use crate::legendre::{MAX_DEGREE, shape};
 
@@ -215,10 +216,6 @@ fn reduce(k: usize, moments: &[f64], t2: &[f64], r2: usize, t3: &[f64], r3: usiz
             }
         }
     }
-}
-
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 /// ∫ Nₐ⁽ˢ⁾ N_b⁽ᵗ⁾ over the points of `moments` for the pairs of `modes`, with the derivative

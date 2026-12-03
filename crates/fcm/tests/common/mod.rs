@@ -1,8 +1,30 @@
 //! Analytic test parts, generated in code as face-tagged triangle surfaces.
 #![allow(dead_code)]
 
-use fieldcraft_fcm::Support;
+use fieldcraft_fcm::{Options, Stats, Support};
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
+
+/// The iteration's tolerance η² as the solver takes it: the fictitious stiffness of the step,
+/// and no more than the one a step has when none is asked for ([`Options::solver`]).
+pub fn eta2(stats: &Stats) -> f64 {
+    stats.fictitious.min(Options::FICTITIOUS)
+}
+
+/// How far the work of the loads on the iteration's solution is short of that on the
+/// factorization's, as a share of it, and how far it may be ([`Stats::load_work`]).
+///
+/// The stop is about the energy of the system, half that work, not the strain energy of the
+/// part: their difference has cross terms with the energy of the fictitious stiffness and
+/// the supports, of the first order in the error. The iterate's work is short by the energy
+/// of its error, which the stop puts at η² of it where the last steps took at least half of
+/// what was left away (the stop does not promise that). Each factorization's solution
+/// carries the error its rounding left, [`Stats::factor_error`] of the energy, and the work
+/// is of first order in that error (Cauchy–Schwarz: its square root).
+pub fn work_apart(factored: &Stats, iterated: &Stats) -> (f64, f64) {
+    let short = (factored.load_work - iterated.load_work) / factored.load_work;
+    let left = if iterated.refactored { 0.0 } else { eta2(iterated) };
+    (short, left + factored.factor_error.sqrt() + iterated.factor_error.sqrt())
+}
 
 /// A support that holds `face` along `axis` and lets it slide along the others.
 pub fn slide(face: u32, axis: usize) -> Support {

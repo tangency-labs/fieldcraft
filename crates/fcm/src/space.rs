@@ -84,6 +84,9 @@ pub(crate) struct Space {
     start: Vec<usize>,
     /// The global mode of every function of every element.
     functions: Vec<usize>,
+    /// Whether each of those is a linear function along all three axes: the function of a
+    /// vertex of its level.
+    linear: Vec<bool>,
     /// For each element, its functions on the modes of its cell; `None` where they are those
     /// modes themselves, in their order, and no gap is near: near a gap an element has a map
     /// whatever its functions are.
@@ -451,6 +454,7 @@ impl Space {
             element_of: vec![NONE; tree.nodes.len()],
             start: vec![0],
             functions: Vec::new(),
+            linear: Vec::new(),
             maps: Vec::new(),
             count: 0,
             told_apart: 0,
@@ -501,6 +505,7 @@ impl Space {
             let next = names.len();
             let found = *names.entry(name_of(level, ijk, mode, group)).or_insert(next);
             space.functions.push(found);
+            space.linear.push(mode.iter().all(|index| *index <= 1));
         };
         for element in 0..space.elements.len() {
             let Some(&leaf) = space.elements.get(element) else { continue };
@@ -598,6 +603,12 @@ impl Space {
             (Some(&from), Some(&to)) => self.functions.get(from..to).unwrap_or_default(),
             _ => &[],
         }
+    }
+
+    /// The global modes of the functions that are linear along all three axes, those of the
+    /// vertices of their levels: each as often as elements have it.
+    pub fn linear_modes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.functions.iter().zip(&self.linear).filter(|(_, linear)| **linear).map(|(mode, _)| *mode)
     }
 
     /// The functions of `element` on the modes of its cell; `None` where they are the modes.

@@ -1000,6 +1000,9 @@ fn solve_marked(parts: &[Part], bonds: &[Bond], limits: &Limits, marker: Option<
             return Err(Error::Invalid("not supported yet: rounds that follow the solution over several bodies (set adapt to 0)".into()));
         }
     }
+    // One system, solved one way: parts that differ are refused here, before anything is
+    // integrated.
+    solve::one_solver(parts.iter().map(|part| part.options.solver))?;
     // A body is held by a support of its own or by bonds that lead to a body with one.
     let mut groups = Sets::new(parts.len());
     for tie in &ties {

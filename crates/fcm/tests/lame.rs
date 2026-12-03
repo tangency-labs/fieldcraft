@@ -13,8 +13,8 @@
 
 mod common;
 
-use common::{AT_X0, AT_Y0, AT_Z0, AT_Z1, INNER, quarter_tube};
-use fieldcraft_fcm::{Load, Material, Options, Solution, Support, solve};
+use common::{AT_X0, AT_Y0, AT_Z0, AT_Z1, INNER, eta2, quarter_tube, work_apart};
+use fieldcraft_fcm::{Load, Material, Options, Solution, Solver, Support, solve};
 use fieldcraft_solver::Limits;
 
 const STEEL: Material = Material { young: 210e9, poisson: 0.3, density: 7850.0 };
@@ -99,6 +99,52 @@ fn a_coarse_grid_is_within_a_few_per_cent() {
     let (displacement, stress) = report("degree 2", &solution);
     assert!(displacement < 0.05, "displacement error {displacement:.3e}");
     assert!(stress < 0.25, "stress error {stress:.3e}");
+}
+
+/// The tube solved by the iteration ([`Solver::Iterate`]): cells that a curved surface cuts,
+/// with cells divided at the bore and by rounds that follow the solution. Where it stops for
+/// its tolerance η², the fictitious stiffness, the work of its loads is as near the
+/// factorization's as the stop puts it ([`work_apart`]: the stop is about the energy of the
+/// system, not the part's strain energy), and the reaction of each cut holds the pressure's
+/// push to η. The last case ends in a round whose system is so small that the steps it is
+/// allowed run out, and it is factored after all: its rounds end with the unknowns and levels
+/// of the factorization's, and it is held to n ε κ of it, with n the unknowns, ε the rounding
+/// unit and κ the condition number the iteration measured. That κ is the preconditioned
+/// system's, the one number there is: a check of this case, and no bound of a
+/// factorization's rounding.
+#[test]
+fn the_iteration_finds_the_tube_as_the_factorization_does() {
+    let force = PRESSURE * INNER_RADIUS * LENGTH;
+    for (name, options, gives_way) in [
+        ("degree 2", Options { degree: 2, depth: 1, ..Options::new(0.025) }, false),
+        ("degree 3, a level at the bore", Options { degree: 3, depth: 1, refine: 1, ..Options::new(0.1) }, false),
+        ("degree 2, a level and a round", Options { degree: 2, depth: 1, refine: 1, adapt: 1, ..Options::new(0.1) }, true),
+    ] {
+        let factored = tube(&Options { solver: Solver::Factor, ..options });
+        let iterated = tube(&Options { solver: Solver::Iterate, ..options });
+        let (direct, found) = (report(&format!("{name}, factored"), &factored), report(&format!("{name}, iterated"), &iterated));
+        let stats = &iterated.stats;
+        println!(
+            "{name}: {} steps, condition {:.1}, estimate {:.1e}, refactored {}, errors {found:?} against {direct:?}",
+            stats.iterations, stats.iteration_condition, stats.iteration_error, stats.refactored
+        );
+        let tolerance = eta2(stats);
+        assert!(stats.iterations > 0 && stats.refactored == gives_way && gives_way == (stats.iteration_error > tolerance), "{name}: {stats:?}");
+        assert_eq!((stats.unknowns, stats.levels, stats.rounds), (factored.stats.unknowns, factored.stats.levels, factored.stats.rounds), "{name}");
+        let energy = (iterated.strain_energy - factored.strain_energy).abs() / factored.strain_energy;
+        if gives_way {
+            let rounding = stats.unknowns as f64 * f64::EPSILON * stats.iteration_condition;
+            assert!(energy <= rounding, "{name}: the strain energies are {energy:.1e} apart, rounding {rounding:.1e}");
+            assert!((found.0 - direct.0).abs() <= rounding && (found.1 - direct.1).abs() <= rounding, "{name}: {found:?} against {direct:?}");
+        } else {
+            let (short, allowed) = work_apart(&factored.stats, stats);
+            assert!(short.abs() <= allowed, "{name}: the work is short by {short:.1e}, allowed {allowed:.1e} (strain energies {energy:.1e} apart)");
+            for face_axis in [(AT_X0, 0), (AT_Y0, 1)] {
+                let push = -iterated.reactions.iter().find(|r| r.face == face_axis.0).unwrap().force[face_axis.1];
+                assert!((push - force).abs() <= tolerance.sqrt() * force, "{name}: reaction {push} of {force}");
+            }
+        }
+    }
 }
 
 /// The change between two degrees on the same cells is the convergence indicator: it falls as
