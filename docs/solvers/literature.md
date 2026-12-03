@@ -2152,6 +2152,21 @@ staggered mesh schemes*, J. Comput. Phys. 159(1):58–89, 2000,
 DOI [10.1006/jcph.2000.6424](https://doi.org/10.1006/jcph.2000.6424)), are lossless and free of
 the drift, and are studied before the coupling.
 
+**U5a. Lines and the iteration count of the pressure equation** (`fieldcraft_fv::lines`, #1341). The
+pressure equation's preconditioner is block Jacobi over lines of cells walked from each wall face
+through the opposite face of each hexahedron or wedge, through the stretched layers where the
+equation is stiff: line-implicit relaxation on stretched unstructured meshes, D. J. Mavriplis,
+*Multigrid strategies for viscous flow solvers on anisotropic unstructured meshes*, J. Comput.
+Phys. 145(1):141–165, 1998, DOI [10.1006/jcph.1998.6036](https://doi.org/10.1006/jcph.1998.6036).
+With A = T + N (T the tridiagonal part inside lines with A's full diagonal, N the couplings between
+lines) and every coupling a_f > 0, the spectrum of T⁻¹A lies in [1 − ρ, 1 + ρ] with ρ = max_c
+n_c/(M_c + n_c), n_c the coupling of cell c to other lines and M_c its mass term: the mass term
+makes the bound local, independent of the mesh size and of the wall-normal aspect ratio. This bound
+is the solver's own (proof in `Lines::bound`). Chebyshev iteration on that interval needs no inner
+product, so its count is fixed before the run: k = ⌈ln(2/τ)/ln(1/q)⌉, q = (√κ − 1)/(√κ + 1),
+κ = (1 + ρ)/(1 − ρ) (Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2nd ed., SIAM 2003,
+§12.3, Algorithm 12.1).
+
 **U6. Boundaries and the receiver port.** No-slip walls (moving walls give Couette flow and the
 driven lid), periodic face pairs, velocity inflow and pressure outflow (the Schäfer–Turek
 channel). The zone's outer boundary is a receiver port: its two outermost cell layers are not
