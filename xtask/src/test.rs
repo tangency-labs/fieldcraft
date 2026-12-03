@@ -8,6 +8,45 @@ use std::time::Instant;
 
 use crate::{cargo, root};
 
+/// Which tests a run takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// The tests that are not ignored: the trunk gate.
+    Gate,
+    /// The ignored tests but the nightly ones: the heavy job.
+    Heavy,
+    /// The ignored tests named `nightly_*` (an hour or more each): the nightly-tests workflow.
+    Nightly,
+}
+
+/// A test is in the nightly tier when it is ignored and the last segment of its path starts with this.
+pub const NIGHTLY_TEST_PREFIX: &str = "nightly_";
+
+/// Whether a test path (`module::name`) is in the nightly tier.
+pub fn is_nightly(path: &str) -> bool {
+    path.rsplit("::").next().unwrap_or(path).starts_with(NIGHTLY_TEST_PREFIX)
+}
+
+/// The test paths in libtest's `--list --ignored` output: the lines that end in `: test`.
+pub fn ignored_tests(listing: &str) -> Vec<String> {
+    listing.lines().filter_map(|line| line.strip_suffix(": test")).map(str::to_string).collect()
+}
+
+/// The ignored tests a tier runs; a test whose path contains none of `filters` is left out when
+/// `filters` is not empty. `Gate` selects nothing here: its tests are not ignored.
+pub fn select(tier: Tier, ignored: &[String], filters: &[&str]) -> Vec<String> {
+    ignored
+        .iter()
+        .filter(|path| match tier {
+            Tier::Gate => false,
+            Tier::Heavy => !is_nightly(path),
+            Tier::Nightly => is_nightly(path),
+        })
+        .filter(|path| filters.is_empty() || filters.iter().any(|f| path.contains(*f)))
+        .cloned()
+        .collect()
+}
+
 /// A test executable from `cargo test --no-run`.
 struct TestBin {
     label: String,
@@ -15,31 +54,64 @@ struct TestBin {
     dir: String,
 }
 
-/// Build the tests of `packages` (every workspace package when empty) with `cargo_args` (e.g. `--locked`), run each binary with `test_args`, and run
-/// the `side` jobs one after another meanwhile. Each prints a line when it ends; a failure prints
-/// its whole output.
-pub fn run(packages: &[&str], cargo_args: &[&str], test_args: &[&str], side: Vec<(String, Command)>) -> Result<(), String> {
+/// The command that runs test binary `b`, in its package directory.
+fn binary(b: &TestBin) -> Command {
+    let mut c = Command::new(&b.exe);
+    c.current_dir(&b.dir).env("CARGO_MANIFEST_DIR", &b.dir).stdin(Stdio::null());
+    c
+}
+
+/// Build the tests of `packages` (every workspace package when empty) with `cargo_args` (e.g. `--locked`) and run
+/// them in `tier`. The gate passes `test_args` to libtest; the heavy and nightly tiers take them as
+/// name filters that narrow the tier. `side` jobs (the doc tests) run alongside the heavy tier. Each
+/// job prints a line when it ends; a failure prints its whole output.
+pub fn run(tier: Tier, packages: &[&str], cargo_args: &[&str], test_args: &[&str], side: Vec<(String, Command)>) -> Result<(), String> {
     let bins = build(packages, cargo_args)?;
     let start = Instant::now();
+    let failed = match tier {
+        Tier::Gate => {
+            let jobs = bins
+                .iter()
+                .map(|b| {
+                    let mut c = binary(b);
+                    c.args(test_args);
+                    (b.label.clone(), c)
+                })
+                .collect();
+            parallel(jobs)
+        }
+        Tier::Heavy => {
+            let mut jobs = Vec::new();
+            for b in &bins {
+                let names = selected(b, Tier::Heavy, test_args)?;
+                if names.is_empty() {
+                    continue;
+                }
+                let mut c = binary(b);
+                c.args(["--ignored", "--exact"]).args(&names);
+                jobs.push((b.label.clone(), c));
+            }
+            jobs.extend(side);
+            parallel(jobs)
+        }
+        Tier::Nightly => nightly(&bins, test_args)?,
+    };
+    println!("test: {} binaries in {:.1}s", bins.len(), start.elapsed().as_secs_f64());
+    if failed.is_empty() { Ok(()) } else { Err(format!("failed: {}", failed.join(", "))) }
+}
+
+/// Run each job at once on its own thread, printing each result as it ends. Returns the labels of the failed jobs.
+fn parallel(jobs: Vec<(String, Command)>) -> Vec<String> {
     let (tx, rx) = mpsc::channel::<(String, Result<String, String>, f64)>();
     let mut failed = Vec::new();
     std::thread::scope(|scope| {
-        for b in &bins {
+        for (label, c) in jobs {
             let tx = tx.clone();
             scope.spawn(move || {
                 let t0 = Instant::now();
-                let mut c = Command::new(&b.exe);
-                c.args(test_args).current_dir(&b.dir).env("CARGO_MANIFEST_DIR", &b.dir);
-                let _ = tx.send((b.label.clone(), finish(c), t0.elapsed().as_secs_f64()));
+                let _ = tx.send((label, finish(c), t0.elapsed().as_secs_f64()));
             });
         }
-        let tx_side = tx.clone();
-        scope.spawn(move || {
-            for (label, c) in side {
-                let t0 = Instant::now();
-                let _ = tx_side.send((label, finish(c), t0.elapsed().as_secs_f64()));
-            }
-        });
         drop(tx);
         for (label, result, secs) in rx {
             match result {
@@ -51,8 +123,47 @@ pub fn run(packages: &[&str], cargo_args: &[&str], test_args: &[&str], side: Vec
             }
         }
     });
-    println!("test: {} binaries in {:.1}s", bins.len(), start.elapsed().as_secs_f64());
-    if failed.is_empty() { Ok(()) } else { Err(format!("failed: {}", failed.join(", "))) }
+    failed
+}
+
+/// Run the nightly tests one process each, in order, streaming their output, and print each name
+/// as it starts so a timeout shows the test that was running. Every test runs even after one fails;
+/// returns the failed paths.
+fn nightly(bins: &[TestBin], filters: &[&str]) -> Result<Vec<String>, String> {
+    let mut failed = Vec::new();
+    for b in bins {
+        for path in selected(b, Tier::Nightly, filters)? {
+            println!("start {:<44} {path}", b.label);
+            let t0 = Instant::now();
+            let mut c = binary(b);
+            c.args(["--ignored", "--exact", path.as_str()]);
+            let status = c.status();
+            let secs = t0.elapsed().as_secs_f64();
+            match status {
+                Ok(status) if status.success() => println!("ok    {path} {secs:.1}s"),
+                Ok(status) => {
+                    println!("FAIL  {path} {secs:.1}s ({status})");
+                    failed.push(path);
+                }
+                Err(e) => {
+                    println!("FAIL  {path} {secs:.1}s (failed to spawn: {e})");
+                    failed.push(path);
+                }
+            }
+        }
+    }
+    Ok(failed)
+}
+
+/// The tests of `b` that `tier` runs under `filters`, from the binary's own `--list --ignored`.
+fn selected(b: &TestBin, tier: Tier, filters: &[&str]) -> Result<Vec<String>, String> {
+    let mut c = binary(b);
+    c.args(["--list", "--ignored"]);
+    let out = c.output().map_err(|e| format!("{}: failed to list its tests: {e}", b.label))?;
+    if !out.status.success() {
+        return Err(format!("{}: listing its tests exited with {}", b.label, out.status));
+    }
+    Ok(select(tier, &ignored_tests(&String::from_utf8_lossy(&out.stdout)), filters))
 }
 
 /// Run to the end: the last `test result:` line on success, all output on failure.
@@ -111,4 +222,38 @@ pub fn doc_tests(cargo_args: &[&str], test_args: &[&str]) -> (String, Command) {
     let mut c = cargo();
     c.args(["test", "--workspace", "--profile", "ci", "--doc"]).args(cargo_args).arg("--").args(test_args);
     ("doc tests".into(), c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tier_is_the_last_path_segment() {
+        assert!(is_nightly("fv::nightly_x"));
+        assert!(is_nightly("nightly_x"));
+        assert!(!is_nightly("lid_nightly_check"));
+        assert!(!is_nightly("nightly_cases::x"));
+        assert!(!is_nightly("tests::a_nightly_b"));
+    }
+
+    #[test]
+    fn the_listing_keeps_tests_only() {
+        let listing = "fv::a: test\nfv::b: test\nlbm::c: test\nfv::bench: benchmark\n\n3 tests, 1 benchmarks\n";
+        assert_eq!(ignored_tests(listing), ["fv::a", "fv::b", "lbm::c"]);
+    }
+
+    #[test]
+    fn heavy_and_nightly_split_the_ignored_tests() {
+        let ignored: Vec<String> = ["a::slow", "a::nightly_long", "lid_nightly_check", "nightly_cases::x"].map(String::from).to_vec();
+        assert_eq!(select(Tier::Heavy, &ignored, &[]), ["a::slow", "lid_nightly_check", "nightly_cases::x"]);
+        assert_eq!(select(Tier::Nightly, &ignored, &[]), ["a::nightly_long"]);
+    }
+
+    #[test]
+    fn filters_narrow_a_tier() {
+        let ignored: Vec<String> = ["fv::nightly_a", "lbm::nightly_b", "fv::slow"].map(String::from).to_vec();
+        assert_eq!(select(Tier::Nightly, &ignored, &["fv"]), ["fv::nightly_a"]);
+        assert_eq!(select(Tier::Heavy, &ignored, &["fv"]), ["fv::slow"]);
+    }
 }
