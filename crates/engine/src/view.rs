@@ -788,6 +788,9 @@ pub struct Aim {
     pub fit: bool,
     /// Vertical field of view in degrees; 0 is orthographic.
     pub fov: Option<f64>,
+    /// The roll about the line of sight in degrees, in (−180, 180] (0: upright, what a camera
+    /// saved before the roll existed has).
+    pub roll: f64,
 }
 
 impl Aim {
@@ -798,7 +801,7 @@ impl Aim {
 
     /// Looking from `at`, with the target left as it is.
     pub fn new(at: Orientation) -> Self {
-        Aim { at, target: None, fit: false, fov: None }
+        Aim { at, target: None, fit: false, fov: None, roll: 0.0 }
     }
 
     /// The same, aimed at [`Target::MODEL`] unless it names a target: as a picture of its own is.
@@ -821,19 +824,22 @@ impl Aim {
         if let Some(f) = self.fov {
             v["fov"] = f.into();
         }
+        if self.roll != 0.0 {
+            v["roll"] = self.roll.into();
+        }
         v
     }
 }
 
 /// A camera from JSON: [`orientation`]'s `{yaw, pitch, distance?}` and `target`: `[x, y, z]` or
 /// `{"center_of": "mass" | "bbox", "bodies"?: [names]}`; `fit` (the target's bodies fill the
-/// frame; not with a distance) and `fov` (vertical, degrees, 0 orthographic). Hostile input is
-/// refused or clamped.
+/// frame; not with a distance), `fov` (vertical, degrees, 0 orthographic) and `roll` (about the
+/// line of sight, degrees, wrapped to (−180, 180]). Hostile input is refused or clamped.
 pub fn camera(p: &Value) -> Result<Aim> {
     let bad = |m: &str| EngineError::Params(format!("camera: {m}"));
-    let o = p.as_object().ok_or_else(|| bad("an object {yaw, pitch, distance?, target?, fit?, fov?}"))?;
-    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "yaw" | "pitch" | "distance" | "target" | "fit" | "fov")) {
-        return Err(bad(&format!("unknown field `{}` (yaw, pitch, distance, target, fit, fov)", k.chars().take(40).collect::<String>())));
+    let o = p.as_object().ok_or_else(|| bad("an object {yaw, pitch, distance?, target?, fit?, fov?, roll?}"))?;
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "yaw" | "pitch" | "distance" | "target" | "fit" | "fov" | "roll")) {
+        return Err(bad(&format!("unknown field `{}` (yaw, pitch, distance, target, fit, fov, roll)", k.chars().take(40).collect::<String>())));
     }
     let given = |k: &str| o.get(k).filter(|v| !v.is_null());
     let mut core = serde_json::Map::new();
@@ -859,7 +865,15 @@ pub fn camera(p: &Value) -> Result<Aim> {
                 .ok_or_else(|| bad(&format!("`fov` must be a number of degrees from 0 (orthographic) to {}", Aim::MAX_FOV)))?,
         ),
     };
-    Ok(Aim { at, target, fit, fov })
+    let roll = match given("roll") {
+        None => 0.0,
+        Some(v) => {
+            let r = v.as_f64().filter(|r| r.is_finite()).ok_or_else(|| bad("`roll` must be a finite number of degrees"))?;
+            let r = r.rem_euclid(360.0);
+            if r > 180.0 { r - 360.0 } else { r }
+        }
+    };
+    Ok(Aim { at, target, fit, fov, roll })
 }
 
 fn target(v: &Value) -> Result<Target> {
@@ -956,7 +970,14 @@ impl Picture {
 /// turned, its field of view set, then (with a target) moved to look at it from `aim`'s distance,
 /// from the distance that fits the target's bodies (`fit`), or from the distance at which the
 /// sphere about the target through the farthest corner of everything drawn fits the view.
-fn aimed(pic: &Picture, aim: &Aim, mut cam: Camera, aspect: f64) -> Result<Camera> {
+fn aimed(pic: &Picture, aim: &Aim, cam: Camera, aspect: f64) -> Result<Camera> {
+    let mut cam = aimed_upright(pic, aim, cam, aspect)?;
+    // Turning to an orientation stands the view upright; the roll comes last.
+    cam.roll = aim.roll.to_radians();
+    Ok(cam)
+}
+
+fn aimed_upright(pic: &Picture, aim: &Aim, mut cam: Camera, aspect: f64) -> Result<Camera> {
     cam.orient(&Orientation { distance: None, ..aim.at });
     if let Some(f) = aim.fov {
         cam.fov = f.to_radians();
@@ -973,6 +994,8 @@ fn aimed(pic: &Picture, aim: &Aim, mut cam: Camera, aspect: f64) -> Result<Camer
     if aim.at.distance.is_some() {
         cam.orient(&aim.at);
     } else if aim.fit {
+        // Fitted in the rolled frame, so a rolled picture keeps the bodies in it.
+        cam.roll = aim.roll.to_radians();
         cam.fit_about(&framed, aspect);
     } else if !pic.bounds.is_empty() {
         let aspect = if aspect.is_finite() && aspect > fieldcraft_render::ASPECT_RANGE.0 { aspect } else { 1.0 };
@@ -1099,6 +1122,7 @@ pub fn aim_of(cam: &Camera, s: &Session) -> Aim {
         target: target.is_finite().then_some(Target::Point(target)),
         fit: false,
         fov: Some(cam.fov.to_degrees()).filter(|f| f.is_finite() && *f > 0.0),
+        roll: Some(cam.roll.to_degrees()).filter(|r| r.is_finite()).unwrap_or(0.0),
     }
 }
 
@@ -1349,6 +1373,18 @@ mod tests {
         assert!(given.target.dist(mass) < 1e-12 && (given.distance - 0.2).abs() < 1e-15, "{given:?}");
         let aimed = aim(&s, &camera(&json!({"yaw": 90, "pitch": 10, "target": {"center_of": "mass"}, "fit": true})).unwrap(), cam, 1.5).unwrap();
         assert!(aimed.target.dist(mass) < 1e-9 && aimed.distance != cam.distance);
+        // Fitted with a quarter roll, the tall model lies along the wide side of the frame and
+        // fits from closer.
+        let rolled =
+            aim(&s, &camera(&json!({"yaw": 90, "pitch": 10, "target": {"center_of": "mass"}, "fit": true, "roll": 90})).unwrap(), cam, 1.5).unwrap();
+        assert!(rolled.distance < aimed.distance && (rolled.roll - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{rolled:?}");
+        // A rolled camera keeps its roll through a saved view; one saved without a roll stands
+        // upright.
+        let rolled = Camera { roll: 0.5, ..given };
+        let saved = aim_of(&rolled, &s);
+        let back = aim(&s, &camera(&saved.json()).unwrap(), Camera::default(), 1.5).unwrap();
+        assert!((back.roll - 0.5).abs() < 1e-12 && back.target.dist(rolled.target) < 1e-12, "{back:?}");
+        assert_eq!(aim(&s, &camera(&json!({"yaw": 0, "pitch": 0})).unwrap(), rolled, 1.5).unwrap().roll, 0.0);
     }
 
     #[test]
@@ -1359,6 +1395,11 @@ mod tests {
         assert_eq!(camera(&a.json()).unwrap(), a);
         assert_eq!(a.target, Some(Target::Bbox(Some(vec!["A".into()]))));
         assert_eq!(camera(&json!({"yaw": 0, "pitch": 0, "target": {}})).unwrap().target, Some(Target::MODEL));
+        assert_eq!(camera(&json!({"yaw": 0, "pitch": 0})).unwrap().roll, 0.0);
+        assert_eq!(camera(&json!({"yaw": 0, "pitch": 0, "roll": 270})).unwrap().roll, -90.0);
+        assert_eq!(camera(&json!({"yaw": 0, "pitch": 0, "roll": -180})).unwrap().roll, 180.0);
+        let a = camera(&json!({"yaw": 0, "pitch": 0, "roll": 30})).unwrap();
+        assert_eq!(camera(&a.json()).unwrap(), a);
         for bad in [
             json!({"yaw": 0, "pitch": 0, "target": [1, 2]}),
             json!({"yaw": 0, "pitch": 0, "target": [1, 2, "x"]}),
@@ -1374,6 +1415,7 @@ mod tests {
             json!({"yaw": 0, "pitch": 0, "fov": 179}),
             json!({"yaw": 0, "pitch": 0, "fov": "wide"}),
             json!({"yaw": 0, "pitch": 0, "zoom": 2}),
+            json!({"yaw": 0, "pitch": 0, "roll": "left"}),
             json!({"pitch": 0}),
         ] {
             assert!(camera(&bad).is_err(), "{bad}");

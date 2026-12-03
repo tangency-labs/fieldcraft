@@ -1,7 +1,9 @@
 //! An orbit camera about a target point, Z up, with perspective or orthographic projection.
 //!
 //! Adapted from SolidCraft's `crates/render/src/camera.rs` (MIT OR Apache-2.0), see
-//! ATTRIBUTION.md.
+//! ATTRIBUTION.md. The roll about the line of sight is SolidCraft's too (`solidcraft-viewport`'s
+//! `Camera::roll`, the same convention): a free orbit or a roll leaves the view rolled, and the
+//! UI turns it through that crate's camera (`crates/ui-egui/src/orbit.rs`).
 
 use serde::{Deserialize, Serialize};
 
@@ -171,6 +173,10 @@ pub struct Camera {
     pub yaw: f64,
     /// Elevation above the XY plane, in [−π/2, π/2].
     pub pitch: f64,
+    /// Rotation of the picture about the line of sight (radians); 0 keeps Z up on screen. A
+    /// camera saved before the roll existed has none.
+    #[serde(default)]
+    pub roll: f64,
     /// Distance from target to eye.
     pub distance: f64,
     /// Vertical field of view (radians); 0 = orthographic.
@@ -180,7 +186,7 @@ pub struct Camera {
 impl Default for Camera {
     fn default() -> Self {
         let (yaw, pitch) = StandardView::Iso.angles();
-        Camera { target: Vec3::ZERO, yaw, pitch, distance: 200.0, fov: 0.0 }
+        Camera { target: Vec3::ZERO, yaw, pitch, roll: 0.0, distance: 200.0, fov: 0.0 }
     }
 }
 
@@ -193,12 +199,16 @@ impl Camera {
     pub fn eye(&self) -> Vec3 {
         self.target + self.back() * self.distance
     }
-    /// Camera basis: right, up, back (orthonormal).
+    /// Camera basis: right, up, back (orthonormal), turned by the roll about the back axis.
     pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
         let b = self.back();
         let right = Vec3::new(self.yaw.cos(), -self.yaw.sin(), 0.0);
         let up = b.cross(right).normalized().unwrap_or(Vec3::Z);
-        (right, up, b)
+        if self.roll == 0.0 || !self.roll.is_finite() {
+            return (right, up, b);
+        }
+        let (s, c) = self.roll.sin_cos();
+        (right * c + up * s, up * c - right * s, b)
     }
     pub fn view(&self) -> Mat4 {
         let (r, u, b) = self.basis();
@@ -307,16 +317,23 @@ impl Camera {
     /// about the pivot and the target follows, so the pivot's view coordinates (and so its
     /// screen position, in perspective and orthographic views) are the same after the turn.
     pub fn orbit_about(&mut self, pivot: Vec3, dx: f64, dy: f64) {
-        if !pivot.is_finite() {
-            self.orbit(dx, dy);
-            return;
-        }
-        let (r, u, b) = self.basis();
-        let v = pivot - self.eye();
-        let (vx, vy, vz) = (v.dot(r), v.dot(u), v.dot(b));
+        let keep = self.frame_coords(pivot);
         self.orbit(dx, dy);
+        self.place(pivot, keep);
+    }
+    /// Where `p` lies from the target along the camera's right, up and back axes (SolidCraft's
+    /// `Camera::frame_coords`).
+    pub fn frame_coords(&self, p: Vec3) -> Vec3 {
         let (r, u, b) = self.basis();
-        let target = pivot - (r * vx + u * vy + b * vz) - b * self.distance;
+        let d = p - self.target;
+        Vec3::new(d.dot(r), d.dot(u), d.dot(b))
+    }
+    /// Move the target so `p` lies at `coords` ([`Camera::frame_coords`]) in the camera's frame:
+    /// with the distance unchanged, `p` keeps its place on screen. A point or coordinates that
+    /// aren't finite leave the target where it is.
+    pub fn place(&mut self, p: Vec3, coords: Vec3) {
+        let (r, u, b) = self.basis();
+        let target = p - (r * coords.x + u * coords.y + b * coords.z);
         if target.is_finite() {
             self.target = target;
         }
@@ -326,14 +343,16 @@ impl Camera {
         let (y, p) = v.angles();
         self.yaw = y;
         self.pitch = p.clamp(-lim, lim);
+        self.roll = 0.0;
     }
-    /// Turn to `o` (and move to its distance, when it has one); the pitch stays just short of the
+    /// Turn to `o`, upright (no roll), and move to its distance, when it has one; the pitch stays just short of the
     /// poles, as an orbit's does.
     pub fn orient(&mut self, o: &Orientation) {
         let lim = std::f64::consts::FRAC_PI_2 - POLE_MARGIN;
         if o.yaw.is_finite() && o.pitch.is_finite() {
             self.yaw = o.yaw.to_radians();
             self.pitch = o.pitch.to_radians().clamp(-lim, lim);
+            self.roll = 0.0;
         }
         if let Some(d) = o.distance.filter(|d| d.is_finite() && *d > 0.0) {
             self.distance = d.clamp(Orientation::DISTANCE.0, Orientation::DISTANCE.1);
@@ -443,7 +462,12 @@ impl Camera {
     }
 
     pub fn is_valid(&self) -> bool {
-        self.target.is_finite() && self.yaw.is_finite() && self.pitch.is_finite() && self.distance.is_finite() && self.distance > 0.0
+        self.target.is_finite()
+            && self.yaw.is_finite()
+            && self.pitch.is_finite()
+            && self.roll.is_finite()
+            && self.distance.is_finite()
+            && self.distance > 0.0
     }
 }
 
@@ -670,5 +694,28 @@ mod tests {
         let before = a;
         a.orient(&Orientation { yaw: f64::NAN, pitch: 0.0, distance: Some(f64::INFINITY) });
         assert_eq!(a, before);
+    }
+
+    /// The roll turns the picture about the line of sight: the back axis stays, right and up turn
+    /// by the roll and stay orthonormal; a standard view or an orientation stands the view upright,
+    /// and a camera saved before the roll existed reads with none.
+    #[test]
+    fn roll_turns_the_picture_about_the_line_of_sight() {
+        let upright = Camera::default();
+        let rolled = Camera { roll: std::f64::consts::FRAC_PI_2, ..upright };
+        let ((r0, u0, b0), (r1, u1, b1)) = (upright.basis(), rolled.basis());
+        assert!((b1 - b0).len() < 1e-12);
+        assert!((r1 - u0).len() < 1e-12 && (u1 + r0).len() < 1e-12, "a quarter roll: right is the old up");
+        assert!(r1.dot(u1).abs() < 1e-12 && (r1.len() - 1.0).abs() < 1e-12 && (u1.len() - 1.0).abs() < 1e-12);
+        let mut c = rolled;
+        c.set_view(StandardView::Front);
+        assert_eq!(c.roll, 0.0);
+        let mut c = rolled;
+        c.orient(&Orientation { yaw: 10.0, pitch: 20.0, distance: None });
+        assert_eq!(c.roll, 0.0);
+        assert!(!Camera { roll: f64::NAN, ..upright }.is_valid());
+        let json = r#"{"target":{"x":0.0,"y":0.0,"z":0.0},"yaw":0.5,"pitch":0.25,"distance":3.0,"fov":0.0}"#;
+        let old: Camera = serde_json::from_str(json).unwrap();
+        assert_eq!(old.roll, 0.0);
     }
 }

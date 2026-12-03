@@ -2802,6 +2802,7 @@ const CAMERA: &[Field] = &[
     range("fov", "Field of view", D::Degree, 0.0, crate::view::Aim::MAX_FOV)
         .help("The vertical field of view; 0 is orthographic.")
         .hint("the camera's"),
+    num("roll", "Roll", D::Degree).help("The turn of the picture about the line of sight.").hint("0, upright"),
 ];
 pub const VIEW_SECTION: &[Field] = &[
     choice("plane", "Plane", &[("x", "Normal to X"), ("y", "Normal to Y"), ("z", "Normal to Z")])
@@ -4011,7 +4012,7 @@ mod tests {
         for form in [VIEW_SAVE, IMAGE_SAVE] {
             for camera in [
                 json!({"yaw": -70, "pitch": 18, "fit": true}),
-                json!({"yaw": 0, "pitch": 0, "distance": 300, "target": [1, 2, 3], "fov": 30}),
+                json!({"yaw": 0, "pitch": 0, "distance": 300, "target": [1, 2, 3], "fov": 30, "roll": 15}),
                 json!({"yaw": 0, "pitch": 0, "target": {"center_of": "bbox", "bodies": ["Base"]}}),
             ] {
                 let p = json!({"name": "V", "path": "v.png", "camera": camera});
