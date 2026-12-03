@@ -287,7 +287,7 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             _ => Ok(Value::Null),
         },
         Action::Delete => match target {
-            Target::Mesh(body) => app.run("mesh.clear", json!({"bodies": [body]})),
+            Target::Mesh(body) => app.run_once("mesh.clear", json!({"bodies": [body]})),
             Target::Def(def, name) => {
                 app.ask_delete(def, &name);
                 Ok(Value::Null)
@@ -927,9 +927,10 @@ mod tests {
         assert_eq!(model.nodes().keys().copied().collect::<Vec<_>>(), kept.nodes);
         assert_eq!(model.elements().keys().copied().collect::<Vec<_>>(), kept.elements);
         assert!(kept.elements.iter().all(|e| model.element(*e) == before.element(*e)));
-        let report = &app.reply.as_ref().unwrap().value;
-        assert_eq!(report["stale_sets"], json!(["Inspection"]));
-        assert_eq!(report["results_cleared"], json!(["Tension"]));
+        let report = app.reply.as_ref().unwrap();
+        assert!(!report.can_rerun);
+        assert_eq!(report.value["stale_sets"], json!(["Inspection"]));
+        assert_eq!(report.value["results_cleared"], json!(["Tension"]));
         assert!(app.session.result("Tension").is_none());
         let remaining = labels(&mut app);
         assert!(remaining.contains(&left_mesh) && !remaining.contains(&right_mesh));
@@ -944,6 +945,10 @@ mod tests {
         assert!(labels(&mut app).contains(&format!("tet4 · {right}")));
         assert_eq!(app.display().meshed, [true, true]);
         assert_eq!(app.session.model.body_elements(&left), kept.elements);
+
+        app.open_form("mesh.clear", json!({"bodies": [right]}));
+        app.run_dialog().unwrap();
+        assert!(!app.reply.as_ref().unwrap().can_rerun, "a Clear Mesh reply offers no Run again");
     }
 
     /// A seed is selected, described, edited and deleted from the browser like a definition
