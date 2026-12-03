@@ -407,9 +407,10 @@ pub(crate) mod tests {
     fn tet_meshes_follow_size_controls() {
         let (mut s, _) = plate();
         s.execute("mesh.tet.generate", &json!({"body": "Body1", "size": 3, "tolerance": 0.2})).unwrap();
-        let inside = |e: &&([f64; 3], [f64; 3])| [e.0, e.1].iter().all(|p| p[0] >= 30.0 && p[1] >= 0.0 && p[1] <= 10.0);
+        // A third of the plate: a few hundred nodes at size 3, clear of the hole's curvature sizing.
+        let inside = |e: &&([f64; 3], [f64; 3])| [e.0, e.1].iter().all(|p| p[0] >= 25.0);
         let uniform = mean(&edges(&s).iter().filter(inside).map(length).collect::<Vec<_>>());
-        s.execute("mesh.size.set", &json!({"name": "Zone", "size": 3, "box": {"min": [30, -1, -1], "max": [41, 10, 11]}})).unwrap();
+        s.execute("mesh.size.set", &json!({"name": "Zone", "size": 3, "box": {"min": [25, -1, -1], "max": [41, 31, 11]}})).unwrap();
         s.execute("mesh.tet.generate", &json!({"body": "Body1", "size": 6, "tolerance": 0.2})).unwrap();
         let boxed = mean(&edges(&s).iter().filter(inside).map(length).collect::<Vec<_>>());
         assert!((boxed / uniform - 1.0).abs() < 0.15, "box: {boxed} against {uniform} for a uniform size of 3");
