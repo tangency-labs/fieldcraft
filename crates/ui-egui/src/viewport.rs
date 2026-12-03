@@ -27,6 +27,7 @@ use crate::browser::Def;
 use crate::gpu::{Frame, GpuScene, ViewportCallback};
 use crate::menu::{self, Target};
 use crate::navigation::{self, NavButton};
+use crate::orbit;
 use crate::selection::{Filter, Mode};
 use crate::theme::Tokens;
 use crate::{Drag, ModelApp, NavMode};
@@ -505,7 +506,8 @@ fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
 /// the preset's bindings, the bar's mode for the left button), and with A drag keeps the
 /// navigation it started with off, again as the keys change; a second button held during a
 /// middle drag does the preset's chord. An orbit turns about what Orbit around says (the model
-/// point under the press, the origin, or the view's centre), keeping it still on screen. The
+/// point under the press, the origin, or the view's centre), keeping it still on screen, in the
+/// orbit style the settings and the free-orbit key choose, or rolls with the Roll key held. The
 /// wheel (raw, so a notch zooms in full on the frame it arrives) and a pinch zoom, at the wheel's
 /// speed, toward the model point under the cursor (Zoom toward the cursor) or the view's centre;
 /// with Two-finger scroll pans on, a trackpad's scroll pans or orbits.
@@ -535,12 +537,13 @@ fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: 
         }
         if let Some(drag) = app.viewport.drag {
             let mode = chord(app, ui, preset, drag).or(drag.mode);
-            if mode == Some(NavMode::Orbit) {
+            if mode == Some(NavMode::Orbit) && !drag.roll {
                 app.viewport.marker = drag.pivot;
             }
             if dx != 0.0 || dy != 0.0 {
                 match mode {
-                    Some(NavMode::Orbit) => turn(app, drag.pivot, dx, dy),
+                    Some(NavMode::Orbit) if drag.roll => roll_step(app, rect, drag.pivot, response.interact_pointer_pos(), d),
+                    Some(NavMode::Orbit) => orbit::orbit(&mut app.cam, orbit_style(&app.ui.navigation, drag.flip), drag.pivot, dx, dy),
                     Some(NavMode::Pan) => app.cam.pan(dx, dy, h),
                     Some(NavMode::Zoom) => {
                         let along = drag_zoom_travel(app, preset, dx, dy);
@@ -662,7 +665,8 @@ fn scroll_zoom(app: &mut ModelApp, factor: f64, at: Option<Pos2>, rect: Rect) {
     app.cam.zoom_at(factor, anchor);
 }
 
-/// A drag of `button` starts: what it does, and for an orbit what it turns about. A left drag that draws a selection box (box selection,
+/// A drag of `button` starts: what it does, and for an orbit what it turns about and whether the
+/// free-orbit or the Roll key changes it. A left drag that draws a selection box (box selection,
 /// with no camera binding for its keys) is left to the box: no camera drag starts.
 fn start_drag(app: &mut ModelApp, preset: &navigation::NavPreset, button: NavButton, mods: egui::Modifiers, at: Option<Pos2>, boxing: bool) {
     // Whether it starts on the model matters only to an unbound left drag that Ctrl (Cmd) makes an
@@ -680,7 +684,12 @@ fn start_drag(app: &mut ModelApp, preset: &navigation::NavPreset, button: NavBut
     }
     let orbits = mode == Some(NavMode::Orbit);
     let about = if orbits || follows { orbit_pivot(app, at) } else { None };
-    app.viewport.drag = Some(Drag { button, mode, on_model, pivot: if orbits { about } else { None }, about });
+    let mut drag = Drag { button, mode, on_model, pivot: None, about, flip: false, roll: false };
+    if orbits {
+        orbit_keys(app, preset, mods, &mut drag);
+        drag.pivot = about;
+    }
+    app.viewport.drag = Some(drag);
 }
 
 /// What an orbit about `at` turns about, by Orbit around: the model point under it (or the centre
@@ -705,26 +714,32 @@ fn gesture_orbit(app: &mut ModelApp, at: Option<Pos2>, step: Vec2) {
             pivot
         }
     };
-    turn(app, pivot, f64::from(step.x), f64::from(step.y));
+    let style = orbit_style(&app.ui.navigation, false);
+    orbit::orbit(&mut app.cam, style, pivot, f64::from(step.x), f64::from(step.y));
 }
 
-/// Turn the camera by a pointer step `(dx, dy)` in points about `pivot`, kept still on screen, or
-/// about the target. The model follows the pointer.
-fn turn(app: &mut ModelApp, pivot: Option<Vec3>, dx: f64, dy: f64) {
-    match pivot {
-        Some(p) => app.cam.orbit_about(p, dx, dy),
-        None => app.cam.orbit(dx, dy),
-    }
+/// Whether the free-orbit key turns `drag` into the other orbit style, and whether the Roll key
+/// makes it a roll: each only when held and spare (the drag still orbits without it), and the Roll
+/// key never when it is the free-orbit key (SolidCraft's `decide_orbit_flip`, `decide_orbit_roll`).
+fn orbit_keys(app: &ModelApp, preset: &navigation::NavPreset, mods: egui::Modifiers, drag: &mut Drag) {
+    let nav = &app.ui.navigation;
+    drag.flip = navigation::spare_key(nav, preset, nav.free_orbit_key, drag.button, mods, app.nav);
+    drag.roll = nav.roll_key != nav.free_orbit_key && navigation::spare_key(nav, preset, nav.roll_key, drag.button, mods, app.nav);
 }
 
 /// With A drag keeps the navigation it started with off: the keys held now decide what the drag
 /// does (a left drag by the same rules as it started, from where it started; a box selection is
-/// no camera drag and keeps drawing its box). Each orbit of the drag turns about the point chosen
-/// where it started.
+/// no camera drag and keeps drawing its box), and whether an orbit is free or a roll. Each orbit
+/// of the drag turns about the point chosen where it started.
 fn follow_keys(app: &mut ModelApp, preset: &navigation::NavPreset, mods: egui::Modifiers) {
     let Some(mut drag) = app.viewport.drag else { return };
     drag.mode = navigation::drag_mode(&app.ui.navigation, preset, drag.button, mods, app.nav, false, drag.on_model);
-    drag.pivot = if drag.mode == Some(NavMode::Orbit) { drag.about } else { None };
+    if drag.mode == Some(NavMode::Orbit) {
+        orbit_keys(app, preset, mods, &mut drag);
+        drag.pivot = drag.about;
+    } else {
+        drag.pivot = None;
+    }
     app.viewport.drag = Some(drag);
 }
 
@@ -737,6 +752,26 @@ fn chord(app: &ModelApp, ui: &egui::Ui, preset: &navigation::NavPreset, drag: Dr
         .into_iter()
         .filter(|b| ui.input(|i| i.pointer.button_down(b.pointer())))
         .find_map(|b| navigation::chord_mode(&app.ui.navigation, preset, b))
+}
+
+/// The orbit style: Free orbit, or the turntable, swapped by the free-orbit key (`flip`).
+fn orbit_style(nav: &navigation::NavSettings, flip: bool) -> orbit::Style {
+    if nav.free_orbit != flip {
+        orbit::Style::Free { upright: nav.free_orbit_upright, through_roll: nav.upright_orbit_unrolls }
+    } else {
+        orbit::Style::Turntable { unroll: nav.upright_orbit_unrolls }
+    }
+}
+
+/// One step of a roll drag: the view turns about the line of sight through `pivot` (the target,
+/// about the view's centre) as far as the pointer went around it on screen.
+fn roll_step(app: &mut ModelApp, rect: Rect, pivot: Option<Vec3>, now: Option<Pos2>, delta: Vec2) {
+    let Some(now) = now else { return };
+    let about = pivot.unwrap_or(app.cam.target);
+    let centre = to_screen(app, about).filter(|c| c.is_finite()).unwrap_or(rect.center());
+    let from = now - delta;
+    let point = |p: Pos2| [f64::from(p.x), f64::from(p.y)];
+    orbit::roll(&mut app.cam, about, point(centre), point(from), point(now));
 }
 
 /// How far a zoom drag zooms out, in points: the drag down (Creo's preset: up), or, in a preset
@@ -1067,7 +1102,7 @@ mod tests {
         app.nav = NavMode::Orbit;
         let preset = navigation::preset(navigation::DEFAULT_PRESET);
         let p = Some(fieldcraft_render::Vec3::new(1.0, 2.0, 3.0));
-        let drag = Drag { button: NavButton::Left, mode: Some(NavMode::Orbit), on_model: true, pivot: p, about: p };
+        let drag = Drag { button: NavButton::Left, mode: Some(NavMode::Orbit), on_model: true, pivot: p, about: p, flip: false, roll: false };
         app.viewport.drag = Some(drag);
         super::follow_keys(&mut app, preset, egui::Modifiers::SHIFT);
         assert_eq!(app.viewport.drag.map(|d| (d.mode, d.pivot)), Some((Some(NavMode::Pan), None)));

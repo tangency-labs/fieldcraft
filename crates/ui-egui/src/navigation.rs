@@ -16,7 +16,8 @@
 //! preset binds Ctrl + left itself (SolidCraft #471).
 //!
 //! [`NavSettings`] holds the rest of SolidCraft's Navigation preferences that FieldCraft's view
-//! puts into effect (orbit around, each button's own drag, the wheel and the trackpad), under SolidCraft's names and saved values. It and the preset
+//! puts into effect (orbit around, orbit style, the free-orbit and roll keys, each button's own
+//! drag, the wheel and the trackpad), under SolidCraft's names and saved values. It and the preset
 //! table stand in for the UI kit's navigation model until FieldCraft's SolidCraft pin carries it
 //! (SolidCraft #19540): then both go, and the kit's `NavigationSettings` takes their place.
 
@@ -679,6 +680,38 @@ pub enum MiddleDoubleClick {
     Off,
 }
 
+/// A key held as an orbit drag starts that changes it (Free orbit while holding, Roll while
+/// holding). Saved as SolidCraft saves it: `none`, `alt`, `ctrl`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrbitKey {
+    None,
+    Alt,
+    Ctrl,
+}
+
+impl OrbitKey {
+    pub const ALL: [OrbitKey; 3] = [OrbitKey::None, OrbitKey::Alt, OrbitKey::Ctrl];
+
+    /// Whether this key is down in `mods` (Ctrl is Cmd on macOS). No key is never held.
+    pub fn held(self, mods: egui::Modifiers) -> bool {
+        match self {
+            OrbitKey::None => false,
+            OrbitKey::Alt => mods.alt,
+            OrbitKey::Ctrl => mods.ctrl || mods.command,
+        }
+    }
+
+    /// `mods` with this key let go.
+    pub fn released(self, mods: egui::Modifiers) -> egui::Modifiers {
+        match self {
+            OrbitKey::None => mods,
+            OrbitKey::Alt => egui::Modifiers { alt: false, ..mods },
+            OrbitKey::Ctrl => egui::Modifiers { ctrl: false, command: false, mac_cmd: false, ..mods },
+        }
+    }
+}
+
 /// The key that alone turns a two-finger vertical scroll into a zoom (Zoom with two-finger scroll
 /// while holding). Saved as SolidCraft saves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -727,7 +760,17 @@ pub struct NavSettings {
     pub orbit_around: OrbitAround,
     /// Mark the point an orbit turns about while it turns (not the view's centre).
     pub mark_orbit_point: bool,
-    /// A drag keeps what it started as (its mode) until the button is released.
+    /// Orbit over the poles, keeping the roll, instead of the turntable's yaw and pitch.
+    pub free_orbit: bool,
+    /// In a free orbit, sideways drags turn about the world's vertical axis.
+    pub free_orbit_upright: bool,
+    /// A turntable orbit stands a rolled view upright as the pointer moves.
+    pub upright_orbit_unrolls: bool,
+    /// Held as an orbit drag starts, the drag takes the other orbit style.
+    pub free_orbit_key: OrbitKey,
+    /// Held as an orbit drag starts, the drag rolls the view about the line of sight.
+    pub roll_key: OrbitKey,
+    /// A drag keeps what it started as (its mode and orbit style) until the button is released.
     pub nav_drag_keeps_mode: bool,
     /// A multiplier on how far a wheel notch zooms ([`WHEEL_ZOOM_SPEED`]).
     pub wheel_zoom_speed: f32,
@@ -756,6 +799,11 @@ impl Default for NavSettings {
             middle_double_click: MiddleDoubleClick::Home,
             orbit_around: OrbitAround::Cursor,
             mark_orbit_point: true,
+            free_orbit: false,
+            free_orbit_upright: false,
+            upright_orbit_unrolls: true,
+            free_orbit_key: OrbitKey::None,
+            roll_key: OrbitKey::None,
             nav_drag_keeps_mode: true,
             wheel_zoom_speed: 1.0,
             zoom_to_cursor: true,
@@ -771,8 +819,9 @@ impl Default for NavSettings {
 
 impl NavSettings {
     /// Whether the settings are ones the page could have made, naming the first rule broken: the
-    /// zoom speed in its range, and each button entry a button and a drag this version reads. The
-    /// control channel's changes are checked with it.
+    /// zoom speed in its range, each button entry a button and a drag this version reads, and the
+    /// Roll key not the free-orbit key (both may be none). The control channel's changes are
+    /// checked with it.
     pub fn validate(&self) -> Result<(), String> {
         let (lo, hi) = WHEEL_ZOOM_SPEED;
         if !(lo..=hi).contains(&self.wheel_zoom_speed) {
@@ -782,15 +831,22 @@ impl NavSettings {
             let buttons = NavButton::ALL.map(NavButton::id).join(", ");
             return Err(format!("`nav_button_map` entries are a button ({buttons}) and a drag such as \"shift+orbit\": {button:?}: {choice:?}"));
         }
+        if self.roll_key == self.free_orbit_key && self.roll_key != OrbitKey::None {
+            return Err("`roll_key` can't be the `free_orbit_key`".into());
+        }
         Ok(())
     }
 
     /// These settings with what a hand-edited or newer file may hold made usable ([`Self::validate`]'s
-    /// rules): the zoom speed held to its range, and only button entries this version reads.
+    /// rules): the zoom speed held to its range, only button entries this version reads, and the
+    /// Roll key giving way to the free-orbit key.
     pub fn sanitized(mut self) -> NavSettings {
         let (lo, hi) = WHEEL_ZOOM_SPEED;
         self.wheel_zoom_speed = if self.wheel_zoom_speed.is_finite() { self.wheel_zoom_speed.clamp(lo, hi) } else { 1.0 };
         self.nav_button_map.retain(|button, choice| NavButton::from_id(button).is_some() && NavChoice::parse(choice).is_some());
+        if self.roll_key == self.free_orbit_key {
+            self.roll_key = OrbitKey::None;
+        }
         self
     }
 
@@ -871,6 +927,12 @@ pub fn drag_mode(
     } else {
         Some(bar)
     }
+}
+
+/// Whether `key` is held in `mods` and spare for an orbit drag of `button`: the drag would still
+/// orbit with it let go, so the binding itself doesn't need it (Alt for Maya's Alt+left orbit).
+pub fn spare_key(nav: &NavSettings, preset: &NavPreset, key: OrbitKey, button: NavButton, mods: egui::Modifiers, bar: NavMode) -> bool {
+    key.held(mods) && drag_mode(nav, preset, button, key.released(mods), bar, false, true) == Some(Orbit)
 }
 
 #[cfg(test)]
@@ -1053,6 +1115,19 @@ mod tests {
         assert!(nav.right_drag_orbits);
     }
 
+    /// A free-orbit or roll key is spare only when the drag still orbits without it: Alt can't
+    /// change Maya's Alt+left orbit, but can change Fusion's right-drag orbit.
+    #[test]
+    fn an_orbit_key_the_binding_needs_does_nothing() {
+        let nav = NavSettings::default();
+        let alt = Modifiers::ALT;
+        assert!(!spare_key(&nav, preset("maya"), OrbitKey::Alt, Left, alt, Pan));
+        assert!(spare_key(&nav, preset("fusion"), OrbitKey::Alt, Right, alt, Pan));
+        assert!(!spare_key(&nav, preset("fusion"), OrbitKey::Ctrl, Right, alt, Pan), "not held");
+        assert!(!spare_key(&nav, preset("fusion"), OrbitKey::None, Right, alt, Pan));
+        assert!(spare_key(&nav, preset(DEFAULT_PRESET), OrbitKey::Alt, Left, alt, Orbit), "the bar's orbit");
+    }
+
     /// The settings save under SolidCraft's names and values, read a file from before they existed
     /// (defaults), and make hostile values usable.
     #[test]
@@ -1064,6 +1139,11 @@ mod tests {
             "middle_double_click",
             "orbit_around",
             "mark_orbit_point",
+            "free_orbit",
+            "free_orbit_upright",
+            "upright_orbit_unrolls",
+            "free_orbit_key",
+            "roll_key",
             "nav_drag_keeps_mode",
             "wheel_zoom_speed",
             "zoom_to_cursor",
@@ -1076,11 +1156,16 @@ mod tests {
         ] {
             assert!(v.get(key).is_some(), "{key}");
         }
-        assert_eq!((v["middle_double_click"].as_str(), v["orbit_around"].as_str()), (Some("home"), Some("cursor")));
+        assert_eq!(
+            (v["middle_double_click"].as_str(), v["orbit_around"].as_str(), v["free_orbit_key"].as_str()),
+            (Some("home"), Some("cursor"), Some("none"))
+        );
         assert_eq!(serde_json::from_str::<NavSettings>("{}").unwrap(), NavSettings::default());
         let odd: NavSettings = serde_json::from_value(serde_json::json!({
             "wheel_zoom_speed": 1e30,
             "nav_button_map": {"left": "shift+orbit", "button9": "pan", "right": "spin"},
+            "free_orbit_key": "alt",
+            "roll_key": "alt",
             "orbit_around": "view_centre",
         }))
         .unwrap();
@@ -1089,7 +1174,7 @@ mod tests {
         assert_eq!(odd.validate(), Ok(()));
         assert_eq!(odd.wheel_zoom_speed, WHEEL_ZOOM_SPEED.1);
         assert_eq!(odd.nav_button_map.len(), 1);
-        assert_eq!(odd.orbit_around, OrbitAround::ViewCentre);
+        assert_eq!((odd.free_orbit_key, odd.roll_key, odd.orbit_around), (OrbitKey::Alt, OrbitKey::None, OrbitAround::ViewCentre));
         let nan = NavSettings { wheel_zoom_speed: f32::NAN, ..NavSettings::default() }.sanitized();
         assert_eq!(nan.wheel_zoom_speed, 1.0);
     }

@@ -1338,12 +1338,12 @@ mod tests {
     }
 
     /// `ui.set` keeps the Navigation settings to what Settings › Navigation can hold, as
-    /// `ui.settings` does: a wheel that stops or turns the other way is refused and changes
-    /// nothing.
+    /// `ui.settings` does: a wheel that stops or turns the other way, or one key for two orbit
+    /// actions, is refused and changes nothing.
     #[test]
     fn ui_set_refuses_navigation_settings_the_page_cannot_hold() {
         let mut app = ModelApp::new(Session::default());
-        for bad in [json!({"wheel_zoom_speed": 0}), json!({"wheel_zoom_speed": -1})] {
+        for bad in [json!({"wheel_zoom_speed": 0}), json!({"wheel_zoom_speed": -1}), json!({"roll_key": "alt", "free_orbit_key": "alt"})] {
             let r = call(&mut app, "ui.set", bad.clone());
             assert_eq!(r["ok"], false, "{bad}: {r}");
             assert_eq!(app.ui.navigation, crate::navigation::NavSettings::default(), "{bad}");
@@ -1527,8 +1527,8 @@ mod tests {
     }
 
     /// The Navigation settings drive the real view: an orbit about the origin keeps it still on
-    /// screen; a button's own drag; the wheel's speed and Zoom toward the cursor; a middle
-    /// double-click.
+    /// screen; a free orbit goes over the top; the Roll key turns the picture like a dial; a
+    /// button's own drag; the wheel's speed and Zoom toward the cursor; a middle double-click.
     #[test]
     fn navigation_settings_drive_the_view() {
         let mut app = ModelApp::new(Session::default());
@@ -1557,6 +1557,26 @@ mod tests {
         assert!((app.cam.yaw - yaw).abs() > 0.1, "it turned");
         let now = crate::viewport::to_screen(&app, fieldcraft_render::Vec3::ZERO).unwrap();
         assert!((now - origin).length() < 0.5, "{origin:?} -> {now:?}");
+
+        // A free orbit goes on over the pole: the view ends upside down.
+        set(&mut app, &ctx, json!({"free_orbit": true, "orbit_around": "view_centre"}));
+        let top = egui::pos2(c.x, view.top() + view.height() * 0.2);
+        drag(&mut app, top, top + egui::vec2(0.0, 400.0), json!({}));
+        assert!(app.cam.basis().1.z < 0.0, "{:?}", app.cam);
+        app.set_view(fieldcraft_render::StandardView::Iso);
+        frame(&mut app, &ctx);
+
+        // The Roll key: a quarter turn around the view's centre rolls the picture a quarter turn.
+        set(&mut app, &ctx, json!({"free_orbit": false, "roll_key": "alt"}));
+        let (yaw, pitch) = (app.cam.yaw, app.cam.pitch);
+        let centre = crate::viewport::to_screen(&app, app.cam.target).unwrap();
+        drag(&mut app, centre + egui::vec2(150.0, 0.0), centre + egui::vec2(0.0, 150.0), json!({"alt": true}));
+        // egui keeps the first few points of a drag for its threshold: a little of the turn.
+        assert!((app.cam.roll - std::f64::consts::FRAC_PI_2).abs() < 0.15, "{}", app.cam.roll);
+        assert_eq!((app.cam.yaw, app.cam.pitch), (yaw, pitch));
+        // A turntable orbit stands it upright again.
+        drag(&mut app, c, c + egui::vec2(300.0, 0.0), json!({}));
+        assert_eq!(app.cam.roll, 0.0);
 
         // The middle button made a zoom: dragging down zooms out.
         set(&mut app, &ctx, json!({"nav_button_map": {"middle": "zoom"}}));
@@ -1882,17 +1902,17 @@ mod tests {
             &mut app,
             &ctx,
             "ui.settings",
-            json!({"set": {"nav_preset": "nx", "navigation": {"mark_orbit_point": false, "orbit_around": "origin"}}}),
+            json!({"set": {"nav_preset": "nx", "navigation": {"free_orbit": true, "orbit_around": "origin", "roll_key": "ctrl"}}}),
         );
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(r["result"]["values"]["navigation"]["nav_preset"], "nx");
-        assert!(!app.ui.navigation.mark_orbit_point && !app.ui.navigation.right_drag_orbits);
+        assert!(app.ui.navigation.free_orbit && !app.ui.navigation.right_drag_orbits);
         for _ in 0..3 {
             frame(&mut app, &ctx);
         }
         let bad = call_in(&mut app, &ctx, "ui.settings", json!({"set": {"navigation": {"wheel_zoom_speed": -1}}}));
         assert_eq!(bad["ok"], false);
-        assert!(!app.ui.navigation.mark_orbit_point, "a refused change changes nothing");
+        assert!(app.ui.navigation.free_orbit, "a refused change changes nothing");
         call_in(&mut app, &ctx, "ui.settings", json!({"press": "cancel"}));
         assert_eq!(app.ui.nav_preset, crate::navigation::DEFAULT_PRESET);
         assert_eq!(app.ui.navigation, crate::navigation::NavSettings::default());

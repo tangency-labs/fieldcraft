@@ -324,7 +324,7 @@ struct Change {
     update_check: Option<bool>,
     update_skip: Option<String>,
     /// The Navigation page: the preset (by id), the wheel's direction, and the other settings by
-    /// SolidCraft's names (`{"mark_orbit_point": false, "orbit_around": "origin"}`).
+    /// SolidCraft's names (`{"free_orbit": true, "orbit_around": "origin"}`).
     nav_preset: Option<String>,
     reverse_zoom: Option<bool>,
     navigation: Option<Value>,
