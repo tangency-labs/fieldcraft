@@ -70,7 +70,7 @@ pub struct SavedView {
     pub name: String,
     /// The unit system the bare numbers of `camera` and `results` are in.
     pub units: DisplaySystem,
-    /// `ui.camera`'s parameters (`yaw`, `pitch`, `distance`, `target`, `fit`, `fov`).
+    /// `ui.camera`'s parameters (`yaw`, `pitch`, `distance`, `target`, `fit`, `fov`, `roll`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<Params>,
     /// The camera was saved while the imported result grid was visible.
