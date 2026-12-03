@@ -1,0 +1,133 @@
+[
+ {
+  "command": "mesh.hex.generate",
+  "params": {
+   "body": "Beam",
+   "method": "extrude",
+   "order": 2,
+   "size": 8.313843876330612
+  },
+  "id": "mesh"
+ },
+ {
+  "command": "mesh.quality",
+  "params": {},
+  "id": "quality"
+ },
+ {
+  "command": "model.set.create",
+  "params": {
+   "name": "all",
+   "geometry": [
+    {
+     "body": "Beam"
+    }
+   ]
+  }
+ },
+ {
+  "command": "model.set.create",
+  "params": {
+   "name": "root",
+   "geometry": [
+    {
+     "body": "Beam",
+     "face": "F2:start"
+    }
+   ]
+  }
+ },
+ {
+  "command": "model.set.create",
+  "params": {
+   "name": "tip",
+   "geometry": [
+    {
+     "body": "Beam",
+     "face": "F2:top"
+    }
+   ]
+  }
+ },
+ {
+  "command": "model.material.create",
+  "params": {
+   "name": "Mat",
+   "elastic": {
+    "type": "isotropic",
+    "young": 70000,
+    "poisson": 0
+   }
+  }
+ },
+ {
+  "command": "model.section.create",
+  "params": {
+   "name": "solid",
+   "set": "all",
+   "material": "Mat",
+   "kind": {
+    "type": "solid"
+   }
+  }
+ },
+ {
+  "command": "model.boundary_condition.create",
+  "params": {
+   "name": "clamp",
+   "type": "fixed",
+   "target": {
+    "set": "root"
+   }
+  }
+ },
+ {
+  "command": "model.load.create",
+  "params": {
+   "name": "pull",
+   "type": "force",
+   "target": {
+    "set": "tip"
+   },
+   "vector": [
+    0,
+    0,
+    1000
+   ]
+  }
+ },
+ {
+  "command": "model.step.create",
+  "params": {
+   "name": "Load",
+   "procedure": {
+    "type": "static"
+   },
+   "boundary_conditions": [
+    "clamp"
+   ],
+   "loads": [
+    "pull"
+   ]
+  }
+ },
+ {
+  "command": "solve.static",
+  "params": {},
+  "id": "solve"
+ },
+ {
+  "command": "solve.probe",
+  "params": {
+   "step": "Load",
+   "at": [
+    [
+     0,
+     20,
+     200
+    ]
+   ]
+  },
+  "id": "probe"
+ }
+]
