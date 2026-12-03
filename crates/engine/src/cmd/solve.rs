@@ -4602,9 +4602,7 @@ pub(crate) mod tests {
             json!({"threads": "all"}),
             json!({"threads": 2.5}),
         ];
-        // No parameters at all are the defaults, as for the other solves.
-        let tolerated = [json!(null)];
-        for (p, must) in refused.iter().map(|p| (p, true)).chain(tolerated.iter().map(|p| (p, false))) {
+        for p in &refused {
             let mut t = s.clone();
             let before = t.model.clone();
             let results = t.results.clone();
@@ -4615,7 +4613,14 @@ pub(crate) mod tests {
                     assert_eq!(t.results, results, "{p}");
                     assert_eq!(t.solved_steps().collect::<Vec<_>>(), ["Modes"], "{p}");
                 }
-                Ok(reply) => assert!(!must, "solve.driven {p} was accepted: {reply}"),
+                Ok(reply) => panic!("solve.driven {p} was accepted: {reply}"),
+            }
+        }
+        // No parameters at all, `null` or `{}`, are the defaults, as for the other solves.
+        for p in [json!(null), json!({})] {
+            let mut t = s.clone();
+            if let Err(e) = t.execute("solve.driven", &p) {
+                panic!("solve.driven {p} with the defaults: {e}");
             }
         }
     }
