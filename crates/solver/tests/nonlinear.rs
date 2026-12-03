@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use fieldcraft_model::*;
-use fieldcraft_solver::{Limits, StaticResult, solve_nonlinear, solve_static};
+use fieldcraft_solver::{Error, Limits, StaticResult, solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from, solve_static};
 
 fn nonlinear() -> Procedure {
     Procedure::NonlinearStatic(NonlinearStatic::default())
@@ -866,4 +866,465 @@ fn a_nearly_linear_elastic_step_converges_past_its_first_increment() {
         let (a, b) = (r.displacement[at(&r, l)][0], linear.displacement[at(&linear, l)][0]);
         assert!((a - b).abs() <= 1e-5 * largest, "node {l}: {a} vs {b}");
     }
+}
+
+/// Continued nonlinear static steps carry active dead loads, follower pressures, and temperatures
+/// from the end of the predecessor step, add new loads ramped from zero, and remove inactive ones.
+#[test]
+fn continued_nonlinear_steps_hold_add_and_remove_loads_and_followers() {
+    let mut g = grid([2, 1, 1], ElementKind::Hex8, |p| [2.0 * p[0], p[1], p[2]]);
+    let settings = NonlinearStatic { initial_increment: 0.25, max_increment: 0.25, ..NonlinearStatic::default() };
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::NonlinearStatic(settings.clone()));
+    g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+    g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+    g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+    g.node_set("tip", |p| near(p[0], 1.0));
+    g.face_set("top", |x| near(x[2], 1.0));
+    g.model
+        .add_load("preload", Load::Force { target: Target::Set("tip".into()), vector: [50.0, 0.0, 0.0], distribution: Distribution::Total })
+        .unwrap();
+    g.model.add_load("press", Load::Pressure { set: "top".into(), magnitude: 20.0 }).unwrap();
+    g.model
+        .add_load("service", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 30.0, 0.0], distribution: Distribution::Total })
+        .unwrap();
+    g.model.set_load_active("Step", "preload", true).unwrap();
+    g.model.set_load_active("Step", "press", true).unwrap();
+
+    // Step 2 continues from Step: keeps `preload` (50 N), drops `press`, adds `service` (30 N).
+    let mut s2 = Step::new("Service", Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Step".into()), ..settings }));
+    for bc in ["x0", "y0", "z0"] {
+        s2.boundary_conditions.insert(bc.into());
+    }
+    s2.loads.insert("preload".into());
+    s2.loads.insert("service".into());
+    g.model.add_step(s2, None).unwrap();
+
+    // Compare against a single hyperelastic neo-Hookean step with the exact same final loads
+    // (elastic path-independent equilibrium at final load state must match).
+    let neo = Material { elastic: Some(iso(1000.0, 0.3)), hyperelastic: Some(Hyperelastic::NeoHookean {}), ..Material::default() };
+    g.model.replace_material("Mat", neo).unwrap();
+    let r2 = solve_nonlinear(&g.model, Some("Service"), &Limits::default()).unwrap();
+
+    let mut direct = g.model.clone();
+    direct.remove_step("Service").unwrap();
+    direct.set_load_active("Step", "press", false).unwrap();
+    direct.set_load_active("Step", "service", true).unwrap();
+    let r_direct = solve_nonlinear(&direct, Some("Step"), &Limits::default()).unwrap();
+
+    for l in r2.nodes.iter() {
+        let i = at(&r2, *l);
+        let j = at(&r_direct, *l);
+        for k in 0..3 {
+            assert!((r2.displacement[i][k] - r_direct.displacement[j][k]).abs() < 1e-9, "node {l}: {:?}", r2.displacement[i]);
+        }
+    }
+    assert!((r2.applied_total[0] - 50.0).abs() < 1e-8 && (r2.applied_total[1] - 30.0).abs() < 1e-8, "{:?}", r2.applied_total);
+    // Start frame of Service begins at Step's end displacement (non-zero, with press active).
+    let h2 = r2.nonlinear.as_ref().unwrap();
+    let u0_mag: f64 = h2.frames[0].displacement.iter().flat_map(|d| d.iter()).map(|v| v.abs()).sum();
+    assert!(u0_mag > 0.01, "Service must start deformed from Step");
+}
+
+/// Continued nonlinear static steps carry active temperatures from a heated predecessor, ramp
+/// to a new temperature load, or ramp back down to the reference temperature when dropped.
+#[test]
+fn continued_nonlinear_steps_carry_and_ramp_temperatures() {
+    let mut g = grid([2, 1, 1], ElementKind::Hex8, |p| [2.0 * p[0], p[1], p[2]]);
+    let settings = NonlinearStatic { initial_increment: 0.25, max_increment: 0.25, ..NonlinearStatic::default() };
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::NonlinearStatic(settings.clone()));
+    let thermal = Thermal { expansion: Some(Directional::Isotropic(1e-3)), reference_temperature: 20.0, ..Thermal::default() };
+    let neo =
+        Material { elastic: Some(iso(1000.0, 0.3)), hyperelastic: Some(Hyperelastic::NeoHookean {}), thermal: Some(thermal), ..Material::default() };
+    g.model.replace_material("Mat", neo).unwrap();
+    g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+    g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+    g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+    g.node_set("everything", |_| true);
+    g.node_set("tip", |p| near(p[0], 1.0));
+    g.model.add_load("heat1", Load::Temperature { target: Target::Set("everything".into()), value: 120.0 }).unwrap();
+    g.model.add_load("heat2", Load::Temperature { target: Target::Set("everything".into()), value: 70.0 }).unwrap();
+    g.model
+        .add_load("preload", Load::Force { target: Target::Set("tip".into()), vector: [25.0, 0.0, 0.0], distribution: Distribution::Total })
+        .unwrap();
+    g.model.set_load_active("Step", "heat1", true).unwrap();
+    g.model.set_load_active("Step", "preload", true).unwrap();
+
+    // Case A: Step 2 continues with `heat2` (70 °C) and keeps `preload`.
+    let mut s2 = Step::new("Warm", Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Step".into()), ..settings.clone() }));
+    for bc in ["x0", "y0", "z0"] {
+        s2.boundary_conditions.insert(bc.into());
+    }
+    s2.loads.insert("heat2".into());
+    s2.loads.insert("preload".into());
+    g.model.add_step(s2, None).unwrap();
+
+    // Case B: Step 3 continues from Step without any temperature load -> ramps back to T_ref = 20 °C.
+    let mut s3 = Step::new("Cool", Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Step".into()), ..settings }));
+    for bc in ["x0", "y0", "z0"] {
+        s3.boundary_conditions.insert(bc.into());
+    }
+    s3.loads.insert("preload".into());
+    g.model.add_step(s3, None).unwrap();
+
+    let r1 = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    let r_warm = solve_nonlinear(&g.model, Some("Warm"), &Limits::default()).unwrap();
+    let r_cool = solve_nonlinear(&g.model, Some("Cool"), &Limits::default()).unwrap();
+
+    assert_eq!(r_warm.nonlinear.as_ref().unwrap().frames[0].displacement, r1.displacement);
+    assert_eq!(r_cool.nonlinear.as_ref().unwrap().frames[0].displacement, r1.displacement);
+
+    let mut direct_warm = g.model.clone();
+    direct_warm.remove_step("Warm").unwrap();
+    direct_warm.remove_step("Cool").unwrap();
+    direct_warm.set_load_active("Step", "heat1", false).unwrap();
+    direct_warm.set_load_active("Step", "heat2", true).unwrap();
+    let r_direct_warm = solve_nonlinear(&direct_warm, Some("Step"), &Limits::default()).unwrap();
+
+    let mut direct_cool = g.model.clone();
+    direct_cool.remove_step("Warm").unwrap();
+    direct_cool.remove_step("Cool").unwrap();
+    direct_cool.set_load_active("Step", "heat1", false).unwrap();
+    let r_direct_cool = solve_nonlinear(&direct_cool, Some("Step"), &Limits::default()).unwrap();
+
+    for l in r_warm.nodes.iter() {
+        let i = at(&r_warm, *l);
+        let j = at(&r_direct_warm, *l);
+        let ic = at(&r_cool, *l);
+        let jc = at(&r_direct_cool, *l);
+        for k in 0..3 {
+            assert!((r_warm.displacement[i][k] - r_direct_warm.displacement[j][k]).abs() < 1e-8, "warm node {l}: {:?}", r_warm.displacement[i]);
+            assert!((r_cool.displacement[ic][k] - r_direct_cool.displacement[jc][k]).abs() < 1e-8, "cool node {l}: {:?}", r_cool.displacement[ic]);
+        }
+    }
+}
+
+/// Short or malformed vectors in `History.end_state` are refused cleanly in `solve_nonlinear_from`
+/// rather than silently truncated in `evaluate_dead`.
+#[test]
+fn solve_nonlinear_from_rejects_short_end_state_vectors() {
+    let mut g = grid([1, 1, 1], ElementKind::Hex8, |x| x);
+    let settings = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.5, max_increment: 0.5, ..NonlinearStatic::default() };
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::NonlinearStatic(settings.clone()));
+    let thermal = Thermal { expansion: Some(Directional::Isotropic(1e-3)), reference_temperature: 20.0, ..Thermal::default() };
+    g.model.replace_material("Mat", Material { elastic: Some(iso(1000.0, 0.3)), thermal: Some(thermal), ..Material::default() }).unwrap();
+    g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+    g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+    g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+    g.node_set("tip", |p| near(p[0], 1.0));
+    g.model.add_load("heat", Load::Temperature { target: Target::Set("tip".into()), value: 50.0 }).unwrap();
+    g.model.add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [10.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    g.model.set_load_active("Step", "heat", true).unwrap();
+    g.model.set_load_active("Step", "push", true).unwrap();
+
+    let mut s2 = Step::new("Next", Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Step".into()), ..settings }));
+    for bc in ["x0", "y0", "z0"] {
+        s2.boundary_conditions.insert(bc.into());
+    }
+    g.model.add_step(s2, None).unwrap();
+
+    let r1 = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    for mutate in [
+        (|es: &mut fieldcraft_solver::nonlinear::EndState| {
+            es.u.pop().unwrap();
+        }) as fn(&mut fieldcraft_solver::nonlinear::EndState),
+        |es| {
+            es.external.pop().unwrap();
+        },
+        |es| {
+            es.dead_external.pop().unwrap();
+        },
+        |es| {
+            es.internal.pop().unwrap();
+        },
+        |es| {
+            es.committed.pop().unwrap();
+        },
+        |es| {
+            if let Some((w, _)) = &mut es.temperatures {
+                w.pop().unwrap();
+            }
+        },
+        |es| {
+            if let Some((_, o)) = &mut es.temperatures {
+                o.pop().unwrap();
+            }
+        },
+    ] {
+        let mut bad = r1.clone();
+        mutate(&mut bad.nonlinear.as_mut().unwrap().end_state);
+        let err = solve_nonlinear_from(&g.model, Some("Next"), &Limits::default(), Some(&bad)).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "expected Invalid, got {err:?}");
+    }
+}
+
+/// Arc-length steps cannot continue from a predecessor step with active temperatures.
+#[test]
+fn arc_length_refuses_heated_predecessor() {
+    let mut g = grid([1, 1, 1], ElementKind::Hex8, |x| x);
+    let settings = NonlinearStatic { initial_increment: 0.5, max_increment: 0.5, ..NonlinearStatic::default() };
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::NonlinearStatic(settings.clone()));
+    let thermal = Thermal { expansion: Some(Directional::Isotropic(1e-3)), reference_temperature: 20.0, ..Thermal::default() };
+    g.model.replace_material("Mat", Material { elastic: Some(iso(1000.0, 0.3)), thermal: Some(thermal), ..Material::default() }).unwrap();
+    g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+    g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+    g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+    g.node_set("everything", |_| true);
+    g.node_set("tip", |p| near(p[0], 1.0));
+    g.model.add_load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 80.0 }).unwrap();
+    g.model.add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [10.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    g.model.set_load_active("Step", "heat", true).unwrap();
+
+    let mut s2 = Step::new(
+        "Arc",
+        Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Step".into()), arc_length: Some(ArcLength::default()), ..settings }),
+    );
+    for bc in ["x0", "y0", "z0"] {
+        s2.boundary_conditions.insert(bc.into());
+    }
+    s2.loads.insert("push".into());
+    g.model.add_step(s2, None).unwrap();
+
+    let err = solve_nonlinear(&g.model, Some("Arc"), &Limits::default()).unwrap_err();
+    assert!(matches!(err, Error::NotSupported(ref m) if m.contains("temperatures") && m.contains("arc-length")), "{err:?}");
+}
+
+/// Solving a continued chain whose root step carries a buckling imperfection computes the
+/// perturbed geometry once and solves every link on it.
+#[test]
+fn imperfect_chain_computes_buckling_once_and_continues() {
+    let mut g = grid([4, 1, 1], ElementKind::Hex8, |p| [4.0 * p[0], p[1], p[2]]);
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::Buckle { modes: 1, shift: None });
+    g.fixed("x0", |p| near(p[0], 0.0));
+    g.node_set("tip", |p| near(p[0], 1.0));
+    g.load("compress", Load::Force { target: Target::Set("tip".into()), vector: [-1.0, 0.0, 0.0], distribution: Distribution::Total });
+
+    let mut s1 = Step::new(
+        "Preload",
+        Procedure::NonlinearStatic(NonlinearStatic {
+            imperfection: Some(Imperfection { step: "Step".into(), mode: 1, scale: 1e-3 }),
+            initial_increment: 0.5,
+            max_increment: 0.5,
+            ..NonlinearStatic::default()
+        }),
+    );
+    s1.boundary_conditions.insert("x0".into());
+    s1.loads.insert("compress".into());
+    g.model.add_step(s1, None).unwrap();
+
+    let mut s2 = Step::new(
+        "Service",
+        Procedure::NonlinearStatic(NonlinearStatic {
+            continues_from: Some("Preload".into()),
+            initial_increment: 0.5,
+            max_increment: 0.5,
+            ..NonlinearStatic::default()
+        }),
+    );
+    s2.boundary_conditions.insert("x0".into());
+    s2.loads.insert("compress".into());
+    g.model.add_step(s2, None).unwrap();
+
+    let results = solve_nonlinear_chain(&g.model, Some("Service"), &Limits::default(), None).unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results[0].warnings.iter().any(|w| w.contains("imperfect geometry")));
+    assert_eq!(results[1].step, "Service");
+    let direct = solve_nonlinear(&g.model, Some("Service"), &Limits::default()).unwrap();
+    assert_eq!(results[1].displacement, direct.displacement);
+}
+
+/// Two hex8 elements along x, small strains, symmetric planes at x = 0, y = 0, z = 0 and a `tip`
+/// face at x = 1 (2 long), the first step "Step" with the given load path.
+fn small_bar(load_path: Option<Vec<[f64; 2]>>) -> Grid {
+    let mut g = grid([2, 1, 1], ElementKind::Hex8, |p| [2.0 * p[0], p[1], p[2]]);
+    let settings = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.5, max_increment: 0.5, load_path, ..NonlinearStatic::default() };
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::NonlinearStatic(settings));
+    g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+    g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+    g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+    g.node_set("tip", |p| near(p[0], 1.0));
+    g
+}
+
+/// Adds the step `name`, continuing from `from`, with the symmetry planes and the given loads and
+/// boundary conditions.
+fn continue_step(g: &mut Grid, name: &str, from: &str, settings: NonlinearStatic, loads: &[&str], bcs: &[&str]) {
+    let mut s = Step::new(name, Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some(from.into()), ..settings }));
+    for bc in ["x0", "y0", "z0"].into_iter().chain(bcs.iter().copied()) {
+        s.boundary_conditions.insert(bc.into());
+    }
+    s.loads.extend(loads.iter().map(|l| l.to_string()));
+    g.model.add_step(s, None).unwrap();
+}
+
+fn tip_x(g: &Grid, r: &StaticResult) -> f64 {
+    r.displacement[at(r, g.nodes_where(|p| near(p[0], 1.0))[0])][0]
+}
+
+/// A load or prescribed displacement a continued step keeps goes on from the value the predecessor
+/// reached to its own value (a predecessor that stopped at half does not hold the step at half),
+/// as the manual says.
+#[test]
+fn a_kept_load_and_displacement_continue_from_the_achieved_value_to_their_own() {
+    let half = || Some(vec![[0.0, 0.0], [1.0, 0.5]]);
+    let settings = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.5, max_increment: 0.5, ..NonlinearStatic::default() };
+    // A prescribed displacement of 0.02 reached to 0.01, kept by the next step.
+    let mut g = small_bar(half());
+    g.bc("pull", BoundaryCondition::Displacement { target: Target::Set("tip".into()), values: [Some(0.02), None, None, None, None, None] });
+    continue_step(&mut g, "Rest", "Step", settings.clone(), &[], &["pull"]);
+    let r1 = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    let r2 = solve_nonlinear_from(&g.model, Some("Rest"), &Limits::default(), Some(&r1)).unwrap();
+    assert!((tip_x(&g, &r1) - 0.01).abs() < 1e-12, "{}", tip_x(&g, &r1));
+    assert!((tip_x(&g, &r2) - 0.02).abs() < 1e-12, "{}", tip_x(&g, &r2));
+    let first = &r2.nonlinear.as_ref().unwrap().frames[0];
+    assert_eq!(first.displacement, r1.displacement, "the step starts where the predecessor ended");
+    // The same for a force: the continued step ends at the single step's full load.
+    let push = Load::Force { target: Target::Set("tip".into()), vector: [30.0, 0.0, 0.0], distribution: Distribution::Total };
+    let mut g = small_bar(half());
+    g.load("push", push.clone());
+    continue_step(&mut g, "Rest", "Step", settings, &["push"], &[]);
+    let r1 = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    let r2 = solve_nonlinear_from(&g.model, Some("Rest"), &Limits::default(), Some(&r1)).unwrap();
+    let mut whole = small_bar(None);
+    whole.load("push", push);
+    let direct = solve(&whole);
+    assert!((tip_x(&g, &r2) - tip_x(&whole, &direct)).abs() <= 1e-9 * tip_x(&whole, &direct).abs(), "{} {}", tip_x(&g, &r2), tip_x(&whole, &direct));
+    assert!((tip_x(&g, &r1) - 0.5 * tip_x(&whole, &direct)).abs() <= 1e-9 * tip_x(&whole, &direct).abs());
+}
+
+/// What a continued step removes fades with its load factor, so its load path cannot fall or
+/// stop short (it would bring the removed preload back); a load that cycles takes its own path.
+#[test]
+fn a_continued_step_refuses_a_load_path_that_returns_what_it_removed() {
+    let mut g = small_bar(None);
+    g.load("preload", Load::Force { target: Target::Set("tip".into()), vector: [30.0, 0.0, 0.0], distribution: Distribution::Total });
+    g.model
+        .add_load("service", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 5.0, 0.0], distribution: Distribution::Total })
+        .unwrap();
+    let base = NonlinearStatic {
+        nonlinear_geometry: false,
+        initial_increment: 0.25,
+        max_increment: 0.25,
+        continues_from: Some("Step".into()),
+        ..NonlinearStatic::default()
+    };
+    let mut service = Step::new(
+        "Service",
+        Procedure::NonlinearStatic(NonlinearStatic { load_path: Some(vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]]), ..base.clone() }),
+    );
+    service.loads.insert("service".into());
+    let e = g.model.add_step(service, None).unwrap_err().to_string();
+    assert!(e.contains("rises from 0 to 1"), "{e}");
+    // The service load cycles on its own path while the preload is removed over the step.
+    let mut own = Step::new(
+        "Service",
+        Procedure::NonlinearStatic(NonlinearStatic {
+            load_paths: [("service".to_string(), vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]])].into(),
+            ..base
+        }),
+    );
+    own.loads.insert("service".into());
+    for bc in ["x0", "y0", "z0"] {
+        own.boundary_conditions.insert(bc.into());
+    }
+    g.model.add_step(own, None).unwrap();
+    let r = solve_nonlinear(&g.model, Some("Service"), &Limits::default()).unwrap();
+    assert!(r.applied_total[0].abs() < 1e-9, "the removed preload stays removed at the end: {:?}", r.applied_total);
+}
+
+/// A continued step ends on the ties and couplings of the model it solves, whatever the displacements
+/// it starts from (a predecessor solved before a coupling changed does not leave its violation).
+#[test]
+fn a_continued_step_ends_on_the_couplings_of_its_own_model() {
+    let mut g = small_bar(None);
+    g.couple_faces("RP", [2.0, 0.5, 0.5], CouplingKind::Kinematic, &[1, 2, 3, 4, 5, 6], |x| near(x[0], 1.0));
+    g.load("push", Load::Force { target: Target::ReferencePoint("RP".into()), vector: [5.0, 0.0, 0.0], distribution: Distribution::Total });
+    let settings = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.5, max_increment: 0.5, ..NonlinearStatic::default() };
+    continue_step(&mut g, "Again", "Step", settings, &["push"], &[]);
+    let mut r1 = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    // Break the rigid face of the predecessor's end state at one node (y of the first tip node).
+    let node = at(&r1, g.nodes_where(|p| near(p[0], 1.0))[0]);
+    let end = &mut r1.nonlinear.as_mut().unwrap().end_state;
+    assert_eq!(end.u[3 * node..3 * node + 3], r1.displacement[node], "three degrees of freedom per node, in label order");
+    end.u[3 * node + 1] += 1e-3;
+    let r2 = solve_nonlinear_from(&g.model, Some("Again"), &Limits::default(), Some(&r1)).unwrap();
+    let p = &r2.reference_points[0].displacement;
+    let xr = [2.0, 0.5, 0.5];
+    let mut worst = 0.0f64;
+    for l in g.nodes_where(|x| near(x[0], 1.0)) {
+        let x = g.model.node(l).unwrap().xyz;
+        let rot = [
+            p[4] * (x[2] - xr[2]) - p[5] * (x[1] - xr[1]),
+            p[5] * (x[0] - xr[0]) - p[3] * (x[2] - xr[2]),
+            p[3] * (x[1] - xr[1]) - p[4] * (x[0] - xr[0]),
+        ];
+        let u = r2.displacement[at(&r2, l)];
+        worst = worst.max((0..3).map(|k| (u[k] - p[k] - rot[k]).abs()).fold(0.0, f64::max));
+    }
+    assert!(worst < 1e-9, "the face stays rigid: {worst}");
+}
+
+/// Frame zero of a continued step reports the predecessor's reactions, including those of a
+/// support the step releases.
+#[test]
+fn frame_zero_keeps_the_reactions_of_a_support_the_step_releases() {
+    let mut g = small_bar(None);
+    g.bc("pull", BoundaryCondition::Displacement { target: Target::Set("tip".into()), values: [Some(0.02), None, None, None, None, None] });
+    g.model.add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [5.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    let settings = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.5, max_increment: 0.5, ..NonlinearStatic::default() };
+    continue_step(&mut g, "Free", "Step", settings, &["push"], &[]);
+    let r1 = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    let r2 = solve_nonlinear_from(&g.model, Some("Free"), &Limits::default(), Some(&r1)).unwrap();
+    let want: Vec<(usize, [f64; 3])> = r1.reaction.iter().copied().enumerate().filter(|(_, f)| f.iter().any(|v| *v != 0.0)).collect();
+    let tip = at(&r1, g.nodes_where(|p| near(p[0], 1.0))[0]);
+    assert!(want.iter().any(|(i, f)| *i == tip && f[0] != 0.0), "the released support carried a reaction");
+    assert_eq!(r2.nonlinear.as_ref().unwrap().frames[0].reaction, want);
+}
+
+/// A step that brings every node back to its reference temperature leaves no temperatures to
+/// inherit, so an arc-length step may follow it.
+#[test]
+fn an_arc_length_step_follows_a_step_back_at_the_reference_temperature() {
+    let mut g = grid([1, 1, 1], ElementKind::Hex8, |x| x);
+    let settings = NonlinearStatic { initial_increment: 0.5, max_increment: 0.5, ..NonlinearStatic::default() };
+    g.define(iso(1000.0, 0.3), None, full(), Procedure::NonlinearStatic(settings.clone()));
+    let thermal = Thermal { expansion: Some(Directional::Isotropic(1e-3)), reference_temperature: 20.0, ..Thermal::default() };
+    g.model.replace_material("Mat", Material { elastic: Some(iso(1000.0, 0.3)), thermal: Some(thermal), ..Material::default() }).unwrap();
+    g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+    g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+    g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+    g.node_set("everything", |_| true);
+    g.node_set("tip", |p| near(p[0], 1.0));
+    g.model.add_load("heat", Load::Temperature { target: Target::Set("everything".into()), value: 80.0 }).unwrap();
+    g.model.add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [10.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    g.model.set_load_active("Step", "heat", true).unwrap();
+    continue_step(&mut g, "Cool", "Step", settings.clone(), &[], &[]);
+    let arc = NonlinearStatic { arc_length: Some(ArcLength::default()), ..settings };
+    continue_step(&mut g, "Arc", "Cool", arc, &["push"], &[]);
+    let chain = solve_nonlinear_chain(&g.model, Some("Arc"), &Limits::default(), None).unwrap();
+    assert_eq!(chain.iter().map(|r| r.step.as_str()).collect::<Vec<_>>(), ["Step", "Cool", "Arc"]);
+    let ends: Vec<bool> = chain.iter().map(|r| r.nonlinear.as_ref().unwrap().end_state.temperatures.is_some()).collect();
+    assert_eq!(ends, [true, false, false], "heated, back at the reference, none to carry");
+}
+
+/// What is left of a released support's reaction when an arc-length step stops short is part of the
+/// balance the result reports.
+#[test]
+fn a_stopped_step_balances_the_reaction_it_has_not_yet_released() {
+    let mut g = small_bar(None);
+    g.bc("pull", BoundaryCondition::Displacement { target: Target::Set("tip".into()), values: [Some(0.02), None, None, None, None, None] });
+    g.model.add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [5.0, 0.0, 0.0], distribution: Distribution::Total }).unwrap();
+    let arc = NonlinearStatic {
+        nonlinear_geometry: false,
+        initial_increment: 0.25,
+        max_increment: 0.25,
+        arc_length: Some(ArcLength { max_load_factor: 0.5, ..ArcLength::default() }),
+        ..NonlinearStatic::default()
+    };
+    continue_step(&mut g, "Stop", "Step", arc, &["push"], &[]);
+    let r = solve_nonlinear_chain(&g.model, Some("Stop"), &Limits::default(), None).unwrap().pop().unwrap();
+    let h = r.nonlinear.as_ref().unwrap();
+    assert!(h.frames.last().is_some_and(|f| (f.load_factor - 0.5).abs() < 1e-9), "the step stopped at half its load");
+    assert!(!r.warnings.iter().any(|w| w.contains("differ")), "{:?}", r.warnings);
+    // The released reaction was never part of the next step's loads.
+    assert_eq!(h.end_state.dead_external.len(), h.end_state.u.len());
 }

@@ -475,6 +475,21 @@ pub(crate) struct Setup<'a> {
 }
 
 pub(crate) fn reduction(s: &Setup, values: bool, order: &[usize], budget: Budget, warnings: &mut Vec<String>) -> Result<Reduction> {
+    reduction_from(s, values, order, budget, None, warnings)
+}
+
+/// [`reduction`] with optional starting displacements `u0`: prescribed values and step-level
+/// constraint rows (inclined symmetries, frictionless/cylindrical supports) become increments
+/// from `u0` to the step's end values (ties and couplings included), so
+/// `u0 + expand_scaled(q, 1)` satisfies the step's constraints.
+pub(crate) fn reduction_from(
+    s: &Setup,
+    values: bool,
+    order: &[usize],
+    budget: Budget,
+    u0: Option<&[f64]>,
+    warnings: &mut Vec<String>,
+) -> Result<Reduction> {
     let mut rows = coupling_rows(s.model, s.resolved, s.mesh)?;
     let (grounded_conn, linked_conn): (Vec<_>, Vec<_>) = connector_rows(s.model, s.resolved, s.mesh)?
         .into_iter()
@@ -491,13 +506,31 @@ pub(crate) fn reduction(s: &Setup, values: bool, order: &[usize], budget: Budget
     symmetry.extend(support_rows(s.model, s.resolved, s.mesh, s.step, values, warnings)?);
     symmetry.extend(grounded_conn);
     symmetry.append(&mut rows);
-    let rows = symmetry;
+    let mut rows = symmetry;
+    // Every row, ties and couplings too, is measured from `u0`: the step ends on its constraints
+    // whatever the starting displacements.
+    if let Some(u0) = u0 {
+        for row in &mut rows {
+            let current: f64 = row.terms.iter().map(|(d, c)| c * u0.get(*d).copied().unwrap_or(0.0)).sum();
+            row.value -= current;
+        }
+    }
     Reduction::new(
         &s.mesh.layout,
         s.mesh.extra_dofs(),
         order,
         &rows,
-        |active| prescribed(s.model, s.resolved, s.mesh, s.step, values, active, warnings),
+        |active| {
+            let mut p = prescribed(s.model, s.resolved, s.mesh, s.step, values, active, warnings)?;
+            if let Some(u0) = u0 {
+                for (v, &x0) in p.iter_mut().zip(u0) {
+                    if let Some(val) = v {
+                        *val -= x0;
+                    }
+                }
+            }
+            Ok(p)
+        },
         budget,
     )
 }
