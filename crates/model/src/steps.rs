@@ -49,63 +49,6 @@ fn one_point() -> u32 {
 /// The most frequencies a driven step's sweep takes: each is a factorization of the model.
 pub const MAX_DRIVEN_POINTS: u32 = 10_000;
 
-/// Upper bound on Rayleigh and structural damping coefficients ([`Damping`]): keeps `C = αM + βK`
-/// and `ωC` (`ω ≤ 2π·10⁷⁶`) far below `√f64::MAX ≈ 1.3e154` across realistic matrix scales and unit
-/// changes, while remaining twenty orders of magnitude above any physical damping ratio.
-pub const MAX_DAMPING: f64 = 1e30;
-
-/// The damping of a step that has any, besides the model's dashpots (assembled by
-/// `Discrete::add_damping` in the solver): Rayleigh damping C = αM + βK (α per time unit, β a time)
-/// and structural (hysteretic) damping η, which makes the stiffness K(1 + iη). A mode of angular
-/// frequency ω_r is damped by ζ_r = α/(2ω_r) + βω_r/2, and by the loss factor η as by ζ_r = η/2 at
-/// its resonance (Craig & Kurdila, *Fundamentals of Structural Dynamics*, 2nd ed., Wiley 2006,
-/// §3.4 and §11.2). All zero by default: undamped. The harmonic step takes all three; a step in
-/// the time domain takes α and β alone ([`Damping::validate_viscous`], [`Damping::rayleigh`]):
-/// a loss factor has no meaning without a frequency.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Damping {
-    /// Mass-proportional Rayleigh coefficient α (per time unit).
-    pub alpha: f64,
-    /// Stiffness-proportional Rayleigh coefficient β (a time).
-    pub beta: f64,
-    /// Structural loss factor η.
-    pub structural: f64,
-}
-
-impl Damping {
-    /// Rayleigh damping C = αM + βK alone, no structural loss.
-    pub fn rayleigh(alpha: f64, beta: f64) -> Damping {
-        Damping { alpha, beta, structural: 0.0 }
-    }
-
-    pub fn is_undamped(&self) -> bool {
-        self.alpha == 0.0 && self.beta == 0.0 && self.structural == 0.0
-    }
-
-    pub fn validate(&self) -> Result<()> {
-        for (what, v) in [("Rayleigh α", self.alpha), ("Rayleigh β", self.beta), ("structural loss factor", self.structural)] {
-            if !(0.0..=MAX_DAMPING).contains(&v) {
-                return Err(Error::Invalid(format!("the {what} is a number from 0 to {MAX_DAMPING:e}, got {v}")));
-            }
-        }
-        Ok(())
-    }
-
-    /// [`Self::validate`] for a step in the time domain, which has no structural loss factor: a
-    /// nonzero `structural` is refused, naming the harmonic step as the one that takes it.
-    pub fn validate_viscous(&self) -> Result<()> {
-        self.validate()?;
-        if self.structural != 0.0 {
-            return Err(Error::Invalid(format!(
-                "the structural loss factor {} acts on a frequency response only (a harmonic step); a step in the time domain takes the Rayleigh α and β",
-                self.structural
-            )));
-        }
-        Ok(())
-    }
-}
-
 fn second_order() -> u8 {
     2
 }
@@ -139,6 +82,9 @@ pub enum Procedure {
     },
     /// Transient dynamics by explicit time integration up to `end_time`.
     ExplicitDynamic(ExplicitDynamic),
+    /// Linear transient dynamics by implicit time integration (Newmark's average acceleration,
+    /// or the HHT-α method) in constant increments up to `end_time` ([`ImplicitDynamic`]).
+    ImplicitDynamic(ImplicitDynamic),
     /// Time-dependent incompressible flow in a fluid domain, from rest (or the domain's initial
     /// velocity) to `end_time`, or for `steps` time steps of `time_step` (exactly one of the two
     /// lengths). The solver picks the time step when `time_step` is left out. `frames` velocity
@@ -1297,6 +1243,205 @@ impl ExplicitDynamic {
     }
 }
 
+/// Most time increments an implicit dynamic step takes: each is a solve with the factored
+/// matrix and a product with the stiffness and the damping.
+pub const MAX_IMPLICIT_INCREMENTS: u64 = 1_000_000;
+
+/// The most numerically dissipative HHT-α parameter: α ∈ [−1/3, 0] keeps the method
+/// unconditionally stable and second-order accurate (Hilber, Hughes & Taylor 1977).
+pub const MIN_HHT_ALPHA: f64 = -1.0 / 3.0;
+
+/// Upper bound on Rayleigh and structural damping coefficients ([`Damping`]): keeps `C = αM + βK`
+/// and `ωC` (`ω ≤ 2π·10⁷⁶`) far below `√f64::MAX ≈ 1.3e154` across realistic matrix scales and unit
+/// changes, while remaining twenty orders of magnitude above any physical damping ratio.
+pub const MAX_DAMPING: f64 = 1e30;
+
+/// The damping of a step that has any, besides the model's dashpots (assembled by
+/// `Discrete::add_damping` in the solver): Rayleigh damping C = αM + βK (α per time unit, β a time)
+/// and structural (hysteretic) damping η, which makes the stiffness K(1 + iη). A mode of angular
+/// frequency ω_r is damped by ζ_r = α/(2ω_r) + βω_r/2, and by the loss factor η as by ζ_r = η/2 at
+/// its resonance (Craig & Kurdila, *Fundamentals of Structural Dynamics*, 2nd ed., Wiley 2006,
+/// §3.4 and §11.2). All zero by default: undamped. The harmonic step takes all three; a step in
+/// the time domain takes α and β alone ([`Damping::validate_viscous`], [`Damping::rayleigh`]):
+/// a loss factor has no meaning without a frequency.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Damping {
+    /// Mass-proportional Rayleigh coefficient α (per time unit).
+    pub alpha: f64,
+    /// Stiffness-proportional Rayleigh coefficient β (a time).
+    pub beta: f64,
+    /// Structural loss factor η.
+    pub structural: f64,
+}
+
+impl Damping {
+    /// Rayleigh damping C = αM + βK alone, no structural loss.
+    pub fn rayleigh(alpha: f64, beta: f64) -> Damping {
+        Damping { alpha, beta, structural: 0.0 }
+    }
+
+    pub fn is_undamped(&self) -> bool {
+        self.alpha == 0.0 && self.beta == 0.0 && self.structural == 0.0
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        for (what, v) in [("Rayleigh α", self.alpha), ("Rayleigh β", self.beta), ("structural loss factor", self.structural)] {
+            if !(0.0..=MAX_DAMPING).contains(&v) {
+                return Err(Error::Invalid(format!("the {what} is a number from 0 to {MAX_DAMPING:e}, got {v}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::validate`] for a step in the time domain, which has no structural loss factor: a
+    /// nonzero `structural` is refused, naming the harmonic step as the one that takes it.
+    pub fn validate_viscous(&self) -> Result<()> {
+        self.validate()?;
+        if self.structural != 0.0 {
+            return Err(Error::Invalid(format!(
+                "the structural loss factor {} acts on a frequency response only (a harmonic step); a step in the time domain takes the Rayleigh α and β",
+                self.structural
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn no_hht(alpha: &f64) -> bool {
+    *alpha == 0.0
+}
+
+/// The settings of an implicit dynamic step: M ü + C u̇ + K u = F integrated from the undeformed
+/// model (at rest, apart from `initial_velocities`) to `end_time` in constant increments by the
+/// HHT-α method (Hilber, Hughes & Taylor 1977) with `hht_alpha` α ∈ [−1/3, 0], β = (1 − α)²/4 and
+/// γ = ½ − α; α = 0 is Newmark's average acceleration (β = ¼, γ = ½), which neither damps nor
+/// amplifies any mode. The step is linear: small displacements, elastic materials, C the step's
+/// Rayleigh `damping` plus the model's dashpots.
+///
+/// The step's loads act in full from the start (a step load, constant from t = 0⁺); the boundary
+/// conditions hold their degrees of freedom at zero (a prescribed motion is not supported yet).
+/// The increment taken is `end_time` / n with n = ⌈`end_time` / `increment`⌉, so the step ends
+/// exactly at `end_time`. Field frames are written every `output_interval` (a twentieth of the step
+/// by default) and history samples every `history_interval` (a thousandth by default), each
+/// rounded to a whole number of increments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImplicitDynamic {
+    /// Duration of the step (time units of the unit system).
+    pub end_time: f64,
+    /// The time increment asked for (constant over the step).
+    pub increment: f64,
+    /// The HHT-α parameter, from −1/3 to 0 (0, Newmark's average acceleration, by default):
+    /// below 0 the method damps the modes the increment does not resolve.
+    #[serde(default, skip_serializing_if = "no_hht")]
+    pub hht_alpha: f64,
+    /// Rayleigh damping besides the model's dashpots; undamped by default (a structural loss
+    /// factor is refused in the time domain).
+    #[serde(default, skip_serializing_if = "Damping::is_undamped")]
+    pub damping: Damping,
+    /// Time between field frames (displacement, velocity, stress); by default a twentieth of the
+    /// step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_interval: Option<f64>,
+    /// Time between history samples (energies, momentum, constraint forces and the histories of
+    /// `history_nodes`); by default a thousandth of the step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_interval: Option<f64>,
+    /// A set whose nodes' displacement and velocity are recorded as histories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_nodes: Option<String>,
+    /// Velocities of the nodes of sets at the start of the step (a node in several sets takes
+    /// the last one listed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_velocities: Vec<InitialVelocity>,
+}
+
+impl ImplicitDynamic {
+    /// A step of `end_time` in increments of `increment`, undamped, by the average acceleration
+    /// method, from rest.
+    pub fn new(end_time: f64, increment: f64) -> ImplicitDynamic {
+        ImplicitDynamic {
+            end_time,
+            increment,
+            hht_alpha: 0.0,
+            damping: Damping::default(),
+            output_interval: None,
+            history_interval: None,
+            history_nodes: None,
+            initial_velocities: Vec::new(),
+        }
+    }
+
+    /// The number of increments: ⌈`end_time` / `increment`⌉ (what is left of the division
+    /// within round-off is not one more).
+    pub fn increments(&self) -> u64 {
+        (self.end_time / self.increment - INCREMENT_ROUND_OFF).ceil().max(1.0) as u64
+    }
+
+    /// The increment taken: `end_time` over [`Self::increments`], at most `increment`.
+    pub fn time_increment(&self) -> f64 {
+        self.end_time / self.increments() as f64
+    }
+
+    /// Newmark's β and γ of the HHT-α method: β = (1 − α)²/4, γ = ½ − α.
+    pub fn newmark(&self) -> (f64, f64) {
+        let a = self.hht_alpha;
+        ((1.0 - a) * (1.0 - a) / 4.0, 0.5 - a)
+    }
+
+    /// The increments between field frames: the output interval in whole increments, at least 1.
+    pub fn output_stride(&self) -> u64 {
+        self.stride(self.output_interval.unwrap_or(self.end_time / 20.0))
+    }
+
+    /// The increments between history samples, at least 1.
+    pub fn history_stride(&self) -> u64 {
+        self.stride(self.history_interval.unwrap_or(self.end_time / DEFAULT_HISTORY_SAMPLES))
+    }
+
+    fn stride(&self, interval: f64) -> u64 {
+        let k = (interval / self.time_increment()).round();
+        if k.is_finite() && k >= 1.0 { (k as u64).min(self.increments()) } else { 1 }
+    }
+
+    /// The sets the step refers to.
+    pub fn sets(&self) -> impl Iterator<Item = &str> {
+        self.history_nodes.iter().map(String::as_str).chain(self.initial_velocities.iter().map(|v| v.set.as_str()))
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let end = positive("end time", self.end_time)?;
+        let dt = positive("time increment", self.increment)?;
+        if !(end / dt <= MAX_IMPLICIT_INCREMENTS as f64) {
+            return Err(Error::Invalid(format!("an implicit dynamic step takes at most {MAX_IMPLICIT_INCREMENTS} increments, got {}", end / dt)));
+        }
+        if !(MIN_HHT_ALPHA..=0.0).contains(&self.hht_alpha) {
+            return Err(Error::Invalid(format!("the HHT-α parameter is in [−1/3, 0] (unconditionally stable), got {}", self.hht_alpha)));
+        }
+        self.damping.validate_viscous()?;
+        for (what, interval, most) in
+            [("output interval", self.output_interval, MAX_FRAMES), ("history interval", self.history_interval, MAX_HISTORY_SAMPLES)]
+        {
+            if let Some(i) = interval {
+                positive(what, i)?;
+                if end / i > most {
+                    return Err(Error::Invalid(format!("the {what} {i} gives more than {most} samples over the step")));
+                }
+            }
+        }
+        if self.initial_velocities.len() > MAX_STEP_ITEMS {
+            return Err(Error::Limit(format!("a step lists at most {MAX_STEP_ITEMS} initial velocities")));
+        }
+        for v in &self.initial_velocities {
+            for c in v.velocity {
+                finite("initial velocity", c)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A velocity given to the nodes of a set at the start of an explicit step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1410,6 +1555,7 @@ impl Procedure {
             Procedure::Frequency { .. } => "frequency",
             Procedure::Buckle { .. } => "buckle",
             Procedure::ExplicitDynamic(_) => "explicit_dynamic",
+            Procedure::ImplicitDynamic(_) => "implicit_dynamic",
             Procedure::HeatTransfer { .. } => "heat_transfer",
             Procedure::CoupledTemperatureDisplacement {} => "coupled_temperature_displacement",
             Procedure::Fluid { .. } => "fluid",
@@ -1446,7 +1592,7 @@ impl Procedure {
 
     /// Whether the procedure is transient dynamics (it needs mass; a free body is legitimate).
     pub fn is_dynamic(&self) -> bool {
-        matches!(self, Procedure::ExplicitDynamic(_))
+        matches!(self, Procedure::ExplicitDynamic(_) | Procedure::ImplicitDynamic(_))
     }
 
     /// The sets the procedure's own settings refer to.
@@ -1455,10 +1601,17 @@ impl Procedure {
             Procedure::ExplicitDynamic(e) => Some(e),
             _ => None,
         };
-        explicit.into_iter().flat_map(ExplicitDynamic::sets)
+        let implicit = match self {
+            Procedure::ImplicitDynamic(i) => Some(i),
+            _ => None,
+        };
+        explicit.into_iter().flat_map(ExplicitDynamic::sets).chain(implicit.into_iter().flat_map(ImplicitDynamic::sets))
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Procedure::ImplicitDynamic(i) = self {
+            return i.validate();
+        }
         if let Procedure::ExplicitDynamic(e) = self {
             return e.validate();
         }
@@ -1557,6 +1710,8 @@ impl Procedure {
             // Velocity, pressure and wall forces, always.
             Procedure::Fluid { .. } => BTreeSet::new(),
             Procedure::HeatTransfer { .. } => [OutputVariable::Temperature, OutputVariable::HeatFlux].into_iter().collect(),
+            // As an explicit step's: the motion and the element stresses of each frame.
+            Procedure::ImplicitDynamic(_) => [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect(),
             Procedure::Cavity { .. } | Procedure::Driven { .. } => [OutputVariable::ElectricField].into_iter().collect(),
             Procedure::CoupledTemperatureDisplacement {} => {
                 OutputVariable::ALL.into_iter().chain([OutputVariable::Temperature, OutputVariable::HeatFlux]).collect()
@@ -2362,5 +2517,83 @@ mod tests {
         m.set_load_active("Shake", "push", false).unwrap();
         let Some(Procedure::Harmonic(h)) = m.step("Shake").map(|s| &s.procedure) else { panic!("step") };
         assert!(h.phases.is_empty());
+    }
+
+    /// An implicit dynamic step: its defaults (average acceleration, undamped, a twentieth of
+    /// the step between frames), its increments, Newmark's β and γ of its HHT-α, and every bound.
+    #[test]
+    fn implicit_dynamic_procedures() {
+        let p: Procedure = serde_json::from_value(serde_json::json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.01})).unwrap();
+        assert_eq!(p, Procedure::ImplicitDynamic(ImplicitDynamic::new(1.0, 0.01)));
+        assert_eq!(p.name(), "implicit_dynamic");
+        assert!(p.validate().is_ok() && p.is_dynamic() && p.is_structural() && !p.is_thermal() && !p.is_electromagnetic());
+        assert_eq!(p.default_output(), [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect());
+        // Written without its defaults, read back the same.
+        assert_eq!(serde_json::to_value(&p).unwrap(), serde_json::json!({"type": "implicit_dynamic", "end_time": 1.0, "increment": 0.01}));
+        let full = serde_json::json!({
+            "type": "implicit_dynamic", "end_time": 2, "increment": 0.1, "hht_alpha": -0.1, "damping": {"alpha": 0.5, "beta": 1e-4},
+            "output_interval": 0.4, "history_interval": 0.2, "history_nodes": "tip", "initial_velocities": [{"set": "all", "velocity": [1, 0, 0]}]
+        });
+        let p: Procedure = serde_json::from_value(full).unwrap();
+        assert_eq!(serde_json::from_value::<Procedure>(serde_json::to_value(&p).unwrap()).unwrap(), p);
+        assert_eq!(p.sets().collect::<Vec<_>>(), ["tip", "all"]);
+        let Procedure::ImplicitDynamic(d) = &p else { panic!("{p:?}") };
+        // HHT-α: β = (1 − α)²/4 = 0.3025, γ = ½ − α = 0.6; α = 0 is β = ¼, γ = ½.
+        let (beta, gamma) = d.newmark();
+        assert!((beta - 0.3025).abs() < 1e-15 && (gamma - 0.6).abs() < 1e-15, "{beta} {gamma}");
+        assert_eq!(ImplicitDynamic::new(1.0, 0.1).newmark(), (0.25, 0.5));
+        // 20 increments of 0.1; frames every 4, history every 2.
+        assert_eq!((d.increments(), d.output_stride(), d.history_stride()), (20, 4, 2));
+        for bad in [json_step(serde_json::json!({"dt": 1})), json_step(serde_json::json!({"damping": {"zeta": 0.1}}))] {
+            assert!(serde_json::from_value::<Procedure>(bad).is_err());
+        }
+        // ⌈1 / 0.3⌉ = 4 increments of 0.25; round-off left of a division is not one more.
+        let d = ImplicitDynamic::new(1.0, 0.3);
+        assert_eq!((d.increments(), d.time_increment()), (4, 0.25));
+        assert_eq!(ImplicitDynamic::new(0.3, 0.1).increments(), 3);
+        // A twentieth of the step between frames by default, a thousandth between history
+        // samples (here less than an increment: every increment), never more than the step.
+        let d = ImplicitDynamic::new(1.0, 0.01);
+        assert_eq!((d.output_stride(), d.history_stride()), (5, 1));
+        let d = ImplicitDynamic { output_interval: Some(0.024), history_interval: Some(5.0), ..ImplicitDynamic::new(1.0, 0.01) };
+        assert_eq!((d.output_stride(), d.history_stride()), (2, 100));
+
+        let base = ImplicitDynamic::new(1.0, 0.01);
+        for bad in [
+            ImplicitDynamic::new(-1.0, 0.01),
+            ImplicitDynamic::new(1.0, 0.0),
+            ImplicitDynamic::new(f64::INFINITY, 0.01),
+            ImplicitDynamic::new(1e300, 1e-300),
+            ImplicitDynamic::new(2.0, 1e-6),
+            ImplicitDynamic { hht_alpha: 0.1, ..base.clone() },
+            ImplicitDynamic { hht_alpha: -0.34, ..base.clone() },
+            ImplicitDynamic { hht_alpha: f64::NAN, ..base.clone() },
+            ImplicitDynamic { damping: Damping::rayleigh(-1.0, 0.0), ..base.clone() },
+            ImplicitDynamic { damping: Damping::rayleigh(0.0, f64::NAN), ..base.clone() },
+            ImplicitDynamic { damping: Damping::rayleigh(f64::INFINITY, 0.0), ..base.clone() },
+            ImplicitDynamic { damping: Damping { structural: 0.02, ..Damping::rayleigh(1.0, 0.0) }, ..base.clone() },
+            ImplicitDynamic { output_interval: Some(1e-300), ..base.clone() },
+            ImplicitDynamic { history_interval: Some(-1.0), ..base.clone() },
+            ImplicitDynamic { initial_velocities: vec![InitialVelocity { set: "s".into(), velocity: [f64::NAN, 0.0, 0.0] }], ..base.clone() },
+        ] {
+            assert!(Procedure::ImplicitDynamic(bad.clone()).validate().is_err(), "{bad:?}");
+        }
+        // The bounds themselves are taken.
+        for good in [
+            ImplicitDynamic { hht_alpha: MIN_HHT_ALPHA, ..base.clone() },
+            ImplicitDynamic { damping: Damping::rayleigh(MAX_DAMPING, 0.0), ..base.clone() },
+            ImplicitDynamic::new(1.0, 1.0 / MAX_IMPLICIT_INCREMENTS as f64),
+        ] {
+            assert!(good.validate().is_ok(), "{good:?}");
+        }
+    }
+
+    /// An implicit dynamic step's JSON with `extra` fields added.
+    fn json_step(extra: serde_json::Value) -> serde_json::Value {
+        let mut v = serde_json::json!({"type": "implicit_dynamic", "end_time": 1, "increment": 0.1});
+        if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            o.extend(e.clone());
+        }
+        v
     }
 }

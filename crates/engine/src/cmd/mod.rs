@@ -15,6 +15,7 @@ pub(crate) mod forms;
 mod geometry;
 mod hex;
 mod image;
+mod implicit_dynamic;
 mod initial;
 mod linearize;
 pub(crate) mod mesh;
@@ -265,6 +266,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::BUCKLE,
     solve::HEAT,
     solve::EXPLICIT,
+    implicit_dynamic::IMPLICIT_DYNAMIC,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,

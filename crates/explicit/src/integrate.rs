@@ -58,9 +58,10 @@ const SAME_TIME: f64 = 1e-12; // unit-factors: relative to the time compared wit
 /// Hourglass energy below this fraction of the run's largest energy is round-off.
 const HOURGLASS_ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the largest energy
 
-/// The step named `name`, or the model's only explicit dynamic step.
+/// The step named `name`, or the model's only explicit dynamic step (an implicit dynamic step
+/// beside it is not a candidate: [`Procedure::is_dynamic`] covers both).
 fn select_step<'m>(model: &'m Model, name: Option<&str>) -> Result<(&'m Step, &'m ExplicitDynamic)> {
-    let step = model.select_step(name, Procedure::is_dynamic, "explicit dynamic")?;
+    let step = model.select_step(name, |p| matches!(p, Procedure::ExplicitDynamic(_)), "explicit dynamic")?;
     match &step.procedure {
         Procedure::ExplicitDynamic(e) => Ok((step, e)),
         _ => Err(Error::Internal("an explicit dynamic step".into())),
@@ -549,4 +550,31 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         mass_scaling: sys.mass_scaling.clone(),
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use fieldcraft_model::steps::ImplicitDynamic;
+
+    use super::*;
+
+    /// With no step named, the model's only explicit dynamic step is taken, though an implicit
+    /// dynamic step (also dynamic) sits beside it in either order; naming the implicit one is
+    /// refused as a step of the wrong kind.
+    #[test]
+    fn an_implicit_dynamic_step_beside_is_not_selected() {
+        for implicit_first in [false, true] {
+            let mut model = Model::default();
+            let explicit = Step::new("Impact", Procedure::ExplicitDynamic(ExplicitDynamic::new(1e-3)));
+            let implicit = Step::new("Shake", Procedure::ImplicitDynamic(ImplicitDynamic::new(1.0, 0.01)));
+            let (first, second) = if implicit_first { (implicit, explicit) } else { (explicit, implicit) };
+            model.add_step(first, None).unwrap();
+            model.add_step(second, None).unwrap();
+            let (step, settings) = select_step(&model, None).unwrap();
+            assert_eq!(step.name, "Impact");
+            assert_eq!(settings.end_time, 1e-3);
+            let e = select_step(&model, Some("Shake")).unwrap_err().to_string();
+            assert!(e.contains("step `Shake` is a implicit_dynamic step"), "{e}");
+        }
+    }
 }

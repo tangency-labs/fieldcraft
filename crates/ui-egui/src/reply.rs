@@ -27,7 +27,8 @@ pub struct Reply {
 }
 
 /// The solvers whose reply is a step's summary ([`solve_summary`]).
-const SOLVES: [&str; 6] = ["solve.static", "solve.nonlinear", "solve.heat", "solve.frequency", "solve.buckle", "solve.explicit"];
+const SOLVES: [&str; 7] =
+    ["solve.static", "solve.nonlinear", "solve.heat", "solve.frequency", "solve.buckle", "solve.explicit", "solve.implicit_dynamic"];
 
 /// Commands whose reply never offers "Run again": clearing meshes fails on the bodies it just cleared.
 pub const NO_RERUN: [&str; 1] = ["mesh.clear"];

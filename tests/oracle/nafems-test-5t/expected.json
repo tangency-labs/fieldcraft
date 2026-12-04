@@ -1,0 +1,53 @@
+{
+ "title": "NAFEMS R0016 Test 5T: deep simply supported square beam under step load with 2% Rayleigh damping",
+ "kind": "benchmark",
+ "source": "NAFEMS, Selected Benchmarks for Forced Vibration, R0016, Test 5T (1993): simply supported deep square beam (L = 10 m, 2 m × 2 m, E = 200 GPa, ν = 0.3, ρ = 8000 kg/m³), suddenly applied uniform load 1 MN/m with 2% Rayleigh damping at f₁ = 42.65 Hz (α = 5.36 s⁻¹, β = 7.46 × 10⁻⁵ s); target peak mid-span deflection −1.043 mm at t = 0.0117 s",
+ "quantities": [
+  {
+   "id": "f1",
+   "quantity": "fundamental frequency f₁ (Hz)",
+   "measure": {
+    "from": "modes",
+    "pointer": "/modes/0/frequency"
+   },
+   "value": 42.65,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "10 quadratic Timoshenko beam3 elements match the published NAFEMS R0016 Test 5T frequency (42.65 Hz); beam3 uses Cowper's shear factor κ = 10(1 + ν)/(12 + 11ν) ≈ 0.8497 whereas the reference quotes 5/6 ≈ 0.8333"
+  },
+  {
+   "id": "uz_peak",
+   "quantity": "peak mid-span deflection u_z at t = 0.0117 s (frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Transient",
+     "nodes": [
+      11
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": -0.001043,
+   "tolerance": {
+    "relative": 0.015
+   },
+   "reason": "published NAFEMS R0016 Test 5T target peak deflection (−1.043 mm at t = 0.0117 s) using Newmark average acceleration with h = 10⁻⁴ s and Rayleigh damping α = 5.36 s⁻¹, β = 7.46 × 10⁻⁵ s"
+  },
+  {
+   "id": "balance",
+   "quantity": "relative energy balance error at t = 0.0117 s",
+   "measure": {
+    "from": "dyn",
+    "pointer": "/energy_balance"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-10
+   },
+   "reason": "at α = 0 Newmark's average acceleration satisfies the trapezoidal energy identity (kinetic + internal + dissipated − external = 0) to round-off"
+  }
+ ]
+}

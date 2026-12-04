@@ -28,6 +28,7 @@ pub(crate) fn is_solve(id: &str) -> bool {
             | "solve.driven"
             | "solve.buckle"
             | "solve.explicit"
+            | "solve.implicit_dynamic"
             | "solve.fluid"
     )
 }

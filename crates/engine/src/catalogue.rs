@@ -635,6 +635,15 @@ pub static CATALOGUE: &[Capability] = &[
         r#"{"procedure": {"type": "explicit_dynamic"}}"#,
     ),
     variant(
+        "model.step.implicit_dynamic",
+        "Implicit Dynamic",
+        Steps,
+        "Procedures",
+        "A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration or HHT-α, with Rayleigh and dashpot damping",
+        "model.step.create",
+        r#"{"procedure": {"type": "implicit_dynamic"}}"#,
+    ),
+    variant(
         "model.step.cavity",
         "Cavity",
         Steps,
@@ -817,6 +826,13 @@ pub static CATALOGUE: &[Capability] = &[
         Solve,
         "Implicit",
         "S-parameters of an electromagnetic driven step's waveguide ports, or the far field of its sources in open space, over a frequency sweep",
+    ),
+    ready(
+        "solve.implicit_dynamic",
+        "Implicit Dynamic",
+        Solve,
+        "Implicit",
+        "Linear transient response of an implicit dynamic step by Newmark's average acceleration or HHT-α, on one factorization",
     ),
     ready(
         "solve.explicit",

@@ -576,6 +576,16 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.implicit_dynamic",
+        &[
+            ("/increment", Dim::Time),
+            ("/time", Dim::Time),
+            ("/total_mass", Dim::Mass),
+            ("/energy/*", Dim::Of(Quantity::Energy)),
+            ("/max_displacement/value", Dim::Length),
+        ],
+    ),
+    (
         "solve.fluid",
         &[
             ("/time_step", Dim::Time),
