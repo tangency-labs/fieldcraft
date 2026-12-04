@@ -10,7 +10,7 @@ struct Params {
     slots: u32, faces: u32, row: u32, chunks: u32,
     chunk_row: u32, entries_at: u32,
     bface_at: u32,
-    _pad: u32,
+    vtx_at: u32,
     dt: f32, half_dt: f32, two_over_dt: f32, c2: f32,
     inv_c2: f32, rho_ref: f32, mu: f32, bulk: f32,
     ab_now: f32, ab_before: f32, _p1: f32, _p2: f32,
@@ -58,4 +58,21 @@ fn sym(k: u32, c: u32, b: vec3<f32>) -> vec3<f32> {
         r0.y * b.x + r1.x * b.y + r1.y * b.z,
         r0.z * b.x + r1.y * b.y + r1.z * b.z,
     );
+}
+@group(0) @binding(23) var<storage, read> vtx: array<vec4<f32>>;
+
+// The vertex points of slot c's least-squares stencil (kind 0 density, 1 velocity): entries [x, y) of `vtx`, each the vector
+// d from the cell centre (xyz); entry q's neighbour slot is the u32 after the 2·slots + 1 offsets in `cell_faces`.
+// The weight is 1/|d|^2, the CPU's.
+fn vtx_range(c: u32, kind: u32) -> vec2<u32> {
+    let at = P.vtx_at + 2u * c + kind;
+    return vec2<u32>(cell_faces[at], cell_faces[at + 1u]);
+}
+
+fn vtx_slot(q: u32) -> u32 {
+    return cell_faces[P.vtx_at + 2u * P.slots + 1u + q];
+}
+
+fn vtx_weight(d: vec3<f32>) -> f32 {
+    return 1.0 / dot(d, d);
 }

@@ -134,6 +134,7 @@ enum Slot {
     Coef,
     CalA,
     CalB,
+    Vtx,
 }
 
 fn slot_of_binding(binding: u32) -> Option<Slot> {
@@ -161,6 +162,7 @@ fn slot_of_binding(binding: u32) -> Option<Slot> {
         20 => Slot::Coef,
         21 => Slot::CalA,
         22 => Slot::CalB,
+        23 => Slot::Vtx,
         _ => return None,
     })
 }
@@ -302,6 +304,7 @@ fn to_u32(n: usize, what: &str) -> Result<u32> {
 struct Buffers {
     params: wgpu::Buffer,
     cell_faces: wgpu::Buffer,
+    vtx: wgpu::Buffer,
     face_geo: wgpu::Buffer,
     cell_geo: wgpu::Buffer,
     state: [wgpu::Buffer; 2],
@@ -331,6 +334,7 @@ impl Buffers {
         let buffer = match slot {
             Slot::Params => &self.params,
             Slot::CellFaces => &self.cell_faces,
+            Slot::Vtx => &self.vtx,
             Slot::FaceGeo => &self.face_geo,
             Slot::CellGeo => &self.cell_geo,
             Slot::St => &self.state[parity],
@@ -605,7 +609,7 @@ fn params_bytes(tables: &Tables, slot_gx: u32, chunk_gx: u32) -> Result<Vec<u8>>
         chunk_gx,
         to_u32(tables.slots + 1, "entries offset")?,
         to_u32(3 * tables.faces, "boundary record offset")?,
-        0,
+        to_u32(tables.vtx_at, "vertex offsets")?,
     ];
     let mut bytes = bytes_u32(&words);
     let floats = [
@@ -673,6 +677,12 @@ fn make_buffers(
     let buffers = Buffers {
         params: make("params", PARAMS_BYTES as u64, uniform, params)?,
         cell_faces: make("cell_faces", 4 * t.cell_faces.len() as u64, storage, &bytes_u32(&t.cell_faces))?,
+        vtx: make(
+            "vtx",
+            16 * t.vtx.len() as u64,
+            storage,
+            &bytes_f32(t.vtx.iter().flat_map(|&(_, d)| [d[0] as f32, d[1] as f32, d[2] as f32, 0.0])),
+        )?,
         face_geo: make("face_geo", 16 * t.face_geo.len() as u64, storage, &vec4(&t.face_geo))?,
         cell_geo: make("cell_geo", 16 * t.cell_geo.len() as u64, storage, &vec4(&t.cell_geo))?,
         state: [state("state0", &mut make)?, state("state1", &mut make)?],

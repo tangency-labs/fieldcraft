@@ -49,7 +49,13 @@ pub struct Tables {
     pub boundary_faces: usize,
     /// Device face φ → mesh face.
     pub face_of: Vec<u32>,
+    /// `slots + 1` entry offsets, the entries (two words each), then from `vtx_at` the `2·slots + 1` offsets into `vtx`:
+    /// slot `s`'s density points are `vtx[off[2s]..off[2s + 1]]`, its velocity points `vtx[off[2s + 1]..off[2s + 2]]`.
+    /// After those offsets, the neighbour slot of each entry of `vtx`, in order.
     pub cell_faces: Vec<u32>,
+    pub vtx_at: usize,
+    /// The vertex points of every slot, density then velocity: the neighbour's slot and its vector from the cell centre.
+    pub vtx: Vec<(u32, [f64; 3])>,
     pub face_geo: Vec<[f64; 4]>,
     pub cell_geo: Vec<[f64; 4]>,
     pub sweep_f: Vec<[f64; 4]>,
@@ -427,6 +433,20 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
     let face_of = face_order.to_vec();
     let vertex_rho = vertex_stencil(&lr, &layout, slots)?;
     let vertex_u = vertex_stencil(&lu, &layout, slots)?;
+    let vtx_at = cell_faces.len();
+    let mut vtx = Vec::with_capacity(vertex_rho.entries.len() + vertex_u.entries.len());
+    cell_faces.push(0);
+    for slot in 0..slots {
+        for stencil in [&vertex_rho, &vertex_u] {
+            let (a, b) = (at(&stencil.ptr, slot)? as usize, at(&stencil.ptr, slot + 1)? as usize);
+            vtx.extend_from_slice(stencil.entries.get(a..b).ok_or_else(|| internal("a vertex stencil is out of range".into()))?);
+            cell_faces.push(word(vtx.len(), "vertex point count")?);
+        }
+    }
+    // The points' neighbour slots follow the offsets: indices stay in u32 words (never bits inside an f32).
+    for &(n, _) in &vtx {
+        cell_faces.push(n);
+    }
     Ok(Tables {
         layout,
         cells,
@@ -435,6 +455,8 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         boundary_faces,
         face_of,
         cell_faces,
+        vtx_at,
+        vtx,
         face_geo,
         cell_geo,
         sweep_f,
@@ -536,13 +558,16 @@ mod tests {
         ]
     }
 
+    /// The walls and the outflow of `walls_and_outflow`, without the z walls (z periodic).
+    fn walls_and_outflow_xy() -> Vec<(u16, Condition)> {
+        walls_and_outflow().into_iter().filter(|(p, _)| *p != Z0 && *p != Z1).collect()
+    }
+
     /// The mesh, its boundaries, the fluid and a step of half the viscous limit.
     fn setup(case: Case) -> (Mesh, Boundaries, Fluid, f64) {
         let (mesh, conditions) = match case {
             Case::Hex => (mesh_of(ElementKind::Hex8, [1.2, 1.0, 0.8], [6, 5, 4], [false; 3], 0.2), walls_and_outflow()),
-            // Walled wedges leave cell 49 without a gradient stencil (Solver::new refuses them too), so the wedge
-            // case is the fully periodic box, as the fv flow tests build wedges; walls are covered by Hex.
-            Case::Wedge => (mesh_of(ElementKind::Wedge6, [1.2, 1.0, 0.8], [6, 5, 4], [true; 3], 0.25), Vec::new()),
+            Case::Wedge => (mesh_of(ElementKind::Wedge6, [1.2, 1.0, 0.8], [6, 5, 4], [false, false, true], 0.25), walls_and_outflow_xy()),
             Case::Periodic => (mesh_of(ElementKind::Hex8, [3.0, 3.0, 1.0], [3, 3, 1], [true; 3], 0.0), Vec::new()),
         };
         let boundaries = Boundaries::new(&mesh, conditions).expect("boundaries");
@@ -640,6 +665,30 @@ mod tests {
             assert_eq!(beta, t.boundary_faces);
             assert_eq!(t.face_geo.len(), 3 * t.faces + t.boundary_faces);
         }
+    }
+
+    /// A walled wedge box exports its vertex points (the extra neighbours of its rank-deficient cells).
+    #[test]
+    fn vertex_points_of_the_walled_wedge_are_exported() {
+        let (mesh, boundaries, t) = tables_of(Case::Wedge);
+        let lr = LeastSquares::new(&mesh, &boundaries.density_given()).expect("lsq");
+        assert_eq!(t.vertex_rho.ptr.len(), t.slots + 1);
+        let mut total = 0;
+        for slot in 0..t.slots {
+            let cell = t.layout.cell_of_slot()[slot];
+            let (a, b) = (t.vertex_rho.ptr[slot] as usize, t.vertex_rho.ptr[slot + 1] as usize);
+            if cell == NO_CELL {
+                assert_eq!(a, b);
+                continue;
+            }
+            let (cells, d) = lr.extra(cell as usize);
+            assert_eq!(b - a, cells.len());
+            for (k, (&n, &dk)) in cells.iter().zip(d).enumerate() {
+                assert_eq!(t.vertex_rho.entries[a + k], (t.layout.slot_of_cell()[n as usize], dk));
+            }
+            total += b - a;
+        }
+        assert!(total > 0, "a walled wedge box has vertex points");
     }
 
     #[test]
