@@ -110,6 +110,30 @@ pub fn curved_mapped_quad_mesh(face: &CurvedFace, boundary: &[[f64; 3]], corners
     Flat::new(face)?.mapped(boundary, corners, opts)?.map_err(Fold::into_error)
 }
 
+/// A face's flattening for meshers that work in its plane themselves (the sweep's curved
+/// source): points of the face's boundary into the plane, and points of the plane back onto the
+/// face's tessellation. Counterclockwise in the plane is counterclockwise about the face's
+/// normal (the triangles' orientation).
+pub(crate) struct Chart<'a>(Flat<'a>);
+
+impl<'a> Chart<'a> {
+    pub(crate) fn new(face: &'a CurvedFace<'a>) -> Result<Chart<'a>> {
+        Ok(Chart(Flat::new(face)?))
+    }
+
+    /// Points on the face's boundary (within [`Flat::boundary`]'s reach of it), in the plane.
+    pub(crate) fn to_plane(&self, points: &[P]) -> Result<Vec<[f64; 2]>> {
+        Ok(self.0.boundary(&[points.to_vec()])?.concat().iter().map(|b| b.uv).collect())
+    }
+
+    /// The point of the face's tessellation at `q`, and the map's scale there (plane length over
+    /// face length).
+    pub(crate) fn to_face(&self, q: [f64; 2]) -> Result<(P, f64)> {
+        let (p, _, s) = self.0.lift(q)?;
+        Ok((p, s))
+    }
+}
+
 /// A face, its flattening and the search structures between them.
 struct Flat<'a> {
     face: &'a CurvedFace<'a>,

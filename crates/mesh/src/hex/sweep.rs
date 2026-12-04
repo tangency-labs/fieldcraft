@@ -1,5 +1,6 @@
-//! One-to-one sweeping from a planar source face to a planar target face through rings of
-//! linking faces.
+//! One-to-one sweeping from a source face to a target face through rings of linking faces:
+//! planar to planar, or, when no planar source fits, from a curved face with an exact surface to
+//! a target of any shape.
 //!
 //! **Recognition** (Blacker, *The Cooper tool*, Proc. 5th International Meshing Roundtable,
 //! 1996). Starting from the source's loops, each loop edge leads to the linking face across it.
@@ -22,17 +23,26 @@
 //! weights (the boundary-residual correction of Knupp, *Next-generation sweep tool: a method for
 //! generating all-hex meshes on two-and-one-half dimensional geometries*, Proc. 7th International
 //! Meshing Roundtable, 1998). The last layer is projected onto the target face.
+//!
+//! **Curved sources.** The source is meshed in its least squares conformal flattening
+//! ([`crate::quad::curved`]) by the same schemes, and its nodes are lifted onto it. No affine map
+//! of the plane carries the source ring onto a layer, so each interior node runs on a straight
+//! path to its image on the target (moved by the ring's weighted displacement and projected), at
+//! the ring's weighted arc-length fraction, plus the ring's weighted departure from its own
+//! straight paths ([`Paths`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::brep::Brep;
 use super::geom::{add, scale};
 use super::interval::Intervals;
-use super::layered::{Frame, PlaneField};
+use super::layered::Frame;
 use super::region;
 use super::{Ctx, Raw, project_to_face, project_to_faces};
+use crate::quad::curved::{Chart, CurvedFace};
 use crate::quad::transfinite_grid;
-use crate::vec3::{P, dot, sub};
+use crate::size::SizeField;
+use crate::vec3::{P, dist, dot, lerp, sub};
 use crate::{Error, Result};
 
 /// Unit normals this close to parallel are one direction.
@@ -66,14 +76,21 @@ struct Topology {
 /// Sweep the body, with the source's curves `2^refine` times finer than the size asks.
 pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<Raw> {
     let brep = ctx.brep;
-    let mut planar: Vec<usize> = (0..brep.faces.len()).filter(|&f| brep.faces.get(f).is_some_and(|x| x.plane.is_some())).collect();
-    if planar.is_empty() {
-        return Err(Error::Unsupported("no planar face to sweep from".into()));
-    }
+    // Planar sources first, largest first; then curved faces with an exact surface,
+    // which sweep along their normals to a target of any shape.
     let area = |f: usize| brep.faces.get(f).map_or(0.0, |x| x.area);
-    planar.sort_by(|&a, &b| area(b).total_cmp(&area(a)).then(a.cmp(&b)));
+    let by_area = |mut v: Vec<usize>| {
+        v.sort_by(|&a, &b| area(b).total_cmp(&area(a)).then(a.cmp(&b)));
+        v.truncate(MAX_SOURCES);
+        v
+    };
+    let planar = by_area((0..brep.faces.len()).filter(|&f| brep.faces.get(f).is_some_and(|x| x.plane.is_some())).collect());
+    let curved = by_area((0..brep.faces.len()).filter(|&f| brep.faces.get(f).is_some_and(|x| x.plane.is_none() && x.surface.is_some())).collect());
+    if planar.is_empty() && curved.is_empty() {
+        return Err(Error::Unsupported("no planar face or face with an exact surface to sweep from".into()));
+    }
     let mut reasons = Vec::new();
-    for &s in planar.iter().take(MAX_SOURCES) {
+    for &s in planar.iter().chain(&curved) {
         match topology(brep, s) {
             Ok(topo) => return build(ctx, &topo, refine),
             Err(e) => reasons.push(format!("from face {}: {e}", brep.face_tag(s))),
@@ -98,7 +115,10 @@ fn topology(brep: &Brep, s: usize) -> std::result::Result<Topology, String> {
             }
             let across: Vec<usize> = front.iter().map(|&(e, _, below)| brep.edges.get(e).map_or(usize::MAX, |x| x.other(below))).collect();
             let first = across.first().copied().ok_or("an empty loop")?;
-            if across.iter().all(|&f| f == first) && brep.faces.get(first).is_some_and(|x| x.plane.is_some()) && is_loop_of(brep, first, &front) {
+            // The target: one face closing the front, planar for a planar source, any for a
+            // curved one.
+            let closes = brep.faces.get(first).is_some_and(|x| x.plane.is_some() || source.plane.is_none());
+            if across.iter().all(|&f| f == first) && closes && is_loop_of(brep, first, &front) {
                 match target {
                     None => target = Some(first),
                     Some(t) if t == first => {}
@@ -246,7 +266,16 @@ fn chain(edge_nodes: &[Vec<u32>], uses: &[(usize, bool)]) -> Vec<u32> {
 fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
     let brep = ctx.brep;
     let source = brep.faces.get(topo.source).ok_or_else(|| Error::Failed("source face".into()))?;
-    let (s_point, s_normal) = source.plane.ok_or_else(|| Error::Failed("the source is not planar".into()))?;
+    // The source's plane: its own for a planar source (u × v along the sweep, into the solid),
+    // its conformal flattening for a curved one.
+    let (patch_points, patch_triangles) = face_patch(brep, topo.source)?;
+    let patch = CurvedFace { points: &patch_points, triangles: &patch_triangles, surface: None };
+    let chart = match source.plane {
+        Some((s_point, s_normal)) => {
+            Source::Plane(Frame::translate(s_point, scale(s_normal, -1.0)).ok_or_else(|| Error::Failed("source normal".into()))?)
+        }
+        None => Source::Curved(Box::new(Chart::new(&patch)?)),
+    };
     // Interval assignment over the B-rep edges.
     let mut ia = Intervals::default();
     let sides: BTreeSet<usize> = topo.rings.iter().flatten().flatten().flat_map(|l| [l.right.0, l.left.0]).collect();
@@ -281,11 +310,11 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
             }
         }
     }
-    // The source's frame: u × v along the sweep (into the solid).
-    let frame = Frame::translate(s_point, scale(s_normal, -1.0)).ok_or_else(|| Error::Failed("source normal".into()))?;
-    let q = |p: P| frame.coords(p).0;
-    let polylines: Vec<Vec<Vec<[f64; 2]>>> =
-        source.loops.iter().map(|lp| lp.iter().map(|&(e, f)| brep.edge_points(e, f).into_iter().map(q).collect()).collect()).collect();
+    let polylines: Vec<Vec<Vec<[f64; 2]>>> = source
+        .loops
+        .iter()
+        .map(|lp| lp.iter().map(|&(e, f)| chart.plane(&brep.edge_points(e, f))).collect::<Result<Vec<_>>>())
+        .collect::<Result<_>>()?;
     let scheme = region::classify(&polylines);
     let loop_vars: Vec<Vec<usize>> = source.loops.iter().map(|lp| vars(lp)).collect();
     region::constrain(&mut ia, &loop_vars, scheme);
@@ -375,8 +404,9 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
     }
     // Source mesh on the layer-0 rings, which run as the source's loops do.
     let ring0: Vec<Vec<u32>> = rings_by_layer.iter().map(|l| l.first().cloned().unwrap_or_default()).collect();
-    let loops2: Vec<Vec<[f64; 2]>> = ring0.iter().map(|r| r.iter().map(|&i| q(nodes.get(i))).collect()).collect();
-    let plane_field = PlaneField { field: ctx.field, frame, h: 0.0 };
+    let loops2: Vec<Vec<[f64; 2]>> =
+        ring0.iter().map(|r| chart.plane(&r.iter().map(|&i| nodes.get(i)).collect::<Vec<_>>())).collect::<Result<_>>()?;
+    let plane_field = SourceField { source: &chart, field: ctx.field, failure: std::cell::RefCell::new(None) };
     // Where each loop's edge uses start in its ring: at the edges' first vertices.
     let starts: Vec<Vec<usize>> = source
         .loops
@@ -409,7 +439,11 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
         },
         other => (other, starts),
     };
-    let (mesh, used_scheme) = region::mesh(&loops2, &starts, scheme, &plane_field, &ctx.opts.quad)?;
+    let meshed = region::mesh(&loops2, &starts, scheme, &plane_field, &ctx.opts.quad);
+    if let Some(e) = plane_field.failure.into_inner() {
+        return Err(e);
+    }
+    let (mesh, used_scheme) = meshed?;
     let boundary_ids: Vec<u32> = ring0.concat();
     let n_boundary = boundary_ids.len();
     if mesh.boundary_nodes != n_boundary {
@@ -424,9 +458,14 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
     if work > MAX_CORRECTION_WORK {
         return Err(Error::Limit(format!("placing the sweep's interior nodes would take {work} steps; the limit is {MAX_CORRECTION_WORK}")));
     }
-    let s_ring: Vec<[f64; 2]> = boundary_ids.iter().map(|&i| q(nodes.get(i))).collect();
+    let s_ring: Vec<[f64; 2]> = loops2.concat();
     // Interior nodes, layer by layer. The residual weights depend only on the source plane.
     let weights: Vec<Vec<(usize, f64)>> = interior2.iter().map(|p| shepard_weights(*p, &s_ring)).collect();
+    // A curved source: each interior node follows the ring's layers (see [`Paths`]).
+    let curved_paths = match chart {
+        Source::Curved(_) => Some(Paths::new(ctx, topo, &chart, &interior2, &weights, &rings_by_layer, &nodes, n_layers)?),
+        Source::Plane(_) => None,
+    };
     let mut layer_nodes: Vec<Vec<u32>> = Vec::with_capacity(n_layers + 1);
     for j in 0..=n_layers {
         let ring: Vec<u32> = rings_by_layer.iter().flat_map(|l| l.get(j).cloned().unwrap_or_default()).collect();
@@ -435,7 +474,17 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
         }
         let mut ids = ring.clone();
         if j == 0 {
-            ids.extend(interior2.iter().map(|p| nodes.add(frame.point(*p, 0.0))));
+            for p in &interior2 {
+                let y = chart.face(*p)?;
+                let y = if matches!(chart, Source::Curved(_)) { project_to_face(ctx, topo.source, y).unwrap_or(y) } else { y };
+                ids.push(nodes.add(y));
+            }
+        } else if let Some(curved) = curved_paths.as_ref() {
+            for (k, w) in weights.iter().enumerate() {
+                let y = curved.at(k, j, w, n_layers);
+                let y = if j == n_layers { project_to_face(ctx, topo.target, y).unwrap_or(y) } else { y };
+                ids.push(nodes.add(y));
+            }
         } else {
             let x: Vec<P> = ring.iter().map(|&i| nodes.get(i)).collect();
             let map = Affine::fit(&s_ring, &x)?;
@@ -575,4 +624,272 @@ pub(super) fn shepard_weights(p: [f64; 2], ring: &[[f64; 2]]) -> Vec<(usize, f64
         }
     }
     w
+}
+
+/// The plane a sweep's source is meshed in.
+enum Source<'a> {
+    /// A planar source's own frame.
+    Plane(Frame),
+    /// A curved source's conformal flattening, mirrored so that counterclockwise in the plane
+    /// turns about the inward normal, as a planar source's frame does.
+    Curved(Box<Chart<'a>>),
+}
+
+impl Source<'_> {
+    fn plane(&self, points: &[P]) -> Result<Vec<[f64; 2]>> {
+        match self {
+            Source::Plane(f) => Ok(points.iter().map(|p| f.coords(*p).0).collect()),
+            Source::Curved(c) => Ok(c.to_plane(points)?.into_iter().map(|q| [q[0], -q[1]]).collect()),
+        }
+    }
+
+    /// The point of the source at `q` (on its tessellation for a curved source).
+    fn face(&self, q: [f64; 2]) -> Result<P> {
+        match self {
+            Source::Plane(f) => Ok(f.point(q, 0.0)),
+            Source::Curved(c) => Ok(c.to_face([q[0], -q[1]])?.0),
+        }
+    }
+}
+
+/// The size field in the source's plane.
+struct SourceField<'a> {
+    source: &'a Source<'a>,
+    field: &'a dyn SizeField,
+    /// The first point the source could not place (a size field cannot fail; the caller checks).
+    failure: std::cell::RefCell<Option<Error>>,
+}
+
+impl SizeField for SourceField<'_> {
+    fn size(&self, p: [f64; 3]) -> f64 {
+        match self.source {
+            Source::Plane(f) => self.field.size(f.point([p[0], p[1]], 0.0)),
+            Source::Curved(c) => match c.to_face([p[0], -p[1]]) {
+                Ok((x, scale)) => self.field.size(x) * scale,
+                Err(e) => {
+                    self.failure.borrow_mut().get_or_insert(e);
+                    f64::NAN
+                }
+            },
+        }
+    }
+}
+
+/// The source face's own tessellation: its points renumbered from 0 in first use, and its
+/// triangles.
+fn face_patch(brep: &Brep, f: usize) -> Result<(Vec<P>, Vec<[u32; 3]>)> {
+    let face = brep.faces.get(f).ok_or_else(|| Error::Failed("source face".into()))?;
+    let (points, triangles) = (brep.surface.points(), brep.surface.triangles());
+    let mut local: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut out_points = Vec::new();
+    let mut out = Vec::with_capacity(face.triangles.len());
+    for &t in &face.triangles {
+        let tri = triangles.get(t as usize).ok_or_else(|| Error::Failed("source triangle".into()))?;
+        let mut ids = [0u32; 3];
+        for (k, &v) in tri.iter().enumerate() {
+            ids[k] = match local.get(&v) {
+                Some(&l) => l,
+                None => {
+                    out_points.push(*points.get(v as usize).ok_or_else(|| Error::Failed("source point".into()))?);
+                    let l = out_points.len() as u32 - 1;
+                    local.insert(v, l);
+                    l
+                }
+            };
+        }
+        out.push(ids);
+    }
+    Ok((out_points, out))
+}
+
+/// Interior node paths of a sweep from a curved source, where no affine map of the plane
+/// carries the source ring onto the layers. Each interior node `p` of the source goes to its
+/// image on the target, `q`: `p` moved by the inverse-distance weighted (Shepard) mean of the
+/// ring's source-to-target displacements and projected onto the target. Layer `j` puts it at
+/// the weighted mean of the ring nodes' arc-length fractions along their side edges, on the
+/// straight path from `p` to `q`, plus the weighted mean of the ring's departures from their own
+/// straight paths (the boundary-residual correction of Knupp 1998 on straight paths in place of
+/// an affine map).
+struct Paths {
+    /// Per interior node: its source point and its target point.
+    ends: Vec<(P, P)>,
+    /// Per ring node: its arc-length fraction at each layer, and its departure from its straight
+    /// path there.
+    fraction: Vec<Vec<f64>>,
+    residual: Vec<Vec<P>>,
+}
+
+impl Paths {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        ctx: &Ctx,
+        topo: &Topology,
+        chart: &Source,
+        interior: &[[f64; 2]],
+        weights: &[Vec<(usize, f64)>],
+        rings_by_layer: &[Vec<Vec<u32>>],
+        nodes: &Nodes,
+        n_layers: usize,
+    ) -> Result<Paths> {
+        // Ring columns: per boundary node of the source, its node at every layer.
+        let n_ring: usize = rings_by_layer.iter().map(|l| l.first().map_or(0, Vec::len)).sum();
+        let mut columns: Vec<Vec<P>> = vec![Vec::with_capacity(n_layers + 1); n_ring];
+        for j in 0..=n_layers {
+            let ring: Vec<u32> = rings_by_layer.iter().flat_map(|l| l.get(j).cloned().unwrap_or_default()).collect();
+            if ring.len() != n_ring {
+                return Err(Error::Failed(format!("layer {j}'s ring has {} nodes, the source's {n_ring}", ring.len())));
+            }
+            for (c, &i) in columns.iter_mut().zip(&ring) {
+                c.push(nodes.get(i));
+            }
+        }
+        let mut fraction = Vec::with_capacity(n_ring);
+        let mut residual = Vec::with_capacity(n_ring);
+        for c in &columns {
+            let mut run = vec![0.0; c.len()];
+            for j in 1..c.len() {
+                run[j] = run[j - 1] + dist(c[j - 1], c[j]);
+            }
+            let total = run.last().copied().unwrap_or(0.0);
+            let t: Vec<f64> = run.iter().map(|r| if total > 0.0 { r / total } else { 0.0 }).collect();
+            let (a, b) = (c.first().copied().unwrap_or([0.0; 3]), c.last().copied().unwrap_or([0.0; 3]));
+            residual.push(c.iter().zip(&t).map(|(x, &tj)| sub(*x, lerp(a, b, tj))).collect());
+            fraction.push(t);
+        }
+        let mut ends = Vec::with_capacity(interior.len());
+        for (p2, w) in interior.iter().zip(weights) {
+            let p = chart.face(*p2)?;
+            let p = project_to_face(ctx, topo.source, p).unwrap_or(p);
+            let shift = w.iter().fold([0.0; 3], |acc, &(k, wk)| {
+                let c = columns.get(k);
+                let d = match (c.and_then(|c| c.first()), c.and_then(|c| c.last())) {
+                    (Some(a), Some(b)) => sub(*b, *a),
+                    _ => [0.0; 3],
+                };
+                add(acc, scale(d, wk))
+            });
+            let guess = add(p, shift);
+            ends.push((p, project_to_face(ctx, topo.target, guess).unwrap_or(guess)));
+        }
+        Ok(Paths { ends, fraction, residual })
+    }
+
+    /// Interior node `k` at layer `j` of `n`, with its ring weights `w`.
+    fn at(&self, k: usize, j: usize, w: &[(usize, f64)], n: usize) -> P {
+        let Some(&(p, q)) = self.ends.get(k) else { return [0.0; 3] };
+        if j >= n {
+            return q;
+        }
+        let t: f64 = w.iter().map(|&(r, wr)| wr * self.fraction.get(r).and_then(|f| f.get(j)).copied().unwrap_or(0.0)).sum();
+        let correction =
+            w.iter().fold([0.0; 3], |acc, &(r, wr)| add(acc, scale(self.residual.get(r).and_then(|x| x.get(j)).copied().unwrap_or([0.0; 3]), wr)));
+        add(lerp(p, q, t), correction)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::geom::Surface;
+    use super::super::geom::TriangleTree;
+    use super::*;
+    use crate::hex::HexOptions;
+    use crate::size::UniformSize;
+    use crate::surface::{BoundarySurface, SurfaceOptions};
+    use crate::tet::geometry::sin_cos;
+    use crate::vec3::{cross, det, norm};
+
+    /// A sector of a spherical shell (radii 20 and 24, longitude 0 to 60°, latitude ±30°): two
+    /// sphere patches (tags 0 inner, 1 outer), two cones (2, 3) and two planes through the axis
+    /// (4, 5), every face a structured grid of `n × n` cells.
+    fn shell_sector(n: usize) -> (BoundarySurface, Vec<Option<Surface>>) {
+        let (ri, ro) = (20.0, 24.0);
+        let at = |r: f64, lon: f64, lat: f64| {
+            let (so, co) = sin_cos(lon.to_radians());
+            let (sa, ca) = sin_cos(lat.to_radians());
+            [r * ca * co, r * ca * so, r * sa]
+        };
+        let mut pts: Vec<P> = Vec::new();
+        let mut tris = Vec::new();
+        let mut tags = Vec::new();
+        // A face f(s, t), s and t in [0, 1], turned so its normal points `outward(p)`.
+        let mut face = |f: &dyn Fn(f64, f64) -> P, outward: &dyn Fn(P) -> P, tag: u32| {
+            let base = pts.len() as u32;
+            for j in 0..=n {
+                for i in 0..=n {
+                    pts.push(f(i as f64 / n as f64, j as f64 / n as f64));
+                }
+            }
+            let id = |i: usize, j: usize| base + (j * (n + 1) + i) as u32;
+            for j in 0..n {
+                for i in 0..n {
+                    let q = [id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1)];
+                    let p = |k: u32| pts[k as usize];
+                    let c = scale(add(add(p(q[0]), p(q[1])), add(p(q[2]), p(q[3]))), 0.25);
+                    let n0 = cross(sub(p(q[1]), p(q[0])), sub(p(q[2]), p(q[0])));
+                    let q = if dot(n0, outward(c)) < 0.0 { [q[0], q[3], q[2], q[1]] } else { q };
+                    tris.push([q[0], q[1], q[2]]);
+                    tris.push([q[0], q[2], q[3]]);
+                    tags.extend([tag, tag]);
+                }
+            }
+        };
+        let (lon, lat) = (|s: f64| 60.0 * s, |t: f64| -30.0 + 60.0 * t);
+        let radius = |s: f64| ri + (ro - ri) * s;
+        face(&|s, t| at(ri, lon(s), lat(t)), &|p| scale(p, -1.0), 0);
+        face(&|s, t| at(ro, lon(s), lat(t)), &|p| p, 1);
+        face(&|s, t| at(radius(t), lon(s), -30.0), &|_| [0.0, 0.0, -1.0], 2);
+        face(&|s, t| at(radius(t), lon(s), 30.0), &|_| [0.0, 0.0, 1.0], 3);
+        face(&|s, t| at(radius(s), 0.0, lat(t)), &|_| [0.0, -1.0, 0.0], 4);
+        let (s60, c60) = sin_cos(60f64.to_radians());
+        face(&|s, t| at(radius(s), 60.0, lat(t)), &|_| [-s60, c60, 0.0], 5);
+        let surface = BoundarySurface::new(&pts, &tris, &tags, &SurfaceOptions::default()).unwrap();
+        let sphere = |r: f64| Some(Surface::Sphere { center: [0.0; 3], radius: r });
+        let cone = |up: f64| Some(Surface::Cone { apex: [0.0; 3], axis: [0.0, 0.0, up], half_angle: 60f64.to_radians() });
+        let plane = |n: P| Some(Surface::Plane { point: [0.0; 3], normal: n });
+        (surface, vec![sphere(ri), sphere(ro), cone(-1.0), cone(1.0), plane([0.0, -1.0, 0.0]), plane([-s60, c60, 0.0])])
+    }
+
+    /// The corner determinants of a hex8 (bottom 0–3, top 4–7), all positive for a valid one.
+    fn corners_positive(x: &[P], h: &[u32; 8]) -> bool {
+        let p = |k: usize| x[h[k] as usize];
+        (0..4).all(|k| {
+            let (b, t) = (k, k + 4);
+            let (bn, bp) = ((k + 1) % 4, (k + 3) % 4);
+            det(sub(p(bn), p(b)), sub(p(bp), p(b)), sub(p(t), p(b))) > 0.0 && det(sub(p(bp + 4), p(t)), sub(p(bn + 4), p(t)), sub(p(b), p(t))) > 0.0
+        })
+    }
+
+    #[test]
+    fn a_curved_source_sweeps_along_its_normals_to_a_curved_target() {
+        let (surface, faces) = shell_sector(8);
+        let brep = Brep::new(&surface, &faces).unwrap();
+        let tree = TriangleTree::new(&surface).unwrap();
+        let opts = HexOptions::default();
+        let field = UniformSize(2.0);
+        let ctx = Ctx::new(&brep, &tree, &field, &opts).unwrap();
+        let inner = (0..brep.faces.len()).find(|&f| brep.faces[f].id == 0).unwrap();
+        let outer = (0..brep.faces.len()).find(|&f| brep.faces[f].id == 1).unwrap();
+        let topo = topology(&brep, inner).unwrap();
+        assert_eq!(topo.target, outer);
+        let raw = build(&ctx, &topo, 0).unwrap();
+        assert!(raw.hexes.len() > 100, "{}", raw.hexes.len());
+        assert!(raw.hexes.iter().all(|h| corners_positive(&raw.nodes, h)), "an inverted hex");
+        // Every node between the spheres; the volume of the shell sector.
+        assert!(raw.nodes.iter().all(|p| (20.0 - 1e-9..=24.0 + 1e-9).contains(&norm(*p))));
+        let volume: f64 = raw
+            .hexes
+            .iter()
+            .map(|h| {
+                let p = |k: usize| raw.nodes[h[k] as usize];
+                // Six tetrahedra about the diagonal 0–6.
+                [[0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6], [0, 5, 1, 6]]
+                    .iter()
+                    .map(|t| det(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])), sub(p(t[3]), p(t[0]))) / 6.0)
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+            .abs();
+        let exact = (24f64.powi(3) - 20f64.powi(3)) / 3.0 * 60f64.to_radians() * 1.0;
+        assert!((volume - exact).abs() < 0.02 * exact, "{volume} vs {exact}");
+    }
 }
