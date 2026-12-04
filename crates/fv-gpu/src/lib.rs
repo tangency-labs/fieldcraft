@@ -1,5 +1,8 @@
 //! FieldCraft's finite-volume zone on the GPU: the fv step as wgpu compute shaders in single
 //! precision, checked against the CPU f64 reference. The device comes from `fieldcraft_gpu::compute`.
+//!
+//! Modules: `layout` (the device order of cells and lines), `tables` (the host tables), `native` (the device and its
+//! dispatches), `zone` (`GpuZone`, the stepping zone).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -7,6 +10,10 @@ pub mod layout;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 pub mod tables;
+#[cfg(not(target_arch = "wasm32"))]
+mod zone;
+#[cfg(not(target_arch = "wasm32"))]
+pub use zone::GpuZone;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
