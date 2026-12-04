@@ -29,7 +29,7 @@ crates in strictly lower layers.
 | L2 | `fieldcraft-solver` | Implicit solver: assembly from the resolved model, boundary conditions, sparse direct solution, linear static and modal analysis, stresses and reactions. | started |
 | L2 | `fieldcraft-fcm` | Finite cell solver: a linear static step of one body on a Cartesian background grid, with no body-fitted mesh, or of several bodies, each on its own grid and bonded or sliding where faces of theirs touch. Integrated Legendre shape functions of degree 1 to 8 on the cells that hold material, cut cells integrated from the surface's triangles (exactly for the triangulated body, to rounding, where that decides the cell; by quadrature otherwise), supports imposed weakly by Nitsche's method, cut-or-not and inside-or-outside decided by exact predicates. Cells divided where the surface is curved and where the solution is least resolved, in one conforming basis over all levels; material a cell holds in separate pieces has unknowns of its own in each. Uses `mesh` for the boundary surface and the predicates and `solver` for the sparse matrix, the ordering and the Cholesky factorization; a system whose factor would not fit is solved by conjugate gradients with a two-level additive Schwarz preconditioner. A library so far: no command reaches it yet. | started |
 | L2 | `fieldcraft-fv` | Finite-volume flow solver, the wall zone of the zonal hybrid with the lattice: isothermal weakly compressible Navier–Stokes with p = c_s²ρ, cell-centred and collocated on hex8 and wedge6 meshes through a face list, least-squares gradients (a vertex stencil at walled corners), kinetic-energy-conserving convection, a second-order fractional step (Adams–Bashforth 2 predictor, trapezoidal convective corrector, Crank–Nicolson pressure–density coupling) whose pressure Helmholtz equation is solved by line-preconditioned Chebyshev iteration with a count fixed at set-up; walls in rigid motion, pressure outflow, periodic pairs, inflow and a two-layer receiver port. `solver` gives the Cholesky pivot tolerance and, in tests, the reference factorization. A library so far: no command reaches it yet. | started |
-| L2 | `fieldcraft-explicit` | Explicit dynamics: central-difference time integration with lumped mass, one-point hex8 with hourglass control, nodal-pressure tet4, bulk viscosity, rigid walls, large deformation with objective rates, plasticity, damage and erosion, energy account, histories and field frames. | started |
+| L2 | `fieldcraft-explicit` | Explicit dynamics: central-difference time integration with lumped mass, one-point hex8 and 2D quad4 (`plane_stress`, `plane_strain`) with hourglass control, 2D tri3, nodal-pressure tet4, bulk viscosity, rigid walls, large deformation with objective rates, plasticity, damage and erosion, energy account, histories and field frames. | started |
 | L2 | `fieldcraft-lbm` | Lattice Boltzmann flow solver on the CPU: D3Q19 two-relaxation-time or recursive regularized scheme, bounce-back and slip walls, Zou–He inlets and outlets, convective outlets, obstacles voxelised from the face-tagged surface with exact predicates, momentum-exchange forces per face; a D3Q7 temperature lattice carried by the flow (held temperatures, heat fluxes, adiabatic faces, Boussinesq buoyancy, the heat into every face) and conjugate heat transfer: conduction through the obstacles that conduct, coupled to it at their faces. Uses `mesh` for the predicates and the boundary surface. | started |
 | L3 | `fieldcraft-fsi` | Fluid–structure coupling between the L2 solvers (later). | planned |
 | L4 | `fieldcraft-doc` | The document: geometry, mesh, model, results, history. | planned |
@@ -603,14 +603,17 @@ cited in the module docs and in docs/solvers/literature.md (Parts H and J). Both
 number their degrees of freedom with `fieldcraft_fem::DofLayout` (docs/manual/structural/elements.md).
 
 1. **System.** `Model::resolve()`; hex8 sections with reduced integration become one-point
-   uniform-strain hexahedra with Flanagan–Belytschko hourglass control, tet4 sections Bonet–Burton
-   average nodal pressure tetrahedra (`fieldcraft_fem::uniform` holds their kinematics), rod2 and
-   rod3 trusses (`discrete`). Point masses add to the lumped mass; springs and dashpots (on the
-   previous half increment's velocity) add internal and viscous forces and their own stable
-   increment. Other element kinds and formulations, couplings, reference points, rotary inertia,
-   rotational springs and moments return "not supported yet". Masses are row-sum lumped. A zero-valued boundary condition holds a degree of freedom; a
-   displacement value is reached at constant velocity over the step. Loads act in full from the
-   start. The step lists initial velocities and fixed rigid planes (with friction) by set.
+   uniform-strain hexahedra with Flanagan–Belytschko hourglass control, plane-stress and plane-strain
+   quad4 sections (reduced integration) become one-point 2D quadrilaterals with 2D hourglass
+   control, plane-stress and plane-strain tri3 sections become constant-strain 2D triangles, tet4
+   sections Bonet–Burton average nodal pressure tetrahedra (`fieldcraft_fem::uniform` holds their
+   kinematics), rod2 and rod3 trusses (`discrete`). Point masses add to the lumped mass; springs and
+   dashpots (on the previous half increment's velocity) add internal and viscous forces and their own
+   stable increment. Other element kinds and formulations, couplings, reference points, rotary
+   inertia, rotational springs and moments return "not supported yet". Masses are row-sum lumped. A
+   zero-valued boundary condition holds a degree of freedom; a displacement value is reached at
+   constant velocity over the step. Loads act in full from the start. The step lists initial
+   velocities and fixed rigid planes (with friction) by set.
 2. **Time step.** Each element's highest frequency is bounded in closed form (exact for a cube);
    the increment is the step's scale (0.9 by default) times the smallest element increment with
    Wilkins' bulk-viscosity correction, recomputed every increment. The ten controlling elements

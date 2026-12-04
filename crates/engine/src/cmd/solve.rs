@@ -551,16 +551,18 @@ fn run_explicit(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
+    let planar = model.sections().values().any(|sec| sec.kind.is_continuum_2d());
     let r = with_threads(threads(s, p)?, || solve_explicit(model, step.as_deref(), &limits))?;
-    let summary = explicit_summary(&r);
+    let summary = explicit_summary(&r, planar);
     s.store_result(StepResult::Explicit(r));
     Ok(summary)
 }
 
-fn explicit_summary(r: &ExplicitResult) -> Value {
+fn explicit_summary(r: &ExplicitResult, planar: bool) -> Value {
+    let dofs_per_node = if planar { 2 } else { 3 };
     json!({
         "step": r.step,
-        "dofs": 3 * r.nodes.len(),
+        "dofs": dofs_per_node * r.nodes.len(),
         "elements": r.elements.len(),
         "increments": r.increments,
         "time": r.time,
@@ -3776,6 +3778,70 @@ pub(crate) mod tests {
         assert!(s.execute("model.set.delete", &json!({"name": "all_nodes"})).unwrap_err().to_string().contains("step `Impact`"));
         // Defining other steps left what the impact step reads alone: its result is current.
         assert_eq!(s.solved_steps().collect::<Vec<_>>(), ["Impact"]);
+    }
+
+    /// 2D plane continuum explicit dynamics (`PlaneStress` Quad4) through commands: active DOF count,
+    /// `solve.probe`, `solve.history`, and `results.contour` work end-to-end.
+    #[test]
+    fn explicit_plane_continuum_through_commands() {
+        let mut s = Session::default();
+        let script = json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0.0, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [10.0, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [10.0, 10.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0.0, 10.0, 0.0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 3, 4]}},
+            {"command": "model.material.create", "params": {
+                "name": "Steel", "elastic": {"type": "isotropic", "young": 210_000.0, "poisson": 0.3}, "density": 7.85e-9
+            }},
+            {"command": "model.set.create", "params": {"name": "all", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "left", "nodes": [1, 4]}},
+            {"command": "model.set.create", "params": {"name": "bottom", "nodes": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "right", "nodes": [2, 3]}},
+            {"command": "model.section.create", "params": {
+                "name": "Plate", "set": "all", "material": "Steel",
+                "kind": {"type": "plane_stress", "thickness": 2.0},
+                "formulation": {"integration": "reduced"}
+            }},
+            {"command": "model.boundary_condition.create", "params": {
+                "name": "fix_x", "type": "displacement", "target": {"set": "left"}, "values": [0, null, null, null, null, null]
+            }},
+            {"command": "model.boundary_condition.create", "params": {
+                "name": "fix_y", "type": "displacement", "target": {"set": "bottom"}, "values": [null, 0, null, null, null, null]
+            }},
+            {"command": "model.amplitude.create", "params": {
+                "name": "ramp", "type": "smooth_step", "start_time": 0.0, "start_value": 0.0, "end_time": 1.0e-5, "end_value": 1.0
+            }},
+            {"command": "model.load.create", "params": {
+                "name": "pull", "type": "force", "target": {"set": "right"}, "vector": [100.0, 0.0, 0.0], "amplitude": "ramp"
+            }},
+            {"command": "model.step.create", "params": {
+                "name": "Wave",
+                "procedure": {"type": "explicit_dynamic", "end_time": 2.0e-5, "dt_scale": 0.5, "output_interval": 5.0e-6, "history_interval": 1.0e-6, "history_nodes": "right"},
+                "boundary_conditions": ["fix_x", "fix_y"],
+                "loads": ["pull"]
+            }}
+        ]);
+        s.run_script(&script).unwrap();
+        let r = s.execute("solve.explicit", &json!({"step": "Wave"})).unwrap();
+        assert_eq!(r["completed"].as_bool(), Some(true), "{r}");
+        assert_eq!(r["dofs"].as_u64(), Some(8), "4 nodes * 2 active DOFs: {r}");
+        assert!(r["energy_balance"].as_f64().unwrap() < 0.05, "{r}");
+        let probe = s.execute("solve.probe", &json!({"step": "Wave", "nodes": [2], "elements": [1]})).unwrap();
+        assert!(probe["nodes"][0]["displacement"][0].as_f64().unwrap() > 0.0, "{probe}");
+        assert_eq!(probe["nodes"][0]["displacement"][2].as_f64(), Some(0.0), "{probe}");
+        assert_eq!(probe["elements"][0]["stress"][2].as_f64(), Some(0.0), "plane stress sigma_zz = 0: {probe}");
+        let hist = s.execute("solve.history", &json!({"step": "Wave", "every": 1})).unwrap();
+        assert!(!hist["time"].as_array().unwrap().is_empty(), "{hist}");
+        let contour = s.execute("results.contour", &json!({"step": "Wave", "field": "von_mises"})).unwrap();
+        assert_eq!(contour["contour"]["field"], "von_mises", "{contour}");
+        assert!(contour["contour"]["range"]["max"]["value"].as_f64().unwrap() > 0.0, "{contour}");
+
+        // Hostile parameter: max_dofs below the 8 active DOFs (4 nodes * 2) is refused and preserves the stored result.
+        let err = s.execute("solve.explicit", &json!({"step": "Wave", "max_dofs": 7})).unwrap_err().to_string();
+        assert!(err.contains("8 degrees of freedom") && err.contains("7"), "expected planar DOF-limit error, got: {err}");
+        let probe_after = s.execute("solve.probe", &json!({"step": "Wave", "nodes": [2], "elements": [1]})).unwrap();
+        assert_eq!(probe_after, probe);
     }
 
     /// A mass on a spring and a dashpot, defined, solved and written through commands; editing
