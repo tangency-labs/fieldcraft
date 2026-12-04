@@ -163,6 +163,14 @@ impl<'a> View<'a> {
             .collect()
     }
 
+    /// Slot `c`'s vertex points (kind 0 density, 1 velocity): the neighbour's slot and d, rounded as the device holds it.
+    fn vertex<T: Num>(&self, c: usize, kind: usize) -> Vec<(usize, [T; 3])> {
+        let t = self.tables;
+        let at = t.vtx_at + 2 * c + kind;
+        let (from, to) = (t.cell_faces[at] as usize, t.cell_faces[at + 1] as usize);
+        t.vtx[from..to].iter().map(|&(n, d)| (n as usize, [self.leaf(d[0]), self.leaf(d[1]), self.leaf(d[2])])).collect()
+    }
+
     fn face<T: Num>(&self, phi: usize) -> FaceGeo<T> {
         let g = &self.tables.face_geo;
         let (sa, dl, tw) = (g[3 * phi], g[3 * phi + 1], g[3 * phi + 2]);
@@ -321,6 +329,17 @@ pub fn gradients<T: Num>(v: &View, s: usize, ab: (f64, f64), f: &mut Fields<T>) 
                 }
             }
         }
+        for (n, d) in v.vertex::<T>(c, 1) {
+            let du = sub3(velocity(&k, f.st[s][n]), u);
+            let w = k.one / dot3(d, d);
+            for i in 0..3 {
+                bu[i] = add3(bu[i], scale3(d, w * du[i]));
+            }
+        }
+        for (n, d) in v.vertex::<T>(c, 0) {
+            let w = k.one / dot3(d, d);
+            bp = add3(bp, scale3(d, w * (k.c2 * (f.st[s][n][3] - st[3]))));
+        }
         let gp = v.sym(c, 0, bp);
         for i in 0..3 {
             f.grad[4 * c + i] = v4(v.sym(c, 2, bu[i]), gp[i]);
@@ -431,6 +450,7 @@ pub fn sweep<T: Num>(v: &View, i: usize, f: &mut Fields<T>) {
     let mut next = std::mem::take(if next_is_a { &mut f.xa } else { &mut f.xb });
     let cur = if next_is_a { &f.xb } else { &f.xa };
     let xval = |q: usize| if first { zero } else { cur[q] };
+    let old_zero = i <= 1;
     let swf = |sl: usize, k: usize| t.sweep_f[3 * sl + k];
     for g in 0..t.line_tbl.len() / CHUNK_WORDS {
         let rec = &t.line_tbl[CHUNK_WORDS * g..CHUNK_WORDS * (g + 1)];
@@ -463,7 +483,7 @@ pub fn sweep<T: Num>(v: &View, i: usize, f: &mut Fields<T>) {
                 z = (f.yy[sl] - e_next * z) * v.leaf::<T>(r[3]);
                 e_next = v.leaf::<T>(r[1]);
                 let x = xval(sl);
-                let dprev = if first { zero } else { x - next[sl] };
+                let dprev = x - if old_zero { zero } else { next[sl] };
                 next[sl] = x + beta * dprev + alpha * z;
             }
         }
@@ -507,6 +527,11 @@ pub fn pass_gradients<T: Num>(v: &View, s: usize, f: &mut Fields<T>) {
                     bf = add3(bf, scale3(dc, fg.a.scale2(0.5) * dph));
                 }
             }
+        }
+        for (n, d) in v.vertex::<T>(c, 0) {
+            let w = k.one / dot3(d, d);
+            let dph = k.c2 * (f.st[s][n][3] - st_w) + (f.xa[n] - e_c).scale2(0.5);
+            bp = add3(bp, scale3(d, w * dph));
         }
         let gp = v.sym(c, 0, bp);
         for (i, &g) in gp.iter().enumerate() {
@@ -592,6 +617,11 @@ pub fn final_flux<T: Num>(v: &View, s: usize, f: &mut Fields<T>) {
                     }
                 }
             }
+        }
+        for (n, d) in v.vertex::<T>(c, 0) {
+            let w = k.one / dot3(d, d);
+            let dph = (f.pred[4 * n][3] - p0) + (f.xa[n] - e_c).scale2(0.5);
+            bp = add3(bp, scale3(d, w * dph));
         }
         let gp = v.sym(c, 0, bp);
         for (i, &g) in gp.iter().enumerate() {

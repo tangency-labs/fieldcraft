@@ -83,16 +83,16 @@ pub fn cavity() -> Case {
     Case { name: "cavity", mesh, patches, fluid, dt, initial: Box::new(|_| (1.0, [0.0; 3])), steps: 40 }
 }
 
-/// Walls (one sliding) and a pressure outflow on distorted cells, with a body force. The walled box of §6 on Hex8; on
-/// Wedge6 only the x walls and the outflow, with y and z periodic (a wedge corner at two walls has no density
-/// gradient, ask a5).
+/// Walls (one sliding) and a pressure outflow on distorted cells, with a body force. The walled box on Hex8 and on
+/// Wedge6, which is walled on x and y with z periodic.
 pub fn walls_and_outflow(kind: ElementKind) -> Case {
     let wedge = kind == ElementKind::Wedge6;
-    let wrap = Wrap { x: false, y: wedge, z: wedge };
+    let wrap = Wrap { x: false, y: false, z: wedge };
     let mesh = box_mesh(kind, [1.2, 1.0, 0.8], [6, 5, 4], wrap, 0.2);
     let mut patches = vec![(X0, Patch::Wall([0.0; 3])), (X1, Patch::Outflow(0.0))];
     if wedge {
         patches[0].1 = Patch::Wall([0.0, 0.3, 0.0]);
+        patches.extend([(Y0, Patch::Wall([0.0; 3])), (Y1, Patch::Wall([0.0; 3]))]);
     } else {
         patches.extend([(Z0, Patch::Wall([0.0; 3])), (Z1, Patch::Wall([0.3, 0.0, 0.0])), (Y0, Patch::Wall([0.0; 3])), (Y1, Patch::Wall([0.0; 3]))]);
     }
