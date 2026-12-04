@@ -436,6 +436,18 @@ mod tests {
     }
 
     #[test]
+    fn volume_meshers_say_a_surface_body_is_one() {
+        let (_dir, mut s) = cup();
+        let names = bodies(&s);
+        for (id, extra) in [("mesh.tet.generate", json!({"size": 20})), ("mesh.hex.generate", json!({"size": 20}))] {
+            let mut p = extra.clone();
+            p["body"] = json!(names[0]);
+            let e = s.execute(id, &p).unwrap_err().to_string();
+            assert!(e.contains("surface body") && e.contains("mesh.shell"), "{id}: {e}");
+        }
+    }
+
+    #[test]
     fn seeds_are_refused_not_ignored() {
         let (_dir, mut s) = cup();
         let names = bodies(&s);
