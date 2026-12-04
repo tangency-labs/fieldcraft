@@ -1,0 +1,21 @@
+[package]
+name = "fieldcraft-fv-gpu"
+description = "FieldCraft's finite-volume zone on the GPU: the fv step as wgpu compute shaders in single precision, checked against the CPU f64 reference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fieldcraft-fv = { workspace = true }
+fieldcraft-gpu = { workspace = true }
+wgpu = { workspace = true }
+pollster = { workspace = true }
+log = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+fieldcraft-mesh = { workspace = true }
+fieldcraft-model = { workspace = true }
