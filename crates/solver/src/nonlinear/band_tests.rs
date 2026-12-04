@@ -62,10 +62,14 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
     let red = reduction(&setup, true, &order, budget(&limits, &mesh, &graph, 1), &mut warnings).unwrap();
     assert_eq!(red.neq(), 4);
     let kinds: Vec<_> = mesh.elements.iter().map(|e| e.kernel().unwrap().dofs().node).collect();
+    let neq = red.neq();
+    let pres_max = red.largest_prescribed();
+    let dead = loads(model, &resolved, &mesh, step, &red.active).unwrap();
     let problem = Problem {
         mesh: &mesh,
-        red: &red,
-        dead: loads(model, &resolved, &mesh, step, &red.active).unwrap(),
+        red,
+        couplings: FiniteCouplings::default(),
+        dead,
         scheduled: Vec::new(),
         followers: Vec::new(),
         springs: None,
@@ -79,21 +83,22 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         contacts: Interface::all(model, &resolved, &mesh, false, &mut warnings).unwrap(),
     };
     let mut run = Run {
-        problem: &problem,
+        problem,
         settings,
         limits: &limits,
         force_scale: 0.,
         force_floor: None,
         moment_scale: 0.,
         length: 6f64.sqrt(),
-        prescribed: (red.largest_prescribed(), 0.),
+        prescribed: (pres_max, 0.),
         rotation: vec![false; mesh.dofs()],
-        rotation_eq: vec![false; red.neq()],
+        rotation_eq: vec![false; neq],
         iterations: 0,
         factor_entries: 0,
         committed: vec![Vec::new(); mesh.elements.len()],
+        couplings_committed: CouplingState::identity(0),
         undeformed: None,
-        contact: problem.contacts.iter().map(Interface::committed).collect(),
+        contact: Vec::new(),
         reference: vec![0.; mesh.dofs()],
         band: 0.,
         augmentations: 0,
@@ -101,7 +106,12 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         converged_scale: 0.,
         converged_moment: 0.,
     };
+    run.contact = run.problem.contacts.iter().map(Interface::committed).collect();
     f(&mut run)
+}
+
+fn st(q: &[f64]) -> NonlinearState {
+    NonlinearState { q: q.to_vec(), couplings: CouplingState::identity(0) }
 }
 
 fn solve_increment(
@@ -114,9 +124,11 @@ fn solve_increment(
     let mut iterations = Vec::new();
     run.augmentation = 0;
     let size = (lambda - from).abs();
-    let c = run.increment(q, predictor, None, lambda, size, &mut iterations)?;
+    let s0 = st(q);
+    let pred = predictor.map(st);
+    let c = run.increment(&s0, pred.as_ref(), None, lambda, size, &mut iterations)?;
     let mut augmentations = 0;
-    let c = run.augment(c, q, lambda, size, &mut iterations, &mut augmentations, &mut Vec::new())?;
+    let c = run.augment(c, &s0, lambda, size, &mut iterations, &mut augmentations, &mut Vec::new())?;
     Ok((c, augmentations))
 }
 
@@ -128,15 +140,15 @@ fn succeeded<T>(result: std::result::Result<T, Failure>) -> T {
     }
 }
 
-fn tangent_error(run: &Run<'_>, q: &[f64], lambda: f64) -> f64 {
-    let e = succeeded(run.state(q, lambda, true));
+fn tangent_error(run: &mut Run<'_>, q: &[f64], lambda: f64) -> f64 {
+    let e = succeeded(run.state(&st(q), lambda, true));
     assert!(e.contact.iter().all(|c| c.pressure.iter().all(|p| *p == 0.)), "the control must be open");
     let [k] = run.problem.red.reduce([e.tangent.as_ref().unwrap()]).unwrap();
     let mut exact = vec![0.; q.len()];
     k.mul(&vec![1.; q.len()], &mut exact);
     let h = 1e-7;
-    let a = succeeded(run.state(&q.iter().map(|x| x - h).collect::<Vec<_>>(), lambda, false));
-    let b = succeeded(run.state(&q.iter().map(|x| x + h).collect::<Vec<_>>(), lambda, false));
+    let a = succeeded(run.state(&st(&q.iter().map(|x| x - h).collect::<Vec<_>>()), lambda, false));
+    let b = succeeded(run.state(&st(&q.iter().map(|x| x + h).collect::<Vec<_>>()), lambda, false));
     let difference: Vec<_> = b.internal.iter().zip(&a.internal).map(|(b, a)| (b - a) / (2. * h)).collect();
     let numeric = run.problem.red.restrict(&difference);
     exact.iter().zip(numeric).map(|(a, b)| (a - b).abs()).fold(0., f64::max)
@@ -150,7 +162,7 @@ fn a_committed_contact_increment_does_not_carry_its_chatter_band_into_the_next()
             // relying on platform rounding to create a small naturally chattering contact patch.
             if seeded {
                 run.band = contact::ENGAGED_BAND;
-                let failed = run.increment(&[0.; 4], None, None, -0.05, 0.05, &mut Vec::new());
+                let failed = run.increment(&st(&[0.; 4]), None, None, -0.05, 0.05, &mut Vec::new());
                 assert!(matches!(failed, Err(Failure::Cutback(_))), "exercise an actual failed retry");
                 assert_eq!(run.band, contact::ENGAGED_BAND, "a failed retry must not clear the band");
             }
@@ -164,15 +176,15 @@ fn a_committed_contact_increment_does_not_carry_its_chatter_band_into_the_next()
             } else {
                 assert!(stale_error < 1e-5);
             }
-            let q = first.0.q;
-            run.commit_increment(&q, 0.5, &first.0.evaluation);
+            let q = first.0.state.q.clone();
+            run.commit_increment(&first.0.state, 0.5, &first.0.evaluation);
             let error = tangent_error(run, &open, -0.05);
             eprintln!("after accepted increment: band {} near-open tangent error {error:e}", run.band);
-            let (predictor, _) = succeeded(run.tangent_predictor(&q, 0.5, -0.05)).unwrap();
-            let second = succeeded(solve_increment(run, &q, 0.5, -0.05, Some(&predictor)));
+            let (predictor, _) = succeeded(run.tangent_predictor(&first.0.state, 0.5, -0.05)).unwrap();
+            let second = succeeded(solve_increment(run, &q, 0.5, -0.05, Some(&predictor.q)));
             assert!(error < 1e-5, "a later open contact has a force-inconsistent tangent: {error:e}");
             assert!(second.0.evaluation.contact.iter().all(|c| c.pressure.iter().all(|p| p.abs() < 1e-8)));
-            assert!(second.0.q.iter().all(|x| (*x - 0.0005).abs() < 1e-8), "{:?}", second.0.q);
+            assert!(second.0.state.q.iter().all(|x| (*x - 0.0005).abs() < 1e-8), "{:?}", second.0.state.q);
         });
     }
 }
