@@ -774,6 +774,7 @@ impl Model {
             stitches,
             face_splits: _,
             defeatures: _,
+            instances,
         } = self;
         for n in nodes.values_mut() {
             each(&mut n.xyz, Q::Length, f);
@@ -810,6 +811,11 @@ impl Model {
         mesh_plans.values_mut().for_each(|x| x.quantities(f));
         for s in stitches {
             f(Q::Length, &mut s.tolerance);
+        }
+        for inst in instances {
+            f(Q::Length, &mut inst.transform[3]);
+            f(Q::Length, &mut inst.transform[7]);
+            f(Q::Length, &mut inst.transform[11]);
         }
     }
 
@@ -869,6 +875,18 @@ impl Model {
                 }
             }
         }
+        fn keep_by_id<T: Clone + PartialEq>(now: &[T], was: &[T], base: &[T], out: &mut [T], id_of: impl Fn(&T) -> &str) {
+            let was_by_id: BTreeMap<&str, &T> = was.iter().map(|item| (id_of(item), item)).collect();
+            let base_by_id: BTreeMap<&str, &T> = base.iter().map(|item| (id_of(item), item)).collect();
+            for (item, slot) in now.iter().zip(out.iter_mut()) {
+                let id = id_of(item);
+                if was_by_id.get(id) == Some(&item)
+                    && let Some(kept) = base_by_id.get(id)
+                {
+                    *slot = (*kept).clone();
+                }
+            }
+        }
         let (c, b) = (converted_base, base);
         keep_map(&self.materials, &c.materials, &b.materials, &mut out.materials);
         keep_map(&self.sections, &c.sections, &b.sections, &mut out.sections);
@@ -890,6 +908,7 @@ impl Model {
         keep_map(&self.relaxations, &c.relaxations, &b.relaxations, &mut out.relaxations);
         keep_map(&self.mesh_plans, &c.mesh_plans, &b.mesh_plans, &mut out.mesh_plans);
         keep_list(&self.stitches, &c.stitches, &b.stitches, &mut out.stitches);
+        keep_by_id(&self.instances, &c.instances, &b.instances, &mut out.instances, |inst| inst.id.as_str());
         Ok(out)
     }
 }
@@ -916,6 +935,43 @@ mod tests {
         assert_eq!(back.node(2), m.node(2));
         assert_eq!(back.node(3).unwrap().xyz, [0.005, 0.0, 0.0]);
         assert!(m.converted(&|_, v| Some(v * f64::MAX * 4.0)).is_err());
+    }
+
+    #[test]
+    fn round_trips_keep_unchanged_instances_by_id_across_reordering() {
+        let make = |id: &str, tx: f64| PartInstance {
+            id: id.into(),
+            occurrence_path: vec![1],
+            name: format!("Part:{id}"),
+            path: format!("Part:{id}"),
+            component: "Part".into(),
+            parent: None,
+            transform: [1.0, 0.0, 0.0, tx, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            bodies: vec![format!("B_{id}")],
+            visible: true,
+            suppressed: false,
+        };
+        let mut m = Model::default();
+        // Through millimetres and back each of these moves by an ulp, so only the by-id restore keeps them.
+        let to_mm = |q: Q, v: f64| (q == Q::Length).then_some(v * 1e3).or(Some(v));
+        let to_m = |q: Q, v: f64| (q == Q::Length).then(|| v / 1e3).or(Some(v));
+        let (x1, x2) = (7.1e-4, 1.05e-3);
+        assert_ne!(to_m(Q::Length, to_mm(Q::Length, x1).unwrap()).unwrap(), x1);
+        assert_ne!(to_m(Q::Length, to_mm(Q::Length, x2).unwrap()).unwrap(), x2);
+        let i1 = make("1", x1);
+        let i2 = make("2", x2);
+        m.set_instances(vec![i1.clone(), i2.clone()]).unwrap();
+        let mm = m.converted(&to_mm).unwrap();
+
+        let mut reordered = mm.clone();
+        reordered.set_instances(vec![mm.instances()[1].clone(), mm.instances()[0].clone(), make("3", 5.0)]).unwrap();
+
+        let back = reordered.from_converted(&mm, &m, &to_m).unwrap();
+        assert_eq!(back.instances().len(), 3);
+        assert_eq!(back.instances()[0], i2);
+        assert_eq!(back.instances()[1], i1);
+        assert_eq!(back.instances()[2].id, "3");
+        assert_eq!(back.instances()[2].origin(), [0.005, 0.0, 0.0]);
     }
 
     /// A general beam profile's areas convert as areas and its second moments and torsion

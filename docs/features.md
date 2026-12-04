@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-116 ready, 24 coming soon.
+117 ready, 23 coming soon.
 
 ## Geometry
 
@@ -93,7 +93,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|
-| Instances | Instances — Part instances placed from SolidCraft occurrences | coming soon (M7) |  |
+| Instances | Instances — Part instances placed from SolidCraft occurrences | ready | `assembly.instance`, `assembly.instance.set` |
 
 ## Steps
 

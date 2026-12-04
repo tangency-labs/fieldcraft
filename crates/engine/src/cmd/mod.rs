@@ -17,6 +17,7 @@ mod hex;
 mod image;
 mod implicit_dynamic;
 mod initial;
+mod instances;
 mod linearize;
 pub(crate) mod mesh;
 mod step;
@@ -178,6 +179,8 @@ pub static ALL: &[CommandSpec] = &[
     define::SET_CREATE,
     define::SET_EDIT,
     define::SET_DELETE,
+    instances::LIST,
+    instances::SET,
     define::MATERIAL_CREATE,
     define::MATERIAL_EDIT,
     define::MATERIAL_DELETE,

@@ -513,6 +513,7 @@ pub(super) fn recut(s: &mut Session) -> Result<super::replace::Cleared> {
     let Some(d) = &s.design else { return Ok(super::replace::Cleared::default()) };
     let cut = partitioned(d, &s.model)?;
     let gone: Vec<String> = d.bodies.iter().filter(|b| cut.body(&b.name).is_none()).map(|b| b.name.clone()).collect();
+    super::instances::sync_model_instances(&mut s.model, &cut, true)?;
     s.design = Some(Arc::new(cut));
     Ok(super::replace::clear(&mut s.model, gone.iter().map(String::as_str)))
 }

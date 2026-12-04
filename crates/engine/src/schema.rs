@@ -266,6 +266,8 @@ pub enum Collection {
     SolvedStep,
     /// A body of the open design.
     Body,
+    /// A part instance placed from an assembly occurrence.
+    Instance,
     /// A datum plane, axis or point.
     Datum,
     /// A datum plane.
@@ -317,6 +319,7 @@ impl Collection {
             Collection::Step => "step",
             Collection::SolvedStep => "solved step",
             Collection::Body => "body",
+            Collection::Instance => "instance",
             Collection::Datum => "datum",
             Collection::DatumPlane => "datum plane",
             Collection::DatumAxis => "datum axis",
@@ -358,6 +361,24 @@ impl Session {
             Collection::Step => Box::new(m.steps().iter().map(|s| s.name.as_str())),
             Collection::SolvedStep => Box::new(self.solved_steps()),
             Collection::Body => Box::new(self.design.iter().flat_map(|d| d.bodies.iter().map(|b| b.name.as_str()))),
+            Collection::Instance => {
+                let mut ids = std::collections::HashSet::<&str>::new();
+                let mut counts = std::collections::HashMap::<&str, usize>::new();
+                for inst in m.instances() {
+                    ids.insert(inst.id.as_str());
+                    *counts.entry(inst.path.as_str()).or_default() += 1;
+                }
+                return m
+                    .instances()
+                    .iter()
+                    .take(MAX_NAMES)
+                    .map(|inst| {
+                        let shadowed = ids.contains(inst.path.as_str()) && inst.id != inst.path;
+                        let unique_path = counts.get(inst.path.as_str()).copied().unwrap_or(0) == 1;
+                        if unique_path && !inst.path.is_empty() && !shadowed { inst.path.clone() } else { inst.id.clone() }
+                    })
+                    .collect();
+            }
             Collection::Datum => Box::new(m.datums().keys().map(String::as_str)),
             Collection::DatumPlane => Box::new(m.datums().iter().filter(|(_, d)| d.plane().is_some()).map(|(n, _)| n.as_str())),
             Collection::DatumAxis => Box::new(m.datums().iter().filter(|(_, d)| d.axis().is_some()).map(|(n, _)| n.as_str())),

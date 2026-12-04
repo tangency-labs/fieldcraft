@@ -132,18 +132,23 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         fit.sets.clear();
         fit.seeds.clear();
     }
+    let mut warnings: Vec<String> = import_warnings
+        .into_iter()
+        .chain(design.errors.iter().map(|e| e.warning()))
+        .chain(names.warnings())
+        .chain(surface_bodies.iter().map(|b| surface_body_note(b)))
+        .collect();
+    if let Err(e) = super::instances::sync_model_instances(&mut s.model, &design, true) {
+        let _ = s.model.set_instances(Vec::new());
+        warnings.push(format!("the design's instances could not be synced ({e})"));
+    }
     let out = json!({
         "name": design.name,
         "bodies": design.bodies.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
         "errors": design.errors.iter().map(|e| json!({"feature": e.feature, "message": e.message, "bodies": e.bodies})).collect::<Vec<_>>(),
         // Shown with the open: a body that differs from the design is never silent.
         // So is a definition whose name the design no longer has, or one it now names otherwise.
-        "warnings": import_warnings
-            .into_iter()
-            .chain(design.errors.iter().map(|e| e.warning()))
-            .chain(names.warnings())
-            .chain(surface_bodies.iter().map(|b| surface_body_note(b)))
-            .collect::<Vec<_>>(),
+        "warnings": warnings,
         "surface_bodies": surface_bodies,
         "model": if new_model { "new" } else { "kept" },
         "related": fit.related,
@@ -229,6 +234,12 @@ fn fit(s: &Session, design: &Design) -> Fit {
 
 fn bodies(s: &mut Session, _: &Value) -> Result<Value> {
     let Some(design) = &s.design else { return Ok(json!([])) };
+    let mut by_body: std::collections::HashMap<&str, &fieldcraft_model::PartInstance> = std::collections::HashMap::new();
+    for inst in design.instances() {
+        for name in &inst.bodies {
+            by_body.insert(name.as_str(), inst);
+        }
+    }
     let mut out = Vec::with_capacity(design.bodies.len());
     for b in &design.bodies {
         let m = b.measure()?;
@@ -240,6 +251,10 @@ fn bodies(s: &mut Session, _: &Value) -> Result<Value> {
             "bbox": [m.bbox_min, m.bbox_max],
             "faces": b.faces().iter().map(|f| json!({"name": f.name, "exact": f.exact})).collect::<Vec<_>>(),
         });
+        let inst = by_body.get(b.name.as_str()).copied().or_else(|| design.source_of(&b.name).and_then(|src| by_body.get(src).copied()));
+        if let Some(inst) = inst {
+            body["instance"] = json!({"id": inst.id, "name": inst.name, "path": inst.path, "component": inst.component});
+        }
         // Edges and vertices are placed on a tessellation: a body SolidCraft cannot tessellate
         // is still listed, with why, so one such part does not hide the rest of an assembly.
         match b.edges_and_vertices() {
