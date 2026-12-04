@@ -129,6 +129,9 @@ fn each_case(mut body: impl FnMut(&str, &Tables, &Device)) {
         let boundaries = case.boundaries();
         let t = Tables::new(&case.mesh, &boundaries, case.fluid, case.dt, &Limits::default()).expect("tables");
         let Some(device) = open(&t, Options::default()) else { return };
+        if case.name == "walls and outflow, Wedge6" {
+            assert!(!t.paths.is_empty(), "the walled wedge case has no vertex paths for the kernel test to exercise");
+        }
         body(case.name, &t, &device);
     }
 }

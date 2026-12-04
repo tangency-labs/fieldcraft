@@ -171,6 +171,20 @@ impl<'a> View<'a> {
         t.vtx[from..to].iter().map(|&(n, d)| (n as usize, [self.leaf(d[0]), self.leaf(d[1]), self.leaf(d[2])])).collect()
     }
 
+    /// The weight that the vertex points whose paths cross device face `phi` add to it: Σ sign · d·β_c/|d|² over its steps,
+    /// β_c from the xyz of GR's rows 0.
+    fn path_weight<T: Num>(&self, k: &K<T>, phi: usize, f: &Fields<T>) -> T {
+        let t = self.tables;
+        let (a, b) = (t.path_ptr[phi] as usize, t.path_ptr[phi + 1] as usize);
+        let mut sum = k.zero;
+        for step in &t.paths[a..b] {
+            let d = self.xyz::<T>([step.d[0], step.d[1], step.d[2], 0.0]);
+            let term = (k.one / dot3(d, d)) * dot3(d, xyz(f.grad[4 * step.slot as usize]));
+            sum = if step.sign < 0.0 { sum - term } else { sum + term };
+        }
+        sum
+    }
+
     fn face<T: Num>(&self, phi: usize) -> FaceGeo<T> {
         let g = &self.tables.face_geo;
         let (sa, dl, tw) = (g[3 * phi], g[3 * phi + 1], g[3 * phi + 2]);
@@ -462,7 +476,7 @@ pub fn flux_rhs<T: Num>(v: &View, s: usize, f: &mut Fields<T>) {
                     let r2 = ((ph_n - ph_o) - dot3(add3(g1_o, g1_n), fg.d).scale2(0.5)) - dot3(add3(g2_o, g2_n), fg.d).scale2(0.5);
                     let (b_o, b_n) = (xyz(f.grad[4 * io]), xyz(f.grad[4 * inn]));
                     let mid = dot3(add3(mh_o, mh_n), fg.s).scale2(0.5);
-                    (mid + fg.w * dot3(fg.d, add3(b_o, b_n))) - k.dt * (fg.a * r2)
+                    (mid + (fg.w * dot3(fg.d, add3(b_o, b_n)) + v.path_weight(&k, e.phi, f))) - k.dt * (fg.a * r2)
                 }
             };
             if e.kind != Kind::Interior || e.own {

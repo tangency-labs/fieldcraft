@@ -144,7 +144,7 @@ fn bytes_per_cell_step(entries: f64, faces: f64, layers: f64, k: usize) -> Vec<(
         ("gradients", stencil + 96.0 + 16.0 + 4.0 * faces + (16.0 + 32.0) + 64.0),
         ("forces", stencil + 96.0 + 16.0 + 16.0 + 64.0 + (48.0 + 32.0) + 64.0),
         ("flux_moments", 2.0 * (stencil + 96.0 + 32.0 + 32.0)),
-        ("flux_rhs", 2.0 * (stencil + 16.0 + 32.0 + 16.0 + 16.0 + 4.0 * faces + 4.0 * faces + 4.0)),
+        ("flux_rhs", 2.0 * (stencil + 16.0 + 32.0 + 16.0 + 16.0 + 8.0 * entries + 4.0 * faces + 4.0 * faces + 4.0)),
         ("pass_gradients", stencil + 96.0 + 16.0 + 4.0 + 64.0),
         ("pass_predict", stencil + 96.0 + 64.0 + 16.0 + 4.0 + (32.0 + 32.0) + 16.0),
         ("pass_convect", stencil + 16.0 + 4.0 * faces + (16.0 + 32.0) + 32.0 + 16.0),
@@ -326,10 +326,10 @@ fn a_small_zone_reports_its_cost() {
     let Some((m, _zone)) = measure(&case, Order::Hilbert, 4, Options::default()) else { return };
     assert!(m.ns.is_finite() && m.ns > 0.0, "{}", m.ns);
     // A periodic box has single-cell lines: layers 1. Hexes have 6 entries and 3 faces per cell. The stencils sum to
-    // 4180 bytes per cell-step (gradients 432, forces 532, flux_moments 2 × 356, flux_rhs 2 × 304, pass_gradients 376, pass_predict 456,
+    // 4276 bytes per cell-step (gradients 432, forces 532, flux_moments 2 × 356, flux_rhs 2 × 352, pass_gradients 376, pass_predict 456,
     // pass_convect 320, final_flux 400, final_state 344); each sweep is 96 + 4·68/64 = 100.25 bytes, 2k times per step.
     assert_eq!(m.layers, 1.0);
-    let expected = 4180.0 + 2.0 * m.k as f64 * 100.25;
+    let expected = 4276.0 + 2.0 * m.k as f64 * 100.25;
     assert!((m.bytes_per_cell_step() - expected).abs() < 1e-9, "{} against {expected}", m.bytes_per_cell_step());
     // gradients, forces, flux_moments, flux_rhs, k sweeps, pass_gradients, pass_predict, pass_convect, flux_moments, flux_rhs, k sweeps,
     // final_flux, final_state.

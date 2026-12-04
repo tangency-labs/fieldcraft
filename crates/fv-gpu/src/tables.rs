@@ -55,6 +55,12 @@ pub struct Tables {
     pub vtx_at: usize,
     /// The vertex points of every slot, density then velocity: the neighbour's slot and its vector from the cell centre.
     pub vtx: Vec<(u32, [f64; 3])>,
+    /// Where the density fit's face paths start in `cell_faces`: `faces + 1` offsets into the steps, then each step as
+    /// four words (the point's cell slot, bit 31 set when the step enters the face's owner; the bits of d.x, d.y, d.z).
+    pub path_at: usize,
+    /// Per device face, the path steps in the CPU's summation order.
+    pub path_ptr: Vec<u32>,
+    pub paths: Vec<PathStep>,
     pub face_geo: Vec<[f64; 4]>,
     pub cell_geo: Vec<[f64; 4]>,
     pub sweep_f: Vec<[f64; 4]>,
@@ -66,6 +72,14 @@ pub struct Tables {
     pub rho: f64,
 }
 
+/// A vertex point's step across a face: the slot of the cell the point belongs to, +1 or −1, and the point's vector.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathStep {
+    pub slot: u32,
+    pub sign: f64,
+    pub d: [f64; 3],
+}
+
 /// Entry flag: this cell is the face's neighbour side (sign −1).
 pub const NEIGH: u32 = 1 << 31;
 /// Entry flag: both sides of the face are this cell (a self-periodic face, in no sum).
@@ -74,6 +88,8 @@ pub const SELF: u32 = 1 << 30;
 pub const BOUNDARY: u32 = 1 << 29;
 /// In an entry's second word on a boundary face: the face is a wall (an outflow without it).
 pub const WALL: u32 = 1 << 31;
+/// In a path step's first word: the step enters the face's owner (sign −1); the other bits are the cell's slot.
+pub const PATH_ENTERS: u32 = 1 << 31;
 /// Words of one chunk's record in `line_tbl`: base, layers, lines, 0, then a length per lane.
 pub const CHUNK_WORDS: usize = 4 + LANES;
 /// Lateral couplings a slot stores: a hex8 or wedge6 cell has at most six faces.
@@ -437,6 +453,24 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
     for &(n, _) in &vtx {
         cell_faces.push(n);
     }
+    // The density fit's face paths, per device face: the transposed mass flux's weight at walled corner cells.
+    let path_at = cell_faces.len();
+    let mut path_ptr = vec![0u32];
+    let mut paths = Vec::new();
+    for &f in face_order {
+        for (cell, d, sign) in lr.face_path_steps(f as usize)? {
+            paths.push(PathStep { slot: at(layout.slot_of_cell(), cell as usize)?, sign, d });
+        }
+        path_ptr.push(to_u32(paths.len(), "path step count")?);
+    }
+    cell_faces.extend_from_slice(&path_ptr);
+    for step in &paths {
+        if step.slot & PATH_ENTERS != 0 {
+            return Err(Error::Limit(format!("slot {} does not fit a path step's word", step.slot)));
+        }
+        cell_faces.push(step.slot | if step.sign < 0.0 { PATH_ENTERS } else { 0 });
+        cell_faces.extend(step.d.iter().map(|&x| (x as f32).to_bits()));
+    }
     Ok(Tables {
         layout,
         cells,
@@ -446,6 +480,9 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         cell_faces,
         vtx_at,
         vtx,
+        path_at,
+        path_ptr,
+        paths,
         face_geo,
         cell_geo,
         sweep_f,
@@ -675,6 +712,31 @@ mod tests {
             total += b - a;
         }
         assert!(total > 0, "a walled wedge box has vertex points");
+    }
+
+    /// The walled wedge box's face paths are exported per device face, in the CPU's order, as the words the shader reads.
+    #[test]
+    fn face_paths_of_the_walled_wedge_are_exported() {
+        let (mesh, boundaries, t) = tables_of(Case::Wedge);
+        let lr = LeastSquares::new(&mesh, &boundaries.density_given()).expect("lsq");
+        let mut total = 0;
+        for (phi, &f) in t.layout.face_order().iter().enumerate() {
+            let (a, b) = (t.path_ptr[phi] as usize, t.path_ptr[phi + 1] as usize);
+            let steps = lr.face_path_steps(f as usize).expect("path steps");
+            assert_eq!(b - a, steps.len());
+            for (k, (cell, d, sign)) in steps.into_iter().enumerate() {
+                assert_eq!(t.paths[a + k], PathStep { slot: t.layout.slot_of_cell()[cell as usize], sign, d });
+                let at = t.path_at + t.faces + 1 + 4 * (a + k);
+                let word = t.cell_faces[at];
+                assert_eq!((word & !PATH_ENTERS, word & PATH_ENTERS != 0), (t.paths[a + k].slot, sign < 0.0));
+                let bits: Vec<u32> = d.iter().map(|&x| (x as f32).to_bits()).collect();
+                assert_eq!(&t.cell_faces[at + 1..at + 4], &bits[..]);
+            }
+            assert_eq!((t.cell_faces[t.path_at + phi], t.cell_faces[t.path_at + phi + 1]), (a as u32, b as u32));
+            total += b - a;
+        }
+        assert_eq!(t.path_ptr.len(), t.faces + 1);
+        assert!(total > 0, "a walled wedge box has vertex paths");
     }
 
     #[test]

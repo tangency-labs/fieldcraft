@@ -31,7 +31,7 @@ const SHADER: &str = concat!(
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Bytes of the `Params` uniform (the field order of `common.wgsl`).
-const PARAMS_BYTES: usize = 96;
+const PARAMS_BYTES: usize = 112;
 
 /// Byte offset of `ab_now`, `ab_before` in `Params`.
 const AB_AT: u64 = 64;
@@ -573,6 +573,7 @@ fn params_bytes(tables: &Tables, slot_gx: u32, chunk_gx: u32) -> Result<Vec<u8>>
         to_u32(3 * tables.faces, "boundary record offset")?,
         to_u32(tables.vtx_at, "vertex offsets")?,
     ];
+    let path_words = [to_u32(tables.path_at, "path offsets")?, 0, 0, 0];
     let mut bytes = bytes_u32(words);
     let named = [
         ("dt", c.dt),
@@ -609,6 +610,7 @@ fn params_bytes(tables: &Tables, slot_gx: u32, chunk_gx: u32) -> Result<Vec<u8>>
         0.0,
     ];
     bytes.extend(bytes_f32(floats.iter().map(|&v| v as f32)));
+    bytes.extend(bytes_u32(path_words));
     if bytes.len() != PARAMS_BYTES {
         return Err(Error::Invalid(format!("the parameter block is {} bytes, not {PARAMS_BYTES}", bytes.len())));
     }
