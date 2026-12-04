@@ -184,8 +184,8 @@ fn two_tubes_bonded_across_a_cylinder() {
         // Whichever tube gives the traction, the bonded area is that of its facets, which
         // differ from the other's by the squares of their angles.
         assert!((assembly.areas[0] - area).abs() < 1e-3 * area, "{name}: bond area {}", assembly.areas[0]);
-        // The bounds are a third above the largest of the three errors, so that a bond which
-        // costs the solution its accuracy fails here.
+        // The bounds are a third to two fifths above the largest of the three errors, so that
+        // a bond which costs the solution its accuracy fails here.
         assert!(displacement < 5e-4, "{name}: displacement error {displacement:.3e}");
         assert!(stress < 5e-3, "{name}: stress error {stress:.3e}");
     }

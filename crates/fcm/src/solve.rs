@@ -639,9 +639,12 @@ pub struct Stats {
     /// 0 where nothing was factored.
     pub factor_error: f64,
     /// The work of the step's loads on its solution, uᵀf for the whole system (the supports'
-    /// and joints' terms included): twice the energy the iteration's stop is about, whose
-    /// error the stop estimates. Unlike the strain energy it has no cross terms with the
-    /// fictitious stiffness's energy.
+    /// and joints' terms included). The iteration's stop is about the system without the
+    /// elements' own unknowns, whose uᵀf is smaller by what the loads on those unknowns do
+    /// with the others held, f_oᵀ K_oo⁻¹ f_o. No step changes that number, so the work of an
+    /// iterate is short by what the stop estimates, and by a smaller share of this work than
+    /// of that system's. Unlike the strain energy it has no cross terms with the fictitious
+    /// stiffness's energy.
     pub load_work: f64,
     /// Whether the iteration used up its steps before its estimate met the tolerance, and the
     /// system was factored after all: the solution is then the factorization's.
