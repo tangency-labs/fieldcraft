@@ -85,20 +85,6 @@ fn time_step_at_the_viscous_limit_is_stable() {
     assert!(peak <= 1e-6, "the checkerboard grew to {peak}");
 }
 
-/// The largest |ρ − 1| over each of `windows` consecutive windows of `steps` steps. Later windows are compared with
-/// each other: the first holds the initial modes' transient, later ones only what the scheme keeps or grows.
-fn window_peaks(s: &mut Solver, steps: usize, windows: usize) -> Vec<f64> {
-    let amplitude = |s: &Solver| max_abs(s.state().density.iter().map(|r| r - 1.0));
-    let mut peaks = vec![0.0f64; windows];
-    for (w, peak) in peaks.iter_mut().enumerate() {
-        for step in 0..steps {
-            s.step().unwrap_or_else(|e| panic!("step {} failed: {e}", w * steps + step + 1));
-            *peak = peak.max(amplitude(s));
-        }
-    }
-    peaks
-}
-
 /// Each window's peak is at most the one before it, from the second window on.
 fn assert_no_growth(peaks: &[f64], what: &str) {
     for w in peaks.windows(2).skip(1) {
@@ -186,6 +172,125 @@ fn skewed_cells_at_rest_are_stable_at_every_courant_number() {
     for (jitter, cfl) in [(0.1, 0.25), (0.1, 2.5), (0.1, 25.0), (0.25, 0.25), (0.25, 2.5), (0.25, 25.0)] {
         assert_no_growth(&skewed_peaks(jitter, cfl), &format!("skewed cells, jitter {jitter}, CFL {cfl}"));
     }
+}
+
+/// A row of `n` cells along x, the last `bias` times the first, one cell in y and z (both periodic).
+fn graded_row(n: usize, bias: f64) -> Mesh {
+    let w = 1.0 / n as f64;
+    let b = Block {
+        kind: ElementKind::Hex8,
+        corners: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, w, 0.0], [0.0, w, 0.0], [0.0, 0.0, w], [1.0, 0.0, w], [1.0, w, w], [0.0, w, w]],
+        divisions: [n, 1, 1],
+        bias: [bias, 1.0, 1.0],
+        curves: vec![],
+    };
+    let bm = block(&b).expect("block");
+    let periodic = [Periodic { a: Y0, b: Y1, shift: [0.0, w, 0.0] }, Periodic { a: Z0, b: Z1, shift: [0.0, 0.0, w] }];
+    Mesh::from_block(&bm, ElementKind::Hex8, [0, 1, 2, 3, 4, 5], &periodic, &Limits::default()).expect("mesh")
+}
+
+/// Window peaks (4 × 2000 steps) of a density ripple at rest, inviscid, between two walls, at acoustic CFL `cfl` of the
+/// smallest cell of a `graded_row(n, bias)`.
+fn graded_peaks(n: usize, bias: f64, cfl: f64) -> Vec<f64> {
+    let mesh = graded_row(n, bias);
+    let bounds = Boundaries::new(&mesh, vec![(X0, Condition::wall([0.0; 3])), (X1, Condition::wall([0.0; 3]))]).expect("boundaries");
+    let h_min = mesh.volumes().iter().fold(f64::INFINITY, |a, v| a.min(*v)) * (n * n) as f64;
+    let init = |x: [f64; 3]| (1.0 + 1e-9 * libm::sin(7.0 * x[0]) * libm::cos(31.0 * x[0] * x[0]), [0.0; 3]);
+    let mut s = Solver::new(&mesh, &bounds, fluid(1.0, 0.0), cfl * h_min, &init, &Limits::default()).expect("solver");
+    window_peaks(&mut s, 2000, 4)
+}
+
+/// A density ripple at rest on a 20:1 graded row between walls does not grow at acoustic CFL 8 (the flux must be the
+/// transpose of the pressure integral).
+#[test]
+fn graded_cells_between_walls_are_stable() {
+    let peaks = graded_peaks(16, 20.0, 8.0);
+    eprintln!("graded row, 16 cells, 20:1, acoustic CFL 8: window peaks {peaks:?}");
+    assert!(peaks[3] <= peaks[1], "graded row, 16 cells, 20:1, CFL 8: window peaks {peaks:?}");
+}
+
+/// Density ripples at rest on graded rows between walls (16–32 cells, 10:1 and 20:1) do not grow at acoustic CFL 0.5 to 8.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn graded_cells_between_walls_are_stable_at_every_courant_number() {
+    for (n, bias, cfl) in [(16, 20.0, 8.0), (16, 20.0, 2.0), (16, 20.0, 0.5), (16, 10.0, 2.0), (24, 20.0, 2.0), (32, 20.0, 2.0)] {
+        let peaks = graded_peaks(n, bias, cfl);
+        assert!(peaks[3] <= peaks[1], "graded row, {n} cells, {bias}:1, CFL {cfl}: window peaks {peaks:?}");
+    }
+}
+
+/// Growth of one ratio q that fills `length` with `n` cells, the first `first` long: first·(qⁿ − 1)/(q − 1) = length.
+fn ratio(length: f64, first: f64, n: usize) -> f64 {
+    let fill = |q: f64| if (q - 1.0).abs() < 1e-12 { first * n as f64 } else { first * (q.powi(n as i32) - 1.0) / (q - 1.0) };
+    let (mut lo, mut hi) = (1e-3, 10.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if fill(mid) < length { lo = mid } else { hi = mid }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Cells and ratio of a graded segment of `length` from a cell `first` long, growing by at most `growth`.
+fn graded_segment(length: f64, first: f64, growth: f64) -> (usize, f64) {
+    let n = ((1.0 + length * (growth - 1.0) / first).ln() / growth.ln()).ceil().max(1.0) as usize;
+    (n, ratio(length, first, n))
+}
+
+/// The Re 200 open cylinder's y spacing as a mesh: 20 cells of 0.075 to |y| = 1.5, growth 1.03 to |y| = 5, then 1.1 to
+/// |y| = 20, mirrored; one cell across in x and z (both periodic). Blocks: one per segment, ascending in y.
+fn open_cylinder_row() -> Mesh {
+    const SHARED: u16 = 9;
+    let (n2, q2) = graded_segment(3.5, ROW_CELL, 1.03);
+    let last2 = ROW_CELL * q2.powi(n2 as i32 - 1);
+    let (n3, q3) = graded_segment(15.0, last2, 1.1);
+    // (y0, y1, cells, last over first) for the upper half, from the axis outwards.
+    let upper = [(0.0, 1.5, 20, 1.0), (1.5, 5.0, n2, q2.powi(n2 as i32 - 1)), (5.0, 20.0, n3, q3.powi(n3 as i32 - 1))];
+    let mut segments: Vec<(f64, f64, usize, f64)> = upper.iter().rev().map(|&(a, b, n, bias)| (-b, -a, n, 1.0 / bias)).collect();
+    segments.extend(upper.iter().copied());
+    let last = segments.len() - 1;
+    let mut blocks = Vec::new();
+    let mut patch_of = Vec::new();
+    for (k, &(y0, y1, n, bias)) in segments.iter().enumerate() {
+        let (x, z) = (ROW_CELL, ROW_CELL);
+        blocks.push(Block {
+            kind: ElementKind::Hex8,
+            corners: [[0.0, y0, 0.0], [x, y0, 0.0], [x, y1, 0.0], [0.0, y1, 0.0], [0.0, y0, z], [x, y0, z], [x, y1, z], [0.0, y1, z]],
+            divisions: [1, n, 1],
+            bias: [1.0, bias, 1.0],
+            curves: vec![],
+        });
+        let bottom = if k == 0 { Y0 } else { SHARED };
+        let top = if k == last { Y1 } else { SHARED };
+        patch_of.push([Z0, Z1, bottom, X1, top, X0]);
+    }
+    let meshes: Vec<_> = blocks.iter().map(|b| block(b).expect("block")).collect();
+    let periodic = [Periodic { a: X0, b: X1, shift: [ROW_CELL, 0.0, 0.0] }, Periodic { a: Z0, b: Z1, shift: [0.0, 0.0, ROW_CELL] }];
+    Mesh::from_blocks(&meshes, ElementKind::Hex8, &patch_of, &periodic, &Limits::default()).expect("mesh")
+}
+
+/// The open cylinder row's smallest cell along y, its cross-section ROW_CELL², and its acoustic Courant number.
+const ROW_CELL: f64 = 0.075;
+const ROW_ACOUSTIC_CFL: f64 = 2.0;
+
+/// The open cylinder's y row at rest, inviscid, between its walls at acoustic CFL [`ROW_ACOUSTIC_CFL`] of its smallest
+/// cell: the window peaks do not grow.
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn open_cylinder_row_at_rest_is_stable() {
+    let mesh = open_cylinder_row();
+    let bounds = Boundaries::new(&mesh, vec![(Y0, Condition::wall([0.0; 3])), (Y1, Condition::wall([0.0; 3]))]).expect("boundaries");
+    let init = |x: [f64; 3]| (1.0 + 1e-9 * libm::sin(7.0 * x[1]) * libm::cos(31.0 * x[1] * x[1]), [0.0; 3]);
+    let c = 100.0;
+    let h_min = min_edge_along_y(&mesh);
+    let mut s = Solver::new(&mesh, &bounds, fluid(c, 0.0), ROW_ACOUSTIC_CFL * h_min / c, &init, &Limits::default()).expect("solver");
+    let peaks = window_peaks(&mut s, 8000, 4);
+    eprintln!("open cylinder row at rest, {} cells, c = 100: window peaks {peaks:?}", mesh.cells());
+    assert!(peaks[3] <= peaks[1], "open cylinder row at rest: window peaks {peaks:?}");
+}
+
+/// The smallest cell's length along y of a row from [`open_cylinder_row`] (its cross-section is ROW_CELL²).
+fn min_edge_along_y(mesh: &Mesh) -> f64 {
+    mesh.volumes().iter().fold(f64::INFINITY, |a, v| a.min(*v)) / (ROW_CELL * ROW_CELL)
 }
 
 /// A checkerboard pressure has no fit, so the filtered flux keeps each face's two-point difference on a periodic box.
