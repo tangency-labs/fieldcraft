@@ -1193,9 +1193,10 @@ impl ModelApp {
         let (undo_len, _) = self.session.undo_depth();
         let oldest_undo = self.session.journal.len().saturating_sub(undo_len);
         let replay_start = if index < oldest_undo { 0 } else { index };
-        const LONG_REPLAY_STEPS: usize = 64;
+        // Baseline verification + edited replay execute two passes against the per-frame
+        // synchronous command budget (`crate::PER_FRAME`).
         let replay_steps = self.session.journal.len().saturating_sub(replay_start) + self.session.undo_depth().1;
-        let tail_is_long = replay_steps > LONG_REPLAY_STEPS
+        let tail_is_long = replay_steps.saturating_mul(2) > crate::PER_FRAME
             || self.session.journal.get(replay_start..).is_some_and(|slice| slice.iter().any(|(c, _)| is_long(c)))
             || self.session.redo_entries().any(|(c, _)| is_long(c));
         let edit_params = json!({"index": index, "params": params});
