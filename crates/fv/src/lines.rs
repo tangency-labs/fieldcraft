@@ -474,16 +474,20 @@ mod tests {
         c
     }
 
-    fn check_bound(name: &str, mesh: &Mesh, walls: &[bool], excluded: &[bool], dt: f64) {
-        let lines = Lines::new(mesh, walls, excluded, Limits::MAX_LINE_CELLS).expect("lines");
+    fn check_bound(name: &str, mesh: &Mesh, walls: &[bool], excluded: &[bool], dt: f64, cap: usize) {
+        let lines = Lines::new(mesh, walls, excluded, cap).expect("lines");
         let mass: Vec<f64> = mesh.volumes().iter().map(|v| 4.0 * v / (dt * dt)).collect();
         let rho = lines.bound(mesh, &mass).expect("bound");
         assert!(rho < 1.0, "{name}: rho {rho}");
         let (a, t, n) = systems(mesh, &lines, dt);
         let c = whitened(&a, &t, n);
         let (lambda, _) = symmetric_eigen(&c, n).expect("eigen");
+        // The computed eigenvalues are those of C + E with ‖E‖₂ of order n·ε·‖C‖₂ (Golub & Van Loan, Matrix
+        // Computations, 4th ed. 2013, §8.3: symmetric QR and its reduction are backward stable), and by Weyl's
+        // inequality each moves by at most ‖E‖₂; ‖C‖_F ≥ ‖C‖₂.
+        let tol = n as f64 * f64::EPSILON * c.iter().map(|x| x * x).sum::<f64>().sqrt();
         for &l in &lambda {
-            assert!(l >= 1.0 - rho - 1e-12 && l <= 1.0 + rho + 1e-12, "{name}: eigenvalue {l} outside 1 ± {rho}");
+            assert!(l >= 1.0 - rho - tol && l <= 1.0 + rho + tol, "{name}: eigenvalue {l} outside 1 ± {rho} (± {tol:e})");
         }
         let worst = lambda.iter().map(|l| (l - 1.0).abs()).fold(0.0, f64::max);
         let kappa = (1.0 + rho) / (1.0 - rho);
@@ -501,15 +505,17 @@ mod tests {
         let periodic = [Periodic { a: 5, b: 3, shift: [1.0, 0.0, 0.0] }, Periodic { a: 2, b: 4, shift: [0.0, 1.0, 0.0] }];
         let thin = mesh_of(&thin_block, &periodic);
         let no_receivers = none(&thin);
-        check_bound("thin cells, CFL 1", &thin, &walls(&[0, 1]), &no_receivers, 0.25);
-        check_bound("thin cells, CFL 4", &thin, &walls(&[0, 1]), &no_receivers, 1.0);
+        check_bound("thin cells, CFL 1", &thin, &walls(&[0, 1]), &no_receivers, 0.25, Limits::MAX_LINE_CELLS);
+        check_bound("thin cells, CFL 4", &thin, &walls(&[0, 1]), &no_receivers, 1.0, Limits::MAX_LINE_CELLS);
+        // Columns of 8 split into 3, 3 and 2: the cuts are couplings between lines, which the bound counts.
+        check_bound("thin cells, split lines", &thin, &walls(&[0]), &no_receivers, 0.25, 3);
         let jittered = jittered_box(ElementKind::Hex8, [1.0, 1.0, 1.0], [4, 4, 4], 0.2);
-        check_bound("jittered hex", &jittered, &walls(&[0]), &none(&jittered), 0.25);
+        check_bound("jittered hex", &jittered, &walls(&[0]), &none(&jittered), 0.25, Limits::MAX_LINE_CELLS);
         let wedges = box_mesh(ElementKind::Wedge6, [1.0, 1.0, 1.0], [3, 3, 4], &[]);
-        check_bound("wedges", &wedges, &walls(&[0]), &none(&wedges), 0.25);
+        check_bound("wedges", &wedges, &walls(&[0]), &none(&wedges), 0.25, Limits::MAX_LINE_CELLS);
         let box_rx = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [3, 3, 6], &[]);
         let excluded = receivers(&box_rx, &[1]).expect("receivers");
-        check_bound("receivers excluded", &box_rx, &walls(&[0]), &excluded, 0.25);
+        check_bound("receivers excluded", &box_rx, &walls(&[0]), &excluded, 0.25, Limits::MAX_LINE_CELLS);
     }
 
     #[test]
