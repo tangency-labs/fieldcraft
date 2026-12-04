@@ -2200,6 +2200,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fieldcraft-fv-gpu"
+version = "0.9.1"
+dependencies = [
+ "fieldcraft-fv",
+ "fieldcraft-gpu",
+ "fieldcraft-mesh",
+ "fieldcraft-model",
+ "log",
+ "pollster 1.0.3",
+ "thiserror 2.0.21",
+ "wgpu",
+]
+
+[[package]]
 name = "fieldcraft-geometry"
 version = "0.9.1"
 dependencies = [
