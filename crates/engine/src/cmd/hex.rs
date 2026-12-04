@@ -111,6 +111,13 @@ fn encloses_volume(shape: &Shape, diag: f64) -> bool {
     shape.measure().is_ok_and(|m| m.volume.abs() > SHEET_VOLUME * diag.powi(3))
 }
 
+/// Whether `shape` is a surface body ([`Input::sheet`]): no volume (asked first, so a solid is
+/// never tessellated here), and B-rep edges that bound one face at the default tolerance.
+pub(super) fn is_surface_body(shape: &Shape) -> bool {
+    let Ok(diag) = shape.size() else { return false };
+    !encloses_volume(shape, diag) && shape.tessellate(DEFAULT_RELATIVE_TOLERANCE * diag).is_ok_and(|m| m.edge_faces.iter().any(|f| f.len() == 1))
+}
+
 /// `error` from preparing body `b`'s boundary surface, said as what it is when the body is a
 /// surface body ([`Input::sheet`]: open by design, a midsurface model) and the surface is open:
 /// no volume mesher can fill it, and welding cannot close it. `named` puts the body's name in the
