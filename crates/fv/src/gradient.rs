@@ -31,6 +31,20 @@ pub struct LeastSquares {
     extra_ptr: Vec<u32>,
     extra_cell: Vec<u32>,
     extra_d: Vec<V3>,
+    /// 1/|d|² of each vertex point.
+    extra_w: Vec<f64>,
+    /// The face path steps of each face, `path_steps[face_ptr[f]..face_ptr[f + 1]]`, in ascending (point, cell) order.
+    face_ptr: Vec<u32>,
+    path_steps: Vec<PathStep>,
+}
+
+/// One step of a vertex point's face path, carried by a face: the point (an index into `extra_d`), the cell whose
+/// vertex point it is, and +1 when the step leaves the face's owner, −1 when it enters.
+#[derive(Clone, Copy)]
+struct PathStep {
+    point: u32,
+    cell: u32,
+    sign: f64,
 }
 
 impl LeastSquares {
@@ -49,16 +63,30 @@ impl LeastSquares {
         let stencils = stencils(mesh, include)?;
         let mut inverse = Vec::with_capacity(stencils.len());
         let mut extra_ptr = vec![0u32];
-        let (mut extra_cell, mut extra_d) = (Vec::new(), Vec::new());
-        for (inv, extra) in stencils {
+        let (mut extra_cell, mut extra_d, mut extra_w) = (Vec::new(), Vec::new(), Vec::new());
+        let mut by_face: Vec<Vec<PathStep>> = vec![Vec::new(); mesh.faces().len()];
+        for (c, (inv, extra)) in stencils.into_iter().enumerate() {
             inverse.push(inv);
-            for (n, d) in extra {
-                extra_cell.push(n);
-                extra_d.push(d);
+            for point in extra {
+                let index = u32::try_from(extra_d.len()).map_err(|_| Error::Limit("the vertex stencils hold more than 2^32 points".into()))?;
+                for &(face, sign) in &point.path {
+                    let steps = by_face.get_mut(face as usize).ok_or_else(|| Error::Internal(format!("path face {face} is not in the mesh")))?;
+                    steps.push(PathStep { point: index, cell: c as u32, sign });
+                }
+                extra_cell.push(point.cell);
+                extra_w.push(weight(point.d)?);
+                extra_d.push(point.d);
             }
             extra_ptr.push(u32::try_from(extra_cell.len()).map_err(|_| Error::Limit("the vertex stencils hold more than 2^32 points".into()))?);
         }
-        Ok(LeastSquares { inverse, include: include.to_vec(), extra_ptr, extra_cell, extra_d })
+        let mut face_ptr = Vec::with_capacity(by_face.len() + 1);
+        let mut path_steps = Vec::new();
+        face_ptr.push(0u32);
+        for steps in by_face {
+            path_steps.extend(steps);
+            face_ptr.push(u32::try_from(path_steps.len()).map_err(|_| Error::Limit("the vertex paths hold more than 2^32 steps".into()))?);
+        }
+        Ok(LeastSquares { inverse, include: include.to_vec(), extra_ptr, extra_cell, extra_d, extra_w, face_ptr, path_steps })
     }
 
     /// The vertex points of cell `c` beyond its face stencil: neighbour cells (ascending) and their vectors from the
@@ -109,20 +137,28 @@ impl LeastSquares {
     /// The transpose of [`LeastSquares::gradient_into`] on the face stencil: for per-cell moments W_c, one weight per
     /// face, t_f, with Σ_c g_c·W_c = Σ_f t_f (φ_N − φ_P) + Σ_b t_b (φ_b − φ_P) for every φ and boundary value φ_b.
     /// With β_c = G_c⁻¹ W_c: t_f = d·(β_P + β_N)/|d|² between cells, t_b = d·β_P/|d|² on an included boundary face, 0
-    /// otherwise. The vertex points of a walled corner cell are no face and have no weight here.
-    /// `beta` is the caller's per-cell buffer for β_c.
+    /// otherwise. A vertex point's weight is carried by the faces of its path. `beta` is the caller's per-cell buffer
+    /// for β_c.
     pub fn transpose_into(&self, mesh: &Mesh, moments: &[V3], beta: &mut [V3], out: &mut [f64]) -> Result<()> {
         check_include(mesh, &self.include)?;
-        if moments.len() != mesh.cells() || beta.len() != mesh.cells() || self.inverse.len() != mesh.cells() || out.len() != mesh.faces().len() {
+        if moments.len() != mesh.cells()
+            || beta.len() != mesh.cells()
+            || self.inverse.len() != mesh.cells()
+            || out.len() != mesh.faces().len()
+            || self.face_ptr.len() != mesh.faces().len() + 1
+        {
             return Err(Error::Invalid(format!(
-                "a transposed gradient of {} cells needs {} moments, {} cell buffer entries and {} face weights; got {} moments, {} buffer entries and {} weights",
+                "a transposed gradient of {} cells and {} faces needs {} moments, {} cell buffer entries, {} face weights and {} path offsets; got {} moments, {} buffer entries, {} weights and {} path offsets",
                 mesh.cells(),
+                mesh.faces().len(),
                 mesh.cells(),
                 mesh.cells(),
                 mesh.faces().len(),
+                mesh.faces().len() + 1,
                 moments.len(),
                 beta.len(),
-                out.len()
+                out.len(),
+                self.face_ptr.len()
             )));
         }
         fill(beta, CELLS_PER_TASK, |c| mul(&self.inverse[c], moments[c]));
@@ -131,14 +167,27 @@ impl LeastSquares {
             let d = g.delta[f];
             let w = g.inv_dd[f];
             let o = g.owner[f] as usize;
-            match g.neighbour[f] {
+            let face = match g.neighbour[f] {
                 NO_CELL if included(&self.include, g.patch[f]) => w * dot(d, beta[o]),
                 NO_CELL => 0.0,
                 n if n as usize == o => 0.0,
                 n => w * dot(d, add(beta[o], beta[n as usize])),
-            }
+            };
+            face + self.path_weight(f, beta)
         });
         Ok(())
+    }
+
+    /// The weight that the vertex points whose paths cross face `f` add to it: for each step, sign · d_v·β_c/|d_v|².
+    fn path_weight(&self, f: usize, beta: &[V3]) -> f64 {
+        let (a, b) = (self.face_ptr[f] as usize, self.face_ptr[f + 1] as usize);
+        self.path_steps[a..b]
+            .iter()
+            .map(|step| {
+                let p = step.point as usize;
+                step.sign * self.extra_w[p] * dot(self.extra_d[p], beta[step.cell as usize])
+            })
+            .sum()
     }
 }
 
@@ -361,8 +410,16 @@ impl NodeCells {
     }
 }
 
+/// A vertex point of a walled corner cell: the neighbour cell, its vector from the cell centre, and the face path from
+/// the cell to it as (face, sign) steps, sign +1 when the step leaves the face's owner.
+struct VertexPoint {
+    cell: u32,
+    d: V3,
+    path: Vec<(u32, f64)>,
+}
+
 /// One cell's stencil: its inverse normal matrix and the vertex points beyond the face stencil.
-type Stencil = (M3, Vec<(u32, V3)>);
+type Stencil = (M3, Vec<VertexPoint>);
 
 /// Every cell's stencil. The vertex neighbours are looked up (and the node-to-cell map built) only for the cells
 /// whose face stencil does not span three directions.
@@ -424,7 +481,70 @@ fn vertex_stencil(mesh: &Mesh, node_cells: &NodeCells, c: usize, mut g: M3) -> R
     for &(_, d) in &extra {
         add_outer(&mut g, weight(d)?, d);
     }
-    Ok((inverse_of(&factor(&g, c)?), extra))
+    let set = share_a_node(mesh, node_cells, c)?;
+    let mut points = Vec::with_capacity(extra.len());
+    for (cell, d) in extra {
+        let path = face_path(mesh, &set, c, cell as usize)?;
+        points.push(VertexPoint { cell, d, path });
+    }
+    Ok((inverse_of(&factor(&g, c)?), points))
+}
+
+/// The cells that share a node with `c` (ascending, `c` included).
+fn share_a_node(mesh: &Mesh, node_cells: &NodeCells, c: usize) -> Result<Vec<u32>> {
+    let mut set: Vec<u32> = mesh.nodes_of(c).iter().flat_map(|&n| node_cells.of(n).iter().copied()).collect();
+    set.sort_unstable();
+    set.dedup();
+    if set.binary_search(&(c as u32)).is_err() {
+        return Err(Error::Internal(format!("cell {c} is not among the cells of its own nodes")));
+    }
+    Ok(set)
+}
+
+/// The face path from cell `from` to cell `to` through cells of `set` (breadth-first, each cell once): the faces it
+/// crosses, each with the sign of the step. Refused when no such path exists.
+fn face_path(mesh: &Mesh, set: &[u32], from: usize, to: usize) -> Result<Vec<(u32, f64)>> {
+    // The step that reached each cell of `set`: (previous cell, face, sign), by position in `set`.
+    let mut reached: Vec<Option<(usize, u32, f64)>> = vec![None; set.len()];
+    let Ok(start) = set.binary_search(&(from as u32)) else { return Err(Error::Internal(format!("cell {from} is not in its node set"))) };
+    let Ok(goal) = set.binary_search(&(to as u32)) else {
+        return Err(Error::Invalid(format!("cell {from}: its vertex neighbour {to} is not joined to it through faces around their shared node")));
+    };
+    let mut queue = std::collections::VecDeque::from([start]);
+    let mut seen = vec![false; set.len()];
+    seen[start] = true;
+    while let Some(at) = queue.pop_front() {
+        if at == goal {
+            break;
+        }
+        let cell = set[at] as usize;
+        for &f in mesh.faces_of(cell) {
+            let face = mesh.faces().get(f as usize).ok_or_else(|| Error::Internal(format!("face {f} is not in the mesh")))?;
+            let Some(other) = face.other(cell) else { continue };
+            if face.is_self_periodic() {
+                continue;
+            }
+            let Ok(next) = set.binary_search(&(other as u32)) else { continue };
+            if seen[next] {
+                continue;
+            }
+            seen[next] = true;
+            let sign = if face.owner as usize == cell { 1.0 } else { -1.0 };
+            reached[next] = Some((at, f, sign));
+            queue.push_back(next);
+        }
+    }
+    if !seen[goal] {
+        return Err(Error::Invalid(format!("cell {from}: its vertex neighbour {to} is not joined to it through faces around their shared node")));
+    }
+    let mut path = Vec::new();
+    let mut at = goal;
+    while at != start {
+        let Some((prev, f, sign)) = reached[at] else { return Err(Error::Internal("a reached cell has no step".into())) };
+        path.push((f, sign));
+        at = prev;
+    }
+    Ok(path)
 }
 
 /// Lower-triangular L with L Lᵀ = g, and whether `g` spans three directions: every pivot above
@@ -671,8 +791,19 @@ mod tests {
     /// distorted hex mesh with random values and moments.
     #[test]
     fn transpose_is_the_adjoint_of_the_gradient() {
-        let m = distorted_box(ElementKind::Hex8);
-        let ls = LeastSquares::new(&m, &ALL).expect("factorised");
+        assert_transpose_is_adjoint(&distorted_box(ElementKind::Hex8), &ALL);
+    }
+
+    /// The same identity on the walled wedge box, its walls left out of the fit: the corner cells' vertex points carry
+    /// their weight along the faces of a path, so the identity holds at the corners too (the rounding of the sums).
+    #[test]
+    fn transpose_is_the_adjoint_at_walled_corner_cells() {
+        assert_transpose_is_adjoint(&walled_wedge(), &[false; 6]);
+    }
+
+    /// Σ_c g_c·W_c against Σ_f t_f Δφ for random φ, φ_b and moments W, with the gradient and its transpose on `m`.
+    fn assert_transpose_is_adjoint(m: &Mesh, include: &[bool]) {
+        let ls = LeastSquares::new(m, include).expect("factorised");
         let mut s: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = || {
             s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -681,13 +812,13 @@ mod tests {
         let values: Vec<[f64; 1]> = (0..m.cells()).map(|_| [next()]).collect();
         let boundary: Vec<f64> = (0..m.faces().len()).map(|_| next()).collect();
         let moments: Vec<V3> = (0..m.cells()).map(|_| [next(), next(), next()]).collect();
-        let g = ls.gradient(&m, &values, &|f| [boundary[f]]).expect("gradient");
+        let g = ls.gradient(m, &values, &|f| [boundary[f]]).expect("gradient");
         let mut beta = vec![[0.0; 3]; m.cells()];
         let mut t = vec![0.0; m.faces().len()];
-        ls.transpose_into(&m, &moments, &mut beta, &mut t).expect("transpose");
+        ls.transpose_into(m, &moments, &mut beta, &mut t).expect("transpose");
         let lhs: f64 = g.iter().zip(&moments).map(|(gc, w)| dot(gc[0], *w)).sum();
-        let scale: f64 = g.iter().zip(&moments).map(|(gc, w)| dot(gc[0], *w).abs()).sum();
-        let rhs: f64 = m
+        let lhs_abs: f64 = g.iter().zip(&moments).map(|(gc, w)| dot(gc[0], *w).abs()).sum();
+        let terms: Vec<f64> = m
             .faces()
             .iter()
             .enumerate()
@@ -698,8 +829,116 @@ mod tests {
                     None => t[f] * (boundary[f] - values[o][0]),
                 }
             })
-            .sum();
-        assert!((lhs - rhs).abs() <= 1e-12 * scale, "Σ g·W {lhs} vs Σ t·Δφ {rhs}");
+            .collect();
+        let rhs: f64 = terms.iter().sum();
+        // The magnitude of every product that the two sums and the gradient's rounding are built from:
+        // w·|d·β_c|·|Δφ| for each stencil point (faces between cells and included boundary faces, then vertex points).
+        let beta: Vec<V3> = (0..m.cells()).map(|c| mul(&ls.inverse()[c], moments[c])).collect();
+        let mut products = 0.0;
+        for (f, face) in m.faces().iter().enumerate() {
+            let o = face.owner as usize;
+            let w = 1.0 / dot(face.delta, face.delta);
+            match face.neighbour() {
+                Some(nb) if nb != o => {
+                    let dphi = (values[nb][0] - values[o][0]).abs();
+                    products += w * (dot(face.delta, beta[o]).abs() + dot(face.delta, beta[nb]).abs()) * dphi;
+                }
+                None => {
+                    if let Side::Patch(p) = face.side
+                        && included(include, p)
+                    {
+                        products += w * dot(face.delta, beta[o]).abs() * (boundary[f] - values[o][0]).abs();
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut vertex_points = 0;
+        for c in 0..m.cells() {
+            let (cells, ds) = ls.extra(c);
+            for (&n, &d) in cells.iter().zip(ds) {
+                products += dot(d, beta[c]).abs() / dot(d, d) * (values[n as usize][0] - values[c][0]).abs();
+                vertex_points += 1;
+            }
+        }
+        // Each of the sums adds at most (its number of terms)·ε times the sum of its magnitudes; the gradient's own
+        // rounding (G⁻¹ b) is covered by the same products.
+        let terms_count = 2 * m.faces().len() + m.cells() + vertex_points;
+        let rounding = terms_count as f64 * f64::EPSILON * (lhs_abs + products);
+        assert!((lhs - rhs).abs() <= rounding, "Σ g·W {lhs} vs Σ t·Δφ {rhs}, rounding {rounding:e}");
+    }
+
+    /// Every vertex point of the walled wedge box has a face path whose signed face differences of a random φ sum to
+    /// φ_v − φ_c, to the rounding of its own terms.
+    #[test]
+    fn every_vertex_point_has_a_face_path() {
+        let m = walled_wedge();
+        let ls = LeastSquares::new(&m, &[false; 6]).expect("factorised");
+        let mut s: u64 = 0x2545_f491_4f6c_dd1d;
+        let phi: Vec<f64> = (0..m.cells())
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (s >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+            })
+            .collect();
+        let mut walked = vec![0.0; ls.extra_cell.len()];
+        let mut magnitude = vec![0.0; ls.extra_cell.len()];
+        let mut length = vec![0usize; ls.extra_cell.len()];
+        for f in 0..m.faces().len() {
+            let face = &m.faces()[f];
+            let Some(nb) = face.neighbour() else { continue };
+            let step_difference = phi[nb] - phi[face.owner as usize];
+            for step in &ls.path_steps[ls.face_ptr[f] as usize..ls.face_ptr[f + 1] as usize] {
+                walked[step.point as usize] += step.sign * step_difference;
+                magnitude[step.point as usize] += step_difference.abs();
+                length[step.point as usize] += 1;
+            }
+        }
+        let mut checked = 0;
+        for c in 0..m.cells() {
+            for p in ls.extra_ptr[c] as usize..ls.extra_ptr[c + 1] as usize {
+                let want = phi[ls.extra_cell[p] as usize] - phi[c];
+                // The path's sum of `length` terms, each rounded: (length)·ε of the sum of their magnitudes.
+                assert!(
+                    (walked[p] - want).abs() <= length[p] as f64 * f64::EPSILON * magnitude[p],
+                    "cell {c}, vertex point {}: the path sums to {} against φ_v − φ_c = {want}",
+                    ls.extra_cell[p],
+                    walked[p]
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "the walled wedge box has no vertex points");
+    }
+
+    /// Two boxes that touch only along an edge: a cell of one has a vertex point in the other that no chain of faces
+    /// around the shared node joins it to, so the gradient refuses the mesh (its weight could not be carried by faces).
+    #[test]
+    fn boxes_touching_only_along_an_edge_are_refused() {
+        use crate::testing::PATCH_OF_FACE;
+        use fieldcraft_mesh::block::{Block, block};
+        let edge_block = |x0: f64, z0: f64| Block {
+            kind: ElementKind::Hex8,
+            corners: [
+                [x0, 0.0, z0],
+                [x0 + 1.0, 0.0, z0],
+                [x0 + 1.0, 2.0, z0],
+                [x0, 2.0, z0],
+                [x0, 0.0, z0 + 1.0],
+                [x0 + 1.0, 0.0, z0 + 1.0],
+                [x0 + 1.0, 2.0, z0 + 1.0],
+                [x0, 2.0, z0 + 1.0],
+            ],
+            divisions: [1, 2, 1],
+            bias: [1.0; 3],
+            curves: Vec::new(),
+        };
+        let blocks: Vec<_> = [edge_block(0.0, 0.0), edge_block(1.0, 1.0)].iter().map(|b| block(b).expect("block")).collect();
+        let m = Mesh::from_blocks(&blocks, ElementKind::Hex8, &[PATCH_OF_FACE; 2], &[], &crate::Limits::default()).expect("mesh");
+        match LeastSquares::new(&m, &[false; 6]) {
+            Err(Error::Invalid(message)) => assert!(message.contains("not joined"), "{message}"),
+            _ => panic!("the mesh has a vertex point with no face path, which must be refused"),
+        }
     }
 
     /// Without its z patches a periodic-x-y slab has no z direction in any stencil: refused.
