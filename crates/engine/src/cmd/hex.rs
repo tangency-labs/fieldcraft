@@ -80,9 +80,6 @@ fn diagonal(lo: [f64; 3], hi: [f64; 3]) -> f64 {
     (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt()
 }
 
-/// A body enclosing less than this, relative to its diagonal cubed, encloses no volume.
-const SHEET_VOLUME: f64 = 1e-9; // unit-factors: relative to the diagonal cubed
-
 /// One body's hex-meshing input from its shape: the boundary tessellated within `tolerance`
 /// (defaulting to [`DEFAULT_RELATIVE_TOLERANCE`] of the bounding-box diagonal, refused below
 /// [`MIN_RELATIVE_TOLERANCE`]), each face's classification surface, and the B-rep pieces of
@@ -101,21 +98,24 @@ pub(super) fn shape_input(shape: &Shape, tolerance: Option<f64>) -> Result<Input
     let face_names = shape.faces().iter().map(|f| f.name.clone()).collect();
     let (mesh, pieces) = shape.tessellate_pieces(tol)?;
     let one_face = mesh.edge_faces.iter().filter(|f| f.len() == 1).count();
-    let sheet = if one_face == 0 || encloses_volume(shape, diag) { 0 } else { one_face };
+    let sheet = if one_face == 0 || encloses_volume(shape, tol) { 0 } else { one_face };
     Ok(Input { name: shape.name.clone(), mesh, surfaces, face_names, diagonal: diag, seeds: Vec::new(), pieces, sheet })
 }
 
-/// Whether `shape` (of diagonal `diag`) encloses a volume: a closed face's seam also bounds one
-/// face, so this tells a solid with seams from a sheet.
-fn encloses_volume(shape: &Shape, diag: f64) -> bool {
-    shape.measure().is_ok_and(|m| m.volume.abs() > SHEET_VOLUME * diag.powi(3))
+/// Whether `shape` encloses a volume: its mean thickness (twice its volume over its area, a
+/// closed plate's thickness) exceeds `tolerance`, the chordal tolerance, which cannot tell a
+/// thinner body from a sheet. A closed face's seam also bounds one face, so this tells a solid
+/// with seams from a sheet.
+fn encloses_volume(shape: &Shape, tolerance: f64) -> bool {
+    shape.measure().is_ok_and(|m| 2.0 * m.volume.abs() > tolerance * m.area)
 }
 
 /// Whether `shape` is a surface body ([`Input::sheet`]): no volume (asked first, so a solid is
 /// never tessellated here), and B-rep edges that bound one face at the default tolerance.
 pub(super) fn is_surface_body(shape: &Shape) -> bool {
     let Ok(diag) = shape.size() else { return false };
-    !encloses_volume(shape, diag) && shape.tessellate(DEFAULT_RELATIVE_TOLERANCE * diag).is_ok_and(|m| m.edge_faces.iter().any(|f| f.len() == 1))
+    !encloses_volume(shape, DEFAULT_RELATIVE_TOLERANCE * diag)
+        && shape.tessellate(DEFAULT_RELATIVE_TOLERANCE * diag).is_ok_and(|m| m.edge_faces.iter().any(|f| f.len() == 1))
 }
 
 /// `error` from preparing body `b`'s boundary surface, said as what it is when the body is a
