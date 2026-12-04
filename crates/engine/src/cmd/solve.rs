@@ -4704,4 +4704,54 @@ pub(crate) mod tests {
         let nonzero = field.iter().filter(|f| f.iter().any(|v| *v != 0.0)).count();
         assert!(nonzero > labels.len() / 2, "{nonzero} of {}", labels.len());
     }
+
+    /// Finite-rotation kinematic couplings work end-to-end through commands (`model.coupling.create`,
+    /// `solve.nonlinear`, `solve.history`, `solve.probe`), persist through model serialization, and
+    /// refuse distributing couplings under `nonlinear_geometry: true`.
+    #[test]
+    fn a_finite_rotation_kinematic_coupling_step_runs_cleanly_through_commands() {
+        let mut s = Session::default();
+        explicit_cantilever(&mut s, 10.0, [10, 1]);
+        // E = 1000, nu = 0, b = h = 1 -> I = 1/12, L = 10 -> 90 deg tip moment M_y = E I (pi/2) / L.
+        let moment = 1000.0 * (1.0 / 12.0) * std::f64::consts::FRAC_PI_2 / 10.0;
+        let setup = json!([
+            {"command": "model.reference_point.create", "params": {"name": "Tip", "xyz": [10.0, 0.5, 0.5]}},
+            {"command": "model.coupling.create", "params": {"name": "end", "reference_point": "Tip", "set": "x10", "kind": "kinematic"}},
+            {"command": "model.load.create", "params": {"name": "bend", "type": "moment", "target": {"reference_point": "Tip"}, "vector": [0.0, moment, 0.0]}},
+            {"command": "model.step.create", "params": {
+                "name": "Roll",
+                "procedure": {"type": "nonlinear_static", "nonlinear_geometry": true, "initial_increment": 0.25},
+                "boundary_conditions": ["clamp"],
+                "loads": ["bend"]
+            }},
+        ]);
+        s.run_script(&setup).unwrap();
+        let reply = s.execute("solve.nonlinear", &json!({"step": "Roll"})).unwrap();
+        let warnings = reply["warnings"].as_array().unwrap();
+        assert!(
+            !warnings.iter().any(|w| w.as_str().is_some_and(|t| t.contains("small-rotation") || t.contains("small rotation"))),
+            "unexpected small-rotation warning: {warnings:?}"
+        );
+        let rp = &reply["reference_points"][0];
+        let ry = rp["displacement"][4].as_f64().unwrap();
+        assert!((ry - std::f64::consts::FRAC_PI_2).abs() < 0.02, "expected ~pi/2 rotation, got {ry}");
+
+        let hist = s.execute("solve.history", &json!({"step": "Roll"})).unwrap();
+        let rp_series = hist["reference_points"][0]["displacement"].as_array().unwrap();
+        assert!(rp_series.len() >= 4, "{hist}");
+
+        let probe = s.execute("solve.probe", &json!({"step": "Roll", "set": "x10"})).unwrap();
+        assert!(!probe["nodes"].as_array().unwrap().is_empty(), "{probe}");
+
+        // Saved / reloaded model reproduces the exact same finite-rotation result.
+        let saved = serde_json::to_string(&s.model).unwrap();
+        let mut reloaded = Session { default_units: s.default_units.clone(), model: serde_json::from_str(&saved).unwrap(), ..Session::default() };
+        let reply2 = reloaded.execute("solve.nonlinear", &json!({"step": "Roll"})).unwrap();
+        assert_eq!(reply["reference_points"], reply2["reference_points"]);
+
+        // Switching to a distributing coupling under nonlinear_geometry is refused explicitly.
+        s.execute("model.coupling.edit", &json!({"name": "end", "reference_point": "Tip", "set": "x10", "kind": "distributing"})).unwrap();
+        let err = s.execute("solve.nonlinear", &json!({"step": "Roll"})).unwrap_err().to_string();
+        assert!(err.contains("distributing"), "expected distributing refusal, got: {err}");
+    }
 }

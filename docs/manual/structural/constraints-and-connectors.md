@@ -105,7 +105,7 @@ numbered after the mesh's translational degrees of freedom. Each coupling become
 constraint rows Σ cⱼ uⱼ = 0.
 
 **Kinematic** (a rigid link): every node s of the set follows the point r rigidly in the coupled
-translations,
+translations. In linear steps (`nonlinear_geometry: false`),
 
 ```text
 u_s = u_r + θ_r × (x_s − x_r)
@@ -114,6 +114,31 @@ u_s = u_r + θ_r × (x_s − x_r)
 (small rotations; Cook et al. 2002, §9.2). The point's rotations take part through the lever
 arms, so a moment on it reaches the face as a couple even when only translations are coupled.
 Coupled rotations tie the rotations of shell and beam nodes, θ_s = θ_r; solid nodes have none.
+
+In geometrically nonlinear steps (`nonlinear_geometry: true`), kinematic couplings enforce the
+finite-rotation rigid link on SO(3) (Simo & Vu-Quoc 1986; Crisfield 1997, ch. 16; Belytschko et al.
+2014, §6):
+
+```text
+x_s = X_r + u_r + Q_r (X_s − X_r),   Q_r ∈ SO(3),   r_s = Q_r (X_s − X_r)
+δu_s = δu_r + δθ_r × r_s,          Q_r ← exp([δθ_r]×) Q_r
+```
+
+where `R_s = X_s − X_r` is the reference lever arm, `r_s` is the spatial lever arm in the current
+configuration, and rotational updates compose multiplicatively in `SO(3)` using the Rodrigues
+exponential map (`exp([δθ_r]×)`) with spatial spin `δθ_r` in the global frame. By virtual work,
+forces and moments at the reference point balance the nodal resultants `Σ g_s` and `Σ r_s × g_s`
+in the deformed spatial configuration, and the consistent tangent adds both the symmetric
+geometric stiffness `Σ [r_s ⊗ g_s − (g_s · r_s) I]^sym` and its rank-3 skew part
+`−½ [Σ r_s × g_s]×` (via Sherman–Morrison–Woodbury). A three-component prescribed rotation
+`[φ_x, φ_y, φ_z]` drives the point as `Q_r(λ) = exp([λ φ]×)` about the axis `φ / ‖φ‖`,
+recovering `u_s = u_r + (λ φ) × R_s` in the small-rotation limit; free rotations compose
+multiplicatively across increments within a step, committed rotations `Q_r^(n)` are restored
+on cutbacks, and free three-component rotations are reported as their principal rotation vector
+(`‖θ‖ ≤ π`). All three translations must be coupled; distributing couplings, partial rotational
+boundary conditions (except single-axis constraints holding two components at zero or an inclined
+symmetry plane), rotational springs on coupled reference points, and coupled nodes shared with
+other reference points, ties or nodal boundary conditions are refused under `nonlinear_geometry`.
 
 **Distributing** (an interpolation constraint): the point moves with the rigid motion that fits the
 set's displacement best in the least-squares sense. For a set with element faces the fit is taken
@@ -382,6 +407,16 @@ Tests:
   determinism; errors that name the problem; oversized reductions refused before allocating;
   uniform tension and pure bending through a distributing coupling on element faces are exact to
   round-off (10⁻⁹), and a set whose faces leave nodes out is refused by name.
+- `crates/solver/tests/finite_rotation_couplings.rs`: finite-rotation kinematic couplings under
+  `nonlinear_geometry: true` — stress-free rigid translation plus 149° arbitrary-axis rotation
+  across `Hex8`, `Hex20`, `Tet10`, and `Wedge6` preserving pairwise distances (`< 10⁻⁹`),
+  zero Cauchy stress (`< 10⁻¹⁰ E`), and zero logarithmic strain (`< 10⁻¹⁰`); composed
+  non-commuting rotations; small-rotation recovery (`10⁻⁶` rad matching linear statics to
+  `< 10⁻⁵` rel.); Simo–Vu-Quoc pure-bending elastica roll-up to 90° and 180° with mesh
+  convergence (`N_x = 8, 16, 32` converging below `0.5%`), plus 60° hollow-tube torsion; spatial
+  force balance (`< 10⁻⁸`) and moment balance (`< 10⁻⁷`); cutback state restoration and quadratic
+  Newton convergence; explicit refusals for distributing, partial-translation, partial-rotation,
+  rotational-spring, and shared-node combinations.
 - `crates/solver/tests/contact.rs`: `a_tie_passes_the_patch_test` (a linear field across
   non-matching hex8/tet4 meshes to round-off, to 10⁻⁶ on distorted quadrilateral faces, in linear
   and nonlinear steps; uniaxial tension across a tie σ_zz = Eε to 10⁻⁹); `heat_crosses_a_tie_exactly`
@@ -411,8 +446,10 @@ Tests:
 
 ## Limitations
 
-- Couplings and ties are small-displacement (linear) constraints in nonlinear steps; couplings
-  give a warning.
+- Distributing couplings and ties remain small-displacement (linear) constraints; nonlinear static
+  steps (`nonlinear_geometry: true`) refuse distributing couplings, partial-translation kinematic
+  couplings, and incompatible combinations explicitly, while ties keep a small-displacement linear
+  constraint.
 - Explicit dynamics refuses couplings, ties, boundary conditions and loads on reference points,
   discrete elements on reference points, rotary inertia and rotational springs.
 - Ties take linear and quadratic solid faces (`tri3`, `quad4`, `tri6`, `quad8` of `tet4`, `tet10`,
@@ -429,6 +466,11 @@ Tests:
 - `crates/model/src/constraints.rs`: `ReferencePoint`, `Coupling`, `CouplingKind`, label policy.
 - `crates/model/src/tie.rs`: `Tie`. `crates/model/src/bcs.rs`: `Symmetry` (`from_normal`, `dofs`,
   `inclined`, `in_plane`). `crates/model/src/discrete.rs`: `PointMass`, `Spring`.
+- `crates/fem/src/rotation.rs`: `exp_so3`, `log_so3` (Rodrigues exponential map and Spurrier
+  quaternion extraction on `SO(3)`).
+- `crates/solver/src/nonlinear/coupling.rs`: `FiniteCouplings`, `CouplingState`, `TangentPrep`
+  (spatial lever arms, multiplicative `SO(3)` updates, coupling geometric stiffness + Woodbury
+  skew solver, and compatibility checks).
 - `crates/solver/src/constraints.rs`: coupling rows, `symmetry_rows`, `Reduction` (the
   elimination, reactions, memory budget).
 - `crates/solver/src/tie.rs`: pairing, dual shape functions, `rows_of`.
@@ -448,3 +490,6 @@ Tests:
 - A. Popp, B. I. Wohlmuth, M. W. Gee, W. A. Wall. *Dual quadratic mortar finite element methods for 3D finite deformation contact.* SIAM J. Sci. Comput. 34(4):B421–B446, 2012.
 - T. Belytschko, W. K. Liu, B. Moran, K. Elkhodary. *Nonlinear Finite Elements for Continua and Structures*, 2nd ed., Wiley 2014 (§2.4, §4.5, §6.2, §6.3).
 - S. Timoshenko, S. Woinowsky-Krieger. *Theory of Plates and Shells*, 2nd ed., McGraw-Hill 1959 (§30).
+- J. C. Simo, L. Vu-Quoc. *A three-dimensional finite-strain rod model. Part II: Computational aspects.* CMAME 58(1):79–116, 1986.
+- M. A. Crisfield. *Non-linear Finite Element Analysis of Solids and Structures*, vol. 2, Wiley 1997 (ch. 16).
+- R. A. Spurrier. *Comment on "Singularity-free extraction of a quaternion from a direction-cosine matrix".* J. Spacecraft and Rockets 15(4):255, 1978.
