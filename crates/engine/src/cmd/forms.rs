@@ -2245,6 +2245,17 @@ pub const PLANAR: &[Field] = &[
     int("max_elements", "Max elements", 1, 4_000_000).help("Cap on the elements created."),
 ];
 
+pub const SHELL: &[Field] = &[
+    positive("size", "Element size", D::Length).help("Target element edge length.").req(),
+    BODY,
+    TOLERANCE.hint("size/20, at most 1e-3 of the diagonal; at most size/4"),
+    range("corner_angle", "Corner angle", D::Degree, 1.0, 180.0)
+        .help("Where a face boundary turns more than this, a node stays at the turn.")
+        .hint("30"),
+    int("passes", "Passes", 1, fieldcraft_mesh::shell::MAX_PASSES as i64).help("Remeshing passes: split, collapse, flip and smooth.").hint("8"),
+    int("max_elements", "Max elements", 1, super::shell::MAX_SHELL_ELEMENTS as i64).help("Cap on the elements created.").hint("1000000"),
+];
+
 pub const QUALITY: &[Field] = &[
     labels("elements", "Elements", LabelOf::Element).help("The elements to measure; all when empty.").hint("all"),
     int("bins", "Histogram bins", 1, 1000).help("Number of bars in the quality histogram.").def("10"),

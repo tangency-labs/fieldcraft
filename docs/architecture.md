@@ -206,7 +206,17 @@ Three checks keep the pin current:
    nodes coincide, face to face (mismatched divisions or kinds are refused), and their named
    faces, edges and vertices become geometry tags that sets select. It meshes the analytic
    shapes of the verification cases.
-6. **Quality.** Scaled Jacobian, aspect ratio, dihedral angles; every generated mesh is checked
+6. **Shell meshing** (`fieldcraft-mesh::shell`, `mesh.shell`). The faces of surface bodies (a
+   midsurface model) or a solid's skin become tri3 shell elements: the bodies' tessellations are
+   put together, stitched where two bodies' samplings of a shared edge differ, and the free edges
+   that lie on another body's face are imprinted on it (T-junctions); then incremental isotropic
+   remeshing (Botsch and Kobbelt 2004) splits, collapses, flips and relaxes to the target size
+   with face boundaries, free edges and junctions as curves that only split along themselves and
+   corners that stay, and Delaunay flips remove the needles left. Nodes go onto the exact faces
+   (or their tessellation) and curves, so the mesh conforms across faces and bodies. Every
+   operation keeps its triangles facing as before (exact predicates), and the finished mesh is
+   refused if a triangle is turned over against its face or has no area seen from it.
+7. **Quality.** Scaled Jacobian, aspect ratio, dihedral angles; every generated mesh is checked
    for valid Jacobians and conserved volume before it reaches the model. Validity is one
    criterion shared with both solvers (`fieldcraft_model::admissible_jacobian`: normalized
    Jacobian above 1e-12): the gate proves it on the whole element, the solvers check it at their
