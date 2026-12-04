@@ -399,3 +399,20 @@ fn a_split_whose_projected_midpoint_would_fold_keeps_it_on_the_chord() {
     assert_eq!(w.place[3], Place::Curve(0));
     assert!(w.check_facing().is_ok());
 }
+
+#[test]
+fn imprinting_many_vertices_into_one_coarse_triangle_walks_a_few_triangles_each() {
+    // 2001 foot vertices inside one floor triangle: each is found by a short walk from the last,
+    // not by comparing every triangle split before it.
+    let mut s = Soup::default();
+    s.patch([-50.0, -50.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], 1, 1, 0);
+    s.patch([-40.0, -45.0, 0.0], [80.0, 0.0, 0.0], [0.0, 0.0, 0.5], 2000, 1, 1);
+    let (mut points, mut tris, mut face) = (s.positions.clone(), s.triangles.clone(), s.tri_face.clone());
+    imprint::LOCATED.with(|c| c.set(0));
+    let r = imprint::imprint(&mut points, &mut tris, &mut face, 1e-6, 1_000_000).unwrap();
+    assert_eq!((r.vertices, r.edges, r.left), (2001, 2000, 0), "{r:?}");
+    // Comparing every triangle split before each vertex would look at millions (2001 vertices
+    // times up to ~6000 splits); short walks look at a few per vertex.
+    let looked = imprint::LOCATED.with(std::cell::Cell::get);
+    assert!(looked < 20 * 2001, "{looked} triangles looked at");
+}

@@ -18,11 +18,23 @@
 //! inserted as Steiner points on the edges crossed, as a conforming triangulation inserts a
 //! segment. Which edge it leaves through is decided by exact orientations ([`wedge`]).
 //!
-//! The nearest triangles are found through a bounding-box tree over the input triangles (the
-//! projection's [`Tree`]), each input triangle listing the triangles split from it: its size
-//! follows the triangles, however unevenly the faces are tessellated.
+//! The nearest triangle is found in two steps: the input triangles near enough to have one split
+//! from them within the distance, through a bounding-box tree over them (the projection's
+//! [`Tree`]), whose size follows the triangles however unevenly the faces are tessellated; then in
+//! each, the triangle split from it that holds its closest point, by a walk ([`Soup::locate`]),
+//! and the search spreads from there ([`Soup::nearest_split`]).
+//!
+//! **Reach.** A corner of an input triangle ends within [`MAX_MOVE`] distances of where it was
+//! given (a snap that would carry it, or the corners merged into it, further is not made), so a
+//! split within the distance of `p` comes from an input triangle within `(1 + MAX_MOVE)` of it by
+//! its given corners. Before any move the splits of input triangle `i` tile it. A split `s` within
+//! the distance of `p` was within `1 + MAX_MOVE` distances unmoved, so the segment from `i`'s
+//! closest point `qi` to a point of unmoved `s` stays within that (distance to `p` is convex), and
+//! every split it meets is within `1 + 2·MAX_MOVE` of `p` after the moves, which is the bound of
+//! the spread. The walk starts after the moves from the split holding `qi` in the projection,
+//! whose point over `qi` is within `MAX_MOVE` of the plane, so it is inside the same bound.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{FOLD_COSINE, P, index, normal};
 use crate::predicates::{Axis, Point3, Sign, orient2d_projected, snap_to_domain};
@@ -37,6 +49,29 @@ const MAX_WALK: usize = 100_000;
 /// a fifth from its end leaves a triangle with an 11° angle (the law of sines: sin C =
 /// 0.2 sin 60° / √0.84); nearer the end it would be a sliver that the remesher only collapses.
 const SNAP_FRACTION: f64 = 0.2;
+/// A corner of an input triangle ends no further than this many distances from where it was
+/// given, however many vertices were merged into one another on the way ([`Soup::attach`]).
+const MAX_MOVE: f64 = 2.0;
+
+#[cfg(test)]
+thread_local! {
+    /// Triangles imprinting has looked at on this thread (in the location walks and searches,
+    /// and in the vertices' lists read to find an edge's triangles): the work a test bounds.
+    pub(super) static LOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count `n` triangles looked at (tests only).
+fn located(n: usize) {
+    #[cfg(test)]
+    LOCATED.with(|c| c.set(c.get() + n));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+/// The key of edge `u`–`v` in [`Soup`]'s edge lists: its ends in order.
+fn edge_key(u: u32, v: u32) -> (u32, u32) {
+    (u.min(v), u.max(v))
+}
 
 /// A free edge is followed through a triangle only when it lies within [`super::FOLD_ANGLE`] of
 /// the triangle's plane: the sine of that angle, from its cosine.
@@ -53,6 +88,9 @@ pub struct Imprinted {
     pub edges: usize,
     /// Free edges with both ends put into other faces that could not be followed through them.
     pub left: usize,
+    /// Searches that could not walk to the triangle a point lands in and compared every triangle
+    /// split from an input triangle instead.
+    pub scanned: usize,
 }
 
 struct Soup<'a> {
@@ -62,19 +100,66 @@ struct Soup<'a> {
     alive: Vec<bool>,
     /// Per vertex, the triangles (alive or not) that use it.
     vt: Vec<Vec<u32>>,
-    /// The tree over the input triangles' boxes, grown by twice the distance: a vertex moves by
-    /// at most the distance when it is put into a face, and once more when the vertex it went
-    /// into is put into another, so the triangles split from an input triangle stay in its box.
+    /// The tree over the input triangles' boxes (as given).
     tree: Tree,
     /// Per triangle, the input triangle it was split from; per input triangle, those split from
-    /// it (alive or not).
+    /// it (alive or not), its corners as given, and the last triangle split from it (where a
+    /// search for a point in it starts).
     origin: Vec<u32>,
     children: Vec<Vec<u32>>,
+    input: Vec<[P; 3]>,
+    last: Vec<u32>,
     distance: f64,
     max_elements: usize,
     live: usize,
     /// Per vertex merged into another ([`Soup::merge`]), the vertex it went into.
     merged: BTreeMap<u32, u32>,
+    /// Per edge (its ends in order), the live triangles with it.
+    edges: BTreeMap<(u32, u32), Vec<u32>>,
+    /// Per vertex, where it was given.
+    home: Vec<P>,
+    /// Per vertex, the vertices (itself included) now at its place.
+    members: Vec<Vec<u32>>,
+    /// Searches in the triangles split from an input triangle that compared them all.
+    scanned: std::cell::Cell<usize>,
+}
+
+impl<'a> Soup<'a> {
+    /// The soup of triangles `tris` (of faces `face`) over `points`, each its own input triangle.
+    fn new(points: &'a mut Vec<P>, tris: &[[u32; 3]], face: &[u32], distance: f64, max_elements: usize) -> Result<Soup<'a>> {
+        let input: Vec<[P; 3]> = tris.iter().map(|tri| tri.map(|v| points.get(v as usize).copied().unwrap_or([0.0; 3]))).collect();
+        let boxes: Vec<(P, P)> = input
+            .iter()
+            .map(|x| ([0, 1, 2].map(|k| x[0][k].min(x[1][k]).min(x[2][k])), [0, 1, 2].map(|k| x[0][k].max(x[1][k]).max(x[2][k]))))
+            .collect();
+        let n = points.len();
+        let home = points.clone();
+        let members = (0..index(n)?).map(|v| vec![v]).collect();
+        let mut soup = Soup {
+            points,
+            tris: Vec::with_capacity(tris.len()),
+            face: Vec::with_capacity(tris.len()),
+            alive: Vec::with_capacity(tris.len()),
+            vt: vec![Vec::new(); n],
+            tree: Tree::build(&boxes),
+            origin: Vec::with_capacity(tris.len()),
+            children: vec![Vec::new(); tris.len()],
+            input,
+            last: vec![0; tris.len()],
+            distance,
+            max_elements,
+            live: 0,
+            merged: BTreeMap::new(),
+            edges: BTreeMap::new(),
+            home,
+            members,
+            scanned: std::cell::Cell::new(0),
+        };
+        for (i, (tri, f)) in tris.iter().zip(face.iter()).enumerate() {
+            soup.add_tri(*tri, *f, index(i)?)?;
+        }
+        Ok(soup)
+    }
 }
 
 impl Soup<'_> {
@@ -97,6 +182,7 @@ impl Soup<'_> {
         }
         let t = index(self.tris.len())?;
         self.tris.push(tri);
+        self.link(t, tri);
         self.face.push(f);
         self.alive.push(true);
         self.live += 1;
@@ -109,6 +195,9 @@ impl Soup<'_> {
         if let Some(c) = self.children.get_mut(from as usize) {
             c.push(t);
         }
+        if let Some(l) = self.last.get_mut(from as usize) {
+            *l = t;
+        }
         Ok(())
     }
 
@@ -117,6 +206,9 @@ impl Soup<'_> {
     }
 
     fn kill(&mut self, t: u32) {
+        if let Some(tri) = self.tri(t) {
+            self.unlink(t, tri);
+        }
         if let Some(a) = self.alive.get_mut(t as usize)
             && *a
         {
@@ -125,16 +217,43 @@ impl Soup<'_> {
         }
     }
 
+    /// Add triangle `t` (corners `tri`) to its edges' lists.
+    fn link(&mut self, t: u32, tri: [u32; 3]) {
+        for k in 0..3 {
+            self.edges.entry(edge_key(tri[k], tri[(k + 1) % 3])).or_default().push(t);
+        }
+    }
+
+    /// Take triangle `t` (corners `tri`) off its edges' lists.
+    fn unlink(&mut self, t: u32, tri: [u32; 3]) {
+        for k in 0..3 {
+            let key = edge_key(tri[k], tri[(k + 1) % 3]);
+            if let Some(l) = self.edges.get_mut(&key) {
+                l.retain(|&s| s != t);
+                if l.is_empty() {
+                    self.edges.remove(&key);
+                }
+            }
+        }
+    }
+
     fn add_point(&mut self, p: P) -> Result<u32> {
         let v = index(self.points.len())?;
         self.points.push(p);
         self.vt.push(Vec::new());
+        self.home.push(p);
+        self.members.push(vec![v]);
         Ok(v)
     }
 
-    /// The live triangles with edge `u`–`v`.
+    /// The live triangles with edge `u`–`v`, lowest first: one lookup in the edges' lists, so
+    /// finding them costs the same however many triangles were made at `u` or `v`.
     fn edge_tris(&self, u: u32, v: u32) -> Vec<u32> {
-        self.vt.get(u as usize).into_iter().flatten().copied().filter(|&t| self.tri(t).is_some_and(|tri| tri.contains(&v))).collect()
+        let mut l = self.edges.get(&edge_key(u, v)).cloned().unwrap_or_default();
+        located(l.len());
+        l.retain(|&t| self.tri(t).is_some());
+        l.sort_unstable();
+        l
     }
 
     /// Split every triangle on edge `u`–`v` through vertex `x`.
@@ -169,14 +288,19 @@ impl Soup<'_> {
     /// Make vertex `from` vertex `into`: its triangles use `into`, those that collapse go.
     fn merge(&mut self, from: u32, into: u32) {
         let list = self.vt.get(from as usize).cloned().unwrap_or_default();
+        let mut collapsed = Vec::new();
         for t in list {
             let Some(tri) = self.tri(t) else { continue };
             if tri.contains(&into) {
+                collapsed.push(self.origin_of(t));
                 self.kill(t);
                 continue;
             }
+            let moved = tri.map(|v| if v == from { into } else { v });
+            self.unlink(t, tri);
+            self.link(t, moved);
             if let Some(slot) = self.tris.get_mut(t as usize) {
-                *slot = tri.map(|v| if v == from { into } else { v });
+                *slot = moved;
             }
             if let Some(l) = self.vt.get_mut(into as usize) {
                 l.push(t);
@@ -185,7 +309,28 @@ impl Soup<'_> {
         if let Some(l) = self.vt.get_mut(from as usize) {
             l.clear();
         }
+        // Where a collapse killed the last triangle split from an input triangle, a live one at
+        // `into` takes its place (the walk starts there).
+        for o in collapsed {
+            if self.last.get(o as usize).is_some_and(|&l| self.tri(l).is_none())
+                && let Some(&t) = self.vt.get(into as usize).into_iter().flatten().find(|&&t| self.tri(t).is_some() && self.origin_of(t) == o)
+                && let Some(l) = self.last.get_mut(o as usize)
+            {
+                *l = t;
+            }
+        }
+        let moved = self.members.get_mut(from as usize).map(std::mem::take).unwrap_or_default();
+        if let Some(l) = self.members.get_mut(into as usize) {
+            l.extend(moved);
+        }
         self.merged.insert(from, into);
+    }
+
+    /// Whether every vertex now at `v`'s place, put at `x`, stays within [`MAX_MOVE`] distances
+    /// of where it was given.
+    fn may_move(&self, v: u32, x: P) -> bool {
+        let limit = MAX_MOVE * self.distance;
+        self.members.get(v as usize).into_iter().flatten().all(|&m| self.home.get(m as usize).is_some_and(|&h| dist(h, x) <= limit))
     }
 
     /// The live vertex `v` went into, following its merges.
@@ -208,30 +353,100 @@ impl Soup<'_> {
     }
 
     /// The nearest live triangle within the distance of `p` on a face not in `skip`, with the
-    /// closest point on it.
+    /// closest point on it; only the triangles split from the input triangles near `p` (by their
+    /// corners as given, [`MAX_MOVE`] allowed for) are compared.
     fn nearest(&self, p: P, skip: &[u32]) -> Option<(u32, P)> {
         // Every triangle split from an input triangle has its face.
         let accept = |i: u32| !skip.contains(&self.face_of(i));
-        // The nearest live triangle split from input triangle `i` (the lowest on a tie), its
-        // squared distance and closest point; none alive is infinitely far.
-        let nearest_child = |i: u32| {
-            let mut best = (f64::INFINITY, [f64::INFINITY, f64::INFINITY, f64::INFINITY, -1.0]);
-            for &t in self.children.get(i as usize).into_iter().flatten() {
-                let Some(tri) = self.tri(t) else { continue };
-                let x = tri.map(|v| self.pt(v));
-                let q = closest_on_triangle(p, x[0], x[1], x[2]);
-                let e = sub(q, p);
-                let d2 = dot(e, e);
-                // The triangle index travels through the f64 exactly (counts are far below 2^53).
-                if d2 < best.0 {
-                    best = (d2, [q[0], q[1], q[2], f64::from(t)]);
+        let reach = (1.0 + MAX_MOVE) * self.distance;
+        let mut best: Option<(f64, u32, P)> = None;
+        for i in self.tree.within(p, reach, &accept) {
+            let Some(x) = self.input.get(i as usize) else { continue };
+            let qi = closest_on_triangle(p, x[0], x[1], x[2]);
+            if dist(p, qi) > reach {
+                continue;
+            }
+            let Some(t) = self.locate(i, qi, p) else { continue };
+            let Some((d, t, q)) = self.nearest_split(i, t, p, reach + MAX_MOVE * self.distance) else { continue };
+            if d <= self.distance && best.is_none_or(|(b, bt, _)| d < b || (d == b && t < bt)) {
+                best = Some((d, t, q));
+            }
+        }
+        best.map(|(_, t, q)| (t, q))
+    }
+
+    /// The nearest live triangle split from input triangle `i` to `p` (the lowest on a tie), with
+    /// its distance and closest point, searched from `t` across edges past those beyond `bound`.
+    fn nearest_split(&self, i: u32, t: u32, p: P, bound: f64) -> Option<(f64, u32, P)> {
+        let mut best: Option<(f64, u32, P)> = None;
+        let mut seen = BTreeSet::from([t]);
+        let mut stack = vec![t];
+        while let Some(s) = stack.pop() {
+            located(1);
+            let Some(tri) = self.tri(s) else { continue };
+            let y = tri.map(|v| self.pt(v));
+            let q = closest_on_triangle(p, y[0], y[1], y[2]);
+            let d = dist(p, q);
+            if best.is_none_or(|(b, bs, _)| d < b || (d == b && s < bs)) {
+                best = Some((d, s, q));
+            }
+            if d > bound && s != t {
+                continue;
+            }
+            for k in 0..3 {
+                for n in self.edge_tris(tri[k], tri[(k + 1) % 3]) {
+                    if self.origin_of(n) == i && seen.insert(n) {
+                        stack.push(n);
+                    }
                 }
             }
-            best
-        };
-        let r = self.tree.nearest4(p, &accept, &nearest_child)?;
-        let q = [r[0], r[1], r[2]];
-        (r[3] >= 0.0 && dist(p, q) <= self.distance).then_some((r[3] as u32, q))
+        }
+        best
+    }
+
+    /// The live triangle split from input triangle `i` that holds `q` (a point of it) seen along
+    /// the axis most nearly its normal: a walk from the last triangle split from it across the
+    /// edge `q` lies beyond, by exact orientations (Devillers, Pion and Teillaud 2002); where the
+    /// splits end, the triangle the walk is in. A walk that cannot decide (a dead start, a flat
+    /// projected split, a cycle) compares every split with `p` instead, and is counted.
+    fn locate(&self, i: u32, q: P, p: P) -> Option<u32> {
+        let children = self.children.get(i as usize)?;
+        let corners = self.input.get(i as usize)?;
+        let drop = dominant(normal(corners[0], corners[1], corners[2]));
+        let point = |x: P| Point3::new(snap_to_domain(x[0]), snap_to_domain(x[1]), snap_to_domain(x[2])).ok();
+        if let (Some(target), Some(&start)) = (point(q), self.last.get(i as usize)) {
+            let mut t = start;
+            for _ in 0..children.len() {
+                located(1);
+                let Some(tri) = self.tri(t) else { break };
+                let Some(x) = tri.iter().map(|&v| point(self.pt(v))).collect::<Option<Vec<_>>>() else { break };
+                let o = orient2d_projected(&x[0], &x[1], &x[2], drop);
+                if o == Sign::Zero {
+                    break;
+                }
+                let Some(k) = (0..3).find(|&k| orient2d_projected(&x[k], &x[(k + 1) % 3], &target, drop) == -o) else {
+                    return Some(t);
+                };
+                let (a, b) = (tri[k], tri[(k + 1) % 3]);
+                match self.edge_tris(a, b).into_iter().find(|&n| n != t && self.origin_of(n) == i) {
+                    Some(next) => t = next,
+                    None => return Some(t),
+                }
+            }
+        }
+        self.scanned.set(self.scanned.get() + 1);
+        // The nearest of all the live triangles split from `i`, the lowest on a tie.
+        let mut best: Option<(f64, u32)> = None;
+        for &t in children {
+            located(1);
+            let Some(tri) = self.tri(t) else { continue };
+            let x = tri.map(|v| self.pt(v));
+            let d = dist(p, closest_on_triangle(p, x[0], x[1], x[2]));
+            if best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, t));
+            }
+        }
+        best.map(|(_, t)| t)
     }
 
     /// How close to a vertex or edge a point snaps onto it, near edges of length `shortest`.
@@ -252,7 +467,9 @@ impl Soup<'_> {
         let snap = self.snap(dist(x[0], x[1]).min(dist(x[1], x[2])).min(dist(x[2], x[0])));
         // Snaps move the vertex no further than the distance from where it was.
         let reach = self.distance;
-        if let Some(k) = (0..3).filter(|&k| dist(q, x[k]) <= snap && dist(p, x[k]) <= reach).min_by(|&a, &b| dist(q, x[a]).total_cmp(&dist(q, x[b])))
+        if let Some(k) = (0..3)
+            .filter(|&k| dist(q, x[k]) <= snap && dist(p, x[k]) <= reach && self.may_move(v, x[k]))
+            .min_by(|&a, &b| dist(q, x[a]).total_cmp(&dist(q, x[b])))
         {
             let w = tri[k];
             self.merge(v, w);
@@ -263,8 +480,12 @@ impl Soup<'_> {
                 let (a, b) = (x[k], x[(k + 1) % 3]);
                 (crate::tet::geometry::closest_on_segment(q, a, b), k)
             })
-            .filter(|(c, _)| dist(*c, q) <= snap && dist(*c, p) <= reach)
+            .filter(|(c, _)| dist(*c, q) <= snap && dist(*c, p) <= reach && self.may_move(v, *c))
             .min_by(|a, b| dist(a.0, q).total_cmp(&dist(b.0, q)));
+        // Where the vertex would go must keep every corner merged into it within reach.
+        if !self.may_move(v, on_edge.map_or(q, |(c, _)| c)) {
+            return Ok(None);
+        }
         if let Some(pv) = self.points.get_mut(v as usize) {
             *pv = on_edge.map_or(q, |(c, _)| c);
         }
@@ -308,10 +529,11 @@ impl Soup<'_> {
                 }
                 let Some(u) = crossing(c, pp, qp, target, n) else { continue };
                 let x = add(pp, scale(sub(qp, pp), u));
-                // The crossing must lie on what is left of the free edge: ahead of `cur`, and not
-                // beyond `b` (by more than the snap distance, where it becomes `b`'s neighbour).
-                let along = dot(sub(x, c), d) / norm(d);
-                if along <= 0.0 || along > norm(d) + self.snap(dist(pp, qp)) {
+                // The crossing must lie on what is left of the free edge. It is ahead of `cur`:
+                // the exact `wedge` put the target inside the corner at `cur`, so the edge leaves
+                // through `p`–`q`, which does not touch `cur`. It must not be beyond `b`: exactly
+                // as the projection along the normal decides it ([`reaches`]).
+                if !reaches(c, pp, qp, target, n) {
                     continue;
                 }
                 exit = Some((off, p, q, x, dist(pp, qp)));
@@ -354,32 +576,7 @@ pub fn imprint(points: &mut Vec<P>, tris: &mut Vec<[u32; 3]>, face: &mut Vec<u32
     if free.is_empty() {
         return Ok(report);
     }
-    let reach = 2.0 * distance;
-    let boxes: Vec<(P, P)> = tris
-        .iter()
-        .map(|tri| {
-            let x = tri.map(|v| points.get(v as usize).copied().unwrap_or([0.0; 3]));
-            ([0, 1, 2].map(|k| x[0][k].min(x[1][k]).min(x[2][k]) - reach), [0, 1, 2].map(|k| x[0][k].max(x[1][k]).max(x[2][k]) + reach))
-        })
-        .collect();
-    let n = points.len();
-    let mut soup = Soup {
-        points,
-        tris: Vec::with_capacity(tris.len()),
-        face: Vec::with_capacity(tris.len()),
-        alive: Vec::with_capacity(tris.len()),
-        vt: vec![Vec::new(); n],
-        tree: Tree::build(&boxes),
-        origin: Vec::with_capacity(tris.len()),
-        children: vec![Vec::new(); tris.len()],
-        distance,
-        max_elements,
-        live: 0,
-        merged: BTreeMap::new(),
-    };
-    for (i, (tri, f)) in tris.iter().zip(face.iter()).enumerate() {
-        soup.add_tri(*tri, *f, index(i)?)?;
-    }
+    let mut soup = Soup::new(points, tris, face, distance, max_elements)?;
     // 1. Vertices.
     let mut vertices: Vec<u32> = free.iter().flat_map(|&(a, b, _)| [a, b]).collect();
     vertices.sort_unstable();
@@ -410,6 +607,7 @@ pub fn imprint(points: &mut Vec<P>, tris: &mut Vec<[u32; 3]>, face: &mut Vec<u32
             report.left += 1;
         }
     }
+    report.scanned = soup.scanned.get();
     let (mut new_tris, mut new_face) = (Vec::new(), Vec::new());
     for (t, tri) in soup.tris.iter().enumerate() {
         if soup.alive.get(t) == Some(&true) {
@@ -449,6 +647,16 @@ fn wedge(c: P, p: P, q: P, target: P, n: P) -> Option<(Sign, Sign, Axis)> {
     (o != Sign::Zero && sp != o && sq != -o).then_some((sp, sq, drop))
 }
 
+/// Whether the segment from `c` to `target` reaches edge `p`–`q` of triangle `c, p, q` (normal
+/// `n`): `target` is not strictly on `c`'s side of the line through it, by exact orientations in
+/// the projection along the normal's dominant axis.
+fn reaches(c: P, p: P, q: P, target: P, n: P) -> bool {
+    let drop = dominant(n);
+    let point = |x: P| Point3::new(snap_to_domain(x[0]), snap_to_domain(x[1]), snap_to_domain(x[2])).ok();
+    let (Some(c), Some(p), Some(q), Some(t)) = (point(c), point(p), point(q), point(target)) else { return false };
+    orient2d_projected(&p, &q, &t, drop) != orient2d_projected(&p, &q, &c, drop)
+}
+
 /// Where the line from `c` towards `target` leaves triangle `c, p, q` (normal `n`) through its
 /// edge `p`–`q`, as the fraction `u` of the way from `p` to `q`; none when the direction is not in
 /// the triangle's corner at `c` ([`wedge`]). The side each end lies on is exact; the values of
@@ -464,8 +672,111 @@ fn crossing(c: P, p: P, q: P, target: P, n: P) -> Option<f64> {
             let (i, j) = drop.projected();
             let orient = |x: P| (target[i] - c[i]) * (x[j] - c[j]) - (target[j] - c[j]) * (x[i] - c[i]);
             let (a, b) = (orient(p), orient(q));
+            // Rounding can make them both zero although their signs are not: no crossing is
+            // placed then (the walk tries the fan's other triangles, else leaves the edge free).
             let u = a / (a - b);
-            Some(if u.is_finite() { u.clamp(0.0, 1.0) } else { 0.5 })
+            u.is_finite().then(|| u.clamp(0.0, 1.0))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_finds_a_moved_split_whose_input_triangle_ranks_second() {
+        // Face 0 lies 0.15 above p, out of reach (0.1). Face 1 was given 0.16 below p, ranking it
+        // second by its corners as given, but its corners have since moved 0.08 towards p (an
+        // earlier imprint), which brings it within reach.
+        let mut points = vec![[-1.0, -1.0, 0.15], [1.0, -1.0, 0.15], [0.0, 1.0, 0.15], [-1.0, -1.0, -0.16], [1.0, -1.0, -0.16], [0.0, 1.0, -0.16]];
+        let soup = Soup::new(&mut points, &[[0, 1, 2], [3, 4, 5]], &[0, 1], 0.1, 100).unwrap();
+        for v in 3..6 {
+            soup.points[v][2] = -0.08;
+        }
+        let (t, q) = soup.nearest([0.0, 0.0, 0.0], &[2]).unwrap();
+        assert_eq!(t, 1);
+        assert!((q[2] + 0.08).abs() < 1e-12, "{q:?}");
+        // Out of every face's reach, nothing.
+        assert!(soup.nearest([0.0, 0.0, 0.5], &[2]).is_none());
+    }
+
+    #[test]
+    fn nearest_compares_the_splits_beside_the_one_holding_the_closest_point_in_the_plane() {
+        // Input triangle a, b, c split at x, then c moved 0.1 out of the plane (an earlier
+        // imprint). p's closest point in the plane lies in a, b, x (0.10005 from p, out of
+        // reach), but the split b, c, x beside it, bent towards p, is 0.0997 from it.
+        let mut points = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        let mut soup = Soup::new(&mut points, &[[0, 1, 2]], &[0], 0.1, 100).unwrap();
+        let x = soup.add_point([0.5, 0.5, 0.0]).unwrap();
+        soup.split_tri(0, x).unwrap();
+        soup.points[2] = [0.0, 2.0, 0.1];
+        let p = [0.75, 0.4166, 0.10005];
+        let (t, q) = soup.nearest(p, &[1]).unwrap();
+        assert_eq!(soup.tri(t), Some([1, 2, x]));
+        assert!(dist(p, q) < 0.0998, "{q:?}");
+    }
+
+    #[test]
+    fn an_edges_triangles_are_found_without_reading_its_ends_histories() {
+        // a–b is shared by two triangles; 1000 vertices are put one after another into the
+        // triangle beside it that keeps a–b, so a and b gain a triangle each time, but a–b's
+        // triangles are still found by looking at two.
+        let mut points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0], [0.5, -1.0, 0.0]];
+        let mut soup = Soup::new(&mut points, &[[0, 1, 2], [1, 0, 3]], &[0, 0], 0.1, 10_000).unwrap();
+        let mut t = 0;
+        for k in 1..=1000 {
+            let x = soup.add_point([0.5, 0.5 / f64::from(k), 0.0]).unwrap();
+            soup.split_tri(t, x).unwrap();
+            t = soup.edge_tris(0, 1).into_iter().find(|&s| soup.origin_of(s) == 0).unwrap();
+        }
+        LOCATED.with(|c| c.set(0));
+        let found = soup.edge_tris(0, 1);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(LOCATED.with(std::cell::Cell::get), 2);
+    }
+
+    #[test]
+    fn locating_where_corners_moved_inward_leaves_the_splits_without_scanning() {
+        // Input triangle a, b, c split at x; a then moved inward (an earlier imprint), so the
+        // closest point of the given triangle to p lies beyond the splits' edge. The walk ends
+        // in the split it left through and no search compares every split.
+        let mut points = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let mut soup = Soup::new(&mut points, &[[0, 1, 2]], &[0], 0.1, 100).unwrap();
+        let x = soup.add_point([1.0, 1.0, 0.0]).unwrap();
+        soup.split_tri(0, x).unwrap();
+        soup.points[0] = [0.12, 0.05, 0.0];
+        let p = [0.1, 0.04, 0.03];
+        let (t, q) = soup.nearest(p, &[1]).unwrap();
+        assert_eq!(soup.scanned.get(), 0);
+        let brute = (0..soup.tris.len() as u32)
+            .filter_map(|s| soup.tri(s).map(|tri| (s, tri.map(|v| soup.pt(v)))))
+            .map(|(s, y)| (dist(p, closest_on_triangle(p, y[0], y[1], y[2])), s))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        assert_eq!(t, brute.1);
+        assert!((dist(p, q) - brute.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_chain_of_merges_never_carries_a_corner_beyond_the_reach() {
+        // Four sheets each with a corner 0.08 from the next's (the distance is 0.1): the first
+        // corner merges into the second's, that into the third's; the third would carry the first
+        // 0.24 from where it was given, past twice the distance, so it stays.
+        let (d, step) = (0.1, 0.08);
+        let mut points = Vec::new();
+        let mut tris = Vec::new();
+        for k in 0..4u32 {
+            let x = step * f64::from(k);
+            points.extend([[x, 0.0, 0.0], [x + 1.0, 1.0, 0.0], [x, 1.0, 0.5]]);
+            tris.push([3 * k, 3 * k + 1, 3 * k + 2]);
+        }
+        let mut soup = Soup::new(&mut points, &tris, &[0, 1, 2, 3], d, 1000).unwrap();
+        assert_eq!(soup.attach(0).unwrap(), Some(3));
+        assert_eq!(soup.attach(3).unwrap(), Some(6));
+        assert_eq!(soup.attach(6).unwrap(), None);
+        for (v, home) in soup.home.clone().into_iter().enumerate().take(12) {
+            assert!(dist(home, soup.pt(soup.resolve(v as u32))) <= MAX_MOVE * d, "vertex {v}");
         }
     }
 }
