@@ -5,6 +5,7 @@ const SELF: u32 = 0x40000000u;
 const BOUNDARY: u32 = 0x20000000u;
 const WALL: u32 = 0x80000000u;
 const FACE: u32 = 0x1fffffffu;
+const PATH_ENTERS: u32 = 0x80000000u;
 // The share of the two linear extrapolations in a face pressure: `fieldcraft_fv::flux::EXTRAPOLATION_SHARE` (checked in lib.rs).
 const SHARE: f32 = 0.5;
 
@@ -17,6 +18,7 @@ struct Params {
     inv_c2: f32, rho_ref: f32, mu: f32, bulk: f32,
     ab_now: f32, ab_before: f32, _p1: f32, _p2: f32,
     body: vec4<f32>,
+    path_at: u32, _q0: u32, _q1: u32, _q2: u32,
 }
 
 // first: sweep 0 (the current iterate x₀ = 0); old_zero: sweeps 0 and 1 (the old iterate x₋₁ or x₀ is 0), as the CPU starts
@@ -60,6 +62,25 @@ fn sym(k: u32, c: u32, b: vec3<f32>) -> vec3<f32> {
         r0.y * b.x + r1.x * b.y + r1.y * b.z,
         r0.z * b.x + r1.y * b.y + r1.z * b.z,
     );
+}
+// The path steps of face phi (see `Tables::path_at`): entries [x, y) of the step list, which starts after the faces + 1 offsets.
+fn path_range(phi: u32) -> vec2<u32> {
+    return vec2<u32>(cell_faces[P.path_at + phi], cell_faces[P.path_at + phi + 1u]);
+}
+
+// The weight that the vertex points whose paths cross face phi add to it, with beta = grad[4c].xyz of the point's cell c:
+// the sum of sign * d.beta / |d|^2 over the steps (`LeastSquares::transpose_into`).
+fn path_weight(phi: u32) -> f32 {
+    let r = path_range(phi);
+    var sum = 0.0;
+    for (var q = r.x; q < r.y; q += 1u) {
+        let at = P.path_at + P.faces + 1u + 4u * q;
+        let word = cell_faces[at];
+        let d = vec3<f32>(bitcast<f32>(cell_faces[at + 1u]), bitcast<f32>(cell_faces[at + 2u]), bitcast<f32>(cell_faces[at + 3u]));
+        let term = vtx_weight(d) * dot(d, grad[4u * (word & ~PATH_ENTERS)].xyz);
+        sum += select(term, -term, (word & PATH_ENTERS) != 0u);
+    }
+    return sum;
 }
 @group(0) @binding(23) var<storage, read> vtx: array<vec4<f32>>;
 

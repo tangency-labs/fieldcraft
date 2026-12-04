@@ -89,6 +89,23 @@ impl LeastSquares {
         Ok(LeastSquares { inverse, include: include.to_vec(), extra_ptr, extra_cell, extra_d, extra_w, face_ptr, path_steps })
     }
 
+    /// The path steps of face `f` in the order `transpose_into` sums them: the cell whose vertex point's path crosses it,
+    /// that point's vector from the cell's centre, and the step's sign (+1 leaving the face's owner).
+    /// `Error::Internal` when `f` or a stored point is out of range.
+    pub fn face_path_steps(&self, f: usize) -> Result<Vec<(u32, V3, f64)>> {
+        let (Some(&a), Some(&b)) = (self.face_ptr.get(f), self.face_ptr.get(f + 1)) else {
+            return Err(Error::Internal(format!("face {f} has no path offsets")));
+        };
+        let steps = self.path_steps.get(a as usize..b as usize).ok_or_else(|| Error::Internal(format!("face {f}'s path steps are out of range")))?;
+        steps
+            .iter()
+            .map(|s| {
+                let d = self.extra_d.get(s.point as usize).ok_or_else(|| Error::Internal(format!("path point {} is out of range", s.point)))?;
+                Ok((s.cell, *d, s.sign))
+            })
+            .collect()
+    }
+
     /// The vertex points of cell `c` beyond its face stencil: neighbour cells (ascending) and their vectors from the
     /// cell centre. Empty for a cell whose face stencil spans three directions.
     pub fn extra(&self, cell: usize) -> (&[u32], &[V3]) {

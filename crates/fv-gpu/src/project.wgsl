@@ -83,7 +83,7 @@ fn flux_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
             let g2n = pred[4u * nn + 1u].xyz;
             let r2 = ((pn.w - po.w) - 0.5 * dot(g1o + g1n, fc.d)) - 0.5 * dot(g2o + g2n, fc.d);
             let mid = 0.5 * dot(po.xyz + pn.xyz, fc.s);
-            fs = (mid + fc.w * dot(fc.d, grad[4u * io].xyz + grad[4u * nn].xyz)) - P.dt * (fc.a * r2);
+            fs = (mid + (fc.w * dot(fc.d, grad[4u * io].xyz + grad[4u * nn].xyz) + path_weight(phi))) - P.dt * (fc.a * r2);
         }
         if store { fl_alt[phi] = fs; }
         net += (fs + fl[phi]) * sg;
