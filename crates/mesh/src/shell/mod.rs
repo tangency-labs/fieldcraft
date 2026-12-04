@@ -83,8 +83,11 @@ pub const POOR_ANGLE: f64 = 20.0; // degrees
 /// Two angles facing an edge must add up to this much more than 180° (degrees) for a Delaunay
 /// flip, so round-off cannot flip an edge back and forth.
 const DELAUNAY_SLACK: f64 = 1e-6; // unit-factors: an angle in degrees
-/// A triangle smaller than this, relative to the target length squared, has no area.
-const MIN_AREA: f64 = 1e-10; // relative to the target length squared
+/// A triangle's area, relative to the target length squared, below which it has none: the
+/// cross product of two edges of at most the target length has components with rounding error
+/// below 4ε·size² (each a difference of two products), a normal below √3 of that (under 8ε·size²)
+/// has no direction, and the area is half the normal.
+const MIN_AREA: f64 = 4.0 * f64::EPSILON;
 
 /// How [`shell_mesh`] meshes.
 #[derive(Debug, Clone, PartialEq)]
@@ -1114,25 +1117,30 @@ impl Work<'_> {
         Ok(ShellMesh { points: self.points, triangles: self.tris, tri_face: self.face, curves: self.curves, curve_edges, report: self.report })
     }
 
-    /// Fails on the first triangle (in order) that is turned over against its face, or has no
-    /// area seen from it: the face's normal at the triangle's centroid, from the input
-    /// tessellation (oriented as its nearest input triangle) or the exact surface, decided
-    /// exactly ([`exact::facing`]).
+    /// Fails on the first triangle (in order) that is turned over against its face, has no area
+    /// seen from it, or has no face normal to be checked against: the face's normal at the
+    /// triangle's centroid, from the input tessellation (oriented as its nearest input triangle)
+    /// or the exact surface, decided exactly ([`exact::facing`]).
     fn check_facing(&self) -> Result<()> {
         let this = self;
+        // Per triangle, what is wrong with it (`None`: no normal) and where.
         let wrong = fieldcraft_parallel::map_grained(self.tris.len(), GRAIN, |t| {
-            let tri = this.tris.get(t)?;
+            let Some(tri) = this.tris.get(t) else { return Some((None, [0.0; 3])) };
             let x = tri.map(|v| this.pt(v));
             let c = exact::centroid(x);
-            let f = this.face.get(t).copied().unwrap_or(0);
-            let n = this.target.face_normal(f, c)?;
+            let f = this.face.get(t).copied().unwrap_or(u32::MAX);
+            let Some(n) = this.target.face_normal(f, c) else { return Some((None, c)) };
             let sign = exact::facing(x, add(c, scale(n, this.size)));
-            (sign != Sign::Positive).then_some((sign, c))
+            (sign != Sign::Positive).then_some((Some(sign), c))
         });
         match wrong.into_iter().flatten().next() {
             None => Ok(()),
             Some((sign, at)) => Err(Error::failed(crate::message![
-                if sign == Sign::Zero { "a shell element with no area" } else { "a shell element turned over against its face" },
+                match sign {
+                    None => "a shell element whose face has no normal there to check it against",
+                    Some(Sign::Zero) => "a shell element with no area",
+                    Some(_) => "a shell element turned over against its face",
+                },
                 " at ",
                 crate::message::point(at),
                 ": the remeshing went wrong there; mesh with another size or tolerance"

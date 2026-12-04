@@ -343,3 +343,59 @@ fn the_caps_reached_are_reported() {
     let done = s.mesh(&[None], 0.25).unwrap();
     assert!(!done.report.stopped.split, "{:?}", done.report.stopped);
 }
+
+/// A working mesh of `tris` on `points`, every triangle on face 0, projected onto `target`.
+fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size: f64) -> Work<'a> {
+    let n = points.len();
+    Work {
+        points,
+        place: vec![Place::Corner; n],
+        face: vec![0; tris.len()],
+        tris,
+        curves: Vec::new(),
+        corner_curves: Default::default(),
+        target,
+        size,
+        max_elements: 1000,
+        report: ShellReport::default(),
+    }
+}
+
+#[test]
+fn a_triangle_turned_over_or_flat_or_off_its_face_is_refused() {
+    let square = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    let target = Tessellation::of_faces(square.clone(), vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+    // Facing as the face: accepted.
+    assert!(work(square.clone(), vec![[0, 1, 2], [0, 2, 3]], &target, 1.0).check_facing().is_ok());
+    // One turned over.
+    let e = work(square.clone(), vec![[0, 1, 2], [0, 3, 2]], &target, 1.0).check_facing().unwrap_err().to_string();
+    assert!(e.contains("turned over"), "{e}");
+    // One with no area.
+    let mut flat = square.clone();
+    flat.push([0.5, 0.0, 0.0]);
+    let e = work(flat, vec![[0, 2, 3], [0, 4, 1]], &target, 1.0).check_facing().unwrap_err().to_string();
+    assert!(e.contains("no area"), "{e}");
+    // One on a face the target does not have: no normal to check it against.
+    let mut w = work(square, vec![[0, 1, 2]], &target, 1.0);
+    w.face = vec![7];
+    let e = w.check_facing().unwrap_err().to_string();
+    assert!(e.contains("no normal"), "{e}");
+}
+
+#[test]
+fn a_split_whose_projected_midpoint_would_fold_keeps_it_on_the_chord() {
+    // A thin triangle whose long edge a–b lies on a curve bulging past the opposite vertex x (a
+    // hole's rim seen from a sliver beside it): the midpoint projected onto the curve,
+    // (0.5, 0.5), would turn the half a, m, x over, so the split keeps (1, 0) on the chord.
+    let (a, b, x) = ([0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.1, 0.0]);
+    let target = Tessellation::of_faces(vec![a, b, x], vec![[0, 1, 2]], vec![0], vec![None]);
+    let mut w = work(vec![a, b, x], vec![[0, 1, 2]], &target, 1.0);
+    w.place[2] = Place::Face(0);
+    w.curves = vec![Curve { faces: vec![0], points: vec![a, [1.0, 1.0, 0.0], b], closed: false }];
+    w.corner_curves = [(0, vec![0]), (1, vec![0])].into_iter().collect();
+    w.split().unwrap();
+    assert_eq!(w.report.splits, 1);
+    assert_eq!(w.points[3], [1.0, 0.0, 0.0]);
+    assert_eq!(w.place[3], Place::Curve(0));
+    assert!(w.check_facing().is_ok());
+}
