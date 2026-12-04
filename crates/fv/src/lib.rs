@@ -81,9 +81,14 @@ impl Limits {
     /// The lattice solver's cap on steps (`fieldcraft_lbm::Limits::MAX_STEPS`): the coupled zone runs
     /// in step with it.
     pub const MAX_STEPS: usize = 10_000_000;
-    /// A work cap on one line thread's sequential sweep, not an accuracy setting: a split line stays valid.
+    /// A work cap on one line thread's sequential sweep, not an accuracy setting (a split line stays valid,
+    /// at the cost of its cut in ρ). A wall layer graded from aspect ratio 1000 to the lattice spacing has
+    /// ⌈ln 1000/ln r⌉ cells at growth r, then the zone's uniform cells (6 in the design): 38 + 6 = 44 at r = 1.2; 1024
+    /// keeps such a column whole down to growth 1.007 (991 + 6 cells), gentler than any layer mesher grows.
     pub const MAX_LINE_CELLS: usize = 1024;
-    /// A work cap on one pressure solve; a mesh and time step needing more are refused at set-up.
+    /// A work cap on one pressure solve; a mesh and time step needing more are refused at set-up. At full f64
+    /// precision (τ = 2⁻⁵³, ln(2/τ) ≈ 37.4) k ≈ 18.7√κ, so the cap admits κ up to about 2.9·10⁵: an
+    /// across-line acoustic CFL of about 380 (κ = 1 + 2σ²), past every step the zone takes (CFL ≤ 25).
     pub const MAX_SOLVE_ITERATIONS: usize = 10_000;
 }
 
