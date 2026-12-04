@@ -1,6 +1,6 @@
 # Explicit dynamics
 
-An explicit dynamic step computes the transient response of a solid model to impact, wave
+An explicit dynamic step computes the transient response of a solid, 2D plane continuum (`plane_stress`, `plane_strain`), or truss model to impact, wave
 propagation, short-duration loads and large, fast deformation. It integrates the equations of
 motion with the central-difference scheme on a lumped mass matrix, so each time increment is one
 pass over the elements, and the increment is bounded by the elements' highest frequencies. The
@@ -12,7 +12,7 @@ plastic with Johnson–Cook damage and element erosion, or hyperelastic.
 | **Commands** | `solve.explicit` (solve), `model.step.create` / `model.step.edit` (define), `interaction.rigid_wall`, `solve.history` (histories), `solve.probe` (frames) |
 | **Step procedure** | `"explicit_dynamic"` |
 | **Solver** | `crates/explicit` (CPU, f64) |
-| **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron; Bonet–Burton average nodal pressure tetrahedron |
+| **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron and 2D quadrilateral; constant-strain 2D triangle; Bonet–Burton average nodal pressure tetrahedron |
 | **Verified by** | `crates/explicit/tests/*.rs`; oracle cases `bar-pressure-wave`, `bar-rigid-wall-impact`, `j2-uniaxial-explicit`, `explicit-neo-hookean-implicit`, `explicit-*` (contact) |
 
 ## Synopsis
@@ -44,7 +44,7 @@ Step procedure (`model.step.create`, `"type": "explicit_dynamic"`):
 | `history_nodes` | set | none | Nodes whose displacement and velocity are recorded as histories (at most 1000 nodes). |
 | `initial_velocities` | `[{"set", "velocity": [vx, vy, vz]}]` | none | Velocities at the start; a node in several sets takes the last one listed. |
 | `rigid_walls` | `[{"set", "point", "normal", "friction"}]` | none | Fixed rigid planes the set's nodes cannot pass; the normal points to the side the nodes stay on ([contact](contact.md)). |
-| `hourglass` | `{"type": "viscous" \| "stiffness", "coefficient"}` | viscous, 0.1 | Hourglass control of one-point hexahedra; coefficient 0 to 0.25. |
+| `hourglass` | `{"type": "viscous" \| "stiffness", "coefficient"}` | viscous, 0.1 | Hourglass control of one-point hexahedra and 2D quadrilaterals; coefficient 0 to 0.25. |
 | `bulk_viscosity` | `{"linear", "quadratic"}` | 0.06, 1.5 | Artificial bulk viscosity coefficients, each 0 to 10. |
 | `nonlinear_geometry` | bool | `true` | Updated Lagrangian kinematics; `false` keeps the gradients of the undeformed mesh. |
 | `stress_rate` | `"jaumann"` \| `"green_naghdi"` | `"jaumann"` | The objective stress rate of large deformation. |
@@ -113,22 +113,42 @@ of the undeformed mesh: small-strain elasticity and plasticity.
 |---|---|
 | hex8, reduced integration | One-point uniform-strain hexahedron with Flanagan–Belytschko hourglass control (1981) |
 | tet4, full integration | Average nodal pressure tetrahedron (Bonet & Burton 1998), in rate form |
+| quad4, reduced integration (`plane_stress`, `plane_strain`) | One-point uniform-strain 2D quadrilateral with Flanagan–Belytschko hourglass control (`h = [1, −1, 1, −1]`), row-sum lumped mass, and updated thickness (`t` evolves with out-of-plane strain in nonlinear plane stress) |
+| tri3, full integration (`plane_stress`, `plane_strain`) | Constant-strain 2D triangle (`V/3` lumped mass) with plane stress thickness evolution or plane strain (`ε_zz = 0`) |
 | rod2 | Elastic truss, lumped (HRZ) mass; corotational under nonlinear geometry: strain (l − L)/L, force along the current axis |
 | rod3 | Elastic truss with small displacements (`K u`) |
 
 **Hourglass control.** With the hourglass shape vectors γ_α of the current configuration and the
 rates q̇_iα = Σ_I v_iI γ_αI, the generalized forces are Q_iα = C q̇_iα (viscous) or accumulate as
 Q_iα += k Σ_I Δu_iI γ_αI (stiffness, rotated with the element), giving f_iI = Σ_α Q_iα γ_αI. The γ_α
-are orthogonal to linear fields, so the forces do no work in a constant strain state. With the
-dimensionless coefficient κ, the element size h = V / √(2 λ_max(Σ b bᵀ)), density ρ and wave
-speed c:
+are orthogonal to linear fields, so the forces do no work in a constant strain state. For a
+hexahedron, with dimensionless coefficient κ, element size h = V / √(2 λ_max(Σ b bᵀ)), density ρ
+and wave speed c:
 
 ```text
 C = κ ρ c h² / 16     (damps a cube's hourglass modes at κ of critical at 2c/h)
 k = κ ρ c² h / 16     (puts their frequency at √κ · 2c/h)
 ```
 
+For a 2D quadrilateral of thickness t and element size h = V / √λ_max(Σ b bᵀ) (equal to the edge
+length on a square), the single hourglass mode γ ([1, −1, 1, −1]ᵀ normalized orthogonally to linear
+fields) uses:
+
+```text
+C = κ ρ c t h / 4     (viscous)
+k = κ ρ c² t / 4      (stiffness)
+```
+
 These normalisations are FieldCraft's; the paper leaves the scale to the user.
+
+**2D plane stress and plane strain.** A 2D model carries two active degrees of freedom (`Ux`, `Uy`)
+per node with `Uz = 0` constrained throughout. Under `plane_stress`, rate-form updates enforce
+`σ_zz = 0` (exact condensation for elasticity, and bracketed secant/bisection `d_zz` for J2/Johnson–Cook flow),
+while nonlinear geometry evolves thickness via `t_{n+1} = t_n exp(Δε_{zz})` (or solves `τ_zz(F_2D, λ_z) = 0`
+for hyperelasticity). Under `plane_strain`, `t` stays constant with `ε_zz = 0`. Stable increments use
+the 2D eigenvalue bound `modulus_bound_2d` and directional wave speed `√(max(D_00, D_11) / ρ)`
+(`√(E / (ρ(1 − ν²)))` in isotropic plane stress, `√((λ + 2μ)/ρ)` in plane strain). Plane stress,
+plane strain, `rod2`, and translational discrete elements may share nodes in the same 2D model.
 
 **Average nodal pressure.** Each node's volumetric strain increment is the volume-weighted mean of
 its tetrahedra's; each tetrahedron takes the mean of its nodes' as its own, so its pressure
@@ -383,6 +403,7 @@ Tests in `crates/explicit/tests/`:
 | `hyperelastic.rs::hyperelastic_uniaxial_strain_matches_the_material_point` | three laws, hex8 and tet4, λ = 1.5 | 1 % |
 | `thermal.rs` | free bar expands without stress; clamped bar carries −EαΔT up to yield | 2 % |
 | `inclined_symmetry.rs` | turned symmetry planes move as the axis-aligned ones and the whole | 10⁻¹² |
+| `plane_continuum.rs` | `quad4` & `tri3` (`plane_stress`, `plane_strain`): rigid motion, patch test, 90° objectivity, Dienes simple shear, J2 plasticity, Neo-Hookean, 1D plane wave & convergence, thickness, loads/BCs, mixed elements, energy/momentum balance, determinism & refusals | 2–4 % (wave); exact determinism |
 | `verification.rs::runs_are_bit_identical`, `caps_and_unsupported_models_are_errors` | determinism; caps and refusals | exact |
 
 Pending: `taylor-bar` (copper, Wilkins & Guinan 1973) waits for the measured shapes to be
@@ -390,9 +411,14 @@ transcribed.
 
 ## Limitations
 
-- Elements: one-point hex8 (reduced integration), full-integration tet4, rod2 and rod3. Fully
-  integrated or incompatible-mode hex8, reduced tet4, hybrid sections, quadratic solids, 2D
-  elements, shells and beams are refused. rod3 is small-displacement only.
+- Elements: one-point hex8 (reduced integration), full-integration tet4, one-point 2D quad4
+  (reduced integration) and full-integration 2D tri3 (`plane_stress`, `plane_strain`), rod2 and
+  rod3. Fully integrated or incompatible-mode hex8/quad4, reduced tet4/tri3, hybrid sections,
+  quadratic solids/2D elements (`tri6`, `quad8`), `generalized_plane_strain`, `axisymmetric`,
+  shells and beams are refused. rod3 is small-displacement only.
+- Contact on 2D continuum models is refused until its own increment adds edge-to-edge 2D contact;
+  2D rigid walls, edge pressures (`Load::Pressure` on planar edges), `Symmetry`, and
+  `Frictionless` BCs require in-plane (`z = 0`) normals and zero out-of-plane (`Uz`) motion.
 - Orthotropic materials are refused on nodal-pressure tet4, and with plasticity, damage or
   erosion; orthotropic thermal expansion is refused.
 - Hyperelastic materials need nonlinear geometry and take no thermal strain (both refused by
@@ -408,7 +434,8 @@ transcribed.
 
 - `crates/explicit/src/integrate.rs`: `solve_explicit`, the time loop, constraints, energy
   account, output schedule, warnings.
-- `crates/explicit/src/elements.rs`: hexahedron and tetrahedron forces, stress update, hourglass,
+- `crates/explicit/src/elements.rs`: hexahedron, tetrahedron, 2D quadrilateral, and 2D
+  triangle forces, stress update, plane-stress condensation and thickness evolution, hourglass,
   bulk viscosity, critical increments, erosion (`Failure`).
 - `crates/explicit/src/system.rs`: the explicit system from the model, materials, refusals, mass
   scaling, loads, temperatures, prescribed velocities.

@@ -74,7 +74,7 @@ Ux (radial), Uy (axial) and Rz.
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
-| `integration` | `full`, `reduced` | `full` | `reduced` exists for hex20 (2 × 2 × 2) and quad8 (2 × 2), and for hex8 in explicit dynamics (one point with hourglass control); elsewhere it is refused |
+| `integration` | `full`, `reduced` | `full` | `reduced` exists for hex20 (2 × 2 × 2) and quad8 (2 × 2), and for hex8 and 2D plane stress / plane strain quad4 in explicit dynamics (one point with hourglass control); elsewhere it is refused |
 | `incompatible_modes` | `true`, `false` | `false` | enhanced bending modes: hex8 (solid sections) and quad4 (2D sections) only; needs full integration |
 | `hybrid` | `true`, `false` | `false` | mixed displacement–pressure: solid, plane strain and axisymmetric sections only; isotropic materials only |
 | `beam_theory` | `timoshenko`, `euler_bernoulli` | `timoshenko` | beam sections only; Euler–Bernoulli is the shear-rigid Hermite cubic element without rotary inertia in bending (beam2 only: the check refuses it on beam3) |
@@ -135,8 +135,7 @@ unknowns per coupled reference point. Assembly (`sparse::add_block(k, layout, sl
 data)`, `add_scalar`, `add_diagonal`) works for any mix of kinds per node, so a solid sharing
 nodes with a shell adds its translation block into the shell nodes' six-unknown blocks. Boundary
 conditions and loads address (node, kind): a boundary condition holds the kinds a node carries,
-and a moment needs rotations. The explicit solver has solid and truss nodes only and checks that
-its layout is the uniform node-major one (`NODE_DOFS = 3`).
+and a moment needs rotations. The explicit solver carries three translations (`NODE_DOFS = 3`, with `Uz = 0` held fixed on 2D plane continuum models where only `Ux` and `Uy` are active) for solid, 2D plane continuum (`plane_stress`, `plane_strain`), and truss nodes.
 
 ### Shape functions
 
@@ -263,7 +262,8 @@ D is the leading 4 × 4 block of the 3D elasticity, so orthotropic materials wit
 global axes work as in solids. Results are reported as the solids' 6-vectors with xz = yz = 0
 (axisymmetric: rr, axial, hoop, r-axial). Plane elements integrate over their thickness t.
 Rules: tri3 one point, tri6 three points (degree 2), quad4 2 × 2, quad8 3 × 3 or 2 × 2 reduced;
-reduced quad4 needs hourglass control and is refused. On the axis (r = 0) the hoop strain is
+reduced quad4 needs hourglass control and is refused in the implicit solver (explicit dynamics
+supports plane-stress and plane-strain reduced quad4 with 2D hourglass control). On the axis (r = 0) the hoop strain is
 evaluated only at integration points, which lie inside the element for every element with a node
 off the axis; the solver holds the radial displacement of nodes on the axis at zero.
 
@@ -625,8 +625,9 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 |---|---|---|---|---|---|
 | tet4, tet10, wedge6, pyramid5, hex8 (full, incompatible), hex20 (full, reduced) | yes | yes | yes (conduction on the element's full rule; the formulation does not apply) | yes (hex8 incompatible: enhanced assumed strain, stopped by an hourglass check in large compression) | tet4 (nodal-pressure) and one-point hex8 only |
 | hybrid hex8, hex20, tet10 | yes | yes | yes (as the displacement element) | yes (needs the neo-Hookean option or another hyperelastic or plastic model with a volumetric split) | refused |
-| plane stress tri3, tri6, quad4, quad8 | yes | yes | refused | refused | refused |
-| plane strain, axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | refused |
+| plane stress tri3, tri6, quad4, quad8 | yes | yes | refused | refused | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control) |
+| plane strain tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control); hybrid refused |
+| axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
 | generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
 | shell tri3, quad4 | yes | refused | refused | refused | refused |
@@ -637,10 +638,10 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 
 A pipe pressure acts in linear static steps; frequency steps ignore loads, and explicit dynamics refuses it (it has no beams).
 
-Explicit dynamics uses its own kernels for the one-point hexahedron (uniform strain with
-Flanagan–Belytschko hourglass control) and the nodal-pressure tetrahedron
-([Explicit dynamics](explicit-dynamics.md)). The finite-strain forms of the solids and 2D
-elements are described in [Nonlinear static](nonlinear-static.md).
+Explicit dynamics uses its own kernels for the one-point hexahedron and one-point 2D quadrilateral
+(uniform strain with Flanagan–Belytschko hourglass control), the constant-strain 2D triangle,
+and the nodal-pressure tetrahedron ([Explicit dynamics](explicit-dynamics.md)). The finite-strain
+forms of the solids and 2D elements are described in [Nonlinear static](nonlinear-static.md).
 
 ### Decks
 
