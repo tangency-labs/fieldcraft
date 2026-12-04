@@ -388,6 +388,31 @@ fn factor_error(e: FactorError) -> Error {
     }
 }
 
+/// The state at t = 0 from `initial(x) = (ρ, u)` at the cell centres; the face fluxes are the interpolated momentum
+/// (ρ_owner times the imposed velocity on a wall or an inflow). Refuses a density that is not positive or a velocity
+/// that is not finite.
+pub fn initial_state(mesh: &Mesh, boundaries: &Boundaries, initial: &dyn Fn([f64; 3]) -> (f64, [f64; 3])) -> Result<State> {
+    let positive = |v: f64| v.is_finite() && v > 0.0;
+    let mut density = Vec::with_capacity(mesh.cells());
+    let mut momentum = Vec::with_capacity(mesh.cells());
+    for x in mesh.centres() {
+        let (r, u) = initial(*x);
+        if !(positive(r) && u.iter().all(|v| v.is_finite())) {
+            return Err(Error::Invalid(format!("the initial field at {x:?} has a density that is not positive or a velocity that is not finite")));
+        }
+        density.push(r);
+        momentum.push(scale(u, r));
+    }
+    let flux = flux::face_normal(mesh, &momentum, &|f| {
+        let r = owner_value(mesh, &density, f, f64::NAN);
+        match (boundaries.at_face(mesh, f), mesh.faces().get(f)) {
+            (Some(c), Some(face)) if c.prescribes_flux() => c.velocity(face.centre, 0.0).map_or([f64::NAN; 3], |u| scale(u, r)),
+            _ => owner_value(mesh, &momentum, f, [f64::NAN; 3]),
+        }
+    })?;
+    Ok(State { time: 0.0, density, momentum, flux })
+}
+
 impl<'a> Solver<'a> {
     /// The largest time step the solver accepts for the explicit viscous term on `mesh`:
     /// [`VISCOUS_NUMBER_LIMIT`]/max_c λ_c with λ_c = 2 (4ν/3 + ν_b) Σ_f a_f / V_c over the cell's
@@ -452,28 +477,10 @@ impl<'a> Solver<'a> {
         let velocity_lsq = LeastSquares::new(mesh, &boundaries.velocity_given())?;
         let difference_fit = DifferenceFit::new(mesh, &boundaries.pressure_given())?;
 
-        let mut density = Vec::with_capacity(mesh.cells());
-        let mut momentum = Vec::with_capacity(mesh.cells());
-        for x in mesh.centres() {
-            let (r, u) = initial(*x);
-            if !(positive(r) && u.iter().all(|v| v.is_finite())) {
-                return Err(Error::Invalid(format!(
-                    "the initial field at {x:?} has a density that is not positive or a velocity that is not finite"
-                )));
-            }
-            density.push(r);
-            momentum.push(scale(u, r));
-        }
-        let flux = flux::face_normal(mesh, &momentum, &|f| {
-            let r = owner_value(mesh, &density, f, f64::NAN);
-            match (boundaries.at_face(mesh, f), mesh.faces().get(f)) {
-                (Some(c), Some(face)) if c.prescribes_flux() => c.velocity(face.centre, 0.0).map_or([f64::NAN; 3], |u| scale(u, r)),
-                _ => owner_value(mesh, &momentum, f, [f64::NAN; 3]),
-            }
-        })?;
+        let state = initial_state(mesh, boundaries, initial)?;
         Ok(Solver {
             model: Model { mesh, boundaries, fluid, dt, zone, density_lsq, velocity_lsq, difference_fit },
-            state: State { time: 0.0, density, momentum, flux },
+            state,
             history: None,
             work: Work::new(mesh),
             steps: 0,
@@ -819,5 +826,26 @@ impl Zone {
             dp[*c] = v;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::box_mesh;
+    use fieldcraft_model::ElementKind;
+
+    /// The solver's state at t = 0 is the initial state of its field, with one moving wall.
+    #[test]
+    fn initial_state_is_the_solvers() {
+        let mesh = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [3, 3, 3], &[]);
+        let conditions = (0..6u16).map(|p| (p, Condition::wall(if p == 5 { [0.5, 0.0, 0.0] } else { [0.0; 3] }))).collect();
+        let boundaries = Boundaries::new(&mesh, conditions).expect("boundaries");
+        let initial = |x: [f64; 3]| (1.0 + 0.1 * x[0], [x[1], 0.0, 0.0]);
+        let fluid = Fluid { density: 1.0, sound_speed: 1.0, viscosity: 0.01, bulk_viscosity: 0.0, body_force: [0.0; 3] };
+        let dt = 0.5 * Solver::viscous_time_step(&mesh, &boundaries, &fluid).expect("viscous step");
+        let solver = Solver::new(&mesh, &boundaries, fluid, dt, &initial, &Limits::default()).expect("solver");
+        assert_eq!(solver.state(), &initial_state(&mesh, &boundaries, &initial).expect("initial state"));
+        assert_eq!(solver.state().time, 0.0);
     }
 }

@@ -33,7 +33,7 @@ fn id(i: usize) -> Result<u32> {
     u32::try_from(i).map_err(|_| Error::Limit(format!("{i} exceeds the 32-bit index range")))
 }
 
-fn face_at(mesh: &Mesh, f: usize) -> Result<&Face> {
+pub(crate) fn face_at(mesh: &Mesh, f: usize) -> Result<&Face> {
     mesh.faces().get(f).ok_or_else(|| Error::Internal(format!("face {f} is missing")))
 }
 
@@ -93,7 +93,7 @@ impl Builder {
 }
 
 /// The pressure coupling a_f of a face in a line bound must be positive: `Mesh::new` refuses d·S ≤ 0.
-fn coupling(face: usize, coeff: f64) -> Result<f64> {
+pub(crate) fn coupling(face: usize, coeff: f64) -> Result<f64> {
     if coeff.is_finite() && coeff > 0.0 {
         Ok(coeff)
     } else {
@@ -175,7 +175,7 @@ impl Lines {
     }
 
     /// The links of `cell` in its line: the face to its predecessor and the face to its successor.
-    fn links_of(&self, cell: usize) -> Result<[Option<u32>; 2]> {
+    pub(crate) fn links_of(&self, cell: usize) -> Result<[Option<u32>; 2]> {
         let (Some(&j), Some(&l)) = (self.slot.get(cell), self.line.get(cell)) else {
             return Err(Error::Internal(format!("cell {cell} is not in a line")));
         };
