@@ -3,6 +3,7 @@
 
 pub mod bound;
 pub mod cases;
+pub mod matrix;
 pub mod num;
 pub mod twin;
 
