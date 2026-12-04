@@ -18,8 +18,9 @@
 //! 3. **Helmholtz equation** of the increment e = δp − δp̃, from the Crank–Nicolson mass balance
 //!    V(ρⁿ⁺¹ − ρⁿ)/Δt + ½Σ(Fⁿ⁺¹ + Fⁿ) = 0 with Fⁿ⁺¹ = F* − (Δt/2) a_f (e_N − e_P):
 //!    (4V/(c_s²Δt²)) e_P + Σ a_f (e_P − e_N) = −(2/Δt) Σ (F* + Fⁿ) − 4Vδp̃_P/(c_s²Δt²). Symmetric positive definite
-//!    and constant on a fixed mesh at a fixed Δt: factored once ([`fieldcraft_solver::cholesky`]).
-//! 4. **Two passes.** Pass 2 repeats the projection from tⁿ with δp̃ = pass 1's δp, on the same factor. The
+//!    and constant on a fixed mesh at a fixed Δt: solved by Chebyshev iteration with the line preconditioner, its
+//!    count fixed at set-up from the line bound to reach f64 rounding ([`crate::pressure`]).
+//! 4. **Two passes.** Pass 2 repeats the projection from tⁿ with δp̃ = pass 1's δp, with the same solve. The
 //!    correction is ρⁿ⁺¹ = ρⁿ + δp/c_s², (ρu)ⁿ⁺¹ = (ρu)ahead − Δt ∇(pⁿ + ½δp), so the pressure acts at the
 //!    midpoint in cells and faces alike.
 //!
@@ -34,18 +35,13 @@
 //! Every array of a step lives in [`Work`], sized once in [`Solver::new`]; a step writes each element it reads
 //! and swaps buffers at its end, so it allocates nothing.
 
-use std::collections::BTreeMap;
-
-use fieldcraft_solver::cholesky::{Factor, FactorError, UpperColumns};
-use fieldcraft_solver::ordering::fill_reducing_order;
-use fieldcraft_solver::sparse::Csr;
-
 use crate::boundary::{Boundaries, Condition, receivers};
 use crate::flux::{self, FilterScratch};
 use crate::force::{WallForce, wall_force};
-use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, fill, map_in_place};
+use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, NO_CELL, fill, map_in_place};
 use crate::gradient::{DifferenceFit, LeastSquares};
 use crate::mesh::Mesh;
+use crate::pressure::{LineSolve, SolveWork, for_zone};
 use crate::vec3::{V3, add, dot, scale, sub};
 use crate::{Error, Limits, Result};
 
@@ -173,15 +169,17 @@ enum FaceRole {
     Imposed,
 }
 
-/// The split of the mesh into computed and receiver cells, and the Helmholtz matrix of the
-/// computed ones, factored once in a fill-reducing order.
+/// The split of the mesh into computed and receiver cells, and the line solve of the Helmholtz equation of the
+/// computed ones, its iteration count fixed at set-up.
 struct Zone {
     receiver: Vec<bool>,
     face_role: Vec<FaceRole>,
-    /// `column[k]`: the computed cell that is column k of the factor.
-    column: Vec<usize>,
-    factor: Factor,
+    solve: LineSolve,
 }
+
+/// The pressure solve's tolerance: f64's unit round-off, so the algebraic error stays below rounding for every
+/// resolved mode (Crank–Nicolson's own error vanishes as ωΔt → 0, so no flow-dependent tolerance exists).
+const PRESSURE_TOLERANCE: f64 = f64::EPSILON / 2.0;
 
 /// The immutable parts of a solver: the mesh, its conditions, the fluid, the time step and the operators built once.
 struct Model<'a> {
@@ -233,11 +231,11 @@ struct Work {
 }
 
 impl Work {
-    fn new(mesh: &Mesh) -> Work {
+    fn new(mesh: &Mesh, solve: &LineSolve) -> Work {
         let (n, nf) = (mesh.cells(), mesh.faces().len());
         Work {
             fields: Fields::new(n, nf),
-            scratch: Scratch::new(mesh),
+            scratch: Scratch::new(mesh, solve),
             ctx: StepContext {
                 gg_half: vec![[0.0; 3]; n],
                 p: vec![0.0; n],
@@ -282,14 +280,15 @@ struct Scratch {
     /// The face fluxes F* + Fⁿ per face, and the net outflow of that sum per cell.
     sum: Vec<f64>,
     net: Vec<f64>,
-    /// The Helmholtz right side per cell and its solution e per cell (receivers stay 0: `Zone::solve` writes
-    /// only the computed cells).
+    /// The Helmholtz right side per cell and its solution e per cell (receivers stay 0: the line solve writes
+    /// only the computed cells), and the solve's iterates.
     shifted: Vec<f64>,
     e: Vec<f64>,
+    solve_work: SolveWork,
 }
 
 impl Scratch {
-    fn new(mesh: &Mesh) -> Scratch {
+    fn new(mesh: &Mesh, solve: &LineSolve) -> Scratch {
         let (n, nf) = (mesh.cells(), mesh.faces().len());
         Scratch {
             pressure: PressureScratch::new(n),
@@ -304,6 +303,7 @@ impl Scratch {
             net: vec![0.0; n],
             shifted: vec![0.0; n],
             e: vec![0.0; n],
+            solve_work: SolveWork::new(solve),
         }
     }
 }
@@ -319,10 +319,6 @@ impl PressureScratch {
     fn new(cells: usize) -> PressureScratch {
         PressureScratch { cells: vec![[0.0]; cells], lsq: vec![[[0.0; 3]; 1]; cells], grad: vec![[0.0; 3]; cells] }
     }
-}
-
-fn internal(what: &str) -> Error {
-    Error::Internal(format!("an index out of range in the step ({what})"))
 }
 
 /// `values[owner of face f]`: the value a boundary face takes from its cell.
@@ -372,20 +368,6 @@ fn ab2_into(now: &[V3], before: Option<&[V3]>, out: &mut [V3]) {
 /// p + ½δp per cell into `out`: the pressure at the midpoint of a pass.
 fn half_pressure_into(p: &[f64], dp: &[f64], out: &mut [f64]) {
     fill(out, CELLS_PER_TASK, |c| p[c] + 0.5 * dp[c]);
-}
-
-fn factor_error(e: FactorError) -> Error {
-    match e {
-        FactorError::TooLarge { entries, limit } => Error::Limit(format!(
-            "the pressure equation's factor needs {entries} entries, more than the limit of {limit} (a coarser mesh, or raise max_factor_entries)"
-        )),
-        FactorError::OutOfMemory { entries } => Error::Limit(format!("not enough memory for the pressure equation's factor ({entries} entries)")),
-        FactorError::NotPositiveDefinite { .. } | FactorError::Singular { .. } => {
-            Error::Internal("the pressure equation is not positive definite (its diagonal dominates by construction)".into())
-        }
-        FactorError::Internal(what) => Error::Internal(what),
-        FactorError::Cancelled => Error::Internal("the factorization was cancelled".into()),
-    }
 }
 
 /// The state at t = 0 from `initial(x) = (ρ, u)` at the cell centres; the face fluxes are the interpolated momentum
@@ -478,11 +460,12 @@ impl<'a> Solver<'a> {
         let difference_fit = DifferenceFit::new(mesh, &boundaries.pressure_given())?;
 
         let state = initial_state(mesh, boundaries, initial)?;
+        let work = Work::new(mesh, &zone.solve);
         Ok(Solver {
             model: Model { mesh, boundaries, fluid, dt, zone, density_lsq, velocity_lsq, difference_fit },
             state,
             history: None,
-            work: Work::new(mesh),
+            work,
             steps: 0,
             max_steps: limits.max_steps,
         })
@@ -497,9 +480,9 @@ impl<'a> Solver<'a> {
         self.model.zone.receiver.get(cell).copied().unwrap_or(false)
     }
 
-    /// Entries of the pressure equation's Cholesky factor.
-    pub fn factor_entries(&self) -> usize {
-        self.model.zone.factor.entries()
+    /// The line bound ρ of the pressure solve and its fixed Chebyshev iteration count per solve.
+    pub fn pressure_solve(&self) -> (f64, usize) {
+        (self.model.zone.solve.rho(), self.model.zone.solve.iterations())
     }
 
     /// Total mass Σ ρV (kg).
@@ -695,7 +678,7 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
     let c2 = fluid.sound_speed * fluid.sound_speed;
     let (rho, m, flux_n) = (&state.density, &state.momentum, &state.flux);
     let volumes = mesh.volumes();
-    let Scratch { pressure, pressure_face, p_half, ahead, m_hat, m_hat_flux, filter, filter_scratch, sum, net, shifted, e } = scratch;
+    let Scratch { pressure, pressure_face, p_half, ahead, m_hat, m_hat_flux, filter, filter_scratch, sum, net, shifted, e, solve_work } = scratch;
 
     // Each computed cell's momentum one step on before the pressure: (ρu)ⁿ + Δt × the non-pressure
     // acceleration (a receiver's from its imposed state), and the predicted momentum with ∇p̂ removed.
@@ -720,15 +703,18 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
     // Helmholtz solve for the increment e at the computed cells: the mass term of δp̃ moves to the right side.
     fill(sum, FACES_PER_TASK, |f| out.flux[f] + flux_n[f]);
     flux::net_outflow_into(mesh, sum, net)?;
-    fill(shifted, CELLS_PER_TASK, |c| net[c] + 2.0 * volumes[c] * guess.dp[c] / (c2 * dt));
-    zone.solve(shifted, dt, e)?;
+    fill(shifted, CELLS_PER_TASK, |c| -2.0 / dt * (net[c] + 2.0 * volumes[c] * guess.dp[c] / (c2 * dt)));
+    zone.solve.solve(shifted, e, solve_work)?;
 
     // Corrections: Fⁿ⁺¹ = F* − (Δt/2) a (e_N − e_P) on the projected faces; δp = δp̃ + e.
+    let g = mesh.geometry();
     map_in_place(&mut out.flux, FACES_PER_TASK, |f, x| {
         if zone.face_role[f] == FaceRole::Projected {
-            let face = &mesh.faces()[f];
-            let other = face.neighbour().map_or(0.0, |c| e[c]);
-            x - 0.5 * dt * face.coeff * (other - e[face.owner as usize])
+            let other = match g.neighbour[f] {
+                NO_CELL => 0.0,
+                n => e[n as usize],
+            };
+            x - 0.5 * dt * g.coeff[f] * (other - e[g.owner[f] as usize])
         } else {
             x
         }
@@ -767,65 +753,8 @@ impl Zone {
             })
             .collect();
 
-        // Rows of the computed cells, in cell order.
-        let cells: Vec<usize> = (0..mesh.cells()).filter(|c| computed(*c)).collect();
-        let mut row = vec![None; mesh.cells()];
-        for (r, c) in cells.iter().enumerate() {
-            row[*c] = Some(r);
-        }
-        let mass = 4.0 / (sound_speed * sound_speed * dt * dt);
-        let mut entries: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); cells.len()];
-        for (r, &c) in cells.iter().enumerate() {
-            let mut diagonal = mass * mesh.volumes().get(c).copied().ok_or_else(|| internal("volume"))?;
-            for &f in mesh.faces_of(c) {
-                let face = mesh.faces().get(f as usize).ok_or_else(|| internal("face"))?;
-                match face.other(c) {
-                    Some(o) if o == c => {}
-                    Some(o) => {
-                        diagonal += face.coeff;
-                        // A receiver neighbour holds the increment at zero: it adds to the diagonal only.
-                        if let Some(ro) = row.get(o).copied().ok_or_else(|| internal("neighbour"))? {
-                            *entries[r].entry(ro).or_insert(0.0) -= face.coeff;
-                        }
-                    }
-                    // δp = 0 on a pressure outflow's faces.
-                    None if boundaries.at_face(mesh, f as usize).and_then(Condition::pressure).is_some() => diagonal += face.coeff,
-                    None => {}
-                }
-            }
-            *entries[r].entry(r).or_insert(0.0) += diagonal;
-        }
-
-        let points: Vec<V3> = cells.iter().map(|c| mesh.centres()[*c]).collect();
-        let adjacency: Vec<Vec<usize>> = entries.iter().map(|e| e.keys().copied().collect()).collect();
-        let order = fill_reducing_order(&points, &adjacency);
-        let mut position = vec![0usize; cells.len()];
-        for (k, r) in order.iter().enumerate() {
-            position[*r] = k;
-        }
-        let (mut ptr, mut idx, mut val) = (vec![0usize], Vec::new(), Vec::new());
-        for r in &order {
-            let mut cols: Vec<(usize, f64)> = entries[*r].iter().map(|(c, v)| (position[*c], *v)).collect();
-            cols.sort_by_key(|e| e.0);
-            idx.extend(cols.iter().map(|e| e.0));
-            val.extend(cols.iter().map(|e| e.1));
-            ptr.push(idx.len());
-        }
-        let a = Csr { n: cells.len(), ptr, idx, val };
-        let factor = Factor::new(&UpperColumns::from_symmetric(&a), limits.max_factor_entries).map_err(factor_error)?;
-        let column = order.iter().map(|r| cells[*r]).collect();
-        Ok(Zone { receiver, face_role, column, factor })
-    }
-
-    /// Solves the Helmholtz equation of the increment with right-hand side −(2/Δt) net per computed
-    /// cell (receivers hold a zero increment), writing it into the computed cells of `dp`.
-    fn solve(&self, net: &[f64], dt: f64, dp: &mut [f64]) -> Result<()> {
-        let mut x: Vec<f64> = self.column.iter().map(|c| -2.0 / dt * net[*c]).collect();
-        self.factor.solve(&mut x)?;
-        for (c, v) in self.column.iter().zip(x) {
-            dp[*c] = v;
-        }
-        Ok(())
+        let (_, solve) = for_zone(mesh, boundaries, sound_speed, dt, PRESSURE_TOLERANCE, limits)?;
+        Ok(Zone { receiver, face_role, solve })
     }
 }
 

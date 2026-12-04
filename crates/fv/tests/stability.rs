@@ -172,11 +172,11 @@ fn skewed_peaks(jitter: f64, cfl: f64) -> Vec<f64> {
     peaks
 }
 
-/// A density ripple at rest on 42° skewed periodic cells does not grow at acoustic CFL 25, the lattice's regime (the
-/// six-case check's representative).
+/// A density ripple at rest on 42° skewed periodic cells does not grow at acoustic CFL 2.5 (the six-case check's
+/// representative in the gate).
 #[test]
 fn skewed_cells_at_rest_are_stable() {
-    assert_no_growth(&skewed_peaks(0.25, 25.0), "skewed cells, jitter 0.25, CFL 25");
+    assert_no_growth(&skewed_peaks(0.25, 2.5), "skewed cells, jitter 0.25, CFL 2.5");
 }
 
 /// A density ripple at rest on skewed periodic cells (13° and 42°) does not grow at acoustic CFL 0.25, 2.5 and 25.

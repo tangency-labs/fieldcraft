@@ -1,6 +1,6 @@
-//! Measured cost: wall time per cell-step on a periodic box, and the pressure
-//! equation's Cholesky factor (entries, factor and solve time) on a shell 30 cells thick, the zone's
-//! shape. Numbers only: printed for the record, nothing to hold them to.
+//! Measured cost: wall time per cell-step on a periodic box, and on a shell 30 cells thick (the zone's
+//! shape) with the pressure solve's line bound ρ and iteration count. Numbers only: printed for the
+//! record, nothing to hold them to.
 
 mod common;
 
@@ -65,13 +65,15 @@ fn shell(layers: usize, around: usize, deep: usize) -> Mesh {
     Mesh::from_blocks(&blocks, ElementKind::Hex8, &patch_of, &[Periodic { a: 0, b: 1, shift: [0.0, 0.0, lz] }], &Limits::default()).expect("shell")
 }
 
-/// Cost per cell-step on 32³ and 48³ boxes; factor entries and times on a 30-cell shell.
+/// Cost per cell-step on 32³ and 48³ boxes and on a 30-cell shell, with its line bound and iteration count.
 #[test]
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn measured_cost() {
+    // Both thread counts run inside a pool, so each pays the same price for a parallel call.
+    let threads = fieldcraft_parallel::current_threads();
     for n in [32, 48] {
-        let (us, cells) = per_cell_step(n, 20);
-        eprintln!("cost: {cells} cells ({n}³ periodic box), {us:.3} µs per cell-step on {} threads", fieldcraft_parallel::current_threads());
+        let (us, cells) = fieldcraft_parallel::with_threads(threads, || per_cell_step(n, 20));
+        eprintln!("cost: {cells} cells ({n}³ periodic box), {us:.3} µs per cell-step on {threads} threads");
     }
     let (us, cells) = fieldcraft_parallel::with_threads(1, || per_cell_step(32, 10));
     eprintln!("cost: {cells} cells (32³ periodic box), {us:.3} µs per cell-step on one thread (µs·core)");
@@ -87,11 +89,10 @@ fn measured_cost() {
             s.step().expect("step");
         }
         let step = start.elapsed().as_secs_f64() / 10.0;
+        let (rho, k) = s.pressure_solve();
         eprintln!(
-            "cost: shell 30 × {around} × {deep} = {} cells: factor {} entries ({:.1} MB), set-up with the factorization {setup:.2} s, {:.3} µs per cell-step",
+            "cost: shell 30 × {around} × {deep} = {} cells: line bound ρ {rho:.4}, {k} Chebyshev iterations per solve, set-up {setup:.2} s, {:.3} µs per cell-step",
             mesh.cells(),
-            s.factor_entries(),
-            s.factor_entries() as f64 * 8.0 / 1e6,
             step * 1e6 / mesh.cells() as f64
         );
     }

@@ -13,7 +13,8 @@ fieldcraft-model = { workspace = true }
 # Structured hex8 and wedge6 blocks (`Mesh::from_block`).
 fieldcraft-mesh = { workspace = true }
 fieldcraft-parallel = { workspace = true }
-# The sparse Cholesky and the fill-reducing order of the pressure equation.
+# The pivot tolerance of the gradients' 3 × 3 factors; in tests, the Cholesky and the dense eigenvalues
+# that check the pressure solve and its bound.
 fieldcraft-solver = { workspace = true }
 # Portable transcendental functions (the same bits on every platform).
 libm = { workspace = true }
