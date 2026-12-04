@@ -77,3 +77,19 @@ fn only_wall_faces_extend_a_corner() {
     let differ: Vec<usize> = (0..mesh.cells()).filter(|&c| wall_only.inverse()[c] != with_inflow.inverse()[c]).collect();
     assert_eq!(differ, [6, 38, 70]);
 }
+
+/// A density ripple at rest on the walled jittered wedge box (x and y walls, z periodic) does not grow over four windows
+/// of 2000 steps at acoustic CFL 2 of its smallest cell. Its corner cells carry no vertex points in the flux (see step.rs).
+#[test]
+fn walled_wedge_ripple_at_rest_does_not_grow() {
+    let mesh = box_mesh(ElementKind::Wedge6, [1.0; 3], [4, 4, 3], Wrap { x: false, y: false, z: true }, 0.2);
+    let walls = [X0, X1, Y0, Y1].into_iter().map(|p| (p, Condition::wall([0.0; 3]))).collect();
+    let bounds = Boundaries::new(&mesh, walls).expect("boundaries");
+    let c = 1.0;
+    let h_min = mesh.volumes().iter().fold(f64::INFINITY, |a, v| a.min(*v)).cbrt();
+    let init = |x: [f64; 3]| (1.0 + 1e-9 * libm::sin(7.0 * x[0]) * libm::cos(11.0 * x[1]), [0.0; 3]);
+    let mut s = Solver::new(&mesh, &bounds, fluid(c, 0.0), 2.0 * h_min / c, &init, &Limits::default()).expect("the walled wedge box");
+    let peaks = window_peaks(&mut s, 2000, 4);
+    eprintln!("walled wedge ripple at rest: window peaks {peaks:?}");
+    assert!(peaks[3] <= peaks[1], "walled wedge ripple at rest: window peaks {peaks:?}");
+}
