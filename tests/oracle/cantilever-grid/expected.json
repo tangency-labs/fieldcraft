@@ -1,0 +1,33 @@
+{
+ "title": "Cantilever under a tip load, Timoshenko deflection, on a grid with no mesh",
+ "kind": "theory",
+ "source": "Timoshenko and Gere, Mechanics of Materials (beam with shear deformation: δ = PL³/3EI + PL/κGA, κ = 5/6 for a rectangle); Cowper, J. Appl. Mech. 33 (1966) 335–340 for the shear coefficient",
+ "quantities": [
+  {
+   "id": "tip_ux",
+   "quantity": "tip deflection u_x at (0.5, 0.5, 10)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/points/0/displacement/0"
+   },
+   "value": -4.024,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "the band of the meshed case (cantilever-hex20): beam theory vs 3D elasticity, the shear coefficient and the fully clamped end change the tip deflection by a few tenths of a percent at L/h = 10"
+  },
+  {
+   "id": "reaction",
+   "quantity": "total reaction x",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reaction_total/0"
+   },
+   "value": 1.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "equilibrium holds to rounding"
+  }
+ ]
+}
