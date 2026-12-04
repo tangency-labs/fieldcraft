@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 pub mod layout;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native;
 pub mod tables;
 
 #[derive(Debug, thiserror::Error)]
@@ -12,6 +14,8 @@ pub enum Error {
     Invalid(String),
     #[error("limit reached: {0}")]
     Limit(String),
+    #[error("no GPU device")]
+    NoDevice,
     #[error("GPU: {0}")]
     Device(String),
     #[error(transparent)]
