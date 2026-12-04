@@ -226,5 +226,60 @@ fn outward_bounds_union_and_interval_extensions_enclose_samples() {
         for (n, extension) in actual.values().iter().zip(interval) {
             assert!(*n >= extension.lo && *n <= extension.hi, "{kind:?} {n} {extension:?}");
         }
+        // Interval map and Jacobian enclose point geometry and derivatives too.
+        let origin = xyz[0];
+        let mut rel = [[Interval::ZERO; 3]; 27];
+        for (out, x) in rel.iter_mut().zip(xyz) {
+            *out = [0, 1, 2].map(|k| Interval::point(x[k]).sub(Interval::point(origin[k])));
+        }
+        let xi_eval = if kind == ElementKind::Pyramid5 { [xi[0] * (1.0 - xi[2]), xi[1] * (1.0 - xi[2]), xi[2]] } else { xi };
+        let shape = Basis::of(kind).eval(xi_eval);
+        let (pos_exact, jac_exact) = geometry(&shape, xyz);
+        let (pos_int, jac_int) = interval_map_and_jacobian(kind, &rel[..xyz.len()], xi.map(Interval::point));
+        // The pyramid interval chart is the collapsed one (r, s, t) -> (r(1-t), s(1-t), t): chain rule.
+        let jac_exact = if kind == ElementKind::Pyramid5 {
+            let omt = 1.0 - xi[2];
+            [0, 1, 2].map(|a| {
+                [0, 1, 2].map(|k| match a {
+                    0 => omt * jac_exact[0][k],
+                    1 => omt * jac_exact[1][k],
+                    _ => jac_exact[2][k] - xi[0] * jac_exact[0][k] - xi[1] * jac_exact[1][k],
+                })
+            })
+        } else {
+            jac_exact
+        };
+        for k in 0..3 {
+            let p_rel = pos_exact[k] - origin[k];
+            assert!(p_rel >= pos_int[k].lo && p_rel <= pos_int[k].hi, "{kind:?} pos[{k}]");
+            for a in 0..3 {
+                assert!(jac_exact[a][k] >= jac_int[a][k].lo && jac_exact[a][k] <= jac_int[a][k].hi, "{kind:?} jac[{a}][{k}]");
+            }
+        }
     }
+}
+
+#[test]
+fn straight_tet10_interior_and_tet4_oblique_face_neighbors_exclude_cleanly() {
+    // Undistorted tet10 and tet4 elements: points just outside a face are proved outside, not left unresolved.
+    let tet10 = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.5, 0.0],
+        [0.0, 0.5, 0.375],
+        [0.5, 0.5, 0.375],
+        [0.0, 0.25, 0.0],
+        [0.0, 0.5, 0.1875],
+        [0.0, 0.25, 0.1875],
+        [0.25, 0.25, 0.1875],
+        [0.25, 0.5, 0.1875],
+        [0.25, 0.5, 0.375],
+    ];
+    assert!(locate(ElementKind::Tet10, &tet10, [0.1, 0.25, 0.3], &mut Work::new(10_000)).unwrap().is_none());
+    assert!(locate(ElementKind::Tet10, &tet10, [0.899, 0.0, 0.3], &mut Work::new(10_000)).unwrap().is_none());
+
+    // Across the oblique face z = 0.75 * (x - 0.5) a point is excluded; on the face it is located.
+    let tet4 = [[0.5, 0.0, 0.0], [1.0, 0.0, 0.375], [1.0, 0.0, 0.0], [1.0, 0.5, 0.375]];
+    assert!(locate(ElementKind::Tet4, &tet4, [0.899, 0.0, 0.3], &mut Work::new(10_000)).unwrap().is_none());
+    assert!(locate(ElementKind::Tet4, &tet4, [0.9, 0.0, 0.30000007], &mut Work::new(10_000)).unwrap().is_none());
+    assert!(locate(ElementKind::Tet4, &tet4, [0.9, 0.0, 0.3], &mut Work::new(10_000)).unwrap().is_some());
 }
