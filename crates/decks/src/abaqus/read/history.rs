@@ -75,6 +75,11 @@
 //! - `OP=NEW` on `*DLOAD` releases the element pressures and the body loads; on `*DSLOAD` it releases
 //!   the surface pressures. One does not release the other's loads; the documentation does not
 //!   state the interaction.
+//! - A row on a node set holding mesh nodes and a reference node (such as the set of every node)
+//!   splits by direction, FieldCraft's own choice: directions 1-2 apply to the mesh nodes and 3-5
+//!   (out-of-plane translation, rotations about X and Y) to the reference point. The vendor's
+//!   numbering of the reference node's own directions is not relied on; a row on the node's label
+//!   or a one-node set applies every direction to the point.
 
 use super::{Block, Limits, Read, canonical, check_work, error, label, lex, number, quantity, row_fields};
 use crate::{Error, Result};
@@ -82,6 +87,11 @@ use fieldcraft_model::units::{DisplaySystem, Preset, Quantity};
 use fieldcraft_model::{BoundaryCondition, Distribution, ElementEdge, Extent, Load, Model, Procedure, SectionKind, Set, Step, Symmetry, Target};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+/// Directions a row on a node set of mesh nodes and a reference point applies to the point: the
+/// out-of-plane translation and the two in-plane rotations of generalized plane strain. Other
+/// directions go to the mesh nodes.
+const REFERENCE_POINT_DOFS: std::ops::RangeInclusive<u8> = 3..=5;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Family {
@@ -212,15 +222,12 @@ fn reference_point_named(model: &Model, label: u32) -> Option<String> {
     model.reference_points().iter().find(|(_, point)| point.label == label).map(|(name, _)| name.clone())
 }
 
-/// The reference point's label when `nodes` is exactly one reference node (a reference point is never a mesh node).
-fn reference_label(model: &Model, nodes: &[u32]) -> Option<u32> {
-    match nodes {
-        [label] if reference_point_named(model, *label).is_some() => Some(*label),
-        _ => None,
-    }
+/// Reference-point labels indexed by node label for O(log R) membership checks.
+fn reference_point_labels(model: &Model) -> BTreeMap<u32, String> {
+    model.reference_points().iter().map(|(name, point)| (point.label, name.clone())).collect()
 }
 
-fn members(model: &Model, input_sets: &InputSets, references: &BTreeMap<String, u32>, target: &str, line: usize) -> Result<Vec<u32>> {
+fn members(model: &Model, input_sets: &InputSets, references: &BTreeMap<String, Vec<u32>>, target: &str, line: usize) -> Result<Vec<u32>> {
     let target = lex::unquote(target, line)?;
     if let Ok(label) = target.parse::<u32>() {
         if model.node(label).is_some() || reference_point_named(model, label).is_some() {
@@ -228,11 +235,21 @@ fn members(model: &Model, input_sets: &InputSets, references: &BTreeMap<String, 
         }
         return Err(error(line, format!("missing node label {label}")));
     }
-    if let Some(label) = references.get(&target.to_ascii_uppercase()) {
-        return Ok(vec![*label]);
+    let upper = target.to_ascii_uppercase();
+    let mut nodes = Vec::new();
+    let in_input = input_sets.get(&upper);
+    if let Some(set_name) = in_input
+        && let Some(set) = model.set(set_name)
+    {
+        nodes.extend(&set.nodes);
     }
-    let set_name = actual_set_name(input_sets, &target, "node set", line)?;
-    let mut nodes = model.set(set_name).map(|set| set.nodes.clone()).ok_or_else(|| error(line, format!("missing node set {target}")))?;
+    let in_refs = references.get(&upper);
+    if let Some(ref_nodes) = in_refs {
+        nodes.extend(ref_nodes);
+    }
+    if in_input.is_none() && in_refs.is_none() {
+        return Err(error(line, format!("missing node set {target}")));
+    }
     nodes.sort_unstable();
     nodes.dedup();
     if nodes.is_empty() {
@@ -268,7 +285,7 @@ fn apply(
     state: &mut HistoryState,
     model: &Model,
     input_sets: &InputSets,
-    references: &BTreeMap<String, u32>,
+    references: &BTreeMap<String, Vec<u32>>,
     limits: Limits,
     seen: &mut BTreeSet<StateKey>,
     target_ids: &mut TargetIds,
@@ -607,7 +624,7 @@ fn prepare(
     state: &HistoryState,
     model: &Model,
     input_sets: &InputSets,
-    references: &BTreeMap<String, u32>,
+    references: &BTreeMap<String, Vec<u32>>,
     limits: Limits,
     target_ids: &mut TargetIds,
     transformed_nodes: &BTreeSet<u32>,
@@ -995,7 +1012,7 @@ fn restore_target(
 fn cached_members(
     model: &Model,
     input_sets: &InputSets,
-    references: &BTreeMap<String, u32>,
+    references: &BTreeMap<String, Vec<u32>>,
     cache: &mut BTreeMap<String, Vec<u32>>,
     target: &str,
     line: usize,
@@ -1008,10 +1025,20 @@ fn cached_members(
     Ok(nodes)
 }
 
+fn set_boundary_dof(values: &mut [Option<f64>; 6], kind: BoundaryKind, dof: u8, driven: &Driven, units: &DisplaySystem) -> Result<()> {
+    if matches!(kind, BoundaryKind::Displacement) {
+        let kind_quantity = if dof <= 3 { Quantity::Length } else { Quantity::Angle };
+        let value = quantity(units, kind_quantity, driven.value, driven.line)?;
+        let slot = values.get_mut(usize::from(dof - 1)).ok_or_else(|| error(driven.line, "boundary DOF is outside the stored values"))?;
+        *slot = Some(value);
+    }
+    Ok(())
+}
+
 fn materialize(
     model: &Model,
     input_sets: &InputSets,
-    references: &BTreeMap<String, u32>,
+    references: &BTreeMap<String, Vec<u32>>,
     mut step: Step,
     state: &HistoryState,
     units: &DisplaySystem,
@@ -1033,6 +1060,7 @@ fn materialize(
     let mut staged_sets: Vec<(String, Set)> = Vec::new();
     let mut distributed: Vec<(usize, Load)> = Vec::new();
     let mut body_forces: BTreeMap<&str, (usize, [f64; 3])> = BTreeMap::new();
+    let point_names = reference_point_labels(model);
     let mut work = 0usize;
     for ((family, target, dof), driven) in &state.values {
         check_work(work)?;
@@ -1101,11 +1129,20 @@ fn materialize(
             continue;
         }
         let nodes = cached_members(model, input_sets, references, target_cache, target, driven.line)?;
-        let point = reference_label(model, &nodes);
+        let (ref_nodes, mesh_nodes): (Vec<u32>, Vec<u32>) =
+            if point_names.is_empty() { (Vec::new(), nodes) } else { nodes.into_iter().partition(|node| point_names.contains_key(node)) };
+        // A set holding both mesh nodes and a reference point splits its rows by direction.
+        let (ref_nodes, mesh_nodes) = if ref_nodes.is_empty() || mesh_nodes.is_empty() {
+            (ref_nodes, mesh_nodes)
+        } else if REFERENCE_POINT_DOFS.contains(dof) {
+            (ref_nodes, Vec::new())
+        } else {
+            (Vec::new(), mesh_nodes)
+        };
         match family {
             Family::Boundary => {
                 let Some(kind) = driven.boundary else { continue };
-                if let Some(label) = point {
+                for label in ref_nodes {
                     let entry = point_boundaries.entry((target.clone(), boundary_key(kind), label)).or_insert_with(|| BoundaryNode {
                         kind,
                         values: [None; 6],
@@ -1113,18 +1150,9 @@ fn materialize(
                         line: driven.line,
                     });
                     entry.targets.insert(target.clone());
-                    if matches!(kind, BoundaryKind::Displacement) {
-                        let kind_quantity = if *dof <= 3 { Quantity::Length } else { Quantity::Angle };
-                        let value = quantity(units, kind_quantity, driven.value, driven.line)?;
-                        let slot = entry
-                            .values
-                            .get_mut(usize::from(*dof - 1))
-                            .ok_or_else(|| error(driven.line, "boundary DOF is outside the stored values"))?;
-                        *slot = Some(value);
-                    }
-                    continue;
+                    set_boundary_dof(&mut entry.values, kind, *dof, driven, units)?;
                 }
-                for node in nodes {
+                for node in mesh_nodes {
                     if target.parse::<u32>().is_ok() {
                         let key = (boundary_key(kind), node);
                         let entry = boundary_nodes.entry(key).or_insert_with(|| BoundaryNode {
@@ -1134,15 +1162,7 @@ fn materialize(
                             line: driven.line,
                         });
                         entry.targets.insert(target.clone());
-                        if matches!(kind, BoundaryKind::Displacement) {
-                            let kind_quantity = if *dof <= 3 { Quantity::Length } else { Quantity::Angle };
-                            let value = quantity(units, kind_quantity, driven.value, driven.line)?;
-                            let slot = entry
-                                .values
-                                .get_mut(usize::from(*dof - 1))
-                                .ok_or_else(|| error(driven.line, "boundary DOF is outside the stored values"))?;
-                            *slot = Some(value);
-                        }
+                        set_boundary_dof(&mut entry.values, kind, *dof, driven, units)?;
                     } else {
                         let key = (target.clone(), boundary_key(kind));
                         let entry = boundary_targets.entry(key).or_insert_with(|| BoundaryGroup {
@@ -1154,15 +1174,7 @@ fn materialize(
                         });
                         entry.nodes.insert(node);
                         entry.targets.insert(target.clone());
-                        if matches!(kind, BoundaryKind::Displacement) {
-                            let kind_quantity = if *dof <= 3 { Quantity::Length } else { Quantity::Angle };
-                            let value = quantity(units, kind_quantity, driven.value, driven.line)?;
-                            let slot = entry
-                                .values
-                                .get_mut(usize::from(*dof - 1))
-                                .ok_or_else(|| error(driven.line, "boundary DOF is outside the stored values"))?;
-                            *slot = Some(value);
-                        }
+                        set_boundary_dof(&mut entry.values, kind, *dof, driven, units)?;
                     }
                 }
             }
@@ -1171,7 +1183,7 @@ fn materialize(
                 let kind_quantity = if moment { Quantity::Moment } else { Quantity::Force };
                 let component = usize::from((*dof - 1) % 3);
                 let value = quantity(units, kind_quantity, driven.value, driven.line)?;
-                if let Some(label) = point {
+                for label in ref_nodes {
                     let entry = point_loads.entry((moment, label)).or_insert_with(|| LoadNode {
                         vector: [0.0; 3],
                         targets: BTreeSet::new(),
@@ -1180,29 +1192,32 @@ fn materialize(
                     entry.targets.insert(target.clone());
                     let slot = entry.vector.get_mut(component).ok_or_else(|| error(driven.line, "load DOF is outside the stored vector"))?;
                     *slot += value;
-                } else if target.parse::<u32>().is_ok() {
-                    for node in nodes {
-                        let entry = load_nodes.entry((moment, node)).or_insert_with(|| LoadNode {
+                }
+                if !mesh_nodes.is_empty() {
+                    if target.parse::<u32>().is_ok() {
+                        for node in mesh_nodes {
+                            let entry = load_nodes.entry((moment, node)).or_insert_with(|| LoadNode {
+                                vector: [0.0; 3],
+                                targets: BTreeSet::new(),
+                                line: driven.line,
+                            });
+                            entry.targets.insert(target.clone());
+                            let slot = entry.vector.get_mut(component).ok_or_else(|| error(driven.line, "load DOF is outside the stored vector"))?;
+                            *slot += value;
+                        }
+                    } else {
+                        let entry = load_targets.entry((target.clone(), moment)).or_insert_with(|| LoadGroup {
+                            moment,
                             vector: [0.0; 3],
+                            nodes: BTreeSet::new(),
                             targets: BTreeSet::new(),
                             line: driven.line,
                         });
+                        entry.nodes.extend(mesh_nodes);
                         entry.targets.insert(target.clone());
                         let slot = entry.vector.get_mut(component).ok_or_else(|| error(driven.line, "load DOF is outside the stored vector"))?;
                         *slot += value;
                     }
-                } else {
-                    let entry = load_targets.entry((target.clone(), moment)).or_insert_with(|| LoadGroup {
-                        moment,
-                        vector: [0.0; 3],
-                        nodes: BTreeSet::new(),
-                        targets: BTreeSet::new(),
-                        line: driven.line,
-                    });
-                    entry.nodes.extend(nodes);
-                    entry.targets.insert(target.clone());
-                    let slot = entry.vector.get_mut(component).ok_or_else(|| error(driven.line, "load DOF is outside the stored vector"))?;
-                    *slot += value;
                 }
             }
             Family::Force | Family::Pressure | Family::Surface | Family::Body => {}
@@ -1431,7 +1446,10 @@ pub(super) fn import(text: &str, read: &mut Read, preset: Preset, limits: Limits
         read.transforms.iter().filter_map(|transform| transform.target.clone().map(|target| (target, transform.line))).collect();
     let mut transformed_nodes = BTreeSet::new();
     for (target, line) in transform_targets {
-        if !input_sets.contains_key(&target.to_ascii_uppercase()) {
+        let upper = target.to_ascii_uppercase();
+        let mesh_nodes = input_sets.get(&upper).and_then(|name| read.model.set(name)).map(|set| set.nodes.as_slice()).unwrap_or_default();
+        let ref_nodes = references.get(&upper).map(Vec::as_slice).unwrap_or_default();
+        if mesh_nodes.is_empty() && ref_nodes.is_empty() {
             report_unread(
                 read,
                 unsupported(line, "*TRANSFORM NSET cannot be resolved; local coordinate coverage is unknown"),
@@ -1440,34 +1458,8 @@ pub(super) fn import(text: &str, read: &mut Read, preset: Preset, limits: Limits
             )?;
             return Ok(());
         }
-        let Some(name) = read.model.sets().keys().find(|name| name.eq_ignore_ascii_case(&target)) else {
-            report_unread(
-                read,
-                unsupported(line, "*TRANSFORM NSET cannot be resolved; local coordinate coverage is unknown"),
-                line,
-                "all history remains unread",
-            )?;
-            return Ok(());
-        };
-        let Some(set) = read.model.set(name) else {
-            report_unread(
-                read,
-                unsupported(line, "*TRANSFORM NSET cannot be resolved; local coordinate coverage is unknown"),
-                line,
-                "all history remains unread",
-            )?;
-            return Ok(());
-        };
-        if set.nodes.is_empty() {
-            report_unread(
-                read,
-                unsupported(line, "*TRANSFORM NSET cannot be resolved; local coordinate coverage is unknown"),
-                line,
-                "all history remains unread",
-            )?;
-            return Ok(());
-        }
-        transformed_nodes.extend(&set.nodes);
+        transformed_nodes.extend(mesh_nodes);
+        transformed_nodes.extend(ref_nodes);
     }
     let mut consumed = BTreeSet::new();
     let mut state = HistoryState::default();
@@ -3448,6 +3440,33 @@ mod tests {
             })
             .collect();
         assert!(values.contains(&Some(0.5)) && values.contains(&Some(0.0)), "{values:?}");
+    }
+
+    #[test]
+    fn wider_node_set_holding_reference_point_reaches_both_mesh_and_point() {
+        let model = "*NODE\n1, 0., 0.\n2, 2., 0.\n3, 2., 1.\n4, 0., 1.\n*NODE\n900, 1., 0.5, 0.\n*NSET, NSET=NALL\n1, 2, 3, 4, 900\n*ELEMENT, TYPE=CPEG4, ELSET=all\n1, 1, 2, 3, 4\n*MATERIAL, NAME=Steel\n*ELASTIC\n210000., 0.3\n*DENSITY\n1\n*SOLID SECTION, ELSET=all, MATERIAL=Steel, REF NODE=900\n2.\n";
+        let deck =
+            format!("{model}*STEP, NAME=Load\n*STATIC\n*BOUNDARY\nNALL, 1, 1, 0.\nNALL, 3, 3, 0.25\n*CLOAD\nNALL, 3, 5.\nNALL, 4, 2.\n*END STEP\n");
+        let got = read_analysis_limited(&deck, Preset::MKgS, Limits::default()).unwrap();
+        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+        assert_eq!(got.model.set("NALL").map(|s| s.nodes.clone()), Some(vec![1, 2, 3, 4]));
+        let step = &got.model.steps()[0];
+        let bcs: Vec<&BoundaryCondition> = step.boundary_conditions.iter().filter_map(|n| got.model.boundary_condition(n)).collect();
+        let mesh_vals = [Some(0.0), None, None, None, None, None];
+        let point_vals = [None, None, Some(0.25), None, None, None];
+        assert!(bcs.contains(&&BoundaryCondition::Displacement { target: Target::Set("NALL".into()), values: mesh_vals }), "{bcs:?}");
+        assert!(bcs.contains(&&BoundaryCondition::Displacement { target: Target::ReferencePoint("RP900".into()), values: point_vals }), "{bcs:?}");
+        // Directions 3-5 reach the point only; none of them becomes a load on the mesh nodes.
+        let loads: Vec<&Load> = step.loads.iter().filter_map(|n| got.model.load(n)).collect();
+        let force = Load::Force { target: Target::ReferencePoint("RP900".into()), vector: [0.0, 0.0, 5.0], distribution: Distribution::Total };
+        let moment = Load::Moment { target: Target::ReferencePoint("RP900".into()), vector: [2.0, 0.0, 0.0], distribution: Distribution::Total };
+        assert_eq!(loads, vec![&force, &moment]);
+
+        // Nonzero boundary conflict between NALL (via its reference node) and 900 directly stays unread.
+        let conflict = format!("{model}*STEP, NAME=Bad\n*STATIC\n*BOUNDARY\nNALL, 3, 3, 0.25\n900, 3, 3, 0.5\n*END STEP\n");
+        let bad = read_analysis_limited(&conflict, Preset::MKgS, Limits::default()).unwrap();
+        assert!(bad.model.steps().is_empty());
+        assert!(bad.warnings.iter().any(|w| w.contains("overlap")), "{:?}", bad.warnings);
     }
 
     /// An axisymmetric shell: two SAX1 meridians at r = 2 over z ∈ [0, 1], the base held.

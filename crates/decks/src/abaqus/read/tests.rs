@@ -425,7 +425,7 @@ fn generalized_plane_strain_elements_read_with_their_reference_point() {
 fn reference_node_by_node_set_and_defaults() {
     let by_set = planar_deck("CPEG4", "1,2,3,4", ",REF NODE=RPSET", "2., 0., 0.").replace("*MATERIAL", "*NSET,NSET=RPSET\n900\n*MATERIAL");
     let got = read(&by_set).unwrap();
-    assert_eq!(got.reference_sets.get("RPSET"), Some(&900));
+    assert_eq!(got.reference_sets.get("RPSET").map(Vec::as_slice), Some(&[900][..]));
     assert!(got.model.set("RPSET").is_none());
     assert_eq!(got.model.reference_point("RP900").map(|p| p.label), Some(900));
     assert_eq!(got.model.sections().values().next().unwrap().kind, SectionKind::GeneralizedPlaneStrain { thickness: 2.0 });
@@ -442,13 +442,37 @@ fn generalized_plane_strain_refusals() {
         (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", "1., 0.01, 0."), "the model starts them parallel"),
         (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", "1., 0., 0., 0."), "at most three values"),
         (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=RPSET", "1.5").replace("*MATERIAL", "*NSET,NSET=RPSET\n900,8\n*MATERIAL"), "exactly one node"),
-        (planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", "1.5").replace("*MATERIAL", "*NSET,NSET=Mixed\n900,8\n*MATERIAL"), "out of node sets"),
     ];
     for (deck, message) in refused {
         let got = read(&deck).err().unwrap_or_else(|| panic!("{message}: accepted"));
         let text = got.to_string();
         assert!(text.contains("line ") && text.contains(message), "{message}: {text}");
     }
+}
+
+#[test]
+fn reference_node_may_belong_to_wider_node_sets() {
+    let deck = planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", "1.5")
+        .replace("*MATERIAL", "*NSET,NSET=NALL\n1,2,3,4,5,6,7,8,900\n*NSET,NSET=Mixed\n900,8\n*MATERIAL");
+    let got = read(&deck).unwrap();
+    assert_eq!(got.model.reference_point("RP900").map(|p| p.label), Some(900));
+    assert_eq!(got.model.set("NALL").map(|s| s.nodes.clone()), Some((1..=8).collect()));
+    assert_eq!(got.model.set("Mixed").map(|s| s.nodes.clone()), Some(vec![8]));
+    assert_eq!(got.reference_sets.get("NALL").map(Vec::as_slice), Some(&[900][..]));
+    assert_eq!(got.reference_sets.get("MIXED").map(Vec::as_slice), Some(&[900][..]));
+}
+
+/// A node set holding a reference node cannot also be an element set or a surface (the set's name would mean two things).
+#[test]
+fn reference_node_set_named_like_an_element_set_is_refused() {
+    let deck = planar_deck("CPEG4", "1,2,3,4", ",REF NODE=900", "1.5").replace(
+        "*MATERIAL",
+        "*NSET,NSET=all
+1,2,900
+*MATERIAL",
+    );
+    let text = read(&deck).expect_err("accepted").to_string();
+    assert!(text.contains("line ") && text.contains("reference node set `ALL` also names elements or a surface"), "{text}");
 }
 
 #[test]

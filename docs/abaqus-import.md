@@ -74,6 +74,11 @@ the current document; save existing work before running it in a session you are 
 - Generalized plane strain: `CPEG3`, `CPEG4`, `CPEG4I`, `CPEG4R`, `CPEG6`, `CPEG8` and `CPEG8R`
   with `*SOLID SECTION, REF NODE=`. The reference node is a label or a node set holding exactly
   that node; it leaves the mesh and becomes the reference point `RP<label>` at its coordinates.
+  Wider node sets (such as the set of every node) may hold it: the set keeps its mesh nodes, and a
+  `*BOUNDARY` or `*CLOAD` row on it splits by direction, FieldCraft's own choice:
+  directions 1-2 apply to the mesh nodes and 3-5 (out-of-plane translation, rotations about X and Y)
+  to the reference point. A row on the node's label or a one-node set applies every direction to
+  the point.
   The data line gives the length between the bounding planes (default one unit) with zero initial
   angles.
 - Axisymmetric shells: `SAX1` with `*SHELL SECTION`, thickness and optional point count. The point
@@ -154,9 +159,9 @@ buckling is not Lanczos, but with that single field the request is the same. An 
 solver other than Lanczos stays unread.
 
 Refused, with their line: a generalized plane strain section without `REF NODE=`, a reference
-node that is missing or used by an element, a node set of more than one node, a reference node in
-a node set with other nodes, and a nonzero initial angle (the model starts the bounding planes
-parallel). `OFFSET` on `SAX1` is refused: the shell's nodes are its mid-surface. `SAX2` is refused
+node that is missing or used by an element, a `REF NODE=` node set of more than one node, a node set
+holding a reference node that also names an element set or a surface, and a nonzero initial
+angle (the model starts the bounding planes parallel). `OFFSET` on `SAX1` is refused: the shell's nodes are its mid-surface. `SAX2` is refused
 until the writer writes it. `REF NODE` on a plane strain element is ignored, as the format states.
 
 ## Unread data and refusals
