@@ -194,13 +194,17 @@ impl Design {
             bodies = next;
             reports.push(report);
         }
+        let instances = crate::instances::remap_for_bodies(&self.source_instances, &bodies);
         Ok(Design {
             name: self.name.clone(),
             bodies,
             errors,
             cuts: reports,
+            instances,
+            instance_warnings: self.instance_warnings.clone(),
             source: std::sync::Arc::clone(&self.source),
             opened: std::sync::Arc::clone(&self.source),
+            source_instances: std::sync::Arc::clone(&self.source_instances),
             history: self.history.clone(),
             defeat: self.defeat.clone(),
         })
@@ -593,6 +597,9 @@ mod tests {
             bodies,
             errors: Vec::new(),
             cuts: Vec::new(),
+            source_instances: std::sync::Arc::new(Vec::new()),
+            instances: Vec::new(),
+            instance_warnings: Vec::new(),
             history: None,
             defeat: None,
         }

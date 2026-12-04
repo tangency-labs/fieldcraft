@@ -590,7 +590,14 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready("model.units", "Units", Properties, "Model", "The units the model is shown and typed in"),
     // ---- Assembly ----
-    soon("assembly.instance", "Instances", Assembly, "Instances", "M7", "Part instances placed from SolidCraft occurrences"),
+    ready_more(
+        "assembly.instance",
+        "Instances",
+        Assembly,
+        "Instances",
+        "Part instances placed from SolidCraft occurrences",
+        &["assembly.instance.set"],
+    ),
     // ---- Steps ----
     ready_more(
         "model.step.create",

@@ -644,6 +644,8 @@ pub(crate) struct Report {
     pub(crate) stale: Vec<Stale>,
     /// Face tags whose mesh lies on another face than their name's.
     pub(crate) mismatched: Vec<Mismatch>,
+    /// Opening the design replaced the instances the file stored.
+    pub(crate) instances_changed: bool,
 }
 
 impl Report {
@@ -676,7 +678,7 @@ impl Report {
     }
 
     pub(crate) fn changed_model(&self) -> bool {
-        !self.renamed.is_empty()
+        !self.renamed.is_empty() || self.instances_changed
     }
 }
 
@@ -699,7 +701,7 @@ pub(crate) fn reconcile(model: &mut Model, framed: Option<&mut Model>, raw: &Des
         super::datum::partitioned(raw, model)?
     };
     let stale = stale_uses(model, &design);
-    Ok((design, Report { renamed, refused, stale, mismatched }))
+    Ok((design, Report { renamed, refused, stale, mismatched, instances_changed: false }))
 }
 
 #[cfg(test)]

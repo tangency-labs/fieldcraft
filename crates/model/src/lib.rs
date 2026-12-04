@@ -50,6 +50,7 @@ pub mod fluids;
 pub mod geometry;
 pub mod geometry_names;
 pub mod initial;
+pub mod instances;
 pub mod library;
 pub mod linalg;
 pub mod line_axis;
@@ -93,6 +94,7 @@ pub use fluids::{
 pub use geometry::{BodyMesh, Classification, Entity, GeometryRef};
 pub use geometry_names::NameUse;
 pub use initial::InitialField;
+pub use instances::{PartInstance, check_rigid_transform};
 pub use line_axis::{AxisProblem, ORIENTATION_PARALLEL, check_line_axis};
 pub use loads::{Distribution, Load, STEFAN_BOLTZMANN, SurfaceRadiation, TRANSVERSE_ROUNDING, VACUUM_PERMEABILITY, centrifugal_acceleration};
 pub use materials::{
@@ -243,6 +245,9 @@ pub struct Model {
     /// Features of the design taken out for meshing, in the order they were made.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     defeatures: Vec<Defeature>,
+    /// Placed part instances from the design's occurrences.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    instances: Vec<PartInstance>,
 }
 
 /// A [`Model`] as stored, before it is checked.
@@ -317,6 +322,8 @@ struct ModelData {
     face_splits: Vec<FaceSplit>,
     #[serde(default)]
     defeatures: Vec<Defeature>,
+    #[serde(default)]
+    instances: Vec<PartInstance>,
 }
 
 impl TryFrom<ModelData> for Model {
@@ -437,6 +444,9 @@ impl TryFrom<ModelData> for Model {
         }
         for v in d.defeatures {
             m.set_defeature(v)?;
+        }
+        if !d.instances.is_empty() {
+            m.set_instances(d.instances)?;
         }
         Ok(m)
     }
@@ -587,6 +597,7 @@ impl Model {
             stitches: self.stitches.clone(),
             face_splits: self.face_splits.clone(),
             defeatures: self.defeatures.clone(),
+            instances: self.instances.clone(),
         }
     }
 

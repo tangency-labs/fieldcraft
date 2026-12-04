@@ -3264,6 +3264,22 @@ pub const MESH_PLAN_APPLY: &[Field] = &[
     text("name", "Save as").help("The name a plan given as an object is saved under.").hint("Plan-<body>"),
 ];
 pub const MESH_PLAN_DELETE: &[Field] = existing!("Mesh plan", C::MeshPlan);
+pub const ASSEMBLY_INSTANCE: &[Field] = &[
+    text("component", "Component").help("Only instances of this component or source part.").hint("every component"),
+    flag("visible_only", "Visible only").help("Leave out instances marked hidden in the design.").def("false"),
+    flag("include_suppressed", "Include suppressed").help("Include suppressed pattern copies and suppressed parts.").def("true"),
+];
+pub const ASSEMBLY_INSTANCE_SET: &[Field] = &[
+    NAME,
+    reference("instance", "Instance", C::Instance)
+        .help("An instance by id, hierarchical path or unique display name.")
+        .hint("or choose Component below"),
+    text("component", "Component")
+        .help("Create the set from every active instance of this component instead of one instance.")
+        .hint("optional when Instance is set"),
+    flag("include_children", "Include sub-assembly parts").help("Include bodies of child instances when Instance names a sub-assembly.").def("true"),
+    flag("include_hidden", "Include hidden instances").help("Include instances marked hidden in the design.").def("false"),
+];
 pub const FEATURES: &[Field] = &[reference("body", "Body", C::Body).help("Only this body's features.").hint("every body")];
 pub const GEOMETRY_CHECK: &[Field] = &[
     reference("body", "Body", C::Body).help("The body to check; every body when empty.").hint("every body"),

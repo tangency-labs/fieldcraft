@@ -312,7 +312,7 @@ impl crate::schema::Collection {
             C::FluidDomain => Requirement::FluidDomain,
             C::Step => Requirement::Step,
             C::SolvedStep => Requirement::Result,
-            C::Body => Requirement::Design,
+            C::Body | C::Instance => Requirement::Design,
             C::Datum => Requirement::Datum,
             C::DatumPlane => Requirement::DatumPlane,
             C::DatumAxis => Requirement::DatumAxis,

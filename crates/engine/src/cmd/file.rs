@@ -163,7 +163,9 @@ fn open_sample(s: &mut Session, p: &Value) -> Result<Value> {
     let sample = crate::sample::find(name).ok_or_else(|| EngineError::Params(format!("no sample `{name}` (samples: {})", names())))?;
     let mut opened = Session::default();
     if let Some(recipe) = sample.design {
-        opened.design = Some(Arc::new(open_design(&fieldcraft_geometry::script_design(recipe)?)?));
+        let design = open_design(&fieldcraft_geometry::script_design(recipe)?)?;
+        super::instances::sync_model_instances(&mut opened.model, &design, false)?;
+        opened.design = Some(Arc::new(design));
     }
     if let Some(prepare) = sample.prepare {
         opened.run_script(&prepare())?;
@@ -396,6 +398,12 @@ impl Session {
                 }
             });
             if let Some(d) = &design {
+                let stored = model.instances().to_vec();
+                if let Err(e) = super::instances::sync_model_instances(&mut model, d, false) {
+                    let _ = model.set_instances(Vec::new());
+                    warnings.push(format!("the design's instances could not be synced ({e})"));
+                }
+                names.instances_changed = stored != model.instances();
                 warnings.extend(
                     d.errors
                         .iter()

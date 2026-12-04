@@ -22,7 +22,11 @@ pub fn script_design(script: &str) -> Result<Vec<u8>> {
     // A failing command is the recipe's error; only a panic is the kernel's.
     let doc = guard("run script", || {
         let mut session = solidcraft_engine::Session::default();
-        Ok(session.run_script(&value).map(|_| session.doc.clone()))
+        Ok(session.run_script(&value).map(|_| {
+            let mut doc = (*session.doc).clone();
+            doc.visibility = session.visibility.clone();
+            doc
+        }))
     })?
     .map_err(|e| Error::Invalid(format!("script: {e}")))?;
     guard("save design", || solidcraft_io::write_design_container(&doc).map_err(|e| KernelError::Internal(format!("save design: {e}"))))

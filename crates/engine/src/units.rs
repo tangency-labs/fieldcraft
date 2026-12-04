@@ -480,6 +480,15 @@ pub fn with_units(form: &[Field], params: &Value, input: &DisplaySystem) -> Valu
 /// list (of lists) of them. Replies are converted from the command's frame into the display
 /// system by these, and get a `units` object naming the unit of each quantity they hold.
 pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
+    (
+        "assembly.instance",
+        &[
+            ("/instances/*/origin", Dim::Length),
+            ("/instances/*/transform/3", Dim::Length),
+            ("/instances/*/transform/7", Dim::Length),
+            ("/instances/*/transform/11", Dim::Length),
+        ],
+    ),
     ("deck.openfoam", &[("/location", Dim::Length)]),
     ("view.section", &[("/origin", Dim::Length)]),
     ("results.openfoam", &[("/spacing", Dim::Length), ("/end_time", Dim::Time), ("/max_speed", Dim::Velocity)]),
