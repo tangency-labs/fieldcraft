@@ -284,6 +284,11 @@ pub struct Options {
     /// ([`Options::separate`]) in a cell that was there without them. [`Stats::holding`]
     /// counts the cells that are left holding the sides of a gap together over more than twice
     /// those widths.
+    ///
+    /// The width of a gap is the least distance between pieces of surface of its two sides
+    /// that face each other, their normals more than a right angle apart: a wall that goes on
+    /// from one cell into the next is no gap, nor is a corner that opens by a right angle or
+    /// wider.
     pub gaps: usize,
     /// Rounds of refinement that follow the solution, 0..=[`MAX_REFINE`]; 0 for none.
     ///
@@ -1870,7 +1875,7 @@ pub(crate) fn prepare(
         // A gap wider than half a cell of the grid is none that a cell is divided for: the
         // largest cell is more than [`Options::GAP`] widths across only of a narrower one.
         const _: () = assert!(Options::GAP >= 2.0);
-        let (sides, stopped) = islands::sides(&tree, &links, &held, 0.5 * grid.spacing, islands::MOST_LOOKS);
+        let (sides, stopped) = islands::sides(&tree, &links, &held, on_grid.normals, 0.5 * grid.spacing, islands::MOST_LOOKS);
         unmeasured = stopped;
         let islands_of = |node: u32| cuts.get(node as usize).and_then(|slot| slot.as_deref()).map_or(1, CutLeaf::islands);
         // The cells that hold a gap's sides together over more than `gap` widths of it, of the

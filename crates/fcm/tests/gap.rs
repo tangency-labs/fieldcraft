@@ -320,6 +320,27 @@ fn a_part_without_gaps_is_solved_as_it_was() {
     assert_eq!(plain, run(true, 3));
 }
 
+/// A wall that goes on from a cell into the next past a corner of theirs is no gap. Where
+/// small cells lie beside large ones, a small cell and the large one beside it can each hold
+/// a part of one wall with none of it in the face between them, the wall passing through the
+/// small cell's neighbour: the two parts lie close together, and look the same way. A quarter
+/// tube whose cells are divided for its bore and not for its outer wall has such cells along
+/// the outer wall. None of them holds the sides of a gap together, and with cells asked for
+/// where gaps end none is divided.
+#[test]
+fn a_wall_that_goes_on_past_a_corner_is_no_gap() {
+    let surface = quarter_tube(0.1, 0.14, 0.05, 64);
+    let supports = [slide(AT_X0, 0), slide(AT_Y0, 1), slide(AT_Z0, 2), slide(AT_Z1, 2)];
+    let loads = [Load::Pressure { face: INNER, pressure: STRESS }];
+    for gaps in [0, 2] {
+        let options = Options { refine: 1, gaps, ..Options::new(0.03) };
+        let stats = solve(&surface, &STEEL, &supports, &loads, &options, &Limits::default()).unwrap().stats;
+        // Cells of both sizes, and none smaller.
+        assert!(stats.levels[0] > 0 && stats.levels[1] > 0 && stats.levels[2..].iter().all(|cells| *cells == 0), "{stats:?}");
+        assert_eq!((stats.holding, stats.gap_cells, stats.separated, stats.unmeasured_cells), (0, 0, 0, 0), "{stats:?}");
+    }
+}
+
 /// A strip of material beside an edge at which the surface is tangent to a cell's face is still
 /// joined to the cell across that face. A quarter of a thick tube under pressure, cut by the
 /// plane y = 0: its bore meets that plane at x = 1, a plane of the cells that are divided

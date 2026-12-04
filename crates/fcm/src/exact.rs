@@ -1484,16 +1484,17 @@ mod tests {
             };
             let links = islands::links(&tree, &body.solid, &surface, &held, islands::MOST_FACE_LOOKS).unwrap();
             assert_eq!(links, vec![[0, 0, 1, clip as u32]], "a clip of {reach}");
-            // The gap's sides: the block below and the slab across the face between the cells,
-            // and the clip and the slab in the upper cell.
+            // The gap's sides are the clip and the slab in the upper cell. The block below has
+            // no surface in its own cell that looks at the slab (its top is the clip's), so
+            // across the face between the cells there is no gap to speak of.
             let slab = 1 - clip as u32;
-            let (sides, stopped) = islands::sides(&tree, &links, &held, 10.0, usize::MAX);
+            let (sides, stopped) = islands::sides(&tree, &links, &held, &body.normals, 10.0, usize::MAX);
             assert_eq!(stopped, 0);
             assert_eq!(sides.iter().map(|side| side.islands).collect::<Vec<_>>(), vec![[0, 0, 1, slab], [1, 0, 1, 1]], "a clip of {reach}");
-            assert!((sides[0].width - 0.3).abs() < 1e-12 && (sides[1].width - (0.3 - reach)).abs() < 1e-12, "a clip of {reach}: {sides:?}");
+            assert!(sides[0].width == 10.0 && (sides[1].width - (0.3 - reach)).abs() < 1e-12, "a clip of {reach}: {sides:?}");
             // With one pair to look at and no piece, the search of both cells stops and is
             // counted, and what it leaves is no gap to speak of.
-            let (unmeasured, stopped) = islands::sides(&tree, &links, &held, 10.0, 1);
+            let (unmeasured, stopped) = islands::sides(&tree, &links, &held, &body.normals, 10.0, 1);
             assert_eq!(stopped, 2);
             // The upper cell's pair, and the lower cell's with the slab where that comes before
             // its pair with the clip, which a link joins.

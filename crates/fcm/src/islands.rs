@@ -905,13 +905,14 @@ fn shores(held: &Held) -> Vec<Shore> {
     shores
 }
 
-/// The least distance between the pieces of surface of two islands, from the corners and the
-/// middle of each piece of the one to the pieces of the other and back, or `most` when they are
-/// farther apart than that; infinite when one has none. Two islands whose boxes are farther
-/// apart than `most` are that far apart without a distance worked out. The search takes what
-/// it looks at from `looks` and stops when none is left, with the least it has found
-/// ([`MOST_LOOKS`]).
-fn width(first: &Shore, second: &Shore, most: f64, looks: &mut usize) -> f64 {
+/// The least distance between the pieces of surface of two islands that face each other
+/// ([`facing`], by the `normals` of their triangles), from the corners and the middle of each
+/// piece of the one to the pieces of the other and back, or `most` when they are farther apart
+/// than that or none face each other; infinite when one has none. Two islands whose boxes are
+/// farther apart than `most` are that far apart without a distance worked out. The search
+/// takes what it looks at from `looks` and stops when none is left, with the least it has
+/// found ([`MOST_LOOKS`]).
+fn width(first: &Shore, second: &Shore, normals: &[[f64; 3]], most: f64, looks: &mut usize) -> f64 {
     if first.pieces.is_empty() || second.pieces.is_empty() {
         return f64::INFINITY;
     }
@@ -930,9 +931,32 @@ fn width(first: &Shore, second: &Shore, most: f64, looks: &mut usize) -> f64 {
     if apart > BEYOND * farthest + slack {
         return farthest.sqrt();
     }
-    let least = nearer(&first.pieces, second, farthest, slack, looks);
-    nearer(&second.pieces, first, least, slack, looks).sqrt()
+    let least = nearer(&first.pieces, second, normals, farthest, slack, looks);
+    nearer(&second.pieces, first, normals, least, slack, looks).sqrt()
 }
+
+/// Whether two pieces of surface whose triangles have these outward unit normals face each
+/// other, as the two sides of a gap do: the normals are more than a right angle apart, by
+/// more than [`OPPOSED`]. One surface that goes on from a cell into the next has normals
+/// alike, and two walls that meet in a corner of a right angle or wider are no gap: the right
+/// angle is half-way between normals alike and normals opposed. A rounded sign: it decides
+/// which cells are divided for a gap and what [`crate::Stats::holding`] counts, never where
+/// material is.
+fn facing(one: [f64; 3], other: [f64; 3]) -> bool {
+    dot(one, other) < -OPPOSED
+}
+
+/// What the cosine of the angle between two unit normals has to be below zero by for them to
+/// be opposed ([`facing`]): a right angle of a part comes out of rounded coordinates a little
+/// under or over, and is none. A margin above that rounding, and no bound: a triangle's
+/// normal is the cross product of two edges, differences of coordinates that are each rounded
+/// by ε L at most (ε = 2⁻⁵³, L the largest coordinate), so its direction is rounded by a few
+/// ε L / h for the triangle's least height h and the cosine by twice that, which is below
+/// this while h is above a few millionths of L. A corner that was moved onto a plane of the
+/// grid ([`grid::SNAP`] of a finest cell at most) can tilt a triangle no higher than such a
+/// cell by as much as this. As an angle past the right one it is 10⁻⁹ rad, far below any that
+/// a part is drawn with.
+const OPPOSED: f64 = 1e-9; // unit-factors: a cosine
 
 /// What a distance is taken to round by at most in [`width`], as a fraction of the largest
 /// coordinate of the two islands' pieces. It only widens what is looked at: a piece is left
@@ -971,7 +995,8 @@ pub(crate) const MOST_FACE_LOOKS: usize = 1 << 30;
 pub(crate) const MOST_LINE_LOOKS: usize = 1 << 30;
 
 /// The least squared distance from the corners and the middle of each piece of `from` to the
-/// pieces of `to`, or `least` when none is below it. Every distance that could be the least is
+/// pieces of `to` that face it ([`facing`]; a piece whose triangle has no normal in `normals`
+/// faces none), or `least` when none is below it. Every distance that could be the least is
 /// worked out; the pieces whose box lies farther from a point than the least
 /// found so far are left out, which finds them along the axis the pieces spread farthest on.
 /// That is what makes a dense surface affordable: two islands of a thousand pieces each are
@@ -979,7 +1004,8 @@ pub(crate) const MOST_LINE_LOOKS: usize = 1 << 30;
 /// point is held against is taken from `looks`, and sorting the pieces counts as one for each,
 /// taken before they are sorted; with too few left the search stops with the least found so
 /// far, which is then the least there is or more.
-fn nearer(from: &[Piece], to: &Shore, mut least: f64, slack: f64, looks: &mut usize) -> f64 {
+fn nearer(from: &[Piece], to: &Shore, normals: &[[f64; 3]], mut least: f64, slack: f64, looks: &mut usize) -> f64 {
+    let normal = |piece: &Piece| normals.get(piece.triangle as usize).copied().unwrap_or([0.0; 3]);
     let Shore { pieces: to, lo, hi } = to;
     // Not sorted with fewer looks left than there are pieces to sort.
     if *looks == 0 || *looks < to.len() {
@@ -1011,6 +1037,7 @@ fn nearer(from: &[Piece], to: &Shore, mut least: f64, slack: f64, looks: &mut us
     for piece in from {
         let [p, q, r] = piece.corners;
         let centre = [0, 1, 2].map(|i| (p[i] + q[i] + r[i]) / 3.0);
+        let own = normal(piece);
         for x in [p, q, r, centre] {
             if *looks == 0 {
                 return least;
@@ -1028,6 +1055,9 @@ fn nearer(from: &[Piece], to: &Shore, mut least: f64, slack: f64, looks: &mut us
             }
             let measure = |at: usize, least: &mut f64| {
                 let Some((other, (low, high))) = order.get(at).and_then(|piece| Some((to.get(*piece)?, boxes.get(*piece)?))) else { return };
+                if !facing(own, normal(other)) {
+                    return;
+                }
                 let mut bound = 0.0;
                 for i in 0..3 {
                     let apart = (low[i] - x[i]).max(x[i] - high[i]).max(0.0);
@@ -1062,7 +1092,7 @@ fn nearer(from: &[Piece], to: &Shore, mut least: f64, slack: f64, looks: &mut us
 
 /// The two sides of a gap: two islands (`[node, island, node, island]`) that lie in one cell or
 /// in two cells that share a face and that no link joins, and how far their pieces of surface
-/// are apart.
+/// that face each other are apart ([`width`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Sides {
     pub islands: [u32; 4],
@@ -1070,9 +1100,11 @@ pub(crate) struct Sides {
 }
 
 /// Every two sides of a gap ([`Sides`]) among the leaves of `tree`, given the `links` between
-/// their islands ([`links`]). A width above `most` is given as `most`: what the caller takes
-/// for no gap to speak of, and need not be found. Every pair of islands of a cell is measured,
-/// and every pair of two cells across a face that no link joins.
+/// their islands ([`links`]) and the outward unit `normals` of the surface's triangles. A
+/// width above `most` is given as `most`, and so is that of two islands none of whose pieces
+/// face each other: what the caller takes for no gap to speak of, and need not be found.
+/// Every pair of islands of a cell is measured, and every pair of two cells across a face that
+/// no link joins.
 ///
 /// The search of one leaf looks at `looks` pairs of islands and pieces at most
 /// ([`MOST_LOOKS`]). The leaves that use them up are counted, in the second number: the pair
@@ -1082,6 +1114,7 @@ pub(crate) fn sides<'a>(
     tree: &Tree,
     links: &[[u32; 4]],
     held: &(dyn Fn(usize) -> Option<Held<'a>> + Sync),
+    normals: &[[f64; 3]],
     most: f64,
     looks: usize,
 ) -> (Vec<Sides>, usize) {
@@ -1097,7 +1130,7 @@ pub(crate) fn sides<'a>(
         let mut found = Vec::new();
         let mut left = looks;
         let mut between = |islands: [u32; 4], first: &Shore, second: &Shore, left: &mut usize| {
-            let apart = width(first, second, most, left);
+            let apart = width(first, second, normals, most, left);
             // A width of nothing is a gap as well: two pieces that no material joins and that
             // touch, in a corner or all along a slit.
             if apart.is_finite() {
@@ -1178,8 +1211,14 @@ mod tests {
     #[test]
     fn the_width_of_a_gap_is_the_least_of_all_the_distances() {
         // Two sheets of triangles a little apart, tilted and shifted against each other, in
-        // several sizes; every distance worked out for comparison.
-        let sheet = |n: usize, at: f64, tilt: f64, shift: f64, seed: usize| -> Vec<Piece> {
+        // several sizes, the lower looking up and the upper looking down at it; every distance
+        // worked out for comparison. A piece's triangle is the sheet's number: 0 looks up, 1
+        // down.
+        const NORMALS: [[f64; 3]; 2] = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+        fn held<'a>(pieces: &'a [Piece], of_piece: &'a [u16]) -> Vec<Shore> {
+            shores(&Held { lo: [0.0; 3], hi: [1.0; 3], touching: &[], pieces, of_piece })
+        }
+        let sheet = |n: usize, at: f64, tilt: f64, shift: f64, seed: usize, triangle: u32| -> Vec<Piece> {
             let mut pieces = Vec::new();
             for i in 0..n {
                 for j in 0..n {
@@ -1188,8 +1227,8 @@ mod tests {
                         let wave = 0.01 * (((i + di) * 7 + (j + dj) * 13 + seed) as f64).sin();
                         [x, y, at + tilt * x + wave]
                     };
-                    pieces.push(Piece { corners: [point(0, 0), point(1, 0), point(0, 1)], triangle: 0 });
-                    pieces.push(Piece { corners: [point(1, 0), point(1, 1), point(0, 1)], triangle: 0 });
+                    pieces.push(Piece { corners: [point(0, 0), point(1, 0), point(0, 1)], triangle });
+                    pieces.push(Piece { corners: [point(1, 0), point(1, 1), point(0, 1)], triangle });
                 }
             }
             pieces
@@ -1216,25 +1255,24 @@ mod tests {
             (7, 11, 0.5, 0.0, 3.0),
             (10, 3, 1e-7, 0.0, 0.1),
         ] {
-            let (a, b) = (sheet(n, 0.0, 0.0, 0.0, 1), sheet(m, apart, tilt, shift, 5));
+            let (a, b) = (sheet(n, 0.0, 0.0, 0.0, 1, 0), sheet(m, apart, tilt, shift, 5, 1));
             // As islands 0 and 1 of one cell, and as the one island of each of two cells.
             let both: Vec<Piece> = a.iter().chain(&b).copied().collect();
             let of_piece: Vec<u16> = (0..both.len()).map(|piece| u16::from(piece >= a.len())).collect();
-            let held = |pieces, of_piece| shores(&Held { lo: [0.0; 3], hi: [1.0; 3], touching: &[], pieces, of_piece });
             let expected = every(&a, &b);
             let one = held(&both[..], &of_piece[..]);
             assert_eq!(one.len(), 2);
             let mut looks = usize::MAX;
-            assert_eq!(width(&one[0], &one[1], f64::INFINITY, &mut looks).to_bits(), expected.to_bits(), "{n} by {m}, {apart} apart");
+            assert_eq!(width(&one[0], &one[1], &NORMALS, f64::INFINITY, &mut looks).to_bits(), expected.to_bits(), "{n} by {m}, {apart} apart");
             let (lower, upper) = (held(&b[..], &[]), held(&a[..], &[]));
-            assert_eq!(width(&lower[0], &upper[0], f64::INFINITY, &mut looks).to_bits(), expected.to_bits(), "{n} by {m}, two cells");
+            assert_eq!(width(&lower[0], &upper[0], &NORMALS, f64::INFINITY, &mut looks).to_bits(), expected.to_bits(), "{n} by {m}, two cells");
             // Up to a distance: the least where it is below, else that distance.
             for most in [0.5 * expected, expected, 1.05 * expected, 2.0 * expected + 1e-3] {
-                assert_eq!(width(&one[0], &one[1], most, &mut looks).to_bits(), expected.min(most).to_bits(), "{n} by {m}, up to {most}");
+                assert_eq!(width(&one[0], &one[1], &NORMALS, most, &mut looks).to_bits(), expected.min(most).to_bits(), "{n} by {m}, up to {most}");
             }
             // What the whole search looks at, and that less is used up.
             let mut looks = usize::MAX;
-            width(&one[0], &one[1], f64::INFINITY, &mut looks);
+            width(&one[0], &one[1], &NORMALS, f64::INFINITY, &mut looks);
             let used = usize::MAX - looks;
             assert!(used > both.len(), "{n} by {m}: {used} looks");
             // With too little to look at, the least found so far, which is the width or more;
@@ -1242,7 +1280,7 @@ mod tests {
             let all = 8 * both.len() * both.len();
             for allowed in [0, 1, 7, 40, 1000, all] {
                 let mut looks = allowed;
-                let found = width(&one[0], &one[1], f64::INFINITY, &mut looks);
+                let found = width(&one[0], &one[1], &NORMALS, f64::INFINITY, &mut looks);
                 assert!(found >= expected, "{n} by {m}, {allowed} looks: {found} against {expected}");
                 assert_eq!(looks == 0, allowed <= used, "{n} by {m}: {allowed} looks of the {used} it takes leave {looks}");
                 if looks > 0 {
@@ -1250,27 +1288,42 @@ mod tests {
                 }
             }
             let mut none = 0;
-            assert_eq!(width(&one[0], &one[1], f64::INFINITY, &mut none), f64::INFINITY, "nothing is looked at with nothing allowed");
+            assert_eq!(width(&one[0], &one[1], &NORMALS, f64::INFINITY, &mut none), f64::INFINITY, "nothing is looked at with nothing allowed");
+            // Two sheets that look the same way are one surface going on, or the two faces of
+            // a wall, and no gap however near; nor are two whose triangles have no normal.
+            let mut looks = usize::MAX;
+            for normals in [&[NORMALS[0]; 2][..], &[NORMALS[1]; 2], &[]] {
+                assert_eq!(width(&one[0], &one[1], normals, 7.0, &mut looks), 7.0, "{n} by {m}, {normals:?}");
+            }
+        }
+        // Two walls that meet in a right angle do not face each other, also when rounding
+        // leaves the angle a little over, nor do two that open wider; two that close in on
+        // each other do, and touch along their edge.
+        let floor = [Piece { corners: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], triangle: 0 }];
+        let wall = [Piece { corners: [[0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], triangle: 1 }];
+        for (lean, apart) in [(0.0, 7.0), (1e-12, 7.0), (-0.1, 7.0), (0.1, 0.0)] {
+            let normals = [[0.0, 0.0, 1.0], [libm::sqrt(1.0 - lean * lean), 0.0, -lean]];
+            let mut looks = usize::MAX;
+            assert_eq!(width(&held(&floor, &[])[0], &held(&wall, &[])[0], &normals, 7.0, &mut looks), apart, "a wall leaning over by {lean}");
         }
         // Sheets three of their size apart along x: farther than `most`, and that without a
         // piece looked at.
-        let (a, b) = (sheet(4, 0.0, 0.0, 0.0, 1), sheet(4, 0.0, 0.0, 3.0, 5));
-        let held = |pieces, of_piece| shores(&Held { lo: [0.0; 3], hi: [1.0; 3], touching: &[], pieces, of_piece });
+        let (a, b) = (sheet(4, 0.0, 0.0, 0.0, 1, 0), sheet(4, 0.0, 0.0, 3.0, 5, 1));
         let mut looks = 100;
-        assert_eq!(width(&held(&a[..], &[])[0], &held(&b[..], &[])[0], 0.5, &mut looks), 0.5);
+        assert_eq!(width(&held(&a[..], &[])[0], &held(&b[..], &[])[0], &NORMALS, 0.5, &mut looks), 0.5);
         assert_eq!(looks, 100);
         // A point is a look, also one that is left out for being farther from all the pieces
         // than the least found: with the least at nothing every point of `a` is, and the
         // search has looked at the pieces it sorted and at the four points of each piece.
         let mut looks = 1000;
-        assert_eq!(nearer(&a, &held(&b[..], &[])[0], 0.0, 0.0, &mut looks), 0.0);
+        assert_eq!(nearer(&a, &held(&b[..], &[])[0], &NORMALS, 0.0, 0.0, &mut looks), 0.0);
         assert_eq!(looks, 1000 - b.len() - 4 * a.len());
         // An island with no pieces is infinitely far: island 0 of a cell whose pieces are all
         // island 1's.
         let of_piece = vec![1u16; a.len()];
         let one = held(&a[..], &of_piece[..]);
         assert_eq!((one.len(), one[0].pieces.len(), one[1].pieces.len()), (2, 0, a.len()));
-        assert_eq!(width(&one[0], &one[1], 1.0, &mut looks), f64::INFINITY);
+        assert_eq!(width(&one[0], &one[1], &NORMALS, 1.0, &mut looks), f64::INFINITY);
     }
 
     #[test]
