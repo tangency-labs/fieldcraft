@@ -46,6 +46,7 @@
   - [Free surface](manual/fluid/free-surface.md)
   - [Steady state and averaging](manual/fluid/steady-state-and-averaging.md)
   - [GPU backend](manual/fluid/gpu.md)
+  - [Finite-volume flow](manual/fluid/finite-volume.md)
   - [Fluid results](manual/fluid/fluid-results.md)
   - [OpenFOAM cases](manual/fluid/openfoam.md)
   - [What works: verified fluid capabilities](manual/fluid/what-works.md)
