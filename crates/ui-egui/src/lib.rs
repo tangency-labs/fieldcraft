@@ -701,6 +701,10 @@ pub fn register_picture_drawer() {
     fieldcraft_engine::view::register_drawer(Box::new(|f, w, h| fieldcraft_gpu::capture::rgba_shared(&f.scene, &[&f.symbols], &f.cam, w, h)));
 }
 
+/// Maximum synchronous commands run on the UI thread per frame before deferring to the next
+/// frame or a background job, so drawing is not starved.
+pub(crate) const PER_FRAME: usize = 64;
+
 impl ModelApp {
     pub fn new(mut session: Session) -> ModelApp {
         // The window's own model: its commands count as clicks unless said otherwise.
@@ -3180,9 +3184,6 @@ impl ModelApp {
     }
 
     fn drain_control(&mut self, ctx: &egui::Context) {
-        /// Requests run on this thread, so a flood would starve drawing; the rest wait for the
-        /// next frame.
-        const PER_FRAME: usize = 64;
         let Some(rx) = self.control_rx.take() else { return };
         for _ in 0..PER_FRAME {
             let Ok(req) = rx.try_recv() else { break };

@@ -3,7 +3,7 @@
 //! (as SolidCraft folds a long run of one component's features); the marker stands after the
 //! current state, and undone commands follow it greyed, ready to redo. A run the marker stands
 //! inside is drawn open, so the marker shows between its commands. Clicking a command (or the
-//! transport buttons) undoes or redoes up to it with `edit.undo` / `edit.redo`, as dragging the
+//! transport buttons) rolls the marker up to it with `edit.roll`, as dragging the
 //! marker does; commands older than the undo history cannot be reached and say so.
 //!
 //! The strip is the kit's History strip (`solidcraft_ui_kit::history_bar`) and its run chip the
@@ -121,9 +121,8 @@ enum Roll {
 }
 
 impl ModelApp {
-    /// Undo or redo until the journal holds `target` commands: one `edit.undo` or `edit.redo`
-    /// with a `count`. A target the history does not reach rolls nothing and says why in the
-    /// status bar.
+    /// Roll the marker until the journal holds `target` commands with `edit.roll`. A target the
+    /// history does not reach rolls nothing and says why in the status bar.
     pub fn roll_to(&mut self, target: usize) {
         let (undo, redo) = self.session.undo_depth();
         let done = self.session.journal.len();
