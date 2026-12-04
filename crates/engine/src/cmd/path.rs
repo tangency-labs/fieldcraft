@@ -664,4 +664,52 @@ mod tests {
             assert!((si - 1250.0).abs() < 1e-7, "{si}");
         }
     }
+
+    #[test]
+    fn tet10_and_tet4_blocks_resolve_interior_and_surface_paths() {
+        for kind in ["tet10", "tet4"] {
+            let setup = json!([
+                {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+                {"command": "mesh.block", "params": {
+                    "body": "Box",
+                    "kind": kind,
+                    "divisions": [2, 1, 2],
+                    "corners": [[0,0,0],[1000,0,0],[1000,500,0],[0,500,0],[0,0,750],[1000,0,750],[1000,500,750],[0,500,750]]
+                }},
+                {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Box"}]}},
+                {"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 1000, "poisson": 0}, "density": 1}},
+                {"command": "model.section.create", "params": {"name": "s", "set": "all", "material": "Mat", "kind": {"type": "solid"}}},
+                {"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "frequency", "modes": 7}}},
+                {"command": "solve.frequency", "params": {}}
+            ]);
+            let mut s = Session::default();
+            s.run_script(&setup).unwrap();
+
+            for (points, samples) in [
+                (json!([[100, 250, 300], [900, 250, 300]]), 11),
+                (json!([[100, 100, 100], [100.001, 100, 100]]), 2),
+                (json!([[700, 300, 500], [700.001, 300, 500]]), 2),
+                (json!([[899, 0, 300], [899.001, 0, 300]]), 2),
+                (json!([[900, 0, 300.00007], [900.001, 0, 300.00007]]), 2),
+                (json!([[100, 0, 300], [900, 0, 300]]), 11),
+            ] {
+                let reply = s
+                    .execute("results.path", &json!({"step": "Modes", "field": "displacement", "mode": 7, "samples": samples, "points": points}))
+                    .unwrap();
+                let values = reply["values"].as_array().unwrap();
+                assert_eq!(values.len(), samples, "{kind} {points:?}");
+                assert!(values.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)), "{kind} {points:?}: {values:?}");
+            }
+
+            let gap = s
+                .execute(
+                    "results.path",
+                    &json!({"step": "Modes", "field": "displacement", "mode": 7, "samples": 2, "points": [[-10, 250, 300], [100, 250, 300]]}),
+                )
+                .unwrap();
+            let gap_values = gap["values"].as_array().unwrap();
+            assert!(gap_values[0].is_null(), "{kind}: {gap_values:?}");
+            assert!(gap_values[1].as_f64().is_some_and(f64::is_finite), "{kind}: {gap_values:?}");
+        }
+    }
 }
