@@ -112,13 +112,10 @@ fn taylor_green(n: usize, sound_speed: f64, nu: f64, courant: f64, end: f64) -> 
     (mesh, u, t, energy)
 }
 
-/// The viscous Taylor–Green vortex decays as e^(−2νt): the velocity error falls at order 2 with
-/// the spacing and the step together (Ma = 0.001, so compressibility, O(Ma²), is far below the error).
-#[test]
-fn taylor_green_decays_at_second_order() {
-    let nu = 0.1;
+/// The viscous Taylor–Green decay error at `ns` cells across, relative to the decayed amplitude.
+fn taylor_green_errors(nu: f64, ns: &[usize]) -> Vec<f64> {
     let mut errors = Vec::new();
-    for n in [16, 32, 64] {
+    for &n in ns {
         let (mesh, u, t, _) = taylor_green(n, 1000.0, nu, 0.25, 1.0);
         let decay = exp(-2.0 * nu * t);
         let err = max_abs((0..mesh.cells()).flat_map(|c| {
@@ -127,6 +124,27 @@ fn taylor_green_decays_at_second_order() {
         }));
         errors.push(err / decay);
     }
+    errors
+}
+
+/// The viscous Taylor–Green vortex decays as e^(−2νt): the velocity error falls at order 2 with the spacing and the
+/// step together, 16 to 32 cells (the heavy test adds 64). Ma = 0.001, so compressibility, O(Ma²), is far below the error.
+#[test]
+fn taylor_green_decays_at_second_order_coarse() {
+    let nu = 0.1;
+    let errors = taylor_green_errors(nu, &[16, 32]);
+    let p1 = order(errors[0], errors[1]);
+    eprintln!("Taylor–Green, ν = {nu}: errors {errors:?}, order {p1:.3}");
+    assert!(p1 > 1.8, "Taylor–Green: errors {errors:?}, order {p1:.2}");
+}
+
+/// The viscous Taylor–Green vortex decays as e^(−2νt): the velocity error falls at order 2 with
+/// the spacing and the step together (Ma = 0.001, so compressibility, O(Ma²), is far below the error).
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn taylor_green_decays_at_second_order() {
+    let nu = 0.1;
+    let errors = taylor_green_errors(nu, &[16, 32, 64]);
     let (p1, p2) = (order(errors[0], errors[1]), order(errors[1], errors[2]));
     eprintln!("Taylor–Green, ν = {nu}: errors {errors:?}, orders {p1:.3}, {p2:.3}");
     assert!(p1 > 1.8 && p2 > 1.8, "Taylor–Green: errors {errors:?}, orders {p1:.2}, {p2:.2}");

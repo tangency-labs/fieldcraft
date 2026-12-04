@@ -17,7 +17,7 @@
 //!   stress, face pressures and the filtered pressure-difference flux.
 //! - [`boundary`]: walls, inflow, outflow and receiver ports, and the port's two cell layers.
 //! - [`step`]: the fractional-step solver: predictor, Helmholtz equation of the pressure
-//!   increment factored once, correction of cells and face fluxes.
+//!   increment by line-preconditioned Chebyshev iteration, correction of cells and face fluxes.
 //! - [`force`]: the force and moment of the fluid on wall patches, pressure and friction apart.
 //!
 //! # Determinism
@@ -51,8 +51,6 @@ pub enum Error {
     #[error("limit reached: {0}")]
     Limit(String),
     #[error(transparent)]
-    Solver(#[from] fieldcraft_solver::Error),
-    #[error(transparent)]
     Mesh(#[from] fieldcraft_mesh::Error),
     /// A broken internal invariant (a bug), reported instead of a panic.
     #[error("internal error: {0}")]
@@ -66,8 +64,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Limits {
     /// Cells of the mesh.
     pub max_cells: usize,
-    /// Entries of the pressure equation's Cholesky factor (8 bytes each).
-    pub max_factor_entries: usize,
     /// Time steps of one run.
     pub max_steps: usize,
     /// Cells of one line: one device thread solves a line in sequence; a longer walk is split, which
@@ -78,9 +74,10 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// One pressure unknown per cell: the implicit solver's cap on unknowns.
-    pub const MAX_CELLS: usize = fieldcraft_solver::Limits::MAX_DOFS;
-    pub const MAX_FACTOR_ENTRIES: usize = fieldcraft_solver::Limits::MAX_FACTOR_ENTRIES;
+    /// A memory cap on the CPU reference: it holds about 3 kB per hex cell (the face records and the flat
+    /// geometry, the gradient and fit inverses, the line solve and the step's buffers), so 6 M cells take about
+    /// 16 GB. A device backend caps its own zone from its buffer limit.
+    pub const MAX_CELLS: usize = 6_000_000;
     /// The lattice solver's cap on steps (`fieldcraft_lbm::Limits::MAX_STEPS`): the coupled zone runs
     /// in step with it.
     pub const MAX_STEPS: usize = 10_000_000;
@@ -99,7 +96,6 @@ impl Default for Limits {
     fn default() -> Limits {
         Limits {
             max_cells: Limits::MAX_CELLS,
-            max_factor_entries: Limits::MAX_FACTOR_ENTRIES,
             max_steps: Limits::MAX_STEPS,
             max_line_cells: Limits::MAX_LINE_CELLS,
             max_solve_iterations: Limits::MAX_SOLVE_ITERATIONS,
