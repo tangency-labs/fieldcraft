@@ -1,7 +1,9 @@
-//! The process's compute devices, one per adapter, shared by every solver. A device is opened with
-//! the adapter's buffer sizes and the most storage buffers per compute stage any solver asked for, at
-//! least WebGPU's default; a later request for more reopens it with the larger count.
+//! The process's compute devices, one per adapter and feature set, shared by every solver. A device is
+//! opened with the adapter's buffer sizes and the most storage buffers per compute stage any solver asked
+//! for, at least WebGPU's default; a later request for more reopens it with the larger count. What a solver
+//! compiles for a device lives in the device's cache ([`ComputeDevice::with_cache`]) and goes with it.
 
+use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -25,9 +27,24 @@ pub struct ComputeDevice {
     lost: Arc<AtomicBool>,
     features: wgpu::Features,
     storage_buffers: u32,
+    /// One value per type, made by the solvers that use this device (their compiled kernels).
+    cache: Mutex<Vec<Box<dyn Any + Send>>>,
 }
 
 impl ComputeDevice {
+    /// Runs `f` on this device's value of type `T`, made with `T::default()` on first use. Calls on one
+    /// device are serialised.
+    pub fn with_cache<T: Any + Default + Send, R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(value) = cache.iter_mut().find_map(|v| v.downcast_mut::<T>()) {
+            return f(value);
+        }
+        let mut value = Box::new(T::default());
+        let out = f(&mut value);
+        cache.push(value);
+        out
+    }
+
     pub fn device(&self) -> &wgpu::Device {
         &self.device
     }
@@ -108,61 +125,72 @@ impl ComputeDevice {
     }
 }
 
-/// The devices kept so far: one per adapter, the most recent open for each.
-static DEVICES: Mutex<Vec<Arc<ComputeDevice>>> = Mutex::new(Vec::new());
+/// The devices kept: one per adapter and feature set, the most recent open for each.
+struct Registry {
+    devices: Mutex<Vec<Arc<ComputeDevice>>>,
+}
+
+/// The process's registry; tests make their own so other tests' requests do not reopen their devices.
+static REGISTRY: Registry = Registry { devices: Mutex::new(Vec::new()) };
 /// Successful device creations in this process, including devices since lost or replaced.
 static DEVICES_OPENED: AtomicU64 = AtomicU64::new(0);
 
 /// How long a readback waits for its mapping callback before it polls the device again.
 const CALLBACK_WAIT: Duration = Duration::from_millis(10);
 
-/// The kept device for `adapter` when it has `request`'s features and storage bindings, or a new
-/// one (opened with the larger of the two binding counts and the union of the features). Returns
-/// whether this call opened it.
+/// The kept device for `adapter` with exactly `request`'s features when it has the storage bindings, or a
+/// new one (with the larger of the two binding counts, replacing the kept one). Returns whether this call
+/// opened it. Devices of other feature sets are separate, so a profiling solve never replaces the plain
+/// device and the kernels compiled on it.
 pub fn open(adapter: &wgpu::Adapter, request: Request) -> Result<(Arc<ComputeDevice>, bool)> {
-    let info = adapter.get_info();
-    let key = format!("{:?} {} {:04x}:{:04x} {:?} {}", info.backend, info.name, info.vendor, info.device, info.device_type, info.driver);
-    let mut devices = DEVICES.lock().unwrap_or_else(PoisonError::into_inner);
-    devices.retain(|d| !d.is_lost());
-    let kept = devices.iter().position(|d| d.key == key);
-    if let Some(i) = kept
-        && devices[i].features.contains(request.features)
-        && devices[i].storage_buffers >= request.storage_buffers
-    {
-        return Ok((devices[i].clone(), false));
+    REGISTRY.open(adapter, request)
+}
+
+impl Registry {
+    fn open(&self, adapter: &wgpu::Adapter, request: Request) -> Result<(Arc<ComputeDevice>, bool)> {
+        let info = adapter.get_info();
+        let key = format!("{:?} {} {:04x}:{:04x} {:?} {}", info.backend, info.name, info.vendor, info.device, info.device_type, info.driver);
+        let mut devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        devices.retain(|d| !d.is_lost());
+        let kept = devices.iter().position(|d| d.key == key && d.features == request.features);
+        if let Some(i) = kept
+            && devices[i].storage_buffers >= request.storage_buffers
+        {
+            return Ok((devices[i].clone(), false));
+        }
+        let kept_storage = kept.map_or(0, |i| devices[i].storage_buffers);
+        let features = request.features;
+        let have = adapter.limits();
+        // At least WebGPU's default (the bound every FieldCraft kernel keeps to, so the registry never reopens
+        // for one of them and drops the kernels compiled on the kept device), or the adapter's own when lower.
+        let floor = wgpu::Limits::default().max_storage_buffers_per_shader_stage.min(have.max_storage_buffers_per_shader_stage);
+        let storage_buffers = request.storage_buffers.max(kept_storage).max(floor);
+        let mut limits = wgpu::Limits::default().using_resolution(have.clone());
+        limits.max_buffer_size = have.max_buffer_size;
+        limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size;
+        // No more than asked, so every device (the CI's lavapipe too) proves the kernels fit WebGPU's default.
+        limits.max_storage_buffers_per_shader_stage = storage_buffers;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("fieldcraft compute"),
+            required_features: features,
+            required_limits: limits,
+            ..Default::default()
+        }))
+        .map_err(compute_error)?;
+        DEVICES_OPENED.fetch_add(1, Ordering::Relaxed);
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |reason, message| {
+            log::warn!("a FieldCraft compute device was lost ({reason:?}): {message}");
+            flag.store(true, Ordering::Release);
+        });
+        let new = Arc::new(ComputeDevice { key, device, queue, lost, features, storage_buffers, cache: Mutex::new(Vec::new()) });
+        match kept {
+            Some(i) => devices[i] = new.clone(),
+            None => devices.push(new.clone()),
+        }
+        Ok((new, true))
     }
-    let (kept_features, kept_storage) = kept.map_or((wgpu::Features::empty(), 0), |i| (devices[i].features, devices[i].storage_buffers));
-    let features = request.features | kept_features;
-    let have = adapter.limits();
-    // At least WebGPU's default (the bound every FieldCraft kernel keeps to, so the registry never reopens
-    // for one of them and drops the kernels compiled on the kept device), or the adapter's own when lower.
-    let floor = wgpu::Limits::default().max_storage_buffers_per_shader_stage.min(have.max_storage_buffers_per_shader_stage);
-    let storage_buffers = request.storage_buffers.max(kept_storage).max(floor);
-    let mut limits = wgpu::Limits::default().using_resolution(have.clone());
-    limits.max_buffer_size = have.max_buffer_size;
-    limits.max_storage_buffer_binding_size = have.max_storage_buffer_binding_size;
-    // No more than asked, so every device (the CI's lavapipe too) proves the kernels fit WebGPU's default.
-    limits.max_storage_buffers_per_shader_stage = storage_buffers;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("fieldcraft compute"),
-        required_features: features,
-        required_limits: limits,
-        ..Default::default()
-    }))
-    .map_err(compute_error)?;
-    DEVICES_OPENED.fetch_add(1, Ordering::Relaxed);
-    let lost = Arc::new(AtomicBool::new(false));
-    let flag = lost.clone();
-    device.set_device_lost_callback(move |reason, message| {
-        log::warn!("a FieldCraft compute device was lost ({reason:?}): {message}");
-        flag.store(true, Ordering::Release);
-    });
-    let new = Arc::new(ComputeDevice { key, device, queue, lost, features, storage_buffers });
-    match kept {
-        Some(i) => devices[i] = new.clone(),
-        None => devices.push(new.clone()),
-    }
-    Ok((new, true))
 }
 
 /// Compute devices opened by [`open`] in this process, including ones lost or replaced since.
@@ -230,7 +258,8 @@ mod tests {
         };
         let have = adapter.limits().max_storage_buffers_per_shader_stage;
         let floor = wgpu::Limits::default().max_storage_buffers_per_shader_stage.min(have);
-        let request = |storage_buffers| open(&adapter, Request { features: wgpu::Features::empty(), storage_buffers }).unwrap();
+        let registry = Registry { devices: Mutex::new(Vec::new()) };
+        let request = |storage_buffers| registry.open(&adapter, Request { features: wgpu::Features::empty(), storage_buffers }).unwrap();
         let (a, _) = request(1);
         assert_eq!(a.storage_buffers(), floor);
         assert_eq!(a.device().limits().max_storage_buffers_per_shader_stage, floor);
@@ -245,6 +274,31 @@ mod tests {
             assert!(!opened);
             assert!(Arc::ptr_eq(&c, &d));
         }
+    }
+
+    /// A request with other features opens its own device, leaving the plain one and its cache in place.
+    #[test]
+    fn a_feature_set_has_its_own_device_and_cache() {
+        let Ok(Some((adapter, _))) = select::adapter(Policy::from_env().unwrap_or_default()) else {
+            assert!(!select::gpu_required(), "no adapter");
+            return;
+        };
+        let profile = wgpu::Features::TIMESTAMP_QUERY;
+        if !adapter.features().contains(profile) {
+            return;
+        }
+        let registry = Registry { devices: Mutex::new(Vec::new()) };
+        let open_with = |features| registry.open(&adapter, Request { features, storage_buffers: 1 }).unwrap().0;
+        let plain = open_with(wgpu::Features::empty());
+        plain.with_cache(|n: &mut u32| *n = 7);
+        let timed = open_with(profile);
+        assert!(!Arc::ptr_eq(&plain, &timed));
+        assert!(timed.device().features().contains(profile));
+        assert_eq!(timed.with_cache(|n: &mut u32| *n), 0);
+        let again = open_with(wgpu::Features::empty());
+        assert!(Arc::ptr_eq(&plain, &again));
+        assert_eq!(again.with_cache(|n: &mut u32| *n), 7);
+        assert!(Arc::ptr_eq(&timed, &open_with(profile)));
     }
 
     /// A readback stays within its source and its alignment, reads nothing from an empty buffer, and refuses

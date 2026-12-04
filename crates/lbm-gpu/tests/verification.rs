@@ -648,6 +648,32 @@ fn a_second_solve_reuses_the_compiled_kernels() {
     assert!(second.mass().unwrap().is_finite());
 }
 
+/// A profiling solve (timestamp queries) gets its own device, so the plain solve after it keeps the kernels compiled before it.
+#[test]
+fn a_profiling_solve_leaves_the_plain_kernels_compiled() {
+    let mut d = domain([0.0; 3], [1.0, 1.0, 0.125], 0.125);
+    d.faces.z_min = PERIODIC;
+    d.faces.z_max = PERIODIC;
+    let m = model(1.0, 0.1, d, step(1.0, 0.01, None));
+    let (_, flow) = prepare(&m, &[]);
+    let Some(first) = gpu(&flow, Streaming::InPlace) else { return };
+    drop(first);
+    let policy = Policy::from_env().expect("FIELDCRAFT_GPU names a policy");
+    let profiled = {
+        let _turn = turn();
+        GpuFlow::with_options(&flow, policy, Options { streaming: Streaming::InPlace, profile: true })
+    };
+    match profiled {
+        Ok(p) => drop(p),
+        Err(e) => {
+            println!("skipping: no timestamp queries here ({e})");
+            return;
+        }
+    }
+    let Some(second) = gpu(&flow, Streaming::InPlace) else { return };
+    assert_eq!(second.pipeline_seconds(), 0.0);
+}
+
 /// Solves running at once on the device the process shares read their results back: another
 /// solve's poll can collect a readback's mapping callback and run it just after this solve's
 /// poll returns, which failed as "the readback did not complete" (#800).

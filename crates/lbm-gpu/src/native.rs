@@ -1,7 +1,7 @@
 //! The device backend (native targets).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, OnceLock};
 
 use fieldcraft_gpu::compute::{self, ComputeDevice, Request};
 use fieldcraft_gpu::select::{self, Policy};
@@ -802,25 +802,23 @@ fn compile(device: &wgpu::Device, variant: Variant) -> Result<Kernels> {
     Ok(kernels)
 }
 
-/// The kernels compiled so far, per device and variant. An entry holds its device weakly, so a
-/// retired device's kernels go with it.
-static COMPILED: Mutex<Vec<(Weak<ComputeDevice>, Variant, Arc<Kernels>)>> = Mutex::new(Vec::new());
+/// The kernels compiled on one device, by variant (kept in the device's cache, so they go with it).
+type Compiled = Vec<(Variant, Arc<Kernels>)>;
 
 /// The kernels of `variant` on `device`, compiled by the first solve that needs them, and the seconds
 /// that took (zero when kept). Kept per device: pipelines cannot outlive it, compiling is slow (DX12 with
 /// FXC: seconds), and wgpu's pipeline cache is unsafe to create (a stub on DX12).
-fn kernels(device: &Arc<ComputeDevice>, variant: Variant) -> Result<(Arc<Kernels>, f64)> {
-    let mut built = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
-    built.retain(|(d, _, _)| d.strong_count() > 0);
-    if let Some((_, _, k)) = built.iter().find(|(d, v, _)| *v == variant && std::ptr::eq(d.as_ptr(), Arc::as_ptr(device))) {
-        return Ok((k.clone(), 0.0));
-    }
-    fieldcraft_model::progress::stage("Compiling the GPU kernels", None, "");
-    let start = std::time::Instant::now();
-    let kernels = device.scoped(|d| compile(d, variant)).map_err(gpu_error)??;
-    let kernels = Arc::new(kernels);
-    built.push((Arc::downgrade(device), variant, kernels.clone()));
-    Ok((kernels, start.elapsed().as_secs_f64()))
+fn kernels(device: &ComputeDevice, variant: Variant) -> Result<(Arc<Kernels>, f64)> {
+    device.with_cache(|built: &mut Compiled| {
+        if let Some((_, k)) = built.iter().find(|(v, _)| *v == variant) {
+            return Ok((k.clone(), 0.0));
+        }
+        fieldcraft_model::progress::stage("Compiling the GPU kernels", None, "");
+        let start = std::time::Instant::now();
+        let kernels = Arc::new(device.scoped(|d| compile(d, variant)).map_err(gpu_error)??);
+        built.push((variant, kernels.clone()));
+        Ok((kernels, start.elapsed().as_secs_f64()))
+    })
 }
 
 impl GpuFlow {
