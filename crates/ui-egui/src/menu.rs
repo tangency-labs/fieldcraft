@@ -1,19 +1,23 @@
-//! The item menu: what a right click on a browser row offers, and on a datum or a partition's cut
-//! face in the viewport. Edit… opens the item's edit form, Hide/Show and Isolate change the view
-//! (`view.*`), Active in step switches a boundary condition or load on or off per step
-//! (`model.step.activate`), Rename… opens `model.rename` (every reference follows the new
-//! name), Apply… applies a mesh plan or relaxation field (its apply form, filled in), Restore
-//! shows a saved view (`view.restore`), and Delete… asks first (a seed's and a rigid wall's Delete
-//! runs at once: undo brings it back) ([`crate::files::Prompt::Delete`]): it lists what uses the
-//! item, and refuses, or for a datum deletes its partitions with it.
+//! The item menu: what a right click on a browser row offers, and on a datum, partition or
+//! picked entity in the viewport. Edit… opens the item's edit form, Duplicate… opens the create
+//! form filled in from the item, Hide/Show and Isolate change the view (`view.*`), Active in step
+//! switches a boundary condition or load on or off per step (`model.step.activate`), Rename…
+//! opens `model.rename` (every reference follows the new name), Apply… applies a mesh plan or
+//! relaxation field (its apply form, filled in), Restore shows a saved view (`view.restore`),
+//! and Delete… asks first (a seed's, a rigid wall's and a mesh entity's Delete runs at once: undo
+//! brings it back) ([`crate::files::Prompt::Delete`]): it lists what uses the item, and refuses,
+//! or for a datum deletes its partitions with it. The entries on picked entities open the
+//! command's form with the entity as the selection ([`ModelApp::use_selection_in_dialog`]).
 //! Every entry runs the same command as the ribbon, the forms and scripts.
 
 use fieldcraft_engine::{ItemKind, ViewItem};
+use fieldcraft_model::{Entity, GeometryRef};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::ModelApp;
 use crate::browser::Def;
+use crate::selection::{Filter, Item, Mode, Selection};
 use solidcraft_ui_kit as kit;
 
 /// What the menu is for.
@@ -28,25 +32,81 @@ pub enum Target {
     /// A model definition, datum or partition.
     Def(Def, String),
     /// The seed on a design edge or face.
-    Seed(fieldcraft_model::GeometryRef),
+    Seed(GeometryRef),
     /// A saved view (`view.save`).
     View(String),
     /// A saved render (`results.render.save`).
     Render(String),
     /// A rigid wall of an explicit dynamics step: the step, and the wall's index in its walls.
     RigidWall { step: String, index: usize },
+    /// A face, edge or vertex of a design body.
+    SubGeometry(GeometryRef),
+    /// A node, element or element face of the mesh.
+    /// `free`: for a node, that no element uses it (the only node `mesh.node.remove` takes).
+    MeshEntity(Item, bool),
+    /// The selection, when the click is on one of its several items: the items stay in
+    /// `ModelApp::pick`; the target holds what the menu needs of them.
+    MultiSelection {
+        /// The bodies the selected geometry belongs to, each once.
+        bodies: Vec<String>,
+        /// The one filter that picks every selected item (`None` for a mix).
+        filter: Option<Filter>,
+    },
+    /// The viewport where nothing is picked.
+    ViewportBackground,
 }
 
 impl Target {
-    /// The viewport item it is, when the viewport draws it on its own.
+    /// The target of a click on `item` of `model`.
+    pub fn from_item(item: &Item, model: &fieldcraft_model::Model) -> Target {
+        match item {
+            Item::Geometry(g) if g.entity == Entity::Body => Target::Body(g.body.clone()),
+            Item::Geometry(g) => Target::SubGeometry(g.clone()),
+            // One pass over the elements, once per menu opening.
+            Item::Node(n) => Target::MeshEntity(item.clone(), !model.elements().values().any(|e| e.nodes.contains(n))),
+            Item::Element(_) | Item::Face(_) => Target::MeshEntity(item.clone(), true),
+        }
+    }
+
+    /// The target of a right click on `item` with `selection` selected: the selection when the
+    /// click is on one of several selected items (one pass over it, once per menu opening),
+    /// else the item alone.
+    pub fn of_click(item: &Item, selection: &Selection, model: &fieldcraft_model::Model) -> Target {
+        if selection.len() > 1 && selection.items().contains(item) {
+            Target::MultiSelection { bodies: crate::selection::bodies(selection).unwrap_or_default(), filter: selection.filter() }
+        } else {
+            Target::from_item(item, model)
+        }
+    }
+
+    /// The viewport item it is, when the viewport hides and shows it on its own.
     pub fn item(&self) -> Option<ViewItem> {
         let (kind, name) = match self {
             Target::Body(n) => (ItemKind::Body, n),
             Target::Surface(n) => (ItemKind::Surface, n),
             Target::Def(def, n) => (def.item_kind()?, n),
-            Target::Mesh(_) | Target::Seed(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => return None,
+            Target::Mesh(_)
+            | Target::Seed(_)
+            | Target::View(_)
+            | Target::Render(_)
+            | Target::RigidWall { .. }
+            | Target::SubGeometry(_)
+            | Target::MeshEntity(..)
+            | Target::MultiSelection { .. }
+            | Target::ViewportBackground => return None,
         };
         Some(ViewItem { kind, name: name.clone() })
+    }
+
+    /// The item a single picked entity stands for, which the entries that use the selection pick
+    /// first.
+    fn picked(&self) -> Option<Item> {
+        match self {
+            Target::Body(b) => Some(Item::Geometry(GeometryRef { body: b.clone(), entity: Entity::Body })),
+            Target::SubGeometry(g) => Some(Item::Geometry(g.clone())),
+            Target::MeshEntity(i, _) => Some(i.clone()),
+            _ => None,
+        }
     }
 }
 
@@ -56,12 +116,15 @@ pub enum Action {
     Edit,
     /// Rename a definition (`model.rename`'s form, filled in).
     Rename,
+    /// The create form of a definition, filled in from it under a new name.
+    Duplicate,
     /// Suppress a datum or partition, or bring it back.
     Suppress(bool),
     Hide,
     Show,
     Isolate,
     ShowAll,
+    FitView,
     /// Switch a boundary condition or load on or off in a step.
     Active {
         step: String,
@@ -72,6 +135,24 @@ pub enum Action {
     /// Apply a mesh plan or a relaxation field to the mesh (its apply form, filled in).
     Apply,
     Delete,
+    /// Check a body's geometry (`geometry.check`).
+    CheckGeometry,
+    /// Verify the elements of a set (`mesh.verify`).
+    VerifySet,
+    /// The quality of the mesh, or of the picked elements (`mesh.quality`).
+    InspectQuality,
+    /// A set of the picked entities (`model.set.create`).
+    CreateSet,
+    /// A section on the picked entities (`model.section.create`).
+    AssignMaterial,
+    /// Seed the picked face or edge (`mesh.seed.face`, `mesh.seed.edge`).
+    SeedGeometry,
+    /// Move the picked nodes (`mesh.node.move`).
+    Transform,
+    /// A datum point at the picked entity (`geometry.datum.point`).
+    CreateDatumPoint,
+    /// Write the mesh's surface as STL (`mesh.export.stl`).
+    ExportStl,
 }
 
 /// Whether `target` is active in each step (boundary conditions and loads; empty for the rest).
@@ -96,27 +177,54 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         Target::View(_) => Saved::View.label().to_lowercase(),
         Target::Render(_) => Saved::Render.label().to_lowercase(),
         Target::RigidWall { .. } => "rigid wall".to_string(),
+        Target::SubGeometry(g) => g.entity.kind().to_string(),
+        Target::MeshEntity(Item::Node(_), _) => "node".to_string(),
+        Target::MeshEntity(Item::Face(_), _) => "element face".to_string(),
+        Target::MeshEntity(..) => "element".to_string(),
+        Target::MultiSelection { .. } => "selection".to_string(),
+        Target::ViewportBackground => "viewport".to_string(),
     };
     let tip = match (action, target) {
-        (Action::Edit, Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::View(_)) => return None,
         (Action::Edit, Target::Render(_)) => format!("Change this {noun} in its form: saving replaces it"),
-        (Action::Edit, _) => format!("Change this {noun} in its form"),
+        (Action::Edit, Target::Def(..) | Target::Seed(_) | Target::RigidWall { .. }) => format!("Change this {noun} in its form"),
         (Action::Apply, Target::Def(..)) => format!("Apply this {noun} to the mesh, in its form"),
         (Action::Rename, Target::Def(..)) => format!("Rename this {noun}: every definition that refers to it follows"),
+        (Action::Duplicate, Target::Def(..)) => format!("Make a new {noun} like this one, in its form"),
         (Action::Suppress(true), Target::Def(..)) => format!("Keep this {noun}, but leave it out of the model"),
         (Action::Suppress(false), Target::Def(..)) => format!("Bring this {noun} back into the model"),
         (Action::Restore, Target::View(_)) => "Show the model as this view saved it".to_string(),
-        (Action::Hide, _) => format!("Hide this {noun} in the viewport"),
-        (Action::Show, _) => format!("Show this {noun} in the viewport"),
-        (Action::Isolate, _) => format!("Show only this {noun}"),
+        (Action::Hide, Target::Body(_) | Target::Surface(_) | Target::Def(..)) => format!("Hide this {noun} in the viewport"),
+        (Action::Show, Target::Body(_) | Target::Surface(_) | Target::Def(..)) => format!("Show this {noun} in the viewport"),
+        (Action::Isolate, Target::MultiSelection { .. }) => "Show only the bodies of the selection".to_string(),
+        (Action::Isolate, Target::Body(_) | Target::Surface(_) | Target::Def(..)) => format!("Show only this {noun}"),
         (Action::ShowAll, _) => "Show everything that is hidden".to_string(),
+        (Action::FitView, _) => "Frame everything drawn in the viewport".to_string(),
         (Action::Active { step, .. }, Target::Def(..)) => format!("Apply this {noun} in step {step}, or leave it out of that step"),
         (Action::Delete, Target::Mesh(body)) => format!("Remove the mesh of {body}. Undo restores it."),
-        (Action::Delete, Target::Body(_) | Target::Surface(_)) => return None,
         (Action::Delete, Target::Def(..)) => format!("Delete this {noun}: asks first, listing what uses it (Delete key)"),
         (Action::Delete, Target::View(_) | Target::Render(_)) => format!("Delete this {noun}: asks first"),
-        (Action::Delete, Target::Seed(_) | Target::RigidWall { .. }) => format!("Delete this {noun} (undo brings it back)"),
-        (Action::Apply | Action::Rename | Action::Suppress(_) | Action::Restore | Action::Active { .. }, _) => return None,
+        (Action::Delete, Target::MeshEntity(Item::Node(_), false)) => return None,
+        (Action::Delete, Target::Seed(_) | Target::RigidWall { .. } | Target::MeshEntity(..)) => {
+            format!("Delete this {noun} (undo brings it back)")
+        }
+        (Action::CheckGeometry, Target::Body(_) | Target::SubGeometry(_)) => "Find short edges, small faces and slivers before meshing".to_string(),
+        (Action::VerifySet, Target::Def(Def::Set, _)) => "Check the quality of the elements of this set".to_string(),
+        (Action::InspectQuality, Target::Mesh(_)) => "Element quality of the whole mesh: validity, skewness and aspect ratios".to_string(),
+        (Action::InspectQuality, Target::MeshEntity(..) | Target::MultiSelection { .. }) => {
+            format!("Element quality of the elements of this {noun}")
+        }
+        (Action::CreateSet, Target::Body(_) | Target::SubGeometry(_) | Target::MeshEntity(..)) => {
+            format!("Make a set whose members are this {noun}")
+        }
+        (Action::AssignMaterial, Target::Body(_) | Target::SubGeometry(_) | Target::MeshEntity(..) | Target::MultiSelection { .. }) => {
+            format!("Give this {noun} a section with a material, in its form")
+        }
+        (Action::AssignMaterial, Target::Def(Def::Set, _)) => "Give the members of this set a section with a material, in its form".to_string(),
+        (Action::SeedGeometry, Target::SubGeometry(_)) => format!("Set how many elements this {noun} gets, in its form"),
+        (Action::Transform, Target::MeshEntity(..) | Target::MultiSelection { .. }) => format!("Move the nodes of this {noun}, in its form"),
+        (Action::CreateDatumPoint, Target::SubGeometry(_) | Target::MeshEntity(..)) => format!("Make a datum point at this {noun}, in its form"),
+        (Action::ExportStl, Target::Mesh(_)) => "Write the outer surface of the mesh to an STL file".to_string(),
+        _ => return None,
     };
     Some(tip)
 }
@@ -132,44 +240,149 @@ pub fn disabled_tip(target: &Target, action: &Action) -> Option<&'static str> {
     }
 }
 
+fn push_entry(items: &mut Vec<kit::Item>, target: &Target, enabled: bool, id: &str, label: &str, action: Action) {
+    let hover = if enabled { tip(target, &action) } else { disabled_tip(target, &action).map(str::to_string) };
+    items.push(kit::Item { tip: hover, ..kit::Item::action(id, label, "").on(enabled) });
+}
+
+/// Whether command `id` can run in the session: an entry that opens its form is offered only then.
+fn runnable(app: &ModelApp, id: &str) -> bool {
+    fieldcraft_engine::find_command(id).is_some_and(|spec| app.session.availability(spec).is_ok())
+}
+
+/// Whether the model has a material for a section to name: the set a section covers is made by
+/// the form from the clicked entity, so a missing set is no reason to hide the entry.
+fn has_material(app: &ModelApp) -> bool {
+    fieldcraft_engine::requirement::Requirement::Material.met(&app.session)
+}
+
+/// The kinds `Duplicate…` offers: those whose create command takes the parameters their edit
+/// command shows (the definition commands, and the datums).
+fn duplicable(def: Def) -> bool {
+    matches!(
+        def,
+        Def::Set
+            | Def::Material
+            | Def::Section
+            | Def::BoundaryCondition
+            | Def::Load
+            | Def::ReferencePoint
+            | Def::Coupling
+            | Def::FluidDomain
+            | Def::Mass
+            | Def::Spring
+            | Def::Datum
+    )
+}
+
 /// The menu's entries for `target` as the kit's menu items, each with its hover text; [`picked`]
 /// reads the one chosen.
 pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
     let mut items = Vec::new();
-    let mut entry = |enabled: bool, id: &str, label: &str, action: Action| {
-        let hover = if enabled { tip(target, &action) } else { disabled_tip(target, &action).map(str::to_string) };
-        items.push(kit::Item { tip: hover, ..kit::Item::action(id, label, "").on(enabled) });
-    };
-    if let Target::Def(def, name) = target {
-        entry(def.edit_command(&app.session.model, name).is_some(), "edit", "Edit…", Action::Edit);
-        if def.apply(&app.session.model, name).is_some() {
-            entry(true, "apply", "Apply…", Action::Apply);
-        }
-        if def.rename_kind().is_some() {
-            entry(true, "rename", "Rename…", Action::Rename);
-        }
-        if let Some((_, suppressed)) = suppression(app, *def, name) {
-            let (id, label) = if suppressed { ("unsuppress", "Unsuppress") } else { ("suppress", "Suppress") };
-            entry(true, id, label, Action::Suppress(!suppressed));
-        }
-    }
+
     match target {
-        Target::Seed(_) | Target::Render(_) => entry(true, "edit", "Edit…", Action::Edit),
-        Target::View(_) => entry(true, "restore", "Restore", Action::Restore),
-        Target::RigidWall { step, index } => entry(rigid_wall_params(app, step, *index).is_some(), "edit", "Edit…", Action::Edit),
-        Target::Def(..) | Target::Body(_) | Target::Mesh(_) | Target::Surface(_) => {}
+        Target::Def(def, name) => {
+            push_entry(&mut items, target, def.edit_command(&app.session.model, name).is_some(), "edit", "Edit…", Action::Edit);
+            if def.apply(&app.session.model, name).is_some() {
+                push_entry(&mut items, target, true, "apply", "Apply…", Action::Apply);
+            }
+            if def.rename_kind().is_some() {
+                push_entry(&mut items, target, true, "rename", "Rename…", Action::Rename);
+            }
+            if duplicable(*def) {
+                push_entry(&mut items, target, true, "duplicate", "Duplicate…", Action::Duplicate);
+            }
+            if let Some((_, suppressed)) = suppression(app, *def, name) {
+                let (id, label) = if suppressed { ("unsuppress", "Unsuppress") } else { ("suppress", "Suppress") };
+                push_entry(&mut items, target, true, id, label, Action::Suppress(!suppressed));
+            }
+            if *def == Def::Set && runnable(app, "mesh.verify") {
+                push_entry(&mut items, target, true, "verify_set", "Verify Set…", Action::VerifySet);
+            }
+            if *def == Def::Set && has_material(app) {
+                push_entry(&mut items, target, true, "assign_material", "Assign Material…", Action::AssignMaterial);
+            }
+        }
+        Target::Seed(_) | Target::Render(_) => push_entry(&mut items, target, true, "edit", "Edit…", Action::Edit),
+        Target::View(_) => push_entry(&mut items, target, true, "restore", "Restore", Action::Restore),
+        Target::RigidWall { step, index } => {
+            push_entry(&mut items, target, rigid_wall_params(app, step, *index).is_some(), "edit", "Edit…", Action::Edit);
+        }
+        Target::Body(_) | Target::SubGeometry(_) => {
+            if runnable(app, "geometry.check") {
+                push_entry(&mut items, target, true, "check_geometry", "Check Geometry…", Action::CheckGeometry);
+            }
+            if let Target::SubGeometry(g) = target {
+                match g.entity {
+                    Entity::Face(_) if runnable(app, "mesh.seed.face") => {
+                        push_entry(&mut items, target, true, "seed_geom", "Seed Face…", Action::SeedGeometry);
+                    }
+                    Entity::Edge(_) if runnable(app, "mesh.seed.edge") => {
+                        push_entry(&mut items, target, true, "seed_geom", "Seed Edge…", Action::SeedGeometry);
+                    }
+                    _ => {}
+                }
+            }
+            push_entry(&mut items, target, true, "create_set", "Create Set…", Action::CreateSet);
+            if has_material(app) {
+                push_entry(&mut items, target, true, "assign_material", "Assign Material…", Action::AssignMaterial);
+            }
+            if matches!(target, Target::SubGeometry(_)) {
+                push_entry(&mut items, target, true, "create_datum_point", "Create Datum Point…", Action::CreateDatumPoint);
+            }
+        }
+        Target::Mesh(_) => {
+            push_entry(&mut items, target, true, "inspect_quality", "Inspect Quality…", Action::InspectQuality);
+            push_entry(&mut items, target, true, "export_stl", "Export STL…", Action::ExportStl);
+        }
+        Target::MeshEntity(entity, _) => {
+            let node = matches!(entity, Item::Node(_));
+            if !node {
+                push_entry(&mut items, target, true, "inspect_quality", "Inspect Quality…", Action::InspectQuality);
+            }
+            push_entry(&mut items, target, true, "create_set", "Create Set…", Action::CreateSet);
+            if matches!(entity, Item::Element(_)) && has_material(app) {
+                push_entry(&mut items, target, true, "assign_material", "Assign Material…", Action::AssignMaterial);
+            }
+            if node {
+                push_entry(&mut items, target, true, "transform", "Move Nodes…", Action::Transform);
+                push_entry(&mut items, target, true, "create_datum_point", "Create Datum Point…", Action::CreateDatumPoint);
+            }
+        }
+        Target::MultiSelection { filter, .. } => {
+            if matches!(filter, Some(Filter::Elements | Filter::Bodies | Filter::Faces)) && has_material(app) {
+                push_entry(&mut items, target, true, "assign_material", "Assign Material…", Action::AssignMaterial);
+            }
+            if *filter == Some(Filter::Elements) {
+                push_entry(&mut items, target, true, "inspect_quality", "Inspect Quality…", Action::InspectQuality);
+            }
+            if *filter == Some(Filter::Nodes) {
+                push_entry(&mut items, target, true, "transform", "Move Nodes…", Action::Transform);
+            }
+        }
+        Target::Surface(_) | Target::ViewportBackground => {}
     }
+
+    // The view: what the viewport hides and shows by item, and the camera.
+    let first_view = items.len();
     if let Some(item) = target.item() {
         if app.session.shows(item.kind, &item.name) {
-            entry(true, "hide", "Hide", Action::Hide);
+            push_entry(&mut items, target, true, "hide", "Hide", Action::Hide);
         } else {
-            entry(true, "show", "Show", Action::Show);
+            push_entry(&mut items, target, true, "show", "Show", Action::Show);
         }
-        entry(true, "isolate", "Isolate", Action::Isolate);
+        push_entry(&mut items, target, true, "isolate", "Isolate", Action::Isolate);
+    } else if matches!(target, Target::MultiSelection { bodies, .. } if !bodies.is_empty()) {
+        push_entry(&mut items, target, true, "isolate", "Isolate Bodies", Action::Isolate);
     }
+    push_entry(&mut items, target, true, "fit_view", "Fit View", Action::FitView);
     if !app.session.view.is_empty() {
-        entry(true, "show_all", "Show All", Action::ShowAll);
+        push_entry(&mut items, target, true, "show_all", "Show All", Action::ShowAll);
     }
+    if first_view > 0 {
+        items.insert(first_view, kit::Item::sep());
+    }
+
     let steps: Vec<kit::Item> = activity(app, target)
         .into_iter()
         .map(|(step, on)| {
@@ -180,16 +393,18 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
     if !steps.is_empty() {
         items.push(kit::Item::submenu("active_in_step", "Active in step", "model.step.activate", steps));
     }
+
     if let Some(hover) = tip(target, &Action::Delete) {
-        if !matches!(target, Target::Mesh(_)) || !app.session.view.is_empty() {
-            items.push(kit::Item::sep());
-        }
+        items.push(kit::Item::sep());
         let label = match target {
-            Target::Mesh(_) => "Delete Mesh",
-            Target::Seed(_) | Target::RigidWall { .. } => "Delete",
-            _ => "Delete…",
+            Target::Mesh(_) => "Delete Mesh".to_string(),
+            Target::MeshEntity(Item::Node(n), _) => format!("Delete Node {n}"),
+            Target::MeshEntity(Item::Element(e), _) => format!("Delete Element {e}"),
+            Target::MeshEntity(Item::Face(f), _) => format!("Delete Element {}", f.element),
+            Target::Seed(_) | Target::RigidWall { .. } => "Delete".to_string(),
+            _ => "Delete…".to_string(),
         };
-        items.push(kit::Item { tip: Some(hover), danger: true, ..kit::Item::action("delete", label, "") });
+        items.push(kit::Item { tip: Some(hover), danger: true, ..kit::Item::action("delete", &label, "") });
     }
     items
 }
@@ -203,6 +418,7 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "edit" => Action::Edit,
         "apply" => Action::Apply,
         "rename" => Action::Rename,
+        "duplicate" => Action::Duplicate,
         "suppress" => Action::Suppress(true),
         "unsuppress" => Action::Suppress(false),
         "restore" => Action::Restore,
@@ -210,9 +426,63 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "show" => Action::Show,
         "isolate" => Action::Isolate,
         "show_all" => Action::ShowAll,
+        "fit_view" => Action::FitView,
         "delete" => Action::Delete,
+        "check_geometry" => Action::CheckGeometry,
+        "verify_set" => Action::VerifySet,
+        "inspect_quality" => Action::InspectQuality,
+        "create_set" => Action::CreateSet,
+        "assign_material" => Action::AssignMaterial,
+        "seed_geom" => Action::SeedGeometry,
+        "transform" => Action::Transform,
+        "create_datum_point" => Action::CreateDatumPoint,
+        "export_stl" => Action::ExportStl,
         id => Action::Active { step: id.strip_prefix(ACTIVE)?.to_string(), active: !item.checked? },
     })
+}
+
+/// The create form of definition `name` of `def`, filled in from it under a name not taken: its
+/// edit form's parameters (already in the display units) with the new name. `None` for a kind
+/// that is not [`duplicable`], or when it is gone.
+pub fn duplicate_form(app: &ModelApp, def: Def, name: &str) -> Option<(String, Value)> {
+    if !duplicable(def) {
+        return None;
+    }
+    let (edit, mut params) = def.edit(&app.session.model, name, app.session.units())?;
+    let create = match def {
+        Def::Datum => edit.strip_suffix(".edit")?.to_string(),
+        _ => def.command("create"),
+    };
+    let copy = std::iter::once(format!("{name}_copy"))
+        .chain((2..100_000).map(|k| format!("{name}_copy{k}")))
+        .find(|n| !def.exists(&app.session.model, n))?;
+    params.as_object_mut()?.insert("name".into(), json!(copy));
+    Some((create, params))
+}
+
+/// Make the picked entity of `target` the selection (several selected items stay as they are):
+/// the forms that take the selection ([`ModelApp::use_selection_in_dialog`]) read it.
+fn select_target(app: &mut ModelApp, target: &Target) {
+    if let Some(item) = target.picked() {
+        app.select([item], Mode::Replace);
+    }
+}
+
+/// Open `command`'s form with the selection put in it, as its Use selection button does.
+fn open_with_selection(app: &mut ModelApp, command: &str) {
+    app.open_form(command, json!({}));
+    if let Err(e) = app.use_selection_in_dialog() {
+        app.set_status(e, true);
+    }
+}
+
+/// The labels of the selected items of one kind (`nodes` or `elements`), for a command that
+/// takes labels.
+fn selected_labels(app: &ModelApp, key: &str) -> Vec<Value> {
+    match app.pick.selection.params().get(key) {
+        Some(Value::Array(labels)) => labels.clone(),
+        _ => Vec::new(),
+    }
 }
 
 /// Do what the menu entry chosen asks.
@@ -268,6 +538,14 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             }
             Ok(Value::Null)
         }
+        Action::Duplicate => {
+            if let Target::Def(def, name) = &target
+                && let Some((command, params)) = duplicate_form(app, *def, name)
+            {
+                app.open_form(&command, params);
+            }
+            Ok(Value::Null)
+        }
         Action::Suppress(on) => match &target {
             Target::Def(def, name) => match suppression(app, *def, name) {
                 Some((command, _)) => app.run(command, json!({"name": name, "suppressed": on})),
@@ -277,8 +555,89 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
         },
         Action::Hide => app.run("view.hide", items(&target)),
         Action::Show => app.run("view.show", items(&target)),
-        Action::Isolate => app.run("view.isolate", items(&target)),
+        Action::Isolate => match &target {
+            Target::MultiSelection { bodies, .. } => {
+                let shown: Vec<ViewItem> = bodies.iter().map(|b| ViewItem { kind: ItemKind::Body, name: b.clone() }).collect();
+                app.run("view.isolate", json!({"items": shown}))
+            }
+            _ => app.run("view.isolate", items(&target)),
+        },
         Action::ShowAll => app.run("view.show_all", json!({})),
+        Action::FitView => {
+            app.fit_view();
+            Ok(Value::Null)
+        }
+        Action::CheckGeometry => {
+            let body = match &target {
+                Target::Body(b) => Some(b),
+                Target::SubGeometry(g) => Some(&g.body),
+                _ => None,
+            };
+            if let Some(body) = body {
+                app.open_form("geometry.check", json!({"body": body}));
+            }
+            Ok(Value::Null)
+        }
+        Action::VerifySet => {
+            if let Target::Def(Def::Set, name) = &target {
+                app.open_form("mesh.verify", json!({"set": name}));
+            }
+            Ok(Value::Null)
+        }
+        Action::InspectQuality => {
+            let elements = match &target {
+                Target::MeshEntity(Item::Element(e), _) => vec![json!(e)],
+                Target::MeshEntity(Item::Face(f), _) => vec![json!(f.element)],
+                Target::MultiSelection { .. } => selected_labels(app, "elements"),
+                _ => Vec::new(),
+            };
+            let params = if elements.is_empty() { json!({}) } else { json!({"elements": elements}) };
+            app.open_form("mesh.quality", params);
+            Ok(Value::Null)
+        }
+        Action::CreateSet => {
+            select_target(app, &target);
+            if let Err(e) = app.create_set_from_selection() {
+                app.set_status(e, true);
+            }
+            Ok(Value::Null)
+        }
+        Action::AssignMaterial => {
+            if let Target::Def(Def::Set, name) = &target {
+                app.open_form("model.section.create", json!({"set": name}));
+            } else {
+                select_target(app, &target);
+                open_with_selection(app, "model.section.create");
+            }
+            Ok(Value::Null)
+        }
+        Action::SeedGeometry => {
+            if let Target::SubGeometry(g) = &target {
+                select_target(app, &target);
+                open_with_selection(app, seed_command(g));
+            }
+            Ok(Value::Null)
+        }
+        Action::Transform => {
+            let nodes = match &target {
+                Target::MeshEntity(Item::Node(n), _) => vec![json!(n)],
+                Target::MultiSelection { .. } => selected_labels(app, "nodes"),
+                _ => Vec::new(),
+            };
+            if !nodes.is_empty() {
+                app.open_form("mesh.node.move", json!({"nodes": nodes}));
+            }
+            Ok(Value::Null)
+        }
+        Action::CreateDatumPoint => {
+            select_target(app, &target);
+            open_with_selection(app, "geometry.datum.point");
+            Ok(Value::Null)
+        }
+        Action::ExportStl => {
+            app.open_form("mesh.export.stl", json!({}));
+            Ok(Value::Null)
+        }
         Action::Active { step, active } => match target {
             Target::Def(def @ (Def::BoundaryCondition | Def::Load), name) => {
                 let key = if def == Def::Load { "loads" } else { "boundary_conditions" };
@@ -302,7 +661,15 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
                 Ok(Value::Null)
             }
             Target::RigidWall { step, index } => app.run("interaction.rigid_wall.delete", json!({"step": step, "index": index})),
-            Target::Body(_) | Target::Surface(_) => Ok(Value::Null),
+            Target::MeshEntity(Item::Node(n), _) => app.run("mesh.node.remove", json!({"label": n})),
+            Target::MeshEntity(Item::Element(e), _) => app.run("mesh.element.remove", json!({"label": e})),
+            Target::MeshEntity(Item::Face(f), _) => app.run("mesh.element.remove", json!({"label": f.element})),
+            Target::MeshEntity(Item::Geometry(_), _)
+            | Target::Body(_)
+            | Target::Surface(_)
+            | Target::SubGeometry(_)
+            | Target::MultiSelection { .. }
+            | Target::ViewportBackground => Ok(Value::Null),
         },
     };
 }
@@ -524,6 +891,7 @@ impl ModelApp {
 #[cfg(test)]
 mod tests {
     use fieldcraft_engine::Session;
+    use fieldcraft_model::{Entity, GeometryRef};
     use fieldcraft_render::StandardView;
 
     use super::*;
@@ -544,10 +912,27 @@ mod tests {
             Target::View("Front".into()),
             Target::Render("Stress".into()),
             Target::RigidWall { step: "Crash".into(), index: 0 },
+            Target::SubGeometry(on(fieldcraft_model::Entity::Face("F1".into()))),
+            Target::SubGeometry(on(fieldcraft_model::Entity::Edge("E1".into()))),
+            Target::MeshEntity(Item::Node(1), true),
+            Target::MeshEntity(Item::Element(1), true),
+            Target::MultiSelection { bodies: vec!["Plate".into()], filter: Some(Filter::Faces) },
+            Target::ViewportBackground,
         ]);
         let actions = [
             Action::Edit,
             Action::Rename,
+            Action::Duplicate,
+            Action::FitView,
+            Action::CheckGeometry,
+            Action::VerifySet,
+            Action::InspectQuality,
+            Action::CreateSet,
+            Action::AssignMaterial,
+            Action::SeedGeometry,
+            Action::Transform,
+            Action::CreateDatumPoint,
+            Action::ExportStl,
             Action::Suppress(true),
             Action::Suppress(false),
             Action::Hide,
@@ -1074,7 +1459,14 @@ mod tests {
                     assert_eq!(app.session.journal.last().map(|(c, _)| c.as_str()), Some("interaction.rigid_wall.delete"));
                     !crate::browser::tests::listed(&app).contains(&target)
                 }
-                Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::Seed(_) => continue,
+                Target::Body(_)
+                | Target::Mesh(_)
+                | Target::Surface(_)
+                | Target::Seed(_)
+                | Target::SubGeometry(_)
+                | Target::MeshEntity(..)
+                | Target::MultiSelection { .. }
+                | Target::ViewportBackground => continue,
             };
             assert!(deleted, "{target:?} is gone: {:?}", app.status);
         }
@@ -1183,5 +1575,375 @@ mod tests {
         apply(&mut app, Target::Def(Def::BoundaryCondition, bc.clone()), Action::Active { step: step.clone(), active: false });
         assert!(!app.session.model.step(&step).unwrap().boundary_conditions.contains(&bc));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The form open now: its command and parameters.
+    fn open_form_of(app: &ModelApp) -> (String, Value) {
+        let d = app.dialog.as_ref().expect("a form is open");
+        (d.command.to_string(), serde_json::from_str(&d.text).unwrap())
+    }
+
+    /// Submit the open form as OK does: its command with its parameters.
+    fn submit(app: &mut ModelApp) -> Value {
+        let (command, params) = open_form_of(app);
+        let pending = app.dialog.as_ref().and_then(|d| d.pending_set.clone());
+        if let Some(set) = pending {
+            app.run("model.set.create", set).unwrap();
+        }
+        app.close_dialog();
+        app.run(&command, params).unwrap_or_else(|e| panic!("{command}: {e}"))
+    }
+
+    fn face_of(app: &mut ModelApp) -> (String, GeometryRef) {
+        let bodies = app.run("geometry.bodies", json!({})).unwrap();
+        let body = bodies[0]["name"].as_str().unwrap().to_string();
+        let face = |f: &Value| GeometryRef { body: body.clone(), entity: Entity::Face(f["name"].as_str().unwrap().into()) };
+        (body.clone(), face(&bodies[0]["faces"][0]))
+    }
+
+    /// Delete Node is offered only for a node no element uses (the command refuses the others);
+    /// Delete Node and Delete Element send the label their commands take.
+    #[test]
+    fn deleting_a_mesh_entity_sends_its_label() {
+        let mut app = crate::browser::tests::every_kind();
+        app.run("mesh.node.add", json!({"label": 900_000, "xyz": [0, 0, 0]})).unwrap();
+        let has_delete = |app: &ModelApp, t: &Target| items(app, t).iter().any(|i| picked(i) == Some(Action::Delete));
+        let used = *app.session.model.elements().values().next().and_then(|e| e.nodes.first()).unwrap();
+        let (orphan, used) = (Target::from_item(&Item::Node(900_000), &app.session.model), Target::from_item(&Item::Node(used), &app.session.model));
+        assert!(matches!(orphan, Target::MeshEntity(_, true)) && has_delete(&app, &orphan));
+        assert!(matches!(used, Target::MeshEntity(_, false)) && !has_delete(&app, &used), "a node an element uses cannot be removed");
+        apply(&mut app, orphan, Action::Delete);
+        assert_eq!(app.session.journal.last(), Some(&("mesh.node.remove".into(), json!({"label": 900_000}))));
+        assert!(app.session.model.node(900_000).is_none());
+        let element = *app.session.model.elements().keys().next().unwrap();
+        apply(&mut app, Target::MeshEntity(Item::Element(element), true), Action::Delete);
+        assert_eq!(app.session.journal.last(), Some(&("mesh.element.remove".into(), json!({"label": element}))));
+        assert!(app.session.model.element(element).is_none());
+        let next = *app.session.model.elements().keys().next().unwrap();
+        let face = Item::Face(fieldcraft_model::ElementFace { element: next, face: 1 });
+        apply(&mut app, Target::MeshEntity(face, true), Action::Delete);
+        assert_eq!(app.session.journal.last(), Some(&("mesh.element.remove".into(), json!({"label": next}))));
+    }
+
+    /// The relative error of a value shown in a display unit and read back: dividing by the unit's
+    /// factor and multiplying by it each round once (half an epsilon each), so 2 epsilons bound
+    /// it; a conversion applied twice would be off by the factor itself.
+    const ROUND_TRIP: f64 = 2.0 * f64::EPSILON;
+
+    /// Equal JSON, numbers to [`ROUND_TRIP`].
+    fn same_json(a: &Option<Value>, b: &Option<Value>) -> bool {
+        fn same(a: &Value, b: &Value) -> bool {
+            match (a, b) {
+                (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+                    (Some(x), Some(y)) => (x - y).abs() <= ROUND_TRIP * x.abs().max(y.abs()),
+                    _ => x == y,
+                },
+                (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
+                (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w))),
+                _ => a == b,
+            }
+        }
+        match (a, b) {
+            (Some(a), Some(b)) => same(a, b),
+            _ => a == b,
+        }
+    }
+
+    /// Duplicate opens the create form of each kind that offers it; submitting it makes a copy
+    /// that equals the original, in every unit system (the form is not converted twice).
+    #[test]
+    fn duplicate_makes_an_equal_copy_in_any_unit_system() {
+        for system in ["default", "in-lbf-s-psi"] {
+            let mut app = crate::browser::tests::every_kind();
+            app.run("model.units", json!({"system": system})).unwrap();
+            let mut made = 0;
+            for target in crate::browser::tests::listed(&app) {
+                let Target::Def(def, name) = target else { continue };
+                let offered = items(&app, &Target::Def(def, name.clone())).iter().any(|i| picked(i) == Some(Action::Duplicate));
+                assert_eq!(offered, duplicable(def) && def.edit(&app.session.model, &name, app.session.units()).is_some(), "{def:?}");
+                if !offered {
+                    continue;
+                }
+                apply(&mut app, Target::Def(def, name.clone()), Action::Duplicate);
+                let (command, params) = open_form_of(&app);
+                assert_eq!(command, duplicate_form(&app, def, &name).unwrap().0);
+                let copy = params["name"].as_str().unwrap().to_string();
+                submit(&mut app);
+                assert_eq!(app.session.journal.last().map(|(c, _)| c.as_str()), Some(command.as_str()));
+                let without_name = |mut v: Option<Value>| {
+                    if let Some(o) = v.as_mut().and_then(Value::as_object_mut) {
+                        o.remove("name");
+                    }
+                    v
+                };
+                let (a, b) = (without_name(definition_of(&app, def, &copy)), without_name(definition_of(&app, def, &name)));
+                assert!(same_json(&a, &b), "{system} {def:?} {name}: {a:?} vs {b:?}");
+                made += 1;
+            }
+            assert!(made >= 8, "{system}: {made} kinds duplicated");
+        }
+    }
+
+    /// A face has no Hide, Isolate or Delete (the view hides bodies, and a face is no definition),
+    /// and Hide on a body hides it.
+    #[test]
+    fn a_face_offers_no_hide_isolate_or_delete() {
+        let (mut app, dir) = plate();
+        let (body, face) = face_of(&mut app);
+        let ids = |app: &ModelApp, t: &Target| items(app, t).into_iter().map(|i| i.id).collect::<Vec<_>>();
+        let on_face = ids(&app, &Target::SubGeometry(face));
+        assert!(["hide", "show", "isolate", "delete"].iter().all(|id| !on_face.contains(&id.to_string())), "{on_face:?}");
+        let on_body = ids(&app, &Target::Body(body.clone()));
+        assert!(on_body.contains(&"hide".to_string()), "{on_body:?}");
+        apply(&mut app, Target::Body(body.clone()), Action::Hide);
+        assert!(!app.session.shows(ItemKind::Body, &body));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Create Set from a body, a face and a node opens the set form with that member, and the set
+    /// is made.
+    #[test]
+    fn create_set_takes_the_clicked_entity() {
+        let (mut app, dir) = plate();
+        let (body, face) = face_of(&mut app);
+        for (target, key) in [(Target::Body(body.clone()), "geometry"), (Target::SubGeometry(face), "geometry")] {
+            apply(&mut app, target, Action::CreateSet);
+            let (command, params) = open_form_of(&app);
+            assert_eq!(command, "model.set.create");
+            assert_eq!(params[key][0]["body"], json!(body), "{params}");
+            submit(&mut app);
+        }
+        assert_eq!(app.session.model.sets().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = crate::browser::tests::every_kind();
+        let node = *app.session.model.nodes().keys().next().unwrap();
+        apply(&mut app, Target::MeshEntity(Item::Node(node), true), Action::CreateSet);
+        assert_eq!(open_form_of(&app).1["nodes"], json!([node]));
+        submit(&mut app);
+    }
+
+    /// Seed on a face opens Seed Faces, on an edge Seed Edges, each with that entity; it runs.
+    #[test]
+    fn seeding_a_face_or_an_edge_opens_its_form_with_it() {
+        let (mut app, dir) = plate();
+        let bodies = app.run("geometry.bodies", json!({})).unwrap();
+        let body = bodies[0]["name"].as_str().unwrap().to_string();
+        let face = GeometryRef { body: body.clone(), entity: Entity::Face(bodies[0]["faces"][0]["name"].as_str().unwrap().into()) };
+        let edge = GeometryRef { body: body.clone(), entity: Entity::Edge(bodies[0]["edges"][0]["name"].as_str().unwrap().into()) };
+        for (on, command, key) in [(face, "mesh.seed.face", "faces"), (edge, "mesh.seed.edge", "edges")] {
+            let target = Target::SubGeometry(on.clone());
+            assert!(items(&app, &target).iter().any(|i| picked(i) == Some(Action::SeedGeometry)));
+            apply(&mut app, target, Action::SeedGeometry);
+            let (opened, mut params) = open_form_of(&app);
+            assert_eq!(opened, command);
+            assert_eq!(params[key], json!([on]), "{params}");
+            params["count"] = json!(4);
+            app.dialog.as_mut().unwrap().text = params.to_string();
+            submit(&mut app);
+        }
+        assert_eq!(app.session.model.seeds().len(), 2);
+        // A vertex has no seed entry.
+        let vertex = GeometryRef { body, entity: Entity::Vertex(bodies[0]["vertices"][0]["name"].as_str().unwrap().into()) };
+        assert!(!items(&app, &Target::SubGeometry(vertex)).iter().any(|i| picked(i) == Some(Action::SeedGeometry)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Check Geometry opens `geometry.check` for the body of a body or a face and it runs.
+    #[test]
+    fn check_geometry_opens_the_body_check() {
+        let (mut app, dir) = plate();
+        let (body, face) = face_of(&mut app);
+        for target in [Target::Body(body.clone()), Target::SubGeometry(face)] {
+            apply(&mut app, target, Action::CheckGeometry);
+            assert_eq!(
+                open_form_of(&app),
+                (
+                    "geometry.check".to_string(),
+                    json!({"body": body, "short_edge": 0.3, "small_face": 0.1, "sliver": 0.3, "gap": 0.3, "parallel_angle": 10, "mark": true})
+                )
+            );
+            submit(&mut app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Assign Material takes the clicked entity as a set and opens the section form with it; the
+    /// section is made. A set offers it with its own name.
+    #[test]
+    fn assign_material_opens_the_section_form_with_the_entity_as_a_set() {
+        let (mut app, dir) = plate();
+        let (body, _) = face_of(&mut app);
+        let ids = |app: &ModelApp| items(app, &Target::Body(body.clone())).into_iter().map(|i| i.id).collect::<Vec<_>>();
+        assert!(!ids(&app).contains(&"assign_material".to_string()), "no material to assign");
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210_000.0, "poisson": 0.3}})).unwrap();
+        assert!(ids(&app).contains(&"assign_material".to_string()));
+        apply(&mut app, Target::Body(body.clone()), Action::AssignMaterial);
+        let (command, params) = open_form_of(&app);
+        assert_eq!(command, "model.section.create");
+        let set = params["set"].as_str().unwrap().to_string();
+        app.dialog.as_mut().unwrap().text = json!({"name": "Plate", "kind": {"type": "solid"}, "material": "Steel", "set": set}).to_string();
+        submit(&mut app);
+        assert!(app.session.model.sections().contains_key("Plate") && app.session.model.set(&set).is_some());
+        apply(&mut app, Target::Def(Def::Set, set.clone()), Action::AssignMaterial);
+        assert_eq!(open_form_of(&app).1["set"], json!(set));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Inspect Quality on an element or a face opens `mesh.quality` for its element, on the mesh
+    /// for all; Verify Set opens `mesh.verify` with the set; Move Nodes opens `mesh.node.move`
+    /// with the node; each of these runs. Export STL opens its form (it needs a file path, so is
+    /// not run).
+    #[test]
+    fn mesh_entries_open_their_forms() {
+        let mut app = crate::browser::tests::every_kind();
+        let element = *app.session.model.elements().keys().next().unwrap();
+        apply(&mut app, Target::MeshEntity(Item::Element(element), true), Action::InspectQuality);
+        assert_eq!(open_form_of(&app).1["elements"], json!([element]));
+        submit(&mut app);
+        let face = Item::Face(fieldcraft_model::ElementFace { element, face: 1 });
+        apply(&mut app, Target::MeshEntity(face, true), Action::InspectQuality);
+        assert_eq!(open_form_of(&app).1["elements"], json!([element]));
+        app.close_dialog();
+        apply(&mut app, Target::Mesh("Base".into()), Action::InspectQuality);
+        let (command, params) = open_form_of(&app);
+        assert_eq!(command, "mesh.quality");
+        assert!(params.get("elements").is_none() && params.get("body").is_none(), "{params}");
+        submit(&mut app);
+        apply(&mut app, Target::Def(Def::Set, "tip".into()), Action::VerifySet);
+        assert_eq!(open_form_of(&app).1["set"], json!("tip"));
+        submit(&mut app);
+        let node = *app.session.model.nodes().keys().next().unwrap();
+        apply(&mut app, Target::MeshEntity(Item::Node(node), true), Action::Transform);
+        let (command, mut params) = open_form_of(&app);
+        assert_eq!((command.as_str(), &params["nodes"]), ("mesh.node.move", &json!([node])));
+        params["by"] = json!([0, 0, 0]);
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        submit(&mut app);
+        apply(&mut app, Target::Mesh("Base".into()), Action::ExportStl);
+        assert_eq!(open_form_of(&app).0, "mesh.export.stl");
+    }
+
+    /// A datum point at a node or at a vertex of the design opens `geometry.datum.point` with a
+    /// `by` the command takes, and it is made.
+    #[test]
+    fn datum_point_at_a_node_or_a_vertex_is_made() {
+        let mut app = crate::browser::tests::every_kind();
+        let node = *app.session.model.nodes().keys().next().unwrap();
+        apply(&mut app, Target::MeshEntity(Item::Node(node), true), Action::CreateDatumPoint);
+        let (command, mut params) = open_form_of(&app);
+        assert_eq!(command, "geometry.datum.point");
+        assert_eq!(params["by"]["type"], json!("coordinates"), "{params}");
+        params["name"] = json!("AtNode");
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        submit(&mut app);
+        assert!(app.session.model.datum("AtNode").is_some());
+        let (mut app, dir) = plate();
+        let bodies = app.run("geometry.bodies", json!({})).unwrap();
+        let vertex = GeometryRef {
+            body: bodies[0]["name"].as_str().unwrap().into(),
+            entity: Entity::Vertex(bodies[0]["vertices"][0]["name"].as_str().unwrap().into()),
+        };
+        apply(&mut app, Target::SubGeometry(vertex), Action::CreateDatumPoint);
+        let (_, mut params) = open_form_of(&app);
+        assert_eq!(params["by"]["type"], json!("vertex"), "{params}");
+        params["name"] = json!("AtVertex");
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        submit(&mut app);
+        assert!(app.session.model.datum("AtVertex").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every entry of every target's menu is an action the menu knows and has a hover text.
+    #[test]
+    fn every_entry_has_an_action_and_a_hover_text() {
+        let (mut app, dir) = plate();
+        let (body, face) = face_of(&mut app);
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210_000.0, "poisson": 0.3}})).unwrap();
+        let targets = [
+            Target::Body(body),
+            Target::SubGeometry(face),
+            Target::MeshEntity(Item::Node(1), true),
+            Target::MeshEntity(Item::Element(1), true),
+            Target::MultiSelection { bodies: vec!["Plate".into()], filter: Some(Filter::Elements) },
+            Target::MultiSelection { bodies: Vec::new(), filter: Some(Filter::Nodes) },
+            Target::ViewportBackground,
+            Target::Def(Def::Datum, "Mid".into()),
+        ];
+        for target in targets {
+            for entry in items(&app, &target).into_iter().filter(|i| i.id != "-") {
+                assert!(picked(&entry).is_some(), "{target:?}: {}", entry.id);
+                assert!(entry.tip.is_some(), "{target:?}: {} has no hover text", entry.id);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A right click on one of several selected items targets the selection, with the bodies and
+    /// the one filter it holds, not a copy of its items; a click on another item targets that item.
+    #[test]
+    fn a_right_click_targets_the_selection_only_when_it_is_on_it() {
+        let selected = |names: &[&str]| -> Selection {
+            let mut s = Selection::default();
+            s.apply(names.iter().map(|n| Item::Geometry(GeometryRef { body: (*n).into(), entity: Entity::Body })), Mode::Replace);
+            s
+        };
+        let two = selected(&["A", "B"]);
+        let on = |n: &str| Item::Geometry(GeometryRef { body: n.into(), entity: Entity::Body });
+        assert_eq!(
+            Target::of_click(&on("A"), &two, &fieldcraft_model::Model::default()),
+            Target::MultiSelection { bodies: vec!["A".into(), "B".into()], filter: Some(Filter::Bodies) }
+        );
+        assert_eq!(Target::of_click(&on("C"), &two, &fieldcraft_model::Model::default()), Target::Body("C".into()), "outside the selection");
+        assert_eq!(
+            Target::of_click(&on("A"), &selected(&["A"]), &fieldcraft_model::Model::default()),
+            Target::Body("A".into()),
+            "one item is no selection"
+        );
+        let mut nodes = Selection::default();
+        nodes.apply((1..=3).map(Item::Node), Mode::Replace);
+        assert_eq!(
+            Target::of_click(&Item::Node(2), &nodes, &fieldcraft_model::Model::default()),
+            Target::MultiSelection { bodies: Vec::new(), filter: Some(Filter::Nodes) }
+        );
+        assert_eq!(Target::from_item(&Item::Node(9), &fieldcraft_model::Model::default()), Target::MeshEntity(Item::Node(9), true));
+    }
+
+    /// On several selected items the menu acts on the selection: Isolate Bodies shows only the
+    /// bodies of the selection, Inspect Quality opens `mesh.quality` with the selected elements,
+    /// Move Nodes `mesh.node.move` with the selected nodes, and the menu has one Create Set entry.
+    #[test]
+    fn a_multi_selection_menu_acts_on_what_is_selected() {
+        let (mut app, dir) = plate();
+        let bodies = app.run("geometry.bodies", json!({})).unwrap();
+        let body = bodies[0]["name"].as_str().unwrap().to_string();
+        let face = Item::Geometry(GeometryRef { body: body.clone(), entity: Entity::Face(bodies[0]["faces"][0]["name"].as_str().unwrap().into()) });
+        let edge = Item::Geometry(GeometryRef { body: body.clone(), entity: Entity::Edge(bodies[0]["edges"][0]["name"].as_str().unwrap().into()) });
+        app.select([face.clone(), edge], Mode::Replace);
+        let target = Target::of_click(&face, &app.pick.selection, &app.session.model);
+        let entries = items(&app, &target);
+        assert!(entries.iter().filter(|i| i.label.to_lowercase().starts_with("create set")).count() == 0, "the viewport menu adds the one");
+        let isolate = entries.iter().find(|i| i.id == "isolate").expect("Isolate Bodies");
+        assert_eq!(picked(isolate), Some(Action::Isolate));
+        app.run("view.hide", json!({"items": [{"kind": "body", "name": body}]})).unwrap();
+        apply(&mut app, target, Action::Isolate);
+        assert!(app.session.shows(ItemKind::Body, &body));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut app = crate::browser::tests::every_kind();
+        let elements: Vec<u32> = app.session.model.elements().keys().copied().take(2).collect();
+        let nodes: Vec<u32> = app.session.model.nodes().keys().copied().take(3).collect();
+        app.select(elements.iter().map(|e| Item::Element(*e)), Mode::Replace);
+        let target = Target::of_click(&Item::Element(elements[0]), &app.pick.selection, &app.session.model);
+        apply(&mut app, target, Action::InspectQuality);
+        assert_eq!(open_form_of(&app).1["elements"], json!(elements));
+        submit(&mut app);
+        app.select(nodes.iter().map(|n| Item::Node(*n)), Mode::Replace);
+        let target = Target::of_click(&Item::Node(nodes[0]), &app.pick.selection, &app.session.model);
+        apply(&mut app, target, Action::Transform);
+        let (command, mut params) = open_form_of(&app);
+        assert_eq!((command.as_str(), &params["nodes"]), ("mesh.node.move", &json!(nodes)));
+        params["by"] = json!([0, 0, 0]);
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        submit(&mut app);
     }
 }
