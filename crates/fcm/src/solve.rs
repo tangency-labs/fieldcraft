@@ -465,8 +465,9 @@ impl Options {
     /// follows the solution, and the levels where gaps end when pieces are told apart,
     /// [`MAX_REFINE`] at most. The surface is moved onto the planes of that level, and no cell is
     /// divided past it.
-    fn finest(&self) -> usize {
-        (self.refine + self.adapt + if self.separate { self.gaps } else { 0 }).min(MAX_REFINE)
+    pub fn finest(&self) -> usize {
+        let gaps = if self.separate { self.gaps } else { 0 };
+        self.refine.saturating_add(self.adapt).saturating_add(gaps).min(MAX_REFINE)
     }
 
     pub(crate) fn check(&self) -> Result<()> {
@@ -619,6 +620,10 @@ pub struct Stats {
     /// Whether a round of [`Options::adapt`] was left out: with its cells the step would have
     /// passed a limit, or could not be solved.
     pub left_out: bool,
+    /// Whether the solution is the iteration's ([`Options::solver`]) and no factorization's:
+    /// also where the iteration had nothing to find and took no step, and not where it gave
+    /// way ([`Stats::refactored`]).
+    pub iterated: bool,
     /// The steps of the iteration the system was solved with ([`Options::solver`]); 0 when it
     /// was factored without one, and when the iteration had nothing to find: no load on the
     /// unknowns it is for, or none of those (every function an element's own).
@@ -1996,6 +2001,7 @@ pub(crate) fn prepare(
         rounds: 0,
         settled: 0.0,
         left_out: false,
+        iterated: false,
         iterations: 0,
         iteration_error: 0.0,
         iteration_condition: 1.0,
@@ -2347,10 +2353,12 @@ fn refinement_energy(columns: &UpperColumns, factor: &Factor, f: &[f64], u: &[f6
     Ok(if den > 0.0 && num.is_finite() { num.abs() / den } else { 0.0 })
 }
 
-/// How a system was solved: the steps and the last estimate of an iteration, whether it gave
-/// way to the factorization ([`Stats::iterations`], [`Stats::iteration_error`],
-/// [`Stats::refactored`]), and the entries of the factors the system was solved with.
+/// How a system was solved: whether by an iteration, its steps and its last estimate, whether
+/// it gave way to the factorization ([`Stats::iterated`], [`Stats::iterations`],
+/// [`Stats::iteration_error`], [`Stats::refactored`]), and the entries of the factors the
+/// system was solved with.
 struct Iterated {
+    settled: bool,
     steps: usize,
     error: f64,
     condition: f64,
@@ -2361,7 +2369,7 @@ struct Iterated {
 
 impl Default for Iterated {
     fn default() -> Self {
-        Iterated { steps: 0, error: 0.0, condition: 1.0, factor_error: 0.0, refactored: false, entries: 0 }
+        Iterated { settled: false, steps: 0, error: 0.0, condition: 1.0, factor_error: 0.0, refactored: false, entries: 0 }
     }
 }
 
@@ -2422,6 +2430,7 @@ fn iterate(
     )?;
     drop(right);
     let mut iterated = Iterated {
+        settled: run.settled,
         steps: run.steps,
         error: run.error,
         condition: run.condition,
@@ -2579,6 +2588,7 @@ pub(crate) fn system(bodies: &mut [Body], joints: &Joints, before: Option<(usize
         drop(load_copy);
         for solved in &mut solved {
             solved.stats.factor_entries = iterated.entries;
+            solved.stats.iterated = iterated.settled;
             solved.stats.iterations = iterated.steps;
             solved.stats.iteration_error = iterated.error;
             solved.stats.iteration_condition = iterated.condition;
@@ -2763,6 +2773,17 @@ pub(crate) mod tests {
 
     use super::*;
     use fieldcraft_mesh::surface::SurfaceOptions;
+
+    /// The finest level is capped at [`MAX_REFINE`] whatever levels are asked for: their sum
+    /// does not overflow, and the levels at gaps count only where pieces are told apart.
+    #[test]
+    fn the_finest_level_takes_any_levels() {
+        let levels = |refine, adapt, gaps, separate| Options { refine, adapt, gaps, separate, ..Options::new(1.0) }.finest();
+        assert_eq!(levels(1, 2, 3, true), 6.min(MAX_REFINE));
+        assert_eq!(levels(1, 2, 3, false), 3);
+        assert_eq!(levels(usize::MAX, 1, 0, false), MAX_REFINE);
+        assert_eq!(levels(1, usize::MAX, usize::MAX, true), MAX_REFINE);
+    }
 
     /// A box from the origin to `size`, the face at the lower end of axis a tagged 2a and the
     /// one at its upper end 2a + 1.

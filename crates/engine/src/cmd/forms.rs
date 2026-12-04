@@ -3352,6 +3352,45 @@ const MAX_FACTOR: Field = int("max_factor_entries", "Max factor entries", 1, sup
 const THREADS: Field = int("threads", "Threads", 1, 256).help("Threads to use; the session's setting when empty.").hint("the session's");
 
 pub const SOLVE_STATIC: &[Field] = &[STEP, MAX_DOFS, MAX_FACTOR, THREADS];
+/// The degrees and the levels of refinement the finite cell solver takes.
+const GRID_DEGREES: i64 = fieldcraft_fcm::MAX_DEGREE as i64;
+const GRID_LEVELS: i64 = fieldcraft_fcm::MAX_REFINE as i64;
+pub const SOLVE_STATIC_GRID: &[Field] = &[
+    STEP,
+    reference("body", "Body", C::Body).help("The body to solve; the only one when empty.").hint("the only one"),
+    above_zero("cell_size", "Cell size", D::Length)
+        .help("The size of the grid's cubic cells; a twentieth of the body's bounding-box diagonal when empty. Smaller cells resolve more and cost more.")
+        .hint("automatic"),
+    int("degree", "Degree", 1, GRID_DEGREES).help("The polynomial degree of the shape functions of every cell. A higher degree resolves more on the same cells.").def("3"),
+    choice("basis", "Shape functions", &[("tensor", "Full"), ("trunk", "Reduced")])
+        .help("Full: every product of the polynomials along the three axes. Reduced: those of total degree up to the degree only, with fewer unknowns a cell and less accuracy degree for degree.")
+        .def("\"tensor\""),
+    int("refine", "Refinement levels", 0, GRID_LEVELS)
+        .help("How often a cell is halved where the surface in it is curved more tightly than its degree resolves: at fillets and holes.")
+        .def("1"),
+    int("adapt", "Adaptive rounds", 0, GRID_LEVELS)
+        .help("Rounds of solving, dividing the cells the solution is least resolved in, and solving again. Each round is a whole solve.")
+        .def("0"),
+    range("settle", "Settled within", D::None, 0.0, 1.0)
+        .help("The adaptive rounds end once one changes the strain energy U by no more than this: √|ΔU/U|. At 0 every round runs but one that changes nothing.")
+        .def("0"),
+    choice("gaps", "Narrow gaps", &[("open", "Open"), ("joined", "Joined")])
+        .help("Open: material on the two sides of a gap narrower than a cell stays apart, as in the part. Joined: such a gap is closed wherever a cell reaches across it.")
+        .def("\"open\""),
+    int("gap_levels", "Levels where gaps end", 0, GRID_LEVELS)
+        .help("How often the cells at the end of a narrow gap are halved, so that the cell there holds the two sides together over a shorter length.")
+        .def("0"),
+    choice("solver", "Solver", &[("auto", "Automatic"), ("factor", "Factorization"), ("iterate", "Iteration")])
+        .help("Automatic: factored where the factor fits its cap, iterated on where it does not. A factorization is exact to rounding; the iteration takes less memory.")
+        .def("\"auto\""),
+    above_zero("tolerance", "Chordal tolerance", D::Length)
+        .help("How far the triangles of the body's surface may lie from its curved faces. When empty, fine enough for the smallest cells: facets a fifth of them where the surface is curved as tightly as those cells resolve.")
+        .hint("automatic"),
+    points("at", "Points", D::Length, super::static_grid::MAX_AT).help("Points of the body at which the reply gives the displacement and the stress."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const SOLVE_NONLINEAR: &[Field] = &[
     STEP,
     MAX_DOFS,

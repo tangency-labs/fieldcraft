@@ -2131,6 +2131,7 @@ version = "0.9.1"
 dependencies = [
  "fieldcraft-decks",
  "fieldcraft-explicit",
+ "fieldcraft-fcm",
  "fieldcraft-fem",
  "fieldcraft-geometry",
  "fieldcraft-io",

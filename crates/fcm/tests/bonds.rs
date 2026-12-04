@@ -152,7 +152,7 @@ fn through_a_bond_by_the_iteration(cases: &[(&str, [f64; 3], f64)], grips: &[Gri
             for solution in &assembly.solutions {
                 let stats = &solution.stats;
                 assert!(
-                    stats.iterations > 0 && !stats.refactored && stats.iteration_error <= stats.fictitious.min(Options::FICTITIOUS),
+                    stats.iterated && stats.iterations > 0 && !stats.refactored && stats.iteration_error <= stats.fictitious.min(Options::FICTITIOUS),
                     "{name}, {grip:?}: {stats:?}"
                 );
                 let bound = step_bound(stats.iteration_condition, stats.fictitious.min(Options::FICTITIOUS));

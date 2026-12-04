@@ -130,6 +130,7 @@ fn the_iteration_finds_the_tube_as_the_factorization_does() {
         );
         let tolerance = eta2(stats);
         assert!(stats.iterations > 0 && stats.refactored == gives_way && gives_way == (stats.iteration_error > tolerance), "{name}: {stats:?}");
+        assert_eq!(stats.iterated, !gives_way, "{name}: {stats:?}");
         assert_eq!((stats.unknowns, stats.levels, stats.rounds), (factored.stats.unknowns, factored.stats.levels, factored.stats.rounds), "{name}");
         let energy = (iterated.strain_energy - factored.strain_energy).abs() / factored.strain_energy;
         if gives_way {

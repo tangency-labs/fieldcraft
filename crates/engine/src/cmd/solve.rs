@@ -223,7 +223,7 @@ fn cap<T: Copy + TryInto<u64> + TryFrom<u64> + std::fmt::Display>(p: &Value, key
 }
 
 /// The `threads` parameter: 1 to [`parallel::MAX_THREADS`], by default the session's.
-fn threads(s: &Session, p: &Value) -> Result<usize> {
+pub(super) fn threads(s: &Session, p: &Value) -> Result<usize> {
     match p.get("threads") {
         None => Ok(s.limits.threads.clamp(1, parallel::MAX_THREADS)),
         Some(v) => v
@@ -234,7 +234,7 @@ fn threads(s: &Session, p: &Value) -> Result<usize> {
     }
 }
 
-fn limits(p: &Value) -> Result<Limits> {
+pub(super) fn limits(p: &Value) -> Result<Limits> {
     Ok(Limits {
         max_dofs: cap(p, "max_dofs", Limits::MAX_DOFS)?,
         max_factor_entries: if p.get("max_factor_entries").is_none() {
@@ -256,7 +256,7 @@ fn extreme(values: impl Iterator<Item = (u32, f64)>, better: fn(f64, f64) -> boo
 }
 
 /// [`parallel::with_threads`], the caller's progress reporter carried onto the pool's thread.
-fn with_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+pub(super) fn with_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
     let progress = fieldcraft_model::progress::current();
     parallel::with_threads(threads, move || fieldcraft_model::progress::scoped(progress, f))
 }
@@ -320,7 +320,7 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 /// A sum's component below this fraction of its terms' magnitudes is round-off.
-const CANCELLED: f64 = 1e-9; // unit-factors: relative to the terms' magnitudes
+pub(super) const CANCELLED: f64 = 1e-9; // unit-factors: relative to the terms' magnitudes
 
 /// A sum of nodal values with its round-off set to 0: a component below a billionth of the sum
 /// of the terms' magnitudes is what cancelling left (a balanced load sums to ~1e-11, not 0).
