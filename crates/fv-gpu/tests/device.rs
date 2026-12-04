@@ -27,17 +27,6 @@ fn tables() -> Tables {
     tables_of(4)
 }
 
-/// A fixed-seed stream of values in [-1, 1).
-fn lcg(count: usize, seed: u64) -> Vec<f32> {
-    let mut s = seed;
-    (0..count)
-        .map(|_| {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            ((s >> 40) as f32) / (1u32 << 23) as f32 - 1.0
-        })
-        .collect()
-}
-
 /// Every field reads back the bits written; a wrong length is `Invalid`.
 #[test]
 fn fields_round_trip() {
@@ -57,7 +46,7 @@ fn fields_round_trip() {
         (Field::Yy, t.slots),
     ];
     for (k, (field, count)) in fields.into_iter().enumerate() {
-        let values = lcg(count, 17 + k as u64);
+        let values = common::Lcg(17 + k as u64).take(count);
         device.write(field, &values).expect("write");
         let back = device.read(field).expect("read");
         assert!(values.iter().zip(&back).all(|(a, b)| a.to_bits() == b.to_bits()), "{field:?}");
@@ -71,7 +60,7 @@ fn check_state_flags_bad_values() {
     let t = tables();
     let Some(device) = common::open(&t, Options::default()) else { return };
     let rho_ref = t.constants.rho_ref as f32;
-    let mut good = lcg(4 * t.slots, 5);
+    let mut good = common::Lcg(5).take(4 * t.slots);
     for cell in good.chunks_mut(4) {
         cell[3] = 0.0;
     }
@@ -102,7 +91,7 @@ fn copy_copies() {
         return;
     }
     let Some(device) = common::open(&t, Options { profile: true }) else { return };
-    let values = lcg(4 * t.slots, 9);
+    let values = common::Lcg(9).take(4 * t.slots);
     device.write(Field::CalA, &values).expect("write");
     let repeats = 64;
     device.run(&vec![Dispatch { kernel: "copy", bind: 0, over: Over::Slots }; repeats]).expect("run");

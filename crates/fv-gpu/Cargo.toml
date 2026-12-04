@@ -12,10 +12,8 @@ workspace = true
 fieldcraft-fv = { workspace = true }
 fieldcraft-gpu = { workspace = true }
 wgpu = { workspace = true }
-pollster = { workspace = true }
-log = { workspace = true }
+fieldcraft-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 fieldcraft-mesh = { workspace = true }
-fieldcraft-model = { workspace = true }

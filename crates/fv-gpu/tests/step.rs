@@ -1,41 +1,31 @@
-//! The device step against the CPU step (x3 §5 T4, T5), and the zone's refusals and limits.
+//! The device step against the CPU step, and the zone's refusals and limits.
 mod common;
 
 #[path = "../../fv/tests/common/mod.rs"]
 mod fv_common;
 
-use common::bound::{gradient_norm, step_errors};
+use common::bound::{gradient_norm, max_stencil, step_errors};
 use common::cases::{self, Case};
-use common::matrix::{apply, mass};
+use common::matrix::apply;
+use common::or_skip;
 use fieldcraft_fv::boundary::{Boundaries, Condition};
-use fieldcraft_fv::step::{Solver, State};
+use fieldcraft_fv::pressure::mass;
+use fieldcraft_fv::step::{Fluid, Solver, State};
 use fieldcraft_fv::{Error as FvError, Limits};
 use fieldcraft_fv_gpu::layout::NO_CELL;
 use fieldcraft_fv_gpu::native::{Field, Options};
+use fieldcraft_fv_gpu::tables::TAU;
 use fieldcraft_fv_gpu::{Error, GpuZone};
 use fieldcraft_gpu::select::{Policy, gpu_required};
 use fieldcraft_model::ElementKind;
-use fv_common::{Wrap, X0, X1, box_mesh, fluid};
-
-/// The f32 unit round-off: the device's arithmetic.
-const U: f64 = 1.0 / (1u64 << 24) as f64;
-
-fn max_abs(values: impl IntoIterator<Item = f64>) -> f64 {
-    values.into_iter().fold(0.0, |a, x| a.max(x.abs()))
-}
+use fieldcraft_model::progress::{Progress, scoped};
+use fv_common::{Wrap, X0, X1, box_mesh, fluid, max_abs};
 
 /// The case's zone on the device `FIELDCRAFT_GPU` picks. `None` (with a note) only when there is no device and none
 /// is required; every other failure panics.
 fn zone_of(case: &Case, limits: &Limits) -> Option<GpuZone> {
     let policy = Policy::from_env().expect("FIELDCRAFT_GPU names a policy");
-    match GpuZone::new(&case.mesh, &case.boundaries(), case.fluid, case.dt, &*case.initial, limits, policy, Options::default()) {
-        Ok(zone) => Some(zone),
-        Err(Error::NoDevice) if !gpu_required() => {
-            println!("skipping: no GPU device");
-            None
-        }
-        Err(error) => panic!("GPU set-up failed: {error}"),
-    }
+    or_skip(GpuZone::new(&case.mesh, &case.boundaries(), case.fluid, case.dt, &*case.initial, limits, policy, Options::default()))
 }
 
 fn mass_of(case: &Case, state: &State) -> f64 {
@@ -50,16 +40,17 @@ fn run(case: &Case) {
     let mut solver = Solver::new(mesh, &boundaries, case.fluid, case.dt, &*case.initial, &limits).expect("solver");
     let viscous_dt = Solver::viscous_time_step(mesh, &boundaries, &case.fluid).expect("viscous limit");
     let k_grad = gradient_norm(mesh, &boundaries).expect("gradient norm");
+    let stencil = max_stencil(mesh, &boundaries).expect("stencil size");
     let rho_ref = case.fluid.density;
     let masses = mass(mesh, case.fluid.sound_speed, case.dt);
-    let cell_of_slot = zone.tables().layout.cell_of_slot().to_vec();
+    let cell_of_slot = zone.layout().cell_of_slot().to_vec();
 
     let initial = solver.state().clone();
     let mass_before = mass_of(case, &initial);
     let rho_prime = |s: &State| max_abs(s.density.iter().map(|r| r - rho_ref));
     let m_max = |s: &State| max_abs(s.momentum.iter().flatten().copied());
-    let mut b_rho = U * rho_prime(&initial);
-    let mut b_m = U * m_max(&initial);
+    let mut b_rho = TAU * rho_prime(&initial);
+    let mut b_m = TAU * m_max(&initial);
     let (mut worst_rho, mut worst_m, mut worst_delta) = (0.0f64, 0.0f64, 0.0f64);
     let mut last = (0.0, 0.0);
     for n in 0..case.steps {
@@ -80,9 +71,9 @@ fn run(case: &Case) {
             }
         }
         let ax = apply(mesh, &boundaries, &masses, &x);
-        let delta_s = b.iter().zip(&ax).zip(&masses).fold(0.0f64, |a, ((b, ax), m)| a.max((b - ax).abs() / m));
+        let delta_s = max_abs(b.iter().zip(&ax).zip(&masses).map(|((b, ax), m)| (b - ax) / m));
         worst_delta = worst_delta.max(delta_s / max_abs(x.iter().copied()).max(f64::MIN_POSITIVE));
-        let (e_rho, e_m) = step_errors(U, mesh, &case.fluid, case.dt, viscous_dt, k_grad, &before, after, delta_s);
+        let (e_rho, e_m) = step_errors(TAU, mesh, &case.fluid, case.dt, viscous_dt, k_grad, stencil, &before, after, delta_s);
         b_rho += e_rho;
         b_m += e_m;
 
@@ -92,7 +83,7 @@ fn run(case: &Case) {
                 d <= b_rho,
                 "{}: step {n}, cell {c}: ρ gpu {g:e}, cpu {r:e}, |Δ| {d:e} past {b_rho:e} (ε_ρ sum, B_ρ0 {:e})",
                 case.name,
-                U * rho_prime(&initial)
+                TAU * rho_prime(&initial)
             );
             worst_rho = worst_rho.max(d / b_rho);
         }
@@ -190,7 +181,7 @@ fn a_value_that_is_not_finite_stops_the_run() {
     let Some(mut zone) = zone_of(&case, &Limits::default()) else { return };
     zone.advance(2).expect("advance");
     let mut cells = zone.device().read(Field::State(0)).expect("read");
-    let slot = zone.tables().layout.slot_of_cell()[0] as usize;
+    let slot = zone.layout().slot_of_cell()[0] as usize;
     cells[4 * slot] = f32::NAN;
     zone.device().write(Field::State(0), &cells).expect("write");
     let error = zone.advance(1).expect_err("a NaN must stop the run");
@@ -205,4 +196,53 @@ fn the_step_limit_is_kept() {
     let Some(mut zone) = zone_of(&case, &limits) else { return };
     zone.advance(3).expect("three steps");
     assert!(matches!(zone.advance(1), Err(Error::Fv(FvError::Limit(_)))));
+}
+
+/// A run that goes non-finite stops after the submission that did it, not after every queued chunk.
+#[test]
+fn a_non_finite_run_stops_after_its_chunk() {
+    let case = cases::taylor_green();
+    let Some(mut zone) = zone_of(&case, &Limits::default()) else { return };
+    zone.advance(2).expect("advance");
+    let mut cells = zone.device().read(Field::State(0)).expect("read");
+    let slot = zone.layout().slot_of_cell()[0] as usize;
+    cells[4 * slot] = f32::NAN;
+    zone.device().write(Field::State(0), &cells).expect("write");
+    zone.advance(200).expect_err("a NaN must stop the run");
+    assert_eq!(zone.steps_done(), 2 + 64);
+}
+
+/// A cancelled command stops the run between submissions: the first step's chunk, then the cancel error.
+#[test]
+fn a_cancelled_run_stops_between_chunks() {
+    let case = cases::taylor_green();
+    let Some(mut zone) = zone_of(&case, &Limits::default()) else { return };
+    let progress = Progress::new();
+    let result = scoped(Some(progress.clone()), || {
+        progress.cancel();
+        zone.advance(200)
+    });
+    assert!(matches!(result, Err(Error::Cancelled(_))), "{result:?}");
+    assert_eq!(zone.steps_done(), 1);
+}
+
+/// What the device cannot hold in single precision is refused at upload, naming it: a reference density past f32's range
+/// (a constant), and an initial density whose deviation from it is past that range (the state).
+#[test]
+fn values_past_single_precision_are_refused() {
+    let case = cases::taylor_green();
+    let policy = Policy::from_env().expect("FIELDCRAFT_GPU names a policy");
+    let open = |fluid: Fluid, initial: &dyn Fn([f64; 3]) -> (f64, [f64; 3])| {
+        GpuZone::new(&case.mesh, &case.boundaries(), fluid, case.dt, initial, &Limits::default(), policy, Options::default())
+    };
+    let heavy = Fluid { density: 1e39, ..case.fluid };
+    match open(heavy, &|_| (1e39, [0.0; 3])) {
+        Err(Error::NoDevice) if !gpu_required() => return,
+        Err(Error::Invalid(m)) => assert!(m.contains("rho_ref") && m.contains("single precision"), "{m}"),
+        other => panic!("a reference density past f32 opened: {:?}", other.map(|_| ())),
+    }
+    match open(case.fluid, &|_| (1e39, [0.0; 3])) {
+        Err(Error::Invalid(m)) => assert!(m.contains("single precision"), "{m}"),
+        other => panic!("a density past f32 opened: {:?}", other.map(|_| ())),
+    }
 }

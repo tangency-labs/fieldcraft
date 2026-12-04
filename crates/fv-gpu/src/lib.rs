@@ -27,6 +27,14 @@ pub enum Error {
     Device(String),
     #[error(transparent)]
     Fv(#[from] fieldcraft_fv::Error),
+    /// The command was cancelled between submissions.
+    #[error(transparent)]
+    Cancelled(#[from] fieldcraft_model::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// A count or index as a 32-bit device word, or a limit error naming `what`.
+pub(crate) fn to_u32(n: usize, what: &str) -> Result<u32> {
+    u32::try_from(n).map_err(|_| Error::Limit(format!("{what}: {n} does not fit the device's 32-bit indices")))
+}

@@ -7,12 +7,13 @@ use fieldcraft_fv::boundary::{Boundaries, Condition};
 use fieldcraft_fv::geometry::NO_CELL as MESH_NO_CELL;
 use fieldcraft_fv::gradient::{DifferenceFit, LeastSquares};
 use fieldcraft_fv::mesh::Mesh;
-use fieldcraft_fv::pressure::{LineSolve, Row, for_zone};
-use fieldcraft_fv::step::{Fluid, Solver, State};
+use fieldcraft_fv::pressure::{LineSolve, Row, for_zone, mass};
+use fieldcraft_fv::step::{Fluid, State, check_inputs};
 
 use crate::Error;
 use crate::Result;
 use crate::layout::{LANES, Layout, NO_CELL};
+use crate::to_u32;
 
 /// The pressure solve's tolerance on the device: the unit round-off of f32.
 pub const TAU: f64 = f32::EPSILON as f64 / 2.0;
@@ -34,9 +35,9 @@ pub struct Constants {
 /// The vertex points of a least-squares stencil per slot: slot `s`'s are `entries[ptr[s]..ptr[s + 1]]`, each the
 /// neighbour's slot and its vector from the cell centre. Empty for every slot whose face stencil spans.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct VertexStencil {
-    pub ptr: Vec<u32>,
-    pub entries: Vec<(u32, [f64; 3])>,
+struct VertexStencil {
+    ptr: Vec<u32>,
+    entries: Vec<(u32, [f64; 3])>,
 }
 
 /// Everything the device stores that does not change in a run, in the layout's order.
@@ -47,8 +48,6 @@ pub struct Tables {
     pub slots: usize,
     pub faces: usize,
     pub boundary_faces: usize,
-    /// Device face φ → mesh face.
-    pub face_of: Vec<u32>,
     /// `slots + 1` entry offsets, the entries (two words each), then from `vtx_at` the `2·slots + 1` offsets into `vtx`:
     /// slot `s`'s density points are `vtx[off[2s]..off[2s + 1]]`, its velocity points `vtx[off[2s + 1]..off[2s + 2]]`.
     /// After those offsets, the neighbour slot of each entry of `vtx`, in order.
@@ -61,14 +60,10 @@ pub struct Tables {
     pub sweep_f: Vec<[f64; 4]>,
     pub sweep_i: Vec<u32>,
     pub line_tbl: Vec<u32>,
-    /// The density and velocity gradients' vertex points.
-    pub vertex_rho: VertexStencil,
-    pub vertex_u: VertexStencil,
     /// (β, α) per sweep.
     pub coef: Vec<(f64, f64)>,
     pub constants: Constants,
     pub rho: f64,
-    pub iterations: usize,
 }
 
 /// Entry flag: this cell is the face's neighbour side (sign −1).
@@ -95,22 +90,29 @@ fn vertex_stencil(ls: &LeastSquares, layout: &Layout, slots: usize) -> Result<Ve
                 out.entries.push((at(layout.slot_of_cell(), n as usize)?, d));
             }
         }
-        out.ptr.push(word(out.entries.len(), "vertex point count")?);
+        out.ptr.push(to_u32(out.entries.len(), "vertex point count")?);
     }
     Ok(out)
 }
 
 impl Tables {
-    /// The tables of a zone in the Hilbert layout. Refuses what `Solver::new` refuses, and an inflow or a port.
-    pub fn new(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, limits: &Limits) -> Result<Tables> {
-        validate(mesh, boundaries, &fluid, dt, limits)?;
-        refuse_unsupported(mesh, boundaries)?;
-        let (lines, solve) = for_zone(mesh, boundaries, fluid.sound_speed, dt, TAU, limits)?;
-        let layout = Layout::new(mesh, &lines)?;
-        build(mesh, boundaries, fluid, dt, &solve, layout)
+    /// Sweeps per pressure solve.
+    pub fn iterations(&self) -> usize {
+        self.coef.len()
     }
 
-    /// The same in a given layout of the same lines.
+    /// The tables of a zone in the Hilbert layout. Refuses what `Solver::new` refuses, and an inflow or a port.
+    pub fn new(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, limits: &Limits) -> Result<Tables> {
+        refuse_unsupported(mesh, boundaries)?;
+        check_inputs(mesh, boundaries, &fluid, dt, limits)?;
+        let (lines, solve) = for_zone(mesh, boundaries, fluid.sound_speed, dt, TAU, limits)?;
+        let layout = Layout::new(mesh, &lines)?;
+        build(mesh, boundaries, fluid, dt, &solve, layout, limits)
+    }
+
+    /// The same in a given layout of the same lines. `solve` is the zone's own `for_zone` solve (its τ may differ) at
+    /// this `dt` and speed of sound; `Error::Invalid` when its matrix is another one, `Error::Limit` above the
+    /// solve-iteration or line-length limit.
     #[allow(clippy::too_many_arguments)]
     pub fn with_layout(
         mesh: &Mesh,
@@ -121,9 +123,14 @@ impl Tables {
         solve: &LineSolve,
         layout: Layout,
     ) -> Result<Tables> {
-        validate(mesh, boundaries, &fluid, dt, limits)?;
         refuse_unsupported(mesh, boundaries)?;
-        build(mesh, boundaries, fluid, dt, solve, layout)
+        check_inputs(mesh, boundaries, &fluid, dt, limits)?;
+        let (_, expected) = for_zone(mesh, boundaries, fluid.sound_speed, dt, TAU, limits)?;
+        let same = solve.unknowns() == expected.unknowns() && (0..solve.unknowns()).all(|j| solve.row(j) == expected.row(j));
+        if !same {
+            return Err(Error::Invalid("the prepared solve is not the pressure matrix of this zone at this time step and speed of sound".into()));
+        }
+        build(mesh, boundaries, fluid, dt, solve, layout, limits)
     }
 
     /// A state in device order: (m, ρ − ρ_ref) per slot (zeros in padding) and the flux per device face.
@@ -150,40 +157,39 @@ impl Tables {
         }
         let mut flux = vec![0.0; self.faces];
         for (phi, value) in flux.iter_mut().enumerate() {
-            *value = at(&state.flux, at(&self.face_of, phi)? as usize)?;
+            *value = at(&state.flux, at(self.layout.face_order(), phi)? as usize)?;
         }
         Ok((cells, flux))
     }
 
-    /// The state of device values: ρ = ρ_ref + ρ′ in f64.
+    /// The state of device values ([`unpack_state`]).
     pub fn unpack(&self, cells: &[[f32; 4]], flux: &[f32], time: f64) -> Result<State> {
-        if cells.len() != self.slots || flux.len() != self.faces {
-            return Err(Error::Invalid(format!(
-                "the device holds {} slots and {} faces; the tables have {} and {}",
-                cells.len(),
-                flux.len(),
-                self.slots,
-                self.faces
-            )));
-        }
-        let rho_ref = self.constants.rho_ref;
-        let mut density = vec![rho_ref; self.cells];
-        let mut momentum = vec![[0.0; 3]; self.cells];
-        for (slot, record) in cells.iter().enumerate() {
-            let cell = at(self.layout.cell_of_slot(), slot)?;
-            if cell == NO_CELL {
-                continue;
-            }
-            let c = cell as usize;
-            set(&mut density, c, rho_ref + f64::from(record[3]))?;
-            set(&mut momentum, c, [f64::from(record[0]), f64::from(record[1]), f64::from(record[2])])?;
-        }
-        let mut mesh_flux = vec![0.0; self.faces];
-        for (phi, &value) in flux.iter().enumerate() {
-            set(&mut mesh_flux, at(&self.face_of, phi)? as usize, f64::from(value))?;
-        }
-        Ok(State { time, density, momentum, flux: mesh_flux })
+        unpack_state(&self.layout, self.constants.rho_ref, cells, flux, time)
     }
+}
+
+/// The state of device values in `layout`'s order: ρ = ρ_ref + ρ′ in f64.
+pub fn unpack_state(layout: &Layout, rho_ref: f64, cells: &[[f32; 4]], flux: &[f32], time: f64) -> Result<State> {
+    let (slots, faces, cell_count) = (layout.slots(), layout.face_order().len(), layout.slot_of_cell().len());
+    if cells.len() != slots || flux.len() != faces {
+        return Err(Error::Invalid(format!("the device holds {} slots and {} faces; the layout has {slots} and {faces}", cells.len(), flux.len(),)));
+    }
+    let mut density = vec![rho_ref; cell_count];
+    let mut momentum = vec![[0.0; 3]; cell_count];
+    for (slot, record) in cells.iter().enumerate() {
+        let cell = at(layout.cell_of_slot(), slot)?;
+        if cell == NO_CELL {
+            continue;
+        }
+        let c = cell as usize;
+        set(&mut density, c, rho_ref + f64::from(record[3]))?;
+        set(&mut momentum, c, [f64::from(record[0]), f64::from(record[1]), f64::from(record[2])])?;
+    }
+    let mut mesh_flux = vec![0.0; faces];
+    for (phi, &value) in flux.iter().enumerate() {
+        set(&mut mesh_flux, at(layout.face_order(), phi)? as usize, f64::from(value))?;
+    }
+    Ok(State { time, density, momentum, flux: mesh_flux })
 }
 
 /// A boundary face's index in the device order, for faces not on a patch.
@@ -207,32 +213,6 @@ fn set<T>(values: &mut [T], index: usize, value: T) -> Result<()> {
     Ok(())
 }
 
-fn word(value: usize, what: &str) -> Result<u32> {
-    u32::try_from(value).map_err(|_| Error::Limit(format!("{what} {value} does not fit a device word")))
-}
-
-/// The checks `Solver::new` makes, with its messages.
-fn validate(mesh: &Mesh, boundaries: &Boundaries, fluid: &Fluid, dt: f64, limits: &Limits) -> Result<()> {
-    let positive = |v: f64| v.is_finite() && v > 0.0;
-    if !(positive(fluid.density) && positive(fluid.sound_speed) && positive(dt)) {
-        return Err(Error::Invalid("the density, the speed of sound and the time step must be positive and finite".into()));
-    }
-    if !(fluid.viscosity.is_finite() && fluid.viscosity >= 0.0 && fluid.bulk_viscosity.is_finite() && fluid.bulk_viscosity >= 0.0) {
-        return Err(Error::Invalid("the viscosities must be finite and not negative".into()));
-    }
-    if fluid.body_force.iter().any(|g| !g.is_finite()) {
-        return Err(Error::Invalid("the body force must be finite".into()));
-    }
-    if mesh.cells() > limits.max_cells {
-        return Err(Error::Limit(format!("the mesh has {} cells, more than the limit of {}", mesh.cells(), limits.max_cells)));
-    }
-    let dt_limit = Solver::viscous_time_step(mesh, boundaries, fluid)?;
-    if dt > dt_limit {
-        return Err(Error::Invalid(format!("the time step {dt} is past the viscous stability limit {dt_limit} (explicit viscous term)")));
-    }
-    Ok(())
-}
-
 /// Inflows and receiver ports are not on the device yet: refused, not approximated.
 fn refuse_unsupported(mesh: &Mesh, boundaries: &Boundaries) -> Result<()> {
     let not_supported =
@@ -249,7 +229,14 @@ fn refuse_unsupported(mesh: &Mesh, boundaries: &Boundaries) -> Result<()> {
 }
 
 /// The tables for a validated zone: the device order of its faces, cells, rows and lines.
-fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &LineSolve, layout: Layout) -> Result<Tables> {
+fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &LineSolve, layout: Layout, limits: &Limits) -> Result<Tables> {
+    if solve.iterations() > limits.max_solve_iterations {
+        return Err(Error::Limit(format!(
+            "the prepared solve takes {} sweeps, more than the limit of {}",
+            solve.iterations(),
+            limits.max_solve_iterations
+        )));
+    }
     let geometry = mesh.geometry();
     let cells = mesh.cells();
     let faces = mesh.faces().len();
@@ -270,7 +257,7 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
     let mut boundary_faces = 0usize;
     for (phi, &f) in face_order.iter().enumerate() {
         if at(geometry.neighbour(), f as usize)? == MESH_NO_CELL {
-            set(&mut beta_of, phi, word(boundary_faces, "boundary face")?)?;
+            set(&mut beta_of, phi, to_u32(boundary_faces, "boundary face")?)?;
             boundary_faces += 1;
         }
     }
@@ -309,7 +296,7 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
     let mut words = Vec::new();
     let mut entries = 0usize;
     for slot in 0..slots {
-        offsets.push(word(entries, "entry count")?);
+        offsets.push(to_u32(entries, "entry count")?);
         let cell = at(layout.cell_of_slot(), slot)?;
         if cell == NO_CELL {
             continue;
@@ -347,7 +334,7 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
             entries += 1;
         }
     }
-    offsets.push(word(entries, "entry count")?);
+    offsets.push(to_u32(entries, "entry count")?);
     let mut cell_faces = offsets;
     cell_faces.extend(words);
 
@@ -355,6 +342,7 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
     let lu = LeastSquares::new(mesh, &boundaries.velocity_given())?;
     let fit = DifferenceFit::new(mesh, &boundaries.pressure_given(), &boundaries.walls())?;
     let c2 = fluid.sound_speed * fluid.sound_speed;
+    let masses = mass(mesh, fluid.sound_speed, dt);
     let mut cell_geo = vec![[0.0; 4]; 6 * slots];
     for slot in 0..slots {
         let cell = at(layout.cell_of_slot(), slot)?;
@@ -364,7 +352,7 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         let c = cell as usize;
         let v = at(mesh.volumes(), c)?;
         let (l, u, f) = (at(lr.inverse(), c)?, at(lu.inverse(), c)?, at(fit.inverse(), c)?);
-        let m = (4.0 / (c2 * dt * dt)) * v;
+        let m = at(&masses, c)?;
         let record = [
             [l[0][0], l[0][1], l[0][2], 1.0 / v],
             [l[1][1], l[1][2], l[2][2], v],
@@ -413,7 +401,10 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
             while len < layers && at(layout.cell_of_slot(), base + len * LANES + lane)? != NO_CELL {
                 len += 1;
             }
-            set(&mut line_tbl, record + 4 + lane, word(len, "line length")?)?;
+            if len > limits.max_line_cells {
+                return Err(Error::Limit(format!("a line of {len} cells is longer than the limit of {}", limits.max_line_cells)));
+            }
+            set(&mut line_tbl, record + 4 + lane, to_u32(len, "line length")?)?;
         }
     }
 
@@ -430,7 +421,6 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         bulk: rho_ref * fluid.bulk_viscosity - 2.0 * mu / 3.0,
         body: fluid.body_force,
     };
-    let face_of = face_order.to_vec();
     let vertex_rho = vertex_stencil(&lr, &layout, slots)?;
     let vertex_u = vertex_stencil(&lu, &layout, slots)?;
     let vtx_at = cell_faces.len();
@@ -440,7 +430,7 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         for stencil in [&vertex_rho, &vertex_u] {
             let (a, b) = (at(&stencil.ptr, slot)? as usize, at(&stencil.ptr, slot + 1)? as usize);
             vtx.extend_from_slice(stencil.entries.get(a..b).ok_or_else(|| internal("a vertex stencil is out of range".into()))?);
-            cell_faces.push(word(vtx.len(), "vertex point count")?);
+            cell_faces.push(to_u32(vtx.len(), "vertex point count")?);
         }
     }
     // The points' neighbour slots follow the offsets: indices stay in u32 words (never bits inside an f32).
@@ -453,7 +443,6 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         slots,
         faces,
         boundary_faces,
-        face_of,
         cell_faces,
         vtx_at,
         vtx,
@@ -462,19 +451,16 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         sweep_f,
         sweep_i,
         line_tbl,
-        vertex_rho,
-        vertex_u,
         coef: solve.coefficients().to_vec(),
         constants,
         rho: solve.rho(),
-        iterations: solve.iterations(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use fieldcraft_fv::mesh::Periodic;
-    use fieldcraft_fv::step::initial_state;
+    use fieldcraft_fv::step::{Solver, initial_state};
     use fieldcraft_mesh::block::{Block, block};
     use fieldcraft_model::ElementKind;
 
@@ -609,7 +595,7 @@ mod tests {
                 for (k, (&f, &sign)) in faces.iter().zip(signs).enumerate() {
                     let (e0, e1) = found[k];
                     let phi = (e0 & !(NEIGH | SELF | BOUNDARY)) as usize;
-                    assert_eq!(t.face_of[phi], f, "entry {k} of slot {slot} is the cell's k-th face");
+                    assert_eq!(t.layout.face_order()[phi], f, "entry {k} of slot {slot} is the cell's k-th face");
                     assert_eq!(e0 & NEIGH != 0, sign < 0.0);
                     assert_eq!(e0 & SELF != 0, sign == 0.0);
                     let f = f as usize;
@@ -640,7 +626,7 @@ mod tests {
             let geometry = mesh.geometry();
             let mut beta = 0;
             for phi in 0..t.faces {
-                let f = t.face_of[phi] as usize;
+                let f = t.layout.face_order()[phi] as usize;
                 assert_eq!(t.face_geo[3 * phi], [geometry.area()[f][0], geometry.area()[f][1], geometry.area()[f][2], geometry.coeff()[f]]);
                 let d = geometry.delta()[f];
                 assert_eq!(t.face_geo[3 * phi + 1], [d[0], d[1], d[2], geometry.lambda()[f]]);
@@ -672,11 +658,11 @@ mod tests {
     fn vertex_points_of_the_walled_wedge_are_exported() {
         let (mesh, boundaries, t) = tables_of(Case::Wedge);
         let lr = LeastSquares::new(&mesh, &boundaries.density_given()).expect("lsq");
-        assert_eq!(t.vertex_rho.ptr.len(), t.slots + 1);
+        let offsets = &t.cell_faces[t.vtx_at..t.vtx_at + 2 * t.slots + 1];
         let mut total = 0;
         for slot in 0..t.slots {
             let cell = t.layout.cell_of_slot()[slot];
-            let (a, b) = (t.vertex_rho.ptr[slot] as usize, t.vertex_rho.ptr[slot + 1] as usize);
+            let (a, b) = (offsets[2 * slot] as usize, offsets[2 * slot + 1] as usize);
             if cell == NO_CELL {
                 assert_eq!(a, b);
                 continue;
@@ -684,7 +670,7 @@ mod tests {
             let (cells, d) = lr.extra(cell as usize);
             assert_eq!(b - a, cells.len());
             for (k, (&n, &dk)) in cells.iter().zip(d).enumerate() {
-                assert_eq!(t.vertex_rho.entries[a + k], (t.layout.slot_of_cell()[n as usize], dk));
+                assert_eq!(t.vtx[a + k], (t.layout.slot_of_cell()[n as usize], dk));
             }
             total += b - a;
         }
@@ -806,11 +792,30 @@ mod tests {
         assert!(err.to_string().starts_with("not supported yet"), "{err}");
 
         let (mesh, b, fluid, dt) = setup(Case::Hex);
+        // The inputs are checked by the solver's own check (`fieldcraft_fv::step::check_inputs`), so its error.
         let err = Tables::new(&mesh, &b, fluid, 4.0 * dt, &Limits::default()).expect_err("dt past the limit");
-        assert!(matches!(err, Error::Invalid(_)), "{err}");
+        assert!(matches!(err, Error::Fv(FvError::Invalid(_))), "{err}");
         let negative = Fluid { density: -1.0, ..fluid };
         let err = Tables::new(&mesh, &b, negative, dt, &Limits::default()).expect_err("negative density");
+        assert!(matches!(err, Error::Fv(FvError::Invalid(_))), "{err}");
+    }
+
+    /// A prepared solve is refused above the iteration limit, when its matrix is another time step's, and when the
+    /// limits shorten its lines.
+    #[test]
+    fn a_prepared_solve_is_checked() {
+        let (mesh, b, fluid, dt) = setup(Case::Hex);
+        let limits = Limits::default();
+        let (lines, solve) = for_zone(&mesh, &b, fluid.sound_speed, dt, TAU, &limits).expect("zone");
+        let layout = || Layout::new(&mesh, &lines).expect("layout");
+        assert!(Tables::with_layout(&mesh, &b, fluid, dt, &limits, &solve, layout()).is_ok());
+        let few = Limits { max_solve_iterations: 1, ..limits };
+        let err = Tables::with_layout(&mesh, &b, fluid, dt, &few, &solve, layout()).expect_err("over the iteration limit");
+        assert!(matches!(err, Error::Limit(_) | Error::Fv(FvError::Limit(_))), "{err}");
+        let err = Tables::with_layout(&mesh, &b, fluid, 0.5 * dt, &limits, &solve, layout()).expect_err("another time step");
         assert!(matches!(err, Error::Invalid(_)), "{err}");
+        let short = Limits { max_line_cells: 1, ..limits };
+        assert!(Tables::with_layout(&mesh, &b, fluid, dt, &short, &solve, layout()).is_err(), "lines past the line limit");
     }
 
     #[test]
@@ -828,7 +833,7 @@ mod tests {
             let m = state.momentum[c];
             assert_eq!(back.momentum[c], [m[0] as f32 as f64, m[1] as f32 as f64, m[2] as f32 as f64], "momentum of cell {c}");
         }
-        for (phi, &f) in t.face_of.iter().enumerate() {
+        for (phi, &f) in t.layout.face_order().iter().enumerate() {
             assert_eq!(back.flux[f as usize], flux32[phi] as f64, "flux of face {f}");
         }
     }

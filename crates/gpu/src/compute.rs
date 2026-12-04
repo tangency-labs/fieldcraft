@@ -4,6 +4,7 @@
 //! compiles for a device lives in the device's cache ([`ComputeDevice::with_cache`]) and goes with it.
 
 use std::any::Any;
+use std::borrow::Borrow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -69,23 +70,54 @@ impl ComputeDevice {
     }
 
     /// [`ComputeDevice::read`] with the copy recorded after the work already in `enc`, submitted with it.
-    pub fn read_after(&self, mut enc: wgpu::CommandEncoder, src: &wgpu::Buffer, offset: u64, size: u64, timeout: Duration) -> Result<Vec<u8>> {
-        if !offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) {
-            return Err(compute_error(format!("a readback from offset {offset} bytes is not a multiple of {} bytes", wgpu::COPY_BUFFER_ALIGNMENT)));
+    pub fn read_after(&self, enc: wgpu::CommandEncoder, src: &wgpu::Buffer, offset: u64, size: u64, timeout: Duration) -> Result<Vec<u8>> {
+        let mut parts = self.read_regions_after(enc, &[(src, offset, size)], timeout)?;
+        parts.pop().ok_or_else(|| compute_error("a readback returned no data"))
+    }
+
+    /// One readback of several `(buffer, offset, size)` regions after the work in `enc`: one staging buffer, one
+    /// submission and one wait. Each region comes back rounded as [`readback_size`] rounds it.
+    pub fn read_regions_after(
+        &self,
+        mut enc: wgpu::CommandEncoder,
+        regions: &[(&wgpu::Buffer, u64, u64)],
+        timeout: Duration,
+    ) -> Result<Vec<Vec<u8>>> {
+        let mut sizes = Vec::with_capacity(regions.len());
+        for &(src, offset, size) in regions {
+            if !offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) {
+                return Err(compute_error(format!(
+                    "a readback from offset {offset} bytes is not a multiple of {} bytes",
+                    wgpu::COPY_BUFFER_ALIGNMENT
+                )));
+            }
+            sizes.push(
+                readback_size(offset, size, src.size())
+                    .ok_or_else(|| compute_error(format!("a readback of {size} bytes at offset {offset} from a buffer of {} bytes", src.size())))?,
+            );
         }
-        let size = readback_size(offset, size, src.size())
-            .ok_or_else(|| compute_error(format!("a readback of {size} bytes at offset {offset} from a buffer of {} bytes", src.size())))?;
-        if size == 0 {
+        let total = sizes.iter().try_fold(0u64, |a, &s| a.checked_add(s));
+        let cap = self.device.limits().max_buffer_size;
+        let total = match total {
+            Some(t) if t <= cap => t,
+            _ => return Err(compute_error(format!("a readback of {} regions exceeds the device's largest buffer ({cap} bytes)", regions.len()))),
+        };
+        if total == 0 {
             self.queue.submit([enc.finish()]);
-            return Ok(Vec::new());
+            return Ok(vec![Vec::new(); regions.len()]);
         }
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fieldcraft readback"),
-            size,
+            size: total,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        enc.copy_buffer_to_buffer(src, offset, &staging, 0, size);
+        // Every size is a multiple of the copy alignment, so each region lands aligned.
+        let mut at = 0;
+        for (&(src, offset, _), &size) in regions.iter().zip(&sizes) {
+            enc.copy_buffer_to_buffer(src, offset, &staging, at, size);
+            at += size;
+        }
         let copied = self.queue.submit([enc.finish()]);
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -100,9 +132,17 @@ impl ComputeDevice {
                 .map(|_| ())
                 .map_err(|e| compute_error(format!("the device did not answer within {} s: {e}", timeout.as_secs())))
         })?;
-        let bytes = slice.get_mapped_range().map_err(compute_error)?.to_vec();
+        let mapped = slice.get_mapped_range().map_err(compute_error)?;
+        let mut parts = Vec::with_capacity(regions.len());
+        let mut at = 0usize;
+        for &size in &sizes {
+            let end = at + size as usize;
+            parts.push(mapped.get(at..end).ok_or_else(|| compute_error("a readback came back short"))?.to_vec());
+            at = end;
+        }
+        drop(mapped);
         staging.unmap();
-        Ok(bytes)
+        Ok(parts)
     }
 
     /// `count` single-precision values from `offset`, as [`ComputeDevice::read`].
@@ -123,6 +163,174 @@ impl ComputeDevice {
         }
         Ok(value)
     }
+}
+
+/// What a kernel took over a run.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct KernelTime {
+    pub dispatches: u64,
+    pub seconds: f64,
+}
+
+/// Seconds in a nanosecond: GPU timestamp periods are in nanoseconds (wgpu).
+const NANOSECOND: f64 = 1e-9; // unit-factors: wall-clock profiling time, not a model quantity
+
+impl ComputeDevice {
+    /// Records `count` passes with `pass(compute_pass, i)` and times each with timestamp queries (the
+    /// device needs `TIMESTAMP_QUERY`). Passes go in submissions of as many as one query set holds; each
+    /// submission is read back before the next. Returns each pass's GPU seconds. `map` turns a device error
+    /// into the caller's `E`.
+    pub fn timed<E>(
+        &self,
+        label: &str,
+        count: usize,
+        timeout: Duration,
+        mut pass: impl FnMut(&mut wgpu::ComputePass<'_>, usize) -> std::result::Result<(), E>,
+        map: impl Fn(GpuError) -> E,
+    ) -> std::result::Result<Vec<f64>, E> {
+        const PER_SUBMISSION: usize = (wgpu::QUERY_SET_MAX_QUERIES / 2) as usize;
+        let mut seconds = Vec::with_capacity(count);
+        for first in (0..count).step_by(PER_SUBMISSION) {
+            let n = PER_SUBMISSION.min(count - first);
+            let queries = u32::try_from(2 * n).map_err(|_| map(compute_error("too many timestamp queries")))?;
+            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+            let query =
+                self.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some(label), ty: wgpu::QueryType::Timestamp, count: queries });
+            let result = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: u64::from(queries) * 8,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            for i in 0..n {
+                let mut compute_pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(label),
+                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        query_set: &query,
+                        beginning_of_pass_write_index: Some(2 * i as u32),
+                        end_of_pass_write_index: Some(2 * i as u32 + 1),
+                    }),
+                });
+                pass(&mut compute_pass, first + i)?;
+            }
+            enc.resolve_query_set(&query, 0..queries, &result, 0);
+            let bytes = self.read_after(enc, &result, 0, u64::from(queries) * 8, timeout).map_err(&map)?;
+            let period = f64::from(self.queue.get_timestamp_period());
+            for pair in bytes.as_chunks::<16>().0 {
+                let [begin, end] = pair.as_chunks::<8>().0 else { return Err(map(compute_error("invalid timestamp pair"))) };
+                let ticks =
+                    u64::from_le_bytes(*end).checked_sub(u64::from_le_bytes(*begin)).ok_or_else(|| map(compute_error("invalid GPU timestamps")))?;
+                seconds.push(ticks as f64 * period * NANOSECOND);
+            }
+        }
+        Ok(seconds)
+    }
+}
+
+/// The buffer bindings each compute entry point uses, read from a WGSL shader (naga's analysis of which
+/// globals an entry point reaches), so a kernel's bind group holds only those.
+pub struct Reflection {
+    /// Per kernel its name and (binding, type) in binding order.
+    pub kernels: Vec<(String, Vec<(u32, wgpu::BufferBindingType)>)>,
+    /// The most storage buffers one kernel binds.
+    pub storage_buffers: u32,
+}
+
+/// Reflects `shader`'s compute entry points, or only `entry_points`, in that order. Every binding must be a
+/// buffer in group 0.
+pub fn reflect(shader: &str, entry_points: Option<&[&str]>) -> Result<Reflection> {
+    use wgpu::naga;
+    let fail = |e: String| compute_error(format!("the shader does not parse: {e}"));
+    let module = naga::front::wgsl::parse_str(shader).map_err(|e| fail(e.emit_to_string(shader)))?;
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module)
+        .map_err(|e| fail(e.emit_to_string(shader)))?;
+    let indices: Vec<usize> = match entry_points {
+        Some(names) => names
+            .iter()
+            .map(|name| module.entry_points.iter().position(|e| e.name == *name).ok_or_else(|| fail(format!("no entry point {name}"))))
+            .collect::<Result<_>>()?,
+        None => (0..module.entry_points.len()).filter(|&i| module.entry_points[i].stage == naga::ShaderStage::Compute).collect(),
+    };
+    let mut kernels = Vec::with_capacity(indices.len());
+    for index in indices {
+        let name = module.entry_points[index].name.as_str();
+        let uses = info.get_entry_point(index);
+        let mut bindings = Vec::new();
+        for (handle, var) in module.global_variables.iter() {
+            let (Some(binding), false) = (&var.binding, uses[handle].is_empty()) else { continue };
+            let ty = match var.space {
+                naga::AddressSpace::Uniform => wgpu::BufferBindingType::Uniform,
+                naga::AddressSpace::Storage { access } => {
+                    wgpu::BufferBindingType::Storage { read_only: !access.contains(naga::StorageAccess::STORE) }
+                }
+                _ => return Err(fail(format!("{name}: binding {} is not a buffer", binding.binding))),
+            };
+            if binding.group != 0 {
+                return Err(fail(format!("{name}: binding {} is not in group 0", binding.binding)));
+            }
+            bindings.push((binding.binding, ty));
+        }
+        bindings.sort_by_key(|(b, _)| *b);
+        kernels.push((name.to_string(), bindings));
+    }
+    let storage = |b: &[(u32, wgpu::BufferBindingType)]| b.iter().filter(|(_, t)| matches!(t, wgpu::BufferBindingType::Storage { .. })).count();
+    let storage_buffers = kernels.iter().map(|(_, b)| storage(b)).max().unwrap_or(0) as u32;
+    Ok(Reflection { kernels, storage_buffers })
+}
+
+/// Refuses an adapter that allows fewer storage buffers per compute stage than a kernel binds, before
+/// anything is built, with what to do instead.
+pub fn check_storage_buffers(backend: wgpu::Backend, have: u32, need: u32) -> Result<()> {
+    if have >= need {
+        return Ok(());
+    }
+    let backend = match backend {
+        wgpu::Backend::Gl => "OpenGL",
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Dx12 => "DX12",
+        wgpu::Backend::BrowserWebGpu => "WebGPU",
+        wgpu::Backend::Noop => "no-op",
+    };
+    Err(compute_error(format!(
+        "this GPU's {backend} backend allows {have} storage buffers per compute stage and the fluid solver needs {need}: solve with `backend: \"cpu\"`, or use a Vulkan, Metal or DX12 adapter (`WGPU_BACKEND`)"
+    )))
+}
+
+/// Workgroups in one row of a dispatch: a dispatch of several rows is exactly this wide, so a shader can
+/// flatten its workgroups with this one width.
+pub const MAX_GROUPS_X: u32 = 32768;
+
+/// Most workgroup rows a dispatch may have (WebGPU's per-dimension limit).
+const MAX_GROUP_ROWS: u32 = 65535;
+
+/// The workgroup grid (x, y) of a dispatch of `workgroups` workgroups (at least one): one row of up to
+/// [`MAX_GROUPS_X`], or rows of exactly that many.
+pub fn groups(workgroups: usize) -> Result<(u32, u32)> {
+    let too_many = || GpuError::Size("too many workgroups for one dispatch".into());
+    let total = u32::try_from(workgroups.max(1)).map_err(|_| too_many())?;
+    let gx = total.min(MAX_GROUPS_X);
+    let gy = total.div_ceil(gx);
+    if gy > MAX_GROUP_ROWS {
+        return Err(too_many());
+    }
+    Ok((gx, gy))
+}
+
+/// [`groups`] for `items` work items of `workgroup_size` per workgroup.
+pub fn groups_for_items(items: usize, workgroup_size: usize) -> Result<(u32, u32)> {
+    groups(items.div_ceil(workgroup_size.max(1)))
+}
+
+/// Little-endian bytes of single-precision values.
+pub fn bytes_f32<T: Borrow<f32>>(values: impl IntoIterator<Item = T>) -> Vec<u8> {
+    values.into_iter().flat_map(|v| v.borrow().to_le_bytes()).collect()
+}
+
+/// Little-endian bytes of 32-bit words.
+pub fn bytes_u32<T: Borrow<u32>>(values: impl IntoIterator<Item = T>) -> Vec<u8> {
+    values.into_iter().flat_map(|v| v.borrow().to_le_bytes()).collect()
 }
 
 /// The devices kept: one per adapter and feature set, the most recent open for each.
@@ -394,5 +602,32 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Ok(())).unwrap();
         wait_for_readback(&rx, Duration::ZERO, |_| Ok(())).unwrap();
+    }
+
+    /// Rows of a multi-row dispatch are exactly `MAX_GROUPS_X` wide and cover every item.
+    #[test]
+    fn dispatches_cover_their_items_in_full_rows() {
+        let row = MAX_GROUPS_X as usize;
+        for count in [0, 1, 2, 63, 64, 65, row - 1, row, row + 1, 3 * row - 7] {
+            let (gx, gy) = groups(count).unwrap();
+            assert!(gy == 1 || gx == MAX_GROUPS_X, "{count}");
+            assert!(gx as usize * gy as usize >= count.max(1), "{count}");
+        }
+        assert!(groups(usize::MAX).is_err());
+        assert!(groups(MAX_GROUPS_X as usize * 65536).is_err());
+        assert_eq!(groups_for_items(65, 64).unwrap(), (2, 1));
+    }
+
+    /// An adapter that allows fewer is refused before anything is built, saying what to do.
+    #[test]
+    fn an_adapter_with_too_few_storage_buffers_is_refused_clearly() {
+        assert!(check_storage_buffers(wgpu::Backend::Gl, 16, 7).is_ok());
+        let e = check_storage_buffers(wgpu::Backend::Gl, 4, 7).unwrap_err();
+        assert!(matches!(&e, GpuError::Compute(_)));
+        let e = e.to_string();
+        println!("{e}");
+        for part in ["OpenGL backend allows 4 storage buffers", "needs 7", "backend: \"cpu\"", "WGPU_BACKEND"] {
+            assert!(e.contains(part), "{e}");
+        }
     }
 }

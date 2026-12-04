@@ -2207,8 +2207,6 @@ dependencies = [
  "fieldcraft-gpu",
  "fieldcraft-mesh",
  "fieldcraft-model",
- "log",
- "pollster 1.0.3",
  "thiserror 2.0.21",
  "wgpu",
 ]

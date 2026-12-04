@@ -1,26 +1,29 @@
-//! The rounding-error bound of one step against the CPU step (x3 §5 T4), for a unit round-off `unit`.
+//! The rounding-error bound of one step against the CPU step, for a unit round-off `unit`.
 #![allow(dead_code)]
 
 use fieldcraft_fv::boundary::Boundaries;
 use fieldcraft_fv::flux;
 use fieldcraft_fv::gradient::LeastSquares;
-use fieldcraft_fv::mesh::Mesh;
-use fieldcraft_fv::step::{Fluid, State};
+use fieldcraft_fv::mesh::{Mesh, Side};
+use fieldcraft_fv::step::{Fluid, State, VISCOUS_NUMBER_LIMIT};
 use fieldcraft_fv_gpu::Result;
 
-/// Roundings on the longest path of the momentum: least-squares gradient 13, blend 3, correction 9, stress 6,
+/// Roundings of a least-squares gradient over `n` stencil points: 3 per term (difference, weight, direction), the
+/// n − 1 of the sum (`num.rs`' rule), 5 of the 3×3 product. n = 6 gives 13.
+pub fn gradient_roundings(n: usize) -> f64 {
+    3.0 + n.saturating_sub(1) as f64 + 5.0
+}
+/// Roundings on the longest path of the momentum besides the gradient: blend 3, correction 9, stress 6,
 /// τ·S 5, cell sum 5, convection 10 (2 division, 2 mean, 1 product, 5 sum), AB2 and geometry 7.
-pub const N_M: f64 = 13.0 + 3.0 + 9.0 + 6.0 + 5.0 + 5.0 + 10.0 + 7.0;
+const N_M_REST: f64 = 3.0 + 9.0 + 6.0 + 5.0 + 5.0 + 10.0 + 7.0;
 /// Roundings of the Helmholtz right side: blend 3, dot 5, filter subtraction 1, λ and S 2, sum of 12 11, 2/Δt 1, mass term 2.
 pub const N_B: f64 = 3.0 + 5.0 + 1.0 + 2.0 + 11.0 + 1.0 + 2.0;
 /// Roundings of the density update.
 pub const N_R: f64 = 3.0;
-/// Roundings of the pressure gradient: least squares 13, face offset 9, S product and sum 7, 1/V and Δt 2.
-pub const N_G: f64 = 13.0 + 9.0 + 7.0 + 2.0;
-/// The two-point part's velocity difference over both time levels of AB2 (x3 §5 T4).
+/// Roundings of the pressure gradient besides the least squares: face offset 9, S product and sum 7, 1/V and Δt 2.
+const N_G_REST: f64 = 9.0 + 7.0 + 2.0;
+/// The two-point part's velocity difference over both time levels of AB2.
 const DIFFERENCE_FACTOR: f64 = 8.0;
-/// The viscous number of the explicit term is this fraction of Δt over its stability limit (x3 §5 T4).
-const VISCOUS_FRACTION: f64 = 0.75;
 
 fn internal(what: String) -> fieldcraft_fv_gpu::Error {
     fieldcraft_fv_gpu::Error::Fv(fieldcraft_fv::Error::Internal(what))
@@ -60,6 +63,28 @@ pub fn gradient_norm(mesh: &Mesh, boundaries: &Boundaries) -> Result<f64> {
     Ok(rows.iter().flatten().fold(0.0, |a, &b| a.max(b)))
 }
 
+/// The most points one cell's least-squares stencil sums over the density and velocity fits: its faces (a
+/// self-periodic face gives two points, an excluded boundary face none) and vertex points.
+pub fn max_stencil(mesh: &Mesh, boundaries: &Boundaries) -> Result<usize> {
+    let mut most = 0;
+    for include in [boundaries.density_given(), boundaries.velocity_given()] {
+        let fit = LeastSquares::new(mesh, &include)?;
+        for c in 0..mesh.cells() {
+            let mut points = fit.extra(c).0.len();
+            for &f in mesh.faces_of(c) {
+                let Some(face) = mesh.faces().get(f as usize) else { continue };
+                points += match face.side {
+                    _ if face.is_self_periodic() => 2,
+                    Side::Patch(p) => usize::from(include.get(usize::from(p)).copied().unwrap_or(false)),
+                    Side::Cell { .. } => 1,
+                };
+            }
+            most = most.max(points);
+        }
+    }
+    Ok(most)
+}
+
 /// (ε_ρ, ε_m) of one step from the CPU states before and after it.
 #[allow(clippy::too_many_arguments)]
 pub fn step_errors(
@@ -69,6 +94,7 @@ pub fn step_errors(
     dt: f64,
     viscous_dt: f64,
     k_grad: f64,
+    stencil: usize,
     before: &State,
     after: &State,
     delta_s: f64,
@@ -82,15 +108,15 @@ pub fn step_errors(
             [a[0].abs().max(b[0].abs()), a[1].abs().max(b[1].abs()), a[2].abs().max(b[2].abs())]
         })
         .collect();
-    let m_max = mag.iter().flatten().fold(0.0f64, |a, &b| a.max(b));
-    let rho_prime = |s: &State| s.density.iter().fold(0.0f64, |a, r| a.max((r - rho_ref).abs()));
+    let m_max = crate::fv_common::max_abs(mag.iter().flatten().copied());
+    let rho_prime = |s: &State| crate::fv_common::max_abs(s.density.iter().map(|r| r - rho_ref));
     let rho_prime_max = rho_prime(before).max(rho_prime(after));
-    let drho_max = before.density.iter().zip(&after.density).fold(0.0f64, |a, (x, y)| a.max((c2 * (y - x)).abs()));
+    let drho_max = crate::fv_common::max_abs(before.density.iter().zip(&after.density).map(|(x, y)| c2 * (y - x)));
     let p_max = c2 * rho_prime_max + drho_max;
-    let u_max = (0..n).fold(0.0f64, |a, c| {
+    let u_max = crate::fv_common::max_abs((0..n).map(|c| {
         let rho = before.density.get(c).copied().unwrap_or(rho_ref).min(after.density.get(c).copied().unwrap_or(rho_ref));
-        a.max(mag[c].iter().fold(0.0f64, |x, &m| x.max(m)) / rho)
-    });
+        crate::fv_common::max_abs(mag[c].iter().copied()) / rho
+    }));
 
     let volumes = mesh.volumes();
     let mut c_hat = 0.0f64;
@@ -111,9 +137,10 @@ pub fn step_errors(
         }
         c_hat = c_hat.max(dt * sum / (rho_ref * volumes.get(c).copied().unwrap_or(f64::INFINITY)));
     }
-    let v_hat = if viscous_dt.is_finite() { VISCOUS_FRACTION * dt / viscous_dt } else { 0.0 };
+    let v_hat = if viscous_dt.is_finite() { VISCOUS_NUMBER_LIMIT * dt / viscous_dt } else { 0.0 };
 
-    let eps_rho = unit * ((N_B + N_M) * rho_ref * c_hat + N_R * rho_prime_max) + delta_s / c2;
-    let eps_m = N_M * unit * (m_max + rho_ref * u_max * (c_hat + DIFFERENCE_FACTOR * v_hat)) + dt * k_grad * (c2 * eps_rho + N_G * unit * p_max);
+    let (n_m, n_g) = (gradient_roundings(stencil) + N_M_REST, gradient_roundings(stencil) + N_G_REST);
+    let eps_rho = unit * ((N_B + n_m) * rho_ref * c_hat + N_R * rho_prime_max) + delta_s / c2;
+    let eps_m = n_m * unit * (m_max + rho_ref * u_max * (c_hat + DIFFERENCE_FACTOR * v_hat)) + dt * k_grad * (c2 * eps_rho + n_g * unit * p_max);
     (eps_rho, eps_m)
 }

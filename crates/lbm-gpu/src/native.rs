@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use fieldcraft_gpu::compute::{self, ComputeDevice, Request};
+pub use fieldcraft_gpu::compute::KernelTime;
+use fieldcraft_gpu::compute::{self, ComputeDevice, Request, bytes_f32, bytes_u32};
 use fieldcraft_gpu::select::{self, Policy};
 use fieldcraft_lbm::backend::{Backend, Fields};
 use fieldcraft_lbm::lattice::{C, Q, W};
@@ -15,9 +16,6 @@ use fieldcraft_model::ThermalCondition;
 use wgpu::util::DeviceExt;
 
 const SHADER: &str = include_str!("lbm.wgsl");
-/// The widest row of workgroups. A dispatch wider than one row is exactly this wide ([`groups`]),
-/// so the shader flattens every dispatch's workgroups with this one row width.
-const MAX_GROUPS_X: u32 = 32768;
 const KIND_PULL: u32 = 0;
 const KIND_BOUNCE: u32 = 1;
 const KIND_REFLECT: u32 = 2;
@@ -85,9 +83,6 @@ const MAX_CHUNK: u64 = 64;
 /// How long one wait for the device may take before the solve gives up on it.
 const DEVICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Seconds in a nanosecond: GPU timestamp periods are in nanoseconds (wgpu).
-const NANOSECOND: f64 = 1e-9; // unit-factors: wall-clock profiling time, not a model quantity
-
 /// How many workgroups a dispatch runs: a count known to the host, or the count the device left at a byte offset
 /// of the Spalart–Allmaras gate buffer (`sa_gate` in lbm.wgsl), read by an indirect dispatch.
 #[derive(Clone, Copy, Debug)]
@@ -115,24 +110,9 @@ fn reserved<T>(len: usize, what: &str) -> Result<Vec<T>> {
     Ok(v)
 }
 
-/// Workgroup counts (x, y) covering `count` items: one row of up to [`MAX_GROUPS_X`], or rows of
-/// exactly that many.
+/// Workgroup counts (x, y) covering `count` items.
 fn groups(count: usize) -> Result<(u32, u32)> {
-    let total = u32::try_from(count.div_ceil(WG as usize).max(1)).map_err(|_| Error::Limit("too many cells for one dispatch".into()))?;
-    let gx = total.min(MAX_GROUPS_X);
-    let gy = total.div_ceil(gx);
-    if gy > 65535 {
-        return Err(Error::Limit("too many cells for one dispatch".into()));
-    }
-    Ok((gx, gy))
-}
-
-fn bytes_u32(v: &[u32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
-
-fn bytes_f32(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    compute::groups_for_items(count, WG as usize).map_err(|e| Error::Limit(e.to_string()))
 }
 
 /// Register this backend with `fieldcraft_lbm` (an application does this once at start), so
@@ -177,14 +157,6 @@ pub struct Options {
     pub profile: bool,
 }
 
-/// GPU time per kernel, summed over the dispatches since the flow was created (with
-/// [`Options::profile`]).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct KernelTime {
-    pub dispatches: u64,
-    pub seconds: f64,
-}
-
 /// A prepared flow on the device.
 pub struct GpuFlow {
     /// The compute device the flow runs on, which reads its results back.
@@ -210,7 +182,7 @@ pub struct GpuFlow {
     kernels: Arc<Kernels>,
     /// Each kernel's two bind groups: AB swaps populations; AA keeps one population buffer and
     /// changes its orientation. Both modes swap the separate scalar lattice buffers.
-    bind: HashMap<&'static str, [wgpu::BindGroup; 2]>,
+    bind: HashMap<String, [wgpu::BindGroup; 2]>,
     /// Which bind group's `f` holds the state.
     current: usize,
     n: usize,
@@ -597,72 +569,16 @@ const KERNELS: [&str; 42] = [
     "sa_impose",
 ];
 
-/// The bindings each kernel uses, read from the shader (naga's analysis of which globals an entry
-/// point reaches): each kernel gets a bind group of only those. One layout of all 26 buffers
-/// needs 25 storage buffers per compute stage, more than GL's 16 (#640); the busiest kernel
-/// (`collide`, with the gradient velocities of the hybrid collision and Vreman's model) needs 8,
+/// The bindings each kernel uses ([`compute::reflect`]): each kernel gets a bind group of only those. One
+/// layout of all 26 buffers needs 25 storage buffers per compute stage, more than GL's 16 (#640); the busiest
+/// kernel (`collide`, with the gradient velocities of the hybrid collision and Vreman's model) needs 8,
 /// WebGPU's default.
-struct Reflection {
-    kernels: Vec<(&'static str, Vec<(u32, wgpu::BufferBindingType)>)>,
-    /// The most storage buffers one kernel binds.
-    storage_buffers: u32,
-}
-
-fn reflection() -> Result<&'static Reflection> {
-    static REFLECTION: OnceLock<std::result::Result<Reflection, String>> = OnceLock::new();
-    REFLECTION.get_or_init(reflect).as_ref().map_err(|e| gpu_error(format!("the fluid shader does not parse: {e}")))
-}
-
-fn reflect() -> std::result::Result<Reflection, String> {
-    use wgpu::naga;
-    let module = naga::front::wgsl::parse_str(SHADER).map_err(|e| e.emit_to_string(SHADER))?;
-    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-        .validate(&module)
-        .map_err(|e| e.emit_to_string(SHADER))?;
-    let mut kernels = Vec::with_capacity(KERNELS.len());
-    for name in KERNELS {
-        let index = module.entry_points.iter().position(|e| e.name == name).ok_or_else(|| format!("no entry point {name}"))?;
-        let uses = info.get_entry_point(index);
-        let mut bindings = Vec::new();
-        for (handle, var) in module.global_variables.iter() {
-            let (Some(binding), false) = (&var.binding, uses[handle].is_empty()) else { continue };
-            let ty = match var.space {
-                naga::AddressSpace::Uniform => wgpu::BufferBindingType::Uniform,
-                naga::AddressSpace::Storage { access } => {
-                    wgpu::BufferBindingType::Storage { read_only: !access.contains(naga::StorageAccess::STORE) }
-                }
-                _ => return Err(format!("{name}: binding {} is not a buffer", binding.binding)),
-            };
-            if binding.group != 0 {
-                return Err(format!("{name}: binding {} is not in group 0", binding.binding));
-            }
-            bindings.push((binding.binding, ty));
-        }
-        bindings.sort_by_key(|(b, _)| *b);
-        kernels.push((name, bindings));
-    }
-    let storage = |b: &[(u32, wgpu::BufferBindingType)]| b.iter().filter(|(_, t)| matches!(t, wgpu::BufferBindingType::Storage { .. })).count();
-    let storage_buffers = kernels.iter().map(|(_, b)| storage(b)).max().unwrap_or(0) as u32;
-    Ok(Reflection { kernels, storage_buffers })
-}
-
-/// Refuse an adapter that allows fewer storage buffers per compute stage than a kernel binds,
-/// before anything is built, with what to do instead.
-fn check_storage_buffers(backend: wgpu::Backend, have: u32, need: u32) -> Result<()> {
-    if have >= need {
-        return Ok(());
-    }
-    let backend = match backend {
-        wgpu::Backend::Gl => "OpenGL",
-        wgpu::Backend::Vulkan => "Vulkan",
-        wgpu::Backend::Metal => "Metal",
-        wgpu::Backend::Dx12 => "DX12",
-        wgpu::Backend::BrowserWebGpu => "WebGPU",
-        wgpu::Backend::Noop => "no-op",
-    };
-    Err(Error::Backend(format!(
-        "this GPU's {backend} backend allows {have} storage buffers per compute stage and the fluid solver needs {need}: solve with `backend: \"cpu\"`, or use a Vulkan, Metal or DX12 adapter (`WGPU_BACKEND`)"
-    )))
+fn reflection() -> Result<&'static compute::Reflection> {
+    static REFLECTION: OnceLock<std::result::Result<compute::Reflection, String>> = OnceLock::new();
+    REFLECTION
+        .get_or_init(|| compute::reflect(SHADER, Some(&KERNELS)).map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| gpu_error(format!("the fluid shader: {e}")))
 }
 
 /// The override constants a flow's kernels are compiled with.
@@ -705,7 +621,7 @@ struct Kernel {
     bindings: Vec<u32>,
 }
 
-type Kernels = HashMap<&'static str, Kernel>;
+type Kernels = HashMap<String, Kernel>;
 
 /// The values of `lbm.wgsl`'s override constants for `variant`: what every kernel of a flow is compiled with
 /// (the switches, and the physical constants taken from `fieldcraft_lbm` so the device and the CPU share one source).
@@ -797,7 +713,7 @@ fn compile(device: &wgpu::Device, variant: Variant) -> Result<Kernels> {
             compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
             cache: None,
         });
-        kernels.insert(*name, Kernel { pipeline, layout, bindings: bindings.iter().map(|(b, _)| *b).collect() });
+        kernels.insert(name.clone(), Kernel { pipeline, layout, bindings: bindings.iter().map(|(b, _)| *b).collect() });
     }
     Ok(kernels)
 }
@@ -938,7 +854,7 @@ impl GpuFlow {
             return Err(gpu_error("profiling needs timestamp queries, which this adapter does not offer"));
         }
         let storage_buffers = reflection()?.storage_buffers;
-        check_storage_buffers(info.backend, adapter.limits().max_storage_buffers_per_shader_stage, storage_buffers)?;
+        compute::check_storage_buffers(info.backend, adapter.limits().max_storage_buffers_per_shader_stage, storage_buffers).map_err(gpu_error)?;
         let (compute, created) = compute::open(&adapter, Request { features, storage_buffers }).map_err(gpu_error)?;
         let (device, queue) = (compute.device(), compute.queue());
         if let Some(progress) = fieldcraft_model::progress::current()
@@ -1260,7 +1176,7 @@ impl GpuFlow {
             u(flow.grid().cells[0])?,
             u(flow.grid().cells[1])?,
             u(flow.grid().cells[2])?,
-            MAX_GROUPS_X,
+            compute::MAX_GROUPS_X,
             u(links.len())?,
             u(open.len())?,
             u(group_count)?,
@@ -1348,13 +1264,13 @@ impl GpuFlow {
         let sa_inflow = flow.spalart_allmaras().map_or(0.0, |f| f.inflow());
         let params = [0u32, 1].map(|phase| {
             let mut bytes = params.clone();
-            bytes.extend_from_slice(&bytes_u32(&[phase, zones.zones, zones.fans, zones.fan_table]));
-            bytes.extend_from_slice(&bytes_u32(&solid_params));
-            bytes.extend_from_slice(&bytes_f32(&smag));
-            bytes.extend_from_slice(&bytes_u32(&wall_params));
-            bytes.extend_from_slice(&bytes_f32(&les));
-            bytes.extend_from_slice(&bytes_u32(&[periodic[0], periodic[1], periodic[2], 0]));
-            bytes.extend_from_slice(&bytes_u32(&[sa_faces.unwrap_or(0), (sa_inflow as f32).to_bits(), 0, 1]));
+            bytes.extend_from_slice(&bytes_u32([phase, zones.zones, zones.fans, zones.fan_table]));
+            bytes.extend_from_slice(&bytes_u32(solid_params));
+            bytes.extend_from_slice(&bytes_f32(smag));
+            bytes.extend_from_slice(&bytes_u32(wall_params));
+            bytes.extend_from_slice(&bytes_f32(les));
+            bytes.extend_from_slice(&bytes_u32([periodic[0], periodic[1], periodic[2], 0]));
+            bytes.extend_from_slice(&bytes_u32([sa_faces.unwrap_or(0), (sa_inflow as f32).to_bits(), 0, 1]));
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("lbm params"),
                 contents: &bytes,
@@ -1402,7 +1318,7 @@ impl GpuFlow {
         // (three f32 per cell) for the finite-difference gradient.
         let gradients = hybrid.is_some() || flow.vreman() > 0.0 || sa_faces.is_some();
         let velocity = empty("lbm gradient velocities", if gradients { 12 * n as u64 } else { 16 });
-        let stats = storage("lbm stats", &bytes_u32(&[0; STATS_WORDS]));
+        let stats = storage("lbm stats", &bytes_u32([0; STATS_WORDS]));
         let (nu_tilde, sa_rates, sa_cell) = match (flow.spalart_allmaras(), flow.sa_wall_distance()) {
             (Some(field), Some(distance)) if sa_faces.is_some() => {
                 let mut v = filled(n, 0.0f32, "Spalart–Allmaras ν̃")?;
@@ -1423,7 +1339,7 @@ impl GpuFlow {
         // The gate of ν̃'s sub-step passes (lbm.wgsl, `sa_gate`): closed, then the cells' workgroup counts.
         let sa_gate = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("lbm sa gate"),
-            contents: &bytes_u32(&[0, 0, 0, 0, 0, 0, cells.0, cells.1]),
+            contents: &bytes_u32([0, 0, 0, 0, 0, 0, cells.0, cells.1]),
             usage: if sa_faces.is_some() { wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT } else { wgpu::BufferUsages::STORAGE },
         });
         let contrib = empty("lbm link forces", 16 * links.len() as u64);
@@ -1525,7 +1441,7 @@ impl GpuFlow {
                     .collect::<Result<Vec<_>>>()?;
                 Ok(device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(name), layout: &kernel.layout, entries: &entries }))
             };
-            bind.insert(*name, [group(0)?, group(1)?]);
+            bind.insert(name.clone(), [group(0)?, group(1)?]);
         }
         for scope in scopes.into_iter().rev() {
             if let Some(e) = pollster::block_on(scope.pop()) {
@@ -1710,39 +1626,21 @@ impl GpuFlow {
             self.compute.queue().submit([enc.finish()]);
             return Ok(());
         };
-        let count = u32::try_from(commands.len() * 2).map_err(|_| gpu_error("too many timestamp queries"))?;
-        if count == 0 || count > wgpu::QUERY_SET_MAX_QUERIES {
-            return Err(gpu_error("timestamp query count is outside the device limit"));
-        }
-        let query = self.compute.device().create_query_set(&wgpu::QuerySetDescriptor { label: Some(label), ty: wgpu::QueryType::Timestamp, count });
-        let result = self.compute.device().create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lbm timestamps"),
-            size: u64::from(count) * 8,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        for (i, &(bind, name, groups)) in commands.iter().enumerate() {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(name),
-                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                    query_set: &query,
-                    beginning_of_pass_write_index: Some(2 * i as u32),
-                    end_of_pass_write_index: Some(2 * i as u32 + 1),
-                }),
-            });
-            self.dispatch(&mut pass, bind, name, groups)?;
-        }
-        enc.resolve_query_set(&query, 0..count, &result, 0);
-        self.compute.queue().submit([enc.finish()]);
-        let bytes = self.read(&result, u64::from(count) * 8)?;
-        let period = f64::from(self.compute.queue().get_timestamp_period());
+        let seconds = self.compute.timed(
+            label,
+            commands.len(),
+            DEVICE_TIMEOUT,
+            |pass, i| {
+                let &(bind, name, groups) = &commands[i];
+                self.dispatch(pass, bind, name, groups)
+            },
+            gpu_error,
+        )?;
         let mut totals = times.borrow_mut();
-        for ((_, name, _), pair) in commands.iter().zip(bytes.as_chunks::<16>().0) {
-            let [begin, end] = pair.as_chunks::<8>().0 else { return Err(gpu_error("invalid timestamp pair")) };
-            let ticks = u64::from_le_bytes(*end).checked_sub(u64::from_le_bytes(*begin)).ok_or_else(|| gpu_error("invalid GPU timestamps"))?;
+        for (&(_, name, _), seconds) in commands.iter().zip(seconds) {
             let total = totals.entry(name).or_default();
             total.dispatches += 1;
-            total.seconds += ticks as f64 * period * NANOSECOND;
+            total.seconds += seconds;
         }
         Ok(())
     }
@@ -1844,7 +1742,7 @@ impl GpuFlow {
 
     fn advance_chunk(&mut self, steps: u64) -> Result<()> {
         let sa_slots = self.sa.as_ref().map_or(0, SaDevice::slots);
-        self.compute.queue().write_buffer(&self.stats, 0, &bytes_u32(&[0; STATS_WORDS]));
+        self.compute.queue().write_buffer(&self.stats, 0, &bytes_u32([0; STATS_WORDS]));
         let mut commands = Vec::with_capacity(self.dispatches_per_step() * steps as usize + 7);
         for step in 0..steps {
             // Each fan's flow from the populations and its previous push, then its rise moved
@@ -2033,7 +1931,7 @@ impl Backend for GpuFlow {
         let acc = [a[0] as f32, a[1] as f32, a[2] as f32, if a != [0.0; 3] { 1.0 } else { 0.0 }];
         self.diagnostic_acceleration = a.map(|v| f64::from(v as f32));
         for p in &self.params {
-            self.compute.queue().write_buffer(p, 48, &bytes_f32(&acc));
+            self.compute.queue().write_buffer(p, 48, &bytes_f32(acc));
         }
         Ok(())
     }
@@ -2127,7 +2025,7 @@ impl Backend for GpuFlow {
         // `wall.y` follows the eight counts, the five vectors before `smag` and `smag` itself and
         // the wall cells' count: 148 bytes in.
         for p in &self.params {
-            self.compute.queue().write_buffer(p, 148, &bytes_u32(&[axis]));
+            self.compute.queue().write_buffer(p, 148, &bytes_u32([axis]));
         }
         self.compute_moments()?;
         self.submit("lbm mean velocity", &[(self.current, "mean_velocity", Groups::Fixed(self.cells))])?;
@@ -2284,29 +2182,16 @@ mod tests {
         assert!((1..=8).contains(&r.storage_buffers), "{}", r.storage_buffers);
     }
 
-    /// An adapter that allows fewer is refused before anything is built, saying what to do.
-    #[test]
-    fn an_adapter_with_too_few_storage_buffers_is_refused_clearly() {
-        assert!(check_storage_buffers(wgpu::Backend::Gl, 16, 7).is_ok());
-        let e = check_storage_buffers(wgpu::Backend::Gl, 4, 7).unwrap_err();
-        assert!(matches!(&e, Error::Backend(_)));
-        let e = e.to_string();
-        println!("{e}");
-        for part in ["OpenGL backend allows 4 storage buffers", "needs 7", "backend: \"cpu\"", "WGPU_BACKEND"] {
-            assert!(e.contains(part), "{e}");
-        }
-    }
-
     /// The shader flattens every dispatch with one row width: a dispatch of several rows must be
     /// exactly [`MAX_GROUPS_X`] wide, whatever the cell count (a link dispatch wider than the
     /// cells' row once overlapped itself and skipped links), and cover its items.
     #[test]
     fn every_dispatch_of_several_rows_is_max_groups_x_wide() {
-        let row = (MAX_GROUPS_X * WG) as usize;
+        let row = (compute::MAX_GROUPS_X * WG) as usize;
         let width = WG as usize;
         for count in [0, 1, width - 1, width, width + 1, row - 1, row, row + 1, 3 * row - 7, 5_120_000, 15_360_000, 190_000_000] {
             let (gx, gy) = groups(count).unwrap();
-            assert!(gy == 1 || gx == MAX_GROUPS_X, "{count}: {gx} × {gy}");
+            assert!(gy == 1 || gx == compute::MAX_GROUPS_X, "{count}: {gx} × {gy}");
             assert!((gx * gy * WG) as usize >= count, "{count}: {gx} × {gy}");
         }
     }

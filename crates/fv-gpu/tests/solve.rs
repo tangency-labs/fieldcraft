@@ -1,4 +1,4 @@
-//! The device's line-Chebyshev pressure solve against the f64 operator and the CPU solve (x3 §5 T2).
+//! The device's line-Chebyshev pressure solve against the f64 operator and the CPU solve.
 mod common;
 
 #[path = "../../fv/tests/common/mod.rs"]
@@ -7,23 +7,21 @@ mod fv_common;
 use std::f64::consts::PI;
 
 use common::cases::walls_and_outflow;
-use common::matrix::{apply, diagonal, mass};
+use common::matrix::{apply, diagonal};
 use fieldcraft_fv::Limits;
 use fieldcraft_fv::boundary::{Boundaries, Condition};
 use fieldcraft_fv::mesh::Mesh;
-use fieldcraft_fv::pressure::{SolveWork, for_zone};
+use fieldcraft_fv::pressure::{SolveWork, for_zone, mass};
 use fieldcraft_fv_gpu::layout::{Layout, NO_CELL};
-use fieldcraft_fv_gpu::native::{Device, Dispatch, Field, Options, Over};
+use fieldcraft_fv_gpu::native::{Device, Dispatch, Field, Options, sweeps};
 use fieldcraft_fv_gpu::tables::{TAU, Tables};
 use fieldcraft_model::ElementKind;
-use fv_common::{ALL, Wrap, Z0, Z1, box_mesh};
+use fv_common::{ALL, Wrap, Z0, Z1, box_mesh, max_abs};
 
-/// The f32 unit round-off: the device's arithmetic.
-const U: f64 = 1.0 / (1u64 << 24) as f64;
 /// Roundings of one sweep's residual: three on a coupling term, its rounded coefficient, difference and product; seven
-/// adds of eight terms; one subtraction (x3 §5 T2).
+/// adds of eight terms; one subtraction.
 const RESIDUAL_ROUNDINGS: f64 = 11.0;
-/// Roundings of one sweep's update (x3 §5 T2).
+/// Roundings of one sweep's update.
 const UPDATE_ROUNDINGS: f64 = 3.0;
 /// The CPU reference's own agreement with the exact solution, relative to its largest value.
 const REFERENCE_AGREEMENT: f64 = 1.0 / (1u64 << 40) as f64;
@@ -73,14 +71,7 @@ fn line_setup() -> Setup {
 
 /// A fixed-seed stream of values in [−1, 1), rounded to f32 as the device holds them.
 fn random_rhs(count: usize) -> Vec<f64> {
-    let mut s: u64 = 7;
-    (0..count)
-        .map(|_| {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            let v = ((s >> 40) as f32) / (1u32 << 23) as f32 - 1.0;
-            f64::from(v)
-        })
-        .collect()
+    common::Lcg(7).take(count).into_iter().map(f64::from).collect()
 }
 
 /// sin(2πx) cos(2πy) at the cell centres, rounded to f32.
@@ -102,7 +93,7 @@ fn solve(device: &Device, tables: &Tables, b: &[f64]) -> Vec<f64> {
     let slots = tables.layout.cell_of_slot();
     let rhs: Vec<f32> = slots.iter().map(|&c| if c == NO_CELL { 0.0 } else { b[c as usize] as f32 }).collect();
     device.write(Field::Rhs, &rhs).expect("write the right side");
-    let sweeps: Vec<Dispatch> = (0..tables.iterations).map(|i| Dispatch { kernel: "sweep", bind: i, over: Over::Chunks }).collect();
+    let sweeps: Vec<Dispatch> = sweeps(tables.iterations()).collect();
     device.run(&sweeps).expect("run the sweeps");
     let x = device.read(Field::Xa).expect("read the solution");
     let mut out = vec![0.0; tables.cells];
@@ -124,12 +115,12 @@ fn reference(s: &Setup, dt: f64, b: &[f64], x: &[f64]) -> (Vec<f64>, f64) {
     cpu.solve(b, &mut x_ref, &mut work).expect("reference solve");
     let m = mass(&s.mesh, SOUND_SPEED, dt);
     let ax = apply(&s.mesh, &s.boundaries, &m, x);
-    let residual = (0..b.len()).map(|c| (b[c] - ax[c]).abs() / m[c]).fold(0.0, f64::max);
-    let largest = x_ref.iter().fold(0.0, |a: f64, v| a.max(v.abs()));
+    let residual = max_abs((0..b.len()).map(|c| (b[c] - ax[c]) / m[c]));
+    let largest = max_abs(x_ref.iter().copied());
     (x_ref, residual + REFERENCE_AGREEMENT * largest)
 }
 
-/// The residual is at rounding level: ‖r‖_{D⁻¹} ≤ u ‖b‖_{M⁻¹} + (11 + 3) u (√κ + 1)/2 ‖x̂‖_D (x3 §5 T2).
+/// The residual is at rounding level: ‖r‖_{D⁻¹} ≤ u ‖b‖_{M⁻¹} + (11 + 3) u (√κ + 1)/2 ‖x̂‖_D.
 #[test]
 fn the_residual_is_at_rounding_level() {
     for s in setups().iter() {
@@ -146,11 +137,11 @@ fn the_residual_is_at_rounding_level() {
                 let residual = (0..b.len()).map(|c| (b[c] - ax[c]).powi(2) / d[c]).sum::<f64>().sqrt();
                 let b_norm = (0..b.len()).map(|c| b[c].powi(2) / m[c]).sum::<f64>().sqrt();
                 let x_norm = (0..b.len()).map(|c| d[c] * x[c].powi(2)).sum::<f64>().sqrt();
-                let bound = U * b_norm + (RESIDUAL_ROUNDINGS + UPDATE_ROUNDINGS) * U * (kappa.sqrt() + 1.0) / 2.0 * x_norm;
+                let bound = TAU * b_norm + (RESIDUAL_ROUNDINGS + UPDATE_ROUNDINGS) * TAU * (kappa.sqrt() + 1.0) / 2.0 * x_norm;
                 println!(
                     "{} {side} dt {dt}: rho {rho:.4} k {} residual {residual:.3e} bound {bound:.3e} ratio {:.3}",
                     s.name,
-                    tables.iterations,
+                    tables.iterations(),
                     residual / bound
                 );
                 assert!(residual <= bound, "{} {side} dt {dt}: residual {residual:e} above the bound {bound:e}", s.name);
@@ -170,7 +161,7 @@ fn the_solution_is_the_reference_within_its_residual() {
             for (side, b) in right_sides(&s.mesh) {
                 let x = solve(&device, &tables, &b);
                 let (x_ref, bound) = reference(s, dt, &b, &x);
-                let error = x.iter().zip(&x_ref).map(|(a, r)| (a - r).abs()).fold(0.0, f64::max);
+                let error = max_abs(x.iter().zip(&x_ref).map(|(a, r)| a - r));
                 println!("{} {side} dt {dt}: error {error:.3e} bound {bound:.3e} ratio {:.3}", s.name, error / bound);
                 assert!(error <= bound, "{} {side} dt {dt}: error {error:e} above the bound {bound:e}", s.name);
             }
@@ -195,12 +186,12 @@ fn more_sweeps_change_nothing() {
                 let x = solve(&device, &tables, &b);
                 let x_more = solve(&more_device, &more_tables, &b);
                 let (_, bound) = reference(s, dt, &b, &x);
-                let change = x.iter().zip(&x_more).map(|(a, r)| (a - r).abs()).fold(0.0, f64::max);
+                let change = max_abs(x.iter().zip(&x_more).map(|(a, r)| a - r));
                 println!(
                     "{} {side} dt {dt}: k {} -> {}, change {change:.3e} bound {:.3e} ratio {:.3}",
                     s.name,
-                    tables.iterations,
-                    more_tables.iterations,
+                    tables.iterations(),
+                    more_tables.iterations(),
                     2.0 * bound,
                     change / (2.0 * bound)
                 );
@@ -231,13 +222,13 @@ fn a_line_alone_is_solved_in_one_sweep() {
     let s = line_setup();
     let dt = STEPS[1];
     let tables = tables_for(&s, dt);
-    assert_eq!(tables.iterations, 1, "one sweep");
+    assert_eq!(tables.iterations(), 1, "one sweep");
     assert_eq!(tables.rho, 0.0, "one line is the whole matrix");
     let Some(device) = common::open(&tables, Options::default()) else { return };
     for (side, b) in right_sides(&s.mesh) {
         let x = solve(&device, &tables, &b);
         let (x_ref, bound) = reference(&s, dt, &b, &x);
-        let error = x.iter().zip(&x_ref).map(|(a, r)| (a - r).abs()).fold(0.0, f64::max);
+        let error = max_abs(x.iter().zip(&x_ref).map(|(a, r)| a - r));
         println!("{} {side}: error {error:.3e} bound {bound:.3e} ratio {:.3}", s.name, error / bound);
         assert!(error <= bound, "{side}: error {error:e} above the bound {bound:e}");
     }

@@ -1,6 +1,7 @@
 //! The device step's cost: the full step on a million-cell wall shell against the owner's bar, the cells per second of
-//! three cases, and where the time goes (x3 §7, §8). The timed tests are heavy and need a hardware GPU; the zone's
+//! three cases, and where the time goes. The timed tests are heavy and need a hardware GPU; the zone's
 //! report on a small periodic box runs in the gate.
+mod common;
 #[path = "../../fv/tests/common/mod.rs"]
 mod fv_common;
 
@@ -16,16 +17,18 @@ use fieldcraft_fv::step::{Fluid, initial_state};
 use fieldcraft_fv_gpu::GpuZone;
 use fieldcraft_fv_gpu::layout::{LANES, Layout, Order};
 use fieldcraft_fv_gpu::native::{Dispatch, KernelTime, Options, Over};
-use fieldcraft_fv_gpu::tables::{TAU, Tables};
+use fieldcraft_fv_gpu::tables::{CHUNK_WORDS, TAU, Tables};
 use fieldcraft_gpu::select::{self, Policy, Tier, gpu_required};
 use fieldcraft_gpu::wgpu;
 use fieldcraft_mesh::block::{Block, Curve, block};
 use fieldcraft_model::ElementKind;
 use fv_common::{ALL, box_mesh, fluid};
 
+/// The cases' speed of sound: 10 times their peak speed of 1, a Mach number of 0.1 (weakly compressible).
+const SOUND_SPEED: f64 = 10.0;
 /// The owner's bar (2026-12-03): the step costs less than this on a real GPU, in nanoseconds per cell-step.
 const BAR_NS: f64 = 1000.0;
-/// The design target on the GB10: 3.2 kB per cell-step at the 85 GB/s the lattice realises there (gpu-fast.md §5).
+/// The design target on the GB10: 3.2 kB per cell-step at the 85 GB/s the lattice realises there.
 const TARGET_NS: f64 = 40.0;
 /// Steps before the clock starts: the Euler first step and the pipelines' first use.
 const WARM_UP: u64 = 8;
@@ -51,7 +54,7 @@ fn box_case(n: usize) -> Case {
     let mesh = box_mesh(ElementKind::Hex8, [l; 3], [n; 3], ALL, 0.0);
     let boundaries = Boundaries::new(&mesh, vec![]).expect("boundaries");
     let initial = |x: [f64; 3]| (1.0, [x[0].sin() * x[1].cos() * x[2].cos(), -x[0].cos() * x[1].sin() * x[2].cos(), 0.0]);
-    Case { mesh, boundaries, fluid: fluid(10.0, 1e-3), dt: 0.1 * l / n as f64, initial: Box::new(initial) }
+    Case { mesh, boundaries, fluid: fluid(SOUND_SPEED, 1e-3), dt: 0.1 * l / n as f64, initial: Box::new(initial) }
 }
 
 /// A full annulus r ∈ [1, 2], `layers` cells across, `around` around, `deep` along z (periodic, length `lz`), of
@@ -83,7 +86,7 @@ fn shell(layers: usize, around: usize, deep: usize, lz: f64) -> Mesh {
     Mesh::from_blocks(&blocks, ElementKind::Hex8, &patch_of, &[Periodic { a: 0, b: 1, shift: [0.0, 0.0, lz] }], &Limits::default()).expect("shell")
 }
 
-/// The wall shell of x3 §7: 32 cells across, 1024 around, 32 along z (1 048 576 cells), walls on patch 3 at rest and on
+/// The wall shell: 32 cells across, 1024 around, 32 along z (1 048 576 cells), walls on patch 3 at rest and on
 /// patch 5 (r = 1) turning about z, at the acoustic CFL of the lines, at rest.
 fn shell_case() -> Case {
     let (layers, around, deep) = (32, 1024, 32);
@@ -91,8 +94,8 @@ fn shell_case() -> Case {
     let mesh = shell(layers, around, deep, lz);
     let conditions = vec![(3, Condition::wall([0.0; 3])), (5, Condition::rotating_wall([0.0, 0.0, 1.0], [0.0; 3]))];
     let boundaries = Boundaries::new(&mesh, conditions).expect("boundaries");
-    let dt = (2.0 * PI / around as f64) / (3f64.sqrt() * 10.0);
-    Case { mesh, boundaries, fluid: fluid(10.0, 1e-3), dt, initial: Box::new(|_| (1.0, [0.0; 3])) }
+    let dt = (2.0 * PI / around as f64) / (3f64.sqrt() * SOUND_SPEED);
+    Case { mesh, boundaries, fluid: fluid(SOUND_SPEED, 1e-3), dt, initial: Box::new(|_| (1.0, [0.0; 3])) }
 }
 
 /// The hardware adapter the environment's policy picks; None (with the reason printed) when there is none or it is a
@@ -121,14 +124,7 @@ fn open(case: &Case, order: Order, options: Options) -> Option<GpuZone> {
     let layout = Layout::with_order(&case.mesh, &lines, order).expect("layout");
     let tables = Tables::with_layout(&case.mesh, &case.boundaries, case.fluid, case.dt, &limits, &solve, layout).expect("tables");
     let state = initial_state(&case.mesh, &case.boundaries, &*case.initial).expect("initial state");
-    match GpuZone::with_tables(tables, &state, &limits, policy, options) {
-        Ok(zone) => Some(zone),
-        Err(fieldcraft_fv_gpu::Error::NoDevice) if !gpu_required() => {
-            println!("skipped: no GPU device");
-            None
-        }
-        Err(error) => panic!("GPU set-up failed: {error}"),
-    }
+    common::or_skip(GpuZone::with_tables(tables, &state, &limits, policy, options))
 }
 
 /// Entries and device faces per cell of the mesh (a boundary face has one entry, an interior face two).
@@ -138,12 +134,12 @@ fn entries_and_faces_per_cell(mesh: &Mesh) -> (f64, f64) {
     (entries as f64 / cells, mesh.faces().len() as f64 / cells)
 }
 
-/// Bytes per cell and step of each kernel, x3 §8's table with the mesh's `entries` (e) and `faces` (f) per cell, and
+/// Bytes per cell and step of each kernel, from the mesh's `entries` (e) and `faces` (f) per cell, and
 /// `layers`, the mean layers per chunk. A stencil is CF 4 + 8e and FG 48f plus its fields; `flux_rhs` runs twice and each
 /// sweep 2k times per step. The line table's words are u32 (4 bytes each).
 fn bytes_per_cell_step(entries: f64, faces: f64, layers: f64, k: usize) -> Vec<(&'static str, f64)> {
     let stencil = 4.0 + 8.0 * entries + 48.0 * faces;
-    let sweep = 48.0 + 24.0 + 4.0 + (4.0 + 8.0) + 8.0 + 4.0 * 68.0 / (64.0 * layers);
+    let sweep = 48.0 + 24.0 + 4.0 + (4.0 + 8.0) + 8.0 + 4.0 * CHUNK_WORDS as f64 / (LANES as f64 * layers);
     vec![
         ("gradients", stencil + 96.0 + 16.0 + 4.0 * faces + (16.0 + 32.0) + 64.0),
         ("forces", stencil + 96.0 + 16.0 + 16.0 + 64.0 + (48.0 + 32.0) + 64.0),
@@ -228,8 +224,7 @@ fn measure(case: &Case, order: Order, steps: u64, options: Options) -> Option<(M
     let seconds = start.elapsed().as_secs_f64();
     let kernels = delta(before, zone.device().kernel_times());
     let cells = case.mesh.cells();
-    let tables = zone.tables();
-    let layout = &tables.layout;
+    let layout = zone.layout();
     let layers = layout.slots() as f64 / (LANES * layout.chunks().len()) as f64;
     let (entries, faces) = entries_and_faces_per_cell(&case.mesh);
     let k = zone.iterations();
@@ -278,7 +273,7 @@ fn cell_steps_per_second() {
     }
 }
 
-/// Per kernel of the shell and the 104³ box, in the three orders: where the step's time goes (x3 §8). No thresholds.
+/// Per kernel of the shell and the 104³ box, in the three orders: where the step's time goes. No thresholds.
 #[test]
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn where_the_time_goes() {
@@ -294,7 +289,7 @@ fn where_the_time_goes() {
     let before = zone.device().kernel_times();
     zone.device().run(&copies).expect("copy");
     let copy_seconds = delta(before, zone.device().kernel_times()).and_then(|t| t.get("copy").map(|t| t.seconds)).expect("copy timed");
-    let slots = zone.tables().slots;
+    let slots = zone.layout().slots();
     let w0 = 32.0 * slots as f64 * COPIES as f64 / copy_seconds / 1e9;
     println!("streaming reference W₀ (copy, 32 B per slot): {w0:.1} GB/s over {slots} slots");
     drop(zone);

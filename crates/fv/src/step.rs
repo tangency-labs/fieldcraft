@@ -370,6 +370,30 @@ fn half_pressure_into(p: &[f64], dp: &[f64], out: &mut [f64]) {
     fill(out, CELLS_PER_TASK, |c| p[c] + 0.5 * dp[c]);
 }
 
+/// The checks a solver's inputs must pass: positive finite density, speed of sound and time step, finite viscosities
+/// not negative, a finite body force, the mesh within `limits.max_cells`, and a time step inside the viscous stability
+/// limit.
+pub fn check_inputs(mesh: &Mesh, boundaries: &Boundaries, fluid: &Fluid, dt: f64, limits: &Limits) -> Result<()> {
+    let positive = |v: f64| v.is_finite() && v > 0.0;
+    if !(positive(fluid.density) && positive(fluid.sound_speed) && positive(dt)) {
+        return Err(Error::Invalid("the density, the speed of sound and the time step must be positive and finite".into()));
+    }
+    if !(fluid.viscosity.is_finite() && fluid.viscosity >= 0.0 && fluid.bulk_viscosity.is_finite() && fluid.bulk_viscosity >= 0.0) {
+        return Err(Error::Invalid("the viscosities must be finite and not negative".into()));
+    }
+    if fluid.body_force.iter().any(|g| !g.is_finite()) {
+        return Err(Error::Invalid("the body force must be finite".into()));
+    }
+    if mesh.cells() > limits.max_cells {
+        return Err(Error::Limit(format!("the mesh has {} cells, more than the limit of {}", mesh.cells(), limits.max_cells)));
+    }
+    let dt_limit = Solver::viscous_time_step(mesh, boundaries, fluid)?;
+    if dt > dt_limit {
+        return Err(Error::Invalid(format!("the time step {dt} is past the viscous stability limit {dt_limit} (explicit viscous term)")));
+    }
+    Ok(())
+}
+
 /// The state at t = 0 from `initial(x) = (ρ, u)` at the cell centres; the face fluxes are the interpolated momentum
 /// (ρ_owner times the imposed velocity on a wall or an inflow). Refuses a density that is not positive or a velocity
 /// that is not finite.
@@ -437,23 +461,7 @@ impl<'a> Solver<'a> {
         initial: &dyn Fn([f64; 3]) -> (f64, [f64; 3]),
         limits: &Limits,
     ) -> Result<Solver<'a>> {
-        let positive = |v: f64| v.is_finite() && v > 0.0;
-        if !(positive(fluid.density) && positive(fluid.sound_speed) && positive(dt)) {
-            return Err(Error::Invalid("the density, the speed of sound and the time step must be positive and finite".into()));
-        }
-        if !(fluid.viscosity.is_finite() && fluid.viscosity >= 0.0 && fluid.bulk_viscosity.is_finite() && fluid.bulk_viscosity >= 0.0) {
-            return Err(Error::Invalid("the viscosities must be finite and not negative".into()));
-        }
-        if fluid.body_force.iter().any(|g| !g.is_finite()) {
-            return Err(Error::Invalid("the body force must be finite".into()));
-        }
-        if mesh.cells() > limits.max_cells {
-            return Err(Error::Limit(format!("the mesh has {} cells, more than the limit of {}", mesh.cells(), limits.max_cells)));
-        }
-        let dt_limit = Solver::viscous_time_step(mesh, boundaries, &fluid)?;
-        if dt > dt_limit {
-            return Err(Error::Invalid(format!("the time step {dt} is past the viscous stability limit {dt_limit} (explicit viscous term)")));
-        }
+        check_inputs(mesh, boundaries, &fluid, dt, limits)?;
         let zone = Zone::new(mesh, boundaries, fluid.sound_speed, dt, limits)?;
         let density_lsq = LeastSquares::new(mesh, &boundaries.density_given())?;
         let velocity_lsq = LeastSquares::new(mesh, &boundaries.velocity_given())?;

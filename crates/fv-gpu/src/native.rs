@@ -7,11 +7,12 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use fieldcraft_gpu::compute::{self, ComputeDevice, Request};
+pub use fieldcraft_gpu::compute::KernelTime;
+use fieldcraft_gpu::compute::{self, ComputeDevice, Reflection, Request, bytes_f32, bytes_u32};
 use fieldcraft_gpu::select::{self, Policy, Tier};
 
 use crate::tables::Tables;
-use crate::{Error, Result};
+use crate::{Error, Result, to_u32};
 
 /// The shader: every kernel's source after the shared declarations.
 const SHADER: &str = concat!(
@@ -29,15 +30,6 @@ const SHADER: &str = concat!(
 /// How long one wait for the device may take before the run gives up on it.
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Workgroups in one row of a dispatch: a dispatch of several rows is exactly this wide.
-const MAX_GROUPS_X: u32 = 32768;
-
-/// Most workgroup rows a dispatch may have (WebGPU's per-dimension limit).
-const MAX_GROUP_ROWS: u32 = 65535;
-
-/// Seconds in a nanosecond: GPU timestamp periods are in nanoseconds (wgpu).
-const NANOSECOND: f64 = 1e-9; // unit-factors: wall-clock profiling time, not a model quantity
-
 /// Bytes of the `Params` uniform (the field order of `common.wgsl`).
 const PARAMS_BYTES: usize = 96;
 
@@ -52,13 +44,6 @@ const COEF_BYTES: u64 = 16;
 pub struct Options {
     /// Time every dispatch on the device (one compute pass each).
     pub profile: bool,
-}
-
-/// What a kernel took over a run.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct KernelTime {
-    pub dispatches: u64,
-    pub seconds: f64,
 }
 
 /// A device buffer that changes during a run. `State(i)`, `Flux(i)`: buffer i of the pair.
@@ -93,19 +78,22 @@ pub struct Dispatch {
     pub over: Over,
 }
 
-fn gpu_error(e: impl std::fmt::Display) -> Error {
-    Error::Device(e.to_string())
+/// The `iterations` sweeps of a pressure solve, one dispatch each.
+pub fn sweeps(iterations: usize) -> impl Iterator<Item = Dispatch> {
+    (0..iterations).map(|bind| Dispatch { kernel: "sweep", bind, over: Over::Chunks })
 }
 
-/// The workgroup grid (x, y) of a dispatch of `workgroups` workgroups, full rows of `MAX_GROUPS_X`.
-fn groups(workgroups: usize) -> Result<(u32, u32)> {
-    let total = u32::try_from(workgroups.max(1)).map_err(|_| Error::Limit("too many workgroups for one dispatch".into()))?;
-    let gx = total.min(MAX_GROUPS_X);
-    let gy = total.div_ceil(gx);
-    if gy > MAX_GROUP_ROWS {
-        return Err(Error::Limit("too many workgroups for one dispatch".into()));
-    }
-    Ok((gx, gy))
+/// A dispatch with its pipeline, bind group and grid looked up, so a submission does no lookups.
+#[derive(Clone)]
+pub struct Resolved {
+    kernel: &'static str,
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    grid: (u32, u32),
+}
+
+fn gpu_error(e: impl std::fmt::Display) -> Error {
+    Error::Device(e.to_string())
 }
 
 /// The shader's buffers by binding number (`common.wgsl`).
@@ -167,63 +155,21 @@ fn slot_of_binding(binding: u32) -> Option<Slot> {
     })
 }
 
-/// The bindings each kernel uses, read from the shader (naga's analysis of which globals an entry point reaches).
-struct Reflection {
-    kernels: Vec<(String, Vec<(u32, wgpu::BufferBindingType)>)>,
-    /// The most storage buffers one kernel binds.
-    storage_buffers: u32,
-}
-
+/// The bindings each kernel uses, read from the shader, each one a buffer of the zone ([`slot_of_binding`]).
 fn reflection() -> Result<&'static Reflection> {
     static REFLECTION: OnceLock<std::result::Result<Reflection, String>> = OnceLock::new();
-    REFLECTION.get_or_init(reflect).as_ref().map_err(|e| gpu_error(format!("the finite-volume shader does not parse: {e}")))
-}
-
-fn reflect() -> std::result::Result<Reflection, String> {
-    use wgpu::naga;
-    let module = naga::front::wgsl::parse_str(SHADER).map_err(|e| e.emit_to_string(SHADER))?;
-    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-        .validate(&module)
-        .map_err(|e| e.emit_to_string(SHADER))?;
-    let mut kernels = Vec::new();
-    for (index, entry) in module.entry_points.iter().enumerate() {
-        if entry.stage != naga::ShaderStage::Compute {
-            continue;
-        }
-        let name = entry.name.as_str();
-        let uses = info.get_entry_point(index);
-        let mut bindings = Vec::new();
-        for (handle, var) in module.global_variables.iter() {
-            let (Some(binding), false) = (&var.binding, uses[handle].is_empty()) else { continue };
-            let ty = match var.space {
-                naga::AddressSpace::Uniform => wgpu::BufferBindingType::Uniform,
-                naga::AddressSpace::Storage { access } => {
-                    wgpu::BufferBindingType::Storage { read_only: !access.contains(naga::StorageAccess::STORE) }
+    REFLECTION
+        .get_or_init(|| {
+            let r = compute::reflect(SHADER, None).map_err(|e| e.to_string())?;
+            for (name, bindings) in &r.kernels {
+                if let Some((binding, _)) = bindings.iter().find(|(b, _)| slot_of_binding(*b).is_none()) {
+                    return Err(format!("{name}: binding {binding} is not one of the zone's buffers"));
                 }
-                _ => return Err(format!("{name}: binding {} is not a buffer", binding.binding)),
-            };
-            if binding.group != 0 {
-                return Err(format!("{name}: binding {} is not in group 0", binding.binding));
             }
-            if slot_of_binding(binding.binding).is_none() {
-                return Err(format!("{name}: binding {} is not one of the zone's buffers", binding.binding));
-            }
-            bindings.push((binding.binding, ty));
-        }
-        bindings.sort_by_key(|(b, _)| *b);
-        kernels.push((name.to_string(), bindings));
-    }
-    let storage = |b: &[(u32, wgpu::BufferBindingType)]| b.iter().filter(|(_, t)| matches!(t, wgpu::BufferBindingType::Storage { .. })).count();
-    let storage_buffers = kernels.iter().map(|(_, b)| storage(b)).max().unwrap_or(0) as u32;
-    Ok(Reflection { kernels, storage_buffers })
-}
-
-/// Refuse an adapter that allows fewer storage buffers per compute stage than a kernel binds.
-fn check_storage_buffers(have: u32, need: u32) -> Result<()> {
-    if have >= need {
-        return Ok(());
-    }
-    Err(Error::Device(format!("this GPU allows {have} storage buffers per compute stage and the finite-volume step needs {need}")))
+            Ok(r)
+        })
+        .as_ref()
+        .map_err(|e| gpu_error(format!("the finite-volume shader: {e}")))
 }
 
 struct Kernel {
@@ -286,18 +232,6 @@ fn kernels(device: &ComputeDevice) -> Result<Arc<Kernels>> {
 /// A buffer size in bytes: a multiple of 4, at least 16.
 fn padded(bytes: u64) -> u64 {
     bytes.div_ceil(4).saturating_mul(4).max(16)
-}
-
-fn bytes_f32(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
-    values.into_iter().flat_map(f32::to_le_bytes).collect()
-}
-
-fn bytes_u32(values: &[u32]) -> Vec<u8> {
-    values.iter().flat_map(|v| v.to_le_bytes()).collect()
-}
-
-fn to_u32(n: usize, what: &str) -> Result<u32> {
-    u32::try_from(n).map_err(|_| Error::Limit(format!("{what}: {n} does not fit the device's 32-bit indices")))
 }
 
 /// Every buffer of a zone.
@@ -418,16 +352,16 @@ impl Device {
             return Err(gpu_error("profiling needs timestamp queries, which this adapter does not offer"));
         }
         let storage_buffers = reflection()?.storage_buffers;
-        check_storage_buffers(adapter.limits().max_storage_buffers_per_shader_stage, storage_buffers)?;
+        compute::check_storage_buffers(info.backend, adapter.limits().max_storage_buffers_per_shader_stage, storage_buffers).map_err(gpu_error)?;
         let (compute, _) = compute::open(&adapter, Request { features, storage_buffers }).map_err(gpu_error)?;
         let limits = compute.device().limits();
         let cap = compute::buffer_cap(&limits);
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment).max(COEF_BYTES);
-        let slot_groups = groups(tables.slots.div_ceil(crate::layout::LANES))?;
-        let chunk_groups = groups(tables.layout.chunks().len())?;
+        let slot_groups = compute::groups_for_items(tables.slots, crate::layout::LANES).map_err(gpu_error)?;
+        let chunk_groups = compute::groups(tables.layout.chunks().len()).map_err(gpu_error)?;
         let params = params_bytes(tables, slot_groups.0, chunk_groups.0)?;
         let kernels = kernels(&compute)?;
-        let iterations = tables.coef.len();
+        let iterations = tables.iterations();
         let (buffers, resident) =
             compute.scoped(|device| make_buffers(device, compute.queue(), tables, &params, alignment, cap, options.profile)).map_err(gpu_error)??;
         let groups = compute
@@ -494,81 +428,109 @@ impl Device {
         self.compute.queue().write_buffer(&self.buffers.params, AB_AT, &bytes_f32([now, before]));
     }
 
-    fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, command: Dispatch) -> Result<()> {
-        let name = command.kernel;
-        let kernel = self.kernels.get(name).ok_or_else(|| gpu_error(format!("no kernel {name}")))?;
-        let group = self
-            .groups
-            .get(name)
-            .and_then(|g| g.get(command.bind))
-            .ok_or_else(|| gpu_error(format!("no bind group {} for kernel {name}", command.bind)))?;
-        let (gx, gy) = match command.over {
-            Over::Slots => self.slot_groups,
-            Over::Chunks => self.chunk_groups,
-        };
-        pass.set_bind_group(0, group, &[]);
-        pass.set_pipeline(&kernel.pipeline);
-        pass.dispatch_workgroups(gx, gy, 1);
-        Ok(())
+    /// Looks up what each of `commands` runs.
+    pub fn resolve(&self, commands: &[Dispatch]) -> Result<Vec<Resolved>> {
+        commands
+            .iter()
+            .map(|&command| {
+                let name = command.kernel;
+                let kernel = self.kernels.get(name).ok_or_else(|| gpu_error(format!("no kernel {name}")))?;
+                let group = self
+                    .groups
+                    .get(name)
+                    .and_then(|g| g.get(command.bind))
+                    .ok_or_else(|| gpu_error(format!("no bind group {} for kernel {name}", command.bind)))?;
+                let grid = match command.over {
+                    Over::Slots => self.slot_groups,
+                    Over::Chunks => self.chunk_groups,
+                };
+                Ok(Resolved { kernel: name, pipeline: kernel.pipeline.clone(), group: group.clone(), grid })
+            })
+            .collect()
     }
 
-    /// One submission of `commands` in order, without waiting. Profiling puts each dispatch in its own timed pass.
+    /// One submission of `commands` in order, without waiting.
     pub fn run(&self, commands: &[Dispatch]) -> Result<()> {
+        self.submit(&[&self.resolve(commands)?])
+    }
+
+    /// One submission of the resolved `parts` in order, without waiting. A pipeline that repeats is not set again.
+    /// Profiling puts each dispatch in its own timed pass.
+    pub fn submit(&self, parts: &[&[Resolved]]) -> Result<()> {
         let Some(times) = &self.times else {
             let mut enc = self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv step") });
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fv step"), timestamp_writes: None });
-                for &command in commands {
-                    self.dispatch(&mut pass, command)?;
+                let mut previous = None;
+                for step in parts.iter().flat_map(|p| p.iter()) {
+                    if previous != Some(step.kernel) {
+                        pass.set_pipeline(&step.pipeline);
+                        previous = Some(step.kernel);
+                    }
+                    pass.set_bind_group(0, &step.group, &[]);
+                    pass.dispatch_workgroups(step.grid.0, step.grid.1, 1);
                 }
             }
             self.compute.queue().submit([enc.finish()]);
             return Ok(());
         };
-        for part in commands.chunks((wgpu::QUERY_SET_MAX_QUERIES / 2) as usize) {
-            self.run_timed(times, part)?;
+        let steps: Vec<&Resolved> = parts.iter().flat_map(|p| p.iter()).collect();
+        let seconds = self.compute.timed(
+            "fv step timed",
+            steps.len(),
+            DEVICE_TIMEOUT,
+            |pass, i| {
+                let step = steps[i];
+                pass.set_pipeline(&step.pipeline);
+                pass.set_bind_group(0, &step.group, &[]);
+                pass.dispatch_workgroups(step.grid.0, step.grid.1, 1);
+                Ok(())
+            },
+            gpu_error,
+        )?;
+        let mut totals = times.lock().unwrap_or_else(PoisonError::into_inner);
+        for (step, seconds) in steps.iter().zip(seconds) {
+            let total = totals.entry(step.kernel.to_string()).or_default();
+            total.dispatches += 1;
+            total.seconds += seconds;
         }
         Ok(())
     }
 
-    fn run_timed(&self, times: &Mutex<BTreeMap<String, KernelTime>>, commands: &[Dispatch]) -> Result<()> {
-        let count = u32::try_from(commands.len() * 2).map_err(|_| gpu_error("too many timestamp queries"))?;
-        if count == 0 {
-            return Ok(());
+    /// Copies field `from` over field `to` on the device (both of the same size).
+    pub fn copy(&self, from: Field, to: Field) -> Result<()> {
+        if from == to {
+            return Err(Error::Invalid(format!("cannot copy field {from:?} onto itself")));
         }
-        let device = self.compute.device();
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv step timed") });
-        let query = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("fv timestamps"), ty: wgpu::QueryType::Timestamp, count });
-        let result = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("fv timestamps"),
-            size: u64::from(count) * 8,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        for (i, &command) in commands.iter().enumerate() {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(command.kernel),
-                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                    query_set: &query,
-                    beginning_of_pass_write_index: Some(2 * i as u32),
-                    end_of_pass_write_index: Some(2 * i as u32 + 1),
-                }),
-            });
-            self.dispatch(&mut pass, command)?;
+        let (source, target) = (self.buffer(from)?, self.buffer(to)?);
+        let count = |f: Field| self.sizes.count(f).ok_or_else(|| Error::Invalid(format!("the device has no field {f:?}")));
+        let (n_from, n_to) = (count(from)?, count(to)?);
+        if n_from != n_to {
+            return Err(Error::Invalid(format!("cannot copy field {from:?} ({n_from} values) onto {to:?} ({n_to} values)")));
         }
-        enc.resolve_query_set(&query, 0..count, &result, 0);
+        let bytes = padded(4 * n_from as u64);
+        let mut enc = self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv copy") });
+        enc.copy_buffer_to_buffer(source, 0, target, 0, bytes);
         self.compute.queue().submit([enc.finish()]);
-        let bytes = self.compute.read(&result, 0, u64::from(count) * 8, DEVICE_TIMEOUT).map_err(gpu_error)?;
-        let period = f64::from(self.compute.queue().get_timestamp_period());
-        let mut totals = times.lock().unwrap_or_else(PoisonError::into_inner);
-        for (command, pair) in commands.iter().zip(bytes.as_chunks::<16>().0) {
-            let [begin, end] = pair.as_chunks::<8>().0 else { return Err(gpu_error("invalid timestamp pair")) };
-            let ticks = u64::from_le_bytes(*end).checked_sub(u64::from_le_bytes(*begin)).ok_or_else(|| gpu_error("invalid GPU timestamps"))?;
-            let total = totals.entry(command.kernel.to_string()).or_default();
-            total.dispatches += 1;
-            total.seconds += ticks as f64 * period * NANOSECOND;
-        }
         Ok(())
+    }
+
+    /// Several fields' contents in one readback (this waits for everything submitted).
+    pub fn read_fields(&self, fields: &[Field]) -> Result<Vec<Vec<f32>>> {
+        let mut regions = Vec::with_capacity(fields.len());
+        let mut counts = Vec::with_capacity(fields.len());
+        for &field in fields {
+            let count = self.sizes.count(field).ok_or_else(|| Error::Invalid(format!("the device has no field {field:?}")))?;
+            regions.push((self.buffer(field)?, 0, 4 * count as u64));
+            counts.push(count);
+        }
+        let enc = self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv readback") });
+        let parts = self.compute.read_regions_after(enc, &regions, DEVICE_TIMEOUT).map_err(gpu_error)?;
+        Ok(parts
+            .iter()
+            .zip(counts)
+            .map(|(bytes, count)| bytes.as_chunks::<4>().0.iter().take(count).map(|b| f32::from_le_bytes(*b)).collect())
+            .collect())
     }
 
     /// The status word, read back (this waits for everything submitted) and cleared.
@@ -611,7 +573,23 @@ fn params_bytes(tables: &Tables, slot_gx: u32, chunk_gx: u32) -> Result<Vec<u8>>
         to_u32(3 * tables.faces, "boundary record offset")?,
         to_u32(tables.vtx_at, "vertex offsets")?,
     ];
-    let mut bytes = bytes_u32(&words);
+    let mut bytes = bytes_u32(words);
+    let named = [
+        ("dt", c.dt),
+        ("dt/2", c.half_dt),
+        ("2/dt", c.two_over_dt),
+        ("c^2", c.c2),
+        ("1/c^2", c.inv_c2),
+        ("rho_ref", c.rho_ref),
+        ("mu", c.mu),
+        ("bulk viscosity term", c.bulk),
+        ("body force x", c.body[0]),
+        ("body force y", c.body[1]),
+        ("body force z", c.body[2]),
+    ];
+    if let Some((name, v)) = named.iter().find(|(_, v)| !(*v as f32).is_finite()) {
+        return Err(Error::Invalid(format!("the constant {name} = {v:e} is not finite in single precision")));
+    }
     let floats = [
         c.dt,
         c.half_dt,
@@ -631,7 +609,9 @@ fn params_bytes(tables: &Tables, slot_gx: u32, chunk_gx: u32) -> Result<Vec<u8>>
         0.0,
     ];
     bytes.extend(bytes_f32(floats.iter().map(|&v| v as f32)));
-    debug_assert_eq!(bytes.len(), PARAMS_BYTES);
+    if bytes.len() != PARAMS_BYTES {
+        return Err(Error::Invalid(format!("the parameter block is {} bytes, not {PARAMS_BYTES}", bytes.len())));
+    }
     Ok(bytes)
 }
 
@@ -662,10 +642,10 @@ fn make_buffers(
     let vec4 = |v: &[[f64; 4]]| bytes_f32(v.iter().flatten().map(|&x| x as f32));
     let slots = t.slots as u64;
     let faces = t.faces as u64;
-    let iterations = t.coef.len() as u64;
+    let iterations = t.iterations() as u64;
     let mut coef = vec![0u8; (iterations * alignment) as usize];
     for (i, &(beta, alpha)) in t.coef.iter().enumerate() {
-        let record = bytes_f32([beta as f32, alpha as f32]).into_iter().chain(bytes_u32(&[u32::from(i == 0), u32::from(i <= 1)]));
+        let record = bytes_f32([beta as f32, alpha as f32]).into_iter().chain(bytes_u32([u32::from(i == 0), u32::from(i <= 1)]));
         for (k, b) in record.enumerate() {
             if let Some(at) = coef.get_mut(i * alignment as usize + k) {
                 *at = b;
@@ -730,7 +710,7 @@ mod tests {
 
     use super::*;
 
-    /// The concatenated shader parses and validates, and holds the two kernels of this piece.
+    /// The concatenated shader parses and validates, and holds the state check and the copy kernel.
     #[test]
     fn the_shader_validates() {
         let r = reflection().expect("shader");
@@ -755,17 +735,6 @@ mod tests {
         assert!(matches!(module.global_expressions[wg], naga::Expression::Literal(naga::Literal::U32(n)) if n as usize == crate::layout::LANES));
         for e in &module.entry_points {
             assert_eq!(e.workgroup_size[0] as usize, crate::layout::LANES, "{}", e.name);
-        }
-    }
-
-    /// Rows of a multi-row dispatch are exactly `MAX_GROUPS_X` wide and cover every workgroup (a chunk is one).
-    #[test]
-    fn dispatches_cover_their_workgroups_in_full_rows() {
-        let row = MAX_GROUPS_X as usize;
-        for count in [0, 1, 2, 4, 63, 64, 65, row - 1, row, row + 1, 3 * row - 7] {
-            let (gx, gy) = groups(count).expect("groups");
-            assert!(gy == 1 || gx == MAX_GROUPS_X);
-            assert!(gx as usize * gy as usize >= count.max(1), "{count} workgroups");
         }
     }
 }
