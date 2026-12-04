@@ -457,7 +457,7 @@ impl<'a> Solver<'a> {
         let zone = Zone::new(mesh, boundaries, fluid.sound_speed, dt, limits)?;
         let density_lsq = LeastSquares::new(mesh, &boundaries.density_given())?;
         let velocity_lsq = LeastSquares::new(mesh, &boundaries.velocity_given())?;
-        let difference_fit = DifferenceFit::new(mesh, &boundaries.pressure_given())?;
+        let difference_fit = DifferenceFit::new(mesh, &boundaries.pressure_given(), &boundaries.walls())?;
 
         let state = initial_state(mesh, boundaries, initial)?;
         let work = Work::new(mesh, &zone.solve);

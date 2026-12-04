@@ -70,8 +70,9 @@ pub fn box_mesh(kind: ElementKind, size: [f64; 3], cells: [usize; 3], wrap: Wrap
 }
 
 /// Largest absolute value.
+/// The largest |v|; NaN when any v is NaN (`f64::max` would drop it and hide a failed run).
 pub fn max_abs(v: impl IntoIterator<Item = f64>) -> f64 {
-    v.into_iter().fold(0.0, |a, x| a.max(x.abs()))
+    v.into_iter().fold(0.0, |a, x| if a.is_nan() || x.is_nan() { f64::NAN } else { a.max(x.abs()) })
 }
 
 /// Observed order from errors at spacings h and h/2.

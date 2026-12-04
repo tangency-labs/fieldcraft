@@ -133,6 +133,11 @@ impl Boundaries {
         self.conditions.iter().map(|c| matches!(c, Some(Condition::Wall { .. } | Condition::Inflow { .. } | Condition::Port))).collect()
     }
 
+    /// Per patch: whether it is a wall (`Condition::Wall`).
+    pub fn walls(&self) -> Vec<bool> {
+        self.conditions.iter().map(|c| matches!(c, Some(Condition::Wall { .. }))).collect()
+    }
+
     /// The patches with a Port condition, ascending.
     pub fn ports(&self) -> Vec<u16> {
         // A patch index is below `mesh.patches()`, which is at most u16::MAX + 1: every index fits.
