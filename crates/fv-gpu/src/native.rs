@@ -97,13 +97,13 @@ fn gpu_error(e: impl std::fmt::Display) -> Error {
     Error::Device(e.to_string())
 }
 
-/// Workgroup counts (x, y) covering `count` items: one row of up to [`MAX_GROUPS_X`], or rows of exactly that many.
-fn groups(count: usize) -> Result<(u32, u32)> {
-    let total = u32::try_from(count.div_ceil(crate::layout::LANES).max(1)).map_err(|_| Error::Limit("too many cells for one dispatch".into()))?;
+/// The workgroup grid (x, y) of a dispatch of `workgroups` workgroups, full rows of `MAX_GROUPS_X`.
+fn groups(workgroups: usize) -> Result<(u32, u32)> {
+    let total = u32::try_from(workgroups.max(1)).map_err(|_| Error::Limit("too many workgroups for one dispatch".into()))?;
     let gx = total.min(MAX_GROUPS_X);
     let gy = total.div_ceil(gx);
     if gy > MAX_GROUP_ROWS {
-        return Err(Error::Limit("too many cells for one dispatch".into()));
+        return Err(Error::Limit("too many workgroups for one dispatch".into()));
     }
     Ok((gx, gy))
 }
@@ -419,7 +419,7 @@ impl Device {
         let limits = compute.device().limits();
         let cap = compute::buffer_cap(&limits);
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment).max(COEF_BYTES);
-        let slot_groups = groups(tables.slots)?;
+        let slot_groups = groups(tables.slots.div_ceil(crate::layout::LANES))?;
         let chunk_groups = groups(tables.layout.chunks().len())?;
         let params = params_bytes(tables, slot_groups.0, chunk_groups.0)?;
         let kernels = kernels(&compute)?;
@@ -661,7 +661,7 @@ fn make_buffers(
     let iterations = t.coef.len() as u64;
     let mut coef = vec![0u8; (iterations * alignment) as usize];
     for (i, &(beta, alpha)) in t.coef.iter().enumerate() {
-        let record = bytes_f32([beta as f32, alpha as f32]).into_iter().chain(bytes_u32(&[u32::from(i == 0), 0]));
+        let record = bytes_f32([beta as f32, alpha as f32]).into_iter().chain(bytes_u32(&[u32::from(i == 0), u32::from(i <= 1)]));
         for (k, b) in record.enumerate() {
             if let Some(at) = coef.get_mut(i * alignment as usize + k) {
                 *at = b;
@@ -748,14 +748,14 @@ mod tests {
         }
     }
 
-    /// Rows of a multi-row dispatch are exactly `MAX_GROUPS_X` wide and cover every item.
+    /// Rows of a multi-row dispatch are exactly `MAX_GROUPS_X` wide and cover every workgroup (a chunk is one).
     #[test]
-    fn dispatches_cover_their_items_in_full_rows() {
-        let row = MAX_GROUPS_X as usize * crate::layout::LANES;
-        for count in [0, 1, 63, 64, 65, row - 1, row, row + 1, 3 * row - 7] {
+    fn dispatches_cover_their_workgroups_in_full_rows() {
+        let row = MAX_GROUPS_X as usize;
+        for count in [0, 1, 2, 4, 63, 64, 65, row - 1, row, row + 1, 3 * row - 7] {
             let (gx, gy) = groups(count).expect("groups");
             assert!(gy == 1 || gx == MAX_GROUPS_X);
-            assert!(gx as usize * gy as usize * crate::layout::LANES >= count);
+            assert!(gx as usize * gy as usize >= count.max(1), "{count} workgroups");
         }
     }
 }

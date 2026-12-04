@@ -17,7 +17,9 @@ struct Params {
     body: vec4<f32>,
 }
 
-struct Coef { beta: f32, alpha: f32, first: u32, _pad: u32 }
+// first: sweep 0 (the current iterate x₀ = 0); old_zero: sweeps 0 and 1 (the old iterate x₋₁ or x₀ is 0), as the CPU starts
+// both iterates at zero, so no earlier solve's values enter.
+struct Coef { beta: f32, alpha: f32, first: u32, old_zero: u32 }
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> cell_faces: array<u32>;
