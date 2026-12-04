@@ -8,8 +8,12 @@
 //!    momentum. The step is then repeated with the convective term ½(Cⁿ + C*), C* the convection of
 //!    the predicted state (trapezoidal: AB2 convection grows a sound mode by a factor 1 + 4M sin⁴(φ/2)
 //!    per step at any Δt, the trapezoidal weight does not); the viscous and body forces stay AB2.
-//! 2. **Face fluxes** F* = interp(m̂)·S − Δt D(p̂)_f, with m̂ = (ρu)ⁿ + Δt R_AB/V − Δt ∇p̂ (Green–Gauss,
-//!    p̂ = pⁿ + ½δp̃) and D = a(I − P)² of the face pressure differences, P the per-cell fit of those differences
+//! 2. **Face fluxes** F* = T(m̂) − Δt D(p̂)_f, with m̂ = (ρu)ⁿ + Δt R_AB/V − Δt ∇p̂ (Green–Gauss,
+//!    p̂ = pⁿ + ½δp̃), T(m̂) the transpose of the Green–Gauss integral of the face pressures ([`flux::transposed_mass_flux_into`],
+//!    whose divergence is −(V∇)ᵀ: the discrete integration by parts of Morinishi et al. 1998, doi 10.1006/jcph.1998.5962),
+//!    with the face pressure taking half of each linear extrapolation (θ = ½, [`flux::EXTRAPOLATION_SHARE`]: derived in
+//!    `tests/acoustics.rs` as the share whose first-order term vanishes on the explicit pressure operator),
+//!    and D = a(I − P)² of the face pressure differences, P the per-cell fit of those differences
 //!    weighted by the two-point coefficients a. a(I − P) is symmetric positive semi-definite on any mesh, so D is
 //!    a density diffusion and no skewed cell has an anti-diffusing direction. The filter is this solver's own
 //!    construction, from a stability analysis of this scheme: Rhie & Chow 1983's difference of the two-point
@@ -36,7 +40,7 @@
 //! and swaps buffers at its end, so it allocates nothing.
 
 use crate::boundary::{Boundaries, Condition, receivers};
-use crate::flux::{self, FilterScratch};
+use crate::flux::{self, FilterScratch, TransposeScratch};
 use crate::force::{WallForce, wall_force};
 use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, NO_CELL, fill, map_in_place};
 use crate::gradient::{DifferenceFit, LeastSquares};
@@ -273,8 +277,9 @@ struct Scratch {
     ahead: Vec<V3>,
     /// The predicted momentum with ∇p̂ removed, per cell.
     m_hat: Vec<V3>,
-    /// The face mass flux of m̂ and the filter's difference flux, per face.
+    /// The face mass flux of m̂ (the transpose of the face pressure integral) and the filter's difference flux, per face.
     m_hat_flux: Vec<f64>,
+    transpose: TransposeScratch,
     filter: Vec<f64>,
     filter_scratch: FilterScratch,
     /// The face fluxes F* + Fⁿ per face, and the net outflow of that sum per cell.
@@ -297,6 +302,7 @@ impl Scratch {
             ahead: vec![[0.0; 3]; n],
             m_hat: vec![[0.0; 3]; n],
             m_hat_flux: vec![0.0; nf],
+            transpose: TransposeScratch::new(mesh),
             filter: vec![0.0; nf],
             filter_scratch: FilterScratch::new(mesh),
             sum: vec![0.0; nf],
@@ -678,7 +684,8 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
     let c2 = fluid.sound_speed * fluid.sound_speed;
     let (rho, m, flux_n) = (&state.density, &state.momentum, &state.flux);
     let volumes = mesh.volumes();
-    let Scratch { pressure, pressure_face, p_half, ahead, m_hat, m_hat_flux, filter, filter_scratch, sum, net, shifted, e, solve_work } = scratch;
+    let Scratch { pressure, pressure_face, p_half, ahead, m_hat, m_hat_flux, transpose, filter, filter_scratch, sum, net, shifted, e, solve_work } =
+        scratch;
 
     // Each computed cell's momentum one step on before the pressure: (ρu)ⁿ + Δt × the non-pressure
     // acceleration (a receiver's from its imposed state), and the predicted momentum with ∇p̂ removed.
@@ -689,11 +696,20 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
     });
     fill(m_hat, CELLS_PER_TASK, |c| if zone.receiver[c] { ctx.m_imposed[c] } else { sub(ahead[c], scale(guess.grad[c], dt)) });
 
-    // Face fluxes F* = interp(m̂)·S − Δt D(p̂) on the projected faces, written into the pass's flux.
+    // Face fluxes F* = T(m̂) − Δt D(p̂) on the projected faces, written into the pass's flux.
     half_pressure_into(&ctx.p, guess.dp, p_half);
     let outflow = |f: usize| model.boundaries.at_face(mesh, f).and_then(Condition::pressure).unwrap_or(f64::NAN);
     flux::filtered_difference_flux_into(mesh, &model.difference_fit, p_half, &outflow, FILTER_ORDER, filter_scratch, filter)?;
-    flux::face_normal_into(mesh, m_hat, &|f| owner_value(mesh, m_hat, f, [f64::NAN; 3]), m_hat_flux)?;
+    // T(m̂) is the transpose of the pressure integral (module doc, item 2), so the sound energy is conserved on a mesh
+    // whose cells' gradient stencils are their face neighbours. A walled corner cell's vertex points
+    // (`LeastSquares::extra`) carry no face: there the flux is not the adjoint, and this is open (#1362).
+    let excess = |f: usize| match zone.face_role.get(f) {
+        Some(FaceRole::Prescribed) => mesh.faces().get(f).map_or(f64::NAN, |face| {
+            dot(face.area, owner_value(mesh, m_hat, f, [f64::NAN; 3])) - ctx.prescribed_flux.get(f).copied().unwrap_or(f64::NAN)
+        }),
+        _ => 0.0,
+    };
+    flux::transposed_mass_flux_into(mesh, &model.density_lsq, m_hat, &excess, transpose, m_hat_flux)?;
     fill(&mut out.flux, FACES_PER_TASK, |f| match zone.face_role[f] {
         FaceRole::Projected => m_hat_flux[f] - dt * filter[f],
         FaceRole::Prescribed => ctx.prescribed_flux[f],

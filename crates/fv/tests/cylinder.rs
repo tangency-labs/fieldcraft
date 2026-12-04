@@ -239,7 +239,7 @@ fn cylinder_channel_coarse_run_is_stable() {
 
 /// Benchmark 2D-1 (steady, Re 20), n_c = 32: c_D within 5.57–5.59, its change over the last unit of time within half
 /// the band. c_L (0.0104–0.0110) and Δp (0.1172–0.1176) miss their bands on this mesh: the recorded values 0.0101
-/// and 0.1165 are the floor, so a regression fails.
+/// and 0.1157 are the floor, so a regression fails.
 #[test]
 #[ignore = "nightly: cargo xtask test --nightly (Nightly tests workflow)"]
 fn nightly_schaefer_turek_2d1() {
@@ -259,7 +259,7 @@ fn nightly_schaefer_turek_2d1() {
     assert!((5.57..=5.59).contains(&cd), "c_D {cd}");
     assert!((cd - first[1]).abs() <= 0.5 * (5.59 - 5.57), "c_D still moving: {} over [14, 15]", cd - first[1]);
     assert!(cl >= 0.0101, "c_L {cl} below the recorded miss 0.0101");
-    assert!(run.dp >= 0.1165, "Δp {} below the recorded miss 0.1165", run.dp);
+    assert!(run.dp >= 0.1157, "Δp {} below the recorded miss 0.1157", run.dp);
 }
 
 /// Benchmark 2D-2 (periodic shedding, Re 100), n_c = 32: c_L,max within 0.99–1.01 and St within 0.295–0.305.

@@ -9,7 +9,7 @@
 //! Cell sums are cell-major: a cell evaluates its own faces' terms in face order.
 
 use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, NO_CELL, cell_sum, fill};
-use crate::gradient::DifferenceFit;
+use crate::gradient::{DifferenceFit, LeastSquares};
 use crate::mesh::Mesh;
 use crate::vec3::{V3, add, dot, scale, sub};
 use crate::{Error, Result};
@@ -121,9 +121,14 @@ pub fn viscous_into(mesh: &Mesh, stresses: &[T3], out: &mut [V3]) -> Result<()> 
     Ok(())
 }
 
-/// Pressure at each face: between cells the mean of the two linear extrapolations,
-/// ½[(p_P + g_P·(x_f − x_P)) + (p_N + g_N·(x_f − x_N'))] with x_N' = x_P + d (exact for linear p);
-/// boundary_p(f) on a boundary face.
+/// Share θ of the two linear extrapolations in a face pressure. With the transposed mass flux the explicit pressure
+/// operator is (1 − s)(1 + θs)² + s² times the Helmholtz matrix's on a uniform grid, s = sin²(kh/2); θ = ½ removes its
+/// first-order term.
+pub const EXTRAPOLATION_SHARE: f64 = 0.5;
+
+/// Pressure at each face: between cells the mean of the two linear extrapolations, weighted by θ (see
+/// [`EXTRAPOLATION_SHARE`]): ½(p_P + p_N) + (θ/2)[g_P·(x_f − x_P) + g_N·(x_f − x_N')] with x_N' = x_P + d (exact for
+/// linear p on uniform cells); boundary_p(f) on a boundary face.
 pub fn face_pressure(mesh: &Mesh, p: &[f64], grad_p: &[V3], boundary_p: &(dyn Fn(usize) -> f64 + Sync)) -> Result<Vec<f64>> {
     let mut out = vec![0.0; mesh.faces().len()];
     face_pressure_into(mesh, p, grad_p, boundary_p, &mut out)?;
@@ -141,9 +146,9 @@ pub fn face_pressure_into(mesh: &Mesh, p: &[f64], grad_p: &[V3], boundary_p: &(d
         n => {
             let o = g.owner[f] as usize;
             let n = n as usize;
-            let from_p = p[o] + dot(grad_p[o], g.to_face[f]);
-            let from_n = p[n] + dot(grad_p[n], g.to_face_from_neighbour[f]);
-            0.5 * (from_p + from_n)
+            let mean = 0.5 * (p[o] + p[n]);
+            let slope = dot(grad_p[o], g.to_face[f]) + dot(grad_p[n], g.to_face_from_neighbour[f]);
+            mean + EXTRAPOLATION_SHARE * 0.5 * slope
         }
     });
     Ok(())
@@ -162,6 +167,70 @@ pub fn pressure_integral_into(mesh: &Mesh, face_p: &[f64], out: &mut [V3]) -> Re
     check_len("pressure integral", out.len(), mesh.cells())?;
     let g = mesh.geometry();
     fill(out, CELLS_PER_TASK, |c| cell_sum(g, c, |f| scale(g.area[f], face_p[f])));
+    Ok(())
+}
+
+/// The buffers of [`transposed_mass_flux_into`]: the cell moments, the cell β and the face weights, sized for a mesh.
+pub struct TransposeScratch {
+    moments: Vec<V3>,
+    beta: Vec<V3>,
+    weight: Vec<f64>,
+}
+
+impl TransposeScratch {
+    pub fn new(mesh: &Mesh) -> TransposeScratch {
+        TransposeScratch { moments: vec![[0.0; 3]; mesh.cells()], beta: vec![[0.0; 3]; mesh.cells()], weight: vec![0.0; mesh.faces().len()] }
+    }
+}
+
+/// The mass flux whose divergence is the negative transpose of the Green–Gauss integral of [`face_pressure`]'s
+/// pressures with `lsq`'s gradient: ½(v_P + v_N)·S plus the transposed fit of the moments
+/// W_c = θ/2 Σ (x_f − x_c′) S_f·(v_P − v_N) + Σ_b d_b excess(b), θ = [`EXTRAPOLATION_SHARE`]. `excess(b)` is S_b·v_P minus
+/// the prescribed flux on a boundary face whose pressure is extrapolated and whose flux is prescribed, 0 on any other.
+/// A uniform v gives v·S. Written into `out`, one entry per face.
+pub fn transposed_mass_flux_into(
+    mesh: &Mesh,
+    lsq: &LeastSquares,
+    v: &[V3],
+    excess: &(dyn Fn(usize) -> f64 + Sync),
+    scratch: &mut TransposeScratch,
+    out: &mut [f64],
+) -> Result<()> {
+    check_len("velocity", v.len(), mesh.cells())?;
+    check_len("mass flux", out.len(), mesh.faces().len())?;
+    check_len("moments", scratch.moments.len(), mesh.cells())?;
+    let g = mesh.geometry();
+    let TransposeScratch { moments, beta, weight } = scratch;
+    fill(moments, CELLS_PER_TASK, |c| {
+        let (faces, signs) = g.faces_of(c);
+        let mut w = [0.0; 3];
+        for (&f, &sign) in faces.iter().zip(signs) {
+            let f = f as usize;
+            if sign == 0.0 {
+                continue;
+            }
+            match g.neighbour[f] {
+                NO_CELL => w = add(w, scale(g.delta[f], excess(f))),
+                n => {
+                    // c's centre as seen across the face: x_f − x_P for the owner, x_f − x_N' for the neighbour.
+                    let beside = if sign > 0.0 { g.to_face[f] } else { g.to_face_from_neighbour[f] };
+                    let jump = dot(g.area[f], sub(v[g.owner[f] as usize], v[n as usize]));
+                    w = add(w, scale(beside, EXTRAPOLATION_SHARE * 0.5 * jump));
+                }
+            }
+        }
+        w
+    });
+    lsq.transpose_into(mesh, moments, beta, weight)?;
+    fill(out, FACES_PER_TASK, |f| {
+        let o = g.owner[f] as usize;
+        let mid = match g.neighbour[f] {
+            NO_CELL => dot(g.area[f], v[o]),
+            n if n as usize == o => dot(g.area[f], v[o]),
+            n => 0.5 * dot(g.area[f], add(v[o], v[n as usize])),
+        };
+        mid + weight[f]
+    });
     Ok(())
 }
 
@@ -423,7 +492,7 @@ mod tests {
     #[test]
     fn face_pressure_is_exact_for_linear_pressure() {
         let grad = [1.0, -2.0, 4.0];
-        let m = random_mesh(ElementKind::Hex8);
+        let m = affine_mesh(ElementKind::Hex8);
         let p: Vec<f64> = m.centres().iter().map(|&x| lin(x)).collect();
         let gp = vec![grad; m.cells()];
         let bp = |f: usize| lin(m.faces()[f].centre);
@@ -463,6 +532,50 @@ mod tests {
             let want = dot(v(face.centre), face.area);
             assert!((q - want).abs() <= 1e-12, "face {f}: {q} vs {want}");
         }
+    }
+
+    /// A uniform velocity gives v·S on every face, with no excess.
+    #[test]
+    fn uniform_velocity_gives_its_face_flux() {
+        let m = random_mesh(ElementKind::Hex8);
+        let fit = LeastSquares::new(&m, &[true; 6]).expect("fit");
+        let v = [0.4, -1.1, 0.7];
+        let vc = vec![v; m.cells()];
+        let mut flux = vec![0.0; m.faces().len()];
+        transposed_mass_flux_into(&m, &fit, &vc, &|_| 0.0, &mut TransposeScratch::new(&m), &mut flux).expect("flux");
+        for (f, face) in m.faces().iter().enumerate() {
+            let want = dot(v, face.area);
+            assert!((flux[f] - want).abs() <= 1e-12 * want.abs().max(1.0), "face {f}: {} vs {want}", flux[f]);
+        }
+    }
+
+    /// On a uniform box an interior x face carries the exact face value of a linear v and of v = x² (θ = ½ removes the
+    /// quadratic correction: W_c = −¼ per cell, β = −⅛, t = −¼, and ½(v_P + v_N) = x_f² + ¼).
+    #[test]
+    fn interior_faces_of_a_uniform_box_are_exact_for_linear_and_quadratic_velocity() {
+        let m = uniform_box(8);
+        let fit = LeastSquares::new(&m, &[true; 6]).expect("fit");
+        let linear: Vec<V3> = m.centres().iter().map(|x| [x[0], 0.0, 0.0]).collect();
+        let quadratic: Vec<V3> = m.centres().iter().map(|x| [x[0] * x[0], 0.0, 0.0]).collect();
+        let mut flux_lin = vec![0.0; m.faces().len()];
+        let mut flux_quad = vec![0.0; m.faces().len()];
+        transposed_mass_flux_into(&m, &fit, &linear, &|_| 0.0, &mut TransposeScratch::new(&m), &mut flux_lin).expect("flux");
+        transposed_mass_flux_into(&m, &fit, &quadratic, &|_| 0.0, &mut TransposeScratch::new(&m), &mut flux_quad).expect("flux");
+        let mut checked = 0;
+        for (f, face) in m.faces().iter().enumerate() {
+            let Some(_) = face.neighbour() else { continue };
+            let xo = m.centres()[face.owner as usize][0];
+            if face.is_self_periodic() || face.area[0].abs() < 0.5 || xo < 1.5 || xo > 5.5 {
+                continue;
+            }
+            let xf = face.centre[0];
+            let want_lin = face.area[0] * xf;
+            let want_quad = face.area[0] * xf * xf;
+            assert!((flux_lin[f] - want_lin).abs() <= 1e-12 * want_lin.abs(), "linear face {f}: {} vs {want_lin}", flux_lin[f]);
+            assert!((flux_quad[f] - want_quad).abs() <= 1e-12 * want_quad.abs(), "quadratic face {f}: {} vs {want_quad}", flux_quad[f]);
+            checked += 1;
+        }
+        assert!(checked > 0);
     }
 
     #[test]

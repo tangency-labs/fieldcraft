@@ -3,15 +3,17 @@
 //! pulse's is the closed-form solution of the linear wave equation.
 //!
 //! **The symbol.** A plane wave e^{ikx} of small amplitude on a uniform periodic row of cells of size
-//! h, φ = kh/2, no mean flow, no viscosity: the predictor adds nothing, so a step carries the cell
-//! density ρ, the cell momentum m and the face flux F (faces half a cell on) by
-//! - Fⁿ⁺¹ = cos φ · mⁿ − (iCΔt c_s²/2)(ρⁿ⁺¹ + ρⁿ) (interpolated momentum, two-point pressure difference),
-//! - ρⁿ⁺¹ = ρⁿ − (iCΔt/2)(Fⁿ⁺¹ + Fⁿ) (Crank–Nicolson mass balance),
-//! - mⁿ⁺¹ = mⁿ − (iGΔt c_s²/2)(ρⁿ⁺¹ + ρⁿ) (Green–Gauss pressure gradient),
+//! h, φ = kh/2, s = sin²φ, no mean flow, no viscosity. The step's state is the cell density ρ, the cell momentum m
+//! and the face flux F (faces half a cell on). The face flux interpolates m with cos φ (1 + s/2) (the transpose of the
+//! Green–Gauss pressure integral with θ = ½, `flux::transposed_mass_flux_into`), its two-point pressure difference has
+//! the symbol C = 2 sin φ/h with the filter's C s², and the Green–Gauss gradient averages the two extrapolations with
+//! G = (sin 2φ/h)(1 + s/2). With p̂ = c_s²(ρ + δ̃/2) and the pressure increment ε solved per pass (Crank–Nicolson,
+//! the Helmholtz matrix of the step), two passes give
+//! - F* = cos φ (1 + s/2)(m − iΔt G p̂) − iΔt C s² p̂,
+//! - ε = (−(Δt/2) i C (F* + F) − δ̃)/(1 + (Δt C c_s/2)²), δ = δ̃ + ε, F¹ = F* − (Δt/2) i C c_s² ε,
+//! - δ₁ from δ̃ = 0; (δ₂, F¹) from δ̃ = δ₁; ρ¹ = ρ + δ₂, m¹ = m − iΔt G c_s² (ρ + δ₂/2).
 //!
-//! with the two-point difference's symbol C = 2 sin φ/h and the Green–Gauss gradient of face pressures
-//! that average the two least-squares extrapolations, G = (sin 2φ/h)(1 + sin² φ). The right-moving
-//! eigenvalue λ of that 3 × 3 step gives the discrete speed −arg λ/(kΔt) and the loss 1 − |λ| per step.
+//! The right-moving eigenvalue λ of that 3 × 3 step gives the discrete speed −arg λ/(kΔt) and the loss 1 − |λ| per step.
 //! With viscosity ν and the lattice's bulk viscosity ν_b = 2ν/3, the wave decays as e^(−νk²t)
 //! ((4ν/3 + ν_b)k²/2 = νk²).
 
@@ -51,22 +53,29 @@ impl Cx {
     }
 }
 
-/// One step of the symbol applied to (ρ, m, F).
+/// One step of the symbol applied to (ρ, m, F): two projection passes as the scheme runs them.
 fn symbol_step(v: [Cx; 3], k: f64, h: f64, dt: f64, c: f64) -> [Cx; 3] {
     let phi = 0.5 * k * h;
+    let sn = sin(phi) * sin(phi);
     let cc = 2.0 * sin(phi) / h;
-    let g = sin(2.0 * phi) / h * (1.0 + sin(phi) * sin(phi));
-    let p = c * c;
-    let a = Cx(0.0, cc * dt / 2.0);
-    let b = Cx(0.0, cc * dt * p / 2.0);
+    let g = sin(2.0 * phi) * (1.0 + 0.5 * sn) / h;
+    let ib = Cx(cos(phi) * (1.0 + 0.5 * sn), 0.0);
+    let fil = Cx(cc * sn * sn, 0.0);
+    let (c2, i) = (c * c, Cx(0.0, 1.0));
     let [rho, m, f] = v;
-    let cosphi = Cx(cos(phi), 0.0);
-    // ρⁿ⁺¹ (1 − ab) = ρⁿ (1 + ab) − a cos φ mⁿ − a Fⁿ
-    let ab = a.mul(b);
-    let one = Cx(1.0, 0.0);
-    let rho1 = rho.mul(one.add(ab)).sub(a.mul(cosphi).mul(m)).sub(a.mul(f)).div(one.sub(ab));
-    let f1 = cosphi.mul(m).sub(b.mul(rho1.add(rho)));
-    let m1 = m.sub(Cx(0.0, g * dt * p / 2.0).mul(rho1.add(rho)));
+    let half = Cx(0.5, 0.0);
+    // One projection of the increment guess dg: the face flux F*, the new increment and the corrected flux.
+    let project = |dg: Cx| -> (Cx, Cx) {
+        let ph = rho.add(dg.mul(half)).mul(Cx(c2, 0.0));
+        let fs = ib.mul(m.sub(i.mul(Cx(dt * g, 0.0)).mul(ph))).sub(i.mul(Cx(dt, 0.0)).mul(fil).mul(ph));
+        let den = 1.0 + (dt * cc * c / 2.0) * (dt * cc * c / 2.0);
+        let eps = i.mul(Cx(-dt / 2.0 * cc, 0.0)).mul(fs.add(f)).sub(dg).mul(Cx(1.0 / den, 0.0));
+        (dg.add(eps), fs.sub(i.mul(Cx(dt / 2.0 * cc * c2, 0.0)).mul(eps)))
+    };
+    let d1 = project(Cx(0.0, 0.0)).0;
+    let (d2, f1) = project(d1);
+    let rho1 = rho.add(d2);
+    let m1 = m.sub(i.mul(Cx(dt * g * c2, 0.0)).mul(rho.add(d2.mul(half))));
     [rho1, m1, f1]
 }
 

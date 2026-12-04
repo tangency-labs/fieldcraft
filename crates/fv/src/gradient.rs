@@ -8,9 +8,9 @@
 //! stencil); across a periodic pair the face stencil already reaches the partner, so no node image is added.
 //! Cells with a spanning face stencil keep it, bit for bit.
 
-use crate::geometry::{CELLS_PER_TASK, Geometry, NO_CELL, fill};
+use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, Geometry, NO_CELL, fill};
 use crate::mesh::{Mesh, Side};
-use crate::vec3::{V3, dot};
+use crate::vec3::{V3, add, dot};
 use crate::{Error, Result};
 use fieldcraft_parallel::map_grained;
 
@@ -103,6 +103,41 @@ impl LeastSquares {
         }
         let g = mesh.geometry();
         fill(out, CELLS_PER_TASK, |c| cell_gradient(self, g, values, boundary, c));
+        Ok(())
+    }
+
+    /// The transpose of [`LeastSquares::gradient_into`] on the face stencil: for per-cell moments W_c, one weight per
+    /// face, t_f, with Σ_c g_c·W_c = Σ_f t_f (φ_N − φ_P) + Σ_b t_b (φ_b − φ_P) for every φ and boundary value φ_b.
+    /// With β_c = G_c⁻¹ W_c: t_f = d·(β_P + β_N)/|d|² between cells, t_b = d·β_P/|d|² on an included boundary face, 0
+    /// otherwise. The vertex points of a walled corner cell are no face and have no weight here.
+    /// `beta` is the caller's per-cell buffer for β_c.
+    pub fn transpose_into(&self, mesh: &Mesh, moments: &[V3], beta: &mut [V3], out: &mut [f64]) -> Result<()> {
+        check_include(mesh, &self.include)?;
+        if moments.len() != mesh.cells() || beta.len() != mesh.cells() || self.inverse.len() != mesh.cells() || out.len() != mesh.faces().len() {
+            return Err(Error::Invalid(format!(
+                "a transposed gradient of {} cells needs {} moments, {} cell buffer entries and {} face weights; got {} moments, {} buffer entries and {} weights",
+                mesh.cells(),
+                mesh.cells(),
+                mesh.cells(),
+                mesh.faces().len(),
+                moments.len(),
+                beta.len(),
+                out.len()
+            )));
+        }
+        fill(beta, CELLS_PER_TASK, |c| mul(&self.inverse[c], moments[c]));
+        let g = mesh.geometry();
+        fill(out, FACES_PER_TASK, |f| {
+            let d = g.delta[f];
+            let w = g.inv_dd[f];
+            let o = g.owner[f] as usize;
+            match g.neighbour[f] {
+                NO_CELL if included(&self.include, g.patch[f]) => w * dot(d, beta[o]),
+                NO_CELL => 0.0,
+                n if n as usize == o => 0.0,
+                n => w * dot(d, add(beta[o], beta[n as usize])),
+            }
+        });
         Ok(())
     }
 }
@@ -630,6 +665,41 @@ mod tests {
         let fine = periodic_sine_error(32);
         let ratio = coarse / fine;
         assert!((3.6..=4.4).contains(&ratio), "ratio {ratio} (coarse {coarse}, fine {fine})");
+    }
+
+    /// The transposed weights pair with the gradient: Σ_c g_c·W_c equals Σ_f t_f (φ_N − φ_P) + Σ_b t_b (φ_b − φ_P) on a
+    /// distorted hex mesh with random values and moments.
+    #[test]
+    fn transpose_is_the_adjoint_of_the_gradient() {
+        let m = distorted_box(ElementKind::Hex8);
+        let ls = LeastSquares::new(&m, &ALL).expect("factorised");
+        let mut s: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let values: Vec<[f64; 1]> = (0..m.cells()).map(|_| [next()]).collect();
+        let boundary: Vec<f64> = (0..m.faces().len()).map(|_| next()).collect();
+        let moments: Vec<V3> = (0..m.cells()).map(|_| [next(), next(), next()]).collect();
+        let g = ls.gradient(&m, &values, &|f| [boundary[f]]).expect("gradient");
+        let mut beta = vec![[0.0; 3]; m.cells()];
+        let mut t = vec![0.0; m.faces().len()];
+        ls.transpose_into(&m, &moments, &mut beta, &mut t).expect("transpose");
+        let lhs: f64 = g.iter().zip(&moments).map(|(gc, w)| dot(gc[0], *w)).sum();
+        let scale: f64 = g.iter().zip(&moments).map(|(gc, w)| dot(gc[0], *w).abs()).sum();
+        let rhs: f64 = m
+            .faces()
+            .iter()
+            .enumerate()
+            .map(|(f, face)| {
+                let o = face.owner as usize;
+                match face.neighbour() {
+                    Some(nb) => t[f] * (values[nb][0] - values[o][0]),
+                    None => t[f] * (boundary[f] - values[o][0]),
+                }
+            })
+            .sum();
+        assert!((lhs - rhs).abs() <= 1e-12 * scale, "Σ g·W {lhs} vs Σ t·Δφ {rhs}");
     }
 
     /// Without its z patches a periodic-x-y slab has no z direction in any stencil: refused.
