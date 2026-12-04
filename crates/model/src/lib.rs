@@ -109,10 +109,10 @@ pub use seeds::{Bias, BiasToward, Divisions, Seed, SeedConstraint};
 pub use sets::Set;
 pub use sizes::{SizeControl, SizeRegion};
 pub use steps::{
-    ArcConstraint, ArcLength, Averaging, BulkViscosity, Collision, DEFAULT_HRR_SIGMA, DisplacementLimit, ExplicitDynamic, FlowMonitor, Hourglass,
-    HourglassKind, HrrSigma, Imperfection, InitialVelocity, MAX_HZ, MAX_LOAD_PATH_POINTS, MAX_LOAD_PATHS, MAX_NONLINEAR_INCREMENTS,
-    MAX_NONLINEAR_ITERATIONS, MassScaling, NonlinearStatic, OutputVariable, Procedure, RigidWall, Steady, Step, StepInputs, StressRate, Tolerances,
-    Transient, Turbulence, WallModel, WallTreatment,
+    ArcConstraint, ArcLength, Averaging, BulkViscosity, Collision, DEFAULT_HRR_SIGMA, Damping, DisplacementLimit, ExplicitDynamic, FlowMonitor,
+    Hourglass, HourglassKind, HrrSigma, Imperfection, InitialVelocity, MAX_DAMPING, MAX_HZ, MAX_LOAD_PATH_POINTS, MAX_LOAD_PATHS,
+    MAX_NONLINEAR_INCREMENTS, MAX_NONLINEAR_ITERATIONS, MassScaling, NonlinearStatic, OutputVariable, Procedure, RigidWall, Steady, Step, StepInputs,
+    StressRate, Tolerances, Transient, Turbulence, WallModel, WallTreatment,
 };
 pub use tie::Tie;
 pub use units::DisplaySystem;

@@ -10,7 +10,7 @@
 //!   freedom adds k c cᵀ to each end and −k c cᵀ between them (Cook, Malkus, Plesha, Witt 2002,
 //!   §2.2): the elongation is cᵀ(u_second − u_first);
 //! - a dashpot has the same form on velocities; static and frequency steps have no velocities, so
-//!   they ignore dashpots with a warning (damping enters dynamic steps).
+//!   they ignore dashpots with a warning (damping enters dynamic and harmonic steps).
 //!
 //! What each copy needs at its nodes ([`needs`]) goes into the mesh's [`fieldcraft_fem::DofLayout`]
 //! like an element's declared kinds; [`dof_of`] then finds its unknowns there.
@@ -151,6 +151,21 @@ impl Discrete {
             for (i, ci) in &s.terms {
                 for (j, cj) in &s.terms {
                     add_entry(k, *i, *j, s.value * ci * cj)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Add the dashpots' damping C_d: c dᵀd on the velocities, as a spring's k dᵀd on the
+    /// displacements. The one assembly of the dashpots, for every step with velocities (harmonic
+    /// and dynamic): the step's own Rayleigh part ([`fieldcraft_model::Damping`]) is added by the
+    /// solve, αM + βK, to this C_d.
+    pub fn add_damping(&self, c: &mut Csr) -> Result<()> {
+        for s in self.springs.iter().filter(|s| s.dashpot) {
+            for (i, ci) in &s.terms {
+                for (j, cj) in &s.terms {
+                    add_entry(c, *i, *j, s.value * ci * cj)?;
                 }
             }
         }
