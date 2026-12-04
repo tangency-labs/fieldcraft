@@ -694,6 +694,11 @@ impl Interface {
         labels: &[u32],
         elements: &[u32],
     ) -> Result<Interface> {
+        if resolved.is_planar() {
+            return Err(Error::NotSupported(format!(
+                "contact `{name}` on 2D continuum elements (explicit contact acts on 3D solid hex8 and tet4 faces so far)"
+            )));
+        }
         let context = |e: Error| match e {
             Error::Invalid(m) => invalid(format!("contact `{name}`: {m}")),
             other => other,
