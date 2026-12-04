@@ -62,7 +62,7 @@ fn hex_octree(s: &mut Session, p: &Value) -> Result<Value> {
         let shape = s.design.as_ref().and_then(|d| d.body(&b.name));
         let analytic = shape.map(super::mesh::analytic_surfaces).unwrap_or_default();
         let surface = BoundarySurface::new(&b.mesh.positions, &b.mesh.triangles, &b.mesh.tri_face, &surface_options)
-            .map_err(|e| EngineError::context(format!("body `{}`", b.name), e))?
+            .map_err(|e| EngineError::context(format!("body `{}`", b.name), super::hex::surface_body(&b, e, false)))?
             .smooth_inside(&super::mesh::smooth_faces(&analytic));
         // A design body's boundary vertices go onto its exact faces and curves.
         let exact = shape.map(|shape| Tessellation::new(&surface, analytic.clone()).with_pieces(&surface, super::mesh::pieces(shape, &b.pieces)));

@@ -324,6 +324,7 @@ pub(super) fn mesh_body(
         // The mesh depends on the geometry only, not on the order the kernel lists it in.
         let soup = CanonicalSoup::new(&input.mesh.positions, &input.mesh.triangles, &input.mesh.tri_face)?;
         let surface = BoundarySurface::new(&soup.positions, &soup.triangles, &soup.tri_face, &surface_options(p, &input.mesh)?)
+            .map_err(|e| super::hex::surface_body(&input, e, !several))
             .map_err(tet_boundary_error)?
             .smooth_inside(&smooth_faces(&soup.analytic(&analytic)));
         fieldcraft_model::progress::stage(&format!("{}: Delaunay", input.name), None, "");
@@ -1903,6 +1904,7 @@ mod tests {
                 diagonal: 3f64.sqrt(),
                 seeds: Vec::new(),
                 pieces: Vec::new(),
+                sheet: 0,
             };
             let error = super::mesh_body(None, &params, input, &CdtOptions::default(), &options, quality, false)
                 .err()
