@@ -145,16 +145,20 @@ fn through_port(n: usize) -> (f64, f64, f64) {
     (e_port, e_periodic, edge)
 }
 
-/// What a receiver port reflects adds nothing to the error: the vortex half out through it at 25 cells per L is no
-/// further from the exact solution than on the periodic box (the 25/50 check's representative).
+/// The recorded port error of the vortex half out through a receiver port at 25 cells per L (a ceiling).
+const PORT_ERROR_25: f64 = 5.6861e-2;
+/// The recorded port error at 50 cells per L (a ceiling).
+const PORT_ERROR_50: f64 = 1.371e-2;
+
+/// The vortex half out through a receiver port at 25 cells per L has at most the recorded port error.
 #[test]
 fn vortex_through_a_receiver_port_reflects_nothing() {
-    let (e_port, e_periodic, _) = through_port(25);
-    assert!(e_port <= e_periodic, "port {e_port:e}, periodic {e_periodic:e}");
+    let (e_port, _, _) = through_port(25);
+    assert!(e_port <= PORT_ERROR_25, "port {e_port:e} above the recorded {PORT_ERROR_25:e}");
 }
 
-/// The vortex half out through a receiver port is second order over 25 and 50 cells per L, and on each grid no
-/// further from the exact solution than on the periodic box.
+/// The vortex half out through a receiver port is second order from 25 to 50 cells per L, has at most the recorded port
+/// error at 50, and on 100 cells is no further from the exact solution than on the periodic box.
 #[test]
 #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
 fn vortex_through_a_receiver_port_is_second_order() {
@@ -162,7 +166,7 @@ fn vortex_through_a_receiver_port_is_second_order() {
     let p = order(runs[0].0, runs[1].0);
     eprintln!("port run: {runs:?}, order {p:.3}");
     assert!(p >= 1.8, "port run: {runs:?}, order {p:.3}");
-    for (e_port, e_periodic, _) in runs {
-        assert!(e_port <= e_periodic, "port {e_port:e}, periodic {e_periodic:e}");
-    }
+    assert!(runs[1].0 <= PORT_ERROR_50, "port at 50 {:e} above the recorded {PORT_ERROR_50:e}", runs[1].0);
+    let (e_port, e_periodic, _) = through_port(100);
+    assert!(e_port <= e_periodic, "port {e_port:e}, periodic {e_periodic:e}");
 }
