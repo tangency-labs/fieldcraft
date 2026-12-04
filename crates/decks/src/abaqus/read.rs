@@ -71,8 +71,9 @@ pub struct Read {
     pub unknown_count: usize,
     pub warnings: Vec<String>,
     pub(crate) transforms: Vec<TransformRecord>,
-    /// Node-set names (upper case) that name a generalized plane strain reference node, with that node's label.
-    pub(crate) reference_sets: BTreeMap<String, u32>,
+    /// Node-set names (upper case) that hold generalized plane strain reference nodes, mapped to
+    /// those reference nodes' labels (sorted).
+    pub(crate) reference_sets: BTreeMap<String, Vec<u32>>,
 }
 
 /// Storage and work bounds, checked before each node, element or set member is stored. A host
@@ -821,15 +822,17 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
 
 /// Generalized plane strain reference nodes. Each `*SOLID SECTION` of such elements names its
 /// reference node by label or by a one-node set. The node leaves the mesh and becomes the
-/// reference point `RP<label>` at its coordinates; a node set naming it may hold no other node.
-/// Returns each such section's point name by its line.
+/// reference point `RP<label>` at its coordinates. Any node set holding reference nodes keeps only
+/// its mesh nodes (or is removed from `expanded_nodes` when empty of mesh nodes), while
+/// `reference_sets` records the reference nodes each set held so history rows on that set reach
+/// those reference points as well. Returns each such section's point name by its line.
 fn reference_nodes(
     model: &mut Model,
     sections: &[SectionRecord],
     types: &BTreeMap<u32, (Type, usize)>,
     expanded_elements: &BTreeMap<String, Vec<u32>>,
     expanded_nodes: &mut BTreeMap<String, Vec<u32>>,
-    reference_sets: &mut BTreeMap<String, u32>,
+    reference_sets: &mut BTreeMap<String, Vec<u32>>,
     surfaces: &[Surface],
 ) -> Result<BTreeMap<usize, String>> {
     let mut points: BTreeMap<u32, (String, [f64; 3], usize)> = BTreeMap::new();
@@ -861,22 +864,20 @@ fn reference_nodes(
         by_line.insert(line, name.clone());
         points.entry(node).or_insert((name, xyz, line));
     }
-    let mut named = Vec::new();
-    for (name, nodes) in expanded_nodes.iter() {
-        let Some((&node, (_, _, line))) = nodes.iter().find_map(|n| points.get_key_value(n)) else { continue };
-        if nodes.len() != 1 {
-            return Err(error(
-                *line,
-                format!("node set `{name}` holds reference node {node} with other nodes: the model keeps reference points out of node sets"),
-            ));
-        }
+    let mut empty = Vec::new();
+    for (name, nodes) in expanded_nodes.iter_mut() {
+        let refs: Vec<u32> = nodes.iter().copied().filter(|n| points.contains_key(n)).collect();
+        let Some(line) = refs.first().and_then(|n| points.get(n)).map(|(_, _, line)| *line) else { continue };
         if expanded_elements.contains_key(name) || surfaces.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
-            return Err(error(*line, format!("reference node set `{name}` also names elements or a surface")));
+            return Err(error(line, format!("reference node set `{name}` also names elements or a surface")));
         }
-        reference_sets.insert(name.clone(), node);
-        named.push(name.clone());
+        nodes.retain(|n| !points.contains_key(n));
+        reference_sets.insert(name.clone(), refs);
+        if nodes.is_empty() {
+            empty.push(name.clone());
+        }
     }
-    for name in &named {
+    for name in &empty {
         expanded_nodes.remove(name);
     }
     for (node, (_, _, line)) in &points {

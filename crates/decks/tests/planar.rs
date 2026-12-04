@@ -380,6 +380,31 @@ fn three_node_beams_of_a_2d_model_are_b22() {
     assert_eq!(read.model.element(10).map(|e| (e.kind, e.nodes.clone())), Some((ElementKind::Beam3, vec![1, 3, 2])));
 }
 
+/// A three-node truss along the plate's bottom edge is the planar T2D3 (end, middle, end), and
+/// reads back as rod3 in model order (end, end, middle).
+#[test]
+fn three_node_trusses_of_a_2d_model_are_t2d3_in_abaqus_order() {
+    use fieldcraft_model::units::Preset;
+    let mut m = plate(SectionKind::PlaneStress { thickness: 2.0 }, ElementKind::Quad4, Formulation::default());
+    m.set_element(10, ElementKind::Rod3, vec![1, 3, 2]).unwrap();
+    m.add_set("tie", Set { elements: vec![10], ..Set::default() }).unwrap();
+    m.add_section(
+        "tie",
+        Section {
+            set: "tie".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Rod { area: 5.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    let deck = abaqus::write(&m).unwrap();
+    assert!(deck.contains("*ELEMENT, TYPE=T2D3\n10, 1, 2, 3\n"), "{deck}");
+    let read = fieldcraft_decks::abaqus::read_in(&deck, Preset::MmTonneS).unwrap();
+    assert_eq!(read.model.element(10).map(|e| (e.kind, e.nodes.clone())), Some((ElementKind::Rod3, vec![1, 3, 2])));
+}
+
 #[test]
 fn beams_of_a_2d_model_are_planar_beams_held_in_plane_or_refused_by_name() {
     use fieldcraft_model::units::Preset;

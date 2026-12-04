@@ -394,3 +394,19 @@ fn pressurised_axisymmetric_shell_model_solves_the_same_field() {
         }
     }
 }
+
+/// A row on the set of every node, reference node included, splits by direction: 1-2 reach the mesh and 3-5 the reference point. With the plate held in plane, the thickness force stretches it by F·L/(D·A), D the constrained modulus.
+#[test]
+fn generalized_plane_strain_rows_on_a_set_with_the_reference_node_solve_to_theory() {
+    let deck = "*NODE\n1,0.,0.,0.\n2,2.,0.,0.\n3,2.,1.,0.\n4,0.,1.,0.\n900,1.,0.5,0.\n*NSET,NSET=NALL\n1,2,3,4,900\n*ELEMENT,TYPE=CPEG4,ELSET=all\n1,1,2,3,4\n*MATERIAL,NAME=Steel\n*ELASTIC\n210000.,0.3\n*DENSITY\n7.85e-9\n*SOLID SECTION,ELSET=all,MATERIAL=Steel,REF NODE=900\n2.\n*STEP,NAME=Load\n*STATIC\n*BOUNDARY\nNALL,1,2,0.\n*CLOAD\nNALL,3,5.\n*END STEP\n";
+    let path = folder().join("wider-set.inp");
+    std::fs::write(&path, deck).unwrap();
+    let mut s = Session::default();
+    s.execute("deck.read", &json!({"format":"abaqus","path":path,"units":"mm-t-s-N-MPa"})).unwrap();
+    let reply = s.execute("solve.static", &json!({"step":"Load"})).unwrap();
+    let (young, nu, thickness, area, force) = (210_000.0_f64, 0.3_f64, 2.0, 2.0, 5.0);
+    let constrained = young * (1.0 - nu) / ((1.0 + nu) * (1.0 - 2.0 * nu));
+    let expected = force * thickness / (constrained * area);
+    let uz = reply["reference_points"][0]["displacement"][2].as_f64().unwrap();
+    assert!(close(uz, expected, expected), "Uz {uz} vs {expected}");
+}
