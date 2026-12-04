@@ -3,7 +3,10 @@
 //! For cell P the gradient minimises Σ w (φ_P + g·d − φ_N)² over the stencil points d: each face
 //! neighbour (its centre image) and each included boundary face (its centre), with w = 1/|d|²
 //! (Mavriplis 2003). The fit is exact for linear fields wherever the stencil spans three directions
-//! (Ferziger, Perić & Street 2020, §9.7).
+//! (Ferziger, Perić & Street 2020, §9.7). A cell whose face stencil does not span three directions
+//! (a wedge corner at two walls) also takes the cells sharing a node with it (Mavriplis 2003, the full
+//! stencil); across a periodic pair the face stencil already reaches the partner, so no node image is added.
+//! Cells with a spanning face stencil keep it, bit for bit.
 
 use crate::geometry::{CELLS_PER_TASK, Geometry, NO_CELL, fill};
 use crate::mesh::{Mesh, Side};
@@ -24,6 +27,10 @@ fn included(include: &[bool], patch: u16) -> bool {
 pub struct LeastSquares {
     inverse: Vec<M3>,
     include: Vec<bool>,
+    /// Cell `c`'s vertex points are `extra_cell[extra_ptr[c]..extra_ptr[c + 1]]` with vectors `extra_d`.
+    extra_ptr: Vec<u32>,
+    extra_cell: Vec<u32>,
+    extra_d: Vec<V3>,
 }
 
 impl LeastSquares {
@@ -39,8 +46,30 @@ impl LeastSquares {
     /// carry a value (a point at the face centre).
     pub fn new(mesh: &Mesh, include: &[bool]) -> Result<LeastSquares> {
         check_include(mesh, include)?;
-        let inverse = map_grained(mesh.cells(), CELLS_PER_TASK, |c| cell_inverse(mesh, include, c)).into_iter().collect::<Result<Vec<M3>>>()?;
-        Ok(LeastSquares { inverse, include: include.to_vec() })
+        let stencils = stencils(mesh, include)?;
+        let mut inverse = Vec::with_capacity(stencils.len());
+        let mut extra_ptr = vec![0u32];
+        let (mut extra_cell, mut extra_d) = (Vec::new(), Vec::new());
+        for (inv, extra) in stencils {
+            inverse.push(inv);
+            for (n, d) in extra {
+                extra_cell.push(n);
+                extra_d.push(d);
+            }
+            extra_ptr.push(u32::try_from(extra_cell.len()).map_err(|_| Error::Limit("the vertex stencils hold more than 2^32 points".into()))?);
+        }
+        Ok(LeastSquares { inverse, include: include.to_vec(), extra_ptr, extra_cell, extra_d })
+    }
+
+    /// The vertex points of cell `c` beyond its face stencil: neighbour cells (ascending) and their vectors from the
+    /// cell centre. Empty for a cell whose face stencil spans three directions.
+    pub fn extra(&self, cell: usize) -> (&[u32], &[V3]) {
+        match (self.extra_ptr.get(cell), self.extra_ptr.get(cell + 1)) {
+            (Some(&a), Some(&b)) => {
+                (self.extra_cell.get(a as usize..b as usize).unwrap_or(&[]), self.extra_d.get(a as usize..b as usize).unwrap_or(&[]))
+            }
+            _ => (&[], &[]),
+        }
     }
 
     /// The gradient of each of the N components: `out[c][k]` is ∇φ_k at cell `c`. `boundary(f)`
@@ -60,7 +89,8 @@ impl LeastSquares {
         out: &mut [[V3; N]],
     ) -> Result<()> {
         check_include(mesh, &self.include)?;
-        if values.len() != mesh.cells() || self.inverse.len() != mesh.cells() || out.len() != mesh.cells() {
+        if values.len() != mesh.cells() || self.inverse.len() != mesh.cells() || self.extra_ptr.len() != mesh.cells() + 1 || out.len() != mesh.cells()
+        {
             return Err(Error::Invalid(format!(
                 "a gradient of {} cells needs {} values, its factorisation of that mesh and {} outputs; got {} values for {} factorised cells and {} outputs",
                 mesh.cells(),
@@ -94,10 +124,12 @@ impl DifferenceFit {
         &self.include
     }
 
-    /// The factorised fits of `mesh`. `include[p]` says whether the faces of patch `p` carry a difference.
-    pub fn new(mesh: &Mesh, include: &[bool]) -> Result<DifferenceFit> {
+    /// The factorised fits of `mesh`. `include[p]` says whether the faces of patch `p` carry a difference; `walls[p]`
+    /// whether patch `p` is a wall, whose faces a cell short of three directions also fits with a zero normal difference.
+    pub fn new(mesh: &Mesh, include: &[bool], walls: &[bool]) -> Result<DifferenceFit> {
         check_include(mesh, include)?;
-        let inverse = map_grained(mesh.cells(), CELLS_PER_TASK, |c| fit_inverse(mesh, include, c)).into_iter().collect::<Result<Vec<M3>>>()?;
+        check_include(mesh, walls)?;
+        let inverse = map_grained(mesh.cells(), CELLS_PER_TASK, |c| fit_inverse(mesh, include, walls, c)).into_iter().collect::<Result<Vec<M3>>>()?;
         Ok(DifferenceFit { inverse, include: include.to_vec() })
     }
 
@@ -134,7 +166,9 @@ impl DifferenceFit {
 }
 
 /// Calls `visit(w, d)` for each face of cell `c` that is in the fit.
-fn fit_faces(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(f64, V3)) -> Result<()> {
+/// With `walls_too`, a face of an excluded wall patch also counts: a zero normal difference (r = 0, so it adds to
+/// the matrix only).
+fn fit_faces(mesh: &Mesh, include: &[bool], walls: &[bool], c: usize, walls_too: bool, mut visit: impl FnMut(f64, V3)) -> Result<()> {
     for &f in mesh.faces_of(c) {
         let fi = f as usize;
         let face = mesh.faces().get(fi).ok_or_else(|| Error::Internal(format!("face {fi} of cell {c} is out of range")))?;
@@ -143,6 +177,7 @@ fn fit_faces(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(f64,
             Side::Cell { .. } => visit(0.5 * face.coeff, face.delta),
             Side::Patch(p) => match include.get(usize::from(p)) {
                 Some(true) => visit(face.coeff, face.delta),
+                Some(false) if walls_too && included(walls, p) => visit(face.coeff, face.delta),
                 Some(false) => {}
                 None => return Err(Error::Invalid(format!("boundary patch {p} has no include flag"))),
             },
@@ -151,16 +186,20 @@ fn fit_faces(mesh: &Mesh, include: &[bool], c: usize, mut visit: impl FnMut(f64,
     Ok(())
 }
 
-fn fit_inverse(mesh: &Mesh, include: &[bool], c: usize) -> Result<M3> {
-    let mut g = [[0.0f64; 3]; 3];
-    fit_faces(mesh, include, c, |w, d| {
-        for (i, row) in g.iter_mut().enumerate() {
-            for (j, entry) in row.iter_mut().enumerate() {
-                *entry += w * d[i] * d[j];
-            }
-        }
-    })?;
-    Ok(inverse_of(&factor(&g, c)?))
+/// A cell whose carried faces do not span three directions also fits its wall faces with a zero normal difference;
+/// every other cell keeps its fit.
+fn fit_inverse(mesh: &Mesh, include: &[bool], walls: &[bool], c: usize) -> Result<M3> {
+    let normal_matrix = |walls_too: bool| -> Result<M3> {
+        let mut g = [[0.0f64; 3]; 3];
+        fit_faces(mesh, include, walls, c, walls_too, |w, d| add_outer(&mut g, w, d))?;
+        Ok(g)
+    };
+    let g = normal_matrix(false)?;
+    let (l, spanning) = decompose(&g);
+    if spanning {
+        return Ok(inverse_of(&l));
+    }
+    Ok(inverse_of(&factor(&normal_matrix(true)?, c)?))
 }
 
 /// The fit of cell `c` from the flat geometry, in face order. A self-periodic face has no difference;
@@ -188,7 +227,7 @@ fn fit_gradient(fit: &DifferenceFit, g: &Geometry, r: &[f64], c: usize) -> V3 {
     mul(&fit.inverse[c], b)
 }
 
-/// `include` must name every patch of the mesh.
+/// `include` (or any per-patch flags) must name every patch of the mesh.
 fn check_include(mesh: &Mesh, include: &[bool]) -> Result<()> {
     if include.len() < mesh.patches() {
         return Err(Error::Invalid(format!("the mesh has {} boundary patches but include lists {}", mesh.patches(), include.len())));
@@ -237,24 +276,125 @@ fn weight(d: V3) -> Result<f64> {
     Ok(1.0 / dd)
 }
 
-/// The symmetric inverse of the cell's normal matrix Σ w d dᵀ.
-fn cell_inverse(mesh: &Mesh, include: &[bool], c: usize) -> Result<M3> {
-    let mut g = [[0.0f64; 3]; 3];
-    for_each_point(mesh, include, c, |d| {
-        let w = weight(d)?;
-        for (i, row) in g.iter_mut().enumerate() {
-            for (j, entry) in row.iter_mut().enumerate() {
-                *entry += w * d[i] * d[j];
-            }
+/// `g += w d dᵀ`.
+fn add_outer(g: &mut M3, w: f64, d: V3) {
+    for (i, row) in g.iter_mut().enumerate() {
+        for (j, entry) in row.iter_mut().enumerate() {
+            *entry += w * d[i] * d[j];
         }
-        Ok(())
-    })?;
-    Ok(inverse_of(&factor(&g, c)?))
+    }
 }
 
-/// Lower-triangular L with L Lᵀ = g. A pivot not above `PIVOT_TOLERANCE` times the original diagonal
-/// entry means the stencil does not span three directions.
-fn factor(g: &M3, c: usize) -> Result<M3> {
+/// The cells of each node, ascending: `cells[ptr[n]..ptr[n + 1]]` (one counting pass, one fill).
+struct NodeCells {
+    ptr: Vec<u32>,
+    cells: Vec<u32>,
+}
+
+impl NodeCells {
+    fn new(mesh: &Mesh) -> Result<NodeCells> {
+        let nodes = mesh.boundary_node_cells().flat_map(|(_, ns)| ns.iter().copied()).max().map_or(0, |n| n as usize + 1);
+        let mut ptr = vec![0u32; nodes + 1];
+        for (_, ns) in mesh.boundary_node_cells() {
+            for &n in ns {
+                if let Some(count) = ptr.get_mut(n as usize + 1) {
+                    *count += 1;
+                }
+            }
+        }
+        for n in 0..nodes {
+            ptr[n + 1] += ptr[n];
+        }
+        let mut next = ptr.clone();
+        let mut cells = vec![0u32; ptr[nodes] as usize];
+        for (c, ns) in mesh.boundary_node_cells() {
+            for &n in ns {
+                if let Some(at) = next.get_mut(n as usize) {
+                    cells[*at as usize] = u32::try_from(c).map_err(|_| Error::Limit("a finite-volume mesh has more than 2^32 cells".into()))?;
+                    *at += 1;
+                }
+            }
+        }
+        Ok(NodeCells { ptr, cells })
+    }
+
+    fn of(&self, node: u32) -> &[u32] {
+        match (self.ptr.get(node as usize), self.ptr.get(node as usize + 1)) {
+            (Some(&a), Some(&b)) => self.cells.get(a as usize..b as usize).unwrap_or(&[]),
+            _ => &[],
+        }
+    }
+}
+
+/// One cell's stencil: its inverse normal matrix and the vertex points beyond the face stencil.
+type Stencil = (M3, Vec<(u32, V3)>);
+
+/// Every cell's stencil. The vertex neighbours are looked up (and the node-to-cell map built) only for the cells
+/// whose face stencil does not span three directions.
+fn stencils(mesh: &Mesh, include: &[bool]) -> Result<Vec<Stencil>> {
+    // The factor and inverse run per cell on fixed blocks; a deficient cell keeps its face matrix for the widening.
+    let faces = map_grained(mesh.cells(), CELLS_PER_TASK, |c| {
+        let g = face_normal_matrix(mesh, include, c)?;
+        let (l, spanning) = decompose(&g);
+        Ok(if spanning { (inverse_of(&l), None) } else { ([[0.0; 3]; 3], Some(g)) })
+    })
+    .into_iter()
+    .collect::<Result<Vec<(M3, Option<M3>)>>>()?;
+    let mut out: Vec<Stencil> = Vec::with_capacity(faces.len());
+    let mut deficient = Vec::new();
+    for (c, &(inv, g)) in faces.iter().enumerate() {
+        if g.is_some() {
+            deficient.push(c);
+        }
+        out.push((inv, Vec::new()));
+    }
+    if deficient.is_empty() {
+        return Ok(out);
+    }
+    let node_cells = NodeCells::new(mesh)?;
+    for &c in &deficient {
+        let g = faces.get(c).and_then(|&(_, g)| g).ok_or_else(|| Error::Internal(format!("cell {c} has no face matrix")))?;
+        if let Some(slot) = out.get_mut(c) {
+            *slot = vertex_stencil(mesh, &node_cells, c, g)?;
+        }
+    }
+    Ok(out)
+}
+
+/// The normal matrix Σ w d dᵀ of cell `c` over its face points.
+fn face_normal_matrix(mesh: &Mesh, include: &[bool], c: usize) -> Result<M3> {
+    let mut g = [[0.0f64; 3]; 3];
+    for_each_point(mesh, include, c, |d| {
+        add_outer(&mut g, weight(d)?, d);
+        Ok(())
+    })?;
+    Ok(g)
+}
+
+/// The inverse of the face matrix `g` of a cell that does not span three directions, widened by the vertex
+/// neighbours (returned with their vectors).
+fn vertex_stencil(mesh: &Mesh, node_cells: &NodeCells, c: usize, mut g: M3) -> Result<Stencil> {
+    let face_cells: Vec<u32> = mesh.faces_of(c).iter().filter_map(|&f| mesh.faces().get(f as usize)?.other(c)).map(|n| n as u32).collect();
+    let mut extra: Vec<(u32, V3)> = Vec::new();
+    for &n in mesh.nodes_of(c) {
+        for &other in node_cells.of(n) {
+            if other as usize != c && !face_cells.contains(&other) && !extra.iter().any(|&(e, _)| e == other) {
+                let (xo, xc) = (mesh.centres().get(other as usize), mesh.centres().get(c));
+                let (Some(xo), Some(xc)) = (xo, xc) else { return Err(Error::Internal(format!("cell {other} has no centre"))) };
+                extra.push((other, [xo[0] - xc[0], xo[1] - xc[1], xo[2] - xc[2]]));
+            }
+        }
+    }
+    extra.sort_by_key(|&(e, _)| e);
+    for &(_, d) in &extra {
+        add_outer(&mut g, weight(d)?, d);
+    }
+    Ok((inverse_of(&factor(&g, c)?), extra))
+}
+
+/// Lower-triangular L with L Lᵀ = g, and whether `g` spans three directions: every pivot above
+/// `PIVOT_TOLERANCE` times its original diagonal entry. L is meaningless when it does not.
+fn decompose(g: &M3) -> (M3, bool) {
     let mut l = [[0.0f64; 3]; 3];
     for j in 0..3 {
         let mut pivot = g[j][j];
@@ -262,7 +402,7 @@ fn factor(g: &M3, c: usize) -> Result<M3> {
             pivot -= l[j][k] * l[j][k];
         }
         if !(pivot > fieldcraft_solver::cholesky::PIVOT_TOLERANCE * g[j][j]) {
-            return Err(Error::Invalid(format!("cell {c}: its neighbours and boundary points do not span three directions, so it has no gradient")));
+            return (l, false);
         }
         l[j][j] = pivot.sqrt();
         for i in j + 1..3 {
@@ -273,7 +413,15 @@ fn factor(g: &M3, c: usize) -> Result<M3> {
             l[i][j] = s / l[j][j];
         }
     }
-    Ok(l)
+    (l, true)
+}
+
+/// The factor of `g`; `Error::Invalid` when `g` does not span three directions.
+fn factor(g: &M3, c: usize) -> Result<M3> {
+    match decompose(g) {
+        (l, true) => Ok(l),
+        _ => Err(Error::Invalid(format!("cell {c}: its neighbours and boundary points do not span three directions, so it has no gradient"))),
+    }
 }
 
 /// (L Lᵀ)⁻¹ by solving for each unit vector, symmetrised so the stored inverse is exactly symmetric.
@@ -351,6 +499,10 @@ fn cell_gradient<const N: usize>(
                 n => accumulate(&mut b, w, d, values[n as usize], vp),
             }
         }
+    }
+    let (extra_cells, extra_d) = ls.extra(c);
+    for (&n, &d) in extra_cells.iter().zip(extra_d) {
+        accumulate(&mut b, 1.0 / dot(d, d), d, values[n as usize], vp);
     }
     let mut out = [[0.0f64; 3]; N];
     for (ok, bk) in out.iter_mut().zip(b.iter()) {
@@ -488,6 +640,65 @@ mod tests {
         assert!(LeastSquares::new(&m, &[false, false, true, true, true, true]).is_err());
     }
 
+    /// A Wedge6 box with walls on x and y (z periodic), interior nodes jittered.
+    fn walled_wedge() -> Mesh {
+        use crate::testing::{PATCH_OF_FACE, box_block, jitter};
+        let (size, n) = ([1.0; 3], [4, 4, 3]);
+        let mut bm = fieldcraft_mesh::block::block(&box_block(ElementKind::Wedge6, size, n)).expect("block");
+        jitter(&mut bm, size, n, 0.2);
+        let periodic = [Periodic { a: 0, b: 1, shift: [0.0, 0.0, 1.0] }];
+        Mesh::from_block(&bm, ElementKind::Wedge6, PATCH_OF_FACE, &periodic, &crate::Limits::default()).expect("mesh")
+    }
+
+    /// Wall corner cells of a walled wedge box get vertex points, the gradient of a linear field stays exact on every
+    /// cell, and a cell whose face stencil spans keeps its face stencil's bits.
+    #[test]
+    fn a_walled_wedge_corner_gets_vertex_points() {
+        let m = walled_wedge();
+        let none = [false; 6];
+        let ls = LeastSquares::new(&m, &none).expect("walled wedge");
+        let extended: Vec<usize> = (0..m.cells()).filter(|&c| !ls.extra(c).0.is_empty()).collect();
+        assert_eq!(extended, vec![6, 25, 38, 57, 70, 89]);
+        // Linear in x and y: z is periodic.
+        let values: Vec<[f64; 1]> = m.centres().iter().map(|&x| [linear([x[0], x[1], 0.0])]).collect();
+        let g = ls.gradient(&m, &values, &|_| [f64::NAN]).expect("gradient");
+        for (c, gc) in g.iter().enumerate() {
+            for (got, want) in gc[0].iter().zip([2.0, -3.0, 0.0]) {
+                assert!((got - want).abs() <= 1e-12 * 3.0, "cell {c}: {:?}", gc[0]);
+            }
+        }
+        // The other cells: the face-only normal matrix and sums, in the face order.
+        for c in (0..m.cells()).filter(|c| !extended.contains(c)) {
+            let mut g = [[0.0f64; 3]; 3];
+            for_each_point(&m, &none, c, |d| {
+                add_outer(&mut g, weight(d)?, d);
+                Ok(())
+            })
+            .expect("points");
+            let want = inverse_of(&factor(&g, c).expect("spans"));
+            for (a, b) in ls.inverse()[c].iter().flatten().zip(want.iter().flatten()) {
+                assert_eq!(a.to_bits(), b.to_bits(), "cell {c}");
+            }
+            assert!(ls.extra(c).0.is_empty());
+        }
+    }
+
+    /// The difference fit of the same box factorises, and only the same corner cells differ from the face-only matrix.
+    #[test]
+    fn a_walled_wedge_difference_fit_is_defined_at_corners() {
+        let m = walled_wedge();
+        let fit = DifferenceFit::new(&m, &[false; 6], &[true; 6]).expect("fit");
+        assert_eq!(fit.inverse().len(), m.cells());
+        let face_only: Vec<usize> = (0..m.cells()).filter(|&c| fit_inverse_faces(&m, c).is_err()).collect();
+        assert_eq!(face_only, vec![6, 25, 38, 57, 70, 89]);
+    }
+
+    fn fit_inverse_faces(m: &Mesh, c: usize) -> Result<M3> {
+        let mut g = [[0.0f64; 3]; 3];
+        fit_faces(m, &[false; 6], &[false; 6], c, false, |w, d| add_outer(&mut g, w, d))?;
+        factor(&g, c)
+    }
+
     /// Value and patch lists of the wrong length are refused, not indexed.
     #[test]
     fn wrong_lengths_are_refused() {
@@ -502,7 +713,7 @@ mod tests {
     #[test]
     fn a_fit_on_a_mesh_with_more_patches_is_refused() {
         let six = box_mesh(ElementKind::Hex8, [1.0; 3], [3, 3, 3], &[]);
-        let fit = DifferenceFit::new(&six, &[false; 6]).expect("fit");
+        let fit = DifferenceFit::new(&six, &[false; 6], &[false; 6]).expect("fit");
         let block = crate::testing::box_block(ElementKind::Hex8, [1.0; 3], [3, 3, 3]);
         let bm = fieldcraft_mesh::block::block(&block).expect("block");
         let ten = Mesh::from_block(&bm, ElementKind::Hex8, [0, 1, 2, 3, 4, 9], &[], &crate::Limits::default()).expect("mesh");

@@ -409,7 +409,7 @@ mod tests {
         let fit_include = [true; 6];
         for kind in [ElementKind::Hex8, ElementKind::Wedge6] {
             let m = random_mesh(kind);
-            let fit = DifferenceFit::new(&m, &fit_include).expect("fit");
+            let fit = DifferenceFit::new(&m, &fit_include, &[false; 6]).expect("fit");
             let p: Vec<f64> = m.centres().iter().map(|&x| lin(x)).collect();
             let bp = |f: usize| lin(m.faces()[f].centre);
             let flux = filtered_difference_flux(&m, &fit, &p, &bp, 2).expect("filtered flux");
@@ -481,7 +481,7 @@ mod tests {
         assert!(face_pressure(&m, &vec![0.0; n - 1], &vec![[0.0; 3]; n], &pb).is_err());
         assert!(pressure_integral(&m, &[]).is_err());
         assert!(face_normal(&m, &vec![[0.0; 3]; n - 1], &vb).is_err());
-        let fit = DifferenceFit::new(&m, &[true; 6]).expect("fit");
+        let fit = DifferenceFit::new(&m, &[true; 6], &[false; 6]).expect("fit");
         assert!(filtered_difference_flux(&m, &fit, &vec![0.0; n - 1], &none_p, 2).is_err());
     }
 }

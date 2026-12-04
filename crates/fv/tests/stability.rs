@@ -193,7 +193,7 @@ fn skewed_cells_at_rest_are_stable_at_every_courant_number() {
 fn checkerboard_pressure_passes_the_filter() {
     let n = 8;
     let mesh = box_mesh(ElementKind::Hex8, [1.0; 3], [n, n, n], ALL, 0.0);
-    let fit = DifferenceFit::new(&mesh, &[false; 6]).expect("fit");
+    let fit = DifferenceFit::new(&mesh, &[false; 6], &[false; 6]).expect("fit");
     let p: Vec<f64> = mesh
         .centres()
         .iter()

@@ -92,6 +92,11 @@ pub struct Mesh {
     local_ptr: Vec<usize>,
     /// The face index of each local face of each cell.
     local_faces: Vec<u32>,
+    /// The cells with a node on a boundary face (periodic faces included), ascending: only they can need vertex
+    /// neighbours. Kept cell `k`'s node ids are `nodes[node_ptr[k]..node_ptr[k + 1]]`, in element order.
+    node_cells: Vec<u32>,
+    node_ptr: Vec<u32>,
+    nodes: Vec<u32>,
     geometry: Geometry,
 }
 
@@ -298,6 +303,7 @@ impl Mesh {
         let mut by_key: BTreeMap<Vec<u32>, usize> = BTreeMap::new();
         let mut raw: Vec<RawFace> = Vec::new();
         let mut at = 0usize;
+        let mut cell_starts = Vec::with_capacity(cells + 1);
         let mut local_ptr = Vec::with_capacity(cells + 1);
         let mut local_total = 0usize;
         for (c, &kind) in kinds.iter().enumerate() {
@@ -306,6 +312,7 @@ impl Mesh {
             }
             let end = at + kind.node_count();
             let ids = connectivity.get(at..end).ok_or_else(|| Error::Invalid(format!("cell {c}: its nodes are missing from the connectivity")))?;
+            cell_starts.push(at);
             let nodes: Vec<V3> = ids
                 .iter()
                 .map(|&i| point(points, i).map_err(|_| Error::Invalid(format!("cell {c} uses point {i}, but there are {} points", points.len()))))
@@ -354,6 +361,17 @@ impl Mesh {
             return Err(Error::Invalid(format!("the connectivity holds {} nodes, but the cells take {at}", connectivity.len())));
         }
         local_ptr.push(local_total);
+        cell_starts.push(at);
+        let boundary_nodes: BTreeSet<u32> = raw.iter().filter(|f| f.neighbour.is_none()).flat_map(|f| f.nodes.iter().copied()).collect();
+        let (mut node_cells, mut node_ptr, mut kept_nodes) = (Vec::new(), vec![0u32], Vec::new());
+        for (c, span) in cell_starts.windows(2).enumerate() {
+            let ids = connectivity.get(span[0]..span[1]).ok_or_else(|| Error::Internal(format!("cell {c} has no node range")))?;
+            if ids.iter().any(|n| boundary_nodes.contains(n)) {
+                node_cells.push(index32(c)?);
+                kept_nodes.extend_from_slice(ids);
+                node_ptr.push(index32(kept_nodes.len())?);
+            }
+        }
 
         // Boundary tags: each boundary face exactly once, no tag on an interior face.
         let mut boundary_face: BTreeMap<(u32, u8), usize> = BTreeMap::new();
@@ -493,7 +511,20 @@ impl Mesh {
 
         let (cell_face_ptr, cell_face_idx) = cell_faces(cells, &faces)?;
         let geometry = Geometry::new(&faces, &centres, &volumes, &cell_face_ptr, &cell_face_idx, patches)?;
-        Ok(Mesh { points: points.to_vec(), centres, volumes, faces, patches, kinds: kinds.to_vec(), local_ptr, local_faces, geometry })
+        Ok(Mesh {
+            points: points.to_vec(),
+            centres,
+            volumes,
+            faces,
+            patches,
+            kinds: kinds.to_vec(),
+            local_ptr,
+            local_faces,
+            node_cells,
+            node_ptr,
+            nodes: kept_nodes,
+            geometry,
+        })
     }
 
     /// The mesh of a structured block: its elements of `kind`, each block face tagged with `patch_of`
@@ -633,6 +664,25 @@ impl Mesh {
 
     pub fn cells(&self) -> usize {
         self.volumes.len()
+    }
+
+    /// The cells with a node on a boundary face, each with its node ids in element order (a periodic partner's
+    /// nodes are other ids). Every other cell is absent: a vertex neighbour of a boundary-touching cell touches the
+    /// boundary at the shared node.
+    pub fn boundary_node_cells(&self) -> impl Iterator<Item = (usize, &[u32])> {
+        self.node_cells.iter().zip(self.node_ptr.windows(2)).filter_map(|(&c, span)| {
+            let nodes = self.nodes.get(*span.first()? as usize..*span.get(1)? as usize)?;
+            Some((c as usize, nodes))
+        })
+    }
+
+    /// The node ids of a cell in element order; empty for a cell with no node on a boundary face.
+    pub fn nodes_of(&self, cell: usize) -> &[u32] {
+        let Ok(k) = u32::try_from(cell).map(|c| self.node_cells.binary_search(&c)) else { return &[] };
+        match k.ok().and_then(|k| Some((self.node_ptr.get(k)?, self.node_ptr.get(k + 1)?))) {
+            Some((&a, &b)) => self.nodes.get(a as usize..b as usize).unwrap_or(&[]),
+            None => &[],
+        }
     }
 
     /// The faces of a cell, in increasing face index.
