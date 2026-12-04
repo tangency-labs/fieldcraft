@@ -160,6 +160,26 @@ fn round_trip_keeps_everything_and_bytes_are_stable() {
     assert_eq!(read(&bytes_of(&empty)).unwrap(), empty);
 }
 
+/// Hydrostatic, bearing and remote loads are saved and read back unchanged.
+#[test]
+fn assembly_loads_round_trip() {
+    use fieldcraft_model::Load;
+    let mut f = sample();
+    let set = || "all".to_string();
+    let loads = [
+        ("water", Load::HydrostaticPressure { set: set(), density: 1000.0, level: 0.25, gravity: None, up: Some([0.0, 0.0, 1.0]) }),
+        ("pin", Load::BearingLoad { set: set(), origin: [0.0, 0.5, 0.5], axis: [1.0, 0.0, 0.0], force: [0.0, 0.0, -10.0] }),
+        ("far", Load::RemoteLoad { set: set(), point: [2.0, 0.5, 0.5], force: [0.0, 1.0, 0.0], moment: [0.0, 0.0, 3.0] }),
+    ];
+    for (name, load) in loads {
+        f.model.add_load(name, load).unwrap();
+    }
+    let bytes = bytes_of(&f);
+    let back = read(&bytes).unwrap();
+    assert_eq!(back, f);
+    assert_eq!(bytes_of(&back), bytes, "the same model gives the same bytes");
+}
+
 #[test]
 fn a_definition_change_changes_only_its_lines() {
     let f = sample();

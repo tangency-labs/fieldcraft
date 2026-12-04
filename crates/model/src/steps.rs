@@ -1479,6 +1479,10 @@ pub struct StepInputs<'a> {
     /// The amplitude each active boundary condition follows, by condition name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     boundary_condition_amplitudes: BTreeMap<&'a str, &'a crate::Amplitude>,
+    /// The gravity loads of the whole model, listed only when a hydrostatic pressure of the step
+    /// takes its gravity or up direction from them (`model_gravity`), whatever steps they are in.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    model_gravity: BTreeMap<&'a str, [f64; 3]>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     initial_fields: &'a BTreeMap<String, crate::InitialField>,
     fluid_domains: &'a BTreeMap<String, crate::FluidDomain>,
@@ -1496,6 +1500,11 @@ impl Model {
     /// in). `None` when there is no such step.
     pub fn step_inputs(&self, name: &str) -> Option<StepInputs<'_>> {
         let step = self.step(name)?;
+        let reads_model_gravity = self
+            .loads
+            .iter()
+            .filter(|(n, _)| step.loads.contains(*n))
+            .any(|(_, l)| matches!(l, crate::Load::HydrostaticPressure { gravity, up, .. } if gravity.is_none() || up.is_none()));
         Some(StepInputs {
             nodes: &self.nodes,
             elements: &self.elements,
@@ -1522,6 +1531,17 @@ impl Model {
                 .iter()
                 .filter_map(|b| self.amplitude_of_boundary_condition(b).map(|a| (b.as_str(), a)))
                 .collect(),
+            model_gravity: if reads_model_gravity {
+                self.loads
+                    .iter()
+                    .filter_map(|(n, l)| match l {
+                        crate::Load::Gravity { acceleration, .. } => Some((n.as_str(), *acceleration)),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                BTreeMap::new()
+            },
             initial_fields: if crate::initial::acts_in(&step.procedure) { &self.initial_fields } else { &NO_FIELDS },
             fluid_domains: &self.fluid_domains,
             step,
@@ -1906,6 +1926,40 @@ mod tests {
         assert_eq!(json["load_paths"]["q"][2], serde_json::json!([0.7, 0.5]));
         let plain = serde_json::to_value(Procedure::NonlinearStatic(NonlinearStatic::default())).unwrap();
         assert!(plain.get("load_paths").is_none());
+    }
+
+    /// A hydrostatic pressure without `gravity` or `up` reads the model's gravity loads, in the
+    /// step or not: changing one changes the step's inputs (so a solved result is stale), and
+    /// only then.
+    #[test]
+    fn step_inputs_hold_the_gravity_a_hydrostatic_pressure_reads() {
+        let hydrostatic = |gravity, up| crate::Load::HydrostaticPressure { set: "s".into(), density: 1000.0, level: 1.0, gravity, up };
+        let inputs = |m: &Model| serde_json::to_string(&m.step_inputs("Static").unwrap()).unwrap();
+        let g = |a: [f64; 3]| crate::Load::Gravity { acceleration: a, set: None };
+        // Whether changing the gravity `g`, which no step lists, changes the inputs of "Static".
+        let changes = |water: Option<crate::Load>| {
+            let mut m = Model::default();
+            m.add_set("s", Set { nodes: vec![1], ..Set::default() }).unwrap();
+            m.add_load("g", g([0.0, 0.0, -9.81])).unwrap();
+            let mut step = Step::new("Static", Procedure::Static {});
+            if let Some(w) = water {
+                m.add_load("water", w).unwrap();
+                step.loads.insert("water".into());
+            }
+            m.add_step(step, None).unwrap();
+            let before = inputs(&m);
+            m.replace_load("g", g([0.0, -9.81, 0.0])).unwrap();
+            before != inputs(&m)
+        };
+        assert!(changes(Some(hydrostatic(None, None))), "gravity and up from the model");
+        assert!(changes(Some(hydrostatic(Some(9.81), None))), "up from the model");
+        assert!(changes(Some(hydrostatic(None, Some([0.0, 0.0, 1.0])))), "gravity from the model");
+        assert!(!changes(Some(hydrostatic(Some(9.81), Some([0.0, 0.0, 1.0])))), "both given");
+        assert!(!changes(None), "no hydrostatic pressure");
+        // Without the case, the serialized inputs name no model gravity.
+        let mut m = Model::default();
+        m.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        assert!(!inputs(&m).contains("model_gravity"));
     }
 
     /// A load path names a load of its step; switching the load off drops its path.

@@ -25,7 +25,7 @@ Rules the port keeps:
 
 | What WARP3D uses | Licence | Replaced with | Effort |
 |---|---|---|---|
-| Kopp 3x3 symmetric eigen-solver (`gtmat1.f`) | LGPL | `fem::dense::symmetric_eigen` (cyclic Jacobi, Golub & Van Loan §8.5) | none, exists |
+| Kopp 3x3 symmetric eigen-solver (`gtmat1.f`) | LGPL | `model::linalg::symmetric_eigen` (cyclic Jacobi, Golub & Van Loan §8.5) | none, exists |
 | hypre 2.7.0b (iterative solvers, AMG) | LGPL-2.1 (Apache-2.0 OR MIT only from 2.17.0, 2019-07-10) | our own PCG and AMG, from the papers | PCG about 1 week, AMG 3–4 weeks |
 | MUMPS (direct solver) | CeCILL-C (LGPL-like) | our own supernodal Cholesky (Ng & Peyton 1994) | none (a speed check above 1M DOF) |
 | METIS 4.0.3 (graph partitioning and ordering) | free only for education and research at non-profits and US government agencies; no redistribution without approval | our own nested-dissection ordering (`crates/solver/src/ordering.rs`) | none |

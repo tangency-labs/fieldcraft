@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 pub mod amplitudes;
+mod assembly_loads;
 pub mod bcs;
 pub mod check;
 pub mod constraints;
@@ -49,6 +50,7 @@ pub mod geometry;
 pub mod geometry_names;
 pub mod initial;
 pub mod library;
+pub mod linalg;
 pub mod line_axis;
 pub mod loads;
 pub mod materials;

@@ -347,9 +347,10 @@ pub fn add_pressure(iso: &Response, j: f64, p: f64, j_dp: f64) -> Response {
 }
 
 /// The logarithmic (Hencky) strain ln V = ½ ln b of a deformation gradient, as a strain 6-vector
-/// with engineering shears; `None` when F is not finite or inverted.
+/// with engineering shears; `None` when F is not finite or inverted, or when the eigenproblem of
+/// b = F Fᵀ does not converge ([`fieldcraft_model::linalg::symmetric_eigen`]).
 pub fn logarithmic_strain(f: &Mat3) -> Option<[f64; 6]> {
-    let (l, v) = crate::dense::symmetric_eigen(&mul(f, &transpose(f)))?;
+    let (l, v) = fieldcraft_model::linalg::symmetric_eigen(&mul(f, &transpose(f)))?;
     if !l.iter().all(|x| *x > 0.0) {
         return None;
     }

@@ -1047,15 +1047,21 @@ pub(crate) fn translations(mesh: &Mesh, node: usize) -> Result<Vec<usize>> {
     Ok(dofs.into_iter().flatten().collect())
 }
 
-/// The load vector of a static step: nodal forces and tractions as the model distributes them,
-/// forces and moments on coupled reference points, consistent pressure loads, gravity and body
-/// forces.
+/// The load vector of a static step: nodal forces and tractions as the model distributes them
+/// (hydrostatic, bearing and remote loads too), forces and moments on coupled reference points,
+/// consistent pressure loads, gravity and body forces.
 pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, active: &[bool]) -> Result<Vec<f64>> {
     let mut f = vec![0.0; mesh.dofs()];
     for name in &step.loads {
         let load = model.load(name).ok_or_else(|| Error::Invalid(format!("load `{name}` is missing")))?;
         match load {
-            Load::Force { .. } | Load::Moment { .. } | Load::Traction { .. } => {
+            // Hydrostatic, bearing and remote loads are resolved to nodal forces like a traction.
+            Load::Force { .. }
+            | Load::Moment { .. }
+            | Load::Traction { .. }
+            | Load::HydrostaticPressure { .. }
+            | Load::BearingLoad { .. }
+            | Load::RemoteLoad { .. } => {
                 if let Some(rp) = load.reference_point()
                     && mesh.point(rp).is_none()
                 {

@@ -653,6 +653,24 @@ impl Builder<'_> {
             Load::HeatSource { set, .. } => self.thermal(owner, &Target::Set(set.clone()), Shape::Thermal),
             // Inside the wall of line elements: no glyph yet.
             Load::PipePressure { .. } => {}
+            Load::HydrostaticPressure { set, .. } => {
+                let (faces, total) = self.faces(set);
+                self.group(owner, Shape::Pressure { onto: true }, Vec::new(), faces, total, 1.8);
+            }
+            Load::BearingLoad { set, force, .. } => {
+                let Some(dir) = Vec3::from(*force).normalized() else { return };
+                let (faces, total) = self.faces(set);
+                self.group(owner, Shape::Traction(dir), Vec::new(), faces, total, 1.8);
+            }
+            Load::RemoteLoad { set, force, moment, .. } => {
+                let (shape, cell) = match (Vec3::from(*force).normalized(), Vec3::from(*moment).normalized()) {
+                    (Some(dir), _) => (Shape::Force(dir), 2.8),
+                    (None, Some(dir)) => (Shape::Moment(dir), 3.5),
+                    (None, None) => return,
+                };
+                let (spots, total) = self.spots(&Target::Set(set.clone()));
+                self.group(owner, shape, spots, Vec::new(), total, cell);
+            }
         }
     }
 

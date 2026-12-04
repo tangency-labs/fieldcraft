@@ -295,6 +295,23 @@ impl Quantities for Load {
                 f(Q::Pressure, internal);
                 f(Q::Pressure, external);
             }
+            // The up direction is a direction: any length, no unit.
+            Load::HydrostaticPressure { set: _, density, level, gravity, up: _ } => {
+                f(Q::Density, density);
+                f(Q::Length, level);
+                if let Some(g) = gravity {
+                    f(Q::Acceleration, g);
+                }
+            }
+            Load::BearingLoad { set: _, origin, axis: _, force } => {
+                each(origin, Q::Length, f);
+                each(force, Q::Force, f);
+            }
+            Load::RemoteLoad { set: _, point, force, moment } => {
+                each(point, Q::Length, f);
+                each(force, Q::Force, f);
+                each(moment, Q::Moment, f);
+            }
         }
     }
 }
