@@ -77,7 +77,8 @@ pub fn start() {
     fieldcraft_io::recovery::set_clock(|| js_sys::Date::now().max(0.0) as u64);
     let Some(window) = web_sys::window() else { return };
     ask_before_unload(&window);
-    crate::usage::send_when_hidden(&window);
+    let usage_recorder = std::sync::Arc::new(fieldcraft_engine::usage::Recorder::new());
+    crate::usage::send_when_hidden(&window, std::sync::Arc::clone(&usage_recorder));
     let Some(canvas) = element(CANVAS_ID).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok()) else {
         log::error!("missing <canvas id=\"{CANVAS_ID}\">");
         return;
@@ -87,13 +88,14 @@ pub fn start() {
             .start(
                 canvas,
                 web_options(),
-                Box::new(|cc| {
+                Box::new(move |cc| {
                     let inbox = Inbox::default();
                     let mut app = ModelApp::new(Session::default()).with_services(services(inbox.clone(), cc.egui_ctx.clone()));
                     // Anonymous usage: asked once, recorded only when the user agreed (docs/privacy.md).
-                    if let Some(host) = crate::usage::host() {
+                    let usage = crate::usage::host(std::sync::Arc::clone(&usage_recorder)).map(|host| {
                         app = app.with_usage(host);
-                    }
+                        usage_recorder
+                    });
                     if let Some(rs) = &cc.wgpu_render_state {
                         let info = rs.adapter.get_info();
                         log::info!("fieldcraft-web: graphics {:?} {}, MSAA {SAMPLES}x", info.backend, info.name);
@@ -112,7 +114,7 @@ pub fn start() {
                         app.set_status(format!("{recoverable} autosaved model(s) can be recovered: File › Recover…"), false);
                     }
                     let deploy = crate::deploy::Watch::start();
-                    Ok(Box::new(Shell { app, inbox, store, autosaver, autosaved_at: 0.0, storage_error: false, sent_at: 0.0, deploy }))
+                    Ok(Box::new(Shell { app, inbox, store, autosaver, autosaved_at: 0.0, storage_error: false, sent_at: 0.0, usage, deploy }))
                 }),
             )
             .await;
@@ -219,6 +221,8 @@ struct Shell {
     storage_error: bool,
     /// App time usage events were last sent.
     sent_at: f64,
+    /// Shared usage recorder for periodic posting, when usage reporting is active.
+    usage: Option<std::sync::Arc<fieldcraft_engine::usage::Recorder>>,
     /// Looks for a new deployment of the app.
     deploy: crate::deploy::Watch,
 }
@@ -286,9 +290,11 @@ impl eframe::App for Shell {
         self.open_arrived();
         self.app.logic(ctx);
         self.autosave(ctx);
-        if self.app.now - self.sent_at >= crate::usage::INTERVAL {
+        if let Some(recorder) = &self.usage
+            && self.app.now - self.sent_at >= crate::usage::INTERVAL
+        {
             self.sent_at = self.app.now;
-            crate::usage::send();
+            crate::usage::send(recorder);
         }
         UNSAVED.with(|u| u.set(self.app.session.is_dirty() && !self.app.session.journal.is_empty()));
         if self.app.now - self.deploy.looked_at >= crate::deploy::INTERVAL || self.app.now < self.deploy.looked_at {

@@ -482,6 +482,7 @@ impl Session {
         opened.crash_journal = self.crash_journal;
         opened.solver_diagnostics = self.solver_diagnostics.take();
         opened.origin = self.origin;
+        opened.usage = self.usage.clone();
         opened.default_units = self.default_units.clone();
         opened.spacemouse = self.spacemouse;
         // The hosts count camera requests across documents.

@@ -1326,6 +1326,7 @@ impl ModelApp {
         // Its commands come from where the window's do now (the job may have started from the
         // command search or the control channel).
         session.origin = self.session.origin;
+        session.usage = self.session.usage.clone();
         // The 3D mouse settings are the window's preferences; a job's copy may predate a change.
         session.spacemouse = self.session.spacemouse;
         let old = std::mem::replace(&mut self.session, session);

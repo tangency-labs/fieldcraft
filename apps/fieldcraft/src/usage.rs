@@ -6,7 +6,7 @@
 //! The project key is a build setting, `FIELDCRAFT_POSTHOG_KEY`, which only the release workflow
 //! sets: local, development and fork builds have none and send nothing.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use fieldcraft_engine::usage;
@@ -36,6 +36,7 @@ pub fn host(automation: bool) -> Option<UsageHost> {
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         new_id: Box::new(new_id),
+        recorder: Some(Arc::new(usage::Recorder::new())),
     })
 }
 
@@ -55,9 +56,10 @@ pub struct Sender {
     finished: mpsc::Receiver<()>,
 }
 
-/// Start the sending thread (only when the build has a key). `FIELDCRAFT_TELEMETRY_HOST`
-/// replaces PostHog's host, for checking the payload against a local listener.
-pub fn start() -> Option<Sender> {
+/// Start the sending thread (only when the build has a key), draining `recorder`.
+/// `FIELDCRAFT_TELEMETRY_HOST` replaces PostHog's host, for checking the payload against a local
+/// listener.
+pub fn start(recorder: Arc<usage::Recorder>) -> Option<Sender> {
     let key = key()?;
     let host = std::env::var("FIELDCRAFT_TELEMETRY_HOST").ok().filter(|h| !h.trim().is_empty()).unwrap_or_else(|| usage::DEFAULT_HOST.into());
     let url = format!("{}/batch/", host.trim_end_matches('/'));
@@ -73,7 +75,7 @@ pub fn start() -> Option<Sender> {
     let spawned = std::thread::Builder::new().name("fieldcraft usage".into()).spawn(move || {
         loop {
             let last = !matches!(stopped.recv_timeout(INTERVAL), Err(mpsc::RecvTimeoutError::Timeout));
-            while let Some(batch) = usage::take_batch() {
+            while let Some(batch) = recorder.take_batch() {
                 if let Err(e) = agent.post(&url).header("Content-Type", "application/json").send(batch.body(key)) {
                     // Offline or refused: this batch is dropped, the rest waits for the next try.
                     log::debug!("usage: {} event(s) not sent: {e}", batch.events.len());

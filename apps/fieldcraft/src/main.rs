@@ -441,8 +441,9 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16) -> eframe::Ap
         // Anonymous usage: asked once, recorded only when the user agreed (docs/privacy.md).
         let usage = match usage::host(args.control.is_some()) {
             Some(host) => {
+                let recorder = host.recorder.clone();
                 app = app.with_usage(host);
-                usage::start()
+                recorder.and_then(usage::start)
             }
             None => None,
         };

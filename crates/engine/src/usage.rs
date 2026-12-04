@@ -1,22 +1,24 @@
 //! Anonymous usage analytics, off until the user agrees (docs/privacy.md).
 //!
-//! The app records [`Event`]s here; a host (the desktop app's sender thread, the web page's
-//! `fetch`) takes them in batches ([`take_batch`]) and posts [`Batch::body`] to PostHog's batch
-//! API. Nothing here touches the network.
+//! The app records [`Event`]s into a [`Recorder`]; a host (the desktop app's sender thread,
+//! the web page's `fetch`) takes them in batches ([`Recorder::take_batch`]) and posts
+//! [`Batch::body`] to PostHog's batch API. Nothing here touches the network.
 //!
 //! What an event can hold is fixed by its type: command ids, sample names and requirements come
 //! from the registries (`&'static str`), never from parameters, paths, file names or messages.
-//! Recording does nothing until [`enable`] (the user agreed, and the host may send); [`disable`]
-//! drops what is queued. The queue is bounded ([`MAX_QUEUED`]): when full, new events are dropped.
+//! Recording does nothing until [`Recorder::enable`] (the user agreed, and the host may send);
+//! [`Recorder::disable`] drops what is queued. The queue is bounded ([`MAX_QUEUED`]): when full,
+//! new events are dropped.
 //!
 //! [`Session::execute`](crate::Session::execute) counts every top-level command of a session
-//! whose [`Session::origin`](crate::Session::origin) is set (the app's own model): its id, kind,
-//! duration, whether it failed and how, and where it came from ([`Origin`]); the funnel's
-//! [`Milestone`]s and [`Event::SampleOpened`] follow from the same commands.
+//! whose [`Session::origin`](crate::Session::origin) and [`Session::usage`](crate::Session::usage)
+//! are set (the app's own model): its id, kind, duration, whether it failed and how, and where it
+//! came from ([`Origin`]); the funnel's [`Milestone`]s and [`Event::SampleOpened`] follow from
+//! the same commands.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
@@ -186,7 +188,7 @@ pub struct Identity {
     pub app_version: &'static str,
 }
 
-/// What [`take_batch`] hands the sender.
+/// What [`Recorder::take_batch`] hands the sender.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Batch {
     pub identity: Identity,
@@ -228,6 +230,7 @@ pub fn allowed(has_key: bool, telemetry: Option<&str>, automation: bool, ci: boo
     }
 }
 
+#[derive(Debug)]
 struct State {
     identity: Identity,
     /// Count scripts and MCP runs too.
@@ -239,80 +242,92 @@ struct State {
     started: Option<f64>,
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
-
-fn with_state<R>(f: impl FnOnce(&mut Option<State>) -> R) -> R {
-    // A poisoned lock still holds a usable queue.
-    let mut g = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    f(&mut g)
+/// Recording state and bounded event queue for a window or the process-wide default.
+#[derive(Debug, Default)]
+pub struct Recorder {
+    state: Mutex<Option<State>>,
 }
 
-/// Start recording, as `identity`, with [`Event::AppStarted`]; `automation` counts scripts and
-/// MCP runs too. Already recording, only the settings change.
-pub fn enable(identity: Identity, automation: bool) {
-    let now = now_ms();
-    with_state(|s| match s {
-        Some(s) => {
-            s.identity = identity;
-            s.automation = automation;
-        }
-        None => *s = Some(State { identity, automation, queue: VecDeque::from([Event::AppStarted]), reached: 0, started: now }),
-    });
-}
-
-/// The app is closing: [`Event::AppClosed`] with how long it recorded.
-pub fn closing() {
-    let now = now_ms();
-    let started = with_state(|s| s.as_ref().map(|s| s.started));
-    if let Some(started) = started {
-        let seconds = match (started, now) {
-            (Some(a), Some(b)) if b >= a => ((b - a) / MS_PER_SECOND).round() as u64,
-            _ => 0,
-        };
-        record(Event::AppClosed { seconds });
+impl Recorder {
+    /// A disabled usage recorder with an empty event queue.
+    pub const fn new() -> Self {
+        Self { state: Mutex::new(None) }
     }
-}
 
-/// Stop recording and drop everything queued.
-pub fn disable() {
-    with_state(|s| *s = None);
-}
+    fn with_state<R>(&self, f: impl FnOnce(&mut Option<State>) -> R) -> R {
+        // A poisoned lock still holds a usable queue.
+        let mut g = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&mut g)
+    }
 
-pub fn enabled() -> bool {
-    with_state(|s| s.is_some())
-}
+    /// Start recording, as `identity`, with [`Event::AppStarted`]; `automation` counts scripts and
+    /// MCP runs too. Already recording, only the settings change.
+    pub fn enable(&self, identity: Identity, automation: bool) {
+        let now = now_ms();
+        self.with_state(|s| match s {
+            Some(s) => {
+                s.identity = identity;
+                s.automation = automation;
+            }
+            None => *s = Some(State { identity, automation, queue: VecDeque::from([Event::AppStarted]), reached: 0, started: now }),
+        });
+    }
 
-/// Queue an event, when recording (and when it is no script or MCP run the user left out).
-pub fn record(event: Event) {
-    with_state(|s| {
-        let Some(s) = s else { return };
-        match &event {
-            Event::CommandRun { from, .. } if from.automated() && !s.automation => return,
-            Event::Milestone(m) if s.reached & m.bit() != 0 => return,
-            Event::Milestone(m) => s.reached |= m.bit(),
-            _ => {}
+    /// The app is closing: [`Event::AppClosed`] with how long it recorded.
+    pub fn closing(&self) {
+        let now = now_ms();
+        let started = self.with_state(|s| s.as_ref().map(|s| s.started));
+        if let Some(started) = started {
+            let seconds = match (started, now) {
+                (Some(a), Some(b)) if b >= a => ((b - a) / MS_PER_SECOND).round() as u64,
+                _ => 0,
+            };
+            self.record(Event::AppClosed { seconds });
         }
-        if s.queue.len() < MAX_QUEUED {
-            s.queue.push_back(event);
-        }
-    });
-}
+    }
 
-/// Up to [`MAX_BATCH`] queued events to send, oldest first; `None` when there are none.
-pub fn take_batch() -> Option<Batch> {
-    with_state(|s| {
-        let s = s.as_mut()?;
-        if s.queue.is_empty() {
-            return None;
-        }
-        let n = s.queue.len().min(MAX_BATCH);
-        Some(Batch { identity: s.identity.clone(), events: s.queue.drain(..n).collect() })
-    })
-}
+    /// Stop recording and drop everything queued.
+    pub fn disable(&self) {
+        self.with_state(|s| *s = None);
+    }
 
-/// Events waiting to be sent.
-pub fn queued() -> usize {
-    with_state(|s| s.as_ref().map_or(0, |s| s.queue.len()))
+    /// Whether this recorder is currently enabled and collecting events.
+    pub fn enabled(&self) -> bool {
+        self.with_state(|s| s.is_some())
+    }
+
+    /// Queue an event, when recording (and when it is no script or MCP run the user left out).
+    pub fn record(&self, event: Event) {
+        self.with_state(|s| {
+            let Some(s) = s else { return };
+            match &event {
+                Event::CommandRun { from, .. } if from.automated() && !s.automation => return,
+                Event::Milestone(m) if s.reached & m.bit() != 0 => return,
+                Event::Milestone(m) => s.reached |= m.bit(),
+                _ => {}
+            }
+            if s.queue.len() < MAX_QUEUED {
+                s.queue.push_back(event);
+            }
+        });
+    }
+
+    /// Up to [`MAX_BATCH`] queued events to send, oldest first; `None` when there are none.
+    pub fn take_batch(&self) -> Option<Batch> {
+        self.with_state(|s| {
+            let s = s.as_mut()?;
+            if s.queue.is_empty() {
+                return None;
+            }
+            let n = s.queue.len().min(MAX_BATCH);
+            Some(Batch { identity: s.identity.clone(), events: s.queue.drain(..n).collect() })
+        })
+    }
+
+    /// Events waiting to be sent.
+    pub fn queued(&self) -> usize {
+        self.with_state(|s| s.as_ref().map_or(0, |s| s.queue.len()))
+    }
 }
 
 /// Milliseconds in a second, for the session's length and the native clock.
@@ -348,18 +363,20 @@ thread_local! {
 /// A command being counted, from [`Session::execute`](crate::Session::execute): `None` when it
 /// is not (not recording, no origin, or a command inside another).
 pub(crate) struct Timer {
+    recorder: Option<Arc<Recorder>>,
     started: Option<f64>,
     from: Option<Origin>,
 }
 
 impl Timer {
-    pub(crate) fn start(from: Option<Origin>) -> Timer {
+    pub(crate) fn start(recorder: Option<&Arc<Recorder>>, from: Option<Origin>) -> Timer {
         let outer = DEPTH.with(|d| {
             d.set(d.get() + 1);
             d.get() == 1
         });
-        let from = from.filter(|_| outer && enabled());
-        Timer { started: from.and_then(|_| now_ms()), from }
+        let target = recorder.filter(|r| outer && from.is_some() && r.enabled());
+        let from = from.filter(|_| target.is_some());
+        Timer { recorder: target.map(Arc::clone), started: from.and_then(|_| now_ms()), from }
     }
 
     /// Whether this command is counted.
@@ -376,18 +393,18 @@ impl Timer {
         milestone: Option<Milestone>,
         sample: Option<&'static str>,
     ) {
-        let Some(from) = self.from else { return };
+        let (Some(from), Some(recorder)) = (self.from, &self.recorder) else { return };
         let duration_ms = match (self.started, now_ms()) {
             (Some(a), Some(b)) if b >= a => (b - a).round() as u64,
             _ => 0,
         };
-        record(Event::CommandRun { command, kind, duration_ms, error: error.map(error_class), from });
+        recorder.record(Event::CommandRun { command, kind, duration_ms, error: error.map(error_class), from });
         if error.is_none() {
             if let Some(m) = milestone {
-                record(Event::Milestone(m));
+                recorder.record(Event::Milestone(m));
             }
             if let Some(name) = sample {
-                record(Event::SampleOpened { name });
+                recorder.record(Event::SampleOpened { name });
             }
         }
     }
@@ -412,10 +429,6 @@ pub(crate) fn milestone(command: &str, elements: (usize, usize)) -> Option<Miles
     }
 }
 
-/// Serialises the tests (and other code) that turn the process-wide recording on.
-#[doc(hidden)]
-pub static TEST_LOCK: Mutex<()> = Mutex::new(());
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,8 +438,8 @@ mod tests {
         Identity { install_id: "00000000-0000-4000-8000-000000000000".into(), platform: "desktop", os: "test", arch: "test", app_version: "0.0.0" }
     }
 
-    fn take_all() -> Vec<Event> {
-        std::iter::from_fn(take_batch).flat_map(|b| b.events).collect()
+    fn take_all(r: &Recorder) -> Vec<Event> {
+        std::iter::from_fn(|| r.take_batch()).flat_map(|b| b.events).collect()
     }
 
     /// Every string in a payload is a key, a registry name or the identity, and every number a
@@ -487,26 +500,28 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_queued_without_consent() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        disable();
-        let mut s = Session { origin: Some(Origin::Ui), ..Default::default() };
+    fn nothing_is_queued_without_consent_or_recorder() {
+        let r = Arc::new(Recorder::new());
+        let mut s = Session { origin: Some(Origin::Ui), usage: Some(Arc::clone(&r)), ..Default::default() };
         s.run_script(&crate::sample::cantilever()).unwrap();
-        record(Event::AppStarted);
-        assert_eq!(queued(), 0);
-        assert!(take_batch().is_none());
+        r.record(Event::AppStarted);
+        assert_eq!(r.queued(), 0);
+        assert!(r.take_batch().is_none());
+
+        // Without a recorder (`usage: None`), nothing is recorded even when `origin` is set.
+        let mut unattached = Session { origin: Some(Origin::Ui), usage: None, ..Default::default() };
+        unattached.execute("model.info", &json!({})).unwrap();
     }
 
     #[test]
     fn a_scripted_session_sends_only_names_and_durations() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        disable();
-        enable(identity(), true);
+        let r = Arc::new(Recorder::new());
+        r.enable(identity(), true);
         let dir = std::env::temp_dir().join(format!("fieldcraft-usage-secret-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let design = dir.join("my-secret-bracket.solidcraft");
         std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
-        let mut s = Session { origin: Some(Origin::Script), ..Default::default() };
+        let mut s = Session { origin: Some(Origin::Script), usage: Some(Arc::clone(&r)), ..Default::default() };
         s.execute("geometry.open", &json!({"path": design.to_string_lossy()})).unwrap();
         s.run_script(&crate::sample::cantilever()).unwrap();
         s.execute("model.material.create", &json!({"name": "Secret alloy 7", "elastic": {"young": 123456.75, "poisson": 0.3125}})).ok();
@@ -517,7 +532,7 @@ mod tests {
         s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
         // An unknown id is user text: not counted.
         assert!(s.execute("secret.command", &json!({})).is_err());
-        let events = take_all();
+        let events = take_all(&r);
         let body = Batch { identity: identity(), events: events.clone() }.body("KEY");
         assert_clean(&body);
         for secret in ["secret", "Secret", "123456", "0.3125", "1000", dir.to_string_lossy().as_ref()] {
@@ -536,34 +551,33 @@ mod tests {
             events.iter().any(|e| matches!(e, Event::CommandRun { command: "file.open", error: Some("file"), from: Origin::Script, .. })),
             "{events:?}"
         );
-        disable();
+        r.disable();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn scripts_and_agents_can_be_left_out_and_the_queue_is_bounded() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        disable();
-        enable(identity(), false);
+        let r = Recorder::new();
+        r.enable(identity(), false);
         let run = |from| Event::CommandRun { command: "model.info", kind: CommandKind::Model, duration_ms: 1, error: None, from };
-        record(run(Origin::Mcp));
-        record(run(Origin::Script));
-        record(run(Origin::Palette));
-        assert_eq!(take_all(), [Event::AppStarted, run(Origin::Palette)]);
+        r.record(run(Origin::Mcp));
+        r.record(run(Origin::Script));
+        r.record(run(Origin::Palette));
+        assert_eq!(take_all(&r), [Event::AppStarted, run(Origin::Palette)]);
         for _ in 0..MAX_QUEUED + 50 {
-            record(Event::AppStarted);
+            r.record(Event::AppStarted);
         }
-        assert_eq!(queued(), MAX_QUEUED);
-        let first = take_batch().unwrap();
+        assert_eq!(r.queued(), MAX_QUEUED);
+        let first = r.take_batch().unwrap();
         assert_eq!(first.events.len(), MAX_BATCH);
-        assert_eq!(queued(), MAX_QUEUED - MAX_BATCH);
+        assert_eq!(r.queued(), MAX_QUEUED - MAX_BATCH);
         // Turning it off drops what waits.
-        disable();
-        assert_eq!(queued(), 0);
-        enable(identity(), true);
-        closing();
-        assert!(matches!(take_all()[..], [Event::AppStarted, Event::AppClosed { .. }]));
-        disable();
+        r.disable();
+        assert_eq!(r.queued(), 0);
+        r.enable(identity(), true);
+        r.closing();
+        assert!(matches!(take_all(&r)[..], [Event::AppStarted, Event::AppClosed { .. }]));
+        r.disable();
     }
 
     #[test]
@@ -593,5 +607,30 @@ mod tests {
         assert!(!allowed(true, None, false, true));
         assert!(!allowed(true, Some(""), true, false));
         assert!(allowed(true, Some("1"), true, true));
+    }
+
+    #[test]
+    fn recorders_are_isolated_from_each_other() {
+        let r1 = Arc::new(Recorder::new());
+        let r2 = Arc::new(Recorder::new());
+        r2.enable(identity(), true);
+        let _ = take_all(&r2);
+        assert!(r2.enabled());
+
+        r1.disable();
+        assert!(r2.enabled(), "disabling an isolated recorder keeps r2 on");
+
+        r1.enable(identity(), false);
+        let mut s = Session { origin: Some(Origin::Ui), usage: Some(Arc::clone(&r1)), ..Default::default() };
+        s.execute("model.info", &json!({})).unwrap();
+        let events = take_all(&r1);
+        assert!(events.contains(&Event::AppStarted), "{events:?}");
+        assert!(events.iter().any(|e| matches!(e, Event::CommandRun { command: "model.info", .. })), "{events:?}");
+        assert!(r2.enabled(), "r2 stays enabled");
+        assert_eq!(r2.queued(), 0, "r2 queue stays empty");
+
+        r1.disable();
+        assert!(r2.enabled(), "disabling r1 leaves r2 on");
+        r2.disable();
     }
 }
