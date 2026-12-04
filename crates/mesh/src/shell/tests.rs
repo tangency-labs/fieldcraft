@@ -1,0 +1,345 @@
+use super::*;
+
+/// A soup of faces: positions, triangles, faces.
+#[derive(Default)]
+struct Soup {
+    positions: Vec<P>,
+    triangles: Vec<[u32; 3]>,
+    tri_face: Vec<u32>,
+}
+
+impl Soup {
+    /// A parallelogram from `o` along `u` and `v`, `n` × `m` cells of two triangles, on `face`.
+    fn patch(&mut self, o: P, u: P, v: P, n: usize, m: usize, face: u32) {
+        let base = self.positions.len() as u32;
+        for j in 0..=m {
+            for i in 0..=n {
+                let (s, t) = (i as f64 / n as f64, j as f64 / m as f64);
+                self.positions.push(add(o, add(scale(u, s), scale(v, t))));
+            }
+        }
+        let id = |i: usize, j: usize| base + (j * (n + 1) + i) as u32;
+        for j in 0..m {
+            for i in 0..n {
+                self.triangles.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+                self.triangles.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+                self.tri_face.extend([face, face]);
+            }
+        }
+    }
+
+    /// An open cylinder about Z of radius `r` and height `h`, `n` facets round, on `face`.
+    fn cylinder(&mut self, r: f64, h: f64, n: usize, face: u32) {
+        let base = self.positions.len() as u32;
+        for k in 0..n {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            self.positions.push([r * a.cos(), r * a.sin(), 0.0]);
+            self.positions.push([r * a.cos(), r * a.sin(), h]);
+        }
+        for k in 0..n as u32 {
+            let (a0, a1) = (base + 2 * k, base + 2 * k + 1);
+            let (b0, b1) = (base + 2 * ((k + 1) % n as u32), base + 2 * ((k + 1) % n as u32) + 1);
+            self.triangles.push([a0, b0, b1]);
+            self.triangles.push([a0, b1, a1]);
+            self.tri_face.extend([face, face]);
+        }
+    }
+
+    fn mesh(&self, analytic: &[Option<AnalyticSurface>], size: f64) -> Result<ShellMesh> {
+        let input = ShellInput {
+            positions: &self.positions,
+            triangles: &self.triangles,
+            tri_face: &self.tri_face,
+            weld_distance: 1e-9,
+            analytic,
+            imprint_distance: 1e-6,
+        };
+        shell_mesh(&input, &ShellOptions { size, ..ShellOptions::default() })
+    }
+}
+
+fn area(m: &ShellMesh) -> f64 {
+    m.triangles.iter().map(|t| 0.5 * norm(normal(m.points[t[0] as usize], m.points[t[1] as usize], m.points[t[2] as usize]))).sum()
+}
+
+/// Edge → number of triangles.
+fn edge_uses(m: &ShellMesh) -> std::collections::BTreeMap<(u32, u32), usize> {
+    let mut uses = std::collections::BTreeMap::new();
+    for t in &m.triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    uses
+}
+
+#[test]
+fn a_flat_square_gets_triangles_of_the_size() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 1, 0);
+    let m = s.mesh(&[None], 0.1).unwrap();
+    assert!((area(&m) - 1.0).abs() < 1e-9, "area {}", area(&m));
+    // About 1 / (√3/4 · 0.01) ≈ 231 triangles.
+    assert!((150..=350).contains(&m.triangles.len()), "{} triangles", m.triangles.len());
+    assert!(m.report.min_angle > 25.0, "{:?}", m.report);
+    assert_eq!(m.report.curves, 4, "{:?}", m.report);
+    assert_eq!(m.report.corners, 4);
+    // Every edge length near the size.
+    for ((a, b), _) in edge_uses(&m) {
+        let l = dist(m.points[a as usize], m.points[b as usize]);
+        assert!((0.05..=0.14).contains(&l), "edge {l}");
+    }
+    // The corners stay.
+    for c in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]] {
+        assert!(m.points.contains(&c), "corner {c:?} lost");
+    }
+    // Every triangle still faces +Z.
+    for t in &m.triangles {
+        assert!(normal(m.points[t[0] as usize], m.points[t[1] as usize], m.points[t[2] as usize])[2] > 0.0);
+    }
+    // The boundary edges are the curve edges, each on one of the four sides.
+    let free = edge_uses(&m).values().filter(|u| **u == 1).count();
+    assert_eq!(free, m.curve_edges.len());
+    assert_eq!(free, m.report.free_edges);
+}
+
+#[test]
+fn a_cylinder_lands_on_its_exact_surface() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 24, 0);
+    let cyl = AnalyticSurface::Cylinder { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let m = s.mesh(&[Some(cyl)], 0.15).unwrap();
+    // Nodes off the rims are on the cylinder; rim nodes on the facet polylines (within the
+    // chord's sagitta).
+    let sagitta = 1.0 - (std::f64::consts::PI / 24.0).cos();
+    for p in &m.points {
+        let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+        let on_rim = p[2].abs() < 1e-12 || (p[2] - 2.0).abs() < 1e-12;
+        if on_rim {
+            assert!(r <= 1.0 + 1e-12 && r >= 1.0 - sagitta - 1e-12, "rim node at r {r}");
+        } else {
+            assert!((r - 1.0).abs() < 1e-9, "node at r {r}");
+        }
+    }
+    // Two rims, as closed curves, and no seam.
+    assert_eq!(m.report.curves, 2, "{:?}", m.report);
+    assert!(m.curves.iter().all(|c| c.closed));
+    let uses = edge_uses(&m);
+    let free = uses.values().filter(|u| **u == 1).count();
+    assert_eq!(free, m.curve_edges.len());
+    assert!(uses.values().all(|u| *u <= 2));
+    assert!(m.report.min_angle > 20.0, "{:?}", m.report);
+}
+
+#[test]
+fn faces_meeting_at_an_edge_share_their_nodes() {
+    // An L: a floor and a wall on two faces (two bodies), the wall's own copy of the shared edge.
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 3, 3, 0);
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 5, 2, 1);
+    let m = s.mesh(&[None, None], 0.1).unwrap();
+    let uses = edge_uses(&m);
+    // Along y = 0, z = 0 every edge has one triangle of each face.
+    let on_hinge = |a: u32, b: u32| [a, b].iter().all(|&v| m.points[v as usize][1].abs() < 1e-12 && m.points[v as usize][2].abs() < 1e-12);
+    let hinge: Vec<_> = uses.iter().filter(|((a, b), _)| on_hinge(*a, *b)).collect();
+    assert!(hinge.len() >= 7, "{} hinge edges", hinge.len());
+    assert!(hinge.iter().all(|(_, u)| **u == 2), "{hinge:?}");
+    // The two faces' areas are kept.
+    let face_area = |f: u32| -> f64 {
+        m.triangles
+            .iter()
+            .zip(&m.tri_face)
+            .filter(|(_, g)| **g == f)
+            .map(|(t, _)| 0.5 * norm(normal(m.points[t[0] as usize], m.points[t[1] as usize], m.points[t[2] as usize])))
+            .sum()
+    };
+    assert!((face_area(0) - 1.0).abs() < 1e-9 && (face_area(1) - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_junction_of_three_sheets_stays_conforming() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2, 2, 0);
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], 3, 3, 1);
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 4, 1, 2);
+    let m = s.mesh(&[None, None, None], 0.12).unwrap();
+    let uses = edge_uses(&m);
+    let junction = uses.values().filter(|u| **u == 3).count();
+    assert!(junction >= 7, "{junction} junction edges");
+    assert!(uses.values().all(|u| *u <= 3));
+    assert!(m.report.junction_edges > 0);
+}
+
+/// The elements in each connected piece of `m`, largest first.
+fn pieces(m: &ShellMesh) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..m.points.len()).collect();
+    fn root(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for t in &m.triangles {
+        for k in 1..3 {
+            let (a, b) = (root(&mut parent, t[0] as usize), root(&mut parent, t[k] as usize));
+            parent[a] = b;
+        }
+    }
+    let mut count = std::collections::BTreeMap::new();
+    for t in &m.triangles {
+        *count.entry(root(&mut parent, t[0] as usize)).or_insert(0) += 1;
+    }
+    let mut v: Vec<usize> = count.into_values().collect();
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    v
+}
+
+#[test]
+fn an_edge_ending_inside_another_face_is_imprinted_on_it() {
+    // A floor and a fin standing on it whose foot crosses the floor's triangles anywhere: the
+    // fin's free edge at z = 0 lies inside the floor, not on its edges.
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 3, 3, 0);
+    s.patch([0.13, 0.41, 0.0], [0.71, 0.0, 0.0], [0.0, 0.0, 0.5], 4, 2, 1);
+    let unjoined = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None, None],
+        imprint_distance: 0.0,
+    };
+    let apart = shell_mesh(&unjoined, &ShellOptions { size: 0.08, ..Default::default() }).unwrap();
+    assert_eq!(pieces(&apart).len(), 2);
+    let m = s.mesh(&[None, None], 0.08).unwrap();
+    assert_eq!(pieces(&m).len(), 1, "{:?}", m.report);
+    assert!(m.report.imprinted.edges >= 4 && m.report.imprinted.left == 0, "{:?}", m.report.imprinted);
+    // The foot is a junction along its whole length: edges on y = 0.41, z = 0 have three
+    // triangles.
+    let uses = edge_uses(&m);
+    let foot: f64 = uses
+        .iter()
+        .filter(|((a, b), n)| {
+            **n == 3 && [a, b].iter().all(|&&v| m.points[v as usize][2].abs() < 1e-12 && (m.points[v as usize][1] - 0.41).abs() < 1e-12)
+        })
+        .map(|((a, b), _)| dist(m.points[*a as usize], m.points[*b as usize]))
+        .sum();
+    assert!((foot - 0.71).abs() < 1e-9, "junction length {foot}");
+    // The floor keeps its area.
+    let floor: f64 = m
+        .triangles
+        .iter()
+        .zip(&m.tri_face)
+        .filter(|(_, f)| **f == 0)
+        .map(|(t, _)| 0.5 * norm(normal(m.points[t[0] as usize], m.points[t[1] as usize], m.points[t[2] as usize])))
+        .sum();
+    assert!((floor - 1.0).abs() < 1e-9, "floor {floor}");
+}
+
+#[test]
+fn the_same_input_gives_the_same_mesh() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 1.0, 16, 0);
+    s.patch([-1.5, -1.5, 1.0], [3.0, 0.0, 0.0], [0.0, 3.0, 0.0], 2, 2, 1);
+    let a = s.mesh(&[None, None], 0.2).unwrap();
+    let b = s.mesh(&[None, None], 0.2).unwrap();
+    assert_eq!(a, b);
+}
+
+#[test]
+fn the_thread_count_does_not_change_the_mesh() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 32, 0);
+    s.patch([-1.5, -1.5, 0.0], [3.0, 0.0, 0.0], [0.0, 3.0, 0.0], 3, 3, 1);
+    let one = fieldcraft_parallel::with_threads(1, || s.mesh(&[None, None], 0.05).unwrap());
+    let four = fieldcraft_parallel::with_threads(4, || s.mesh(&[None, None], 0.05).unwrap());
+    assert!(one.triangles.len() > 4 * GRAIN, "too small to spread over threads");
+    assert_eq!(one, four);
+}
+
+#[test]
+fn hostile_input_is_refused() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 1, 0);
+    for size in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(s.mesh(&[None], size).is_err(), "size {size}");
+    }
+    // Too many elements for the cap.
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 0.0,
+        analytic: &[],
+        imprint_distance: 0.0,
+    };
+    assert!(matches!(
+        shell_mesh(&input, &ShellOptions { size: 1e-4, max_elements: 1000, ..Default::default() }),
+        Err(Error::Limit(_) | Error::Measured(..))
+    ));
+    // A bad coordinate, a bad index, mismatched tags.
+    let mut bad = s.positions.clone();
+    bad[0][1] = f64::NAN;
+    let input = ShellInput { positions: &bad, ..input };
+    assert!(shell_mesh(&input, &ShellOptions::default()).is_err());
+    let tris = [[0, 1, 99]];
+    let input = ShellInput { positions: &s.positions, triangles: &tris, tri_face: &[0], weld_distance: 0.0, analytic: &[], imprint_distance: 0.0 };
+    assert!(shell_mesh(&input, &ShellOptions::default()).is_err());
+    let input = ShellInput { tri_face: &[], ..input };
+    assert!(shell_mesh(&input, &ShellOptions::default()).is_err());
+    // Degenerate triangles only.
+    let flat = [[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+    let input = ShellInput { positions: &flat, triangles: &[[0, 1, 2]], tri_face: &[0], weld_distance: 0.0, analytic: &[], imprint_distance: 0.0 };
+    assert!(shell_mesh(&input, &ShellOptions::default()).is_err());
+    // Analytic data that is not finite is ignored, not trusted.
+    let nan = AnalyticSurface::Cylinder { origin: [f64::NAN; 3], axis: [0.0, 0.0, 1.0], radius: 1.0 };
+    let m = s.mesh(&[Some(nan)], 0.2).unwrap();
+    assert!(m.points.iter().flatten().all(|c| c.is_finite()));
+}
+
+#[test]
+fn imprinting_takes_unevenly_tessellated_faces() {
+    // A floor 100 across in two triangles and a fin 0.71 long in 4096 standing inside it: an index
+    // sized by the mean edge would list each floor triangle in millions of cells.
+    let mut s = Soup::default();
+    s.patch([-50.0, -50.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], 1, 1, 0);
+    s.patch([0.13, 0.41, 0.0], [0.71, 0.0, 0.0], [0.0, 0.0, 0.5], 64, 32, 1);
+    let (mut points, mut tris, mut face) = (s.positions.clone(), s.triangles.clone(), s.tri_face.clone());
+    let r = imprint::imprint(&mut points, &mut tris, &mut face, 1e-6, 1_000_000).unwrap();
+    assert_eq!((r.vertices, r.edges, r.left), (65, 64, 0), "{r:?}");
+    // The floor keeps its area and every triangle its facing.
+    let area: f64 = tris
+        .iter()
+        .zip(&face)
+        .filter(|(_, f)| **f == 0)
+        .map(|(t, _)| 0.5 * normal(points[t[0] as usize], points[t[1] as usize], points[t[2] as usize])[2])
+        .sum();
+    assert!((area - 1e4).abs() < 1e-6, "floor {area}");
+}
+
+#[test]
+fn the_fold_limits_are_one_angle() {
+    assert!((libm::cos(FOLD_ANGLE.to_radians()) - FOLD_COSINE).abs() < 1e-15);
+    assert!((imprint::off_plane() - libm::sin(FOLD_ANGLE.to_radians())).abs() < 1e-15);
+}
+
+#[test]
+fn the_caps_reached_are_reported() {
+    // One pass cannot bring a 1 × 1 square down to 0.01: the splits stop at their cap.
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1, 1, 0);
+    let input = ShellInput {
+        positions: &s.positions,
+        triangles: &s.triangles,
+        tri_face: &s.tri_face,
+        weld_distance: 1e-9,
+        analytic: &[None],
+        imprint_distance: 0.0,
+    };
+    let m = shell_mesh(&input, &ShellOptions { size: 0.01, passes: 1, ..Default::default() }).unwrap();
+    assert!(m.report.stopped.any(), "{:?}", m.report.stopped);
+    let done = s.mesh(&[None], 0.25).unwrap();
+    assert!(!done.report.stopped.split, "{:?}", done.report.stopped);
+}

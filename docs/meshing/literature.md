@@ -1244,6 +1244,40 @@ faces, so a region need not be sweepable between two parallel faces.
   Roundtable, 13–29, 1996 (B4, B8); here the remainder is the box round the features the
   provenance plan does not map.
 
+### B12. Shell meshing of surfaces (implemented in `fieldcraft-mesh::shell`, `mesh.shell`)
+
+Triangles of a target size on the faces of surface bodies (midsurface models), conforming where
+faces and bodies share an edge.
+
+- **Incremental isotropic remeshing**: split edges longer than 4/3 of the target, collapse those
+  shorter than 4/5 (unless the collapse makes an edge longer than 4/3), flip towards valence 6
+  (4 on a boundary), tangential relaxation, projection back onto the surface: M. Botsch,
+  L. Kobbelt, *A remeshing approach to multiresolution modeling*, Proc. Eurographics Symposium on
+  Geometry Processing 2004, 185–192.
+- **Features and safeguards**: feature edges that are only split along themselves, feature
+  vertices that slide along their curves, corners that stay, the link condition for collapses and
+  the normal-flip test: M. Botsch, L. Kobbelt, M. Pauly, P. Alliez, B. Lévy, *Polygon Mesh
+  Processing*, A K Peters 2010, §6.5.3 (incremental remeshing) and §9.3 (the link condition of
+  T. K. Dey, H. Edelsbrunner, S. Guha, D. V. Nekhayev, *Topology preserving edge contraction*,
+  Publ. Inst. Math. (Beograd) 66(80):23–45, 1999).
+- **Projection**: onto each face's exact surface where the kernel gives it, else onto its
+  tessellation (A3's trimmed projection); curve vertices onto the curve's input polyline.
+- **Closing Delaunay flips**: an edge inside a face is flipped while the two angles facing it add
+  up to more than 180°: C. L. Lawson, *Software for C¹ surface interpolation*, in J. R. Rice (ed.),
+  *Mathematical Software III*, Academic Press 1977, 161–194. On a plane face the test is the exact
+  `incircle` in the plane's coordinates; every flip, collapse, move and split is kept only where
+  its triangles face as before, by the exact `orient3d` (A0: Shewchuk 1997).
+- **Imprinting free edges** (`shell::imprint`): a free edge that lies on another face is put into
+  its triangulation by a straight walk from one end through the triangles it crosses
+  (O. Devillers, S. Pion, M. Teillaud, *Walking in a triangulation*, Int. J. Found. Comput. Sci.
+  13(2):181–199, 2002, DOI [10.1142/S0129054102001047](https://doi.org/10.1142/S0129054102001047)),
+  the edge it leaves each triangle through decided by exact orientations, and each crossing
+  inserted as a Steiner point on the edge crossed, as a conforming triangulation inserts a segment
+  (H. Edelsbrunner, T. S. Tan, *An upper bound for conforming Delaunay triangulations*, DCG
+  10:197–213, 1993).
+- **Poor elements**: the reply counts triangles with an angle below 20°, under the
+  arcsin(1/(2√2)) ≈ 20.7° that Delaunay refinement guarantees (Ruppert 1995, B7.3).
+
 ## Part C: Datasets and benchmarks
 
 | Dataset | Content | Licence | Usable for FieldCraft? |
