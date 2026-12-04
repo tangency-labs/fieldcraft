@@ -399,10 +399,12 @@ keeps no unit, only a consistent set.
    point of the face: that the point is one of the face, lies on no triangle of the surface
    and is inside the part. The point is looked for from the edges in which the surface meets
    the face, in rounded arithmetic that decides nothing; that search has a cap on its work in
-   each face and refuses the solve when it is used up. Where a gap ends, the cells that still
-   hold its two sides together are divided (`Options::gaps`, `Stats::gap_cells`), no further
-   than the finest level the options allow; when a limit is reached with those cells, the step
-   is solved with a level less, and `Stats::dropped_gap_levels` counts the levels given up. A
+   each face and refuses the solve when it is used up. A gap is as wide as the pieces of
+   surface of its two sides that face each other are apart, so a wall that goes on from one
+   cell into the next is none. Where a gap ends, the cells that still hold its two sides
+   together are divided (`Options::gaps`, `Stats::gap_cells`), no further than the finest
+   level the options allow; when a limit is reached with those cells, the step is solved
+   with a level less, and `Stats::dropped_gap_levels` counts the levels given up. A
    piece connected to nothing leaves the system singular: the step is then solved with the
    pieces joined, and `Stats::joined` says so. A piece of surface that bounds no material its
    cell can tell goes with the cell's largest piece, or with its only one, and is counted
