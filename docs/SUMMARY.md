@@ -23,6 +23,7 @@
 - [Overview](manual/index.md)
 - [Structural]()
   - [Linear static](manual/structural/linear-static.md)
+  - [Static on a grid](manual/structural/grid-static.md)
   - [Natural frequencies](manual/structural/frequency.md)
   - [Linear buckling](manual/structural/buckling.md)
   - [Heat transfer](manual/structural/heat-transfer.md)
