@@ -125,6 +125,8 @@ impl ModelApp {
             custom_titlebar: _,
             integrated_titlebar: _,
             palette_text: _,
+            // A click on the ribbon's search field, opened next frame whatever the document.
+            search_opening: _,
             tree_open,
             timeline_open,
             selected,
