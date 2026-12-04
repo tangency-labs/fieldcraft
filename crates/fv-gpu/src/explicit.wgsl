@@ -75,7 +75,8 @@ fn pressure_terms(c: u32) -> Pressure {
         let g1o = grad[4u * io + 3u];
         let g1n = grad[4u * nn + 3u];
         let dpf = g1n.w - g1o.w;
-        let qo = 0.5 * (dot(gradp_of(io), fc.t) + (dpf + dot(gradp_of(nn), fc.t - fc.d)));
+        let slope = dot(gradp_of(io), fc.t) + dot(gradp_of(nn), fc.t - fc.d);
+        let qo = 0.5 * dpf + (0.5 * SHARE) * slope;
         let q = select(qo - dpf, qo, owner);
         integral += (fc.s * q) * sg;
         let r1 = dpf - 0.5 * dot(g1o.xyz + g1n.xyz, fc.d);

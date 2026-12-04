@@ -205,6 +205,9 @@ impl<'a> View<'a> {
     }
 }
 
+/// The share of the two linear extrapolations in a face pressure, the CPU's.
+const SHARE: f64 = fieldcraft_fv::flux::EXTRAPOLATION_SHARE;
+
 fn xyz<T: Num>(r: [T; 4]) -> [T; 3] {
     [r[0], r[1], r[2]]
 }
@@ -276,7 +279,8 @@ fn pressure_terms<T: Num>(v: &View, k: &K<T>, c: usize, f: &Fields<T>) -> ([T; 3
                 let (g1_o, g1_n) = (xyz(f.grad[4 * io + 3]), xyz(f.grad[4 * inn + 3]));
                 let (p_o, p_n) = (f.grad[4 * io + 3][3], f.grad[4 * inn + 3][3]);
                 let dpf = p_n - p_o;
-                let qo = (dot3(gp_o, fg.t) + (dpf + dot3(gp_n, sub3(fg.t, fg.d)))).scale2(0.5);
+                let slope = dot3(gp_o, fg.t) + dot3(gp_n, sub3(fg.t, fg.d));
+                let qo = dpf.scale2(0.5) + slope.scale2(0.5 * SHARE);
                 let q = if e.own { qo } else { qo - dpf };
                 pint = add3(pint, exact3(scale3(fg.s, q), e.sign()));
                 let r1 = dpf - dot3(add3(g1_o, g1_n), fg.d).scale2(0.5);
@@ -394,6 +398,34 @@ pub fn forces<T: Num>(v: &View, s: usize, ab: (f64, f64), f: &mut Fields<T>) {
     }
 }
 
+/// FM: β_c = A_c⁻¹ W_c of the predicted momentum into the xyz of GR's rows 0 (the velocity-gradient rows are dead here).
+pub fn flux_moments<T: Num>(v: &View, f: &mut Fields<T>) {
+    let k = v.consts::<T>((1.0, 0.0));
+    for c in 0..v.tables.slots {
+        let mh = xyz(f.pred[4 * c]);
+        let rho_a = k.rho_ref + f.pred[4 * c + 1][3];
+        let mut w = [k.zero; 3];
+        for e in v.entries(c) {
+            let fg = v.face::<T>(e.phi);
+            match e.kind {
+                Kind::SelfFace | Kind::Outflow(_) => {}
+                Kind::Wall(b) => {
+                    let (uw, _) = v.boundary::<T>(b);
+                    w = add3(w, scale3(fg.d, dot3(mh, fg.s) - rho_a * dot3(uw, fg.s)));
+                }
+                Kind::Interior => {
+                    let (io, inn) = e.pair(c);
+                    let jump = dot3(fg.s, sub3(xyz(f.pred[4 * io]), xyz(f.pred[4 * inn])));
+                    let beside = if e.own { fg.t } else { sub3(fg.t, fg.d) };
+                    w = add3(w, scale3(beside, jump.scale2(0.5 * SHARE)));
+                }
+            }
+        }
+        let beta = v.sym(c, 0, w);
+        f.grad[4 * c] = v4(beta, f.grad[4 * c][3]);
+    }
+}
+
 /// FR: the face fluxes F* and the Helmholtz right side. Serves both passes.
 pub fn flux_rhs<T: Num>(v: &View, s: usize, f: &mut Fields<T>) {
     let k = v.consts::<T>((1.0, 0.0));
@@ -403,12 +435,13 @@ pub fn flux_rhs<T: Num>(v: &View, s: usize, f: &mut Fields<T>) {
         let g2 = xyz(f.pred[4 * c + 1]);
         let rho_a = k.rho_ref + f.pred[4 * c + 1][3];
         let g1 = xyz(f.grad[4 * c + 3]);
+        let beta = xyz(f.grad[4 * c]);
         let mut net = k.zero;
         for e in v.entries(c) {
             let fg = v.face::<T>(e.phi);
             let fs = match e.kind {
                 Kind::SelfFace => {
-                    f.fl[1 - s][e.phi] = dot3(blend3(&k, fg.lambda, mh, mh), fg.s);
+                    f.fl[1 - s][e.phi] = dot3(mh, fg.s);
                     continue;
                 }
                 Kind::Wall(b) => {
@@ -418,7 +451,7 @@ pub fn flux_rhs<T: Num>(v: &View, s: usize, f: &mut Fields<T>) {
                 Kind::Outflow(b) => {
                     let (_, pb) = v.boundary::<T>(b);
                     let r2 = ((pb - ph) - dot3(g1, fg.d)) - dot3(g2, fg.d);
-                    dot3(mh, fg.s) - k.dt * (fg.a * r2)
+                    (dot3(mh, fg.s) + fg.w * dot3(fg.d, beta)) - k.dt * (fg.a * r2)
                 }
                 Kind::Interior => {
                     let (io, inn) = e.pair(c);
@@ -427,7 +460,9 @@ pub fn flux_rhs<T: Num>(v: &View, s: usize, f: &mut Fields<T>) {
                     let (g1_o, g1_n) = (xyz(f.grad[4 * io + 3]), xyz(f.grad[4 * inn + 3]));
                     let (g2_o, g2_n) = (xyz(f.pred[4 * io + 1]), xyz(f.pred[4 * inn + 1]));
                     let r2 = ((ph_n - ph_o) - dot3(add3(g1_o, g1_n), fg.d).scale2(0.5)) - dot3(add3(g2_o, g2_n), fg.d).scale2(0.5);
-                    dot3(blend3(&k, fg.lambda, mh_o, mh_n), fg.s) - k.dt * (fg.a * r2)
+                    let (b_o, b_n) = (xyz(f.grad[4 * io]), xyz(f.grad[4 * inn]));
+                    let mid = dot3(add3(mh_o, mh_n), fg.s).scale2(0.5);
+                    (mid + fg.w * dot3(fg.d, add3(b_o, b_n))) - k.dt * (fg.a * r2)
                 }
             };
             if e.kind != Kind::Interior || e.own {
@@ -648,11 +683,13 @@ pub fn step<T: Num>(v: &View, s: usize, first: bool, f: &mut Fields<T>, solve: &
     let ab = weights(first);
     gradients(v, s, ab, f);
     forces(v, s, ab, f);
+    flux_moments(v, f);
     flux_rhs(v, s, f);
     solve(v, f);
     pass_gradients(v, s, f);
     pass_predict(v, s, f);
     pass_convect(v, s, f);
+    flux_moments(v, f);
     flux_rhs(v, s, f);
     solve(v, f);
     final_flux(v, s, f);

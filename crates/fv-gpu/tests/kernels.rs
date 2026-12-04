@@ -181,6 +181,11 @@ fn flux_rhs_matches_the_twin() {
 }
 
 #[test]
+fn flux_moments_matches_the_twin() {
+    kernel_matches("flux_moments", false, &|v, _, f| twin::flux_moments(v, f));
+}
+
+#[test]
 fn pass_gradients_match_the_twin() {
     kernel_matches("pass_gradients", false, &twin::pass_gradients);
 }
@@ -219,7 +224,8 @@ fn a_sweep_matches_the_twin() {
     });
 }
 
-const KERNELS: [&str; 8] = ["gradients", "forces", "flux_rhs", "pass_gradients", "pass_predict", "pass_convect", "final_flux", "final_state"];
+const KERNELS: [&str; 9] =
+    ["gradients", "forces", "flux_moments", "flux_rhs", "pass_gradients", "pass_predict", "pass_convect", "final_flux", "final_state"];
 
 /// Two runs of a kernel on the same inputs leave every field bit-identical.
 #[test]
