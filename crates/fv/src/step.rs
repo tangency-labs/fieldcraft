@@ -708,9 +708,8 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
     half_pressure_into(&ctx.p, guess.dp, p_half);
     let outflow = |f: usize| model.boundaries.at_face(mesh, f).and_then(Condition::pressure).unwrap_or(f64::NAN);
     flux::filtered_difference_flux_into(mesh, &model.difference_fit, p_half, &outflow, FILTER_ORDER, filter_scratch, filter)?;
-    // T(m̂) is the transpose of the pressure integral (module doc, item 2), so the sound energy is conserved on a mesh
-    // whose cells' gradient stencils are their face neighbours. A walled corner cell's vertex points
-    // (`LeastSquares::extra`) carry no face: there the flux is not the adjoint, and this is open (#1362).
+    // T(m̂) is the transpose of the pressure integral (module doc, item 2), including the vertex points of walled corner
+    // cells, whose weight rides the faces of their path (`LeastSquares::transpose_into`).
     let excess = |f: usize| match zone.face_role.get(f) {
         Some(FaceRole::Prescribed) => mesh.faces().get(f).map_or(f64::NAN, |face| {
             dot(face.area, owner_value(mesh, m_hat, f, [f64::NAN; 3])) - ctx.prescribed_flux.get(f).copied().unwrap_or(f64::NAN)
