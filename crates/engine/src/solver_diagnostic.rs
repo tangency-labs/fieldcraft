@@ -19,6 +19,7 @@ pub(crate) fn is_solve(id: &str) -> bool {
         id,
         "solve.run"
             | "solve.static"
+            | "solve.static.grid"
             | "solve.nonlinear"
             | "solve.heat"
             | "solve.frequency"

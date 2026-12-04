@@ -346,12 +346,12 @@ fn iterated(name: &str, options: &Options, tolerance: f64) -> Solution {
         "{name}: {} steps, condition {:.1}, estimate {:.1e}, {} entries in its factors",
         stats.iterations, stats.iteration_condition, stats.iteration_error, stats.factor_entries
     );
-    assert!(stats.iterations > 0 && !stats.refactored, "{name}: {stats:?}");
+    assert!(stats.iterated && stats.iterations > 0 && !stats.refactored, "{name}: {stats:?}");
     assert!(stats.iteration_error <= Options::FICTITIOUS && stats.fictitious == options.fictitious, "{name}: {stats:?}");
     let bound = step_bound(stats.iteration_condition, stats.fictitious.min(Options::FICTITIOUS));
     assert!(stats.iterations <= bound, "{name}: {} steps, bound {bound} at condition {}", stats.iterations, stats.iteration_condition);
     let factored = tension(&Options { solver: Solver::Factor, ..*options }).unwrap();
-    assert!(factored.stats.iterations == 0 && !factored.stats.refactored && factored.stats.iteration_error == 0.0);
+    assert!(!factored.stats.iterated && factored.stats.iterations == 0 && !factored.stats.refactored && factored.stats.iteration_error == 0.0);
     assert!(stats.factor_entries < factored.stats.factor_entries, "{name}: {} against {}", stats.factor_entries, factored.stats.factor_entries);
     check(name, &solution, tolerance);
     solution
@@ -404,11 +404,29 @@ fn a_system_too_small_to_iterate_on_is_factored_after_all() {
     let solution = tension(&options).unwrap();
     let stats = &solution.stats;
     assert!(stats.refactored && stats.iterations > 0 && stats.iteration_error > stats.fictitious.min(Options::FICTITIOUS), "{stats:?}");
+    assert!(!stats.iterated, "the solution is the factorization's: {stats:?}");
     check("iterated and factored after all", &solution, 1e-10);
     // Where the factor of that fallback does not fit either, the step is refused.
     let limits = Limits { max_factor_entries: stats.factor_entries - 1, ..Limits::default() };
     let refused = tension_within(&options, &limits);
     assert!(matches!(&refused, Err(Error::Limit(message)) if message.contains("did not settle")), "{:?}", refused.err());
+}
+
+/// A block in one cell: every function is that cell's own, so the iteration has no unknown
+/// left to find and takes no step. The solution is still the iteration's, which is said, and
+/// its strain energy is the factorization's to rounding: both eliminate the same matrix, the
+/// one cell by cell and the other as a whole.
+#[test]
+fn an_iteration_with_nothing_to_find_is_still_the_iteration() {
+    let options = Options { degree: 2, ..Options::new(1.0) };
+    let iterated = tension(&Options { solver: Solver::Iterate, ..options }).unwrap();
+    let stats = &iterated.stats;
+    assert_eq!(stats.cells, [1, 1, 1], "{stats:?}");
+    assert!(stats.iterated && stats.iterations == 0 && !stats.refactored && stats.iteration_error == 0.0, "{stats:?}");
+    let factored = tension(&Options { solver: Solver::Factor, ..options }).unwrap();
+    assert!(!factored.stats.iterated && factored.stats.iterations == 0, "{:?}", factored.stats);
+    let energy = (iterated.strain_energy - factored.strain_energy).abs() / factored.strain_energy;
+    assert!(energy < 1e-12, "the strain energies are {energy:.1e} apart");
 }
 
 /// A system whose factor does not fit its limit is iterated on when the choice is left open

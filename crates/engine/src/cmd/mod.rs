@@ -56,6 +56,7 @@ pub(crate) mod sizes;
 pub(crate) mod solve;
 mod spacemouse;
 pub mod spacemouse_driver;
+mod static_grid;
 pub(crate) mod stitch;
 mod supports;
 mod symmetry;
@@ -255,6 +256,7 @@ pub static ALL: &[CommandSpec] = &[
     openfoam::read::READ,
     solve::RUN,
     solve::STATIC,
+    static_grid::STATIC_GRID,
     solve::NONLINEAR,
     solve::FREQUENCY,
     solve::CAVITY,
