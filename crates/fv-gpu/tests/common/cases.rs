@@ -1,4 +1,4 @@
-//! The cases of the twin and device tests (x3 §6): our own models from their published descriptions.
+//! The cases of the twin and device tests: our own models from their published descriptions.
 #![allow(dead_code)]
 
 use std::f64::consts::PI;

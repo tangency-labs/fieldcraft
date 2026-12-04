@@ -1,13 +1,7 @@
-//! The zone's pressure matrix in f64, applied by the device tests (x3 §5 T2).
+//! The zone's pressure matrix in f64, applied by the device tests .
 
 use fieldcraft_fv::boundary::Boundaries;
 use fieldcraft_fv::mesh::Mesh;
-
-/// M_c = 4 V_c / (c² Δt²) per cell.
-pub fn mass(mesh: &Mesh, sound_speed: f64, dt: f64) -> Vec<f64> {
-    let per_volume = 4.0 / (sound_speed * sound_speed * dt * dt);
-    mesh.volumes().iter().map(|v| per_volume * v).collect()
-}
 
 /// The face coefficients a_f of cell `c`: those to other cells (o, a_f) and the sum over its pressure-outflow faces.
 fn couplings(mesh: &Mesh, boundaries: &Boundaries, c: usize) -> (Vec<(usize, f64)>, f64) {

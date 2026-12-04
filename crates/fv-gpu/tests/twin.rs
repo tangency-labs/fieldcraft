@@ -1,10 +1,10 @@
-//! The device kernels written in Rust on the host tables are the CPU step (x3 §5 T0).
+//! The device kernels written in Rust on the host tables are the CPU step.
 
 mod common;
 #[path = "../../fv/tests/common/mod.rs"]
 mod fv_common;
 
-use common::bound::{gradient_norm, step_errors};
+use common::bound::{gradient_norm, max_stencil, step_errors};
 use common::cases::{self, Case};
 use common::num::{Num, Tracked};
 use common::twin::{self, Fields, View};
@@ -13,15 +13,12 @@ use fieldcraft_fv::pressure::{SolveWork, for_zone};
 use fieldcraft_fv::step::{Solver, State};
 use fieldcraft_fv_gpu::layout::NO_CELL;
 use fieldcraft_fv_gpu::tables::Tables;
+use fv_common::max_abs;
 
 /// The unit round-off of f64.
 const UNIT: f64 = 1.0 / (1u64 << 53) as f64;
-/// The line solve's agreement with the factor (g4's own test): δ_s = this × the step's largest pressure change.
+/// The line solve's agreement with the factor (the CPU line solve's own test): δ_s = this × the step's largest pressure change.
 const SOLVE_AGREEMENT: f64 = 1.0 / (1u64 << 40) as f64;
-
-fn max_abs(values: impl IntoIterator<Item = f64>) -> f64 {
-    values.into_iter().fold(0.0, |a, x| a.max(x.abs()))
-}
 
 /// The twin's state of parity `p` as a CPU state at `time`.
 fn unpack(tables: &Tables, f: &Fields<f64>, p: usize, time: f64) -> State {
@@ -36,7 +33,7 @@ fn unpack(tables: &Tables, f: &Fields<f64>, p: usize, time: f64) -> State {
         }
     }
     let mut flux = vec![0.0; tables.faces];
-    for (phi, &face) in tables.face_of.iter().enumerate() {
+    for (phi, &face) in tables.layout.face_order().iter().enumerate() {
         flux[face as usize] = f.fl[p][phi];
     }
     State { time, density, momentum, flux }
@@ -77,6 +74,7 @@ fn run(case: &Case) {
 
     let viscous_dt = Solver::viscous_time_step(mesh, &boundaries, &case.fluid).expect("viscous limit");
     let k_grad = gradient_norm(mesh, &boundaries).expect("gradient norm");
+    let stencil = max_stencil(mesh, &boundaries).expect("stencil size");
     let c2 = case.fluid.sound_speed * case.fluid.sound_speed;
     let (mut sum_rho, mut sum_m) = (0.0, 0.0);
     let (mut worst_rho, mut worst_m, mut worst_flux) = (0.0f64, 0.0f64, 0.0f64);
@@ -87,7 +85,7 @@ fn run(case: &Case) {
         twin::step(&view, n % 2, n == 0, &mut f, &mut solve);
         let ours = unpack(&tables, &f, (n + 1) % 2, after.time);
         let delta_s = SOLVE_AGREEMENT * max_abs(before.density.iter().zip(&after.density).map(|(a, b)| c2 * (b - a)));
-        let (e_rho, e_m) = step_errors(UNIT, mesh, &case.fluid, case.dt, viscous_dt, k_grad, &before, after, delta_s);
+        let (e_rho, e_m) = step_errors(UNIT, mesh, &case.fluid, case.dt, viscous_dt, k_grad, stencil, &before, after, delta_s);
         sum_rho += e_rho;
         sum_m += e_m;
         let d_rho = max_abs(ours.density.iter().zip(&after.density).map(|(a, b)| a - b));
@@ -103,7 +101,7 @@ fn run(case: &Case) {
         "{}: ρ_line {:.3}, k {} (device τ) {} (f64 τ), measured/bound ρ {:.2e} m {:.2e}, flux {:.2e}",
         case.name,
         tables.rho,
-        tables.iterations,
+        tables.iterations(),
         line_solve.iterations(),
         worst_rho,
         worst_m,
@@ -128,7 +126,7 @@ fn the_twin_sweeps_are_the_line_solve() {
         let mesh = &case.mesh;
         let tables = Tables::new(mesh, &boundaries, case.fluid, case.dt, &limits).expect("tables");
         let (_, line_solve) = for_zone(mesh, &boundaries, case.fluid.sound_speed, case.dt, fieldcraft_fv_gpu::tables::TAU, &limits).expect("zone");
-        assert_eq!(line_solve.iterations(), tables.iterations, "{}", case.name);
+        assert_eq!(line_solve.iterations(), tables.iterations(), "{}", case.name);
         let view = View { tables: &tables, rounded: false };
         let mut f = Fields::<f64>::zeros(&tables);
         let mut b = vec![0.0; mesh.cells()];
@@ -146,13 +144,8 @@ fn the_twin_sweeps_are_the_line_solve() {
         let mut x = vec![0.0; mesh.cells()];
         line_solve.solve(&b, &mut x, &mut SolveWork::new(&line_solve)).expect("solve");
         let scale = max_abs(x.iter().copied());
-        let worst = tables
-            .layout
-            .cell_of_slot()
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| **c != NO_CELL)
-            .fold(0.0f64, |a, (slot, &c)| a.max((f.xa[slot] - x[c as usize]).abs()));
+        let worst = tables.layout.cell_of_slot().iter().enumerate().filter(|(_, c)| **c != NO_CELL).map(|(slot, &c)| f.xa[slot] - x[c as usize]);
+        let worst = max_abs(worst);
         println!("{}: sweeps differ from the line solve by {:.2e} of max|x|", case.name, worst / scale);
         assert!(worst <= SOLVE_AGREEMENT * scale, "{}: {worst:e} against {scale:e}", case.name);
     }

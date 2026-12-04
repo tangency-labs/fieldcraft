@@ -196,7 +196,8 @@ fn face_order(mesh: &Mesh, slot_of_cell: &[u32]) -> Result<Vec<u32>> {
         slot_of_cell.get(c).copied().filter(|&s| s != NO_CELL).ok_or_else(|| Error::Invalid(format!("cell {c} has no slot")))
     };
     let faces = mesh.faces();
-    let count = u32::try_from(faces.len()).map_err(|_| Error::Limit("the mesh has more faces than u32 indexes".into()))?;
+    // Every face index below fits u32 by this check, so the `as u32` below cannot truncate.
+    u32::try_from(faces.len()).map_err(|_| Error::Limit("the mesh has more faces than u32 indexes".into()))?;
     let mut keyed = Vec::with_capacity(faces.len());
     for (f, face) in faces.iter().enumerate() {
         let owner = slot(face.owner as usize)?;
@@ -207,7 +208,6 @@ fn face_order(mesh: &Mesh, slot_of_cell: &[u32]) -> Result<Vec<u32>> {
         keyed.push((owner, neighbour, f as u32));
     }
     keyed.sort_unstable();
-    debug_assert!(keyed.iter().all(|k| k.2 < count));
     Ok(keyed.into_iter().map(|(_, _, f)| f).collect())
 }
 

@@ -1,4 +1,4 @@
-//! The device step's kernels (docs x3-gpu-step §3) in Rust on the host tables, generic over the number type.
+//! The device step's kernels in Rust on the host tables, generic over the number type.
 //! Every kernel is a loop over the slots; the buffers and the operation order are the device's.
 #![allow(dead_code)]
 
@@ -13,7 +13,7 @@ pub struct View<'a> {
     pub rounded: bool,
 }
 
-/// The device's field buffers, by slot or device face (§2).
+/// The device's field buffers, by slot or device face.
 pub struct Fields<T> {
     pub st: [Vec<[T; 4]>; 2],
     pub fl: [Vec<T>; 2],
@@ -446,7 +446,7 @@ pub fn sweep<T: Num>(v: &View, i: usize, f: &mut Fields<T>) {
     let first = i == 0;
     let (beta, alpha) = (v.leaf::<T>(t.coef[i].0), v.leaf::<T>(t.coef[i].1));
     let zero = T::leaf(0.0);
-    let next_is_a = (t.iterations - 1 - i).is_multiple_of(2);
+    let next_is_a = (t.iterations() - 1 - i).is_multiple_of(2);
     let mut next = std::mem::take(if next_is_a { &mut f.xa } else { &mut f.xb });
     let cur = if next_is_a { &f.xb } else { &f.xa };
     let xval = |q: usize| if first { zero } else { cur[q] };
@@ -495,9 +495,9 @@ pub fn sweep<T: Num>(v: &View, i: usize, f: &mut Fields<T>) {
     }
 }
 
-/// The device's solve: `tables.iterations` sweeps.
+/// The device's solve: `tables.iterations()` sweeps.
 pub fn sweeps<T: Num>(v: &View, f: &mut Fields<T>) {
-    for i in 0..v.tables.iterations {
+    for i in 0..v.tables.iterations() {
         sweep(v, i, f);
     }
 }

@@ -1,4 +1,4 @@
-//! Each stencil kernel of the step against its Rust twin on every case, to the twin's tracked rounding bound (x3 §5 T1).
+//! Each stencil kernel of the step against its Rust twin on every case, to the twin's tracked rounding bound.
 mod common;
 #[path = "../../fv/tests/common/mod.rs"]
 mod fv_common;
@@ -9,30 +9,18 @@ use common::open;
 use common::twin::{self, Fields, View};
 use fieldcraft_fv::Limits;
 use fieldcraft_fv_gpu::native::{Device, Dispatch, Field, Options, Over};
-use fieldcraft_fv_gpu::tables::Tables;
+use fieldcraft_fv_gpu::tables::{TAU, Tables};
 
 /// The f32 unit round-off.
-const UNIT: f64 = 1.0 / (1u32 << 24) as f64;
-
 type TwinKernel = dyn Fn(&View, usize, &mut Fields<Tracked>);
-
-/// A fixed-seed stream of f32 in [-1, 1).
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self, scale: f32) -> f32 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        scale * (((self.0 >> 40) as f32) / (1u32 << 23) as f32 - 1.0)
-    }
-}
 
 /// Every field of the device, flat, by `Field`.
 struct Inputs(Vec<(Field, Vec<f32>)>);
 
 fn inputs(t: &Tables, seed: u64) -> Inputs {
-    let mut r = Lcg(seed);
+    let mut r = common::Lcg(seed);
     let n = t.slots;
-    let mut vec_of = |count: usize, scale: f32| (0..count).map(|_| r.next(scale)).collect::<Vec<f32>>();
+    let mut vec_of = |count: usize, scale: f32| (0..count).map(|_| scale * r.next_unit()).collect::<Vec<f32>>();
     let state = |v: &mut dyn FnMut(usize, f32) -> Vec<f32>| {
         let mut s = v(4 * n, 1.0);
         let rho = v(n, 0.05);
@@ -125,7 +113,7 @@ fn compare(device: &Device, t: &Tables, inp: &Inputs, dispatch: Dispatch, twin: 
         assert_eq!(got.len(), want.len());
         for (i, (&g, w)) in got.iter().zip(&want).enumerate() {
             let diff = (f64::from(g) - w.v).abs();
-            let bound = UNIT * w.e;
+            let bound = TAU * w.e;
             assert!(diff <= bound, "{} {field:?}[{i}]: device {g}, twin {}, e {} (input {})", dispatch.kernel, w.v, w.e, before[i]);
             if w.e > 0.0 {
                 worst = worst.max(diff / bound);
@@ -222,7 +210,7 @@ fn final_state_matches_the_twin() {
 fn a_sweep_matches_the_twin() {
     each_case(|name, t, device| {
         let view = View { tables: t, rounded: true };
-        for i in [0, 1, t.iterations - 1] {
+        for i in [0, 1, t.iterations() - 1] {
             let inp = inputs(t, 31);
             let d = Dispatch { kernel: "sweep", bind: i, over: Over::Chunks };
             let (worst, written) = compare(device, t, &inp, d, &|f| twin::sweep(&view, i, f));

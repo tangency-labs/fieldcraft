@@ -316,6 +316,12 @@ impl LineSolve {
     }
 }
 
+/// Each cell's pressure mass 4V/(c²Δt²).
+pub fn mass(mesh: &Mesh, sound_speed: f64, dt: f64) -> Vec<f64> {
+    let per_volume = 4.0 / (sound_speed * sound_speed * dt * dt);
+    mesh.volumes().iter().map(|v| per_volume * v).collect()
+}
+
 /// The zone's line solve from its mesh and boundaries: lines from the wall patches with the receivers of the port
 /// patches left out, mass 4V/(c²Δt²) per cell, pressure held on the outflow patches. `Error::Invalid` unless the
 /// speed of sound and the time step are positive and finite.
@@ -331,8 +337,7 @@ pub fn for_zone(mesh: &Mesh, boundaries: &Boundaries, sound_speed: f64, dt: f64,
     }
     let excluded = receivers(mesh, &boundaries.ports())?;
     let lines = Lines::new(mesh, &walls, &excluded, limits.max_line_cells)?;
-    let per_volume = 4.0 / (sound_speed * sound_speed * dt * dt);
-    let mass: Vec<f64> = mesh.volumes().iter().map(|v| per_volume * v).collect();
+    let mass = mass(mesh, sound_speed, dt);
     let solve = LineSolve::new(mesh, &lines, &mass, &boundaries.pressure_given(), tau, limits.max_solve_iterations)?;
     Ok((lines, solve))
 }

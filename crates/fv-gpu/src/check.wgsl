@@ -1,4 +1,6 @@
-// Bit tests, not float comparisons: a compiler under fast-math may assume no NaN.
+const F32_MAX: f32 = 3.4028234663852886e38;
+
+// A bit test, not a float comparison: a compiler under fast-math may assume no NaN.
 fn finite(x: f32) -> bool {
     return (bitcast<u32>(x) & 0x7f800000u) != 0x7f800000u;
 }
@@ -11,8 +13,9 @@ fn check_state(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let s = st_alt[c];
-    let rho = P.rho_ref + s.w;
-    let bad = !(finite(s.x) && finite(s.y) && finite(s.z) && finite(s.w)) || !(bitcast<u32>(rho) - 1u < 0x7f7fffffu);
+    // ρ = ρ_ref + ρ′ is judged on the halves, which cannot overflow once the inputs are finite (ρ_ref is checked on the host).
+    let half = 0.5 * P.rho_ref + 0.5 * s.w;
+    let bad = !(finite(s.x) && finite(s.y) && finite(s.z) && finite(s.w)) || !(half > 0.0 && half <= 0.5 * F32_MAX);
     if (bad) {
         atomicOr(&status[0], 1u);
     }
