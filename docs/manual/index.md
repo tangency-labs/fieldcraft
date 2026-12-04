@@ -31,7 +31,7 @@ The structural pages that apply to several procedures: [elements](structural/ele
 operators](fluid/collision.md), [boundary conditions](fluid/boundary-conditions.md),
 [turbulence](fluid/turbulence.md), [large-eddy simulation](fluid/les.md), [heat
 transfer](fluid/heat-transfer.md), [fans and vents](fluid/fans-and-vents.md), [free
-surface](fluid/free-surface.md), [steady state and averaging](fluid/steady-state-and-averaging.md), [the GPU backend](fluid/gpu.md) and [fluid
+surface](fluid/free-surface.md), [steady state and averaging](fluid/steady-state-and-averaging.md), [the GPU backend](fluid/gpu.md), [finite-volume flow](fluid/finite-volume.md) (the wall zone's solver, a library so far) and [fluid
 results](fluid/fluid-results.md).
 
 ## Conventions
