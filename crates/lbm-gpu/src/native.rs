@@ -56,6 +56,15 @@ fn gpu_error(e: impl std::fmt::Display) -> Error {
     Error::Backend(format!("GPU: {e}"))
 }
 
+/// Fail fast once wgpu's device-lost callback has fired for this shared device, so a live solve
+/// stops issuing work or polling on a dead device.
+fn check_device_alive(lost: &AtomicBool) -> Result<()> {
+    if lost.load(Ordering::Acquire) {
+        return Err(gpu_error("the device was lost"));
+    }
+    Ok(())
+}
+
 fn diagnostic_limits(limits: &wgpu::Limits) -> fieldcraft_model::progress::BackendLimits {
     fieldcraft_model::progress::BackendLimits {
         max_storage_buffers_per_shader_stage: limits.max_storage_buffers_per_shader_stage,
@@ -226,6 +235,7 @@ pub struct KernelTime {
 pub struct GpuFlow {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    lost: Arc<AtomicBool>,
     /// With [`Options::profile`]: the GPU time of each kernel so far.
     kernel_times: Option<std::cell::RefCell<std::collections::BTreeMap<&'static str, KernelTime>>>,
     /// How long compiling the kernels took for this flow (zero when the process had compiled
@@ -1478,10 +1488,11 @@ impl GpuFlow {
                 for (cell, slot) in direction.iter_mut().enumerate() {
                     *slot = if holds(cell) { (value(q, cell) - w) as f32 } else { 0.0 };
                 }
+                check_device_alive(&shared.lost)?;
                 queue.write_buffer(buffer, 4 * (q * n) as u64, &bytes_f32(&direction));
-                queue.submit([]);
+                let uploaded = queue.submit([]);
                 device
-                    .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(DEVICE_TIMEOUT) })
+                    .poll(wgpu::PollType::Wait { submission_index: Some(uploaded), timeout: Some(DEVICE_TIMEOUT) })
                     .map_err(|e| gpu_error(format!("the device did not answer within {} s: {e}", DEVICE_TIMEOUT.as_secs())))?;
             }
             Ok(())
@@ -1629,6 +1640,7 @@ impl GpuFlow {
         Ok(GpuFlow {
             device: device.clone(),
             queue: queue.clone(),
+            lost: shared.lost.clone(),
             kernel_times: profile.then(Default::default),
             pipeline_seconds,
             open_targets: open_f,
@@ -1791,9 +1803,14 @@ impl GpuFlow {
         Ok(())
     }
 
+    fn check_device(&self) -> Result<()> {
+        check_device_alive(&self.lost)
+    }
+
     /// Timestamped passes are diagnostic: their extra pass boundaries and readback are not
     /// used for throughput measurements. Normally every chunk remains one compute pass.
     fn submit(&self, label: &str, commands: &[Dispatch]) -> Result<()> {
+        self.check_device()?;
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
         let Some(times) = &self.kernel_times else {
             {
@@ -1845,6 +1862,7 @@ impl GpuFlow {
     /// Copy `size` bytes of `src` back to the host (a copy is a multiple of the copy alignment and within the
     /// source: a buffer of 3 floats gives its 12 bytes). Asking for more than the buffer holds is an error.
     fn read(&self, src: &wgpu::Buffer, size: u64) -> Result<Vec<u8>> {
+        self.check_device()?;
         let size =
             readback_size(size, src.size()).ok_or_else(|| gpu_error(format!("a readback of {size} bytes from a buffer of {} bytes", src.size())))?;
         if size == 0 {
@@ -1870,6 +1888,7 @@ impl GpuFlow {
         // too, polling again until it has run. Each poll waits for this copy's submission only, not
         // for whatever another solve submitted since.
         wait_for_readback(&rx, DEVICE_TIMEOUT, |left| {
+            self.check_device()?;
             self.device
                 .poll(wgpu::PollType::Wait { submission_index: Some(copied.clone()), timeout: Some(left) })
                 .map(|_| ())
@@ -2488,6 +2507,31 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Ok(())).unwrap();
         wait_for_readback(&rx, std::time::Duration::ZERO, |_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn check_device_alive_refuses_a_lost_device() {
+        let lost = AtomicBool::new(false);
+        check_device_alive(&lost).unwrap();
+        lost.store(true, Ordering::Release);
+        let error = check_device_alive(&lost).unwrap_err().to_string();
+        assert!(error.contains("the device was lost"), "{error}");
+    }
+
+    #[test]
+    fn readback_stops_immediately_when_device_is_lost() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lost = AtomicBool::new(true);
+        let mut polls = 0;
+        let error = wait_for_readback(&rx, DEVICE_TIMEOUT, |_| {
+            polls += 1;
+            check_device_alive(&lost)
+        })
+        .unwrap_err()
+        .to_string();
+        drop(tx);
+        assert_eq!(polls, 1);
+        assert!(error.contains("the device was lost"), "{error}");
     }
 
     #[test]
