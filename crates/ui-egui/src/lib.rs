@@ -575,6 +575,10 @@ pub struct ModelApp {
     pub integrated_titlebar: bool,
     /// The command search's query.
     pub palette_text: String,
+    /// The ribbon's closed search field was clicked: the search opens at the start of the next
+    /// frame. Opened in the same frame, the kit's one search editor would be drawn twice, in the
+    /// ribbon and in the popup, on two layers, which egui refuses (a debug assertion).
+    search_opening: bool,
     /// Browser sections that are unfolded.
     pub tree_open: std::collections::BTreeSet<String>,
     /// The History runs shown one command at a time (their first journal position).
@@ -720,6 +724,7 @@ impl ModelApp {
             custom_titlebar: false,
             integrated_titlebar: false,
             palette_text: String::new(),
+            search_opening: false,
             tree_open: document::TREE_OPEN.into_iter().map(str::to_string).collect(),
             timeline_open: Default::default(),
             selected: None,
@@ -2614,10 +2619,12 @@ impl ModelApp {
         {
             self.ask_delete(kind, &name);
         }
-        // The command search: S (as in SolidCraft) or Cmd/Ctrl+K.
-        let search = ctx.input_mut(|i| {
-            i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::K)) || i.consume_key(egui::Modifiers::NONE, egui::Key::S)
-        });
+        // The command search: S (as in SolidCraft), Cmd/Ctrl+K, or a click on the ribbon's field
+        // last frame.
+        let search = std::mem::take(&mut self.search_opening)
+            || ctx.input_mut(|i| {
+                i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::K)) || i.consume_key(egui::Modifiers::NONE, egui::Key::S)
+            });
         if search {
             self.ui.palette = true;
             self.ui.menu = None;
@@ -4723,6 +4730,44 @@ mod tests {
         frame(&mut app);
         assert!(app.layout.contains_key("palette") && app.layout.contains_key("toolbar_dropdown"), "{:?}", app.layout.keys());
         assert_eq!(app.ui.workspace, Workspace::Prepare);
+    }
+
+    /// A click on the ribbon's closed search field opens the search from the next frame, so the
+    /// kit's one search editor is never drawn in the ribbon and in the popup in the same frame: on
+    /// two layers in one frame egui stops a debug build ("Widget … changed layer_id during the
+    /// frame"). The test profile has no debug assertions, so the frame order is checked instead.
+    #[test]
+    fn the_search_opens_the_frame_after_its_field_is_clicked() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        let draw = |app: &mut ModelApp, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            });
+            out.textures_delta.clear();
+            out.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay)
+        };
+        draw(&mut app, vec![]);
+        draw(&mut app, vec![]);
+        let at = region(&app, "ribbon:search").center();
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        draw(&mut app, vec![egui::Event::PointerMoved(at)]);
+        draw(&mut app, vec![press(true)]);
+        // The click lands in this frame, after the ribbon has drawn its closed field.
+        let delay = draw(&mut app, vec![press(false)]);
+        assert!(!app.ui.palette && !app.layout.contains_key("palette"), "the search opened in the frame of the click");
+        assert_eq!(delay, Some(std::time::Duration::ZERO), "the next frame is asked for at once");
+        draw(&mut app, vec![]);
+        assert!(app.ui.palette && app.layout.contains_key("palette"), "the next frame opens the search: {:?}", app.layout.keys());
+        // Drawn once from then on: the ribbon leaves its field to the open search.
+        draw(&mut app, vec![]);
+        assert!(app.ui.palette, "the search stays open");
     }
 
     /// No entry is lost: on every tab, at a wide and a narrow window, every catalogue entry is a

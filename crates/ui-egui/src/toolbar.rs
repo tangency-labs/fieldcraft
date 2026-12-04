@@ -324,8 +324,8 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
 }
 
 /// The command search's closed field (the kit's) at `rect`, opening the command palette when
-/// clicked. While the search is open its own field is drawn over it (`palette::popup`): the kit's
-/// one search editor, drawn once.
+/// clicked, from the next frame. While the search is open its own field is drawn over it
+/// (`palette::popup`): the kit's one search editor, drawn once per frame.
 fn search_field(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, key: &str) {
     if app.ui.palette || !rect.is_positive() {
         return;
@@ -336,9 +336,10 @@ fn search_field(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, key: &str) {
     kit::CommandSearch::field(&mut field, &mut empty, false, false, false, geometry, Some(key), 0);
     let resp = ui.interact(rect, ui.scope_id().with("fc_ribbon_search_open"), egui::Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Search commands"));
+    // Opened next frame (`ModelApp::logic`): this frame has drawn the field here already.
     if resp.backing_on_hover_text(format!("Search commands (S or {key})")).clicked() {
-        app.ui.palette = !app.ui.palette;
-        app.ui.menu = None;
+        app.search_opening = true;
+        ui.ctx().request_repaint();
     }
 }
 
