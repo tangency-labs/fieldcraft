@@ -6,6 +6,8 @@
 //! The project key is a build setting, `FIELDCRAFT_POSTHOG_KEY`: a build without one asks nothing
 //! and sends nothing.
 
+use std::sync::Arc;
+
 use fieldcraft_engine::usage;
 use fieldcraft_ui_egui::files::PrefsStore;
 use fieldcraft_ui_egui::privacy::UsageHost;
@@ -36,8 +38,8 @@ pub fn prefs_store() -> PrefsStore {
     }
 }
 
-/// What the window needs to ask and record, when the build has a key.
-pub fn host() -> Option<UsageHost> {
+/// What the window needs to ask and record into `recorder`, when the build has a key.
+pub fn host(recorder: Arc<usage::Recorder>) -> Option<UsageHost> {
     // The browser's clock for command durations (the plain wasm target has none).
     usage::set_clock(js_sys::Date::now);
     key().is_some().then(|| UsageHost {
@@ -45,14 +47,15 @@ pub fn host() -> Option<UsageHost> {
         os: "web",
         arch: "wasm32",
         new_id: Box::new(|| web_sys::window()?.crypto().ok().map(|c| c.random_uuid())),
+        recorder: Some(recorder),
     })
 }
 
-/// Post what is queued.
-pub fn send() {
+/// Post what is queued in `recorder`.
+pub fn send(recorder: &usage::Recorder) {
     let (Some(key), Some(window)) = (key(), web_sys::window()) else { return };
     let url = format!("{}/batch/", usage::DEFAULT_HOST);
-    while let Some(batch) = usage::take_batch() {
+    while let Some(batch) = recorder.take_batch() {
         let init = web_sys::RequestInit::new();
         init.set_method("POST");
         init.set_body(&wasm_bindgen::JsValue::from_str(&batch.body(key)));
@@ -73,11 +76,14 @@ pub fn send() {
     }
 }
 
-/// When the page is closed or left: the session's length, then send.
-pub fn send_when_hidden(window: &web_sys::Window) {
-    let on_hide = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(|| {
-        usage::closing();
-        send();
+/// When the page is closed or left: the session's length, then send from `recorder`.
+pub fn send_when_hidden(window: &web_sys::Window, recorder: Arc<usage::Recorder>) {
+    if key().is_none() {
+        return;
+    }
+    let on_hide = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+        recorder.closing();
+        send(&recorder);
     });
     if let Err(e) = window.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref()) {
         log::warn!("usage: {}", crate::web::js_err(e));

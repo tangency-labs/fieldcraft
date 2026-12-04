@@ -639,6 +639,7 @@ impl ModelApp {
     pub fn new(mut session: Session) -> ModelApp {
         // The window's own model: its commands count as clicks unless said otherwise.
         session.origin.get_or_insert(fieldcraft_engine::usage::Origin::Ui);
+        session.usage.get_or_insert_with(|| Arc::new(fieldcraft_engine::usage::Recorder::new()));
         ModelApp {
             session,
             ui: UiState::default(),

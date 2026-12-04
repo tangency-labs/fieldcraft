@@ -449,6 +449,9 @@ pub struct Session {
     /// sets it on its own model (and the control channel and the command search while they
     /// run); `None` (scratch sessions, the CLI, tests) counts nothing.
     pub origin: Option<usage::Origin>,
+    /// Where this session records usage events when [`Session::origin`] is set; `None` counts
+    /// nothing. Hosts attach a dedicated [`usage::Recorder`] per window or test.
+    pub usage: Option<Arc<usage::Recorder>>,
     /// What the last `geometry.check` found, drawn as markers while the design it checked is
     /// open ([`view::geometry_marks`]). Not an edit: neither journalled, saved nor undone.
     pub geometry_marks: Option<Arc<view::GeometryMarks>>,
@@ -471,7 +474,7 @@ impl Session {
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
         // An id from hostile input is not echoed in full.
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.chars().take(100).collect()))?;
-        let timer = usage::Timer::start(self.origin);
+        let timer = usage::Timer::start(self.usage.as_ref(), self.origin);
         let elements = self.model.elements().len();
         let progress = solver_diagnostic::is_solve(id).then(|| {
             let p = fieldcraft_model::progress::current().unwrap_or_default();
@@ -938,8 +941,8 @@ impl Session {
     }
 
     /// An empty session to open a whole model into off the host's thread: this one's work caps,
-    /// file access, crash journal, command origin and display units, and its count of camera
-    /// requests, so a view the opened model shows is a request the host has not seen yet.
+    /// file access, crash journal, command origin, usage recorder and display units, and its count
+    /// of camera requests, so a view the opened model shows is a request the host has not seen yet.
     pub fn empty_like(&self) -> Session {
         Session {
             limits: self.limits,
@@ -947,6 +950,7 @@ impl Session {
             crash_journal: self.crash_journal,
             solver_diagnostics: self.solver_diagnostics.clone(),
             origin: self.origin,
+            usage: self.usage.clone(),
             default_units: self.default_units.clone(),
             camera_requests: self.camera_requests,
             spacemouse: self.spacemouse,

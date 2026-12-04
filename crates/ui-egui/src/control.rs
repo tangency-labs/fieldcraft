@@ -215,8 +215,8 @@ fn privacy_json(app: &ModelApp) -> Value {
         "available": app.usage_available(),
         "usage_sharing": p.usage_sharing,
         "usage_automation": p.usage_automation,
-        "recording": fieldcraft_engine::usage::enabled(),
-        "queued": fieldcraft_engine::usage::queued(),
+        "recording": app.usage_enabled(),
+        "queued": app.usage_queued(),
     })
 }
 

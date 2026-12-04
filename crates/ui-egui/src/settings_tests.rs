@@ -1,5 +1,4 @@
 use fieldcraft_engine::Session;
-use fieldcraft_engine::usage::{self, TEST_LOCK};
 use serde_json::json;
 use solidcraft_ui_registry as registry;
 
@@ -55,6 +54,7 @@ fn app(prefs: &Temp) -> ModelApp {
             os: "test",
             arch: "test",
             new_id: Box::new(|| Some("11111111-2222-4333-8444-555555555555".into())),
+            recorder: None,
         })
         .with_updates(crate::updates::UpdateHost {
             unsupported: None,
@@ -173,8 +173,6 @@ fn every_page_is_reachable_from_the_list_and_through_search() {
 /// session, in recording and on disk.
 #[test]
 fn cancel_restores_the_snapshot_down_to_an_unanswered_question() {
-    let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    usage::disable();
     let prefs = Temp::new("cancel");
     let ctx = egui::Context::default();
     let mut app = app(&prefs);
@@ -185,7 +183,7 @@ fn cancel_restores_the_snapshot_down_to_an_unanswered_question() {
     let drawn = click(&mut app, &ctx, "prefs:page:Privacy");
     click_label(&mut app, &ctx, &drawn, "Share anonymous usage");
     assert_eq!(app.prefs.usage_sharing, Some(true), "the click shares");
-    assert!(usage::enabled());
+    assert!(app.usage_enabled());
     from_control(&mut app, &json!({"set": {"units": "m-kg-s-N-Pa", "history_dock": "top", "update_check": false}})).unwrap();
     frames(&mut app, &ctx, 2);
     assert_ne!(Snapshot::of(&app), before);
@@ -195,12 +193,11 @@ fn cancel_restores_the_snapshot_down_to_an_unanswered_question() {
     assert!(!app.settings.open && registry::rect_of("prefs:window").is_none(), "Cancel closes");
     assert_eq!(Snapshot::of(&app), before, "Cancel puts everything back");
     assert_eq!(app.session.default_units, before.units, "the session shows the old units again");
-    assert!(!usage::enabled(), "nothing is recorded again");
+    assert!(!app.usage_enabled(), "nothing is recorded again");
     let saved = prefs.saved();
     assert_eq!((saved.usage_sharing, saved.units, saved.history_dock, saved.update_check), (None, before.units, before.history_dock, true));
     app.ask_consent();
     assert_eq!(app.prompt, Some(crate::files::Prompt::Consent), "the question is still to be asked");
-    usage::disable();
 }
 
 /// Apply keeps the changes and the window; the saved preferences, read back, equal the window's.
@@ -351,8 +348,6 @@ fn esc_closes_settings_over_the_start_page_and_keeps_the_page() {
 /// theirs.
 #[test]
 fn restore_defaults_never_answers_the_usage_question() {
-    let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    usage::disable();
     let prefs = Temp::new("defaults-usage");
     let mut app = app(&prefs);
     assert_eq!(app.prefs.usage_sharing, None, "never asked");
@@ -367,29 +362,24 @@ fn restore_defaults_never_answers_the_usage_question() {
     from_control(&mut app, &json!({"page": "updates", "set": {"update_check": false, "update_skip": "9.9.9"}})).unwrap();
     from_control(&mut app, &json!({"press": "defaults"})).unwrap();
     assert_eq!((app.prefs.update_check, app.prefs.update_skip.as_str()), (d.update_check, d.update_skip.as_str()), "Updates' defaults");
-    usage::disable();
 }
 
 /// Changing only what is counted (`usage_automation`) leaves the first run's question unanswered.
 #[test]
 fn counting_scripts_does_not_answer_the_usage_question() {
-    let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    usage::disable();
     let prefs = Temp::new("automation-only");
     let mut app = app(&prefs);
     assert_eq!(app.prefs.usage_sharing, None, "never asked");
     from_control(&mut app, &json!({"page": "privacy"})).unwrap();
     from_control(&mut app, &json!({"set": {"usage_automation": false}})).unwrap();
     assert_eq!((app.prefs.usage_sharing, app.prefs.usage_automation), (None, false), "the question stays open");
-    assert!(!usage::enabled(), "nothing is recorded");
-    usage::disable();
+    assert!(!app.usage_enabled(), "nothing is recorded");
 }
 
 /// Selecting Hebrew (or legacy `iw`) in Settings persists `"he"`, renders Hebrew headings,
 /// restores `"en"` on Cancel, and rejects unknown language tags without mutating state.
 #[test]
 fn language_preference_switches_to_hebrew_and_restores_on_cancel() {
-    let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let prefs = Temp::new("language");
     let ctx = egui::Context::default();
     let mut app = ModelApp::new(Session::default()).with_services(Services { prefs: Some(prefs.store()), ..Default::default() });
@@ -418,7 +408,6 @@ fn language_preference_switches_to_hebrew_and_restores_on_cancel() {
 
 #[test]
 fn reset_layout_in_settings_persists_across_cancel_and_history_dock_syncs() {
-    let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let prefs = Temp::new("reset-layout");
     let ctx = egui::Context::default();
     let mut app = app(&prefs);
@@ -472,7 +461,6 @@ fn reset_layout_in_settings_persists_across_cancel_and_history_dock_syncs() {
 
 #[test]
 fn reset_layout_baseline_survives_subsequent_history_and_float_edits_on_cancel() {
-    let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let prefs = Temp::new("reset-layout-cancel-baseline");
     let ctx = egui::Context::default();
     let mut app = app(&prefs);
@@ -515,7 +503,6 @@ fn reset_layout_baseline_survives_subsequent_history_and_float_edits_on_cancel()
 fn cancel_restores_floating_history_placement_after_dock_change() {
     use solidcraft_panel_layout::{Destination, InstanceId, Mutation, Point, SectionId, SectionLocation, Size, Zone};
 
-    let _g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let prefs = Temp::new("cancel-floating-history");
     let ctx = egui::Context::default();
     let mut app = app(&prefs);
