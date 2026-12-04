@@ -11,7 +11,7 @@
 //! - `everything`: the workspace manifest, the lock file, the toolchain, xtask or the CI
 //!   workflows changed, or a path under `crates/` or `apps/` belongs to no package: run it all.
 //! - `solver`: the affected set holds the oracle's package or a package with heavy tests
-//!   (`#[ignore]`d, run by `cargo xtask test --heavy`); the heavy and oracle jobs run.
+//!   (`#[ignore]`d, run by `cargo xtask test --heavy`); the oracle job runs.
 //! - `wasm`: the affected set holds a crate the wasm check builds (below the apps, and the web app).
 //!
 //! The rules work on a small model ([`Workspace`]) so they are unit-tested without git or cargo.

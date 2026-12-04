@@ -109,7 +109,7 @@ The meshers have a regression gate of the same kind: every part of the meshing t
 (`tests/corpus`, docs/meshing/corpus.md) has a `fixture.json` with each stage's outcome and its
 deterministic measures, in the oracle's format, and every tet mesh the corpus makes is checked
 against validity invariants that do not depend on the mesher's own gate. `cargo xtask corpus` and
-the heavy test `corpus_matches_its_fixtures` (CI's heavy job) fail when a part moves from its
+the heavy test `corpus_matches_its_fixtures` (the monthly heavy run) fail when a part moves from its
 fixture or a mesh breaks an invariant; `cargo xtask corpus --bless <part>` rewrites a fixture.
 docs/meshing/corpus.md gives the bands and the rules for blessing.
 
@@ -209,7 +209,7 @@ The GPU crate's tests (`crates/fv-gpu/tests`) run on the device the adapter poli
 
 ## Long studies
 
-Some studies take hours and run in no CI job; the heavy job (`cargo xtask test --heavy`, 60
+Some studies take hours and run in no CI job; the monthly heavy run (`cargo xtask test --heavy`, 60
 minutes) runs a bounded regression of each instead, and each study is run by hand when the
 physics under it changes. The study's test stays `#[ignore]`d and returns at once unless its
 environment variable is set, so `--heavy` passes over it.

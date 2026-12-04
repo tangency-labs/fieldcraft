@@ -781,7 +781,7 @@ it freezes, and a run over the part's tessellated surfaces) and adding itself to
 `runner::stages()`. Each part's outcomes and measures are frozen in
 `tests/corpus/<name>/fixture.json` (`fieldcraft_testkit::fixture`, the oracle's format), and every
 tet mesh is checked against validity invariants on the test side (`fieldcraft_testkit::validity`);
-the heavy test `corpus_matches_its_fixtures` makes the corpus a regression gate in CI.
+the heavy test `corpus_matches_its_fixtures` makes the corpus a regression gate in the monthly heavy run.
 
 ## Verification oracle
 

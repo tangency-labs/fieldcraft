@@ -1,0 +1,41 @@
+name: Heavy tests
+
+# The ignored long solver, convergence and corpus tests and the doc tests (`cargo xtask test
+# --heavy`). Not part of pull requests or merges to `develop`: contributors run the heavy tests of
+# the crates they change and report it in the pull request; the maintainer runs the whole suite
+# monthly (AGENTS.md, "Keep the trunk gate fast"; docs/releasing.md, "What CI runs when"). Every
+# release also runs it (release.yml, `verify-heavy`).
+on:
+  schedule:
+    # The 1st of each month, 03:23 UTC, on the default branch (develop).
+    - cron: '23 3 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: heavy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  heavy:
+    name: cargo xtask test --heavy
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@1.99.1  # the version in rust-toolchain.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: heavy
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+      - run: cargo xtask test --heavy
+        env:
+          # Blacksmith's image has a software Vulkan adapter that GitHub's ubuntu-24.04 lacks; the
+          # GPU throughput benchmark needs more per buffer (131 MB) than it allows (128 MB), so the
+          # heavy tests stay off the GPU.
+          FIELDCRAFT_GPU: cpu

@@ -17,14 +17,14 @@
 #
 # `decide` writes build=true|false, sha=<the commit to build> and, for a nightly, gate=<the CI
 # run that verified it>. Any other event builds the run's own commit. A nightly starts when CI's
-# nightly run on develop completes (ci.yml, 03:23 UTC: the full gate, the heavy tests and the
+# nightly run on develop completes (ci.yml, 03:23 UTC: the full gate and the
 # oracle) and builds that run's commit, so it reuses that run instead of verifying again; it skips
 # the night when that run failed, or when that commit is the newest published nightly's.
 set -euo pipefail
 
 # The jobs of ci.yml's nightly run this reuses (their `name:`s), and its plan job, which only
 # the weekly macOS-oracle run skips.
-GATE_JOBS=("cargo xtask ci" "cargo xtask test --heavy" "cargo xtask oracle")
+GATE_JOBS=("cargo xtask ci" "cargo xtask oracle")
 PLAN_JOB="Plan (affected crates)"
 
 # A nightly's tag: v<MAJOR.MINOR.PATCH>-nightly.<YYYYMMDD>.<run>.<attempt> (`version`).
