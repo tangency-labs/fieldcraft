@@ -1051,6 +1051,9 @@ input points), Steiner points kept half the local spacing from the boundary.
   covariance, from the closed trigonometric solution of the characteristic cubic.
 - C. Ericson. *Real-Time Collision Detection.* Morgan Kaufmann 2005, §7.1 (uniform grids). Point location between
   the tessellation and its flattening, and boundary nodes on the tessellation's edges, use a uniform grid of buckets.
+- Used by the one-to-one sweep for a curved source face (`hex::sweep`, B8): the source is meshed in its
+  flattening, and interior nodes follow straight paths to the target with Knupp's boundary-residual correction
+  in place of Roca and Sarrate's affine map, which a curved ring does not admit.
 - Checks: every flat triangle counterclockwise and no two flat boundary edges crossing (exact `orient2d`), so a
   face that wraps round (a whole tube) is refused rather than meshed folded; every quad corner turning left about
   the face normal (exact sign of a tetrahedron's volume).
