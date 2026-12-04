@@ -2109,8 +2109,9 @@ incremental form, J. van Kan, *A second-order accurate pressure-correction schem
 incompressible flow*, SIAM J. Sci. Stat. Comput. 7(3):870–891, 1986,
 DOI [10.1137/0907059](https://doi.org/10.1137/0907059)). With p = c_s²ρ the mass balance turns
 the Poisson equation into a Helmholtz one, V δp/(c_s²Δt²) − ∇·∇δp = …, symmetric positive
-definite and constant on a fixed mesh at a fixed step, so it is factored once with the sparse
-Cholesky of Part G and each step costs two triangular solves. Face mass fluxes are rebuilt each
+definite and constant on a fixed mesh at a fixed step, so it is solved by Chebyshev iteration
+with the line preconditioner of U5a, a count fixed at set-up; the sparse Cholesky of Part G is
+only the test oracle for it. Face mass fluxes are rebuilt each
 step from the interpolated predicted momentum with its pressure gradient replaced by the compact
 two-point difference, which removes the collocated checkerboard (C. M. Rhie, W. L. Chow, AIAA J.
 21(11):1525–1532, 1983, DOI [10.2514/3.8284](https://doi.org/10.2514/3.8284); Y. Zang,
