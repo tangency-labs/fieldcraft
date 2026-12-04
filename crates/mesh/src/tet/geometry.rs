@@ -417,6 +417,43 @@ impl Tree {
         }
         best.map(|(_, _, q)| q)
     }
+
+    /// The items `accept` takes whose boxes come within `radius` of `p`, in ascending order.
+    pub(crate) fn within(&self, p: P, radius: f64, accept: &dyn Fn(u32) -> bool) -> Vec<u32> {
+        let r2 = radius * radius;
+        let near = |lo: P, hi: P| -> bool {
+            let d2: f64 = (0..3)
+                .map(|k| {
+                    let d = (lo[k] - p[k]).max(0.0).max(p[k] - hi[k]);
+                    d * d
+                })
+                .sum();
+            d2 <= r2
+        };
+        let mut found = Vec::new();
+        let mut stack = vec![0usize];
+        let mut steps = 0usize;
+        while let Some(ni) = stack.pop() {
+            steps += 1;
+            // A tree visits each node once: a longer walk is a malformed tree.
+            if steps > self.nodes.len() {
+                break;
+            }
+            let Some(n) = self.nodes.get(ni) else { continue };
+            if !near(n.lo, n.hi) {
+                continue;
+            }
+            match n.left {
+                Some(l) => {
+                    stack.push(l + 1);
+                    stack.push(l);
+                }
+                None => found.extend(self.items.get(n.start..n.end).unwrap_or_default().iter().copied().filter(|&i| accept(i))),
+            }
+        }
+        found.sort_unstable();
+        found
+    }
 }
 
 /// The closest point on triangle `abc` (Ericson, *Real-Time Collision Detection*, §5.1.5).
