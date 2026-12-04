@@ -10,18 +10,19 @@ name: CI
 # What runs when (docs/releasing.md, "What CI runs when"): the `plan` job picks a base, the last
 # `develop` commit whose CI run passed (a pull request: its merge base; nightly and manual runs:
 # none), and `cargo xtask affected` maps the change since it to crates. `cargo xtask ci --affected`
-# then lints and tests those crates and their dependents only; the heavy and oracle jobs run when
-# the change reaches the solvers, the oracle or everything (Cargo.toml/Cargo.lock/xtask/workflows).
-# Nightly and manual runs, and every release (release.yml), run all of it.
+# then lints and tests those crates and their dependents only; the oracle job runs when the change
+# reaches the solvers, the oracle or everything (Cargo.toml/Cargo.lock/xtask/workflows). Nightly
+# and manual runs, and every release (release.yml), run all of it. The heavy tests are not here:
+# contributors run them for the crates they change, and heavy.yml runs the whole suite monthly.
 #
 # GPU: the runners have none. `cargo xtask ci` draws and runs the GPU suites (lbm-gpu, mesh-gpu,
-# snapshots) on lavapipe, Mesa's software Vulkan, and fails instead of skipping without it; the
-# heavy job stays on the CPU on Blacksmith. Hardware GPUs (NVIDIA, DX12, Metal) are not covered:
+# snapshots) on lavapipe, Mesa's software Vulkan, and fails instead of skipping without it.
+# Hardware GPUs (NVIDIA, DX12, Metal) are not covered:
 # a change to crates/gpu or crates/lbm-gpu states the real GPU it ran on (CONTRIBUTING.md).
 #
 # Runners: Linux jobs run on Blacksmith's Ubuntu 24.04 runners (blacksmith-<N>vcpu-ubuntu-2404),
 # which Blacksmith sponsors (it pays the CI minutes). Sized per job: 16 vCPU for `cargo xtask ci`
-# and the heavy tests, 8 for the oracle, 2 for the plan, bot tests and dependency checks. Pushes,
+# 8 for the oracle, 2 for the plan, bot tests and dependency checks. Pushes,
 # nightly and manual runs still go to `vars.SELF_HOSTED_RUNNER` when it is set; a pull request
 # always picks the Blacksmith label (every `runs-on` tests the event first). macOS and Windows
 # jobs stay on GitHub's runners. Fallback: change the `blacksmith-*` labels back to `ubuntu-24.04`.
@@ -47,7 +48,7 @@ on:
       - 'docs/features.md'
       - 'docs/oracle.md'
   schedule:
-    # Nightly, on the default branch (develop): the whole gate, the heavy tests and the oracle.
+    # Nightly, on the default branch (develop): the whole gate and the oracle.
     - cron: '23 3 * * *'
     # Weekly: the oracle on macOS too, so results that differ by platform show up in CI (the
     # fixtures are often blessed on a Mac; #115).
@@ -174,29 +175,6 @@ jobs:
           FIELDCRAFT_REQUIRE_GPU: "1"
         run: |
           if [ -n "$BASE" ]; then cargo xtask ci --affected "$BASE"; else cargo xtask ci; fi
-
-  heavy:
-    # The heavy verification and corpus tests (#[ignore]d) and the doc tests, when the change
-    # reaches them: on pull requests too, so a failure on Linux shows before the merge (#658).
-    name: cargo xtask test --heavy
-    needs: plan
-    if: needs.plan.outputs.solver == 'true' || needs.plan.outputs.everything == 'true'
-    runs-on: ${{ github.event_name != 'pull_request' && vars.SELF_HOSTED_RUNNER || 'blacksmith-16vcpu-ubuntu-2404' }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@1.99.1  # the version in rust-toolchain.toml
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: heavy
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-      - run: cargo xtask test --heavy
-        env:
-          # Blacksmith's image has a software Vulkan adapter that GitHub's ubuntu-24.04 lacks; the
-          # GPU throughput benchmark needs more per buffer (131 MB) than it allows (128 MB), so the
-          # heavy tests stay off the GPU there, as they were on GitHub's runners. The self-hosted
-          # runner (pushes, nightly and manual runs only) keeps the default policy.
-          FIELDCRAFT_GPU: ${{ github.event_name != 'pull_request' && vars.SELF_HOSTED_RUNNER && 'auto' || 'cpu' }}
 
   oracle:
     # Verification and validation (docs/verification.md): every case against its reference and

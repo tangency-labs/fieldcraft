@@ -1,7 +1,7 @@
 # Bless meshing corpus fixtures on Linux x86_64, on demand (docs/meshing/corpus.md, "Blessing").
 # The corpus measures some curved parts differently on macOS aarch64 and Linux x86_64 (#115), so
 # a part that moves is blessed on both: on a Mac locally, then here, on the runner and toolchain
-# the heavy job checks `corpus_matches_its_fixtures` on. It runs the bless on the dispatched ref
+# the monthly heavy run (heavy.yml) checks `corpus_matches_its_fixtures` on. It runs the bless on the dispatched ref
 # and uploads the fixtures it changed as an artifact; it pushes nothing. Whoever moved the part
 # downloads the artifact and folds the files into the commit that moved it (AGENTS.md):
 #
@@ -37,7 +37,7 @@ env:
 jobs:
   bless:
     name: Bless corpus fixtures (Linux x86_64)
-    # The heavy job's runner on pull requests (ci.yml); never the self-hosted runner.
+    # The heavy workflow's runner (heavy.yml); never the self-hosted runner.
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 120
     steps:

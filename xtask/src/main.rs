@@ -39,11 +39,12 @@ commands:
                   --no-build stages target/book-src only
   licences        write THIRD-PARTY-LICENSES.txt (the licences of every shipped crate; the
                   release workflow runs it before packaging, the file is not committed)
-  test [--heavy|--nightly] [CARGO ARGS] [-- TEST ARGS]
+  test [--heavy|--nightly] [-p CRATE]... [CARGO ARGS] [-- TEST ARGS]
                   build the tests with the ci profile, then run every test binary at once;
                   --heavy runs only the ignored tests instead (heavy verification and corpus
                   tests, and the benchmarks) but the nightly ones, and the doc tests alongside:
-                  the CI heavy job; --nightly runs only the ignored tests named nightly_* (the
+                  the monthly heavy run; -p limits the build and the run to those crates
+                  (repeatable); --nightly runs only the ignored tests named nightly_* (the
                   last path segment; an hour or more each): the Nightly tests workflow.
                   Test args after -- narrow a heavy or nightly run to the tests whose path
                   contains one of them
@@ -98,9 +99,10 @@ fn main() -> ExitCode {
                 Some((&"--nightly", after)) => (test::Tier::Nightly, after),
                 _ => (test::Tier::Gate, &rest[..]),
             };
-            let (cargo_args, test_args) = rest.iter().position(|a| *a == "--").map_or((rest, &[][..]), |i| (&rest[..i], &rest[i + 1..]));
-            let side = if tier == test::Tier::Heavy { vec![test::doc_tests(cargo_args, test_args)] } else { vec![] };
-            test::run(tier, &[], cargo_args, test_args, side)
+            test::split_args(rest).and_then(|a| {
+                let side = if tier == test::Tier::Heavy { vec![test::doc_tests(&a.packages, &a.cargo_args, &a.test_args)] } else { vec![] };
+                test::run(tier, &a.packages, &a.cargo_args, &a.test_args, side)
+            })
         }
         Some("affected") => affected::run(&rest),
         Some("ci") => match rest.as_slice() {
@@ -233,7 +235,7 @@ fn wasm_check() -> Result<(Command, usize), String> {
 }
 
 /// The quick gates first, so they fail fast; the wasm check runs while the test binaries do,
-/// which leaves cargo's build lock free. The heavy tests and the doc tests are the CI heavy job's
+/// which leaves cargo's build lock free. The heavy tests and the doc tests are the monthly heavy run's
 /// (`cargo xtask test --heavy`).
 fn cmd_ci() -> Result<(), String> {
     quick_gates()?;

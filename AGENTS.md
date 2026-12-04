@@ -154,7 +154,7 @@ section 1, which is where they change.
   4. Branch from and rebase onto the latest `origin/develop`, the trunk (never merge `develop` into
      a branch), rerun the tests of
      the touched crates, push and open the PR (not a draft: a draft starts no CI run). CI runs
-     the gate on it, the heavy job included when the change reaches the solvers (step 5). Once
+     the gate on it, the oracle included when the change reaches the solvers (step 5). Once
      it is green, merge it with a rebase merge, which keeps `develop`
      linear and every commit bisectable. `develop` and `main` are protected (CODEOWNERS review, linear history,
      rebase merges only). Agents never merge: every pull request waits for the maintainer's
@@ -165,22 +165,26 @@ section 1, which is where they change.
      pull request against its merge base (on Blacksmith, never the self-hosted runner) and
      per merge on `develop` against the last green commit: `cargo xtask ci --affected <base>` (fmt, assets,
      layers and unit-factors on the whole tree; clippy and tests on the crates the change reaches; wasm when one
-     of them builds for it), the oracle and heavy tests when the change reaches the solvers or
-     the oracle, and the dependency licences and advisories; a change to Cargo.toml, Cargo.lock,
+     of them builds for it), the oracle when the change reaches the solvers or the oracle, and the
+     dependency licences and advisories; a change to Cargo.toml, Cargo.lock,
      xtask or the workflows, the nightly run and every release run all of it (docs/releasing.md,
      "What CI runs when"). `cargo xtask affected --base origin/develop` shows what your branch
      reaches. Check the pull request's run before merging (`gh pr checks <N> -R
      tangency-labs/fieldcraft --watch`); a red one is fixed on the branch. The coordinator
      watches `develop` and sends a failure there back to the change that caused it, which is
-     fixed forward at once. CI has no hardware GPU (the GPU suites run on lavapipe): a change
+     fixed forward at once. CI does not run the heavy tests on pull requests or merges: run
+     `cargo xtask test --heavy -p <crate>` for each crate you touch that has them and say so in the
+     PR (the maintainer runs the whole suite monthly). CI has no hardware GPU (the GPU suites run on lavapipe): a change
      to `crates/gpu` or `crates/lbm-gpu` says in its PR which real GPU it ran on.
 - **Keep the trunk gate fast** (under ~3 minutes on CI). A test that takes more than a few seconds
   (convergence studies, the whole corpus, cross-checks between solvers) is
-  `#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]`, with a fast representative
-  test left in the trunk gate. The `heavy` CI job runs `cargo xtask test --heavy` (every ignored
-  test, benchmarks included, and the doc tests) on pull requests and merges to `develop` that reach a crate with
-  heavy tests, nightly, before every release and on demand (`gh workflow run CI --ref <branch>`). An ignored
-  test of an hour or more is named `nightly_*` (the last path segment): the heavy job skips it, and the
+  `#[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]`, with a fast representative
+  test left in the trunk gate. Pull request and merge CI do not run the heavy tests
+  (we trust the results contributors bring): contributors run the heavy
+  tests of the crates they change locally and report it in the PR, and the maintainer runs
+  `cargo xtask test --heavy` (every ignored test, benchmarks included, and the doc tests) monthly
+  (`.github/workflows/heavy.yml`, also on dispatch) and before every release (`release.yml`). An ignored
+  test of an hour or more is named `nightly_*` (the last path segment): the heavy run skips it, and the
   `Nightly tests` workflow (`.github/workflows/nightly-tests.yml`) runs `cargo xtask test --nightly` nightly and
   on dispatch, apart from the CI run, with a faster representative left in heavy. The oracle's `nightly` cases
   (`cargo xtask oracle --nightly`, in the CI run) are not these tests. Hostile-input tests run commands on sessions with small

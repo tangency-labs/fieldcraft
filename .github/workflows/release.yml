@@ -31,7 +31,7 @@
 # nightly run on `develop` (ci.yml, 03:23 UTC) starts this workflow when it completes (the
 # `workflow_run` trigger). packaging/nightly.sh builds that run's commit, and skips the night when
 # the run failed (a red develop), when it is the weekly macOS-oracle run, or when the commit is the
-# newest nightly's. That run already passed the full gate, the heavy tests and the oracle, so a
+# newest nightly's. That run already passed the full gate and the oracle, so a
 # nightly reuses its result: the verify jobs do not run again. The same packaging jobs build
 # version `<MAJOR.MINOR.PATCH>-nightly.<YYYYMMDD>.<run>.<attempt>` of that commit, and the
 # `release` job signs SHA256SUMS.txt as for a release and PUBLISHES the pre-release
@@ -153,8 +153,10 @@ jobs:
           echo "### FieldCraft v$VERSION (\`${SHA::9}\`)" >>"$GITHUB_STEP_SUMMARY"
 
   # The full gate, the heavy tests and the oracle on Linux and macOS: the `release` job needs them,
-  # so a release never drafts or signs a commit that fails any of them. Each restores the cache of
-  # its ci.yml counterpart on develop (same shared-key), so it starts warm.
+  # so a release never drafts or signs a commit that fails any of them. verify-ci and verify-oracle
+  # restore the cache of their ci.yml counterpart on develop (same shared-key), so they start warm.
+  # The `heavy` cache is saved only by heavy.yml (monthly), so verify-heavy may start cold or stale
+  # (rust-cache has no cross-key fallback); so does nightly-tests.yml, which never saves.
   verify-ci:
     name: Verify (cargo xtask ci)
     # A nightly reuses CI's nightly run of the same commit (packaging/nightly.sh).
@@ -567,7 +569,7 @@ jobs:
           fi
           # A nightly says what it is first (docs/releasing.md, "Nightly builds").
           if [ "$NIGHTLY" = true ]; then
-            printf '%s\n\n' "**Nightly build** of \`develop\` at \`${SHA::9}\`, which passed [CI's nightly run]($GATE) (the full gate, the heavy tests and the oracle). Nightlies are for trying what is coming; the newest $NIGHTLY_KEEP are kept. FieldCraft installed from a nightly is offered newer nightlies and newer releases; one installed from a release is never offered a nightly." >notes.md
+            printf '%s\n\n' "**Nightly build** of \`develop\` at \`${SHA::9}\`, which passed [CI's nightly run]($GATE) (the full gate and the oracle). Nightlies are for trying what is coming; the newest $NIGHTLY_KEEP are kept. FieldCraft installed from a nightly is offered newer nightlies and newer releases; one installed from a release is never offered a nightly." >notes.md
           fi
           awk -v v="$VERSION" -v m="$macos" -v u="$updates" '{ gsub(/\{version\}/, v); gsub(/\{macos_signing\}/, m); gsub(/\{update_signing\}/, u); print }' \
             .github/release-notes.md >>notes.md

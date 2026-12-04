@@ -186,15 +186,16 @@ the version instead.
 
 | When | What runs |
 |---|---|
-| Push to `develop` | `plan` takes the newest `develop` commit whose CI run passed as the base and runs `cargo xtask affected --base <it>`. `cargo xtask ci --affected <base>`: fmt, assets, layers, unit-factors (always, whole tree), then clippy and the tests of the changed crates and every crate that depends on them, and the wasm check when one of them builds for wasm. `heavy` (`cargo xtask test --heavy`) and `oracle` run only when the change reaches the solvers or the oracle (`solver`), or everything. A newer push cancels the run before it; the next one tests everything since the last green run, so nothing is skipped. |
-| Change to `Cargo.toml`, `Cargo.lock`, the toolchain, `xtask/` or `.github/` | Everything: the full gate, heavy and oracle (`everything`). |
-| Pull request (ours, a fork's once the maintainer approves the run, or Dependabot's; not a draft) | The same plan against the pull request's merge base: the gate, and `heavy` and `oracle` when the change reaches the solvers or everything, on Blacksmith runners only (never the self-hosted runner). A new push cancels the pull request's previous run; the merge runs its own plan on `develop`. |
-| Nightly (03:23 UTC) and `gh workflow run CI --ref <branch>` | Everything: the full `cargo xtask ci`, heavy and oracle on Linux, and the oracle with its `nightly` cases (manual runs add the macOS oracle). |
+| Push to `develop` | `plan` takes the newest `develop` commit whose CI run passed as the base and runs `cargo xtask affected --base <it>`. `cargo xtask ci --affected <base>`: fmt, assets, layers, unit-factors (always, whole tree), then clippy and the tests of the changed crates and every crate that depends on them, and the wasm check when one of them builds for wasm. `oracle` runs only when the change reaches the solvers or the oracle (`solver`), or everything. A newer push cancels the run before it; the next one tests everything since the last green run, so nothing is skipped. |
+| Change to `Cargo.toml`, `Cargo.lock`, the toolchain, `xtask/` or `.github/` | Everything: the full gate and the oracle (`everything`). |
+| Pull request (ours, a fork's once the maintainer approves the run, or Dependabot's; not a draft) | The same plan against the pull request's merge base: the gate, and `oracle` when the change reaches the solvers or everything, on Blacksmith runners only (never the self-hosted runner). A new push cancels the pull request's previous run; the merge runs its own plan on `develop`. |
+| Nightly (03:23 UTC) and `gh workflow run CI --ref <branch>` | Everything: the full `cargo xtask ci`, the oracle on Linux, and the oracle with its `nightly` cases (manual runs add the macOS oracle). |
 | Nightly (03:23 UTC) and `gh workflow run nightly-tests.yml --ref <branch>` | `Nightly tests` (`nightly-tests.yml`, Blacksmith): `cargo xtask test --nightly`, the ignored tests whose last path segment starts `nightly_`, one process each in order, each printed as it starts. Apart from the CI run, so the release neither waits for nor depends on it. |
+| 1st of each month (03:23 UTC) and `gh workflow run heavy.yml --ref <branch>` | `Heavy tests` (`heavy.yml`, Blacksmith): the ignored long solver, convergence and corpus tests and the doc tests. Never on pull requests or merges to `develop`: contributors run the heavy tests of the crates they change and report it in the pull request; the maintainer runs the whole suite monthly. Releases still run it (`verify-heavy`). |
 | Weekly (Sunday) | The oracle on macOS. |
 | Daily (06:07 UTC) and `gh workflow run solidcraft-compat.yml` | `SolidCraft compatibility`: SolidCraft's latest release saves the design test recipes and `fieldcraft-geometry`'s design tests open them (docs/architecture.md, "SolidCraft pin"). |
 | Nightly (05:43 UTC) and `gh workflow run solidcraft-canary.yml --ref <branch> [-f tag=<tag>]` | `SolidCraft canary` (`solidcraft-canary.yml`): rewrites the SolidCraft pins to SolidCraft's newest tag, release or nightly (or the `tag` input) in the runner's checkout only, runs `cargo update -p` for the solidcraft crates, fetches the locked packages for the runner's host (the UI kit test reads `cargo metadata --offline`), then `fieldcraft-geometry`'s tests with the scripts feature, `fieldcraft-ui-egui`'s library tests, `cargo deny check licenses bans` and the meshing corpus check. A scheduled run on develop opens, updates or closes the one issue labelled `solidcraft-canary` (on a failure: the failing step's log tail); a manual run writes its verdict to its run summary only. Two jobs: the check job on Blacksmith, 60 minutes at most, holds no write token and commits nothing; the report job checks out nothing and holds `issues: write` ([SolidCraft canary](#solidcraft-canary)). |
-| `gh workflow run corpus-bless.yml --ref <branch> -f parts=<names>` | `Corpus bless`: blesses the named meshing corpus parts on Linux x86_64 (the heavy job's runner and toolchain) and uploads the fixtures that changed as an artifact; it pushes nothing (docs/meshing/corpus.md, "Blessing"). |
+| `gh workflow run corpus-bless.yml --ref <branch> -f parts=<names>` | `Corpus bless`: blesses the named meshing corpus parts on Linux x86_64 (the monthly heavy run's runner and toolchain) and uploads the fixtures that changed as an artifact; it pushes nothing (docs/meshing/corpus.md, "Blessing"). |
 | Nightly (`release.yml`, when CI's nightly run on `develop` completes) | The packaging jobs and the `release` job, which publishes the nightly pre-release; no verify jobs, since the CI run that started it passed them ([Nightly builds](#nightly-builds)). Every other completed CI run on `develop` starts a `release.yml` run whose jobs are all skipped. |
 | Release (`release.yml`, push to `main` and dry runs) | `verify-ci` (full `cargo xtask ci`), `verify-heavy`, and `verify-oracle` on Linux and macOS, in parallel with the packaging jobs (macOS aarch64, Linux, Flatpak, Windows), which only upload workflow artifacts. The `release` job, the only one that signs `SHA256SUMS.txt` or creates/updates the draft, needs every verify and packaging job but Flatpak, which is not yet part of the release: a failing verify means no draft and no signature. The verify jobs restore develop's CI caches (shared keys); only `main` saves release caches. A run takes about as long as its slowest job, ~30 min with warm caches (the macOS package; it was ~55–60 min when packaging waited for verify). |
 
@@ -207,7 +208,7 @@ commit needs: `cargo xtask affected --base <sha>^ --head <sha>`. A file outside 
 CI has no hardware GPU. `cargo xtask ci` runs the GPU suites (`fieldcraft-lbm-gpu`'s
 verification, `fieldcraft-mesh-gpu`'s agreement, the drawing tests) on lavapipe, Mesa's software
 Vulkan, with `FIELDCRAFT_GPU=software FIELDCRAFT_REQUIRE_GPU=1`, so a missing adapter fails
-instead of skipping (lavapipe's own crash, #638, showed up this way). The heavy job runs with
+instead of skipping (lavapipe's own crash, #638, showed up this way). The heavy run (`heavy.yml`) runs with
 `FIELDCRAFT_GPU=cpu` on Blacksmith: the GPU throughput benchmark needs a 131 MB buffer and
 lavapipe allows 128 MB. Bugs of real GPUs and their drivers (NVIDIA device loss #636, Windows
 DX12 #588, Metal) show up on none of these, so a change to `crates/gpu` or `crates/lbm-gpu` says
@@ -285,11 +286,11 @@ Publishing is a maintainer's call; an agent preparing a release stops at the dra
 
 A nightly is a pre-release of `develop`, for trying what is coming before it is released.
 
-- **When.** CI's nightly run on `develop` (`ci.yml`, 03:23 UTC: the full `cargo xtask ci`, the heavy
-  tests and the oracle) starts `release.yml` when it completes (its `workflow_run` trigger), so a
+- **When.** CI's nightly run on `develop` (`ci.yml`, 03:23 UTC: the full `cargo xtask ci` and the
+  oracle) starts `release.yml` when it completes (its `workflow_run` trigger), so a
   nightly follows that run however long it takes and builds the commit it tested. A passing
   rerun of a failed CI nightly starts it again.
-- **Skipped** (the run's summary says why, and nothing is built) when CI's run, or its gate, heavy
+- **Skipped** (the run's summary says why, and nothing is built) when CI's run, or its gate
   or oracle job, did not pass (a red `develop`); when the run is the weekly macOS-oracle run
   (Sunday 04:41 UTC); and when its commit is already the newest nightly's (`develop` has not
   moved). `packaging/nightly.sh decide` makes the call.

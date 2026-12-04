@@ -116,7 +116,9 @@ outside hides. A picture is often the fastest way for someone else to see what y
 2. Before pushing: `cargo fmt --all`, and `cargo clippy -p <crate> --all-targets -- -D warnings`
    and `cargo test -p <crate>` for the crates you touched. CI runs the gate on your pull
    request once the maintainer approves the run (a draft starts none): the crates your change
-   reaches, and the heavy tests and the oracle when it reaches the solvers.
+   reaches, and the oracle when it reaches the solvers. CI does not run the heavy tests: run
+   `cargo xtask test --heavy -p <crate>` for the crates you touched that have them and say so in the
+   pull request; the maintainer runs the whole suite monthly.
 3. User-visible behaviour is a command (`crates/engine/src/cmd/`) with tests, including hostile
    parameters.
 4. Meshing and solver algorithms cite the paper they come from in the module docs.

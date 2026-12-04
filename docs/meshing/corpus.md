@@ -37,7 +37,7 @@ tetrahedron joined to the rest by a vertex or an edge only, and one face-connect
 solid; the mesher's list of boundary faces equal to the faces held once. The column `mesh
 validity` shows the result.
 
-`cargo xtask corpus` and the heavy test `corpus_matches_its_fixtures` (CI's heavy job, on Linux
+`cargo xtask corpus` and the heavy test `corpus_matches_its_fixtures` (the monthly heavy run, on Linux
 x86_64) fail when a part moves from its fixture, has none, or breaks an invariant.
 
 ### Blessing
@@ -55,7 +55,7 @@ cargo xtask corpus --bless <name>          # or --bless all; --jobs 4 meshes fou
 ```
 
 Push the branch, then bless the same parts on Linux x86_64 with the `Corpus bless` workflow
-(`.github/workflows/corpus-bless.yml`), on the runner and toolchain of CI's heavy job. It runs
+(`.github/workflows/corpus-bless.yml`), on the runner and toolchain of the monthly heavy run. It runs
 `cargo run --release -p fieldcraft-testkit --bin corpus -- --bless <name> --jobs N --no-write` on
 the branch (`--no-write`: this page keeps the Mac's times), lists what moved in the run's summary
 and uploads the fixtures that changed as the artifact `corpus-fixtures-linux-x86_64`; it pushes
