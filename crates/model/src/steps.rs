@@ -49,6 +49,63 @@ fn one_point() -> u32 {
 /// The most frequencies a driven step's sweep takes: each is a factorization of the model.
 pub const MAX_DRIVEN_POINTS: u32 = 10_000;
 
+/// Upper bound on Rayleigh and structural damping coefficients ([`Damping`]): keeps `C = αM + βK`
+/// and `ωC` (`ω ≤ 2π·10⁷⁶`) far below `√f64::MAX ≈ 1.3e154` across realistic matrix scales and unit
+/// changes, while remaining twenty orders of magnitude above any physical damping ratio.
+pub const MAX_DAMPING: f64 = 1e30;
+
+/// The damping of a step that has any, besides the model's dashpots (assembled by
+/// `Discrete::add_damping` in the solver): Rayleigh damping C = αM + βK (α per time unit, β a time)
+/// and structural (hysteretic) damping η, which makes the stiffness K(1 + iη). A mode of angular
+/// frequency ω_r is damped by ζ_r = α/(2ω_r) + βω_r/2, and by the loss factor η as by ζ_r = η/2 at
+/// its resonance (Craig & Kurdila, *Fundamentals of Structural Dynamics*, 2nd ed., Wiley 2006,
+/// §3.4 and §11.2). All zero by default: undamped. The harmonic step takes all three; a step in
+/// the time domain takes α and β alone ([`Damping::validate_viscous`], [`Damping::rayleigh`]):
+/// a loss factor has no meaning without a frequency.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Damping {
+    /// Mass-proportional Rayleigh coefficient α (per time unit).
+    pub alpha: f64,
+    /// Stiffness-proportional Rayleigh coefficient β (a time).
+    pub beta: f64,
+    /// Structural loss factor η.
+    pub structural: f64,
+}
+
+impl Damping {
+    /// Rayleigh damping C = αM + βK alone, no structural loss.
+    pub fn rayleigh(alpha: f64, beta: f64) -> Damping {
+        Damping { alpha, beta, structural: 0.0 }
+    }
+
+    pub fn is_undamped(&self) -> bool {
+        self.alpha == 0.0 && self.beta == 0.0 && self.structural == 0.0
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        for (what, v) in [("Rayleigh α", self.alpha), ("Rayleigh β", self.beta), ("structural loss factor", self.structural)] {
+            if !(0.0..=MAX_DAMPING).contains(&v) {
+                return Err(Error::Invalid(format!("the {what} is a number from 0 to {MAX_DAMPING:e}, got {v}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::validate`] for a step in the time domain, which has no structural loss factor: a
+    /// nonzero `structural` is refused, naming the harmonic step as the one that takes it.
+    pub fn validate_viscous(&self) -> Result<()> {
+        self.validate()?;
+        if self.structural != 0.0 {
+            return Err(Error::Invalid(format!(
+                "the structural loss factor {} acts on a frequency response only (a harmonic step); a step in the time domain takes the Rayleigh α and β",
+                self.structural
+            )));
+        }
+        Ok(())
+    }
+}
+
 fn second_order() -> u8 {
     2
 }
@@ -2039,5 +2096,23 @@ mod tests {
         let coupled: Procedure = serde_json::from_value(serde_json::json!({"type": "coupled_temperature_displacement"})).unwrap();
         assert!(coupled.is_thermal() && coupled.default_output().contains(&OutputVariable::Stress));
         assert_eq!(coupled.name(), "coupled_temperature_displacement");
+    }
+
+    /// The one damping type serves the frequency and the time domain: Rayleigh α and β alone for a
+    /// step without a frequency, the same bounds, a loss factor refused there by name.
+    #[test]
+    fn damping_serves_the_harmonic_and_the_time_domain() {
+        assert_eq!(Damping::rayleigh(2.0, 1e-6), Damping { alpha: 2.0, beta: 1e-6, structural: 0.0 });
+        assert!(Damping::default().is_undamped() && !Damping::rayleigh(0.0, 1e-6).is_undamped());
+        for ok in [Damping::default(), Damping::rayleigh(2.0, 1e-6), Damping::rayleigh(MAX_DAMPING, 0.0)] {
+            assert!(ok.validate_viscous().is_ok() && ok.validate().is_ok(), "{ok:?}");
+        }
+        let loss = Damping { structural: 0.02, ..Damping::rayleigh(1.0, 0.0) };
+        assert!(loss.validate().is_ok());
+        let e = loss.validate_viscous().unwrap_err().to_string();
+        assert!(e.contains("structural loss factor 0.02") && e.contains("harmonic"), "{e}");
+        for bad in [Damping::rayleigh(-1.0, 0.0), Damping::rayleigh(0.0, f64::NAN), Damping::rayleigh(2.0 * MAX_DAMPING, 0.0)] {
+            assert!(bad.validate_viscous().is_err() && bad.validate().is_err(), "{bad:?}");
+        }
     }
 }
