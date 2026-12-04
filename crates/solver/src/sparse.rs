@@ -312,6 +312,70 @@ pub fn add_entry<T: Scalar>(k: &mut Csr<T>, i: usize, j: usize, v: T) -> Result<
     Ok(())
 }
 
+/// Add `(i, j, v)` entries to `k`, extending its pattern if any `(i, j)` is absent.
+/// Errors, leaving `k` unchanged, when an index is outside the matrix.
+pub fn add_entries_expanding(k: &mut Csr, entries: &[(usize, usize, f64)]) -> Result<()> {
+    if entries.iter().any(|&(i, j, _)| i >= k.n || j >= k.n) {
+        return Err(Error::Internal("entry outside the matrix".into()));
+    }
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let all_present = entries.iter().all(|&(i, j, _)| {
+        i < k.n && j < k.n && {
+            let (start, end) = (k.ptr.get(i).copied().unwrap_or(0), k.ptr.get(i + 1).copied().unwrap_or(0));
+            k.idx.get(start..end).is_some_and(|cols| cols.binary_search(&j).is_ok())
+        }
+    });
+    if all_present {
+        for &(i, j, v) in entries {
+            let (start, end) = (k.ptr.get(i).copied().unwrap_or(0), k.ptr.get(i + 1).copied().unwrap_or(0));
+            if let Some(at) = k.idx.get(start..end).and_then(|cols| cols.binary_search(&j).ok()) {
+                add_at(k, start + at, v);
+            }
+        }
+        return Ok(());
+    }
+    let mut extra: Vec<Vec<(usize, f64)>> = vec![Vec::new(); k.n];
+    for &(i, j, v) in entries {
+        if let Some(row) = extra.get_mut(i) {
+            row.push((j, v));
+        }
+    }
+    let mut ptr = Vec::with_capacity(k.n + 1);
+    ptr.push(0);
+    let mut idx = Vec::with_capacity(k.idx.len() + entries.len());
+    let mut val = Vec::with_capacity(k.val.len() + entries.len());
+    for (r, add) in extra.iter().enumerate() {
+        let (cols, vals) = k.row(r);
+        if add.is_empty() {
+            idx.extend_from_slice(cols);
+            val.extend_from_slice(vals);
+        } else {
+            let mut merged: Vec<(usize, f64)> = cols.iter().copied().zip(vals.iter().copied()).collect();
+            merged.extend_from_slice(add);
+            merged.sort_by_key(|t| t.0);
+            let mut prev: Option<usize> = None;
+            for (c, v) in merged {
+                if prev == Some(c)
+                    && let Some(last) = val.last_mut()
+                {
+                    *last += v;
+                } else {
+                    idx.push(c);
+                    val.push(v);
+                    prev = Some(c);
+                }
+            }
+        }
+        ptr.push(idx.len());
+    }
+    k.ptr = ptr;
+    k.idx = idx;
+    k.val = val;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +453,16 @@ mod tests {
         assert_eq!(at(6), 1.0, "rotation Rx of node 1 from the beam only");
         // A translations element cannot claim rotations its node lacks.
         assert!(add_block(&mut k, &layout, &[0, 1], DofSet::STRUCTURAL, &beam).is_err());
+    }
+
+    #[test]
+    fn add_entries_expanding_refuses_out_of_range_and_accumulates_valid() {
+        let mut k = Csr { n: 2, ptr: vec![0, 1, 2], idx: vec![0, 1], val: vec![1.0, 2.0] };
+        assert!(add_entries_expanding(&mut k, &[(0, 1, 3.0), (0, 2, 9.0)]).is_err());
+        assert!(add_entries_expanding(&mut k, &[(2, 0, 8.0)]).is_err());
+        assert_eq!(k.row(0), (&[0][..], &[1.0][..]), "a refused call leaves the matrix unchanged");
+        add_entries_expanding(&mut k, &[(0, 1, 3.0), (0, 1, 4.0), (1, 1, 5.0)]).unwrap();
+        assert_eq!(k.row(0), (&[0, 1][..], &[1.0, 7.0][..]));
+        assert_eq!(k.row(1), (&[1][..], &[7.0][..]));
     }
 }

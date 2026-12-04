@@ -481,8 +481,38 @@ impl Terms {
         self.ptr.push(self.idx.len());
     }
 
+    /// Replace the rows listed in `rows` (ascending, distinct row numbers) with their new terms,
+    /// copying every other row unchanged.
+    fn replace_rows(&mut self, rows: &[(usize, Vec<(usize, f64)>)]) {
+        let n = self.ptr.len().saturating_sub(1);
+        let mut ptr = Vec::with_capacity(self.ptr.len());
+        let mut idx = Vec::with_capacity(self.idx.len());
+        let mut val = Vec::with_capacity(self.val.len());
+        ptr.push(0);
+        let mut next = 0;
+        for r in 0..n {
+            if let Some((_, terms)) = rows.get(next).filter(|(row, _)| *row == r) {
+                idx.extend(terms.iter().map(|t| t.0));
+                val.extend(terms.iter().map(|t| t.1));
+                next += 1;
+            } else {
+                for (i, v) in self.row(r) {
+                    idx.push(i);
+                    val.push(v);
+                }
+            }
+            ptr.push(idx.len());
+        }
+        *self = Terms { ptr, idx, val };
+    }
+
     /// The transpose, with `n` rows.
     fn transpose(&self, n: usize) -> Terms {
+        self.transpose_with_map(n).0
+    }
+
+    /// The transpose with `n` rows, and for each entry of `self` its position in the transpose.
+    fn transpose_with_map(&self, n: usize) -> (Terms, Vec<usize>) {
         let rows = self.ptr.len().saturating_sub(1);
         let mut count = vec![0usize; n + 1];
         for i in &self.idx {
@@ -496,6 +526,8 @@ impl Terms {
         let mut next = count.clone();
         let mut idx = vec![0; self.idx.len()];
         let mut val = vec![0.0; self.idx.len()];
+        let mut map = vec![0; self.idx.len()];
+        let mut entry = 0;
         for r in 0..rows {
             for (i, v) in self.row(r) {
                 if let Some(slot) = next.get_mut(i)
@@ -503,11 +535,15 @@ impl Terms {
                 {
                     *x = r;
                     *y = v;
+                    if let Some(m) = map.get_mut(entry) {
+                        *m = *slot;
+                    }
                     *slot += 1;
                 }
+                entry += 1;
             }
         }
-        Terms { ptr: count, idx, val }
+        (Terms { ptr: count, idx, val }, map)
     }
 }
 
@@ -584,6 +620,10 @@ pub struct Reduction {
     fixed: Terms,
     /// T_p u_p, the motion of the prescribed values alone.
     prescribed_motion: Vec<f64>,
+    /// The prescribed values passed to `new` (or `set_values`), per degree of freedom (0 where free).
+    prescribed_values: Vec<f64>,
+    /// The fixed pattern of the finite-rotation coupling rows, once installed.
+    kinematic: Option<Kinematic>,
     /// The constant part of `prescribed_motion`, per degree of freedom: the constant a dependent
     /// one carries from the rows' values (zero where none), which `set_values` keeps.
     constant_motion: Vec<f64>,
@@ -628,7 +668,7 @@ fn reserved<T>(n: usize) -> Result<Vec<T>> {
     Ok(v)
 }
 
-fn gigabytes(bytes: usize) -> String {
+pub(crate) fn gigabytes(bytes: usize) -> String {
     format!("{:.2} GB", bytes as f64 / GIGABYTE)
 }
 
@@ -918,6 +958,8 @@ impl Reduction {
             columns,
             fixed,
             prescribed_motion,
+            prescribed_values: values,
+            kinematic: None,
             constant_motion,
             dropped,
             has_dependents: !exprs.is_empty(),
@@ -1102,6 +1144,9 @@ impl Reduction {
                 _ => held,
             };
         }
+        for (p, v) in self.prescribed_values.iter_mut().zip(values) {
+            *p = *v;
+        }
         if let Some(row) = self.dropped.iter().find(|r| r.broken_by(|d| values.get(d).copied().unwrap_or(0.0))) {
             return Err(Error::Invalid(format!(
                 "{} `{}` contradicts the prescribed values (the values just set hold its nodes in a way it cannot follow, for instance two tied nodes given different values)",
@@ -1163,6 +1208,138 @@ impl Reduction {
             .collect();
         self.reactions_of(&residual)
     }
+
+    /// The `(equation, coefficient)` terms of `T_f` for degree of freedom `dof`.
+    pub fn free_row(&self, dof: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.free.row(dof)
+    }
+
+    /// The inner product of row `dof` of `T_f` with `q`.
+    pub fn free_dot(&self, dof: usize, q: &[f64]) -> f64 {
+        self.free.row(dof).map(|(e, c)| c * q.get(e).copied().unwrap_or(0.0)).sum()
+    }
+
+    /// The effective prescribed motion `(T_p u_p + constant_motion)[dof]` (zero when free or inactive).
+    pub fn prescribed_motion(&self, dof: usize) -> f64 {
+        self.prescribed_motion.get(dof).copied().unwrap_or(0.0)
+    }
+
+    /// Maximum memory budget in bytes from `Limits::max_factor_entries`.
+    pub fn max_bytes(&self) -> usize {
+        self.budget.max_bytes
+    }
+
+    /// Whether the finite-rotation coupling rows are installed.
+    pub fn kinematic_installed(&self) -> bool {
+        self.kinematic.is_some()
+    }
+
+    /// Give the rows of the coupled nodes `(node_dofs [ux, uy, uz], rp_dofs [ux, uy, uz, rx, ry, rz])`
+    /// the fixed pattern of a finite-rotation coupling (`row(u_k) + r_b row(θ_a) − r_a row(θ_b)`, all
+    /// three terms present whatever `r`), so that `update_kinematic_arms` only rewrites values. The
+    /// reference points' own rows must not be coupled nodes' rows. Call once; values are zero until the
+    /// first `update_kinematic_arms`.
+    pub fn install_kinematic_couplings(&mut self, couplings: &[([usize; 3], [usize; 6])]) {
+        let mut kin = Kinematic::default();
+        let mut free_rows: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
+        let mut fixed_rows: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
+        for &(node_dofs, rp) in couplings {
+            for (k, &dof) in node_dofs.iter().enumerate() {
+                let (a, b) = ((k + 1) % 3, (k + 2) % 3);
+                let sources = [rp[k], rp[3 + a], rp[3 + b]];
+                let (free_cols, free_src) = union_rows(&self.free, sources);
+                let (fixed_cols, fixed_src) = union_rows(&self.fixed, sources);
+                let free_start = kin.free_src.len();
+                kin.free_src.extend(free_src);
+                let fixed_start = kin.fixed_src.len();
+                kin.fixed_src.extend(fixed_src);
+                kin.rows.push(KinRow { dof, k, free: free_start..kin.free_src.len(), fixed: fixed_start..kin.fixed_src.len() });
+                free_rows.push((dof, free_cols.into_iter().map(|c| (c, 0.0)).collect()));
+                fixed_rows.push((dof, fixed_cols.into_iter().map(|c| (c, 0.0)).collect()));
+            }
+        }
+        free_rows.sort_by_key(|r| r.0);
+        fixed_rows.sort_by_key(|r| r.0);
+        self.free.replace_rows(&free_rows);
+        self.fixed.replace_rows(&fixed_rows);
+        let (columns, map) = self.free.transpose_with_map(self.neq());
+        self.columns = columns;
+        for row in &kin.rows {
+            let start = self.free.ptr.get(row.dof).copied().unwrap_or(0);
+            kin.free_pos.extend((0..row.free.len()).map(|i| map.get(start + i).copied().unwrap_or(0)));
+        }
+        self.kinematic = Some(kin);
+    }
+
+    /// Set the spatial lever arms `r_s = Q (X_s − X_r)` of the installed couplings, one per coupled
+    /// node in the order given to `install_kinematic_couplings`, writing `T_f`, `T_p` (and its
+    /// transpose) and the prescribed motion of the coupled rows in place.
+    pub fn update_kinematic_arms(&mut self, arms: impl Iterator<Item = [f64; 3]>) {
+        let Some(kin) = self.kinematic.take() else { return };
+        for (node, r) in arms.enumerate() {
+            for row in kin.rows.iter().skip(3 * node).take(3) {
+                let (a, b) = ((row.k + 1) % 3, (row.k + 2) % 3);
+                let blend = |s: &[f64; 3]| s[0] + r[b] * s[1] - r[a] * s[2];
+                let free_start = self.free.ptr.get(row.dof).copied().unwrap_or(0);
+                let free_src = kin.free_src.get(row.free.clone()).unwrap_or_default();
+                let free_pos = kin.free_pos.get(row.free.clone()).unwrap_or_default();
+                for (i, (src, &pos)) in free_src.iter().zip(free_pos).enumerate() {
+                    let v = blend(src);
+                    if let Some(x) = self.free.val.get_mut(free_start + i) {
+                        *x = v;
+                    }
+                    if let Some(x) = self.columns.val.get_mut(pos) {
+                        *x = v;
+                    }
+                }
+                let fixed_start = self.fixed.ptr.get(row.dof).copied().unwrap_or(0);
+                let mut motion = 0.0;
+                for (i, src) in kin.fixed_src.get(row.fixed.clone()).unwrap_or_default().iter().enumerate() {
+                    let v = blend(src);
+                    if let Some(x) = self.fixed.val.get_mut(fixed_start + i) {
+                        *x = v;
+                    }
+                    let held = self.fixed.idx.get(fixed_start + i).and_then(|p| self.prescribed_values.get(*p)).copied().unwrap_or(0.0);
+                    motion += v * held;
+                }
+                if let Some(m) = self.prescribed_motion.get_mut(row.dof) {
+                    *m = motion;
+                }
+            }
+        }
+        self.kinematic = Some(kin);
+    }
+}
+
+/// One coupled degree of freedom of the finite-rotation coupling pattern.
+#[derive(Debug, Clone)]
+struct KinRow {
+    dof: usize,
+    /// The translation direction (0..3) of `dof`.
+    k: usize,
+    /// Its entries in `Kinematic::free_src` / `free_pos`, and in `fixed_src`.
+    free: std::ops::Range<usize>,
+    fixed: std::ops::Range<usize>,
+}
+
+/// The fixed pattern of the coupled rows: per entry, the three source rows' values
+/// (`row(u_k)`, `row(θ_a)`, `row(θ_b)`) combine into `s₀ + r_b s₁ − r_a s₂`.
+#[derive(Debug, Clone, Default)]
+struct Kinematic {
+    rows: Vec<KinRow>,
+    free_src: Vec<[f64; 3]>,
+    /// Position of each free entry in the transpose `columns`.
+    free_pos: Vec<usize>,
+    fixed_src: Vec<[f64; 3]>,
+}
+
+/// The sorted union of the columns of three rows of `terms`, and each column's value in the three.
+fn union_rows(terms: &Terms, rows: [usize; 3]) -> (Vec<usize>, Vec<[f64; 3]>) {
+    let mut cols: Vec<usize> = rows.iter().flat_map(|&r| terms.row(r).map(|t| t.0)).collect();
+    cols.sort_unstable();
+    cols.dedup();
+    let values = cols.iter().map(|&c| rows.map(|r| terms.row(r).filter(|t| t.0 == c).map(|t| t.1).sum::<f64>())).collect();
+    (cols, values)
 }
 
 #[cfg(test)]
