@@ -157,6 +157,56 @@ showcase examples, are listed in [What works](manual/fluid/what-works.md). Large
 them: its measured errors, what blocks published accuracy and the options are in
 [RFC 0003](rfc/0003-lbm-les-roadmap.md) (the LBM-LES work is parked as of 2026-11-26).
 
+## Finite-volume flow
+
+The cases of `crates/fv/tests` (the CPU solver) and `crates/fv-gpu/tests` (the device against the CPU).
+A test marked heavy or nightly is `#[ignore]`d; its gate representative runs in the trunk gate. The
+method and the GPU step are on the [finite-volume page](manual/fluid/finite-volume.md).
+
+| Case | Reference | Check | Test |
+|---|---|---|---|
+| Uniform stream on distorted hex and wedge cells | Free stream | Preserved to rounding | `flows::uniform_stream_is_preserved_on_distorted_cells` |
+| Plane Couette flow | Closed form | Linear profile exact | `flows::couette_profile_is_exact` |
+| Plane Poiseuille flow | Closed form | Second order in the spacing | `flows::poiseuille_profile_is_second_order` |
+| Taylor–Green vortex, viscous decay | Closed form, e^(−2νt) | Second order, 16 to 32 cells (heavy: to 64) | `flows::taylor_green_decays_at_second_order_coarse` |
+| Taylor–Green vortex, inviscid | Energy drift | Order above 0.9 in Δt and above 3.6 in h | `flows::inviscid_taylor_green_energy_drift_and_its_order` |
+| Plane sound wave, speed | Scheme's own symbol | Within 0.2 % at 25, 50, 100 points per wavelength; order at least 1.8 | `acoustics::plane_wave_speed_matches_the_symbol` |
+| Plane sound wave, inviscid loss | Scheme's own symbol | Within 1 % at 10 and 20 points per wavelength | `acoustics::plane_wave_loss_matches_the_symbol` |
+| Plane sound wave, viscous decay | ν k² | Within 2 % at 20 and 40 points per wavelength | `acoustics::plane_wave_decays_at_nu_k_squared` |
+| Gaussian pulse (Suss et al. 2023) | Hankel transform, closed form | L² error second order (heavy: 50 and 100 cells per L) | `acoustics::gaussian_pulse_is_second_order` |
+| Viscous limit | Scheme's bound | A step past 3/4 of the AB2 limit is refused; one at it runs stable for 200 steps | `stability::time_step_past_the_viscous_limit_is_refused`, `stability::time_step_at_the_viscous_limit_is_stable` |
+| Density ripple on a stream | No growth | Sound speeds 5, 20, 80 | `stability::ripple_on_a_stream_does_not_grow` |
+| Skewed cells at rest | No growth | Acoustic CFL 2.5 (heavy: 0.25, 2.5, 25; 13° and 42°) | `stability::skewed_cells_at_rest_are_stable` |
+| Two-pass stability region | Scalar model | 3/4 inside the region at convective number ½; 0.9 outside | `stability::the_viscous_number_limit_is_inside_the_pair_region` |
+| Checkerboard pressure | Filter | Passes the filtered flux on a periodic box | `stability::checkerboard_pressure_passes_the_filter` |
+| Walled wedge corners | Closed form, linear pressure | Corner gradients recovered; only wall faces extend a corner | `walled_wedge::corner_cells_recover_a_linear_pressure_gradient`, `walled_wedge::only_wall_faces_extend_a_corner` |
+| Annular Couette | Closed form, Couette torque | No pressure moment at 4 radial cells; torque and profile orders on 4, 8, 16 (heavy) | `annulus::annular_couette_pressure_has_no_moment`, `annulus::annular_couette_torque_and_profile_three_grids` |
+| Convected vortex, periodic | Exact translation | Second order over one flow-through: heavy, 25 and 50 cells per L, and heavy, 50 and 100; nightly, five flow-throughs with order at least 1.8 from 100 to 200 cells per L | `vortex::convected_vortex_periodic_is_second_order`, `vortex::convected_vortex_one_flow_through_finer`, `vortex::nightly_convected_vortex_five_flow_throughs` |
+| Convected vortex through a receiver port | Exact translation | No further from the exact solution than on the periodic box at 25 cells per L; heavy: second order | `vortex::vortex_through_a_receiver_port_reflects_nothing`, `vortex::vortex_through_a_receiver_port_is_second_order` |
+| Lid-driven cavity, Re 100 | Ghia, Ghia & Shin 1982, Table I | Coarse run to t = 30 with mass conserved; heavy: 32 nearer Ghia than 16; nightly: 64 within 2 % of u_min and 0.02 of its height | `cavity::cavity_re100_coarse_runs`, `cavity::cavity_re100_approaches_ghia`, `cavity::nightly_cavity_re100_centreline_minimum` |
+| Schäfer–Turek 2D-1 (steady, Re 20) | Schäfer & Turek 1996 | Nightly, 32 cells: c_D 5.57–5.59 holds; c_L and Δp miss their bands (floors below) | `cylinder::nightly_schaefer_turek_2d1` |
+| Schäfer–Turek 2D-2 (periodic, Re 100) | Schäfer & Turek 1996 | Nightly, 32 cells: c_L,max 0.99–1.01 and St 0.295–0.305 hold; c_D,max misses (ceiling below) | `cylinder::nightly_schaefer_turek_2d2` |
+| Cylinder channel mesh | Watertight and tagged | Gate; coarse run stable (heavy) | `cylinder::cylinder_mesh_is_watertight_and_tagged`, `cylinder::cylinder_channel_coarse_run_is_stable` |
+| Cost per cell-step | Report | Prints µs per cell-step on 32³ and 48³ boxes and a shell (no assertion) | `cost::measured_cost` (heavy) |
+
+Known misses, recorded in the tests so a regression fails:
+
+- Plane sound wave loss at 10 points per wavelength: 0.94 % of the symbol's value, against the 0.1 % bar.
+  The test keeps the loss within 1 % of the symbol's value there, so a larger loss fails.
+- 2D-1 at 32 cells: c_L and Δp below their bands. The floors are c_L 0.0101 and Δp 0.1165.
+- 2D-2 at 32 cells: c_D,max above its band. The ceiling is 3.2461.
+
+The GPU crate's tests (`crates/fv-gpu/tests`) run on the device the adapter policy picks:
+
+| Test file | Check |
+|---|---|
+| `device.rs` | Fields read back the bits written; `check_state` flags NaN, infinities and non-positive densities; the calibration copy; no device is its own error |
+| `kernels.rs` | Each dispatch within u·e of its Rust twin on both parities and both Adams–Bashforth weights; sweeps 0, 1 and the last; each kernel twice bit-identical |
+| `solve.rs` | The device's pressure solve within its residual bound; the solution within the CPU reference's bound; more sweeps change it within the bound; two solves bit-identical |
+| `step.rs` | The step follows the CPU step on every case; chunking does not change the bits; two runs bit-identical; inflow and receiver ports refused "not supported yet"; a non-finite value, the step limit and a cancel stop the run; values past single precision refused at upload |
+| `twin.rs` | The twin is the CPU step; its sweeps are the CPU line solve; the tracked f64 values carry a finite error bound |
+| `throughput.rs` | Heavy: the full step on a million-cell wall shell under 1 µs per cell-step on a hardware adapter; cells per second; where the time goes. Gate: a small zone's cost report |
+
 ## Long studies
 
 Some studies take hours and run in no CI job; the heavy job (`cargo xtask test --heavy`, 60
