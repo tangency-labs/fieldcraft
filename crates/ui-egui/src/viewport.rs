@@ -372,13 +372,18 @@ fn partition_at(app: &mut ModelApp, at: Pos2) -> Option<String> {
     app.session.model.partitions().iter().any(|p| p.name == name).then_some(name)
 }
 
-/// What a right click at `at` offers its item menu for: a datum drawn there, else a partition
-/// whose cut face is there.
+/// What a right click at `at` offers its item menu for: a datum drawn there, a partition's cut
+/// face, else the entity picked there (the whole selection when it is one of several selected
+/// items), else the empty viewport.
 pub(crate) fn menu_target(app: &mut ModelApp, at: Pos2) -> Option<Target> {
     if let Some(name) = datum_at(app, at) {
         return Some(Target::Def(Def::Datum, name));
     }
-    partition_at(app, at).map(|name| Target::Def(Def::Partition, name))
+    if let Some(name) = partition_at(app, at) {
+        return Some(Target::Def(Def::Partition, name));
+    }
+    let Some(item) = app.pick_at(at) else { return Some(Target::ViewportBackground) };
+    Some(Target::of_click(&item, &app.pick.selection, &app.session.model))
 }
 
 /// The hover text of the viewport menu's Create set from selection….
@@ -393,15 +398,12 @@ fn context_menu(app: &mut ModelApp, response: &egui::Response) {
     }
     let target = app.viewport.menu_target.clone();
     let mut items = Vec::new();
-    match &target {
-        Some(target @ Target::Def(def, name)) => {
+    if let Some(target) = &target {
+        if let Target::Def(def, name) = target {
             items.push(kit::Item::heading(&format!("{} {name}", def.label())));
-            items.extend(menu::items(app, target));
-            items.push(kit::Item::sep());
         }
-        // A part of the model that is not a definition has no menu here.
-        Some(_) => return,
-        None => {}
+        items.extend(menu::items(app, target));
+        items.push(kit::Item::sep());
     }
     let has = !app.pick.selection.is_empty();
     items.push(kit::Item { tip: Some(CREATE_SET_TIP.into()), ..kit::Item::action(CREATE_SET, "Create set from selection…", "").on(has) });

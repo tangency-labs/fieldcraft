@@ -1001,7 +1001,7 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
         Target::Def(kind, name) => row.selected = app.selected.as_ref().is_some_and(|(k, n)| k == kind && n == name),
         Target::Seed(edge) => row.selected = app.selected_seed.as_ref() == Some(edge),
         Target::View(name) => row.selected = app.session.view.current.as_ref() == Some(name),
-        Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::Render(_) | Target::RigidWall { .. } => {}
+        _ => {}
     }
     let r = draw_row(app, ui, id, &row, tree);
     // A right click selects the row its menu acts on (another item's highlight would say the
@@ -1025,7 +1025,7 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
         match target {
             Target::Def(kind, name) => tree.actions.push(Act::Select(kind, name)),
             Target::Seed(edge) => tree.actions.push(Act::SelectSeed(edge)),
-            Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => {}
+            _ => {}
         }
     }
 }
@@ -1200,9 +1200,7 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
             Act::Focus(target) => match target {
                 Target::Def(kind, name) => app.select_definition(Some((kind, name))),
                 Target::Seed(edge) => app.select_seed(edge),
-                Target::Body(_) | Target::Mesh(_) | Target::Surface(_) | Target::View(_) | Target::Render(_) | Target::RigidWall { .. } => {
-                    app.select_definition(None)
-                }
+                _ => app.select_definition(None),
             },
             Act::Menu(target, action) => menu::apply(app, target, action),
             Act::ShowResult(step) => {
