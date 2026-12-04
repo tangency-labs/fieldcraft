@@ -83,7 +83,7 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     // The finite cell solver assembles into the implicit solver's sparse matrices and factors
     // with its Cholesky.
     &["solver", "fcm"],
-    // The finite-volume flow solver factors its pressure equation with the same Cholesky.
+    // The finite-volume flow solver takes the Cholesky pivot tolerance from the solver crate.
     &["solver", "fv"],
     // The window draws through the GPU crate's pipelines.
     &["gpu", "ui-egui"],
