@@ -328,7 +328,7 @@ The reply of `solve.nonlinear`:
 | `max_displacement`, `max_von_mises`, `max_plastic_strain` | The largest values and where |
 | `applied_total`, `reaction_total` | Load and reaction resultants |
 | `reference_points` | Each coupled point's six displacements and reactions |
-| `warnings` | Including an unstable equilibrium kept by a converged state (negative eigenvalues), the follower-pressure skew part, couplings as small-rotation constraints, and what acts in explicit dynamics only |
+| `warnings` | Including an unstable equilibrium kept by a converged state (negative eigenvalues), the follower-pressure skew part, and what acts in explicit dynamics only |
 
 Stored results: the final displacements and reactions, the Cauchy stress and the logarithmic
 strain (ln V, engineering shears; the small strain without nonlinear geometry) at the
@@ -512,9 +512,10 @@ Tests:
   implemented.
 - Refused in nonlinear steps: the Johnson–Cook strain-rate term (C ≠ 0; a static step has no time), centrifugal
   loads. Damage, erosion and adiabatic heating act in explicit dynamics only (a warning says so).
-- Couplings stay the linear constraints of the linear solver (small rotations of the reference
-  point), with a warning; ties are small-displacement constraints; springs act along their fixed
-  directions; dashpots are ignored with a warning.
+- Kinematic couplings enforce finite rotations on `SO(3)` when `nonlinear_geometry` is enabled;
+  distributing couplings under `nonlinear_geometry` are refused; ties remain small-displacement
+  linear constraints; springs act along their fixed directions; dashpots are ignored with a
+  warning.
 - The follower-pressure tangent omits the skew part: convergence may be linear on open loaded
   surfaces.
 - Arc-length steps refuse a load path, temperatures and contact.
@@ -525,6 +526,9 @@ Tests:
 - `crates/solver/src/nonlinear.rs`: `solve_nonlinear`, the increment loop, convergence norms,
   automatic incrementation, line search, arc length, `History`, `Increment`, `Iteration`,
   `CriticalPoint`, `Frame`.
+- `crates/solver/src/nonlinear/coupling.rs`: `FiniteCouplings`, `CouplingState`, `TangentPrep`
+  (finite-rotation `SO(3)` kinematic couplings, spatial lever-arm residual/tangent, Woodbury skew
+  solver).
 - `crates/fem/src/constitutive.rs`: `MaterialModel` (St Venant–Kirchhoff, neo-Hookean,
   Mooney–Rivlin, Yeoh), Kirchhoff stress and spatial tangent.
 - `crates/fem/src/elastoplastic.rs`: finite- and small-strain J2 with consistent tangents;
