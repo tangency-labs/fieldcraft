@@ -30,6 +30,21 @@ pub struct Chunk {
     pub lines: u32,
 }
 
+/// How the lines are ordered before they are packed into chunks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Order {
+    /// Along the Hilbert curve of each line's first cell.
+    #[default]
+    Hilbert,
+    /// In the lines' own order (the mesh's).
+    Mesh,
+    /// Permuted from a fixed seed: no locality, for measuring what locality is worth.
+    Shuffled,
+}
+
+/// The seed of the `Shuffled` order's permutation.
+const SHUFFLE_SEED: u64 = 0x2545_f491_4f6c_dd1d;
+
 /// The device order of a mesh's cells and faces for a set of lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
@@ -40,11 +55,16 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The layout of `mesh` for `lines`: multi-cell lines in chunks, then one-cell lines, then the
-    /// cells in no line (receivers) in cell order. Faces are sorted by (owner slot, neighbour slot).
-    /// `Error::Limit` when the slots exceed `u32`; `Error::Invalid` when the lines do not partition
-    /// the cells in lines.
+    /// The layout of `mesh` for `lines` in the Hilbert order.
     pub fn new(mesh: &Mesh, lines: &Lines) -> Result<Layout> {
+        Layout::with_order(mesh, lines, Order::Hilbert)
+    }
+
+    /// The layout of `mesh` for `lines`: multi-cell lines in chunks, then one-cell lines, then the
+    /// cells in no line (receivers) in cell order, each group in `order`. Faces are sorted by
+    /// (owner slot, neighbour slot). `Error::Limit` when the slots exceed `u32`; `Error::Invalid`
+    /// when the lines do not partition the cells in lines.
+    pub fn with_order(mesh: &Mesh, lines: &Lines, order: Order) -> Result<Layout> {
         let cells = mesh.cells();
         let (min, extent) = bounds(mesh.centres());
         let mut long = Vec::new();
@@ -59,8 +79,8 @@ impl Layout {
                 _ => long.push((key, k)),
             }
         }
-        long.sort_unstable();
-        single.sort_unstable();
+        arrange(&mut long, order);
+        arrange(&mut single, order);
 
         let mut cell_of_slot = Vec::new();
         let mut slot_of_cell = vec![NO_CELL; cells];
@@ -111,6 +131,24 @@ impl Layout {
         }
         let padding = self.cell_of_slot.iter().filter(|&&c| c == NO_CELL).count();
         padding as f64 / self.cell_of_slot.len() as f64
+    }
+}
+
+/// Orders (Hilbert key, line index) entries: by key for `Hilbert`, by index for `Mesh`, and by index
+/// then a Fisher–Yates shuffle from the fixed seed for `Shuffled`.
+fn arrange(list: &mut [(u64, usize)], order: Order) {
+    match order {
+        Order::Hilbert => list.sort_unstable(),
+        Order::Mesh => list.sort_unstable_by_key(|&(_, k)| k),
+        Order::Shuffled => {
+            list.sort_unstable_by_key(|&(_, k)| k);
+            let mut s = SHUFFLE_SEED;
+            for i in (1..list.len()).rev() {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let j = ((s >> 33) % (i as u64 + 1)) as usize;
+                list.swap(i, j);
+            }
+        }
     }
 }
 
@@ -413,5 +451,55 @@ mod tests {
         assert!(seen.iter().all(|&s| s), "face order is a permutation");
         let owner_slot = |f: &u32| layout.slot_of_cell()[mesh.faces()[*f as usize].owner as usize];
         assert!(layout.face_order().windows(2).all(|w| owner_slot(&w[0]) <= owner_slot(&w[1])));
+    }
+
+    /// Every order packs the cells into a layout: slots and cells invert each other, and every lane is one line.
+    #[test]
+    fn every_order_is_a_layout() {
+        let mesh = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [8, 6, 5]);
+        let excluded = vec![false; mesh.cells()];
+        let lines = lines_of(&mesh, &Z0_WALL, &excluded);
+        for order in [Order::Mesh, Order::Shuffled] {
+            let layout = Layout::with_order(&mesh, &lines, order).expect("layout");
+            for c in 0..mesh.cells() {
+                assert_eq!(layout.cell_of_slot()[layout.slot_of_cell()[c] as usize] as usize, c, "{order:?}");
+            }
+            let mut lanes = 0;
+            for chunk in layout.chunks() {
+                let base = chunk.base as usize;
+                for j in 0..chunk.lines as usize {
+                    let lane: Vec<u32> = (0..chunk.layers as usize).map(|i| layout.cell_of_slot()[base + i * LANES + j]).collect();
+                    let len = lane.iter().take_while(|&&c| c != NO_CELL).count();
+                    assert!(len > 0 && lane[len..].iter().all(|&c| c == NO_CELL), "{order:?}: lane {j} is cells then padding");
+                    assert!((0..lines.count()).any(|k| lines.line(k) == &lane[..len]), "{order:?}: lane {j} is one line");
+                    lanes += 1;
+                }
+            }
+            assert_eq!(lanes, lines.count(), "{order:?}: every line has one lane");
+        }
+    }
+
+    /// Interior faces whose two cells share a chunk.
+    fn faces_in_one_chunk(mesh: &Mesh, layout: &Layout) -> usize {
+        let chunk = |c: u32| layout.slot_of_cell()[c as usize] as usize / LANES;
+        mesh.faces()
+            .iter()
+            .filter(|face| matches!(face.side, Side::Cell { .. }))
+            .filter(|face| match face.side {
+                Side::Cell { cell, .. } => chunk(face.owner) == chunk(cell),
+                _ => false,
+            })
+            .count()
+    }
+
+    /// A shuffled order loses the blocks the mesh order keeps, and the Hilbert order keeps the most.
+    #[test]
+    fn shuffling_loses_the_blocks() {
+        let mesh = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [32, 32, 1]);
+        let excluded = vec![false; mesh.cells()];
+        let lines = lines_of(&mesh, &[false; 6], &excluded);
+        let inside = |order: Order| faces_in_one_chunk(&mesh, &Layout::with_order(&mesh, &lines, order).expect("layout"));
+        let (shuffled, in_mesh_order, hilbert) = (inside(Order::Shuffled), inside(Order::Mesh), inside(Order::Hilbert));
+        assert!(shuffled < in_mesh_order && in_mesh_order < hilbert, "shuffled {shuffled}, mesh {in_mesh_order}, Hilbert {hilbert}");
     }
 }
