@@ -3381,9 +3381,10 @@ pub const SAMPLE: &[Field] = &[choice(
 .req()
 .def("\"cantilever\"")];
 pub const COUNT: &[Field] = &[int("count", "Count", 1, 1_000_000).help("How many steps.").def("1")];
-pub const ROLL: &[Field] = &[int("to", "Step", 0, 1_000_000_000).req().help("Journal step count to roll the model to (0..=journal + redo).")];
+pub const ROLL: &[Field] =
+    &[int("to", "Step", 0, super::edit::MAX_JOURNAL_STEP).req().help("Journal step count to roll the model to (0..=journal + redo).")];
 pub const EDIT_JOURNAL_STEP: &[Field] = &[
-    int("index", "Step", 0, 1_000_000_000).req().help("0-based journal index of the step to edit."),
+    int("index", "Step", 0, super::edit::MAX_JOURNAL_STEP).req().help("0-based journal index of the step to edit."),
     group("params", "Parameters", &[]).req().help("Replacement parameters for that step, in the session's input units (display units interactively, or the script header's units inside a script)."),
 ];
 

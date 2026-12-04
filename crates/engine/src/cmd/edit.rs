@@ -65,10 +65,20 @@ pub const ROLL: CommandSpec = CommandSpec {
     run: roll_history,
 };
 
+/// Maximum journal step index or roll target accepted by `edit.roll` and `edit.journal.step`.
+pub(crate) const MAX_JOURNAL_STEP: i64 = 1_000_000_000;
+
+fn parse_step(p: &Value, key: &'static str) -> Result<usize> {
+    let raw = p
+        .get(key)
+        .and_then(Value::as_u64)
+        .filter(|&n| n <= MAX_JOURNAL_STEP as u64)
+        .ok_or_else(|| EngineError::param(key, ProblemKind::NotAWholeNumber { min: 0, max: MAX_JOURNAL_STEP }))?;
+    usize::try_from(raw).map_err(|_| EngineError::param(key, ProblemKind::NotAWholeNumber { min: 0, max: MAX_JOURNAL_STEP }))
+}
+
 fn roll_history(s: &mut Session, p: &Value) -> Result<Value> {
-    let raw =
-        p.get("to").and_then(Value::as_u64).ok_or_else(|| EngineError::param("to", ProblemKind::NotAWholeNumber { min: 0, max: 1_000_000_000 }))?;
-    let target = usize::try_from(raw).map_err(|_| EngineError::param("to", ProblemKind::NotAWholeNumber { min: 0, max: 1_000_000_000 }))?;
+    let target = parse_step(p, "to")?;
     s.roll_to(target)
 }
 
@@ -93,11 +103,7 @@ pub fn is_journal_step_editable(command: &str) -> bool {
 }
 
 fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
-    let raw_index = p
-        .get("index")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| EngineError::param("index", ProblemKind::NotAWholeNumber { min: 0, max: 1_000_000_000 }))?;
-    let index = usize::try_from(raw_index).map_err(|_| EngineError::param("index", ProblemKind::NotAWholeNumber { min: 0, max: 1_000_000_000 }))?;
+    let index = parse_step(p, "index")?;
     let Some((target_id, old_params)) = s.journal.get(index).cloned() else {
         return Err(EngineError::Params(format!("journal has no step with index {index} (the journal has {} steps)", s.journal.len())));
     };
@@ -128,28 +134,24 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
     let prepared_params =
         if input != *s.journal_reads(&target_id) { crate::units::with_units(target_form, new_params, &input) } else { new_params.clone() };
 
-    let (undo_len, _) = s.undo_depth();
+    let (undo_len, redo_len) = s.undo_depth();
     let oldest_undo = s.journal.len().saturating_sub(undo_len);
     let from_start = index < oldest_undo;
     let replay_start = if from_start { 0 } else { index };
-    if from_start {
-        if s.non_journalled_base {
-            return Err(EngineError::Params("steps beyond undo history cannot be edited on a model imported from a solver deck".into()));
-        }
-        verify_from_start_baseline(s)?;
+    if from_start && s.non_journalled_base {
+        return Err(EngineError::Params("steps beyond undo history cannot be edited on a model imported from a solver deck".into()));
     }
+    verify_replay_baseline(s, from_start, index, oldest_undo)?;
     let full_journal: Vec<(String, Value)> = s.journal.iter().cloned().chain(s.redo_entries().cloned()).collect();
     let verified_sources = s.final_sources().clone();
 
+    let is_last_step_no_redo = !from_start && index + 1 == s.journal.len() && redo_len == 0;
+    let work_undo_budget = (!is_last_step_no_redo).then(|| s.undo_limit().saturating_sub(s.history_bytes())).filter(|&b| b > 0);
     let mut work = if from_start {
-        prepare_from_start_session(s)?
+        prepare_from_start_session(s, work_undo_budget)?
     } else {
         let pre_state = s.undo_state_at(index - oldest_undo).ok_or_else(|| EngineError::Params("step is no longer in undo history".into()))?;
-        let mut replay = prepare_replay_session(s);
-        replay.restore(pre_state);
-        replay.journal = s.journal.get(..index).unwrap_or_default().to_vec();
-        replay.journal_header = s.journal_header.clone();
-        replay
+        prepare_within_history_replay(s, index, pre_state, work_undo_budget)
     };
 
     let mut commands: Vec<Value> = (replay_start..s.journal.len())
@@ -216,7 +218,7 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-fn prepare_replay_session(s: &Session) -> Session {
+fn prepare_replay_session(s: &Session, undo_budget: Option<usize>) -> Session {
     let mut work = Session {
         default_units: s.default_units.clone(),
         path: s.path.clone(),
@@ -255,14 +257,20 @@ fn prepare_replay_session(s: &Session) -> Session {
         spacemouse: s.spacemouse,
         ..Session::default()
     };
-    work.set_undo_memory(s.undo_limit());
+    match undo_budget {
+        Some(budget) if budget > 0 => {
+            work.set_record_undo(true);
+            work.set_undo_memory(budget);
+        }
+        _ => work.set_record_undo(false),
+    }
     let full_journal: Vec<(String, Value)> = s.journal.iter().cloned().chain(s.redo_entries().cloned()).collect();
     work.populate_embedded_paths(s.final_sources(), &full_journal);
     work
 }
 
-fn prepare_from_start_session(s: &Session) -> Result<Session> {
-    let mut work = prepare_replay_session(s);
+pub(crate) fn prepare_from_start_session(s: &Session, undo_budget: Option<usize>) -> Result<Session> {
+    let mut work = prepare_replay_session(s, undo_budget);
     if let Some(label) = s.sample
         && s.sources.design.is_none()
         && s.design.is_some()
@@ -275,13 +283,32 @@ fn prepare_from_start_session(s: &Session) -> Result<Session> {
     Ok(work)
 }
 
-fn verify_from_start_baseline(s: &Session) -> Result<()> {
-    let mut base = prepare_from_start_session(s)?;
-    let commands: Vec<Value> = s.journal.iter().map(|(cmd, params)| json!({"command": cmd, "params": params})).collect();
-    let mut header = serde_json::to_value(&s.journal_header).map_err(|e| EngineError::Params(format!("cannot serialize journal header: {e}")))?;
-    if let Some(obj) = header.as_object_mut() {
-        obj.insert("commands".into(), Value::Array(commands));
+pub(crate) fn prepare_within_history_replay(s: &Session, index: usize, pre_state: crate::history::State, undo_budget: Option<usize>) -> Session {
+    let mut replay = prepare_replay_session(s, undo_budget);
+    replay.restore(pre_state);
+    replay.journal = s.journal.get(..index).unwrap_or_default().to_vec();
+    replay.journal_header = s.journal_header.clone();
+    replay
+}
+
+fn replay_script_value<'a>(header: &fieldcraft_io::JournalHeader, entries: impl IntoIterator<Item = &'a (String, Value)>) -> Result<Value> {
+    let commands: Vec<Value> = entries.into_iter().map(|(cmd, params)| json!({"command": cmd, "params": params})).collect();
+    let mut obj = serde_json::to_value(header).map_err(|e| EngineError::Params(format!("cannot serialize journal header: {e}")))?;
+    if let Some(map) = obj.as_object_mut() {
+        map.insert("commands".into(), Value::Array(commands));
     }
+    Ok(obj)
+}
+
+fn verify_replay_baseline(s: &Session, from_start: bool, index: usize, oldest_undo: usize) -> Result<()> {
+    let prefix_msg = if from_start { "cannot edit steps beyond undo history" } else { "cannot edit step" };
+    let (mut base, replay_start) = if from_start {
+        (prepare_from_start_session(s, None)?, 0)
+    } else {
+        let pre_state = s.undo_state_at(index - oldest_undo).ok_or_else(|| EngineError::Params("step is no longer in undo history".into()))?;
+        (prepare_within_history_replay(s, index, pre_state, None), index)
+    };
+    let header = replay_script_value(&s.journal_header, s.journal.get(replay_start..).unwrap_or_default())?;
     let run = base.run_script_kept(&header, |_| ())?;
     if let Some(failure) = run.failure {
         if failure.error.is_cancelled() {
@@ -289,16 +316,33 @@ fn verify_from_start_baseline(s: &Session) -> Result<()> {
         }
         let cmd = failure.command.as_deref().unwrap_or("unknown");
         return Err(EngineError::Params(format!(
-            "cannot edit steps beyond undo history: replaying the existing journal failed at step {} ({cmd}): {}",
-            failure.index + 1,
+            "{prefix_msg}: replaying the existing journal failed at step {} ({cmd}): {}",
+            replay_start + failure.index + 1,
             failure.error
         )));
     }
     fieldcraft_model::progress::check()?;
     if let Some(what) = session_replay_mismatch(s, &base)? {
-        return Err(EngineError::Params(format!(
-            "cannot edit steps beyond undo history: replaying the existing journal does not reproduce the current {what}"
-        )));
+        return Err(EngineError::Params(format!("{prefix_msg}: replaying the existing journal does not reproduce the current {what}")));
+    }
+    if let Some(final_state) = s.final_redo_state() {
+        let redo_header = replay_script_value(&s.journal_header, s.redo_entries())?;
+        let redo_run = base.run_script_kept(&redo_header, |_| ())?;
+        if let Some(failure) = redo_run.failure {
+            if failure.error.is_cancelled() {
+                return Err(failure.error);
+            }
+            let cmd = failure.command.as_deref().unwrap_or("unknown");
+            return Err(EngineError::Params(format!(
+                "{prefix_msg}: replaying the existing journal failed at step {} ({cmd}): {}",
+                s.journal.len() + failure.index + 1,
+                failure.error
+            )));
+        }
+        fieldcraft_model::progress::check()?;
+        if let Some(what) = state_replay_mismatch(final_state, &base)? {
+            return Err(EngineError::Params(format!("{prefix_msg}: replaying the existing journal does not reproduce the current {what}")));
+        }
     }
     Ok(())
 }
@@ -350,20 +394,34 @@ fn verify_committed_sources(
     Ok(())
 }
 
-fn session_replay_mismatch(original: &Session, replayed: &Session) -> Result<Option<&'static str>> {
-    if original.model != replayed.model {
+fn snapshot_mismatch(
+    model: &fieldcraft_model::Model,
+    sources: &fieldcraft_io::Geometry,
+    surfaces: &[Arc<fieldcraft_geometry::tagged_mesh::TaggedSurface>],
+    design: &Option<Arc<fieldcraft_geometry::Design>>,
+    replayed: &Session,
+) -> Result<Option<&'static str>> {
+    if *model != replayed.model {
         return Ok(Some("model"));
     }
-    if original.sources != replayed.sources {
+    if *sources != replayed.sources {
         return Ok(Some("geometry sources"));
     }
-    if !same_surfaces(&original.surfaces, &replayed.surfaces) {
+    if !same_surfaces(surfaces, &replayed.surfaces) {
         return Ok(Some("imported surfaces"));
     }
-    if !same_design(&original.design, &replayed.design)? {
+    if !same_design(design, &replayed.design)? {
         return Ok(Some("design"));
     }
     Ok(None)
+}
+
+fn session_replay_mismatch(original: &Session, replayed: &Session) -> Result<Option<&'static str>> {
+    snapshot_mismatch(&original.model, &original.sources, &original.surfaces, &original.design, replayed)
+}
+
+fn state_replay_mismatch(original: &crate::history::State, replayed: &Session) -> Result<Option<&'static str>> {
+    snapshot_mismatch(original.model(), original.sources(), original.surfaces(), original.design(), replayed)
 }
 
 fn same_surfaces(a: &[Arc<fieldcraft_geometry::tagged_mesh::TaggedSurface>], b: &[Arc<fieldcraft_geometry::tagged_mesh::TaggedSurface>]) -> bool {
@@ -885,10 +943,11 @@ mod tests {
         assert!((young - 215_000e6).abs() < 1e-3);
         assert!(s.model.node(1).is_some() && s.model.node(2).is_some());
 
-        // `edit.undo` restores the pre-edit rolled-back model and journal; `edit.redo` re-applies the edit.
+        // `edit.undo` restores the pre-edit rolled-back model, journal, and redo stack; `edit.redo`
+        // re-applies the edit and preserves full live undo history.
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.journal.len(), 1);
-        assert_eq!(s.undo_depth(), (0, 0));
+        assert_eq!(s.undo_depth(), (1, 2));
         let Some(fieldcraft_model::Elastic::Isotropic { young, .. }) = s.model.material("Steel").unwrap().elastic.as_ref() else {
             panic!("expected isotropic Steel");
         };
@@ -897,8 +956,16 @@ mod tests {
 
         s.execute("edit.redo", &json!({})).unwrap();
         assert_eq!(s.journal.len(), 3);
-        assert_eq!(s.undo_depth(), (0, 0));
+        assert_eq!(s.undo_depth(), (3, 0));
         assert!(s.model.node(1).is_some() && s.model.node(2).is_some());
+
+        // Undoing back to the rolled-back state and then undoing the remaining command works too.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.journal.len(), 1);
+        assert_eq!(s.undo_depth(), (1, 2));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.journal.len(), 0);
+        assert_eq!(s.undo_depth(), (0, 3));
     }
 
     #[test]
@@ -1442,7 +1509,7 @@ mod tests {
                 &json!({"index": 0, "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 70_000, "poisson": 0.33}}}),
             )
             .unwrap_err();
-        assert!(err.to_string().contains("design file changed during replay"), "{err}");
+        assert!(err.to_string().contains("does not reproduce"), "{err}");
 
         std::fs::write(&design_path, &bytes_40).unwrap();
         s.execute(
@@ -1527,5 +1594,174 @@ mod tests {
         let matching = vec![("geometry.import.mesh".to_string(), json!({"path": "/moved/real.stl"}))];
         s2.populate_embedded_paths(&sources2, &matching);
         assert!(s2.embedded_mesh_bytes("/moved/real.stl").is_some());
+    }
+
+    #[test]
+    fn edit_undo_redo_undo_keeps_live_undo_history_and_roll() {
+        let mut s = Session::default();
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 2, "xyz": [1, 0, 0]})).unwrap();
+
+        s.execute(
+            "edit.journal.step",
+            &json!({"index": 0, "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 215_000, "poisson": 0.3}}}),
+        )
+        .unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.undo_depth(), (3, 0));
+        assert_eq!(s.execute("edit.roll", &json!({"to": 2})).unwrap()["rolled_to"], 2);
+        assert_eq!(s.execute("edit.roll", &json!({"to": 3})).unwrap()["rolled_to"], 3);
+
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.undo_depth(), (3, 0));
+        assert_eq!(s.execute("edit.roll", &json!({"to": 2})).unwrap()["rolled_to"], 2);
+        assert_eq!(s.execute("edit.roll", &json!({"to": 3})).unwrap()["rolled_to"], 3);
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.undo_depth(), (3, 0));
+        let step_undo = s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(step_undo["undone"], "mesh.node.add");
+        assert_eq!(s.journal.len(), 2);
+        assert_eq!(s.undo_depth(), (2, 1));
+    }
+
+    #[test]
+    fn live_replay_refuses_changed_orphan_mesh_on_disk() {
+        let dir = crate::tests::TempDir::new();
+        let msh_path = dir.path().join("a.msh");
+        let make_msh = |x1: f64| {
+            format!(
+                "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n\
+                 $Nodes\n1 4 17 20\n3 1 0 4\n17\n18\n19\n20\n0 0 0\n{x1} 0 0\n0 1 0\n0 0 1\n$EndNodes\n\
+                 $Elements\n1 1 1 1\n3 1 4 1\n1 17 18 19 20\n$EndElements\n"
+            )
+        };
+        std::fs::write(&msh_path, make_msh(1.0)).unwrap();
+
+        let mut s = Session::default();
+        s.execute("model.material.create", &json!({"name": "Mat", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        s.execute("mesh.import.orphan", &json!({"path": msh_path.to_str().unwrap()})).unwrap();
+        s.execute("model.set.create", &json!({"name": "S", "nodes": [17, 18]})).unwrap();
+        let before_model = s.model.clone();
+        let before_rev = s.revision();
+
+        std::fs::write(&msh_path, make_msh(2.0)).unwrap();
+        let err = s
+            .execute(
+                "edit.journal.step",
+                &json!({"index": 0, "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 210_000, "poisson": 0.3}}}),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("does not reproduce the current model"), "{err}");
+        assert_eq!(s.model, before_model);
+        assert_eq!(s.revision(), before_rev);
+
+        // Also refuse when the modified `mesh.import.orphan` is rolled back into `redo`.
+        s.execute("edit.roll", &json!({"to": 1})).unwrap();
+        let rolled_rev = s.revision();
+        let err_redo = s
+            .execute(
+                "edit.journal.step",
+                &json!({"index": 0, "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 210_000, "poisson": 0.3}}}),
+            )
+            .unwrap_err();
+        assert!(err_redo.to_string().contains("does not reproduce the current model"), "{err_redo}");
+        assert_eq!(s.revision(), rolled_rev);
+    }
+
+    #[test]
+    fn live_replay_refuses_changed_initial_field_file_on_disk() {
+        let dir = crate::tests::TempDir::new();
+        let src_path = dir.path().join("source.fieldcraft");
+        let build_source = |hot_temp: f64| {
+            let mut src = Session::default();
+            let corners = [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 1.0],
+            ];
+            let faces = json!({"1": "f1", "2": "f2", "3": "f3", "4": "f4", "5": "f5", "6": "f6"});
+            src.run_script(&json!([
+                {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+                {"command": "mesh.block", "params": {"body": "B", "kind": "hex8", "corners": corners, "divisions": [2, 1, 1], "faces": faces}},
+                {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "B"}]}},
+                {"command": "model.set.create", "params": {"name": "f6", "geometry": [{"body": "B", "face": "f6"}]}},
+                {"command": "model.set.create", "params": {"name": "f4", "geometry": [{"body": "B", "face": "f4"}]}},
+                {"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 2e11, "poisson": 0.3}, "thermal": {"conductivity": 45, "expansion": 1.2e-5, "reference_temperature": 293.15}}},
+                {"command": "model.section.create", "params": {"name": "solid", "set": "all", "material": "Mat", "kind": {"type": "solid"}, "formulation": {}}},
+                {"command": "model.boundary_condition.create", "params": {"name": "Cold", "type": "temperature", "target": {"set": "f6"}, "value": 300}},
+                {"command": "model.boundary_condition.create", "params": {"name": "Hot", "type": "temperature", "target": {"set": "f4"}, "value": hot_temp}},
+                {"command": "model.step.create", "params": {"name": "Heat", "procedure": {"type": "heat_transfer"}, "boundary_conditions": ["Cold", "Hot"]}},
+            ]))
+            .unwrap();
+            src.execute("solve.heat", &json!({"step": "Heat"})).unwrap();
+            src.execute("file.save", &json!({"path": src_path.to_str().unwrap()})).unwrap();
+        };
+        build_source(400.0);
+
+        let mut target = Session::default();
+        let corners =
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]];
+        target
+            .run_script(&json!([
+                {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+                {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 2e11, "poisson": 0.3}}},
+                {"command": "mesh.block", "params": {"body": "B", "kind": "hex8", "corners": corners, "divisions": [1, 1, 1]}},
+                {"command": "model.initial_field.map", "params": {"name": "T0", "quantity": "temperature", "file": src_path.to_str().unwrap(), "step": "Heat"}},
+            ]))
+            .unwrap();
+        let mat_idx = target.journal.iter().position(|(c, _)| c == "model.material.create").unwrap();
+        let before_model = target.model.clone();
+        let before_rev = target.revision();
+
+        build_source(600.0);
+        let err = target
+            .execute(
+                "edit.journal.step",
+                &json!({"index": mat_idx, "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}}}),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("does not reproduce the current model"), "{err}");
+        assert_eq!(target.model, before_model);
+        assert_eq!(target.revision(), before_rev);
+    }
+
+    #[test]
+    fn replay_sessions_respect_undo_memory_budget_and_zero_headroom() {
+        let mut s = Session::default();
+        s.execute("model.material.create", &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 2, "xyz": [1, 0, 0]})).unwrap();
+
+        // `None` and `Some(0)` both disable undo recording on replay sessions.
+        for budget in [None, Some(0)] {
+            let mut r = super::prepare_replay_session(&s, budget);
+            r.execute("mesh.node.add", &json!({"label": 3, "xyz": [2, 0, 0]})).unwrap();
+            assert_eq!(r.undo_depth(), (0, 0));
+            assert_eq!(r.history_bytes(), 0);
+        }
+
+        // Last-step edit keeps full live undo without recording replay undo steps.
+        let last_idx = s.journal.len() - 1;
+        s.execute("edit.journal.step", &json!({"index": last_idx, "params": {"label": 2, "xyz": [5, 0, 0]}})).unwrap();
+        assert_eq!(s.undo_depth(), (3, 0));
+        assert!(s.history_bytes() <= s.undo_limit());
+
+        // Zero-headroom budget (`history_bytes() >= undo_limit()`): earlier-step edit still succeeds
+        // and never exceeds `undo_limit()`.
+        let limit = s.history_bytes();
+        s.set_undo_memory(limit);
+        s.execute(
+            "edit.journal.step",
+            &json!({"index": 0, "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210_000, "poisson": 0.3}}}),
+        )
+        .unwrap();
+        assert!(s.history_bytes() <= s.undo_limit());
     }
 }

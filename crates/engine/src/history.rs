@@ -55,6 +55,24 @@ pub(crate) struct State {
     pub(crate) document: Option<Document>,
 }
 
+impl State {
+    pub(crate) fn model(&self) -> &Model {
+        &self.model
+    }
+
+    pub(crate) fn design(&self) -> &Option<Arc<Design>> {
+        &self.design
+    }
+
+    pub(crate) fn surfaces(&self) -> &[Arc<TaggedSurface>] {
+        &self.surfaces
+    }
+
+    pub(crate) fn sources(&self) -> &fieldcraft_io::Geometry {
+        &self.sources
+    }
+}
+
 /// Which document the session is: the `.fieldcraft` file it belongs to and the revision saved
 /// there ([`Session::is_dirty`]).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -113,7 +131,9 @@ struct EditSnapshot {
     journal: Vec<(String, Value)>,
     journal_header: fieldcraft_io::JournalHeader,
     non_journalled_base: bool,
-    preserves_undo: bool,
+    edit_index: usize,
+    undo_len: usize,
+    redo_entries: Vec<(String, Value)>,
     external: Option<ExternalState>,
     bytes: usize,
 }
@@ -127,11 +147,20 @@ pub(crate) struct History {
     /// Estimated bytes held by all stacks.
     bytes: usize,
     limit: usize,
+    record: bool,
 }
 
 impl Default for History {
     fn default() -> Self {
-        History { undo: VecDeque::new(), redo: Vec::new(), edit_undo: Vec::new(), edit_redo: Vec::new(), bytes: 0, limit: DEFAULT_UNDO_MEMORY }
+        History {
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            edit_undo: Vec::new(),
+            edit_redo: Vec::new(),
+            bytes: 0,
+            limit: DEFAULT_UNDO_MEMORY,
+            record: true,
+        }
     }
 }
 
@@ -396,12 +425,18 @@ impl Session {
         model_bytes(&state.model).saturating_add(design).saturating_add(surfaces).saturating_add(external)
     }
 
-    fn edit_snapshot_bytes(&self, state: &State, journal: &[(String, Value)], external: Option<&ExternalState>) -> usize {
+    fn edit_snapshot_bytes(
+        &self,
+        state: &State,
+        journal: &[(String, Value)],
+        redo_entries: &[(String, Value)],
+        external: Option<&ExternalState>,
+    ) -> usize {
         let ext_bytes = external
             .filter(|ext| ext.external_generation != self.external_generation)
             .and_then(|ext| ext.external.as_ref())
             .map_or(0, |data| data.frames.iter().map(fieldcraft_io::external::Frame::storage_bytes).sum::<usize>());
-        self.kept_bytes(state).saturating_add(journal_bytes(journal)).saturating_add(ext_bytes)
+        self.kept_bytes(state).saturating_add(journal_bytes(journal)).saturating_add(journal_bytes(redo_entries)).saturating_add(ext_bytes)
     }
 
     pub(crate) fn undo_state_at(&self, index: usize) -> Option<State> {
@@ -410,6 +445,9 @@ impl Session {
 
     /// A journalled command ran from `before`: keep it as an undo step.
     pub(crate) fn record_undo(&mut self, before: State) {
+        if !self.history.record {
+            return;
+        }
         let bytes = self.kept_bytes(&before);
         let rev = self.revision;
         self.history.clear_redo();
@@ -420,7 +458,9 @@ impl Session {
     /// Commit an in-place journal edit: splice any untouched live-undo prefix onto `self`,
     /// record a lean pre-edit snapshot, and prune unreachable or excess snapshots.
     pub(crate) fn commit_edit_history(&mut self, before: &mut Session, from_start: bool, index: usize, oldest_undo: usize, replayed: usize) {
-        let preserves_undo = !from_start && index + 1 == before.journal.len() && before.history.redo.is_empty();
+        let pre_undo_len = before.history.undo.len();
+        let pre_redo_entries: Vec<(String, Value)> = before.redo_entries().cloned().collect();
+        let is_last_step_no_redo = !from_start && index + 1 == before.journal.len() && before.history.redo.is_empty();
         let pre_external =
             (before.external_generation != self.external_generation || before.external_view != self.external_view).then(|| before.external_state());
         let pre_state = State {
@@ -435,14 +475,18 @@ impl Session {
         let pre_header = before.journal_header.clone();
         let pre_non_journalled = before.non_journalled_base;
         let prior_edit_undo = std::mem::take(&mut before.history.edit_undo);
-        if !from_start && self.history.undo.len() == replayed {
+        self.history.record = true;
+        self.history.limit = before.history.limit;
+        if is_last_step_no_redo {
+            self.history.undo = std::mem::take(&mut before.history.undo);
+        } else if !from_start && self.history.undo.len() == replayed {
             let prefix_len = index.saturating_sub(oldest_undo).min(before.history.undo.len());
             let mut combined = VecDeque::with_capacity(prefix_len + self.history.undo.len());
             combined.extend(before.history.undo.drain(..prefix_len));
             combined.append(&mut self.history.undo);
             self.history.undo = combined;
         }
-        let bytes = self.edit_snapshot_bytes(&pre_state, &pre_journal, pre_external.as_ref());
+        let bytes = self.edit_snapshot_bytes(&pre_state, &pre_journal, &pre_redo_entries, pre_external.as_ref());
         self.history.edit_undo = prior_edit_undo;
         self.history.edit_redo.clear();
         self.history.edit_undo.push(EditSnapshot {
@@ -451,7 +495,9 @@ impl Session {
             journal: pre_journal,
             journal_header: pre_header,
             non_journalled_base: pre_non_journalled,
-            preserves_undo,
+            edit_index: index,
+            undo_len: pre_undo_len,
+            redo_entries: pre_redo_entries,
             external: pre_external,
             bytes,
         });
@@ -500,6 +546,21 @@ impl Session {
     /// The configured undo memory limit in bytes.
     pub(crate) fn undo_limit(&self) -> usize {
         self.history.limit
+    }
+
+    /// Enable or disable recording of per-command undo steps (used by replay sessions).
+    pub(crate) fn set_record_undo(&mut self, record: bool) {
+        self.history.record = record;
+    }
+
+    /// Estimated bytes currently held by all undo/redo stacks.
+    pub(crate) fn history_bytes(&self) -> usize {
+        self.history.bytes
+    }
+
+    /// State at the end of all rolled-back redo entries, if any.
+    pub(crate) fn final_redo_state(&self) -> Option<&State> {
+        self.history.redo.first().map(|r| &r.state)
     }
 
     /// Bound the estimated memory of the undo history (bytes); older steps beyond it go.
@@ -587,30 +648,146 @@ impl Session {
         Ok(self.history_report("undone", &command))
     }
 
+    fn apply_edit_snapshot(&mut self, snap: EditSnapshot) -> EditSnapshot {
+        let cur_done = self.journal.len();
+        let cur_undo_len = self.history.undo.len();
+        let cur_oldest = cur_done.saturating_sub(cur_undo_len);
+        let cur_redo_entries: Vec<(String, Value)> = self.redo_entries().cloned().collect();
+        let mut old_undo = std::mem::take(&mut self.history.undo);
+        self.history.clear_redo();
+
+        let prev_external = snap.external.map(|ext| self.swap_external_state(ext));
+        let prev_state = self.restore(snap.state);
+        let prev_journal = std::mem::replace(&mut self.journal, snap.journal);
+        let prev_header = std::mem::replace(&mut self.journal_header, snap.journal_header);
+        let prev_non_journalled = std::mem::replace(&mut self.non_journalled_base, snap.non_journalled_base);
+
+        let opp_bytes = self.edit_snapshot_bytes(&prev_state, &prev_journal, &cur_redo_entries, prev_external.as_ref());
+        let opp = EditSnapshot {
+            after_revision: self.revision,
+            state: prev_state,
+            journal: prev_journal,
+            journal_header: prev_header,
+            non_journalled_base: prev_non_journalled,
+            edit_index: snap.edit_index,
+            undo_len: cur_undo_len,
+            redo_entries: cur_redo_entries,
+            external: prev_external,
+            bytes: opp_bytes,
+        };
+
+        let target_done = self.journal.len();
+        let target_undo_len = snap.undo_len;
+        let target_oldest = target_done.saturating_sub(target_undo_len);
+        if target_undo_len == 0 && snap.redo_entries.is_empty() {
+            drop(old_undo);
+            return opp;
+        }
+
+        // Reuse the shared prefix `0..=edit_index` (whose pre-step states are identical before
+        // and after the edit) and drop the displaced tail immediately before any replay.
+        let prefix_end = snap.edit_index.saturating_add(1).min(target_done).min(cur_done);
+        let mut kept_prefix = if cur_oldest < prefix_end {
+            let take = (prefix_end - cur_oldest).min(old_undo.len());
+            let mut prefix: VecDeque<UndoStep> = old_undo.drain(..take).collect();
+            if target_oldest > cur_oldest {
+                let drop_front = (target_oldest - cur_oldest).min(prefix.len());
+                prefix.drain(..drop_front);
+            }
+            prefix
+        } else {
+            VecDeque::new()
+        };
+        drop(old_undo);
+
+        let edit_bytes: usize = self.history.edit_undo.iter().chain(&self.history.edit_redo).map(|e| e.bytes).sum();
+        let opp_counted = if opp_bytes <= self.history.limit { opp_bytes } else { 0 };
+        if target_undo_len > 0 {
+            if prefix_end == target_done {
+                self.history.undo = kept_prefix;
+            } else if prefix_end == snap.edit_index.saturating_add(1)
+                && let Some(anchor_state) = kept_prefix.back().map(|u| u.state.clone())
+            {
+                let kept_bytes: usize = kept_prefix.iter().map(|u| u.bytes).sum();
+                let budget = self.history.limit.saturating_sub(kept_bytes.saturating_add(edit_bytes).saturating_add(opp_counted));
+                if budget > 0
+                    && let Some(entries) = self.journal.get(snap.edit_index..target_done)
+                    && let Some(script) = build_replay_script(&self.journal_header, entries)
+                {
+                    let mut replay = crate::cmd::edit::prepare_within_history_replay(self, snap.edit_index, anchor_state, Some(budget));
+                    if let Ok(run) = replay.run_script_kept(&script, |_| ())
+                        && run.failure.is_none()
+                        && replay.journal.len() == target_done
+                    {
+                        let expected_tail = target_done.saturating_sub(snap.edit_index);
+                        if replay.history.undo.len() == expected_tail {
+                            kept_prefix.extend(replay.history.undo.drain(1..));
+                            while kept_prefix.len() > target_undo_len {
+                                kept_prefix.pop_front();
+                            }
+                            self.history.undo = kept_prefix;
+                        } else {
+                            while replay.history.undo.len() > target_undo_len {
+                                replay.history.undo.pop_front();
+                            }
+                            self.history.undo = replay.history.undo;
+                        }
+                    }
+                }
+            } else if !self.non_journalled_base {
+                let budget = self.history.limit.saturating_sub(edit_bytes.saturating_add(opp_counted));
+                if budget > 0
+                    && let Some(entries) = self.journal.get(..target_done)
+                    && let Some(script) = build_replay_script(&self.journal_header, entries)
+                    && let Ok(mut replay) = crate::cmd::edit::prepare_from_start_session(self, Some(budget))
+                    && let Ok(run) = replay.run_script_kept(&script, |_| ())
+                    && run.failure.is_none()
+                    && replay.journal.len() == target_done
+                {
+                    while replay.history.undo.len() > target_undo_len {
+                        replay.history.undo.pop_front();
+                    }
+                    self.history.undo = replay.history.undo;
+                }
+            }
+        }
+
+        if !snap.redo_entries.is_empty() {
+            let mut replay = crate::cmd::edit::prepare_within_history_replay(self, target_done, self.snapshot(), None);
+            let mut steps = Vec::with_capacity(snap.redo_entries.len());
+            for (cmd, params) in snap.redo_entries {
+                let single = [(cmd.clone(), params.clone())];
+                let Some(script) = build_replay_script(&self.journal_header, &single) else {
+                    break;
+                };
+                let prev_doc = replay.document();
+                let prev_len = replay.journal.len();
+                let Ok(run) = replay.run_script_kept(&script, |_| ()) else {
+                    break;
+                };
+                if run.failure.is_some() || replay.journal.len() == prev_len {
+                    break;
+                }
+                let mut post_state = replay.snapshot();
+                if !prev_doc.matches(&replay) {
+                    post_state.document = Some(replay.document());
+                }
+                let bytes = self.kept_bytes(&post_state);
+                steps.push(RedoStep { state: post_state, entry: (cmd, params), bytes });
+            }
+            steps.reverse();
+            self.history.redo = steps;
+        }
+
+        opp
+    }
+
     fn undo_edit(&mut self) -> Result<Value> {
         let pos = self.matching_edit_undo().ok_or_else(|| EngineError::Params("nothing to undo".into()))?;
         let snap = self.history.edit_undo.remove(pos);
         self.history.edit_undo.truncate(pos);
-        let post_external = snap.external.map(|ext| self.swap_external_state(ext));
-        let post_state = self.restore(snap.state);
-        let post_journal = std::mem::replace(&mut self.journal, snap.journal);
-        let post_header = std::mem::replace(&mut self.journal_header, snap.journal_header);
-        let post_non_journalled = std::mem::replace(&mut self.non_journalled_base, snap.non_journalled_base);
-        self.history.clear_redo();
-        if !snap.preserves_undo {
-            self.history.undo.clear();
-        }
-        let bytes = self.edit_snapshot_bytes(&post_state, &post_journal, post_external.as_ref());
-        self.history.edit_redo.push(EditSnapshot {
-            after_revision: self.revision,
-            state: post_state,
-            journal: post_journal,
-            journal_header: post_header,
-            non_journalled_base: post_non_journalled,
-            preserves_undo: snap.preserves_undo,
-            external: post_external,
-            bytes,
-        });
+        let opp = self.apply_edit_snapshot(snap);
+        self.history.edit_redo.push(opp);
         self.history.recompute_bytes();
         self.history.trim(self.revision);
         self.refresh_results();
@@ -650,31 +827,22 @@ impl Session {
         let pos = self.matching_edit_redo().ok_or_else(|| EngineError::Params("nothing to redo".into()))?;
         let snap = self.history.edit_redo.remove(pos);
         self.history.edit_redo.truncate(pos);
-        let pre_external = snap.external.map(|ext| self.swap_external_state(ext));
-        let pre_state = self.restore(snap.state);
-        let pre_journal = std::mem::replace(&mut self.journal, snap.journal);
-        let pre_header = std::mem::replace(&mut self.journal_header, snap.journal_header);
-        let pre_non_journalled = std::mem::replace(&mut self.non_journalled_base, snap.non_journalled_base);
-        self.history.clear_redo();
-        if !snap.preserves_undo {
-            self.history.undo.clear();
-        }
-        let bytes = self.edit_snapshot_bytes(&pre_state, &pre_journal, pre_external.as_ref());
-        self.history.edit_undo.push(EditSnapshot {
-            after_revision: self.revision,
-            state: pre_state,
-            journal: pre_journal,
-            journal_header: pre_header,
-            non_journalled_base: pre_non_journalled,
-            preserves_undo: snap.preserves_undo,
-            external: pre_external,
-            bytes,
-        });
+        let opp = self.apply_edit_snapshot(snap);
+        self.history.edit_undo.push(opp);
         self.history.recompute_bytes();
         self.history.trim(self.revision);
         self.refresh_results();
         Ok(self.history_report("redone", "edit.journal.step"))
     }
+}
+
+fn build_replay_script(header: &fieldcraft_io::JournalHeader, entries: &[(String, Value)]) -> Option<Value> {
+    let mut obj = serde_json::to_value(header).ok()?;
+    let commands: Vec<Value> = entries.iter().map(|(cmd, params)| json!({"command": cmd, "params": params})).collect();
+    if let Some(map) = obj.as_object_mut() {
+        map.insert("commands".into(), Value::Array(commands));
+    }
+    Some(obj)
 }
 
 #[cfg(test)]
