@@ -1320,6 +1320,79 @@ mod tests {
         assert_eq!(s.result_steps().collect::<Vec<_>>(), vec![("Bend", true), ("Modes", false)]);
     }
 
+    /// Changing an earlier step (or its load/BC) marks continued nonlinear static steps stale too;
+    /// undoing makes both current again, while editing the later step leaves the earlier one current.
+    #[test]
+    fn continued_step_propagates_staleness_from_predecessor() {
+        let mut s = Session::default();
+        cantilever(&mut s);
+        s.run_script(&json!([
+            {"command": "model.section.edit", "params": {"name": "bar", "set": "all", "material": "Mat", "kind": {"type": "solid"}, "formulation": {}}},
+            {"command": "model.load.create", "params": {"name": "pull2", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -2]}},
+            {"command": "model.step.create", "params": {"name": "Preload", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false}, "boundary_conditions": ["clamp"], "loads": ["push"]}},
+            {"command": "model.step.create", "params": {"name": "Service", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "continues_from": "Preload"}, "boundary_conditions": ["clamp"], "loads": ["push", "pull2"]}},
+        ])).unwrap();
+        s.execute("solve.nonlinear", &json!({"step": "Preload"})).unwrap();
+        s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap();
+        assert_eq!(
+            s.result_steps().filter(|(k, _)| *k == "Preload" || *k == "Service").collect::<Vec<_>>(),
+            vec![("Preload", true), ("Service", true)]
+        );
+
+        // Edit Preload's load: BOTH Preload and Service go stale.
+        s.execute("model.load.edit", &json!({"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -3]})).unwrap();
+        assert_eq!(
+            s.result_steps().filter(|(k, _)| *k == "Preload" || *k == "Service").collect::<Vec<_>>(),
+            vec![("Preload", false), ("Service", false)]
+        );
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(
+            s.result_steps().filter(|(k, _)| *k == "Preload" || *k == "Service").collect::<Vec<_>>(),
+            vec![("Preload", true), ("Service", true)]
+        );
+
+        // Re-solve Preload after editing Preload's load leaves Service stale.
+        s.execute("model.load.edit", &json!({"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -3]})).unwrap();
+        s.execute("solve.nonlinear", &json!({"step": "Preload"})).unwrap();
+        assert_eq!(
+            s.result_steps().filter(|(k, _)| *k == "Preload" || *k == "Service").collect::<Vec<_>>(),
+            vec![("Preload", true), ("Service", false)]
+        );
+
+        // Solve Service, then edit Service's own load `pull2`: only Service goes stale.
+        s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap();
+        s.execute("model.load.edit", &json!({"name": "pull2", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -4]})).unwrap();
+        assert_eq!(
+            s.result_steps().filter(|(k, _)| *k == "Preload" || *k == "Service").collect::<Vec<_>>(),
+            vec![("Preload", true), ("Service", false)]
+        );
+    }
+
+    /// A material edit makes a whole continued chain stale, and solving the later step then solves
+    /// the chain again from its start: a predecessor of other material properties never seeds it.
+    #[test]
+    fn a_material_edit_makes_a_continued_chain_stale_and_it_is_solved_afresh() {
+        let mut s = Session::default();
+        cantilever(&mut s);
+        s.run_script(&json!([
+            {"command": "model.section.edit", "params": {"name": "bar", "set": "all", "material": "Mat", "kind": {"type": "solid"}, "formulation": {}}},
+            {"command": "model.step.create", "params": {"name": "Preload", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false}, "boundary_conditions": ["clamp"], "loads": ["push"]}},
+            {"command": "model.step.create", "params": {"name": "Service", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "continues_from": "Preload"}, "boundary_conditions": ["clamp"], "loads": ["push"]}},
+        ])).unwrap();
+        fn chain(s: &Session) -> Vec<(&str, bool)> {
+            s.result_steps().filter(|(k, _)| *k == "Preload" || *k == "Service").collect()
+        }
+        let tip = |s: &mut Session| s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap()["max_displacement"]["value"].as_f64().unwrap();
+        let soft = tip(&mut s);
+        assert_eq!(chain(&s), vec![("Preload", true), ("Service", true)]);
+        s.execute("model.material.edit", &json!({"name": "Mat", "elastic": {"type": "isotropic", "young": 3000.0, "poisson": 0.0}, "density": 1}))
+            .unwrap();
+        assert_eq!(chain(&s), vec![("Preload", false), ("Service", false)]);
+        let stiff = tip(&mut s);
+        assert_eq!(chain(&s), vec![("Preload", true), ("Service", true)]);
+        assert!(stiff != soft, "the chain was solved again with the new material: {soft} {stiff}");
+    }
+
     #[test]
     fn units_follow_the_unit_system() {
         let mut s = Session::default();
