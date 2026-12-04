@@ -877,13 +877,32 @@ impl Session {
             Some(_) => {}
         }
         let step = result.step().to_string();
+        let changed = self.results.get(&step).is_none_or(|(_, old)| old.as_ref() != &result);
         match fieldcraft_io::results::definition_hash(&self.model, &step, &self.sources) {
             Some(f) => self.result_inputs.insert(step.clone(), f),
             None => self.result_inputs.remove(&step),
         };
         self.results.insert(step.clone(), (self.revision, Arc::new(result)));
+        if changed {
+            self.invalidate_continued_after(&step);
+        }
         self.results_stored = self.results_stored.wrapping_add(1);
         cmd::views::show_pending(self, &step);
+    }
+
+    fn invalidate_continued_after(&mut self, root: &str) {
+        let mut stale = vec![root.to_string()];
+        for s in self.model.steps() {
+            if let fieldcraft_model::Procedure::NonlinearStatic(ns) = &s.procedure
+                && ns.continues_from.as_deref().is_some_and(|p| stale.iter().any(|x| x == p))
+            {
+                stale.push(s.name.clone());
+                if let Some((rev, _)) = self.results.get_mut(&s.name) {
+                    *rev = next_revision();
+                }
+                self.result_inputs.remove(&s.name);
+            }
+        }
     }
 
     /// Keep a result read from a file, solved from the definition `definition`: current when that
@@ -919,6 +938,15 @@ impl Session {
             let read = self.result_inputs.get(step).copied();
             if read.is_some() && read == fieldcraft_io::results::definition_hash(&self.model, step, &self.sources) {
                 *solved = revision;
+            }
+        }
+        for s in self.model.steps() {
+            if let fieldcraft_model::Procedure::NonlinearStatic(ns) = &s.procedure
+                && let Some(pred) = ns.continues_from.as_deref()
+                && self.results.get(pred).is_some_and(|(r, _)| *r != revision)
+                && let Some((r, _)) = self.results.get_mut(&s.name)
+            {
+                *r = next_revision();
             }
         }
     }

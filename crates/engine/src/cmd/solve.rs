@@ -8,11 +8,11 @@ use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::AnalyticSurface;
 use fieldcraft_model::FluidDomain;
 use fieldcraft_model::units::Quantity;
-use fieldcraft_model::{BoxFace, DisplaySystem};
+use fieldcraft_model::{BoxFace, DisplaySystem, Procedure};
 use fieldcraft_parallel as parallel;
 use fieldcraft_solver::{
     FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity,
-    solve_frequency, solve_harmonic, solve_heat, solve_magnetostatic, solve_nonlinear, solve_static,
+    solve_frequency, solve_harmonic, solve_heat, solve_magnetostatic, solve_nonlinear_chain, solve_static,
 };
 use serde_json::{Value, json};
 
@@ -398,43 +398,82 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(p)?;
     let step = opt::<String>(p, "step")?;
+    let chosen = s.model.select_step(step.as_deref(), |p| matches!(p, Procedure::NonlinearStatic(_)), "nonlinear static")?.name.clone();
+    // The nearest ancestor with a current result starts the chain; the result is shared, not copied.
+    let mut visited = 0usize;
+    let mut cursor = Some(chosen.as_str());
+    let mut predecessor: Option<std::sync::Arc<StepResult>> = None;
+    while let Some(name) = cursor {
+        let Some(st) = s.model.step(name) else { break };
+        let Procedure::NonlinearStatic(ns) = &st.procedure else { break };
+        if visited > 0
+            && let Some(cached) = s.result(name)
+            && matches!(cached.as_ref(), StepResult::Implicit(ImplicitResult::Static(_)))
+        {
+            predecessor = Some(cached.clone());
+            break;
+        }
+        visited += 1;
+        if visited > s.model.steps().len() {
+            break;
+        }
+        cursor = ns.continues_from.as_deref();
+    }
+    let first_pred = match predecessor.as_deref() {
+        Some(StepResult::Implicit(ImplicitResult::Static(r))) => Some(r),
+        _ => None,
+    };
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || solve_nonlinear(model, step.as_deref(), &limits))?;
-    let history = r.nonlinear.as_ref();
-    let summary = json!({
-        "step": r.step,
-        "dofs": r.stats.dofs,
-        "equations": r.stats.equations,
-        "factor_entries": r.stats.factor_entries,
-        "increments": history.map(|h| &h.increments),
-        "iterations": history.map(|h| h.iterations),
-        "frames": history.map(|h| h.load_factors()),
-        "load_factor": history.and_then(|h| h.frames.last()).map(|f| f.load_factor),
-        "critical_points": history.map(|h| &h.critical_points),
-        "contacts": r.contacts.iter().map(|c| json!({
-            "name": c.name,
-            "normal_force": c.normal_force,
-            "force": c.force,
-            "max_pressure": largest(c.nodes.iter().copied().zip(c.pressure.iter().copied())),
-            "closed_nodes": c.closed(),
-            "slipping_nodes": c.status.iter().filter(|s| **s == fieldcraft_solver::contact::Status::Slip).count(),
-            "penetration": c.penetration,
-            "augmentations": c.augmentations,
-        })).collect::<Vec<_>>(),
-        "max_displacement": largest(r.nodes.iter().zip(&r.displacement).map(|(l, u)| (*l, crate::results::magnitude(*u)))),
-        "max_von_mises": largest(r.nodes.iter().zip(&r.von_mises).map(|(l, v)| (*l, *v))),
-        "max_plastic_strain": largest(r.elements.iter().flat_map(|e| e.plastic_strain.iter().map(|v| (e.label, *v)))),
-        "applied_total": settled(r.applied_total, &r.reaction),
-        "reaction_total": settled(r.reaction_total, &r.reaction),
-        "reference_points": r.reference_points.iter().map(|p| json!({
-            "name": p.name,
-            "label": p.label,
-            "displacement": p.displacement,
-            "reaction": p.reaction,
-        })).collect::<Vec<_>>(),
-        "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
-    });
-    s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
+    let solved = with_threads(threads(s, p)?, || solve_nonlinear_chain(model, Some(chosen.as_str()), &limits, first_pred))?;
+    drop(predecessor);
+    // The results view, when none is shown yet, follows the step asked for, not the first
+    // ancestor stored.
+    let view_was_empty = s.results_view.is_none();
+    let total = solved.len();
+    let mut summary = Value::Null;
+    for (idx, r) in solved.into_iter().enumerate() {
+        if idx + 1 == total {
+            let history = r.nonlinear.as_ref();
+            summary = json!({
+                "step": r.step,
+                "dofs": r.stats.dofs,
+                "equations": r.stats.equations,
+                "factor_entries": r.stats.factor_entries,
+                "increments": history.map(|h| &h.increments),
+                "iterations": history.map(|h| h.iterations),
+                "frames": history.map(|h| h.load_factors()),
+                "load_factor": history.and_then(|h| h.frames.last()).map(|f| f.load_factor),
+                "critical_points": history.map(|h| &h.critical_points),
+                "contacts": r.contacts.iter().map(|c| json!({
+                    "name": c.name,
+                    "normal_force": c.normal_force,
+                    "force": c.force,
+                    "max_pressure": largest(c.nodes.iter().copied().zip(c.pressure.iter().copied())),
+                    "closed_nodes": c.closed(),
+                    "slipping_nodes": c.status.iter().filter(|s| **s == fieldcraft_solver::contact::Status::Slip).count(),
+                    "penetration": c.penetration,
+                    "augmentations": c.augmentations,
+                })).collect::<Vec<_>>(),
+                "max_displacement": largest(r.nodes.iter().zip(&r.displacement).map(|(l, u)| (*l, crate::results::magnitude(*u)))),
+                "max_von_mises": largest(r.nodes.iter().zip(&r.von_mises).map(|(l, v)| (*l, *v))),
+                "max_plastic_strain": largest(r.elements.iter().flat_map(|e| e.plastic_strain.iter().map(|v| (e.label, *v)))),
+                "applied_total": settled(r.applied_total, &r.reaction),
+                "reaction_total": settled(r.reaction_total, &r.reaction),
+                "reference_points": r.reference_points.iter().map(|p| json!({
+                    "name": p.name,
+                    "label": p.label,
+                    "displacement": p.displacement,
+                    "reaction": p.reaction,
+                })).collect::<Vec<_>>(),
+                "warnings": warnings_with(&r.warnings, &r.table_ranges, s.units(), "the step's heat conduction: "),
+            });
+        }
+        s.store_result(StepResult::Implicit(ImplicitResult::Static(r)));
+    }
+    if view_was_empty && let Some(asked) = s.result(&chosen) {
+        let view = crate::results::ResultsView::for_result(asked, &s.model);
+        s.results_view = Some(view);
+    }
     Ok(summary)
 }
 
@@ -4346,6 +4385,63 @@ pub(crate) mod tests {
         assert!(s.execute("solve.nonlinear", &json!({"step": "Bend"})).is_err(), "a linear step");
         let all = s.execute("solve.run", &json!({})).unwrap();
         assert_eq!(all["steps"].as_array().map(Vec::len), Some(3), "{all}");
+    }
+
+    /// A plastic 10×1×1 bar: step `Preload` pulls 0.05 at one end, step `Service` continues from it with a
+    /// pull of 0.02.
+    fn chained_bar(s: &mut Session) {
+        s.run_script(&json!([
+            {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0, 0, 0], [10, 0, 0], [10, 1, 0], [0, 1, 0], [0, 0, 1], [10, 0, 1], [10, 1, 1], [0, 1, 1]], "divisions": [2, 1, 1], "faces": {"6": "x0", "3": "y0", "1": "z0", "4": "x10"}}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+            {"command": "model.set.create", "params": {"name": "x0", "geometry": [{"body": "Bar", "face": "x0"}]}},
+            {"command": "model.set.create", "params": {"name": "y0", "geometry": [{"body": "Bar", "face": "y0"}]}},
+            {"command": "model.set.create", "params": {"name": "z0", "geometry": [{"body": "Bar", "face": "z0"}]}},
+            {"command": "model.set.create", "params": {"name": "x10", "geometry": [{"body": "Bar", "face": "x10"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 200000, "poisson": 0.3}, "plastic": {"type": "bilinear", "yield_stress": 200, "hardening_modulus": 2000, "hardening": "isotropic"}}},
+            {"command": "model.section.create", "params": {"name": "bar", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "sx", "type": "symmetry", "target": {"set": "x0"}, "plane": "x"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "sy", "type": "symmetry", "target": {"set": "y0"}, "plane": "y"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "sz", "type": "symmetry", "target": {"set": "z0"}, "plane": "z"}},
+            {"command": "model.boundary_condition.create", "params": {"name": "pull1", "type": "displacement", "target": {"set": "x10"}, "values": [0.05, null, null, null, null, null]}},
+            {"command": "model.boundary_condition.create", "params": {"name": "pull2", "type": "displacement", "target": {"set": "x10"}, "values": [0.02, null, null, null, null, null]}},
+            {"command": "model.step.create", "params": {"name": "Preload", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "initial_increment": 0.1, "max_increment": 0.1}, "boundary_conditions": ["sx", "sy", "sz", "pull1"], "loads": []}},
+            {"command": "model.step.create", "params": {"name": "Service", "procedure": {"type": "nonlinear_static", "nonlinear_geometry": false, "continues_from": "Preload", "initial_increment": 0.1, "max_increment": 0.1}, "boundary_conditions": ["sx", "sy", "sz", "pull2"], "loads": []}},
+        ])).unwrap();
+    }
+
+    /// Solving a continued nonlinear static step through `solve.nonlinear` (with or without the
+    /// predecessor solved first) reproduces the `#1304` 10×1×1 bar benchmark.
+    #[test]
+    fn chained_nonlinear_steps_run_and_match_load_path() {
+        let mut s = Session::default();
+        chained_bar(&mut s);
+        // Solving Service directly solves Preload too and stores both current.
+        let r2 = s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap();
+        assert!(s.result("Preload").is_some() && s.result("Service").is_some());
+        let ep1 =
+            s.execute("solve.probe", &json!({"step": "Preload", "elements": [1]})).unwrap()["elements"][0]["plastic_strain"][0].as_f64().unwrap();
+        let ep2 = r2["max_plastic_strain"]["value"].as_f64().unwrap();
+        assert!((ep1 - 0.0039604).abs() < 1e-6, "{ep1}");
+        assert!((ep2 - 0.0048721).abs() < 1e-6, "{ep2}");
+        let hist = s.execute("solve.history", &json!({"step": "Service", "sets": ["x10"]})).unwrap();
+        let rx_sum = hist["sets"][0]["reaction"].as_array().unwrap().last().unwrap()[0].as_f64().unwrap();
+        assert!((rx_sum + 209.744).abs() < 1e-2, "{rx_sum}");
+    }
+
+    /// Solving a continued step first, with no results shown, shows that step, not the ancestor
+    /// solved on the way; a view already shown stays.
+    #[test]
+    fn solving_a_continued_step_shows_the_step_asked_for() {
+        let mut s = Session::default();
+        chained_bar(&mut s);
+        s.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap();
+        assert!(s.result("Preload").is_some());
+        assert_eq!(s.results_view.as_ref().map(|v| v.step.as_str()), Some("Service"));
+        let mut kept = Session::default();
+        chained_bar(&mut kept);
+        kept.execute("solve.nonlinear", &json!({"step": "Preload"})).unwrap();
+        kept.execute("solve.nonlinear", &json!({"step": "Service"})).unwrap();
+        assert_eq!(kept.results_view.as_ref().map(|v| v.step.as_str()), Some("Preload"));
     }
 
     /// solve.history of a nonlinear step lists each reference point's motion and reaction per frame.

@@ -1452,6 +1452,9 @@ const PROCEDURE: Field = variants(
                 flag("nonlinear_geometry", "Nonlinear geometry")
                     .help("Account for large displacements and rotations. Needed for buckling-like and large-deflection problems.")
                     .def("true"),
+                reference("continues_from", "Continues from", C::Step)
+                    .help("An earlier nonlinear static step whose final displacements, stresses, plastic history and contact state this step starts from.")
+                    .hint("undeformed when empty"),
                 range("initial_increment", "Initial increment", D::None, 0.0, 1.0)
                     .help("First increment, as a fraction of the step (0.1 = 10 %).")
                     .def("0.1"),
