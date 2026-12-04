@@ -11,6 +11,8 @@
 //! - [`gradient`]: least-squares cell gradients, exact for linear fields.
 //! - [`lines`]: lines of cells from the walls, the line preconditioner's bound and the Chebyshev
 //!   iteration count of the pressure solve.
+//! - [`pressure`]: the pressure Helmholtz solve: line-preconditioned Chebyshev iteration, f64 and
+//!   parallel over fixed blocks of lines.
 //! - [`flux`]: the face operators: mass balance, kinetic-energy-conserving convection, viscous
 //!   stress, face pressures and the filtered pressure-difference flux.
 //! - [`boundary`]: walls, inflow, outflow and receiver ports, and the port's two cell layers.
@@ -34,6 +36,7 @@ pub mod geometry;
 pub mod gradient;
 pub mod lines;
 pub mod mesh;
+pub mod pressure;
 pub mod step;
 #[cfg(test)]
 mod testing;
