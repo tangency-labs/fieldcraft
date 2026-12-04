@@ -12,5 +12,6 @@ workspace = true
 fieldcraft-model = { workspace = true }
 fieldcraft-fem = { workspace = true }
 fieldcraft-parallel = { workspace = true }
+libm = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

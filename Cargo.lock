@@ -2159,6 +2159,7 @@ dependencies = [
  "fieldcraft-fem",
  "fieldcraft-model",
  "fieldcraft-parallel",
+ "libm",
  "serde",
  "thiserror 2.0.21",
 ]

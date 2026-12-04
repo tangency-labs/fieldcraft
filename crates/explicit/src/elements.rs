@@ -31,6 +31,19 @@
 //! 2c/h, and k = κ ρ c² h / 16 puts their frequency at √κ · 2c/h. (These normalizations are ours;
 //! the paper leaves the scale of the coefficient to the user.)
 //!
+//! **One-point 2D quadrilateral and constant-strain triangle** (`quad4`, `tri3`): `quad4` uses
+//! one-point uniform strain with 2D Flanagan–Belytschko (1981) hourglass control on its single
+//! mode γ = h − (1/V) Σ_J (h_J x_J) b_J, with size h = V / √λ_max(Σ b bᵀ), viscous damping
+//! C = κ ρ c t h / 4, and stiffness k = κ ρ c² t / 4 (matching the 3D normalisation per unit
+//! thickness `t`). Under plane stress (`σ_zz = 0`), J2/Johnson–Cook flow enforces `σ_zz = 0` via
+//! scalar bracketed secant/bisection over the radial return (J. C. Simo, R. L. Taylor, *A return
+//! mapping algorithm for plane stress elastoplasticity*, IJNME 22(3):649–670, 1986), nonlinear
+//! geometry updates thickness via `t_{n+1} = t_n exp(Δε_zz)` (T. Belytschko et al. 2014, §6.4.3),
+//! and hyperelastic plane stress solves `τ_zz(F_2D, λ_z) = 0` by safeguarded Newton with exact
+//! spatial derivative `∂τ_zz/∂λ_z = (c_zzzz + 2τ_zz)/λ_z` from `τ_zz = λ_z² S_zz` and
+//! `c_zzzz = λ_z⁴ C_zzzz` (J. C. Simo, T. J. R. Hughes, *Computational Inelasticity*, Springer
+//! 1998, §10.2; G. A. Holzapfel, *Nonlinear Solid Mechanics*, Wiley 2000, §6.6).
+//!
 //! **Average nodal pressure tetrahedron** (J. Bonet, A. J. Burton, Commun. Numer. Methods Eng.
 //! 14(5):437–449, 1998), in rate form: the volumetric strain increment of each node is the
 //! volume-weighted mean of its tetrahedra's, and each tetrahedron takes the mean of its nodes' as
@@ -56,9 +69,10 @@
 
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::material::stress;
+use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::plasticity::{Increment, PointState};
 use fieldcraft_fem::rotation::{self, IDENTITY, Mat3, Polar};
-use fieldcraft_fem::uniform::{Hex8, Tet4, UniformStrain};
+use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
 use fieldcraft_model::{BulkViscosity, HourglassKind, StressRate};
 
 use crate::system::{Material, NODE_DOFS, System};
@@ -122,8 +136,11 @@ pub struct ElementState {
     pub strain: [f64; 6],
     /// The polar rotation and stretch (Green–Naghdi rate and orthotropic materials).
     pub polar: Polar,
-    /// Stiffness-form hourglass generalized forces Q_α (one-point hexahedra).
+    /// Stiffness-form hourglass generalized forces Q_α (one-point hexahedra, and slot 0 for
+    /// one-point quadrilaterals).
     pub hourglass: [[f64; 3]; 4],
+    /// Current thickness of a 2D plane element (1.0 for 3D solids and trusses).
+    pub thickness: f64,
     /// Work of the stress on the element (its internal energy, hourglass apart).
     pub energy: f64,
     /// Plastic work on the element.
@@ -145,15 +162,22 @@ pub struct State {
 
 impl State {
     pub fn new(sys: &System) -> State {
-        let mut material = vec![usize::MAX; sys.elements.len()];
-        for (index, m) in sys.hexes.iter().map(|h| (h.index, h.material)).chain(sys.tets.iter().map(|t| (t.index, t.material))) {
-            if let Some(slot) = material.get_mut(index) {
-                *slot = m;
+        let mut info = vec![(usize::MAX, 1.0f64); sys.elements.len()];
+        for (index, m, t) in sys
+            .hexes
+            .iter()
+            .map(|h| (h.index, h.material, 1.0))
+            .chain(sys.tets.iter().map(|t| (t.index, t.material, 1.0)))
+            .chain(sys.quads.iter().map(|q| (q.index, q.material, q.thickness)))
+            .chain(sys.tris.iter().map(|t| (t.index, t.material, t.thickness)))
+        {
+            if let Some(slot) = info.get_mut(index) {
+                *slot = (m, t);
             }
         }
-        let elements = material
+        let elements = info
             .into_iter()
-            .map(|m| {
+            .map(|(m, thickness)| {
                 let j2 = sys.materials.get(m).and_then(|m| m.j2.as_ref());
                 let temperature = j2.map_or(0.0, |j| j.initial_temperature());
                 ElementState {
@@ -162,6 +186,7 @@ impl State {
                     strain: [0.0; 6],
                     polar: Polar::default(),
                     hourglass: [[0.0; 3]; 4],
+                    thickness,
                     energy: 0.0,
                     plastic_work: 0.0,
                     failed: None,
@@ -284,19 +309,13 @@ fn rotation_of(sys: &System, mat: &Material, es: &mut ElementState, g: &Mat3, la
     }
 }
 
-/// Rotate an element's state with `q`, then add the constitutive increment for the strain
-/// increment `d` (engineering shears) with volumetric part `vol` (the tetrahedron's averaged
-/// one; the trace of `d` for the hexahedron), track its energy at the midpoint volume `volume`,
-/// and check for erosion.
-#[allow(clippy::too_many_arguments)]
-fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f64, dt: f64, density: f64, volume: f64) {
-    let p = &mut es.point;
+fn rotate_state(es: &mut ElementState, q: &Mat3) {
     if *q != IDENTITY {
         // Only the parts of the state that are in use (a back stress with kinematic hardening,
         // hourglass forces with stiffness-form control).
-        p.stress = rotation::rotate(q, &p.stress);
-        if p.back != [0.0; 6] {
-            p.back = rotation::rotate(q, &p.back);
+        es.point.stress = rotation::rotate(q, &es.point.stress);
+        if es.point.back != [0.0; 6] {
+            es.point.back = rotation::rotate(q, &es.point.back);
         }
         es.strain = rotation::rotate_strain(q, &es.strain);
         if es.hourglass != [[0.0; 3]; 4] {
@@ -305,6 +324,26 @@ fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f6
             }
         }
     }
+}
+
+fn check_erosion(mat: &Material, es: &mut ElementState) {
+    if es.failed.is_none() {
+        if es.point.damage >= 1.0 {
+            es.failed = Some(Failure::Damage);
+        } else if mat.erosion.is_some_and(|e| es.point.plastic_strain >= e) {
+            es.failed = Some(Failure::PlasticStrain);
+        }
+    }
+}
+
+/// Rotate an element's state with `q`, then add the constitutive increment for the strain
+/// increment `d` (engineering shears) with volumetric part `vol` (the tetrahedron's averaged
+/// one; the trace of `d` for the hexahedron), track its energy at the midpoint volume `volume`,
+/// and check for erosion.
+#[allow(clippy::too_many_arguments)]
+fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f64, dt: f64, density: f64, volume: f64) {
+    rotate_state(es, q);
+    let p = &mut es.point;
     let before = p.stress;
     let inc = match &mat.j2 {
         Some(j2) => j2.update(p, d, vol, dt, density),
@@ -335,13 +374,218 @@ fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f6
     }
     es.energy += work * volume;
     es.plastic_work += inc.plastic_work * volume;
-    if es.failed.is_none() {
-        if p.damage >= 1.0 {
-            es.failed = Some(Failure::Damage);
-        } else if mat.erosion.is_some_and(|e| p.plastic_strain >= e) {
-            es.failed = Some(Failure::PlasticStrain);
+    check_erosion(mat, es);
+}
+
+/// Relative stress residual tolerance for scalar plane-stress root finding (`~1e3 * f64::EPSILON`).
+const PLANE_STRESS_STRESS_TOL: f64 = 1e-12; // unit-factors: dimensionless relative stress residual tolerance
+/// Strain-bracket collapse tolerance near `f64::EPSILON`.
+const PLANE_STRESS_STEP_TOL: f64 = 1e-14;
+/// Minimum initial bracket expansion seed (in strain units) when the trial residual is tiny.
+const PLANE_STRESS_MIN_SPAN: f64 = 1e-12; // unit-factors: dimensionless strain bracket expansion seed
+/// Lower bound on the secant tangent stiffness as a fraction of elastic `D_zz` to avoid huge trial jumps.
+const PLANE_STRESS_K_FLOOR: f64 = 0.1;
+const PLANE_STRESS_MAX_BRACKET: usize = 32;
+const PLANE_STRESS_MAX_ITERS: usize = 48;
+
+/// Positive lower bound on thickness stretch `λ_z` preventing singular `F_zz <= 0`.
+const LAMBDA_Z_MIN: f64 = 1e-6; // unit-factors: dimensionless thickness stretch lower bound
+const LAMBDA_Z_MAX_ITERS: usize = 32;
+/// Relative step convergence tolerance for `λ_z` Newton iteration.
+const LAMBDA_Z_STEP_TOL: f64 = 1e-14;
+
+/// Solve the scalar plane-stress condition `σ_zz(Δε_zz) = 0` for a yielding J2 material point
+/// using bracketed secant/bisection around the elastic trial `d_zz_elastic`.
+#[allow(clippy::too_many_arguments)]
+fn j2_plane_stress(
+    j2: &fieldcraft_fem::plasticity::J2,
+    point: &mut PointState,
+    d_xx: f64,
+    d_yy: f64,
+    g_xy: f64,
+    d_zz_elastic: f64,
+    d33: f64,
+    dt: f64,
+    density: f64,
+) -> Result<(f64, Increment)> {
+    let eval = |x: f64| -> (PointState, Increment) {
+        let mut s = *point;
+        let inc = j2.update(&mut s, &[d_xx, d_yy, x, g_xy, 0.0, 0.0], d_xx + d_yy + x, dt, density);
+        (s, inc)
+    };
+    let (mut s0, inc0) = eval(d_zz_elastic);
+    if inc0.plastic_strain == 0.0 {
+        s0.stress[2] = 0.0;
+        *point = s0;
+        return Ok((d_zz_elastic, inc0));
+    }
+    let scale = d33 * (PLANE_STRESS_MIN_SPAN + d_xx.abs() + d_yy.abs() + g_xy.abs() + d_zz_elastic.abs());
+    let tol = PLANE_STRESS_STRESS_TOL * scale;
+    let (mut xa, mut sa, mut inca) = (d_zz_elastic, s0, inc0);
+    let mut fa = sa.stress[2];
+    if fa.abs() <= tol {
+        sa.stress[2] = 0.0;
+        *point = sa;
+        return Ok((xa, inca));
+    }
+    let step_k = j2.bulk.max(PLANE_STRESS_K_FLOOR * d33);
+    let mut xb = xa - fa / step_k;
+    let (mut sb, mut incb) = eval(xb);
+    let mut fb = sb.stress[2];
+    let mut span = (xb - xa).abs().max(PLANE_STRESS_MIN_SPAN);
+    for _ in 0..PLANE_STRESS_MAX_BRACKET {
+        if fa * fb <= 0.0 {
+            break;
+        }
+        span *= 2.0;
+        xb = if fa > 0.0 { xa - span } else { xa + span };
+        let res = eval(xb);
+        sb = res.0;
+        incb = res.1;
+        fb = sb.stress[2];
+    }
+    if !(fa * fb <= 0.0) || !fa.is_finite() || !fb.is_finite() {
+        return Err(Error::Unstable(format!("plane-stress J2 out-of-plane strain bracket did not enclose σ_zz = 0 (fa={fa:.3e}, fb={fb:.3e})")));
+    }
+    if fa > fb {
+        std::mem::swap(&mut xa, &mut xb);
+        std::mem::swap(&mut fa, &mut fb);
+        std::mem::swap(&mut sa, &mut sb);
+        std::mem::swap(&mut inca, &mut incb);
+    }
+    let (mut best_x, mut best_s, mut best_inc) = if fa.abs() < fb.abs() { (xa, sa, inca) } else { (xb, sb, incb) };
+    for _ in 0..PLANE_STRESS_MAX_ITERS {
+        if best_s.stress[2].abs() <= tol || (xb - xa).abs() <= PLANE_STRESS_STEP_TOL * (1.0 + best_x.abs()) {
+            break;
+        }
+        let secant = if (fb - fa).abs() > 0.0 { xa - fa * (xb - xa) / (fb - fa) } else { 0.5 * (xa + xb) };
+        let xm = if secant > xa && secant < xb { secant } else { 0.5 * (xa + xb) };
+        let (sm, incm) = eval(xm);
+        let fm = sm.stress[2];
+        if fm.abs() < best_s.stress[2].abs() {
+            best_x = xm;
+            best_s = sm;
+            best_inc = incm;
+        }
+        if fm <= 0.0 {
+            xa = xm;
+            fa = fm;
+        } else {
+            xb = xm;
+            fb = fm;
         }
     }
+    if !(best_s.stress[2].abs() <= tol && best_s.stress[2].is_finite()) {
+        return Err(Error::Unstable(format!("plane-stress J2 iteration did not converge (|σ_zz| = {:.3e} > tol {tol:.3e})", best_s.stress[2].abs())));
+    }
+    best_s.stress[2] = 0.0;
+    *point = best_s;
+    Ok((best_x, best_inc))
+}
+
+/// Plane-stress rate update (`σ_zz = 0`): rotates state with `q`, computes the out-of-plane
+/// mechanical strain increment `d_zz_mech` enforcing `σ_zz = 0`, updates thickness `t` when
+/// `nonlinear` is true, tracks energy and erosion, and returns `(t_mid, t_next)`.
+#[allow(clippy::too_many_arguments)]
+fn plane_stress_update(
+    mat: &Material,
+    es: &mut ElementState,
+    q: &Mat3,
+    d: &[f64; 6],
+    thermal: f64,
+    dt: f64,
+    density: f64,
+    mid_area: f64,
+    t_prev: f64,
+    nonlinear: bool,
+) -> Result<(f64, f64)> {
+    rotate_state(es, q);
+    let (d_xx, d_yy, g_xy) = (d[0] - thermal, d[1] - thermal, d[3]);
+    let before = es.point.stress;
+    let d3d = &mat.elasticity;
+    let (d_zz_mech, inc) = match &mat.j2 {
+        Some(j2) => {
+            let d_zz_el = -(d3d[2][0] * d_xx + d3d[2][1] * d_yy + d3d[2][3] * g_xy) / d3d[2][2];
+            if j2.flow.is_none() {
+                let inc = j2.update(&mut es.point, &[d_xx, d_yy, d_zz_el, g_xy, 0.0, 0.0], d_xx + d_yy + d_zz_el, dt, density);
+                es.point.stress[2] = 0.0;
+                (d_zz_el, inc)
+            } else {
+                j2_plane_stress(j2, &mut es.point, d_xx, d_yy, g_xy, d_zz_el, d3d[2][2], dt, density)?
+            }
+        }
+        None => {
+            let r = es.polar.rotation;
+            let d_in = [d_xx, d_yy, 0.0, g_xy, 0.0, 0.0];
+            let mut local = if r == IDENTITY { d_in } else { rotation::rotate_strain(&rotation::transpose(&r), &d_in) };
+            let d_zz = -(d3d[2][0] * local[0] + d3d[2][1] * local[1] + d3d[2][3] * local[3]) / d3d[2][2];
+            local[2] = d_zz;
+            let ds = if r == IDENTITY { stress(d3d, &local) } else { rotation::rotate(&r, &stress(d3d, &local)) };
+            for (s, x) in es.point.stress.iter_mut().zip(ds) {
+                *s += x;
+            }
+            es.point.stress[2] = 0.0;
+            (d_zz, Increment::default())
+        }
+    };
+    let d_mech = [d_xx, d_yy, d_zz_mech, g_xy, 0.0, 0.0];
+    let mut work = 0.0;
+    for k in 0..6 {
+        work += 0.5 * (before[k] + es.point.stress[k]) * d_mech[k];
+        es.strain[k] += d_mech[k];
+    }
+    let d_zz_total = d_zz_mech + thermal;
+    let t_next = if nonlinear { t_prev * libm::exp(d_zz_total) } else { t_prev };
+    let t_mid = 0.5 * (t_prev + t_next);
+    let volume = mid_area * t_mid;
+    es.energy += work * volume;
+    es.plastic_work += inc.plastic_work * volume;
+    check_erosion(mat, es);
+    Ok((t_mid, t_next))
+}
+
+/// Solve `τ_zz(F_2D, λ_z) = 0` for hyperelastic plane stress, updating `f[2][2] = λ_z` and
+/// returning `(λ_z, j)`.
+fn solve_plane_stress_lambda(model: &MaterialModel, f: &mut Mat3, det2: f64, lambda_init: f64, stiffest: f64) -> Result<(f64, f64)> {
+    let unstable = |e: fieldcraft_fem::Error| Error::Unstable(e.to_string());
+    let mut lam = lambda_init.max(LAMBDA_Z_MIN);
+    let (mut lo, mut hi): (Option<f64>, Option<f64>) = (None, None);
+    let tol = PLANE_STRESS_STRESS_TOL * stiffest;
+    for _ in 0..LAMBDA_Z_MAX_ITERS {
+        f[2][2] = lam;
+        let r = model.response(f, None, &[], &mut []).map_err(unstable)?;
+        let val = r.stress[2];
+        if val.abs() <= tol {
+            return Ok((lam, det2 * lam));
+        }
+        if val < 0.0 {
+            lo = Some(lam);
+        } else {
+            hi = Some(lam);
+        }
+        let deriv = (r.tangent[2][2] + 2.0 * val) / lam;
+        let mut next = if deriv > 0.0 && deriv.is_finite() { lam - val / deriv } else { 0.5 * lam };
+        match (lo, hi) {
+            (Some(a), Some(b)) if !(next > a && next < b) => next = 0.5 * (a + b),
+            _ if next <= 0.0 || !next.is_finite() => next = 0.5 * lam,
+            _ => {}
+        }
+        if (next - lam).abs() <= LAMBDA_Z_STEP_TOL * lam {
+            lam = next;
+            break;
+        }
+        lam = next;
+    }
+    f[2][2] = lam;
+    let final_r = model.response(f, None, &[], &mut []).map_err(unstable)?;
+    let final_val = final_r.stress[2];
+    if !(final_val.abs() <= tol && final_val.is_finite()) {
+        return Err(Error::Unstable(format!(
+            "hyperelastic plane-stress thickness stretch did not converge (λ_z = {lam:.6e}, |τ_zz| = {:.3e} > tol {tol:.3e})",
+            final_val.abs()
+        )));
+    }
+    Ok((lam, det2 * lam))
 }
 
 /// The hyperelastic update of an element at deformation gradient `f` (the hexahedron's mean,
@@ -390,6 +634,37 @@ fn hyperelastic(
     Ok(((normal + stress) / mat.stiffest).max(1.0))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn hyperelastic_plane(
+    model: &MaterialModel,
+    stiffest: f64,
+    plane_stress: bool,
+    es: &mut ElementState,
+    f: &Mat3,
+    j: f64,
+    d: &[f64; 6],
+    volume: f64,
+) -> Result<f64> {
+    let unstable = |e: fieldcraft_fem::Error| Error::Unstable(e.to_string());
+    if !(j > 0.0 && j.is_finite()) {
+        return Err(Error::Unstable(format!("the material is inverted (volume ratio {j:.3e})")));
+    }
+    let r = model.response(f, None, &[], &mut []).map_err(unstable)?;
+    let before = es.point.stress;
+    es.point.stress = r.stress.map(|t| t / j);
+    if plane_stress {
+        es.point.stress[2] = 0.0;
+    }
+    let work: f64 = (0..6).map(|k| 0.5 * (before[k] + es.point.stress[k]) * d[k]).sum();
+    es.energy += work * volume;
+    if let Some(e) = fieldcraft_fem::constitutive::logarithmic_strain(f) {
+        es.strain = e;
+    }
+    let normal = r.tangent[0][0].max(r.tangent[1][1]) / j;
+    let stress = es.point.stress.iter().fold(0.0f64, |m, s| m.max(s.abs()));
+    Ok(((normal + stress) / stiffest).max(1.0))
+}
+
 /// The mechanical part of a strain increment: less the thermal strain increment `thermal` in
 /// every normal direction (isotropic expansion, the same in any frame).
 fn mechanical(mut d: [f64; 6], thermal: f64) -> [f64; 6] {
@@ -402,10 +677,16 @@ fn mechanical(mut d: [f64; 6], thermal: f64) -> [f64; 6] {
 }
 
 /// The density and dilatational wave speed of an element of rest volume `rest`, now of volume
+/// `volume`, for normal stiffness `stiffest`.
+fn current_with(density: f64, stiffest: f64, rest: f64, volume: f64) -> (f64, f64) {
+    let rho = density * rest / volume;
+    (rho, (stiffest / rho).sqrt())
+}
+
+/// The density and dilatational wave speed of an element of rest volume `rest`, now of volume
 /// `volume`.
 fn current(mat: &Material, rest: f64, volume: f64) -> (f64, f64) {
-    let rho = mat.density * rest / volume;
-    (rho, (mat.stiffest / rho).sqrt())
+    current_with(mat.density, mat.stiffest, rest, volume)
 }
 
 /// The bound ω² ≤ k λ_max(Σ b bᵀ) / (V m_min) on an element's highest frequency
@@ -445,6 +726,41 @@ pub fn hex_scales(
         HourglassKind::Stiffness => {
             let stiffness = kappa * density * wave2 * size / 16.0;
             omega2 += stiffness * hourglass_gram_bound(gamma, mass);
+            stiffness
+        }
+    };
+    HexScales { size, coefficient, omega2 }
+}
+
+/// Σ_I γ_I² / m_I for the single hourglass mode of a 2D quadrilateral.
+pub fn quad_hourglass_gram(gamma: &[f64; 4], mass: &[f64; 4]) -> f64 {
+    gamma.iter().zip(mass).map(|(g, m)| g * g / m).sum()
+}
+
+/// The [`HexScales`] of a 2D quadrilateral in configuration `k` with shape vector `gamma` and
+/// thickness `thickness`.
+#[allow(clippy::too_many_arguments)]
+pub fn quad_scales(
+    k: &Quad4,
+    gamma: &[f64; 4],
+    mass: &[f64; 4],
+    theory: Theory,
+    mat: &Material,
+    density: f64,
+    thickness: f64,
+    hourglass: fieldcraft_model::Hourglass,
+) -> HexScales {
+    let norm = k.gradient_norm();
+    // h: the edge of the square with the element's area and gradient norm.
+    let size = k.volume / norm.sqrt();
+    let wave2 = mat.plane_stiffest(theory) / density;
+    let mut omega2 = frequency_bound(k, norm, mat.plane_modulus(theory), mass);
+    let kappa = hourglass.coefficient;
+    let coefficient = match hourglass.kind {
+        HourglassKind::Viscous => kappa * density * wave2.sqrt() * thickness * size / 4.0,
+        HourglassKind::Stiffness => {
+            let stiffness = kappa * density * wave2 * thickness / 4.0;
+            omega2 += stiffness * quad_hourglass_gram(gamma, mass);
             stiffness
         }
     };
@@ -700,12 +1016,200 @@ fn tetrahedron(
     Ok(Outcome::Forces(element.finish(&es.point.stress, &inc.v, m.bulk)))
 }
 
+struct PlaneParams<'a, const N: usize> {
+    label: u32,
+    material: usize,
+    theory: Theory,
+    rest_thickness: f64,
+    rest: &'a UniformStrain<N>,
+    thermal_rate: f64,
+    mass_factor: f64,
+}
+
+struct PlaneUpdate<const N: usize> {
+    e: Nodal<N>,
+    mid: UniformStrain<N>,
+    now: UniformStrain<N>,
+    density: f64,
+    wave_speed: f64,
+    thickness: f64,
+    stiffer: f64,
+}
+
+/// Shared kinematic & constitutive step for 2D plane continuum elements (`Quad4` and `Tri3`).
+fn plane_step<const N: usize>(
+    sys: &System,
+    p: &PlaneParams<'_, N>,
+    nodes: &[usize; N],
+    m: &Motion,
+    es: &mut ElementState,
+    deformed: impl Fn(&[[f64; 3]; N], f64) -> fieldcraft_fem::Result<UniformStrain<N>>,
+) -> Result<Option<PlaneUpdate<N>>> {
+    let Some(mat) = sys.materials.get(p.material) else { return Ok(None) };
+    if es.failed.is_some() {
+        return Ok(None);
+    }
+    let e = Nodal::gather(sys, nodes, m);
+    let x_now = e.positions(0.0);
+    let x_mid = e.positions(0.5);
+    let t_prev = if es.thickness > 0.0 { es.thickness } else { p.rest_thickness };
+    let build = |x: &[[f64; 3]; N], t: f64| deformed(x, t).map_err(|_| inverted(p.label, m.time));
+    let (mut mid, mut now) = if sys.nonlinear { (build(&x_mid, t_prev)?, build(&x_now, t_prev)?) } else { (*p.rest, *p.rest) };
+    let g = mid.gradient(&e.du);
+    let q = rotation_of(sys, mat, es, &g, p.label, m.time)?;
+    let (d, _) = rotation::split(&g);
+    let thermal = p.thermal_rate * m.dt;
+    let stiffest = mat.plane_stiffest(p.theory);
+    let plane_stress = matches!(p.theory, Theory::PlaneStress { .. });
+    let (rho, _) = current_with(mat.density, stiffest, p.rest.volume, now.volume);
+    let (stiffer, t_now) = match &mat.hyperelastic {
+        Some(model) => {
+            if q != IDENTITY && es.hourglass != [[0.0; 3]; 4] {
+                for h in &mut es.hourglass {
+                    *h = rotation::apply(&q, h);
+                }
+            }
+            let mut f = p.rest.gradient(&e.u);
+            for k in 0..3 {
+                f[k][k] += 1.0;
+            }
+            let det2 = f[0][0] * f[1][1] - f[0][1] * f[1][0];
+            if !(det2 > 0.0 && det2.is_finite()) {
+                return Err(inverted(p.label, m.time));
+            }
+            let (lam_now, j) = if plane_stress {
+                let lam_init = t_prev / p.rest_thickness;
+                solve_plane_stress_lambda(model, &mut f, det2, lam_init, stiffest)
+                    .map_err(|e| Error::Unstable(format!("element {} at time {:.6e}: {e}", p.label, m.time)))?
+            } else {
+                (1.0, det2)
+            };
+            let t_now = if sys.nonlinear && plane_stress { p.rest_thickness * lam_now } else { p.rest_thickness };
+            let t_mid = if sys.nonlinear && plane_stress { 0.5 * (t_prev + t_now) } else { p.rest_thickness };
+            if sys.nonlinear && plane_stress {
+                mid = build(&x_mid, t_mid)?;
+                now = build(&x_now, t_now)?;
+                es.thickness = t_now;
+            }
+            let d = mechanical(d, thermal);
+            let s = hyperelastic_plane(model, stiffest, plane_stress, es, &f, j, &d, mid.volume)
+                .map_err(|e| Error::Unstable(format!("element {} at time {:.6e}: {e}", p.label, m.time)))?;
+            (s, t_now)
+        }
+        None => {
+            let t_now = if plane_stress {
+                let mid_area = mid.volume / t_prev;
+                let (t_mid, t_next) = plane_stress_update(mat, es, &q, &d, thermal, m.dt, rho, mid_area, t_prev, sys.nonlinear)
+                    .map_err(|e| Error::Unstable(format!("element {} at time {:.6e}: {e}", p.label, m.time)))?;
+                if sys.nonlinear {
+                    mid = build(&x_mid, t_mid)?;
+                    now = build(&x_now, t_next)?;
+                    es.thickness = t_next;
+                }
+                t_next
+            } else {
+                let d_mech = mechanical(d, thermal);
+                update(mat, es, &q, &d_mech, d_mech[0] + d_mech[1] + d_mech[2], m.dt, rho, mid.volume);
+                p.rest_thickness
+            };
+            (1.0, t_now)
+        }
+    };
+    let (rho, c) = current_with(mat.density, stiffest, p.rest.volume, now.volume);
+    // Mass scaling raises the density the dynamics see (not the one adiabatic heating uses).
+    let (rho_s, c_s) = (rho * p.mass_factor, c / p.mass_factor.sqrt());
+    Ok(Some(PlaneUpdate { e, mid, now, density: rho_s, wave_speed: c_s, thickness: t_now, stiffer }))
+}
+
+/// One 2D 4-node quadrilateral's update and forces (1-point reduced integration + hourglass control).
+fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut ElementState) -> Result<Outcome<4>> {
+    let params = PlaneParams {
+        label: q.label,
+        material: q.material,
+        theory: q.theory,
+        rest_thickness: q.thickness,
+        rest: &q.kinematics,
+        thermal_rate: q.thermal_rate,
+        mass_factor: q.mass_factor,
+    };
+    let Some(step) = plane_step(sys, &params, &q.nodes, m, es, Quad4::quad4_deformed)? else {
+        return Ok(Outcome::Skipped);
+    };
+    if let Some(failure) = es.failed {
+        return Ok(Outcome::Eroded(failure));
+    }
+    let Some(mat) = sys.materials.get(q.material) else { return Ok(Outcome::Skipped) };
+    let hourglass = fieldcraft_model::Hourglass { kind: sys.hourglass, coefficient: sys.hourglass_coefficient };
+    let x_now = step.e.positions(0.0);
+    let (gamma, scales) = if sys.nonlinear {
+        let gamma = step.now.hourglass_vector(&x_now);
+        let scales = quad_scales(&step.now, &gamma, &q.mass, q.theory, mat, step.density, step.thickness, hourglass);
+        (gamma, scales)
+    } else {
+        (q.gamma, q.rest)
+    };
+    let mut f = [[0.0; 3]; 4];
+    let modes = if sys.hourglass == HourglassKind::Viscous { &step.e.v } else { &step.e.du };
+    let mut rate = [-0.0f64; 2];
+    for (x, gk) in modes.iter().zip(&gamma) {
+        rate[0] += x[0] * gk;
+        rate[1] += x[1] * gk;
+    }
+    let generalized = match (sys.hourglass, es.hourglass.first_mut()) {
+        (HourglassKind::Stiffness, Some(qa)) => {
+            qa[0] += scales.coefficient * rate[0];
+            qa[1] += scales.coefficient * rate[1];
+            [qa[0], qa[1]]
+        }
+        _ => [scales.coefficient * rate[0], scales.coefficient * rate[1]],
+    };
+    for (fk, gk) in f.iter_mut().zip(&gamma) {
+        fk[0] += generalized[0] * gk;
+        fk[1] += generalized[1] * gk;
+    }
+    let element = Element {
+        now: &step.now,
+        mid: &step.mid,
+        density: step.density,
+        wave_speed: step.wave_speed,
+        length: 2.0 * step.wave_speed / (step.stiffer * scales.omega2).sqrt(),
+    };
+    let mut forces = element.finish(&es.point.stress, &step.e.v, m.bulk);
+    forces.hourglass = Some(f);
+    Ok(Outcome::Forces(forces))
+}
+
+/// One 2D 3-node constant-strain triangle's update and forces.
+fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementState) -> Result<Outcome<3>> {
+    let params = PlaneParams {
+        label: t.label,
+        material: t.material,
+        theory: t.theory,
+        rest_thickness: t.thickness,
+        rest: &t.kinematics,
+        thermal_rate: t.thermal_rate,
+        mass_factor: t.mass_factor,
+    };
+    let Some(step) = plane_step(sys, &params, &t.nodes, m, es, Tri3::tri3)? else {
+        return Ok(Outcome::Skipped);
+    };
+    if let Some(failure) = es.failed {
+        return Ok(Outcome::Eroded(failure));
+    }
+    let Some(mat) = sys.materials.get(t.material) else { return Ok(Outcome::Skipped) };
+    let omega2 = step.stiffer
+        * if sys.nonlinear { frequency_bound(&step.now, step.now.gradient_norm(), mat.plane_modulus(t.theory), &t.mass) } else { t.omega2 };
+    let element =
+        Element { now: &step.now, mid: &step.mid, density: step.density, wave_speed: step.wave_speed, length: 2.0 * step.wave_speed / omega2.sqrt() };
+    Ok(Outcome::Forces(element.finish(&es.point.stress, &step.e.v, m.bulk)))
+}
+
 /// Evaluate the internal forces at the motion `m` into `ws`, updating the element states, and
 /// return the smallest critical increment of the elements still in the analysis.
 ///
 /// The elements are updated in parallel (each owns its state); their nodal forces are added in
-/// element order, hexahedra first, so every sum is the one of a sequential loop and the result
-/// does not depend on the number of threads.
+/// element order (`hexes`, `tets`, `quads`, `tris`, then `rods` and `discrete`), so every sum is
+/// the one of a sequential loop and the result does not depend on the number of threads.
 pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Workspace) -> Result<f64> {
     for f in [&mut ws.stress_force, &mut ws.hourglass_force, &mut ws.viscous_force] {
         f.fill(0.0);
@@ -808,6 +1312,50 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                         critical = critical.min(add_into([&mut *stress_force, &mut *hourglass_force, &mut *viscous_force], &t.nodes, &f));
                     }
                     _ => {}
+                }
+                Ok(())
+            },
+        )?;
+    }
+    if !sys.quads.is_empty() {
+        let State { elements, eroded } = state;
+        let quads = &sys.quads;
+        run(
+            elements,
+            quads.len(),
+            |i| quads.get(i).map_or(usize::MAX, |q| q.index),
+            |i, es| match quads.get(i) {
+                Some(q) => quadrilateral(sys, q, m, es),
+                None => Ok(Outcome::Skipped),
+            },
+            |i, outcome| {
+                let Some(q) = quads.get(i) else { return Ok(()) };
+                match outcome {
+                    Outcome::Skipped => {}
+                    Outcome::Eroded(failure) => eroded.push((q.index, failure)),
+                    Outcome::Forces(f) => critical = critical.min(add(ws, &q.nodes, &f)),
+                }
+                Ok(())
+            },
+        )?;
+    }
+    if !sys.tris.is_empty() {
+        let State { elements, eroded } = state;
+        let tris = &sys.tris;
+        run(
+            elements,
+            tris.len(),
+            |i| tris.get(i).map_or(usize::MAX, |t| t.index),
+            |i, es| match tris.get(i) {
+                Some(t) => triangle(sys, t, m, es),
+                None => Ok(Outcome::Skipped),
+            },
+            |i, outcome| {
+                let Some(t) = tris.get(i) else { return Ok(()) };
+                match outcome {
+                    Outcome::Skipped => {}
+                    Outcome::Eroded(failure) => eroded.push((t.index, failure)),
+                    Outcome::Forces(f) => critical = critical.min(add(ws, &t.nodes, &f)),
                 }
                 Ok(())
             },

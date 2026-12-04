@@ -1,13 +1,15 @@
-//! From the resolved model to the explicit system: elements (solids and trusses) with their
-//! materials and stable lengths, lumped masses with the point masses, springs and dashpots
-//! ([`crate::discrete`]), prescribed velocities, rigid walls, initial velocities and the load
-//! vector of an explicit dynamic step.
+//! From the resolved model to the explicit system: elements (solids, 2D plane stress/strain and
+//! trusses) with their materials and stable lengths, lumped masses with the point masses, springs
+//! and dashpots ([`crate::discrete`]), prescribed velocities, rigid walls, initial velocities and
+//! the load vector of an explicit dynamic step.
 
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::material::Elasticity;
+use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::plasticity::J2;
-use fieldcraft_fem::uniform::{Hex8, Tet4, modulus_bound};
+use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, modulus_bound, modulus_bound_2d};
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, face};
+use fieldcraft_model::nodal::edge_pressure;
 use fieldcraft_model::{
     BoundaryCondition, Elastic, ElementKind, ExplicitDynamic, Friction, HourglassKind, Integration, Load, Model, Resolved, SectionKind, Step,
     StressRate, Target,
@@ -15,10 +17,11 @@ use fieldcraft_model::{
 
 use crate::contact::Interface;
 use crate::discrete::{Discrete, Rod};
-use crate::elements::{HexScales, add_at, frequency_bound, hex_scales};
+use crate::elements::{HexScales, add_at, frequency_bound, hex_scales, quad_scales};
 use crate::{Error, Limits, Result};
 
 /// Degrees of freedom per node: the three translations, node-major (see [`System`]).
+/// In a 2D plane model the out-of-plane translation Z is held at zero.
 pub const NODE_DOFS: usize = 3;
 
 /// Most nodes whose histories a step records.
@@ -37,6 +40,12 @@ pub struct Material {
     pub modulus: f64,
     /// The largest normal stiffness M (λ + 2μ when isotropic): c = √(M/ρ).
     pub stiffest: f64,
+    pub plane_stress_wave_speed: f64,
+    pub plane_stress_modulus: f64,
+    pub plane_stress_stiffest: f64,
+    pub plane_strain_wave_speed: f64,
+    pub plane_strain_modulus: f64,
+    pub plane_strain_stiffest: f64,
     /// The hypoelastic(–plastic) update of an isotropic material; `None` for orthotropic
     /// elasticity, updated with [`Material::elasticity`].
     pub j2: Option<J2>,
@@ -48,6 +57,29 @@ pub struct Material {
     /// The (isotropic) expansion coefficient and reference temperature, when the material
     /// expands.
     pub expansion: Option<(f64, f64)>,
+}
+
+impl Material {
+    pub fn plane_wave_speed(&self, theory: Theory) -> f64 {
+        match theory {
+            Theory::PlaneStress { .. } => self.plane_stress_wave_speed,
+            _ => self.plane_strain_wave_speed,
+        }
+    }
+
+    pub fn plane_modulus(&self, theory: Theory) -> f64 {
+        match theory {
+            Theory::PlaneStress { .. } => self.plane_stress_modulus,
+            _ => self.plane_strain_modulus,
+        }
+    }
+
+    pub fn plane_stiffest(&self, theory: Theory) -> f64 {
+        match theory {
+            Theory::PlaneStress { .. } => self.plane_stress_stiffest,
+            _ => self.plane_strain_stiffest,
+        }
+    }
 }
 
 /// A one-point hexahedron.
@@ -82,6 +114,52 @@ pub struct Tet {
     pub material: usize,
     pub kinematics: Tet4,
     pub mass: [f64; 4],
+    /// The frequency bound ω² of the undeformed element.
+    pub omega2: f64,
+    pub length: f64,
+    /// The rate of its thermal strain, α ΔT / end time (every normal direction).
+    pub thermal_rate: f64,
+    /// Its density's factor from mass scaling (1 without).
+    pub mass_factor: f64,
+}
+
+/// A one-point 2D quadrilateral (plane stress or plane strain).
+#[derive(Debug, Clone)]
+pub struct Quad {
+    pub label: u32,
+    /// Position in [`System::elements`].
+    pub index: usize,
+    pub nodes: [usize; 4],
+    pub material: usize,
+    pub theory: Theory,
+    pub thickness: f64,
+    pub kinematics: Quad4,
+    pub gamma: [f64; 4],
+    /// Row-sum lumped masses of the element's nodes.
+    pub mass: [f64; 4],
+    /// Size, hourglass coefficient and frequency bound of the undeformed element.
+    pub rest: HexScales,
+    /// The element's stable length: its critical increment without bulk viscosity is
+    /// `length / wave_speed`.
+    pub length: f64,
+    /// The rate of its thermal strain, α ΔT / end time (every normal direction).
+    pub thermal_rate: f64,
+    /// Its density's factor from mass scaling (1 without).
+    pub mass_factor: f64,
+}
+
+/// A constant-strain 2D triangle (plane stress or plane strain).
+#[derive(Debug, Clone)]
+pub struct Tri {
+    pub label: u32,
+    /// Position in [`System::elements`].
+    pub index: usize,
+    pub nodes: [usize; 3],
+    pub material: usize,
+    pub theory: Theory,
+    pub thickness: f64,
+    pub kinematics: Tri3,
+    pub mass: [f64; 3],
     /// The frequency bound ω² of the undeformed element.
     pub omega2: f64,
     pub length: f64,
@@ -152,7 +230,11 @@ pub struct System {
     pub materials: Vec<Material>,
     pub hexes: Vec<Hex>,
     pub tets: Vec<Tet>,
+    pub quads: Vec<Quad>,
+    pub tris: Vec<Tri>,
     pub rods: Vec<Rod>,
+    /// Whether this is a 2D plane model (Z translation held at zero).
+    pub planar: bool,
     /// Row-sum lumped mass per node.
     pub mass: Vec<f64>,
     /// Point masses, springs and dashpots.
@@ -209,6 +291,10 @@ fn material(model: &Model, name: &str) -> Result<Material> {
         .ok_or_else(|| invalid(format!("material `{name}` has no density, and explicit dynamics needs one")))?;
     let d = fieldcraft_fem::elasticity(elastic).map_err(|e| invalid(format!("material `{name}`: {e}")))?;
     let stiffest = d[0][0].max(d[1][1]).max(d[2][2]);
+    let ps2 = Theory::PlaneStress { thickness: 1.0 }.elasticity(&d).map_err(|e| invalid(format!("material `{name}`: {e}")))?;
+    let pe2 = Theory::PlaneStrain { thickness: 1.0 }.elasticity(&d).map_err(|e| invalid(format!("material `{name}`: {e}")))?;
+    let plane_stress_stiffest = ps2[0][0].max(ps2[1][1]);
+    let plane_strain_stiffest = pe2[0][0].max(pe2[1][1]);
     // The model keeps plasticity, damage and erosion to isotropic materials.
     let j2 = match *elastic {
         Elastic::Isotropic { .. } => {
@@ -229,6 +315,12 @@ fn material(model: &Model, name: &str) -> Result<Material> {
         wave_speed: (stiffest / density).sqrt(),
         modulus: modulus_bound(elastic, &d),
         stiffest,
+        plane_stress_wave_speed: (plane_stress_stiffest / density).sqrt(),
+        plane_stress_modulus: modulus_bound_2d(elastic, &ps2, true),
+        plane_stress_stiffest,
+        plane_strain_wave_speed: (plane_strain_stiffest / density).sqrt(),
+        plane_strain_modulus: modulus_bound_2d(elastic, &pe2, false),
+        plane_strain_stiffest,
         j2,
         erosion: m.erosion.map(|e| e.plastic_strain),
         hyperelastic: m
@@ -253,9 +345,25 @@ fn check_formulation(kind: ElementKind, section_name: &str, f: &fieldcraft_model
         ElementKind::Hex8 => Ok(()),
         ElementKind::Tet4 if f.integration == Integration::Reduced => refuse("reduced integration of tet4 elements"),
         ElementKind::Tet4 => Ok(()),
+        ElementKind::Quad4 if f.incompatible_modes || f.integration == Integration::Full => refuse(
+            "fully integrated or incompatible-mode quad4 in explicit dynamics (explicit quad4 elements are one-point with hourglass control: set the section's integration to reduced)",
+        ),
+        ElementKind::Quad4 => Ok(()),
+        ElementKind::Tri3 if f.integration == Integration::Reduced => refuse("reduced integration of tri3 elements"),
+        ElementKind::Tri3 => Ok(()),
         ElementKind::Rod2 | ElementKind::Rod3 => Ok(()),
-        other => refuse(&format!("{} elements in explicit dynamics (it has one-point hex8 and nodal-pressure tet4 so far)", other.name())),
+        other => refuse(&format!(
+            "{} elements in explicit dynamics (it has one-point hex8, nodal-pressure tet4, 2D plane stress/strain quad4 and tri3, and trusses so far)",
+            other.name()
+        )),
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SectionShape {
+    Solid,
+    Rod(f64),
+    Plane(Theory, f64),
 }
 
 impl System {
@@ -270,18 +378,34 @@ impl System {
 
         // Elements by label, with their section's material.
         let mut materials: Vec<Material> = Vec::new();
-        let mut chosen: Vec<(u32, ElementKind, Vec<u32>, usize, Option<f64>)> = Vec::new();
+        let mut chosen: Vec<(u32, ElementKind, Vec<u32>, usize, SectionShape)> = Vec::new();
+        let mut has_solid = false;
+        let mut has_plane = false;
         for (name, section) in model.sections() {
-            let area = match section.kind {
-                SectionKind::Solid {} => None,
-                SectionKind::Rod { area } => Some(area),
+            let shape = match section.kind {
+                SectionKind::Solid {} => {
+                    has_solid = true;
+                    SectionShape::Solid
+                }
+                SectionKind::Rod { area } => SectionShape::Rod(area),
+                SectionKind::PlaneStress { thickness } => {
+                    has_plane = true;
+                    SectionShape::Plane(Theory::PlaneStress { thickness }, thickness)
+                }
+                SectionKind::PlaneStrain { thickness } => {
+                    has_plane = true;
+                    SectionShape::Plane(Theory::PlaneStrain { thickness }, thickness)
+                }
                 _ => {
                     return Err(Error::NotSupported(format!(
-                        "{} sections (section `{name}`); explicit dynamics has solid and truss elements so far",
+                        "{} sections (section `{name}`); explicit dynamics has solid, plane stress, plane strain and truss elements so far",
                         section.kind.name()
                     )));
                 }
             };
+            if has_solid && has_plane {
+                return Err(invalid("solid and 2D plane sections cannot be mixed in one model"));
+            }
             let mi = match materials.iter().position(|m| m.name == section.material) {
                 Some(i) => i,
                 None => {
@@ -292,7 +416,12 @@ impl System {
             let set = resolved.sets.get(&section.set).ok_or_else(|| invalid(format!("set `{}` is not resolved", section.set)))?;
             for &label in &set.elements {
                 let el = model.element(label).ok_or_else(|| invalid(format!("element {label} is missing")))?;
-                if area.is_some() != matches!(el.kind, ElementKind::Rod2 | ElementKind::Rod3) {
+                let fits = match shape {
+                    SectionShape::Solid => el.kind.dimension() == 3,
+                    SectionShape::Rod(_) => matches!(el.kind, ElementKind::Rod2 | ElementKind::Rod3),
+                    SectionShape::Plane(_, _) => el.kind.dimension() == 2,
+                };
+                if !fits {
                     return Err(invalid(format!(
                         "section `{name}`: a {} section cannot hold {} element {label}",
                         section.kind.name(),
@@ -306,7 +435,7 @@ impl System {
                         section.material
                     )));
                 }
-                chosen.push((label, el.kind, el.nodes.clone(), mi, area));
+                chosen.push((label, el.kind, el.nodes.clone(), mi, shape));
             }
         }
         chosen.sort_by_key(|e| e.0);
@@ -315,9 +444,11 @@ impl System {
         labels.extend(resolved.discrete_labels().filter(|l| model.node(*l).is_some()));
         labels.sort_unstable();
         labels.dedup();
+        let planar = has_plane;
         let layout = DofLayout::uniform(labels.iter().copied(), DofSet::TRANSLATIONS);
-        if layout.dofs() > max_dofs {
-            return Err(Error::Limit(format!("the model has {} degrees of freedom; the limit is {max_dofs}", layout.dofs())));
+        let active_dofs = if planar { 2 * labels.len() } else { layout.dofs() };
+        if active_dofs > max_dofs {
+            return Err(Error::Limit(format!("the model has {active_dofs} degrees of freedom; the limit is {max_dofs}")));
         }
         if layout.stride() != Some(NODE_DOFS) {
             return Err(Error::Internal("explicit dynamics needs three translations per node".into()));
@@ -327,6 +458,13 @@ impl System {
         }
         let xyz: Vec<[f64; 3]> =
             labels.iter().map(|l| model.node(*l).map(|n| n.xyz).ok_or_else(|| invalid(format!("node {l} is missing")))).collect::<Result<_>>()?;
+        if planar {
+            for (&label, p) in labels.iter().zip(&xyz) {
+                if p[2] != 0.0 {
+                    return Err(invalid(format!("node {label} has z = {} in a 2D plane model (all nodes must lie in the XY plane z = 0)", p[2])));
+                }
+            }
+        }
         let (n, dofs) = (labels.len(), layout.dofs());
         let mut sys = System {
             layout,
@@ -334,7 +472,10 @@ impl System {
             materials,
             hexes: Vec::new(),
             tets: Vec::new(),
+            quads: Vec::new(),
+            tris: Vec::new(),
             rods: Vec::new(),
+            planar,
             mass: vec![0.0; n],
             added_mass: Vec::new(),
             mass_scaling: None,
@@ -372,13 +513,13 @@ impl System {
                 ));
             }
         }
-        for (index, (label, kind, nodes, mi, area)) in chosen.into_iter().enumerate() {
+        for (index, (label, kind, nodes, mi, shape)) in chosen.into_iter().enumerate() {
             let idx: Vec<usize> = nodes.iter().map(|l| sys.node(*l).ok_or_else(|| Error::Internal(format!("node {l}")))).collect::<Result<_>>()?;
             let mat = sys.materials.get(mi).ok_or_else(|| Error::Internal("material index".into()))?;
             let (rho, c) = (mat.density, mat.wave_speed);
             let at = |e| Error::element(label, e);
-            match kind {
-                ElementKind::Hex8 => {
+            match (kind, shape) {
+                (ElementKind::Hex8, SectionShape::Solid) => {
                     let nodes: [usize; 8] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 8 nodes")))?;
                     let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
                     let k = Hex8::hex8(&x).map_err(at)?;
@@ -401,7 +542,7 @@ impl System {
                         mass_factor: 1.0,
                     });
                 }
-                ElementKind::Tet4 => {
+                (ElementKind::Tet4, SectionShape::Solid) => {
                     let nodes: [usize; 4] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 4 nodes")))?;
                     let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
                     let k = Tet4::tet4(&x).map_err(at)?;
@@ -421,8 +562,55 @@ impl System {
                         mass_factor: 1.0,
                     });
                 }
-                ElementKind::Rod2 | ElementKind::Rod3 => {
-                    let area = area.ok_or_else(|| Error::Internal("truss area".into()))?;
+                (ElementKind::Quad4, SectionShape::Plane(theory, thickness)) => {
+                    let nodes: [usize; 4] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 4 nodes")))?;
+                    let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
+                    let k = Quad4::quad4(&x, thickness).map_err(at)?;
+                    let gamma = k.hourglass_vector(&x);
+                    let mass = k.nodal_volume.map(|v| rho * v);
+                    let rest = quad_scales(&k, &gamma, &mass, theory, mat, rho, thickness, settings.hourglass);
+                    let length = 2.0 * mat.plane_wave_speed(theory) / rest.omega2.sqrt();
+                    sys.lump(&nodes, &mass);
+                    sys.quads.push(Quad {
+                        label,
+                        index,
+                        nodes,
+                        material: mi,
+                        theory,
+                        thickness,
+                        kinematics: k,
+                        gamma,
+                        mass,
+                        rest,
+                        length,
+                        thermal_rate: 0.0,
+                        mass_factor: 1.0,
+                    });
+                }
+                (ElementKind::Tri3, SectionShape::Plane(theory, thickness)) => {
+                    let nodes: [usize; 3] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 3 nodes")))?;
+                    let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
+                    let k = Tri3::tri3(&x, thickness).map_err(at)?;
+                    let mass = k.nodal_volume.map(|v| rho * v);
+                    let omega2 = frequency_bound(&k, k.gradient_norm(), mat.plane_modulus(theory), &mass);
+                    let length = 2.0 * mat.plane_wave_speed(theory) / omega2.sqrt();
+                    sys.lump(&nodes, &mass);
+                    sys.tris.push(Tri {
+                        label,
+                        index,
+                        nodes,
+                        material: mi,
+                        theory,
+                        thickness,
+                        kinematics: k,
+                        mass,
+                        omega2,
+                        length,
+                        thermal_rate: 0.0,
+                        mass_factor: 1.0,
+                    });
+                }
+                (ElementKind::Rod2 | ElementKind::Rod3, SectionShape::Rod(area)) => {
                     let source = model.material(&mat.name).ok_or_else(|| Error::Internal("truss material".into()))?;
                     if source.plastic.is_some() || source.damage.is_some() {
                         return Err(Error::NotSupported(format!(
@@ -444,7 +632,7 @@ impl System {
                     sys.lump(&idx, &mass);
                     sys.rods.push(rod);
                 }
-                other => return Err(Error::Internal(format!("{} element kind", other.name()))),
+                (other, _) => return Err(Error::Internal(format!("{} element kind", other.name()))),
             }
         }
         if let Some(scaling) = &settings.mass_scaling {
@@ -460,7 +648,7 @@ impl System {
         Ok(sys)
     }
 
-    /// Mass scaling to a target increment (see [`fieldcraft_model::MassScaling`]): each solid
+    /// Mass scaling to a target increment (see [`fieldcraft_model::MassScaling`]): each continuum
     /// element (of the set) whose stable increment times the step's scale is below the target
     /// gets its density times (target / increment)², its lumped masses and frequency bound with
     /// it; the added mass is kept per node and per section.
@@ -470,8 +658,7 @@ impl System {
             None => None,
         };
         let wanted = |label: u32| chosen.is_none_or(|l| l.binary_search(&label).is_ok());
-        let factor = |length: f64, material: usize, materials: &[Material]| -> f64 {
-            let c = materials.get(material).map_or(f64::INFINITY, |m| m.wave_speed);
+        let factor = |length: f64, c: f64| -> f64 {
             let dt = settings.dt_scale * length / c;
             if dt > 0.0 && dt < scaling.target_increment { (scaling.target_increment / dt).powi(2) } else { 1.0 }
         };
@@ -479,7 +666,8 @@ impl System {
         let mut added = vec![0.0; self.labels.len()];
         let mut by_element: Vec<(u32, f64)> = Vec::new();
         for h in self.hexes.iter_mut().filter(|h| wanted(h.label)) {
-            let f = factor(h.length, h.material, &self.materials);
+            let c = self.materials.get(h.material).map_or(f64::INFINITY, |m| m.wave_speed);
+            let f = factor(h.length, c);
             if f == 1.0 {
                 continue;
             }
@@ -497,7 +685,44 @@ impl System {
             by_element.push((h.label, extra.iter().sum()));
         }
         for t in self.tets.iter_mut().filter(|t| wanted(t.label)) {
-            let f = factor(t.length, t.material, &self.materials);
+            let c = self.materials.get(t.material).map_or(f64::INFINITY, |m| m.wave_speed);
+            let f = factor(t.length, c);
+            if f == 1.0 {
+                continue;
+            }
+            let extra = t.mass.map(|m| m * (f - 1.0));
+            for (n, x) in t.nodes.iter().zip(extra) {
+                if let Some(a) = added.get_mut(*n) {
+                    *a += x;
+                }
+            }
+            t.mass = t.mass.map(|m| m * f);
+            t.omega2 /= f;
+            t.mass_factor = f;
+            by_element.push((t.label, extra.iter().sum()));
+        }
+        for q in self.quads.iter_mut().filter(|q| wanted(q.label)) {
+            let c = self.materials.get(q.material).map_or(f64::INFINITY, |m| m.plane_wave_speed(q.theory));
+            let f = factor(q.length, c);
+            if f == 1.0 {
+                continue;
+            }
+            let extra = q.mass.map(|m| m * (f - 1.0));
+            for (n, x) in q.nodes.iter().zip(extra) {
+                if let Some(a) = added.get_mut(*n) {
+                    *a += x;
+                }
+            }
+            q.mass = q.mass.map(|m| m * f);
+            q.mass_factor = f;
+            if let Some(mat) = self.materials.get(q.material) {
+                q.rest = quad_scales(&q.kinematics, &q.gamma, &q.mass, q.theory, mat, mat.density * f, q.thickness, hourglass);
+            }
+            by_element.push((q.label, extra.iter().sum()));
+        }
+        for t in self.tris.iter_mut().filter(|t| wanted(t.label)) {
+            let c = self.materials.get(t.material).map_or(f64::INFINITY, |m| m.plane_wave_speed(t.theory));
+            let f = factor(t.length, c);
             if f == 1.0 {
                 continue;
             }
@@ -547,9 +772,14 @@ impl System {
     /// Refuse what hyperelastic elements cannot take yet: small-displacement steps (the
     /// material is a finite-strain law) and thermal strain.
     fn check_hyperelastic(&self) -> Result<()> {
-        let solids =
-            self.hexes.iter().map(|h| (h.label, h.material, h.thermal_rate)).chain(self.tets.iter().map(|t| (t.label, t.material, t.thermal_rate)));
-        for (label, material, thermal) in solids {
+        let continuum = self
+            .hexes
+            .iter()
+            .map(|h| (h.label, h.material, h.thermal_rate))
+            .chain(self.tets.iter().map(|t| (t.label, t.material, t.thermal_rate)))
+            .chain(self.quads.iter().map(|q| (q.label, q.material, q.thermal_rate)))
+            .chain(self.tris.iter().map(|t| (t.label, t.material, t.thermal_rate)));
+        for (label, material, thermal) in continuum {
             let Some(m) = self.materials.get(material).filter(|m| m.hyperelastic.is_some()) else { continue };
             if !self.nonlinear {
                 return Err(Error::NotSupported(format!(
@@ -611,10 +841,21 @@ impl System {
             if let BoundaryCondition::Symmetry { plane, .. } = bc
                 && let Some(normal) = plane.inclined()
             {
+                if self.planar && normal[2] != 0.0 {
+                    return Err(invalid(format!(
+                        "boundary condition `{name}`: a symmetry plane in a 2D plane model must be perpendicular to the XY plane"
+                    )));
+                }
                 for node in resolved.target_nodes(bc.target()).iter().filter_map(|l| self.node(*l)) {
                     normals.entry(node).or_default().push(normal);
                 }
                 continue;
+            }
+            if self.planar
+                && let BoundaryCondition::Displacement { values, .. } = bc
+                && values[2].is_some_and(|v| v != 0.0)
+            {
+                return Err(invalid(format!("boundary condition `{name}`: a 2D plane model has no out-of-plane translation Z")));
             }
             // A frictionless or cylindrical support holds each node along directions of its own,
             // as an inclined symmetry plane holds its normal; only at zero here.
@@ -641,6 +882,9 @@ impl System {
             for &label in resolved.target_nodes(bc.target()) {
                 let Some(node) = self.node(label) else { continue };
                 for kind in self.layout.kinds(node).iter() {
+                    if self.planar && kind == DofKind::Uz {
+                        continue;
+                    }
                     let Some((dof, value)) = kind.number().and_then(|dof| Some((dof, bc.value(dof)?))) else { continue };
                     let index = self.layout.dof(node, kind).ok_or_else(|| Error::Internal("dof index".into()))?;
                     let slot = self.prescribed.get_mut(index).ok_or_else(|| Error::Internal("dof index".into()))?;
@@ -667,6 +911,13 @@ impl System {
                         }
                         _ => *slot = Some(velocity),
                     }
+                }
+            }
+        }
+        if self.planar {
+            for node in 0..self.labels.len() {
+                if let Some(slot) = self.prescribed.get_mut(NODE_DOFS * node + 2) {
+                    *slot = Some(0.0);
                 }
             }
         }
@@ -764,7 +1015,21 @@ impl System {
         for t in &mut self.tets {
             t.thermal_rate = rate(&t.nodes, t.material);
         }
-        if self.hexes.iter().map(|h| h.thermal_rate).chain(self.tets.iter().map(|t| t.thermal_rate)).any(|r| !r.is_finite()) {
+        for q in &mut self.quads {
+            q.thermal_rate = rate(&q.nodes, q.material);
+        }
+        for t in &mut self.tris {
+            t.thermal_rate = rate(&t.nodes, t.material);
+        }
+        if self
+            .hexes
+            .iter()
+            .map(|h| h.thermal_rate)
+            .chain(self.tets.iter().map(|t| t.thermal_rate))
+            .chain(self.quads.iter().map(|q| q.thermal_rate))
+            .chain(self.tris.iter().map(|t| t.thermal_rate))
+            .any(|r| !r.is_finite())
+        {
             return Err(invalid("the thermal strain rate is not finite"));
         }
         Ok(())
@@ -809,6 +1074,29 @@ impl System {
                     for (label, v) in resolved.nodal_loads.get(name).map(Vec::as_slice).unwrap_or_default() {
                         let node = self.node(*label).ok_or_else(|| off_mesh(*label))?;
                         add_at(&mut f, node, v);
+                    }
+                }
+                Load::Pressure { set, magnitude } if self.planar => {
+                    if resolved.sets.get(set).is_some_and(|s| !s.faces.is_empty()) {
+                        return Err(invalid(format!(
+                            "load `{name}`: a 2D model's pressures act on element edges, and set `{set}` has element faces"
+                        )));
+                    }
+                    for g in resolved.planar_edges(set) {
+                        let extent = resolved
+                            .planar
+                            .get(&g.element)
+                            .copied()
+                            .ok_or_else(|| Error::Internal(format!("planar extent for element {}", g.element)))?;
+                        let labels =
+                            model.edge_nodes(g).ok_or_else(|| invalid(format!("load `{name}`: element {} edge {} is missing", g.element, g.edge)))?;
+                        let idx: Vec<usize> = labels.iter().map(|l| self.node(*l).ok_or_else(|| off_mesh(*l))).collect::<Result<_>>()?;
+                        let xyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| self.xyz.get(*i).copied()).collect();
+                        let forces = edge_pressure(&xyz, extent, *magnitude)
+                            .map_err(|err| Error::element(g.element, fieldcraft_fem::Error::Invalid(err.to_string())))?;
+                        for (i, v) in idx.iter().zip(forces) {
+                            add_at(&mut f, *i, &v);
+                        }
                     }
                 }
                 Load::Pressure { set, magnitude } => {
@@ -917,6 +1205,12 @@ impl System {
         for t in self.tets.iter().filter(|t| wanted(t.label)) {
             visit(&t.nodes, &t.kinematics.nodal_volume, density(t.material));
         }
+        for q in self.quads.iter().filter(|q| wanted(q.label)) {
+            visit(&q.nodes, &q.kinematics.nodal_volume, density(q.material));
+        }
+        for t in self.tris.iter().filter(|t| wanted(t.label)) {
+            visit(&t.nodes, &t.kinematics.nodal_volume, density(t.material));
+        }
         for r in self.rods.iter().filter(|r| wanted(r.label)) {
             visit(&r.nodes, &r.nodal_volume, density(r.material));
         }
@@ -930,6 +1224,9 @@ impl System {
     /// Initial velocities, rigid walls and history nodes of the step.
     fn conditions(&mut self, resolved: &Resolved, settings: &ExplicitDynamic) -> Result<()> {
         for iv in &settings.initial_velocities {
+            if self.planar && iv.velocity[2] != 0.0 {
+                return Err(invalid(format!("initial velocity on set `{}` has a Z component in a 2D plane model", iv.set)));
+            }
             for node in self.nodes_of(resolved, &iv.set) {
                 for (k, c) in iv.velocity.iter().enumerate() {
                     if let Some(v) =
@@ -958,6 +1255,9 @@ impl System {
         // The model's extent (relative, so the test reads the same in any unit of length).
         let size = self.xyz.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
         for w in &settings.rigid_walls {
+            if self.planar && w.normal[2] != 0.0 {
+                return Err(invalid(format!("rigid wall on set `{}` has a Z normal component in a 2D plane model", w.set)));
+            }
             let len = w.normal.iter().map(|c| c * c).sum::<f64>().sqrt();
             let normal = w.normal.map(|c| c / len);
             let nodes = self.nodes_of(resolved, &w.set);

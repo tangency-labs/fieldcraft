@@ -227,13 +227,21 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     let mut critical: Vec<ControllingElement> = sys
         .hexes
         .iter()
-        .map(|h| (h.label, h.length, h.material, h.mass_factor))
-        .chain(sys.tets.iter().map(|t| (t.label, t.length, t.material, t.mass_factor)))
-        .chain(sys.rods.iter().map(|r| (r.label, r.length, r.material, 1.0)))
-        .map(|(label, length, m, f)| ControllingElement {
-            label,
-            // Mass scaling slows the element's waves by √f.
-            increment: length * f.sqrt() / sys.materials.get(m).map_or(f64::INFINITY, |m| m.wave_speed),
+        .map(|h| (h.label, h.length, h.material, h.mass_factor, None))
+        .chain(sys.tets.iter().map(|t| (t.label, t.length, t.material, t.mass_factor, None)))
+        .chain(sys.quads.iter().map(|q| (q.label, q.length, q.material, q.mass_factor, Some(q.theory))))
+        .chain(sys.tris.iter().map(|t| (t.label, t.length, t.material, t.mass_factor, Some(t.theory))))
+        .chain(sys.rods.iter().map(|r| (r.label, r.length, r.material, 1.0, None)))
+        .map(|(label, length, m, f, theory)| {
+            let c = sys.materials.get(m).map_or(f64::INFINITY, |mat| match theory {
+                Some(t) => mat.plane_wave_speed(t),
+                None => mat.wave_speed,
+            });
+            ControllingElement {
+                label,
+                // Mass scaling slows the element's waves by √f.
+                increment: length * f.sqrt() / c,
+            }
         })
         .collect();
     critical.sort_by(|a, b| a.increment.total_cmp(&b.increment).then(a.label.cmp(&b.label)));
