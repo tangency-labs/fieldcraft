@@ -238,6 +238,93 @@ pub fn edge_pressure(xyz: &[[f64; 3]], extent: Extent, magnitude: f64) -> Result
     Ok(edge_normal_weights(xyz, extent)?.into_iter().map(|w| w.map(|c| -magnitude * c)).collect())
 }
 
+/// Consistent rigid fit of a surface (a set of element faces): area, centroid, consistent nodal
+/// shares `∫ Nᵢ dA / A`, consistent nodal levers `∫ Nᵢ (x − c) dA`, inertia
+/// `J = ∫ (|r|² I − r rᵀ) dA`, scatter `S = ∫ r rᵀ dA` (strictly positive semidefinite even on
+/// quadratic faces whose corner shape-function integrals are negative), and which nodes of the set
+/// the faces reach.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurfaceFit {
+    pub area: f64,
+    pub centroid: [f64; 3],
+    pub share: Vec<f64>,
+    pub lever: Vec<[f64; 3]>,
+    pub inertia: [[f64; 3]; 3],
+    pub scatter: [[f64; 3]; 3],
+    pub reached: Vec<bool>,
+}
+
+/// Consistent two-pass surface fit over face patches `(node_indices_in_set, node_coordinates)` for
+/// a set of `node_count` nodes: computes the centroid first so inertia and scatter are summed
+/// about it without large-coordinate cancellation. Returns `Ok(None)` when total area is non-positive
+/// or non-finite.
+pub fn surface_fit(patches: &[(Vec<usize>, Vec<[f64; 3]>)], node_count: usize) -> Result<Option<SurfaceFit>> {
+    let interpolate = |shape: &[f64], xs: &[[f64; 3]]| -> [f64; 3] {
+        let mut x = [0.0; 3];
+        for (nj, xj) in shape.iter().zip(xs) {
+            for k in 0..3 {
+                x[k] += nj * xj[k];
+            }
+        }
+        x
+    };
+    // Pass 1: area, centroid, ∫ Nᵢ dA and ∫ Nᵢ x dA per set node.
+    let mut area = 0.0;
+    let mut first = [0.0; 3];
+    let mut s = vec![0.0; node_count];
+    let mut q = vec![[0.0; 3]; node_count];
+    for (idx, xs) in patches {
+        integrate_face(xs, |shape, nda| {
+            let da = (nda[0] * nda[0] + nda[1] * nda[1] + nda[2] * nda[2]).sqrt();
+            let xh = interpolate(shape, xs);
+            area += da;
+            for k in 0..3 {
+                first[k] += xh[k] * da;
+            }
+            for (&i, &ni) in idx.iter().zip(shape.iter()) {
+                if let Some(si) = s.get_mut(i) {
+                    *si += ni * da;
+                }
+                if let Some(qi) = q.get_mut(i) {
+                    for k in 0..3 {
+                        qi[k] += ni * xh[k] * da;
+                    }
+                }
+            }
+        })?;
+    }
+    if !(area > 0.0 && area.is_finite()) {
+        return Ok(None);
+    }
+    let centroid = first.map(|v| v / area);
+    // Pass 2: inertia and scatter about the centroid, and which set nodes the faces reach.
+    let mut inertia = [[0.0; 3]; 3];
+    let mut scatter = [[0.0; 3]; 3];
+    let mut reached = vec![false; node_count];
+    for (idx, xs) in patches {
+        integrate_face(xs, |shape, nda| {
+            let da = (nda[0] * nda[0] + nda[1] * nda[1] + nda[2] * nda[2]).sqrt();
+            let xh = interpolate(shape, xs);
+            let r = [xh[0] - centroid[0], xh[1] - centroid[1], xh[2] - centroid[2]];
+            let rr = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+            for a in 0..3 {
+                for b in 0..3 {
+                    inertia[a][b] += da * (if a == b { rr } else { 0.0 } - r[a] * r[b]);
+                    scatter[a][b] += da * r[a] * r[b];
+                }
+            }
+            for &i in idx {
+                if let Some(seen) = reached.get_mut(i) {
+                    *seen = true;
+                }
+            }
+        })?;
+    }
+    let share = s.iter().map(|si| si / area).collect();
+    let lever = q.iter().zip(&s).map(|(qi, si)| [0, 1, 2].map(|k| qi[k] - centroid[k] * si)).collect();
+    Ok(Some(SurfaceFit { area, centroid, share, lever, inertia, scatter, reached }))
+}
+
 impl Model {
     /// The nodal weights `∫ N_i e dL` of a set of 2D element edges (e the out-of-plane extent of
     /// each element in `planar`), summed per node. Their sum is the area of the surface the

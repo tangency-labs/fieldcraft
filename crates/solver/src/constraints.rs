@@ -25,7 +25,9 @@
 //!   of flexible bodies for efficient modeling of body flexibility in multibody dynamics*, Multibody
 //!   Syst. Dyn. 24(2):219–234, 2010, on interpolation constraints). Nodes on one line cannot carry a
 //!   rotation about that line: that is an error when rotations are coupled, and their mean motion is
-//!   used otherwise. A set with faces and nodes off them is refused: the surface does not reach them.
+//!   used otherwise. Whether a set is a line (or a point) is the one test `remote_load` takes for the
+//!   moments it carries, `fieldcraft_model::linalg::spread_rank` on the scatter of the weights: the
+//!   other two principal spreads at most 1e-8 of the largest. A set with faces and nodes off them is refused: the surface does not reach them.
 //!
 //! **Elimination** (master–slave by transformation, Cook et al. 2002 §9.2; C. A. Felippa,
 //! *Introduction to Finite Element Methods*, ch. 8, University of Colorado lecture notes): every
@@ -63,7 +65,8 @@ use std::collections::BTreeMap;
 
 use fieldcraft_fem::dense::inverse3;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet};
-use fieldcraft_model::nodal::integrate_face;
+use fieldcraft_model::linalg::{Rank, spread_rank};
+use fieldcraft_model::nodal::surface_fit as model_surface_fit;
 use fieldcraft_model::{BoundaryCondition, CouplingKind, Model, Resolved, ResolvedSet, Step};
 
 use crate::sparse::Csr;
@@ -151,6 +154,8 @@ struct Fit {
     lever: Vec<[f64; 3]>,
     /// J, the inertia of the fit about the centroid.
     inertia: [[f64; 3]; 3],
+    /// S = ∫ r rᵀ dA (or Σ r rᵀ on node-only sets), strictly positive semidefinite.
+    scatter: [[f64; 3]; 3],
 }
 
 /// The fit of a set of nodes, each a point with equal weight: u_c = Σ uᵢ / N, pᵢ = rᵢ.
@@ -164,20 +169,21 @@ fn points_fit(xs: &[[f64; 3]]) -> Fit {
     }
     let lever: Vec<[f64; 3]> = xs.iter().map(|x| sub(*x, centroid)).collect();
     let mut inertia = [[0.0; 3]; 3];
+    let mut scatter = [[0.0; 3]; 3];
     for r in &lever {
         let rr = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
         for a in 0..3 {
             for b in 0..3 {
                 inertia[a][b] += if a == b { rr } else { 0.0 } - r[a] * r[b];
+                scatter[a][b] += r[a] * r[b];
             }
         }
     }
-    Fit { centroid, share: vec![1.0 / count; xs.len()], lever, inertia }
+    Fit { centroid, share: vec![1.0 / count; xs.len()], lever, inertia, scatter }
 }
 
-/// The fit of a set with element faces: the weights are the consistent ones, sᵢ = ∫ Nᵢ dA / A and
-/// pᵢ = ∫ Nᵢ r dA, with J = ∫ (|r|² I − r rᵀ) dA over the faces. Two passes over the faces, so the
-/// centroid is known before the inertia is summed (no large terms cancel far from the origin).
+/// The fit of a set with element faces, delegating consistent integration to
+/// [`fieldcraft_model::nodal::surface_fit`].
 fn surface_fit(
     name: &str,
     set_name: &str,
@@ -202,76 +208,16 @@ fn surface_fit(
         }
         patches.push((idx, xs));
     }
-    // Pass 1: the area, the centroid, and ∫ Nᵢ dA and ∫ Nᵢ x dA per set node.
-    let mut area = 0.0;
-    let mut first = [0.0; 3];
-    let mut s = vec![0.0; nodes.len()];
-    let mut q = vec![[0.0; 3]; nodes.len()];
-    for (idx, xs) in &patches {
-        integrate_face(xs, |shape, nda| {
-            let da = (nda[0] * nda[0] + nda[1] * nda[1] + nda[2] * nda[2]).sqrt();
-            let xh = interpolate(shape, xs);
-            area += da;
-            for k in 0..3 {
-                first[k] += xh[k] * da;
-            }
-            for (&i, &ni) in idx.iter().zip(shape.iter()) {
-                // `i` came from `position`, whose values are positions in `nodes`: in range.
-                if let Some(si) = s.get_mut(i) {
-                    *si += ni * da;
-                }
-                if let Some(qi) = q.get_mut(i) {
-                    for k in 0..3 {
-                        qi[k] += ni * xh[k] * da;
-                    }
-                }
-            }
-        })?;
-    }
-    if !(area > 0.0 && area.is_finite()) {
+    let Some(fit) = model_surface_fit(&patches, nodes.len())? else {
         return Err(Error::Invalid(format!("coupling `{name}`: the faces of set `{set_name}` have no area")));
-    }
-    let centroid = first.map(|v| v / area);
-    // Pass 2: the inertia about the centroid, and which set nodes the faces reach.
-    let mut inertia = [[0.0; 3]; 3];
-    let mut reached = vec![false; nodes.len()];
-    for (idx, xs) in &patches {
-        integrate_face(xs, |shape, nda| {
-            let da = (nda[0] * nda[0] + nda[1] * nda[1] + nda[2] * nda[2]).sqrt();
-            let r = sub(interpolate(shape, xs), centroid);
-            let rr = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-            for a in 0..3 {
-                for b in 0..3 {
-                    inertia[a][b] += da * (if a == b { rr } else { 0.0 } - r[a] * r[b]);
-                }
-            }
-            for &i in idx {
-                if let Some(seen) = reached.get_mut(i) {
-                    *seen = true;
-                }
-            }
-        })?;
-    }
+    };
     // A set node no face reaches would carry no motion of the surface: refuse it, naming it.
-    if let Some((label, _)) = set.nodes.iter().zip(&reached).find(|(_, seen)| !**seen) {
+    if let Some((label, _)) = set.nodes.iter().zip(&fit.reached).find(|(_, seen)| !**seen) {
         return Err(Error::Invalid(format!(
             "coupling `{name}`: node {label} of set `{set_name}` is on none of the set's element faces, so the coupling's surface does not reach it (a set with element faces, such as a body's, couples through its faces); couple a set of the faces only, or of nodes only"
         )));
     }
-    let share = s.iter().map(|si| si / area).collect();
-    let lever = q.iter().zip(&s).map(|(qi, si)| [0, 1, 2].map(|k| qi[k] - centroid[k] * si)).collect();
-    Ok(Fit { centroid, share, lever, inertia })
-}
-
-/// The value of an interpolated field at a point with shape values `shape` over `xs`: Σ Nⱼ xⱼ.
-fn interpolate(shape: &[f64], xs: &[[f64; 3]]) -> [f64; 3] {
-    let mut x = [0.0; 3];
-    for (nj, xj) in shape.iter().zip(xs) {
-        for k in 0..3 {
-            x[k] += nj * xj[k];
-        }
-    }
-    x
+    Ok(Fit { centroid: fit.centroid, share: fit.share, lever: fit.lever, inertia: fit.inertia, scatter: fit.scatter })
 }
 
 /// The constraint rows of every coupling: couplings by name, nodes by label, directions in order.
@@ -336,9 +282,11 @@ pub fn coupling_rows<'m>(model: &'m Model, resolved: &Resolved, mesh: &Mesh) -> 
                 } else {
                     surface_fit(name, &c.set, set, model, mesh, &nodes, &xyz)?
                 };
+                // Rotations need J invertible: the set must span a plane or a volume, by the test
+                // `remote_load` takes for its moments (`spread_rank`, on S = ∫ r rᵀ dA).
                 let j = fit.inertia;
-                let trace = j[0][0] + j[1][1] + j[2][2];
-                let inverse = inverse3(&j).filter(|(_, det)| *det > 1e-10 * trace.powi(3) / 27.0).map(|(inv, _)| inv);
+                let spans = spread_rank(&fit.scatter).is_some_and(|s| s.rank == Rank::Spread);
+                let inverse = if spans { inverse3(&j).map(|(inv, _)| inv) } else { None };
                 if inverse.is_none() && coupled(3..6).next().is_some() {
                     return Err(Error::Invalid(format!(
                         "coupling `{name}`: the nodes of set `{}` lie on one line (or at one point), so a distributing coupling cannot carry rotations through them; couple translations only or use a kinematic coupling",

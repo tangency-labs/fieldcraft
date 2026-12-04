@@ -6,9 +6,11 @@
 //! Both derivatives use divided differences, including their coincident-node limits
 //! (R. Bhatia, Matrix Analysis, Springer 1997, §V.3). No eigenvector derivative is needed.
 
+use fieldcraft_model::linalg::symmetric_eigen;
+
 use super::{HISTORY, log_divided_difference, small, value};
 use crate::constitutive::{PAIRS, Response, Tangent, push_forward, sandwich};
-use crate::dense::{det3, symmetric_eigen};
+use crate::dense::det3;
 use crate::plasticity::J2;
 use crate::rotation::{Mat3, mul, tensor, transpose, voigt};
 use crate::{Error, Result};
@@ -50,7 +52,7 @@ fn engineering(a: &Mat3) -> [f64; 6] {
 }
 
 pub(super) fn isochoric(j2: &J2, f: &Mat3, temperature: Option<f64>, committed: &[f64], updated: &mut [f64]) -> Result<Response> {
-    let invalid = || Error::Degenerate("non-finite or degenerate logarithmic plastic material point".into());
+    let invalid = || Error::Degenerate("non-finite, degenerate or non-converging (eigenproblem) logarithmic plastic material point".into());
     let j = det3(f);
     if !j.is_finite() || j <= 0.0 || committed.iter().take(HISTORY).any(|x| !x.is_finite()) {
         return Err(invalid());

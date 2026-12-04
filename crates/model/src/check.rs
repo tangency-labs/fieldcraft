@@ -922,8 +922,8 @@ impl Model {
         (masses, springs)
     }
 
-    /// A force, moment or traction as nodal values (`None` for other loads), or why it cannot be
-    /// distributed.
+    /// A force, moment, traction, hydrostatic pressure, bearing load or remote load as nodal
+    /// values (`None` for other loads), or why it cannot be distributed.
     fn nodal_values(&self, load: &Load, r: &Resolved) -> std::result::Result<Option<Vec<(u32, [f64; 3])>>, String> {
         let scale = |v: [f64; 3], k: f64| v.map(|c| c * k);
         let (target, vector, distribution) = match load {
@@ -936,6 +936,14 @@ impl Model {
                 }
                 let w = if faces.is_empty() { self.edge_weights(&edges, &r.planar) } else { self.surface_weights(faces) };
                 return Ok(Some(w.map_err(|e| e.to_string())?.into_iter().map(|(n, a)| (n, scale(*vector, a))).collect()));
+            }
+            Load::HydrostaticPressure { set, density, level, gravity, up } => {
+                return self.hydrostatic_values(set, *density, *level, *gravity, *up, r).map(Some);
+            }
+            Load::BearingLoad { set, origin, axis, force } => return self.bearing_values(set, *origin, *axis, *force, r).map(Some),
+            Load::RemoteLoad { set, point, force, moment } => {
+                let empty = ResolvedSet::default();
+                return self.remote_values(set, r.sets.get(set).unwrap_or(&empty), *point, *force, *moment).map(Some);
             }
             _ => return Ok(None),
         };
@@ -1157,6 +1165,10 @@ impl Model {
                 true
             }
             Load::Pressure { .. } => true,
+            Load::HydrostaticPressure { .. } | Load::BearingLoad { .. } | Load::RemoteLoad { .. } => {
+                d.error(subject, format!("a {} is not supported in a 2D model yet", load.kind().replace('_', " ")));
+                true
+            }
             // A 2D model has no pipes, which the load's own check reports.
             Load::PipePressure { .. } => true,
             // Scalars.

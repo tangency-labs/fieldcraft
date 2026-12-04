@@ -130,6 +130,39 @@ pub enum Load {
         #[serde(default)]
         external: f64,
     },
+    /// The pressure of a liquid at rest on the set's element faces: p(x) = ρ g max(0, h₀ − x·n̂),
+    /// with n̂ the unit up direction (opposite to gravity), positive pushing into the elements
+    /// below the free surface and zero above it (module `assembly_loads`).
+    HydrostaticPressure {
+        set: String,
+        /// The liquid's density ρ.
+        density: f64,
+        /// The free surface's height h₀ along the up direction (the plane x·n̂ = h₀).
+        level: f64,
+        /// The magnitude of gravity g; left out, that of the model's gravity load.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gravity: Option<f64>,
+        /// The up direction (any length); left out, opposite to the model's gravity load.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        up: Option<[f64; 3]>,
+    },
+    /// A bearing load on the set's cylindrical element faces about the axis through `origin`
+    /// along `axis`: a radial pressure p₀ cos φ on the half facing the force (φ from its
+    /// direction), zero on the other half; on an arc cut asymmetrically about the force, cos φ
+    /// (a + b sin φ), refused when that is negative somewhere. The faces carry `force` exactly
+    /// (module `assembly_loads`). The force is normal to the axis.
+    BearingLoad { set: String, origin: [f64; 3], axis: [f64; 3], force: [f64; 3] },
+    /// A force and a moment at the remote point `point`, carried to the set's faces or nodes by
+    /// nodal forces whose total force and total moment about the point are the given ones
+    /// (a distributing coupling's spread; module `assembly_loads`).
+    RemoteLoad {
+        set: String,
+        point: [f64; 3],
+        #[serde(default)]
+        force: [f64; 3],
+        #[serde(default)]
+        moment: [f64; 3],
+    },
 }
 
 /// The centrifugal acceleration ω² r at `x` of a rotation at `angular_velocity` about the axis
@@ -145,7 +178,8 @@ pub fn centrifugal_acceleration(angular_velocity: f64, point: [f64; 3], axis: [f
 
 impl Load {
     /// The `type` it is written with: `force`, `moment`, `traction`, `pressure`, `gravity`,
-    /// `body_force`, `centrifugal`, the heat loads, `temperature` or `pipe_pressure`.
+    /// `body_force`, `centrifugal`, the heat loads, `temperature`, `pipe_pressure`,
+    /// `hydrostatic_pressure`, `bearing_load` or `remote_load`.
     pub fn kind(&self) -> &'static str {
         match self {
             Load::Force { .. } => "force",
@@ -161,6 +195,9 @@ impl Load {
             Load::HeatSource { .. } => "heat_source",
             Load::Temperature { .. } => "temperature",
             Load::PipePressure { .. } => "pipe_pressure",
+            Load::HydrostaticPressure { .. } => "hydrostatic_pressure",
+            Load::BearingLoad { .. } => "bearing_load",
+            Load::RemoteLoad { .. } => "remote_load",
         }
     }
 
@@ -181,7 +218,10 @@ impl Load {
             | Load::Convection { set, .. }
             | Load::Radiation { set, .. }
             | Load::HeatSource { set, .. }
-            | Load::PipePressure { set, .. } => Some(set),
+            | Load::PipePressure { set, .. }
+            | Load::HydrostaticPressure { set, .. }
+            | Load::BearingLoad { set, .. }
+            | Load::RemoteLoad { set, .. } => Some(set),
             Load::Gravity { set, .. } | Load::Centrifugal { set, .. } => set.as_deref(),
         }
     }
@@ -241,6 +281,45 @@ impl Load {
                 finite("external pressure", *external)?;
                 if *internal == 0.0 && *external == 0.0 {
                     return Err(Error::Invalid("a pipe pressure needs an internal or an external pressure that is not zero".into()));
+                }
+                return Ok(());
+            }
+            Load::HydrostaticPressure { density, level, gravity, up, .. } => {
+                positive("liquid density", *density)?;
+                finite("free-surface level", *level)?;
+                if let Some(g) = gravity {
+                    positive("gravity", *g)?;
+                }
+                if let Some(up) = up {
+                    for c in up {
+                        finite("up direction", *c)?;
+                    }
+                    if up.iter().all(|c| *c == 0.0) {
+                        return Err(Error::Invalid("a hydrostatic pressure's up direction must not be zero".into()));
+                    }
+                }
+                return Ok(());
+            }
+            Load::BearingLoad { origin, axis, force, .. } => {
+                for c in origin.iter().chain(axis).chain(force) {
+                    finite("bearing load", *c)?;
+                }
+                let (Some(a), Some(f)) = (crate::assembly_loads::unit(*axis), crate::assembly_loads::unit(*force)) else {
+                    return Err(Error::Invalid("a bearing load's axis and force must not be zero".into()));
+                };
+                if (a[0] * f[0] + a[1] * f[1] + a[2] * f[2]).abs() > crate::assembly_loads::BEARING_AXIAL_TOLERANCE {
+                    return Err(Error::Invalid(
+                        "a bearing load's force must be perpendicular to its axis (an axial force is a force or traction on the faces)".into(),
+                    ));
+                }
+                return Ok(());
+            }
+            Load::RemoteLoad { point, force, moment, .. } => {
+                for c in point.iter().chain(force).chain(moment) {
+                    finite("remote load", *c)?;
+                }
+                if force.iter().chain(moment).all(|c| *c == 0.0) {
+                    return Err(Error::Invalid("a remote load needs a force or a moment that is not zero".into()));
                 }
                 return Ok(());
             }
@@ -344,5 +423,55 @@ mod tests {
         }
         let typo = serde_json::json!({"type": "pipe_pressure", "set": "run", "inside": 1});
         assert!(serde_json::from_value::<Load>(typo).is_err(), "typos are errors");
+    }
+
+    /// Hydrostatic, bearing and remote loads: serde with their defaults, and what they refuse.
+    #[test]
+    fn assembly_loads_read_and_validate() {
+        use serde_json::json;
+        let read = |v: serde_json::Value| serde_json::from_value::<Load>(v);
+        let water = read(json!({"type": "hydrostatic_pressure", "set": "wall", "density": 1000, "level": 3})).unwrap();
+        assert_eq!(water, Load::HydrostaticPressure { set: "wall".into(), density: 1000.0, level: 3.0, gravity: None, up: None });
+        assert_eq!(serde_json::to_value(&water).unwrap(), json!({"type": "hydrostatic_pressure", "set": "wall", "density": 1000.0, "level": 3.0}));
+        assert!(water.validate().is_ok() && water.set() == Some("wall") && water.kind() == "hydrostatic_pressure" && !water.is_thermal());
+        let remote = read(json!({"type": "remote_load", "set": "end", "point": [1, 0, 0], "moment": [0, 0, 5]})).unwrap();
+        assert_eq!(remote, Load::RemoteLoad { set: "end".into(), point: [1.0, 0.0, 0.0], force: [0.0; 3], moment: [0.0, 0.0, 5.0] });
+        assert!(remote.validate().is_ok() && remote.kind() == "remote_load");
+        let bearing = read(json!({"type": "bearing_load", "set": "bore", "origin": [0, 0, 0], "axis": [0, 0, 1], "force": [0, 10, 0]})).unwrap();
+        assert!(bearing.validate().is_ok() && bearing.kind() == "bearing_load" && bearing.set() == Some("bore"));
+        for bad in [
+            json!({"type": "hydrostatic_pressure", "set": "wall", "density": 1000, "level": 3, "depth": 1}),
+            json!({"type": "bearing_load", "set": "bore", "origin": [0, 0, 0], "axis": [0, 0, 1]}),
+            json!({"type": "remote_load", "set": "end"}),
+        ] {
+            assert!(read(bad.clone()).is_err(), "{bad}");
+        }
+        let hydrostatic = |density: f64, level: f64, gravity: Option<f64>, up: Option<[f64; 3]>| {
+            Load::HydrostaticPressure { set: "wall".into(), density, level, gravity, up }.validate()
+        };
+        assert!(hydrostatic(1000.0, -2.0, Some(9.81), Some([0.0, 0.0, 1.0])).is_ok(), "a surface below the origin");
+        for (d, l, g, u) in [
+            (0.0, 1.0, None, None),
+            (f64::NAN, 1.0, None, None),
+            (1.0, f64::INFINITY, None, None),
+            (1.0, 1.0, Some(0.0), None),
+            (1.0, 1.0, Some(-9.81), None),
+            (1.0, 1.0, None, Some([0.0; 3])),
+            (1.0, 1.0, None, Some([f64::NAN, 0.0, 1.0])),
+        ] {
+            assert!(hydrostatic(d, l, g, u).is_err(), "{d} {l} {g:?} {u:?}");
+        }
+        let bearing = |axis: [f64; 3], force: [f64; 3]| Load::BearingLoad { set: "bore".into(), origin: [0.0; 3], axis, force }.validate();
+        assert!(bearing([0.0, 0.0, 1e-300], [1e300, 0.0, 0.0]).is_ok(), "extreme but perpendicular");
+        for (axis, force) in
+            [([0.0; 3], [1.0, 0.0, 0.0]), ([0.0, 0.0, 1.0], [0.0; 3]), ([0.0, 0.0, 1.0], [0.0, 1.0, 1.0]), ([0.0, 0.0, 1.0], [f64::NAN, 1.0, 0.0])]
+        {
+            assert!(bearing(axis, force).is_err(), "{axis:?} {force:?}");
+        }
+        let remote = |force: [f64; 3], moment: [f64; 3]| Load::RemoteLoad { set: "end".into(), point: [0.0; 3], force, moment }.validate();
+        assert!(remote([0.0; 3], [0.0; 3]).is_err() && remote([f64::INFINITY, 0.0, 0.0], [0.0; 3]).is_err());
+        // An old file's loads read as before.
+        let old = read(json!({"type": "pressure", "set": "s", "magnitude": 2})).unwrap();
+        assert_eq!(old, Load::Pressure { set: "s".into(), magnitude: 2.0 });
     }
 }

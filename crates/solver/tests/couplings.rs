@@ -478,6 +478,31 @@ fn oversized_reductions_are_refused_before_allocating() {
     assert!(solve_static(&g.model, Some("Step"), &Limits::default()).is_ok());
 }
 
+/// A distributing coupling takes `remote_load`'s test of which sets carry rotations
+/// (`fieldcraft_model::linalg::spread_rank`: the other two principal spreads at most 1e-8 of the
+/// largest make a line). Three nodes (2, y, 0), y = 0, ½, 1, the middle one moved by 1e-5 along x:
+/// S = diag(½, 2e-10 / 3, 0), s₂ / s₁ = 1.3e-10, so the set is a line and the rotations are
+/// refused, where the determinant criterion this replaced (det J > 1e-10 (tr J / 3)³, at
+/// s₂ / s₁ = 1.3e-10 above 3e-11) accepted it. Moved by 0.1 instead, s₂ / s₁ = 1.3e-2 > 1e-8: a plane,
+/// accepted.
+#[test]
+fn a_distributing_coupling_takes_the_line_test_of_the_remote_load() {
+    let edge = |shift: f64| {
+        let mut g = grid([2, 2, 1], ElementKind::Hex8, |q| {
+            let moved = near(q[0], 1.0) && near(q[1], 0.5) && near(q[2], 0.0);
+            [2.0 * q[0] + if moved { shift } else { 0.0 }, q[1], q[2]]
+        });
+        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+        g.fixed("root", |q| near(q[0], 0.0));
+        g.couple("Edge", [2.0, 0.5, 0.0], CouplingKind::Distributing, &ALL, |q| near(q[0], 1.0) && near(q[2], 0.0));
+        g.load("f", force(rp("Edge"), [1.0, 0.0, 0.0]));
+        g
+    };
+    let line = solve_static(&edge(1e-5).model, Some("Step"), &Limits::default()).unwrap_err().to_string();
+    assert!(line.contains("one line"), "{line}");
+    assert!(solve_static(&edge(0.1).model, Some("Step"), &Limits::default()).is_ok());
+}
+
 /// Contact belongs to explicit dynamics so far: the implicit solves refuse it by name.
 #[test]
 fn implicit_solves_refuse_contact_by_name() {

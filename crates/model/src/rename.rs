@@ -178,7 +178,10 @@ impl Model {
                         | L::Convection { set: s, .. }
                         | L::Radiation { set: s, .. }
                         | L::HeatSource { set: s, .. }
-                        | L::PipePressure { set: s, .. } => {
+                        | L::PipePressure { set: s, .. }
+                        | L::HydrostaticPressure { set: s, .. }
+                        | L::BearingLoad { set: s, .. }
+                        | L::RemoteLoad { set: s, .. } => {
                             if set {
                                 swap(s, from, to);
                             }
@@ -346,6 +349,19 @@ mod tests {
         m.add_datum("d", Datum::Plane { point: [0.0; 3], normal: [0.0, 0.0, 1.0] }).unwrap();
         m.add_partition(Partition { name: "half".into(), datum: "d".into(), bodies: Vec::new(), suppressed: false }).unwrap();
         m
+    }
+
+    /// Hydrostatic, bearing and remote loads follow a renamed set.
+    #[test]
+    fn assembly_loads_follow_a_renamed_set() {
+        let mut m = model();
+        m.add_load("w", Load::HydrostaticPressure { set: "s".into(), density: 1000.0, level: 1.0, gravity: Some(9.81), up: None }).unwrap();
+        m.add_load("b", Load::BearingLoad { set: "s".into(), origin: [0.0; 3], axis: [0.0, 0.0, 1.0], force: [1.0, 0.0, 0.0] }).unwrap();
+        m.add_load("r", Load::RemoteLoad { set: "s".into(), point: [1.0, 0.0, 0.0], force: [1.0, 0.0, 0.0], moment: [0.0; 3] }).unwrap();
+        m.rename(Kind::Set, "s", "S2").unwrap();
+        for name in ["w", "b", "r"] {
+            assert_eq!(m.load(name).and_then(Load::set), Some("S2"), "{name}");
+        }
     }
 
     /// Whatever is renamed, every reference follows: the old name has no users left, the new

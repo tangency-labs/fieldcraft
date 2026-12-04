@@ -784,6 +784,45 @@ pub const LOAD: &[Field] = &[
                 ],
             ),
             variant(
+                "hydrostatic_pressure",
+                "Hydrostatic pressure",
+                &[
+                    reference("set", "Region", C::Set).help("The wetted element faces.").req(),
+                    positive("density", "Liquid density", D::Density).help("The density of the liquid at rest. Water ≈ 1000 kg/m³.").req(),
+                    num("level", "Free-surface level", D::Length)
+                        .help("Height of the free surface along the up direction, measured from the origin. Below it the pressure is ρ g × depth; above it, zero.")
+                        .req(),
+                    positive("gravity", "Gravity", D::Acceleration)
+                        .help("Magnitude of gravity. Empty takes the model's gravity load.")
+                        .hint("the model's gravity"),
+                    xyz("up", "Up direction", D::None)
+                        .help("The direction opposite to gravity, any length. Empty takes the model's gravity load.")
+                        .hint("opposite to gravity"),
+                ],
+            ),
+            variant(
+                "bearing_load",
+                "Bearing load",
+                &[
+                    reference("set", "Region", C::Set).help("The cylindrical element faces: a bore, or a pin.").req(),
+                    xyz("origin", "Point on axis", D::Length).help("A point on the cylinder's axis.").req().def("[0, 0, 0]"),
+                    xyz("axis", "Axis", D::None).help("Direction of the cylinder's axis.").req().def("[0, 0, 1]"),
+                    xyz("force", "Force", D::Force)
+                        .help("The bearing force, normal to the axis: a cosine pressure on the half of the faces it points to, whose resultant is this force.")
+                        .req(),
+                ],
+            ),
+            variant(
+                "remote_load",
+                "Remote load",
+                &[
+                    reference("set", "Region", C::Set).help("The faces, edges or nodes the remote point is connected to.").req(),
+                    xyz("point", "Remote point", D::Length).help("Where the force and moment act.").req(),
+                    xyz("force", "Force", D::Force).help("The force at the remote point; empty is zero.").def("[0, 0, 0]"),
+                    xyz("moment", "Moment", D::Moment).help("The moment at the remote point; empty is zero.").def("[0, 0, 0]"),
+                ],
+            ),
+            variant(
                 "centrifugal",
                 "Centrifugal",
                 &[
@@ -830,7 +869,7 @@ pub const LOAD: &[Field] = &[
             variant("temperature", "Temperature", &[TARGET, num("value", "Temperature", D::Temperature).help("The prescribed temperature.").req()]),
         ],
     )
-    .help("What kind of load: forces, pressures, gravity, heat and more.")
+    .help("What kind of load: forces, pressures, gravity, hydrostatic, bearing and remote loads, heat and more.")
     .req()
     .def("\"force\""),
     reference("amplitude", "Amplitude", C::Amplitude)

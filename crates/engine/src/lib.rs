@@ -1198,6 +1198,12 @@ mod tests {
             json!({"name": "A", "type": "pipe_pressure", "set": "all", "internal": 1e308, "external": -1e308}),
             json!({"name": "A", "type": "pipe_pressure", "set": "all"}),
             json!({"name": "A", "type": "pipe_pressure", "set": "all", "internal": "high"}),
+            json!({"name": "A", "type": "hydrostatic_pressure", "set": "all", "density": 1e308, "level": 1e308, "gravity": 1e308, "up": [1e308, -1e308, 0]}),
+            json!({"name": "A", "type": "hydrostatic_pressure", "set": "all", "density": -1, "level": "deep", "up": [0, 0, 0]}),
+            json!({"name": "A", "type": "bearing_load", "set": "all", "origin": [0, 0, 0], "axis": [0, 0, 1], "force": [0, 0, 1e308]}),
+            json!({"name": "A", "type": "bearing_load", "set": "all", "origin": [1e308, 0, 0], "axis": [1e-320, 0, 0], "force": [0, 1e308, 0]}),
+            json!({"name": "A", "type": "remote_load", "set": "end", "point": [1e308, -1e308, 1e308], "force": [1e308, 1e308, 0], "moment": [0, 0, 1e308]}),
+            json!({"name": "A", "type": "remote_load", "set": "end", "point": [0, 0, 0]}),
             json!({"name": "A", "procedure": {"type": "frequency", "modes": 4294967295u64, "min_hz": -1}}),
             json!({"name": "A", "procedure": {"type": "frequency", "modes": 5}, "output": ["everything"], "before": 3}),
             // Electromagnetics: 1/μᵣ of 5e-324 overflows, and so does k₀² at 6.4e161 Hz.

@@ -51,8 +51,10 @@
 //! with engineering shears in both additive cases; 6–11 the back stress α, 12 the equivalent
 //! plastic strain.
 
+use fieldcraft_model::linalg::symmetric_eigen;
+
 use crate::constitutive::{Response, Tangent};
-use crate::dense::{inverse3, symmetric_eigen};
+use crate::dense::inverse3;
 use crate::plasticity::{J2, PointState, Return};
 use crate::rotation::{IDENTITY, Mat3, mul, tensor, transpose, voigt};
 use crate::{Error, Result};
@@ -124,9 +126,11 @@ pub fn finite_isochoric(j2: &J2, f: &Mat3, temperature: Option<f64>, committed: 
         return logarithmic::isochoric(j2, f, temperature, committed, updated);
     }
     let b = mul(&mul(f, &plastic_stretch(committed)), &transpose(f));
-    let (l, q) = symmetric_eigen(&b)
-        .filter(|(l, _)| l.iter().all(|x| *x > 0.0))
-        .ok_or_else(|| Error::Degenerate("the elastic stretch of a plastic material point is not positive (the material is inverted)".into()))?;
+    let (l, q) = symmetric_eigen(&b).filter(|(l, _)| l.iter().all(|x| *x > 0.0)).ok_or_else(|| {
+        Error::Degenerate(
+            "the elastic stretch of a plastic material point is not positive (the material is inverted) or its eigenproblem did not converge".into(),
+        )
+    })?;
     let eps = l.map(|x| 0.5 * libm::log(x));
     let mut state = start(j2, committed, temperature);
     let mut trial = trial_deviator(j2, &[eps[0], eps[1], eps[2], 0.0, 0.0, 0.0]);

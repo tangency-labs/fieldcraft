@@ -798,7 +798,11 @@ impl System {
                 }
                 // Thermal strains, set by `temperatures`.
                 Load::Temperature { .. } => {}
-                Load::Force { .. } | Load::Traction { .. } => {
+                Load::Force { .. }
+                | Load::Traction { .. }
+                | Load::HydrostaticPressure { .. }
+                | Load::BearingLoad { .. }
+                | Load::RemoteLoad { .. } => {
                     for (label, v) in resolved.nodal_loads.get(name).map(Vec::as_slice).unwrap_or_default() {
                         let node = self.node(*label).ok_or_else(|| off_mesh(*label))?;
                         add_at(&mut f, node, v);

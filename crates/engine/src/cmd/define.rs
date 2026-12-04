@@ -406,7 +406,7 @@ attached_definition_commands!(
     Load,
     "load",
     "Load",
-    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} — heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
+    r#"{"name": "push", "type": "force|moment", "target": {"set": "…"} | {"reference_point": "…"}, "vector": [x, y, z], "distribution": "total" (default: the vector is the total, split by area over the set's faces, or equally over its nodes) | "per_node" (at every node: depends on the mesh)} | {"name", "type": "traction", "set", "vector" (per area, on the set's faces)} | {"name", "type": "pressure", "set", "magnitude" (positive pushes in)} | {"name", "type": "gravity", "acceleration": [x, y, z], "set" (optional, default the whole model)} | {"name", "type": "body_force", "set", "vector" (per volume)} | {"name", "type": "pipe_pressure", "set" (beam elements whose profile is a pipe with a bore), "internal", "external" (the pressures inside and around the pipes, default 0, not both zero; they stress the wall and act on the pipes' closed ends)} | {"name", "type": "hydrostatic_pressure", "set" (element faces), "density" (the liquid's), "level" (the free surface's height along the up direction), "gravity" (optional, default the model's gravity load's magnitude), "up": [x, y, z] (optional, default opposite to the model's gravity load): pressure ρ g max(0, level − x·normalized(up)) pushing into the faces} | {"name", "type": "bearing_load", "set" (cylindrical element faces), "origin": [x, y, z] (on the axis), "axis": [x, y, z], "force": [x, y, z] (normal to the axis): radial compressive pressure cos φ (a + b sin φ) on the half of the faces the force points to (p₀ cos φ when symmetric), balancing the force with zero transverse resultant and refused if tension is needed} | {"name", "type": "remote_load", "set" (faces, edges or nodes), "point": [x, y, z], "force": [x, y, z], "moment": [x, y, z] (default 0, not both zero): nodal forces whose total force and moment about the point are these} | {"name", "type": "centrifugal", "angular_velocity" (rad per time unit), "point": [x, y, z] (on the axis), "axis": [x, y, z], "set" (optional)} | {"name", "type": "surface_flux", "set", "flux" (heat per area into the set's faces)} | {"name", "type": "convection", "set", "film" (film coefficient h), "sink" (surrounding temperature): heat flux h (sink − T) into the set's faces} | {"name", "type": "radiation", "set", "emissivity" (0 < ε ≤ 1), "ambient" (the surroundings' temperature): heat flux ε σ (T⁴ − ambient⁴) out of the set's faces, to the surroundings only (no view factors between faces)} | {"name", "type": "heat_source", "set", "power" (heat per volume in the set's elements)} | {"name", "type": "temperature", "target": {"set": "…"} | {"reference_point": "…"}, "value" (a temperature that strains the material in stress steps)} — heat loads act in heat transfer and coupled steps; 2D models: in-plane vectors, surface loads on element edges; "amplitude": "ramp" (optional, forces, moments, tractions, pressures, gravity, body forces, surface fluxes and heat sources: the load times the amplitude's factor at each time of an explicit dynamic or transient heat step; refused in steps without a time); active in the steps that list it (model.step.activate)"#,
     super::forms::LOAD,
     super::forms::LOAD_DELETE,
     add_load,
@@ -751,6 +751,38 @@ pub(crate) mod tests {
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar"}, "elements": [1, 2]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "left"}, "faces": [{"element": 1, "face": 6}]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "right"}, "faces": [{"element": 2, "face": 4}]})).unwrap();
+    }
+
+    /// Hydrostatic, bearing and remote loads take their numbers in the display units and store
+    /// SI: in mm-t-s-N-MPa 1e-9 t/mm³ is 1000 kg/m³, 500 mm is 0.5 m, 9810 mm/s² is 9.81 m/s²,
+    /// 10 N is 10 N and 1000 N·mm is 1 N·m; directions keep their numbers.
+    #[test]
+    fn assembly_loads_store_si() {
+        use fieldcraft_model::Load;
+        let mut s = Session::default();
+        tagged_bar(&mut s);
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        s.execute("model.set.create", &json!({"name": "end", "faces": [{"element": 2, "face": 4}]})).unwrap();
+        let water =
+            json!({"name": "water", "type": "hydrostatic_pressure", "set": "end", "density": 1e-9, "level": 500, "gravity": 9810, "up": [0, 0, 2]});
+        s.execute("model.load.create", &water).unwrap();
+        let pin = json!({"name": "pin", "type": "bearing_load", "set": "end", "origin": [0, 500, 0], "axis": [1, 0, 0], "force": [0, 0, 10]});
+        s.execute("model.load.create", &pin).unwrap();
+        s.execute("model.load.create", &json!({"name": "far", "type": "remote_load", "set": "end", "point": [1000, 0, 0], "moment": [0, 0, 1000]}))
+            .unwrap();
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
+        let Some(Load::HydrostaticPressure { density, level, gravity: Some(g), up: Some(up), .. }) = s.model.load("water").cloned() else {
+            panic!("{:?}", s.model.load("water"))
+        };
+        assert!(close(density, 1000.0) && close(level, 0.5) && close(g, 9.81) && up == [0.0, 0.0, 2.0]);
+        let Some(Load::BearingLoad { origin, axis, force, .. }) = s.model.load("pin").cloned() else { panic!("{:?}", s.model.load("pin")) };
+        assert!(close(origin[1], 0.5) && axis == [1.0, 0.0, 0.0] && close(force[2], 10.0));
+        let Some(Load::RemoteLoad { point, force, moment, .. }) = s.model.load("far").cloned() else { panic!("{:?}", s.model.load("far")) };
+        assert!(close(point[0], 1.0) && force == [0.0; 3] && close(moment[2], 1.0));
+        // Refused with the reason: a force along the bearing's axis, a remote load of nothing.
+        let along = json!({"name": "bad", "type": "bearing_load", "set": "end", "origin": [0, 0, 0], "axis": [1, 0, 0], "force": [5, 0, 0]});
+        assert!(s.execute("model.load.create", &along).is_err());
+        assert!(s.execute("model.load.create", &json!({"name": "bad", "type": "remote_load", "set": "end", "point": [0, 0, 0]})).is_err());
     }
 
     #[test]

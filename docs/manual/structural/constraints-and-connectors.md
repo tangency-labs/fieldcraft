@@ -133,7 +133,9 @@ surface does not reach them. Only the coupled degrees of freedom are tied. By vi
 or moment on the point is spread over the nodes with the same weights, so a uniform or linear
 traction on the faces is carried exactly, and the region stays free to deform (Heirman & Desmet
 2010). Nodes on one line cannot carry a rotation about that line: an error when rotations are
-coupled, their mean motion otherwise.
+coupled, their mean motion otherwise. A set is a line when the two smaller principal spreads of its
+weights (the eigenvalues of Σ w r rᵀ about the centroid) sum to at most 1e-8 of the largest, the test
+`remote_load` takes for the moments it carries.
 
 ![Kinematic and distributing couplings of a reference point to an end face](../../media/manual/constraints-and-connectors-1.svg)
 

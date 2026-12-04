@@ -1033,7 +1033,14 @@ impl<'m> Deck<'m> {
             };
             let mut first = true;
             match load {
-                Load::Force { .. } | Load::Traction { .. } | Load::Moment { .. } => {
+                // Hydrostatic, bearing and remote loads are written as their resolved nodal forces,
+                // as tractions are.
+                Load::Force { .. }
+                | Load::Traction { .. }
+                | Load::Moment { .. }
+                | Load::HydrostaticPressure { .. }
+                | Load::BearingLoad { .. }
+                | Load::RemoteLoad { .. } => {
                     let card = if matches!(load, Load::Moment { .. }) { "MOMENT" } else { "FORCE" };
                     let values = self.r.nodal_loads.get(*name).map(Vec::as_slice).unwrap_or_default();
                     for (node, v) in values.iter().filter(|(_, v)| v.iter().any(|c| *c != 0.0)) {
