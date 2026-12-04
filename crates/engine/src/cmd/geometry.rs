@@ -25,7 +25,7 @@ const SAME_AXIS: f64 = 1e-6; // unit-factors: relative to the body's size
 pub const OPEN: CommandSpec = CommandSpec {
     id: "geometry.open",
     label: "Open Design",
-    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, and `warnings` says so in one line each. One undo step"#,
+    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, `surface_bodies` the bodies that are surfaces (open by design, enclosing no volume: a midsurface model for shell elements, mesh.shell, which tet and hex meshes cannot fill), and `warnings` says each in one line. One undo step"#,
     form: Some(super::forms::OPEN_DESIGN),
     kind: CommandKind::Model,
     requires: &[],
@@ -117,6 +117,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         super::names::reconcile(&mut s.model, None, &opened, cut)?
     };
     let mut fit = fit(s, &design);
+    let surface_bodies: Vec<String> = design.bodies.iter().filter(|b| super::hex::is_surface_body(b)).map(|b| b.name.clone()).collect();
     if new_model {
         let mut model = Model::default();
         model.set_display_units(s.model.display_units().cloned());
@@ -137,7 +138,13 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         "errors": design.errors.iter().map(|e| json!({"feature": e.feature, "message": e.message, "bodies": e.bodies})).collect::<Vec<_>>(),
         // Shown with the open: a body that differs from the design is never silent.
         // So is a definition whose name the design no longer has, or one it now names otherwise.
-        "warnings": import_warnings.into_iter().chain(design.errors.iter().map(|e| e.warning())).chain(names.warnings()).collect::<Vec<_>>(),
+        "warnings": import_warnings
+            .into_iter()
+            .chain(design.errors.iter().map(|e| e.warning()))
+            .chain(names.warnings())
+            .chain(surface_bodies.iter().map(|b| surface_body_note(b)))
+            .collect::<Vec<_>>(),
+        "surface_bodies": surface_bodies,
         "model": if new_model { "new" } else { "kept" },
         "related": fit.related,
         "renamed": names.json()["renamed"],
@@ -152,6 +159,13 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     s.design = Some(Arc::new(design));
     s.sources.design = Some(source);
     Ok(out)
+}
+
+/// What opening a surface body means for meshing: it is open by design, not broken.
+fn surface_body_note(body: &str) -> String {
+    format!(
+        "body `{body}` is a surface body: open by design, it encloses no volume. Mesh its faces with shell elements (mesh.shell); tet and hex meshes fill a closed solid only"
+    )
 }
 
 /// How the model's geometry references fit a design about to become the geometry.
@@ -641,6 +655,33 @@ pub(crate) mod tests {
         let mut s = Session::default();
         s.execute("geometry.open", &json!({"path": path})).unwrap();
         (dir, s)
+    }
+
+    /// A design of surface bodies only (an open cylinder and a flat patch, a midsurface model)
+    /// says so on opening, and that shell elements mesh it; a solid says nothing of the kind.
+    #[test]
+    fn opening_surface_bodies_says_they_are_open_by_design() {
+        let commands = json!([
+            {"command": "sketch.create", "params": {"plane": "XY"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": 100}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "surface.extrude", "params": {"distance": "300 mm"}},
+            {"command": "sketch.create", "params": {"plane": "XY"}},
+            {"command": "sketch.rectangle.two_point", "params": {"p0": [-150, -150], "p1": [150, 150]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "surface.patch", "params": {}},
+        ]);
+        let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        let r = s.execute("geometry.open", &json!({"path": path})).unwrap();
+        assert_eq!(r["surface_bodies"], r["bodies"], "{r}");
+        let notes: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains("surface body")).collect();
+        assert_eq!(notes.len(), 2, "{r}");
+        assert!(notes.iter().all(|w| w.contains("open by design") && w.contains("no volume") && w.contains("mesh.shell")), "{notes:?}");
+        let (_dir, path) = crate::tests::sample_design_file(&fieldcraft_geometry::sample::Plate::default());
+        let r = Session::default().execute("geometry.open", &json!({"path": path})).unwrap();
+        assert_eq!(r["surface_bodies"], json!([]), "{r}");
     }
 
     fn kinds(r: &Value) -> Vec<&str> {
