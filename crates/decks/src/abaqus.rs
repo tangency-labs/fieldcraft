@@ -1801,6 +1801,7 @@ impl Deck {
                     }
                 }
                 Procedure::ExplicitDynamic(_)
+                | Procedure::ImplicitDynamic(_)
                 | Procedure::HeatTransfer { .. }
                 | Procedure::CoupledTemperatureDisplacement {}
                 | Procedure::Cavity { .. }

@@ -46,6 +46,7 @@ const ANALYSES: &[(&str, &str)] = &[
     ("frequency", "solve.frequency"),
     ("buckle", "solve.buckle"),
     ("explicit", "solve.explicit"),
+    ("implicit_dynamic", "solve.implicit_dynamic"),
     ("fluid", "solve.fluid"),
     ("heat", "solve.heat"),
 ];

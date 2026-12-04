@@ -268,8 +268,10 @@ element names, cards and keywords):
 ## Implicit solver
 
 `fieldcraft-solver` solves a model's linear static and frequency steps (`solve.static`,
-`solve.frequency`; `solve.probe` reads the stored results). Methods and papers are cited in the
-module docs; ADR 0001 records why the linear algebra is our own.
+`solve.frequency`; `solve.probe` reads the stored results), and its linear implicit dynamic steps
+by Newmark's average acceleration and HHT-α (`solve.implicit_dynamic`, stored as an explicit
+step's frames and histories). Methods and papers are cited in the module docs; ADR 0001 records
+why the linear algebra is our own.
 
 1. **System.** `Model::resolve()`; each solid section's elements take their material's
    elasticity matrix and the section's formulation (`fieldcraft_fem::element::ELEMENT_TYPES`, one

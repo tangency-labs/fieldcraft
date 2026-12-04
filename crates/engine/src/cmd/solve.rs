@@ -221,7 +221,7 @@ fn whole(v: &Value) -> Option<u64> {
 }
 
 /// An optional cap that may only lower the default.
-fn cap<T: Copy + TryInto<u64> + TryFrom<u64> + std::fmt::Display>(p: &Value, key: &str, default: T) -> Result<T> {
+pub(super) fn cap<T: Copy + TryInto<u64> + TryFrom<u64> + std::fmt::Display>(p: &Value, key: &str, default: T) -> Result<T> {
     let most: u64 = default.try_into().unwrap_or(u64::MAX);
     match p.get(key) {
         None => Ok(default),
@@ -296,6 +296,7 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
                 Procedure::Harmonic(_) => (run_harmonic, "solve.harmonic"),
                 Procedure::Buckle { .. } => (run_buckle, "solve.buckle"),
                 Procedure::ExplicitDynamic(_) => (run_explicit, "solve.explicit"),
+                Procedure::ImplicitDynamic(_) => (super::implicit_dynamic::run, "solve.implicit_dynamic"),
                 Procedure::Fluid { .. } => (run_fluid, "solve.fluid"),
                 Procedure::NonlinearStatic(_) => (run_nonlinear, "solve.nonlinear"),
                 Procedure::Cavity { .. } => (run_cavity, "solve.cavity"),

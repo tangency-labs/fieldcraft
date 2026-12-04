@@ -1544,6 +1544,41 @@ const PROCEDURE: Field = variants(
             ],
         ),
         variant(
+            "implicit_dynamic",
+            "Dynamic, implicit",
+            &[
+                positive("end_time", "End time", D::Time).help("Duration of the step.").req(),
+                above_zero("increment", "Time increment", D::Time)
+                    .help("The constant time step: the step is divided into whole increments of at most this. Twenty increments per period of the highest mode of interest keep its period within 1 %.")
+                    .req(),
+                range("hht_alpha", "HHT α", D::None, fieldcraft_model::steps::MIN_HHT_ALPHA, 0.0)
+                    .help("Numerical damping of the modes the increment does not resolve, −1/3 to 0: 0 (Newmark's average acceleration) damps nothing; −0.05 to −0.1 removes high-frequency noise.")
+                    .hint("0"),
+                group(
+                    "damping",
+                    "Rayleigh damping",
+                    &[
+                        positive("alpha", "Rayleigh α", D::StrainRate).help("Mass-proportional damping αM: a mode at ω is damped by ζ = α/(2ω).").hint("0"),
+                        positive("beta", "Rayleigh β", D::Time).help("Stiffness-proportional damping βK: a mode at ω is damped by ζ = βω/2.").hint("0"),
+                    ],
+                )
+                .help("Damping besides the model's dashpots; undamped when empty.")
+                .hint("undamped"),
+                positive("output_interval", "Field output every", D::Time).help("Time between saved result frames; twenty frames over the step when empty."),
+                positive("history_interval", "History every", D::Time).help("Time between history samples; a thousand over the step when empty."),
+                reference("history_nodes", "History nodes", C::Set).help("The nodes whose displacements are recorded over time."),
+                rows(
+                    "initial_velocities",
+                    "Initial velocities",
+                    &[
+                        reference("set", "Set", C::Set).help("The set given the velocity.").req(),
+                        xyz("velocity", "Velocity", D::Velocity).help("Its starting velocity.").req(),
+                    ],
+                )
+                .help("Starting velocities of sets; the step starts at rest otherwise."),
+            ],
+        ),
+        variant(
             "heat_transfer",
             "Heat transfer",
             &[group(
@@ -1673,7 +1708,7 @@ const PROCEDURE: Field = variants(
         ),
     ],
 )
-.help("What the step solves: linear or nonlinear static, buckling, frequencies, harmonic response, explicit dynamics, heat transfer or flow.");
+.help("What the step solves: linear or nonlinear static, buckling, frequencies, harmonic response, implicit or explicit dynamics, heat transfer or flow.");
 
 const OUTPUT: Field = multi(
     "output",
@@ -3489,6 +3524,18 @@ pub const SOLVE_EXPLICIT: &[Field] = &[
     int("max_increments", "Max increments", 1, 1_000_000_000).help("Cap on the time increments.").hint("1000000000"),
     int("max_output_values", "Max output values", 1, 50_000_000).help("Cap on the result values kept.").hint("50000000"),
     int("max_contact_faces", "Max contact faces", 1, 10_000_000).help("Cap on the faces in contact search.").hint("10000000"),
+    THREADS,
+];
+pub const SOLVE_IMPLICIT_DYNAMIC: &[Field] = &[
+    STEP,
+    choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])
+        .help("Consistent is more accurate; lumped is cheaper.")
+        .def("\"consistent\""),
+    MAX_DOFS,
+    MAX_FACTOR,
+    int("max_output_values", "Max output values", 1, 50_000_000)
+        .help("Cap on the result values kept: the frames' and the histories'.")
+        .hint("50000000"),
     THREADS,
 ];
 pub const SOLVE_HISTORY: &[Field] = &[

@@ -23,6 +23,7 @@ A step's procedure decides which solver runs it. `solve.run` solves every step i
 | `heat_transfer` | `solve.heat` | Sparse direct, `crates/solver` | f64, CPU | [Heat transfer](structural/heat-transfer.md) |
 | `nonlinear_static` | `solve.nonlinear` | Newton iterations, `crates/solver` | f64, CPU | [Nonlinear static](structural/nonlinear-static.md) |
 | `explicit_dynamic` | `solve.explicit` | Central differences, `crates/explicit` | f64, CPU | [Explicit dynamics](structural/explicit-dynamics.md) |
+| `implicit_dynamic` | `solve.implicit_dynamic` | Sparse direct (Cholesky), `crates/solver` | f64, CPU | [Implicit dynamics](structural/implicit-dynamics.md) |
 | `fluid` | `solve.fluid` | Lattice Boltzmann, `crates/lbm`, `crates/lbm-gpu` | f64 on the CPU, f32 on the GPU | [Lattice Boltzmann flow](fluid/lattice-boltzmann.md) |
 
 The structural pages that apply to several procedures: [elements](structural/elements.md),

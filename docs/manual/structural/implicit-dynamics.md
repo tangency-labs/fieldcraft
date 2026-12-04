@@ -1,0 +1,232 @@
+# Implicit dynamics
+
+An implicit dynamic step computes the linear transient response of a structure to loads that
+act over many periods of its lower modes: a load suddenly applied, a structure released with a
+velocity, the ring-down of a damped structure. It integrates the equations of motion
+M ü + C u̇ + K u = F by Newmark's average acceleration method or the HHT-α method in constant
+increments, on one factorization, so the increment follows the response wanted rather than the
+mesh's highest frequency, as it must in an [explicit dynamic step](explicit-dynamics.md).
+
+| | |
+|---|---|
+| **Commands** | `solve.implicit_dynamic` (and `solve.run`), `model.step.create` / `model.step.edit` (define), `solve.history` (histories), `solve.probe` (frames), `results.frame`, `results.xy` |
+| **Step procedure** | `{"type": "implicit_dynamic", "end_time", "increment", "hht_alpha", "damping", …}` |
+| **Solver** | `crates/solver` (CPU, f64) |
+| **Method** | HHT-α (Hilber, Hughes & Taylor 1977), Newmark's average acceleration at α = 0 (Newmark 1959), in the acceleration form of Hughes 2000, §9.3; sparse Cholesky factor of M + (1 + α)γh C + (1 + α)βh² K |
+| **Verified by** | Oracle `tests/oracle/implicit-damped-oscillator`; `crates/solver/tests/implicit_dynamic.rs`; `solve_run_keeps_frames_and_histories_that_reopen`, `hostile_steps_and_parameters_are_refused` (`crates/engine/src/cmd/implicit_dynamic.rs`); `damping_serves_the_harmonic_and_the_time_domain`, `implicit_dynamic_procedures` (`crates/model/src/steps.rs`) |
+
+## Synopsis
+
+```json
+[
+  {"command": "model.step.create", "params": {"name": "Shake",
+    "procedure": {"type": "implicit_dynamic", "end_time": 0.05, "increment": 1e-4,
+                  "hht_alpha": -0.05, "damping": {"alpha": 2.0, "beta": 1e-5},
+                  "history_nodes": "tip"},
+    "output": ["displacement", "stress", "strain"],
+    "boundary_conditions": ["clamp"], "loads": ["push"]}},
+  {"command": "solve.implicit_dynamic", "params": {"step": "Shake"}},
+  {"command": "results.xy", "params": {"step": "Shake", "y": {"history_node": 12, "quantity": "displacement_z"}}}
+]
+```
+
+## Parameters
+
+### `model.step.create` / `model.step.edit`
+
+Procedure fields go inside `"procedure": {"type": "implicit_dynamic", ...}`:
+
+| Procedure field | Value | Default | Meaning |
+|---|---|---|---|
+| `end_time` | > 0 | required | duration of the step |
+| `increment` | > 0, at most 10⁶ increments over the step | required | the time increment asked for; the increment taken is `end_time` / ⌈`end_time` / `increment`⌉, so the step ends exactly at `end_time` |
+| `hht_alpha` | −1/3 to 0 | 0 | the HHT-α parameter: 0 is Newmark's average acceleration (no numerical damping); below 0 the modes the increment does not resolve are damped |
+| `damping` | `{"alpha", "beta"}`, each 0 to 10³⁰ (`MAX_DAMPING`) | 0, 0 | Rayleigh damping C = α M + β K, α per time unit, β a time (`structural` loss factor is refused in the time domain) |
+| `output_interval` | > 0, at most 10 000 frames | `end_time` / 20 | time between field frames, rounded to whole increments |
+| `history_interval` | > 0, at most 10⁶ samples | `end_time` / 1000 | time between history samples, rounded to whole increments |
+| `history_nodes` | set | none | nodes whose displacement and velocity are recorded as histories |
+| `initial_velocities` | `[{"set", "velocity": [vx, vy, vz]}]`, at most 10 000 | none | velocities at the start; a node in several sets takes the last one listed |
+
+Step-level fields belong beside `procedure` (not inside it):
+
+| Step field | Value | Default | Meaning |
+|---|---|---|---|
+| `output` | subset of `["displacement", "stress", "strain"]` | `["displacement", "stress"]` | frame fields saved; every frame keeps nodal displacements and velocities; `"strain"` adds element strains; shells and beams keep neither stress nor strain (warned) |
+| `boundary_conditions` | names | none | held at zero; a prescribed motion is refused |
+| `loads` | names | none | applied in full from t = 0⁺ and held (a step load); temperature loads are refused |
+
+### `solve.implicit_dynamic`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `step` | step name | the only implicit dynamic step | |
+| `mass` | `consistent`, `lumped` | `consistent` | the mass matrix |
+| `max_dofs` | 1 to 6 000 000 | 6 000 000 | may only be lowered |
+| `max_factor_entries` | 1 to 2 000 000 000 | 400 000 000 | factor entries ([Linear solvers](linear-solvers.md#memory-limits)) |
+| `max_output_values` | 1 to 50 000 000 | 50 000 000 | numbers kept in frames and histories together (8 bytes each); may only be lowered |
+| `threads` | 1 to 256 | the session's | changes the time, never the result |
+
+Every element with mass needs a density in its material ("material `X`: has no density, and step
+`Y` is implicit dynamic" from the model check).
+
+## Theory
+
+### The HHT-α method
+
+The discretised equations of motion M ü + C u̇ + K u = F, with K the stiffness of the
+[element library](elements.md), M the consistent or lumped mass (as in
+[natural frequencies](frequency.md#theory)) and C the step's Rayleigh damping plus the model's
+dashpots, are integrated by the HHT-α method (Hilber, Hughes & Taylor 1977):
+
+```text
+M aₙ₊₁ + (1 + α)(C vₙ₊₁ + K uₙ₊₁) − α (C vₙ + K uₙ) = F
+uₙ₊₁ = uₙ + h vₙ + h² ((½ − β) aₙ + β aₙ₊₁)
+vₙ₊₁ = vₙ + h ((1 − γ) aₙ + γ aₙ₊₁)
+β = (1 − α)² / 4,   γ = ½ − α,   α ∈ [−1/3, 0]
+```
+
+For every α in that range the method is unconditionally stable and second-order accurate. A mode
+the increment resolves (ωh ≪ 1) is barely damped; one it does not (ωh ≫ 1) is damped towards the
+spectral radius (1 + α)/(1 − α) at ωh → ∞ (0.5 at α = −1/3). At α = 0 it is Newmark's average
+acceleration method (β = ¼, γ = ½): no numerical damping, the energy of an undamped system kept
+exactly, and each mode's period lengthened by
+
+```text
+T̄ / T = (ωh/2) / atan(ωh/2) ≈ 1 + (ωh)²/12
+```
+
+(Hughes 2000, §9.3.2): 0.8 % at 20 increments per period, 0.2 % at 40.
+
+### Rayleigh damping
+
+C = α_R M + β_R K damps a mode of angular frequency ω_r by the fraction of critical damping
+
+```text
+ζ_r = α_R / (2 ω_r) + β_R ω_r / 2
+```
+
+so two frequencies and their damping ratios give α_R and β_R (Craig & Kurdila 2006, §11.2). The
+model's dashpots add their own c dᵀd terms. `MAX_DAMPING = 1e30` bounds `alpha` and `beta` far
+beyond any physical damping while keeping `C` products, unit-system rescalings, and Cholesky/LDLᵀ
+factors finite in IEEE 754 `f64`. A `structural` loss factor is refused in the time domain
+(`Damping::validate_viscous`).
+
+### The energy account
+
+Each history sample carries the kinetic energy ½ vᵀMv, the internal energy ½ uᵀKu, the work of
+the loads Fᵀu, the energy the damping has dissipated Σ h v̄ᵀC v̄ (v̄ the mean velocity of each
+increment; `viscous` in the reply and in the histories) and the balance
+kinetic + internal + dissipated − work − initial kinetic. At α = 0 the scheme satisfies this
+account exactly (the energy identity of the trapezoidal rule), so the balance is round-off; below
+0 the balance is the energy the method itself has removed, negative.
+
+### The constraint force
+
+Each history sample's constraint force is the sum of the reactions, the out-of-balance forces of
+the method's own equilibrium carried to the held degrees of freedom, over every degree of freedom
+(mesh nodes and reference points alike, so a load on a held reference point is in it):
+
+```text
+g = M aₙ₊₁ + (1 + α)(C vₙ₊₁ + K uₙ₊₁) − α (C vₙ + K uₙ) − F
+```
+
+g vanishes on the free equations, so a frictionless inclined symmetry plane takes a force along
+its normal only: its row's multiplier, seen through the couplings and ties, so the force a
+coupling carries past the plane to a reference point that nothing holds is not counted as the
+plane's (as in a static step). The sample is reported at its time tₙ₊₁: the inertia and the load are those of
+tₙ₊₁, and the elastic and damping forces are the α-weighted mean over the increment, i.e. at
+tₙ₊₁ + α h, where HHT-α balances them. At α = 0 every term is at tₙ₊₁ (M a + C v + K u − F); the
+first sample is the starting equilibrium M a₀ + C v₀ + K u₀ = F.
+
+## Algorithm
+
+1. **Select and check.** The step named, or the only implicit dynamic step; contact, temperature
+   loads, and plastic, damaged or hyperelastic materials are refused; the result's size (frames
+   and samples × values) is checked against `max_output_values` before anything is solved.
+2. **Mesh and reduction.** As for [linear static](linear-static.md#algorithm), budgeted for three
+   matrices; a nonzero prescribed value is refused (the boundary conditions hold at zero). Every
+   unknown held: "every degree of freedom is held; nothing moves".
+3. **Assemble** K, M and the dashpots' C_d on one pattern, reduce them, and form
+   C = C_d + α_R M + β_R K on the free equations.
+4. **Start.** u₀ = 0; v₀ from `initial_velocities` (those on held or constrained unknowns are left
+   out, with a warning); a₀ from M a₀ = F − C v₀. M is factored even when the right-hand side is
+   zero (only the substitution is skipped, a₀ = 0), so a massless free unknown stops the solve
+   whether or not anything loads it: "the mass is singular at …", naming it.
+5. **Factor** A = M + (1 + α)γh C + (1 + α)βh² K once by sparse Cholesky.
+6. **March.** Each increment: the predictors ũ = uₙ + h vₙ + (½ − β)h² aₙ and
+   ṽ = vₙ + (1 − γ)h aₙ; the solve A aₙ₊₁ = F − K((1 + α)ũ − α uₙ) − C((1 + α)ṽ − α vₙ); the
+   correctors uₙ₊₁ = ũ + βh² aₙ₊₁ and vₙ₊₁ = ṽ + γh aₙ₊₁. A response that is not finite stops the
+   solve, naming the time.
+7. **Output.** At every `output_interval` (and at the end) a frame: the displacement and velocity
+   at every node and the elements' mean stress and strain as `output` asks. At every
+   `history_interval` (and at the end) a sample: the energies, the momentum (M v summed per
+   direction), the constraint force (the reactions' sum from the HHT-α equilibrium, see
+   [The constraint force](#the-constraint-force)) and the history nodes' displacement and velocity.
+
+## Output
+
+| Key | Meaning |
+|---|---|
+| `step`, `dofs`, `equations`, `factor_entries` | the step, its unknowns, the free ones, the factor's size |
+| `increments`, `increment`, `time`, `hht_alpha` | the increments taken, their size, the end time, the α used |
+| `total_mass` | the model's mass |
+| `energy` | at the end: `kinetic`, `internal`, `viscous` (dissipated by the damping), `external`, `balance` |
+| `energy_balance` | \|balance\| relative to the largest energy |
+| `frames`, `history_samples` | the counts stored |
+| `max_displacement` | `{node, value}`: the largest displacement over the frames |
+| `warnings` | left-out initial velocities, shell and beam stresses not kept, and the model's warnings |
+
+The result is stored as an explicit step's is (field frames and histories), so `solve.history`,
+`solve.probe` (`frame`), `results.frame`, `results.xy` against time and the saved file read it
+the same way. The acceleration is not stored.
+
+## Verification
+
+| Case | Reference | Error | Tolerance | Test |
+|---|---|---|---|---|
+| Damped oscillator, k = 100, m = 1, c = 2, F₀ = 1, h = 10⁻⁴ (oracle) | theory: closed-form step response u(t), v(t) at t = 0.25, 0.50 s (Chopra §4.3); trapezoidal energy identity | < 3.3 × 10⁻⁷ rel. (u, v); energy balance round-off | 10⁻⁶ rel., 10⁻¹⁰ abs. | `tests/oracle/implicit-damped-oscillator` |
+| Deep simply supported square beam, L = 10 m, 2 × 2 m, q = −1 MN/m, ζ = 2% Rayleigh, h = 10⁻⁴ (NAFEMS R0016 Test 5T) | benchmark: NAFEMS R0016 Test 5T (f₁ = 42.65 Hz, δ_peak = −1.043 mm at t = 0.0117 s) | < 0.2 % on f₁, < 1.5 % on δ_peak; energy balance round-off | 0.5 % rel., 1.5 % rel., 10⁻¹⁰ abs. | `tests/oracle/nafems-test-5t` (`nafems_test_5t_simply_supported_deep_beam_step_response`) |
+| Undamped spring–mass, k = 400, m = 4, v₀ = 1.5, 20 and 40 increments per period over 50 periods | theory: energy kept; phase per increment 2 atan(ωh/2); T̄/T = 1.0081712 at 20 per period | energy < 10⁻¹²; phase < 10⁻⁹; error ratio 3.9 for h → h/2 | 10⁻¹², 10⁻⁹, 3.8 to 4.2 | `the_undamped_oscillator_keeps_its_energy_and_lengthens_its_period_by_h_squared` |
+| Damped spring–mass (ζ = 0.05 by a dashpot and Rayleigh α), step force | theory: the closed-form step response of a damped oscillator | 2.4 × 10⁻⁶ F/k at h = 2 × 10⁻⁴; ratio 4.0 for h → h/2; energy balance < 10⁻⁹ of the work | 10⁻⁴ F/k, 3.9 to 4.1, 10⁻⁹ | `the_damped_oscillator_follows_its_step_response` |
+| Two-mass chain, ω = 0.707 and 1414, h = 0.05 | theory: spectral radius of HHT-α | α = 0: both modal energies kept to 10⁻⁸; α = −0.1: high mode < 10⁻¹², low mode kept to 10⁻³ | as stated | `hht_damps_the_mode_the_increment_does_not_resolve` |
+| Hex8 (incompatible) cantilever, 4 × 1 × 1, 20 increments (smoke) | theory: Craig & Kurdila §12.4 (T₁ ≈ 19.57 s); Chopra §9.1–§9.3 (swing towards 2 δ_st ≈ 8.05); impulse–momentum equilibrium | energy balance round-off, support = 1 + p/T | 10⁻¹⁰, 10⁻⁸ | `a_cantilever_smoke_test_checks_swing_and_support_equilibrium` |
+| Hex20 cantilever under a sudden tip load, 10 × 1 × 1, 40 increments per first period over 4 periods (heavy) | theory: Craig & Kurdila §12.4 (f₁_EB = 0.05109 Hz, T₁_EB = 19.57 s); Chopra §9.1–§9.3 (mean δ_st = 4.024, peak 2 δ_st) | mean, period < 1 %; peak < 5 %; support force = load + inertia to 10⁻⁸ | 1 %, 5 %, 10⁻⁸ | `a_cantilever_swings_about_its_static_deflection_at_its_first_frequency` |
+| Hex8 block whose coupled end is held by a reference point carrying F = (3, −2, 5) | theory: nothing moves, the point's condition carries the load | constraint force −F | 10⁻¹² | `a_load_on_a_held_reference_point_is_in_the_constraint_force` |
+| Point mass on springs k_x = 300, k_y = 100, sliding on the plane normal to (1, 1, 0), α = −0.1, F = (6, 0, 0) | theory: the HHT-α equilibrium; tangential reaction 0, normal (1 + α) 100 sₙ₊₁ − α 100 sₙ − 6/√2 | round-off | 10⁻¹⁰ F | `hht_reactions_leave_no_tangential_force_on_a_frictionless_inclined_plane` |
+| Point mass m = 2 on the plane normal to (1, 1, 0), X coupled to a free reference point at the same place, +1 on the node and −1 on the point; and without the coupling | theory: nothing moves, the plane's multiplier is 0; without the coupling a = (¼, −¼, 0) and the reaction M a − F = (−½, −½, 0) | constraint force (0, 0, 0) exactly; (−½, −½, 0) to round-off | exact, 10⁻¹² | `a_coupling_s_force_is_not_an_inclined_plane_s_reaction` |
+| Beam2 cantilever with stress and strain asked for | shells and beams keep no stresses | frames without stresses, a warning | exact | `shells_and_beams_keep_no_stress_and_say_so` |
+| Hex8 block, HHT-α and Rayleigh damping, 1 and 4 threads | determinism | identical | exact | `the_result_does_not_depend_on_the_thread_count` |
+| Prescribed motion, temperature load, massless unknown, plastic material, output and size caps, wrong step | refusals | — | — | `refusals_and_limits` |
+| The spring–mass without its mass, unloaded, from v₀ = 1.5 or at rest; with its mass, at rest | refusal with the loaded case's message; at rest nothing moves | message identical; u = v = 0 | exact | `a_massless_free_unknown_is_refused_without_a_load` |
+| Solve, histories, `results.xy`, save and reopen | round trip | bit for bit | exact | `solve_run_keeps_frames_and_histories_that_reopen` |
+
+## Limitations
+
+- Linear: small displacements and elastic materials; no contact, no temperature loads.
+- The frames keep no stress or strain for shells and beams (a warning says so); a static step
+  reports the shells' stresses and the beams' section forces.
+- Loads are step loads, constant over the step: no amplitudes (time functions) yet.
+- The boundary conditions hold at zero: no prescribed motion or base excitation yet.
+- Constant increments; no initial displacement.
+- Generalised-α (Chung & Hulbert 1993) and modal superposition are not implemented.
+- Steps are solved independently from rest: a step does not continue the motion of the one
+  before.
+- Not written to Abaqus, Nastran or LS-DYNA decks: every writer refuses the step by name.
+
+## Implementation
+
+| File | Contents |
+|---|---|
+| `crates/model/src/steps.rs` | `ImplicitDynamic`, `Damping`, `MAX_DAMPING`, `MAX_IMPLICIT_INCREMENTS`, `MIN_HHT_ALPHA` |
+| `crates/solver/src/implicit_dynamic.rs` | `solve_implicit_dynamic`, `ImplicitDynamicOptions`, `DynamicResult` |
+| `crates/solver/src/discrete.rs` | `Discrete::add_damping` (the dashpots' damping matrix) |
+| `crates/engine/src/cmd/implicit_dynamic.rs` | `IMPLICIT_DYNAMIC` spec, the reply, the stored result |
+
+## References
+
+- H. M. Hilber, T. J. R. Hughes, R. L. Taylor. *Improved numerical dissipation for time integration algorithms in structural dynamics.* Earthquake Eng. Struct. Dyn. 5(3):283–292, 1977.
+- N. M. Newmark. *A method of computation for structural dynamics.* J. Eng. Mech. Div. ASCE 85(EM3):67–94, 1959.
+- T. J. R. Hughes. *The Finite Element Method: Linear Static and Dynamic Finite Element Analysis.* Dover, 2000.
+- R. R. Craig, A. J. Kurdila. *Fundamentals of Structural Dynamics*, 2nd ed. Wiley, 2006.
+- A. K. Chopra. *Dynamics of Structures: Theory and Applications to Earthquake Engineering*, 5th ed. Pearson, 2017.
+- J. Chung, G. M. Hulbert. *A time integration algorithm for structural dynamics with improved numerical dissipation: the generalized-α method.* J. Appl. Mech. 60(2):371–375, 1993.

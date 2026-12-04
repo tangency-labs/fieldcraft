@@ -1,0 +1,100 @@
+{
+ "title": "Damped oscillator under a step force (implicit dynamics)",
+ "kind": "theory",
+ "source": "The step response of a damped single-degree-of-freedom oscillator m ü + c u̇ + k u = F₀ (t > 0) from rest: u(t) = (F₀/k)[1 − e^{−ζω₀t}(cos ω_d t + ζ/√(1 − ζ²) sin ω_d t)], v(t) = (F₀/(m ω_d)) e^{−ζω₀t} sin ω_d t, with ω₀ = √(k/m), ζ = c/(2√(km)), ω_d = ω₀ √(1 − ζ²); Chopra, Dynamics of Structures, §4.3",
+ "quantities": [
+  {
+   "id": "u25",
+   "quantity": "displacement u_x at t = 0.25 s (frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.015704156886808967,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Newmark average acceleration (α = 0) is second-order accurate in h; with ω₀ h = 0.001 the analytical time-discretisation error at t = 0.25 s is 4.6e-8 relative"
+  },
+  {
+   "id": "v25",
+   "quantity": "velocity v_x at t = 0.25 s (frame 1)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 1
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": 0.0476259792838652,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Newmark average acceleration (α = 0) is second-order accurate in h; with ω₀ h = 0.001 the analytical time-discretisation error in velocity at t = 0.25 s is 3.2e-7 relative"
+  },
+  {
+   "id": "u50",
+   "quantity": "displacement u_x at t = 0.50 s (frame 2)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 2
+    },
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 0.00901449332381414,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Newmark average acceleration (α = 0) is second-order accurate in h; with ω₀ h = 0.001 the analytical time-discretisation error at t = 0.50 s is 2.5e-7 relative"
+  },
+  {
+   "id": "v50",
+   "quantity": "velocity v_x at t = 0.50 s (frame 2)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Shake",
+     "nodes": [
+      1
+     ],
+     "frame": 2
+    },
+    "pointer": "/nodes/0/velocity/0"
+   },
+   "value": -0.058869679350110476,
+   "tolerance": {
+    "relative": 1e-06
+   },
+   "reason": "Newmark average acceleration (α = 0) is second-order accurate in h; with ω₀ h = 0.001 the analytical time-discretisation error in velocity at t = 0.50 s is 2.3e-7 relative"
+  },
+  {
+   "id": "balance",
+   "quantity": "relative energy balance error at t = 0.50 s",
+   "measure": {
+    "from": "solve",
+    "pointer": "/energy_balance"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-10
+   },
+   "reason": "at α = 0 Newmark's average acceleration satisfies the trapezoidal energy identity (kinetic + internal + dissipated − external = 0) to floating-point round-off"
+  }
+ ]
+}

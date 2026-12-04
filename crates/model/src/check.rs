@@ -387,6 +387,7 @@ impl Model {
                     Procedure::Harmonic(_) => "is a harmonic response",
                     Procedure::ExplicitDynamic(_) => "is dynamic",
                     Procedure::HeatTransfer { transient: Some(_) } => "is transient heat transfer",
+                    Procedure::ImplicitDynamic(_) => "is implicit dynamic",
                     Procedure::Static {}
                     | Procedure::Buckle { .. }
                     | Procedure::NonlinearStatic(_)
@@ -792,6 +793,16 @@ impl Model {
                         d.warning(&subject, "nothing loads or moves the model in this step");
                     }
                 }
+                // The loads act from the start; the boundary conditions hold at zero.
+                Procedure::ImplicitDynamic(i) => {
+                    let moves = i.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0));
+                    if s.loads.is_empty() && !moves {
+                        d.warning(&subject, "nothing loads or moves the model in this step");
+                    }
+                    if prescribes_motion {
+                        d.error(&subject, "an implicit dynamic step holds its boundary conditions at zero: a prescribed motion is not supported yet");
+                    }
+                }
                 // The fluid domain holds its own conditions; nothing structural applies but the
                 // symmetry of a half model.
                 Procedure::Fluid { domain, .. } => {
@@ -832,6 +843,7 @@ impl Model {
                 Procedure::Static {}
                 | Procedure::NonlinearStatic(_)
                 | Procedure::Harmonic(_)
+                | Procedure::ImplicitDynamic(_)
                 | Procedure::Buckle { .. }
                 | Procedure::HeatTransfer { transient: None }
                 | Procedure::CoupledTemperatureDisplacement {} => true,

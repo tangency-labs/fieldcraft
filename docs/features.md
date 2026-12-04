@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-111 ready, 25 coming soon.
+113 ready, 25 coming soon.
 
 ## Geometry
 
@@ -105,6 +105,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Procedures | Amplitude — A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps | ready | `model.amplitude.create {"type":"tabular"}`, `model.amplitude.edit`, `model.amplitude.delete` |
 | Procedures | Nonlinear — A nonlinear static step: large deformation, increments and load paths | ready | `model.step.create {"procedure":{"type":"nonlinear_static"}}` |
 | Procedures | Explicit — An explicit dynamic step: impact and fast transients by central differences | ready | `model.step.create {"procedure":{"type":"explicit_dynamic"}}` |
+| Procedures | Implicit Dynamic — A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration or HHT-α, with Rayleigh and dashpot damping | ready | `model.step.create {"procedure":{"type":"implicit_dynamic"}}` |
 | Procedures | Cavity — The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity | ready | `model.step.create {"procedure":{"type":"cavity"}}` |
 | Procedures | Harmonic — A steady-state harmonic step: the response to loads varying as F cos(ωt + φ) over a frequency sweep, with Rayleigh, structural and dashpot damping | ready | `model.step.create {"procedure":{"type":"harmonic"}}` |
 | Procedures | Heat Transfer — A steady or transient heat transfer step | ready | `model.step.create {"procedure":{"type":"heat_transfer"}}` |
@@ -150,6 +151,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Implicit | Frequency — Natural frequencies and mode shapes of a frequency step; the steady-state response of a harmonic step in the drop-down | ready | `solve.frequency`, `solve.harmonic` |
 | Implicit | Cavity — Resonant modes of an electromagnetic cavity step on Nédélec edge elements | ready | `solve.cavity` |
 | Implicit | Driven — S-parameters of an electromagnetic driven step's waveguide ports, or the far field of its sources in open space, over a frequency sweep | ready | `solve.driven` |
+| Implicit | Implicit Dynamic — Linear transient response of an implicit dynamic step by Newmark's average acceleration or HHT-α, on one factorization | ready | `solve.implicit_dynamic` |
 | Explicit | Explicit — Transient dynamics of an explicit step by central differences (contact and erosion coming in M10) | ready | `solve.explicit` |
 | Explicit | Blast & Impact — EOS-driven fluids with fluid–structure contact (ALE or SPH) | coming soon (M14) |  |
 | Fluids | Lattice Boltzmann — Lattice Boltzmann flow of a fluid step on the CPU or a GPU, with wall forces, and the heat it carries | ready | `solve.fluid`, `solve.settings`, `solve.outlet_reflection` |

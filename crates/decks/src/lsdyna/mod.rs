@@ -1088,6 +1088,7 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
             }
         }
         Procedure::ExplicitDynamic(_)
+        | Procedure::ImplicitDynamic(_)
         | Procedure::HeatTransfer { .. }
         | Procedure::CoupledTemperatureDisplacement {}
         | Procedure::Buckle { .. }

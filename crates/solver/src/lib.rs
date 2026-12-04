@@ -13,9 +13,11 @@
 //! 4. **Solution** ([`cholesky`]): sparse Cholesky; reactions K u − f at the prescribed degrees
 //!    of freedom; stresses at the integration points, extrapolated and averaged at the nodes, and
 //!    von Mises. Frequency analysis ([`eigen`]) runs shift-invert block Lanczos on the same
-//!    kind of factorization. Indefinite matrices (tangents past a limit point, strained mixed
-//!    elements, shifted operators) are factored by the symmetric indefinite LDLᵀ ([`ldlt`]) on
-//!    the same symbolic factorization, which also counts their negative eigenvalues.
+//!    kind of factorization; implicit dynamic steps ([`implicit_dynamic`]) step through time on
+//!    one factorization of M + (1 + α) γ h C + (1 + α) β h² K. Indefinite matrices (tangents past
+//!    a limit point, strained mixed elements, shifted operators) are factored by the symmetric
+//!    indefinite LDLᵀ ([`ldlt`]) on the same symbolic factorization, which also counts their
+//!    negative eigenvalues.
 //!
 //! Element matrices and stresses, the factorization's subtrees and dense tiles, the Lanczos
 //! block solves and matrix products run on threads ([`fieldcraft_parallel`]), but every number
@@ -40,6 +42,7 @@ pub mod eigen;
 pub mod excitation;
 pub mod harmonic;
 pub mod heat;
+pub mod implicit_dynamic;
 pub mod ldlt;
 pub mod nonlinear;
 pub mod ordering;
@@ -62,6 +65,7 @@ pub use driven::{
 };
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};
+pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic};
 pub use nonlinear::solve_nonlinear;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

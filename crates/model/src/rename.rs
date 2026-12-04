@@ -2,8 +2,9 @@
 //! definitions use it (deleting and recreating is refused then).
 //!
 //! What refers to what: sets are named by sections, couplings, contacts, ties, point masses and
-//! springs, boundary conditions, loads and explicit steps (history nodes, initial velocities,
-//! rigid walls, mass scaling); materials by sections and fluid domains; reference points by
+//! springs, boundary conditions, loads, explicit steps (history nodes, initial velocities,
+//! rigid walls, mass scaling) and implicit dynamic steps (history nodes, initial velocities);
+//! materials by sections and fluid domains; reference points by
 //! couplings, boundary conditions, loads, point masses and springs; boundary conditions and
 //! loads by the steps they are active in; steps by the nonlinear steps whose imperfection is one
 //! of their buckling modes; fluid domains by fluid steps; datum planes by the partitions that
@@ -285,7 +286,7 @@ impl Model {
         }
     }
 
-    /// The references only a set has: sections, contacts, ties and explicit steps.
+    /// The references only a set has: sections, contacts, ties and dynamic steps.
     fn rewrite_set_only(&mut self, from: &str, to: &str) {
         for s in self.sections.values_mut() {
             swap(&mut s.set, from, to);
@@ -314,6 +315,12 @@ impl Model {
                 }
                 if let Some(m) = &mut e.mass_scaling {
                     swap_opt(&mut m.set, from, to);
+                }
+            }
+            if let Procedure::ImplicitDynamic(d) = &mut step.procedure {
+                swap_opt(&mut d.history_nodes, from, to);
+                for v in &mut d.initial_velocities {
+                    swap(&mut v.set, from, to);
                 }
             }
         }

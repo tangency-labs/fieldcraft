@@ -30,6 +30,7 @@
   - [Heat transfer](manual/structural/heat-transfer.md)
   - [Nonlinear static](manual/structural/nonlinear-static.md)
   - [Explicit dynamics](manual/structural/explicit-dynamics.md)
+  - [Implicit dynamics](manual/structural/implicit-dynamics.md)
   - [Element library](manual/structural/elements.md)
   - [Materials](manual/structural/materials.md)
     - [Cited material library](manual/structural/material-library.md)

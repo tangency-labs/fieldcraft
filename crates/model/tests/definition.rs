@@ -1078,3 +1078,55 @@ fn body_sets_resolve_only_the_bodys_own_dimension_on_mixed_meshes() {
     assert_eq!(sheet.nodes, vec![5, 6, 7, 8]);
     assert_eq!(m.resolve_set("sheet_edge").unwrap().elements, vec![5]);
 }
+
+/// An implicit dynamic step: it needs mass, warns when nothing loads or moves the model, refuses
+/// a prescribed motion (its boundary conditions hold at zero), keeps the sets it names from being
+/// deleted and follows them when they are renamed.
+#[test]
+fn an_implicit_dynamic_step_is_checked() {
+    use fieldcraft_model::steps::{Damping, ImplicitDynamic};
+    let text = |m: &Model| -> Vec<String> { m.check().iter().map(ToString::to_string).collect() };
+    let mut m = defined();
+    m.remove_step("Modes").unwrap();
+    m.add_set("watch", Set::of_geometry(vec![GeometryRef::face("Bar", "right").unwrap()])).unwrap();
+    let mut d = ImplicitDynamic::new(1e-3, 1e-5);
+    d.history_nodes = Some("watch".into());
+    d.damping = Damping::rayleigh(2.0, 1e-6);
+    let mut s = Step::new("Shake", Procedure::ImplicitDynamic(d));
+    s.boundary_conditions.insert("clamp".into());
+    m.add_step(s, None).unwrap();
+    let t = text(&m);
+    assert!(t.iter().any(|t| t == "warning: step `Shake`: nothing loads or moves the model in this step"), "{t:#?}");
+    assert!(!t.iter().any(|t| t.starts_with("error")), "{t:#?}");
+    m.set_load_active("Shake", "push", true).unwrap();
+    assert!(!text(&m).iter().any(|t| t.contains("step `Shake`")), "{:#?}", text(&m));
+
+    // Mass: a material without density is named with the step that needs it.
+    let mut steel = m.material("Steel").cloned().unwrap();
+    steel.density = None;
+    m.replace_material("Steel", steel).unwrap();
+    assert!(text(&m).iter().any(|t| t == "error: material `Steel`: has no density, and step `Shake` is implicit dynamic"), "{:#?}", text(&m));
+    m.replace_material("Steel", defined().material("Steel").cloned().unwrap()).unwrap();
+
+    // A prescribed motion is refused; a held degree of freedom is not.
+    m.add_boundary_condition(
+        "lift",
+        BoundaryCondition::Displacement { target: Target::Set("root".into()), values: [None, None, Some(1e-3), None, None, None] },
+    )
+    .unwrap();
+    m.set_boundary_condition_active("Shake", "lift", true).unwrap();
+    assert!(
+        text(&m).iter().any(|t| t.starts_with("error: step `Shake`: an implicit dynamic step holds its boundary conditions at zero")),
+        "{:#?}",
+        text(&m)
+    );
+    assert!(m.resolve().is_err());
+    m.set_boundary_condition_active("Shake", "lift", false).unwrap();
+    assert!(m.resolve().is_ok());
+
+    // Its history set is in use, and renaming it follows into the step.
+    assert!(m.remove_set("watch").is_err());
+    m.rename(rename::Kind::Set, "watch", "face").unwrap();
+    let Some(Procedure::ImplicitDynamic(d)) = m.step("Shake").map(|s| &s.procedure) else { panic!("step") };
+    assert_eq!(d.history_nodes.as_deref(), Some("face"));
+}
