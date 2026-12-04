@@ -189,6 +189,15 @@ pub(crate) fn fill<T: Send>(out: &mut [T], grain: usize, term: impl Fn(usize) ->
     });
 }
 
+/// `out[i] = term(i, out[i])` for every i, in parallel on fixed blocks of `grain`.
+pub(crate) fn map_in_place<T: Copy + Send>(out: &mut [T], grain: usize, term: impl Fn(usize, T) -> T + Sync + Send) {
+    chunks_mut(out, grain, |k, part| {
+        for (i, slot) in part.iter_mut().enumerate() {
+            *slot = term(k * grain + i, *slot);
+        }
+    });
+}
+
 /// Σ sign·term(f) over cell `c`'s faces in face order; self-periodic faces (sign 0) are skipped.
 pub(crate) fn cell_sum<const K: usize>(g: &Geometry, c: usize, term: impl Fn(usize) -> [f64; K]) -> [f64; K] {
     let mut sum = [0.0; K];
