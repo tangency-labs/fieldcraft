@@ -71,7 +71,8 @@
 //! the caller's. Loads that differ by a power of two give solutions that differ by it, bit for
 //! bit: the right-hand side is brought to the order of one before the first step. That holds
 //! while the scaling is exact, which it is unless a load is so far below the largest that it
-//! leaves the range of a double, or the solution scaled back does.
+//! is rounded as a subnormal number or leaves the range of a double, or the solution scaled
+//! back does.
 
 use crate::dense::dot;
 use crate::{Error, Result};
@@ -144,6 +145,14 @@ fn condition(gamma: &[f64], beta: &[f64]) -> f64 {
         })
         .collect();
     let off: Vec<f64> = (0..n - 1).map(|j| beta.get(j).copied().unwrap_or(0.0).max(0.0).sqrt() / gamma.get(j).copied().unwrap_or(1.0)).collect();
+    // Brought to the order of one by a power of two: no ratio changes, and the squares below
+    // stay finite whatever the scale of K and M.
+    let largest = diagonal.iter().chain(&off).fold(0.0f64, |most, value| most.max(value.abs()));
+    if !(largest > 0.0 && largest.is_finite()) {
+        return f64::INFINITY;
+    }
+    let exponent = libm::ilogb(largest);
+    let [diagonal, off] = [diagonal, off].map(|values| values.iter().map(|value| libm::scalbn(*value, -exponent)).collect::<Vec<f64>>());
     // Eigenvalues below `x`: the negative pivots of the LDLᵀ of T − x (Sturm).
     let below = |x: f64| {
         let mut count = 0;
@@ -494,6 +503,24 @@ mod tests {
         for most in [0, 1, 100] {
             let run = solve(&[2.0, 1.0], &mut times(&k), &mut nothing, 1e-8, most, &never);
             assert!(matches!(run, Err(Error::Singular(_))), "{most} steps allowed: {run:?}");
+        }
+    }
+
+    /// The condition number does not depend on the scale of the system or of the
+    /// preconditioner, also where the squares of the Lanczos coefficients leave the range of a
+    /// double.
+    #[test]
+    fn the_condition_number_takes_any_scale() {
+        for (system, preconditioner) in [(0, 0), (700, -100), (-700, 100), (300, 300)] {
+            let k = vec![vec![libm::scalbn(1.0, system), 0.0], vec![0.0, libm::scalbn(2.0, system)]];
+            let mut scaled = |r: &[f64], z: &mut [f64]| {
+                for (z, r) in z.iter_mut().zip(r) {
+                    *z = libm::scalbn(*r, preconditioner);
+                }
+                Ok(())
+            };
+            let (_, run) = solve(&[1.0, 0.5], &mut times(&k), &mut scaled, 1e-8, 100, &never).unwrap();
+            assert!(run.settled && run.steps == 2 && (run.condition - 2.0).abs() <= 1e-12, "2^{system}, 2^{preconditioner}: {run:?}");
         }
     }
 
