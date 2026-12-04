@@ -401,6 +401,13 @@ pub static CATALOGUE: &[Capability] = &[
         "2D",
         "Quad or triangle mesh of a planar face or polygon in the XY plane for plane stress, plane strain and axisymmetric models; edges tagged",
     ),
+    ready(
+        "mesh.shell",
+        "Shell Mesh",
+        Mesh,
+        "2D",
+        "Triangle shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged",
+    ),
     soon("mesh.quad.faces", "Quad Faces", Mesh, "Structured Hex", "M5", "All-quad meshes of faces on shared edge nodes"),
     covering(
         "mesh.hex.generate",

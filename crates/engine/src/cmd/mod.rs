@@ -51,6 +51,7 @@ mod render;
 pub mod replace;
 mod results;
 pub(crate) mod seeds;
+mod shell;
 pub(crate) mod sizes;
 pub(crate) mod solve;
 mod spacemouse;
@@ -137,6 +138,7 @@ pub static ALL: &[CommandSpec] = &[
     mesh::DELAUNAY_POINTS,
     mesh::SURFACE_CHECK,
     mesh::PLANAR,
+    shell::SHELL,
     mesh::TET_GENERATE,
     octree::HEX_OCTREE,
     block::BLOCK,

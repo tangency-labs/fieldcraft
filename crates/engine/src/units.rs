@@ -745,6 +745,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
         &[("/volume", Dim::Of(Quantity::Volume)), ("/shells/*/volume", Dim::Of(Quantity::Volume)), ("/defects/listed/*/at", Dim::Length)],
     ),
     ("mesh.tet.generate", MESHED),
+    ("mesh.shell", &[("/size", Dim::Length)]),
     ("mesh.hex.generate", MESHED),
     ("mesh.hex.sweep", MESHED),
     ("mesh.hex.mapped", MESHED),

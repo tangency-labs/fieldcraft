@@ -46,6 +46,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("geometry.partition", "split_body", ""),
     ("geometry.stitch", "stitch", ""),
     ("mesh.mirror", "mirror", ""),
+    ("mesh.shell", "surface", ""),
     ("mesh.node.move", "move", ""),
     ("ui.search", "zoom", ""),
     ("view.show_all", "eye", ""),

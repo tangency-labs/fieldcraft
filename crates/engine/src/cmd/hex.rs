@@ -23,10 +23,10 @@ pub const HEX_GENERATE: CommandSpec = CommandSpec {
 };
 
 /// Bodies at most a command meshes.
-const MAX_BODIES: usize = 1000;
+pub(super) const MAX_BODIES: usize = 1000;
 /// Smallest element size and chordal tolerance, relative to the bounding-box diagonal.
 const MIN_RELATIVE_SIZE: f64 = 1e-4;
-const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
+pub(super) const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
 /// Default element size and chordal tolerance, relative to the bounding-box diagonal.
 const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
 pub(super) const DEFAULT_RELATIVE_TOLERANCE: f64 = 1e-3; // unit-factors: relative to the bounding-box diagonal

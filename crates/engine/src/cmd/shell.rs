@@ -1,0 +1,474 @@
+//! `mesh.shell`: shell meshes of the faces of surface bodies ([`fieldcraft_mesh::shell`]).
+//!
+//! Every body is tessellated, the tessellations are put together and stitched where two bodies
+//! share an edge (their samplings of it differ: [`fieldcraft_geometry::stitch`]), and the whole is
+//! remeshed at once, so bodies that meet along an edge share its nodes.
+
+use std::collections::BTreeMap;
+
+use fieldcraft_geometry::SurfaceMesh;
+use fieldcraft_mesh::shell::{DEFAULT_CORNER_ANGLE, DEFAULT_MAX_ELEMENTS, DEFAULT_PASSES, MAX_PASSES, ShellInput, ShellOptions, shell_mesh};
+use fieldcraft_model::{ElementKind, Entity, GeometryRef};
+use serde_json::{Value, json};
+
+use super::hex::Input;
+use super::mesh::{number_in, optional_count};
+use crate::requirement::Requirement;
+use crate::schema::ProblemKind;
+use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
+
+pub const SHELL: CommandSpec = CommandSpec {
+    id: "mesh.shell",
+    label: "Shell Mesh",
+    params: r#"{"size": 5.0, "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts, the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), the free and junction edges, the edges imprinted (`imprinted`) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish). A mesh with an element turned over against its face, or with no area, is refused"#,
+    form: Some(super::forms::SHELL),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Design],
+    run: shell,
+};
+
+/// Most elements a shell mesh may have.
+pub(super) const MAX_SHELL_ELEMENTS: u64 = 20_000_000;
+/// The default chordal tolerance as a fraction of the element size: curves are then followed to
+/// within a twentieth of an element.
+const TOLERANCE_OF_SIZE: f64 = 0.05; // a fraction of the element size
+/// The largest chordal tolerance as a fraction of the element size. Twice the tolerance is also
+/// how far bodies are stitched and imprinted: at a quarter of the size that is half an element,
+/// within the 4/5 of the size below which the remesher collapses an edge anyway, so the reach
+/// joins nothing the mesh could still tell apart.
+const MAX_TOLERANCE_OF_SIZE: f64 = 0.25; // a fraction of the element size
+
+fn shell(s: &mut Session, p: &Value) -> Result<Value> {
+    let size = p
+        .get("size")
+        .and_then(Value::as_f64)
+        .filter(|v| *v > 0.0 && v.is_finite() && *v <= fieldcraft_model::MAX_COORD)
+        .ok_or_else(|| super::wrong(p, "size", ProblemKind::NotPositive))?;
+    let options = ShellOptions {
+        size,
+        corner_angle: number_in(p, "corner_angle", DEFAULT_CORNER_ANGLE, 1.0..=180.0)?,
+        passes: optional_count(p, "passes", DEFAULT_PASSES as u64, 1..=MAX_PASSES as u64)?,
+        max_elements: optional_count(p, "max_elements", DEFAULT_MAX_ELEMENTS as u64, 1..=MAX_SHELL_ELEMENTS)?,
+    };
+    // Each body tessellated to the tolerance given, or to a twentieth of the size (no coarser
+    // than the volume meshers' default).
+    let tolerance = super::hex::number(p, "tolerance")?;
+    if tolerance.is_some_and(|t| t > MAX_TOLERANCE_OF_SIZE * size) {
+        return Err(EngineError::Params(
+            "`tolerance` must be at most a quarter of `size`: twice it is also how far bodies are stitched and imprinted, and a larger reach joins what the mesh keeps apart".into(),
+        ));
+    }
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    let names = super::replace::body_or_all(s, p)?;
+    if names.is_empty() || names.len() > super::hex::MAX_BODIES {
+        return Err(EngineError::Params(format!("{} bodies to mesh; meshing takes 1 to {}", names.len(), super::hex::MAX_BODIES)));
+    }
+    // The remesher does not hold edge seeds yet: refuse them rather than ignore them.
+    if let Some(seed) = s.model.seeds().iter().find(|seed| names.contains(&seed.on.body)) {
+        return Err(EngineError::Mesh(fieldcraft_mesh::Error::Unsupported(format!(
+            "not supported yet: mesh.shell does not honour edge seeds, and the {} is seeded; clear its seed (mesh.seed.clear) or mesh it with another mesher",
+            seed.on
+        ))));
+    }
+    let mut inputs: Vec<Input> = Vec::with_capacity(names.len());
+    let mut analytic = Vec::new();
+    let mut largest = 0.0f64;
+    for name in &names {
+        let shape = design.body(name).ok_or_else(|| super::hex::no_body(s, name))?;
+        let tol = match tolerance {
+            Some(t) => t,
+            None => {
+                // No finer than the kernel's minimum, which `shape_input` refuses below.
+                let diag = shape.size()?;
+                (TOLERANCE_OF_SIZE * size).min(super::hex::DEFAULT_RELATIVE_TOLERANCE * diag).max(super::hex::MIN_RELATIVE_TOLERANCE * diag)
+            }
+        };
+        largest = largest.max(tol);
+        let input = super::hex::shape_input(shape, Some(tol)).map_err(|e| EngineError::context(format!("body `{name}`"), e))?;
+        let mut surfaces = super::mesh::analytic_surfaces(shape);
+        surfaces.resize(input.face_names.len(), None);
+        analytic.extend(surfaces);
+        inputs.push(input);
+    }
+    // One surface of all the bodies, faces numbered across them.
+    let mut soup = SurfaceMesh::default();
+    let mut owner: Vec<(usize, u32)> = Vec::new();
+    for (b, input) in inputs.iter().enumerate() {
+        let (base, first_face) = (soup.positions.len() as u32, owner.len() as u32);
+        let faces = input.face_names.len() as u32;
+        if let Some(f) = input.mesh.tri_face.iter().find(|f| **f >= faces) {
+            return Err(EngineError::Mesh(fieldcraft_mesh::Error::Failed(format!(
+                "body `{}`: its tessellation tags a triangle with face {f} of {faces}",
+                input.name
+            ))));
+        }
+        soup.positions.extend(&input.mesh.positions);
+        soup.triangles.extend(input.mesh.triangles.iter().map(|t| t.map(|v| v + base)));
+        soup.tri_face.extend(input.mesh.tri_face.iter().map(|f| first_face + *f));
+        soup.weld_distance = soup.weld_distance.max(input.mesh.weld_distance);
+        owner.extend((0..faces).map(|f| (b, f)));
+    }
+    // Two bodies' chords of a shared curved edge lie up to a tolerance from the curve each: stitch
+    // them within twice the largest.
+    let (soup, stitched) = if inputs.len() > 1 { fieldcraft_geometry::stitch::stitch(&soup, 2.0 * largest)? } else { (soup, Default::default()) };
+    let input = ShellInput {
+        positions: &soup.positions,
+        triangles: &soup.triangles,
+        tri_face: &soup.tri_face,
+        weld_distance: soup.weld_distance,
+        analytic: &analytic,
+        imprint_distance: 2.0 * largest,
+    };
+    let mesh = shell_mesh(&input, &options)?;
+
+    // Replace the bodies' meshes (replace.rs); other bodies and the definitions stay.
+    let cleared = super::replace::clear(&mut s.model, names.iter().map(String::as_str));
+    let (first_node, first_element) = super::fresh_labels(&s.model, mesh.points.len(), mesh.triangles.len())?;
+    for (i, xyz) in mesh.points.iter().enumerate() {
+        s.model.set_node(first_node + i as u32, *xyz)?;
+    }
+    let face_name = |g: u32| -> Option<(&str, &str)> {
+        let &(b, f) = owner.get(g as usize)?;
+        let input = inputs.get(b)?;
+        Some((input.name.as_str(), input.face_names.get(f as usize)?.as_str()))
+    };
+    let mut face_tags: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut per_body: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, (tri, &g)) in mesh.triangles.iter().zip(&mesh.tri_face).enumerate() {
+        let label = first_element + i as u32;
+        s.model.set_element(label, ElementKind::Tri3, tri.iter().map(|v| first_node + v).collect())?;
+        let Some((body, face)) = face_name(g) else { continue };
+        *per_body.entry(body).or_default() += 1;
+        let tag = match face_tags.get(&g) {
+            Some(t) => *t,
+            None => {
+                let t = s.model.geometry_tag(&GeometryRef::face(body, face)?)?;
+                face_tags.insert(g, t);
+                t
+            }
+        };
+        s.model.tag_element(label, tag)?;
+    }
+    // Element edges on curves, with the B-rep edge of the element's own body they lie on.
+    let edge_names: Vec<Vec<String>> =
+        inputs.iter().map(|i| design.body(&i.name).map(|shape| shape.edge_names(&i.mesh)).unwrap_or_default()).collect();
+    let mut edge_tags: BTreeMap<(u32, usize), Option<u32>> = BTreeMap::new();
+    for &(t, k, c) in &mesh.curve_edges {
+        let Some(&g) = mesh.tri_face.get(t as usize) else { continue };
+        let Some(&(b, _)) = owner.get(g as usize) else { continue };
+        let tag = if let Some(t) = edge_tags.get(&(c, b)) {
+            *t
+        } else {
+            let t = match (brep_edge(&mesh, c, b, &owner, &inputs, &edge_names, 2.0 * largest), inputs.get(b)) {
+                (Some(name), Some(i)) => Some(s.model.geometry_tag(&GeometryRef::new(i.name.clone(), Entity::Edge(name))?)?),
+                _ => None,
+            };
+            edge_tags.insert((c, b), t);
+            t
+        };
+        if let Some(tag) = tag {
+            s.model.tag_element_edge(first_element + t, k, tag)?;
+        }
+    }
+    let r = &mesh.report;
+    let reply = json!({
+        "kind": "tri3",
+        "size": size,
+        "nodes": mesh.points.len(),
+        "elements": mesh.triangles.len(),
+        "first_node": first_node,
+        "first_element": first_element,
+        "bodies": names.iter().map(|n| json!({"body": n, "elements": per_body.get(n.as_str()).copied().unwrap_or(0)})).collect::<Vec<_>>(),
+        "passes": r.passes,
+        "splits": r.splits,
+        "collapses": r.collapses,
+        "flips": r.flips,
+        "curves": r.curves,
+        "corners": r.corners,
+        "min_angle": r.min_angle,
+        "max_angle": r.max_angle,
+        "poor": r.poor,
+        "free_edges": r.free_edges,
+        "junction_edges": r.junction_edges,
+        "imprinted": {"vertices": r.imprinted.vertices, "edges": r.imprinted.edges, "left": r.imprinted.left},
+        "stitched": {"merged": stitched.merged, "split": stitched.split, "open_before": stitched.open_before, "open_after": stitched.open_after},
+        "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay},
+    });
+    Ok(cleared.report(s, reply))
+}
+
+/// The name of body `b`'s B-rep edge that curve `c` of the shell mesh lies on: an edge bounding
+/// exactly the body's faces along the curve whose polyline passes within `reach` of the curve's
+/// middle point, the nearest when several do. A curve on no such edge (a free edge imprinted inside
+/// a face) gets none.
+fn brep_edge(
+    mesh: &fieldcraft_mesh::shell::ShellMesh,
+    c: u32,
+    b: usize,
+    owner: &[(usize, u32)],
+    inputs: &[Input],
+    names: &[Vec<String>],
+    reach: f64,
+) -> Option<String> {
+    let curve = mesh.curves.get(c as usize)?;
+    let mut faces: Vec<u32> = curve.faces.iter().filter_map(|g| owner.get(*g as usize)).filter(|(ob, _)| *ob == b).map(|(_, f)| *f).collect();
+    faces.sort_unstable();
+    faces.dedup();
+    let input = inputs.get(b)?;
+    let middle = *curve.points.get(curve.points.len() / 2)?;
+    input
+        .mesh
+        .edge_faces
+        .iter()
+        .enumerate()
+        .filter(|(_, ef)| {
+            let mut ef = (*ef).clone();
+            ef.sort_unstable();
+            ef.dedup();
+            ef == faces
+        })
+        .filter_map(|(e, _)| Some((polyline_distance(input.mesh.edges.get(e)?, middle), names.get(b)?.get(e)?.clone())))
+        .filter(|(d, _)| *d <= reach)
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|x| x.1)
+}
+
+/// The distance from `p` to the polyline `pts` (to its point when it has one; infinite when empty).
+fn polyline_distance(pts: &[[f64; 3]], p: [f64; 3]) -> f64 {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let to_point = |a: [f64; 3]| dot(sub(p, a), sub(p, a)).sqrt();
+    let mut best = pts.first().map_or(f64::INFINITY, |a| to_point(*a));
+    for w in pts.windows(2) {
+        let &[a, b] = w else { continue };
+        let (ab, ap) = (sub(b, a), sub(p, a));
+        let len2 = dot(ab, ab);
+        let t = if len2 > 0.0 { (dot(ap, ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        best = best.min(to_point([a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]]));
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    /// An open cylinder (r 100, h 300) standing on a 300 × 300 patch at z = 0, as two surface
+    /// bodies: the cylinder's bottom rim lies inside the patch, on none of its edges.
+    fn cup() -> (crate::tests::TempDir, Session) {
+        design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": 100}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "surface.extrude", "params": {"distance": "300 mm"}},
+            {"command": "sketch.create", "params": {"plane": "XY"}},
+            {"command": "sketch.rectangle.two_point", "params": {"p0": [-150, -150], "p1": [150, 150]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "surface.patch", "params": {}},
+        ]))
+    }
+
+    /// The design SolidCraft's `commands` build, opened.
+    fn design(commands: serde_json::Value) -> (crate::tests::TempDir, Session) {
+        let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+        let (dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        (dir, s)
+    }
+
+    fn bodies(s: &Session) -> Vec<String> {
+        s.design.as_deref().unwrap().bodies.iter().map(|b| b.name.clone()).collect()
+    }
+
+    #[test]
+    fn surface_bodies_get_one_conforming_shell_mesh_that_sections_and_solves() {
+        let (_dir, mut s) = cup();
+        let names = bodies(&s);
+        assert_eq!(names.len(), 2, "{names:?}");
+        let r = s.execute("mesh.shell", &json!({"size": 20})).unwrap();
+        assert_eq!(r["kind"], "tri3");
+        let elements = r["elements"].as_u64().unwrap();
+        // The cylinder (188 500 mm²) and the patch (90 000 mm²) at about 173 mm² per triangle.
+        assert!((1200..=2400).contains(&elements), "{r}");
+        assert!(r["bodies"].as_array().unwrap().iter().all(|b| b["elements"].as_u64().unwrap() > 100), "{r}");
+        // The rim is imprinted on the patch: a junction all round, nothing left free there.
+        assert!(r["imprinted"]["edges"].as_u64().unwrap() > 0 && r["imprinted"]["left"] == 0, "{r}");
+        assert!(r["min_angle"].as_f64().unwrap() > 15.0, "{r}");
+        let uses = {
+            let mut u = std::collections::BTreeMap::new();
+            for e in s.model.elements().values() {
+                for k in 0..3 {
+                    let (a, b) = (e.nodes[k], e.nodes[(k + 1) % 3]);
+                    *u.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                }
+            }
+            u
+        };
+        let junction: f64 = uses
+            .iter()
+            .filter(|(_, n)| **n == 3)
+            .map(|((a, b), _)| {
+                let (p, q) = (s.model.nodes()[a].xyz, s.model.nodes()[b].xyz);
+                (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt()
+            })
+            .sum();
+        // The rim, 2π · 100 mm, in metres (the model is SI), less the chords' shortfall.
+        assert!((junction - std::f64::consts::TAU * 0.1).abs() < 0.002, "junction {junction} m");
+        // A whole-body set, a shell section and a check.
+        let members: Vec<_> = names.iter().map(|b| json!({"body": b})).collect();
+        s.execute(
+            "model.material.create",
+            &json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "density": 7.85e-9}),
+        )
+        .unwrap();
+        s.execute("model.set.create", &json!({"name": "all", "geometry": members})).unwrap();
+        s.execute("model.section.create", &json!({"name": "t3", "set": "all", "material": "Steel", "kind": {"type": "shell", "thickness": 3}}))
+            .unwrap();
+        let check = s.execute("model.check", &json!({})).unwrap();
+        let errors: Vec<&serde_json::Value> = check["findings"].as_array().into_iter().flatten().filter(|f| f["severity"] == "error").collect();
+        assert!(errors.iter().all(|f| !f.to_string().contains("no section")), "{check}");
+        // Element edges on the patch's outline carry its B-rep edges: a set of them resolves.
+        let patch = names
+            .iter()
+            .find(|n| {
+                s.model.body_elements(n).len() < 1000
+                    && s.design.as_deref().unwrap().body(n).is_some_and(|b| {
+                        b.faces().len() == 1
+                            && b.face_surfaces().unwrap().first().is_some_and(|f| matches!(f, Some(fieldcraft_geometry::FaceSurface::Plane { .. })))
+                    })
+            })
+            .unwrap();
+        let shape = s.design.as_deref().unwrap().body(patch).unwrap();
+        let edge = shape.edges().unwrap().into_iter().next().unwrap().name;
+        s.execute("model.set.create", &json!({"name": "side", "geometry": [{"body": patch, "edge": edge}]})).unwrap();
+        let side = s.execute("model.set.resolve", &json!({"name": "side"})).unwrap();
+        assert!(side["nodes"]["count"].as_u64().unwrap() >= 10, "{side}");
+    }
+
+    /// An open cylinder (r 100, h 300) and a disc closing its bottom, two surface bodies sharing
+    /// the rim circle. The disc's rim is three 120° arcs: the kernel samples each arc on its own,
+    /// so its points are not the cylinder's (a full circle sampled evenly), and the two bodies
+    /// meet along the rim only once stitched.
+    #[test]
+    fn bodies_sharing_a_curved_edge_are_stitched_and_conform_along_it() {
+        let h = 100.0 * 3f64.sqrt() / 2.0;
+        let commands = json!([
+            {"command": "sketch.create", "params": {"plane": "XY"}},
+            {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": 100}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "surface.extrude", "params": {"distance": "300 mm"}},
+            {"command": "sketch.create", "params": {"plane": "XY"}},
+            {"command": "sketch.arc.three_point", "params": {"start": [100, 0], "end": [-50, h], "through": [50, h]}},
+            {"command": "sketch.arc.three_point", "params": {"start": [-50, h], "end": [-50, -h], "through": [-100, 0]}},
+            {"command": "sketch.arc.three_point", "params": {"start": [-50, -h], "end": [100, 0], "through": [50, -h]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "surface.patch", "params": {}},
+        ]);
+        let (_dir, mut s) = design(commands);
+        let names = bodies(&s);
+        assert_eq!(names.len(), 2, "{names:?}");
+        let r = s.execute("mesh.shell", &json!({"size": 20})).unwrap();
+        // The two samplings of the rim were made one: no rim edge is left open.
+        let stitched = &r["stitched"];
+        assert!(stitched["merged"].as_u64().unwrap() + stitched["split"].as_u64().unwrap() > 0, "{r}");
+        assert!(stitched["open_after"].as_u64().unwrap() < stitched["open_before"].as_u64().unwrap(), "{r}");
+        // Every element edge on the rim (z = 0, r = 0.1 m) has two elements, one of each body.
+        let body: std::collections::BTreeMap<u32, usize> =
+            names.iter().enumerate().flat_map(|(i, n)| s.model.body_elements(n).into_iter().map(move |e| (e, i))).collect();
+        let on_rim = |n: u32| {
+            let p = s.model.nodes()[&n].xyz;
+            p[2].abs() < 1e-9 && ((p[0] * p[0] + p[1] * p[1]).sqrt() - 0.1).abs() < 1e-3
+        };
+        let mut rim: std::collections::BTreeMap<(u32, u32), Vec<usize>> = std::collections::BTreeMap::new();
+        for (label, e) in s.model.elements() {
+            for k in 0..3 {
+                let (a, b) = (e.nodes[k], e.nodes[(k + 1) % 3]);
+                if on_rim(a) && on_rim(b) {
+                    rim.entry((a.min(b), a.max(b))).or_default().push(body[label]);
+                }
+            }
+        }
+        assert!(rim.len() > 20, "{} rim edges", rim.len());
+        for (edge, mut owners) in rim.clone() {
+            owners.sort_unstable();
+            assert_eq!(owners, vec![0, 1], "rim edge {edge:?}");
+        }
+        let length: f64 = rim
+            .keys()
+            .map(|(a, b)| {
+                let (p, q) = (s.model.nodes()[a].xyz, s.model.nodes()[b].xyz);
+                (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt()
+            })
+            .sum();
+        assert!((length - std::f64::consts::TAU * 0.1).abs() < 0.002, "rim {length} m");
+    }
+
+    /// The defaults the parameters' description and the form state are the mesher's.
+    #[test]
+    fn the_stated_defaults_are_the_mesher_s() {
+        use fieldcraft_mesh::shell::{DEFAULT_CORNER_ANGLE, DEFAULT_MAX_ELEMENTS, DEFAULT_PASSES, MAX_PASSES};
+        let doc = super::SHELL.params;
+        for (key, value) in [
+            ("corner_angle", DEFAULT_CORNER_ANGLE.to_string()),
+            ("passes", DEFAULT_PASSES.to_string()),
+            ("max_elements", DEFAULT_MAX_ELEMENTS.to_string()),
+        ] {
+            assert!(doc.contains(&format!("\"{key}\"?: {value} ")), "{key}: {doc}");
+            let field = super::super::forms::SHELL.iter().find(|f| f.key == key).unwrap();
+            assert_eq!(field.hint, value, "{key}");
+        }
+        assert!(doc.contains(&format!("(1..={MAX_PASSES})")) && doc.contains(&format!("(1..={})", super::MAX_SHELL_ELEMENTS)), "{doc}");
+    }
+
+    #[test]
+    fn the_same_design_gives_the_same_mesh() {
+        let (_dir, mut s) = cup();
+        s.execute("mesh.shell", &json!({"size": 30})).unwrap();
+        let first = s.model.clone();
+        s.execute("mesh.shell", &json!({"size": 30})).unwrap();
+        let nodes = |m: &fieldcraft_model::Model| m.nodes().values().copied().collect::<Vec<_>>();
+        let elements = |m: &fieldcraft_model::Model| m.elements().values().map(|e| e.nodes.clone()).collect::<Vec<_>>();
+        assert_eq!(nodes(&first), nodes(&s.model));
+        assert_eq!(elements(&first), elements(&s.model));
+    }
+
+    #[test]
+    fn seeds_are_refused_not_ignored() {
+        let (_dir, mut s) = cup();
+        let names = bodies(&s);
+        let face = s.design.as_deref().unwrap().body(&names[0]).unwrap().faces()[0].name.clone();
+        s.execute("mesh.seed.face", &json!({"faces": [{"body": names[0], "face": face}], "count": 8})).unwrap();
+        let e = s.execute("mesh.shell", &json!({"size": 20})).unwrap_err().to_string();
+        assert!(e.contains("seed"), "{e}");
+        assert!(s.model.elements().is_empty());
+    }
+
+    #[test]
+    fn hostile_params_are_refused() {
+        let (_dir, mut s) = cup();
+        for bad in [
+            json!({}),
+            json!({"size": 0}),
+            json!({"size": -1}),
+            json!({"size": "big"}),
+            json!({"size": 1e300}),
+            json!({"size": 20, "passes": 0}),
+            json!({"size": 20, "passes": 51}),
+            json!({"size": 20, "corner_angle": 0}),
+            json!({"size": 20, "corner_angle": 181}),
+            json!({"size": 20, "tolerance": -1}),
+            json!({"size": 20, "tolerance": 6}),
+            json!({"size": 20, "body": "nope"}),
+            json!({"size": 20, "body": 3}),
+            json!({"size": 0.01, "max_elements": 1000}),
+        ] {
+            assert!(s.execute("mesh.shell", &bad).is_err(), "{bad}");
+        }
+        assert!(s.model.elements().is_empty());
+        // Without a design.
+        assert!(Session::default().execute("mesh.shell", &json!({"size": 20})).is_err());
+    }
+}
