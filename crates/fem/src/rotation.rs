@@ -113,6 +113,106 @@ pub fn skew(a: &[f64; 3]) -> Mat3 {
     [[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]]
 }
 
+/// Angle below which `exp_so3` sums the Taylor series of `sin θ/θ = Σ (−1)ⁿθ²ⁿ/(2n+1)!` and
+/// `(1 − cos θ)/θ² = Σ (−1)ⁿθ²ⁿ/(2n+2)!` (four terms each, the first omitted being `θ¹⁰/11!` and
+/// `θ¹⁰/12!`: below `3e-18` of the leading term at this angle). Above it the closed form is exact to
+/// `ε/2` absolute in `R` (the unit axis multiplies `1 − cos θ`), but its second-order term carries a
+/// relative error `ε/θ² ≤ 2.2e-14`; the series, accurate to `ε/90` here, is the better evaluation
+/// wherever it is cheaper than that cancellation, which holds to `θ ≈ 0.25` (`ε/θ² = 2θ¹⁰/12!`).
+const SMALL_ANGLE: f64 = 0.1;
+
+/// Below this `sin(θ/2)`, `log_so3` sums `2 asin(s)/s = 2 + s²/3 + 3s⁴/20 + 5s⁶/56 + …` to its `s⁴` term
+/// instead of dividing by the vanishing `s`. The dropped `5s⁶/56` is `0.045 s⁶` of the leading 2, below
+/// `ε/2` for `s ≤ 3.7e-3`; the closed form has no cancellation above it.
+const SMALL_SINE: f64 = 3e-3;
+
+/// The exponential map exp([θ]×) in SO(3) via the Rodrigues formula (J. C. Simo, L. Vu-Quoc,
+/// *A three-dimensional finite-strain rod model. Part II: Computational aspects*, CMAME
+/// 58(1):79–116, 1986, eq. 2.13; M. A. Crisfield, *Non-linear Finite Element Analysis of Solids
+/// and Structures*, vol. 2, Wiley 1997, §16.2):
+///
+///   exp([θ]×) = I + (sin ‖θ‖ / ‖θ‖) [θ]× + ((1 − cos ‖θ‖) / ‖θ‖²) [θ]×².
+pub fn exp_so3(theta: [f64; 3]) -> Mat3 {
+    let max_c = theta[0].abs().max(theta[1].abs()).max(theta[2].abs());
+    if max_c == 0.0 {
+        return IDENTITY;
+    }
+    if max_c < SMALL_ANGLE {
+        let t2 = theta[0] * theta[0] + theta[1] * theta[1] + theta[2] * theta[2];
+        if t2 < SMALL_ANGLE * SMALL_ANGLE {
+            let c1 = 1.0 - t2 / 6.0 * (1.0 - t2 / 20.0 * (1.0 - t2 / 42.0 * (1.0 - t2 / 72.0)));
+            let c2 = 0.5 - t2 / 24.0 * (1.0 - t2 / 30.0 * (1.0 - t2 / 56.0 * (1.0 - t2 / 90.0)));
+            let k = skew(&theta);
+            let k2 = mul(&k, &k);
+            let mut r = IDENTITY;
+            for i in 0..3 {
+                for j in 0..3 {
+                    r[i][j] += c1 * k[i][j] + c2 * k2[i][j];
+                }
+            }
+            return r;
+        }
+    }
+    // Scale by `max_c` so representable large vectors (e.g. `1e155`) do not overflow `‖θ‖²`.
+    let scaled = theta.map(|c| c / max_c);
+    let t = max_c * (scaled[0] * scaled[0] + scaled[1] * scaled[1] + scaled[2] * scaled[2]).sqrt();
+    let axis = theta.map(|c| c / t);
+    let s = libm::sin(t);
+    let omc = 1.0 - libm::cos(t);
+    let k = skew(&axis);
+    let k2 = mul(&k, &k);
+    let mut r = IDENTITY;
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] += s * k[i][j] + omc * k2[i][j];
+        }
+    }
+    r
+}
+
+/// The principal rotation vector θ = log(Q) ∈ ℝ³ (‖θ‖ ∈ [0, π]) such that exp([θ]×) = Q,
+/// extracted via Spurrier's singularity-free quaternion algorithm (R. A. Spurrier, *Comment on
+/// "Singularity-Free Extraction of a Quaternion from a Direction-Cosine Matrix"*, J. Spacecraft
+/// and Rockets 15(4):255, 1978).
+pub fn log_so3(q: &Mat3) -> [f64; 3] {
+    let tr = q[0][0] + q[1][1] + q[2][2];
+    let (mut w, mut v) = if tr >= q[0][0] && tr >= q[1][1] && tr >= q[2][2] {
+        let w = 0.5 * (1.0 + tr).max(0.0).sqrt();
+        let d = 4.0 * w;
+        (w, [(q[2][1] - q[1][2]) / d, (q[0][2] - q[2][0]) / d, (q[1][0] - q[0][1]) / d])
+    } else if q[0][0] >= q[1][1] && q[0][0] >= q[2][2] {
+        let v0 = 0.5 * (1.0 + 2.0 * q[0][0] - tr).max(0.0).sqrt();
+        let d = 4.0 * v0;
+        ((q[2][1] - q[1][2]) / d, [v0, (q[1][0] + q[0][1]) / d, (q[2][0] + q[0][2]) / d])
+    } else if q[1][1] >= q[2][2] {
+        let v1 = 0.5 * (1.0 + 2.0 * q[1][1] - tr).max(0.0).sqrt();
+        let d = 4.0 * v1;
+        ((q[0][2] - q[2][0]) / d, [(q[1][0] + q[0][1]) / d, v1, (q[2][1] + q[1][2]) / d])
+    } else {
+        let v2 = 0.5 * (1.0 + 2.0 * q[2][2] - tr).max(0.0).sqrt();
+        let d = 4.0 * v2;
+        ((q[1][0] - q[0][1]) / d, [(q[2][0] + q[0][2]) / d, (q[2][1] + q[1][2]) / d, v2])
+    };
+    let n = (w * w + v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if n > 0.0 {
+        w /= n;
+        v = v.map(|c| c / n);
+    }
+    if w < 0.0 {
+        w = -w;
+        v = v.map(|c| -c);
+    }
+    let s2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    let scale = if s2 < SMALL_SINE * SMALL_SINE {
+        // The s⁶ term is below ε/2 here and is dropped.
+        2.0 + s2 / 3.0 + 0.15 * s2 * s2
+    } else {
+        let s = s2.sqrt();
+        2.0 * libm::atan2(s, w) / s
+    };
+    v.map(|c| scale * c)
+}
+
 /// The polar rotation R and left stretch V (a 6-vector of tensor components) of the
 /// Flanagan–Taylor integration.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -259,5 +359,49 @@ mod tests {
         let v = rotate(&want, &[1.5, 1.0, 1.0, 0.0, 0.0, 0.0]);
         assert!(p.rotation.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-9), "{:?}", p.rotation);
         assert!(p.stretch.iter().zip(v).all(|(a, b)| (a - b).abs() < 1e-6), "{:?} vs {v:?}", p.stretch);
+    }
+
+    #[test]
+    fn exp_and_log_so3_cover_small_arbitrary_and_pi_rotations() {
+        let check = |theta: [f64; 3]| {
+            let q = exp_so3(theta);
+            let qtq = mul(&transpose(&q), &q);
+            for i in 0..3 {
+                for j in 0..3 {
+                    let want = if i == j { 1.0 } else { 0.0 };
+                    assert!((qtq[i][j] - want).abs() < 1e-14, "orthogonality at {theta:?}: {qtq:?}");
+                }
+            }
+            assert!((crate::dense::det3(&q) - 1.0).abs() < 1e-14, "det != 1 at {theta:?}");
+            let back = log_so3(&q);
+            let q2 = exp_so3(back);
+            assert!(q.iter().flatten().zip(q2.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-13), "{q:?} vs {q2:?}");
+            let angle = (theta[0] * theta[0] + theta[1] * theta[1] + theta[2] * theta[2]).sqrt();
+            if angle < std::f64::consts::PI - 1e-6 {
+                assert!(theta.iter().zip(&back).all(|(a, b)| (a - b).abs() < 1e-12), "{theta:?} vs {back:?}");
+            }
+        };
+        check([0.0, 0.0, 0.0]);
+        check([1e-10, -2e-10, 3e-10]);
+        check([1e-5, 2e-5, -1.5e-5]);
+        check([0.7, -1.1, 0.5]);
+        let pi = std::f64::consts::PI;
+        let axis = [1.0f64, -2.0, 3.0];
+        let norm = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        check(axis.map(|c| pi * c / norm));
+        check(axis.map(|c| (pi - 1e-7) * c / norm));
+        // Non-commutative composition of two finite rotations about different axes.
+        let a = [pi / 2.0, 0.0, 0.0];
+        let b = [0.0, pi / 2.0, 0.0];
+        let ab = mul(&exp_so3(b), &exp_so3(a));
+        let ba = mul(&exp_so3(a), &exp_so3(b));
+        let diff = ab.iter().flatten().zip(ba.iter().flatten()).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+        assert!(diff > 0.5, "SO(3) composition must be non-commutative");
+        let q_roundtrip = exp_so3(log_so3(&ab));
+        assert!(ab.iter().flatten().zip(q_roundtrip.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-13));
+        // Large representable angle without squaring overflow (`[1e155, 0, 0]`).
+        let huge = exp_so3([1e155, 0.0, 0.0]);
+        assert!(huge.iter().flatten().all(|v| v.is_finite()), "huge exp_so3 overflowed: {huge:?}");
+        assert!((huge[0][0] - 1.0).abs() < 1e-14 && (crate::dense::det3(&huge) - 1.0).abs() < 1e-14);
     }
 }
