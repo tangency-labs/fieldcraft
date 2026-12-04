@@ -10,13 +10,30 @@
 
 use std::ops::Range;
 
-use crate::lines::{Lines, chebyshev_iterations};
-use crate::mesh::{Face, Mesh, Side};
-use crate::{Error, Result};
+use crate::boundary::{Boundaries, Condition, receivers};
+use crate::lines::{Lines, chebyshev_iterations, coupling, face_at};
+use crate::mesh::{Mesh, Side};
+use crate::{Error, Limits, Result};
 use fieldcraft_parallel::for_each_mut;
 
-/// Slots of one parallel task: the blocks are consecutive whole lines of about this many slots.
-const SLOTS_PER_TASK: usize = 4096;
+/// Slots of one parallel task: the blocks are consecutive whole lines of about this many slots. Lines are
+/// independent within a sweep, so the partition never changes the result; this many matches the step's cell blocks.
+const SLOTS_PER_TASK: usize = 1024;
+
+/// One unknown of the line solve, as a device backend stores it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub cell: usize,
+    /// M_c and the coefficients of faces to cells in no line and on pressure-outflow patches.
+    pub fixed: f64,
+    /// −a_f of the link to the previous slot of the line; 0 at a line's first slot.
+    pub lower: f64,
+    /// The Thomas multiplier and 1/d̂ of the slot.
+    pub multiplier: f64,
+    pub inv_pivot: f64,
+    /// (slot, a_f) of each coupling that is not a link of the slot's line, in face order.
+    pub laterals: Vec<(usize, f64)>,
+}
 
 /// The pressure solve over one set of lines: the matrix per slot (a slot is one unknown, in line
 /// order), the factored line preconditioner and the fixed Chebyshev iteration count.
@@ -33,6 +50,8 @@ pub struct LineSolve {
     cpl_ptr: Vec<usize>,
     cpl_slot: Vec<usize>,
     cpl_coeff: Vec<f64>,
+    /// Whether the coupling is a link of the slot's own line (the line solve carries it), not a lateral.
+    cpl_link: Vec<bool>,
     /// −a_f of the link from slot j to the previous slot of its line; 0 at a line's first slot.
     e: Vec<f64>,
     /// Thomas multipliers: the unit lower factor's entry of slot j (0 at a line's first slot).
@@ -43,6 +62,8 @@ pub struct LineSolve {
     blocks: Vec<Range<usize>>,
     rho: f64,
     iterations: usize,
+    /// (β, α) of each sweep, fixed with the count.
+    coefficients: Vec<(f64, f64)>,
 }
 
 /// Scratch of one solve, sized for its [`LineSolve`]: the current and previous iterates, the residual
@@ -89,24 +110,27 @@ impl LineSolve {
         cpl_ptr.push(0);
         let mut cpl_slot = Vec::new();
         let mut cpl_coeff = Vec::new();
+        let mut cpl_link = Vec::new();
         for &c in &cell {
+            let own_links = lines.links_of(c)?;
             let mut diagonal = mass.get(c).copied().ok_or_else(|| internal(format!("cell {c} has no mass")))?;
             for &g in mesh.faces_of(c) {
-                let face = face_at(mesh, g)?;
+                let face = face_at(mesh, g as usize)?;
                 match face.other(c) {
                     Some(o) if o == c => {}
                     Some(o) => match slot_of.get(o).copied().flatten() {
                         Some(s) => {
                             cpl_slot.push(s);
-                            cpl_coeff.push(checked(g, face.coeff)?);
+                            cpl_coeff.push(coupling(g as usize, face.coeff)?);
+                            cpl_link.push(own_links.contains(&Some(g)));
                         }
-                        None => diagonal += checked(g, face.coeff)?,
+                        None => diagonal += coupling(g as usize, face.coeff)?,
                     },
                     None => {
                         if let Side::Patch(p) = face.side
                             && outflow.get(usize::from(p)) == Some(&true)
                         {
-                            diagonal += checked(g, face.coeff)?;
+                            diagonal += coupling(g as usize, face.coeff)?;
                         }
                     }
                 }
@@ -130,7 +154,7 @@ impl LineSolve {
                     (0.0, 0.0, diag)
                 } else {
                     let g = *links.get(i - 1).ok_or_else(|| internal(format!("link {} of line {k} is missing", i - 1)))?;
-                    let ej = -checked(g, face_at(mesh, g)?.coeff)?;
+                    let ej = -coupling(g as usize, face_at(mesh, g as usize)?.coeff)?;
                     let mj = ej / prev_dhat;
                     (ej, mj, diag - mj * ej)
                 };
@@ -158,7 +182,23 @@ impl LineSolve {
             blocks.push(start..n);
         }
 
-        Ok(LineSolve { cells: mesh.cells(), cell, fixed, cpl_ptr, cpl_slot, cpl_coeff, e, m, inv_dhat, blocks, rho, iterations })
+        let coefficients = sweep_coefficients(rho, iterations);
+        Ok(LineSolve {
+            cells: mesh.cells(),
+            cell,
+            fixed,
+            cpl_ptr,
+            cpl_slot,
+            cpl_coeff,
+            cpl_link,
+            e,
+            m,
+            inv_dhat,
+            blocks,
+            rho,
+            iterations,
+            coefficients,
+        })
     }
 
     /// The line bound ρ: the spectrum of T⁻¹A lies in [1 − ρ, 1 + ρ].
@@ -174,6 +214,25 @@ impl LineSolve {
     /// The number of unknowns: the cells in lines.
     pub fn unknowns(&self) -> usize {
         self.cell.len()
+    }
+
+    /// Slot `slot`'s row of the matrix as a device backend stores it; None past the last slot.
+    pub fn row(&self, slot: usize) -> Option<Row> {
+        let (start, end) = (*self.cpl_ptr.get(slot)?, *self.cpl_ptr.get(slot + 1)?);
+        let laterals = (start..end).filter(|&p| !self.cpl_link[p]).map(|p| (self.cpl_slot[p], self.cpl_coeff[p])).collect();
+        Some(Row {
+            cell: *self.cell.get(slot)?,
+            fixed: *self.fixed.get(slot)?,
+            lower: *self.e.get(slot)?,
+            multiplier: *self.m.get(slot)?,
+            inv_pivot: *self.inv_dhat.get(slot)?,
+            laterals,
+        })
+    }
+
+    /// (β, α) of each sweep, in order: x_{k+1} = x_k + β (x_k − x_{k−1}) + α T⁻¹(b − A x_k); the first is (0, 1).
+    pub fn coefficients(&self) -> &[(f64, f64)] {
+        &self.coefficients
     }
 
     /// x[c] for every unknown cell from b[c] (both mesh-cell indexed; other cells of `x` untouched).
@@ -192,18 +251,7 @@ impl LineSolve {
         let SolveWork { cur, prev, r, rhs } = work;
         cur.fill(0.0);
         prev.fill(0.0);
-        // θ = 1 and δ = ρ, the centre and half-width of [1 − ρ, 1 + ρ]; σ = θ/δ.
-        let mut w_prev = self.rho;
-        for s in 1..=self.iterations {
-            let coef = if s == 1 {
-                (0.0, 1.0)
-            } else {
-                let sigma = 1.0 / self.rho;
-                let w = 1.0 / (2.0 * sigma - w_prev);
-                let coef = (w * w_prev, 2.0 * w / self.rho);
-                w_prev = w;
-                coef
-            };
+        for &coef in &self.coefficients {
             {
                 let mut tasks = Vec::with_capacity(self.blocks.len());
                 let mut next_rest: &mut [f64] = prev.as_mut_slice();
@@ -268,21 +316,49 @@ impl LineSolve {
     }
 }
 
+/// The zone's line solve from its mesh and boundaries: lines from the wall patches with the receivers of the port
+/// patches left out, mass 4V/(c²Δt²) per cell, pressure held on the outflow patches. `Error::Invalid` unless the
+/// speed of sound and the time step are positive and finite.
+pub fn for_zone(mesh: &Mesh, boundaries: &Boundaries, sound_speed: f64, dt: f64, tau: f64, limits: &Limits) -> Result<(Lines, LineSolve)> {
+    let positive = |v: f64| v.is_finite() && v > 0.0;
+    if !(positive(sound_speed) && positive(dt)) {
+        return Err(Error::Invalid(format!("the speed of sound {sound_speed} and the time step {dt} must be positive and finite")));
+    }
+    let mut walls = Vec::with_capacity(mesh.patches());
+    for p in 0..mesh.patches() {
+        let patch = u16::try_from(p).map_err(|_| internal(format!("patch {p} does not fit a patch index")))?;
+        walls.push(matches!(boundaries.condition(patch), Some(Condition::Wall { .. })));
+    }
+    let excluded = receivers(mesh, &boundaries.ports())?;
+    let lines = Lines::new(mesh, &walls, &excluded, limits.max_line_cells)?;
+    let per_volume = 4.0 / (sound_speed * sound_speed * dt * dt);
+    let mass: Vec<f64> = mesh.volumes().iter().map(|v| per_volume * v).collect();
+    let solve = LineSolve::new(mesh, &lines, &mass, &boundaries.pressure_given(), tau, limits.max_solve_iterations)?;
+    Ok((lines, solve))
+}
+
+/// The (β, α) of `iterations` Chebyshev sweeps on [1 − ρ, 1 + ρ] (Saad 2003, Algorithm 12.1, without the direction vector).
+fn sweep_coefficients(rho: f64, iterations: usize) -> Vec<(f64, f64)> {
+    // θ = 1 and δ = ρ, the centre and half-width of the interval; σ = θ/δ.
+    let mut out = Vec::with_capacity(iterations);
+    let mut w_prev = rho;
+    for s in 1..=iterations {
+        let coef = if s == 1 {
+            (0.0, 1.0)
+        } else {
+            let sigma = 1.0 / rho;
+            let w = 1.0 / (2.0 * sigma - w_prev);
+            let coef = (w * w_prev, 2.0 * w / rho);
+            w_prev = w;
+            coef
+        };
+        out.push(coef);
+    }
+    out
+}
+
 fn internal(message: String) -> Error {
     Error::Internal(message)
-}
-
-fn face_at(mesh: &Mesh, g: u32) -> Result<&Face> {
-    mesh.faces().get(g as usize).ok_or_else(|| internal(format!("face {g} is missing")))
-}
-
-/// The coefficient a_f of face `g`, which must be positive and finite (`Mesh::new` refuses d·S ≤ 0).
-fn checked(g: u32, coeff: f64) -> Result<f64> {
-    if coeff.is_finite() && coeff > 0.0 {
-        Ok(coeff)
-    } else {
-        Err(Error::Invalid(format!("face {g}: the pressure coupling a_f = {coeff} is not positive")))
-    }
 }
 
 #[cfg(test)]
@@ -580,5 +656,90 @@ mod tests {
         assert!(matches!(empty.solve(&b, &mut x, &mut small), Err(Error::Invalid(_))));
         assert!(matches!(LineSolve::new(&mesh, &lines, &mass, &outflow, 1e-8, 1), Err(Error::Limit(_))));
         assert!(matches!(LineSolve::new(&mesh, &lines, &mass, &flags(&[])[..5], 1e-8, 10), Err(Error::Invalid(_))));
+    }
+
+    /// The rows' products y = A x (their sum of couplings over the lines' links and laterals) equal the assembled matrix.
+    #[test]
+    fn rows_are_the_matrix() {
+        for (name, case) in cases() {
+            let mesh = &case.mesh;
+            let mass = mass_of(mesh, 0.25);
+            let lines = Lines::new(mesh, &case.walls, &case.excluded, Limits::MAX_LINE_CELLS).expect("lines");
+            let solve = LineSolve::new(mesh, &lines, &mass, &case.outflow, 1e-8, Limits::MAX_SOLVE_ITERATIONS).expect("solve set-up");
+            let (cells, a) = assemble(mesh, &case.excluded, &case.outflow, &mass);
+            let x_cell = lcg_rhs(mesh.cells());
+
+            let rows: Vec<Row> = (0..solve.unknowns()).map(|s| solve.row(s).expect("row")).collect();
+            assert!(solve.row(solve.unknowns()).is_none(), "{name}: a row past the last slot");
+            let x: Vec<f64> = rows.iter().map(|r| x_cell[r.cell]).collect();
+            let mut slot_of = vec![usize::MAX; mesh.cells()];
+            for (s, r) in rows.iter().enumerate() {
+                slot_of[r.cell] = s;
+                assert_eq!(r.multiplier.to_bits(), solve.m[s].to_bits(), "{name}: slot {s} multiplier");
+                assert_eq!(r.inv_pivot.to_bits(), solve.inv_dhat[s].to_bits(), "{name}: slot {s} inverse pivot");
+            }
+
+            let mut y_rows = vec![0.0; rows.len()];
+            for (j, r) in rows.iter().enumerate() {
+                let mut y = r.fixed * x[j];
+                for &(s, coeff) in &r.laterals {
+                    y += coeff * (x[j] - x[s]);
+                }
+                if j > 0 {
+                    y += -r.lower * (x[j] - x[j - 1]);
+                }
+                if let Some(next) = rows.get(j + 1).filter(|n| n.lower != 0.0) {
+                    y += -next.lower * (x[j] - x[j + 1]);
+                }
+                y_rows[j] = y;
+            }
+
+            let x_rows: Vec<f64> = cells.iter().map(|&c| x_cell[c]).collect();
+            let (y_matrix, magnitude) = product(&a, &x_rows);
+            // Two summation orders of one row: each within γ_m (|A||x|)_j of the exact product (Higham §3.5).
+            let m = row_roundings(&a);
+            for (row, &c) in cells.iter().enumerate() {
+                let s = slot_of[c];
+                assert!(s != usize::MAX, "{name}: cell {c} has no slot");
+                let diff = (y_matrix[row] - y_rows[s]).abs();
+                assert!(diff <= 2.0 * gamma(m) * magnitude[row], "{name}: cell {c}: rows {} against matrix {}", y_rows[s], y_matrix[row]);
+            }
+        }
+    }
+
+    /// A single line of one column: ρ = 0 and one sweep, the first being the unit Richardson step.
+    #[test]
+    fn coefficients_are_the_sweeps() {
+        for (name, case) in cases() {
+            let mass = mass_of(&case.mesh, 0.25);
+            let lines = Lines::new(&case.mesh, &case.walls, &case.excluded, Limits::MAX_LINE_CELLS).expect("lines");
+            let solve = LineSolve::new(&case.mesh, &lines, &mass, &case.outflow, 1e-8, Limits::MAX_SOLVE_ITERATIONS).expect("solve set-up");
+            let coefficients = solve.coefficients();
+            assert_eq!(coefficients.len(), solve.iterations(), "{name}");
+            assert_eq!(coefficients[0], (0.0, 1.0), "{name}");
+        }
+        let mesh = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [1, 1, 6], &[]);
+        let excluded = vec![false; mesh.cells()];
+        let lines = Lines::new(&mesh, &flags(&[0]), &excluded, Limits::MAX_LINE_CELLS).expect("lines");
+        let solve = LineSolve::new(&mesh, &lines, &mass_of(&mesh, 0.25), &flags(&[]), 1e-8, Limits::MAX_SOLVE_ITERATIONS).expect("solve set-up");
+        assert_eq!(solve.rho(), 0.0);
+        assert_eq!(solve.coefficients(), &[(0.0, 1.0)]);
+    }
+
+    /// A zone's solve is the one built from its lines and mass by hand.
+    #[test]
+    fn for_zone_builds_the_same_solve() {
+        let (_, case) = cases().swap_remove(0);
+        let mesh = &case.mesh;
+        let boundaries = Boundaries::new(mesh, vec![(0, Condition::wall([0.0; 3])), (1, Condition::wall([0.0; 3]))]).expect("boundaries");
+        let (lines, zone) = for_zone(mesh, &boundaries, 1.0, 0.25, 1e-8, &Limits::default()).expect("zone");
+        let hand_lines = Lines::new(mesh, &flags(&[0, 1]), &case.excluded, Limits::MAX_LINE_CELLS).expect("lines");
+        assert_eq!(lines.count(), hand_lines.count());
+        let hand = LineSolve::new(mesh, &hand_lines, &mass_of(mesh, 0.25), &boundaries.pressure_given(), 1e-8, Limits::MAX_SOLVE_ITERATIONS)
+            .expect("solve set-up");
+        assert_eq!(zone.rho(), hand.rho());
+        assert_eq!(zone.iterations(), hand.iterations());
+        assert_eq!(zone.unknowns(), hand.unknowns());
+        assert!(matches!(for_zone(mesh, &boundaries, 0.0, 0.25, 1e-8, &Limits::default()), Err(Error::Invalid(_))));
     }
 }
