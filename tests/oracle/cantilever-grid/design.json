@@ -1,0 +1,8 @@
+{
+ "commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "Section"}},
+  {"command": "sketch.line", "params": {"points": [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "solid.extrude", "params": {"distance": 10, "body_name": "Beam"}}
+ ]
+}

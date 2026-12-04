@@ -1,0 +1,65 @@
+{
+ "title": "Thick-walled cylinder under internal pressure, plane strain (Lamé), on a grid with no mesh",
+ "kind": "theory",
+ "source": "Lamé's solution, Timoshenko and Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §28 (thick-walled cylinder)",
+ "quantities": [
+  {
+   "id": "ur_a",
+   "quantity": "radial displacement at the bore (10, 0, 2.5)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/points/0/displacement/0"
+   },
+   "value": 0.00907936507936508,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "the band of the meshed case (lame-cylinder): seven cells of degree 3 across the wall resolve u_r = A r + B/r to well under 0.1%, and the facets of the bore lie 0.0009 from the arc, 0.01% of its radius",
+   "fixture": false,
+   "fixture_reason": "the grid solve reads SolidCraft's triangles of the tube, which are not bit-identical across platforms (their coordinates differ in the last bits between arm64 and x86-64 builds, issue #115); the solver gives the same result for the same triangles on every run and thread count (fieldcraft-fcm `the_result_does_not_depend_on_the_threads`) and takes its transcendental functions from libm on every platform (`cargo xtask libm`), so the quantity can be frozen once the tessellation is reproducible; until then the reference tolerance gates it"
+  },
+  {
+   "id": "ur_b",
+   "quantity": "radial displacement outside (20, 0, 2.5)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/points/1/displacement/0"
+   },
+   "value": 0.005777777777777778,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "as for the bore",
+   "fixture": false,
+   "fixture_reason": "the grid solve reads SolidCraft's triangles of the tube, which are not bit-identical across platforms (their coordinates differ in the last bits between arm64 and x86-64 builds, issue #115); the solver gives the same result for the same triangles on every run and thread count (fieldcraft-fcm `the_result_does_not_depend_on_the_threads`) and takes its transcendental functions from libm on every platform (`cargo xtask libm`), so the quantity can be frozen once the tessellation is reproducible; until then the reference tolerance gates it"
+  },
+  {
+   "id": "hoop_a",
+   "quantity": "hoop stress σ_θ = σ_yy at the bore (10, 0, 2.5)",
+   "measure": {
+    "from": "solve",
+    "pointer": "/points/0/stress/1"
+   },
+   "value": 166.66666666666666,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "the band of the meshed case: the stress is the derivative of the cell's polynomial, read on the surface, where a cut cell holds little material, at the steepest gradient",
+   "fixture": false,
+   "fixture_reason": "the grid solve reads SolidCraft's triangles of the tube, which are not bit-identical across platforms (their coordinates differ in the last bits between arm64 and x86-64 builds, issue #115); the solver gives the same result for the same triangles on every run and thread count (fieldcraft-fcm `the_result_does_not_depend_on_the_threads`) and takes its transcendental functions from libm on every platform (`cargo xtask libm`), so the quantity can be frozen once the tessellation is reproducible; until then the reference tolerance gates it"
+  },
+  {
+   "id": "reaction",
+   "quantity": "total reaction x",
+   "measure": {
+    "from": "solve",
+    "pointer": "/reaction_total/0"
+   },
+   "value": -5000.0,
+   "tolerance": {
+    "relative": 1e-09
+   },
+   "reason": "equilibrium holds to rounding; the facets of the bore project onto the cut x = 0 as the bore does, a L = 50, so the pressure pushes with p a L exactly"
+  }
+ ]
+}

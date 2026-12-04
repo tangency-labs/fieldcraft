@@ -1,0 +1,11 @@
+{
+ "commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
+  {"command": "sketch.line", "params": {"points": [[10, 0], [20, 0]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [0, 0], "start": [20, 0], "end": [0, 20]}},
+  {"command": "sketch.line", "params": {"points": [[0, 20], [0, 10]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [0, 0], "start": [10, 0], "end": [0, 10]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "solid.extrude", "params": {"distance": 5, "body_name": "Pipe"}}
+ ]
+}
