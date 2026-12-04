@@ -1,21 +1,22 @@
-//! Uniform-strain (one-point) kinematics of the eight-node hexahedron and the four-node
-//! tetrahedron, for explicit dynamics.
+//! Uniform-strain (one-point) kinematics of the eight-node hexahedron, four-node tetrahedron,
+//! four-node quadrilateral and three-node triangle, for explicit dynamics.
 //!
-//! **Hexahedron** (D. P. Flanagan, T. Belytschko, *A uniform strain hexahedron and quadrilateral
-//! with orthogonal hourglass control*, IJNME 17(5):679–706, 1981): the strain is the element's
-//! volume average, computed with the integrated gradients b_iI = ∫ ∂N_I/∂x_i dV, so
+//! **Hexahedron and quadrilateral** (D. P. Flanagan, T. Belytschko, *A uniform strain hexahedron
+//! and quadrilateral with orthogonal hourglass control*, IJNME 17(5):679–706, 1981): the strain is
+//! the element's volume average, computed with the integrated gradients b_iI = ∫ ∂N_I/∂x_i dV, so
 //! ε̄ = (1/V) Σ_I sym(u_I ⊗ b_I) and the nodal forces of a stress are f_iI = σ_ij b_jI. The
-//! mean strain is exact for every linear displacement field on any hexahedron (the element
-//! passes the patch test). The products det J · ∂N/∂x are polynomials of degree two at most in
-//! each natural coordinate, so the 2 × 2 × 2 Gauss rule integrates b and V exactly.
+//! mean strain is exact for every linear displacement field on any hexahedron or quadrilateral
+//! (the element passes the patch test). The products det J · ∂N/∂x are polynomials of degree two
+//! at most in each natural coordinate on hexahedra and linear on quadrilaterals, so the 2 × 2 × 2
+//! and 2 × 2 Gauss rules integrate b and V exactly.
 //!
-//! The one-point element has twelve hourglass modes that the mean strain does not see: in each
-//! direction, the four base vectors h₁ = ηζ, h₂ = ξζ, h₃ = ξη, h₄ = ξηζ at the corners. The
-//! hourglass shape vectors γ_α = h_α − (1/V) Σ_J (h_αJ x_iJ) b_i (Flanagan & Belytschko 1981)
-//! are orthogonal to every linear velocity field, so forces resisting γ_α leave the constant
-//! strain modes alone and the patch test passes on distorted elements too.
+//! The one-point hexahedron has twelve hourglass modes (four base vectors h₁ = ηζ, h₂ = ξζ,
+//! h₃ = ξη, h₄ = ξηζ per direction); the one-point quadrilateral has two (h = ξη per in-plane
+//! direction). The hourglass shape vectors γ_α = h_α − (1/V) Σ_J (h_αJ x_iJ) b_i (Flanagan &
+//! Belytschko 1981) are orthogonal to every linear velocity field, so forces resisting γ_α leave
+//! the constant strain modes alone and the patch test passes on distorted elements too.
 //!
-//! **Tetrahedron**: the linear tetrahedron's strain is uniform, b_I = V ∇N_I.
+//! **Tetrahedron and triangle**: the linear simplex's strain is uniform, b_I = V ∇N_I.
 //!
 //! **Critical frequency.** The element eigenvalue inequality (T. Belytschko, W. K. Liu, B. Moran,
 //! K. Elkhodary, *Nonlinear Finite Elements for Continua and Structures*, 2nd ed., Wiley 2014,
@@ -24,14 +25,16 @@
 //! Flanagan, T. Belytschko, *Eigenvalues and stable time steps for the uniform strain hexahedron
 //! and quadrilateral*, J. Appl. Mech. 51(1):35–40, 1984: with G = Σ_I u_I ⊗ b_I,
 //! uᵀ K u ≤ (k/V) ‖G‖² ≤ (k/V) λ_max(Σ_I b_I b_Iᵀ) ‖u‖², where k bounds the material's
-//! energy per squared displacement gradient ([`modulus_bound`]); with the lumped masses m_I the
-//! element frequency satisfies ω² ≤ k λ_max(Σ b bᵀ) / (V min m_I). The bound is exact for a
-//! cube (its dilatation mode) and conservative for distorted elements.
+//! energy per squared displacement gradient ([`modulus_bound`], [`modulus_bound_2d`]); with the
+//! lumped masses m_I the element frequency satisfies ω² ≤ k λ_max(Σ b bᵀ) / (V min m_I). The bound
+//! is exact for a cube and for a square in 2D, and conservative for distorted elements.
 
 use fieldcraft_model::Elastic;
 
+use crate::basis::Basis;
 use crate::dense::positive_inverse;
 use crate::material::Elasticity;
+use crate::plane::Elasticity2;
 use crate::quadrature::Rule;
 use crate::shape::{self, HEX_CORNERS};
 use crate::{Error, Result};
@@ -50,9 +53,24 @@ pub struct UniformStrain<const N: usize> {
 pub type Hex8 = UniformStrain<8>;
 /// The linear tetrahedron.
 pub type Tet4 = UniformStrain<4>;
+/// The one-point 2D quadrilateral.
+pub type Quad4 = UniformStrain<4>;
+/// The constant-strain 2D triangle.
+pub type Tri3 = UniformStrain<3>;
 
 fn degenerate(what: &str) -> Error {
     Error::Degenerate(format!("a {what} element is inverted or degenerate (its Jacobian is not positive)"))
+}
+
+fn check_plane(xyz: &[[f64; 3]], thickness: f64, what: &str) -> Result<()> {
+    fieldcraft_model::check_coordinates(xyz.as_flattened()).map_err(|e| Error::Invalid(e.to_string()))?;
+    if xyz.iter().any(|p| p[2] != 0.0) {
+        return Err(Error::Invalid(format!("a 2D {what} element must lie in the XY plane (z = 0)")));
+    }
+    if !(thickness > 0.0 && thickness.is_finite()) {
+        return Err(Error::Invalid(format!("the thickness must be a positive number, got {thickness}")));
+    }
+    Ok(())
 }
 
 impl UniformStrain<8> {
@@ -261,6 +279,117 @@ impl UniformStrain<4> {
         }
         Ok(UniformStrain { b, volume, nodal_volume: [volume / 4.0; 4] })
     }
+
+    /// The uniform-strain 2D quadrilateral of corners `xyz` (counter-clockwise in XY, `z = 0`)
+    /// and thickness `thickness`. Checks positive Jacobian at all four corners (which bound the
+    /// bilinear determinant) and integrates the row-sum nodal volumes and `b` exactly by 2 × 2 Gauss.
+    pub fn quad4(xyz: &[[f64; 3]; 4], thickness: f64) -> Result<Quad4> {
+        check_plane(xyz, thickness, "quad4")?;
+        let mut b = [[0.0; 3]; 4];
+        let mut nodal_volume = [0.0; 4];
+        let mut volume = 0.0;
+        let basis = Basis::Quad4;
+        for c in [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]] {
+            let s = basis.eval(c);
+            basis.gradients(&s, xyz).map_err(|_| degenerate("quad4"))?;
+        }
+        for p in Rule::Quad(2).points() {
+            let s = basis.eval(p.xi);
+            let grads = basis.gradients(&s, xyz).map_err(|_| degenerate("quad4"))?;
+            let w = grads.det * p.weight * thickness;
+            volume += w;
+            for (((bi, vi), d), n) in b.iter_mut().zip(nodal_volume.iter_mut()).zip(grads.gradients()).zip(s.values()) {
+                bi[0] += w * d[0];
+                bi[1] += w * d[1];
+                *vi += w * n;
+            }
+        }
+        if !(volume > 0.0
+            && volume.is_finite()
+            && b.iter().flatten().all(|v| v.is_finite())
+            && nodal_volume.iter().all(|v| *v > 0.0 && v.is_finite()))
+        {
+            return Err(degenerate("quad4"));
+        }
+        Ok(UniformStrain { b, volume, nodal_volume })
+    }
+
+    /// The integrated gradients and volume of a 2D quadrilateral in closed form (Flanagan &
+    /// Belytschko 1981): `b_I` from the corner diagonals and `V = ½ Σ_I b_I · x_I`, for the
+    /// current configuration of large deformation. Checks each corner Jacobian and `nodal_volume`
+    /// is left at `V/4`.
+    pub fn quad4_deformed(xyz: &[[f64; 3]; 4], thickness: f64) -> Result<Quad4> {
+        let half_t = 0.5 * thickness;
+        let b = [
+            [half_t * (xyz[1][1] - xyz[3][1]), half_t * (xyz[3][0] - xyz[1][0]), 0.0],
+            [half_t * (xyz[2][1] - xyz[0][1]), half_t * (xyz[0][0] - xyz[2][0]), 0.0],
+            [half_t * (xyz[3][1] - xyz[1][1]), half_t * (xyz[1][0] - xyz[3][0]), 0.0],
+            [half_t * (xyz[0][1] - xyz[2][1]), half_t * (xyz[2][0] - xyz[0][0]), 0.0],
+        ];
+        let volume = 0.5 * b.iter().zip(xyz).map(|(bi, x)| bi[0] * x[0] + bi[1] * x[1]).sum::<f64>();
+        let corners_ok = (0..4).all(|i| {
+            let (p, n) = ((i + 3) % 4, (i + 1) % 4);
+            let area2 = (xyz[n][0] - xyz[i][0]) * (xyz[p][1] - xyz[i][1]) - (xyz[n][1] - xyz[i][1]) * (xyz[p][0] - xyz[i][0]);
+            area2 > 0.0 && area2.is_finite()
+        });
+        let nodal_volume = [volume / 4.0; 4];
+        if !(thickness > 0.0
+            && thickness.is_finite()
+            && corners_ok
+            && volume > 0.0
+            && volume.is_finite()
+            && nodal_volume.iter().all(|v| *v > 0.0 && v.is_finite())
+            && b.iter().flatten().all(|v| v.is_finite()))
+        {
+            return Err(degenerate("quad4"));
+        }
+        Ok(UniformStrain { b, volume, nodal_volume })
+    }
+
+    /// The hourglass shape vector γ = h − (1/V) Σ_J (h_J x_iJ) b_i (Flanagan & Belytschko 1981)
+    /// of a 2D quadrilateral with corners `xyz`, orthogonal to constant and linear in-plane
+    /// fields (`h = [+1, −1, +1, −1]`).
+    pub fn hourglass_vector(&self, xyz: &[[f64; 3]; 4]) -> [f64; 4] {
+        const H: [f64; 4] = [1.0, -1.0, 1.0, -1.0];
+        let mut hx = [0.0f64; 2];
+        for (hj, x) in H.iter().zip(xyz) {
+            hx[0] += hj * x[0];
+            hx[1] += hj * x[1];
+        }
+        let mut gamma = [0.0; 4];
+        for (k, gk) in gamma.iter_mut().enumerate() {
+            *gk = H[k] - (hx[0] * self.b[k][0] + hx[1] * self.b[k][1]) / self.volume;
+        }
+        gamma
+    }
+}
+
+impl UniformStrain<3> {
+    /// The constant-strain 2D triangle of corners `xyz` (counter-clockwise in XY, `z = 0`) and
+    /// thickness `thickness`.
+    pub fn tri3(xyz: &[[f64; 3]; 3], thickness: f64) -> Result<Tri3> {
+        check_plane(xyz, thickness, "tri3")?;
+        let area2 = (xyz[1][0] - xyz[0][0]) * (xyz[2][1] - xyz[0][1]) - (xyz[2][0] - xyz[0][0]) * (xyz[1][1] - xyz[0][1]);
+        if !(area2 > 0.0 && area2.is_finite()) {
+            return Err(degenerate("tri3"));
+        }
+        let volume = 0.5 * area2 * thickness;
+        let half_t = 0.5 * thickness;
+        let b = [
+            [half_t * (xyz[1][1] - xyz[2][1]), half_t * (xyz[2][0] - xyz[1][0]), 0.0],
+            [half_t * (xyz[2][1] - xyz[0][1]), half_t * (xyz[0][0] - xyz[2][0]), 0.0],
+            [half_t * (xyz[0][1] - xyz[1][1]), half_t * (xyz[1][0] - xyz[0][0]), 0.0],
+        ];
+        let nodal_volume = [volume / 3.0; 3];
+        if !(volume > 0.0
+            && volume.is_finite()
+            && nodal_volume.iter().all(|v| *v > 0.0 && v.is_finite())
+            && b.iter().flatten().all(|v| v.is_finite()))
+        {
+            return Err(degenerate("tri3"));
+        }
+        Ok(UniformStrain { b, volume, nodal_volume })
+    }
 }
 
 impl<const N: usize> UniformStrain<N> {
@@ -361,6 +490,33 @@ pub fn modulus_bound(elastic: &Elastic, d: &Elasticity) -> f64 {
             (3.0 * lambda + 2.0 * mu).max(2.0 * mu)
         }
         Elastic::EngineeringConstants { .. } => 2.0 * d.iter().map(|row| row.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0, f64::max),
+    }
+}
+
+/// A bound k of a 2D plane material's strain energy density per squared in-plane displacement
+/// gradient: ε₂ᵀ D₂ ε₂ ≤ k ‖∇₂u‖².
+///
+/// For isotropic elasticity:
+/// - plane strain: `max(2λ + 2μ, 2μ)` (since `(g_00 + g_11)² ≤ 2 ‖∇₂u‖²`);
+/// - plane stress: `max(E/(1 − ν), E/(1 + ν))` (condensed `2λ̃ + 2μ = E/(1 − ν)`, `2μ = E/(1 + ν)`).
+///
+/// Both are exact for the dilatation/shear modes of a square. For orthotropic elasticity, twice the
+/// largest absolute row sum of the 3 × 3 in-plane submatrix `(xx, yy, xy)` of `d2`.
+pub fn modulus_bound_2d(elastic: &Elastic, d2: &Elasticity2, plane_stress: bool) -> f64 {
+    match *elastic {
+        Elastic::Isotropic { young, poisson } => {
+            if plane_stress {
+                (young / (1.0 - poisson)).max(young / (1.0 + poisson))
+            } else {
+                let lambda = young * poisson / ((1.0 + poisson) * (1.0 - 2.0 * poisson));
+                let mu = young / (2.0 * (1.0 + poisson));
+                (2.0 * lambda + 2.0 * mu).max(2.0 * mu)
+            }
+        }
+        Elastic::EngineeringConstants { .. } => {
+            let idx = [0usize, 1, 3];
+            2.0 * idx.iter().map(|&r| idx.iter().map(|&c| d2[r][c].abs()).sum::<f64>()).fold(0.0, f64::max)
+        }
     }
 }
 
@@ -567,5 +723,104 @@ mod tests {
         // [[2, 1, 0], [1, 2, 0], [0, 0, 1]] has eigenvalues 3, 1, 1.
         assert!((largest_eigenvalue(&[[2.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 1.0]]) - 3.0).abs() < 1e-14);
         assert!((largest_eigenvalue(&[[4.0, 1.0, 2.0], [1.0, 3.0, 0.5], [2.0, 0.5, 5.0]]) - 6.831_254_430_698_204).abs() < 1e-9);
+    }
+
+    #[test]
+    fn plane_elements_patch_hourglass_and_frequency_bounds() {
+        let quad = [[0.0, 0.0, 0.0], [2.1, 0.2, 0.0], [2.3, 1.9, 0.0], [-0.2, 1.7, 0.0]];
+        let tri = [[0.1, 0.2, 0.0], [1.7, 0.0, 0.0], [0.4, 1.5, 0.0]];
+        let t = 0.35;
+        let q = Quad4::quad4(&quad, t).unwrap();
+        let qd = Quad4::quad4_deformed(&quad, t).unwrap();
+        assert!((q.volume - qd.volume).abs() < 1e-14 * q.volume);
+        for (a, b) in q.b.iter().flatten().zip(qd.b.iter().flatten()) {
+            assert!((a - b).abs() < 1e-14, "{a} vs {b}");
+        }
+        let tr = Tri3::tri3(&tri, t).unwrap();
+        // Exact linear strain reproduction and gradient identities.
+        let a = [[0.003, -0.001], [0.004, -0.002]];
+        let field = |x: &[f64; 3]| [0.7 + a[0][0] * x[0] + a[0][1] * x[1], -0.4 + a[1][0] * x[0] + a[1][1] * x[1], 0.0];
+        let expected = [a[0][0], a[1][1], 0.0, a[0][1] + a[1][0], 0.0, 0.0];
+        for (got, b, x, v) in [
+            (q.strain(&quad.map(|x| field(&x))), q.b.as_slice(), quad.as_slice(), q.volume),
+            (tr.strain(&tri.map(|x| field(&x))), tr.b.as_slice(), tri.as_slice(), tr.volume),
+        ] {
+            assert!(got.iter().zip(expected).all(|(g, e)| (g - e).abs() < 1e-15), "{got:?}");
+            for i in 0..2 {
+                assert!(b.iter().map(|bi| bi[i]).sum::<f64>().abs() < 1e-14);
+                for j in 0..2 {
+                    let s: f64 = b.iter().zip(x).map(|(bi, xi)| bi[i] * xi[j]).sum();
+                    assert!((s - if i == j { v } else { 0.0 }).abs() < 1e-13, "{i} {j}: {s} vs {v}");
+                }
+            }
+        }
+        assert!((q.nodal_volume.iter().sum::<f64>() - q.volume).abs() < 1e-14);
+        assert!((tr.nodal_volume.iter().sum::<f64>() - tr.volume).abs() < 1e-14);
+        // Hourglass vector orthogonal to constant and linear fields.
+        let g = q.hourglass_vector(&quad);
+        assert!(g.iter().sum::<f64>().abs() < 1e-14);
+        for i in 0..2 {
+            let s: f64 = g.iter().zip(&quad).map(|(gk, x)| gk * x[i]).sum();
+            assert!(s.abs() < 1e-13, "{s}");
+        }
+        // Parallelograms keep h = [1, -1, 1, -1].
+        let para = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.3, 1.5, 0.0], [0.3, 1.5, 0.0]];
+        let gp = Quad4::quad4(&para, t).unwrap().hourglass_vector(&para);
+        assert!(gp.iter().zip([1.0, -1.0, 1.0, -1.0]).all(|(a, b)| (a - b).abs() < 1e-14));
+        // Inverted/clockwise/folded/unrepresentable/off-plane elements are refused.
+        assert!(Quad4::quad4(&[quad[1], quad[0], quad[3], quad[2]], t).is_err());
+        let folded = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.25, 0.25, 0.0], [0.0, 1.0, 0.0]];
+        assert!(Quad4::quad4(&folded, t).is_err());
+        assert!(Quad4::quad4_deformed(&folded, t).is_err());
+        assert!(Tri3::tri3(&[tri[1], tri[0], tri[2]], t).is_err());
+        assert!(Tri3::tri3(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], f64::from_bits(1)).is_err());
+        assert!(Tri3::tri3(&[[0.0, 0.0, 0.1], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], t).is_err());
+        assert!(Quad4::quad4(&quad, 0.0).is_err());
+        // Frequency bound: exact on a square, conservative on distorted quad4 and tri3.
+        let sq = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let qs = Quad4::quad4(&sq, t).unwrap();
+        for nu in [0.0, 0.3, 0.45] {
+            let elastic = Elastic::Isotropic { young: 1000.0, poisson: nu };
+            let d3 = isotropic(1000.0, nu).unwrap();
+            for plane_stress in [false, true] {
+                let theory = if plane_stress {
+                    crate::plane::Theory::PlaneStress { thickness: t }
+                } else {
+                    crate::plane::Theory::PlaneStrain { thickness: t }
+                };
+                let d2 = theory.elasticity(&d3).unwrap();
+                let mut d_eff = [[0.0; 6]; 6];
+                for r in 0..4 {
+                    for c in 0..4 {
+                        d_eff[r][c] = d2[r][c];
+                    }
+                }
+                let k = modulus_bound_2d(&elastic, &d2, plane_stress);
+                let (bound, actual) = (qs.frequency_bound(k, 2.0), largest_frequency(&qs, &d_eff, 2.0));
+                assert!((actual - bound).abs() < 1e-6 * bound, "square ps={plane_stress} ν={nu}: {actual} vs {bound}");
+                for (b, a) in [
+                    (q.frequency_bound(k, 2.0), largest_frequency(&q, &d_eff, 2.0)),
+                    (tr.frequency_bound(k, 2.0), largest_frequency(&tr, &d_eff, 2.0)),
+                ] {
+                    assert!(a <= b * (1.0 + 1e-9) && a > 0.3 * b, "ps={plane_stress} ν={nu}: {a} vs {b}");
+                }
+            }
+        }
+        let ortho = Elastic::EngineeringConstants { young: [140e3, 10e3, 12e3], poisson: [0.3, 0.25, 0.4], shear: [5e3, 4e3, 3.8e3] };
+        let d_ortho = crate::material::elasticity(&ortho).unwrap();
+        for plane_stress in [false, true] {
+            let theory =
+                if plane_stress { crate::plane::Theory::PlaneStress { thickness: t } } else { crate::plane::Theory::PlaneStrain { thickness: t } };
+            let d2 = theory.elasticity(&d_ortho).unwrap();
+            let mut d_eff = [[0.0; 6]; 6];
+            for r in 0..4 {
+                for c in 0..4 {
+                    d_eff[r][c] = d2[r][c];
+                }
+            }
+            let k = modulus_bound_2d(&ortho, &d2, plane_stress);
+            assert!(largest_frequency(&q, &d_eff, 1.0) <= q.frequency_bound(k, 1.0) * (1.0 + 1e-9));
+            assert!(largest_frequency(&tr, &d_eff, 1.0) <= tr.frequency_bound(k, 1.0) * (1.0 + 1e-9));
+        }
     }
 }
