@@ -31,6 +31,14 @@ pub struct Constants {
     pub body: [f64; 3],
 }
 
+/// The vertex points of a least-squares stencil per slot: slot `s`'s are `entries[ptr[s]..ptr[s + 1]]`, each the
+/// neighbour's slot and its vector from the cell centre. Empty for every slot whose face stencil spans.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VertexStencil {
+    pub ptr: Vec<u32>,
+    pub entries: Vec<(u32, [f64; 3])>,
+}
+
 /// Everything the device stores that does not change in a run, in the layout's order.
 #[derive(Debug, Clone)]
 pub struct Tables {
@@ -47,6 +55,9 @@ pub struct Tables {
     pub sweep_f: Vec<[f64; 4]>,
     pub sweep_i: Vec<u32>,
     pub line_tbl: Vec<u32>,
+    /// The density and velocity gradients' vertex points.
+    pub vertex_rho: VertexStencil,
+    pub vertex_u: VertexStencil,
     /// (β, α) per sweep.
     pub coef: Vec<(f64, f64)>,
     pub constants: Constants,
@@ -66,6 +77,22 @@ pub const WALL: u32 = 1 << 31;
 pub const CHUNK_WORDS: usize = 4 + LANES;
 /// Lateral couplings a slot stores: a hex8 or wedge6 cell has at most six faces.
 pub const LATERALS: usize = 6;
+
+/// The vertex points of `ls` per slot, neighbours as slots, in the stencil's ascending cell order.
+fn vertex_stencil(ls: &LeastSquares, layout: &Layout, slots: usize) -> Result<VertexStencil> {
+    let mut out = VertexStencil { ptr: vec![0], entries: Vec::new() };
+    for slot in 0..slots {
+        let cell = at(layout.cell_of_slot(), slot)?;
+        if cell != NO_CELL {
+            let (cells, d) = ls.extra(cell as usize);
+            for (&n, &d) in cells.iter().zip(d) {
+                out.entries.push((at(layout.slot_of_cell(), n as usize)?, d));
+            }
+        }
+        out.ptr.push(word(out.entries.len(), "vertex point count")?);
+    }
+    Ok(out)
+}
 
 impl Tables {
     /// The tables of a zone in the Hilbert layout. Refuses what `Solver::new` refuses, and an inflow or a port.
@@ -398,6 +425,8 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         body: fluid.body_force,
     };
     let face_of = face_order.to_vec();
+    let vertex_rho = vertex_stencil(&lr, &layout, slots)?;
+    let vertex_u = vertex_stencil(&lu, &layout, slots)?;
     Ok(Tables {
         layout,
         cells,
@@ -411,6 +440,8 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         sweep_f,
         sweep_i,
         line_tbl,
+        vertex_rho,
+        vertex_u,
         coef: solve.coefficients().to_vec(),
         constants,
         rho: solve.rho(),
