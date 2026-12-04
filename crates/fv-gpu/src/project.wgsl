@@ -2,6 +2,37 @@
 // the predicted convection, and the final flux and state. They fuse the CPU's pass-1 and pass-2 stencil loops of `Solver::step`.
 // Sources: Kim & Moin 1985; van Kan 1986; Ferziger, Peric & Street 2020 sec. 9.6-9.8; Morinishi et al. 1998.
 
+// β_c = A_c⁻¹ W_c of a pass's predicted momentum, into grad[4c+k].xyz (the velocity-gradient rows are dead here): the moments
+// of the face-pressure extrapolations whose transpose is the mass flux (`fieldcraft_fv::flux::transposed_mass_flux_into`).
+@compute @workgroup_size(WG)
+fn flux_moments(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let c = slot_of(gid);
+    if c >= P.slots { return; }
+    let mh = pred[4u * c].xyz;
+    let rho_a = P.rho_ref + pred[4u * c + 1u].w;
+    var w = vec3<f32>(0.0);
+    let begin = P.entries_at + 2u * cell_faces[c];
+    let end = P.entries_at + 2u * cell_faces[c + 1u];
+    for (var k = begin; k < end; k += 2u) {
+        let e0 = cell_faces[k];
+        let e1 = cell_faces[k + 1u];
+        if (e0 & SELF) != 0u { continue; }
+        let fc = face_at(e0 & FACE);
+        if (e0 & BOUNDARY) != 0u {
+            if (e1 & WALL) != 0u {
+                w += fc.d * (dot(mh, fc.s) - rho_a * dot(boundary_at(e1).xyz, fc.s));
+            }
+            continue;
+        }
+        let owner = (e0 & NEIGH) == 0u;
+        let io = select(e1, c, owner);
+        let nn = select(c, e1, owner);
+        let jump = dot(fc.s, pred[4u * io].xyz - pred[4u * nn].xyz);
+        w += select(fc.t - fc.d, fc.t, owner) * ((0.5 * SHARE) * jump);
+    }
+    grad[4u * c] = vec4<f32>(sym(0u, c, w), grad[4u * c].w);
+}
+
 // The face fluxes F* of a pass and the Helmholtz right side; one kernel for both passes.
 @compute @workgroup_size(WG)
 fn flux_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -14,6 +45,7 @@ fn flux_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
     let g2 = pc1.xyz;
     let rho_a = P.rho_ref + pc1.w;
     let g1 = grad[4u * c + 3u].xyz;
+    let beta = grad[4u * c].xyz;
     var net = 0.0;
     let begin = P.entries_at + 2u * cell_faces[c];
     let end = P.entries_at + 2u * cell_faces[c + 1u];
@@ -23,7 +55,7 @@ fn flux_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
         let phi = e0 & FACE;
         let fc = face_at(phi);
         if (e0 & SELF) != 0u {
-            fl_alt[phi] = dot(fc.lambda * mh + (1.0 - fc.lambda) * mh, fc.s);
+            fl_alt[phi] = dot(mh, fc.s);
             continue;
         }
         var fs = 0.0;
@@ -35,7 +67,7 @@ fn flux_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
                 fs = rho_a * dot(b.xyz, fc.s);
             } else {
                 let r2 = ((b.w - ph) - dot(g1, fc.d)) - dot(g2, fc.d);
-                fs = dot(mh, fc.s) - P.dt * (fc.a * r2);
+                fs = (dot(mh, fc.s) + fc.w * dot(fc.d, beta)) - P.dt * (fc.a * r2);
             }
         } else {
             let owner = (e0 & NEIGH) == 0u;
@@ -50,7 +82,8 @@ fn flux_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
             let g2o = pred[4u * io + 1u].xyz;
             let g2n = pred[4u * nn + 1u].xyz;
             let r2 = ((pn.w - po.w) - 0.5 * dot(g1o + g1n, fc.d)) - 0.5 * dot(g2o + g2n, fc.d);
-            fs = dot(fc.lambda * po.xyz + (1.0 - fc.lambda) * pn.xyz, fc.s) - P.dt * (fc.a * r2);
+            let mid = 0.5 * dot(po.xyz + pn.xyz, fc.s);
+            fs = (mid + fc.w * dot(fc.d, grad[4u * io].xyz + grad[4u * nn].xyz)) - P.dt * (fc.a * r2);
         }
         if store { fl_alt[phi] = fs; }
         net += (fs + fl[phi]) * sg;

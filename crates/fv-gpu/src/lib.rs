@@ -6,6 +6,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+// `common.wgsl`'s `SHARE` is the CPU's.
+const _: () = assert!(fieldcraft_fv::flux::EXTRAPOLATION_SHARE == 0.5);
+
 pub mod layout;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;

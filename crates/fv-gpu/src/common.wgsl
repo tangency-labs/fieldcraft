@@ -5,6 +5,8 @@ const SELF: u32 = 0x40000000u;
 const BOUNDARY: u32 = 0x20000000u;
 const WALL: u32 = 0x80000000u;
 const FACE: u32 = 0x1fffffffu;
+// The share of the two linear extrapolations in a face pressure: `fieldcraft_fv::flux::EXTRAPOLATION_SHARE` (checked in lib.rs).
+const SHARE: f32 = 0.5;
 
 struct Params {
     slots: u32, faces: u32, row: u32, chunks: u32,

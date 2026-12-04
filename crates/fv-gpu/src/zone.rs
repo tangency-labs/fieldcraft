@@ -39,12 +39,13 @@ fn stencil(kernel: &'static str, bind: usize) -> Dispatch {
 /// The dispatches of one step of state parity `parity`.
 fn step_dispatches(parity: usize, iterations: usize) -> Vec<Dispatch> {
     let mut commands = Vec::new();
-    commands.extend([stencil("gradients", parity), stencil("forces", parity), stencil("flux_rhs", parity)]);
+    commands.extend([stencil("gradients", parity), stencil("forces", parity), stencil("flux_moments", parity), stencil("flux_rhs", parity)]);
     commands.extend(sweeps(iterations));
     commands.extend([
         stencil("pass_gradients", parity),
         stencil("pass_predict", parity),
         stencil("pass_convect", parity),
+        stencil("flux_moments", parity),
         stencil("flux_rhs", parity),
     ]);
     commands.extend(sweeps(iterations));
