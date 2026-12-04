@@ -299,9 +299,9 @@ impl BoundaryGeometry for ExactCurves<'_> {
 }
 
 /// A bounding-box tree over the boundary's triangles (or its feature segments) for
-/// closest-point queries, filtered by tag.
+/// closest-point queries, filtered by tag (also the shell imprint's search over its triangles).
 #[derive(Debug, Clone)]
-struct Tree {
+pub(crate) struct Tree {
     nodes: Vec<Node>,
     items: Vec<u32>,
 }
@@ -319,12 +319,12 @@ struct Node {
 const LEAF: usize = 6;
 
 impl Tree {
-    fn build(boxes: &[(P, P)]) -> Tree {
+    pub(crate) fn build(boxes: &[(P, P)]) -> Tree {
         Tree::build_over(boxes, (0..boxes.len() as u32).collect())
     }
 
     /// A tree over the items `items` (indices into `boxes`) only.
-    fn build_over(boxes: &[(P, P)], mut items: Vec<u32>) -> Tree {
+    pub(crate) fn build_over(boxes: &[(P, P)], mut items: Vec<u32>) -> Tree {
         let empty = Node { lo: [0.0; 3], hi: [0.0; 3], left: None, start: 0, end: 0 };
         let mut nodes = vec![empty];
         let mut work = vec![(0usize, 0usize, items.len())];
@@ -368,7 +368,7 @@ impl Tree {
 
     /// The item nearest to `p` among those `accept` takes, by `distance` (squared, with the
     /// point and a fourth value carried along), searching boxes closer than the best so far.
-    fn nearest4(&self, p: P, accept: &dyn Fn(u32) -> bool, distance: &dyn Fn(u32) -> (f64, [f64; 4])) -> Option<[f64; 4]> {
+    pub(crate) fn nearest4(&self, p: P, accept: &dyn Fn(u32) -> bool, distance: &dyn Fn(u32) -> (f64, [f64; 4])) -> Option<[f64; 4]> {
         let box_d2 = |n: &Node| -> f64 {
             (0..3)
                 .map(|k| {
@@ -504,9 +504,32 @@ impl Tessellation {
     /// The projection target of a boundary surface; `analytic[face]` gives a face's exact
     /// surface when known.
     pub fn new(surface: &BoundarySurface, analytic: Vec<Option<AnalyticSurface>>) -> Tessellation {
-        let points = surface.points().to_vec();
-        let triangles = surface.triangles().to_vec();
-        let tri_face = surface.tri_face().to_vec();
+        let face_of = |t: u32| surface.tri_face().get(t as usize).copied().unwrap_or(u32::MAX);
+        let segments: Vec<([u32; 2], [u32; 2])> = surface
+            .feature_edges()
+            .iter()
+            .map(|e| {
+                let (fa, fb) = (face_of(e.triangles[0]), face_of(e.triangles[1]));
+                (e.vertices, [fa.min(fb), fa.max(fb)])
+            })
+            .collect();
+        Tessellation::build(surface.points().to_vec(), surface.triangles().to_vec(), surface.tri_face().to_vec(), segments, analytic)
+    }
+
+    /// The projection target of a face-tagged triangle surface that need not be closed (the
+    /// faces of surface bodies): its faces only, with no feature curves (a projection onto a
+    /// curve then finds none).
+    pub fn of_faces(points: Vec<P>, triangles: Vec<[u32; 3]>, tri_face: Vec<u32>, analytic: Vec<Option<AnalyticSurface>>) -> Tessellation {
+        Tessellation::build(points, triangles, tri_face, Vec::new(), analytic)
+    }
+
+    fn build(
+        points: Vec<P>,
+        triangles: Vec<[u32; 3]>,
+        tri_face: Vec<u32>,
+        segments: Vec<([u32; 2], [u32; 2])>,
+        analytic: Vec<Option<AnalyticSurface>>,
+    ) -> Tessellation {
         let pt = |v: u32| points.get(v as usize).copied().unwrap_or([0.0; 3]);
         let boxes: Vec<(P, P)> = triangles
             .iter()
@@ -527,15 +550,6 @@ impl Tessellation {
             }
         }
         let face_trees = by_face.into_iter().map(|items| Tree::build_over(&boxes, items)).collect();
-        let face_of = |t: u32| tri_face.get(t as usize).copied().unwrap_or(u32::MAX);
-        let segments: Vec<([u32; 2], [u32; 2])> = surface
-            .feature_edges()
-            .iter()
-            .map(|e| {
-                let (fa, fb) = (face_of(e.triangles[0]), face_of(e.triangles[1]));
-                (e.vertices, [fa.min(fb), fa.max(fb)])
-            })
-            .collect();
         let seg_boxes: Vec<(P, P)> = segments
             .iter()
             .map(|(v, _)| {
