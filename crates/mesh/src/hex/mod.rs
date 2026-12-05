@@ -625,6 +625,45 @@ struct Skin {
     brep: usize,
 }
 
+struct BoundaryMatch {
+    centre: P,
+    normal: P,
+    area: f64,
+    distance: f64,
+    brep: usize,
+    tag: u32,
+}
+
+/// Classify the corner quad by the nearest triangle facing the same way.
+fn classify_boundary(ctx: &Ctx, [a, b, c, d]: [P; 4], e: usize, k: usize) -> Result<BoundaryMatch> {
+    let centre = scale(add(add(a, b), add(c, d)), 0.25);
+    let n = cross(sub(c, a), sub(d, b));
+    let area = 0.5 * dot(n, n).sqrt();
+    let Some(normal) = unit(n) else { return Err(Error::Failed(format!("element {e} has a degenerate boundary face"))) };
+    let hit = ctx
+        .tree
+        .closest(centre, &|t| dot(ctx.tree.normal(t), normal) > 0.0)
+        .ok_or_else(|| Error::Failed(format!("no boundary face faces the same way as element {e}'s face {}", k + 1)))?;
+    let brep = ctx.brep.face_of_triangle(hit.triangle).ok_or_else(|| Error::Failed("triangle without a face".into()))?;
+    // A member of a composite face keeps its own CAD tag.
+    let tag = ctx.brep.surface.tri_face().get(hit.triangle as usize).copied().unwrap_or_else(|| ctx.brep.face_tag(brep));
+    Ok(BoundaryMatch { centre, normal, area, distance: hit.dist, brep, tag })
+}
+
+/// Only changed corners can change the tag, including when the mesh uses hex20.
+fn preserves_boundary_tags(cells: &Cells, hexes: &[[u32; 8]], boundary: &[BoundaryFace], nodes: &[P], candidate: &[P]) -> bool {
+    boundary.iter().all(|face| {
+        let e = face.element as usize;
+        let k = face.face as usize - 1;
+        let Some(hex) = hexes.get(e) else { return false };
+        let corners = hex_face(k).map(|i| hex[i] as usize);
+        let points = corners.map(|i| candidate.get(i).copied());
+        let [Some(a), Some(b), Some(c), Some(d)] = points else { return false };
+        corners.map(|i| nodes.get(i).copied()) == points
+            || cells.ctx(e).and_then(|ctx| classify_boundary(ctx, [a, b, c, d], e, k)).is_ok_and(|hit| hit.tag == face.brep_face)
+    })
+}
+
 /// Tag, check, upgrade to hex20 when asked, gate and measure. Besides the gate, the tiling and
 /// the fidelity checks, no boundary face of a mesh of several cells may lie on another cell's
 /// boundary (a free internal face: cells that do not conform there), and the mesh boundary must
@@ -677,21 +716,13 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
                 *rim.entry((a.min(b), a.max(b))).or_insert(0) += 1;
             }
             let ctx = cells.ctx(e)?;
-            let [a, b, c, d] = [at(&nodes, corners[0])?, at(&nodes, corners[1])?, at(&nodes, corners[2])?, at(&nodes, corners[3])?];
-            let centre = scale(add(add(a, b), add(c, d)), 0.25);
-            let n = cross(sub(c, a), sub(d, b));
-            let area = 0.5 * dot(n, n).sqrt();
-            let Some(n) = unit(n) else { return Err(Error::Failed(format!("element {e} has a degenerate boundary face"))) };
-            let hit = ctx
-                .tree
-                .closest(centre, &|t| dot(ctx.tree.normal(t), n) > 0.0)
-                .ok_or_else(|| Error::Failed(format!("no boundary face faces the same way as element {e}'s face {}", k + 1)))?;
-            let f = ctx.brep.face_of_triangle(hit.triangle).ok_or_else(|| Error::Failed("triangle without a face".into()))?;
+            let points = [at(&nodes, corners[0])?, at(&nodes, corners[1])?, at(&nodes, corners[2])?, at(&nodes, corners[3])?];
+            let BoundaryMatch { centre, normal, area, distance, brep, tag } = classify_boundary(ctx, points, e, k)?;
             let cell = cells.cell(e);
             if let Some(grid) = &others {
                 for &o in grid.near(centre) {
                     let Some(other) = cells.ctxs.get(o).filter(|_| o != cell) else { continue };
-                    if other.tree.closest_within(centre, gap, &|t| dot(other.tree.normal(t), n) < -FACING).is_some() {
+                    if other.tree.closest_within(centre, gap, &|t| dot(other.tree.normal(t), normal) < -FACING).is_some() {
                         return Err(Error::Failed(format!(
                             "element {e}'s face {} lies on cell {}'s boundary without a neighbour there: cells {} and {} do not conform (split them so that they meet face to face)",
                             k + 1,
@@ -702,11 +733,9 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
                     }
                 }
             }
-            // The geometry's own face tag (a member of a composite face keeps its own).
-            let tag = ctx.brep.surface.tri_face().get(hit.triangle as usize).copied().unwrap_or_else(|| ctx.brep.face_tag(f));
-            fidelity += area * (hit.dist + opts.chordal_tolerance);
+            fidelity += area * (distance + opts.chordal_tolerance);
             boundary.push(BoundaryFace { element: e as u32, face: k as u8 + 1, brep_face: tag });
-            skin.push(Skin { element: e as u32, face: k as u8 + 1, cell, brep: f });
+            skin.push(Skin { element: e as u32, face: k as u8 + 1, cell, brep });
         }
     }
     if let Some((&(a, b), &n)) = rim.iter().filter(|(_, n)| **n != 2).min_by_key(|(k, _)| **k) {
@@ -736,7 +765,9 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
     if let Some(candidate) = candidate {
         // Apply the original CAD-fidelity allowance to the new mesh too. A relocation may not
         // increase the permitted volume error by changing the approximation of the skin.
-        if let Some(after) = measured.improvement(measure_mesh(&candidate, &connectivity, kind, &boundary, surface_volume, slack))? {
+        if preserves_boundary_tags(cells, &hexes, &boundary, &nodes, &candidate)
+            && let Some(after) = measured.improvement(measure_mesh(&candidate, &connectivity, kind, &boundary, surface_volume, slack))?
+        {
             nodes = candidate;
             measured = after;
         } else {
