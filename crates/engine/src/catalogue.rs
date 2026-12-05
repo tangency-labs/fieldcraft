@@ -759,6 +759,14 @@ pub static CATALOGUE: &[Capability] = &[
         &["interaction.tie.edit", "interaction.tie.delete"],
     ),
     ready_more(
+        "interaction.bond",
+        "Bond",
+        Interactions,
+        "Constraints",
+        "Hold two bodies of the design to each other where their faces touch, bonded or sliding (grid solve)",
+        &["interaction.bond.edit", "interaction.bond.delete"],
+    ),
+    ready_more(
         "interaction.contact.general",
         "General Contact",
         Interactions,

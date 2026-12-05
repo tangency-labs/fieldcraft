@@ -85,9 +85,10 @@ pub fn step<'a>(model: &'a Model, name: Option<&str>) -> Result<&'a Step> {
 
 /// What the model holds that a solve of one body on its own would leave out.
 fn refuse_interactions(model: &Model) -> Result<()> {
-    let kinds: [(&str, Vec<&str>); 5] = [
+    let kinds: [(&str, Vec<&str>); 6] = [
         ("contact", model.contacts().keys().map(String::as_str).collect()),
         ("tie", model.ties().keys().map(String::as_str).collect()),
+        ("bond", model.bonds().keys().map(String::as_str).collect()),
         ("coupling", model.couplings().keys().map(String::as_str).collect()),
         ("point mass", model.masses().keys().map(String::as_str).collect()),
         ("spring", model.springs().keys().map(String::as_str).collect()),
@@ -95,7 +96,7 @@ fn refuse_interactions(model: &Model) -> Result<()> {
     for (what, names) in kinds {
         if !names.is_empty() {
             return Err(Error::Refused(format!(
-                "the model has {what} {}: the grid solves one body on its own, without contacts, ties, couplings, point masses or springs (solve.static solves them on a mesh)",
+                "the model has {what} {}: the grid solves one body on its own, without contacts, ties, bonds, couplings, point masses or springs (solve.static solves all but bonds on a mesh)",
                 listed(names.into_iter())
             )));
         }

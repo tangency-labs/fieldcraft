@@ -37,6 +37,7 @@
 pub mod amplitudes;
 mod assembly_loads;
 pub mod bcs;
+pub mod bond;
 pub mod check;
 pub mod connector;
 pub mod constraints;
@@ -79,6 +80,7 @@ use serde::{Deserialize, Serialize};
 
 pub use amplitudes::{Amplitude, AmplitudePoint, MAX_AMPLITUDE_POINTS, MAX_PERIODIC_TERMS, PeriodicTerm};
 pub use bcs::{BoundaryCondition, Dofs, MAGNETIC_POTENTIAL_DOF, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
+pub use bond::{Bond, Grip};
 pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};
 pub use connector::{Connector, ConnectorKind, ResolvedConnector};
 pub use constraints::{Coupling, CouplingKind, ReferencePoint};
@@ -210,6 +212,8 @@ pub struct Model {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     ties: BTreeMap<String, Tie>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    bonds: BTreeMap<String, Bond>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     masses: BTreeMap<String, PointMass>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     springs: BTreeMap<String, Spring>,
@@ -302,6 +306,8 @@ struct ModelData {
     contacts: BTreeMap<String, Contact>,
     #[serde(default)]
     ties: BTreeMap<String, Tie>,
+    #[serde(default)]
+    bonds: BTreeMap<String, Bond>,
     #[serde(default)]
     masses: BTreeMap<String, PointMass>,
     #[serde(default)]
@@ -405,6 +411,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (n, v) in d.ties {
             m.add_tie(&n, v)?;
+        }
+        for (n, v) in d.bonds {
+            m.add_bond(&n, v)?;
         }
         for (n, v) in d.masses {
             m.add_mass(&n, v)?;
@@ -605,6 +614,7 @@ impl Model {
             couplings: self.couplings.clone(),
             contacts: self.contacts.clone(),
             ties: self.ties.clone(),
+            bonds: self.bonds.clone(),
             masses: self.masses.clone(),
             springs: self.springs.clone(),
             connectors: self.connectors.clone(),
@@ -680,7 +690,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 24] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 25] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -689,6 +699,7 @@ impl Model {
             ("couplings", self.couplings.len()),
             ("contacts", self.contacts.len()),
             ("ties", self.ties.len()),
+            ("bonds", self.bonds.len()),
             ("masses", self.masses.len()),
             ("springs", self.springs.len()),
             ("connectors", self.connectors.len()),

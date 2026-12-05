@@ -145,15 +145,16 @@ impl Model {
         users
     }
 
-    /// The users of a set that act in every step (sections, couplings, contacts, ties, point
-    /// masses and springs): all but boundary conditions, loads and steps, which act only in the
-    /// steps that list them ([`Model::step_inputs`]).
+    /// The users of a set that act in every step (sections, couplings, contacts, ties, bonds,
+    /// point masses and springs): all but boundary conditions, loads and steps, which act only in
+    /// the steps that list them ([`Model::step_inputs`]).
     fn set_model_users(&self, set: &str) -> Vec<String> {
         let mut users = Vec::new();
         users.extend(self.sections.iter().filter(|(_, s)| s.set == set).map(|(n, _)| format!("section `{n}`")));
         users.extend(self.couplings.iter().filter(|(_, c)| c.set == set).map(|(n, _)| format!("coupling `{n}`")));
         users.extend(self.contact_users(set));
         users.extend(self.tie_users(set));
+        users.extend(self.bond_users(set));
         users.extend(self.discrete_users(|t| t.set() == Some(set)));
         users
     }

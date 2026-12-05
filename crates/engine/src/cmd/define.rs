@@ -781,6 +781,7 @@ pub const RENAME_KINDS: &[(&str, RenameKind)] = &[
     ("coupling", RenameKind::Coupling),
     ("contact", RenameKind::Contact),
     ("tie", RenameKind::Tie),
+    ("bond", RenameKind::Bond),
     ("point_mass", RenameKind::PointMass),
     ("spring", RenameKind::Spring),
     ("connector", RenameKind::Connector),

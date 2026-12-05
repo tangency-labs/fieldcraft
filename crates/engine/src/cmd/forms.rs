@@ -55,6 +55,7 @@ pub const FLUID_DOMAIN_DELETE: &[Field] = existing!("Fluid domain", C::FluidDoma
 pub const FLUID_REGION_DELETE: &[Field] = existing!("Fluid region", C::FluidRegion);
 pub const CONTACT_DELETE: &[Field] = existing!("Contact", C::Contact);
 pub const TIE_DELETE: &[Field] = existing!("Tie", C::Tie);
+pub const BOND_DELETE: &[Field] = existing!("Bond", C::Bond);
 pub const STEP_DELETE: &[Field] = existing!("Step", C::Step);
 pub const SET_RESOLVE: &[Field] = existing!("Set", C::Set);
 
@@ -2129,6 +2130,26 @@ pub const TIE_EDIT: &[Field] = &[
     positive("position_tolerance", "Position tolerance", D::Length)
         .help("Secondary nodes farther than this from the main surface are left untied.")
         .hint("half the main element's thickness"),
+];
+/// How two bonded bodies hold each other.
+const GRIP: Field = choice("grip", "Grip", &[("bonded", "Bonded"), ("sliding", "Sliding")])
+    .help("Bonded: the faces move together, as if glued. Sliding: they slide on each other without friction, and neither part nor press in.")
+    .def("\"bonded\"");
+const BOND_TOLERANCE: Field =
+    above_zero("tolerance", "Tolerance", D::Length).help("Faces farther apart than this do not count as touching.").hint("from the solver's cells");
+pub const BOND: &[Field] = &[
+    NAME,
+    reference("first", "First faces", C::Set).help("Faces of one body.").req(),
+    reference("second", "Second faces", C::Set).help("The faces of another body they lie on.").req(),
+    GRIP,
+    BOND_TOLERANCE,
+];
+pub const BOND_EDIT: &[Field] = &[
+    reference("name", "Bond", C::Bond).help("The bond to change.").req(),
+    reference("first", "First faces", C::Set).help("Faces of one body.").req(),
+    reference("second", "Second faces", C::Set).help("The faces of another body they lie on.").req(),
+    GRIP,
+    BOND_TOLERANCE,
 ];
 pub const CONTACT_FIND: &[Field] = &[
     positive("tolerance", "Tolerance", D::Length).help("Faces closer than this count as touching.").hint("a tenth of the mean face size"),

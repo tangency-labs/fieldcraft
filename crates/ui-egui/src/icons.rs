@@ -60,6 +60,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("interaction.contact.general", "contact_all", ""),
     ("interaction.contact.pair", "contact_new", ""),
     ("interaction.bolt", "fastener", ""),
+    ("interaction.bond", "rigid_group", ""),
     ("model.connector.create", "joint", ""),
     ("deck.read", "import", ""),
     ("deck.write.abaqus", "export", ""),
