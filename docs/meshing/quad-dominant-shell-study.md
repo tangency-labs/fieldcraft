@@ -9,6 +9,10 @@ Study, 2026-12-05. It answers the maintainer's question on quad shell meshing:
 The brief adds that a few triangles may fill awkward gaps, as some algorithms do, but quads come
 first wherever they can.
 
+> **Follow-up 2026-12-06 (§10):** user-selectable options, Instant Field-Aligned Meshes and
+> QuadriFlow read in full, which methods run on a GPU, every all-quad and quad-dominant method
+> reviewed, and a revised PR plan.
+
 This study builds on the shell survey [shell-quad-literature.md](shell-quad-literature.md)
 (2026-10-13; entries `S…` and plan `P…` below refer to it) and on `literature.md` §B7. It doesn't
 repeat them. It adds what they lacked: full readings of Blossom-Quad, Delquad's results and the
@@ -542,6 +546,158 @@ step's cost is bounded, and each can be judged on its own numbers.
    and the fallback of §5.3), then steps 0–1 as follow-ups by its author or by whoever claims
    #1353.
 
+## 10. Follow-up (2026-12-06): options, Instant Meshes, GPU, and the other all-quad and quad-dominant methods
+
+The maintainer replied to §9 on #1353 with three points:
+- Offer **a few methods** and let the user choose by how much work they will do on the mesh afterwards.
+- Find out **which methods run on a GPU**.
+- He likes **Instant Field-Aligned Meshes**.
+
+This section answers all three. It adds two full readings (Instant Meshes and QuadriFlow) and reviews every all-quad and quad-dominant method against FieldCraft's constraints (§3). The result is a menu of options built on one shared core.
+
+### 10.1 Jakob, Tarini, Panozzo, Sorkine-Hornung 2015, Instant field-aligned meshes. **Verdict: BUILD ON (its two field steps, from the paper), as a user option.**
+- **Citation.** ACM TOG 34(6), 2015. DOI [10.1145/2816795.2818078](https://doi.org/10.1145/2816795.2818078).
+  *Read:* full (the authors' PDF, igl.ethz.ch/projects/instant-meshes/).
+- **Method.** The input is a graph: a triangle mesh, a point cloud or a range scan. Two fields are smoothed by local operations only.
+  1. **Orientation field.** A 4-RoSy cross per vertex. The smoothness energy can be intrinsic or **extrinsic**. The extrinsic version compares crosses in 3D without parallel transport, and it "naturally snaps" edges to sharp features and aligns them with shape features "important especially for mechanical models".
+  2. **Position field.** A local lattice offset per vertex, smoothed up to integer translations. The integer lattice points become the output vertices.
+  3. **Solver.** Nonlinear Gauss–Seidel on a multiresolution hierarchy: about log₂|V| levels, built by greedily collapsing neighbouring vertices, with six iterations per level from coarse to fine. Initialization is random.
+  4. **Extraction.** Clusters of input vertices are collapsed into output vertices by a greedy graph walk.
+- **Output.** A quad-dominant mesh. Each *position singularity* gives a triangle, a pentagon or a T-junction. One Catmull–Clark step makes it pure quad, and each such singularity becomes a valence-3/valence-5 pair. In the paper's own figure 1, the quad result is optimized at quarter resolution and then subdivided.
+- **Performance.** Less than a second for hundreds of thousands of faces. A 13-million-vertex scan took 67.2 s for the quad mesh on a 12-core 2.7 GHz Xeon. Time grows linearly with size; the parallel version is sub-linear.
+- **Parallelism and GPU.** The authors' implementation is **CPU**: C++ with Intel TBB. A greedy graph colouring (5–8 colours) lets each colour's vertices be updated in parallel. It "works well in single precision". **The paper reports no GPU implementation.** The QuadriFlow authors report implementing Instant Meshes' field steps in CUDA (§10.2).
+- **Limits (from the paper).**
+  - "One major limitation": more singularities than global parametrization methods.
+  - Extraction "can sometimes produce non-manifold output in tricky situations". If manifold output is required, offending edges are dropped, "producing similar artifacts" (holes).
+  - Boundaries are **soft**: the implementation adds edge-brush constraints so that boundary edges "follow the input", with an interpolation weight. It does not keep prescribed nodes.
+  - Results are not deterministic: random initialization, and a lock-free concurrent union-find in the extraction.
+- **Code.** `wjakob/instant-meshes`, BSD-3 with an enhancements clause. It is a meshing application, so under AGENTS.md ("no code from another CAE, meshing or simulation app is copied, adapted or ported, whatever its licence") FieldCraft implements **from the paper only**. The 100-line Python script in the supplement is code too, and is not used.
+- **How FieldCraft would use it (§10.5, option D).** Use the two field steps; don't use its extraction.
+  - **Fields.** Smooth both fields over the welded `mesh.shell` triangle mesh of the whole shell, across faces and bodies. Curves are **hard** constraints *inside* a curve: the cross aligns with the curve tangent, and one lattice axis lies on the curve.
+  - **Corners are free.** Where two curves meet at an angle that isn't a multiple of 90° (say 60°), one cross can't follow both tangents. So a corner vertex (where curves meet or end) has no constraint, and its cross is whatever smoothing gives. A corner like that becomes a singularity of the field next to it. The curves' nodes don't move, because the constraints only steer the field.
+  - **Points, one set per face.** The lattice points are taken triangle by triangle on the welded mesh:
+    - Each triangle gives the integer points of its own lattice that lie inside it. Its three vertices' lattices are first brought into one frame by the orientation field's matching rotation and integer translation.
+    - A triangle whose three lattices don't agree up to that rotation and translation contains a position singularity (Instant Meshes' triangle, pentagon or T-junction). It gives no points.
+    - Points of one face are merged when they are closer than h/4, to the one from the lower-numbered triangle.
+    - Points closer than h/2 to the face's boundary are dropped, because the boundary nodes are prescribed.
+
+    So every face has one defined point set, and a singularity leaves a gap that the CDT fills with larger triangles.
+  - **Our own connectivity.** Connectivity comes from our exact CDT in the face chart plus the matching (§5.2) on the shared curve nodes. That keeps every guarantee of §5: conformity, exact validity, the parity rule and the fallback. Those guarantees depend only on the CDT of a point set with the prescribed boundary nodes, not on where the points came from, so they hold in faces with singularities too. What a singularity costs is quality near it.
+  - **What it adds over Delquad.** The flow continues across tangent face boundaries such as fillets and blends, because the field is computed over the whole shell, not face by face.
+  - **Determinism.**
+    - A deterministic start (the curve-aligned field from the coarsest level) replaces the random initialization.
+    - A fixed vertex order and a fixed colouring are used, and each colour phase runs through `fieldcraft-parallel`. Within a phase no two updated vertices are neighbours, so the result doesn't depend on thread count.
+    - The operations are rotations by multiples of 90°, dot products and square roots. Those are exact IEEE operations with no libm transcendental functions, so the result is bit-identical across platforms.
+    - The hierarchy collapse is done in a sorted, index-tie-broken order.
+
+### 10.2 Huang, Zhou, Nießner, Shewchuk, Guibas 2018, QuadriFlow. **Verdict: reference (later upgrade for option D).**
+- **Citation.** CGF 37(5):147–160, 2018. DOI [10.1111/cgf.13498](https://doi.org/10.1111/cgf.13498). *Read:* full
+  (stanford.edu/~jingweih/papers/quadriflow/).
+- **Method.** Instant Meshes' orientation and position fields, plus a **global** step that removes every position singularity: an integer program approximated as a minimum-cost network flow (§3.3). Greedy edge contractions and a local SAT solver then remove inverted triangles.
+- **Results.**
+  - It always produces a manifold quad mesh, with about four times fewer singularities than Instant Meshes.
+  - 0.86 M faces in 5 s and 2.43 M faces in 20 s.
+  - It lost watertightness on **about 20%** of 17,791 ShapeNet models ("the SAT algorithm cannot eliminate every inverted triangle"). It succeeded on all 110 ShapeNet cars, where Instant Meshes left large holes in 52.
+- **GPU.** "We implemented Instant Meshes using CUDA with a GTX 1070 GPU". The flow and SAT steps ran on one CPU thread. This is **the only GPU quad-meshing implementation found in the literature checked**, and it covers only the field step.
+- **Use.** The flow formulation is the published way to reduce option D's singularities, the limitation Instant Meshes names. It would come after option D works. It isn't needed for the first version, because the matching and cleanup handle what the fields leave. The random BFS start must be made deterministic. Code: BSD-3 (survey S7.9), but it's a meshing application, so paper only.
+
+### 10.3 Which methods use a GPU
+
+| Method | Hardware in the paper | Notes |
+|---|---|---|
+| Instant Meshes (10.1) | CPU, multithreaded (TBB, graph colouring) | local operations; GPU-friendly in principle |
+| QuadriFlow (10.2) | Instant Meshes fields on **GPU (CUDA)**; flow + SAT on one CPU thread | the only GPU use found |
+| Georgiadis et al. 2017 (S5.2) | CPU, OpenMP: 1 M points in ~10 s on 1 thread, ~3.4 s on 4 | accepted points go through a critical region, so the result depends on thread timing |
+| Delquad, Blossom-Quad, Reberol 2021 | CPU, serial (Reberol: median 18 s per CAD model) | — |
+| Square-cell packing (4.2) | CPU | particle simulation, GPU-friendly in principle; none published |
+| IGM, QuadWild, odeco 2026 (4.6) | CPU (odeco: 12 OpenMP threads) | mixed-integer or quantization solves |
+| Learned cross fields (NeurCross, CrossGen) | GPU required | excluded (S4.5) |
+
+**What this means for FieldCraft.**
+- **The rule.** AGENTS.md requires the same mesh, bit for bit, on every platform. Its one GPU exception is for **solver** backends. A GPU-computed field changes with the device, so the mesh topology would too, and a model would mesh differently on another computer. A GPU mesh path therefore needs the maintainer to widen the exception, in an ADR.
+- **The need.** It isn't needed for shells: the CPU numbers above (Instant Meshes under a second for hundreds of thousands of faces) are well within shell-model sizes, and `fieldcraft-parallel` gives deterministic multicore speed.
+- **Where a GPU could fit.**
+  - An interactive **preview** of the fields in the app (the paper's tool shows exactly that), while the committed mesh is computed on the CPU.
+  - Later, a deterministic GPU version: fixed-point arithmetic and Jacobi-style updates (which the paper also tried) give the same result on every device. That is a research item, not a plan.
+
+### 10.4 All-quad methods
+
+| Method | How it gets all-quad | Quality / robustness evidence | Fit for FieldCraft |
+|---|---|---|---|
+| Recombination + Catmull–Clark split (Lee–Lo 1994; Borouchaki–Frey 1998) | every element split once | always all-quad; ηw 0.30, η̄ 0.73, d4 91% (Blossom-Quad Table I, greedy) | **exists** (`quad::free`, #1382): the guaranteed fallback |
+| Optimal matching + split (Blossom-Quad at 2h) | perfect matching, then split | ηw 0.39, η̄ 0.85, d4 94% | **build** (step 1): the same split with better quads |
+| Perfect matching at h (Blossom-Quad) | perfect matching, no split | 0 triangles when a perfect matching exists; repair otherwise | **build** (step 6) |
+| Delquad + Blossom (+ cleanup, Reberol 2021) | perfect matching on right triangles; Reberol adds a split and cleanup | Reberol: 114/114 MAMBO valid, mean SICN 0.98 | **build** (option C) |
+| Instant Meshes + Catmull–Clark | quad-dominant mesh at 2h, subdivided | position singularities → 3/5 pairs; non-manifold risk in its extraction | **build** the field steps (option D); all-quad through our matching and repair, not its extraction |
+| QuadriFlow | flow removes position singularities | manifold quad mesh; ~20% of ShapeNet lost watertightness | reference (option D upgrade) |
+| Q-Morph (S2.1) | advancing front over triangles | paving-quality rows; many special cases | reference (boundary rows later, P7) |
+| Paving (S1.1) | direct advancing front | best rows; front collisions | **no** |
+| IGM / QEx / QuadWild (S7) | global integer parametrization | near-structured; GPL code; per-face prescribed nodes not supported | **no** |
+| Q-TRAN (4.5) | local conversion, keeps the input vertices | provable angle bounds (not verified) | reference |
+| Bishop 2010 (4.5) | constructive proof | every new angle in [60°, 120°] for polygons | reference (theory) |
+
+### 10.5 Quad-dominant alternatives
+
+| Method | Point placement | Recombination | Published triangle share and quality | Fit |
+|---|---|---|---|---|
+| Matching on today's triangles | isotropic remeshing (exists) | optimal matching | 0 triangles when a perfect matching exists; η̄ ≈ 0.77, d4 ≈ 72% on equilateral input (Blossom-Quad) | **build** (option B, step 2) |
+| **Delquad + Blossom** (4.1, 4.3) | frontal-Delaunay, L∞ in a cross field, per face | optimal matching | 100% quads, η̄ 0.85–0.95, d4 81–91% | **build** (option C) |
+| **Instant Meshes fields + our matching** (10.1) | position-field lattice points over the whole shell | optimal matching (ours) | Instant Meshes alone: triangles or pentagons at position singularities, more singularities than global methods | **build** (option D) |
+| Square-cell packing (4.2) | particle simulation of squares | greedy (paper) | 11–17% triangles with greedy pairing; 50–100 iterations | reference (option D does the same job faster) |
+| Lp-CVT (Lévy–Liu 2010, S5.5) | global L^p centroidal Voronoi energy | Blossom (Blossom-Quad Fig. 19) | ~1000 elements in 322 s (Delquad preprint §1) | reference (too slow) |
+| Tchon–Camarero 2006 (S5.5) | specialized simplicial optimization | merge | 84% quads, η̄ 0.89 | reference |
+| Tenkes, Loseille, Alauzet 2022, *Quasi-structured anisotropic quad-dominant mesh adaptation using metric-orthogonal approach*, AIAA SciTech, DOI [10.2514/6.2022-1246](https://doi.org/10.2514/6.2022-1246) | metric-orthogonal point insertion | — | metadata only (new in this follow-up) | **watch** (anisotropic shells later) |
+| Georgiadis et al. 2017 (S5.2) | frontal along cross and asterisk fields, multithreaded | Blossom | isotropy 0.944 (coastal, 2.27 M points) | reference (a parallel Delquad; its acceptance order needs fixing for determinism) |
+| Marinov–Kobbelt 2006, DOI [10.1111/j.1467-8659.2006.00973.x](https://doi.org/10.1111/j.1467-8659.2006.00973.x); Alliez et al. 2003, DOI [10.1145/882262.882296](https://doi.org/10.1145/882262.882296) | curvature lines | polygon extraction | graphics remeshers; quad-dominant with polygons | reference (S7.11) |
+| QMCF (S2.6) | Q-Morph front steered by a cross field | front transformations | abstracts only | reference |
+
+### 10.6 The options to offer
+
+The options differ only in how points are placed and whether everything is split. They share the curves, the parity rule, the charts, the **matching**, the repair and fallback, the cleanup, the smoothing and the exact validity gate. So each extra option costs one point-placement module, not a whole mesher. The user picks by how much work they expect on the mesh afterwards:
+
+| Option (name in the form) | Method | What the user gets | Typical use |
+|---|---|---|---|
+| A. Triangles | isotropic remeshing (exists) | tri3, the most robust | quick checks, very complex geometry |
+| B. Quad, fast | today's triangles → optimal matching; split for all-quad (#1382) | quads quickly; irregular nodes near curves; most cleanup work afterwards | first look, coarse models |
+| C. Quad, aligned (Delquad) | per-face cross field → L∞ frontal points → matching → cleanup | rows parallel to edges and around holes; best worst element per face | parts where the mesh around holes and edges matters (brackets, plates with holes) |
+| D. Quad, field-aligned (Instant Meshes) | whole-shell orientation and position fields → lattice points → matching → cleanup | flow continuous across fillets and blends, aligned with curvature and features; fewest decisions per face | smooth, blended or large panel-like shells (tanks, ducts, formed sheet) |
+| Mapped (automatic in B–D) | TFI where a face has four sides with matching counts | structured faces | cylinders, extrusion sides, fillets |
+
+Each quad option has a **quad-dominant / all-quad** switch: all-quad is the matching plus repair, with the split fallback (§5.3).
+
+Suggested command shape (still to be agreed, §9 Q1):
+- `"kind": "tri3" | "quad4"`
+- `"method": "fast" | "aligned" | "field"`
+- `"allow_triangles": true | false`
+
+The defaults stay `tri3` (§9 Q4) and `"fast"` until C and D pass the §7 benchmarks.
+
+### 10.7 Revised PR plan
+
+Steps 0–2 are §6's steps 0–2. §6's step 3 (per-face Delquad placement) becomes steps 3–5: the shared orientation field first, then option D and option C. §6's steps 4–7 (all-quad repair, cleanup, worst-element smoothing, later) become steps 6–9. Step numbers elsewhere in §10 are these.
+
+0. **Measure.** Quality measures, the reply, the corpus and the baseline.
+1. **`matching`.** Edmonds' weighted matching, used in `quad::free` and #1382.
+2. **Parity pass and option B quad-dominant.**
+3. **Orientation field over the shell (shared).** Extrinsic 4-RoSy smoothing (Instant Meshes §3.2) on the welded shell mesh: hierarchy, colour-phase Gauss–Seidel through `fieldcraft-parallel`, curves as hard constraints inside curves and free corners (§10.1), a deterministic start. It serves as option D's orientation field and as option C's cross field, replacing the per-face Laplace solve of §5.1 where faces are tangent to their neighbours.
+4. **Option D: position field and lattice points** (Instant Meshes §3.3), then per-face CDT in the chart and the matching.
+5. **Option C: Delquad L∞ frontal placement** in the per-face chart, using step 3's field.
+6. **All-quad by matching and repair**, with the split fallback.
+7. **Cleanup.**
+8. **Worst-element smoothing.**
+9. **Later.**
+   - QuadriFlow's flow step for option D.
+   - A GPU field preview in the app, if the maintainer wants it.
+   - Submapping and washer rows.
+
+Steps 4 and 5 are independent once step 3 lands, so they can be built in parallel by two contributors. Given the maintainer's preference, step 4 (Instant Meshes) can go first. Every option is verified by §7, on the same corpus, with the same table, so the options can be compared on our own numbers.
+
+### 10.8 New questions for the maintainer
+
+1. **GPU.** Keep meshing on the CPU (deterministic, and fast enough by the published numbers), with a GPU preview of the fields at most? Or widen AGENTS.md's GPU exception to mesh generation, accepting meshes that differ by device?
+2. **The options.** Are A–D (plus automatic mapped faces) the menu you want? Are the names right?
+3. **Order.** Instant Meshes (option D) before Delquad (option C)?
+
 ## Sources checked on 2026-12-05
 
 - Preprints read in full: gmsh.info/doc/preprints/gmsh_quad_preprint.pdf (Blossom-Quad),
@@ -551,6 +707,9 @@ step's cost is bounded, and each can be judged on its own numbers.
 - Abstracts: arxiv.org/abs/2604.03889, arxiv.org/abs/2007.07983, arxiv.org/abs/2108.02635, and
   members.loria.fr/ECorman/Papers/RectangularSurfaceParameterization.pdf (title page).
 - Metadata: api.crossref.org for every DOI above; crates.io for the matching crates' licences.
+- Read in full on 2026-12-06: igl.ethz.ch/projects/instant-meshes/instant-meshes-SA-2015-jakob-et-al.pdf
+  (Instant Meshes) and stanford.edu/~jingweih/papers/quadriflow/quadriflow.pdf (QuadriFlow); arXiv
+  1706.02236 (Georgiadis et al. 2017, HTML).
 - **Unverified.** Q-TRAN's angle bounds (secondary sources only). Viswanath 2000's numbers (not
   extracted). Whether the odeco code will be released, and under which licence. The CAD-journal
   odeco paper beyond its abstract.
