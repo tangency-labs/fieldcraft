@@ -2151,6 +2151,16 @@ pub const BOND_EDIT: &[Field] = &[
     GRIP,
     BOND_TOLERANCE,
 ];
+pub const BOND_FIND: &[Field] = &[
+    references("bodies", "Bodies", C::Body)
+        .help("The bodies whose faces may touch each other; every body of the design but the cells of a partitioned body when empty.")
+        .hint("every body"),
+    above_zero("tolerance", "Tolerance", D::Length)
+        .help("Faces farther apart than this do not count as touching.")
+        .hint("twice the bodies' chordal tolerance"),
+    flag("create", "Create bonds").help("Also create a bond, with a set of each side's faces, for each pair of bodies that touch.").def("false"),
+    GRIP,
+];
 pub const CONTACT_FIND: &[Field] = &[
     positive("tolerance", "Tolerance", D::Length).help("Faces closer than this count as touching.").hint("a tenth of the mean face size"),
     flag("create", "Create pairs").help("Also create a contact for each touching pair found.").def("false"),

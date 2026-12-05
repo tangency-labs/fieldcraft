@@ -766,6 +766,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Hold two bodies of the design to each other where their faces touch, bonded or sliding (grid solve)",
         &["interaction.bond.edit", "interaction.bond.delete"],
     ),
+    ready("interaction.bond.find", "Find Bonds", Interactions, "Constraints", "Find where faces of the design's bodies touch, and bond them"),
     ready_more(
         "interaction.contact.general",
         "General Contact",
