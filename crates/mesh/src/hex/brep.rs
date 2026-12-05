@@ -107,7 +107,7 @@ pub(crate) const RELATIVE_EPS: f64 = 1e-7;
 
 /// Largest angle (radians) between the surface normals of two faces along their common boundary
 /// for them to join into a composite face: 1°.
-const SMOOTH_ANGLE: f64 = 0.017_453_292_519_943_295;
+pub(crate) const SMOOTH_ANGLE: f64 = 0.017_453_292_519_943_295;
 /// Distance from a member's vertices to the first member's analytic surface (relative to the
 /// bounding-box diagonal) within which a composite face keeps that surface.
 const RELATIVE_ON_SURFACE: f64 = 1e-6; // unit-factors: relative to the diagonal
