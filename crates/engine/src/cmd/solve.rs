@@ -1745,7 +1745,7 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
     let own = match result.as_ref() {
         StepResult::Fluid(r) => Some(probe_fluid(&s.model, r, p)?),
         StepResult::Grid(grid) => Some(probe_grid(grid, &step, p)?),
-        StepResult::Implicit(_) | StepResult::Explicit(_) => None,
+        StepResult::Implicit(_) | StepResult::Explicit(_) | StepResult::FluidFv(_) => None,
     };
     if let Some(mut out) = own {
         let display = s.units().clone();
@@ -1778,6 +1778,7 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
         StepResult::Implicit(r) => probe_implicit(&s.model, r, &step, &nodes, p)?,
         StepResult::Fluid(r) => probe_fluid(&s.model, r, p)?,
         StepResult::Grid(grid) => probe_grid(grid, &step, p)?,
+        StepResult::FluidFv(_) => return Err(EngineError::Params("probes of a finite-volume step are not available yet".into())),
     };
     add_peak(&mut out);
     if let (Some(found), Some(entries)) = (located, out.get_mut("nodes").and_then(Value::as_array_mut)) {

@@ -158,8 +158,8 @@ impl EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
-/// The result of a solved step, from the implicit, the explicit or the lattice Boltzmann solver,
-/// or from the finite cell solver on a grid.
+/// The result of a solved step, from the implicit, the explicit, the lattice Boltzmann or the
+/// finite-volume solver, or from the finite cell solver on a grid.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepResult {
     Implicit(fieldcraft_solver::StepResult),
@@ -168,6 +168,7 @@ pub enum StepResult {
     /// A static step solved with no mesh (`solve.static.grid`), kept on the body's surface
     /// ([`results::GridResult`]).
     Grid(Box<results::GridResult>),
+    FluidFv(Box<fieldcraft_fv::result::FvResult>),
 }
 
 impl StepResult {
@@ -177,6 +178,7 @@ impl StepResult {
             StepResult::Explicit(r) => &r.step,
             StepResult::Fluid(r) => &r.step,
             StepResult::Grid(r) => &r.result.step,
+            StepResult::FluidFv(r) => &r.step,
         }
     }
 
@@ -186,7 +188,7 @@ impl StepResult {
             StepResult::Implicit(r) => r.nodes(),
             StepResult::Explicit(r) => &r.nodes,
             // A fluid result is per cell, not per node.
-            StepResult::Fluid(_) => &[],
+            StepResult::Fluid(_) | StepResult::FluidFv(_) => &[],
             // The points it is sampled at, labelled above every mesh node.
             StepResult::Grid(r) => &r.result.nodes,
         }
@@ -199,6 +201,7 @@ impl StepResult {
             StepResult::Implicit(r) => Some(SolvedRef::Implicit(r)),
             StepResult::Explicit(r) => Some(SolvedRef::Explicit(r)),
             StepResult::Fluid(r) => Some(SolvedRef::Fluid(r)),
+            StepResult::FluidFv(r) => Some(SolvedRef::FluidFv(r)),
             StepResult::Grid(_) => None,
         }
     }
@@ -211,6 +214,7 @@ impl From<fieldcraft_io::results::Solved> for StepResult {
             Solved::Implicit(r) => StepResult::Implicit(r),
             Solved::Explicit(r) => StepResult::Explicit(r),
             Solved::Fluid(r) => StepResult::Fluid(r),
+            Solved::FluidFv(r) => StepResult::FluidFv(r),
         }
     }
 }

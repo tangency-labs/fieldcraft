@@ -57,6 +57,8 @@ pub enum Kind<'a> {
     Explicit(&'a ExplicitResult),
     /// Per cell, not per node: drawn by [`crate::flow`].
     Fluid(&'a fieldcraft_lbm::FluidResult),
+    /// Per cell of the model's mesh.
+    FluidFv(&'a fieldcraft_fv::result::FvResult),
     Heat(&'a HeatResult),
     /// An electromagnetic cavity's modes: their electric fields at the nodes.
     Cavity(&'a CavityResult),
@@ -84,7 +86,9 @@ impl<'a> Kind<'a> {
             Kind::Frequency(f) => Some(f.modes.len()),
             Kind::Buckling(b) => Some(b.modes.len()),
             Kind::Cavity(c) => Some(c.modes.len()),
-            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Harmonic(_) | Kind::Magnetostatic(_) => None,
+            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::FluidFv(_) | Kind::Heat(_) | Kind::Harmonic(_) | Kind::Magnetostatic(_) => {
+                None
+            }
         }
     }
 
@@ -93,9 +97,14 @@ impl<'a> Kind<'a> {
         match *self {
             Kind::Frequency(f) => Some(Modal { nodes: &f.nodes, modes: &f.modes, buckling: false }),
             Kind::Buckling(b) => Some(Modal { nodes: &b.nodes, modes: &b.modes, buckling: true }),
-            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Harmonic(_) | Kind::Magnetostatic(_) => {
-                None
-            }
+            Kind::Static(_)
+            | Kind::Explicit(_)
+            | Kind::Fluid(_)
+            | Kind::FluidFv(_)
+            | Kind::Heat(_)
+            | Kind::Cavity(_)
+            | Kind::Harmonic(_)
+            | Kind::Magnetostatic(_) => None,
         }
     }
 }
@@ -114,6 +123,7 @@ impl StepResult {
             StepResult::Fluid(r) => Kind::Fluid(r),
             // A static result like any other to the display: its nodes are points of a surface.
             StepResult::Grid(r) => Kind::Static(&r.result),
+            StepResult::FluidFv(r) => Kind::FluidFv(r),
         }
     }
 
@@ -121,7 +131,7 @@ impl StepResult {
     pub fn grid(&self) -> Option<&GridResult> {
         match self {
             StepResult::Grid(r) => Some(r),
-            StepResult::Implicit(_) | StepResult::Explicit(_) | StepResult::Fluid(_) => None,
+            StepResult::Implicit(_) | StepResult::Explicit(_) | StepResult::Fluid(_) | StepResult::FluidFv(_) => None,
         }
     }
 
@@ -579,6 +589,7 @@ impl Field {
             Kind::Explicit(e) => {
                 e.frames.last().map_or((false, false, false, false), |f| (!f.stress.is_empty(), !f.velocity.is_empty(), false, false))
             }
+            Kind::FluidFv(_) => return Vec::new().into_iter(),
             // Cell fields, drawn by `crate::flow`.
             Kind::Fluid(f) => {
                 let mut fields = vec![Field::Velocity, Field::Pressure];
@@ -658,7 +669,14 @@ pub fn deformation_unit(r: &StepResult, display: &DisplaySystem) -> f64 {
     match r.kind() {
         Kind::Frequency(_) => mode_scale(r, display).1,
         Kind::Buckling(_) => display.unit_ref(Quantity::Length).factor(),
-        Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Harmonic(_) | Kind::Magnetostatic(_) => 1.0,
+        Kind::Static(_)
+        | Kind::Explicit(_)
+        | Kind::Fluid(_)
+        | Kind::FluidFv(_)
+        | Kind::Heat(_)
+        | Kind::Cavity(_)
+        | Kind::Harmonic(_)
+        | Kind::Magnetostatic(_) => 1.0,
     }
 }
 
@@ -788,9 +806,14 @@ pub fn true_scale(r: &StepResult) -> bool {
     match r.kind() {
         Kind::Explicit(_) => true,
         Kind::Static(s) => s.nonlinear.is_some(),
-        Kind::Frequency(_) | Kind::Buckling(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Harmonic(_) | Kind::Magnetostatic(_) => {
-            false
-        }
+        Kind::Frequency(_)
+        | Kind::Buckling(_)
+        | Kind::Fluid(_)
+        | Kind::FluidFv(_)
+        | Kind::Heat(_)
+        | Kind::Cavity(_)
+        | Kind::Harmonic(_)
+        | Kind::Magnetostatic(_) => false,
     }
 }
 
@@ -836,6 +859,7 @@ pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
             Ok(&f.displacement)
         }
         Kind::Fluid(f) => Err(EngineError::Params(format!("step `{}` is a fluid step: its fields are per cell (solve.probe)", f.step))),
+        Kind::FluidFv(f) => Err(EngineError::Params(format!("step `{}` is a finite-volume fluid step: its fields are not shown yet", f.step))),
         Kind::Heat(h) => Err(EngineError::Params(format!("step `{}` is heat transfer and has no displacements", h.step))),
         Kind::Cavity(c) => Err(EngineError::Params(format!("step `{}` is a cavity and has no displacements", c.step))),
         // The real part: the response at phase 0.
@@ -880,6 +904,7 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
             Kind::Frequency(_)
             | Kind::Buckling(_)
             | Kind::Fluid(_)
+            | Kind::FluidFv(_)
             | Kind::Heat(_)
             | Kind::Cavity(_)
             | Kind::Harmonic(_)
@@ -909,6 +934,7 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
             | Kind::Frequency(_)
             | Kind::Buckling(_)
             | Kind::Fluid(_)
+            | Kind::FluidFv(_)
             | Kind::Heat(_)
             | Kind::Cavity(_)
             | Kind::Harmonic(_)
@@ -1098,6 +1124,7 @@ impl Session {
                     out["time"] = json!(time(f.time));
                 }
             }
+            Kind::FluidFv(_) => {}
             Kind::Fluid(f) => {
                 out["frames"] = f.frames.iter().map(|f| time(f.time)).collect();
                 if let Ok(frame) = crate::flow::frame_index(f, v.pick()) {
