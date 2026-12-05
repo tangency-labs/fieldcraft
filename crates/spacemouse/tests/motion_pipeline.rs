@@ -1112,6 +1112,7 @@ mod filter_settings_and_serde {
                 assert!(peak > 0.99, "did not reach full speed: {peak}");
                 let mut prev = [f64::INFINITY; 6];
                 let mut rest_time = None;
+                let mut settle_time = None;
                 let frames = (2.0 / dt) as usize;
                 for i in 0..frames {
                     let cmd = p.process(RawAxes::ZERO, dt);
@@ -1122,6 +1123,9 @@ mod filter_settings_and_serde {
                         assert!(r.abs() <= prev[ch], "channel {ch} grew after release");
                         prev[ch] = r.abs();
                     }
+                    if settle_time.is_none() && rates.iter().all(|r| r.abs() < 1e-3 * peak) {
+                        settle_time = Some((i + 1) as f64 * dt);
+                    }
                     if cmd.is_zero() && rest_time.is_none() {
                         rest_time = Some((i + 1) as f64 * dt);
                     }
@@ -1129,10 +1133,13 @@ mod filter_settings_and_serde {
                         assert!(cmd.is_zero(), "moved again after reaching rest");
                     }
                 }
-                // below 0.1 % of peak within a documented time. The default filter has an
+                // Below 0.1 % of peak within a documented time. The default filter has an
                 // 80 ms time constant at standstill, so half a second is a generous bound.
-                let t = rest_time.expect("never came to rest within 2 s");
-                assert!(t <= 0.5, "took {t} s to come to rest at dt={dt}");
+                let t = settle_time.expect("never fell below 0.1 % of peak within 2 s");
+                assert!(t <= 0.5, "took {t} s to fall below 0.1 % of peak at dt={dt}");
+                // And it reaches exact rest within the same bound, and stays there (checked above).
+                let rest = rest_time.expect("never came to exact rest within 2 s");
+                assert!(rest <= 0.5, "took {rest} s to come to exact rest at dt={dt}");
             }
         }
     }
@@ -1425,6 +1432,28 @@ mod filter_settings_and_serde {
         let cmd = p.process(input, DT60);
         assert_eq!(cmd.rot_x, 0.0);
         assert!(cmd.pan_x < 0.0 && cmd.pan_x.abs() >= before.pan_x.abs());
+    }
+
+    /// Changing the smoothing parameters keeps the filters' history: on the first frame after the
+    /// change the output still lags a sudden input change. A filter re-seeded with the new sample
+    /// would jump straight to it.
+    #[test]
+    fn changing_smoothing_parameters_keeps_the_filter_history() {
+        let held = RawAxes::from_array([0.9; 6]);
+        let released = RawAxes::from_array([0.1; 6]);
+        let mut unsmoothed = Settings::default();
+        unsmoothed.smoothing.enabled = false;
+        let jumped = MotionProcessor::new(unsmoothed).process(released, DT60).pan_x;
+        let mut p = MotionProcessor::default();
+        for _ in 0..120 {
+            p.process(held, DT60);
+        }
+        let mut s = Settings::default();
+        s.smoothing.min_cutoff_hz = 1.0;
+        s.smoothing.beta = 0.5;
+        p.set_settings(s);
+        let first = p.process(released, DT60).pan_x;
+        assert!(first > 2.0 * jumped, "the first frame after the change lags ({first}), it does not jump to {jumped}");
     }
 
     #[test]
@@ -1910,7 +1939,9 @@ mod pipeline_end_to_end {
         let mut p = MotionProcessor::default();
         let mut rng = Rng(99);
         for _ in 0..(60 * 60) {
-            let v: [f64; 6] = std::array::from_fn(|_| rng.range(-0.049, 0.049));
+            // Each component within 0.028, so each group's magnitude stays under 0.0485: inside the
+            // radial dead zone of 0.05 whatever the smoothing does.
+            let v: [f64; 6] = std::array::from_fn(|_| rng.range(-0.028, 0.028));
             assert!(p.process(RawAxes::from_array(v), DT60).is_zero());
         }
     }
@@ -2235,16 +2266,11 @@ mod pipeline_end_to_end {
             assert!(p.process(RawAxes::ZERO, DT60).is_zero());
         }
         p.set_settings(Settings::default());
-        let mut phantom = MotionCommand::ZERO;
-        let mut frames = 0;
-        for _ in 0..120 {
+        // Every frame at rest, not their sum (opposite motions could cancel).
+        for frame in 0..120 {
             let c = p.process(RawAxes::ZERO, DT60);
-            if !c.is_zero() {
-                frames += 1;
-            }
-            phantom.add(&c);
+            assert!(c.is_zero(), "cap at rest but the camera moves on frame {frame}: {c:?}");
         }
-        assert!(phantom.is_zero(), "cap at rest but camera moves on {frames} frames, total {phantom:?}");
     }
 
     #[test]

@@ -10,8 +10,10 @@
 //!
 //! One deliberate deviation: the paper's smoothing factor `1 / (1 + tau / dt)` (backward Euler)
 //! depends on the frame time in a way that changes the effective time constant by about `dt / 2`.
-//! Here the exact zero-order-hold factor `1 - exp(-2 pi fc dt)` is used, which makes the filter
-//! response to a given continuous input the same at any frame rate.
+//! Here the exact zero-order-hold factor `1 - exp(-2 pi fc dt)` is used: for an input held
+//! constant between frames (sample and hold, which is what a frame sees of the device's newest
+//! report) and a fixed cutoff, the response is the same at any frame rate. With a speed-dependent
+//! cutoff the frame-rate dependence is small rather than zero (`tests/frame_rate.rs` bounds it).
 
 use std::f64::consts::TAU;
 
@@ -73,6 +75,13 @@ impl OneEuroFilter {
         }
         let x = if x.is_finite() { x } else { 0.0 };
         let dx = (x - self.x_prev) / dt;
+        if !dx.is_finite() {
+            // A jump too fast for the speed estimate to hold (a huge finite input over a tiny
+            // dt): the cutoff would be unbounded, which passes the input through. Do that,
+            // instead of letting the overflow throw the input away.
+            *self = OneEuroFilter { x_hat: x, dx_hat: 0.0, x_prev: x };
+            return x;
+        }
         self.dx_hat += alpha(d_cutoff, dt) * (dx - self.dx_hat);
         let cutoff = min_cutoff + beta * self.dx_hat.abs();
         self.x_hat += alpha(cutoff, dt) * (x - self.x_hat);
@@ -96,6 +105,16 @@ impl OneEuroFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overflowing_speed_passes_the_input_through() {
+        let mut f = OneEuroFilter::new();
+        // (1e308 - 0) / 1e-6 overflows to infinity; the finite input is kept, not reset to 0.
+        assert_eq!(f.step(1e308, 1e-6, 2.0, 4.0, 1.0), 1e308);
+        assert_eq!(f.value(), 1e308);
+        // And the filter carries on from there.
+        assert!(f.step(0.0, 1.0 / 60.0, 2.0, 4.0, 1.0).is_finite());
+    }
 
     #[test]
     fn rest_is_a_fixed_point() {
