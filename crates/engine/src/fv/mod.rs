@@ -2,3 +2,4 @@
 //! `FluidFv` step (`fieldcraft-fv` does the numerics).
 
 pub mod case;
+pub mod run;
