@@ -160,6 +160,7 @@ impl ModelApp {
             #[cfg(not(target_arch = "wasm32"))]
             spacemouse,
             spacemouse_unsaved: _,
+            spacemouse_retry: _,
         } = self;
         ui.document_replaced(tab);
         *dialog = None;

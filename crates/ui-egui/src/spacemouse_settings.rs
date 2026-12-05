@@ -213,6 +213,9 @@ pub enum DeviceStatus {
     Off,
     /// On, but no device is connected (the reader keeps looking).
     Searching,
+    /// On, but the device reader could not be started (nothing is looking); changing a setting,
+    /// or switching the 3D mouse off and on, tries again.
+    Failed,
     /// On and reading this device.
     Connected(String),
 }
@@ -224,6 +227,7 @@ impl DeviceStatus {
             DeviceStatus::Unavailable => "unavailable",
             DeviceStatus::Off => "off",
             DeviceStatus::Searching => "searching",
+            DeviceStatus::Failed => "failed",
             DeviceStatus::Connected(_) => "connected",
         }
     }
@@ -234,6 +238,7 @@ impl DeviceStatus {
             DeviceStatus::Unavailable => (tr("settings.mouse3d_none").into(), "settings.mouse3d_unavailable", kit::SettingsBadgeTone::Neutral),
             DeviceStatus::Off => (tr("settings.mouse3d_none").into(), "settings.mouse3d_off", kit::SettingsBadgeTone::Neutral),
             DeviceStatus::Searching => (tr("settings.mouse3d_none").into(), "settings.mouse3d_searching", kit::SettingsBadgeTone::Warning),
+            DeviceStatus::Failed => (tr("settings.mouse3d_none").into(), "settings.mouse3d_failed", kit::SettingsBadgeTone::Warning),
             DeviceStatus::Connected(name) => (name.clone(), "settings.mouse3d_connected", kit::SettingsBadgeTone::Success),
         }
     }
@@ -260,7 +265,8 @@ impl ModelApp {
     /// (on or off, full scale, motion) and in the preferences file.
     pub fn set_spacemouse_prefs(&mut self, prefs: DevicePrefs) {
         self.preview_spacemouse_prefs(prefs);
-        self.settle_spacemouse_prefs();
+        // A failed write stays pending and is tried again at the next settle or Apply.
+        let _ = self.settle_spacemouse_prefs();
     }
 
     /// [`ModelApp::set_spacemouse_prefs`] without writing the file yet (a slider being dragged);
@@ -278,17 +284,37 @@ impl ModelApp {
         }
     }
 
-    /// Write the 3D mouse settings previewed since the last write.
-    pub(crate) fn settle_spacemouse_prefs(&mut self) {
-        if std::mem::take(&mut self.spacemouse_unsaved) {
-            self.prefs.save(self.services.prefs.as_ref());
+    /// Write the 3D mouse settings previewed since the last write, now.
+    pub(crate) fn settle_spacemouse_prefs(&mut self) -> Result<(), String> {
+        if std::mem::take(&mut self.spacemouse_unsaved) && self.prefs.save(self.services.prefs.as_ref()) == crate::files::PrefsSaveOutcome::Failed {
+            // Kept pending: the next settle (or OK, Apply) writes it again, and they report it.
+            self.spacemouse_unsaved = true;
+            let failures = self.spacemouse_retry.map_or(1, |(n, _)| n.saturating_add(1));
+            self.spacemouse_retry = Some((failures, web_time::Instant::now() + crate::prefs_retry_backoff(failures)));
+            return Err("the 3D mouse settings could not be saved".into());
+        }
+        self.spacemouse_retry = None;
+        Ok(())
+    }
+
+    /// [`ModelApp::settle_spacemouse_prefs`] unless a write failed a moment ago: the page settles
+    /// every frame, so after a failure it waits out a growing pause before it tries again.
+    pub(crate) fn settle_spacemouse_prefs_soon(&mut self, now: web_time::Instant) {
+        if self.spacemouse_retry.is_none_or(|(_, next)| now >= next) {
+            let _ = self.settle_spacemouse_prefs();
         }
     }
 
     /// Keep and apply settings a command changed in the session (`view.spacemouse.set`).
     pub(crate) fn sync_spacemouse(&mut self) {
         if self.session.spacemouse != self.prefs.spacemouse {
+            let before = self.prefs.spacemouse;
             self.set_spacemouse_prefs(self.session.spacemouse);
+            // A command's change while Settings is open is not the window's to undo: Cancel
+            // keeps the fields it changed, and still undoes the page's own (`Edited::spacemouse`).
+            if self.settings.open {
+                crate::settings::record_command_spacemouse(self, &before);
+            }
         }
     }
 
@@ -296,6 +322,9 @@ impl ModelApp {
     pub fn spacemouse_status(&self) -> DeviceStatus {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(nav) = &self.spacemouse {
+            if nav.enabled() && nav.start_failed() {
+                return DeviceStatus::Failed;
+            }
             return device_status(true, nav.enabled(), nav.device().map(|d| d.name.as_str()));
         }
         device_status(false, self.prefs.spacemouse.enabled, None)
@@ -587,7 +616,13 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut ModelApp) {
     }
     // A slider being dragged writes the file once, when it is let go.
     if !ui.ctx().input(|i| i.pointer.any_down()) {
-        app.settle_spacemouse_prefs();
+        // A failure stays pending, tried again after a pause (the window wakes for it); OK and
+        // Apply report it.
+        let now = web_time::Instant::now();
+        app.settle_spacemouse_prefs_soon(now);
+        if let Some((_, next)) = app.spacemouse_retry {
+            ui.ctx().request_repaint_after(next.saturating_duration_since(now));
+        }
     }
     // The meter follows the cap: each report wakes the window, and a reading going stale
     // (the device sends nothing at rest) needs one more frame to fall back to zero.
@@ -759,7 +794,7 @@ mod tests {
         app.preview_spacemouse_prefs(p);
         assert_eq!(app.session.spacemouse.motion.speed, 4.0);
         assert_eq!(app_on(&file).spacemouse_prefs().motion.speed, 1.0, "not written yet");
-        app.settle_spacemouse_prefs();
+        app.settle_spacemouse_prefs().unwrap();
         assert_eq!(app_on(&file).spacemouse_prefs().motion.speed, 4.0);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }

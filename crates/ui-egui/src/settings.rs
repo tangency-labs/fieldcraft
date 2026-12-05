@@ -189,6 +189,10 @@ pub(crate) struct Edited {
     pub(crate) status_bar: Option<bool>,
     /// The Appearance fields Settings changed before external actions took ownership.
     pub(crate) appearance: AppearanceBaseline,
+    /// The 3D mouse settings a command (`view.spacemouse.set`, `.button.set`) set while the window
+    /// was open: Cancel puts these back rather than the window's snapshot, so it never undoes a
+    /// change that succeeded outside the window.
+    pub(crate) spacemouse: Option<fieldcraft_spacemouse::DevicePrefs>,
 }
 
 /// Change the Appearance settings from Settings, recording each field Settings actually changed.
@@ -196,6 +200,51 @@ fn edit_appearance(app: &mut ModelApp, settings: AppearanceSettings) {
     let prev = app.appearance.clone();
     app.keep_appearance(settings);
     app.settings_edited.appearance.record(&prev, &app.appearance);
+}
+
+/// A command changed the 3D mouse settings from `before` to what `app` now has while Settings is
+/// open: Cancel's baseline takes the fields the command changed, and keeps the rest (so a change
+/// made on the page before the command is still put back).
+pub(crate) fn record_command_spacemouse(app: &mut ModelApp, before: &fieldcraft_spacemouse::DevicePrefs) {
+    let Some(base) = app.settings_edited.spacemouse.or_else(|| app.settings.snapshot().map(|s| s.spacemouse)) else { return };
+    let (Ok(mut merged), Ok(before), Ok(after)) =
+        (serde_json::to_value(base), serde_json::to_value(before), serde_json::to_value(app.prefs.spacemouse))
+    else {
+        return;
+    };
+    take_changes(&mut merged, &before, &after);
+    // Field by field from two valid settings: a mix that does not validate keeps the command's whole.
+    let merged =
+        serde_json::from_value::<fieldcraft_spacemouse::DevicePrefs>(merged).ok().filter(|p| p.validate().is_ok()).unwrap_or(app.prefs.spacemouse);
+    app.settings_edited.spacemouse = Some(merged);
+}
+
+/// Into `base`, every value that differs between `before` and `after`, object by object.
+fn take_changes(base: &mut Value, before: &Value, after: &Value) {
+    match (base, before, after) {
+        (Value::Object(base), Value::Object(b), Value::Object(a)) => {
+            for key in b.keys().chain(a.keys()) {
+                let (was, now) = (b.get(key), a.get(key));
+                if was == now {
+                    continue;
+                }
+                match (base.get_mut(key), was, now) {
+                    (_, _, None) => {
+                        base.remove(key);
+                    }
+                    (Some(slot), Some(was), Some(now)) if slot.is_object() && was.is_object() && now.is_object() => take_changes(slot, was, now),
+                    (_, _, Some(now)) => {
+                        base.insert(key.clone(), now.clone());
+                    }
+                }
+            }
+        }
+        (base, before, after) => {
+            if before != after {
+                *base = after.clone();
+            }
+        }
+    }
 }
 
 fn record_history_dock_baseline(app: &mut ModelApp) {
@@ -291,8 +340,9 @@ impl Snapshot {
         if (app.prefs.update_check, app.prefs.update_skip.as_str()) != (self.update_check, self.update_skip.as_str()) {
             app.set_update_prefs(self.update_check, Some(self.update_skip.clone()));
         }
-        if app.prefs.spacemouse != self.spacemouse {
-            app.set_spacemouse_prefs(self.spacemouse);
+        let spacemouse = edited.spacemouse.unwrap_or(self.spacemouse);
+        if app.prefs.spacemouse != spacemouse {
+            app.set_spacemouse_prefs(spacemouse);
         }
         self.navigation.put_back(app);
         app.save_prefs();
@@ -329,7 +379,7 @@ impl Host for ModelApp {
             && now.usage_automation == snapshot.usage_automation
             && now.update_check == snapshot.update_check
             && now.update_skip == snapshot.update_skip
-            && now.spacemouse == snapshot.spacemouse
+            && now.spacemouse == self.settings_edited.spacemouse.unwrap_or(snapshot.spacemouse)
             && now.navigation == snapshot.navigation
     }
 
@@ -338,10 +388,15 @@ impl Host for ModelApp {
         Ok(())
     }
 
+    /// OK and Apply first write a 3D mouse setting still pending. A failure keeps the window open
+    /// and editable with its Cancel snapshot, and the next OK or Apply tries again.
+    fn confirm(&mut self) -> Result<(), String> {
+        self.settle_spacemouse_prefs()
+    }
+
     /// Every change is kept as it is made; Apply makes sure the window's own preferences are too.
     fn apply(&mut self) -> Result<(), String> {
         self.settings_edited = Edited::default();
-        self.settle_spacemouse_prefs();
         self.save_prefs();
         Ok(())
     }

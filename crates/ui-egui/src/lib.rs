@@ -690,6 +690,9 @@ pub struct ModelApp {
     /// 3D mouse settings changed while a slider is dragged, not written to the preferences file
     /// yet ([`ModelApp::settle_spacemouse_prefs`]).
     spacemouse_unsaved: bool,
+    /// After a failed write of the 3D mouse settings: the failures in a row and when the page may
+    /// try again on its own ([`ModelApp::settle_spacemouse_prefs_soon`]); Apply and OK try at once.
+    spacemouse_retry: Option<(u32, web_time::Instant)>,
 }
 
 struct PrefsRetry {
@@ -697,7 +700,7 @@ struct PrefsRetry {
     failures: u32,
 }
 
-fn prefs_retry_backoff(failures: u32) -> web_time::Duration {
+pub(crate) fn prefs_retry_backoff(failures: u32) -> web_time::Duration {
     let shift = failures.saturating_sub(1).min(8);
     web_time::Duration::from_millis(100u64.saturating_mul(1u64 << shift)).min(web_time::Duration::from_secs(30))
 }
@@ -829,6 +832,7 @@ impl ModelApp {
             #[cfg(not(target_arch = "wasm32"))]
             spacemouse: None,
             spacemouse_unsaved: false,
+            spacemouse_retry: None,
         }
     }
 
@@ -2940,7 +2944,10 @@ impl ModelApp {
         appbar::app_bar(self, ui);
         status_bar::show(self, ui);
         // The start page takes the workspace's place while it is up.
-        if !start::page(self, ui) {
+        if start::page(self, ui) {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.spacemouse_idle();
+        } else {
             self.shell(ui);
         }
         palette::popup(self, ui.ctx());
@@ -3253,7 +3260,11 @@ impl ModelApp {
                 Some("mcp") => fieldcraft_engine::usage::Origin::Mcp,
                 _ => fieldcraft_engine::usage::Origin::Script,
             };
-            match self.with_origin(origin, |app| control::handle(app, ctx, &req)) {
+            let outcome = self.with_origin(origin, |app| control::handle(app, ctx, &req));
+            // A request that changed the 3D mouse settings (`view.spacemouse.*` through
+            // `engine.execute`) is kept and applied before the next request reads them.
+            self.sync_spacemouse();
+            match outcome {
                 control::Outcome::Done(v) => {
                     let _ = req.reply.send(v);
                 }
