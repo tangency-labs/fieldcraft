@@ -19,6 +19,7 @@ pub mod cmd;
 pub mod crash;
 pub mod external_view;
 pub mod flow;
+pub mod fv;
 pub mod logfile;
 pub mod machine;
 
@@ -82,6 +83,8 @@ pub enum EngineError {
     Explicit(#[from] fieldcraft_explicit::Error),
     #[error(transparent)]
     Fluid(#[from] fieldcraft_lbm::Error),
+    #[error(transparent)]
+    FiniteVolume(#[from] fieldcraft_fv::Error),
     /// The session lacks what the command needs ([`requirement`]); nothing was done.
     #[error("{0}")]
     Unavailable(requirement::Unavailable),
@@ -111,6 +114,7 @@ impl EngineError {
                 | EngineError::Solver(fieldcraft_solver::Error::Model(Cancelled))
                 | EngineError::Explicit(fieldcraft_explicit::Error::Model(Cancelled))
                 | EngineError::Fluid(fieldcraft_lbm::Error::Model(Cancelled) | fieldcraft_lbm::Error::Mesh(fieldcraft_mesh::Error::Model(Cancelled)))
+                | EngineError::FiniteVolume(fieldcraft_fv::Error::Cancelled)
         )
     }
 
