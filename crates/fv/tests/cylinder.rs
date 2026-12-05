@@ -8,7 +8,7 @@ mod common;
 
 use common::fluid;
 use fieldcraft_fv::Limits;
-use fieldcraft_fv::boundary::{Boundaries, Condition};
+use fieldcraft_fv::boundary::{Boundaries, Condition, Start};
 use fieldcraft_fv::mesh::{Mesh, Periodic, Side};
 use fieldcraft_fv::step::Solver;
 use fieldcraft_mesh::block::{Block, Curve, block};
@@ -30,10 +30,6 @@ const NU: f64 = 1e-3;
 /// 2L/c_s (0.22 at c_s = 20), so the start is slow next to the sound it would raise (both ends reflect it).
 /// The benchmark's 2D-1 and 2D-2 inflows are steady; this smooth start is ours.
 const RAMP: f64 = 2.0;
-
-fn ramp(t: f64) -> f64 {
-    if t >= RAMP { 1.0 } else { 0.5 * (1.0 - libm::cos(PI * t / RAMP)) }
-}
 
 const Z_MIN: u16 = 0;
 const Z_MAX: u16 = 1;
@@ -167,7 +163,10 @@ fn simulate(n_c: usize, n_r: usize, um: f64, c_s: f64, end: f64, record_from: f6
             (WALL, Condition::wall([0.0; 3])),
             (
                 INLET,
-                Condition::Inflow { velocity: Box::new(move |x: [f64; 3], t: f64| [ramp(t) * 4.0 * um * x[1] * (H - x[1]) / (H * H), 0.0, 0.0]) },
+                Condition::Inflow {
+                    velocity: Box::new(move |x: [f64; 3]| [4.0 * um * x[1] * (H - x[1]) / (H * H), 0.0, 0.0]),
+                    start: Some(Start { ramp: RAMP, gust: [0.0; 3] }),
+                },
             ),
             (OUTLET, Condition::Outflow { pressure: 0.0 }),
         ],

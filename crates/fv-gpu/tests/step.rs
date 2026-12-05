@@ -163,7 +163,8 @@ fn two_runs_are_bit_identical() {
 #[test]
 fn an_inflow_and_a_port_are_not_supported_yet() {
     let mesh = box_mesh(ElementKind::Hex8, [1.0; 3], [4, 4, 4], Wrap { x: false, y: true, z: true }, 0.0);
-    for (name, inlet) in [("inflow", Condition::Inflow { velocity: Box::new(|_, _| [1.0, 0.0, 0.0]) }), ("port", Condition::Port)] {
+    for (name, inlet) in [("inflow", Condition::Inflow { velocity: Box::new(|_: [f64; 3]| [1.0, 0.0, 0.0]), start: None }), ("port", Condition::Port)]
+    {
         let boundaries = Boundaries::new(&mesh, vec![(X0, inlet), (X1, Condition::Outflow { pressure: 0.0 })]).expect("boundaries");
         let result =
             GpuZone::new(&mesh, &boundaries, fluid(2.0, 0.02), 1e-3, &|_| (1.0, [0.0; 3]), &Limits::default(), Policy::Auto, Options::default());

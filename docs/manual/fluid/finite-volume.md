@@ -40,7 +40,7 @@ Patch conditions (`boundary::Condition`):
 | Condition | Imposes |
 |---|---|
 | `Wall { velocity, spin, about }` | No slip on a wall in rigid motion: velocity + spin × (x − about). `Condition::wall` and `rotating_wall` build the two cases |
-| `Inflow { velocity }` | The velocity at a face centre and time, a function of (x, t); the density is extrapolated from the cell |
+| `Inflow { velocity, start }` | The velocity profile at a face centre, a function of x, through its start-up when given (`Start { ramp, gust }`: the profile times ½(1 − cos πt/ramp) plus gust·sin(πt/ramp) until `ramp`); the density is extrapolated from the cell |
 | `Outflow { pressure }` | The pressure; the velocity has no normal gradient and the face carries no viscous traction |
 | `Port` | The outer faces of a receiver port. Its two cell layers are imposed from outside each step |
 
