@@ -433,4 +433,22 @@ mod tests {
         assert!(face_boundary(&p, &[[0, 1, 99]], &[0], 0, 1e-9).is_err());
         assert!(face_boundary(&p, &tris, &faces, 0, f64::NAN).is_err());
     }
+
+    #[test]
+    fn planar_mesh_drops_super_triangle_and_has_no_orphan_nodes() {
+        let side = |id: u32, a: [f64; 2]| Curve { id: Some(id), points: vec![a] };
+        let square = vec![vec![side(1, [0.0, 0.0]), side(2, [1.0, 0.0]), side(3, [1.0, 1.0]), side(4, [0.0, 1.0])]];
+        for (loops, size) in [(square, 2.0), (square_with_hole(), 0.4)] {
+            for kind in [ElementKind::Tri3, ElementKind::Tri6, ElementKind::Quad4, ElementKind::Quad8] {
+                let m = mesh_region(&loops, kind, size, &QuadOptions::default()).unwrap();
+                let mut used = vec![false; m.nodes.len()];
+                for e in &m.elements {
+                    for &v in e {
+                        used[v as usize] = true;
+                    }
+                }
+                assert!(used.into_iter().all(|u| u), "{kind:?} (size {size}) returned an orphan node");
+            }
+        }
+    }
 }

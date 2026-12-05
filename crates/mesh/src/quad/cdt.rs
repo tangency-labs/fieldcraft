@@ -56,6 +56,7 @@ pub(crate) struct Triangulation {
 }
 
 pub(crate) struct Cdt {
+    boundary: usize,
     pts: Vec<[f64; 2]>,
     p2: Vec<Point2>,
     tris: Vec<Tri>,
@@ -129,6 +130,7 @@ impl Cdt {
         }
         let s = n as u32;
         let mut cdt = Cdt {
+            boundary: n,
             vt: vec![NONE; pts.len()],
             pts,
             p2,
@@ -767,9 +769,40 @@ impl Cdt {
         Ok(())
     }
 
-    /// The inside triangles.
+    /// The inside triangles, with the super-triangle's corners and any unused vertices dropped
+    /// and the triangles renumbered.
     pub fn into_triangulation(self) -> Triangulation {
-        let tris = self.tris.iter().filter(|t| t.alive && t.inside).map(|t| t.v).collect();
-        Triangulation { pts: self.pts, p2: self.p2, tris }
+        let mut tris: Vec<[u32; 3]> = self.tris.iter().filter(|t| t.alive && t.inside).map(|t| t.v).collect();
+        let mut used = vec![false; self.pts.len()];
+        for t in &tris {
+            for &v in t {
+                if let Some(u) = used.get_mut(v as usize) {
+                    *u = true;
+                }
+            }
+        }
+        // Boundary nodes keep their input positions 0..boundary; the three super-triangle corners
+        // (at boundary..boundary + 3) and any unused vertices are dropped, and the Steiner points
+        // that follow are compacted and triangles renumbered.
+        let mut map = vec![NONE; self.pts.len()];
+        let mut pts = Vec::with_capacity(self.pts.len());
+        let mut p2 = Vec::with_capacity(self.p2.len());
+        for (i, ((pt, exact), is_used)) in self.pts.into_iter().zip(self.p2).zip(used).enumerate() {
+            if i < self.boundary || (i >= self.boundary + 3 && is_used) {
+                if let Some(slot) = map.get_mut(i) {
+                    *slot = pts.len() as u32;
+                }
+                pts.push(pt);
+                p2.push(exact);
+            }
+        }
+        for t in &mut tris {
+            for v in t {
+                if let Some(&mapped) = map.get(*v as usize) {
+                    *v = mapped;
+                }
+            }
+        }
+        Triangulation { pts, p2, tris }
     }
 }
