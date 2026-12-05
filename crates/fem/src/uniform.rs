@@ -1,5 +1,5 @@
 //! Uniform-strain (one-point) kinematics of the eight-node hexahedron, four-node tetrahedron,
-//! four-node quadrilateral and three-node triangle, for explicit dynamics.
+//! four-node quadrilateral and three-node triangle (plane and axisymmetric), for explicit dynamics.
 //!
 //! **Hexahedron and quadrilateral** (D. P. Flanagan, T. Belytschko, *A uniform strain hexahedron
 //! and quadrilateral with orthogonal hourglass control*, IJNME 17(5):679–706, 1981): the strain is
@@ -9,6 +9,13 @@
 //! (the element passes the patch test). The products det J · ∂N/∂x are polynomials of degree two
 //! at most in each natural coordinate on hexahedra and linear on quadrilaterals, so the 2 × 2 × 2
 //! and 2 × 2 Gauss rules integrate b and V exactly.
+//!
+//! **Axisymmetric quadrilateral and triangle** (revolved about Y, x = r ≥ 0, y = z, `dV = 2πr dA`):
+//! the mean operators integrate `2πr ∂N_I/∂r`, `2πr ∂N_I/∂z`, and the hoop term
+//! `b_θI = ∫ (N_I/r) 2πr dA = 2π ∫ N_I dA`. Because the `r` in `dV` cancels `1/r` in the hoop
+//! strain, no component divides by `r`, and elements with nodes or edges on the axis `r = 0` remain
+//! regular with strictly positive row-sum nodal volumes `V_I = ∫ N_I 2πr dA`. Both `b` and `V_I`
+//! are integrated exactly by 2 × 2 Gauss on `quad4` and in closed form on `tri3`.
 //!
 //! The one-point hexahedron has twelve hourglass modes (four base vectors h₁ = ηζ, h₂ = ξζ,
 //! h₃ = ξη, h₄ = ξηζ per direction); the one-point quadrilateral has two (h = ξη per in-plane
@@ -26,8 +33,11 @@
 //! and quadrilateral*, J. Appl. Mech. 51(1):35–40, 1984: with G = Σ_I u_I ⊗ b_I,
 //! uᵀ K u ≤ (k/V) ‖G‖² ≤ (k/V) λ_max(Σ_I b_I b_Iᵀ) ‖u‖², where k bounds the material's
 //! energy per squared displacement gradient ([`modulus_bound`], [`modulus_bound_2d`]); with the
-//! lumped masses m_I the element frequency satisfies ω² ≤ k λ_max(Σ b bᵀ) / (V min m_I). The bound
-//! is exact for a cube and for a square in 2D, and conservative for distorted elements.
+//! lumped masses m_I the element frequency satisfies ω² ≤ k λ_max(Σ b bᵀ) / (V min m_I) (or
+//! `k λ_max(Σ b_I b_Iᵀ / m_I) / V` for axisymmetric elements). The bound is exact for a cube and
+//! for a square in 2D, and conservative for distorted elements.
+
+use std::f64::consts::PI;
 
 use fieldcraft_model::Elastic;
 
@@ -71,6 +81,50 @@ fn check_plane(xyz: &[[f64; 3]], thickness: f64, what: &str) -> Result<()> {
         return Err(Error::Invalid(format!("the thickness must be a positive number, got {thickness}")));
     }
     Ok(())
+}
+
+fn check_axisym(xyz: &[[f64; 3]], what: &str) -> Result<()> {
+    check_plane(xyz, 1.0, what)?;
+    if xyz.iter().any(|p| p[0] < 0.0) {
+        return Err(Error::Invalid(format!("an axisymmetric {what} element must lie in x >= 0 (x is the radius)")));
+    }
+    Ok(())
+}
+
+fn integrate_quad4_axisym(xyz: &[[f64; 3]; 4]) -> Result<Quad4> {
+    let corners_ok = (0..4).all(|i| {
+        let (p, n) = ((i + 3) % 4, (i + 1) % 4);
+        let area2 = (xyz[n][0] - xyz[i][0]) * (xyz[p][1] - xyz[i][1]) - (xyz[n][1] - xyz[i][1]) * (xyz[p][0] - xyz[i][0]);
+        area2 > 0.0 && area2.is_finite()
+    });
+    if !corners_ok {
+        return Err(degenerate("quad4"));
+    }
+    let mut b = [[0.0; 3]; 4];
+    let mut nodal_volume = [0.0; 4];
+    let mut volume = 0.0;
+    let basis = Basis::Quad4;
+    for p in Rule::Quad(2).points() {
+        let s = basis.eval(p.xi);
+        let grads = basis.gradients(&s, xyz).map_err(|_| degenerate("quad4"))?;
+        let r: f64 = s.values().iter().zip(xyz).map(|(n, x)| n * x[0]).sum();
+        if !(r > 0.0 && r.is_finite()) {
+            return Err(degenerate("quad4"));
+        }
+        let w_area = grads.det * p.weight * 2.0 * PI;
+        let w = w_area * r;
+        volume += w;
+        for (((bi, vi), d), n) in b.iter_mut().zip(nodal_volume.iter_mut()).zip(grads.gradients()).zip(s.values()) {
+            bi[0] += w * d[0];
+            bi[1] += w * d[1];
+            bi[2] += w_area * n;
+            *vi += w * n;
+        }
+    }
+    if !(volume > 0.0 && volume.is_finite() && b.iter().flatten().all(|v| v.is_finite()) && nodal_volume.iter().all(|v| *v > 0.0 && v.is_finite())) {
+        return Err(degenerate("quad4"));
+    }
+    Ok(UniformStrain { b, volume, nodal_volume })
 }
 
 impl UniformStrain<8> {
@@ -362,6 +416,21 @@ impl UniformStrain<4> {
         }
         gamma
     }
+
+    /// The uniform-strain axisymmetric 4-node quadrilateral of corners `xyz` (counter-clockwise in
+    /// the XY half-plane `x = r >= 0`, `y = z`, `z_coord = 0`), revolved `2π` about Y.
+    pub fn quad4_axisym(xyz: &[[f64; 3]; 4]) -> Result<Quad4> {
+        check_axisym(xyz, "quad4")?;
+        integrate_quad4_axisym(xyz)
+    }
+
+    /// The uniform-strain axisymmetric 4-node quadrilateral in a deformed configuration `xyz`.
+    pub fn quad4_axisym_deformed(xyz: &[[f64; 3]; 4]) -> Result<Quad4> {
+        if xyz.iter().any(|p| !p[0].is_finite() || !p[1].is_finite() || p[0] < 0.0) {
+            return Err(degenerate("quad4"));
+        }
+        integrate_quad4_axisym(xyz)
+    }
 }
 
 impl UniformStrain<3> {
@@ -381,6 +450,36 @@ impl UniformStrain<3> {
             [half_t * (xyz[0][1] - xyz[1][1]), half_t * (xyz[1][0] - xyz[0][0]), 0.0],
         ];
         let nodal_volume = [volume / 3.0; 3];
+        if !(volume > 0.0
+            && volume.is_finite()
+            && nodal_volume.iter().all(|v| *v > 0.0 && v.is_finite())
+            && b.iter().flatten().all(|v| v.is_finite()))
+        {
+            return Err(degenerate("tri3"));
+        }
+        Ok(UniformStrain { b, volume, nodal_volume })
+    }
+
+    /// The axisymmetric constant-strain 3-node triangle of corners `xyz` (counter-clockwise in
+    /// the XY half-plane `x = r >= 0`, `y = z`, `z_coord = 0`), revolved `2π` about Y.
+    /// Evaluates `b_r`, `b_z`, `b_θ = 2π ∫ N_I dA`, `volume = 2π r̄ A`, and exact row-sum nodal
+    /// volumes `V_I = ∫ N_I 2πr dA = (π · area2 / 12)(r₀ + r₁ + r₂ + r_I)` without dividing by `r`.
+    pub fn tri3_axisym(xyz: &[[f64; 3]; 3]) -> Result<Tri3> {
+        check_axisym(xyz, "tri3")?;
+        let area2 = (xyz[1][0] - xyz[0][0]) * (xyz[2][1] - xyz[0][1]) - (xyz[2][0] - xyz[0][0]) * (xyz[1][1] - xyz[0][1]);
+        if !(area2 > 0.0 && area2.is_finite()) {
+            return Err(degenerate("tri3"));
+        }
+        let r_sum = xyz[0][0] + xyz[1][0] + xyz[2][0];
+        let pi_r = PI * (r_sum / 3.0);
+        let volume = pi_r * area2;
+        let b_theta = PI * area2 / 3.0;
+        let b = [
+            [pi_r * (xyz[1][1] - xyz[2][1]), pi_r * (xyz[2][0] - xyz[1][0]), b_theta],
+            [pi_r * (xyz[2][1] - xyz[0][1]), pi_r * (xyz[0][0] - xyz[2][0]), b_theta],
+            [pi_r * (xyz[0][1] - xyz[1][1]), pi_r * (xyz[1][0] - xyz[0][0]), b_theta],
+        ];
+        let nodal_volume = [0, 1, 2].map(|i| (PI * area2 / 12.0) * (r_sum + xyz[i][0]));
         if !(volume > 0.0
             && volume.is_finite()
             && nodal_volume.iter().all(|v| *v > 0.0 && v.is_finite())
@@ -455,6 +554,85 @@ impl<const N: usize> UniformStrain<N> {
     pub fn frequency_bound(&self, modulus: f64, density: f64) -> f64 {
         let lightest = self.nodal_volume.iter().copied().fold(f64::INFINITY, f64::min);
         modulus * self.gradient_norm() / (self.volume * density * lightest)
+    }
+
+    /// Axisymmetric displacement gradient `(1/V) [Σ u_r b_r, Σ u_r b_z, 0; Σ u_z b_r, Σ u_z b_z, 0; 0, 0, Σ u_r b_θ]`
+    /// in `(r, z, θ)` order.
+    pub fn axisym_gradient(&self, u: &[[f64; 3]; N]) -> [[f64; 3]; 3] {
+        let mut g = [[0.0; 3]; 3];
+        for (ui, bi) in u.iter().zip(&self.b) {
+            g[0][0] += ui[0] * bi[0];
+            g[0][1] += ui[0] * bi[1];
+            g[1][0] += ui[1] * bi[0];
+            g[1][1] += ui[1] * bi[1];
+            g[2][2] += ui[0] * bi[2];
+        }
+        g.map(|r| r.map(|v| v / self.volume))
+    }
+
+    /// Axisymmetric mean strain `[ε_rr, ε_zz, ε_θθ, γ_rz, 0, 0]`.
+    pub fn axisym_strain(&self, u: &[[f64; 3]; N]) -> [f64; 6] {
+        let g = self.axisym_gradient(u);
+        [g[0][0], g[1][1], g[2][2], g[0][1] + g[1][0], 0.0, 0.0]
+    }
+
+    /// Axisymmetric volumetric strain (or rate) `(1/V) Σ_I (u_rI (b_rI + b_θI) + u_zI b_zI)`.
+    pub fn axisym_divergence(&self, u: &[[f64; 3]; N]) -> f64 {
+        let mut div = 0.0;
+        for (ui, bi) in u.iter().zip(&self.b) {
+            div += ui[0] * (bi[0] + bi[2]) + ui[1] * bi[1];
+        }
+        div / self.volume
+    }
+
+    /// Axisymmetric nodal internal forces balancing stress `[σ_rr, σ_zz, σ_θθ, σ_rz, 0, 0]`.
+    pub fn axisym_forces(&self, s: &[f64; 6]) -> [[f64; 3]; N] {
+        self.b.map(|bi| [s[0] * bi[0] + s[3] * bi[1] + s[2] * bi[2], s[3] * bi[0] + s[1] * bi[1], 0.0])
+    }
+
+    /// Axisymmetric nodal forces of a uniform pressure `p` (positive in compression):
+    /// `f_I = [−p (b_rI + b_θI), −p b_zI, 0]`.
+    pub fn axisym_pressure_forces(&self, p: f64) -> [[f64; 3]; N] {
+        self.b.map(|bi| [-p * (bi[0] + bi[2]), -p * bi[1], 0.0])
+    }
+
+    /// Largest eigenvalue of the 2 × 2 in-plane block `Σ_I b_I[0..2] b_I[0..2]ᵀ`.
+    pub fn gradient_norm_2d(&self) -> f64 {
+        let (mut m00, mut m01, mut m11) = (0.0, 0.0, 0.0);
+        for bi in &self.b {
+            m00 += bi[0] * bi[0];
+            m01 += bi[0] * bi[1];
+            m11 += bi[1] * bi[1];
+        }
+        0.5 * ((m00 + m11) + libm::hypot(m00 - m11, 2.0 * m01))
+    }
+
+    /// Effective out-of-plane circumferential extent `V / A = 2π V / Σ_I b_θI` (`= 2π r̄` on an
+    /// axisymmetric element).
+    pub fn axisym_effective_thickness(&self) -> f64 {
+        let sum_theta: f64 = self.b.iter().map(|bi| bi[2]).sum();
+        2.0 * PI * self.volume / sum_theta
+    }
+
+    /// Largest eigenvalue of `Σ_I (1 / mass[I]) b_I b_Iᵀ` for axisymmetric frequency bounds.
+    pub fn axisym_mass_weighted_norm(&self, mass: &[f64; N]) -> f64 {
+        let mut m = [[0.0; 3]; 3];
+        for (bi, &mi) in self.b.iter().zip(mass) {
+            let inv = 1.0 / mi;
+            for i in 0..3 {
+                for j in 0..3 {
+                    m[i][j] += inv * bi[i] * bi[j];
+                }
+            }
+        }
+        largest_eigenvalue(&m)
+    }
+
+    /// Axisymmetric upper bound of the element's highest natural frequency squared (ω²) with
+    /// row-sum lumped mass, for a material whose 3D [`modulus_bound`] is `modulus`.
+    pub fn axisym_frequency_bound(&self, modulus: f64, density: f64) -> f64 {
+        let mass = self.nodal_volume.map(|v| density * v);
+        modulus * self.axisym_mass_weighted_norm(&mass) / self.volume
     }
 }
 
@@ -821,6 +999,119 @@ mod tests {
             let k = modulus_bound_2d(&ortho, &d2, plane_stress);
             assert!(largest_frequency(&q, &d_eff, 1.0) <= q.frequency_bound(k, 1.0) * (1.0 + 1e-9));
             assert!(largest_frequency(&tr, &d_eff, 1.0) <= tr.frequency_bound(k, 1.0) * (1.0 + 1e-9));
+        }
+    }
+
+    fn largest_axisym_frequency<const N: usize>(e: &UniformStrain<N>, d: &Elasticity, density: f64) -> f64 {
+        let n = 2 * N;
+        let mut k = vec![0.0; n * n];
+        for a in 0..n {
+            let mut u = [[0.0; 3]; N];
+            u[a / 2][a % 2] = 1.0;
+            let f = e.axisym_forces(&crate::material::stress(d, &e.axisym_strain(&u)));
+            for b in 0..n {
+                k[b * n + a] = f[b / 2][b % 2];
+            }
+        }
+        let m: Vec<f64> = (0..n).map(|i| density * e.nodal_volume[i / 2]).collect();
+        let mut x: Vec<f64> = (0..n).map(|i| 1.0 + (i as f64 * 0.37).sin()).collect();
+        let mut lambda = 0.0;
+        for _ in 0..20_000 {
+            let y: Vec<f64> = (0..n).map(|i| (0..n).map(|j| k[i * n + j] * x[j] / m[j].sqrt()).sum::<f64>() / m[i].sqrt()).collect();
+            let norm = y.iter().map(|v| v * v).sum::<f64>().sqrt();
+            lambda = x.iter().zip(&y).map(|(a, b)| a * b).sum::<f64>() / x.iter().map(|v| v * v).sum::<f64>();
+            x = y.iter().map(|v| v / norm).collect();
+        }
+        lambda
+    }
+
+    #[test]
+    fn axisymmetric_elements_patch_hourglass_and_frequency_bounds() {
+        let quad_off = [[1.0, 0.0, 0.0], [2.4, 0.2, 0.0], [2.6, 1.9, 0.0], [1.1, 1.7, 0.0]];
+        let quad_axis = [[0.0, 0.0, 0.0], [1.3, 0.1, 0.0], [1.1, 1.4, 0.0], [0.0, 1.2, 0.0]];
+        let tri_off = [[1.1, 0.2, 0.0], [2.7, 0.0, 0.0], [1.4, 1.5, 0.0]];
+        let tri_axis = [[0.0, 0.0, 0.0], [1.4, 0.1, 0.0], [0.0, 1.3, 0.0]];
+
+        let qa = Quad4::quad4_axisym(&quad_off).unwrap();
+        let qad = Quad4::quad4_axisym_deformed(&quad_off).unwrap();
+        assert!((qa.volume - qad.volume).abs() < 1e-14 * qa.volume);
+        for (a, b) in qa.b.iter().flatten().zip(qad.b.iter().flatten()) {
+            assert!((a - b).abs() < 1e-14, "{a} vs {b}");
+        }
+        let qax = Quad4::quad4_axisym(&quad_axis).unwrap();
+        let ta = Tri3::tri3_axisym(&tri_off).unwrap();
+        let tax = Tri3::tri3_axisym(&tri_axis).unwrap();
+
+        // Axisymmetric constant-strain reproduction: u_r = a r, u_z = c + b z + d r.
+        let (a, b_ax, c, d_sh) = (0.004, -0.0025, 0.35, 0.0015);
+        let field = |x: &[f64; 3]| [a * x[0], c + b_ax * x[1] + d_sh * x[0], 0.0];
+        let expected = [a, b_ax, a, d_sh, 0.0, 0.0];
+        for (got, b, x, v) in [
+            (qa.axisym_strain(&quad_off.map(|x| field(&x))), qa.b.as_slice(), quad_off.as_slice(), qa.volume),
+            (qax.axisym_strain(&quad_axis.map(|x| field(&x))), qax.b.as_slice(), quad_axis.as_slice(), qax.volume),
+            (ta.axisym_strain(&tri_off.map(|x| field(&x))), ta.b.as_slice(), tri_off.as_slice(), ta.volume),
+            (tax.axisym_strain(&tri_axis.map(|x| field(&x))), tax.b.as_slice(), tri_axis.as_slice(), tax.volume),
+        ] {
+            assert!(got.iter().zip(expected).all(|(g, e)| (g - e).abs() < 1e-14), "{got:?}");
+            for i in 0..2 {
+                assert!(b.iter().map(|bi| bi[i]).sum::<f64>().abs() < 1e-13);
+                for j in 0..2 {
+                    let s: f64 = b.iter().zip(x).map(|(bi, xi)| bi[i] * xi[j]).sum();
+                    assert!((s - if i == j { v } else { 0.0 }).abs() < 1e-12, "{i} {j}: {s} vs {v}");
+                }
+            }
+            let hoop_r: f64 = b.iter().zip(x).map(|(bi, xi)| bi[2] * xi[0]).sum();
+            assert!((hoop_r - v).abs() < 1e-12, "{hoop_r} vs {v}");
+        }
+        for el in [&qa, &qax] {
+            assert!((el.nodal_volume.iter().sum::<f64>() - el.volume).abs() < 1e-13);
+            assert!(el.nodal_volume.iter().all(|&v| v > 0.0 && v.is_finite()));
+        }
+        for el in [&ta, &tax] {
+            assert!((el.nodal_volume.iter().sum::<f64>() - el.volume).abs() < 1e-13);
+            assert!(el.nodal_volume.iter().all(|&v| v > 0.0 && v.is_finite()));
+        }
+        // Hourglass vector orthogonal to constant and linear (r, z) fields, including on r = 0.
+        for (el, coords) in [(&qa, &quad_off), (&qax, &quad_axis)] {
+            let g = el.hourglass_vector(coords);
+            assert!(g.iter().sum::<f64>().abs() < 1e-13);
+            for i in 0..2 {
+                let s: f64 = g.iter().zip(coords).map(|(gk, x)| gk * x[i]).sum();
+                assert!(s.abs() < 1e-12, "{s}");
+            }
+        }
+        // Negative radius, off-plane, inverted, folded, and collapsed-on-axis elements are refused.
+        assert!(Quad4::quad4_axisym(&[[-0.1, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [-0.1, 1.0, 0.0]]).is_err());
+        assert!(Tri3::tri3_axisym(&[[-0.1, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]).is_err());
+        assert!(Quad4::quad4_axisym(&[quad_off[1], quad_off[0], quad_off[3], quad_off[2]]).is_err());
+        assert!(Tri3::tri3_axisym(&[tri_off[1], tri_off[0], tri_off[2]]).is_err());
+        assert!(Quad4::quad4_axisym(&[[0.0, 0.0, 0.1], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]).is_err());
+        assert!(Tri3::tri3_axisym(&[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 2.0, 0.0]]).is_err());
+
+        // Frequency bound: guaranteed conservative on distorted and on-axis elements, isotropic and orthotropic.
+        for nu in [0.0, 0.3, 0.45] {
+            let elastic = Elastic::Isotropic { young: 1000.0, poisson: nu };
+            let d = isotropic(1000.0, nu).unwrap();
+            let k = modulus_bound(&elastic, &d);
+            for (b, a) in [
+                (qa.axisym_frequency_bound(k, 2.0), largest_axisym_frequency(&qa, &d, 2.0)),
+                (qax.axisym_frequency_bound(k, 2.0), largest_axisym_frequency(&qax, &d, 2.0)),
+                (ta.axisym_frequency_bound(k, 2.0), largest_axisym_frequency(&ta, &d, 2.0)),
+                (tax.axisym_frequency_bound(k, 2.0), largest_axisym_frequency(&tax, &d, 2.0)),
+            ] {
+                assert!(a <= b * (1.0 + 1e-9) && a > 0.25 * b, "axisym ν={nu}: {a} vs {b}");
+            }
+        }
+        let ortho = Elastic::EngineeringConstants { young: [140e3, 10e3, 12e3], poisson: [0.3, 0.25, 0.4], shear: [5e3, 4e3, 3.8e3] };
+        let d_ortho = crate::material::elasticity(&ortho).unwrap();
+        let k_ortho = modulus_bound(&ortho, &d_ortho);
+        for (b, a) in [
+            (qa.axisym_frequency_bound(k_ortho, 1.0), largest_axisym_frequency(&qa, &d_ortho, 1.0)),
+            (qax.axisym_frequency_bound(k_ortho, 1.0), largest_axisym_frequency(&qax, &d_ortho, 1.0)),
+            (ta.axisym_frequency_bound(k_ortho, 1.0), largest_axisym_frequency(&ta, &d_ortho, 1.0)),
+            (tax.axisym_frequency_bound(k_ortho, 1.0), largest_axisym_frequency(&tax, &d_ortho, 1.0)),
+        ] {
+            assert!(a <= b * (1.0 + 1e-9), "axisym ortho: {a} vs {b}");
         }
     }
 }

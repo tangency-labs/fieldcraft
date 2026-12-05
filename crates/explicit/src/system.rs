@@ -1,7 +1,7 @@
-//! From the resolved model to the explicit system: elements (solids, 2D plane stress/strain and
-//! trusses) with their materials and stable lengths, lumped masses with the point masses, springs
-//! and dashpots ([`crate::discrete`]), prescribed velocities, rigid walls, initial velocities and
-//! the load vector of an explicit dynamic step.
+//! From the resolved model to the explicit system: elements (solids, 2D plane stress/strain,
+//! axisymmetric and trusses) with their materials and stable lengths, lumped masses with the point
+//! masses, springs and dashpots ([`crate::discrete`]), prescribed velocities, rigid walls,
+//! initial velocities and the load vector of an explicit dynamic step.
 
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::material::Elasticity;
@@ -17,7 +17,7 @@ use fieldcraft_model::{
 
 use crate::contact::Interface;
 use crate::discrete::{Discrete, Rod};
-use crate::elements::{HexScales, add_at, frequency_bound, hex_scales, quad_scales};
+use crate::elements::{HexScales, add_at, axisym_frequency_bound, frequency_bound, hex_scales, quad_axisym_scales, quad_scales};
 use crate::{Error, Limits, Result};
 
 /// Degrees of freedom per node: the three translations, node-major (see [`System`]).
@@ -63,6 +63,7 @@ impl Material {
     pub fn plane_wave_speed(&self, theory: Theory) -> f64 {
         match theory {
             Theory::PlaneStress { .. } => self.plane_stress_wave_speed,
+            Theory::Axisymmetric => self.wave_speed,
             _ => self.plane_strain_wave_speed,
         }
     }
@@ -70,6 +71,7 @@ impl Material {
     pub fn plane_modulus(&self, theory: Theory) -> f64 {
         match theory {
             Theory::PlaneStress { .. } => self.plane_stress_modulus,
+            Theory::Axisymmetric => self.modulus,
             _ => self.plane_strain_modulus,
         }
     }
@@ -77,6 +79,7 @@ impl Material {
     pub fn plane_stiffest(&self, theory: Theory) -> f64 {
         match theory {
             Theory::PlaneStress { .. } => self.plane_stress_stiffest,
+            Theory::Axisymmetric => self.stiffest,
             _ => self.plane_strain_stiffest,
         }
     }
@@ -233,8 +236,10 @@ pub struct System {
     pub quads: Vec<Quad>,
     pub tris: Vec<Tri>,
     pub rods: Vec<Rod>,
-    /// Whether this is a 2D plane model (Z translation held at zero).
+    /// Whether this is a 2D plane or axisymmetric model (Z translation held at zero).
     pub planar: bool,
+    /// Whether this is an axisymmetric continuum model (revolved 2π about Y, x = r ≥ 0).
+    pub axisymmetric: bool,
     /// Row-sum lumped mass per node.
     pub mass: Vec<f64>,
     /// Point masses, springs and dashpots.
@@ -353,7 +358,7 @@ fn check_formulation(kind: ElementKind, section_name: &str, f: &fieldcraft_model
         ElementKind::Tri3 => Ok(()),
         ElementKind::Rod2 | ElementKind::Rod3 => Ok(()),
         other => refuse(&format!(
-            "{} elements in explicit dynamics (it has one-point hex8, nodal-pressure tet4, 2D plane stress/strain quad4 and tri3, and trusses so far)",
+            "{} elements in explicit dynamics (it has one-point hex8, nodal-pressure tet4, 2D plane stress/strain and axisymmetric quad4 and tri3, and trusses so far)",
             other.name()
         )),
     }
@@ -384,13 +389,18 @@ impl System {
         let mut chosen: Vec<(u32, ElementKind, Vec<u32>, usize, SectionShape)> = Vec::new();
         let mut has_solid = false;
         let mut has_plane = false;
+        let mut has_axisym = false;
+        let mut has_rod = false;
         for (name, section) in model.sections() {
             let shape = match section.kind {
                 SectionKind::Solid {} => {
                     has_solid = true;
                     SectionShape::Solid
                 }
-                SectionKind::Rod { area } => SectionShape::Rod(area),
+                SectionKind::Rod { area } => {
+                    has_rod = true;
+                    SectionShape::Rod(area)
+                }
                 SectionKind::PlaneStress { thickness } => {
                     has_plane = true;
                     SectionShape::Plane(Theory::PlaneStress { thickness }, thickness)
@@ -399,15 +409,28 @@ impl System {
                     has_plane = true;
                     SectionShape::Plane(Theory::PlaneStrain { thickness }, thickness)
                 }
+                SectionKind::Axisymmetric { twist: true } => {
+                    return Err(Error::NotSupported(format!("axisymmetric sections with twist (section `{name}`) in explicit dynamics")));
+                }
+                SectionKind::Axisymmetric { twist: false } => {
+                    has_axisym = true;
+                    SectionShape::Plane(Theory::Axisymmetric, 1.0)
+                }
                 _ => {
                     return Err(Error::NotSupported(format!(
-                        "{} sections (section `{name}`); explicit dynamics has solid, plane stress, plane strain and truss elements so far",
+                        "{} sections (section `{name}`); explicit dynamics has solid, plane stress, plane strain, axisymmetric and truss elements so far",
                         section.kind.name()
                     )));
                 }
             };
-            if has_solid && has_plane {
-                return Err(invalid("solid and 2D plane sections cannot be mixed in one model"));
+            if has_solid && (has_plane || has_axisym) {
+                return Err(invalid("solid and 2D plane or axisymmetric sections cannot be mixed in one model"));
+            }
+            if has_plane && has_axisym {
+                return Err(invalid("axisymmetric and plane (stress or strain) sections cannot be mixed in one model"));
+            }
+            if has_axisym && has_rod {
+                return Err(invalid("truss and axisymmetric sections cannot be mixed in one model"));
             }
             let mi = match materials.iter().position(|m| m.name == section.material) {
                 Some(i) => i,
@@ -447,7 +470,8 @@ impl System {
         labels.extend(resolved.discrete_labels().filter(|l| model.node(*l).is_some()));
         labels.sort_unstable();
         labels.dedup();
-        let planar = has_plane;
+        let planar = has_plane || has_axisym;
+        let axisymmetric = has_axisym;
         let layout = DofLayout::uniform(labels.iter().copied(), DofSet::TRANSLATIONS);
         let active_dofs = if planar { 2 * labels.len() } else { layout.dofs() };
         if active_dofs > max_dofs {
@@ -466,6 +490,12 @@ impl System {
                 if p[2] != 0.0 {
                     return Err(invalid(format!("node {label} has z = {} in a 2D plane model (all nodes must lie in the XY plane z = 0)", p[2])));
                 }
+                if axisymmetric && p[0] < 0.0 {
+                    return Err(invalid(format!(
+                        "node {label} has x = {} in an axisymmetric model (x is the radius, so all nodes must lie in x >= 0)",
+                        p[0]
+                    )));
+                }
             }
         }
         let (n, dofs) = (labels.len(), layout.dofs());
@@ -479,6 +509,7 @@ impl System {
             tris: Vec::new(),
             rods: Vec::new(),
             planar,
+            axisymmetric,
             mass: vec![0.0; n],
             added_mass: Vec::new(),
             mass_scaling: None,
@@ -568,10 +599,19 @@ impl System {
                 (ElementKind::Quad4, SectionShape::Plane(theory, thickness)) => {
                     let nodes: [usize; 4] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 4 nodes")))?;
                     let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
-                    let k = Quad4::quad4(&x, thickness).map_err(at)?;
-                    let gamma = k.hourglass_vector(&x);
-                    let mass = k.nodal_volume.map(|v| rho * v);
-                    let rest = quad_scales(&k, &gamma, &mass, theory, mat, rho, thickness, settings.hourglass);
+                    let (k, gamma, mass, rest) = if theory == Theory::Axisymmetric {
+                        let k = Quad4::quad4_axisym(&x).map_err(at)?;
+                        let gamma = k.hourglass_vector(&x);
+                        let mass = k.nodal_volume.map(|v| rho * v);
+                        let rest = quad_axisym_scales(&k, &gamma, &mass, mat, rho, settings.hourglass);
+                        (k, gamma, mass, rest)
+                    } else {
+                        let k = Quad4::quad4(&x, thickness).map_err(at)?;
+                        let gamma = k.hourglass_vector(&x);
+                        let mass = k.nodal_volume.map(|v| rho * v);
+                        let rest = quad_scales(&k, &gamma, &mass, theory, mat, rho, thickness, settings.hourglass);
+                        (k, gamma, mass, rest)
+                    };
                     let length = 2.0 * mat.plane_wave_speed(theory) / rest.omega2.sqrt();
                     sys.lump(&nodes, &mass);
                     sys.quads.push(Quad {
@@ -593,9 +633,17 @@ impl System {
                 (ElementKind::Tri3, SectionShape::Plane(theory, thickness)) => {
                     let nodes: [usize; 3] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 3 nodes")))?;
                     let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
-                    let k = Tri3::tri3(&x, thickness).map_err(at)?;
-                    let mass = k.nodal_volume.map(|v| rho * v);
-                    let omega2 = frequency_bound(&k, k.gradient_norm(), mat.plane_modulus(theory), &mass);
+                    let (k, mass, omega2) = if theory == Theory::Axisymmetric {
+                        let k = Tri3::tri3_axisym(&x).map_err(at)?;
+                        let mass = k.nodal_volume.map(|v| rho * v);
+                        let omega2 = axisym_frequency_bound(&k, mat.plane_modulus(theory), &mass);
+                        (k, mass, omega2)
+                    } else {
+                        let k = Tri3::tri3(&x, thickness).map_err(at)?;
+                        let mass = k.nodal_volume.map(|v| rho * v);
+                        let omega2 = frequency_bound(&k, k.gradient_norm(), mat.plane_modulus(theory), &mass);
+                        (k, mass, omega2)
+                    };
                     let length = 2.0 * mat.plane_wave_speed(theory) / omega2.sqrt();
                     sys.lump(&nodes, &mass);
                     sys.tris.push(Tri {
@@ -719,7 +767,11 @@ impl System {
             q.mass = q.mass.map(|m| m * f);
             q.mass_factor = f;
             if let Some(mat) = self.materials.get(q.material) {
-                q.rest = quad_scales(&q.kinematics, &q.gamma, &q.mass, q.theory, mat, mat.density * f, q.thickness, hourglass);
+                q.rest = if q.theory == Theory::Axisymmetric {
+                    quad_axisym_scales(&q.kinematics, &q.gamma, &q.mass, mat, mat.density * f, hourglass)
+                } else {
+                    quad_scales(&q.kinematics, &q.gamma, &q.mass, q.theory, mat, mat.density * f, q.thickness, hourglass)
+                };
             }
             by_element.push((q.label, extra.iter().sum()));
         }
@@ -920,6 +972,28 @@ impl System {
         if self.planar {
             for node in 0..self.labels.len() {
                 if let Some(slot) = self.prescribed.get_mut(NODE_DOFS * node + 2) {
+                    *slot = Some(0.0);
+                }
+            }
+        }
+        // Axisymmetric: a node on the symmetry axis r = 0 cannot move radially (u_r = 0).
+        if self.axisymmetric {
+            for (node, p) in self.xyz.iter().enumerate() {
+                if p[0] != 0.0 {
+                    continue;
+                }
+                let label = self.labels.get(node).copied().unwrap_or(0);
+                let index = NODE_DOFS * node;
+                if let Some(Some(v)) = self.prescribed.get(index)
+                    && *v != 0.0
+                {
+                    return Err(invalid(format!("node {label} lies on the symmetry axis r = 0, where the radial displacement is zero")));
+                }
+                if self.scaled_prescribed.iter().any(|&(d, _, v)| d == index && v != 0.0) {
+                    return Err(invalid(format!("node {label} lies on the symmetry axis r = 0, where the radial displacement is zero")));
+                }
+                self.scaled_prescribed.retain(|&(d, _, _)| d != index);
+                if let Some(slot) = self.prescribed.get_mut(index) {
                     *slot = Some(0.0);
                 }
             }
@@ -1235,6 +1309,10 @@ impl System {
                 return Err(invalid(format!("initial velocity on set `{}` has a Z component in a 2D plane model", iv.set)));
             }
             for node in self.nodes_of(resolved, &iv.set) {
+                if self.axisymmetric && self.xyz.get(node).is_some_and(|p| p[0] == 0.0) && iv.velocity[0] != 0.0 {
+                    let label = self.labels.get(node).copied().unwrap_or(0);
+                    return Err(invalid(format!("initial velocity on node {label} has a non-zero radial component on the symmetry axis r = 0")));
+                }
                 for (k, c) in iv.velocity.iter().enumerate() {
                     if let Some(v) =
                         DofKind::translation(k).and_then(|kind| self.layout.dof(node, kind)).and_then(|d| self.initial_velocity.get_mut(d))
