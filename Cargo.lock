@@ -2199,6 +2199,7 @@ dependencies = [
  "fieldcraft-parallel",
  "fieldcraft-solver",
  "libm",
+ "serde",
  "thiserror 2.0.21",
 ]
 
