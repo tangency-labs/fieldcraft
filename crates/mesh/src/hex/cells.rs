@@ -535,15 +535,17 @@ impl Topology {
         // The edges of every curved face, by the vertices they meet.
         let mut curved: Vec<[usize; 4]> = Vec::new();
         let mut curved_at: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        // The analytic surface of each curved face, and of the curved faces each edge lies on.
+        let mut surface: Vec<Option<Surface>> = Vec::new();
+        let mut lies_on: BTreeMap<usize, Vec<Surface>> = BTreeMap::new();
         for f in &self.faces {
             let Some(&(c, d, side)) = f.uses.first() else { continue };
-            let planar = cubes
-                .get(c)
-                .and_then(|q| q.faces.get(d))
-                .and_then(|r| r.get(side))
-                .and_then(|&bf| ctxs.get(c).and_then(|x| x.brep.faces.get(bf)))
-                .is_none_or(|bf| bf.plane.is_some());
-            if planar {
+            let Some(bf) =
+                cubes.get(c).and_then(|q| q.faces.get(d)).and_then(|r| r.get(side)).and_then(|&bf| ctxs.get(c).and_then(|x| x.brep.faces.get(bf)))
+            else {
+                continue;
+            };
+            if bf.plane.is_some() {
                 continue;
             }
             let mut es = [usize::MAX; 4];
@@ -555,8 +557,21 @@ impl Topology {
             for &v in &f.ring {
                 curved_at.entry(v).or_default().push(curved.len());
             }
+            if let Some(s) = bf.surface {
+                for &e in &es {
+                    lies_on.entry(e).or_default().push(s);
+                }
+            }
             curved.push(es);
+            surface.push(bf.surface);
         }
+        // A curved face that one of the edge's own meets smoothly at the vertex is the same
+        // surface going on in the next cell (the next piece of a hole): the edge lies on it.
+        let cos_smooth = libm::cos(super::brep::SMOOTH_ANGLE);
+        let continues = |e: usize, k: usize, x: P| -> bool {
+            let Some(n) = surface.get(k).copied().flatten().and_then(|s| s.normal(x)) else { return false };
+            lies_on.get(&e).is_some_and(|own| own.iter().any(|s| s.normal(x).is_some_and(|m| dot(m, n).abs() >= cos_smooth)))
+        };
         let spacing = |e: usize| -> f64 { self.edges.get(e).map_or(f64::INFINITY, |x| x.length / counts.get(e).copied().unwrap_or(1).max(1) as f64) };
         self.edges
             .iter()
@@ -564,8 +579,9 @@ impl Topology {
             .map(|(e, edge)| {
                 [edge.a, edge.b].map(|v| {
                     let mut best: Option<f64> = None;
-                    for face in curved_at.get(&v).map(Vec::as_slice).unwrap_or(&[]).iter().filter_map(|&k| curved.get(k)) {
-                        if face.contains(&e) {
+                    let x = self.vertices.get(v).copied();
+                    for (k, face) in curved_at.get(&v).map(Vec::as_slice).unwrap_or(&[]).iter().filter_map(|&k| Some((k, curved.get(k)?))) {
+                        if face.contains(&e) || x.is_some_and(|x| continues(e, k, x)) {
                             continue;
                         }
                         for &o in face {
