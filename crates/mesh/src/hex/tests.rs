@@ -814,6 +814,23 @@ fn a_biased_seed_grades_the_edges_tied_to_it() {
     assert!(z[1] - z[0] < z[6] - z[5], "{z:?}");
 }
 
+/// Cells of a slab thinner than the tessellation's chordal tolerance conform (a top face near an interface is not on the next cell's bottom).
+#[test]
+fn cells_of_a_slab_thinner_than_the_chordal_tolerance_conform() {
+    let opts = HexOptions { chordal_tolerance: 0.1, ..HexOptions::default() };
+    let pairs = boxes(&[([0.0, 2.0], [0.0, 1.0]), ([2.0, 3.0], [0.0, 1.0])], 0.01);
+    let none = vec![Vec::new(); 2];
+    let m = hex_mesh_cells(&cells_of(&pairs, &none), &UniformSize(0.25), &opts).unwrap();
+    assert_eq!(m.interfaces, 1);
+    assert_eq!(m.mesh.element_count(), 12 * 4);
+    assert_conforming(&m.mesh);
+    // A T-junction in the same slab is still refused.
+    let t = boxes(&[([0.0, 1.0], [0.0, 2.0]), ([1.0, 2.0], [0.0, 1.0]), ([1.0, 2.0], [1.0, 2.0])], 0.01);
+    let none = vec![Vec::new(); 3];
+    let e = hex_mesh_cells(&cells_of(&t, &none), &UniformSize(0.25), &opts).unwrap_err().to_string();
+    assert!(e.contains("interface") || e.contains("conform"), "{e}");
+}
+
 /// Closed faces in one piece, as a kernel gives them that does not split them at their seams
 /// (SolidCraft from v0.40): built from a grid round the z axis, `n` segments round, the seam at
 /// angle 0. Triangles are turned to face away from `inside` (a point or the axis).
