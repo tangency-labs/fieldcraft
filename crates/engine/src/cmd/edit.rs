@@ -85,7 +85,7 @@ fn roll_history(s: &mut Session, p: &Value) -> Result<Value> {
 pub const JOURNAL_STEP: CommandSpec = CommandSpec {
     id: "edit.journal.step",
     label: "Edit History Step",
-    params: r#"{"index": 0, "params": {...}} — replaces the parameters of journal step `index` (0-based, in the session's input units: display units interactively, or the script header's units inside a script) and atomically replays downstream steps `[index..]`"#,
+    params: r#"{"index": 0, "params": {...}} — replaces the parameters of journal step `index` (0-based, in the session's input units: display units interactively, or the script header's units inside a script) and atomically replays downstream steps `[index..]`; refused unless the unmodified replay reproduces the session exactly, or when the edit leaves a step that changes nothing"#,
     form: Some(super::forms::EDIT_JOURNAL_STEP),
     kind: CommandKind::Session,
     requires: &[],
@@ -162,6 +162,7 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     commands.extend(s.redo_entries().map(|(cmd, params)| json!({"command": cmd, "params": params})));
+    let replay_len = commands.len();
     let mut header = serde_json::to_value(&s.journal_header).map_err(|e| EngineError::Params(format!("cannot serialize journal header: {e}")))?;
     if let Some(obj) = header.as_object_mut() {
         obj.insert("commands".into(), Value::Array(commands));
@@ -185,6 +186,13 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::context(label, failure.error));
     }
 
+    // A step that no longer changes the model (a move onto the node's own place) is not
+    // journalled; committing would drop it from History under the edited step's index.
+    if work.journal.len() != replay_start + replay_len {
+        return Err(EngineError::Params(
+            "cannot edit step: the edit would leave a command that no longer changes the model, which History would drop".into(),
+        ));
+    }
     verify_committed_sources(&full_journal, index, &target_id, &old_params, &prepared_params, &verified_sources, &work.sources)?;
 
     work.non_journalled_base = if from_start { false } else { s.non_journalled_base };
@@ -1763,5 +1771,24 @@ mod tests {
         )
         .unwrap();
         assert!(s.history_bytes() <= s.undo_limit());
+    }
+
+    #[test]
+    fn edit_journal_step_refuses_an_edit_that_leaves_a_step_changing_nothing() {
+        let mut s = Session::default();
+        for (label, xyz) in [(1, [0, 0, 0]), (2, [1, 0, 0]), (3, [0, 1, 0]), (4, [0, 0, 1])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]})).unwrap();
+        let mv = json!({"nodes": [1], "by": [-0.1, 0, 0], "on_geometry": false, "guard": "none"});
+        s.execute("mesh.node.move", &mv).unwrap();
+        s.execute("mesh.node.add", &json!({"label": 5, "xyz": [5, 0, 0]})).unwrap();
+        let before = (s.model.clone(), s.journal.clone(), s.undo_depth());
+
+        let err = s
+            .execute("edit.journal.step", &json!({"index": 5, "params": {"nodes": [1], "by": [0, 0, 0], "on_geometry": false, "guard": "none"}}))
+            .unwrap_err();
+        assert!(err.to_string().contains("no longer changes the model"), "{err}");
+        assert_eq!((s.model.clone(), s.journal.clone(), s.undo_depth()), before, "the session is unchanged");
     }
 }
