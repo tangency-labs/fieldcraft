@@ -886,6 +886,20 @@ fn an_exact_seed_holds_its_line_against_the_size_field() {
     assert!(e.contains("exact edge seeds") && (e.contains("near (2 exact)") || e.contains("far (3 exact)")), "{e}");
 }
 
+/// The arcs of a hole split between the cells of an O-grid are divided evenly (an arc lies on the next cell's piece of the hole).
+#[test]
+fn the_arcs_of_an_o_grid_are_divided_evenly() {
+    let (surfaces, faces) = o_grid(0.5, 24, false);
+    let opts = HexOptions { chordal_tolerance: 1.0 - (std::f64::consts::PI / 48.0).cos(), ..HexOptions::default() };
+    let m = hex_mesh_cells(&cells_of(&surfaces, &faces), &UniformSize(0.5), &opts).unwrap();
+    let mut angles: Vec<f64> =
+        m.mesh.nodes.iter().filter(|p| p[2] == 0.0 && (p[0].hypot(p[1]) - 1.0).abs() < 1e-9).map(|p| p[1].atan2(p[0])).collect();
+    angles.sort_by(f64::total_cmp);
+    let steps: Vec<f64> = angles.windows(2).map(|w| w[1] - w[0]).collect();
+    let (least, most) = steps.iter().fold((f64::INFINITY, 0.0f64), |(a, b), &s| (a.min(s), b.max(s)));
+    assert!(steps.len() >= 31 && most - least < 1e-9, "{steps:?}");
+}
+
 /// Closed faces in one piece, as a kernel gives them that does not split them at their seams
 /// (SolidCraft from v0.40): built from a grid round the z axis, `n` segments round, the seam at
 /// angle 0. Triangles are turned to face away from `inside` (a point or the axis).
