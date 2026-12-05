@@ -1,0 +1,649 @@
+//! Verification tests for explicit 2-node structural beam elements (`Beam2`, Timoshenko and
+//! Euler–Bernoulli):
+//! - rigid-body translation and finite 3D SO(3) rotation objectivity (zero strain and zero nodal
+//!   internal forces/moments under large rigid rotations);
+//! - small-deformation cantilever static/quasi-static bending under tip force and tip moment
+//!   (both Timoshenko shear-deformable and Euler–Bernoulli theories);
+//! - transient free vibration and fundamental bending natural frequency against Euler–Bernoulli
+//!   analytical eigenvalue `ω₁ = (1.87510407)² √(EI / (ρ A L⁴))`;
+//! - applied moments, rotational boundary conditions, axis and inclined symmetry planes, 2D planar
+//!   beams (`Ux, Uy, Rz`) coupled with `Quad4` continuum;
+//! - rotational springs/dashpots and isotropic point-mass rotary inertia;
+//! - mass scaling, energy balance (translational + rotational kinetic + internal = external +
+//!   constraint), determinism across thread counts, and gate refusals for unsupported features.
+
+use std::f64::consts::PI;
+
+use fieldcraft_explicit::elements::{Motion, State, Workspace, internal_forces};
+use fieldcraft_explicit::system::System;
+use fieldcraft_explicit::{Error, Limits, solve_explicit};
+use fieldcraft_fem::rotation;
+use fieldcraft_model::*;
+
+const STEEL_E: f64 = 2.1e11;
+const STEEL_NU: f64 = 0.3;
+const STEEL_RHO: f64 = 7850.0;
+
+fn beam_model(n_elems: usize, length: f64, profile: BeamProfile, orientation: [f64; 3], theory: BeamTheory, step: ExplicitDynamic) -> Model {
+    let mut m = Model::default();
+    for i in 0..=n_elems {
+        m.set_node((i + 1) as u32, [i as f64 * length / n_elems as f64, 0.0, 0.0]).unwrap();
+    }
+    for i in 1..=n_elems {
+        m.set_element(i as u32, ElementKind::Beam2, vec![i as u32, (i + 1) as u32]).unwrap();
+    }
+    let all_elems: Vec<u32> = (1..=n_elems as u32).collect();
+    let all_nodes: Vec<u32> = (1..=(n_elems + 1) as u32).collect();
+    m.add_set("beam", Set { elements: all_elems, ..Set::default() }).unwrap();
+    m.add_set("all_nodes", Set { nodes: all_nodes, ..Set::default() }).unwrap();
+    m.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    m.add_set("tip", Set { nodes: vec![(n_elems + 1) as u32], ..Set::default() }).unwrap();
+    m.add_material(
+        "Steel",
+        Material { elastic: Some(Elastic::Isotropic { young: STEEL_E, poisson: STEEL_NU }), density: Some(STEEL_RHO), ..Material::default() },
+    )
+    .unwrap();
+    let formulation = Formulation { beam_theory: theory, ..Formulation::default() };
+    m.add_section(
+        "BeamSec",
+        Section {
+            set: "beam".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Beam { profile, orientation },
+            formulation,
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_step(Step::new("Dynamic", Procedure::ExplicitDynamic(step)), None).unwrap();
+    m
+}
+
+fn zero_upcrossings(trace: &[(f64, f64)], after: f64) -> Vec<f64> {
+    trace
+        .windows(2)
+        .filter_map(|w| {
+            let ((t0, y0), (t1, y1)) = (w[0], w[1]);
+            if t0 >= after && y0 <= 0.0 && y1 > 0.0 {
+                let frac = -y0 / (y1 - y0);
+                Some(t0 + frac * (t1 - t0))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn rigid_translation_and_finite_3d_rotation_objectivity() {
+    let profile = BeamProfile::Rectangle { width: 0.02, height: 0.04 };
+    for theory in [BeamTheory::Timoshenko, BeamTheory::EulerBernoulli] {
+        // 1. Rigid body translation in full solve_explicit with nonlinear geometry.
+        let end = 2.0e-4;
+        let mut step = ExplicitDynamic::new(end);
+        step.nonlinear_geometry = true;
+        step.bulk_viscosity = BulkViscosity { linear: 0.0, quadratic: 0.0 };
+        step.output_interval = Some(end / 2.0);
+        step.history_interval = Some(end / 4.0);
+        step.initial_velocities = vec![InitialVelocity { set: "all_nodes".into(), velocity: [3.0, -2.0, 1.5] }];
+        let m = beam_model(4, 0.4, profile, [0.0, 1.0, 0.0], theory, step);
+        let r = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+        assert!(r.completed);
+        let last = r.frames.last().unwrap();
+        for s in &last.stress {
+            for c in s {
+                assert!(c.abs() < 1.0e-11 * STEEL_E, "rigid translation stress {c} for {theory:?}");
+            }
+        }
+        for bf in &last.beams {
+            for end_f in bf.forces.ends {
+                for c in end_f {
+                    assert!(c.abs() < 1.0e-5, "rigid translation beam end force {c} for {theory:?}");
+                }
+            }
+        }
+        assert!(r.energy.internal.abs() < 1.0e-11, "strain energy {}", r.energy.internal);
+        assert!(r.energy.relative_error(r.initial_kinetic) < 1.0e-11);
+
+        // 2. Finite 3D SO(3) rotation objectivity: drive a tilted two-node beam through >120°
+        //    incremental spatial rotations about axis (1, 1, 1)/√3 around node 1; strain, stress,
+        //    and all 12 nodal internal forces/moments must remain zero to round-off.
+        let mut rot_step = ExplicitDynamic::new(1.0);
+        rot_step.nonlinear_geometry = true;
+        let mut rm = beam_model(2, 0.5, profile, [0.0, 1.0, 0.0], theory, rot_step);
+        // Replace with tilted single-element geometry to avoid alignment with coordinate axes.
+        rm.set_node(2, [0.25, 0.1, -0.05]).unwrap();
+        rm.set_node(3, [0.5, 0.2, -0.1]).unwrap();
+        let resolved = rm.resolve().unwrap();
+        let st = rm.step("Dynamic").unwrap();
+        let Procedure::ExplicitDynamic(settings) = &st.procedure else { panic!() };
+        let sys = System::new(&rm, &resolved, st, settings, &Limits::default()).unwrap();
+        let mut state = State::new(&sys);
+        let mut ws = Workspace::new(&sys);
+
+        let inv_sqrt3 = 1.0 / 3.0f64.sqrt();
+        let axis = [inv_sqrt3; 3];
+        let steps = 120usize;
+        let total_angle = 2.2; // > 125°
+        let d_angle = total_angle / steps as f64;
+        let d_theta = axis.map(|c| c * d_angle);
+        let bulk = BulkViscosity { linear: 0.0, quadratic: 0.0 };
+
+        let mut u = vec![0.0; sys.dofs()];
+        let mut du = vec![0.0; sys.dofs()];
+        let mut v = vec![0.0; sys.dofs()];
+        let dt = 1.0e-4;
+        let mut r_total = rotation::IDENTITY;
+        for step_k in 1..=steps {
+            let dq = rotation::exp_so3(d_theta);
+            r_total = rotation::mul(&dq, &r_total);
+            du.fill(0.0);
+            for node in 0..sys.labels.len() {
+                let x0 = sys.xyz[node];
+                let x_target = rotation::apply(&r_total, &x0);
+                let off = sys.trans_offset(node);
+                for k in 0..3 {
+                    let u_new = x_target[k] - x0[k];
+                    du[off + k] = u_new - u[off + k];
+                    u[off + k] = u_new;
+                    v[off + k] = du[off + k] / dt;
+                }
+                if let Some(roff) = sys.rot_offset(node) {
+                    for k in 0..3 {
+                        du[roff + k] = d_theta[k];
+                        u[roff + k] += d_theta[k];
+                        v[roff + k] = d_theta[k] / dt;
+                    }
+                }
+            }
+            let motion = Motion { u: &u, du: &du, v: &v, dt, time: step_k as f64 * dt, bulk: &bulk };
+            internal_forces(&sys, &motion, &mut state, &mut ws).unwrap();
+        }
+        for es in &state.elements {
+            for c in es.point.stress {
+                assert!(c.abs() < 1.0e-11 * STEEL_E, "corotational rigid 3D rotation stress {c} for {theory:?}");
+            }
+        }
+        for bf in &state.beams {
+            for end_f in bf.ends {
+                for c in end_f {
+                    assert!(c.abs() < 1.0e-5, "corotational rigid 3D rotation section force {c} for {theory:?}");
+                }
+            }
+        }
+        for f in &ws.stress_force {
+            assert!(f.abs() < 1.0e-5, "corotational rigid 3D rotation global force {f} for {theory:?}");
+        }
+    }
+}
+
+#[test]
+fn small_deformation_cantilever_bending_and_applied_moment() {
+    // Compare both Timoshenko and Euler-Bernoulli cantilevers under slowly ramped tip force F_y
+    // and tip moment M_z, averaging over one natural period after ramp completion so dynamic
+    // oscillation cancels to the exact static Timoshenko / Euler-Bernoulli deflection.
+    let (width, height) = (0.04, 0.04);
+    let profile = BeamProfile::Rectangle { width, height };
+    let props = profile.properties(STEEL_NU);
+    let g_mod = STEEL_E / (2.0 * (1.0 + STEEL_NU));
+    let length = 0.4;
+    let t1 = 2.0 * PI * length * length * (STEEL_RHO * props.area / (STEEL_E * props.iz)).sqrt() / (1.87510407 * 1.87510407);
+    let t_ramp = 4.0 * t1;
+    let end = t_ramp + 2.0 * t1;
+
+    for theory in [BeamTheory::Timoshenko, BeamTheory::EulerBernoulli] {
+        // A. Tip transverse force F_y
+        let tip_force = 400.0;
+        let mut step = ExplicitDynamic::new(end);
+        step.nonlinear_geometry = false;
+        step.bulk_viscosity = BulkViscosity { linear: 0.0, quadratic: 0.0 };
+        step.dt_scale = 0.8;
+        step.history_nodes = Some("tip".into());
+        step.history_interval = Some(end / 400.0);
+        step.output_interval = Some(end / 4.0);
+        let mut m = beam_model(4, length, profile, [0.0, 1.0, 0.0], theory, step);
+        m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        m.set_boundary_condition_active("Dynamic", "clamp", true).unwrap();
+        m.add_amplitude("ramp", Amplitude::SmoothStep { start_time: 0.0, start_value: 0.0, end_time: t_ramp, end_value: 1.0 }).unwrap();
+        m.add_load("fy", Load::Force { target: Target::Set("tip".into()), vector: [0.0, tip_force, 0.0], distribution: Distribution::Total })
+            .unwrap();
+        m.set_load_active("Dynamic", "fy", true).unwrap();
+        m.set_load_amplitude("fy", Some("ramp")).unwrap();
+
+        let r = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+        assert!(r.completed);
+        assert!(r.energy.relative_error(r.initial_kinetic) < 0.01, "energy balance {:?}", r.energy);
+
+        let mean_w: f64 = r.history.time.iter().zip(&r.history.displacement).filter(|(t, _)| **t >= t_ramp).map(|(_, d)| d[0][1]).sum::<f64>()
+            / r.history.time.iter().filter(|t| **t >= t_ramp).count() as f64;
+        let mean_rz: f64 = r.history.time.iter().zip(&r.history.rotation).filter(|(t, _)| **t >= t_ramp).map(|(_, rot)| rot[0][2]).sum::<f64>()
+            / r.history.time.iter().filter(|t| **t >= t_ramp).count() as f64;
+
+        let shear_term = match theory {
+            BeamTheory::Timoshenko => tip_force * length / (g_mod * props.shear_y),
+            BeamTheory::EulerBernoulli => 0.0,
+        };
+        let w_exact = tip_force * length.powi(3) / (3.0 * STEEL_E * props.iz) + shear_term;
+        let rz_exact = tip_force * length.powi(2) / (2.0 * STEEL_E * props.iz);
+        let w_err = (mean_w - w_exact).abs() / w_exact;
+        let rz_err = (mean_rz - rz_exact).abs() / rz_exact;
+        assert!(w_err < 0.02, "{theory:?}: tip deflection {mean_w:.6e} vs {w_exact:.6e} (err {w_err:.3e})");
+        assert!(rz_err < 0.02, "{theory:?}: tip rotation {mean_rz:.6e} vs {rz_exact:.6e} (err {rz_err:.3e})");
+
+        // B. Pure tip moment M_z
+        let tip_moment = 50.0;
+        let mut m2 = m.clone();
+        m2.set_load_active("Dynamic", "fy", false).unwrap();
+        m2.remove_load("fy").unwrap();
+        m2.add_load("mz", Load::Moment { target: Target::Set("tip".into()), vector: [0.0, 0.0, tip_moment], distribution: Distribution::Total })
+            .unwrap();
+        m2.set_load_active("Dynamic", "mz", true).unwrap();
+        m2.set_load_amplitude("mz", Some("ramp")).unwrap();
+        let r2 = solve_explicit(&m2, Some("Dynamic"), &Limits::default()).unwrap();
+        assert!(r2.completed);
+        assert!(r2.energy.relative_error(r2.initial_kinetic) < 0.01, "moment energy {:?}", r2.energy);
+
+        let mean_w2: f64 = r2.history.time.iter().zip(&r2.history.displacement).filter(|(t, _)| **t >= t_ramp).map(|(_, d)| d[0][1]).sum::<f64>()
+            / r2.history.time.iter().filter(|t| **t >= t_ramp).count() as f64;
+        let mean_rz2: f64 = r2.history.time.iter().zip(&r2.history.rotation).filter(|(t, _)| **t >= t_ramp).map(|(_, rot)| rot[0][2]).sum::<f64>()
+            / r2.history.time.iter().filter(|t| **t >= t_ramp).count() as f64;
+        let w2_exact = tip_moment * length.powi(2) / (2.0 * STEEL_E * props.iz);
+        let rz2_exact = tip_moment * length / (STEEL_E * props.iz);
+        assert!((mean_w2 - w2_exact).abs() / w2_exact < 0.02, "{theory:?}: moment tip w {mean_w2:.6e} vs {w2_exact:.6e}");
+        assert!((mean_rz2 - rz2_exact).abs() / rz2_exact < 0.02, "{theory:?}: moment tip rz {mean_rz2:.6e} vs {rz2_exact:.6e}");
+        assert!(!r2.history.constraint_moment.is_empty());
+    }
+}
+
+#[test]
+fn cantilever_fundamental_frequency_analytical() {
+    // Slender Euler-Bernoulli cantilever beam excited by a brief transverse tip pulse, then free
+    // vibration over > 2.5 periods; zero-upcrossings recover analytical f₁ = (1.87510407)²/(2π L²) √(EI/ρA).
+    let (width, height) = (0.02, 0.02);
+    let profile = BeamProfile::Rectangle { width, height };
+    let props = profile.properties(STEEL_NU);
+    let length = 0.5;
+    let beta_1l = 1.875_104_07f64;
+    let f1_exact = beta_1l * beta_1l / (2.0 * PI * length * length) * (STEEL_E * props.iz / (STEEL_RHO * props.area)).sqrt();
+    let t1_exact = 1.0 / f1_exact;
+    let pulse_dur = 0.25 * t1_exact;
+    let end = 3.5 * t1_exact;
+
+    let mut step = ExplicitDynamic::new(end);
+    step.nonlinear_geometry = true;
+    step.bulk_viscosity = BulkViscosity { linear: 0.0, quadratic: 0.0 };
+    step.dt_scale = 0.8;
+    step.history_nodes = Some("tip".into());
+    step.history_interval = Some(end / 1000.0);
+    let mut m = beam_model(8, length, profile, [0.0, 1.0, 0.0], BeamTheory::EulerBernoulli, step);
+    m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    m.set_boundary_condition_active("Dynamic", "clamp", true).unwrap();
+    m.add_amplitude(
+        "pulse",
+        Amplitude::Tabular {
+            points: vec![
+                AmplitudePoint { time: 0.0, value: 0.0 },
+                AmplitudePoint { time: 0.5 * pulse_dur, value: 1.0 },
+                AmplitudePoint { time: pulse_dur, value: 0.0 },
+                AmplitudePoint { time: end, value: 0.0 },
+            ],
+        },
+    )
+    .unwrap();
+    m.add_load("fy", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 20.0, 0.0], distribution: Distribution::Total }).unwrap();
+    m.set_load_active("Dynamic", "fy", true).unwrap();
+    m.set_load_amplitude("fy", Some("pulse")).unwrap();
+
+    let r = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+    assert!(r.completed);
+    assert!(r.energy.relative_error(r.initial_kinetic) < 0.005, "free vibration energy {:?}", r.energy);
+
+    let trace: Vec<(f64, f64)> = r.history.time.iter().zip(&r.history.displacement).map(|(t, d)| (*t, d[0][1])).collect();
+    let crossings = zero_upcrossings(&trace, 0.35 * t1_exact);
+    assert!(crossings.len() >= 2, "expected at least 2 zero-upcrossings, got {:?}", crossings);
+    let period = crossings[1] - crossings[0];
+    let f1_measured = 1.0 / period;
+    let rel_err = (f1_measured - f1_exact).abs() / f1_exact;
+    assert!(rel_err < 0.03, "cantilever f₁ {f1_measured:.3} Hz vs analytical {f1_exact:.3} Hz (err {rel_err:.3e})");
+}
+
+#[test]
+fn planar_beam_and_mixed_continuum_coupling() {
+    // 1x1 Quad4 plane-stress cell on [0, 0.2] x [0, 0.2] + 3 Beam2 elements anchored along edge
+    // 1-2 and extending to nodes 5 and 6; Quad4 nodes 3 and 4 have 3 DOFs while nodes 1, 2, 5, 6
+    // have 6 DOFs (exercising heterogeneous node_offset layout across Quad4 + Beam2).
+    let mut m = Model::default();
+    m.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    m.set_node(2, [0.2, 0.0, 0.0]).unwrap();
+    m.set_node(3, [0.2, 0.2, 0.0]).unwrap();
+    m.set_node(4, [0.0, 0.2, 0.0]).unwrap();
+    m.set_node(5, [0.4, 0.0, 0.0]).unwrap();
+    m.set_node(6, [0.6, 0.0, 0.0]).unwrap();
+    m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+    m.set_element(2, ElementKind::Beam2, vec![1, 2]).unwrap();
+    m.set_element(3, ElementKind::Beam2, vec![2, 5]).unwrap();
+    m.set_element(4, ElementKind::Beam2, vec![5, 6]).unwrap();
+
+    m.add_set("quad", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m.add_set("beam", Set { elements: vec![2, 3, 4], ..Set::default() }).unwrap();
+    m.add_set("left", Set { nodes: vec![1, 4], ..Set::default() }).unwrap();
+    m.add_set("tip", Set { nodes: vec![6], ..Set::default() }).unwrap();
+    m.add_material(
+        "Steel",
+        Material { elastic: Some(Elastic::Isotropic { young: STEEL_E, poisson: STEEL_NU }), density: Some(STEEL_RHO), ..Material::default() },
+    )
+    .unwrap();
+    m.add_section(
+        "Plate",
+        Section {
+            set: "quad".into(),
+            material: "Steel".into(),
+            kind: SectionKind::PlaneStress { thickness: 0.02 },
+            formulation: Formulation { integration: Integration::Reduced, ..Formulation::default() },
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    // Planar beam must orient along Z (width out of plane, height in XY).
+    m.add_section(
+        "Arm",
+        Section {
+            set: "beam".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.02, height: 0.03 }, orientation: [0.0, 0.0, 1.0] },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_boundary_condition("clamp_left", BoundaryCondition::Fixed { target: Target::Set("left".into()) }).unwrap();
+    m.add_load("mz", Load::Moment { target: Target::Set("tip".into()), vector: [0.0, 0.0, 25.0], distribution: Distribution::Total }).unwrap();
+    let mut step = ExplicitDynamic::new(8.0e-4);
+    step.output_interval = Some(4.0e-4);
+    let mut s = Step::new("Dynamic", Procedure::ExplicitDynamic(step));
+    s.boundary_conditions.insert("clamp_left".into());
+    s.loads.insert("mz".into());
+    m.add_step(s, None).unwrap();
+
+    let r = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+    assert!(r.completed);
+    let last = r.frames.last().unwrap();
+    let tip_idx = r.nodes.binary_search(&6).unwrap();
+    assert!(last.displacement[tip_idx][1] > 0.0, "expected XY bending displacement");
+    assert_eq!(last.displacement[tip_idx][2], 0.0, "planar beam Uz must stay zero");
+    assert!(last.rotation[tip_idx][2] > 0.0, "expected Rz rotation under moment Mz");
+    assert_eq!(last.rotation[tip_idx][0], 0.0, "planar beam Rx must stay zero");
+    assert_eq!(last.rotation[tip_idx][1], 0.0, "planar beam Ry must stay zero");
+}
+
+#[test]
+fn discrete_rotary_inertia_springs_dashpots_and_symmetry() {
+    // Grounded beam node rotated about Z against a torsional spring + isotropic point-mass rotary
+    // inertia + rotational dashpot, plus an inclined symmetry plane on another beam.
+    let profile = BeamProfile::Circle { radius: 0.01 };
+    let k_rot = 500.0;
+    let extra_inertia = 0.05;
+    let moment_z = 2.0;
+
+    let mut step = ExplicitDynamic::new(0.05);
+    step.nonlinear_geometry = false;
+    step.dt_scale = 0.5;
+    step.bulk_viscosity = BulkViscosity { linear: 0.0, quadratic: 0.0 };
+    step.history_nodes = Some("tip".into());
+    step.history_interval = Some(5.0e-4);
+    let mut m = beam_model(1, 0.2, profile, [0.0, 1.0, 0.0], BeamTheory::EulerBernoulli, step);
+    m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    m.set_boundary_condition_active("Dynamic", "clamp", true).unwrap();
+    // Hold translations at tip so node 2 acts purely in torsion + bending rotation constrained by spring/mass.
+    m.add_boundary_condition(
+        "hold_tip_u",
+        BoundaryCondition::Displacement { target: Target::Set("tip".into()), values: [Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(0.0), None] },
+    )
+    .unwrap();
+    m.set_boundary_condition_active("Dynamic", "hold_tip_u", true).unwrap();
+    m.add_mass(
+        "tip_inertia",
+        PointMass {
+            target: Target::Set("tip".into()),
+            mass: Some(Mass::Isotropic(1.0)),
+            inertia: Some([extra_inertia, extra_inertia, extra_inertia, 0.0, 0.0, 0.0]),
+        },
+    )
+    .unwrap();
+    m.add_spring("torsion_spring", Spring::Spring { first: Target::Set("tip".into()), second: None, direction: Direction::Dof(6), stiffness: k_rot })
+        .unwrap();
+    m.add_spring(
+        "torsion_dashpot",
+        Spring::Dashpot { first: Target::Set("tip".into()), second: None, direction: Direction::Dof(6), coefficient: 0.5 },
+    )
+    .unwrap();
+    m.add_load("torque", Load::Moment { target: Target::Set("tip".into()), vector: [0.0, 0.0, moment_z], distribution: Distribution::Total })
+        .unwrap();
+    m.set_load_active("Dynamic", "torque", true).unwrap();
+
+    let r = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+    assert!(r.completed);
+    assert!(r.energy.viscous > 0.0, "rotational dashpot must dissipate energy");
+    assert!(r.energy.relative_error(r.initial_kinetic) < 0.005, "{:?}", r.energy);
+    assert!(r.history.rotation.last().unwrap()[0][2] > 0.0);
+
+    // Inclined symmetry plane at 45 deg in XY constrains normal translation AND in-plane tangent
+    // rotations (leaving only rotation about normal (1,1,0)/√2 free).
+    let mut s2 = ExplicitDynamic::new(2.0e-4);
+    s2.bulk_viscosity = BulkViscosity { linear: 0.0, quadratic: 0.0 };
+    s2.output_interval = Some(2.0e-4);
+    let mut m_sym = beam_model(1, 0.3, BeamProfile::Circle { radius: 0.015 }, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, s2);
+    m_sym.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    m_sym.set_boundary_condition_active("Dynamic", "clamp", true).unwrap();
+    let plane = Symmetry::from_normal([1.0, 1.0, 0.0]).unwrap();
+    m_sym.add_boundary_condition("incl", BoundaryCondition::Symmetry { target: Target::Set("tip".into()), plane }).unwrap();
+    m_sym.set_boundary_condition_active("Dynamic", "incl", true).unwrap();
+    m_sym.add_load("torq", Load::Moment { target: Target::Set("tip".into()), vector: [1.0, 1.0, 5.0], distribution: Distribution::Total }).unwrap();
+    m_sym.set_load_active("Dynamic", "torq", true).unwrap();
+    let r_sym = solve_explicit(&m_sym, Some("Dynamic"), &Limits::default()).unwrap();
+    assert!(r_sym.completed);
+    let tip_rot = r_sym.frames.last().unwrap().rotation[1];
+    let tip_disp = r_sym.frames.last().unwrap().displacement[1];
+    // Displacement along normal (1,1,0)/√2 is zero; rotation perpendicular to normal (1,-1,0)/√2 and Z are zero.
+    assert!((tip_disp[0] + tip_disp[1]).abs() < 1.0e-12, "normal displacement must stay zero: {tip_disp:?}");
+    assert!((tip_rot[0] - tip_rot[1]).abs() < 1.0e-10 && tip_rot[2].abs() < 1.0e-10, "in-plane rotations must stay zero: {tip_rot:?}");
+}
+
+#[test]
+fn mass_scaling_and_thread_determinism() {
+    let profile = BeamProfile::Rectangle { width: 0.02, height: 0.03 };
+    let mut step = ExplicitDynamic::new(4.0e-4);
+    step.nonlinear_geometry = true;
+    step.dt_scale = 0.8;
+    step.output_interval = Some(2.0e-4);
+    let mut m = beam_model(8, 0.8, profile, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, step);
+    m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    m.set_boundary_condition_active("Dynamic", "clamp", true).unwrap();
+    m.add_load("fy", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 100.0, 0.0], distribution: Distribution::Total }).unwrap();
+    m.set_load_active("Dynamic", "fy", true).unwrap();
+
+    let base_1 = fieldcraft_parallel::with_threads(1, || solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap());
+    let base_4 = fieldcraft_parallel::with_threads(4, || solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap());
+    assert_eq!(base_1.increments, base_4.increments);
+    assert_eq!(base_1.frames.last().unwrap().displacement, base_4.frames.last().unwrap().displacement);
+    assert_eq!(base_1.frames.last().unwrap().rotation, base_4.frames.last().unwrap().rotation);
+    assert_eq!(base_1.frames.last().unwrap().beams.len(), base_4.frames.last().unwrap().beams.len());
+    for (a, b) in base_1.frames.last().unwrap().beams.iter().zip(&base_4.frames.last().unwrap().beams) {
+        assert_eq!(a.forces.ends, b.forces.ends);
+    }
+
+    // Mass scaling raises initial increment and tracks rotational + translational added kinetic energy.
+    let target_dt = 4.0 * base_1.initial_increment;
+    let mut new_step = m.step("Dynamic").unwrap().clone();
+    if let Procedure::ExplicitDynamic(ref mut s) = new_step.procedure {
+        s.mass_scaling = Some(MassScaling { target_increment: target_dt, set: None });
+    }
+    m.replace_step(new_step).unwrap();
+    let scaled = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+    assert!(scaled.initial_increment >= target_dt * 0.99, "{} vs {target_dt}", scaled.initial_increment);
+    assert!(scaled.increments < base_1.increments);
+    let summary = scaled.mass_scaling.as_ref().unwrap();
+    assert!(summary.added_mass > 0.0);
+    assert!(scaled.energy.added_kinetic > 0.0);
+    assert!(scaled.energy.relative_error(scaled.initial_kinetic) < 0.01, "{:?}", scaled.energy);
+}
+
+#[test]
+fn refuses_unsupported_beam_features() {
+    let profile = BeamProfile::Rectangle { width: 0.02, height: 0.03 };
+    let expect_not_supported = |label: &str, m: &Model, needle: &str| {
+        let err = solve_explicit(m, Some("Dynamic"), &Limits::default()).expect_err(label);
+        assert!(matches!(err, Error::NotSupported(_)), "{label}: expected NotSupported, got {err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains(needle), "{label}: expected `{needle}` in `{msg}`");
+    };
+
+    // 1. Reduced integration or incompatible modes on Beam2 refused.
+    let mut m_red = beam_model(1, 0.2, profile, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, ExplicitDynamic::new(1.0e-4));
+    let mut sec = m_red.section("BeamSec").unwrap().clone();
+    sec.formulation.integration = Integration::Reduced;
+    m_red.replace_section("BeamSec", sec).unwrap();
+    expect_not_supported("beam_reduced", &m_red, "reduced integration");
+
+    // 2. Beam3 refused.
+    let mut m_b3 = Model::default();
+    m_b3.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    m_b3.set_node(2, [0.2, 0.0, 0.0]).unwrap();
+    m_b3.set_node(3, [0.1, 0.0, 0.0]).unwrap();
+    m_b3.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+    m_b3.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m_b3.add_material(
+        "Mat",
+        Material { elastic: Some(Elastic::Isotropic { young: STEEL_E, poisson: STEEL_NU }), density: Some(STEEL_RHO), ..Material::default() },
+    )
+    .unwrap();
+    m_b3.add_section(
+        "Sec",
+        Section {
+            set: "all".into(),
+            material: "Mat".into(),
+            kind: SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m_b3.add_step(Step::new("Dynamic", Procedure::ExplicitDynamic(ExplicitDynamic::new(1.0e-4))), None).unwrap();
+    expect_not_supported("beam3", &m_b3, "beam3");
+
+    // 3. Orthotropic, plastic, eroding, hyperelastic beam materials refused.
+    let mut m_mat = beam_model(1, 0.2, profile, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, ExplicitDynamic::new(1.0e-4));
+    m_mat
+        .replace_material(
+            "Steel",
+            Material {
+                elastic: Some(Elastic::EngineeringConstants { young: [STEEL_E; 3], poisson: [0.0; 3], shear: [STEEL_E / 2.0; 3] }),
+                density: Some(STEEL_RHO),
+                ..Material::default()
+            },
+        )
+        .unwrap();
+    expect_not_supported("ortho_beam", &m_mat, "orthotropic");
+
+    m_mat
+        .replace_material(
+            "Steel",
+            Material {
+                elastic: Some(Elastic::Isotropic { young: STEEL_E, poisson: STEEL_NU }),
+                density: Some(STEEL_RHO),
+                plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 1.0e9, hardening: Hardening::Isotropic }),
+                ..Material::default()
+            },
+        )
+        .unwrap();
+    expect_not_supported("plastic_beam", &m_mat, "plastic or damaging materials on beams");
+
+    m_mat
+        .replace_material(
+            "Steel",
+            Material {
+                elastic: Some(Elastic::Isotropic { young: STEEL_E, poisson: STEEL_NU }),
+                density: Some(STEEL_RHO),
+                plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 1.0e9, hardening: Hardening::Isotropic }),
+                erosion: Some(Erosion { plastic_strain: 0.5 }),
+                ..Material::default()
+            },
+        )
+        .unwrap();
+    expect_not_supported("erosion_beam", &m_mat, "erosion on beams");
+
+    m_mat
+        .replace_material(
+            "Steel",
+            Material {
+                elastic: Some(Elastic::Isotropic { young: STEEL_E, poisson: STEEL_NU }),
+                density: Some(STEEL_RHO),
+                hyperelastic: Some(Hyperelastic::NeoHookean {}),
+                ..Material::default()
+            },
+        )
+        .unwrap();
+    expect_not_supported("hyperelastic_beam", &m_mat, "hyperelastic materials on beams");
+
+    // 4. Pipe pressure on beam refused.
+    let mut m_pipe = beam_model(
+        1,
+        0.2,
+        BeamProfile::Pipe { radius: 0.02, thickness: 0.002 },
+        [0.0, 1.0, 0.0],
+        BeamTheory::Timoshenko,
+        ExplicitDynamic::new(1.0e-4),
+    );
+    m_pipe.add_load("p", Load::PipePressure { set: "beam".into(), internal: 1.0e5, external: 0.0 }).unwrap();
+    m_pipe.set_load_active("Dynamic", "p", true).unwrap();
+    expect_not_supported("pipe_pressure", &m_pipe, "pipe pressures");
+
+    // 5. Moment on solid node refused, and anisotropic rotary inertia on beam node refused.
+    let mut m_aniso = beam_model(1, 0.2, profile, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, ExplicitDynamic::new(1.0e-4));
+    m_aniso.add_mass("pm", PointMass { target: Target::Set("tip".into()), mass: None, inertia: Some([1.0, 2.0, 1.0, 0.0, 0.0, 0.0]) }).unwrap();
+    expect_not_supported("anisotropic_inertia", &m_aniso, "anisotropic");
+
+    // 6. Solid node receiving Load::Moment refused.
+    let mut m_solid = Model::default();
+    let pts =
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]];
+    for (i, p) in pts.iter().enumerate() {
+        m_solid.set_node(i as u32 + 1, *p).unwrap();
+    }
+    m_solid.set_element(1, ElementKind::Hex8, (1..=8).collect()).unwrap();
+    m_solid.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m_solid.add_set("n1", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    m_solid
+        .add_material(
+            "Mat",
+            Material { elastic: Some(Elastic::Isotropic { young: STEEL_E, poisson: STEEL_NU }), density: Some(STEEL_RHO), ..Material::default() },
+        )
+        .unwrap();
+    m_solid
+        .add_section(
+            "Sec",
+            Section {
+                set: "all".into(),
+                material: "Mat".into(),
+                kind: SectionKind::Solid {},
+                formulation: Formulation { integration: Integration::Reduced, ..Formulation::default() },
+                reference_point: None,
+            },
+        )
+        .unwrap();
+    m_solid.add_load("mom", Load::Moment { target: Target::Set("n1".into()), vector: [0.0, 0.0, 1.0], distribution: Distribution::Total }).unwrap();
+    let mut st = Step::new("Dynamic", Procedure::ExplicitDynamic(ExplicitDynamic::new(1.0e-4)));
+    st.loads.insert("mom".into());
+    m_solid.add_step(st, None).unwrap();
+    let err_mom = solve_explicit(&m_solid, Some("Dynamic"), &Limits::default()).expect_err("moment_on_solid");
+    assert!(matches!(err_mom, Error::Model(_)) && err_mom.to_string().contains("no nodes with rotations"), "{err_mom:?}");
+
+    // 7. Temperature load on beams produces a warning cleanly.
+    let mut m_therm = beam_model(1, 0.2, BeamProfile::Circle { radius: 0.01 }, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, ExplicitDynamic::new(1.0e-4));
+    m_therm.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    m_therm.set_boundary_condition_active("Dynamic", "clamp", true).unwrap();
+    m_therm.add_load("temp", Load::Temperature { target: Target::Set("all_nodes".into()), value: 100.0 }).unwrap();
+    m_therm.set_load_active("Dynamic", "temp", true).unwrap();
+    let res_t = solve_explicit(&m_therm, Some("Dynamic"), &Limits::default()).unwrap();
+    assert!(res_t.warnings.iter().any(|w| w.contains("beams take no thermal strain")), "{:?}", res_t.warnings);
+}

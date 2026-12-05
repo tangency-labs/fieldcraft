@@ -37,8 +37,8 @@ use fieldcraft_model::{ExplicitDynamic, Model, OutputVariable, Procedure, Step};
 
 use crate::contact::{Evaluation, Interface};
 use crate::elements::{Motion, State, Workspace, internal_forces};
-use crate::result::{ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History};
-use crate::system::{NODE_DOFS, System};
+use crate::result::{BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History};
+use crate::system::System;
 use crate::{Error, Limits, Result};
 
 /// How many elements the result names as controlling the time increment.
@@ -101,7 +101,8 @@ fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rate
         for w in &sys.walls {
             for &node in &w.nodes {
                 let x = sys.xyz.get(node).copied().unwrap_or_default();
-                let at = |k: usize| NODE_DOFS * node + k;
+                let off = sys.trans_offset(node);
+                let at = |k: usize| off + k;
                 let gap: f64 = (0..3).map(|k| (x[k] + u.get(at(k)).copied().unwrap_or(0.0) - w.point[k]) * w.normal[k]).sum();
                 let normal: f64 = (0..3).map(|k| v.get(at(k)).copied().unwrap_or(0.0) * w.normal[k]).sum();
                 if gap + dt * normal < 0.0 {
@@ -112,7 +113,7 @@ fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rate
                         }
                     }
                     if !w.friction.is_frictionless() {
-                        dissipated += wall_friction(v, node, w, change, mass.get(at(0)).copied().unwrap_or(0.0));
+                        dissipated += wall_friction(v, off, w, change, mass.get(at(0)).copied().unwrap_or(0.0));
                     }
                 }
             }
@@ -134,11 +135,11 @@ fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rate
     dissipated
 }
 
-/// Coulomb friction of a node the wall `w` stopped with a normal velocity change `change`: its
-/// tangential velocity changes by at most μ · change (stick when that stops it); returns the
-/// kinetic energy taken, ½ m (|v_t|² − |v_t′|²).
-fn wall_friction(v: &mut [f64], node: usize, w: &crate::system::Wall, change: f64, mass: f64) -> f64 {
-    let at = |k: usize| NODE_DOFS * node + k;
+/// Coulomb friction of a node (whose translations start at `offset`) stopped by wall `w`
+/// with normal velocity change `change`: its tangential velocity changes by at most μ · change
+/// (stick when that stops it); returns the kinetic energy taken, ½ m (|v_t|² − |v_t′|²).
+fn wall_friction(v: &mut [f64], offset: usize, w: &crate::system::Wall, change: f64, mass: f64) -> f64 {
+    let at = |k: usize| offset + k;
     let vel = [0, 1, 2].map(|k| v.get(at(k)).copied().unwrap_or(0.0));
     let vn: f64 = (0..3).map(|k| vel[k] * w.normal[k]).sum();
     let tangential = [0, 1, 2].map(|k| vel[k] - vn * w.normal[k]);
@@ -185,7 +186,7 @@ fn contact_forces(
     ws: &mut Workspace,
 ) -> Vec<Evaluation> {
     ws.contact_force.fill(0.0);
-    contacts.iter_mut().map(|c| c.forces(&sys.xyz, u, du, dt_prev, dt, mass, state, &mut ws.contact_force)).collect()
+    contacts.iter_mut().map(|c| c.forces(&sys.xyz, &sys.node_offset, u, du, dt_prev, dt, mass, state, &mut ws.contact_force)).collect()
 }
 
 /// A contact's record over the run.
@@ -209,8 +210,32 @@ fn impulses(mass: &[f64], free: &[f64], constrained: &[f64], dt: f64, r: &mut [f
     }
 }
 
-fn per_node(x: &[f64]) -> Vec<[f64; 3]> {
-    x.as_chunks::<NODE_DOFS>().0.to_vec()
+fn per_node_trans(sys: &System, x: &[f64]) -> Vec<[f64; 3]> {
+    (0..sys.labels.len())
+        .map(|node| {
+            let off = sys.trans_offset(node);
+            [0, 1, 2].map(|k| x.get(off + k).copied().unwrap_or(0.0))
+        })
+        .collect()
+}
+
+fn node_rotation(sys: &System, node: usize, state: &State, u: &[f64]) -> [f64; 3] {
+    if !sys.has_rotations.get(node).copied().unwrap_or(false) {
+        return [0.0; 3];
+    }
+    if sys.nonlinear {
+        state.triads.get(node).map(fieldcraft_fem::rotation::log_so3).unwrap_or_default()
+    } else {
+        let off = sys.rot_offset(node).unwrap_or(0);
+        [0, 1, 2].map(|k| u.get(off + k).copied().unwrap_or(0.0))
+    }
+}
+
+fn node_angular_velocity(sys: &System, node: usize, v: &[f64]) -> [f64; 3] {
+    match sys.rot_offset(node) {
+        Some(off) => [0, 1, 2].map(|k| v.get(off + k).copied().unwrap_or(0.0)),
+        None => [0.0; 3],
+    }
 }
 
 /// Solve an explicit dynamic step: the step named `step`, or the model's only one.
@@ -244,16 +269,19 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
                 increment: length * f.sqrt() / c,
             }
         })
+        .chain(sys.beams.iter().map(|b| ControllingElement { label: b.label, increment: 2.0 / b.omega2.sqrt() }))
         .collect();
     critical.sort_by(|a, b| a.increment.total_cmp(&b.increment).then(a.label.cmp(&b.label)));
     critical.truncate(CONTROLLING);
     let n = sys.dofs();
     let mass = sys.dof_mass();
     if let Some(d) = mass.iter().position(|m| !(*m > 0.0 && m.is_finite())) {
-        let label = sys.labels.get(crate::discrete::node_direction(d).0).copied().unwrap_or(0);
+        let (label, dir) = match sys.layout.locate(d) {
+            Some((node, kind)) => (sys.labels.get(node).copied().unwrap_or(0), kind.number().unwrap_or(1)),
+            None => (0, 1),
+        };
         return Err(Error::Invalid(format!(
-            "node {label} has no mass in direction {}; explicit dynamics needs a mass at every node (give the nodes only springs or dashpots use a point mass)",
-            crate::discrete::node_direction(d).1 + 1
+            "node {label} has no mass in direction {dir}; explicit dynamics needs a mass at every node (give the nodes only springs or dashpots use a point mass)"
         )));
     }
     // Springs and dashpots have their own stable increment on the lumped mass.
@@ -297,8 +325,14 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         )));
     }
 
-    // Point masses count with their mean over the three directions.
-    let total_mass: f64 = sys.mass.iter().sum::<f64>() + sys.discrete.mass.iter().sum::<f64>() / 3.0;
+    // Point masses count with their mean over the three translational directions.
+    let point_mass: f64 = (0..sys.labels.len())
+        .map(|node| {
+            let off = sys.trans_offset(node);
+            (0..3).map(|k| sys.discrete.mass.get(off + k).copied().unwrap_or(0.0)).sum::<f64>() / 3.0
+        })
+        .sum();
+    let total_mass: f64 = sys.mass.iter().sum::<f64>() + point_mass;
     let mut ws = Workspace::new(&sys);
     let mut previous = Workspace::new(&sys);
     let mut contacts = std::mem::take(&mut sys.contacts);
@@ -350,35 +384,67 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
 
     let mut history = History { nodes: sys.history_nodes.iter().filter_map(|i| sys.labels.get(*i).copied()).collect(), ..History::default() };
     let mut out_frames = Vec::new();
-    let sample = |history: &mut History, t: f64, dt: f64, e: Energies, u: &[f64], v: &[f64], r: &[f64], found: &[Evaluation]| {
+    let sample = |history: &mut History, t: f64, dt: f64, e: Energies, u: &[f64], v: &[f64], r: &[f64], state: &State, found: &[Evaluation]| {
         history.time.push(t);
         history.contact_force.push(found.iter().map(|e| e.normal_force).collect());
         history.increment.push(dt);
         history.energies.push(e);
-        let sum = |x: &[f64], weight: &dyn Fn(usize, usize) -> f64| {
+        let sum_trans = |x: &[f64], weight: &dyn Fn(usize) -> f64| {
             let mut s = [0.0; 3];
-            for (node, c) in x.as_chunks::<NODE_DOFS>().0.iter().enumerate() {
+            for node in 0..sys.labels.len() {
+                let off = sys.trans_offset(node);
                 for k in 0..3 {
-                    s[k] += weight(node, k) * c[k];
+                    let d = off + k;
+                    s[k] += weight(d) * x.get(d).copied().unwrap_or(0.0);
                 }
             }
             s
         };
-        history.momentum.push(sum(v, &|node, k| mass.get(crate::discrete::dof(node, k)).copied().unwrap_or(0.0)));
-        history.constraint_force.push(sum(r, &|_, _| 1.0));
-        let pick = |x: &[f64]| sys.history_nodes.iter().map(|i| [0, 1, 2].map(|k| x.get(NODE_DOFS * i + k).copied().unwrap_or(0.0))).collect();
-        history.displacement.push(pick(u));
-        history.velocity.push(pick(v));
+        history.momentum.push(sum_trans(v, &|d| mass.get(d).copied().unwrap_or(0.0)));
+        history.constraint_force.push(sum_trans(r, &|_| 1.0));
+        let pick_trans =
+            |x: &[f64]| sys.history_nodes.iter().map(|&i| [0, 1, 2].map(|k| x.get(sys.trans_offset(i) + k).copied().unwrap_or(0.0))).collect();
+        history.displacement.push(pick_trans(u));
+        history.velocity.push(pick_trans(v));
+        if !sys.beams.is_empty() {
+            let mut m_react = [0.0; 3];
+            for node in 0..sys.labels.len() {
+                if let Some(roff) = sys.rot_offset(node) {
+                    for k in 0..3 {
+                        m_react[k] += r.get(roff + k).copied().unwrap_or(0.0);
+                    }
+                }
+            }
+            history.constraint_moment.push(m_react);
+            history.rotation.push(sys.history_nodes.iter().map(|&i| node_rotation(&sys, i, state, u)).collect());
+            history.angular_velocity.push(sys.history_nodes.iter().map(|&i| node_angular_velocity(&sys, i, v)).collect());
+        }
     };
     let frame = |t: f64, u: &[f64], v: &[f64], state: &State| {
         let each = |on: bool, f: &dyn Fn(&crate::elements::ElementState) -> f64| -> Vec<f64> {
             if on { state.elements.iter().map(f).collect() } else { Vec::new() }
         };
         let inelastic = output.stress && inelastic;
+        let has_beams = !sys.beams.is_empty();
         Frame {
             time: t,
-            displacement: if output.displacement { per_node(u) } else { Vec::new() },
-            velocity: if output.displacement { per_node(v) } else { Vec::new() },
+            displacement: if output.displacement { per_node_trans(&sys, u) } else { Vec::new() },
+            velocity: if output.displacement { per_node_trans(&sys, v) } else { Vec::new() },
+            rotation: if output.displacement && has_beams {
+                (0..sys.labels.len()).map(|i| node_rotation(&sys, i, state, u)).collect()
+            } else {
+                Vec::new()
+            },
+            angular_velocity: if output.displacement && has_beams {
+                (0..sys.labels.len()).map(|i| node_angular_velocity(&sys, i, v)).collect()
+            } else {
+                Vec::new()
+            },
+            beams: if has_beams {
+                sys.beams.iter().zip(&state.beams).map(|(b, &forces)| BeamFrame { label: b.label, forces }).collect()
+            } else {
+                Vec::new()
+            },
             stress: if output.stress { state.elements.iter().map(|e| e.point.stress).collect() } else { Vec::new() },
             strain: if output.strain { state.elements.iter().map(|e| e.strain).collect() } else { Vec::new() },
             plastic_strain: each(inelastic, &|e| e.point.plastic_strain),
@@ -391,7 +457,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     let plastic = |state: &State| state.elements.iter().map(|e| e.plastic_work).sum::<f64>();
     let mut histories = Schedule { interval: settings.history_interval(), next: settings.history_interval() };
     let mut frames_due = Schedule { interval: settings.output_interval(), next: settings.output_interval() };
-    sample(&mut history, 0.0, dt_half, energy, &u, &v0, &reaction, &found);
+    sample(&mut history, 0.0, dt_half, energy, &u, &v0, &reaction, &state, &found);
     out_frames.push(frame(0.0, &u, &v0, &state));
 
     let mut t = 0.0;
@@ -472,8 +538,19 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         energy.constraint += dt_n * constraint;
         energy.kinetic = 0.5 * kinetic;
         if !sys.added_mass.is_empty() {
-            let per_node = v_now.as_chunks::<NODE_DOFS>().0.iter().zip(&sys.added_mass);
-            energy.added_kinetic = 0.5 * per_node.map(|(v, m)| m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2])).sum::<f64>();
+            let mut added = 0.0;
+            for (node, m) in sys.added_mass.iter().enumerate() {
+                let off = sys.trans_offset(node);
+                let v2: f64 = (0..3).map(|k| v_now.get(off + k).copied().unwrap_or(0.0).powi(2)).sum();
+                added += m * v2;
+            }
+            for (node, m_rot) in sys.added_rot_mass.iter().enumerate() {
+                if let Some(roff) = sys.rot_offset(node) {
+                    let w2: f64 = (0..3).map(|k| v_now.get(roff + k).copied().unwrap_or(0.0).powi(2)).sum();
+                    added += m_rot * w2;
+                }
+            }
+            energy.added_kinetic = 0.5 * added;
         }
         if !ws.contact_force.is_empty() {
             let work: f64 = du.iter().zip(ws.contact_force.iter().zip(&previous.contact_force)).map(|(d, (c, c0))| d * (c0 + c)).sum();
@@ -490,7 +567,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         }
         if histories.due(t) || last {
             energy.plastic = plastic(&state);
-            sample(&mut history, t, dt_half, energy, &u, &v_now, &reaction, &found);
+            sample(&mut history, t, dt_half, energy, &u, &v_now, &reaction, &state, &found);
         }
         if frames_due.due(t) || last {
             out_frames.push(frame(t, &u, &v_now, &state));
@@ -503,7 +580,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     }
     if !completed {
         if history.time.last() != Some(&t) {
-            sample(&mut history, t, dt_half, energy, &u, &v_now, &reaction, &found);
+            sample(&mut history, t, dt_half, energy, &u, &v_now, &reaction, &state, &found);
         }
         if out_frames.last().map(|f| f.time) != Some(t) {
             out_frames.push(frame(t, &u, &v_now, &state));
