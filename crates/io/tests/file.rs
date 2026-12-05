@@ -632,6 +632,18 @@ fn results_round_trip_and_hostile_results_are_refused() {
         let bad_step = fieldcraft_solver::StepResult::Static(bad);
         assert_encode_refused("Static", SolvedRef::Implicit(&bad_step), want);
     }
+    let mut bad_frame_rp = base_nonlinear.clone();
+    bad_frame_rp.reference_points = vec![fieldcraft_solver::PointResult { name: "RP".into(), label: 99, displacement: [0.0; 6], reaction: [0.0; 6] }];
+    bad_frame_rp.nonlinear.as_mut().unwrap().frames.push(fieldcraft_solver::nonlinear::Frame {
+        load_factor: 1.0,
+        displacement: vec![[0.0; 3]],
+        reaction: Vec::new(),
+        reference_points: Vec::new(),
+        stress: Vec::new(),
+        contacts: Vec::new(),
+    });
+    let bad_step = fieldcraft_solver::StepResult::Static(bad_frame_rp);
+    assert_encode_refused("Static", SolvedRef::Implicit(&bad_step), "a frame's reference points has 0 values for 1");
 
     let frequency_result = fieldcraft_solver::FrequencyResult {
         step: "Frequency".into(),
