@@ -5,20 +5,21 @@
 //! Little-endian:
 //!
 //! ```text
-//! "MCRSLT11"                     magic, 8 bytes (the results encoding's version is 11)
+//! "MCRSLT12"                     magic, 8 bytes (the results encoding's version is 12)
 //! u32 steps
 //! steps × { u64 length, step name (UTF-8),
 //!           32 bytes: SHA-256 of the definition it was solved from ([`definition_hash`]),
 //!           u8 kind (0 static, 1 frequency or buckling, 2 heat transfer, 3 explicit dynamic,
-//!                    4 fluid, 5 cavity, 6 harmonic, 7 magnetostatic),
+//!                    4 fluid, 5 cavity, 6 harmonic, 7 magnetostatic, 8 finite-volume fluid),
 //!           u64 length, the result in the [`crate::codec`] encoding }   names ascending
 //! ```
 //!
-//! **Version 11** adds kind 7, a magnetostatic step's nodal potential and field. Kinds 0 to 6 are
-//! encoded as in version 10 (which added kind 6, a harmonic step's frames: one per frequency, the
-//! real and imaginary parts of the response), so a part of version 10 ([`PREVIOUS`]) is read as
-//! it is; a version 10 reader opens a version 11 file without its results, as it does any other
-//! encoding, rather than refusing an unknown kind. This departs on purpose from the earlier
+//! **Version 12** adds kind 8, a finite-volume fluid step's frames (per-cell velocity and pressure
+//! in f32), force and probe histories, reference, statistics, monitors and stop reason. Kinds 0 to 7
+//! are encoded as in version 11 (which added kind 7, a magnetostatic step's nodal potential and
+//! field), so a part of version 11 or 10 ([`READ_AS_IS`]) is read as it is; a version 11 reader
+//! opens a version 12 file without its results, as it does any other encoding, rather than
+//! refusing an unknown kind. This departs on purpose from the earlier
 //! bumps, which dropped the older results: those changed the bytes of a kind, these only add a
 //! kind. Version 09 and before open without their results.
 //!
@@ -60,12 +61,14 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Geometry, MAX_FILE_BYTES, Result, codec, invalid};
 
-/// The magic bytes the part starts with (the `11` is the results encoding's version).
-pub const MAGIC: &[u8; 8] = b"MCRSLT11";
+/// The magic bytes the part starts with (the `12` is the results encoding's version).
+pub const MAGIC: &[u8; 8] = b"MCRSLT12";
 
-/// The encoding before [`MAGIC`]: the same bytes for every kind it has (0 to 6), so it is read
-/// as this one.
-pub const PREVIOUS: &[u8; 8] = b"MCRSLT10";
+/// The earlier encodings, whose bytes for every kind they have are this one's: read as it is.
+pub const READ_AS_IS: &[&[u8; 8]] = &[b"MCRSLT11", b"MCRSLT10"];
+
+/// The kind code of a finite-volume fluid result.
+const FLUID_FV_KIND: u8 = 8;
 
 /// The version number in a results magic (`MCRSLTnn`), when it has one.
 fn version(magic: &[u8]) -> Option<u32> {
@@ -97,6 +100,7 @@ pub enum Solved {
     Implicit(fieldcraft_solver::StepResult),
     Explicit(ExplicitResult),
     Fluid(Box<FluidResult>),
+    FluidFv(Box<fieldcraft_fv::result::FvResult>),
 }
 
 /// A step's result to write, borrowed.
@@ -105,6 +109,7 @@ pub enum SolvedRef<'a> {
     Implicit(&'a fieldcraft_solver::StepResult),
     Explicit(&'a ExplicitResult),
     Fluid(&'a FluidResult),
+    FluidFv(&'a fieldcraft_fv::result::FvResult),
 }
 
 impl Solved {
@@ -113,6 +118,7 @@ impl Solved {
             Solved::Implicit(r) => SolvedRef::Implicit(r),
             Solved::Explicit(r) => SolvedRef::Explicit(r),
             Solved::Fluid(r) => SolvedRef::Fluid(r),
+            Solved::FluidFv(r) => SolvedRef::FluidFv(r),
         }
     }
 
@@ -127,6 +133,7 @@ impl<'a> SolvedRef<'a> {
             SolvedRef::Implicit(r) => r.step(),
             SolvedRef::Explicit(r) => &r.step,
             SolvedRef::Fluid(r) => &r.step,
+            SolvedRef::FluidFv(r) => &r.step,
         }
     }
 
@@ -141,6 +148,7 @@ impl<'a> SolvedRef<'a> {
             SolvedRef::Implicit(fieldcraft_solver::StepResult::Cavity(_)) => 5,
             SolvedRef::Implicit(fieldcraft_solver::StepResult::Harmonic(_)) => 6,
             SolvedRef::Implicit(fieldcraft_solver::StepResult::Magnetostatic(_)) => 7,
+            SolvedRef::FluidFv(_) => FLUID_FV_KIND,
         }
     }
 
@@ -155,6 +163,7 @@ impl<'a> SolvedRef<'a> {
             SolvedRef::Implicit(fieldcraft_solver::StepResult::Cavity(r)) => codec::encode_into(r, out),
             SolvedRef::Implicit(fieldcraft_solver::StepResult::Harmonic(r)) => codec::encode_into(r, out),
             SolvedRef::Implicit(fieldcraft_solver::StepResult::Magnetostatic(r)) => codec::encode_into(r, out),
+            SolvedRef::FluidFv(r) => codec::encode_into(r, out),
         }
     }
 }
@@ -346,7 +355,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
     }
     let mut r = Reader { bytes };
     let magic: [u8; 8] = r.array("the magic")?;
-    if &magic != MAGIC && &magic != PREVIOUS {
+    if &magic != MAGIC && !READ_AS_IS.contains(&&magic) {
         if magic.starts_with(b"MCRSLT") {
             return Ok(Decoded::OtherVersion(magic.iter().map(|b| if b.is_ascii_graphic() { *b as char } else { '?' }).collect()));
         }
@@ -380,6 +389,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
             5 => Solved::Implicit(fieldcraft_solver::StepResult::Cavity(codec::decode(payload).map_err(damaged)?)),
             6 => Solved::Implicit(fieldcraft_solver::StepResult::Harmonic(codec::decode(payload).map_err(damaged)?)),
             7 => Solved::Implicit(fieldcraft_solver::StepResult::Magnetostatic(codec::decode(payload).map_err(damaged)?)),
+            FLUID_FV_KIND => Solved::FluidFv(Box::new(codec::decode(payload).map_err(damaged)?)),
             k => {
                 return invalid(format!(
                     "{PART}: step `{name}` has a result of unknown kind {k} (a newer encoding than this version reads, or a damaged file)"
@@ -550,6 +560,7 @@ fn check_ref(r: SolvedRef<'_>) -> std::result::Result<(), String> {
             Ok(())
         }
         SolvedRef::Fluid(f) => check_fluid(f),
+        SolvedRef::FluidFv(r) => r.check().map_err(|e| e.to_string()),
     }
 }
 

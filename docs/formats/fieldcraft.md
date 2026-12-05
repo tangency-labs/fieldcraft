@@ -151,12 +151,12 @@ results without solving again (`results.contour`, `results.frame`, `results.slic
 `results.streamlines`, `solve.probe` and the rest work at once). Little-endian:
 
 ```
-"MCRSLT11"                     magic (the results encoding's version is 11)
+"MCRSLT12"                     magic (the results encoding's version is 12)
 u32 steps
 steps × { u64 length, step name (UTF-8),
           32 bytes: SHA-256 of the definition it was solved from,
           u8 kind (0 static, 1 frequency or buckling, 2 heat transfer, 3 explicit dynamic, 4 fluid,
-                   5 cavity, 6 harmonic, 7 magnetostatic),
+                   5 cavity, 6 harmonic, 7 magnetostatic, 8 finite-volume fluid),
           u64 length, the result }                                     names ascending
 ```
 
@@ -192,6 +192,10 @@ without results and keep the model definition. Version 06 adds a fluid frame's p
 plane strain sections). Version 09 marks a fluid zone history as an actuator disk (a flag after the fan's).
 A file with an earlier results encoding
 opens without its results: solve again.
+
+Version 12 adds kind 8, a finite-volume fluid step's frames (per-cell velocity and pressure in f32),
+force and probe histories, reference, statistics, monitors and stop reason. Kinds 0 to 7 are the same
+bytes as in version 11, so a version 10 or 11 part is read as it is, with no warning.
 
 Version 10 adds kind 6, a harmonic step's result. Kinds 0 to 5 are the same bytes as in version 09
 (their result types did not change), so a version 09 part is read as a version 10 one: its results

@@ -1723,6 +1723,7 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
         }
         StepResult::Implicit(r) => probe_implicit(&s.model, r, &step, &nodes, p)?,
         StepResult::Fluid(r) => probe_fluid(&s.model, r, p)?,
+        StepResult::FluidFv(_) => return Err(EngineError::Params("probes of a finite-volume step are not available yet".into())),
     };
     // The largest von Mises stress among the probed nodes (static results).
     let peak = out.get("nodes").and_then(Value::as_array).and_then(|entries| {

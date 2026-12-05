@@ -157,12 +157,14 @@ impl EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
-/// The result of a solved step, from the implicit, the explicit or the lattice Boltzmann solver.
+/// The result of a solved step, from the implicit, the explicit, the lattice Boltzmann or the
+/// finite-volume solver.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepResult {
     Implicit(fieldcraft_solver::StepResult),
     Explicit(ExplicitResult),
     Fluid(Box<fieldcraft_lbm::FluidResult>),
+    FluidFv(Box<fieldcraft_fv::result::FvResult>),
 }
 
 impl StepResult {
@@ -171,6 +173,7 @@ impl StepResult {
             StepResult::Implicit(r) => r.step(),
             StepResult::Explicit(r) => &r.step,
             StepResult::Fluid(r) => &r.step,
+            StepResult::FluidFv(r) => &r.step,
         }
     }
 
@@ -180,7 +183,7 @@ impl StepResult {
             StepResult::Implicit(r) => r.nodes(),
             StepResult::Explicit(r) => &r.nodes,
             // A fluid result is per cell, not per node.
-            StepResult::Fluid(_) => &[],
+            StepResult::Fluid(_) | StepResult::FluidFv(_) => &[],
         }
     }
 
@@ -191,6 +194,7 @@ impl StepResult {
             StepResult::Implicit(r) => SolvedRef::Implicit(r),
             StepResult::Explicit(r) => SolvedRef::Explicit(r),
             StepResult::Fluid(r) => SolvedRef::Fluid(r),
+            StepResult::FluidFv(r) => SolvedRef::FluidFv(r),
         }
     }
 }
@@ -202,6 +206,7 @@ impl From<fieldcraft_io::results::Solved> for StepResult {
             Solved::Implicit(r) => StepResult::Implicit(r),
             Solved::Explicit(r) => StepResult::Explicit(r),
             Solved::Fluid(r) => StepResult::Fluid(r),
+            Solved::FluidFv(r) => StepResult::FluidFv(r),
         }
     }
 }

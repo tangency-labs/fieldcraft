@@ -144,7 +144,7 @@ pub fn plottable(r: &StepResult) -> Vec<Field> {
         Kind::Cavity(_) | Kind::Harmonic(_) => Field::available(r).collect(),
         // One state: nothing to plot against.
         Kind::Magnetostatic(_) => Vec::new(),
-        Kind::Fluid(_) => Vec::new(),
+        Kind::Fluid(_) | Kind::FluidFv(_) => Vec::new(),
     }
 }
 
@@ -227,6 +227,7 @@ fn series<'a>(s: &'a Session, step: &str, r: &'a StepResult, axis: Axis, y: &Val
                 return Err(y_error(format!("step `{step}` is a magnetostatic step: one state, nothing to plot against")));
             }
             Kind::Fluid(_) => return Err(y_error(format!("step `{step}` is a fluid step: its fields are per cell (solve.probe)"))),
+            Kind::FluidFv(_) => return Err(y_error(format!("step `{step}` is a finite-volume fluid step: its fields are not shown yet"))),
         };
         let point = move |i: usize| -> Result<(f64, f64)> {
             let pick = if frames { Pick { mode: 1, frame: Some(i) } } else { Pick { mode: i + 1, frame: None } };
@@ -440,6 +441,7 @@ fn natural(step: &str, r: &StepResult) -> Result<Axis> {
         Kind::Harmonic(_) => Ok(Axis::Frequency),
         Kind::Magnetostatic(_) => Err(EngineError::Params(format!("step `{step}` is a magnetostatic step: one state, nothing to plot against"))),
         Kind::Fluid(_) => Err(EngineError::Params(format!("step `{step}` is a fluid step: it has no series to plot yet"))),
+        Kind::FluidFv(_) => Err(EngineError::Params(format!("step `{step}` is a finite-volume fluid step: it has no series to plot yet"))),
     }
 }
 
