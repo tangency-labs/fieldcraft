@@ -798,8 +798,13 @@ fn replay_smoothness_meets_the_pass_marks() {
     // The frozen values.
     let measured = freeze(&all);
     if std::env::var_os("FIELDCRAFT_BLESS").is_some() {
-        std::fs::write(fixture_path(), fixture_text(&measured)).expect("write fixture");
-        println!("blessed {}", fixture_path().display());
+        // A run that misses an absolute pass mark is never frozen as the new baseline.
+        if failures.is_empty() {
+            std::fs::write(fixture_path(), fixture_text(&measured)).expect("write fixture");
+            println!("blessed {}", fixture_path().display());
+        } else {
+            println!("not blessed: {} pass mark(s) failed", failures.len());
+        }
     } else {
         let text =
             std::fs::read_to_string(fixture_path()).unwrap_or_else(|e| panic!("{}: {e} (FIELDCRAFT_BLESS=1 writes it)", fixture_path().display()));

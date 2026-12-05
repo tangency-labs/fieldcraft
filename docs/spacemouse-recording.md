@@ -70,8 +70,11 @@ edit them by hand.
 
 ## What is in a trace
 
-Every report the device sent, with its time in milliseconds since the take started, the six raw
-axis values, and the button state. Nothing else: no screen content, no keystrokes, no mouse
+The motion samples the recorder saw, each with its time in milliseconds since the take started,
+the six raw axis values and the button state, plus a row for each button press or release. The
+recorder polls the device layer about every half millisecond and keeps the newest sample at each
+poll, so a report that a newer one replaced between two polls is not in the trace (the `seq`
+numbers show such gaps). Nothing else is recorded: no screen content, no keystrokes, no mouse
 movement. The exact format is in the `README.md` next to the traces.
 
 Using a 3D mouse in FieldCraft, its settings and the 3Dconnexion driver's buttons are covered in

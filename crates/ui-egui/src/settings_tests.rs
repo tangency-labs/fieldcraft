@@ -579,17 +579,84 @@ fn the_3d_mouse_page_changes_restores_and_reports() {
     from_control(&mut app, &json!({"press": "defaults"})).unwrap();
     assert_eq!(app.prefs.spacemouse, fieldcraft_spacemouse::DevicePrefs::default());
     assert_eq!(prefs.saved().spacemouse, fieldcraft_spacemouse::DevicePrefs::default());
-    // A command's change shows on the page and is kept; Cancel puts back what the window found.
+    // A command's change shows on the page and is kept, Cancel included: Cancel puts back the
+    // window's own changes since it, never a change a command reported as done.
     app.session.execute("view.spacemouse.set", &json!({"speed": 2.5})).unwrap();
-    frames(&mut app, &ctx, 2);
+    let drawn = frames(&mut app, &ctx, 2);
     assert_eq!(prefs.saved().spacemouse.motion.speed, 2.5);
+    click_label(&mut app, &ctx, &drawn, "Use a 3D mouse");
+    assert!(!app.prefs.spacemouse.enabled, "the page's own change");
     click(&mut app, &ctx, "prefs:cancel");
-    assert_eq!(app.prefs.spacemouse, fieldcraft_spacemouse::DevicePrefs::default());
-    assert_eq!(prefs.saved().spacemouse, fieldcraft_spacemouse::DevicePrefs::default());
+    // The smoothing a command switched off earlier stays off too: the page's Restore Defaults
+    // after it was the window's own change.
+    let mut commanded =
+        fieldcraft_spacemouse::DevicePrefs { motion: fieldcraft_spacemouse::Settings { speed: 2.5, ..Default::default() }, ..Default::default() };
+    commanded.motion.smoothing.enabled = false;
+    assert_eq!(app.prefs.spacemouse, commanded);
+    assert_eq!(prefs.saved().spacemouse, commanded);
     let inspect = crate::spacemouse_settings::describe(&app);
     assert_eq!(inspect["status"], "unavailable", "no device reader in tests");
-    assert_eq!(inspect["settings"]["speed"], 1.0);
+    assert_eq!(inspect["settings"]["speed"], 2.5);
     assert_eq!(describe(&app)["values"]["spacemouse"]["enabled"], true);
+    // The other order: the page's change first, then a command's on another setting. Cancel
+    // undoes the page's change and keeps the command's.
+    from_control(&mut app, &json!({"page": "mouse3d"})).unwrap();
+    let drawn = frames(&mut app, &ctx, 3);
+    click_label(&mut app, &ctx, &drawn, "Use a 3D mouse");
+    assert!(!app.prefs.spacemouse.enabled, "the page's own change");
+    app.session.execute("view.spacemouse.set", &json!({"dead_zone": 0.1})).unwrap();
+    frames(&mut app, &ctx, 2);
+    assert!(!app.prefs.spacemouse.enabled && app.prefs.spacemouse.motion.dead_zone == 0.1);
+    click(&mut app, &ctx, "prefs:cancel");
+    commanded.motion.dead_zone = 0.1;
+    assert_eq!(app.prefs.spacemouse, commanded, "the page's switch is undone, the command's dead zone kept");
+    assert_eq!(prefs.saved().spacemouse, commanded);
+}
+
+/// A 3D mouse setting that cannot be written: the page waits before it tries again, OK and
+/// Apply report it and keep the window open and editable, and once the store works again Apply
+/// keeps the edit (it is not lost to a failed restore).
+#[test]
+fn a_3d_mouse_setting_that_cannot_be_saved_is_retried_later_and_kept_once_it_can() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let broken = std::sync::Arc::new(AtomicBool::new(true));
+    let writes = std::sync::Arc::new(AtomicUsize::new(0));
+    let (b, w) = (broken.clone(), writes.clone());
+    let store = PrefsStore {
+        load: Box::new(|| None),
+        save: Box::new(move |_| {
+            w.fetch_add(1, Ordering::SeqCst);
+            if b.load(Ordering::SeqCst) { Err("disk full".into()) } else { Ok(()) }
+        }),
+    };
+    let ctx = egui::Context::default();
+    let mut app = ModelApp::new(Session::default()).with_services(Services { prefs: Some(store), ..Default::default() });
+    from_control(&mut app, &json!({"page": "mouse3d"})).unwrap();
+    frames(&mut app, &ctx, 2);
+    let mut p = app.prefs.spacemouse;
+    p.motion.speed = 3.0;
+    app.preview_spacemouse_prefs(p);
+    frames(&mut app, &ctx, 1);
+    let tried = writes.load(Ordering::SeqCst);
+    assert!(tried >= 1, "the page settled the change");
+    // What the page does each frame, straight after the failure (frames could take longer than
+    // the first pause on a slow machine).
+    let (_, next) = app.spacemouse_retry.unwrap();
+    app.settle_spacemouse_prefs_soon(next - web_time::Duration::from_millis(1));
+    assert_eq!(writes.load(Ordering::SeqCst), tried, "no write before the pause is over");
+    app.settle_spacemouse_prefs_soon(next);
+    assert_eq!(writes.load(Ordering::SeqCst), tried + 1, "then one more try");
+    // OK and Apply try at once, fail, and leave the window open with its Cancel snapshot.
+    assert!(from_control(&mut app, &json!({"press": "apply"})).is_err());
+    assert!(from_control(&mut app, &json!({"press": "ok"})).is_err());
+    assert!(app.settings.open);
+    assert!(app.settings.restore_error().is_none(), "a save failure is no failed restore");
+    // The store works again: Apply keeps the edit, and OK closes without putting the old value back.
+    broken.store(false, Ordering::SeqCst);
+    from_control(&mut app, &json!({"press": "apply"})).unwrap();
+    from_control(&mut app, &json!({"press": "ok"})).unwrap();
+    assert!(!app.settings.open);
+    assert_eq!(app.prefs.spacemouse.motion.speed, 3.0);
 }
 
 /// The 3D Mouse page drawn without a window (`ui.capture`'s path). With

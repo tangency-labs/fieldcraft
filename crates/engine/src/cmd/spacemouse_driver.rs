@@ -121,14 +121,43 @@ fn without_comments(text: &str) -> String {
     out
 }
 
-/// Whether `text` is a profile for `fieldcraft.exe` that sets every one of [`BUTTONS`] to Disabled.
-/// A scan for the elements, not an XML parse: anything it does not recognise is "other".
+/// Whether `text` is a profile for `fieldcraft.exe` that sets every one of [`BUTTONS`] to Disabled
+/// in each default button bank (`<ButtonBank Default="true">`, the one the driver uses unless the
+/// user switches banks), or, in a profile without banks, anywhere. A scan for the elements, not
+/// an XML parse: a file cut short (no closing `</AppCfg>`) or anything else it does not recognise
+/// is "other".
 fn leaves_buttons(text: &str) -> bool {
     let text = &without_comments(text);
+    // A whole document: one root, closed at the end (a file the driver was still writing is not).
+    let body = text.trim();
+    let complete = body.find("<AppCfg").is_some_and(|open| body.rfind("<AppCfg") == Some(open)) && body.ends_with("</AppCfg>");
+    if !complete {
+        return false;
+    }
     let exe = between(text, "<ExecutableName>", "</ExecutableName>").map(str::trim);
     if !exe.is_some_and(|e| e.eq_ignore_ascii_case(EXECUTABLE)) {
         return false;
     }
+    if !text.contains("<ButtonBank") {
+        return disables_buttons(text);
+    }
+    let mut defaults = 0;
+    for bank in text.split("<ButtonBank").skip(1) {
+        let (tag, rest) = bank.split_once('>').unwrap_or(("", ""));
+        if !tag.contains(r#"Default="true""#) {
+            continue;
+        }
+        defaults += 1;
+        let Some((inside, _)) = rest.split_once("</ButtonBank>") else { return false };
+        if !disables_buttons(inside) {
+            return false;
+        }
+    }
+    defaults > 0
+}
+
+/// Whether the `<Button>` entries in `text` set every one of [`BUTTONS`] to Disabled.
+fn disables_buttons(text: &str) -> bool {
     let mut disabled: Vec<&str> = Vec::new();
     for block in text.split("<Button>").skip(1) {
         let block = block.split("</Button>").next().unwrap_or("");
@@ -247,6 +276,29 @@ mod tests {
         for junk in ["", "<", "<Button>", "<ExecutableName>fieldcraft.exe", "<Button><Input><ActionID>", "\u{0}\u{ffff}", "</Button><Button>"] {
             assert!(!leaves_buttons(junk), "{junk:?}");
         }
+    }
+
+    #[test]
+    fn a_profile_cut_short_is_other() {
+        let cut = HAND_WRITTEN.trim_end().strip_suffix("</AppCfg>").unwrap();
+        assert!(!leaves_buttons(cut));
+        assert!(!leaves_buttons(&format!("{cut}</AppCfg><AppCfg>")));
+        assert!(leaves_buttons(&format!("{HAND_WRITTEN}\n<!-- saved -->\n")));
+    }
+
+    /// Only the default bank counts: buttons disabled in another bank still reach the driver
+    /// while the default bank is in use.
+    #[test]
+    fn buttons_disabled_only_in_another_bank_do_not_count() {
+        let other = HAND_WRITTEN.replacen(r#"<ButtonBank Default="true">"#, r#"<ButtonBank Default="false">"#, 1);
+        assert!(!leaves_buttons(&other));
+        let menu_on = r#"<ButtonBank Default="true"><ID>Default</ID>
+    <Button><Input><ActionID>V3DK_MENU</ActionID></Input><Output><ActionID>V3DK_MENU</ActionID></Output></Button>
+  </ButtonBank><ButtonBank Default="false"><ID>Second</ID>"#;
+        let split = HAND_WRITTEN.replacen(r#"<ButtonBank Default="true"><ID>Default</ID>"#, menu_on, 1);
+        assert!(!leaves_buttons(&split), "the default bank still sends Menu to the driver");
+        // An unclosed default bank is not read as complete.
+        assert!(!leaves_buttons(&HAND_WRITTEN.replacen("</ButtonBank>", "", 1)));
     }
 
     #[test]
