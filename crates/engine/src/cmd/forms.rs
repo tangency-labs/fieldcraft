@@ -52,6 +52,7 @@ pub const BOUNDARY_CONDITION_DELETE: &[Field] = existing!("Boundary condition", 
 pub const LOAD_DELETE: &[Field] = existing!("Load", C::Load);
 pub const AMPLITUDE_DELETE: &[Field] = existing!("Amplitude", C::Amplitude);
 pub const FLUID_DOMAIN_DELETE: &[Field] = existing!("Fluid domain", C::FluidDomain);
+pub const FLUID_REGION_DELETE: &[Field] = existing!("Fluid region", C::FluidRegion);
 pub const CONTACT_DELETE: &[Field] = existing!("Contact", C::Contact);
 pub const TIE_DELETE: &[Field] = existing!("Tie", C::Tie);
 pub const STEP_DELETE: &[Field] = existing!("Step", C::Step);
@@ -1295,6 +1296,80 @@ const FREE_SURFACE: Field = group(
 )
 .help("Liquid in part of the box and gas elsewhere: the liquid moves through the gas (a filling cavity, a collapsing column, a wave). The gas is at rest at zero gauge pressure; surface tension is not modelled.");
 
+/// What a boundary row of a finite-volume fluid region does to its faces.
+const REGION_CONDITION: &[Variant] = &[
+    variant("wall", "Wall", &[]),
+    variant("moving_wall", "Moving wall", &[xyz("velocity", "Velocity", D::Velocity).help("The wall's sliding velocity.").req()]),
+    variant(
+        "rotating_wall",
+        "Rotating wall",
+        &[
+            xyz("spin", "Spin", D::AngularVelocity).help("The angular velocity along its axis (right-hand rule).").req(),
+            xyz("about", "About", D::Length).help("A point on the rotation axis.").req(),
+        ],
+    ),
+    variant(
+        "inflow",
+        "Inflow",
+        &[
+            xyz("velocity", "Velocity", D::Velocity).help("The uniform inflow velocity, raised over the start-up ramp.").req(),
+            above("gust", "Start-up gust", D::None, 0.0, 0.5)
+                .help("A sideways kick of this fraction of the speed during the start-up ramp, so a symmetric flow starts shedding; empty for none."),
+        ],
+    ),
+    variant(
+        "outflow",
+        "Outflow",
+        &[num("pressure", "Pressure", D::Stress).help("The gauge pressure the flow leaves at.").def("0")],
+    ),
+];
+
+pub const FLUID_REGION: &[Field] = &[
+    NAME,
+    reference("material", "Fluid", C::Material).help("The fluid: a density and a viscosity.").req(),
+    references("bodies", "Bodies", C::Body).help("The bodies whose hex and wedge elements are the cells.").hint("every hex and wedge element"),
+    rows(
+        "boundaries",
+        "Boundaries",
+        &[
+            face_rows("faces", "Faces").help("The faces this condition applies to.").req(),
+            variants("condition", "Condition", REGION_CONDITION).help("What the flow does at those faces.").req().def(r#"{"type": "wall"}"#),
+        ],
+    )
+    .help("Conditions on faces of the cells; faces not listed are walls at rest.")
+    .hint("walls by default"),
+    rows(
+        "periodic",
+        "Periodic pairs",
+        &[
+            face_rows("a", "Side A").help("The faces of one side of the pair.").req(),
+            face_rows("b", "Side B").help("The faces of the other side, matched to side A by a translation.").req(),
+        ],
+    )
+    .help("Two face groups whose cells are matched across a translation."),
+    choice("depth", "Depth", &[("auto", "Auto: one cell deep is 2D"), ("three_dimensional", "Three-dimensional")])
+        .help("Auto pairs the two plane faces of a mesh one cell deep periodic, which makes it two-dimensional.")
+        .def("\"auto\""),
+    xyz("initial_velocity", "Initial velocity", D::Velocity).help("The fluid's velocity at the start."),
+    xyz("acceleration", "Acceleration", D::Acceleration).help("A body acceleration on the fluid, such as gravity."),
+    above("mach", "Mach number", D::None, 0.0, 0.3)
+        .help("The artificial sound speed's Mach number: lower is closer to incompressible and lengthens the start-up.")
+        .hint("0.01"),
+];
+
+/// A boundary row of a fluid region: its faces and their condition.
+pub const FLUID_REGION_BOUNDARY: &[Field] = &[
+    reference("region", "Region", C::FluidRegion).help("The fluid region to change.").req(),
+    face_rows("faces", "Faces").help("Pick faces in the view, then Use selection.").req(),
+    variants("condition", "Condition", REGION_CONDITION).help("What the flow does at those faces.").req(),
+];
+
+/// The region numbers check: a finite-volume step, or else a region.
+pub const FLUID_REGION_CHECK: &[Field] = &[
+    reference("step", "Step", C::Step).help("A finite-volume step to check.").hint("the first finite-volume step"),
+    reference("region", "Region", C::FluidRegion).help("The region whose first finite-volume step to check."),
+];
+
 pub const FLUID_DOMAIN: &[Field] = &[
     NAME,
     reference("material", "Fluid", C::Material).help("The fluid material: needs a density and a viscosity.").req(),
@@ -1763,6 +1838,32 @@ const PROCEDURE: Field = variants(
                 )
                 .help("Stop on its own once the flow stops changing; End time or Steps is then the longest it runs.")
                 .hint("runs its full length when off"),
+            ],
+        ),
+        variant(
+            "fluid_fv",
+            "Fluid (finite volume)",
+            &[
+                reference("domain", "Region", C::FluidRegion).help("The fluid region to solve.").req(),
+                positive("end_time", "End time", D::Time).help("Simulated flow time.").req(),
+                positive("time_step", "Time step", D::Time).help("The largest stable time step when empty.").hint("the largest stable"),
+                int("frames", "Frames", 1, 1000).help("How many result frames to keep.").def("10"),
+                num("frames_from", "Frames from", D::Time).help("The time of the first frame; the frames then spread evenly to the end.").hint("0"),
+                positive("ramp", "Start-up ramp", D::Time).help("The time an inflow rises over, from rest.").hint("nine acoustic periods"),
+                group(
+                    "reference",
+                    "Force coefficients",
+                    &[
+                        positive("speed", "Speed", D::Velocity).help("The reference speed U of the coefficients.").req(),
+                        positive("length", "Length", D::Length).help("The reference length L of the coefficients.").req(),
+                        positive("depth", "Depth", D::Length).help("The depth D the force is spread over, for a two-dimensional case.").req(),
+                    ],
+                )
+                .help("The speed, length and depth the force coefficients are taken against.")
+                .hint("from the inflow and the walls (2D)"),
+                points("probes", "Probe points", D::Length, fieldcraft_model::fluid_regions::MAX_FV_PROBES)
+                    .help("Points where the flow is sampled over time.")
+                    .hint("none"),
             ],
         ),
     ],

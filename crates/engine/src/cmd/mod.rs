@@ -36,6 +36,7 @@ pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as rel
 pub use solve::{FluidEstimate, fluid_estimate};
 mod external;
 mod fluid_measure;
+mod fluid_region;
 mod library;
 mod mirror;
 mod model;
@@ -236,6 +237,11 @@ pub static ALL: &[CommandSpec] = &[
     define::FLUID_DOMAIN_CREATE,
     define::FLUID_DOMAIN_EDIT,
     define::FLUID_DOMAIN_DELETE,
+    define::FLUID_REGION_CREATE,
+    define::FLUID_REGION_EDIT,
+    define::FLUID_REGION_DELETE,
+    fluid_region::FLUID_REGION_BOUNDARY,
+    fluid_region::FLUID_REGION_CHECK,
     define::FLUID_BOUNDARY,
     define::FLUID_THERMAL_BOUNDARY,
     define::FLUID_COMPONENT_LIMIT,

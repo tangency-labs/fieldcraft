@@ -709,7 +709,14 @@ pub static CATALOGUE: &[Capability] = &[
         Loads,
         "Flow",
         "The box of fluid cells, its fluid, and the obstacle bodies voxelised from their face-tagged surfaces",
-        &["model.fluid_domain.edit", "model.fluid_domain.delete", "model.fluid_domain.refine"],
+        &[
+            "model.fluid_domain.edit",
+            "model.fluid_domain.delete",
+            "model.fluid_domain.refine",
+            "model.fluid_region.create",
+            "model.fluid_region.edit",
+            "model.fluid_region.delete",
+        ],
     ),
     ready_more(
         "model.fluid_domain.boundary",
@@ -722,6 +729,8 @@ pub static CATALOGUE: &[Capability] = &[
             "model.fluid_domain.limit",
             "model.fluid_domain.absorbing_layer",
             "model.fluid_domain.actuator_disk",
+            "model.fluid_region.boundary",
+            "model.fluid_region.check",
         ],
     ),
     // ---- Interactions ----

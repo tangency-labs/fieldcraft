@@ -261,6 +261,8 @@ pub enum Collection {
     /// An amplitude (`model.amplitude.*`).
     Amplitude,
     FluidDomain,
+    /// A finite-volume fluid region (`model.fluid_region.*`).
+    FluidRegion,
     Step,
     /// A solved step.
     SolvedStep,
@@ -316,6 +318,7 @@ impl Collection {
             Collection::Load => "load",
             Collection::Amplitude => "amplitude",
             Collection::FluidDomain => "fluid domain",
+            Collection::FluidRegion => "fluid region",
             Collection::Step => "step",
             Collection::SolvedStep => "solved step",
             Collection::Body => "body",
@@ -358,6 +361,7 @@ impl Session {
             Collection::Load => Box::new(m.loads().keys().map(String::as_str)),
             Collection::Amplitude => Box::new(m.amplitudes().keys().map(String::as_str)),
             Collection::FluidDomain => Box::new(m.fluid_domains().keys().map(String::as_str)),
+            Collection::FluidRegion => Box::new(m.fluid_regions().keys().map(String::as_str)),
             Collection::Step => Box::new(m.steps().iter().map(|s| s.name.as_str())),
             Collection::SolvedStep => Box::new(self.solved_steps()),
             Collection::Body => Box::new(self.design.iter().flat_map(|d| d.bodies.iter().map(|b| b.name.as_str()))),
