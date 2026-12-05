@@ -126,17 +126,14 @@ fn number(v: &Value) -> f64 {
     v.as_f64().unwrap_or_else(|| panic!("{v} is no number"))
 }
 
-/// The result is kept as the step's, sampled on the block's surface with no side longer than
-/// a cell over the degree: the results display draws its uniform stress, a probe reads it at
-/// the sampled points with their faces, the reactions are those of the reply, and an edit of
-/// the model makes it stale.
+/// The result is kept as the step's on the block's surface, and an edit makes it stale.
 #[test]
 fn a_grid_solve_keeps_its_result_on_the_surface() {
     let (_dir, mut s) = pulled();
     let r = s.execute("solve.static.grid", &small()).unwrap();
     let (result, current) = s.latest_result("Pull").unwrap();
     let grid = result.grid().unwrap();
-    assert!(current && grid.body == "Block", "{r}");
+    assert!(current && grid.bodies == ["Block"], "{r}");
     let samples = grid.result.nodes.len();
     assert_eq!(r["samples"].as_u64(), Some(samples as u64), "{r}");
     assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");

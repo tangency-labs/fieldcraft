@@ -286,11 +286,11 @@ has none, and the triangles at it are drawn in the colour of a missing value.
   as for a mesh solve, and with lines where faces of the body meet. The other bodies and the
   imported surfaces shown are drawn beside it as their geometry, without their meshes; while
   its own body is hidden, the model is drawn instead. A section closes its cut in the colour of a missing value.
-- `solve.probe` reads it `at` points (the sampled point nearest each, with its `face` and its
-  `distance`) or at the `nodes` its replies name; a `set` or `elements` are refused.
+- `solve.probe` reads it `at` points (the sampled point nearest each, with its `body`, its
+  `face` and its `distance`) or at the `nodes` its replies name; a `set` or `elements` are refused.
 - `results.reactions` sums the reactions of the supported faces, over every set of faces asked
   for and in all, with no moment: where on a face its reaction acts is not kept.
-- `results.export.csv` writes both, a probe's points with their faces.
+- `results.export.csv` writes both, a probe's points with their bodies and faces.
 - `results.path`, `results.linearize`, `results.xy`, `results.export.vtu` and
   `model.initial_field.map` read a result through a mesh's nodes and elements and refuse it,
   naming the body.

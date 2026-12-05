@@ -1948,7 +1948,8 @@ fn probe_grid(grid: &crate::results::GridResult, step: &str, p: &Value) -> Resul
             let stress = i.and_then(|i| r.stress.get(i)).filter(|t| t.iter().all(|v| v.is_finite()));
             let mut entry = json!({
                 "node": label,
-                "face": grid.face_of(*label),
+                "body": grid.body_of(*label),
+                "face": grid.face_of(*label).map(|f| f.name.as_str()),
                 "xyz": xyz,
                 "displacement": i.and_then(|i| r.displacement.get(i)).filter(|u| u.iter().all(|v| v.is_finite())),
                 "stress": stress,

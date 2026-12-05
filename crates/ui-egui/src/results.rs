@@ -336,7 +336,7 @@ fn all_frames_range(session: &Session, result: &Arc<StepResult>, field: Field, p
 pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str]) -> Option<Prepared> {
     let (view, result, _) = shown(session).filter(|(_, r, _)| r.drawn_in(session))?;
     // A grid solve's result is on the surface it was sampled on, not on the model's mesh.
-    let own = result.own_display(base, bodies);
+    let own = result.own_display(base, bodies, |b| session.shows(fieldcraft_engine::ItemKind::Body, b));
     let base = own.as_ref().unwrap_or(base);
     if matches!(result.kind(), Kind::Fluid(_)) {
         let (flow, flow_error) = match trace(session, view, result, pick, base, bodies) {
@@ -421,7 +421,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
 pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Option<u64>, prepared: &Prepared) -> Option<Plot> {
     // A result with nothing to draw (a grid solve's result on a hidden body): the model shows.
     let (view, result, current) = shown(session).filter(|(_, r, _)| r.drawn_in(session))?;
-    let own = result.own_display(base, bodies);
+    let own = result.own_display(base, bodies, |b| session.shows(fieldcraft_engine::ItemKind::Body, b));
     let base = own.as_ref().unwrap_or(base);
     let nodes = result.nodes();
     let pick = pick(view, result, frame);

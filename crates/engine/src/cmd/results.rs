@@ -834,18 +834,18 @@ fn grid_reactions(s: &Session, step: &str, grid: &crate::results::GridResult, se
     for name in sets {
         let set = s.model.set(name).ok_or_else(|| EngineError::Params(format!("no set `{name}`")))?;
         let mesh = !(set.nodes.is_empty() && set.elements.is_empty() && set.faces.is_empty() && set.edges.is_empty());
-        let other = set.geometry.iter().any(|g| g.body != grid.body || g.entity.dimension() < 2);
+        let other = set.geometry.iter().any(|g| !grid.bodies.contains(&g.body) || g.entity.dimension() < 2);
         if mesh || other {
             return Err(EngineError::Params(format!(
-                "step `{step}` was solved on a grid, which keeps the reactions of faces of body `{}`: set `{name}` has {}",
-                grid.body,
+                "step `{step}` was solved on a grid, which keeps the reactions of faces of {}: set `{name}` has {}",
+                grid.named(),
                 if mesh { "nodes or elements of a mesh" } else { "edges, vertices or another body" }
             )));
         }
-        // The body itself (the only one the set may name) has every face.
+        // A body has every face of its own.
         let named = |r: &&crate::results::FaceReaction| {
-            fieldcraft_model::GeometryRef::face(grid.body.as_str(), r.face.as_str())
-                .is_ok_and(|face| set.geometry.iter().any(|g| g.entity == fieldcraft_model::Entity::Body || g.selects(&face)))
+            fieldcraft_model::GeometryRef::face(r.body.as_str(), r.face.as_str())
+                .is_ok_and(|face| set.geometry.iter().any(|g| (g.entity == fieldcraft_model::Entity::Body && g.body == r.body) || g.selects(&face)))
         };
         let mut row = face_sum(grid.reactions.iter().filter(named));
         row["set"] = json!(name);
@@ -1408,8 +1408,10 @@ fn probe_table(r: &Value, position: &dyn Fn(u32) -> Option<[f64; 3]>, display: &
             if let Some(name) = e.get("reference_point").and_then(Value::as_str) {
                 row.push(("reference_point".into(), Cell::Text(name.to_string())));
             }
-            // A grid solve's point is on a face of the body, where the reply says, not a mesh node.
+            // A grid solve's point is on a face of a body, where the reply says, not a mesh node.
             if let Some(face) = e.get("face").and_then(Value::as_str) {
+                let body = e.get("body").and_then(Value::as_str).unwrap_or_default();
+                row.push(("body".into(), Cell::Text(body.to_string())));
                 row.push(("face".into(), Cell::Text(face.to_string())));
             }
             let xyz = label.and_then(position).or_else(|| e.get("xyz").and_then(super::xyz_value));

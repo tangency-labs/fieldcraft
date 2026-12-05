@@ -62,13 +62,60 @@ fn square(step: &str) -> GridResult {
     };
     GridResult {
         design: DesignStamp::default(),
-        body: "Block".into(),
+        bodies: vec!["Block".into()],
         result,
         display,
         point_face: vec![Some(0), Some(0), Some(0), Some(1)],
-        faces: vec!["Top".into(), "Side".into()],
-        reactions: vec![FaceReaction { face: "Top".into(), force: [-1.0, 0.0, 0.0] }, FaceReaction { face: "Side".into(), force: [-2.0, 0.0, 0.0] }],
+        faces: vec![GridFace { body: 0, name: "Top".into() }, GridFace { body: 0, name: "Side".into() }],
+        reactions: vec![
+            FaceReaction { body: "Block".into(), face: "Top".into(), force: [-1.0, 0.0, 0.0] },
+            FaceReaction { body: "Block".into(), face: "Side".into(), force: [-2.0, 0.0, 0.0] },
+        ],
     }
+}
+
+/// [`square`] kept on two bodies: its second triangle's last point on face `Top` of body
+/// `Lid`, a face named as one of `Block`'s is. `Block`'s `Top` is held with −1 along x and
+/// `Lid`'s with −2.
+fn pair(step: &str) -> GridResult {
+    let mut g = square(step);
+    g.bodies.push("Lid".into());
+    g.faces.push(GridFace { body: 1, name: "Top".into() });
+    g.point_face = vec![Some(0), Some(0), Some(0), Some(2)];
+    g.reactions = vec![
+        FaceReaction { body: "Block".into(), face: "Top".into(), force: [-1.0, 0.0, 0.0] },
+        FaceReaction { body: "Lid".into(), face: "Top".into(), force: [-2.0, 0.0, 0.0] },
+    ];
+    g
+}
+
+/// [`square`] with a second square of `Lid`, on its face `Top`, one higher along z: two
+/// surfaces of their own, as a solve of two bodies keeps them.
+fn apart(step: &str) -> GridResult {
+    let mut g = square(step);
+    g.bodies.push("Lid".into());
+    g.faces.push(GridFace { body: 1, name: "Top".into() });
+    let lifted: Vec<DisplayNode> = g.display.nodes.iter().map(|n| DisplayNode { label: n.label + 4, p: Vec3 { z: 1.0, ..n.p } }).collect();
+    let tris: Vec<DisplayTri> = g
+        .display
+        .tris
+        .iter()
+        .map(|t| DisplayTri { p: t.p.map(|p| Vec3 { z: 1.0, ..p }), nodes: t.nodes.map(|n| n + 4), element: t.element + 2, face: 2, ..*t })
+        .collect();
+    for n in &lifted {
+        g.display.bounds.add(n.p);
+        g.result.nodes.push(n.label);
+    }
+    g.display.nodes.extend(lifted);
+    g.display.tris.extend(tris);
+    let r = &mut g.result;
+    (r.displacement, r.stress, r.von_mises) = (
+        [r.displacement.clone(), r.displacement.clone()].concat(),
+        [r.stress.clone(), r.stress.clone()].concat(),
+        [r.von_mises.clone(), r.von_mises.clone()].concat(),
+    );
+    g.point_face.extend([Some(2); 4]);
+    g
 }
 
 /// A session in SI units with a static step `Pull` whose result is [`square`], and a mesh of
@@ -157,8 +204,7 @@ fn the_reactions_of_a_grid_result_are_its_faces() {
     }
 }
 
-/// The CSV export writes a grid result's probe with each point's place and face, and its
-/// reactions with the number of faces summed.
+/// The CSV export writes each point's body and face, and the reactions with their face count.
 #[test]
 fn a_grid_result_is_exported_as_csv() {
     let mut s = solved();
@@ -169,13 +215,62 @@ fn a_grid_result_is_exported_as_csv() {
     let text = std::fs::read_to_string(&path).unwrap();
     let mut lines = text.lines();
     let (header, row) = (lines.next().unwrap(), lines.next().unwrap());
-    assert!(header.starts_with("node,face,x [m],y [m],z [m],ux [m]"), "{text}");
-    assert!(row.starts_with(&format!("{},Top,1,1,0,0.001", GRID_LABELS + 2)), "{text}");
+    assert!(header.starts_with("node,body,face,x [m],y [m],z [m],ux [m]"), "{text}");
+    assert!(row.starts_with(&format!("{},Block,Top,1,1,0,0.001", GRID_LABELS + 2)), "{text}");
     s.execute("results.export.csv", &json!({"what": "reactions", "path": path, "step": "Pull"})).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     assert_eq!(text.lines().next(), Some("set,faces,fx [N],fy [N],fz [N]"), "{text}");
     assert!(text.contains("total,2,-3,0,0"), "{text}");
+}
+
+/// A result on two bodies keeps each face with its body.
+#[test]
+fn a_grid_result_of_two_bodies_keeps_each_face_with_its_body() {
+    let mut s = solved();
+    s.store_result(StepResult::Grid(Box::new(pair("Pull"))));
+    // A probe names the body and the face of each point.
+    let r = s.execute("solve.probe", &json!({"step": "Pull", "nodes": [GRID_LABELS + 3, GRID_LABELS]})).unwrap();
+    let at = |k: usize| (r["nodes"][k]["body"].as_str(), r["nodes"][k]["face"].as_str());
+    assert_eq!((at(0), at(1)), ((Some("Lid"), Some("Top")), (Some("Block"), Some("Top"))), "{r}");
+    // A set picks its own body's face where both bodies have a `Top`.
+    for (set, geometry, force) in [
+        ("lid_top", json!([{"body": "Lid", "face": "Top"}]), -2.0),
+        ("block_top", json!([{"body": "Block", "face": "Top"}]), -1.0),
+        ("lid", json!([{"body": "Lid"}]), -2.0),
+        ("block", json!([{"body": "Block"}]), -1.0),
+    ] {
+        s.execute("model.set.create", &json!({"name": set, "geometry": geometry})).unwrap();
+        let r = s.execute("results.reactions", &json!({"step": "Pull", "sets": [set]})).unwrap();
+        assert_eq!((r["sets"][0]["faces"].as_u64(), r["sets"][0]["force"][0].as_f64()), (Some(1), Some(force)), "{set}: {r}");
+    }
+    let grid = pair("Pull");
+    let result = StepResult::Grid(Box::new(grid.clone()));
+    // The display draws both bodies as the result, and a refusal names both.
+    let base = DisplayMesh { bodies: 3, ..DisplayMesh::default() };
+    let shown = result.own_display(&base, &["Block", "Other", "Lid"], |_| true).unwrap();
+    assert_eq!((shown.meshed, shown.tris.len()), (vec![true, false, true], 2));
+    let e = result.on_mesh("results.path").unwrap_err().to_string();
+    assert!(e.contains("bodies `Block`, `Lid`"), "{e}");
+    assert_eq!((grid.body_of(GRID_LABELS + 3), grid.body_of(GRID_LABELS + 9)), (Some("Lid"), None));
+}
+
+/// Hiding a body of a result leaves out its triangles, its points and its share of the bounds.
+#[test]
+fn a_hidden_body_of_a_grid_result_is_not_drawn() {
+    let grid = apart("Pull");
+    let result = StepResult::Grid(Box::new(grid.clone()));
+    let base = DisplayMesh { bodies: 3, ..DisplayMesh::default() };
+    let all = result.own_display(&base, &["Block", "Other", "Lid"], |_| true).unwrap();
+    assert_eq!((all.tris.len(), all.nodes.len(), all.bounds.min.z, all.bounds.max.z), (4, 8, 0.0, 1.0));
+    // Each body alone: its two triangles and four points, at its own height.
+    for (shown, z) in [("Block", 0.0), ("Lid", 1.0)] {
+        let d = result.own_display(&base, &["Block", "Other", "Lid"], |b| b == shown).unwrap();
+        assert_eq!((d.tris.len(), d.nodes.len()), (2, 4), "{shown}");
+        assert!(d.tris.iter().all(|t| grid.body_of(t.nodes[0]) == Some(shown)), "{shown}");
+        assert!(d.nodes.iter().all(|n| grid.body_of(n.label) == Some(shown)), "{shown}");
+        assert_eq!((d.bounds.min.z, d.bounds.max.z), (z, z), "{shown}");
+    }
 }
 
 /// What reads a result through the mesh's nodes and elements refuses a grid result, naming
