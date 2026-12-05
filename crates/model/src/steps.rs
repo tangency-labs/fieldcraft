@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fluid_regions::MAX_FV_PROBES;
 use crate::fluid_zones::curve_value;
-use crate::{Error, Friction, Model, Result, check_name, context, finite, positive, require};
+use crate::{Error, Friction, Model, Result, check_name, context, finite, nonnegative, positive, require};
 
 /// Most steps in a model.
 pub const MAX_STEPS: usize = 1000;
@@ -55,6 +56,73 @@ fn second_order() -> u8 {
 
 fn default_frames() -> u32 {
     10
+}
+
+/// A finite-volume flow step (`Procedure::FluidFv`): the fluid region `domain` from rest (or its initial velocity)
+/// to `end_time` (s). Left out, the time step is the largest stable one, the start-up ramp nine acoustic periods of
+/// the region and the force-coefficient reference derived from the region.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FluidFv {
+    pub domain: String,
+    pub end_time: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_step: Option<f64>,
+    /// Fields kept, evenly from `frames_from` (default 0) to the end.
+    #[serde(default = "default_frames")]
+    pub frames: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames_from: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<ForceReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probes: Vec<[f64; 3]>,
+}
+
+/// What force coefficients are taken against: C = F / (½ ρ U² L D).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForceReference {
+    pub speed: f64,
+    pub length: f64,
+    pub depth: f64,
+}
+
+impl FluidFv {
+    pub fn validate(&self) -> Result<()> {
+        positive("end time", self.end_time)?;
+        if let Some(dt) = self.time_step {
+            positive("time step", dt)?;
+        }
+        if let Some(r) = self.ramp {
+            positive("the start-up ramp", r)?;
+        }
+        if !(1..=MAX_FLUID_FRAMES).contains(&self.frames) {
+            return Err(Error::Invalid(format!("a finite-volume step writes 1 to {MAX_FLUID_FRAMES} frames, got {}", self.frames)));
+        }
+        if let Some(t) = self.frames_from {
+            let from = nonnegative("the first frame time", t)?;
+            if from >= self.end_time {
+                return Err(Error::Invalid(format!("the first frame time {from} must be before the end time {}", self.end_time)));
+            }
+        }
+        if let Some(r) = self.reference {
+            positive("the reference speed", r.speed)?;
+            positive("the reference length", r.length)?;
+            positive("the reference depth", r.depth)?;
+        }
+        if self.probes.len() > MAX_FV_PROBES {
+            return Err(Error::Limit(format!("a finite-volume step samples at most {MAX_FV_PROBES} probes, got {}", self.probes.len())));
+        }
+        for p in &self.probes {
+            for c in p {
+                finite("a probe coordinate", *c)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What a step solves.
@@ -183,6 +251,8 @@ pub enum Procedure {
     /// force and torque by Maxwell stress (docs/rfc/0004-magnetostatics.md). Every material in use
     /// has electromagnetic properties; the far field is a prescribed magnetic potential.
     Magnetostatic {},
+    /// A finite-volume flow step of a fluid region ([`FluidFv`]): velocity, pressure and wall forces, always.
+    FluidFv(FluidFv),
 }
 
 /// Most frequencies a harmonic step's sweep takes: each is a factorization of the model.
@@ -1569,6 +1639,7 @@ impl Procedure {
             Procedure::Driven { .. } => "driven",
             Procedure::Harmonic(_) => "harmonic",
             Procedure::Magnetostatic {} => "magnetostatic",
+            Procedure::FluidFv(_) => "fluid_fv",
         }
     }
 
@@ -1580,6 +1651,19 @@ impl Procedure {
         }
     }
 
+    /// The fluid region a finite-volume step solves in.
+    pub fn fluid_region(&self) -> Option<&str> {
+        match self {
+            Procedure::FluidFv(f) => Some(&f.domain),
+            _ => None,
+        }
+    }
+
+    /// Whether the procedure solves a fluid, on a lattice domain or a finite-volume region.
+    pub fn is_fluid(&self) -> bool {
+        self.fluid_domain().is_some() || self.fluid_region().is_some()
+    }
+
     /// Whether the procedure solves for the motion of the solids (not pure heat transfer or
     /// fluid flow).
     pub fn is_structural(&self) -> bool {
@@ -1587,6 +1671,7 @@ impl Procedure {
             self,
             Procedure::HeatTransfer { .. }
                 | Procedure::Fluid { .. }
+                | Procedure::FluidFv(_)
                 | Procedure::Cavity { .. }
                 | Procedure::Driven { .. }
                 | Procedure::Magnetostatic {}
@@ -1639,6 +1724,9 @@ impl Procedure {
         }
         if let Procedure::Harmonic(h) = self {
             return h.validate();
+        }
+        if let Procedure::FluidFv(f) = self {
+            return f.validate();
         }
         if let Procedure::Fluid { end_time, steps, time_step, frames, magic, sigma, ref steady, inlet_ramp, .. } = *self {
             if let Some(st) = steady {
@@ -1727,7 +1815,7 @@ impl Procedure {
             Procedure::Frequency { .. } | Procedure::Buckle { .. } | Procedure::Harmonic(_) => [OutputVariable::Displacement].into_iter().collect(),
             Procedure::ExplicitDynamic(_) => [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect(),
             // Velocity, pressure and wall forces, always.
-            Procedure::Fluid { .. } => BTreeSet::new(),
+            Procedure::Fluid { .. } | Procedure::FluidFv(_) => BTreeSet::new(),
             Procedure::HeatTransfer { .. } => [OutputVariable::Temperature, OutputVariable::HeatFlux].into_iter().collect(),
             // As an explicit step's: the motion and the element stresses of each frame.
             Procedure::ImplicitDynamic(_) => [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect(),
@@ -1825,9 +1913,9 @@ impl Step {
     /// new procedure's default output and, for a fluid step, nothing active (a fluid step takes
     /// its conditions from its domain); between structural procedures the output and table stay.
     pub fn set_procedure(&mut self, procedure: Procedure) {
-        if procedure.fluid_domain().is_some() != self.procedure.fluid_domain().is_some() {
+        if procedure.is_fluid() != self.procedure.is_fluid() {
             self.output = procedure.default_output();
-            if procedure.fluid_domain().is_some() {
+            if procedure.is_fluid() {
                 self.boundary_conditions.clear();
                 self.loads.clear();
             }
@@ -1867,6 +1955,8 @@ pub struct StepInputs<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     initial_fields: &'a BTreeMap<String, crate::InitialField>,
     fluid_domains: &'a BTreeMap<String, crate::FluidDomain>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    fluid_regions: &'a BTreeMap<String, crate::FluidRegion>,
     step: &'a Step,
 }
 
@@ -1925,6 +2015,7 @@ impl Model {
             },
             initial_fields: if crate::initial::acts_in(&step.procedure) { &self.initial_fields } else { &NO_FIELDS },
             fluid_domains: &self.fluid_domains,
+            fluid_regions: &self.fluid_regions,
             step,
         })
     }
@@ -1974,15 +2065,26 @@ impl Model {
         for set in step.procedure.sets() {
             require(&self.sets, "set", set).map_err(|e| context("step", &step.name, e))?;
         }
+        // A fluid step takes its conditions from its domain or region and always writes its flow fields.
+        let no_conditions = |what: &str| -> Result<()> {
+            if step.boundary_conditions.is_empty() && step.loads.is_empty() && step.output.is_empty() {
+                return Ok(());
+            }
+            Err(context(
+                "step",
+                &step.name,
+                Error::Invalid(format!(
+                    "a fluid step takes its conditions from its {what} and always writes velocity, pressure and wall forces: list no boundary conditions, loads or output"
+                )),
+            ))
+        };
         if let Some(domain) = step.procedure.fluid_domain() {
             require(&self.fluid_domains, "fluid domain", domain).map_err(|e| context("step", &step.name, e))?;
-            if !(step.boundary_conditions.is_empty() && step.loads.is_empty() && step.output.is_empty()) {
-                return Err(context(
-                    "step",
-                    &step.name,
-                    Error::Invalid("a fluid step takes its conditions from its fluid domain and always writes velocity, pressure and wall forces: list no boundary conditions, loads or output".into()),
-                ));
-            }
+            no_conditions("fluid domain")?;
+        }
+        if let Some(region) = step.procedure.fluid_region() {
+            require(&self.fluid_regions, "fluid region", region).map_err(|e| context("step", &step.name, e))?;
+            no_conditions("fluid region")?;
         }
         for b in &step.boundary_conditions {
             require(&self.boundary_conditions, "boundary condition", b).map_err(|e| context("step", &step.name, e))?;

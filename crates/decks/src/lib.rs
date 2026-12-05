@@ -125,7 +125,7 @@ pub(crate) fn fluid_step(format: &'static str, step: &str) -> Error {
 
 /// Every writer's first check: the model has no fluid step.
 pub(crate) fn refuse_fluid(format: &'static str, model: &Model) -> Result<()> {
-    match model.steps().iter().find(|s| s.procedure.fluid_domain().is_some()) {
+    match model.steps().iter().find(|s| s.procedure.is_fluid()) {
         Some(step) => Err(fluid_step(format, &step.name)),
         None => Ok(()),
     }

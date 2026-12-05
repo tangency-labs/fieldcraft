@@ -307,7 +307,7 @@ fn run_all(s: &mut Session, _: &Value) -> Result<Value> {
                 Procedure::Buckle { .. } => (run_buckle, "solve.buckle"),
                 Procedure::ExplicitDynamic(_) => (run_explicit, "solve.explicit"),
                 Procedure::ImplicitDynamic(_) => (super::implicit_dynamic::run, "solve.implicit_dynamic"),
-                Procedure::Fluid { .. } => (run_fluid, "solve.fluid"),
+                Procedure::Fluid { .. } | Procedure::FluidFv(_) => (run_fluid, "solve.fluid"),
                 Procedure::NonlinearStatic(_) => (run_nonlinear, "solve.nonlinear"),
                 Procedure::Cavity { .. } => (run_cavity, "solve.cavity"),
                 Procedure::Magnetostatic {} => (run_magnetostatic, "solve.magnetostatic"),

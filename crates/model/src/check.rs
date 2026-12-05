@@ -223,7 +223,7 @@ impl Model {
 
         // A model of fluid steps alone needs no mesh: its domains carry their own grid; one of
         // point masses, springs and dashpots alone is its own mesh.
-        let fluid_only = !self.steps.is_empty() && self.steps.iter().all(|s| s.procedure.fluid_domain().is_some());
+        let fluid_only = !self.steps.is_empty() && self.steps.iter().all(|s| s.procedure.is_fluid());
         if self.elements.is_empty() && !fluid_only && self.masses.is_empty() && self.springs.is_empty() {
             d.error("model", "the mesh has no elements");
         }
@@ -371,7 +371,23 @@ impl Model {
                 d.error(&subject, format!("material `{}` has no elastic constants", sec.material));
             }
         }
-        let unsectioned: Vec<u32> = self.elements.keys().filter(|e| !owner.contains_key(e)).copied().collect();
+        // A finite-volume region's cells are its grid: they need no section (no solid behaviour applies to them).
+        let fluid_cells: std::collections::BTreeSet<u32> = self
+            .fluid_regions
+            .values()
+            .flat_map(|r| {
+                if r.bodies.is_empty() {
+                    self.elements
+                        .iter()
+                        .filter(|(_, e)| matches!(e.kind, ElementKind::Hex8 | ElementKind::Wedge6))
+                        .map(|(l, _)| *l)
+                        .collect::<Vec<u32>>()
+                } else {
+                    r.bodies.iter().flat_map(|b| self.body_elements(b)).collect()
+                }
+            })
+            .collect();
+        let unsectioned: Vec<u32> = self.elements.keys().filter(|e| !owner.contains_key(e) && !fluid_cells.contains(e)).copied().collect();
         if !unsectioned.is_empty() {
             d.error("model", format!("elements {} have no section", first_labels(&unsectioned)));
         }
@@ -392,6 +408,7 @@ impl Model {
                     | Procedure::Buckle { .. }
                     | Procedure::NonlinearStatic(_)
                     | Procedure::Fluid { .. }
+                    | Procedure::FluidFv(_)
                     | Procedure::HeatTransfer { transient: None }
                     | Procedure::CoupledTemperatureDisplacement {}
                     | Procedure::Cavity { .. }
@@ -694,7 +711,7 @@ impl Model {
                 }
             }
             // A fluid step writes its flow fields always and lists no output.
-            if s.procedure.fluid_domain().is_none() {
+            if !s.procedure.is_fluid() {
                 if s.output.is_empty() {
                     d.warning(&subject, "requests no output, so it writes no results");
                 }
@@ -829,6 +846,8 @@ impl Model {
                     }
                     continue;
                 }
+                // The fluid region holds its own conditions: nothing structural applies to it.
+                Procedure::FluidFv(_) => continue,
                 Procedure::ExplicitDynamic(e) => {
                     let moves = e.initial_velocities.iter().any(|v| v.velocity.iter().any(|c| *c != 0.0));
                     if s.loads.is_empty() && !prescribes_motion && !moves {
@@ -899,7 +918,8 @@ impl Model {
                 | Procedure::Frequency { .. }
                 | Procedure::Cavity { .. }
                 | Procedure::Driven { .. }
-                | Procedure::Fluid { .. } => false,
+                | Procedure::Fluid { .. }
+                | Procedure::FluidFv(_) => false,
             };
             if !timeless {
                 continue;
