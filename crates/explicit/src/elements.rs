@@ -72,10 +72,11 @@ use fieldcraft_fem::material::stress;
 use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::plasticity::{Increment, PointState};
 use fieldcraft_fem::rotation::{self, IDENTITY, Mat3, Polar};
+use fieldcraft_fem::shell::{ExplicitShellResponse, ShellStress};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
-use fieldcraft_model::{BulkViscosity, HourglassKind, StressRate};
+use fieldcraft_model::{BulkViscosity, Hourglass, HourglassKind, StressRate};
 
-use crate::system::{Material, NODE_DOFS, System};
+use crate::system::{Material, System};
 use crate::{Error, Result};
 
 /// Scratch vectors of one evaluation.
@@ -158,6 +159,10 @@ pub struct State {
     pub elements: Vec<ElementState>,
     /// Elements eroded during the latest evaluation: (index, failure).
     pub eroded: Vec<(usize, Failure)>,
+    /// Nodal finite-rotation triads R ∈ SO(3) (when the system carries shells).
+    pub triads: Vec<Mat3>,
+    /// Section forces and surface stresses of each shell element, in [`System::shells`] order.
+    pub shells: Vec<ShellStress>,
 }
 
 impl State {
@@ -170,6 +175,7 @@ impl State {
             .chain(sys.tets.iter().map(|t| (t.index, t.material, 1.0)))
             .chain(sys.quads.iter().map(|q| (q.index, q.material, q.thickness)))
             .chain(sys.tris.iter().map(|t| (t.index, t.material, t.thickness)))
+            .chain(sys.shells.iter().map(|s| (s.index, s.material, s.shell.shell().section().thickness)))
         {
             if let Some(slot) = info.get_mut(index) {
                 *slot = (m, t);
@@ -193,33 +199,47 @@ impl State {
                 }
             })
             .collect();
-        State { elements, eroded: Vec::new() }
+        let triads = if sys.shells.is_empty() { Vec::new() } else { vec![IDENTITY; sys.labels.len()] };
+        let shells = sys
+            .shells
+            .iter()
+            .map(|s| ShellStress {
+                axes: s.shell.shell().axes(),
+                forces: vec![[0.0; 8]; s.node_count],
+                bottom: vec![[0.0; 6]; s.node_count],
+                middle: vec![[0.0; 6]; s.node_count],
+                top: vec![[0.0; 6]; s.node_count],
+            })
+            .collect();
+        State { elements, eroded: Vec::new(), triads, shells }
     }
 }
 
-pub(crate) fn gather<const N: usize>(x: &[f64], nodes: &[usize; N]) -> [[f64; 3]; N] {
+pub(crate) fn gather<const N: usize>(x: &[f64], node_offset: &[usize], nodes: &[usize; N]) -> [[f64; 3]; N] {
     // Loops rather than nested array maps, which were not inlined in the element loops.
     let mut out = [[0.0; 3]; N];
     for (o, n) in out.iter_mut().zip(nodes) {
+        let base = node_offset.get(*n).copied().unwrap_or(0);
         for (k, c) in o.iter_mut().enumerate() {
-            *c = x.get(NODE_DOFS * n + k).copied().unwrap_or(0.0);
+            *c = x.get(base + k).copied().unwrap_or(0.0);
         }
     }
     out
 }
 
-/// Add a node's vector into a per-degree-of-freedom vector.
-pub(crate) fn add_at(f: &mut [f64], node: usize, v: &[f64; 3]) {
+/// Add a 3-component nodal vector at DOF `offset` (`offset..offset + 3`) into `f`.
+pub(crate) fn add_at(f: &mut [f64], offset: usize, v: &[f64; 3]) {
     for (k, c) in v.iter().enumerate() {
-        if let Some(x) = f.get_mut(NODE_DOFS * node + k) {
+        if let Some(x) = f.get_mut(offset + k) {
             *x += c;
         }
     }
 }
 
-fn scatter<const N: usize>(f: &mut [f64], nodes: &[usize; N], v: &[[f64; 3]; N]) {
+fn scatter<const N: usize>(f: &mut [f64], node_offset: &[usize], nodes: &[usize; N], v: &[[f64; 3]; N]) {
     for (n, vi) in nodes.iter().zip(v) {
-        add_at(f, *n, vi);
+        let off = node_offset.get(*n).copied().unwrap_or(0);
+        add_at(f, off, vi);
     }
 }
 
@@ -276,7 +296,7 @@ impl<const N: usize> Nodal<N> {
         for (x, n) in x.iter_mut().zip(nodes) {
             *x = sys.xyz.get(*n).copied().unwrap_or_default();
         }
-        Nodal { x, u: gather(m.u, nodes), du: gather(m.du, nodes), v: gather(m.v, nodes) }
+        Nodal { x, u: gather(m.u, &sys.node_offset, nodes), du: gather(m.du, &sys.node_offset, nodes), v: gather(m.v, &sys.node_offset, nodes) }
     }
 
     /// The positions X + u − s·Δu.
@@ -854,18 +874,18 @@ fn run<T: Send>(
 }
 
 /// Add an element's forces into the workspace and return its critical increment.
-fn add<const N: usize>(ws: &mut Workspace, nodes: &[usize; N], f: &Forces<N>) -> f64 {
-    add_into([&mut ws.stress_force, &mut ws.hourglass_force, &mut ws.viscous_force], nodes, f)
+fn add<const N: usize>(ws: &mut Workspace, node_offset: &[usize], nodes: &[usize; N], f: &Forces<N>) -> f64 {
+    add_into([&mut ws.stress_force, &mut ws.hourglass_force, &mut ws.viscous_force], node_offset, nodes, f)
 }
 
 /// [`add`] into the stress, hourglass and viscous force vectors given apart from the workspace.
-fn add_into<const N: usize>([stress, hourglass, viscous]: [&mut [f64]; 3], nodes: &[usize; N], f: &Forces<N>) -> f64 {
+fn add_into<const N: usize>([stress, hourglass, viscous]: [&mut [f64]; 3], node_offset: &[usize], nodes: &[usize; N], f: &Forces<N>) -> f64 {
     if let Some(h) = &f.hourglass {
-        scatter(hourglass, nodes, h);
+        scatter(hourglass, node_offset, nodes, h);
     }
-    scatter(stress, nodes, &f.stress);
+    scatter(stress, node_offset, nodes, &f.stress);
     if let Some(q) = &f.viscous {
-        scatter(viscous, nodes, q);
+        scatter(viscous, node_offset, nodes, q);
     }
     f.critical
 }
@@ -989,7 +1009,7 @@ fn tetrahedron(
         // strain): each node's pressure U′(J_a) from its tetrahedra's volume ratio, the element's
         // the mean of its nodes', with the isochoric stress of its own F.
         Some(model) => {
-            let u = gather(m.u, &t.nodes);
+            let u = gather(m.u, &sys.node_offset, &t.nodes);
             let mut f = t.kinematics.gradient(&u);
             for k in 0..3 {
                 f[k][k] += 1.0;
@@ -1204,19 +1224,40 @@ fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementSt
     Ok(Outcome::Forces(element.finish(&es.point.stress, &step.e.v, m.bulk)))
 }
 
+/// Project a 3 × 3 matrix back onto SO(3) via modified Gram–Schmidt on its rows.
+fn orthonormalize(r: &Mat3) -> Mat3 {
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let n0 = norm(r[0]);
+    if n0 == 0.0 || !n0.is_finite() {
+        return IDENTITY;
+    }
+    let e0 = r[0].map(|c| c / n0);
+    let proj = dot(r[1], e0);
+    let r1 = [r[1][0] - proj * e0[0], r[1][1] - proj * e0[1], r[1][2] - proj * e0[2]];
+    let n1 = norm(r1);
+    if n1 == 0.0 || !n1.is_finite() {
+        return IDENTITY;
+    }
+    let e1 = r1.map(|c| c / n1);
+    let e2 = [e0[1] * e1[2] - e0[2] * e1[1], e0[2] * e1[0] - e0[0] * e1[2], e0[0] * e1[1] - e0[1] * e1[0]];
+    [e0, e1, e2]
+}
+
 /// Evaluate the internal forces at the motion `m` into `ws`, updating the element states, and
 /// return the smallest critical increment of the elements still in the analysis.
 ///
 /// The elements are updated in parallel (each owns its state); their nodal forces are added in
-/// element order (`hexes`, `tets`, `quads`, `tris`, then `rods` and `discrete`), so every sum is
-/// the one of a sequential loop and the result does not depend on the number of threads.
+/// element order (`hexes`, `tets`, `quads`, `tris`, `rods`, `shells`, then `discrete`), so every
+/// sum is the one of a sequential loop and the result does not depend on the number of threads.
 pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Workspace) -> Result<f64> {
     for f in [&mut ws.stress_force, &mut ws.hourglass_force, &mut ws.viscous_force] {
         f.fill(0.0);
     }
     state.eroded.clear();
     let mut critical = f64::INFINITY;
-    let State { elements, eroded } = state;
+    let elements = &mut state.elements;
+    let eroded = &mut state.eroded;
     let hexes = &sys.hexes;
     run(
         elements,
@@ -1231,7 +1272,7 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
             match outcome {
                 Outcome::Skipped => {}
                 Outcome::Eroded(failure) => eroded.push((h.index, failure)),
-                Outcome::Forces(f) => critical = critical.min(add(ws, &h.nodes, &f)),
+                Outcome::Forces(f) => critical = critical.min(add(ws, &sys.node_offset, &h.nodes, &f)),
             }
             Ok(())
         },
@@ -1294,7 +1335,8 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
         }
         // Pass 2: each tetrahedron's update, its forces added in tetrahedron order as they come
         // (the workspace's fields borrowed apart, so no list of them is kept).
-        let State { elements, eroded } = state;
+        let elements = &mut state.elements;
+        let eroded = &mut state.eroded;
         let Workspace { theta, tet_ratio, tet_increment, stress_force, hourglass_force, viscous_force, .. } = &mut *ws;
         let (theta, ratio, increments) = (&*theta, &*tet_ratio, &*tet_increment);
         run(
@@ -1309,7 +1351,8 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 match (tets.get(k), outcome) {
                     (Some(t), Outcome::Eroded(failure)) => eroded.push((t.index, failure)),
                     (Some(t), Outcome::Forces(f)) => {
-                        critical = critical.min(add_into([&mut *stress_force, &mut *hourglass_force, &mut *viscous_force], &t.nodes, &f));
+                        critical =
+                            critical.min(add_into([&mut *stress_force, &mut *hourglass_force, &mut *viscous_force], &sys.node_offset, &t.nodes, &f));
                     }
                     _ => {}
                 }
@@ -1318,7 +1361,8 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
         )?;
     }
     if !sys.quads.is_empty() {
-        let State { elements, eroded } = state;
+        let elements = &mut state.elements;
+        let eroded = &mut state.eroded;
         let quads = &sys.quads;
         run(
             elements,
@@ -1333,14 +1377,15 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 match outcome {
                     Outcome::Skipped => {}
                     Outcome::Eroded(failure) => eroded.push((q.index, failure)),
-                    Outcome::Forces(f) => critical = critical.min(add(ws, &q.nodes, &f)),
+                    Outcome::Forces(f) => critical = critical.min(add(ws, &sys.node_offset, &q.nodes, &f)),
                 }
                 Ok(())
             },
         )?;
     }
     if !sys.tris.is_empty() {
-        let State { elements, eroded } = state;
+        let elements = &mut state.elements;
+        let eroded = &mut state.eroded;
         let tris = &sys.tris;
         run(
             elements,
@@ -1355,7 +1400,7 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 match outcome {
                     Outcome::Skipped => {}
                     Outcome::Eroded(failure) => eroded.push((t.index, failure)),
-                    Outcome::Forces(f) => critical = critical.min(add(ws, &t.nodes, &f)),
+                    Outcome::Forces(f) => critical = critical.min(add(ws, &sys.node_offset, &t.nodes, &f)),
                 }
                 Ok(())
             },
@@ -1369,6 +1414,79 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
         }
         if let Some(mat) = sys.materials.get(r.material) {
             critical = critical.min(r.length / mat.wave_speed);
+        }
+    }
+    if !sys.shells.is_empty() {
+        if sys.nonlinear && m.dt > 0.0 {
+            for (node, triad) in state.triads.iter_mut().enumerate() {
+                if let Some(roff) = sys.rot_offset(node) {
+                    let dtheta = [0, 1, 2].map(|k| m.du.get(roff + k).copied().unwrap_or(0.0));
+                    if dtheta != [0.0; 3] {
+                        let q = rotation::exp_so3(dtheta);
+                        *triad = orthonormalize(&rotation::mul(&q, triad));
+                    }
+                }
+            }
+        }
+        let triads = &state.triads;
+        let hourglass = Hourglass { kind: sys.hourglass, coefficient: sys.hourglass_coefficient };
+        let mut results: Vec<Result<ExplicitShellResponse>> = Vec::with_capacity(sys.shells.len());
+        results.resize_with(sys.shells.len(), || Err(Error::Internal("shell evaluation".into())));
+        let mut chunks: Vec<&mut [Result<ExplicitShellResponse>]> = results.chunks_mut(BLOCK).collect();
+        fieldcraft_parallel::for_each_mut(&mut chunks, |c, slots| {
+            let start = c * BLOCK;
+            for (k, slot) in slots.iter_mut().enumerate() {
+                let Some(s) = sys.shells.get(start + k) else { continue };
+                let nc = s.node_count;
+                let rho = sys.materials.get(s.material).map_or(0.0, |mat| mat.density) * s.mass_factor;
+                *slot = if sys.nonlinear {
+                    let mut x = [[0.0; 3]; 4];
+                    let mut r = [IDENTITY; 4];
+                    let mut vt = [[0.0; 3]; 4];
+                    let mut vr = [[0.0; 3]; 4];
+                    for i in 0..nc {
+                        let n = s.nodes[i];
+                        let p = sys.xyz.get(n).copied().unwrap_or_default();
+                        let off = sys.trans_offset(n);
+                        let roff = sys.rot_offset(n).unwrap_or(off + 3);
+                        for d in 0..3 {
+                            x[i][d] = p[d] + m.u.get(off + d).copied().unwrap_or(0.0);
+                            vt[i][d] = m.v.get(off + d).copied().unwrap_or(0.0);
+                            vr[i][d] = m.v.get(roff + d).copied().unwrap_or(0.0);
+                        }
+                        r[i] = triads.get(n).copied().unwrap_or(IDENTITY);
+                    }
+                    s.shell
+                        .corotational_forces(&x[..nc], &r[..nc], &vt[..nc], &vr[..nc], &s.mass[..nc], &s.rotary[..nc], rho, hourglass)
+                        .map_err(|e| Error::element(s.label, e))
+                } else {
+                    let u_el: [f64; 24] = std::array::from_fn(|d| if d < 6 * nc { m.u.get(s.dofs[d]).copied().unwrap_or(0.0) } else { 0.0 });
+                    let v_el: [f64; 24] = std::array::from_fn(|d| if d < 6 * nc { m.v.get(s.dofs[d]).copied().unwrap_or(0.0) } else { 0.0 });
+                    Ok(s.shell.small_forces(&u_el[..6 * nc], &v_el[..6 * nc], &s.mass[..nc], &s.rotary[..nc], rho, hourglass))
+                };
+            }
+        });
+        for (s, res) in sys.shells.iter().zip(results) {
+            let resp = res?;
+            let ndofs = 6 * s.node_count;
+            for (d, f) in s.dofs.iter().zip(resp.global_forces).take(ndofs) {
+                if let Some(slot) = ws.stress_force.get_mut(*d) {
+                    *slot += f;
+                }
+            }
+            for (d, f) in s.dofs.iter().zip(resp.hourglass_forces).take(ndofs) {
+                if let Some(slot) = ws.hourglass_force.get_mut(*d) {
+                    *slot += f;
+                }
+            }
+            if let Some(es) = state.elements.get_mut(s.index) {
+                es.point.stress = resp.top_stress;
+                es.strain = resp.top_strain;
+            }
+            if let Some(slot) = state.shells.get_mut(s.shell_index) {
+                *slot = resp.shell_stress;
+            }
+            critical = critical.min(resp.critical_increment);
         }
     }
     for l in &sys.discrete.links {

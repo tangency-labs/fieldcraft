@@ -74,7 +74,7 @@ Ux (radial), Uy (axial) and Rz.
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
-| `integration` | `full`, `reduced` | `full` | `reduced` exists for hex20 (2 × 2 × 2) and quad8 (2 × 2), and for hex8 and 2D plane stress / plane strain quad4 in explicit dynamics (one point with hourglass control); elsewhere it is refused |
+| `integration` | `full`, `reduced` | `full` | `reduced` exists for hex20 (2 × 2 × 2) and quad8 (2 × 2), and for hex8, 2D plane stress / plane strain quad4, and 3D quad4 shells in explicit dynamics (one point with hourglass control); elsewhere it is refused |
 | `incompatible_modes` | `true`, `false` | `false` | enhanced bending modes: hex8 (solid sections) and quad4 (2D sections) only; needs full integration |
 | `hybrid` | `true`, `false` | `false` | mixed displacement–pressure: solid, plane strain and axisymmetric sections only; isotropic materials only |
 | `beam_theory` | `timoshenko`, `euler_bernoulli` | `timoshenko` | beam sections only; Euler–Bernoulli is the shear-rigid Hermite cubic element without rotary inertia in bending (beam2 only: the check refuses it on beam3) |
@@ -83,7 +83,7 @@ Ux (radial), Uy (axial) and Rz.
 
 | Command | Fields | Meaning |
 |---|---|---|
-| `model.mass.create` | `target` (`{"set"}` or `{"reference_point"}`), `mass` (a number or `[mx, my, mz]`), `inertia` `[I11, I22, I33, I12, I13, I23]` | a point mass at every node of the target, each with the full value; rotary inertia needs rotations (a reference point) |
+| `model.mass.create` | `target` (`{"set"}` or `{"reference_point"}`), `mass` (a number or `[mx, my, mz]`), `inertia` `[I11, I22, I33, I12, I13, I23]` | a point mass at every node of the target, each with the full value; rotary inertia needs rotations (a reference point, or a shell/beam node; explicit dynamics requires isotropic diagonal inertia) |
 | `model.spring.create` | `type` `spring` (`stiffness`) or `dashpot` (`coefficient`); `first`, `second` (optional); `direction` `{"dof": 1..6}`, `{"vector": [x, y, z]}` or `"line"` | without `second` each node of `first` connects to the ground; `dof` 4–6 is torsional; `"line"` acts along the two ends (two-point only) |
 
 ## Theory
@@ -135,7 +135,10 @@ unknowns per coupled reference point. Assembly (`sparse::add_block(k, layout, sl
 data)`, `add_scalar`, `add_diagonal`) works for any mix of kinds per node, so a solid sharing
 nodes with a shell adds its translation block into the shell nodes' six-unknown blocks. Boundary
 conditions and loads address (node, kind): a boundary condition holds the kinds a node carries,
-and a moment needs rotations. The explicit solver carries three translations (`NODE_DOFS = 3`, with `Uz = 0` held fixed on 2D plane continuum models where only `Ux` and `Uy` are active) for solid, 2D plane continuum (`plane_stress`, `plane_strain`), and truss nodes.
+and a moment needs rotations. The explicit solver assigns degrees of freedom through `DofLayout`:
+three translations (`Ux, Uy, Uz`) for solids and trusses, two active translations (`Ux, Uy` with
+`Uz = 0`) for 2D plane continuum (`plane_stress`, `plane_strain`) nodes, and six DOFs (`Ux..Rz`) for
+3D shell (`tri3`, `quad4`) nodes, so solids, shells, and trusses can share nodes in one explicit mesh.
 
 ### Shape functions
 
@@ -636,17 +639,19 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
 | generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
-| shell tri3, quad4 | yes | refused | refused | refused | refused |
+| shell tri3, quad4 | yes | refused | refused | refused | tri3 (MITC3, full integration) and quad4 (Belytschko–Lin–Tsay one-point reduced integration with hourglass control); isotropic linear elastic |
 | axisymmetric shell beam2 | yes | refused | refused | refused | refused |
 | beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | refused |
 | rod2, rod3 | yes | refused | refused | refused | rod2; rod3 with `nonlinear_geometry: false` only; elastic only |
-| point mass, spring, dashpot | yes (dashpots ignored) | yes (dashpots ignored) | — | springs, along their fixed directions | translational ones; rotary inertia and torsional springs refused |
+| point mass, spring, dashpot | yes (dashpots ignored) | yes (dashpots ignored) | — | springs, along their fixed directions | translational ones; isotropic rotary inertia and torsional springs/dashpots on shell nodes (anisotropic inertia refused) |
 
 A pipe pressure acts in linear static steps; frequency steps ignore loads, and explicit dynamics refuses it (it has no beams).
 
 Explicit dynamics uses its own kernels for the one-point hexahedron and one-point 2D quadrilateral
 (uniform strain with Flanagan–Belytschko hourglass control), the constant-strain 2D triangle,
-and the nodal-pressure tetrahedron ([Explicit dynamics](explicit-dynamics.md)). The finite-strain
+the nodal-pressure tetrahedron, and explicit 3D shells (`ExplicitShell`: Belytschko–Lin–Tsay quad4
+with Flanagan–Belytschko hourglass control, warped rigid links, and Hughes–Brezzi drilling, and
+MITC3 tri3 with drilling) ([Explicit dynamics](explicit-dynamics.md)). The finite-strain
 forms of the solids and 2D elements are described in [Nonlinear static](nonlinear-static.md).
 
 ### Decks
@@ -910,8 +915,10 @@ explicit, engine and io test suites hashed identically before and after.
 - Shells: tri3 and quad4 only (tri6 and quad8 shells are refused); flat facets (warped quadrilaterals
   tied to their mean plane by rigid links; a twisted thick shell is soft by (t τ)² / (6 (1 − ν) γ/G),
   see Shells); isotropic,
-  homogeneous sections; no initial-stress stiffness (refused in buckling), no large rotations
-  (refused in nonlinear steps), no heat conduction, no thermal strain.
+  homogeneous sections; explicit dynamics supports isotropic linear-elastic shells (plasticity,
+  damage, erosion, hyperelasticity, orthotropic/composite layups, contact on shell faces, and
+  thermal strain are refused or warned as unsupported); implicit buckling refuses shells (no
+  initial-stress stiffness), nonlinear static refuses shells, no heat conduction.
 - Beams: beam2 (Timoshenko or Euler–Bernoulli) and beam3 (Timoshenko; no pipe pressure, Abaqus decks only); isotropic material; no warping of open sections; refused in
   buckling, nonlinear and heat transfer steps; no thermal strain.
 - Pipes under pressure: uniform pressures per load, closed ends only (an open end takes an opposite nodal force); corners are rigid joints with no elbow flexibility or Bourdon effect; no stiffening of a pressurised pipe against bending (second order); the fluid's mass is not added in frequency steps; Abaqus decks only.
@@ -948,7 +955,7 @@ explicit, engine and io test suites hashed identically before and after.
 | `crates/fem/src/element.rs` | `ELEMENT_TYPES`, `Formulation::from_section`, `Solid` (stiffness, mass, lumped mass, body forces, `thermal_load`, `stresses_with`, `geometric_stiffness`), `extrapolation` |
 | `crates/fem/src/hybrid.rs` | `pressures`, the deviatoric–volumetric split and the condensation |
 | `crates/fem/src/plane.rs` | `plane_type`, `formulation`, `Plane` |
-| `crates/fem/src/shell.rs` | `ShellSection`, `Shell` (MITC4, MITC3, drilling, mass, `stresses`) |
+| `crates/fem/src/shell.rs` | `ShellSection`, `Shell` (MITC4, MITC3, drilling, mass, `stresses`), `ExplicitShell` (Belytschko–Lin–Tsay quad4 and MITC3 tri3 explicit shell kernels) |
 | `crates/fem/src/axishell.rs` | `AxiShell`: the two-node axisymmetric shell (stiffness, mass, body force, `stresses`) |
 | `crates/fem/src/beam.rs`, `frame.rs` | `BeamSection`, `properties`, the beam kernel and `forces`; local frames |
 | `crates/fem/src/beam3.rs` | `Beam3`: the three-node beam (assumed strains, mass, HRZ lumping, `forces`) |
