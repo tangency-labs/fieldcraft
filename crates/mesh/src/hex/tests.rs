@@ -131,6 +131,41 @@ fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_fac
 }
 
 #[test]
+fn structured_quality_rejects_crossing_a_composite_member_seam() {
+    let surface = tagged_prism(&[[0.0, 0.0], [0.4, 0.0], [2.0, 0.0], [2.0, 0.125], [0.0, 0.125]], &[2, 3, 4, 5, 6], 0.0, 1.0);
+    let side = Some(Surface::Plane { point: [0.0; 3], normal: [0.0, -1.0, 0.0] });
+    let faces = [None, None, side, side];
+    let brep = Brep::composite(&surface, &faces).unwrap();
+    assert_eq!(brep.faces.len(), 6);
+    let tree = TriangleTree::new(&surface).unwrap();
+    let opts = HexOptions::default();
+    let ctx = Ctx::new(&brep, &tree, &UniformSize(1.0), &opts).unwrap();
+    let cells = Cells::one(&ctx);
+
+    let layer = [[0.0, 0.0], [0.7, 0.0], [2.0, 0.0], [0.0, 0.125], [1.0, 0.125], [2.0, 0.125]];
+    let nodes: Vec<_> = [0.0, 1.0].into_iter().flat_map(|z| layer.map(|[x, y]| [x, y, z])).collect();
+    let hexes = vec![[0, 1, 4, 3, 6, 7, 10, 9], [1, 2, 5, 4, 7, 8, 11, 10]];
+    let raw = Raw { nodes, hexes: hexes.clone(), description: message!["split prism"], optimize_volume: false };
+    let mesh = finish(&cells, raw, HexMethod::Mapped).unwrap();
+    assert!(mesh.boundary.iter().any(|b| b.element == 0 && b.face == 3 && b.brep_face == 2));
+    assert!(mesh.boundary.iter().any(|b| b.element == 1 && b.face == 3 && b.brep_face == 3));
+
+    let volume = surface.volume();
+    let measure = |nodes: &[P]| measure_mesh(nodes, &mesh.connectivity, mesh.kind, &mesh.boundary, volume, volume * crate::quality::VOLUME_TOLERANCE);
+    let before = measure(&mesh.nodes).unwrap();
+    assert!(before.min() < optimize::QUALITY_FLOOR);
+    // Both moves straighten the internal face. The left quad on y = 0 has its centre at
+    // x = 0.375 or x = 0.45, on opposite sides of the CAD seam at x = 0.4.
+    for (x, preserves) in [(0.75, true), (0.9, false)] {
+        let mut candidate = mesh.nodes.clone();
+        candidate[1][0] = x;
+        candidate[7][0] = x;
+        assert!(before.improvement(measure(&candidate)).unwrap().is_some());
+        assert_eq!(preserves_boundary_tags(&cells, &hexes, &mesh.boundary, &mesh.nodes, &candidate), preserves);
+    }
+}
+
+#[test]
 fn keeps_the_original_measurement_when_a_candidate_fails_or_does_not_improve() {
     let s = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);
     let mesh = hex_mesh(&s, &[], &UniformSize(1.0), &HexOptions::default()).unwrap();
