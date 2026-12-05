@@ -103,6 +103,49 @@ impl Intervals {
         }
     }
 
+    /// Give every variable tied one to one to an exact seed (through `equal` constraints of one
+    /// variable a side, transitively) the seed's count as its goal: the seed decides its whole
+    /// line of edges, not the size along the edges beside it. Minimums stay, so a curve that
+    /// needs more divisions than the seed gives is still a conflict, as two seeds of different
+    /// counts on one line are.
+    pub(crate) fn hold_tied(&mut self) {
+        let n = self.goals.len();
+        let mut parent: Vec<usize> = (0..n).collect();
+        // Each step goes to a smaller index, so this ends.
+        fn root(parent: &[usize], mut v: usize) -> usize {
+            while let Some(&p) = parent.get(v) {
+                if p >= v {
+                    break;
+                }
+                v = p;
+            }
+            v
+        }
+        for (a, b) in &self.equal {
+            if let ([a], [b]) = (a.as_slice(), b.as_slice()) {
+                let (ra, rb) = (root(&parent, *a), root(&parent, *b));
+                if let Some(slot) = parent.get_mut(ra.max(rb)) {
+                    *slot = ra.min(rb);
+                }
+            }
+        }
+        let fixed: Vec<bool> = (0..n).map(|v| self.is_fixed(v)).collect();
+        let mut held: Vec<Option<f64>> = vec![None; n];
+        for v in (0..n).filter(|&v| fixed[v]) {
+            let r = root(&parent, v);
+            if let (Some(slot), Some(&g)) = (held.get_mut(r), self.goals.get(v))
+                && slot.is_none()
+            {
+                *slot = Some(g);
+            }
+        }
+        for v in (0..n).filter(|&v| !fixed[v]) {
+            if let (Some(&Some(g)), Some(goal)) = (held.get(root(&parent, v)), self.goals.get_mut(v)) {
+                *goal = g;
+            }
+        }
+    }
+
     fn is_fixed(&self, v: usize) -> bool {
         self.fixed.get(v).is_some_and(Option::is_some)
     }
@@ -349,6 +392,25 @@ mod tests {
         r.multiple.push((vec![a], 2));
         r.seed(a, &seed("A", 3, SeedConstraint::Exact));
         assert!(r.solve().unwrap_err().to_string().contains("multiple of 2"));
+    }
+
+    /// An exact seed's count is the goal of every variable tied one to one to it, however far along the ties; a tied
+    /// curve that needs more divisions is a conflict naming the seed.
+    #[test]
+    fn an_exact_seed_holds_the_variables_tied_to_it() {
+        use crate::seeds::EdgeSeed;
+        use fieldcraft_model::SeedConstraint;
+        let seed = EdgeSeed { name: "s".into(), points: Vec::new(), tolerance: 0.0, count: 2, bias: None, constraint: SeedConstraint::Exact };
+        let mut p = Intervals::default();
+        let [a, b, c, _free] = [0; 4].map(|_| p.var(7.0, 1));
+        p.seed(a, &seed);
+        p.equal.push((vec![a], vec![b]));
+        p.equal.push((vec![c], vec![b]));
+        assert!(p.solve().unwrap_err().to_string().contains("s (2 exact)"));
+        p.hold_tied();
+        assert_eq!(p.solve().unwrap(), vec![2, 2, 2, 7]);
+        p.mins[c] = 3;
+        assert!(p.solve().unwrap_err().to_string().contains("s (2 exact)"));
     }
 
     #[test]

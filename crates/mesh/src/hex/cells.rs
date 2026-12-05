@@ -524,6 +524,7 @@ impl Topology {
                 }
             }
         }
+        ia.hold_tied();
         ia.solve()
     }
 
