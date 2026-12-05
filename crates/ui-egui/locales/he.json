@@ -212,6 +212,7 @@
   "settings.mouse3d_unavailable": "לא זמין",
   "settings.mouse3d_off": "כבוי",
   "settings.mouse3d_searching": "מחפש התקן",
+  "settings.mouse3d_failed": "לא הופעל",
   "settings.mouse3d_connected": "מחובר",
   "settings.mouse3d_unavailable_note": "גרסה זו אינה יכולה לקרוא עכבר תלת־ממדי. ההגדרות עדיין נשמרות.",
   "settings.mouse3d_speed": "מהירות",

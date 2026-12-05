@@ -204,6 +204,7 @@
   "settings.mouse3d_unavailable": "Not available",
   "settings.mouse3d_off": "Off",
   "settings.mouse3d_searching": "Looking for a device",
+  "settings.mouse3d_failed": "Did not start",
   "settings.mouse3d_connected": "Connected",
   "settings.mouse3d_unavailable_note": "This version cannot read a 3D mouse. The settings are still kept.",
   "settings.mouse3d_speed": "Speed",
