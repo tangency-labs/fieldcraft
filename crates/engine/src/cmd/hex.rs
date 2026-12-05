@@ -208,7 +208,7 @@ pub const HEX_MAPPED: CommandSpec = CommandSpec {
 pub const HEX_BLOCKS: CommandSpec = CommandSpec {
     id: "mesh.hex.blocks",
     label: "Block Hex Mesh",
-    params: r#"{"bodies": ["Cell1", "Cell2"] (default: every body of the open design), "size": 2.0 (element size, a length; default 1/25 of the bounding-box diagonal of all of them), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of that diagonal)} — replaces the cells' meshes (as mesh.tet.generate; other bodies keep theirs) with one conforming all-hex mesh of a part partitioned into cells (bodies that meet face to face, such as the pieces of solid.split_body in SolidCraft): every cell a mapped block (six four-sided faces; faces that meet smoothly, such as the two halves of a hole, count as one), division counts assigned over all cells together, each shared face meshed once and its nodes merged, radial lines graded off holes and fillets, size controls (mesh.size.set; one on a whole cell refines its surface) setting the counts and spacing through the graded size field. Elements are tagged with their cell's body and boundary faces with its B-rep faces (`weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate). Reports the cells, the shared faces, counts and quality; a cell that is not a block, or cells that touch without sharing whole faces, is an error that says which"#,
+    params: r#"{"bodies": ["Cell1", "Cell2"] (default: every body of the open design), "size": 2.0 (element size, a length; default 1/25 of the bounding-box diagonal of all of them), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of that diagonal)} — replaces the cells' meshes (as mesh.tet.generate; other bodies keep theirs) with one conforming all-hex mesh of a part partitioned into cells (bodies that meet face to face, such as the pieces of solid.split_body in SolidCraft): every cell a mapped block (six four-sided faces; faces that meet smoothly, such as the two halves of a hole, count as one), division counts assigned over all cells together, each shared face meshed once and its nodes merged, radial lines graded off holes and fillets, size controls (mesh.size.set; one on a whole cell refines its surface) setting the counts and spacing through the graded size field, edge seeds (mesh.seed.edge) over it: an exact seed sets the count of the whole line of edges the blocks tie to its edge, a biased one their spacing. Elements are tagged with their cell's body and boundary faces with its B-rep faces (`weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate). Reports the cells, the shared faces, counts and quality; a cell that is not a block, or cells that touch without sharing whole faces, is an error that says which"#,
     form: Some(super::forms::HEX_BLOCKS),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -677,6 +677,184 @@ mod tests {
             let error = (exact - body["volume"].as_f64().unwrap()) / exact;
             assert!((0.0..=chords).contains(&error), "{method}: {} against {exact}", body["volume"]);
         }
+    }
+
+    /// The n cells of the geometric series of first cell `first` that fills `length`, growing by at most `growth`, and its
+    /// last cell over its first.
+    fn graded(length: f64, first: f64, growth: f64) -> (u32, f64) {
+        let n = ((1.0 + length * (growth - 1.0) / first).ln() / growth.ln()).ceil().max(1.0);
+        (n as u32, series_ratio(length, first, n as i32).powi(n as i32 - 1))
+    }
+
+    /// The ratio q of n cells, the first `first` long, that fill `length`: first·(qⁿ − 1)/(q − 1) = length.
+    fn series_ratio(length: f64, first: f64, n: i32) -> f64 {
+        let fill = |q: f64| if (q - 1.0).abs() < 1e-12 { first * f64::from(n) } else { first * (q.powi(n) - 1.0) / (q - 1.0) };
+        let (mut lo, mut hi) = (1e-3, 10.0);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if fill(mid) < length { lo = mid } else { hi = mid }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// A 600 × 400 × 1 plate with a Ø10 hole at the origin (x −200…400), cut into the 23 blocks of an O-grid in a
+    /// square of half-width 15, a wake column to x = 150 and bands to |y| = 50, seeded for `n_c` cells per quarter
+    /// circle and a first cell `wall` off the hole, and meshed. Returns the session, the reply and the element count
+    /// the seeds give.
+    fn wake_blocks(n_c: u32, wall: f64) -> (crate::tests::TempDir, Session, Value, u64) {
+        let script = json!({"commands": [
+            {"command": "solid.box", "params": {"length": 600, "width": 400, "height": 1, "corner": [-200, -200, 0], "body_name": "Air"}},
+            {"command": "solid.cylinder", "params": {"diameter": 10, "height": 1, "base": [0, 0, 0], "axis": "Z", "operation": "cut", "targets": ["Air"]}}
+        ]});
+        let bytes = fieldcraft_geometry::script_design(&script.to_string()).unwrap();
+        let (dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        for (name, plane, offset) in
+            [("XL", "yz", -15), ("XR", "yz", 15), ("XW", "yz", 150), ("YB", "zx", -15), ("YT", "zx", 15), ("YBB", "zx", -50), ("YTT", "zx", 50)]
+        {
+            s.execute("geometry.datum", &json!({"name": name, "by": {"type": "offset", "plane": plane, "offset": offset}})).unwrap();
+            s.execute("geometry.partition", &json!({"name": format!("P{name}"), "datum": name})).unwrap();
+        }
+        // The cell round the hole, cut by its two diagonals.
+        let centre = s
+            .design
+            .as_deref()
+            .unwrap()
+            .bodies
+            .iter()
+            .find(|b| {
+                b.measure().is_ok_and(|m| {
+                    (m.bbox_min[0] + 15.0).abs() < 1e-6
+                        && (m.bbox_max[0] - 15.0).abs() < 1e-6
+                        && (m.bbox_min[1] + 15.0).abs() < 1e-6
+                        && (m.bbox_max[1] - 15.0).abs() < 1e-6
+                })
+            })
+            .unwrap()
+            .name
+            .clone();
+        s.execute("geometry.datum", &json!({"name": "D1", "by": {"type": "point_normal", "point": [0, 0, 0], "normal": [1, -1, 0]}})).unwrap();
+        s.execute("geometry.datum", &json!({"name": "D2", "by": {"type": "point_normal", "point": [0, 0, 0], "normal": [1, 1, 0]}})).unwrap();
+        s.execute("geometry.partition", &json!({"name": "PD1", "datum": "D1", "bodies": [centre]})).unwrap();
+        s.execute("geometry.partition", &json!({"name": "PD2", "datum": "D2", "bodies": [format!("{centre}/a"), format!("{centre}/b")]})).unwrap();
+        assert_eq!(s.design.as_deref().unwrap().bodies.len(), 23);
+        // Counts and gradings (lengths in mm, D = 10): the square's sides and the arcs `n_c` even cells of length
+        // `edge`; radially the series from `wall` at the hole to `edge` at the square's side, over the 10 mm between
+        // them; away from the square 10 % growth, 1 % along the wake to x = 150, 3 % across the bands to |y| = 50.
+        let edge = 30.0 / f64::from(n_c);
+        let q = (10.0 - wall) / (10.0 - edge);
+        let n_r = ((edge / wall).ln() / q.ln()).round() as u32 + 1;
+        let radial = (n_r, series_ratio(10.0, wall, n_r as i32).powi(n_r as i32 - 1));
+        let up = graded(185.0, edge, 1.1);
+        let wake = graded(135.0, edge, 1.01);
+        let far = graded(250.0, edge * wake.1, 1.1);
+        let band = graded(35.0, edge, 1.03);
+        let side = graded(150.0, edge * band.1, 1.1);
+        // Per line of edges: its span, its count and ratio, and the coordinate of its fine end.
+        let columns = [(-200.0, -15.0, up, -15.0), (-15.0, 15.0, (n_c, 1.0), 0.0), (15.0, 150.0, wake, 15.0), (150.0, 400.0, far, 150.0)];
+        let rows = [
+            (-200.0, -50.0, side, -50.0),
+            (-50.0, -15.0, band, -15.0),
+            (-15.0, 15.0, (n_c, 1.0), 0.0),
+            (15.0, 50.0, band, 15.0),
+            (50.0, 200.0, side, 50.0),
+        ];
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let design = s.design.clone().unwrap();
+        let mut seeded: Vec<[i64; 4]> = Vec::new();
+        let mut commands = Vec::new();
+        for body in &design.bodies {
+            for e in body.edges().unwrap() {
+                let (a, b) = (e.points[0], e.points[e.points.len() - 1]);
+                if !(near(a[2], 0.0) && near(b[2], 0.0)) {
+                    continue;
+                }
+                // The count, the ratio and the fine end of the edge's line.
+                let line = |span: &[(f64, f64, (u32, f64), f64)], k: usize| {
+                    let (lo, hi) = (a[k].min(b[k]), a[k].max(b[k]));
+                    span.iter().find(|l| near(l.0, lo) && near(l.1, hi)).map(|l| {
+                        let mut fine = a;
+                        fine[k] = l.3;
+                        (l.2, fine)
+                    })
+                };
+                let (ra, rb) = (a[0].hypot(a[1]), b[0].hypot(b[1]));
+                let found = if near(a[1], b[1]) {
+                    line(&columns, 0)
+                } else if near(a[0], b[0]) {
+                    line(&rows, 1)
+                } else if near(ra.min(rb), 5.0) && !near(ra, rb) {
+                    Some((radial, if ra < rb { a } else { b }))
+                } else {
+                    None
+                };
+                let Some(((count, ratio), fine)) = found else { continue };
+                // An edge two cells share is seeded once.
+                let mut key = [a, b].map(|p| [(p[0] * 1e3).round() as i64, (p[1] * 1e3).round() as i64]);
+                key.sort_unstable();
+                let key = [key[0][0], key[0][1], key[1][0], key[1][1]];
+                if seeded.contains(&key) {
+                    continue;
+                }
+                seeded.push(key);
+                let mut p = json!({"edges": [{"body": body.name, "edge": e.name}], "count": count});
+                if ratio > 1.0 {
+                    let d = |p: [f64; 3]| (p[0] - fine[0]).hypot(p[1] - fine[1]);
+                    p["bias"] = json!({"ratio": ratio, "toward": if d(a) < d(b) { "start" } else { "end" }});
+                }
+                commands.push(p);
+            }
+        }
+        for p in &commands {
+            s.execute("mesh.seed.edge", p).unwrap();
+        }
+        let reply = s.execute("mesh.hex.blocks", &json!({"size": 8})).unwrap();
+        let (columns, rows): (u32, u32) = (up.0 + n_c + wake.0 + far.0, 2 * (side.0 + band.0) + n_c);
+        (dir, s, reply, u64::from(columns * rows - n_c * n_c + 4 * n_c * n_r))
+    }
+
+    /// What the mesh of [`wake_blocks`] must be: one cell deep, conforming, the seeds' counts, the first cell off the
+    /// hole `wall` on the x axis, and the hole's arcs divided evenly.
+    fn check_wake_blocks(s: &mut Session, reply: &Value, elements: u64, n_c: u32, wall: f64) {
+        assert_eq!(reply["cells"], 23, "{reply}");
+        assert_eq!(reply["elements"], elements, "{reply}");
+        // The diagonals meet the hole and the square's corners at 45°: sin 45° is the least scaled Jacobian.
+        assert!(reply["quality"]["min_scaled_jacobian"].as_f64().unwrap() > 0.7, "{reply}");
+        let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
+        assert_eq!(d["counts"], json!({"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}), "{d}");
+        // Lengths in units of the hole's radius r (5 mm), whatever the model's unit. An edge's exact polyline is
+        // its curve to (8/3)·1e-8 of its length (`onto_exact`): a node of the quarter arc is within 4.2e-8 rad of
+        // its even angle, a step within 8.4e-8 rad.
+        let low = s.model.nodes().values().map(|n| n.xyz[2]).fold(f64::INFINITY, f64::min);
+        let r = s.model.nodes().values().map(|n| n.xyz[0].hypot(n.xyz[1])).fold(f64::INFINITY, f64::min);
+        let nodes: Vec<[f64; 3]> = s.model.nodes().values().map(|n| n.xyz).filter(|p| (p[2] - low).abs() < 1e-9 * r).collect();
+        let mut x: Vec<f64> = nodes.iter().filter(|p| p[1].abs() < 1e-6 * r && p[0] > 0.0 && p[0] < 3.0 * r * (1.0 + 1e-9)).map(|p| p[0]).collect();
+        x.sort_by(f64::total_cmp);
+        assert!((x[0] - r).abs() < 1e-9 * r && ((x[1] - x[0]) / r - wall / 5.0).abs() < 1e-6 * wall / 5.0, "{x:?}");
+        let mut angles: Vec<f64> = nodes.iter().filter(|p| (p[0].hypot(p[1]) - r).abs() < 1e-9 * r).map(|p| p[1].atan2(p[0])).collect();
+        angles.sort_by(f64::total_cmp);
+        assert_eq!(angles.len(), 4 * n_c as usize);
+        let worst = angles.windows(2).map(|w| (w[1] - w[0] - std::f64::consts::FRAC_PI_2 / f64::from(n_c)).abs()).fold(0.0, f64::max);
+        assert!(worst < 1e-7, "{worst}");
+    }
+
+    /// A plate one cell deep, 1/700 of its diagonal thick, meshes in the O-grid blocks round its hole from edge seeds alone.
+    /// 13 s (23 partitions): the mesh crate's hex tests hold each of its causes in the trunk gate.
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+    fn a_thin_plate_meshes_in_seeded_o_grid_blocks() {
+        let (_dir, mut s, reply, elements) = wake_blocks(8, 0.78);
+        check_wake_blocks(&mut s, &reply, elements, 8, 0.78);
+    }
+
+    /// The cylinder-wake mesh: 32 cells per quarter circle, the first 0.195 mm (0.0195 D) off the hole, 25,556 cells.
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+    fn the_cylinder_wake_blocks_are_the_examples_mesh() {
+        let (_dir, mut s, reply, elements) = wake_blocks(32, 0.195);
+        assert_eq!(elements, 25_556);
+        check_wake_blocks(&mut s, &reply, elements, 32, 0.195);
     }
 
     #[test]
