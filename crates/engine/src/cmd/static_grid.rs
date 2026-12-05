@@ -22,7 +22,7 @@ use super::mesh::{number_in, optional_count};
 use super::opt;
 use super::solve::{CANCELLED, limits, threads, with_threads};
 use crate::requirement::Requirement;
-use crate::results::{DesignStamp, FaceReaction, GridResult, short};
+use crate::results::{DesignStamp, FaceReaction, GridFace, GridResult, short};
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 
 pub const STATIC_GRID: CommandSpec = CommandSpec {
@@ -318,12 +318,17 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let grid = GridResult {
         design: DesignStamp::of(s.design.as_ref()),
-        body: part.name().to_string(),
+        bodies: vec![part.name().to_string()],
         result,
         display,
         point_face: solved.point_faces,
-        faces: shape.faces().iter().map(|face| face.name.clone()).collect(),
-        reactions: solved.solution.reactions.iter().map(|r| FaceReaction { face: part.face_name(r.face), force: r.force }).collect(),
+        faces: shape.faces().iter().map(|face| GridFace { body: 0, name: face.name.clone() }).collect(),
+        reactions: solved
+            .solution
+            .reactions
+            .iter()
+            .map(|r| FaceReaction { body: part.name().to_string(), face: part.face_name(r.face), force: r.force })
+            .collect(),
     };
     s.store_result(StepResult::Grid(Box::new(grid)));
     Ok(reply)

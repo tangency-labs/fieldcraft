@@ -156,14 +156,28 @@ pub fn short(name: &str) -> String {
 /// Names a message lists, at most; the rest are counted.
 const LISTED: usize = 8;
 
+/// The first few of `items`, for a message, each as it is given, the rest counted:
+/// "a, b, 3 more".
+pub fn first_few(items: impl ExactSizeIterator<Item = String>) -> String {
+    let count = items.len();
+    let mut shown: Vec<String> = items.take(LISTED).collect();
+    if count > LISTED {
+        shown.push(format!("{} more", count - LISTED));
+    }
+    shown.join(", ")
+}
+
 /// The first few of `names`, for a message: each [`short`] and quoted, the rest counted.
 pub fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let all: Vec<&str> = names.collect();
-    let mut shown: Vec<String> = all.iter().take(LISTED).map(|n| format!("`{}`", short(n))).collect();
-    if all.len() > LISTED {
-        shown.push(format!("{} more", all.len() - LISTED));
-    }
-    shown.join(", ")
+    first_few(all.iter().map(|n| format!("`{}`", short(n))))
+}
+
+/// The bodies `names`, for a message: "body `A`" or "bodies `A`, `B`".
+pub fn bodies_named<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    let listed = listed(names.iter().copied());
+    if names.len() == 1 { format!("body {listed}") } else { format!("bodies {listed}") }
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

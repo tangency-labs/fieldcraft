@@ -681,7 +681,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     }
     // A grid solve's result is drawn on the surface it was sampled on, not on the model's mesh.
     let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
-    let own = result.own_display(&base, &names);
+    let own = result.own_display(&base, &names, |b| s.shows(fieldcraft_io::ItemKind::Body, b));
     let base = own.as_ref().unwrap_or(&base);
     let pick = view.pick();
     let nodes = result.nodes();
@@ -693,16 +693,27 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let i = nodes.binary_search(&label).ok()?;
         u.get(i).map(|d| Vec3::from(*d) * factor)
     });
-    // The sampled surface is its body's too, for a camera target that names the body: as the
-    // faces of a mesh, it is not drawn again as geometry (its body is no context body).
-    let body = result.grid().and_then(|g| bodies.iter().position(|b| *b == g.body)).and_then(|i| u32::try_from(i).ok());
-    if let (Some(_), Some(body)) = (&own, body) {
-        let sampled = drawn.tris.iter().map(|t| SurfaceTri { p: t.p, normal: t.normal, normals: None, body, face: u32::MAX });
+    // The sampled surfaces are their bodies' too, for a camera target that names a body: as
+    // the faces of a mesh, they are not drawn again as geometry (their bodies are no context
+    // bodies).
+    if let (Some(_), Some(grid)) = (&own, result.grid()) {
+        // Each body of the result by its place among the bodies drawn.
+        let places: Vec<Option<u32>> =
+            grid.bodies.iter().map(|name| bodies.iter().position(|b| b == name).and_then(|place| u32::try_from(place).ok())).collect();
+        let body = |t: &fieldcraft_render::DisplayTri| places.get(grid.face_of(t.nodes[0])?.body).copied().flatten();
+        let sampled = drawn.tris.iter().filter_map(|t| Some(SurfaceTri { p: t.p, normal: t.normal, normals: None, body: body(t)?, face: u32::MAX }));
         drawn.surface_tris.extend(sampled.collect::<Vec<_>>());
     }
     let mut scene = model_scene(s, &drawn, p);
     let contour = view.contour.and_then(|field| {
-        let values = field_values(&s.model, result, field, pick).ok()?;
+        let mut values = field_values(&s.model, result, field, pick).ok()?;
+        // The range (and the bands) follow what is drawn: the points of a grid result's hidden
+        // body have no value.
+        for (v, label) in values.iter_mut().zip(nodes) {
+            if own.is_some() && base.node_position(*label).is_none() {
+                *v = f64::NAN;
+            }
+        }
         let (min, max) = range(nodes, &values)?;
         Some((field, min, max, values))
     });

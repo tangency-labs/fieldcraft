@@ -160,23 +160,37 @@ impl StepResult {
     }
 
     /// Whether `s` shows what the result is drawn on. A grid solve's result is drawn on its
-    /// body, so it has nothing to draw while that body is hidden; the model is drawn instead.
+    /// bodies, so it has nothing to draw while every one of them is hidden; the model is drawn
+    /// instead.
     pub fn drawn_in(&self, s: &Session) -> bool {
-        self.grid().is_none_or(|g| s.shows(fieldcraft_io::ItemKind::Body, &g.body))
+        self.grid().is_none_or(|g| g.bodies.iter().any(|b| s.shows(fieldcraft_io::ItemKind::Body, b)))
     }
 
     /// What the result is drawn on when that is not the model's mesh: the surface a grid
-    /// solve's result is sampled on, in place of its body. `base` is the session's display and
+    /// solve's result is sampled on, in place of its bodies. `base` is the session's display and
     /// `bodies` names its first surfaces in order (the design's bodies; imported surfaces may
     /// follow, named or not). Every other surface of `base` stays beside the result as its
     /// geometry, as bodies without elements stay beside a mesh. The model's mesh is not drawn
-    /// with this result, so a body with elements is drawn as its geometry too.
-    pub fn own_display(&self, base: &DisplayMesh, bodies: &[&str]) -> Option<DisplayMesh> {
+    /// with this result, so a body with elements is drawn as its geometry too. The sampled
+    /// surface of a body of the result that is not `shown` is left out, as the body is, its
+    /// points with it: the range of a contour and the framing follow what is drawn.
+    pub fn own_display(&self, base: &DisplayMesh, bodies: &[&str], shown: impl Fn(&str) -> bool) -> Option<DisplayMesh> {
         let g = self.grid()?;
-        let own = bodies.iter().position(|b| *b == g.body);
         let mut d = g.display.clone();
+        let keep: Vec<bool> = g.bodies.iter().map(|b| shown(b)).collect();
+        if keep.contains(&false) {
+            // A triangle or a line is of the body of its first point, as all its points are.
+            let kept = |label: u32| g.face_of(label).is_none_or(|face| keep.get(face.body).copied().unwrap_or(true));
+            d.tris.retain(|t| kept(t.nodes[0]));
+            d.edges.retain(|e| kept(e.nodes[0]));
+            d.nodes.retain(|n| kept(n.label));
+            d.bounds = fieldcraft_render::Aabb3::EMPTY;
+            for p in d.tris.iter().flat_map(|t| t.p) {
+                d.bounds.add(p);
+            }
+        }
         (d.bodies, d.colors) = (base.bodies, base.colors.clone());
-        d.meshed = (0..base.bodies as usize).map(|k| Some(k) == own).collect();
+        d.meshed = (0..base.bodies as usize).map(|k| bodies.get(k).is_some_and(|b| g.bodies.iter().any(|own| own == b))).collect();
         d.surface_tris = base.surface_tris.iter().filter(|t| d.is_context(t.body)).copied().collect();
         let edges = base.surface_edges.iter().zip(&base.surface_edge_bodies).filter(|(_, b)| d.is_context(**b));
         (d.surface_edges, d.surface_edge_bodies) = edges.map(|(e, b)| (*e, *b)).unzip();
@@ -191,15 +205,16 @@ impl StepResult {
     pub fn on_mesh(&self, what: &str) -> Result<()> {
         match self.grid() {
             Some(g) => Err(EngineError::Params(format!(
-                "step `{}` was solved on a grid (solve.static.grid): its result is kept on the surface of body `{}`, with no mesh, and {what} reads a result on a mesh (solve.static)",
+                "step `{}` was solved on a grid (solve.static.grid): its result is kept on the surface of {}, with no mesh, and {what} reads a result on a mesh (solve.static)",
                 short(self.step()),
-                short(&g.body)
+                g.named()
             ))),
             None => Ok(()),
         }
     }
 }
 
+use fieldcraft_model::bodies_named;
 pub(crate) use fieldcraft_model::short;
 
 /// The first label of the points a grid result is sampled at: above every label a mesh can
@@ -210,6 +225,8 @@ pub const GRID_LABELS: u32 = fieldcraft_model::MAX_LABEL + 1;
 /// The reaction of one supported face of a grid solve.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceReaction {
+    /// The body the face is of.
+    pub body: String,
     /// The face's name in the body.
     pub face: String,
     /// The force the support exerts on the body.
@@ -250,8 +267,9 @@ impl PartialEq for DesignStamp {
     }
 }
 
-/// A static step solved on a grid for one body (`solve.static.grid`): the displacement and
-/// the stress read from the cells' polynomials at points of the body's triangulated surface.
+/// A static step solved on a grid for one body or several (`solve.static.grid`): the
+/// displacement and the stress read from the cells' polynomials at points of the bodies'
+/// triangulated surfaces.
 ///
 /// [`Self::result`] is a [`StaticResult`] whose nodes are those points, labelled
 /// [`GRID_LABELS`], [`GRID_LABELS`] + 1, … in order as the nodes of [`Self::display`] are
@@ -264,18 +282,18 @@ impl PartialEq for DesignStamp {
 pub struct GridResult {
     /// The design it was solved on: the result is current only while the session's is that one.
     pub design: DesignStamp,
-    /// The body solved.
-    pub body: String,
+    /// The bodies solved, in the order of the solve.
+    pub bodies: Vec<String>,
     /// The values at the sampled points.
     pub result: StaticResult,
-    /// The sampled surface as drawn: its triangles with their points' labels, the points as
-    /// nodes, and the sides where two faces of the body meet as feature lines.
+    /// The sampled surfaces as drawn: their triangles with their points' labels, the points as
+    /// nodes, and the sides where two faces of a body meet as feature lines.
     pub display: DisplayMesh,
     /// The face (its index in [`Self::faces`]) of every point, in the order of the points: that
     /// of the first triangle that has it (a point on an edge between faces lies on several).
     pub point_face: Vec<Option<u32>>,
-    /// The names of the body's faces.
-    pub faces: Vec<String>,
+    /// The faces of the bodies.
+    pub faces: Vec<GridFace>,
     /// The reaction of every supported face.
     pub reactions: Vec<FaceReaction>,
 }
@@ -287,11 +305,30 @@ impl GridResult {
         (i < self.result.nodes.len()).then_some(i)
     }
 
-    /// The name of the face point `label` lies on.
-    pub fn face_of(&self, label: u32) -> Option<&str> {
+    /// The face point `label` lies on.
+    pub fn face_of(&self, label: u32) -> Option<&GridFace> {
         let face = (*self.point_face.get(self.index(label)?)?)?;
-        self.faces.get(face as usize).map(String::as_str)
+        self.faces.get(face as usize)
     }
+
+    /// The name of the body point `label` lies on.
+    pub fn body_of(&self, label: u32) -> Option<&str> {
+        self.bodies.get(self.face_of(label)?.body).map(String::as_str)
+    }
+
+    /// The bodies, for a message: "body `A`" or "bodies `A`, `B`".
+    pub fn named(&self) -> String {
+        bodies_named(self.bodies.iter().map(String::as_str))
+    }
+}
+
+/// A face of a body a grid result is kept on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridFace {
+    /// The body (its index in [`GridResult::bodies`]).
+    pub body: usize,
+    /// The face's name in the body.
+    pub name: String,
 }
 
 /// Which part of a result is shown: the mode (from 1, frequency steps) and the field frame
