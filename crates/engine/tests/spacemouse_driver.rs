@@ -40,7 +40,10 @@ fn child_status() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), LEAVES, "read, never written");
     assert_eq!(names(&dir), ["fieldcraft.xml"]);
     // There is no command that writes the driver's profile.
-    assert!(s.execute("view.spacemouse.driver.disable_buttons", &json!({})).is_err());
+    assert!(
+        matches!(s.execute("view.spacemouse.driver.disable_buttons", &json!({})), Err(fieldcraft_engine::EngineError::UnknownCommand(_))),
+        "not registered"
+    );
 }
 
 #[test]
