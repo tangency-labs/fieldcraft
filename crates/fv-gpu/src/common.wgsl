@@ -18,12 +18,15 @@ struct Params {
     inv_c2: f32, rho_ref: f32, mu: f32, bulk: f32,
     ab_now: f32, ab_before: f32, _p1: f32, _p2: f32,
     body: vec4<f32>,
-    path_at: u32, _q0: u32, _q1: u32, _q2: u32,
+    path_at: u32, gust_at: u32, _q1: u32, _q2: u32,
 }
 
 // first: sweep 0 (the current iterate x₀ = 0); old_zero: sweeps 0 and 1 (the old iterate x₋₁ or x₀ is 0), as the CPU starts
 // both iterates at zero, so no earlier solve's values enter.
 struct Coef { beta: f32, alpha: f32, first: u32, old_zero: u32 }
+
+// The start-up factors (rise, gust) of the step's inflows at its two times (`Tables::clock`).
+struct Clock { now: vec2<f32>, next: vec2<f32> }
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> cell_faces: array<u32>;
@@ -48,6 +51,7 @@ struct Coef { beta: f32, alpha: f32, first: u32, old_zero: u32 }
 @group(0) @binding(20) var<uniform> K: Coef;
 @group(0) @binding(21) var<storage, read> cal_a: array<vec4<f32>>;
 @group(0) @binding(22) var<storage, read_write> cal_b: array<vec4<f32>>;
+@group(0) @binding(24) var<uniform> T: Clock;
 
 fn slot_of(gid: vec3<u32>) -> u32 {
     return gid.y * P.row + gid.x;

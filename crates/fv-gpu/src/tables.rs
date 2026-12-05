@@ -3,7 +3,7 @@
 
 use fieldcraft_fv::Error as FvError;
 use fieldcraft_fv::Limits;
-use fieldcraft_fv::boundary::{Boundaries, Condition};
+use fieldcraft_fv::boundary::{Boundaries, Condition, start_factors};
 use fieldcraft_fv::geometry::NO_CELL as MESH_NO_CELL;
 use fieldcraft_fv::gradient::{DifferenceFit, LeastSquares};
 use fieldcraft_fv::mesh::Mesh;
@@ -70,6 +70,8 @@ pub struct Tables {
     pub coef: Vec<(f64, f64)>,
     pub constants: Constants,
     pub rho: f64,
+    /// The ramp time of the zone's started inflows; None without one.
+    pub ramp: Option<f64>,
 }
 
 /// A vertex point's step across a face: the slot of the cell the point belongs to, +1 or −1, and the point's vector.
@@ -80,13 +82,21 @@ pub struct PathStep {
     pub d: [f64; 3],
 }
 
+/// The start-up factors a step from time `t` reads: (rise, gust) at `t` and at `t + dt`; (1, 0, 1, 0) without a ramp.
+pub fn clock(ramp: Option<f64>, dt: f64, t: f64) -> [f64; 4] {
+    let Some(ramp) = ramp else { return [1.0, 0.0, 1.0, 0.0] };
+    let (now, next) = (start_factors(ramp, t), start_factors(ramp, t + dt));
+    [now.0, now.1, next.0, next.1]
+}
+
 /// Entry flag: this cell is the face's neighbour side (sign −1).
 pub const NEIGH: u32 = 1 << 31;
 /// Entry flag: both sides of the face are this cell (a self-periodic face, in no sum).
 pub const SELF: u32 = 1 << 30;
 /// Entry flag: the face is on a boundary patch.
 pub const BOUNDARY: u32 = 1 << 29;
-/// In an entry's second word on a boundary face: the face is a wall (an outflow without it).
+/// In an entry's second word on a boundary face: the face imposes its velocity and its flux: a wall or an inflow (an
+/// outflow without it).
 pub const WALL: u32 = 1 << 31;
 /// In a path step's first word: the step enters the face's owner (sign −1); the other bits are the cell's slot.
 pub const PATH_ENTERS: u32 = 1 << 31;
@@ -117,7 +127,12 @@ impl Tables {
         self.coef.len()
     }
 
-    /// The tables of a zone in the Hilbert layout. Refuses what `Solver::new` refuses, and an inflow or a port.
+    /// The start-up factors of a step from time `t` ([`clock`]).
+    pub fn clock(&self, t: f64) -> [f64; 4] {
+        clock(self.ramp, self.constants.dt, t)
+    }
+
+    /// The tables of a zone in the Hilbert layout. Refuses what `Solver::new` refuses, and a receiver port.
     pub fn new(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, limits: &Limits) -> Result<Tables> {
         refuse_unsupported(mesh, boundaries)?;
         check_inputs(mesh, boundaries, &fluid, dt, limits)?;
@@ -229,16 +244,14 @@ fn set<T>(values: &mut [T], index: usize, value: T) -> Result<()> {
     Ok(())
 }
 
-/// Inflows and receiver ports are not on the device yet: refused, not approximated.
+/// Receiver ports are not on the device yet: refused, not approximated.
 fn refuse_unsupported(mesh: &Mesh, boundaries: &Boundaries) -> Result<()> {
     let not_supported =
-        |what: String| Error::Fv(FvError::NotSupported(format!("{what}: the GPU zone takes periodic pairs, walls and pressure outflows")));
+        |what: String| Error::Fv(FvError::NotSupported(format!("{what}: the GPU zone takes periodic pairs, walls, inflows and pressure outflows")));
     for p in 0..mesh.patches() {
         let patch = u16::try_from(p).map_err(|_| Error::Limit(format!("{p} patches do not fit a patch index")))?;
-        match boundaries.condition(patch) {
-            Some(Condition::Inflow { .. }) => return Err(not_supported(format!("an inflow on patch {patch}"))),
-            Some(Condition::Port) => return Err(not_supported(format!("a receiver port on patch {patch}"))),
-            _ => {}
+        if let Some(Condition::Port) = boundaries.condition(patch) {
+            return Err(not_supported(format!("a receiver port on patch {patch}")));
         }
     }
     Ok(())
@@ -282,7 +295,9 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
     }
 
     let bface_at = 3 * faces;
-    let mut face_geo = vec![[0.0; 4]; bface_at + boundary_faces];
+    let gust_at = bface_at + boundary_faces;
+    let mut face_geo = vec![[0.0; 4]; gust_at + boundary_faces];
+    let mut ramp: Option<f64> = None;
     for (phi, &f) in face_order.iter().enumerate() {
         let f = f as usize;
         let s = at(geometry.area(), f)?;
@@ -300,8 +315,24 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
                     let u = condition.velocity(centre, 0.0).ok_or_else(|| internal(format!("wall face {f} has no velocity")))?;
                     [u[0], u[1], u[2], 0.0]
                 }
+                Condition::Inflow { .. } => {
+                    let (u, start) = condition.inflow(centre).ok_or_else(|| internal(format!("inflow face {f} has no velocity")))?;
+                    if let Some(s) = start {
+                        match ramp {
+                            Some(r) if r != s.ramp => {
+                                return Err(Error::Fv(FvError::NotSupported(format!(
+                                    "inflows with different start-up times ({r} and {}): the GPU zone takes one",
+                                    s.ramp
+                                ))));
+                            }
+                            _ => ramp = Some(s.ramp),
+                        }
+                        set(&mut face_geo, gust_at + beta as usize, [s.gust[0], s.gust[1], s.gust[2], 1.0])?;
+                    }
+                    [u[0], u[1], u[2], 0.0]
+                }
                 Condition::Outflow { pressure } => [0.0, 0.0, 0.0, *pressure],
-                _ => return Err(internal(format!("boundary face {f} is an inflow or a port, refused before the build"))),
+                _ => return Err(internal(format!("boundary face {f} is a receiver port, refused before the build"))),
             };
             set(&mut face_geo, bface_at + beta as usize, record)?;
         }
@@ -333,8 +364,8 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
             let e1 = if neighbour == MESH_NO_CELL {
                 e0 |= BOUNDARY;
                 let beta = at(&beta_of, phi as usize)?;
-                let wall = matches!(boundaries.at_face(mesh, fu), Some(Condition::Wall { .. }));
-                beta | if wall { WALL } else { 0 }
+                let flux = boundaries.at_face(mesh, fu).is_some_and(Condition::prescribes_flux);
+                beta | if flux { WALL } else { 0 }
             } else {
                 let other = if sign == 0.0 {
                     cell as u32
@@ -491,11 +522,13 @@ fn build(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, solve: &Li
         coef: solve.coefficients().to_vec(),
         constants,
         rho: solve.rho(),
+        ramp,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use fieldcraft_fv::boundary::Start;
     use fieldcraft_fv::mesh::Periodic;
     use fieldcraft_fv::step::{Solver, initial_state};
     use fieldcraft_mesh::block::{Block, block};
@@ -639,8 +672,8 @@ mod tests {
                     let boundary = geometry.neighbour()[f] == fieldcraft_fv::geometry::NO_CELL;
                     assert_eq!(e0 & BOUNDARY != 0, boundary);
                     if boundary {
-                        let wall = matches!(boundaries.at_face(&mesh, f), Some(Condition::Wall { .. }));
-                        assert_eq!(e1 & WALL != 0, wall, "boundary face {f} wall bit");
+                        let flux = boundaries.at_face(&mesh, f).is_some_and(Condition::prescribes_flux);
+                        assert_eq!(e1 & WALL != 0, flux, "boundary face {f} flux bit");
                     } else {
                         let other = if geometry.owner()[f] == cell { geometry.neighbour()[f] } else { geometry.owner()[f] };
                         assert_eq!(e1, t.layout.slot_of_cell()[other as usize], "other side of face {f}");
@@ -686,7 +719,7 @@ mod tests {
                 }
             }
             assert_eq!(beta, t.boundary_faces);
-            assert_eq!(t.face_geo.len(), 3 * t.faces + t.boundary_faces);
+            assert_eq!(t.face_geo.len(), 3 * t.faces + 2 * t.boundary_faces);
         }
     }
 
@@ -838,15 +871,54 @@ mod tests {
         }
     }
 
+    /// An inflow on X0 carries its profile value, its start-up's gust (flagged started) and the wall flag; the other
+    /// boundary faces carry no gust.
+    #[test]
+    fn an_inflow_face_carries_its_velocity_its_gust_and_the_wall_flag() {
+        let (mesh, _, fluid, dt) = setup(Case::Hex);
+        let mut conditions = walls_and_outflow();
+        let start = Start { ramp: 1.0, gust: [0.0, 0.1, 0.0] };
+        conditions[4] = (X0, Condition::Inflow { velocity: Box::new(|_: [f64; 3]| [0.4, 0.0, 0.0]), start: Some(start) });
+        let b = Boundaries::new(&mesh, conditions).expect("boundaries");
+        let t = Tables::new(&mesh, &b, fluid, dt, &Limits::default()).expect("tables");
+        let geometry = mesh.geometry();
+        let gust_at = 3 * t.faces + t.boundary_faces;
+        let mut inflow_faces = 0;
+        let mut beta = 0;
+        for phi in 0..t.faces {
+            let f = t.layout.face_order()[phi] as usize;
+            if geometry.neighbour()[f] != fieldcraft_fv::geometry::NO_CELL {
+                continue;
+            }
+            if b.at_face(&mesh, f).is_some_and(|c| matches!(c, Condition::Inflow { .. })) {
+                inflow_faces += 1;
+                assert_eq!(t.face_geo[3 * t.faces + beta], [0.4, 0.0, 0.0, 0.0], "inflow record {beta}");
+                assert_eq!(t.face_geo[gust_at + beta], [0.0, 0.1, 0.0, 1.0], "gust record {beta}");
+            } else {
+                assert_eq!(t.face_geo[gust_at + beta], [0.0; 4], "no gust on boundary face {beta}");
+            }
+            beta += 1;
+        }
+        assert_eq!(beta, t.boundary_faces);
+        assert!(inflow_faces > 0, "X0 has boundary faces");
+        assert_eq!(t.face_geo.len(), 3 * t.faces + 2 * t.boundary_faces);
+        for slot in 0..t.slots {
+            for (e0, e1) in entries(&t, slot) {
+                if e0 & BOUNDARY == 0 || e0 & SELF != 0 {
+                    continue;
+                }
+                let f = t.layout.face_order()[(e0 & !(NEIGH | SELF | BOUNDARY)) as usize] as usize;
+                let flux = b.at_face(&mesh, f).is_some_and(Condition::prescribes_flux);
+                assert_eq!(e1 & WALL != 0, flux, "boundary face {f} flux flag");
+            }
+        }
+        assert_eq!(t.ramp, Some(1.0));
+        assert_eq!(t.clock(2.0), [1.0, 0.0, 1.0, 0.0]);
+    }
+
     #[test]
     fn refusals() {
         let (mesh, _, fluid, dt) = setup(Case::Hex);
-        let mut inflow = walls_and_outflow();
-        inflow[4] = (X0, Condition::Inflow { velocity: Box::new(|_: [f64; 3]| [0.0; 3]), start: None });
-        let b = Boundaries::new(&mesh, inflow).expect("boundaries");
-        let err = Tables::new(&mesh, &b, fluid, dt, &Limits::default()).expect_err("inflow refused");
-        assert!(err.to_string().starts_with("not supported yet"), "{err}");
-
         let mut port = walls_and_outflow();
         port[5] = (X1, Condition::Port);
         let b = Boundaries::new(&mesh, port).expect("boundaries");

@@ -4,7 +4,7 @@ mod common;
 #[path = "../../fv/tests/common/mod.rs"]
 mod fv_common;
 
-use common::bound::{gradient_norm, max_stencil, step_errors};
+use common::bound::{gradient_norm, imposed_of, max_stencil, step_errors};
 use common::cases::{self, Case};
 use common::num::{Num, Tracked};
 use common::twin::{self, Fields, View};
@@ -45,7 +45,7 @@ fn run(case: &Case) {
     let mesh = &case.mesh;
     let mut solver = Solver::new(mesh, &boundaries, case.fluid, case.dt, &*case.initial, &limits).expect("solver");
     let tables = Tables::new(mesh, &boundaries, case.fluid, case.dt, &limits).expect("tables");
-    let view = View { tables: &tables, rounded: false };
+    let mut view = View { tables: &tables, rounded: false, clock: [1.0, 0.0, 1.0, 0.0] };
     let (cells, flux) = tables.pack(solver.state()).expect("pack");
     let mut f = Fields::<f64>::zeros(&tables);
     f.st[0] = cells.clone();
@@ -78,14 +78,17 @@ fn run(case: &Case) {
     let c2 = case.fluid.sound_speed * case.fluid.sound_speed;
     let (mut sum_rho, mut sum_m) = (0.0, 0.0);
     let (mut worst_rho, mut worst_m, mut worst_flux) = (0.0f64, 0.0f64, 0.0f64);
+    let mut earlier: Option<State> = None;
     for n in 0..case.steps {
         let before = solver.state().clone();
         solver.step().expect("cpu step");
         let after = solver.state();
+        view.clock = tables.clock(before.time);
         twin::step(&view, n % 2, n == 0, &mut f, &mut solve);
+        let imposed = imposed_of(mesh, &boundaries, case.dt, &before, earlier.as_ref());
         let ours = unpack(&tables, &f, (n + 1) % 2, after.time);
         let delta_s = SOLVE_AGREEMENT * max_abs(before.density.iter().zip(&after.density).map(|(a, b)| c2 * (b - a)));
-        let (e_rho, e_m) = step_errors(UNIT, mesh, &case.fluid, case.dt, viscous_dt, k_grad, stencil, &before, after, delta_s);
+        let (e_rho, e_m) = step_errors(UNIT, mesh, &case.fluid, case.dt, viscous_dt, k_grad, stencil, &before, after, delta_s, &imposed);
         sum_rho += e_rho;
         sum_m += e_m;
         let d_rho = max_abs(ours.density.iter().zip(&after.density).map(|(a, b)| a - b));
@@ -96,6 +99,7 @@ fn run(case: &Case) {
         worst_flux = worst_flux.max(d_flux);
         assert!(d_rho <= sum_rho, "{}: step {n}: |ρ_twin − ρ_cpu| = {d_rho:e} is past its bound {sum_rho:e}", case.name);
         assert!(d_m <= sum_m, "{}: step {n}: |m_twin − m_cpu| = {d_m:e} is past its bound {sum_m:e}", case.name);
+        earlier = Some(before);
     }
     println!(
         "{}: ρ_line {:.3}, k {} (device τ) {} (f64 τ), measured/bound ρ {:.2e} m {:.2e}, flux {:.2e}",
@@ -127,7 +131,7 @@ fn the_twin_sweeps_are_the_line_solve() {
         let tables = Tables::new(mesh, &boundaries, case.fluid, case.dt, &limits).expect("tables");
         let (_, line_solve) = for_zone(mesh, &boundaries, case.fluid.sound_speed, case.dt, fieldcraft_fv_gpu::tables::TAU, &limits).expect("zone");
         assert_eq!(line_solve.iterations(), tables.iterations(), "{}", case.name);
-        let view = View { tables: &tables, rounded: false };
+        let view = View { tables: &tables, rounded: false, clock: [1.0, 0.0, 1.0, 0.0] };
         let mut f = Fields::<f64>::zeros(&tables);
         let mut b = vec![0.0; mesh.cells()];
         let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
@@ -159,7 +163,7 @@ fn the_tracked_step_has_the_f64_values() {
     let boundaries = case.boundaries();
     let solver = Solver::new(&case.mesh, &boundaries, case.fluid, case.dt, &*case.initial, &limits).expect("solver");
     let tables = Tables::new(&case.mesh, &boundaries, case.fluid, case.dt, &limits).expect("tables");
-    let view = View { tables: &tables, rounded: true };
+    let view = View { tables: &tables, rounded: true, clock: [1.0, 0.0, 1.0, 0.0] };
     let (cells, flux) = tables.pack(solver.state()).expect("pack");
     let mut exact = Fields::<f64>::zeros(&tables);
     let mut tracked = Fields::<Tracked>::zeros(&tables);

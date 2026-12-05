@@ -4,11 +4,11 @@ mod common;
 #[path = "../../fv/tests/common/mod.rs"]
 mod fv_common;
 
-use common::bound::{gradient_norm, max_stencil, step_errors};
+use common::bound::{gradient_norm, imposed_of, max_stencil, step_errors};
 use common::cases::{self, Case};
 use common::matrix::apply;
 use common::or_skip;
-use fieldcraft_fv::boundary::{Boundaries, Condition};
+use fieldcraft_fv::boundary::{Boundaries, Condition, Start};
 use fieldcraft_fv::pressure::mass;
 use fieldcraft_fv::step::{Fluid, Solver, State};
 use fieldcraft_fv::{Error as FvError, Limits};
@@ -19,7 +19,7 @@ use fieldcraft_fv_gpu::{Error, GpuZone};
 use fieldcraft_gpu::select::{Policy, gpu_required};
 use fieldcraft_model::ElementKind;
 use fieldcraft_model::progress::{Progress, scoped};
-use fv_common::{Wrap, X0, X1, box_mesh, fluid, max_abs};
+use fv_common::{Wrap, X0, X1, Y0, Y1, box_mesh, fluid, max_abs};
 
 /// The case's zone on the device `FIELDCRAFT_GPU` picks. `None` (with a note) only when there is no device and none
 /// is required; every other failure panics.
@@ -53,6 +53,7 @@ fn run(case: &Case) {
     let mut b_m = TAU * m_max(&initial);
     let (mut worst_rho, mut worst_m, mut worst_delta) = (0.0f64, 0.0f64, 0.0f64);
     let mut last = (0.0, 0.0);
+    let mut earlier: Option<State> = None;
     for n in 0..case.steps {
         let before = solver.state().clone();
         solver.step().expect("cpu step");
@@ -73,7 +74,8 @@ fn run(case: &Case) {
         let ax = apply(mesh, &boundaries, &masses, &x);
         let delta_s = max_abs(b.iter().zip(&ax).zip(&masses).map(|((b, ax), m)| (b - ax) / m));
         worst_delta = worst_delta.max(delta_s / max_abs(x.iter().copied()).max(f64::MIN_POSITIVE));
-        let (e_rho, e_m) = step_errors(TAU, mesh, &case.fluid, case.dt, viscous_dt, k_grad, stencil, &before, after, delta_s);
+        let imposed = imposed_of(mesh, &boundaries, case.dt, &before, earlier.as_ref());
+        let (e_rho, e_m) = step_errors(TAU, mesh, &case.fluid, case.dt, viscous_dt, k_grad, stencil, &before, after, delta_s, &imposed);
         b_rho += e_rho;
         b_m += e_m;
 
@@ -95,6 +97,7 @@ fn run(case: &Case) {
             }
         }
         last = (b_rho, b_m);
+        earlier = Some(before);
     }
     let end = zone.state().expect("gpu state");
     let speed = max_abs(solver.state().momentum.iter().flatten().copied()) / rho_ref;
@@ -128,23 +131,29 @@ fn states_equal_bits(a: &State, b: &State) -> bool {
     bits(a) == bits(b)
 }
 
-/// Advancing in one call, in single steps and in two uneven chunks gives the same bits.
-#[test]
-fn chunks_do_not_change_the_result() {
-    let case = cases::taylor_green();
+/// Advancing `total` steps in one call, in single steps and in two chunks (`split` then the rest) gives the same bits.
+fn chunks_agree(case: &Case, split: u64, total: u64) {
     let limits = Limits::default();
-    let Some(mut once) = zone_of(&case, &limits) else { return };
-    let mut single = zone_of(&case, &limits).expect("second zone");
-    let mut split = zone_of(&case, &limits).expect("third zone");
-    once.advance(20).expect("20");
-    for _ in 0..20 {
+    let Some(mut once) = zone_of(case, &limits) else { return };
+    let mut single = zone_of(case, &limits).expect("second zone");
+    let mut uneven = zone_of(case, &limits).expect("third zone");
+    once.advance(total).expect("one call");
+    for _ in 0..total {
         single.advance(1).expect("1");
     }
-    split.advance(7).expect("7");
-    split.advance(13).expect("13");
-    let (a, b, c) = (once.state().expect("state"), single.state().expect("state"), split.state().expect("state"));
-    assert!(states_equal_bits(&a, &b), "one call differs from single steps");
-    assert!(states_equal_bits(&a, &c), "one call differs from 7 + 13");
+    uneven.advance(split).expect("first chunk");
+    uneven.advance(total - split).expect("second chunk");
+    let (a, b, c) = (once.state().expect("state"), single.state().expect("state"), uneven.state().expect("state"));
+    assert!(states_equal_bits(&a, &b), "{}: one call differs from single steps", case.name);
+    assert!(states_equal_bits(&a, &c), "{}: one call differs from {split} + {}", case.name, total - split);
+}
+
+/// Advancing in one call, in single steps and in uneven chunks gives the same bits. The ramped channel's clock runs
+/// across the chunk boundary: a clock written once per submission fails it.
+#[test]
+fn chunks_do_not_change_the_result() {
+    chunks_agree(&cases::taylor_green(), 7, 20);
+    chunks_agree(&cases::ramped_channel(), 7, 40);
 }
 
 /// Two fresh zones of the cavity give the same bits after 40 steps.
@@ -159,19 +168,32 @@ fn two_runs_are_bit_identical() {
     assert!(states_equal_bits(&a.state().expect("state"), &b.state().expect("state")));
 }
 
-/// An inflow and a receiver port are refused with "not supported yet", before any device is opened.
+/// A receiver port is refused with "not supported yet", before any device is opened.
 #[test]
-fn an_inflow_and_a_port_are_not_supported_yet() {
+fn a_port_is_not_supported_yet() {
     let mesh = box_mesh(ElementKind::Hex8, [1.0; 3], [4, 4, 4], Wrap { x: false, y: true, z: true }, 0.0);
-    for (name, inlet) in [("inflow", Condition::Inflow { velocity: Box::new(|_: [f64; 3]| [1.0, 0.0, 0.0]), start: None }), ("port", Condition::Port)]
-    {
-        let boundaries = Boundaries::new(&mesh, vec![(X0, inlet), (X1, Condition::Outflow { pressure: 0.0 })]).expect("boundaries");
-        let result =
-            GpuZone::new(&mesh, &boundaries, fluid(2.0, 0.02), 1e-3, &|_| (1.0, [0.0; 3]), &Limits::default(), Policy::Auto, Options::default());
-        match result {
-            Err(error) => assert!(error.to_string().starts_with("not supported yet"), "{name}: {error}"),
-            Ok(_) => panic!("{name}: the zone was built"),
-        }
+    let boundaries = Boundaries::new(&mesh, vec![(X0, Condition::Port), (X1, Condition::Outflow { pressure: 0.0 })]).expect("boundaries");
+    let result = GpuZone::new(&mesh, &boundaries, fluid(2.0, 0.02), 1e-3, &|_| (1.0, [0.0; 3]), &Limits::default(), Policy::Auto, Options::default());
+    match result {
+        Err(error) => assert!(error.to_string().starts_with("not supported yet"), "port: {error}"),
+        Ok(_) => panic!("port: the zone was built"),
+    }
+}
+
+/// Started inflows of different start-up times are refused with "not supported yet": one clock serves a zone.
+#[test]
+fn inflows_of_different_start_up_times_are_refused() {
+    let mesh = box_mesh(ElementKind::Hex8, [1.0; 3], [4, 4, 4], Wrap { x: false, y: false, z: true }, 0.0);
+    let started = |ramp: f64| Condition::Inflow { velocity: Box::new(|_: [f64; 3]| [1.0, 0.0, 0.0]), start: Some(Start { ramp, gust: [0.0; 3] }) };
+    let boundaries = Boundaries::new(
+        &mesh,
+        vec![(X0, started(1.0)), (Y0, started(2.0)), (X1, Condition::Outflow { pressure: 0.0 }), (Y1, Condition::wall([0.0; 3]))],
+    )
+    .expect("boundaries");
+    let result = GpuZone::new(&mesh, &boundaries, fluid(2.0, 0.02), 1e-3, &|_| (1.0, [0.0; 3]), &Limits::default(), Policy::Auto, Options::default());
+    match result {
+        Err(error) => assert!(error.to_string().starts_with("not supported yet"), "{error}"),
+        Ok(_) => panic!("the zone was built with two start-up times"),
     }
 }
 
