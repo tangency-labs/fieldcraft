@@ -19,6 +19,8 @@
 //! - [`step`]: the fractional-step solver: predictor, Helmholtz equation of the pressure
 //!   increment by line-preconditioned Chebyshev iteration, correction of cells and face fluxes.
 //! - [`force`]: the force and moment of the fluid on wall patches, pressure and friction apart.
+//! - [`backend`]: the stepper interface the CPU solver implements, and the device backend registration.
+//! - [`result`]: a solved step as the application keeps and saves it.
 //!
 //! # Determinism
 //! Double precision. Every per-cell sum is gathered by its cell over its faces in face order, and
@@ -29,6 +31,7 @@
 // Small dense kernels read as the textbook formulas with index loops.
 #![allow(clippy::needless_range_loop)]
 
+pub mod backend;
 pub mod boundary;
 pub mod flux;
 pub mod force;
@@ -37,6 +40,7 @@ pub mod gradient;
 pub mod lines;
 pub mod mesh;
 pub mod pressure;
+pub mod result;
 pub mod step;
 #[cfg(test)]
 mod testing;
@@ -52,6 +56,9 @@ pub enum Error {
     Limit(String),
     #[error(transparent)]
     Mesh(#[from] fieldcraft_mesh::Error),
+    /// The run was cancelled between steps (the caller's progress reported it).
+    #[error("cancelled")]
+    Cancelled,
     /// A broken internal invariant (a bug), reported instead of a panic.
     #[error("internal error: {0}")]
     Internal(String),

@@ -18,4 +18,6 @@ fieldcraft-parallel = { workspace = true }
 fieldcraft-solver = { workspace = true }
 # Portable transcendental functions (the same bits on every platform).
 libm = { workspace = true }
+# The application keeps and saves a solved step (`result`); io encodes it.
+serde = { workspace = true }
 thiserror = { workspace = true }
