@@ -10,6 +10,11 @@ Catmull–Clark split (`fieldcraft-mesh::quad`).
 Same format as `docs/meshing/literature.md`: per paper, citation, DOI/URL, method, problem solved,
 robustness/limits, complexity, code + licence, verdict. Part P is the opinionated plan.
 
+> **Update 2026-12-05.** [quad-dominant-shell-study.md](quad-dominant-shell-study.md) follows this survey up for
+> quad-dominant shells: Blossom-Quad and Delquad read in full, the 2025–2026 papers, and plan P checked
+> against the code as built. It upgrades S6.2 (optimal matching) to BUILD ON and replaces P2 step 2
+> (global T-join) with an even segment count per curve.
+
 ## How this was verified
 
 - **DOIs.** Every DOI below returned `responseCode 1` from `doi.org/api/handles/<doi>` on 2026-10-13, and
@@ -368,7 +373,7 @@ robustness/limits, complexity, code + licence, verdict. Part P is the opinionate
   same split ("midpoint subdivision") after a frontal, aligned point placement and reports the cleanup removes
   most of the irregular vertices it introduces.
 
-**S6.2 Remacle et al. 2012, Blossom-Quad.** **Verdict: reference (optional upgrade of the matching). Paper only.**
+**S6.2 Remacle et al. 2012, Blossom-Quad.** **Verdict: BUILD ON for quad-dominant output (was: reference); see [quad-dominant-shell-study.md](quad-dominant-shell-study.md) §4.1, §5.2. Paper only.**
 - **Citation.** IJNME 89(9):1102–1119, 2012. DOI [10.1002/nme.3279](https://doi.org/10.1002/nme.3279). *Read:* metadata.
 - **Note.** Reberol 2021 replaced Blossom with a greedy, alignment-weighted matching followed by the split, which
   removes the "perfect matching may not exist" failure and the cubic-time matching. That supports keeping
