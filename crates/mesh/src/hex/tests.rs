@@ -866,6 +866,26 @@ fn cells_of_a_slab_thinner_than_the_chordal_tolerance_conform() {
     assert!(e.contains("interface") || e.contains("conform"), "{e}");
 }
 
+/// An exact seed on one edge decides its whole line of edges through the cells, coarser than the size field asks beside it.
+#[test]
+fn an_exact_seed_holds_its_line_against_the_size_field() {
+    use fieldcraft_model::SeedConstraint;
+    let pairs = boxes(&[([0.0, 2.0], [0.0, 1.0]), ([2.0, 3.0], [0.0, 1.0])], 1.0);
+    let none = vec![Vec::new(); 2];
+    // Along y on the first cell's far side: 2 divisions where the size asks for 4.
+    let seeds = vec![seed("y", vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]], 2, None, SeedConstraint::Exact)];
+    let m = hex_mesh_cells(&cells_of(&pairs, &none), &UniformSize(0.25), &HexOptions { seeds, ..HexOptions::default() }).unwrap();
+    assert_eq!(along(&m.mesh, 1, |_| true).len(), 3);
+    assert_eq!(m.mesh.element_count(), 12 * 2 * 4);
+    // Two exact seeds of different counts on one line are still a conflict.
+    let seeds = vec![
+        seed("near", vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]], 2, None, SeedConstraint::Exact),
+        seed("far", vec![[3.0, 0.0, 1.0], [3.0, 1.0, 1.0]], 3, None, SeedConstraint::Exact),
+    ];
+    let e = hex_mesh_cells(&cells_of(&pairs, &none), &UniformSize(0.25), &HexOptions { seeds, ..HexOptions::default() }).unwrap_err().to_string();
+    assert!(e.contains("exact edge seeds") && (e.contains("near (2 exact)") || e.contains("far (3 exact)")), "{e}");
+}
+
 /// Closed faces in one piece, as a kernel gives them that does not split them at their seams
 /// (SolidCraft from v0.40): built from a grid round the z axis, `n` segments round, the seam at
 /// angle 0. Triangles are turned to face away from `inside` (a point or the axis).
