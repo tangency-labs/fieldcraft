@@ -20,6 +20,13 @@ use crate::{Error, Result};
 /// Rows per parallel block of a product.
 const ROWS: usize = 4096;
 
+/// Layout slots owned together by one parallel scatter task and one pattern-build band.
+///
+/// Each band's rows form a contiguous slice of [`Csr::val`] (~70–300 KB for a 3D mesh, fitting
+/// inside a core's L2 cache) while keeping enough independent bands per assembly round for work
+/// stealing. The band width is a constant of the algorithm, never derived from the thread count.
+const SCATTER_SLOTS: usize = 64;
+
 /// A square sparse matrix in compressed rows with sorted column indices; `f64` unless the
 /// matrix is complex symmetric.
 #[derive(Debug, Clone, PartialEq)]
@@ -184,19 +191,62 @@ impl NodeGraph {
     /// A zero matrix over the degrees of freedom of the graph's layout slots (the mesh nodes
     /// `0..nodes`, and reference points when the graph has rows for them) on this pattern.
     pub fn zero_matrix(&self, layout: &DofLayout) -> Csr {
-        let n = self.adjacency.len().checked_sub(1).map_or(0, |last| layout.range(last).end);
+        let active_slots = self.adjacency.len().min(layout.slots());
+        let n = active_slots.checked_sub(1).map_or(0, |last| layout.range(last).end);
         let mut ptr = Vec::with_capacity(n + 1);
         ptr.push(0);
-        let mut idx = Vec::with_capacity(self.entries(layout));
-        for (a, row) in self.adjacency.iter().enumerate() {
+        let mut total = 0usize;
+        for (a, row) in self.adjacency.iter().take(active_slots).enumerate() {
+            let row_len: usize = row.iter().map(|b| layout.range(*b).len()).sum();
             for _ in layout.range(a) {
-                for &b in row {
-                    idx.extend(layout.range(b));
-                }
-                ptr.push(idx.len());
+                total += row_len;
+                ptr.push(total);
             }
         }
-        let val = vec![0.0; idx.len()];
+        let mut idx = vec![0usize; total];
+        if active_slots > 0 && total > 0 {
+            let bands = active_slots.div_ceil(SCATTER_SLOTS);
+            let mut rest = idx.as_mut_slice();
+            let mut slices: Vec<(usize, usize, &mut [usize])> = Vec::with_capacity(bands);
+            for b in 0..bands {
+                let s0 = b * SCATTER_SLOTS;
+                let s1 = (s0 + SCATTER_SLOTS).min(active_slots);
+                let r0 = layout.range(s0).start.min(n);
+                let r1 = layout.range(s1 - 1).end.min(n);
+                let len = ptr.get(r1).copied().unwrap_or(0).saturating_sub(ptr.get(r0).copied().unwrap_or(0));
+                if let Some((mine, after)) = std::mem::take(&mut rest).split_at_mut_checked(len) {
+                    slices.push((s0, s1, mine));
+                    rest = after;
+                }
+            }
+            fieldcraft_parallel::for_each_mut(&mut slices, |_, (s0, s1, slice)| {
+                let mut pos = 0usize;
+                for a in *s0..*s1 {
+                    let Some(row) = self.adjacency.get(a) else { continue };
+                    let count = layout.range(a).len();
+                    if count == 0 {
+                        continue;
+                    }
+                    let first_start = pos;
+                    for &b in row {
+                        for col in layout.range(b) {
+                            if let Some(dst) = slice.get_mut(pos) {
+                                *dst = col;
+                            }
+                            pos += 1;
+                        }
+                    }
+                    let row_len = pos - first_start;
+                    for _ in 1..count {
+                        if first_start + row_len <= pos && pos + row_len <= slice.len() {
+                            slice.copy_within(first_start..first_start + row_len, pos);
+                        }
+                        pos += row_len;
+                    }
+                }
+            });
+        }
+        let val = vec![0.0; total];
         Csr { n, ptr, idx, val }
     }
 }
@@ -309,6 +359,353 @@ pub fn add_entry<T: Scalar>(k: &mut Csr<T>, i: usize, j: usize, v: T) -> Result<
     let (start, end) = (k.ptr.get(i).copied().unwrap_or(0), k.ptr.get(i + 1).copied().unwrap_or(0));
     let at = k.idx.get(start..end).and_then(|cols| cols.binary_search(&j).ok()).ok_or_else(|| Error::Internal("entry outside the pattern".into()))?;
     add_at(k, start + at, v);
+    Ok(())
+}
+
+/// One element's contribution to a [`Csr`] matrix, matching [`add_block`], [`add_scalar`],
+/// [`add_diagonal`] and [`add_dofs`].
+#[derive(Debug, Clone, Copy)]
+pub enum ElementMatrix<'a, T = f64> {
+    /// Dense `(per·m) × (per·m)` block over `nodes` and `kinds` (as [`add_block`]).
+    Block { nodes: &'a [usize], kinds: DofSet, data: &'a [T] },
+    /// Scalar `m × m` matrix applied to each kind in `kinds` (as [`add_scalar`]).
+    Scalar { nodes: &'a [usize], kinds: DofSet, data: &'a [T] },
+    /// Per-node diagonal applied to each kind in `kinds` (as [`add_diagonal`]).
+    Diagonal { nodes: &'a [usize], kinds: DofSet, data: &'a [T] },
+    /// Dense `w × w` matrix over explicit global degrees of freedom (as [`add_dofs`]).
+    Dofs { dofs: &'a [usize], data: &'a [T] },
+}
+
+/// Reusable bucket workspace for deterministic parallel scatter into [`Csr`] matrices.
+///
+/// Layout slots are partitioned into fixed bands of [`SCATTER_SLOTS`] consecutive slots, never
+/// derived from the thread count. Each band owns a disjoint contiguous slice of [`Csr::val`] and
+/// accumulates every element row touching that band in strict element order (and local-node order
+/// within an element). Every nonzero entry therefore receives the exact same floating-point
+/// additions in the exact same order as serial assembly, producing bit-identical values regardless
+/// of thread count.
+pub struct Scatter {
+    /// Per slot band: `(element_index, local_row_index)` pairs in strict ascending order.
+    buckets: Vec<Vec<(u32, u32)>>,
+    /// Band indices populated in the current batch.
+    touched: Vec<usize>,
+}
+
+impl Scatter {
+    /// Allocate a scatter workspace for a layout with `slots` layout slots.
+    pub fn new(slots: usize) -> Scatter {
+        let bands = slots.div_ceil(SCATTER_SLOTS);
+        Scatter { buckets: vec![Vec::new(); bands], touched: Vec::new() }
+    }
+
+    fn ensure_bands(&mut self, slots: usize) {
+        let bands = slots.div_ceil(SCATTER_SLOTS);
+        if self.buckets.len() < bands {
+            self.buckets.resize_with(bands, Vec::new);
+        }
+    }
+
+    fn clear(&mut self) {
+        for &b in &self.touched {
+            if let Some(bucket) = self.buckets.get_mut(b) {
+                bucket.clear();
+            }
+        }
+        self.touched.clear();
+    }
+
+    fn push(&mut self, active_slots: usize, slot: usize, elem: u32, local: u32) -> Result<()> {
+        if slot >= active_slots {
+            return Err(Error::Internal("entry outside the pattern".into()));
+        }
+        let band = slot / SCATTER_SLOTS;
+        let Some(bucket) = self.buckets.get_mut(band) else {
+            return Err(Error::Internal("scatter band out of range".into()));
+        };
+        if bucket.is_empty() {
+            self.touched.push(band);
+        }
+        bucket.push((elem, local));
+        Ok(())
+    }
+
+    fn bucket<T: Scalar>(&mut self, layout: &DofLayout, entries: &[ElementMatrix<'_, T>]) -> Result<()> {
+        let active_slots = layout.slots();
+        for (e, entry) in entries.iter().enumerate() {
+            let elem = u32::try_from(e).map_err(|_| Error::Internal("too many elements in scatter batch".into()))?;
+            match *entry {
+                ElementMatrix::Block { nodes, kinds, data } => {
+                    let per = kinds.len();
+                    let width = per.saturating_mul(nodes.len());
+                    if data.len() != width.saturating_mul(width) {
+                        return Err(Error::Internal("element matrix size".into()));
+                    }
+                    for (i, &a) in nodes.iter().enumerate() {
+                        let local = u32::try_from(i).map_err(|_| Error::Internal("too many nodes in element".into()))?;
+                        self.push(active_slots, a, elem, local)?;
+                    }
+                }
+                ElementMatrix::Scalar { nodes, data, .. } => {
+                    let n = nodes.len();
+                    if data.len() != n.saturating_mul(n) {
+                        return Err(Error::Internal("element matrix size".into()));
+                    }
+                    for (i, &a) in nodes.iter().enumerate() {
+                        let local = u32::try_from(i).map_err(|_| Error::Internal("too many nodes in element".into()))?;
+                        self.push(active_slots, a, elem, local)?;
+                    }
+                }
+                ElementMatrix::Diagonal { nodes, data, .. } => {
+                    for (i, &a) in nodes.iter().take(data.len()).enumerate() {
+                        let local = u32::try_from(i).map_err(|_| Error::Internal("too many nodes in element".into()))?;
+                        self.push(active_slots, a, elem, local)?;
+                    }
+                }
+                ElementMatrix::Dofs { dofs, data } => {
+                    let width = dofs.len();
+                    if data.len() != width.saturating_mul(width) {
+                        return Err(Error::Internal("element matrix size".into()));
+                    }
+                    for (r, &dof) in dofs.iter().enumerate() {
+                        let (slot, _) = layout.locate(dof).ok_or_else(|| Error::Internal("entry outside the pattern".into()))?;
+                        let local = u32::try_from(r).map_err(|_| Error::Internal("too many degrees of freedom in element".into()))?;
+                        self.push(active_slots, slot, elem, local)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Scatter `entries` into `k` in parallel by fixed layout-slot ownership.
+    ///
+    /// Every nonzero entry receives the exact same additions in the exact same order as serial
+    /// [`add_block`] / [`add_scalar`] / [`add_diagonal`] / [`add_dofs`] over `entries`.
+    pub fn add<T: Scalar>(&mut self, k: &mut Csr<T>, layout: &DofLayout, entries: &[ElementMatrix<'_, T>]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let active_slots = layout.slots();
+        self.ensure_bands(active_slots);
+        if let Err(err) = self.bucket(layout, entries) {
+            self.clear();
+            return Err(err);
+        }
+        if self.touched.is_empty() {
+            return Ok(());
+        }
+        self.touched.sort_unstable();
+        let (ptr, idx, n, mut tasks) = match split_band_slices(k, layout, active_slots, &self.touched) {
+            Ok(split) => split,
+            Err(err) => {
+                self.clear();
+                return Err(err);
+            }
+        };
+        let buckets = &self.buckets;
+        fieldcraft_parallel::for_each_mut(&mut tasks, |_, (band, val_offset, val_slice, err)| {
+            let bucket = buckets.get(*band).map(Vec::as_slice).unwrap_or_default();
+            if let Err(e) = scatter_bucket(ptr, idx, n, *val_offset, val_slice, layout, entries, bucket) {
+                *err = Some(e);
+            }
+        });
+        let first_err = tasks.into_iter().find_map(|(_, _, _, err)| err);
+        self.clear();
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+fn split_band_slices<'a, T>(
+    k: &'a mut Csr<T>,
+    layout: &DofLayout,
+    active_slots: usize,
+    touched: &[usize],
+) -> Result<(&'a [usize], &'a [usize], usize, Vec<(usize, usize, &'a mut [T], Option<Error>)>)> {
+    let Csr { n, ptr, idx, val } = k;
+    let n = *n;
+    let ptr = ptr.as_slice();
+    let idx = idx.as_slice();
+    let mut cursor = 0usize;
+    let mut rest = val.as_mut_slice();
+    let mut tasks = Vec::with_capacity(touched.len());
+    for &band in touched {
+        let s0 = band * SCATTER_SLOTS;
+        let s1 = (s0 + SCATTER_SLOTS).min(active_slots);
+        let last = s1.checked_sub(1).ok_or_else(|| Error::Internal("empty scatter band".into()))?;
+        let r0 = layout.range(s0).start.min(n);
+        let r1 = layout.range(last).end.min(n);
+        let (Some(&val_start), Some(&val_end)) = (ptr.get(r0), ptr.get(r1)) else {
+            return Err(Error::Internal("row pointer out of bounds".into()));
+        };
+        let skip = val_start.checked_sub(cursor).ok_or_else(|| Error::Internal("non-monotone row pointers".into()))?;
+        let len = val_end.checked_sub(val_start).ok_or_else(|| Error::Internal("non-monotone row pointers".into()))?;
+        let (_, tail) = rest.split_at_mut_checked(skip).ok_or_else(|| Error::Internal("row pointer out of bounds".into()))?;
+        let (mine, after) = tail.split_at_mut_checked(len).ok_or_else(|| Error::Internal("row pointer out of bounds".into()))?;
+        tasks.push((band, val_start, mine, None));
+        rest = after;
+        cursor = val_end;
+    }
+    Ok((ptr, idx, n, tasks))
+}
+
+fn slot_rows<'a>(
+    ptr: &[usize],
+    idx: &'a [usize],
+    n: usize,
+    val_offset: usize,
+    layout: &DofLayout,
+    a: usize,
+    kinds: DofSet,
+) -> Result<(&'a [usize], [usize; MAX_KINDS])> {
+    let first = layout.range(a).start;
+    if first >= n && !kinds.is_empty() {
+        return Err(Error::Internal("entry outside the pattern".into()));
+    }
+    let (start, end) = (ptr.get(first).copied().unwrap_or(0), ptr.get(first + 1).copied().unwrap_or(0));
+    let pattern = idx.get(start..end).ok_or_else(|| Error::Internal("pattern".into()))?;
+    let missing = |kind| Error::Internal(format!("an element degree of freedom ({kind:?}) its node does not have"));
+    let mut row_starts = [0usize; MAX_KINDS];
+    if layout.kinds(a) == kinds {
+        let per = kinds.len();
+        for (r, row_out) in row_starts.iter_mut().take(per).enumerate() {
+            let row = first + r;
+            if row >= n {
+                return Err(Error::Internal("entry outside the pattern".into()));
+            }
+            let p = *ptr.get(row).ok_or_else(|| Error::Internal("entry outside the pattern".into()))?;
+            *row_out = p.checked_sub(val_offset).ok_or_else(|| Error::Internal("row outside band".into()))?;
+        }
+    } else {
+        for (row_out, kind) in row_starts.iter_mut().zip(kinds.iter()) {
+            let r = layout.dof(a, kind).ok_or_else(|| missing(kind))?;
+            if r >= n {
+                return Err(Error::Internal("entry outside the pattern".into()));
+            }
+            let p = *ptr.get(r).ok_or_else(|| Error::Internal("entry outside the pattern".into()))?;
+            *row_out = p.checked_sub(val_offset).ok_or_else(|| Error::Internal("row outside band".into()))?;
+        }
+    }
+    Ok((pattern, row_starts))
+}
+
+fn slot_cols(pattern: &[usize], layout: &DofLayout, b: usize, kinds: DofSet) -> Result<(usize, bool, [usize; MAX_KINDS])> {
+    let at = pattern.binary_search(&layout.range(b).start).map_err(|_| Error::Internal("entry outside the pattern".into()))?;
+    let b_kinds = layout.kinds(b);
+    if b_kinds == kinds {
+        return Ok((at, true, [0; MAX_KINDS]));
+    }
+    let missing = |kind| Error::Internal(format!("an element degree of freedom ({kind:?}) its node does not have"));
+    let mut col_offsets = [0usize; MAX_KINDS];
+    for (col, kind) in col_offsets.iter_mut().zip(kinds.iter()) {
+        *col = b_kinds.position(kind).ok_or_else(|| missing(kind))?;
+    }
+    Ok((at, false, col_offsets))
+}
+
+fn scatter_bucket<T: Scalar>(
+    ptr: &[usize],
+    idx: &[usize],
+    n: usize,
+    val_offset: usize,
+    val_slice: &mut [T],
+    layout: &DofLayout,
+    entries: &[ElementMatrix<'_, T>],
+    bucket: &[(u32, u32)],
+) -> Result<()> {
+    for &(elem_idx, local_idx) in bucket {
+        let Some(entry) = entries.get(elem_idx as usize) else {
+            return Err(Error::Internal("scatter element index".into()));
+        };
+        let i = local_idx as usize;
+        match *entry {
+            ElementMatrix::Block { nodes, kinds, data } => {
+                let Some(&a) = nodes.get(i) else {
+                    return Err(Error::Internal("scatter node index".into()));
+                };
+                let per = kinds.len();
+                let width = per * nodes.len();
+                let (pattern, row_starts) = slot_rows(ptr, idx, n, val_offset, layout, a, kinds)?;
+                for (j, &b) in nodes.iter().enumerate() {
+                    let (at, contiguous, col_offsets) = slot_cols(pattern, layout, b, kinds)?;
+                    let col_base = per * j;
+                    for r in 0..per {
+                        let data_row = (per * i + r) * width + col_base;
+                        let dst_row = row_starts[r] + at;
+                        if contiguous {
+                            if let (Some(dst), Some(src)) = (val_slice.get_mut(dst_row..dst_row + per), data.get(data_row..data_row + per)) {
+                                for (x, v) in dst.iter_mut().zip(src) {
+                                    *x += *v;
+                                }
+                            }
+                        } else {
+                            for c in 0..per {
+                                let v = data.get(data_row + c).copied().unwrap_or(T::ZERO);
+                                if let Some(x) = val_slice.get_mut(dst_row + col_offsets[c]) {
+                                    *x += v;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ElementMatrix::Scalar { nodes, kinds, data } => {
+                let Some(&a) = nodes.get(i) else {
+                    return Err(Error::Internal("scatter node index".into()));
+                };
+                let count = nodes.len();
+                let per = kinds.len();
+                let (pattern, row_starts) = slot_rows(ptr, idx, n, val_offset, layout, a, kinds)?;
+                for (j, &b) in nodes.iter().enumerate() {
+                    let (at, contiguous, col_offsets) = slot_cols(pattern, layout, b, kinds)?;
+                    let v = data.get(i * count + j).copied().unwrap_or(T::ZERO);
+                    for c in 0..per {
+                        let col = if contiguous { c } else { col_offsets[c] };
+                        if let Some(x) = val_slice.get_mut(row_starts[c] + at + col) {
+                            *x += v;
+                        }
+                    }
+                }
+            }
+            ElementMatrix::Diagonal { nodes, kinds, data } => {
+                let Some(&a) = nodes.get(i) else {
+                    return Err(Error::Internal("scatter node index".into()));
+                };
+                let per = kinds.len();
+                let (pattern, row_starts) = slot_rows(ptr, idx, n, val_offset, layout, a, kinds)?;
+                let (at, contiguous, col_offsets) = slot_cols(pattern, layout, a, kinds)?;
+                let v = data.get(i).copied().unwrap_or(T::ZERO);
+                for c in 0..per {
+                    let col = if contiguous { c } else { col_offsets[c] };
+                    if let Some(x) = val_slice.get_mut(row_starts[c] + at + col) {
+                        *x += v;
+                    }
+                }
+            }
+            ElementMatrix::Dofs { dofs, data } => {
+                let Some(&row) = dofs.get(i) else {
+                    return Err(Error::Internal("scatter dof index".into()));
+                };
+                if row >= n {
+                    return Err(Error::Internal("entry outside the pattern".into()));
+                }
+                let width = dofs.len();
+                let (start, end) = (ptr.get(row).copied().unwrap_or(0), ptr.get(row + 1).copied().unwrap_or(0));
+                let cols = idx.get(start..end).ok_or_else(|| Error::Internal("pattern".into()))?;
+                let local_start = start.checked_sub(val_offset).ok_or_else(|| Error::Internal("row outside band".into()))?;
+                let data_row = i * width;
+                for (c, &col) in dofs.iter().enumerate() {
+                    let at = cols.binary_search(&col).map_err(|_| Error::Internal("entry outside the pattern".into()))?;
+                    let v = data.get(data_row + c).copied().unwrap_or(T::ZERO);
+                    if let Some(x) = val_slice.get_mut(local_start + at) {
+                        *x += v;
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -464,5 +861,122 @@ mod tests {
         add_entries_expanding(&mut k, &[(0, 1, 3.0), (0, 1, 4.0), (1, 1, 5.0)]).unwrap();
         assert_eq!(k.row(0), (&[0, 1][..], &[1.0, 7.0][..]));
         assert_eq!(k.row(1), (&[1][..], &[7.0][..]));
+    }
+
+    /// Fixed-band parallel scatter must reproduce serial `add_block`, `add_scalar`,
+    /// `add_diagonal`, and `add_dofs` bit for bit across 1, 2, 4, and 7 threads, including across
+    /// mixed-kind nodes, repeated nodes within an element, and order-sensitive floating-point sums.
+    #[test]
+    fn parallel_scatter_is_bit_identical_to_serial_across_threads() {
+        // 600 mesh nodes + 1 reference point = 601 slots (10 bands of SCATTER_SLOTS = 64).
+        let n_nodes = 600usize;
+        let mut builder = DofLayout::builder();
+        for i in 0..n_nodes {
+            let kinds = if i % 5 == 0 { DofSet::STRUCTURAL } else { DofSet::TRANSLATIONS };
+            builder.node(i as u32 + 1, kinds);
+        }
+        builder.point(1000, DofSet::STRUCTURAL);
+        let layout = builder.build();
+        let ref_slot = layout.point_slot(0);
+
+        // Overlapping 4-node elements spanning multiple bands, plus a few with a repeated node and
+        // a few coupling the reference point via explicit DOF lists.
+        let mut block_nodes: Vec<Vec<usize>> = Vec::new();
+        for e in 0..800usize {
+            let a = (e * 7) % n_nodes;
+            let b = (a + 1) % n_nodes;
+            let c = (a + 37) % n_nodes;
+            let d = if e % 53 == 0 { a } else { (a + 131) % n_nodes };
+            block_nodes.push(vec![a, b, c, d]);
+        }
+        let mut dof_elems: Vec<Vec<usize>> = Vec::new();
+        let mut dof_slots: Vec<Vec<usize>> = Vec::new();
+        for e in 0..40usize {
+            let a = (e * 13) % n_nodes;
+            let b = (a + 5) % n_nodes;
+            let slots = vec![a, b, ref_slot];
+            let mut dofs = layout.element_dofs(&[a, b], DofSet::PLANE).unwrap();
+            dofs.extend(layout.range(ref_slot).take(3));
+            dof_slots.push(slots);
+            dof_elems.push(dofs);
+        }
+
+        let graph = NodeGraph::new(layout.slots(), block_nodes.iter().chain(&dof_slots));
+
+        // Values whose magnitudes span 1e-6..1e6 with alternating signs so any reordering changes
+        // the rounded f64 bits.
+        let scale = [1e-6, 1e-3, 1.0, 1e3, 1e6, -1e-5, -1e2, -1e5];
+        let val = |seed: usize| -> f64 { libm::sin(seed as f64 * 0.618_033_988_7 + 0.1234) * scale[seed % scale.len()] };
+
+        let block_data: Vec<Vec<f64>> = (0..block_nodes.len()).map(|e| (0..12 * 12).map(|k| val(e * 149 + k)).collect()).collect();
+        let scalar_data: Vec<Vec<f64>> = (0..block_nodes.len()).map(|e| (0..4 * 4).map(|k| val(e * 31 + k + 7)).collect()).collect();
+        let diag_data: Vec<Vec<f64>> = (0..block_nodes.len()).map(|e| (0..4).map(|k| val(e * 17 + k + 3)).collect()).collect();
+        let dof_data: Vec<Vec<f64>> = (0..dof_elems.len())
+            .map(|e| {
+                let w = dof_elems[e].len();
+                (0..w * w).map(|k| val(e * 97 + k + 19)).collect()
+            })
+            .collect();
+
+        // Serial reference via add_block / add_scalar / add_diagonal / add_dofs.
+        let mut serial_k = graph.zero_matrix(&layout);
+        let mut serial_m = graph.zero_matrix(&layout);
+        let mut serial_l = graph.zero_matrix(&layout);
+        for e in 0..block_nodes.len() {
+            add_block(&mut serial_k, &layout, &block_nodes[e], DofSet::TRANSLATIONS, &block_data[e]).unwrap();
+            add_scalar(&mut serial_m, &layout, &block_nodes[e], DofSet::TRANSLATIONS, &scalar_data[e]).unwrap();
+            add_diagonal(&mut serial_l, &layout, &block_nodes[e], DofSet::TRANSLATIONS, &diag_data[e]).unwrap();
+        }
+        for e in 0..dof_elems.len() {
+            add_dofs(&mut serial_k, &dof_elems[e], &dof_data[e]).unwrap();
+        }
+
+        let mut k_entries: Vec<ElementMatrix<'_>> = (0..block_nodes.len())
+            .map(|e| ElementMatrix::Block { nodes: &block_nodes[e], kinds: DofSet::TRANSLATIONS, data: &block_data[e] })
+            .collect();
+        k_entries.extend((0..dof_elems.len()).map(|e| ElementMatrix::Dofs { dofs: &dof_elems[e], data: &dof_data[e] }));
+        let m_entries: Vec<ElementMatrix<'_>> = (0..block_nodes.len())
+            .map(|e| ElementMatrix::Scalar { nodes: &block_nodes[e], kinds: DofSet::TRANSLATIONS, data: &scalar_data[e] })
+            .collect();
+        let l_entries: Vec<ElementMatrix<'_>> = (0..block_nodes.len())
+            .map(|e| ElementMatrix::Diagonal { nodes: &block_nodes[e], kinds: DofSet::TRANSLATIONS, data: &diag_data[e] })
+            .collect();
+
+        let assert_bits = |actual: &Csr, expected: &Csr, label: &str| {
+            assert_eq!(actual.ptr, expected.ptr, "{label}: ptr");
+            assert_eq!(actual.idx, expected.idx, "{label}: idx");
+            assert_eq!(actual.val.len(), expected.val.len(), "{label}: len");
+            for (i, (a, b)) in actual.val.iter().zip(&expected.val).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "{label}: entry {i} ({a:?} vs {b:?})");
+            }
+        };
+
+        for threads in [1, 2, 4, 7] {
+            let (pk, pm, pl) = fieldcraft_parallel::with_threads(threads, || {
+                let mut scatter = Scatter::new(layout.slots());
+                let mut k = graph.zero_matrix(&layout);
+                let mut m = graph.zero_matrix(&layout);
+                let mut l = graph.zero_matrix(&layout);
+                scatter.add(&mut k, &layout, &k_entries).unwrap();
+                scatter.add(&mut m, &layout, &m_entries).unwrap();
+                scatter.add(&mut l, &layout, &l_entries).unwrap();
+                (k, m, l)
+            });
+            assert_bits(&pk, &serial_k, &format!("block+dofs ({threads}T)"));
+            assert_bits(&pm, &serial_m, &format!("scalar ({threads}T)"));
+            assert_bits(&pl, &serial_l, &format!("diagonal ({threads}T)"));
+        }
+
+        // Error handling and clean workspace reuse after an error.
+        let mut scatter = Scatter::new(layout.slots());
+        let mut k = graph.zero_matrix(&layout);
+        assert!(scatter.add(&mut k, &layout, &[ElementMatrix::Block { nodes: &[0, 1], kinds: DofSet::TRANSLATIONS, data: &[0.0] }]).is_err());
+        assert!(scatter.add(&mut k, &layout, &[ElementMatrix::Block { nodes: &[0, 1], kinds: DofSet::STRUCTURAL, data: &[0.0; 144] }]).is_err());
+        assert!(
+            scatter.add(&mut k, &layout, &[ElementMatrix::Block { nodes: &[layout.slots()], kinds: DofSet::TRANSLATIONS, data: &[0.0; 9] }]).is_err()
+        );
+        let mut fresh = graph.zero_matrix(&layout);
+        scatter.add(&mut fresh, &layout, &k_entries).unwrap();
+        assert_bits(&fresh, &serial_k, "reuse after error");
     }
 }
