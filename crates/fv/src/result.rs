@@ -86,8 +86,6 @@ pub struct FvStats {
     pub line_bound: f64,
     pub sweeps: u64,
     pub backend: String,
-    pub seconds: f64,
-    pub ns_per_cell_step: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,9 +176,15 @@ impl FvResult {
     /// The drag and lift coefficients of a force: its components along the reference's drag and lift directions over
     /// ½ ρ U² L D. None without a reference.
     pub fn coefficients(&self, force: [f64; 3]) -> Option<(f64, f64)> {
-        let r = self.reference.as_ref()?;
-        let q = 0.5 * r.density * r.speed * r.speed * r.length * r.depth;
+        Some(self.reference.as_ref()?.coefficients(force))
+    }
+}
+
+impl Reference {
+    /// The drag and lift coefficients of a force: its components along the drag and lift directions over ½ ρ U² L D.
+    pub fn coefficients(&self, force: [f64; 3]) -> (f64, f64) {
+        let q = 0.5 * self.density * self.speed * self.speed * self.length * self.depth;
         let along = |d: [f64; 3]| (force[0] * d[0] + force[1] * d[1] + force[2] * d[2]) / q;
-        Some((along(r.drag), along(r.lift)))
+        (along(self.drag), along(self.lift))
     }
 }

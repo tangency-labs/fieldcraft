@@ -103,10 +103,116 @@ fn number(x: f64) -> String {
     if x.fract() == 0.0 && x.abs() < 1e15 { format!("{}", x as i64) } else { format!("{x:.3}") }
 }
 
+/// Most points one live series keeps: when full, every second point is dropped and the stride doubles.
+pub const MAX_LIVE_POINTS: usize = 2048;
+/// Most live warnings kept (the first ones: the earliest says most).
+pub const MAX_LIVE_WARNINGS: usize = 100;
+/// Most live series and facts a run keeps; a run past it drops the later ones.
+pub const MAX_LIVE_ITEMS: usize = 64;
+
+/// What a run shows while it goes: bounded series, single numbers, warnings, the stop reason and a field preview.
+/// Reporting it never changes a result, and what it keeps depends only on what was reported, never on timing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Live {
+    pub time: f64,
+    pub end_time: f64,
+    pub steps: u64,
+    pub total_steps: u64,
+    /// Cells advanced per step (the host turns steps per second into cell-steps per second and ns per cell-step).
+    pub cells: u64,
+    /// `cpu` or `gpu: <adapter>`.
+    pub device: String,
+    pub series: Vec<Series>,
+    /// Single numbers that hold for the run (line bound, sweeps per solve, viscous number), in the order reported.
+    pub facts: Vec<Fact>,
+    pub warnings: Vec<Warning>,
+    pub stop: Option<Stop>,
+    /// The last field preview; serialized without its values (see [`Preview`]).
+    pub preview: Option<Preview>,
+}
+
+/// A value over time, thinned deterministically: it keeps the points whose index is a multiple of `stride`, and
+/// when it holds [`MAX_LIVE_POINTS`] it drops every second point and doubles the stride.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Series {
+    pub id: String,
+    pub label: String,
+    /// The name of a `units::Quantity` (SI values), for the host's unit conversion; none: dimensionless.
+    pub quantity: Option<String>,
+    pub stride: u32,
+    /// `[time, value]`.
+    pub points: Vec<[f64; 2]>,
+    /// Points offered so far.
+    #[serde(skip)]
+    seen: u64,
+}
+
+impl Series {
+    pub fn new(id: &str, label: &str, quantity: Option<&str>) -> Series {
+        Series { id: id.into(), label: label.into(), quantity: quantity.map(String::from), stride: 1, points: Vec::new(), seen: 0 }
+    }
+
+    /// Offers the next point `(t, v)`.
+    pub fn push(&mut self, t: f64, v: f64) {
+        let index = self.seen;
+        self.seen = self.seen.saturating_add(1);
+        if !index.is_multiple_of(u64::from(self.stride)) {
+            return;
+        }
+        if self.points.len() >= MAX_LIVE_POINTS {
+            let mut k = 0usize;
+            self.points.retain(|_| {
+                k += 1;
+                !k.is_multiple_of(2)
+            });
+            self.stride = self.stride.saturating_mul(2);
+            if !index.is_multiple_of(u64::from(self.stride)) {
+                return;
+            }
+        }
+        self.points.push([t, v]);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Fact {
+    pub id: String,
+    pub label: String,
+    pub value: f64,
+    pub quantity: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Warning {
+    pub time: f64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Stop {
+    pub reason: String,
+    pub time: f64,
+    pub detail: Option<String>,
+}
+
+/// A field the run shows as it goes: one value per model element (`labels`), written at `revision` (1, 2, …).
+/// Serialized without the arrays (the host reads them with [`Progress::live`] when the revision changed).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Preview {
+    pub field: String,
+    pub time: f64,
+    pub revision: u64,
+    #[serde(skip)]
+    pub labels: Arc<Vec<u32>>,
+    #[serde(skip)]
+    pub values: Arc<Vec<f32>>,
+}
+
 /// A command's progress, shared between the thread that runs it and those that show it.
 #[derive(Debug, Default)]
 pub struct Progress {
     state: Mutex<State>,
+    live: Mutex<Live>,
     cancelled: AtomicBool,
     backend: Mutex<Option<BackendDiagnostic>>,
     observations: AtomicU64,
@@ -122,6 +228,11 @@ impl Progress {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
+    /// What the run shows now (a copy; the default if a reporter panicked while holding it).
+    pub fn live(&self) -> Live {
+        self.live.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+
     /// Reports observed, even when two reports have identical final values.
     pub fn observations(&self) -> u64 {
         self.observations.load(Ordering::Relaxed)
@@ -130,6 +241,9 @@ impl Progress {
     /// A new command keeps the host's cancellation token but no previous progress/device.
     pub fn begin_command(&self) {
         self.update(|s| *s = State::default());
+        if let Ok(mut l) = self.live.lock() {
+            *l = Live::default();
+        }
         self.set_backend_diagnostic(None);
     }
 
@@ -231,6 +345,63 @@ pub fn count(done: f64) {
     with(|p| p.update(|s| s.done = done));
 }
 
+/// Changes this thread's live report with `f`; a no-op with no reporter.
+pub fn live_set(f: impl FnOnce(&mut Live)) {
+    with(|p| {
+        if let Ok(mut l) = p.live.lock() {
+            f(&mut l);
+        }
+    });
+}
+
+/// Offers point `(t, v)` to series `id` (made with `label` and `quantity` on first use).
+pub fn live_point(id: &str, label: &str, quantity: Option<&str>, t: f64, v: f64) {
+    live_set(|l| {
+        let at = match l.series.iter().position(|s| s.id == id) {
+            Some(at) => at,
+            None if l.series.len() < MAX_LIVE_ITEMS => {
+                l.series.push(Series::new(id, label, quantity));
+                l.series.len() - 1
+            }
+            None => return,
+        };
+        if let Some(s) = l.series.get_mut(at) {
+            s.push(t, v);
+        }
+    });
+}
+
+/// A single number that holds for the run (dropped past [`MAX_LIVE_ITEMS`]).
+pub fn live_fact(id: &str, label: &str, value: f64, quantity: Option<&str>) {
+    live_set(|l| {
+        if l.facts.len() < MAX_LIVE_ITEMS {
+            l.facts.push(Fact { id: id.into(), label: label.into(), value, quantity: quantity.map(String::from) });
+        }
+    });
+}
+
+/// A warning at time `t` (the first [`MAX_LIVE_WARNINGS`] are kept).
+pub fn live_warn(t: f64, text: &str) {
+    live_set(|l| {
+        if l.warnings.len() < MAX_LIVE_WARNINGS {
+            l.warnings.push(Warning { time: t, text: text.into() });
+        }
+    });
+}
+
+/// The run ended at time `t` for `reason` (`completed`, `cancelled`, `unstable`, …).
+pub fn live_stop(reason: &str, t: f64, detail: Option<&str>) {
+    live_set(|l| l.stop = Some(Stop { reason: reason.into(), time: t, detail: detail.map(String::from) }));
+}
+
+/// Replaces the field preview; its revision is the previous one plus 1.
+pub fn live_preview(field: &str, t: f64, labels: &Arc<Vec<u32>>, values: Vec<f32>) {
+    live_set(|l| {
+        let revision = l.preview.as_ref().map_or(1, |p| p.revision.saturating_add(1));
+        l.preview = Some(Preview { field: field.into(), time: t, revision, labels: labels.clone(), values: Arc::new(values) });
+    });
+}
+
 /// `Err(Cancelled)` when this thread's command was cancelled; `Ok` with no [`Progress`]
 /// installed.
 pub fn check() -> crate::Result<()> {
@@ -312,5 +483,62 @@ mod tests {
         });
         // Not this thread's command any more.
         assert_eq!(check(), Ok(()));
+    }
+    #[test]
+    fn a_series_thins_deterministically_and_keeps_its_first_point() {
+        let mut s = Series::new("x", "X", None);
+        let n = MAX_LIVE_POINTS * 5 + 3;
+        for i in 0..n {
+            s.push(i as f64, 2.0 * i as f64);
+        }
+        assert!(s.points.len() <= MAX_LIVE_POINTS);
+        assert_eq!(s.points.first(), Some(&[0.0, 0.0]));
+        assert_eq!(s.stride, 8);
+        assert!(s.points.iter().all(|p| (p[0] as u64).is_multiple_of(8) && p[1] == 2.0 * p[0]));
+        assert!(s.points.windows(2).all(|w| w[0][0] < w[1][0]));
+        let mut again = Series::new("x", "X", None);
+        for i in 0..n {
+            again.push(i as f64, 2.0 * i as f64);
+        }
+        assert_eq!(s, again);
+    }
+
+    #[test]
+    fn live_reports_are_bounded_and_per_reporter() {
+        live_point("a", "A", None, 0.0, 1.0);
+        live_warn(0.0, "ignored");
+        let (p, q) = (Progress::new(), Progress::new());
+        std::thread::scope(|scope| {
+            for (r, name) in [(&p, "p"), (&q, "q")] {
+                scope.spawn(move || {
+                    scoped(Some(r.clone()), || {
+                        for i in 0..MAX_LIVE_WARNINGS + 5 {
+                            live_warn(i as f64, name);
+                        }
+                        for i in 0..MAX_LIVE_ITEMS + 5 {
+                            live_point(&format!("{name}{i}"), "s", Some("force"), 0.0, 1.0);
+                        }
+                        live_stop("completed", 3.0, None);
+                        let labels = Arc::new(vec![1, 2]);
+                        live_preview("f", 1.0, &labels, vec![0.0, 1.0]);
+                        live_preview("f", 2.0, &labels, vec![2.0, 3.0]);
+                    })
+                });
+            }
+        });
+        for (r, name) in [(&p, "p"), (&q, "q")] {
+            let l = r.live();
+            assert_eq!(l.warnings.len(), MAX_LIVE_WARNINGS);
+            assert!(l.warnings.iter().all(|w| w.text == name));
+            assert_eq!(l.series.len(), MAX_LIVE_ITEMS);
+            assert!(l.series.iter().all(|s| s.id.starts_with(name)));
+            assert_eq!(l.stop.as_ref().map(|s| s.reason.as_str()), Some("completed"));
+            let pv = l.preview.as_ref().map(|v| (v.revision, v.time, v.values.to_vec()));
+            assert_eq!(pv, Some((2, 2.0, vec![2.0, 3.0])));
+            let json = serde_json::to_value(&l).unwrap();
+            assert!(json["preview"].get("values").is_none() && json["preview"]["revision"] == 2);
+        }
+        p.begin_command();
+        assert_eq!(p.live(), Live::default());
     }
 }

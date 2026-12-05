@@ -707,14 +707,36 @@ impl Loading {
     /// The job for `ui.inspect` and `job.status`: what runs, where it is and for how long.
     pub fn to_json(&self) -> Value {
         let p = self.progress.snapshot();
+        let live = self.progress.live();
+        let elapsed = self.started.elapsed().as_secs_f64();
+        // Cell-steps per second and their inverse in ns, over the job's elapsed time (set-up included), and the time left
+        // at that pace; none until a step and a cell are reported.
+        let cell_steps = live.cells as f64 * live.steps as f64;
+        let rate = (cell_steps > 0.0 && elapsed > 0.0).then(|| cell_steps / elapsed);
+        let eta = (live.steps > 0 && live.total_steps >= live.steps).then(|| elapsed * (live.total_steps - live.steps) as f64 / live.steps as f64);
         json!({
             "title": self.title,
             "command": self.command,
-            "elapsed": self.started.elapsed().as_secs_f64(),
+            "elapsed": elapsed,
             "progress": p,
             "fraction": p.fraction(),
             "line": p.line(),
+            // SI throughout: each series and fact names its `quantity`, which the host converts to its display units.
+            "live": live,
+            "cell_steps_per_second": rate,
+            "ns_per_cell_step": rate.map(|r| 1e9 / r),
+            "eta": eta,
         })
+    }
+
+    /// The field preview when its revision is not `seen`: `{field, time, revision, labels, values}`; else `{revision, same}`.
+    pub fn preview(&self, seen: Option<u64>) -> Option<Value> {
+        let live = self.progress.live();
+        let p = live.preview?;
+        if seen == Some(p.revision) {
+            return Some(json!({"revision": p.revision, "same": true}));
+        }
+        Some(json!({"field": p.field, "time": p.time, "revision": p.revision, "labels": *p.labels, "values": *p.values}))
     }
 
     /// The overlay's line: `Solving · Step 1/2 Load · Load factor 0.3 of 1 · 12 s`.

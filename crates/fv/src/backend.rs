@@ -21,6 +21,8 @@ pub trait Stepper {
     /// The state now (a copy).
     fn state(&mut self) -> Result<State>;
     fn steps_done(&self) -> u64;
+    /// The pressure solve's line bound ρ and its Chebyshev iterations per solve.
+    fn pressure_solve(&self) -> (f64, usize);
 }
 
 impl Stepper for Solver<'_> {
@@ -42,6 +44,10 @@ impl Stepper for Solver<'_> {
 
     fn steps_done(&self) -> u64 {
         self.steps() as u64
+    }
+
+    fn pressure_solve(&self) -> (f64, usize) {
+        Solver::pressure_solve(self)
     }
 }
 

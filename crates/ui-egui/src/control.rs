@@ -252,6 +252,16 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
             wrap(app.run(id, params))
         }
         "job.status" => ok(json!({"job": app.loading.as_ref().map(|l| l.to_json())})),
+        "job.preview" => {
+            let seen = p.get("revision").and_then(Value::as_u64);
+            match app.loading.as_ref() {
+                None => err("no job is running"),
+                Some(l) => match l.preview(seen) {
+                    Some(v) => ok(v),
+                    None => ok(json!({"preview": null})),
+                },
+            }
+        }
         "job.wait" => wait_job(app, req),
         "job.cancel" => {
             let job = app.loading.as_ref().map(|l| l.to_json());
@@ -1196,6 +1206,50 @@ mod tests {
         let r = call(&mut app, "job.wait", json!({}));
         assert_eq!(r["result"]["sample"], "impact", "{r}");
         assert!(app.session.model.step("Impact").is_some() && !app.session.is_dirty());
+    }
+
+    /// `job.status` carries the live report of a running fluid solve (steps, device, stop, its series), and `job.preview` the
+    /// field preview only when its revision changed.
+    #[test]
+    fn job_status_carries_live() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&json!([
+            {"command": "model.material.create", "params": {"name": "Oil", "density": 1.0, "fluid": {"type": "newtonian", "viscosity": 0.1}}},
+            {"command": "model.fluid_domain.create", "params": {"name": "Duct", "material": "Oil", "min": [0, 0, 0], "max": [2, 1, 0.125], "spacing": 0.125,
+                "faces": {"x_min": {"type": "velocity", "velocity": [0.1, 0, 0]}, "x_max": {"type": "pressure", "pressure": 0}}}},
+            {"command": "model.step.create", "params": {"name": "Flow", "procedure": {"type": "fluid", "domain": "Duct", "steps": 20, "frames": 2}}},
+        ]))
+        .unwrap();
+        let r = call(&mut app, "engine.execute", json!({"command": "solve.fluid", "params": {}, "wait": false}));
+        assert_eq!(r["ok"], true, "{r}");
+        // The finished job stays listed until the window collects it: wait for the solve's own stop report.
+        let progress = app.loading.as_ref().unwrap().progress.clone();
+        for _ in 0..2000 {
+            if progress.live().stop.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let r = call(&mut app, "job.status", json!({}));
+        let live = &r["result"]["job"]["live"];
+        assert_eq!(live["stop"]["reason"], "completed", "{r}");
+        assert!(live["total_steps"].as_u64().is_some_and(|n| n > 0) && live["steps"] == live["total_steps"], "{live}");
+        assert!(live["cells"].as_u64().is_some_and(|n| n > 0) && live["device"].as_str().is_some_and(|d| !d.is_empty()), "{live}");
+        assert!(live["series"].as_array().is_some_and(|s| s.iter().all(|s| s["points"].is_array())), "{live}");
+        assert!(r["result"]["job"].get("ns_per_cell_step").is_some() && r["result"]["job"].get("eta").is_some());
+        // A preview is read once per revision.
+        let r = call(&mut app, "job.preview", json!({}));
+        assert_eq!(r["result"]["preview"], Value::Null, "the lattice run has none: {r}");
+        fieldcraft_model::progress::scoped(Some(progress), || {
+            fieldcraft_model::progress::live_preview("vorticity", 1.5, &std::sync::Arc::new(vec![7, 9]), vec![0.5, -0.5]);
+        });
+        let r = call(&mut app, "job.preview", json!({"revision": 0}));
+        assert_eq!(r["result"]["labels"], json!([7, 9]), "{r}");
+        assert_eq!((r["result"]["values"].clone(), r["result"]["revision"].clone()), (json!([0.5, -0.5]), json!(1)));
+        let r = call(&mut app, "job.preview", json!({"revision": 1}));
+        assert_eq!(r["result"], json!({"revision": 1, "same": true}), "{r}");
+        app.wait_loaded();
+        assert_eq!(call(&mut app, "job.preview", json!({}))["ok"], false);
     }
 
     /// `ui.drop` stands in for the window system: the next frame opens the files as a drop does.

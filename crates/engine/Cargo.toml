@@ -20,6 +20,7 @@ fieldcraft-fcm = { workspace = true }
 fieldcraft-explicit = { workspace = true }
 fieldcraft-fem = { workspace = true }
 fieldcraft-fv = { workspace = true }
+web-time = { workspace = true }
 fieldcraft-lbm = { workspace = true }
 fieldcraft-parallel = { workspace = true }
 fieldcraft-render = { workspace = true }
