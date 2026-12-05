@@ -4,8 +4,10 @@ Constraints relate degrees of freedom to each other: couplings tie a reference p
 nodes, ties bond non-matching meshes by dual mortar conditions, and symmetry conditions hold the
 motion normal to a plane of any orientation. The implicit solvers eliminate every linear
 constraint by transformation, so the reduced matrix stays symmetric positive definite with no
-penalty numbers and no Lagrange multipliers. Connectors add discrete stiffness, damping and mass:
-springs, dashpots and point masses with rotary inertia. Frictionless and cylindrical supports and
+penalty numbers and no Lagrange multipliers. Discrete elements add stiffness, damping and mass:
+springs, dashpots and point masses with rotary inertia. Mechanical connectors (rigid links,
+hinges, sliders, cylindrical, spherical and planar joints, and 6-DOF bushings) lock or spring the
+relative motion of two points, or of a point and the ground, in a local frame. Frictionless and cylindrical supports and
 remote displacements, built on the same constraints, have [a page of their own](supports.md).
 
 | | |
@@ -273,6 +275,26 @@ work as viscous (dissipated) energy. Their stable increment is bounded per degre
 ([explicit dynamics](explicit-dynamics.md)); a run warns when a spring or dashpot limits the
 increment.
 
+### Mechanical connectors
+
+A connector joins `first` to `second` (or to the ground) in a right-handed local frame
+E = [e₁, e₂, e₃] built from `axis` (e₁) and `axis2` (in the e₁–e₂ plane). Its kind locks some of the
+six relative degrees of freedom [u₁, u₂, u₃, θ₁, θ₂, θ₃] along those axes: rigid all six; hinge
+everything but θ₁; slider everything but u₁; cylindrical everything but u₁ and θ₁; spherical the
+three translations; planar u₁ and θ₂, θ₃ (e₁ is the plane normal); a bushing locks nothing. With r = x_second − x_first and θ the rotation of `first`, a
+locked translation is eᵢ·(u_second − u_first − θ × r) = 0, so `first` carries the rigid arm to the
+joint point at `second`; a locked rotation is eᵢ·(θ_second − θ_first) = 0; a grounded connector
+holds eᵢ·u = 0 and eᵢ·θ = 0. These are linear constraint rows, eliminated like couplings, in the
+small-rotation form the other constraints use (rigid-body offset kinematics and local-triad joint
+constraints, as in Shabana's and in Géradin and Cardona's treatments of multibody kinematics, listed
+under References). A degree of freedom a connector leaves free may carry a stiffness kᵢ, as a
+spring does, and a viscous damping cᵢ, which acts in harmonic and implicit dynamic steps; static
+and frequency steps ignore it with a warning. A bushing acts on the endpoints' degrees of freedom
+without a lever arm, so its endpoints must coincide (within rounding of the model's coordinates).
+In a 2D model the check refuses a connector that locks or springs a component out of the XY plane;
+it also refuses a bushing with separated endpoints and a separated spherical connector whose first
+end has no rotations. Abaqus and Nastran decks carry connectors; an LS-DYNA export refuses them.
+
 ## Algorithm
 
 1. Resolve each definition to its nodes. A reference point direction that no coupling ties is
@@ -464,10 +486,9 @@ Tests:
   `wedge6`, `hex8`, `hex20`, including mixed linear/quadratic pairs) in 3D models, for heat as for
   displacement; a secondary surface may not share a mid-side node between a `tri6` face and a
   `quad8` face. Nastran refuses ties.
-- Dashpots act only in explicit dynamics; static, nonlinear static and frequency steps ignore them
-  with a warning.
-- Connector elements (hinges, slots, joints with stops) and nonstructural mass are not
-  implemented.
+- Dashpots and connector damping act in explicit, harmonic and implicit dynamic steps; static, nonlinear
+  static and frequency steps ignore them with a warning.
+- Connector stops, locks and actuation, and nonstructural mass, are not implemented.
 
 ## Implementation
 
@@ -490,6 +511,8 @@ Tests:
 
 ## References
 
+- A. A. Shabana. *Computational Dynamics*, 3rd ed., Wiley 2010 (kinematics of rigid bodies and joint constraints; cited at book level).
+- M. Géradin, A. Cardona. *Flexible Multibody Dynamics: A Finite Element Approach*, Wiley 2001 (kinematics and joint constraints; cited at book level).
 - R. D. Cook, D. S. Malkus, M. E. Plesha, R. J. Witt. *Concepts and Applications of Finite Element Analysis*, 4th ed., Wiley 2002 (§2.2, §2.10, §9.2).
 - C. A. Felippa. *Introduction to Finite Element Methods*, ch. 8, University of Colorado lecture notes.
 - J. F. Abel, M. S. Shephard. *An algorithm for multipoint constraints in finite element analysis.* IJNME 14(3):464–467, 1979.

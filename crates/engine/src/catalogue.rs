@@ -790,7 +790,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Point mass and rotary inertia at nodes or a reference point",
         &["model.mass.edit", "model.mass.delete"],
     ),
-    soon("interaction.connector", "Connector", Interactions, "Connectors", "M7", "Connector elements between points"),
+    ready_more(
+        "model.connector.create",
+        "Connector",
+        Interactions,
+        "Connectors",
+        "Mechanical joint, rigid link or 6-DOF bushing between points or to the ground",
+        &["model.connector.edit", "model.connector.delete"],
+    ),
     soon("interaction.fsi", "FSI Interface", Interactions, "Coupled", "M13", "The fluid–structure interface"),
     // ---- Solve ----
     ready("solve.run", "Solve", Solve, "Run", "Solve every step in order and show the results"),

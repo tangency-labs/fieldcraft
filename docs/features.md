@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-115 ready, 25 coming soon.
+116 ready, 24 coming soon.
 
 ## Geometry
 
@@ -134,7 +134,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Connectors | Bolt Load — Bolt pretension | coming soon (M7) |  |
 | Connectors | Spring — Spring or dashpot to the ground or between two points, along a direction or their line | ready | `model.spring.create`, `model.spring.edit`, `model.spring.delete` |
 | Connectors | Point Mass — Point mass and rotary inertia at nodes or a reference point | ready | `model.mass.create`, `model.mass.edit`, `model.mass.delete` |
-| Connectors | Connector — Connector elements between points | coming soon (M7) |  |
+| Connectors | Connector — Mechanical joint, rigid link or 6-DOF bushing between points or to the ground | ready | `model.connector.create`, `model.connector.edit`, `model.connector.delete` |
 | Coupled | FSI Interface — The fluid–structure interface | coming soon (M13) |  |
 
 ## Solve

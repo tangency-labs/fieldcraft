@@ -170,6 +170,55 @@ mod tests {
         assert!(!other.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn offset_slider_follows_the_rigid_arm_in_the_solve_and_is_written_as_a_translator_connector() {
+        use fieldcraft_model::{BoundaryCondition, Connector, ConnectorKind, Model, Procedure, ReferencePoint, Step, Target};
+        let mut m = Model::default();
+        let l = 1.5;
+        let theta = 0.05;
+        m.add_reference_point("A", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+        m.add_reference_point("B", ReferencePoint { xyz: [0.0, l, 0.0], label: 2 }).unwrap();
+        m.add_connector(
+            "slide",
+            Connector {
+                kind: ConnectorKind::Slider,
+                first: Target::ReferencePoint("A".into()),
+                second: Some(Target::ReferencePoint("B".into())),
+                axis: Some([1.0, 0.0, 0.0]),
+                axis2: None,
+                stiffness: Some([2500.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                damping: None,
+            },
+        )
+        .unwrap();
+        m.add_boundary_condition(
+            "spin",
+            BoundaryCondition::Displacement {
+                target: Target::ReferencePoint("A".into()),
+                values: [Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(theta)],
+            },
+        )
+        .unwrap();
+        let mut step = Step::new("Rotate", Procedure::Static {});
+        step.boundary_conditions.insert("spin".into());
+        m.add_step(step, None).unwrap();
+
+        let res = fieldcraft_solver::solve_static(&m, Some("Rotate"), &fieldcraft_solver::Limits::default()).unwrap();
+        let ub = res.reference_points[1].displacement;
+        assert!((ub[0] - (-l * theta)).abs() < 1e-12 && ub[1].abs() < 1e-12 && (ub[5] - theta).abs() < 1e-12, "{ub:?}");
+        assert!(res.reference_points[0].reaction.iter().all(|v| v.abs() < 1e-10), "{:?}", res.reference_points[0].reaction);
+
+        let deck = fieldcraft_decks::abaqus::write(&m, fieldcraft_model::units::Preset::MKgS).unwrap();
+        for expected in [
+            "*ELEMENT, TYPE=CONN3D2, ELSET=slide-conn\n1, 1, 2",
+            "*ORIENTATION, NAME=slide-ori, SYSTEM=RECTANGULAR",
+            "*CONNECTOR SECTION, ELSET=slide-conn, BEHAVIOR=slide-beh\nTRANSLATOR\nslide-ori,",
+            "*CONNECTOR BEHAVIOR, NAME=slide-beh\n*CONNECTOR ELASTICITY, COMPONENT=1\n2500.0",
+        ] {
+            assert!(deck.contains(expected), "{expected}\n{deck}");
+        }
+    }
 }
 
 #[cfg(test)]

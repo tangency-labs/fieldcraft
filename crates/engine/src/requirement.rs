@@ -70,6 +70,7 @@ pub enum Requirement {
     Tie,
     Mass,
     Spring,
+    Connector,
     BoundaryCondition,
     Load,
     /// An amplitude.
@@ -139,6 +140,7 @@ impl Requirement {
                 has_elements
                     || !m.masses().is_empty()
                     || !m.springs().is_empty()
+                    || !m.connectors().is_empty()
                     || (!m.steps().is_empty() && m.steps().iter().all(|st| st.procedure.fluid_domain().is_some()))
             }
             Requirement::ElementMaterial => !has_elements || !m.materials().is_empty(),
@@ -153,6 +155,7 @@ impl Requirement {
             Requirement::Tie => !m.ties().is_empty(),
             Requirement::Mass => !m.masses().is_empty(),
             Requirement::Spring => !m.springs().is_empty(),
+            Requirement::Connector => !m.connectors().is_empty(),
             Requirement::BoundaryCondition => !m.boundary_conditions().is_empty(),
             Requirement::Load => !m.loads().is_empty(),
             Requirement::Amplitude => !m.amplitudes().is_empty(),
@@ -211,6 +214,7 @@ impl Requirement {
             Requirement::Tie => "a tie",
             Requirement::Mass => "a point mass",
             Requirement::Spring => "a spring or dashpot",
+            Requirement::Connector => "a connector",
             Requirement::BoundaryCondition => "a boundary condition",
             Requirement::Load => "a load",
             Requirement::Amplitude => "an amplitude",
@@ -258,6 +262,7 @@ impl Requirement {
             Requirement::Tie => "interaction.tie",
             Requirement::Mass => "model.mass.create",
             Requirement::Spring => "model.spring.create",
+            Requirement::Connector => "model.connector.create",
             Requirement::BoundaryCondition => "model.boundary_condition.create",
             Requirement::Load => "model.load.create",
             Requirement::Amplitude => "model.amplitude.create",
@@ -300,6 +305,7 @@ impl crate::schema::Collection {
             C::Tie => Requirement::Tie,
             C::Mass => Requirement::Mass,
             C::Spring => Requirement::Spring,
+            C::Connector => Requirement::Connector,
             C::BoundaryCondition => Requirement::BoundaryCondition,
             C::Load => Requirement::Load,
             C::Amplitude => Requirement::Amplitude,
@@ -469,6 +475,7 @@ mod tests {
             C::Tie,
             C::Mass,
             C::Spring,
+            C::Connector,
             C::BoundaryCondition,
             C::Load,
             C::Amplitude,
