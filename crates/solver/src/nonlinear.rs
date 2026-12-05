@@ -136,8 +136,8 @@ use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
 use fieldcraft_model::{
-    ArcConstraint, ArcLength, BoundaryCondition, Extent, Imperfection, Load, Model, NonlinearStatic, OutputVariable, Plastic, Procedure, SectionKind,
-    Step,
+    ArcConstraint, ArcLength, BoundaryCondition, ContactSurfaces, Extent, Imperfection, Load, Model, NonlinearStatic, OutputVariable, Plastic,
+    Procedure, Resolved, SectionKind, Step,
 };
 use fieldcraft_parallel as parallel;
 use serde::Serialize;
@@ -1341,7 +1341,14 @@ fn split_reference<'u>(el: &Elem, ue: &'u [f64]) -> (&'u [f64], &'u [f64]) {
 }
 
 /// Refuse what nonlinear steps cannot take yet, and warn about what they simplify.
-fn check_supported(model: &Model, mesh: &Mesh, step: &Step, settings: &NonlinearStatic, warnings: &mut Vec<String>) -> Result<()> {
+fn check_supported(
+    model: &Model,
+    resolved: &Resolved,
+    mesh: &Mesh,
+    step: &Step,
+    settings: &NonlinearStatic,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
     let at = |what: String| Error::NotSupported(format!("{what} in nonlinear steps (step `{}`)", step.name));
     if mesh.twist {
         return Err(at("axisymmetric elements with twist".into()));
@@ -1362,12 +1369,22 @@ fn check_supported(model: &Model, mesh: &Mesh, step: &Step, settings: &Nonlinear
     }
     plasticity(model, step, warnings)?;
     if settings.nonlinear_geometry && !mesh.generalized.is_empty() {
-        if let Some(name) = step.loads.iter().find(|n| matches!(model.load(n), Some(Load::Pressure { .. }))) {
+        let is_gps = |element: u32| mesh.element(element).is_some_and(|e| e.reference.is_some());
+        if let Some(name) = step.loads.iter().find(|n| match model.load(n) {
+            Some(Load::Pressure { set, .. }) => resolved.planar_edges(set).iter().any(|g| is_gps(g.element)),
+            _ => false,
+        }) {
             return Err(at(format!(
                 "pressure on generalized plane strain sections with nonlinear geometry, whose loaded area follows the out-of-plane stretch (load `{name}`)"
             )));
         }
-        if let Some(name) = model.contacts().keys().next() {
+        if let Some((name, _)) = model.contacts().iter().find(|(_, c)| match &c.surfaces {
+            ContactSurfaces::Pair { main, secondary } => {
+                [main, secondary].into_iter().any(|s| resolved.sets.get(s).is_some_and(|set| set.edges.iter().any(|e| is_gps(e.element))))
+            }
+            ContactSurfaces::General { surface: Some(s) } => resolved.sets.get(s).is_some_and(|set| set.edges.iter().any(|e| is_gps(e.element))),
+            ContactSurfaces::General { surface: None } => model.exterior_edges().iter().any(|e| is_gps(e.element)),
+        }) {
             return Err(at(format!(
                 "contact on generalized plane strain sections with nonlinear geometry, whose contact area follows the out-of-plane stretch (`{name}`)"
             )));
@@ -1708,7 +1725,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     let mut warnings: Vec<String> =
         notes.into_iter().chain(resolved.warnings.iter().map(ToString::to_string)).chain(mesh.warnings.iter().cloned()).collect();
-    check_supported(model, &mesh, step, settings, &mut warnings)?;
+    check_supported(model, &resolved, &mesh, step, settings, &mut warnings)?;
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
     let (graph, order) = pattern(&mesh);
     ignored_dashpots(&mesh, &mut warnings);
