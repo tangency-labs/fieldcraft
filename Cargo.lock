@@ -2133,6 +2133,7 @@ dependencies = [
  "fieldcraft-explicit",
  "fieldcraft-fcm",
  "fieldcraft-fem",
+ "fieldcraft-fv",
  "fieldcraft-geometry",
  "fieldcraft-io",
  "fieldcraft-lbm",
@@ -2211,6 +2212,7 @@ dependencies = [
  "fieldcraft-gpu",
  "fieldcraft-mesh",
  "fieldcraft-model",
+ "libm",
  "thiserror 2.0.21",
  "wgpu",
 ]

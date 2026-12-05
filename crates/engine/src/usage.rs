@@ -169,6 +169,7 @@ pub fn error_class(e: &EngineError) -> &'static str {
         EngineError::Solver(_) => "solver",
         EngineError::Explicit(_) => "explicit",
         EngineError::Fluid(_) => "fluid",
+        EngineError::FiniteVolume(_) => "finite_volume",
         EngineError::Unavailable(_) => "unavailable",
         EngineError::Internal { .. } => "internal",
         EngineError::Context { source, .. } => error_class(source),
