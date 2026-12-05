@@ -48,6 +48,10 @@ impl Stepper for GpuZone {
     fn steps_done(&self) -> u64 {
         GpuZone::steps_done(self)
     }
+
+    fn pressure_solve(&self) -> (f64, usize) {
+        (self.rho(), self.iterations())
+    }
 }
 
 /// Registers the device stepper with `fieldcraft_fv` (an application does this once at start): finite-volume steps run

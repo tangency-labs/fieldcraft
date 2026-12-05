@@ -2160,6 +2160,11 @@ fn run_fluid_fv(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
         })
         .collect();
     summary["forces"] = json!(forces);
+    summary["seconds"] = json!(run.seconds);
+    summary["ns_per_cell_step"] = json!(run.ns_per_cell_step);
+    summary["warnings"] = json!(r.warnings);
+    summary["strouhal"] = json!(r.monitors.iter().find(|m| m.id == "strouhal").and_then(|m| m.values.last()));
+    summary["monitors"] = json!(r.monitors.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
     if let Some(n) = &run.notice {
         summary["notice"] = json!(n);
     }

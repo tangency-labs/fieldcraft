@@ -565,6 +565,13 @@ fn run_checkpointed(
         let initial = flow.forces()?;
         m.sample_observed(setup, flow, 0, Some(&mut validity), &initial)?;
     }
+    let live_time = |k: u64| k as f64 * setup.time_step;
+    fieldcraft_model::progress::live_set(|l| {
+        (l.time, l.end_time, l.steps, l.total_steps, l.cells) = (0.0, live_time(total), 0, total, flow.fluid_cells() as u64);
+        l.device = flow.name();
+    });
+    // Validity samples already reported as `max_mach`.
+    let mut mach_reported = 0usize;
     let mut sound = true;
     let mut k = 0u64;
     let mut last_event = 0;
@@ -640,14 +647,18 @@ fn run_checkpointed(
         }
         if k.is_multiple_of(64) || k == total {
             fieldcraft_model::progress::count(k as f64);
+            fieldcraft_model::progress::live_set(|l| (l.steps, l.time) = (k, live_time(k)));
         }
         let sampled = if force_sample { Some(two_step_forces(before, flow.forces()?)?) } else { None };
         if k.is_multiple_of(every) || k == total {
             history_times.push(k as f64 * setup.time_step);
             // The force sample of this step (read with the chunk: `force_sample` holds at every history sample).
             let wall_forces = sampled.as_deref().ok_or_else(|| Error::Invalid("a history sample without its wall forces".into()))?;
-            for (h, f) in forces.iter_mut().zip(wall_forces) {
+            for ((h, f), g) in forces.iter_mut().zip(wall_forces).zip(flow.groups()) {
                 h.push(f.map(|c| c * fs));
+                let id = g.body.as_ref().map_or_else(|| format!("force:{}", g.name), |b| format!("force:{b}/{}", g.name));
+                let magnitude = f.iter().map(|c| c * c).sum::<f64>().sqrt() * fs;
+                fieldcraft_model::progress::live_point(&id, &format!("Force on {}", g.name), Some("force"), live_time(k), magnitude);
             }
             if !zones.is_empty() {
                 for (h, z) in zones.iter_mut().zip(flow.zones()?) {
@@ -674,6 +685,10 @@ fn run_checkpointed(
             out_frames.push(frame(setup, flow, k, &mut validity)?);
             next_frame += 1;
         }
+        for sample in validity.samples.iter().skip(mach_reported).filter(|s| !s.invalid) {
+            fieldcraft_model::progress::live_point("max_mach", "Largest local Mach number", None, live_time(sample.step), sample.mach_max);
+        }
+        mach_reported = validity.samples.len();
         if let Some(m) = monitor.as_mut()
             && m.samples_at(k)
         {
@@ -844,6 +859,15 @@ fn run_checkpointed(
     if validity.invalid_field_samples > 0 {
         warnings.push("some sampled fields were unusable; the numerical validity envelope is unassessed (see the backend guard or steady monitor for divergence)".into());
     }
+    for w in &warnings {
+        fieldcraft_model::progress::live_warn(live_time(k), w);
+    }
+    let reason = match steady.as_ref().map(|r| &r.reason) {
+        Some(StopReason::Steady) => "steady",
+        Some(StopReason::Diverged) => "diverged",
+        Some(StopReason::MaxTime) | None => "completed",
+    };
+    fieldcraft_model::progress::live_stop(reason, live_time(k), None);
     Ok(FluidResult {
         baffles: Box::new(flow.baffles()),
         port_properties: Some(crate::PortProperties { density: setup.density, specific_heat: setup.thermal.as_ref().map(|t| t.specific_heat) }),

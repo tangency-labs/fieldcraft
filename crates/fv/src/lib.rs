@@ -20,6 +20,7 @@
 //!   increment by line-preconditioned Chebyshev iteration, correction of cells and face fluxes.
 //! - [`force`]: the force and moment of the fluid on wall patches, pressure and friction apart.
 //! - [`backend`]: the stepper interface the CPU solver implements, and the device backend registration.
+//! - [`shedding`]: the shedding frequency of a lift history, for the Strouhal number.
 //! - [`result`]: a solved step as the application keeps and saves it.
 //!
 //! # Determinism
@@ -41,6 +42,7 @@ pub mod lines;
 pub mod mesh;
 pub mod pressure;
 pub mod result;
+pub mod shedding;
 pub mod step;
 #[cfg(test)]
 mod testing;

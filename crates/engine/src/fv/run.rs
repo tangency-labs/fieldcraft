@@ -3,13 +3,17 @@
 //! force on every wall patch and the fields at the probe points. Forces are evaluated on the host from the state at
 //! each sample (`fieldcraft_fv::step::Evaluator`), so both backends report them the same way.
 
+use std::sync::Arc;
+
 use fieldcraft_fv::Limits;
 use fieldcraft_fv::backend::{Choice, Stepper, backend_factory};
-use fieldcraft_fv::result::{ForceGroup, FvFrame, FvHistory, FvResult, FvStats, ProbeHistory, StopReason};
-use fieldcraft_fv::step::{Evaluator, Solver, State};
+use fieldcraft_fv::result::{ForceGroup, FvFrame, FvHistory, FvResult, FvStats, MonitorSeries, ProbeHistory, StopReason};
+use fieldcraft_fv::shedding::shedding;
+use fieldcraft_fv::step::{Evaluator, Solver, State, VISCOUS_NUMBER_LIMIT};
 use fieldcraft_model::Model;
+use fieldcraft_model::progress::{self, MAX_LIVE_ITEMS, Series};
 
-use super::case::{FvCase, PatchKind, case};
+use super::case::{CONVECTIVE_NUMBER, FvCase, PatchKind, SPEED_FACTOR, case};
 use crate::{EngineError, Result};
 
 /// History samples per convective time L/U of the reference (the cylinder example's SAMPLES_PER_TIME): a shedding
@@ -17,6 +21,9 @@ use crate::{EngineError, Result};
 pub const SAMPLES_PER_CONVECTIVE_TIME: f64 = 50.0;
 /// Most history samples one run keeps: a work and memory cap (at most a few dozen bytes per sample and group).
 pub const MAX_HISTORY_SAMPLES: u64 = 1_000_000;
+
+/// Strouhal estimates one run makes at most: each is a pass over the history so far.
+pub const STROUHAL_ESTIMATES: u64 = 200;
 
 /// How a run is asked for.
 #[derive(Debug, Clone, Default)]
@@ -30,11 +37,16 @@ pub struct Options {
 /// A run: the result and what chose its backend (a notice when the GPU was wanted and could not take the case).
 pub struct Run {
     pub result: FvResult,
+    /// Wall time of the run (s) and per cell-step (ns): reported, never stored (the stored result is bit-reproducible).
+    pub seconds: f64,
+    pub ns_per_cell_step: f64,
     pub notice: Option<String>,
 }
 
-/// Solves finite-volume step `step` of `model`.
+/// Solves finite-volume step `step` of `model`, reporting its progress on the thread's live channel
+/// (`fieldcraft_model::progress`).
 pub fn solve(model: &Model, step: &str, options: &Options) -> Result<Run> {
+    let started = web_time::Instant::now();
     let mut limits = Limits::default();
     if let Some(n) = options.max_steps {
         limits.max_steps = limits.max_steps.min(usize::try_from(n).unwrap_or(usize::MAX));
@@ -69,53 +81,70 @@ pub fn solve(model: &Model, step: &str, options: &Options) -> Result<Run> {
             .map(|&(at, cell)| ProbeHistory { at, cell: cell.and_then(|i| c.cells.get(i).copied()), velocity: Vec::new(), pressure: Vec::new() })
             .collect(),
     };
+    let pressure_solve = stepper.pressure_solve();
+    let mut watch = Watch::new(&c, steps, schedule.every, &stepper.name(), pressure_solve)?;
+    let labels = Arc::new(c.cells.clone());
     let mut frames = Vec::new();
-    fieldcraft_model::progress::stage("Fluid steps", Some(steps as f64), "");
+    progress::stage("Fluid steps", Some(steps as f64), "");
     let mut stop = StopReason::Completed {};
     let mut done = 0u64;
     // The initial field: sampled, and kept as a frame when the frames start at 0.
     let start = stepper.state()?;
     record(&evaluator, &start, &walls, &probes, &mut history)?;
+    watch.sample(&start, &history, false);
     if schedule.is_frame(0) {
         frames.push(frame_of(&start, &c.fluid));
+        watch.preview(&evaluator, &start, &labels);
     }
     while done < steps {
         let next = schedule.next_event(done).min(steps);
         match stepper.advance(next - done) {
             Ok(()) => {}
-            Err(fieldcraft_fv::Error::Cancelled) => return Err(EngineError::FiniteVolume(fieldcraft_fv::Error::Cancelled)),
+            Err(fieldcraft_fv::Error::Cancelled) => {
+                progress::live_stop("cancelled", watch.time, None);
+                return Err(EngineError::FiniteVolume(fieldcraft_fv::Error::Cancelled));
+            }
             Err(e) => {
                 stop = StopReason::Unstable { step: stepper.steps_done(), detail: e.to_string() };
                 break;
             }
         }
         done = next;
-        fieldcraft_model::progress::count(done as f64);
+        progress::count(done as f64);
         let sample = schedule.is_sample(done);
         let frame = schedule.is_frame(done);
         if !(sample || frame) {
             continue;
         }
         let state = stepper.state()?;
+        watch.advanced(done, state.time);
         if sample {
             record(&evaluator, &state, &walls, &probes, &mut history)?;
+            watch.sample(&state, &history, done == steps);
         }
         if frame {
             frames.push(frame_of(&state, &c.fluid));
+            watch.preview(&evaluator, &state, &labels);
         }
     }
+    let taken = stepper.steps_done();
+    let seconds = started.elapsed().as_secs_f64();
     let stats = FvStats {
         cells: c.cells.len() as u64,
-        steps: stepper.steps_done(),
+        steps: taken,
         dt,
         sound_speed: c.fluid.sound_speed,
         mach: c.reference.map_or(f64::NAN, |r| r.speed / c.fluid.sound_speed),
-        line_bound: f64::NAN,
-        sweeps: 0,
+        line_bound: pressure_solve.0,
+        sweeps: pressure_solve.1 as u64,
         backend: stepper.name(),
-        seconds: f64::NAN,
-        ns_per_cell_step: f64::NAN,
     };
+    let ns_per_cell_step = if taken > 0 && !c.cells.is_empty() { seconds * 1e9 / (c.cells.len() as f64 * taken as f64) } else { f64::NAN };
+    let (reason, detail) = match &stop {
+        StopReason::Unstable { detail, .. } => (stop.name(), Some(detail.as_str())),
+        other => (other.name(), None),
+    };
+    progress::live_stop(reason, watch.time, detail);
     let result = FvResult {
         step: step.to_string(),
         cells: c.cells.clone(),
@@ -123,12 +152,197 @@ pub fn solve(model: &Model, step: &str, options: &Options) -> Result<Run> {
         history,
         reference: c.reference,
         stats,
-        monitors: Vec::new(),
-        warnings: Vec::new(),
+        monitors: watch.monitors(),
+        warnings: watch.warnings,
         stop,
     };
     result.check()?;
-    Ok(Run { result, notice })
+    Ok(Run { result, seconds, ns_per_cell_step, notice })
+}
+
+/// What the run reports as it goes (series, facts, warnings, the vorticity preview) on the live channel, and keeps for
+/// the result: the same series and the same thinning, each warning once.
+struct Watch<'a> {
+    case: &'a FvCase,
+    series: Vec<Series>,
+    warnings: Vec<String>,
+    /// Convective number, mass drift and kinetic energy past their limits, warned once each.
+    warned: [bool; 3],
+    /// Cell size for the convective number: volume over the largest face area.
+    size: Vec<f64>,
+    mass0: f64,
+    volume: f64,
+    /// Lift coefficient of the first wall group with a reference, per history sample.
+    lift: Vec<f64>,
+    /// History samples between Strouhal estimates (each costs a pass over the history).
+    strouhal_every: u64,
+    samples: u64,
+    time: f64,
+}
+
+impl<'a> Watch<'a> {
+    fn new(c: &'a FvCase, steps: u64, every: u64, device: &str, (rho, k): (f64, usize)) -> Result<Watch<'a>> {
+        let mesh = &c.mesh;
+        let size = (0..mesh.cells())
+            .map(|i| {
+                let largest = mesh
+                    .faces_of(i)
+                    .iter()
+                    .filter_map(|&f| mesh.faces().get(f as usize))
+                    .map(|f| f.area.iter().map(|x| x * x).sum::<f64>().sqrt())
+                    .fold(0.0, f64::max);
+                mesh.volumes().get(i).copied().unwrap_or(f64::NAN) / largest
+            })
+            .collect();
+        let volume: f64 = mesh.volumes().iter().sum();
+        let mass0 = mesh.volumes().iter().map(|v| v * c.fluid.density).sum();
+        let viscous = Solver::viscous_time_step(mesh, &c.boundaries, &c.fluid)?;
+        let viscous_number = if viscous.is_finite() { c.dt.value / viscous * VISCOUS_NUMBER_LIMIT } else { 0.0 };
+        let cells = c.cells.len() as u64;
+        progress::live_set(|l| {
+            (l.time, l.end_time, l.steps, l.total_steps, l.cells) = (0.0, c.end_time, 0, steps, cells);
+            l.device = device.to_string();
+        });
+        progress::live_fact("line_bound", "Line bound ρ", rho, None);
+        progress::live_fact("sweeps", "Sweeps per solve", k as f64, None);
+        progress::live_fact("viscous_number", "Viscous number", viscous_number, None);
+        progress::live_fact("mach", "Mach number", c.reference.map_or(f64::NAN, |r| r.speed / c.fluid.sound_speed), None);
+        progress::live_fact("time_step", "Time step", c.dt.value, Some("time"));
+        let samples = steps.div_ceil(every).max(1);
+        Ok(Watch {
+            case: c,
+            series: Vec::new(),
+            warnings: Vec::new(),
+            warned: [false; 3],
+            size,
+            mass0,
+            volume,
+            lift: Vec::new(),
+            strouhal_every: samples.div_ceil(STROUHAL_ESTIMATES).max(1),
+            samples: 0,
+            time: 0.0,
+        })
+    }
+
+    fn advanced(&mut self, steps: u64, time: f64) {
+        self.time = time;
+        progress::live_set(|l| (l.steps, l.time) = (steps, time));
+    }
+
+    fn point(&mut self, id: &str, label: &str, quantity: Option<&str>, t: f64, v: f64) {
+        progress::live_point(id, label, quantity, t, v);
+        let at = match self.series.iter().position(|s| s.id == id) {
+            Some(at) => at,
+            None if self.series.len() < MAX_LIVE_ITEMS => {
+                self.series.push(Series::new(id, label, quantity));
+                self.series.len() - 1
+            }
+            None => return,
+        };
+        if let Some(s) = self.series.get_mut(at) {
+            s.push(t, v);
+        }
+    }
+
+    fn warn(&mut self, which: usize, t: f64, text: String) {
+        if !self.warned.get(which).copied().unwrap_or(true) {
+            self.warned[which] = true;
+            progress::live_warn(t, &text);
+            self.warnings.push(format!("t = {t:.6} s: {text}"));
+        }
+    }
+
+    /// The newest history sample: coefficients per wall group, kinetic energy, mass drift, the convective number and,
+    /// at a fixed spacing of samples and at the last, the Strouhal number.
+    fn sample(&mut self, state: &State, history: &FvHistory, last: bool) {
+        let (c, t) = (self.case, state.time);
+        self.time = t;
+        if let Some(r) = &c.reference {
+            let mut lift_taken = false;
+            for g in &history.groups {
+                let Some(force) = g.forces.last() else { continue };
+                let (cd, cl) = r.coefficients(*force);
+                self.point(&format!("c_d:{}", g.name), &format!("C_d {}", g.name), None, t, cd);
+                self.point(&format!("c_l:{}", g.name), &format!("C_l {}", g.name), None, t, cl);
+                if !lift_taken {
+                    lift_taken = true;
+                    self.lift.push(cl);
+                }
+            }
+        }
+        let (mut energy, mut mass, mut cfl) = (0.0, 0.0, 0.0_f64);
+        for (i, ((rho, m), v)) in state.density.iter().zip(&state.momentum).zip(c.mesh.volumes()).enumerate() {
+            let speed2 = m.iter().map(|x| x * x).sum::<f64>() / (rho * rho);
+            energy += 0.5 * rho * speed2 * v;
+            mass += rho * v;
+            cfl = cfl.max(speed2.sqrt() * c.dt.value / self.size.get(i).copied().unwrap_or(f64::NAN));
+        }
+        let drift = (mass - self.mass0) / self.mass0;
+        self.point("kinetic_energy", "Kinetic energy", Some("energy"), t, energy);
+        self.point("mass_drift", "Mass drift", None, t, drift);
+        self.point("cfl", "Convective number", None, t, cfl);
+        if cfl > CONVECTIVE_NUMBER {
+            self.warn(0, t, format!("the convective number {cfl:.3} is above {CONVECTIVE_NUMBER}, outside the stability region of the step pair"));
+        }
+        if let Some(r) = &c.reference {
+            let mach2 = (r.speed / c.fluid.sound_speed).powi(2);
+            if drift.abs() > mach2 {
+                self.warn(
+                    1,
+                    t,
+                    format!(
+                        "the mass drifted by {drift:.3e} of its start, more than Ma² = {mach2:.3e}: density variations of the weakly compressible model are O(Ma²), so mass is leaving or entering"
+                    ),
+                );
+            }
+            let peak = 0.5 * c.fluid.density * (SPEED_FACTOR * r.speed).powi(2) * self.volume;
+            if energy > peak {
+                self.warn(
+                    2,
+                    t,
+                    format!(
+                        "the kinetic energy {energy:.3e} J is above {peak:.3e} J: every cell is faster than {SPEED_FACTOR} times the reference speed"
+                    ),
+                );
+            }
+            if self.lift.len() == history.times.len()
+                && (self.samples.is_multiple_of(self.strouhal_every) || last)
+                && let Some(s) = shedding(&history.times, &self.lift, c.ramp.value)
+            {
+                self.point("strouhal", "Strouhal number", None, t, s.frequency * r.length / r.speed);
+            }
+        }
+        self.samples += 1;
+    }
+
+    /// The vorticity per cell (2D: the component along the normal of the one-cell-deep mesh; 3D: the magnitude) as the
+    /// live preview. A state the evaluator refuses leaves the last preview.
+    fn preview(&mut self, e: &Evaluator, state: &State, labels: &Arc<Vec<u32>>) {
+        let Ok(gradients) = e.velocity_gradients(state) else { return };
+        // g[k] is ∇u_k, so ω = ∇×u has the components below.
+        let values = gradients
+            .iter()
+            .map(|g| {
+                let w = [g[2][1] - g[1][2], g[0][2] - g[2][0], g[1][0] - g[0][1]];
+                match &self.case.two_dimensional {
+                    Some(d) => (0..3).map(|i| w[i] * d.normal[i]).sum::<f64>() as f32,
+                    None => w.iter().map(|x| x * x).sum::<f64>().sqrt() as f32,
+                }
+            })
+            .collect();
+        progress::live_preview("vorticity", state.time, labels, values);
+    }
+
+    fn monitors(&self) -> Vec<MonitorSeries> {
+        self.series
+            .iter()
+            .map(|s| MonitorSeries {
+                id: s.id.clone(),
+                times: s.points.iter().map(|p| p[0]).collect(),
+                values: s.points.iter().map(|p| p[1]).collect(),
+            })
+            .collect()
+    }
 }
 
 /// Whole time steps to reach `end`: ⌈end/dt⌉, at least one.
@@ -168,6 +382,7 @@ fn stepper<'a>(
 
 /// When the history is sampled and the frames are kept, in steps.
 struct Schedule {
+    /// Steps between history samples.
     every: u64,
     frames: Vec<u64>,
 }
@@ -304,5 +519,39 @@ mod tests {
         assert!(matches!(stored.as_ref(), crate::StepResult::FluidFv(r) if r.stop == StopReason::Completed {}));
         assert!(s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu", "max_steps": 1})).is_err());
         assert!(s.execute("solve.fluid", &json!({"step": "Flow", "backend": "warp"})).is_err());
+    }
+
+    /// A run reports on the live channel: its facts, series, a preview of one value per cell and its stop; the result keeps
+    /// the same series.
+    #[test]
+    fn a_run_reports_live() {
+        let s = channel([8, 4, 1]);
+        let p = progress::Progress::new();
+        let run = progress::scoped(Some(p.clone()), || solve(&s.model, "Flow", &Options { backend: Some(Choice::Cpu), max_steps: None })).unwrap();
+        let (live, r) = (p.live(), &run.result);
+        assert_eq!((live.steps, live.device.as_str()), (live.total_steps, "cpu"));
+        assert_eq!(live.steps, r.stats.steps);
+        assert_eq!(live.cells, r.cells.len() as u64);
+        for id in ["kinetic_energy", "mass_drift", "cfl"] {
+            assert!(live.series.iter().any(|s| s.id == id && !s.points.is_empty()), "{id}");
+        }
+        assert!(live.facts.iter().any(|f| f.id == "line_bound" && f.value > 0.0) && live.facts.iter().any(|f| f.id == "sweeps"));
+        let preview = live.preview.as_ref().unwrap();
+        assert_eq!((preview.field.as_str(), preview.values.len(), preview.labels.len()), ("vorticity", r.cells.len(), r.cells.len()));
+        assert_eq!(live.stop.as_ref().map(|s| s.reason.as_str()), Some("completed"));
+        assert_eq!(r.monitors.len(), live.series.len());
+        for (m, l) in r.monitors.iter().zip(&live.series) {
+            let points: Vec<[f64; 2]> = m.times.iter().zip(&m.values).map(|(t, v)| [*t, *v]).collect();
+            assert_eq!((&m.id, &points), (&l.id, &l.points));
+        }
+        assert!(run.seconds > 0.0 && run.ns_per_cell_step > 0.0 && r.stats.line_bound > 0.0 && r.stats.sweeps > 0);
+    }
+
+    /// Two runs of one case store the same result, bit for bit (wall time stays out of it).
+    #[test]
+    fn two_runs_store_equal_results() {
+        let s = channel([8, 4, 1]);
+        let o = Options { backend: Some(Choice::Cpu), max_steps: None };
+        assert_eq!(solve(&s.model, "Flow", &o).unwrap().result, solve(&s.model, "Flow", &o).unwrap().result);
     }
 }
