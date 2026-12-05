@@ -2047,7 +2047,7 @@ impl Deck {
         for step in steps {
             self.comment(&format!("Step {}", step.name));
             match step.procedure {
-                Procedure::Fluid { .. } => return Err(crate::fluid_step(FORMAT, &step.name)),
+                Procedure::Fluid { .. } | Procedure::FluidFv(_) => return Err(crate::fluid_step(FORMAT, &step.name)),
                 Procedure::Static {} | Procedure::NonlinearStatic(_) => {
                     if let Procedure::NonlinearStatic(n) = &step.procedure {
                         if n.imperfection.is_some() {

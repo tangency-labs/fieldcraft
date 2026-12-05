@@ -818,6 +818,7 @@ impl Model {
     pub fn replace_material(&mut self, name: &str, material: Material) -> Result<()> {
         material.validate().map_err(|e| context("material", name, e))?;
         self.check_material_fits_fluid_domains(name, &material)?;
+        self.check_material_fits_fluid_regions(name, &material)?;
         replace_existing(&mut self.materials, "material", name, material)
     }
 
@@ -825,6 +826,7 @@ impl Model {
     pub fn material_users(&self, name: &str) -> Vec<String> {
         let mut users: Vec<String> = self.sections.iter().filter(|(_, s)| s.material == name).map(|(n, _)| format!("section `{n}`")).collect();
         users.extend(self.fluid_domains_of_material(name).map(|n| format!("fluid domain `{n}`")));
+        users.extend(self.fluid_regions_of_material(name).map(|n| format!("fluid region `{n}`")));
         users
     }
 

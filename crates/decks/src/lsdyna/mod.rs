@@ -1058,7 +1058,7 @@ fn write_step(d: &mut Deck, model: &Model, r: &Resolved, plan: &Plan, step: &Ste
     d.header(&["imflag", "dt0"]);
     d.card([Field::from(1), Field::from(first_increment)]);
     match &step.procedure {
-        Procedure::Fluid { .. } => return Err(crate::fluid_step(FORMAT, &step.name)),
+        Procedure::Fluid { .. } | Procedure::FluidFv(_) => return Err(crate::fluid_step(FORMAT, &step.name)),
         Procedure::Static {} => {
             d.line("*CONTROL_IMPLICIT_SOLUTION");
             d.header(&["nsolvr"]);

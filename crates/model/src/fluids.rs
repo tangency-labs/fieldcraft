@@ -1443,6 +1443,7 @@ impl Model {
     }
 
     pub fn add_fluid_domain(&mut self, name: &str, domain: FluidDomain) -> Result<()> {
+        self.check_name_not_a_region(name)?;
         self.check_fluid_domain(&domain).map_err(|e| context("fluid domain", name, e))?;
         insert_new(&mut self.fluid_domains, "fluid domain", name, domain)
     }
