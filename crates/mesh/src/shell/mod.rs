@@ -29,6 +29,10 @@
 //! curve, so every curve keeps its ends and the faces on both sides of it keep sharing their
 //! nodes: the mesh conforms across faces and bodies by construction.
 //!
+//! **Quadrilaterals** ([`ShellKind::Quad4`], [`quad`]): the triangles are remeshed at twice
+//! the size, recombined in pairs and every element split once, which makes the mesh all-quad and
+//! conforming wherever the triangles were.
+//!
 //! **Checks.** A collapse, flip, move or split that turns a triangle's normal by more than
 //! [`FOLD_ANGLE`] against the triangle before it, turns it over or leaves it without area is not
 //! made (a split whose midpoint would do so keeps the midpoint on the chord). Facing and area are
@@ -39,6 +43,7 @@
 
 mod exact;
 mod imprint;
+mod quad;
 #[cfg(test)]
 mod tests;
 
@@ -98,13 +103,30 @@ pub struct ShellOptions {
     pub corner_angle: f64,
     /// Remeshing passes (each splits, collapses, flips and smooths).
     pub passes: usize,
-    /// Most triangles, at any time.
+    /// Most elements, at any time.
     pub max_elements: usize,
+    /// Triangles, or quadrilaterals ([`quad`]: the triangles remeshed at twice the size,
+    /// recombined in pairs and split).
+    pub kind: ShellKind,
+}
+
+/// The elements of a shell mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShellKind {
+    #[default]
+    Tri3,
+    Quad4,
 }
 
 impl Default for ShellOptions {
     fn default() -> Self {
-        ShellOptions { size: 1.0, corner_angle: DEFAULT_CORNER_ANGLE, passes: DEFAULT_PASSES, max_elements: DEFAULT_MAX_ELEMENTS }
+        ShellOptions {
+            size: 1.0,
+            corner_angle: DEFAULT_CORNER_ANGLE,
+            passes: DEFAULT_PASSES,
+            max_elements: DEFAULT_MAX_ELEMENTS,
+            kind: ShellKind::Tri3,
+        }
     }
 }
 
@@ -143,11 +165,13 @@ pub struct ShellReport {
     pub flips: usize,
     pub curves: usize,
     pub corners: usize,
-    /// The smallest and largest triangle angles, in degrees.
+    /// The smallest and largest element corner angles, in degrees.
     pub min_angle: f64,
     pub max_angle: f64,
-    /// Triangles with an angle below [`POOR_ANGLE`].
+    /// Elements with an angle below [`POOR_ANGLE`].
     pub poor: usize,
+    /// Quadrilateral meshes: triangle pairs recombined before the split.
+    pub recombined: usize,
     /// Edges with one triangle (free edges) and with more than two (junctions).
     pub free_edges: usize,
     pub junction_edges: usize,
@@ -178,15 +202,18 @@ impl Stopped {
     }
 }
 
-/// A shell mesh of triangles (tri3).
+/// A shell mesh of triangles (tri3) or quadrilaterals (quad4): one list is empty.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShellMesh {
     pub points: Vec<P>,
     /// Counter-clockwise seen from the input triangles' side.
     pub triangles: Vec<[u32; 3]>,
     pub tri_face: Vec<u32>,
+    /// Counter-clockwise seen from the input triangles' side.
+    pub quads: Vec<[u32; 4]>,
+    pub quad_face: Vec<u32>,
     pub curves: Vec<Curve>,
-    /// The triangle edges on curves: (triangle, edge number from 1 (edge k joins corners k and
+    /// The element edges on curves: (element, edge number from 1 (edge k joins corners k and
     /// k + 1), curve).
     pub curve_edges: Vec<(u32, u8, u32)>,
     pub report: ShellReport,
@@ -324,6 +351,11 @@ struct Work<'a> {
 /// Mesh the faces of `input` with triangles of about `options.size`.
 pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMesh> {
     let size = options.size;
+    // Quadrilaterals split the triangles' edges in two: remesh at twice the size.
+    let remesh = match options.kind {
+        ShellKind::Tri3 => size,
+        ShellKind::Quad4 => 2.0 * size,
+    };
     if !(size > 0.0 && size.is_finite() && size <= fieldcraft_model::MAX_COORD) {
         return Err(Error::invalid(crate::message!["the element size must be a positive length, got ", crate::message::length(size)]));
     }
@@ -392,7 +424,10 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     let pt = |v: u32| pts.get(v as usize).copied().unwrap_or([0.0; 3]);
     // The estimated element count, from the area.
     let area: f64 = tris.iter().map(|t| 0.5 * norm(normal(pt(t[0]), pt(t[1]), pt(t[2])))).sum();
-    let estimate = area / (size * size * 3f64.sqrt() / 4.0);
+    let estimate = match options.kind {
+        ShellKind::Tri3 => area / (size * size * 3f64.sqrt() / 4.0),
+        ShellKind::Quad4 => area / (size * size),
+    };
     if estimate > options.max_elements as f64 {
         return Err(Error::limit(crate::message![
             format!("about {estimate:.0} triangles of "),
@@ -409,7 +444,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
         curves: Vec::new(),
         corner_curves: Default::default(),
         target: &target,
-        size,
+        size: remesh,
         max_elements: options.max_elements,
         report: ShellReport { imprinted, ..ShellReport::default() },
     };
@@ -426,7 +461,10 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     w.flip(true);
     w.smooth();
     w.flip(true);
-    w.finish()
+    match options.kind {
+        ShellKind::Tri3 => w.finish(),
+        ShellKind::Quad4 => w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps),
+    }
 }
 
 impl Work<'_> {
@@ -1114,7 +1152,16 @@ impl Work<'_> {
         self.report.min_angle = lo;
         self.report.max_angle = hi;
         self.report.poor = poor;
-        Ok(ShellMesh { points: self.points, triangles: self.tris, tri_face: self.face, curves: self.curves, curve_edges, report: self.report })
+        Ok(ShellMesh {
+            points: self.points,
+            triangles: self.tris,
+            tri_face: self.face,
+            quads: Vec::new(),
+            quad_face: Vec::new(),
+            curves: self.curves,
+            curve_edges,
+            report: self.report,
+        })
     }
 
     /// Fails on the first triangle (in order) that is turned over against its face, has no area
