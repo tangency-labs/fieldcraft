@@ -70,8 +70,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use fieldcraft_model::{
-    BeamProfile, BeamProperties, BeamTheory, Coupling, CouplingKind, Dofs, Elastic, ElementKind, Formulation, Hardening, Integration, Load,
-    MAX_LABEL, Model, OutputVariable, Plastic, Procedure, Resolved, SectionKind, Step,
+    BeamProfile, BeamProperties, BeamTheory, ConnectorKind, Coupling, CouplingKind, Dofs, Elastic, ElementKind, Formulation, Hardening, Integration,
+    Load, MAX_LABEL, Model, OutputVariable, Plastic, Procedure, Resolved, SectionKind, Step,
 };
 
 use fieldcraft_model::units::Preset;
@@ -255,6 +255,11 @@ enum Property {
         thickness: f64,
         mcid: Option<u32>,
     },
+    /// Mechanical bushing connector: `PBUSH` stiffness and optional damping.
+    Bush {
+        stiffness: [f64; 6],
+        damping: [f64; 6],
+    },
 }
 
 /// A constraint set: per node, the prescribed value of each degree of freedom.
@@ -282,6 +287,8 @@ struct Deck<'m> {
     materials: BTreeMap<&'m str, MaterialIds>,
     /// The coordinate system tying shell material axes to the basic axes, when one is needed.
     material_csys: Option<u32>,
+    /// Extra rectangular coordinate systems (`CORD2R`) for rotated connectors.
+    extra_csys: Vec<(u32, [[f64; 3]; 3])>,
     /// Properties in id order (id = position + 1), with their section's name.
     properties: Vec<(&'m str, Property)>,
     /// Element → property id.
@@ -351,6 +358,7 @@ impl<'m> Deck<'m> {
             next_sid: 1,
             materials: BTreeMap::new(),
             material_csys: None,
+            extra_csys: Vec::new(),
             properties: Vec::new(),
             element_pid: BTreeMap::new(),
             rigid: Vec::new(),
@@ -651,6 +659,133 @@ impl<'m> Deck<'m> {
             };
             self.discrete.push((format!("{what} {}", s.name), card));
         }
+        let is_global = |f: &[[f64; 3]; 3]| {
+            (0..3).all(|i| (0..3).all(|j| (f[i][j] - if i == j { 1.0 } else { 0.0 }).abs() <= fieldcraft_model::connector::UNIT_ROUNDING))
+        };
+        let mut bush_pids: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut rigid_edges: BTreeMap<u32, Vec<(u32, &'m str)>> = BTreeMap::new();
+        for &(_, name, coupling) in &self.rigid {
+            let Some(&rp) = r.reference_point_nodes.get(&coupling.reference_point) else { continue };
+            let Some(set) = r.sets.get(&coupling.set) else { continue };
+            match coupling.kind {
+                CouplingKind::Kinematic => {
+                    for &node in &set.nodes {
+                        rigid_edges.entry(node).or_default().push((rp, name));
+                    }
+                }
+                CouplingKind::Distributing => {
+                    for &node in &set.nodes {
+                        rigid_edges.entry(rp).or_default().push((node, name));
+                    }
+                }
+            }
+        }
+        for c in &r.connectors {
+            match (c.kind, c.second) {
+                (ConnectorKind::Rigid, Some(b)) if c.stiffness == [0.0; 6] && c.damping == [0.0; 6] => {
+                    let (cm, dep_dofs) = if self.r.is_planar() { (126, Dofs::from_bits(0b100_011)) } else { (123456, Dofs::all()) };
+                    if let Some((had, other)) = self.dependent.get(&b).copied()
+                        && had.bits() & dep_dofs.bits() != 0
+                    {
+                        self.problems.insert(format!(
+                            "connector `{}` and `{other}` both make node {b} follow another node (Nastran makes a degree of freedom dependent once)",
+                            c.name
+                        ));
+                        continue;
+                    }
+                    rigid_edges.entry(b).or_default().push((c.first, c.name.as_str()));
+                    let merged = match self.dependent.get(&b).copied() {
+                        Some((had, other)) => (Dofs::from_bits(had.bits() | dep_dofs.bits()), other),
+                        None => (dep_dofs, c.name.as_str()),
+                    };
+                    self.dependent.insert(b, merged);
+                    let card = Card::new("RBE2").int(id()?).int(c.first).int(cm).int(b);
+                    self.discrete.push((format!("rigid connector {}", c.name), card));
+                }
+                (ConnectorKind::Bushing, _) => {
+                    let cid = if is_global(&c.frame) {
+                        0
+                    } else if let Some((existing, _)) = self.extra_csys.iter().find(|(_, f)| *f == c.frame) {
+                        *existing
+                    } else {
+                        let base = self.material_csys.map_or(1, |id| id + 1);
+                        let used =
+                            u32::try_from(self.extra_csys.len()).map_err(|_| Error::Limit("too many coordinate systems for connectors".into()))?;
+                        let new_cid = base
+                            .checked_add(used)
+                            .filter(|n| *n <= MAX_LABEL)
+                            .ok_or_else(|| Error::Limit("no coordinate system id left for connectors".into()))?;
+                        self.extra_csys.push((new_cid, c.frame));
+                        new_cid
+                    };
+                    let pid = match bush_pids.get(c.name.as_str()).copied() {
+                        Some(p) => p,
+                        None => {
+                            self.properties.push((c.name.as_str(), Property::Bush { stiffness: c.stiffness, damping: c.damping }));
+                            let p = u32::try_from(self.properties.len())
+                                .ok()
+                                .filter(|n| *n <= MAX_LABEL)
+                                .ok_or_else(|| Error::Limit("too many properties for connectors".into()))?;
+                            bush_pids.insert(c.name.as_str(), p);
+                            p
+                        }
+                    };
+                    let card = Card::new("CBUSH").int(id()?).int(pid).int(c.first);
+                    let card = match c.second {
+                        Some(b) => card.int(b),
+                        None => card.blank(),
+                    };
+                    let card = card.blank().blank().blank().int(cid);
+                    self.discrete.push((format!("bushing connector {}", c.name), card));
+                }
+                _ => {
+                    self.problems.insert(format!(
+                        "connector `{}`: {} connectors are not written to Nastran decks (this writer expresses bushings via CBUSH/PBUSH and two-point rigid links via RBE2)",
+                        c.name,
+                        c.kind.label()
+                    ));
+                }
+            }
+        }
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Mark {
+            Visiting,
+            Visited,
+        }
+        let mut state: BTreeMap<u32, Mark> = BTreeMap::new();
+        let mut path_edge: BTreeMap<u32, &str> = BTreeMap::new();
+        for &start in rigid_edges.keys() {
+            if state.contains_key(&start) {
+                continue;
+            }
+            state.insert(start, Mark::Visiting);
+            let mut stack = vec![(start, 0usize)];
+            while let Some((cur, idx)) = stack.last_mut() {
+                let cur = *cur;
+                let edges = rigid_edges.get(&cur).map(Vec::as_slice).unwrap_or_default();
+                if let Some(&(next_node, link_name)) = edges.get(*idx) {
+                    *idx += 1;
+                    path_edge.insert(cur, link_name);
+                    match state.get(&next_node).copied() {
+                        Some(Mark::Visiting) => {
+                            let other = path_edge.get(&next_node).copied().unwrap_or(link_name);
+                            self.problems.insert(format!(
+                                "`{link_name}` and `{other}` form a rigid-link cycle through nodes {cur} and {next_node} (Nastran RBE2/RBE3 cannot form a closed loop)"
+                            ));
+                        }
+                        Some(Mark::Visited) => {}
+                        None => {
+                            state.insert(next_node, Mark::Visiting);
+                            stack.push((next_node, 0));
+                        }
+                    }
+                } else {
+                    path_edge.remove(&cur);
+                    state.insert(cur, Mark::Visited);
+                    stack.pop();
+                }
+            }
+        }
         Ok(())
     }
 
@@ -877,6 +1012,11 @@ impl<'m> Deck<'m> {
             comment(out, "material axes of orthotropic shells: the basic axes");
             Card::new("CORD2R").int(cid).blank().reals([0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]).write(out)?;
         }
+        for &(cid, frame) in &self.extra_csys {
+            comment(out, &format!("connector coordinate system {cid}"));
+            let [e1, _, e3] = frame;
+            Card::new("CORD2R").int(cid).blank().reals([0.0, 0.0, 0.0, e3[0], e3[1], e3[2], e1[0], e1[1], e1[2]]).write(out)?;
+        }
 
         comment(out, "materials");
         for (name, ids) in &self.materials {
@@ -923,8 +1063,13 @@ impl<'m> Deck<'m> {
                 Property::Beam { mid, profile, .. } => beam_property(pid, *mid, *profile),
                 Property::Rod { mid, area } => Card::new("PROD").int(pid).int(*mid).real(*area),
                 Property::Membrane { mid, thickness, .. } => Card::new("PSHELL").int(pid).int(*mid).real(*thickness),
+                Property::Bush { stiffness, damping } => {
+                    let card = Card::new("PBUSH").int(pid).text("K").reals(*stiffness);
+                    if damping.iter().any(|&v| v > 0.0) { card.blank().text("B").reals(*damping) } else { card }
+                }
             };
-            write_named(out, &format!("section {section}"), pid, card)?;
+            let label = if matches!(p, Property::Bush { .. }) { format!("connector {section}") } else { format!("section {section}") };
+            write_named(out, &label, pid, card)?;
         }
 
         comment(out, "elements");
@@ -943,7 +1088,7 @@ impl<'m> Deck<'m> {
                 Property::Shell { offset, mcid, .. } => card.opt(*mcid).opt(*offset),
                 Property::Membrane { mcid, .. } if el.kind == ElementKind::Quad8 => card.blank().blank().blank().blank().opt(*mcid),
                 Property::Membrane { mcid, .. } => card.opt(*mcid),
-                Property::Solid { .. } | Property::Rod { .. } => card,
+                Property::Solid { .. } | Property::Rod { .. } | Property::Bush { .. } => card,
             };
             card.write(out)?;
         }
