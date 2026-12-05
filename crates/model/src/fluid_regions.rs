@@ -248,6 +248,22 @@ impl Model {
         }
     }
 
+    /// Give `faces` the condition `condition`: they leave the rows that named them (rows left empty are dropped),
+    /// and the new row is appended. Errors with `NotFound` when the region is not there.
+    pub fn set_fluid_region_boundary(&mut self, name: &str, faces: Vec<GeometryRef>, condition: RegionCondition) -> Result<()> {
+        if faces.len() > MAX_REGION_FACES {
+            return Err(Error::Limit(format!("a fluid region names at most {MAX_REGION_FACES} faces, got {}", faces.len())));
+        }
+        let mut region = self.fluid_region(name).cloned().ok_or_else(|| Error::NotFound(format!("fluid region `{name}`")))?;
+        let given: BTreeSet<&GeometryRef> = faces.iter().collect();
+        for row in &mut region.boundaries {
+            row.faces.retain(|f| !given.contains(f));
+        }
+        region.boundaries.retain(|row| !row.faces.is_empty());
+        region.boundaries.push(RegionBoundary { faces, condition });
+        self.replace_fluid_region(name, region)
+    }
+
     /// The steps that solve a fluid region, as `step \`name\`` strings.
     pub fn fluid_region_users(&self, name: &str) -> Vec<String> {
         self.steps.iter().filter(|s| s.procedure.fluid_region() == Some(name)).map(|s| format!("step `{}`", s.name)).collect()
@@ -392,6 +408,22 @@ mod tests {
         assert!(matches!(m.remove_fluid_region("Wake"), Err(Error::InUse(_))));
         m.remove_step("Flow").unwrap();
         m.remove_fluid_region("Wake").unwrap();
+    }
+
+    #[test]
+    fn a_boundary_takes_its_faces_from_their_old_rows() {
+        let mut m = model_with_air();
+        let r = region(vec![
+            row("x_min", RegionCondition::Inflow { velocity: [1.0, 0.0, 0.0], gust: None }),
+            row("x_max", RegionCondition::Outflow { pressure: 0.0 }),
+        ]);
+        m.add_fluid_region("Wake", r).unwrap();
+        m.set_fluid_region_boundary("Wake", vec![face("x_min")], RegionCondition::Wall {}).unwrap();
+        let rows = &m.fluid_region("Wake").unwrap().boundaries;
+        assert_eq!(rows.len(), 2, "the inflow row is dropped, its face moved to a wall row");
+        assert_eq!(rows[0].condition, RegionCondition::Outflow { pressure: 0.0 });
+        assert_eq!(rows[1], RegionBoundary { faces: vec![face("x_min")], condition: RegionCondition::Wall {} });
+        assert!(matches!(m.set_fluid_region_boundary("Nope", vec![face("y_min")], RegionCondition::Wall {}), Err(Error::NotFound(_))));
     }
 
     #[test]

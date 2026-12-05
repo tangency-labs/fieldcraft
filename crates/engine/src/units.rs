@@ -494,6 +494,19 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ("results.openfoam", &[("/spacing", Dim::Length), ("/end_time", Dim::Time), ("/max_speed", Dim::Velocity)]),
     ("model.initial_field.map", &[("/max_distance", Dim::Length), ("/tolerance", Dim::Length)]),
     (
+        "model.fluid_region.check",
+        &[
+            ("/values/cell_volume_min", Dim::Of(Quantity::Volume)),
+            ("/values/cell_volume_max", Dim::Of(Quantity::Volume)),
+            ("/values/depth", Dim::Length),
+            ("/values/max_non_orthogonality", Dim::Of(Quantity::Angle)),
+            ("/values/sound_speed", Dim::Velocity),
+            ("/values/time_step", Dim::Time),
+            ("/values/ramp", Dim::Time),
+            ("/values/end_time", Dim::Time),
+        ],
+    ),
+    (
         "model.section.compute",
         &[
             ("/area", Dim::Area),

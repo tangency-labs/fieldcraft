@@ -7,8 +7,8 @@
 //! existing definition, `delete` refuses while another definition refers to it.
 
 use fieldcraft_model::{
-    AbsorbingLayer, ActuatorDisk, Amplitude, BoundaryCondition, BoxFace, Connector, Coupling, FaceCondition, FluidBoundary, FluidDomain, Load,
-    Material, Model, PointMass, ReferencePoint, Section, Set, Spring, Step, ThermalCondition,
+    AbsorbingLayer, ActuatorDisk, Amplitude, BoundaryCondition, BoxFace, Connector, Coupling, FaceCondition, FluidBoundary, FluidDomain, FluidRegion,
+    Load, Material, Model, PointMass, ReferencePoint, Section, Set, Spring, Step, ThermalCondition,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -563,6 +563,24 @@ definition_commands!(
     FLUID_DOMAIN_DELETE,
     requires: &[Requirement::Material],
     exists: FluidDomain
+);
+
+definition_commands!(
+    "fluid region",
+    FluidRegion,
+    "fluid_region",
+    "Fluid Region",
+    r#"{"name": "Wake", "material": "Air" (a density and a Newtonian viscosity), "bodies": ["Wake"] (optional: the bodies whose hex8 and wedge6 elements are the cells; empty: every such element), "boundaries": [{"faces": [{"body": "Wake", "face": "left"}], "condition": {"type": "wall"} | {"type": "moving_wall", "velocity": [u, v, w]} | {"type": "rotating_wall", "spin": [x, y, z], "about": [x, y, z]} | {"type": "inflow", "velocity": [u, v, w], "gust": 0.05 (optional, above 0 and at most 0.5 of the speed: a start-up kick that breaks a symmetric flow's symmetry)} | {"type": "outflow", "pressure": 0}}] (faces not listed are walls at rest), "periodic": [{"a": [{"body", "face"}], "b": [{"body", "face"}]}] (two face groups matched across a translation), "depth": "auto" (a mesh one cell deep between two parallel planes is two-dimensional, its plane faces paired periodic) | "three_dimensional", "initial_velocity": [u, v, w], "acceleration": [x, y, z], "mach": 0.01 (above 0 and at most 0.3: the artificial sound speed's Mach number); numbers in the display units (model.units), or with their unit ("2 m/s")}"#,
+    super::forms::FLUID_REGION,
+    super::forms::FLUID_REGION_DELETE,
+    add_fluid_region,
+    replace_fluid_region,
+    remove_fluid_region,
+    FLUID_REGION_CREATE,
+    FLUID_REGION_EDIT,
+    FLUID_REGION_DELETE,
+    requires: &[Requirement::Material],
+    exists: FluidRegion
 );
 
 pub const FLUID_BOUNDARY: CommandSpec = CommandSpec {
