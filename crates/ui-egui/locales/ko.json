@@ -199,6 +199,7 @@
   "settings.mouse3d_unavailable": "사용할 수 없음",
   "settings.mouse3d_off": "끔",
   "settings.mouse3d_searching": "장치를 찾는 중",
+  "settings.mouse3d_failed": "시작되지 않음",
   "settings.mouse3d_connected": "연결됨",
   "settings.mouse3d_unavailable_note": "이 버전은 3D 마우스를 읽을 수 없습니다. 설정은 그대로 보관됩니다.",
   "settings.mouse3d_speed": "속도",
