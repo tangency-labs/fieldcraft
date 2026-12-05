@@ -198,3 +198,558 @@ fn lsdyna_writes_masses_inertia_and_discrete_springs() {
     m.replace_mass("motor", PointMass { target: Target::Set("tip".into()), mass: Some(Mass::Directional([1.0, 2.0, 3.0])), inertia: None }).unwrap();
     assert!(unsupported(lsdyna::write(&m)).contains("point mass `motor`"));
 }
+
+#[test]
+fn decks_handle_connectors_honestly() {
+    use fieldcraft_model::{Connector, ConnectorKind};
+
+    let mut m = Model::default();
+    m.add_reference_point("A", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+    m.add_reference_point("B", ReferencePoint { xyz: [100.0, 0.0, 0.0], label: 2 }).unwrap();
+    m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::ReferencePoint("A".into()) }).unwrap();
+    m.add_connector(
+        "bush",
+        Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("A".into()),
+            second: Some(Target::ReferencePoint("B".into())),
+            axis: Some([0.0, 1.0, 0.0]),
+            axis2: None,
+            stiffness: Some([100.0, 200.0, 300.0, 10.0, 20.0, 30.0]),
+            damping: Some([1.0, 2.0, 3.0, 0.1, 0.2, 0.3]),
+        },
+    )
+    .unwrap();
+    let mut step = Step::new("Modes", Procedure::Static {});
+    step.boundary_conditions.insert("fix".into());
+    m.add_step(step, None).unwrap();
+
+    // Separated endpoints: the model check refuses the bushing before any deck is written.
+    fn refused(e: std::result::Result<impl std::fmt::Debug, Error>) -> bool {
+        match e {
+            Err(Error::Model(e)) => e.to_string().contains("coincident endpoints"),
+            other => panic!("expected the model check to refuse, got {other:?}"),
+        }
+    }
+    assert!(refused(abaqus::write(&m)));
+    assert!(refused(nastran::write(&m)));
+    assert!(refused(lsdyna::write(&m)));
+
+    // Coincident endpoints + identity frame: Abaqus exports BUSHING with mandatory *ORIENTATION;
+    // Nastran emits CORD2R/PBUSH/CBUSH with blank field 2 before `"B"` on the damping continuation.
+    let mut mc = Model::default();
+    mc.add_reference_point("A", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+    mc.add_reference_point("B", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 2 }).unwrap();
+    mc.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::ReferencePoint("A".into()) }).unwrap();
+    mc.add_connector(
+        "bush_id",
+        Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("A".into()),
+            second: Some(Target::ReferencePoint("B".into())),
+            axis: None,
+            axis2: None,
+            stiffness: Some([100.0, 200.0, 300.0, 10.0, 20.0, 30.0]),
+            damping: Some([1.0, 2.0, 3.0, 0.1, 0.2, 0.3]),
+        },
+    )
+    .unwrap();
+    let mut step = Step::new("Modes", Procedure::Static {});
+    step.boundary_conditions.insert("fix".into());
+    mc.add_step(step, None).unwrap();
+    let abq_id = abaqus::write(&mc).unwrap();
+    for expected in [
+        "*ELEMENT, TYPE=CONN3D2, ELSET=bush_id-conn",
+        "*ORIENTATION, NAME=bush_id-ori, SYSTEM=RECTANGULAR\n1.0, 0.0, 0.0, 0.0, 1.0, 0.0",
+        "*CONNECTOR SECTION, ELSET=bush_id-conn, BEHAVIOR=bush_id-beh",
+        "BUSHING",
+        "bush_id-ori,",
+        "*CONNECTOR BEHAVIOR, NAME=bush_id-beh",
+        "*CONNECTOR ELASTICITY, COMPONENT=1",
+        "*CONNECTOR DAMPING, COMPONENT=6",
+    ] {
+        assert!(abq_id.contains(expected), "{expected}\n{abq_id}");
+    }
+    let nas_c = nastran::write(&mc).unwrap();
+    assert!(nas_c.contains("CBUSH"), "{nas_c}");
+    let pbush: Vec<&str> = nas_c.lines().skip_while(|l| !l.starts_with("PBUSH*")).take(4).collect();
+    assert_eq!(pbush.len(), 4, "{pbush:?}");
+    assert!(pbush[2].get(8..24).is_some_and(|s| s.trim().is_empty()), "expected blank before B: {:?}", pbush[2]);
+    assert_eq!(pbush[2].get(24..40).map(str::trim), Some("B"), "{:?}", pbush[2]);
+
+    // Grounded translational-only bushing on a standalone reference point leaves 3 unconstrained
+    // rotational modes in Abaqus `BUSHING`, so Abaqus rejects it cleanly while Nastran emits CBUSH.
+    // With full rotational stiffness, both Abaqus (`BUSHING`) and Nastran (`CBUSH`) accept it.
+    mc.replace_connector(
+        "bush_id",
+        Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("B".into()),
+            second: None,
+            axis: None,
+            axis2: None,
+            stiffness: Some([100.0, 100.0, 100.0, 0.0, 0.0, 0.0]),
+            damping: None,
+        },
+    )
+    .unwrap();
+    assert!(unsupported(abaqus::write(&mc)).contains("BUSHING"));
+    assert!(nastran::write(&mc).unwrap().contains("CBUSH"));
+    mc.replace_connector(
+        "bush_id",
+        Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("B".into()),
+            second: None,
+            axis: None,
+            axis2: None,
+            stiffness: Some([100.0, 200.0, 300.0, 10.0, 20.0, 30.0]),
+            damping: None,
+        },
+    )
+    .unwrap();
+    assert!(abaqus::write(&mc).unwrap().contains("BUSHING"));
+    assert!(nastran::write(&mc).unwrap().contains("CBUSH"));
+
+    // Translational-only bushing on a solid-only node without rotations is rejected cleanly by Abaqus.
+    let mut ms = Model::default();
+    ms.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    ms.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+    ms.set_node(3, [0.0, 1.0, 0.0]).unwrap();
+    ms.set_node(4, [0.0, 0.0, 1.0]).unwrap();
+    ms.set_element(1, ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+    ms.add_set("sol", Set { elements: vec![1], ..Set::default() }).unwrap();
+    ms.add_set("n1", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    ms.add_set("fix_n", Set { nodes: vec![2, 3, 4], ..Set::default() }).unwrap();
+    ms.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    ms.add_section(
+        "solid",
+        Section {
+            set: "sol".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    ms.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("fix_n".into()) }).unwrap();
+    ms.add_connector("solid_bush", Connector::bushing(Target::Set("n1".into()), None, [100.0, 0.0, 0.0, 0.0, 0.0, 0.0], None)).unwrap();
+    let mut ss = Step::new("Static", Procedure::Static {});
+    ss.boundary_conditions.insert("fix".into());
+    ms.add_step(ss, None).unwrap();
+    assert!(unsupported(abaqus::write(&ms)).contains("BUSHING"));
+
+    // Hinge works in Abaqus and returns explicit Unsupported in Nastran.
+    m.replace_connector(
+        "bush",
+        Connector {
+            kind: ConnectorKind::Hinge,
+            first: Target::ReferencePoint("A".into()),
+            second: Some(Target::ReferencePoint("B".into())),
+            axis: Some([0.0, 0.0, 1.0]),
+            axis2: None,
+            stiffness: None,
+            damping: None,
+        },
+    )
+    .unwrap();
+    let abq_hinge = abaqus::write(&m).unwrap();
+    assert!(abq_hinge.contains("HINGE"), "{abq_hinge}");
+    assert!(unsupported(nastran::write(&m)).contains("hinge"));
+
+    // Slider maps to TRANSLATOR (not SLIDER) with orientation.
+    m.replace_connector(
+        "bush",
+        Connector {
+            kind: ConnectorKind::Slider,
+            first: Target::ReferencePoint("A".into()),
+            second: Some(Target::ReferencePoint("B".into())),
+            axis: Some([1.0, 0.0, 0.0]),
+            axis2: None,
+            stiffness: Some([50.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            damping: None,
+        },
+    )
+    .unwrap();
+    let abq_slider = abaqus::write(&m).unwrap();
+    assert!(abq_slider.contains("\nTRANSLATOR\n") && !abq_slider.contains("SLIDER"), "{abq_slider}");
+
+    // Spherical with rotational behavior emits JOIN, CARDAN + orientation; plain emits JOIN.
+    m.replace_connector(
+        "bush",
+        Connector {
+            kind: ConnectorKind::Spherical,
+            first: Target::ReferencePoint("A".into()),
+            second: Some(Target::ReferencePoint("B".into())),
+            axis: None,
+            axis2: None,
+            stiffness: Some([0.0, 0.0, 0.0, 25.0, 0.0, 0.0]),
+            damping: None,
+        },
+    )
+    .unwrap();
+    let abq_sph_rot = abaqus::write(&m).unwrap();
+    assert!(abq_sph_rot.contains("\nJOIN, CARDAN\n") && abq_sph_rot.contains("*ORIENTATION, NAME=bush-ori"), "{abq_sph_rot}");
+    m.replace_connector(
+        "bush",
+        Connector {
+            kind: ConnectorKind::Spherical,
+            first: Target::ReferencePoint("A".into()),
+            second: Some(Target::ReferencePoint("B".into())),
+            axis: None,
+            axis2: None,
+            stiffness: None,
+            damping: None,
+        },
+    )
+    .unwrap();
+    let abq_sph_plain = abaqus::write(&m).unwrap();
+    assert!(abq_sph_plain.contains("\nJOIN\n") && !abq_sph_plain.contains("CARDAN") && !abq_sph_plain.contains("*ORIENTATION"), "{abq_sph_plain}");
+
+    // 2D planar model: Rigid (CM=126 in Nastran RBE2; BEAM on CONN2D2) and Slider (TRANSLATOR on CONN2D2)
+    // succeed, while 2D Hinge and Bushing return explicit Unsupported in Abaqus.
+    let mut mp = Model::default();
+    for (l, x, y) in [(1, 0.0, 0.0), (2, 100.0, 0.0), (3, 100.0, 100.0), (4, 0.0, 100.0), (5, 200.0, 0.0)] {
+        mp.set_node(l, [x, y, 0.0]).unwrap();
+    }
+    mp.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+    mp.set_element(2, ElementKind::Beam2, vec![2, 5]).unwrap();
+    mp.add_set("quad", Set { elements: vec![1], ..Set::default() }).unwrap();
+    mp.add_set("beam", Set { elements: vec![2], ..Set::default() }).unwrap();
+    mp.add_set("n2", Set { nodes: vec![2], ..Set::default() }).unwrap();
+    mp.add_set("root", Set { nodes: vec![1, 4], ..Set::default() }).unwrap();
+    mp.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    mp.add_section(
+        "plate",
+        Section {
+            set: "quad".into(),
+            material: "Steel".into(),
+            kind: SectionKind::PlaneStress { thickness: 1.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    mp.add_section(
+        "beam",
+        Section {
+            set: "beam".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Beam { profile: fieldcraft_model::BeamProfile::Circle { radius: 5.0 }, orientation: [0.0, 0.0, 1.0] },
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    mp.add_reference_point("RP", ReferencePoint { xyz: [100.0, 0.0, 0.0], label: 10 }).unwrap();
+    mp.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    mp.add_connector("c2d", Connector::rigid(Target::ReferencePoint("RP".into()), Some(Target::Set("n2".into())))).unwrap();
+    let mut sp = Step::new("Static", Procedure::Static {});
+    sp.boundary_conditions.insert("fix".into());
+    mp.add_step(sp, None).unwrap();
+    let nas_2d = nastran::write(&mp).unwrap();
+    assert!(nas_2d.contains("RBE2") && nas_2d.contains("     126"), "{nas_2d}");
+    let abq_2d_rig = abaqus::write(&mp).unwrap();
+    assert!(abq_2d_rig.contains("*ELEMENT, TYPE=CONN2D2") && abq_2d_rig.contains("\nBEAM\n"), "{abq_2d_rig}");
+    mp.replace_connector(
+        "c2d",
+        Connector {
+            kind: ConnectorKind::Slider,
+            first: Target::ReferencePoint("RP".into()),
+            second: Some(Target::Set("n2".into())),
+            axis: Some([1.0, 0.0, 0.0]),
+            axis2: None,
+            stiffness: None,
+            damping: None,
+        },
+    )
+    .unwrap();
+    let abq_2d_slide = abaqus::write(&mp).unwrap();
+    assert!(abq_2d_slide.contains("*ELEMENT, TYPE=CONN2D2") && abq_2d_slide.contains("\nTRANSLATOR\n"), "{abq_2d_slide}");
+    mp.replace_connector(
+        "c2d",
+        Connector {
+            kind: ConnectorKind::Hinge,
+            first: Target::ReferencePoint("RP".into()),
+            second: Some(Target::Set("n2".into())),
+            axis: Some([0.0, 0.0, 1.0]),
+            axis2: None,
+            stiffness: None,
+            damping: None,
+        },
+    )
+    .unwrap();
+    assert!(unsupported(abaqus::write(&mp)).contains("CONN2D2"));
+    mp.replace_connector(
+        "c2d",
+        Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("RP".into()),
+            second: Some(Target::Set("n2".into())),
+            axis: None,
+            axis2: None,
+            stiffness: Some([10.0, 10.0, 0.0, 0.0, 0.0, 1.0]),
+            damping: None,
+        },
+    )
+    .unwrap();
+    assert!(unsupported(abaqus::write(&mp)).contains("CONN2D2"));
+
+    // Nastran RBE2 rigid-link cycle detection (multi-hop A -> B -> C -> A).
+    let mut cyc = Model::default();
+    cyc.add_reference_point("A", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+    cyc.add_reference_point("B", ReferencePoint { xyz: [10.0, 0.0, 0.0], label: 2 }).unwrap();
+    cyc.add_reference_point("C", ReferencePoint { xyz: [20.0, 0.0, 0.0], label: 3 }).unwrap();
+    cyc.add_connector("r1", Connector::rigid(Target::ReferencePoint("A".into()), Some(Target::ReferencePoint("B".into())))).unwrap();
+    cyc.add_connector("r2", Connector::rigid(Target::ReferencePoint("B".into()), Some(Target::ReferencePoint("C".into())))).unwrap();
+    cyc.add_connector("r3", Connector::rigid(Target::ReferencePoint("C".into()), Some(Target::ReferencePoint("A".into())))).unwrap();
+    cyc.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+    let cyc_msg = unsupported(nastran::write(&cyc));
+    assert!(cyc_msg.contains("rigid-link cycle") && cyc_msg.contains("`r3`") && cyc_msg.contains("`r1`"), "{cyc_msg}");
+
+    // Nastran distributing coupling (RBE3) + rigid connector (RBE2) closed loop detection:
+    // RP depends on {1, 2, 3} via RBE3 `dist`, and beam node 1 depends on RP via RBE2 `rig`.
+    let mut rbe3_cyc = Model::default();
+    rbe3_cyc.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    rbe3_cyc.set_node(2, [10.0, 0.0, 0.0]).unwrap();
+    rbe3_cyc.set_node(3, [10.0, 10.0, 0.0]).unwrap();
+    rbe3_cyc.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+    rbe3_cyc.set_element(2, ElementKind::Beam2, vec![2, 3]).unwrap();
+    rbe3_cyc.add_set("all", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+    rbe3_cyc.add_set("couple_nodes", Set { nodes: vec![1, 2, 3], ..Set::default() }).unwrap();
+    rbe3_cyc.add_set("n1", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    rbe3_cyc.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    rbe3_cyc
+        .add_section(
+            "beam",
+            Section {
+                set: "all".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Beam { profile: fieldcraft_model::BeamProfile::Circle { radius: 1.0 }, orientation: [0.0, 0.0, 1.0] },
+                formulation: Formulation::default(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+    rbe3_cyc.add_reference_point("RP", ReferencePoint { xyz: [5.0, 5.0, 0.0], label: 10 }).unwrap();
+    rbe3_cyc
+        .add_coupling(
+            "dist",
+            fieldcraft_model::Coupling {
+                kind: fieldcraft_model::CouplingKind::Distributing,
+                reference_point: "RP".into(),
+                set: "couple_nodes".into(),
+                dofs: fieldcraft_model::Dofs::from_bits(0b111),
+            },
+        )
+        .unwrap();
+    rbe3_cyc.add_connector("rig", Connector::rigid(Target::ReferencePoint("RP".into()), Some(Target::Set("n1".into())))).unwrap();
+    rbe3_cyc.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+    let rbe3_msg = unsupported(nastran::write(&rbe3_cyc));
+    assert!(rbe3_msg.contains("rigid-link cycle") && rbe3_msg.contains("`dist`") && rbe3_msg.contains("`rig`"), "{rbe3_msg}");
+}
+
+#[test]
+fn abaqus_bushing_rotational_support_couplings_chains_split_bcs_and_units() {
+    use fieldcraft_model::units::Preset;
+    use fieldcraft_model::{Connector, ConnectorKind, Coupling, CouplingKind, Dofs};
+
+    // 1. Translation-only Distributing coupling (DOFs 1..=3) on >= 3 solid nodes must NOT mark
+    // the RP as rotationally supported for Abaqus *BUSHING; Dofs::all() or Kinematic 1..=3 does.
+    let mut mc = Model::default();
+    mc.set_node(1, [0.0, 0.0, 0.0]).unwrap();
+    mc.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+    mc.set_node(3, [0.0, 1.0, 0.0]).unwrap();
+    mc.set_node(4, [0.0, 0.0, 1.0]).unwrap();
+    mc.set_element(1, ElementKind::Tet4, vec![1, 2, 3, 4]).unwrap();
+    mc.add_set("sol", Set { elements: vec![1], ..Set::default() }).unwrap();
+    mc.add_set("face", Set { nodes: vec![1, 2, 3], ..Set::default() }).unwrap();
+    mc.add_set("fix_n", Set { nodes: vec![4], ..Set::default() }).unwrap();
+    mc.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    mc.add_section(
+        "solid",
+        Section {
+            set: "sol".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Formulation::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    mc.add_reference_point("RP", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 10 }).unwrap();
+    mc.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("fix_n".into()) }).unwrap();
+    mc.add_coupling(
+        "dist_tr",
+        Coupling { kind: CouplingKind::Distributing, reference_point: "RP".into(), set: "face".into(), dofs: Dofs::try_from(vec![1, 2, 3]).unwrap() },
+    )
+    .unwrap();
+    mc.add_connector("bush", Connector::bushing(Target::ReferencePoint("RP".into()), None, [100.0, 100.0, 100.0, 0.0, 0.0, 0.0], None)).unwrap();
+    let mut step = Step::new("Static", Procedure::Static {});
+    step.boundary_conditions.insert("fix".into());
+    mc.add_step(step, None).unwrap();
+    assert!(unsupported(abaqus::write(&mc)).contains("BUSHING"), "translation-only distributing coupling must not satisfy BUSHING rotations");
+
+    mc.replace_coupling(
+        "dist_tr",
+        Coupling { kind: CouplingKind::Distributing, reference_point: "RP".into(), set: "face".into(), dofs: Dofs::all() },
+    )
+    .unwrap();
+    assert!(abaqus::write(&mc).unwrap().contains("BUSHING"));
+
+    mc.replace_coupling(
+        "dist_tr",
+        Coupling { kind: CouplingKind::Kinematic, reference_point: "RP".into(), set: "face".into(), dofs: Dofs::try_from(vec![1, 2, 3]).unwrap() },
+    )
+    .unwrap();
+    assert!(abaqus::write(&mc).unwrap().contains("BUSHING"));
+
+    // 2. Chain propagation across eligible full-rotational-stiffness bushings:
+    // A (fixed) -> A-B (full rot k) -> B-C (full rot k), even when B-C is added before A-B.
+    let mut chain = Model::default();
+    for (name, label) in [("A", 1), ("B", 2), ("C", 3)] {
+        chain.add_reference_point(name, ReferencePoint { xyz: [0.0, 0.0, 0.0], label }).unwrap();
+    }
+    chain.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::ReferencePoint("A".into()) }).unwrap();
+    chain
+        .add_connector(
+            "b2_bc",
+            Connector {
+                kind: ConnectorKind::Bushing,
+                first: Target::ReferencePoint("B".into()),
+                second: Some(Target::ReferencePoint("C".into())),
+                axis: None,
+                axis2: None,
+                stiffness: Some([100.0, 100.0, 100.0, 10.0, 20.0, 30.0]),
+                damping: None,
+            },
+        )
+        .unwrap();
+    chain
+        .add_connector(
+            "b1_ab",
+            Connector {
+                kind: ConnectorKind::Bushing,
+                first: Target::ReferencePoint("A".into()),
+                second: Some(Target::ReferencePoint("B".into())),
+                axis: None,
+                axis2: None,
+                stiffness: Some([100.0, 100.0, 100.0, 10.0, 20.0, 30.0]),
+                damping: None,
+            },
+        )
+        .unwrap();
+    let mut s_chain = Step::new("Static", Procedure::Static {});
+    s_chain.boundary_conditions.insert("fix".into());
+    chain.add_step(s_chain, None).unwrap();
+    assert!(abaqus::write(&chain).unwrap().contains("BUSHING"));
+
+    // Non-coincident A-B is ineligible and must not propagate rotational support to B-C.
+    chain.replace_reference_point("A", ReferencePoint { xyz: [5.0, 0.0, 0.0], label: 1 }).unwrap();
+    assert!(matches!(abaqus::write(&chain), Err(Error::Model(e)) if e.to_string().contains("coincident endpoints")));
+
+    // 4. Coincidence is relative to the coordinates, so it holds in every deck length unit.
+    let mut tol = Model::default();
+    tol.add_reference_point("A", ReferencePoint { xyz: [1.0, 0.0, 0.0], label: 1 }).unwrap();
+    tol.add_reference_point("B", ReferencePoint { xyz: [1.0 + 2.0 * f64::EPSILON, 0.0, 0.0], label: 2 }).unwrap();
+    tol.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::ReferencePoint("A".into()) }).unwrap();
+    tol.add_connector(
+        "bush",
+        Connector {
+            kind: ConnectorKind::Bushing,
+            first: Target::ReferencePoint("A".into()),
+            second: Some(Target::ReferencePoint("B".into())),
+            axis: None,
+            axis2: None,
+            stiffness: Some([100.0, 100.0, 100.0, 10.0, 20.0, 30.0]),
+            damping: None,
+        },
+    )
+    .unwrap();
+    let mut s_tol = Step::new("Static", Procedure::Static {});
+    s_tol.boundary_conditions.insert("fix".into());
+    tol.add_step(s_tol, None).unwrap();
+    assert!(fieldcraft_decks::abaqus::write(&tol, Preset::MKgS).unwrap().contains("BUSHING"));
+    assert!(fieldcraft_decks::abaqus::write(&tol, Preset::MmTonneS).unwrap().contains("BUSHING"));
+    assert!(fieldcraft_decks::nastran::write(&tol, Preset::MKgS).unwrap().contains("CBUSH"));
+    assert!(fieldcraft_decks::nastran::write(&tol, Preset::MmTonneS).unwrap().contains("CBUSH"));
+
+    // 5. Split rotational restraints on grounded bushing: active BC DOFs 4,5 across all steps +
+    // positive bushing rotational stiffness on DOF 6 covers all 3 rotations.
+    let mut split = Model::default();
+    split.add_reference_point("P", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+    split
+        .add_boundary_condition(
+            "hold_r12",
+            BoundaryCondition::Displacement { target: Target::ReferencePoint("P".into()), values: [None, None, None, Some(0.0), Some(0.0), None] },
+        )
+        .unwrap();
+    split.add_connector("bush", Connector::bushing(Target::ReferencePoint("P".into()), None, [100.0, 100.0, 100.0, 0.0, 0.0, 25.0], None)).unwrap();
+    split
+        .add_load(
+            "f",
+            fieldcraft_model::Load::Force {
+                target: Target::ReferencePoint("P".into()),
+                vector: [10.0, 0.0, 0.0],
+                distribution: fieldcraft_model::Distribution::Total,
+            },
+        )
+        .unwrap();
+    let mut s1 = Step::new("S1", Procedure::Static {});
+    s1.boundary_conditions.insert("hold_r12".into());
+    s1.loads.insert("f".into());
+    let mut s2 = Step::new("S2", Procedure::Static {});
+    s2.boundary_conditions.insert("hold_r12".into());
+    s2.loads.insert("f".into());
+    split.add_step(s1, None).unwrap();
+    split.add_step(s2, None).unwrap();
+    assert!(abaqus::write(&split).unwrap().contains("BUSHING"));
+
+    // Bushing stiffness on DOF 4 only leaves DOF 6 unconstrained even with DOFs 4,5 held -> rejected.
+    split
+        .replace_connector("bush", Connector::bushing(Target::ReferencePoint("P".into()), None, [100.0, 100.0, 100.0, 25.0, 0.0, 0.0], None))
+        .unwrap();
+    assert!(unsupported(abaqus::write(&split)).contains("BUSHING"));
+    split
+        .replace_connector("bush", Connector::bushing(Target::ReferencePoint("P".into()), None, [100.0, 100.0, 100.0, 0.0, 0.0, 25.0], None))
+        .unwrap();
+
+    // Missing DOF 4,5 in S2 leaves rotations 4,5 unconstrained in S2 -> rejected.
+    split.set_boundary_condition_active("S2", "hold_r12", false).unwrap();
+    assert!(unsupported(abaqus::write(&split)).contains("BUSHING"));
+}
+
+/// A bushing end at the origin by rounding (5.55e-17) is coincident in a model that spans a metre; the same offset is a separation in a nanometre model.
+#[test]
+fn bushing_coincidence_is_relative_to_the_model_size() {
+    use fieldcraft_model::{Connector, ConnectorKind};
+
+    let build = |reach: f64| {
+        let mut m = Model::default();
+        m.add_reference_point("A", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+        m.add_reference_point("B", ReferencePoint { xyz: [5.55e-17, 0.0, 0.0], label: 2 }).unwrap();
+        m.add_reference_point("far", ReferencePoint { xyz: [reach, 0.0, 0.0], label: 3 }).unwrap();
+        m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::ReferencePoint("A".into()) }).unwrap();
+        m.add_connector(
+            "bush",
+            Connector {
+                kind: ConnectorKind::Bushing,
+                first: Target::ReferencePoint("A".into()),
+                second: Some(Target::ReferencePoint("B".into())),
+                axis: None,
+                axis2: None,
+                stiffness: Some([100.0, 200.0, 300.0, 10.0, 20.0, 30.0]),
+                damping: None,
+            },
+        )
+        .unwrap();
+        let mut step = Step::new("Hold", Procedure::Static {});
+        step.boundary_conditions.insert("fix".into());
+        m.add_step(step, None).unwrap();
+        m
+    };
+    assert!(abaqus::write(&build(1.0)).is_ok());
+    assert!(nastran::write(&build(1.0)).is_ok());
+    assert!(matches!(abaqus::write(&build(1e-16)), Err(Error::Model(e)) if e.to_string().contains("coincident endpoints")));
+}

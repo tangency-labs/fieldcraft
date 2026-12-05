@@ -448,6 +448,12 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
             refused.insert(format!("point mass `{}`: a mass that differs by direction (LS-DYNA's mass elements take one mass)", m.name));
         }
     }
+    for (name, c) in model.connectors() {
+        refused.insert(format!(
+            "connector `{name}`: {} connectors (not written to LS-DYNA decks yet; LS-DYNA joints require rigid parts)",
+            c.kind.label()
+        ));
+    }
     let mut curves = BTreeMap::new();
     for name in materials.keys() {
         let Some(m) = model.material(name) else { continue };
