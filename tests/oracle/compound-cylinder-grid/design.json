@@ -1,0 +1,18 @@
+{
+ "commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "InnerProfile"}},
+  {"command": "sketch.line", "params": {"points": [[10, 0], [15, 0]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [0, 0], "start": [15, 0], "end": [0, 15]}},
+  {"command": "sketch.line", "params": {"points": [[0, 15], [0, 10]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [0, 0], "start": [10, 0], "end": [0, 10]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "solid.extrude", "params": {"distance": 5, "body_name": "Inner"}},
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "OuterProfile"}},
+  {"command": "sketch.line", "params": {"points": [[15, 0], [20, 0]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [0, 0], "start": [20, 0], "end": [0, 20]}},
+  {"command": "sketch.line", "params": {"points": [[0, 20], [0, 15]]}},
+  {"command": "sketch.arc.center_point", "params": {"center": [0, 0], "start": [15, 0], "end": [0, 15]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "solid.extrude", "params": {"distance": 5, "body_name": "Outer", "operation": "new_body", "touching": "separate"}}
+ ]
+}

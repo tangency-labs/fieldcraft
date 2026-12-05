@@ -148,9 +148,11 @@ In progress, in this order of landing:
 9. Finite-volume flow (M26): the kernel byte reductions (#1363), CPU thread scaling, receiver ports
    on the GPU, and the exchange with the lattice (S2).
 10. Static analysis with no mesh (`solve.static.grid`, the finite cell solver of
-    `crates/fcm`): its result kept as the step's and drawn on the body's surface (done); then
-    several bodies in one solve, with bonded and sliding connections proposed where they touch;
-    then the form's summary of the reply.
+    `crates/fcm`): its result kept as the step's and drawn on the body's surface (done); several
+    bodies in one solve, held by bonded and sliding bonds (`interaction.bond`) that
+    `interaction.bond.find` proposes where they touch, round faces sliding across their own
+    surface, checked on the compound cylinder (`compound-cylinder-grid`) (done); then the form's
+    summary of the reply.
 
 ## Gap review (2026-10-14)
 
