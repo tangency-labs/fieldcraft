@@ -925,6 +925,25 @@ impl Mesh {
             self.labels.len()
         }
     }
+
+    /// Coordinates of every layout slot: mesh nodes, followed by reference points.
+    pub fn slot_xyz(&self) -> std::borrow::Cow<'_, [[f64; 3]]> {
+        if self.points.is_empty() && self.xyz.len() == self.layout.slots() {
+            return std::borrow::Cow::Borrowed(&self.xyz);
+        }
+        let mut xyz = vec![[0.0; 3]; self.layout.slots()];
+        for (slot, &p) in self.xyz.iter().enumerate() {
+            if let Some(dst) = xyz.get_mut(slot) {
+                *dst = p;
+            }
+        }
+        for (k, pt) in self.points.iter().enumerate() {
+            if let Some(dst) = xyz.get_mut(self.layout.point_slot(k)) {
+                *dst = pt.xyz;
+            }
+        }
+        std::borrow::Cow::Owned(xyz)
+    }
 }
 
 /// Loads and reactions balance when they differ by less than this fraction of

@@ -18,7 +18,6 @@ use fieldcraft_model::{ElementKind, Load, MAGNETIC_POTENTIAL_DOF, Model, Procedu
 
 use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::constraints::{Budget, Reduction};
-use crate::ordering::fill_reducing_order;
 use crate::sparse::{NodeGraph, add_block};
 use crate::system::hold;
 use crate::{Error, Limits, Result, Stats};
@@ -192,9 +191,8 @@ pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -
         }
     }
     let fixed = prescribed(model, &resolved, &mesh, step)?;
-    let order = fill_reducing_order(&mesh.xyz, &graph.adjacency);
     let budget = Budget { max_bytes: limits.max_factor_entries.saturating_mul(8), pattern_entries: graph.entries(layout), matrices: 1 };
-    let eqs = Reduction::new(layout, std::iter::empty(), &order, &[], |_| Ok(fixed), budget)?;
+    let eqs = Reduction::ordered(layout, std::iter::empty(), &graph, &mesh.xyz, &[], |_| Ok(fixed), budget)?;
     if eqs.neq() == 0 {
         return Err(Error::Invalid("every magnetic potential is prescribed; there is nothing to solve".into()));
     }

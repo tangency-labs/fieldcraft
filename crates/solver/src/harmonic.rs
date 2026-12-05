@@ -199,9 +199,9 @@ pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptio
         )));
     }
 
-    let (graph, order) = pattern(&mesh);
+    let graph = pattern(&mesh);
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
-    let red = reduction(&setup, true, &order, budget(limits, &mesh, &graph, 3), &mut warnings)?;
+    let red = reduction(&setup, true, &graph, budget(limits, &mesh, &graph, 3), &mut warnings)?;
     let prescribed = red.largest_prescribed();
     if prescribed != 0.0 {
         return Err(Error::NotSupported(format!(
