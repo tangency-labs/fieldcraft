@@ -611,3 +611,29 @@ fn the_outer_loop_is_found_in_any_order_even_far_from_the_origin() {
     let first: Vec<u32> = r.loops[0].iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     assert_eq!(first, vec![4, 5, 6, 7], "the outer square keeps its ids and comes first");
 }
+
+#[test]
+fn free_tri_mesh_drops_super_triangle_and_has_no_orphan_nodes() {
+    let unit = vec![vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]];
+    let coarse = free_tri_mesh(&unit, &UniformSize(2.0), &opts()).unwrap();
+    assert_eq!(coarse.nodes.len(), 4, "no super-triangle corners left in coarse mesh");
+    let mut used = vec![false; coarse.nodes.len()];
+    for t in &coarse.triangles {
+        for &v in t {
+            used[v as usize] = true;
+        }
+    }
+    assert!(used.into_iter().all(|u| u), "every node belongs to a triangle");
+
+    let outer = rect(0.0, 0.0, 10.0, 6.0, 9, 5);
+    let hole: Vec<[f64; 2]> = circle(4.0, 3.0, 1.5, 17).into_iter().rev().collect();
+    let fine = free_tri_mesh(&[outer, hole], &UniformSize(0.7), &opts()).unwrap();
+    let mut used = vec![false; fine.nodes.len()];
+    for t in &fine.triangles {
+        for &v in t {
+            used[v as usize] = true;
+        }
+    }
+    assert!(used.into_iter().all(|u| u), "every node belongs to a triangle");
+    assert!(fine.nodes.iter().all(|p| p[0] >= -1e-12 && p[0] <= 10.0 + 1e-12 && p[1] >= -1e-12 && p[1] <= 6.0 + 1e-12));
+}
