@@ -98,6 +98,8 @@ const MAX_SCRIPT_BYTES: u64 = 256 * 1024 * 1024;
 fn main() -> ExitCode {
     // The lattice Boltzmann GPU backend, for `solve.fluid` with `backend: "gpu"` (scripts and MCP).
     fieldcraft_lbm_gpu::register();
+    // The finite-volume GPU stepper, for `solve.fluid` on a finite-volume step.
+    fieldcraft_fv_gpu::register();
     fieldcraft_mesh_gpu::register();
     // Pictures commands draw themselves (results.export.animation), with the viewport's pipeline.
     fieldcraft_mcp::register_drawer();

@@ -9,6 +9,8 @@
 // `common.wgsl`'s `SHARE` is the CPU's.
 const _: () = assert!(fieldcraft_fv::flux::EXTRAPOLATION_SHARE == 0.5);
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod backend;
 pub mod layout;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
@@ -16,7 +18,13 @@ pub mod tables;
 #[cfg(not(target_arch = "wasm32"))]
 mod zone;
 #[cfg(not(target_arch = "wasm32"))]
+pub use backend::register;
+#[cfg(not(target_arch = "wasm32"))]
 pub use zone::GpuZone;
+
+/// In the browser there is no device backend yet: registering is a no-op and finite-volume steps stay on the CPU.
+#[cfg(target_arch = "wasm32")]
+pub fn register() {}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
