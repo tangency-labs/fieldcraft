@@ -79,12 +79,26 @@ const SORTED: usize = 1024;
 /// ([`subtract`]).
 const PARALLEL_ENTRIES: usize = 1 << 16;
 
+/// Columns from which symbolic column counting runs in parallel ([`symbolic_by_columns`]).
+const PARALLEL_COUNT_COLUMNS: usize = 2048;
+
+/// Contiguous row ranges symbolic column counting splits the matrix into.
+const COUNT_CHUNKS: usize = 64;
+
+/// Minimum rows per task in parallel symbolic column counting.
+const MIN_COUNT_BLOCK: usize = 128;
+
+/// Maximum rows per task in parallel symbolic column counting: fits below `u16::MAX` so per-row
+/// visit tags (`1..=block`) and per-column local counts never overflow `u16`.
+const MAX_COUNT_BLOCK: usize = 32_768;
+
 // Runs of the parallel branches on this thread, counted for the tests (the branch is decided on
 // the thread that calls it, and the tests read the count there).
 #[cfg(test)]
 thread_local! {
     static PARALLEL_BATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PARALLEL_SUBTRACTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PARALLEL_COLUMN_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Counts one run of a parallel branch (see [`PARALLEL_BATCHES`]).
@@ -179,37 +193,124 @@ fn etree<T>(a: &UpperColumns<T>) -> Vec<usize> {
     parent
 }
 
-/// The pattern of row k of L (excluding the diagonal): the reach of column k's entries in the
-/// elimination tree. Fills `stack[top..]` and returns `top`; `mark` holds `k` for visited
-/// columns.
-fn ereach<T>(a: &UpperColumns<T>, k: usize, parent: &[usize], stack: &mut [usize], mark: &mut [usize], path: &mut Vec<usize>) -> usize {
+/// Borrowed sparsity pattern of [`UpperColumns`], independent of its scalar type `T` so parallel
+/// symbolic tasks do not require `T: Sync`.
+#[derive(Clone, Copy)]
+struct UpperPattern<'a> {
+    n: usize,
+    ptr: &'a [usize],
+    idx: &'a [usize],
+}
+
+impl<'a> UpperPattern<'a> {
+    fn from_upper<T>(a: &'a UpperColumns<T>) -> Self {
+        Self { n: a.n, ptr: &a.ptr, idx: &a.idx }
+    }
+
+    fn column(&self, k: usize) -> &'a [usize] {
+        let (a, b) = (self.ptr.get(k).copied().unwrap_or(0), self.ptr.get(k + 1).copied().unwrap_or(0));
+        self.idx.get(a..b).unwrap_or_default()
+    }
+}
+
+/// Column entry counts of L (including the diagonal), walking each row's elimination-tree subtree
+/// serially (Davis 2006, §4.2).
+fn column_counts_serial(a: UpperPattern<'_>, parent: &[usize]) -> Vec<usize> {
     let n = a.n;
-    let mut top = n;
-    if let Some(m) = mark.get_mut(k) {
-        *m = k;
-    }
-    let (rows, _) = a.column(k);
-    for &i0 in rows {
-        let mut i = i0;
-        if i > k {
-            continue;
+    let mut counts = vec![1usize; n];
+    let mut mark = vec![NONE; n];
+    for k in 0..n {
+        if let Some(m) = mark.get_mut(k) {
+            *m = k;
         }
-        path.clear();
-        while i != NONE && mark.get(i).copied() != Some(k) {
-            path.push(i);
-            if let Some(m) = mark.get_mut(i) {
+        for &i0 in a.column(k) {
+            if i0 >= k {
+                continue;
+            }
+            let mut i = i0;
+            while let Some(m) = mark.get_mut(i) {
+                if *m == k {
+                    break;
+                }
                 *m = k;
-            }
-            i = parent.get(i).copied().unwrap_or(NONE);
-        }
-        while let Some(v) = path.pop() {
-            top -= 1;
-            if let Some(s) = stack.get_mut(top) {
-                *s = v;
+                if let Some(c) = counts.get_mut(i) {
+                    *c += 1;
+                }
+                i = parent.get(i).copied().unwrap_or(NONE);
             }
         }
     }
-    top
+    counts
+}
+
+/// Per-column off-diagonal entry counts contributed by rows in `range`.
+///
+/// `range.len()` must not exceed [`MAX_COUNT_BLOCK`] (`<= u16::MAX`) so visit tags
+/// `1..=range.len()` and per-column increments (`<= range.len()`) never overflow `u16`.
+fn count_row_range(a: UpperPattern<'_>, parent: &[usize], range: std::ops::Range<usize>) -> Vec<u16> {
+    let end = range.end.min(a.n);
+    if range.start >= end {
+        return Vec::new();
+    }
+    // Pair `(mark, count)` so each tree-walk step touches one cache line and checks bounds once.
+    let mut state = vec![(0u16, 0u16); end];
+    for (step, k) in (range.start..end).enumerate() {
+        let tag = (step + 1) as u16;
+        if let Some(slot) = state.get_mut(k) {
+            slot.0 = tag;
+        }
+        for &i0 in a.column(k) {
+            if i0 >= k {
+                continue;
+            }
+            let mut i = i0;
+            while let Some(slot) = state.get_mut(i) {
+                if slot.0 == tag {
+                    break;
+                }
+                slot.0 = tag;
+                slot.1 += 1;
+                i = parent.get(i).copied().unwrap_or(NONE);
+            }
+        }
+    }
+    state.into_iter().map(|(_, count)| count).collect()
+}
+
+/// Column entry counts of L (including the diagonal), partitioning rows into fixed contiguous
+/// ranges across [`fieldcraft_parallel`] workers and reducing per-range contributions in range
+/// order. Produces the exact same counts as [`column_counts_serial`] for any thread count.
+fn column_counts_parallel(a: UpperPattern<'_>, parent: &[usize]) -> Vec<usize> {
+    let n = a.n;
+    let mut counts = vec![1usize; n];
+    if n == 0 {
+        return counts;
+    }
+    let block = n.div_ceil(COUNT_CHUNKS).clamp(MIN_COUNT_BLOCK, MAX_COUNT_BLOCK);
+    let ranges: Vec<std::ops::Range<usize>> = parallel::blocks(n, block).collect();
+    // Bound live partial-count buffers to `BATCH_BYTES`, processing one round at a time.
+    let limit = BATCH_BYTES / std::mem::size_of::<u16>();
+    let mut from = 0;
+    while from < ranges.len() {
+        let to = batch_end(from, ranges.len(), limit, |i| ranges.get(i).map_or(0, |r| r.end));
+        let batch = ranges.get(from..to).unwrap_or_default();
+        let partials = parallel::map(batch.len(), |i| {
+            let range = batch.get(i).cloned().unwrap_or(0..0);
+            count_row_range(a, parent, range)
+        });
+        parallel::chunks_mut(&mut counts, SORTED, |block_idx, slice| {
+            let col_start = block_idx * SORTED;
+            for partial in &partials {
+                if let Some(src) = partial.get(col_start..) {
+                    for (dst, &c) in slice.iter_mut().zip(src) {
+                        *dst += usize::from(c);
+                    }
+                }
+            }
+        });
+        from = to;
+    }
+    counts
 }
 
 /// The entries of the Cholesky factor of `a`'s pattern, in its own order, without values.
@@ -286,21 +387,19 @@ fn symbolic<T>(a: &UpperColumns<T>) -> (Vec<usize>, Vec<usize>) {
     (parent, counts)
 }
 
-/// [`symbolic`] column by column, for any matrix.
+/// [`symbolic`] column by column, for any matrix. Large matrices walk row subtrees in parallel
+/// across fixed contiguous row ranges and merge per-range column counts deterministically in
+/// range order; small matrices and single-threaded runs take the serial fast path.
 fn symbolic_by_columns<T>(a: &UpperColumns<T>) -> (Vec<usize>, Vec<usize>) {
     let parent = etree(a);
-    let mut counts = vec![1usize; a.n];
-    let mut stack = vec![0; a.n];
-    let mut mark = vec![NONE; a.n];
-    let mut path = Vec::new();
-    for k in 0..a.n {
-        let top = ereach(a, k, &parent, &mut stack, &mut mark, &mut path);
-        for &j in stack.get(top..).unwrap_or_default() {
-            if let Some(c) = counts.get_mut(j) {
-                *c += 1;
-            }
-        }
-    }
+    let pattern = UpperPattern::from_upper(a);
+    let counts = if a.n >= PARALLEL_COUNT_COLUMNS && parallel::current_threads() > 1 {
+        #[cfg(test)]
+        count_run(&PARALLEL_COLUMN_COUNTS);
+        column_counts_parallel(pattern, &parent)
+    } else {
+        column_counts_serial(pattern, &parent)
+    };
     (parent, counts)
 }
 
@@ -2289,5 +2388,236 @@ mod tests {
         assert_eq!(postorder(&[4, 3, 3, 4, NONE]), vec![0, 1, 2, 3, 4]);
         assert_eq!(postorder(&[NONE, 0]), vec![1, 0]);
         assert_eq!(postorder(&[3, NONE, 1, NONE]), vec![2, 1, 0, 3]);
+    }
+
+    /// A 3D 27-point hex-grid graph (`dims[0] × dims[1] × dims[2]` nodes) ordered by nested
+    /// dissection, expanded to `dofs_per_node` unknowns per node (optionally dropping the last
+    /// unknown so `uniform_blocks` returns `None`, as with a single roller constraint).
+    fn grid_3d_upper(dims: [usize; 3], dofs_per_node: usize, drop_last_dof: bool) -> UpperColumns<f64> {
+        let [nx, ny, nz] = dims;
+        let nodes = nx * ny * nz;
+        let id = |i: usize, j: usize, k: usize| i + nx * (j + ny * k);
+        let mut xyz = Vec::with_capacity(nodes);
+        let mut adj = vec![Vec::new(); nodes];
+        for k in 0..nz {
+            for j in 0..ny {
+                for i in 0..nx {
+                    let u = id(i, j, k);
+                    xyz.push([i as f64, j as f64, k as f64]);
+                    let row = &mut adj[u];
+                    for dk in -1isize..=1 {
+                        let kk = k as isize + dk;
+                        if !(0..nz as isize).contains(&kk) {
+                            continue;
+                        }
+                        for dj in -1isize..=1 {
+                            let jj = j as isize + dj;
+                            if !(0..ny as isize).contains(&jj) {
+                                continue;
+                            }
+                            for di in -1isize..=1 {
+                                let ii = i as isize + di;
+                                if (0..nx as isize).contains(&ii) {
+                                    row.push(id(ii as usize, jj as usize, kk as usize));
+                                }
+                            }
+                        }
+                    }
+                    row.sort_unstable();
+                }
+            }
+        }
+        let order = crate::ordering::nested_dissection(&xyz, &adj);
+        let mut pos = vec![0usize; nodes];
+        for (p, &v) in order.iter().enumerate() {
+            pos[v] = p;
+        }
+        let n = nodes * dofs_per_node - usize::from(drop_last_dof);
+        let mut ptr = Vec::with_capacity(n + 1);
+        ptr.push(0);
+        let mut idx = Vec::new();
+        let mut upper_nodes = Vec::new();
+        for (p, &v) in order.iter().enumerate() {
+            upper_nodes.clear();
+            upper_nodes.extend(adj[v].iter().map(|&w| pos[w]).filter(|&q| q < p));
+            upper_nodes.sort_unstable();
+            upper_nodes.dedup();
+            for d in 0..dofs_per_node {
+                let col = p * dofs_per_node + d;
+                if col >= n {
+                    break;
+                }
+                for &q in &upper_nodes {
+                    for b in 0..dofs_per_node {
+                        idx.push(q * dofs_per_node + b);
+                    }
+                }
+                for b in 0..=d {
+                    idx.push(p * dofs_per_node + b);
+                }
+                ptr.push(idx.len());
+            }
+        }
+        UpperColumns { n, ptr, idx, val: Vec::new() }
+    }
+
+    /// Deterministic unstructured sparse graph with multiple disconnected components, varying
+    /// vertex degrees, and irregular longer-range couplings (a multi-root elimination forest).
+    fn unstructured_upper(n: usize) -> UpperColumns<f64> {
+        let mut seed = 0x05EE_DCAF_E884_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize
+        };
+        let split1 = n * 4 / 9;
+        let split2 = n * 8 / 9;
+        let mut ptr = Vec::with_capacity(n + 1);
+        ptr.push(0);
+        let mut idx = Vec::new();
+        let mut rows = Vec::new();
+        for k in 0..n {
+            rows.clear();
+            let comp_start = if k < split1 {
+                0
+            } else if k < split2 {
+                split1
+            } else {
+                split2
+            };
+            let local = k - comp_start;
+            if local > 0 {
+                let deg = 2 + (next() % 5);
+                let window = local.min(48);
+                for _ in 0..deg {
+                    let offset = 1 + (next() % window);
+                    rows.push(k - offset);
+                }
+                if local.is_multiple_of(37) {
+                    let far = 1 + (next() % local.min(256));
+                    rows.push(k - far);
+                }
+            }
+            rows.push(k);
+            rows.sort_unstable();
+            rows.dedup();
+            idx.extend_from_slice(&rows);
+            ptr.push(idx.len());
+        }
+        UpperColumns { n, ptr, idx, val: Vec::new() }
+    }
+
+    /// Parallel symbolic column counts and resulting supernodal symbolic structures are identical
+    /// to the serial walk on 1, 2, 4, and 7 threads across structured 3D grids and unstructured
+    /// multi-component graphs, while small systems keep the serial fast path.
+    #[test]
+    fn symbolic_column_counts_match_serial_across_thread_counts() {
+        // Small & edge-case graphs stay on the serial fast path, and calling the parallel helper
+        // directly still produces exact counts.
+        for small_n in [0, 1, 120] {
+            let small = unstructured_upper(small_n);
+            let parent = etree(&small);
+            let serial = column_counts_serial(UpperPattern::from_upper(&small), &parent);
+            for threads in [1, 2, 4, 7] {
+                let (got_parent, got_counts, par_direct, runs) = parallel::with_threads(threads, || {
+                    PARALLEL_COLUMN_COUNTS.with(|c| c.set(0));
+                    let (p, c) = symbolic_by_columns(&small);
+                    let r = PARALLEL_COLUMN_COUNTS.with(std::cell::Cell::get);
+                    let direct = column_counts_parallel(UpperPattern::from_upper(&small), &parent);
+                    (p, c, direct, r)
+                });
+                assert_eq!(runs, 0, "small n={small_n} stays serial on {threads} threads");
+                assert_eq!(got_parent, parent, "small n={small_n}, {threads} threads");
+                assert_eq!(got_counts, serial, "small n={small_n}, {threads} threads");
+                assert_eq!(par_direct, serial, "small direct n={small_n}, {threads} threads");
+            }
+        }
+
+        // Large graphs (>= PARALLEL_COUNT_COLUMNS): structured 3D mesh, unstructured multi-root
+        // graph, and 3-DOF/node 3D mesh (ragged / non-uniform blocks).
+        let cases = [
+            ("structured 3D grid 12x12x16", grid_3d_upper([12, 12, 16], 1, false)),
+            ("unstructured multi-component 2500", unstructured_upper(2_500)),
+            ("structured 3D 3-DOF ragged 10x10x10", grid_3d_upper([10, 10, 10], 3, true)),
+        ];
+        for (name, upper) in &cases {
+            assert!(upper.n >= PARALLEL_COUNT_COLUMNS, "{name}: n={} below parallel threshold", upper.n);
+            let ref_parent = etree(upper);
+            let ref_counts = column_counts_serial(UpperPattern::from_upper(upper), &ref_parent);
+            let ref_sym = parallel::with_threads(1, || Symbolic::new(upper, usize::MAX).unwrap());
+            for threads in [1, 2, 4, 7] {
+                let (got_parent, got_counts, par_direct, runs, sym) = parallel::with_threads(threads, || {
+                    PARALLEL_COLUMN_COUNTS.with(|c| c.set(0));
+                    let (p, c) = symbolic_by_columns(upper);
+                    let r = PARALLEL_COLUMN_COUNTS.with(std::cell::Cell::get);
+                    let direct = column_counts_parallel(UpperPattern::from_upper(upper), &ref_parent);
+                    let s = Symbolic::new(upper, usize::MAX).unwrap();
+                    (p, c, direct, r, s)
+                });
+                assert_eq!(runs, usize::from(threads > 1), "{name}: parallel branch count on {threads} threads");
+                assert_eq!(got_parent, ref_parent, "{name}: etree on {threads} threads");
+                assert_eq!(got_counts, ref_counts, "{name}: symbolic_by_columns counts on {threads} threads");
+                assert_eq!(par_direct, ref_counts, "{name}: column_counts_parallel on {threads} threads");
+                assert_eq!(sym.entries, ref_sym.entries, "{name}: symbolic entries on {threads} threads");
+                assert_eq!(sym.perm, ref_sym.perm, "{name}: postorder perm on {threads} threads");
+                assert_eq!(sym.structure.first, ref_sym.structure.first, "{name}: supernodes on {threads} threads");
+                assert_eq!(sym.structure.rptr, ref_sym.structure.rptr, "{name}: row ptrs on {threads} threads");
+                assert_eq!(sym.structure.rows, ref_sym.structure.rows, "{name}: row pattern on {threads} threads");
+            }
+        }
+
+        // Uniform 3-DOF blocks (compressed graph above threshold: 14x14x12 = 2352 blocks = 7056 DOFs).
+        let blocked = grid_3d_upper([14, 14, 12], 3, false);
+        assert!(uniform_blocks(&blocked).is_some());
+        let (ref_p, ref_c) = parallel::with_threads(1, || symbolic(&blocked));
+        for threads in [2, 4, 7] {
+            let (p, c, runs) = parallel::with_threads(threads, || {
+                PARALLEL_COLUMN_COUNTS.with(|c| c.set(0));
+                let (p, c) = symbolic(&blocked);
+                (p, c, PARALLEL_COLUMN_COUNTS.with(std::cell::Cell::get))
+            });
+            assert_eq!(runs, 1, "uniform blocks parallel branch on {threads} threads");
+            assert_eq!(p, ref_p, "uniform blocks etree on {threads} threads");
+            assert_eq!(c, ref_c, "uniform blocks counts on {threads} threads");
+        }
+    }
+
+    /// A+B benchmark comparing serial vs parallel symbolic column counts on large 3D mesh graphs
+    /// (41k–55k DOFs). Run with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement; run with --ignored --nocapture"]
+    fn bench_parallel_symbolic_column_counts() {
+        let threads = parallel::default_threads();
+        let cases = [
+            ("3D hex grid 36x36x32 (1 DOF/node)", grid_3d_upper([36, 36, 32], 1, false)),
+            ("3D hex grid 27x27x25 (3 DOF/node, roller BC)", grid_3d_upper([27, 27, 25], 3, true)),
+        ];
+        println!("| case | n | nnz(L) | threads | serial ms | parallel ms | speedup |");
+        println!("|---|---:|---:|---:|---:|---:|---:|");
+        for (name, upper) in &cases {
+            let parent = etree(upper);
+            let pattern = UpperPattern::from_upper(upper);
+            // Warm up allocator and thread pool.
+            let ref_counts = column_counts_serial(pattern, &parent);
+            let par_counts = parallel::with_threads(threads, || column_counts_parallel(pattern, &parent));
+            assert_eq!(ref_counts, par_counts, "{name}: counts mismatch");
+
+            let runs = 3;
+            let mut serial_ms = f64::INFINITY;
+            let mut parallel_ms = f64::INFINITY;
+            for _ in 0..runs {
+                let t0 = std::time::Instant::now();
+                let s = column_counts_serial(pattern, &parent);
+                serial_ms = serial_ms.min(t0.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(s, ref_counts);
+
+                let t1 = std::time::Instant::now();
+                let p = parallel::with_threads(threads, || column_counts_parallel(pattern, &parent));
+                parallel_ms = parallel_ms.min(t1.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(p, ref_counts);
+            }
+            let nnz_l: usize = ref_counts.iter().sum();
+            let speedup = serial_ms / parallel_ms.max(1e-9);
+            println!("| {name} | {} | {nnz_l} | {threads} | {serial_ms:.2} | {parallel_ms:.2} | {speedup:.2}x |", upper.n);
+        }
     }
 }
