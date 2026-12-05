@@ -91,6 +91,7 @@ fn map(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => {
             let result = s.result(&step).ok_or_else(|| EngineError::invalid("step", format!("step `{}` has no current result", short(&step))))?;
+            result.on_mesh("model.initial_field.map")?;
             let StepResult::Implicit(result) = result.as_ref() else {
                 return Err(not_implicit(&step));
             };

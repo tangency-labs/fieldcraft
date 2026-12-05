@@ -32,7 +32,7 @@ const MIN_LENGTH: f64 = 1e-9; // unit-factors: a relative tolerance of the path 
 
 fn linearize(s: &mut Session, p: &Value) -> Result<Value> {
     fieldcraft_model::progress::check()?;
-    let step = step_for(s, p, Want::Any)?;
+    let step = step_for(s, p, Want::Mesh("results.linearize"))?;
     let result = current_result(s, &step)?;
     let Kind::Static(r) = result.kind() else {
         return Err(EngineError::invalid(

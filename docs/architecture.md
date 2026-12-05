@@ -360,8 +360,9 @@ and in docs/solvers/literature.md, Part T). It takes the welded, watertight, fac
 boundary surface the meshers take, a material, supports and loads by face tag, a cell size and a
 degree, and gives displacement and stress at any point of the part, the reactions of the
 supported faces and the strain energy. `solve.static.grid` solves a static step of one body of
-the open design with it, in SI (docs/manual/structural/grid-static.md); the library keeps no
-unit, only a consistent set.
+the open design with it, in SI, and keeps the result as the step's, sampled on the body's
+surface (docs/manual/structural/grid-static.md); the library keeps no unit, only a consistent
+set.
 
 1. **Grid** (`grid`, `reach`). Cubic cells over the bounding box. A cell a triangle reaches into
    is cut; a triangle in the plane between two cells belongs to the one on the material side.

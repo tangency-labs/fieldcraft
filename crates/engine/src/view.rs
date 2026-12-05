@@ -16,7 +16,7 @@ use fieldcraft_model::ElementKind;
 use fieldcraft_render::contour::{Bands, banded, bands_color};
 use fieldcraft_render::glyphs::{self, GlyphColors, GlyphShow, GlyphView, Glyphs};
 use fieldcraft_render::section::{Plane, clip_scene, mesh_caps, surface_caps};
-use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, Vec3};
+use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
 use serde_json::Value;
 
 use crate::results::{Kind, deformation_unit, displacements, field_values, range, shown_scale};
@@ -287,7 +287,9 @@ pub struct CapField<'a> {
 
 /// Cut `scene` (built from `drawn` by [`build`], with `show`) by `plane` and close the cut: the
 /// mesh's solid elements are sliced on the plane (coloured by kind, or banded by `field`), and
-/// the bodies drawn as faces get caps in their own colour. Hidden elements are not sliced.
+/// the bodies drawn as faces get caps in their own colour. Hidden elements are not sliced. A
+/// surface a grid solve's result is sampled on has no elements: its cut is closed in the colour
+/// of a missing value, as its inside has none.
 pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show, plane: &Plane, field: Option<CapField<'_>>, p: &Palette) {
     clip_scene(scene, plane);
     let mesh_faces = show.mesh && !drawn.tris.is_empty();
@@ -302,6 +304,8 @@ pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show
             }
             None => scene.tris.extend(caps.iter().map(|c| SceneTri::flat(c.positions(), plane.normal, p.element(c.kind)))),
         }
+        let sampled = drawn.tris.iter().filter(|t| t.element >= crate::results::GRID_LABELS).map(|t| t.p);
+        scene.tris.extend(surface_caps(sampled, plane).into_iter().map(|t| SceneTri::flat(t, plane.normal, shade_cap(p.no_result))));
     }
     if show.geometry {
         for body in 0..drawn.bodies {
@@ -635,7 +639,8 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let (base, failed, bodies) = display_parts(s);
     let plane = section_plane(s, section, &base.bounds, toward);
     let mut shown = Shown { failed, ..Shown::default() };
-    let plot = s.results_view.as_ref().and_then(|v| s.latest_result(&v.step).map(|(r, _)| (v, r)));
+    // A result with nothing to draw (a grid solve's result on a hidden body) leaves the model.
+    let plot = s.results_view.as_ref().and_then(|v| s.latest_result(&v.step).map(|(r, _)| (v, r))).filter(|(_, r)| r.drawn_in(s));
     // Over a results plot, the symbols of what its step used.
     let glyphs = plot.map_or_else(|| s.glyphs(), |(v, _)| s.step_glyphs(&v.step));
     let Some((view, result)) = plot else {
@@ -674,16 +679,27 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         }
         return Picture { scene, drawn: base, bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies };
     }
+    // A grid solve's result is drawn on the surface it was sampled on, not on the model's mesh.
+    let names: Vec<&str> = bodies.iter().map(String::as_str).collect();
+    let own = result.own_display(&base, &names);
+    let base = own.as_ref().unwrap_or(&base);
     let pick = view.pick();
     let nodes = result.nodes();
     let u = displacements(result, pick).unwrap_or(&[]);
     let scale = if !view.deformed { 0.0 } else { shown_scale(view, result, pick, base.bounds.diagonal(), s.units()) };
     shown.scale = scale;
     let factor = scale * deformation_unit(result, s.units());
-    let drawn = base.displaced(|label| {
+    let mut drawn = base.displaced(|label| {
         let i = nodes.binary_search(&label).ok()?;
         u.get(i).map(|d| Vec3::from(*d) * factor)
     });
+    // The sampled surface is its body's too, for a camera target that names the body: as the
+    // faces of a mesh, it is not drawn again as geometry (its body is no context body).
+    let body = result.grid().and_then(|g| bodies.iter().position(|b| *b == g.body)).and_then(|i| u32::try_from(i).ok());
+    if let (Some(_), Some(body)) = (&own, body) {
+        let sampled = drawn.tris.iter().map(|t| SurfaceTri { p: t.p, normal: t.normal, normals: None, body, face: u32::MAX });
+        drawn.surface_tris.extend(sampled.collect::<Vec<_>>());
+    }
     let mut scene = model_scene(s, &drawn, p);
     let contour = view.contour.and_then(|field| {
         let values = field_values(&s.model, result, field, pick).ok()?;

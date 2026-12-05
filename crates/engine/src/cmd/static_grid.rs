@@ -17,19 +17,20 @@ use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{
     BoundaryCondition, Distribution, Elastic, Entity, GeometryRef, Load, Model, Procedure, SectionKind, Set, Step, Symmetry, Target,
 };
+use fieldcraft_solver::StaticResult;
 use serde_json::{Value, json};
 
 use super::mesh::{number_in, optional_count};
 use super::opt;
 use super::solve::{CANCELLED, limits, threads, with_threads};
 use crate::requirement::Requirement;
-use crate::results::magnitude;
-use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
+use crate::results::{DesignStamp, FaceReaction, GridResult, magnitude, short};
+use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 
 pub const STATIC_GRID: CommandSpec = CommandSpec {
     id: "solve.static.grid",
     label: "Solve Static Step on a Grid",
-    params: r#"{"step": "Load", "body": "Bracket", "cell_size": 4.0, "degree": 3, "basis": "tensor", "refine": 1, "adapt": 0, "settle": 0, "gaps": "open", "gap_levels": 0, "solver": "auto", "tolerance": 0.005, "at": [[0, 0, 0]], "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — solves a linear static step (the only one when `step` is left out) for one body of the open design (the only one when `body` is left out) with no volume mesh, by the finite cell method: the body's surface, triangulated within `tolerance`, is embedded in a grid of cubic cells of `cell_size` (a length; a twentieth of the body's bounding-box diagonal when left out) that carry shape functions of polynomial `degree` (1 to 8, default 3), the full `"tensor"` product or its `"trunk"` space (fewer unknowns a cell, less accurate degree for degree). With `refine` (0 to 6 levels, default 1) a cell across which the surface is curved more tightly than its degree resolves is divided into eight, level by level, so a coarse grid resolves a fillet or a hole without fine cells everywhere; with `adapt` (0 to 6 rounds, default 0) the step is solved, the cells the solution is least resolved in are divided and it is solved again, until a round changes the strain energy U by no more than √|ΔU/U| ≤ `settle` (0 to 1, default 0: every round runs but one that changes nothing). Material on the two sides of a gap narrower than a cell is kept apart (`"gaps": "open"`, the default) and the cells where such a gap ends are divided `gap_levels` times (0 to 6, default 0); `"gaps": "joined"` solves the body as if every such gap were closed wherever a cell reaches across it. `tolerance` (a length) defaults to what keeps the facets of a curved face a fifth of the smallest cells at the tightest radius those cells resolve, between 1e-5 and 1e-3 of the diagonal. `solver` is `"auto"` (factored where the factor fits `max_factor_entries`, iterated on by conjugate gradients where it does not), `"factor"` or `"iterate"`. The body takes the isotropic elastic material of its solid section (a section on a set that names the body). The step's boundary conditions hold displacement components of whole faces (fixed, displacement, symmetry about a global plane, frictionless on a plane face normal to X, Y or Z) and its loads act on whole faces (a total force, a traction, a pressure) or on the body (gravity): each on a set of geometry faces of this body. A material with plastic, hyperelastic or temperature-dependent data is solved with its elastic constants alone, with a warning. Refused, changing nothing: any other boundary condition or load, a set of nodes, elements, edges or vertices, a reference point, an orthotropic material, a section that is not solid, a cell of a partitioned body, a load or boundary condition of the step that follows an amplitude, and a model with contacts, ties, couplings, point masses, springs or initial fields. Returns what was solved (`cell_size`, `degree`, `basis`, `refine`, the rounds run as `adapt` with the change of the strain energy in the last as `settled`, `gaps`, the `tolerance` and the `triangles` it gave), the `unknowns`, the entries of the stiffness and of the factor, the `cells` (the `grid`'s along X, Y and Z, those `inside` the body, those its surface `cut`s, those of each of the `levels`, those `split` between separate pieces of material, those added `at_gaps`, and the `smallest_fraction` of its volume that a cut cell holds in material), the largest von Mises stress and displacement over the vertices of the body's triangulation with where they are (`at`, the `face`, and the `fraction` of its cell's volume that holds material: the stress of a cell that holds little is the least accurate; null when no vertex is in a cell that holds material), the reaction of every supported face, the applied and reaction totals, the `volume` the cells hold against the surface's (`surface_volume`), the strain energy, how the system was solved (`solved_by` `"factorization"` or `"iteration"`, with the iteration's `iterations`, which are 0 as well where the iteration had nothing left to find, its estimate `iteration_error` and the `iteration_condition` it measured), and under `points` the displacement, stress (xx, yy, zz, xy, xz, yz), von Mises stress and `fraction` at each point of `at` (null where a point is in no cell that holds material). `fallbacks` has everything the solver did other than what was asked: counts, yes or no, and the `fictitious` stiffness it solved with; `warnings` says each in words, but for the Nitsche parameters that only stopped short of settling (`unsettled_parameters`), which cost nothing. The result is not stored yet. `max_dofs` caps the unknowns and may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Load", "body": "Bracket", "cell_size": 4.0, "degree": 3, "basis": "tensor", "refine": 1, "adapt": 0, "settle": 0, "gaps": "open", "gap_levels": 0, "solver": "auto", "tolerance": 0.005, "at": [[0, 0, 0]], "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — solves a linear static step (the only one when `step` is left out) for one body of the open design (the only one when `body` is left out) with no volume mesh, by the finite cell method: the body's surface, triangulated within `tolerance`, is embedded in a grid of cubic cells of `cell_size` (a length; a twentieth of the body's bounding-box diagonal when left out) that carry shape functions of polynomial `degree` (1 to 8, default 3), the full `"tensor"` product or its `"trunk"` space (fewer unknowns a cell, less accurate degree for degree). With `refine` (0 to 6 levels, default 1) a cell across which the surface is curved more tightly than its degree resolves is divided into eight, level by level, so a coarse grid resolves a fillet or a hole without fine cells everywhere; with `adapt` (0 to 6 rounds, default 0) the step is solved, the cells the solution is least resolved in are divided and it is solved again, until a round changes the strain energy U by no more than √|ΔU/U| ≤ `settle` (0 to 1, default 0: every round runs but one that changes nothing). Material on the two sides of a gap narrower than a cell is kept apart (`"gaps": "open"`, the default) and the cells where such a gap ends are divided `gap_levels` times (0 to 6, default 0); `"gaps": "joined"` solves the body as if every such gap were closed wherever a cell reaches across it. `tolerance` (a length) defaults to what keeps the facets of a curved face a fifth of the smallest cells at the tightest radius those cells resolve, between 1e-5 and 1e-3 of the diagonal. `solver` is `"auto"` (factored where the factor fits `max_factor_entries`, iterated on by conjugate gradients where it does not), `"factor"` or `"iterate"`. The body takes the isotropic elastic material of its solid section (a section on a set that names the body). The step's boundary conditions hold displacement components of whole faces (fixed, displacement, symmetry about a global plane, frictionless on a plane face normal to X, Y or Z) and its loads act on whole faces (a total force, a traction, a pressure) or on the body (gravity): each on a set of geometry faces of this body. A material with plastic, hyperelastic or temperature-dependent data is solved with its elastic constants alone, with a warning. Refused, changing nothing: any other boundary condition or load, a set of nodes, elements, edges or vertices, a reference point, an orthotropic material, a section that is not solid, a cell of a partitioned body, a load or boundary condition of the step that follows an amplitude, and a model with contacts, ties, couplings, point masses, springs or initial fields. Returns what was solved (`cell_size`, `degree`, `basis`, `refine`, the rounds run as `adapt` with the change of the strain energy in the last as `settled`, `gaps`, the `tolerance` and the `triangles` it gave), the `unknowns`, the entries of the stiffness and of the factor, the `cells` (the `grid`'s along X, Y and Z, those `inside` the body, those its surface `cut`s, those of each of the `levels`, those `split` between separate pieces of material, those added `at_gaps`, and the `smallest_fraction` of its volume that a cut cell holds in material), the points the result is sampled at (`samples`), the largest von Mises stress and displacement over them with where they are (`at`, the `face`, and the `fraction` of its cell's volume that holds material: the stress of a cell that holds little is the least accurate; null when no point is in a cell that holds material), the reaction of every supported face, the applied and reaction totals, the `volume` the cells hold against the surface's (`surface_volume`), the strain energy, how the system was solved (`solved_by` `"factorization"` or `"iteration"`, with the iteration's `iterations`, which are 0 as well where the iteration had nothing left to find, its estimate `iteration_error` and the `iteration_condition` it measured), and under `points` the displacement, stress (xx, yy, zz, xy, xz, yz), von Mises stress and `fraction` at each point of `at` (null where a point is in no cell that holds material). `fallbacks` has everything the solver did other than what was asked: counts, yes or no, and the `fictitious` stiffness it solved with; `warnings` says each in words, but for the Nitsche parameters that only stopped short of settling (`unsettled_parameters`), which cost nothing. The result is kept as the step's, sampled on the body's surface: at the vertices of its triangulation and at points added between them until no side of a triangle is longer than the size of the cell at its ends over the degree, each round of halving the sides only while it keeps the points within 250000 and for at most 64 rounds (a warning says when that stopped it short). The results display draws it on that surface; solve.probe, results.reactions and results.export.csv read it; commands that read a result through a mesh's nodes and elements refuse it, and the model file does not keep it. `max_dofs` caps the unknowns and may only be lowered; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_STATIC_GRID),
     kind: CommandKind::Model,
     requires: &[Requirement::Design, Requirement::Material, Requirement::Section, Requirement::Step],
@@ -59,15 +60,8 @@ const MAX_RELATIVE_TOLERANCE: f64 = super::hex::DEFAULT_RELATIVE_TOLERANCE;
 const MIN_RELATIVE_TOLERANCE: f64 = super::hex::MIN_RELATIVE_TOLERANCE;
 /// Points of `at`, at most.
 pub(super) const MAX_AT: usize = 10_000;
-/// Vertices of the triangulation between two looks at whether the command was cancelled.
-const LOOK: usize = 4096;
 /// Names shown of a list in a message.
 const NAMED: usize = 8;
-
-/// A name from the model or the request, cut for a message.
-fn short(name: &str) -> String {
-    name.chars().take(100).collect()
-}
 
 /// The first few of `names`, for a message.
 fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
@@ -540,7 +534,7 @@ fn surface(shape: &Shape, tolerance: f64) -> Result<BoundarySurface> {
         .map_err(|e| EngineError::context(format!("body `{}`: its surface cannot bound a solid", short(&shape.name)), e))
 }
 
-/// The largest of a value over the vertices of the surface, with where it is.
+/// The largest of a value over the points the result is sampled at, with where it is.
 #[derive(Clone, Copy)]
 struct Peak {
     value: f64,
@@ -557,26 +551,14 @@ impl Peak {
     }
 }
 
-/// The largest von Mises stress and displacement over the vertices of the surface, and the
-/// vertices that are in no cell that holds material.
-fn peaks(part: &Part, solution: &Solution) -> Result<(Option<Peak>, Option<Peak>, usize)> {
-    let points = part.surface.points();
-    // The face of every vertex: that of the first triangle it is a corner of.
-    let mut face_of: Vec<Option<u32>> = vec![None; points.len()];
-    for (t, tag) in part.surface.triangles().iter().zip(part.surface.tri_face()) {
-        for corner in t {
-            if let Some(slot @ None) = face_of.get_mut(*corner as usize) {
-                *slot = Some(*tag);
-            }
-        }
-    }
+/// The largest von Mises stress and displacement over the points the result is sampled at,
+/// each on its face of `point_faces` ([`Sampled::point_faces`]), and the points that are in no
+/// cell that holds material.
+fn peaks(sampled: &Sampled<Read>, point_faces: &[Option<u32>]) -> (Option<Peak>, Option<Peak>, usize) {
     let (mut stress, mut travel, mut outside) = (None::<Peak>, None::<Peak>, 0usize);
-    for (index, (at, face)) in points.iter().zip(&face_of).enumerate() {
-        if index % LOOK == 0 {
-            fieldcraft_model::progress::check()?;
-        }
+    for ((at, face), read) in sampled.points.iter().zip(point_faces).zip(&sampled.values) {
         let Some(face) = *face else { continue };
-        let Some((u, s)) = solution.at(*at) else {
+        let Some((u, s)) = *read else {
             outside += 1;
             continue;
         };
@@ -588,7 +570,7 @@ fn peaks(part: &Part, solution: &Solution) -> Result<(Option<Peak>, Option<Peak>
             travel = Some(Peak { value: moved, at: *at, face });
         }
     }
-    Ok((stress, travel, outside))
+    (stress, travel, outside)
 }
 
 /// What the solver did other than what was asked ([`Stats`]): each by its count, its flag or
@@ -672,12 +654,16 @@ fn fallbacks(stats: &Stats, asked: &Options, warnings: &mut Vec<String>) -> Valu
     })
 }
 
-/// The sum of `terms` with its round-off set to 0: a component below [`CANCELLED`], the
-/// meshed solve's fraction, of the magnitudes of all the forces of the step, applied and
+/// The sum of `terms`.
+fn sum(terms: &[[f64; 3]]) -> [f64; 3] {
+    terms.iter().fold([0.0; 3], |sum, t| [sum[0] + t[0], sum[1] + t[1], sum[2] + t[2]])
+}
+
+/// `sum` with its round-off set to 0, as the reply gives it: a component below [`CANCELLED`],
+/// the meshed solve's fraction, of the magnitudes of all the forces of the step, applied and
 /// carried (`all`), and not of its own terms alone: a support that only lets a face slide
 /// carries what rounding leaves of the forces across it.
-fn total(terms: &[[f64; 3]], all: f64) -> [f64; 3] {
-    let sum = terms.iter().fold([0.0; 3], |sum, t| [sum[0] + t[0], sum[1] + t[1], sum[2] + t[2]]);
+fn settled(sum: [f64; 3], all: f64) -> [f64; 3] {
     sum.map(|c| if c.abs() <= CANCELLED * all { 0.0 } else { c })
 }
 
@@ -764,30 +750,53 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let reactions: Vec<[f64; 3]> = solution.reactions.iter().map(|r| r.force).collect();
     let forces: f64 = applied.iter().chain(&reactions).map(|force| magnitude(*force)).filter(|size| size.is_finite()).sum();
 
-    let (stress, travel, outside) = peaks(&part, &solution)?;
-    if outside > 0 {
+    let surface = &part.surface;
+    let (sampled, read_at) = with_threads(threads, || -> Result<_> {
+        let floor = sampled::resolution(surface.points());
+        let read = |x| sampled::read(&solution, options.degree, floor, x);
+        let sampled = sampled::refine(surface.points(), surface.triangles(), surface.tri_face(), read)?;
+        let read_at = sampled::each(&at, |x| {
+            let read = solution.at(x);
+            (read, read.and_then(|_| solution.material_fraction(x)))
+        })?;
+        Ok((sampled, read_at))
+    })?;
+    if let Some(stopped) = sampled.stopped {
+        let why = match stopped {
+            sampled::Stopped::Points => format!("halving its sides once more would pass the {} points it keeps", sampled::MOST_POINTS),
+            sampled::Stopped::Rounds => format!("its sides were halved in {} rounds, the most it runs", sampled::MOST_ROUNDS),
+        };
         warnings.push(format!(
-            "{outside} of the {} vertices of the body's triangulation are in no cell that holds material and were not read",
-            part.surface.points().len()
+            "the result is sampled at {} points and {why}: on some sides of the body's triangulation its points are further apart than the cell's size over the degree, and a peak between them can be missed",
+            sampled.points.len()
         ));
     }
-    let mut points = Vec::with_capacity(at.len());
-    for (index, x) in at.iter().enumerate() {
-        if index % LOOK == 0 {
-            fieldcraft_model::progress::check()?;
-        }
-        let read = solution.at(*x);
-        points.push(json!({
-            "at": x,
-            "displacement": read.map(|(u, _)| u),
-            "stress": read.map(|(_, stress)| stress),
-            "von_mises": read.map(|(_, stress)| fieldcraft_fem::von_mises(&stress)),
-            "fraction": read.and_then(|_| solution.material_fraction(*x)),
-        }));
+    let point_faces = sampled.point_faces();
+    let (stress, travel, outside) = peaks(&sampled, &point_faces);
+    if outside > 0 {
+        warnings.push(format!(
+            "{outside} of the {} points the result is sampled at are in no cell that holds material and have no value",
+            sampled.points.len()
+        ));
     }
+    let points: Vec<Value> = at
+        .iter()
+        .zip(&read_at)
+        .map(|(x, (read, fraction))| {
+            json!({
+                "at": x,
+                "displacement": read.map(|(u, _)| u),
+                "stress": read.map(|(_, stress)| stress),
+                "von_mises": read.map(|(_, stress)| fieldcraft_fem::von_mises(&stress)),
+                "fraction": fraction,
+            })
+        })
+        .collect();
     let fallbacks = fallbacks(stats, &options, &mut warnings);
     let iterated = stats.iterated;
-    Ok(json!({
+    // The result keeps the sums as they are, as the meshed solve's does; the reply settles them.
+    let (applied_total, reaction_total) = (sum(&applied), sum(&reactions));
+    let reply = json!({
         "step": step.name,
         "body": part.name(),
         "material": material_name,
@@ -800,6 +809,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         "gaps": if separate && !stats.joined { "open" } else { "joined" },
         "tolerance": tolerance,
         "triangles": part.surface.triangles().len(),
+        "samples": sampled.points.len(),
         "unknowns": stats.unknowns,
         "cells": {
             "grid": stats.cells,
@@ -818,8 +828,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         "iteration_condition": iterated.then_some(stats.iteration_condition),
         "max_von_mises": Peak::json(stress, &part, &solution),
         "max_displacement": Peak::json(travel, &part, &solution),
-        "applied_total": total(&applied, forces),
-        "reaction_total": total(&reactions, forces),
+        "applied_total": settled(applied_total, forces),
+        "reaction_total": settled(reaction_total, forces),
         "reactions": solution.reactions.iter().map(|r| json!({"face": part.face_name(r.face), "force": r.force})).collect::<Vec<_>>(),
         "volume": stats.volume,
         "surface_volume": stats.surface_volume,
@@ -827,8 +837,45 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         "points": points,
         "fallbacks": fallbacks,
         "warnings": warnings,
-    }))
+    });
+    let display = sampled::display(&sampled)?;
+    let result = StaticResult {
+        step: step.name.clone(),
+        nodes: display.nodes.iter().map(|node| node.label).collect(),
+        displacement: sampled.values.iter().map(|read| read.map_or([f64::NAN; 3], |(u, _)| u)).collect(),
+        rotation: Vec::new(),
+        reaction: Vec::new(),
+        reaction_moment: Vec::new(),
+        stress: sampled.values.iter().map(|read| read.map_or([f64::NAN; 6], |(_, stress)| stress)).collect(),
+        von_mises: sampled.values.iter().map(|read| read.map_or(f64::NAN, |(_, stress)| fieldcraft_fem::von_mises(&stress))).collect(),
+        elements: Vec::new(),
+        shells: Vec::new(),
+        beams: Vec::new(),
+        reference_points: Vec::new(),
+        applied_total,
+        reaction_total,
+        stats: fieldcraft_solver::Stats { dofs: stats.unknowns, equations: stats.unknowns, factor_entries: stats.factor_entries, lanczos_vectors: 0 },
+        warnings,
+        table_ranges: Vec::new(),
+        temperature: None,
+        nonlinear: None,
+        contacts: Vec::new(),
+    };
+    let grid = GridResult {
+        design: DesignStamp::of(s.design.as_ref()),
+        body: part.name().to_string(),
+        result,
+        display,
+        point_face: point_faces,
+        faces: shape.faces().iter().map(|face| face.name.clone()).collect(),
+        reactions: solution.reactions.iter().map(|r| FaceReaction { face: part.face_name(r.face), force: r.force }).collect(),
+    };
+    s.store_result(StepResult::Grid(Box::new(grid)));
+    Ok(reply)
 }
+
+mod sampled;
+use sampled::{Read, Sampled};
 
 #[cfg(test)]
 mod tests;

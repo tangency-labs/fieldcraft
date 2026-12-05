@@ -12,6 +12,7 @@ use fieldcraft_explicit::{ExplicitResult, Frame};
 use fieldcraft_model::Model;
 use fieldcraft_model::units::DisplaySystem;
 pub use fieldcraft_model::units::Quantity;
+use fieldcraft_render::DisplayMesh;
 use fieldcraft_solver::{BucklingResult, CavityResult, FrequencyResult, HarmonicResult, HeatResult, MagnetostaticResult, Mode, StaticResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,6 +31,9 @@ pub use electromagnetic::{ElectricField, MagneticField};
 
 pub mod harmonic;
 pub use harmonic::HarmonicField;
+
+#[cfg(test)]
+mod grid_tests;
 
 impl From<Field> for &'static str {
     fn from(f: Field) -> &'static str {
@@ -108,7 +112,154 @@ impl StepResult {
             StepResult::Implicit(fieldcraft_solver::StepResult::Magnetostatic(r)) => Kind::Magnetostatic(r),
             StepResult::Explicit(r) => Kind::Explicit(r),
             StepResult::Fluid(r) => Kind::Fluid(r),
+            // A static result like any other to the display: its nodes are points of a surface.
+            StepResult::Grid(r) => Kind::Static(&r.result),
         }
+    }
+
+    /// The result of a grid solve (`solve.static.grid`), kept on the body's surface.
+    pub fn grid(&self) -> Option<&GridResult> {
+        match self {
+            StepResult::Grid(r) => Some(r),
+            StepResult::Implicit(_) | StepResult::Explicit(_) | StepResult::Fluid(_) => None,
+        }
+    }
+
+    /// Whether `s` shows what the result is drawn on. A grid solve's result is drawn on its
+    /// body, so it has nothing to draw while that body is hidden; the model is drawn instead.
+    pub fn drawn_in(&self, s: &Session) -> bool {
+        self.grid().is_none_or(|g| s.shows(fieldcraft_io::ItemKind::Body, &g.body))
+    }
+
+    /// What the result is drawn on when that is not the model's mesh: the surface a grid
+    /// solve's result is sampled on, in place of its body. `base` is the session's display and
+    /// `bodies` names its first surfaces in order (the design's bodies; imported surfaces may
+    /// follow, named or not). Every other surface of `base` stays beside the result as its
+    /// geometry, as bodies without elements stay beside a mesh. The model's mesh is not drawn
+    /// with this result, so a body with elements is drawn as its geometry too.
+    pub fn own_display(&self, base: &DisplayMesh, bodies: &[&str]) -> Option<DisplayMesh> {
+        let g = self.grid()?;
+        let own = bodies.iter().position(|b| *b == g.body);
+        let mut d = g.display.clone();
+        (d.bodies, d.colors) = (base.bodies, base.colors.clone());
+        d.meshed = (0..base.bodies as usize).map(|k| Some(k) == own).collect();
+        d.surface_tris = base.surface_tris.iter().filter(|t| d.is_context(t.body)).copied().collect();
+        let edges = base.surface_edges.iter().zip(&base.surface_edge_bodies).filter(|(_, b)| d.is_context(**b));
+        (d.surface_edges, d.surface_edge_bodies) = edges.map(|(e, b)| (*e, *b)).unzip();
+        for p in d.surface_tris.iter().flat_map(|t| t.p) {
+            d.bounds.add(p);
+        }
+        Some(d)
+    }
+
+    /// Refuse a result that is not on the model's mesh, for `what`: a command that reads values
+    /// at the mesh's nodes and elements.
+    pub fn on_mesh(&self, what: &str) -> Result<()> {
+        match self.grid() {
+            Some(g) => Err(EngineError::Params(format!(
+                "step `{}` was solved on a grid (solve.static.grid): its result is kept on the surface of body `{}`, with no mesh, and {what} reads a result on a mesh (solve.static)",
+                short(self.step()),
+                short(&g.body)
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A name from the model, cut for a message.
+pub(crate) fn short(name: &str) -> String {
+    name.chars().take(100).collect()
+}
+
+/// The first label of the points a grid result is sampled at: above every label a mesh can
+/// have ([`fieldcraft_model::MAX_LABEL`]), so a value kept on a body's surface is never read
+/// as a mesh node's.
+pub const GRID_LABELS: u32 = fieldcraft_model::MAX_LABEL + 1;
+
+/// The reaction of one supported face of a grid solve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceReaction {
+    /// The face's name in the body.
+    pub face: String,
+    /// The force the support exerts on the body.
+    pub force: [f64; 3],
+}
+
+/// The design a result was solved on, by identity. The design is shared, so the session's is
+/// the same one until a command replaces it: a defeature, a partition, a face merge or split,
+/// another design opened, or an edit replayed from the start, which builds it again; undo
+/// brings the one before back. Mesh results do not need it, since they are solved on the mesh,
+/// which those edits leave as it is. The pointer is weak, which keeps the design's address from
+/// being reused while it is held.
+#[derive(Clone, Debug, Default)]
+pub struct DesignStamp(Option<std::sync::Weak<fieldcraft_geometry::Design>>);
+
+impl DesignStamp {
+    pub fn of(design: Option<&std::sync::Arc<fieldcraft_geometry::Design>>) -> DesignStamp {
+        DesignStamp(design.map(std::sync::Arc::downgrade))
+    }
+
+    /// Whether `design` is the one stamped (no design is no design).
+    pub fn is(&self, design: Option<&std::sync::Arc<fieldcraft_geometry::Design>>) -> bool {
+        match (&self.0, design) {
+            (Some(weak), Some(design)) => std::ptr::eq(weak.as_ptr(), std::sync::Arc::as_ptr(design)),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl PartialEq for DesignStamp {
+    fn eq(&self, other: &DesignStamp) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// A static step solved on a grid for one body (`solve.static.grid`): the displacement and
+/// the stress read from the cells' polynomials at points of the body's triangulated surface.
+///
+/// [`Self::result`] is a [`StaticResult`] whose nodes are those points, labelled
+/// [`GRID_LABELS`], [`GRID_LABELS`] + 1, … in order as the nodes of [`Self::display`] are
+/// ([`Self::index`]), so the results display reads it as
+/// it reads a mesh solve's and draws it on [`Self::display`] in place of the model's mesh. A
+/// point in no cell that holds material has no value (NaN). Its reactions are per supported
+/// face, not per point. What reads a result through the mesh's elements refuses it
+/// ([`StepResult::on_mesh`]), and files do not keep it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridResult {
+    /// The design it was solved on: the result is current only while the session's is that one.
+    pub design: DesignStamp,
+    /// The body solved.
+    pub body: String,
+    /// The values at the sampled points.
+    pub result: StaticResult,
+    /// The sampled surface as drawn: its triangles with their points' labels, the points as
+    /// nodes, and the sides where two faces of the body meet as feature lines.
+    pub display: DisplayMesh,
+    /// The face (its index in [`Self::faces`]) of every point, in the order of the points: that
+    /// of the first triangle that has it (a point on an edge between faces lies on several).
+    pub point_face: Vec<Option<u32>>,
+    /// The names of the body's faces.
+    pub faces: Vec<String>,
+    /// The reaction of every supported face.
+    pub reactions: Vec<FaceReaction>,
+}
+
+impl GridResult {
+    /// Where the values of point `label` are in [`Self::result`]'s lists.
+    pub fn index(&self, label: u32) -> Option<usize> {
+        let i = usize::try_from(label.checked_sub(GRID_LABELS)?).ok()?;
+        (i < self.result.nodes.len()).then_some(i)
+    }
+
+    /// The name of the face point `label` lies on.
+    pub fn face_of(&self, label: u32) -> Option<&str> {
+        let face = (*self.point_face.get(self.index(label)?)?)?;
+        self.faces.get(face as usize).map(String::as_str)
     }
 }
 

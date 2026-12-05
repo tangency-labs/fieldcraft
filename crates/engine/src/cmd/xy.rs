@@ -444,7 +444,7 @@ fn natural(step: &str, r: &StepResult) -> Result<Axis> {
 }
 
 fn xy(s: &mut Session, p: &Value) -> Result<Value> {
-    let step = step_for(s, p, Want::Any)?;
+    let step = step_for(s, p, Want::Mesh("results.xy"))?;
     let (r, current) = s.latest_result(&step).ok_or_else(|| EngineError::Params(format!("step `{step}` has no result")))?;
     let x_travel = p.get("x").filter(|x| x.is_object());
     let axis = match x_travel {
