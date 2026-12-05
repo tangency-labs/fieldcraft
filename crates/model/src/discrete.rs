@@ -363,11 +363,20 @@ impl Model {
         remove_existing(&mut self.springs, "spring", name).map(|_| ())
     }
 
-    /// The definitions among point masses, springs and dashpots that act on a target.
+    /// The definitions among point masses, springs, dashpots and connectors that act on a target.
     pub(crate) fn discrete_users(&self, uses: impl Fn(&Target) -> bool) -> Vec<String> {
         let mut users: Vec<String> = self.masses.iter().filter(|(_, m)| uses(&m.target)).map(|(n, _)| format!("point mass `{n}`")).collect();
         users.extend(self.springs.iter().filter(|(_, s)| s.targets().any(&uses)).map(|(n, s)| format!("{} `{n}`", s.kind())));
+        users.extend(self.connectors.iter().filter(|(_, c)| c.targets().any(&uses)).map(|(n, c)| format!("{} connector `{n}`", c.kind.label())));
         users
+    }
+
+    /// The largest coordinate magnitude of the mesh nodes and reference points: the scale the
+    /// rounding of the model's coordinates is relative to ([`crate::connector::endpoints_coincide`]).
+    pub fn coordinate_scale(&self) -> f64 {
+        let nodes = self.nodes.values().map(|n| n.xyz);
+        let points = self.reference_points.values().map(|p| p.xyz);
+        nodes.chain(points).flatten().fold(0.0_f64, |m, c| m.max(c.abs()))
     }
 
     /// The coordinates of a mesh node or a reference point's node label.
