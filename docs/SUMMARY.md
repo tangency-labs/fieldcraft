@@ -83,4 +83,5 @@
 - [Solvers](solvers/literature.md)
 - [Volume meshing](meshing/literature.md)
 - [Shell meshing](meshing/shell-quad-literature.md)
+- [Quad-dominant shell meshing study](meshing/quad-dominant-shell-study.md)
 - [The reference map technique](research/reference-map.md)
