@@ -406,7 +406,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Shell Mesh",
         Mesh,
         "2D",
-        "Triangle shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged",
+        "Triangle or quadrilateral shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged",
     ),
     soon("mesh.quad.faces", "Quad Faces", Mesh, "Structured Hex", "M5", "All-quad meshes of faces on shared edge nodes"),
     covering(

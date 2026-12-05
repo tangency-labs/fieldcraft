@@ -42,7 +42,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Tet | Quadratic — Second-order elements with mid-side nodes on the geometry | coming soon (M2) |  |
 | Tet | Delaunay Points — Delaunay tetrahedralization of a point list (debugging aid) | ready | `mesh.delaunay.points` |
 | 2D | 2D Mesh — Quad or triangle mesh of a planar face or polygon in the XY plane for plane stress, plane strain and axisymmetric models; edges tagged | ready | `mesh.planar` |
-| 2D | Shell Mesh — Triangle shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged | ready | `mesh.shell` |
+| 2D | Shell Mesh — Triangle or quadrilateral shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged | ready | `mesh.shell` |
 | Structured Hex | Quad Faces — All-quad meshes of faces on shared edge nodes | coming soon (M5) |  |
 | Structured Hex | Hex Mesh — Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down) | ready | `mesh.hex.generate`, (`mesh.hex.sweep`), (`mesh.hex.mapped`) |
 | Structured Hex | Partitioned Mesh — One mesh of a partitioned part, a method per cell (hex, tet, or all hex as conforming blocks); cells joined across partitions, tet cells to hex cells through conforming pyramids | ready | `mesh.cells`, (`mesh.hex.blocks`) |

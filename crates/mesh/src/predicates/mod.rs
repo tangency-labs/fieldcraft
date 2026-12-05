@@ -82,6 +82,19 @@ pub fn tet_volume_sign_finite(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]
     Ok(ring::det3(&rows).sign().unwrap_or(Sign::Zero))
 }
 
+/// The exact sign of `det(cur − prev, next − prev, n)`: whether the corner `prev → cur → next`
+/// turns left about the direction `n` (the differences and the determinant in exact arithmetic,
+/// `n` used as given, so no component of it is rounded away by adding it to a point).
+pub fn corner_turn_sign(prev: [f64; 3], cur: [f64; 3], next: [f64; 3], n: [f64; 3]) -> Result<Sign> {
+    if ![prev, cur, next, n].as_flattened().iter().all(|x| x.is_finite()) {
+        return Err(Error::Invalid("orientation requires finite point coordinates".into()));
+    }
+    let origin = prev.map(Dyadic::from_f64);
+    let diff = |p: [f64; 3]| -> [Dyadic; 3] { std::array::from_fn(|i| Dyadic::from_f64(p[i]) - origin[i].clone()) };
+    let rows = [diff(cur), diff(next), n.map(Dyadic::from_f64)];
+    Ok(ring::det3(&rows).sign().unwrap_or(Sign::Zero))
+}
+
 /// The smallest nonzero coordinate magnitude a point may have: 2⁻¹²⁰ ≈ 7.5e-37.
 pub const MIN_MAGNITUDE: f64 = f64::from_bits((1023 - 120) << 52);
 /// The largest coordinate magnitude a point may have: 2¹⁶⁰ ≈ 1.5e48.

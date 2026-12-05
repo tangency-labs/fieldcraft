@@ -1312,6 +1312,16 @@ faces and bodies share an edge.
   10:197–213, 1993).
 - **Poor elements**: the reply counts triangles with an angle below 20°, under the
   arcsin(1/(2√2)) ≈ 20.7° that Delaunay refinement guarantees (Ruppert 1995, B7.3).
+- **Quadrilaterals** (`shell::quad`, `"kind": "quad4"`, #1267): the triangle mesh at twice the
+  size, recombined greedily in pairs inside each face, best first by the smaller corner scaled
+  Jacobian about the face normal (Lee and Lo 1994, B7.2), then every quadrilateral split into four
+  and every leftover triangle into three through its edge midpoints and centre (the Catmull–Clark
+  topology, B7.2). All-quad whatever the recombination found, and conforming wherever the
+  triangles were (each midpoint belongs to its edge, and goes onto its curve or face). Then
+  constrained Laplacian smoothing kept only where no corner turns over and the worst scaled
+  Jacobian around the node does not drop (Freitag 1997, B7.4), and the exact corner test about the
+  face normal. The cross-field point placement of the shell survey (P3.4) can replace the
+  recombination later without changing the rest.
 
 ## Part C: Datasets and benchmarks
 
