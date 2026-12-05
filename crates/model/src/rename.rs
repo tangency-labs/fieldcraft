@@ -28,6 +28,7 @@ pub enum Kind {
     Coupling,
     Contact,
     Tie,
+    Bond,
     PointMass,
     Spring,
     Connector,
@@ -50,6 +51,7 @@ impl Kind {
             Kind::Coupling => "coupling",
             Kind::Contact => "contact",
             Kind::Tie => "tie",
+            Kind::Bond => "bond",
             Kind::PointMass => "point mass",
             Kind::Spring => "spring",
             Kind::Connector => "connector",
@@ -111,6 +113,7 @@ impl Model {
             Kind::Coupling => rekey(&mut self.couplings, what, from, to)?,
             Kind::Contact => rekey(&mut self.contacts, what, from, to)?,
             Kind::Tie => rekey(&mut self.ties, what, from, to)?,
+            Kind::Bond => rekey(&mut self.bonds, what, from, to)?,
             Kind::PointMass => rekey(&mut self.masses, what, from, to)?,
             Kind::Spring => rekey(&mut self.springs, what, from, to)?,
             Kind::Connector => rekey(&mut self.connectors, what, from, to)?,
@@ -140,6 +143,7 @@ impl Model {
             Kind::Coupling => self.couplings.contains_key(name),
             Kind::Contact => self.contacts.contains_key(name),
             Kind::Tie => self.ties.contains_key(name),
+            Kind::Bond => self.bonds.contains_key(name),
             Kind::PointMass => self.masses.contains_key(name),
             Kind::Spring => self.springs.contains_key(name),
             Kind::Connector => self.connectors.contains_key(name),
@@ -295,11 +299,11 @@ impl Model {
                     self.suppressed_datums.insert(to.to_string());
                 }
             }
-            Kind::Section | Kind::Coupling | Kind::Contact | Kind::Tie | Kind::PointMass | Kind::Spring | Kind::Connector => {}
+            Kind::Section | Kind::Coupling | Kind::Contact | Kind::Tie | Kind::Bond | Kind::PointMass | Kind::Spring | Kind::Connector => {}
         }
     }
 
-    /// The references only a set has: sections, contacts, ties and dynamic steps.
+    /// The references only a set has: sections, contacts, ties, bonds and dynamic steps.
     fn rewrite_set_only(&mut self, from: &str, to: &str) {
         for s in self.sections.values_mut() {
             swap(&mut s.set, from, to);
@@ -316,6 +320,10 @@ impl Model {
         for t in self.ties.values_mut() {
             swap(&mut t.main, from, to);
             swap(&mut t.secondary, from, to);
+        }
+        for b in self.bonds.values_mut() {
+            swap(&mut b.first, from, to);
+            swap(&mut b.second, from, to);
         }
         for step in &mut self.steps {
             if let Procedure::ExplicitDynamic(e) = &mut step.procedure {

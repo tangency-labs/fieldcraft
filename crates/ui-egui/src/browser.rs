@@ -258,6 +258,8 @@ pub enum Def {
     Contact,
     /// A tie between two surfaces (`interaction.tie`).
     Tie,
+    /// Two bodies held to each other where faces touch (`interaction.bond`).
+    Bond,
     FluidDomain,
     /// A finite-volume fluid region (`model.fluid_region.*`).
     FluidRegion,
@@ -290,7 +292,7 @@ pub enum Def {
 }
 
 impl Def {
-    pub const ALL: [Def; 25] = [
+    pub const ALL: [Def; 26] = [
         Def::Set,
         Def::Material,
         Def::Section,
@@ -301,6 +303,7 @@ impl Def {
         Def::Coupling,
         Def::Contact,
         Def::Tie,
+        Def::Bond,
         Def::FluidDomain,
         Def::FluidRegion,
         Def::Datum,
@@ -332,6 +335,7 @@ impl Def {
             Def::Coupling => "coupling",
             Def::Contact => "contact",
             Def::Tie => "tie",
+            Def::Bond => "bond",
             Def::FluidDomain => "fluid_domain",
             Def::FluidRegion => return None,
             Def::Datum => "datum",
@@ -361,7 +365,8 @@ impl Def {
             Def::Contact => Definition::Contact,
             Def::Tie => Definition::Tie,
             Def::Step => Definition::Step,
-            Def::Set
+            Def::Bond
+            | Def::Set
             | Def::Material
             | Def::Section
             | Def::FluidDomain
@@ -395,6 +400,7 @@ impl Def {
             Def::Coupling => Collection::Coupling,
             Def::Contact => Collection::Contact,
             Def::Tie => Collection::Tie,
+            Def::Bond => Collection::Bond,
             Def::FluidDomain => Collection::FluidDomain,
             Def::FluidRegion => Collection::FluidRegion,
             Def::Datum => Collection::Datum,
@@ -427,6 +433,7 @@ impl Def {
             Def::Coupling => "coupling",
             Def::Contact => "contact",
             Def::Tie => "tie",
+            Def::Bond => "bond",
             Def::FluidDomain => "fluid_domain",
             Def::FluidRegion => "fluid_region",
             Def::Datum => "datum",
@@ -457,6 +464,7 @@ impl Def {
             Def::Coupling => "Coupling",
             Def::Contact => "Contact",
             Def::Tie => "Tie",
+            Def::Bond => "Bond",
             Def::FluidDomain => "Fluid Domain",
             Def::FluidRegion => "Fluid Region",
             Def::Datum => "Datum",
@@ -488,6 +496,7 @@ impl Def {
             Def::Coupling => "model.coupling.create",
             Def::Contact => "interaction.contact.pair",
             Def::Tie => "interaction.tie",
+            Def::Bond => "interaction.bond",
             Def::FluidDomain => "model.fluid_domain.create",
             // The region commands are listed under the fluid domain entry (no icon of their own).
             Def::FluidRegion => "model.fluid_domain.create",
@@ -528,7 +537,9 @@ impl Def {
             (Def::Contact, "create") => "interaction.contact.pair".into(),
             (Def::Contact, _) => format!("interaction.contact.{verb}"),
             (Def::Tie, "create") => "interaction.tie".into(),
+            (Def::Bond, "create") => "interaction.bond".into(),
             (Def::Tie, _) => format!("interaction.tie.{verb}"),
+            (Def::Bond, _) => format!("interaction.bond.{verb}"),
             (Def::Datum | Def::Partition, "create") => self.icon().into(),
             (Def::Datum | Def::Partition, _) => format!("geometry.{}.{verb}", self.stem()),
             _ => format!("model.{}.{verb}", self.stem()),
@@ -617,6 +628,7 @@ impl Def {
             | Def::Coupling
             | Def::Contact
             | Def::Tie
+            | Def::Bond
             | Def::Partition
             | Def::Mass
             | Def::Spring
@@ -645,6 +657,7 @@ impl Def {
             Def::Coupling => m.couplings().len(),
             Def::Contact => m.contacts().len(),
             Def::Tie => m.ties().len(),
+            Def::Bond => m.bonds().len(),
             Def::FluidDomain => m.fluid_domains().len(),
             Def::FluidRegion => m.fluid_regions().len(),
             Def::Datum => m.datums().len(),
@@ -676,6 +689,7 @@ impl Def {
             Def::Coupling => m.couplings().contains_key(name),
             Def::Contact => m.contacts().contains_key(name),
             Def::Tie => m.tie(name).is_some(),
+            Def::Bond => m.bond(name).is_some(),
             Def::FluidDomain => m.fluid_domain(name).is_some(),
             Def::FluidRegion => m.fluid_region(name).is_some(),
             Def::Datum => m.datum(name).is_some(),
@@ -707,6 +721,7 @@ impl Def {
             Def::Coupling => m.couplings().keys().cloned().collect(),
             Def::Contact => m.contacts().keys().cloned().collect(),
             Def::Tie => m.ties().keys().cloned().collect(),
+            Def::Bond => m.bonds().keys().cloned().collect(),
             Def::FluidDomain => m.fluid_domains().keys().cloned().collect(),
             Def::FluidRegion => m.fluid_regions().keys().cloned().collect(),
             Def::Datum => m.datums().keys().cloned().collect(),
@@ -750,6 +765,7 @@ pub fn definition_exists(m: &Model, kind: Def, name: &str) -> bool {
         Def::Coupling => m.couplings().contains_key(name),
         Def::Contact => m.contacts().contains_key(name),
         Def::Tie => m.tie(name).is_some(),
+        Def::Bond => m.bond(name).is_some(),
         Def::FluidDomain => m.fluid_domain(name).is_some(),
         Def::FluidRegion => m.fluid_region(name).is_some(),
         Def::Datum => m.datum(name).is_some(),
@@ -796,6 +812,7 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
         Def::Coupling => serde_json::to_value(m.couplings().get(name)?),
         Def::Contact => serde_json::to_value(m.contacts().get(name)?),
         Def::Tie => serde_json::to_value(m.tie(name)?),
+        Def::Bond => serde_json::to_value(m.bond(name)?),
         Def::FluidDomain => serde_json::to_value(m.fluid_domain(name)?),
         Def::FluidRegion => serde_json::to_value(m.fluid_region(name)?),
         Def::Datum => serde_json::to_value(m.datum(name)?),
@@ -1427,7 +1444,11 @@ const GROUPS: [(&str, &str, &[Def]); 7] = [
     ("sections", "Sections", &[Def::Section]),
     ("steps", "Steps", &[Def::Step]),
     ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField]),
-    ("interactions", "Interactions", &[Def::ReferencePoint, Def::Coupling, Def::Contact, Def::Tie, Def::Spring, Def::Connector, Def::Mass]),
+    (
+        "interactions",
+        "Interactions",
+        &[Def::ReferencePoint, Def::Coupling, Def::Contact, Def::Tie, Def::Bond, Def::Spring, Def::Connector, Def::Mass],
+    ),
     ("fluids", "Fluid Domains", &[Def::FluidDomain, Def::FluidRegion]),
 ];
 

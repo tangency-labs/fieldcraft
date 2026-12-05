@@ -793,6 +793,7 @@ impl Model {
             couplings: _,
             contacts,
             ties,
+            bonds,
             masses,
             springs,
             connectors,
@@ -830,6 +831,11 @@ impl Model {
         for t in ties.values_mut() {
             if let Some(p) = &mut t.position_tolerance {
                 f(Q::Length, p);
+            }
+        }
+        for b in bonds.values_mut() {
+            if let Some(t) = &mut b.tolerance {
+                f(Q::Length, t);
             }
         }
         masses.values_mut().for_each(|x| x.quantities(f));
@@ -936,6 +942,7 @@ impl Model {
         keep_map(&self.reference_points, &c.reference_points, &b.reference_points, &mut out.reference_points);
         keep_map(&self.contacts, &c.contacts, &b.contacts, &mut out.contacts);
         keep_map(&self.ties, &c.ties, &b.ties, &mut out.ties);
+        keep_map(&self.bonds, &c.bonds, &b.bonds, &mut out.bonds);
         keep_map(&self.masses, &c.masses, &b.masses, &mut out.masses);
         keep_map(&self.springs, &c.springs, &b.springs, &mut out.springs);
         keep_map(&self.connectors, &c.connectors, &b.connectors, &mut out.connectors);

@@ -1,5 +1,6 @@
 //! `interaction.contact.*`: contact definitions (pairs of surfaces, general contact) and the
 //! search for surfaces that touch; `interaction.tie*`: ties between non-matching meshes;
+//! `interaction.bond*`: bonds between bodies of the design, solved by the grid solve;
 //! `interaction.rigid_wall*`: rigid walls, which belong to an explicit dynamics step (its
 //! `rigid_walls`, also edited in the step's form).
 //!
@@ -18,7 +19,9 @@ use crate::schema::ProblemKind;
 use std::collections::BTreeMap;
 
 use fieldcraft_fem::contact::{Grid, bounds, closest_point};
-use fieldcraft_model::{Contact, ContactSurfaces, ElementFace, Friction, InitialPenetration, Model, Procedure, RigidWall, Set, Step, Tie};
+use fieldcraft_model::{
+    Bond, Contact, ContactSurfaces, ElementFace, Friction, Grip, InitialPenetration, Model, Procedure, RigidWall, Set, Step, Tie,
+};
 use serde_json::{Value, json};
 
 use super::{name, opt};
@@ -279,6 +282,57 @@ pub const TIE_DELETE: CommandSpec = CommandSpec {
     requires: &[Requirement::Tie],
     run: |s: &mut Session, p: &Value| {
         s.model.remove_tie(name(p)?)?;
+        Ok(Value::Null)
+    },
+};
+
+/// A bond from the parameters.
+fn bond(p: &Value) -> Result<Bond> {
+    Ok(Bond {
+        first: text(p, "first")?.to_string(),
+        second: text(p, "second")?.to_string(),
+        grip: opt::<Grip>(p, "grip")?.unwrap_or_default(),
+        tolerance: opt::<f64>(p, "tolerance")?,
+    })
+}
+
+pub const BOND: CommandSpec = CommandSpec {
+    id: "interaction.bond",
+    label: "Bond",
+    params: r#"{"name": "press_fit", "first": "shaft_seat" (a set of faces of one body of the design), "second": "hub_bore" (a set of faces of another body), "grip": "bonded" | "sliding" (default bonded: the faces share every component of their displacement, as if glued; sliding: only the component across the faces, so the bodies slide on each other without friction and neither part nor press in), "tolerance": 0.01 (optional: how far apart the faces may be and still count as touching; default what the solver takes from the cells)} — holds two bodies to each other where those faces lie on each other, in the grid solve of several bodies (solve.static.grid); the mesh solvers and the decks refuse a model with a bond (a tie joins meshes); fails if the name is taken"#,
+    form: Some(super::forms::BOND),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Set],
+    run: |s: &mut Session, p: &Value| {
+        let n = name(p)?;
+        s.model.add_bond(n, bond(p)?)?;
+        Ok(json!({"name": n}))
+    },
+};
+
+pub const BOND_EDIT: CommandSpec = CommandSpec {
+    id: "interaction.bond.edit",
+    label: "Edit Bond",
+    params: r#"{"name": "press_fit", "first": "shaft_seat", "second": "hub_bore", "grip": "sliding", "tolerance": 0.01} — replaces the bond of that name (see interaction.bond)"#,
+    form: Some(super::forms::BOND_EDIT),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Bond],
+    run: |s: &mut Session, p: &Value| {
+        let n = name(p)?;
+        s.model.replace_bond(n, bond(p)?)?;
+        Ok(json!({"name": n}))
+    },
+};
+
+pub const BOND_DELETE: CommandSpec = CommandSpec {
+    id: "interaction.bond.delete",
+    label: "Delete Bond",
+    params: r#"{"name": "press_fit"}"#,
+    form: Some(super::forms::BOND_DELETE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Bond],
+    run: |s: &mut Session, p: &Value| {
+        s.model.remove_bond(name(p)?)?;
         Ok(Value::Null)
     },
 };
@@ -615,6 +669,38 @@ mod tests {
         assert!(s.execute("model.set.delete", &json!({"name": "a"})).unwrap_err().to_string().contains("tie `glue`"));
         s.execute("interaction.tie.delete", &json!({"name": "glue"})).unwrap();
         assert!(s.model.ties().is_empty() && s.execute("interaction.tie.delete", &json!({"name": "glue"})).is_err());
+    }
+
+    #[test]
+    fn bonds_are_created_edited_and_deleted() {
+        let mut s = Session::default();
+        stacked(&mut s);
+        s.execute("model.set.create", &json!({"name": "a", "faces": [{"element": 5, "face": 2}]})).unwrap();
+        s.execute("model.set.create", &json!({"name": "b", "faces": [{"element": 9, "face": 1}]})).unwrap();
+        s.execute("interaction.bond", &json!({"name": "fit", "first": "a", "second": "b"})).unwrap();
+        assert_eq!(s.model.bond("fit"), Some(&Bond::new("a", "b", Grip::Bonded)));
+        for bad in [
+            json!({"name": "fit", "first": "a", "second": "b"}),
+            json!({"name": "x", "first": "a", "second": "a"}),
+            json!({"name": "x", "first": "a", "second": "nope"}),
+            json!({"name": "x", "first": "a", "second": "b", "grip": "welded"}),
+            json!({"name": "x", "first": "a", "second": "b", "tolerance": 0}),
+            json!({"name": "x", "first": "a", "second": "b", "tolerance": "far"}),
+            json!({"name": "x", "first": 3, "second": "b"}),
+        ] {
+            assert!(s.execute("interaction.bond", &bad).is_err(), "{bad}");
+        }
+        s.execute("interaction.bond.edit", &json!({"name": "fit", "first": "b", "second": "a", "grip": "sliding", "tolerance": 0.01})).unwrap();
+        let edited = s.model.bond("fit").cloned();
+        assert_eq!(edited.as_ref().map(|b| b.grip), Some(Grip::Sliding));
+        assert_eq!(edited.and_then(|b| b.tolerance), Some(1e-5), "0.01 mm, stored in metres");
+        assert!(s.execute("interaction.bond.edit", &json!({"name": "nope", "first": "a", "second": "b"})).is_err());
+        assert!(s.execute("model.set.delete", &json!({"name": "a"})).unwrap_err().to_string().contains("bond `fit`"));
+        // A mesh solve refuses the model and says why.
+        let refused = s.model.resolve().unwrap_err().to_string();
+        assert!(refused.contains("bond `fit`") && refused.contains("solve.static.grid"), "{refused}");
+        s.execute("interaction.bond.delete", &json!({"name": "fit"})).unwrap();
+        assert!(s.model.bonds().is_empty() && s.execute("interaction.bond.delete", &json!({"name": "fit"})).is_err());
     }
 
     #[test]

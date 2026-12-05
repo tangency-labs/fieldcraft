@@ -579,6 +579,14 @@ impl Model {
             }
         }
 
+        // Bonds join bodies of the design in the finite cell solve; a mesh is joined by ties.
+        for name in self.bonds.keys() {
+            d.error(
+                format!("bond `{name}`"),
+                "bonds join bodies in the grid solve (solve.static.grid); the mesh solvers and decks join meshes with ties",
+            );
+        }
+
         // Nodes with rotational degrees of freedom: those of shells and beams, and reference points
         // (worked out only when a boundary condition or load needs it).
         let rotational = std::cell::OnceCell::new();
