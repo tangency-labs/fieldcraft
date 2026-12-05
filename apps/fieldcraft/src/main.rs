@@ -351,6 +351,8 @@ fn parse_args(args: impl IntoIterator<Item = String>, env_port: Option<String>) 
 fn main() -> eframe::Result {
     // The lattice Boltzmann GPU backend, for `solve.fluid` with `backend: "gpu"`.
     fieldcraft_lbm_gpu::register();
+    // The finite-volume GPU stepper, for `solve.fluid` on a finite-volume step.
+    fieldcraft_fv_gpu::register();
     fieldcraft_mesh_gpu::register();
     // Pictures commands draw themselves (results.export.animation), with the viewport's pipeline.
     fieldcraft_ui_egui::register_picture_drawer();
