@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::connector::axis_zero;
 use crate::loads::Distribution;
 use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, FluidDomain, Load, Model, Procedure, Result, SectionKind, Target};
 
@@ -80,6 +81,9 @@ pub struct Resolved {
     /// Every spring and dashpot at every node of its target (or between its two ends), by
     /// definition name, then node.
     pub springs: Vec<crate::ResolvedSpring>,
+    /// Every connector at every node of its target (or between its two ends), by definition name,
+    /// then node.
+    pub connectors: Vec<crate::ResolvedConnector>,
     /// The check's warnings (a resolved model has no errors).
     pub warnings: Vec<Diagnostic>,
     /// How each element of a 2D section (plane stress, plane strain, axisymmetric, and the line
@@ -111,9 +115,13 @@ impl Resolved {
         self.sets.get(set).map(|s| s.edges.iter().filter(|e| self.planar.contains_key(&e.element)).copied().collect()).unwrap_or_default()
     }
 
-    /// The node labels point masses, springs and dashpots act on (repeats possible).
+    /// The node labels point masses, springs, dashpots and connectors act on (repeats possible).
     pub fn discrete_labels(&self) -> impl Iterator<Item = u32> + '_ {
-        self.masses.iter().map(|m| m.node).chain(self.springs.iter().flat_map(|s| std::iter::once(s.first).chain(s.second)))
+        self.masses
+            .iter()
+            .map(|m| m.node)
+            .chain(self.springs.iter().flat_map(|s| std::iter::once(s.first).chain(s.second)))
+            .chain(self.connectors.iter().flat_map(|c| std::iter::once(c.first).chain(c.second)))
     }
 
     /// The nodes a boundary condition, force or moment acts on.
@@ -212,7 +220,7 @@ impl Model {
         self.rotational_nodes(|l| planar.contains(&l))
     }
 
-    fn analyze(&self) -> (Resolved, Vec<Diagnostic>) {
+    pub(crate) fn analyze(&self) -> (Resolved, Vec<Diagnostic>) {
         let mut d = Diagnostics::default();
         let mut resolved = Resolved::default();
         let shown = self.display_units.clone().unwrap_or_default();
@@ -224,7 +232,7 @@ impl Model {
         // A model of fluid steps alone needs no mesh: its domains carry their own grid; one of
         // point masses, springs and dashpots alone is its own mesh.
         let fluid_only = !self.steps.is_empty() && self.steps.iter().all(|s| s.procedure.fluid_domain().is_some());
-        if self.elements.is_empty() && !fluid_only && self.masses.is_empty() && self.springs.is_empty() {
+        if self.elements.is_empty() && !fluid_only && self.masses.is_empty() && self.springs.is_empty() && self.connectors.is_empty() {
             d.error("model", "the mesh has no elements");
         }
         // Sets.
@@ -557,12 +565,17 @@ impl Model {
         // Nodes with rotational degrees of freedom: those of shells and beams, and reference points
         // (worked out only when a boundary condition or load needs it).
         let rotational = std::cell::OnceCell::new();
+        let rp_labels = std::cell::OnceCell::new();
         let has_rotations = |t: &Target| match t {
             Target::ReferencePoint(_) => true,
             Target::Set(s) => {
                 let rotational = rotational.get_or_init(|| self.rotational_nodes(|l| resolved.planar.contains_key(&l)));
                 set_of(s).nodes.iter().any(|n| rotational.contains(n))
             }
+        };
+        let node_has_rotations = |n: u32| {
+            rp_labels.get_or_init(|| resolved.reference_point_nodes.values().copied().collect::<BTreeSet<u32>>()).contains(&n)
+                || rotational.get_or_init(|| self.rotational_nodes(|l| resolved.planar.contains_key(&l))).contains(&n)
         };
 
         // Boundary conditions.
@@ -589,8 +602,11 @@ impl Model {
             }
         }
 
-        // Point masses, springs and dashpots.
-        let (masses, springs) = self.resolve_discrete(&resolved, &mut d, &has_rotations);
+        // Point masses, springs, dashpots and connectors.
+        let (masses, springs, connectors) = self.resolve_discrete(&resolved, &mut d, &has_rotations, &node_has_rotations);
+        resolved.masses = masses;
+        resolved.springs = springs;
+        resolved.connectors = connectors;
 
         // Loads.
         let mut nodal_loads = BTreeMap::new();
@@ -666,6 +682,7 @@ impl Model {
         if self.steps.is_empty() {
             d.error("model", "there is no analysis step");
         }
+        let all_grounded = std::cell::OnceCell::new();
         let idle: BTreeSet<&str> = self.idle_steps().map(|s| s.name.as_str()).collect();
         for s in &self.steps {
             let subject = format!("step `{}`", s.name);
@@ -873,10 +890,13 @@ impl Model {
                 d.warning(&subject, format!("current-density load `{l}` has no effect in a {} step", s.procedure.name()));
             }
             // A free body is a natural case of transient dynamics (flight, impact); heat transfer
-            // has no rigid motion.
+            // has no rigid motion. Grounded rigid connectors or full 6-DOF grounded bushings
+            // also hold rigid body motion without a separate boundary condition, provided every
+            // structural component is connected to one.
             if s.procedure.is_structural()
                 && s.boundary_conditions.iter().filter_map(|b| self.boundary_conditions.get(b)).all(BoundaryCondition::is_thermal)
                 && !s.procedure.is_dynamic()
+                && !*all_grounded.get_or_init(|| self.all_components_grounded(&resolved))
             {
                 d.warning(&subject, "no boundary condition is active, so the model is free to move as a rigid body");
             }
@@ -926,24 +946,25 @@ impl Model {
         }
 
         resolved.nodal_loads = nodal_loads;
-        resolved.masses = masses;
-        resolved.springs = springs;
         let mut out = d.0;
         out.sort_by_key(|a| a.severity);
         (resolved, out)
     }
 
-    /// Point masses, springs and dashpots expanded to their nodes, reporting what cannot be
-    /// expanded.
+    /// Point masses, springs, dashpots and connectors expanded to their nodes, reporting what cannot
+    /// be expanded.
     fn resolve_discrete(
         &self,
         resolved: &Resolved,
         d: &mut Diagnostics,
         has_rotations: &dyn Fn(&Target) -> bool,
-    ) -> (Vec<crate::ResolvedMass>, Vec<crate::ResolvedSpring>) {
-        use crate::{Direction, ResolvedDirection, ResolvedMass, ResolvedSpring};
+        node_has_rotations: &dyn Fn(u32) -> bool,
+    ) -> (Vec<crate::ResolvedMass>, Vec<crate::ResolvedSpring>, Vec<crate::ResolvedConnector>) {
+        use crate::{ConnectorKind, Direction, ResolvedConnector, ResolvedDirection, ResolvedMass, ResolvedSpring};
+        let scale = self.coordinate_scale();
         let mut masses = Vec::new();
         let mut springs = Vec::new();
+        let mut connectors = Vec::new();
         let mut count = 0usize;
         let mut over = false;
         let mut take = |n: usize| {
@@ -1050,10 +1071,118 @@ impl Model {
                 springs.push(ResolvedSpring { name: name.clone(), dashpot: s.is_dashpot(), first: a, second: b, direction, value: s.value() });
             }
         }
-        if over {
-            d.error("model", format!("point masses, springs and dashpots resolve to more than {} copies", crate::discrete::MAX_DISCRETE));
+        for (name, c) in &self.connectors {
+            let subject = format!("{} connector `{name}`", c.kind.label());
+            let first = resolved.target_nodes(&c.first);
+            if first.is_empty() {
+                d.error(&subject, format!("{} has no nodes", c.first));
+                continue;
+            }
+            let frame = match c.frame() {
+                Ok(f) => f,
+                Err(e) => {
+                    d.error(&subject, e.to_string());
+                    continue;
+                }
+            };
+            let stiffness = c.stiffness.unwrap_or([0.0; 6]);
+            let damping = c.damping.unwrap_or([0.0; 6]);
+            if resolved.is_planar() {
+                match c.kind {
+                    ConnectorKind::Cylindrical | ConnectorKind::Spherical | ConnectorKind::Planar => {
+                        d.error(
+                            &subject,
+                            format!("in a 2D model a {} connector requires 3D axes; use rigid, hinge, slider or bushing", c.kind.label()),
+                        );
+                    }
+                    ConnectorKind::Hinge if !axis_zero(frame[0][0]) || !axis_zero(frame[0][1]) => {
+                        d.error(&subject, "in a 2D model a hinge rotates about Z (set axis to [0, 0, 1])");
+                    }
+                    ConnectorKind::Slider if !axis_zero(frame[0][2]) => {
+                        d.error(&subject, "in a 2D model a slider's axis lies in the XY plane");
+                    }
+                    _ => {}
+                }
+                if frame.iter().any(|axis| !axis_zero(axis[2]) && (!axis_zero(axis[0]) || !axis_zero(axis[1]))) {
+                    d.error(&subject, "in a 2D model local axes stay in the XY plane or along Z");
+                }
+                for (i, axis) in frame.iter().enumerate() {
+                    if !resolved.twist && (stiffness[i] > 0.0 || damping[i] > 0.0) && !axis_zero(axis[2]) {
+                        d.error(&subject, "in a 2D model translational stiffness and damping lie in the XY plane");
+                        break;
+                    }
+                    if (stiffness[i + 3] > 0.0 || damping[i + 3] > 0.0) && (!axis_zero(axis[0]) || !axis_zero(axis[1])) {
+                        d.error(&subject, "in a 2D model rotational stiffness and damping act about Z");
+                        break;
+                    }
+                }
+            }
+            let pairs: Vec<(u32, Option<u32>)> = match &c.second {
+                None => first.iter().map(|n| (*n, None)).collect(),
+                Some(t) => {
+                    let second = resolved.target_nodes(t);
+                    if first.len() != 1 || second.len() != 1 {
+                        d.error(
+                            &subject,
+                            format!(
+                                "a two-point connector connects one node to one node; {} has {} and {t} has {} (use a vertex set or a reference point at each end)",
+                                c.first,
+                                first.len(),
+                                second.len()
+                            ),
+                        );
+                        continue;
+                    }
+                    match (first.first(), second.first()) {
+                        (Some(a), Some(b)) if a == b => {
+                            d.error(&subject, format!("both ends are node {a}"));
+                            continue;
+                        }
+                        (Some(a), Some(b)) => vec![(*a, Some(*b))],
+                        _ => continue,
+                    }
+                }
+            };
+            if c.needs_rotations() {
+                if let Some(missing) = pairs.iter().flat_map(|&(a, b)| std::iter::once(a).chain(b)).find(|&n| !node_has_rotations(n)) {
+                    d.error(&subject, format!("acts on rotations, and node {missing} has none; connect reference points (or shell and beam nodes)"));
+                    continue;
+                }
+            } else if c.kind == ConnectorKind::Spherical
+                && let Some(&(a, Some(b))) = pairs.first()
+                && !node_has_rotations(a)
+                && let (Some(xa), Some(xb)) = (self.label_xyz(a), self.label_xyz(b))
+                && !crate::connector::endpoints_coincide(xa, xb, scale)
+            {
+                d.error(
+                    &subject,
+                    "a non-coincident spherical connector needs rotations on `first`; connect a reference point (or beam or shell node) as `first`",
+                );
+            }
+            // The solver and the decks apply a bushing to the endpoint DOFs without a lever arm.
+            if c.kind == ConnectorKind::Bushing
+                && pairs.iter().any(|&(a, b)| {
+                    b.and_then(|b| Some((self.label_xyz(a)?, self.label_xyz(b)?)))
+                        .is_some_and(|(xa, xb)| !crate::connector::endpoints_coincide(xa, xb, scale))
+                })
+            {
+                d.error(
+                    &subject,
+                    "a two-point bushing acts on the endpoint DOFs without a lever arm and needs coincident endpoints (place both at the same point or ground it)",
+                );
+                continue;
+            }
+            if !take(pairs.len()) {
+                break;
+            }
+            for (a, b) in pairs {
+                connectors.push(ResolvedConnector { name: name.clone(), kind: c.kind, first: a, second: b, frame, stiffness, damping });
+            }
         }
-        (masses, springs)
+        if over {
+            d.error("model", format!("point masses, springs, dashpots and connectors resolve to more than {} copies", crate::discrete::MAX_DISCRETE));
+        }
+        (masses, springs, connectors)
     }
 
     /// A force, moment, traction, hydrostatic pressure, bearing load or remote load as nodal
@@ -1332,6 +1461,135 @@ impl Model {
         if !in_plane {
             d.error(subject, "a 2D model is loaded in the XY plane; this load has a Z component");
         }
+    }
+
+    /// Whether a connector leaves no active rigid-body DOF free (in 3D, all 6 DOFs; in 2D planar,
+    /// both in-plane XY translations and rotation about Z, plus Z hoop translation when `twist`).
+    fn connector_restrains_all_dofs(c: &crate::ResolvedConnector, planar: bool, twist: bool) -> bool {
+        let locked = c.kind.locked_dofs();
+        if !planar {
+            return (0..6).all(|i| locked[i] || c.stiffness[i] > 0.0);
+        }
+        let mut xy_count = 0usize;
+        let mut z_rot_ok = false;
+        let mut z_tr_ok = !twist;
+        for (i, axis) in c.frame.iter().enumerate() {
+            if axis_zero(axis[2]) {
+                if locked[i] || c.stiffness[i] > 0.0 {
+                    xy_count += 1;
+                }
+            } else if axis_zero(axis[0]) && axis_zero(axis[1]) {
+                if locked[3 + i] || c.stiffness[3 + i] > 0.0 {
+                    z_rot_ok = true;
+                }
+                if twist && (locked[i] || c.stiffness[i] > 0.0) {
+                    z_tr_ok = true;
+                }
+            }
+        }
+        xy_count == 2 && z_rot_ok && z_tr_ok
+    }
+
+    /// Whether every structural component (elements, masses, springs, connectors, couplings, ties)
+    /// is connected via full rigid restraint to at least one fully grounded connector.
+    fn all_components_grounded(&self, resolved: &Resolved) -> bool {
+        let (planar, twist) = (resolved.is_planar(), resolved.twist);
+        let grounded: Vec<u32> = resolved
+            .connectors
+            .iter()
+            .filter(|c| c.second.is_none() && Self::connector_restrains_all_dofs(c, planar, twist))
+            .map(|c| c.first)
+            .collect();
+        if grounded.is_empty() {
+            return false;
+        }
+        let mut ids: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut parent: Vec<usize> = Vec::new();
+        let id = |ids: &mut BTreeMap<u32, usize>, parent: &mut Vec<usize>, label: u32| -> usize {
+            *ids.entry(label).or_insert_with(|| {
+                let i = parent.len();
+                parent.push(i);
+                i
+            })
+        };
+        let find = |parent: &mut Vec<usize>, mut x: usize| -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        };
+        let union_pair = |ids: &mut BTreeMap<u32, usize>, parent: &mut Vec<usize>, a: u32, b: u32| {
+            let ia = id(ids, parent, a);
+            let ib = id(ids, parent, b);
+            let ra = find(parent, ia);
+            let rb = find(parent, ib);
+            parent[rb] = ra;
+        };
+        let union_all = |ids: &mut BTreeMap<u32, usize>, parent: &mut Vec<usize>, nodes: &[u32]| {
+            let Some(&first) = nodes.first() else { return };
+            let i0 = id(ids, parent, first);
+            let r0 = find(parent, i0);
+            for &n in &nodes[1..] {
+                let ik = id(ids, parent, n);
+                let rk = find(parent, ik);
+                parent[rk] = r0;
+            }
+        };
+        for el in self.elements.values() {
+            union_all(&mut ids, &mut parent, &el.nodes);
+        }
+        for m in &resolved.masses {
+            id(&mut ids, &mut parent, m.node);
+        }
+        for s in &resolved.springs {
+            id(&mut ids, &mut parent, s.first);
+            if let Some(b) = s.second {
+                id(&mut ids, &mut parent, b);
+            }
+        }
+        for c in &resolved.connectors {
+            id(&mut ids, &mut parent, c.first);
+            if let Some(b) = c.second {
+                id(&mut ids, &mut parent, b);
+                if Self::connector_restrains_all_dofs(c, planar, twist) {
+                    union_pair(&mut ids, &mut parent, c.first, b);
+                }
+            }
+        }
+        for c in self.couplings.values() {
+            if let (Some(&rp), Some(set)) = (resolved.reference_point_nodes.get(&c.reference_point), resolved.sets.get(&c.set))
+                && !set.nodes.is_empty()
+            {
+                let irp = id(&mut ids, &mut parent, rp);
+                let rp_id = find(&mut parent, irp);
+                for &n in &set.nodes {
+                    let in_id = id(&mut ids, &mut parent, n);
+                    let rn = find(&mut parent, in_id);
+                    parent[rn] = rp_id;
+                }
+            }
+        }
+        for t in self.ties.values() {
+            if let (Some(main), Some(sec)) = (resolved.sets.get(&t.main), resolved.sets.get(&t.secondary))
+                && let Some(&anchor) = main.nodes.first()
+                && !sec.nodes.is_empty()
+            {
+                union_all(&mut ids, &mut parent, &main.nodes);
+                let ia = id(&mut ids, &mut parent, anchor);
+                let r0 = find(&mut parent, ia);
+                for &n in &sec.nodes {
+                    let ik = id(&mut ids, &mut parent, n);
+                    let rk = find(&mut parent, ik);
+                    parent[rk] = r0;
+                }
+            }
+        }
+        if parent.is_empty() {
+            return false;
+        }
+        let grounded_roots: BTreeSet<usize> = grounded.into_iter().filter_map(|l| ids.get(&l).copied()).map(|i| find(&mut parent, i)).collect();
+        (0..parent.len()).all(|i| grounded_roots.contains(&find(&mut parent, i)))
     }
 
     /// What [`check_line_axis`](crate::check_line_axis) finds wrong with a line element's axis and

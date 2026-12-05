@@ -1852,6 +1852,7 @@ pub struct StepInputs<'a> {
     ties: &'a BTreeMap<String, crate::Tie>,
     masses: &'a BTreeMap<String, crate::PointMass>,
     springs: &'a BTreeMap<String, crate::Spring>,
+    connectors: &'a BTreeMap<String, crate::Connector>,
     boundary_conditions: BTreeMap<&'a str, &'a crate::BoundaryCondition>,
     loads: BTreeMap<&'a str, &'a crate::Load>,
     /// The amplitude each active load follows, by load name.
@@ -1899,6 +1900,7 @@ impl Model {
             ties: &self.ties,
             masses: &self.masses,
             springs: &self.springs,
+            connectors: &self.connectors,
             boundary_conditions: self
                 .boundary_conditions
                 .iter()

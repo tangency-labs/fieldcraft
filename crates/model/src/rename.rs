@@ -30,6 +30,7 @@ pub enum Kind {
     Tie,
     PointMass,
     Spring,
+    Connector,
     FluidDomain,
     Datum,
     Amplitude,
@@ -51,6 +52,7 @@ impl Kind {
             Kind::Tie => "tie",
             Kind::PointMass => "point mass",
             Kind::Spring => "spring",
+            Kind::Connector => "connector",
             Kind::FluidDomain => "fluid domain",
             Kind::Datum => "datum",
             Kind::Amplitude => "amplitude",
@@ -111,6 +113,7 @@ impl Model {
             Kind::Tie => rekey(&mut self.ties, what, from, to)?,
             Kind::PointMass => rekey(&mut self.masses, what, from, to)?,
             Kind::Spring => rekey(&mut self.springs, what, from, to)?,
+            Kind::Connector => rekey(&mut self.connectors, what, from, to)?,
             Kind::FluidDomain => rekey(&mut self.fluid_domains, what, from, to)?,
             Kind::Datum => rekey(&mut self.datums, what, from, to)?,
             Kind::Amplitude => rekey(&mut self.amplitudes, what, from, to)?,
@@ -139,6 +142,7 @@ impl Model {
             Kind::Tie => self.ties.contains_key(name),
             Kind::PointMass => self.masses.contains_key(name),
             Kind::Spring => self.springs.contains_key(name),
+            Kind::Connector => self.connectors.contains_key(name),
             Kind::FluidDomain => self.fluid_domains.contains_key(name),
             Kind::Datum => self.datums.contains_key(name),
             Kind::Amplitude => self.amplitudes.contains_key(name),
@@ -215,6 +219,12 @@ impl Model {
                         swap_target(t, kind, from, to);
                     }
                 }
+                for c in self.connectors.values_mut() {
+                    swap_target(&mut c.first, kind, from, to);
+                    if let Some(t) = &mut c.second {
+                        swap_target(t, kind, from, to);
+                    }
+                }
                 if set {
                     self.rewrite_set_only(from, to);
                 }
@@ -284,7 +294,7 @@ impl Model {
                     self.suppressed_datums.insert(to.to_string());
                 }
             }
-            Kind::Section | Kind::Coupling | Kind::Contact | Kind::Tie | Kind::PointMass | Kind::Spring => {}
+            Kind::Section | Kind::Coupling | Kind::Contact | Kind::Tie | Kind::PointMass | Kind::Spring | Kind::Connector => {}
         }
     }
 

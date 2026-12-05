@@ -38,6 +38,7 @@ pub mod amplitudes;
 mod assembly_loads;
 pub mod bcs;
 pub mod check;
+pub mod connector;
 pub mod constraints;
 pub mod contact;
 mod convert;
@@ -77,6 +78,7 @@ use serde::{Deserialize, Serialize};
 pub use amplitudes::{Amplitude, AmplitudePoint, MAX_AMPLITUDE_POINTS, MAX_PERIODIC_TERMS, PeriodicTerm};
 pub use bcs::{BoundaryCondition, Dofs, MAGNETIC_POTENTIAL_DOF, MAX_PORTS, Symmetry, TEMPERATURE_DOF, Target};
 pub use check::{Diagnostic, Resolved, ResolvedSet, Severity};
+pub use connector::{Connector, ConnectorKind, ResolvedConnector};
 pub use constraints::{Coupling, CouplingKind, ReferencePoint};
 pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};
 pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
@@ -186,6 +188,8 @@ pub struct Model {
     masses: BTreeMap<String, PointMass>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     springs: BTreeMap<String, Spring>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    connectors: BTreeMap<String, Connector>,
     boundary_conditions: BTreeMap<String, BoundaryCondition>,
     loads: BTreeMap<String, Load>,
     /// Amplitudes (time histories of a factor), by name.
@@ -271,6 +275,8 @@ struct ModelData {
     masses: BTreeMap<String, PointMass>,
     #[serde(default)]
     springs: BTreeMap<String, Spring>,
+    #[serde(default)]
+    connectors: BTreeMap<String, Connector>,
     #[serde(default)]
     boundary_conditions: BTreeMap<String, BoundaryCondition>,
     #[serde(default)]
@@ -370,6 +376,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (n, v) in d.springs {
             m.add_spring(&n, v)?;
+        }
+        for (n, v) in d.connectors {
+            m.add_connector(&n, v)?;
         }
         for (n, v) in d.amplitudes {
             m.add_amplitude(&n, v)?;
@@ -557,6 +566,7 @@ impl Model {
             ties: self.ties.clone(),
             masses: self.masses.clone(),
             springs: self.springs.clone(),
+            connectors: self.connectors.clone(),
             boundary_conditions: self.boundary_conditions.clone(),
             loads: self.loads.clone(),
             amplitudes: self.amplitudes.clone(),
@@ -627,7 +637,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 22] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 23] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -638,6 +648,7 @@ impl Model {
             ("ties", self.ties.len()),
             ("masses", self.masses.len()),
             ("springs", self.springs.len()),
+            ("connectors", self.connectors.len()),
             ("boundary_conditions", self.boundary_conditions.len()),
             ("loads", self.loads.len()),
             ("initial_fields", self.initial_fields.len()),

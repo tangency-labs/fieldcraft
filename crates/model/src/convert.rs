@@ -243,6 +243,20 @@ impl Quantities for Spring {
     }
 }
 
+impl Quantities for Connector {
+    fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
+        let Connector { kind: _, first: _, second: _, axis: _, axis2: _, stiffness, damping } = self;
+        if let Some(k) = stiffness {
+            each(&mut k[..3], Q::Stiffness, f);
+            each(&mut k[3..], Q::RotationalStiffness, f);
+        }
+        if let Some(c) = damping {
+            each(&mut c[..3], Q::Damping, f);
+            each(&mut c[3..], Q::RotationalDamping, f);
+        }
+    }
+}
+
 impl Quantities for BoundaryCondition {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
         match self {
@@ -739,6 +753,7 @@ impl Model {
             ties,
             masses,
             springs,
+            connectors,
             boundary_conditions,
             loads,
             amplitudes,
@@ -776,6 +791,7 @@ impl Model {
         }
         masses.values_mut().for_each(|x| x.quantities(f));
         springs.values_mut().for_each(|x| x.quantities(f));
+        connectors.values_mut().for_each(|x| x.quantities(f));
         boundary_conditions.values_mut().for_each(|x| x.quantities(f));
         loads.values_mut().for_each(|x| x.quantities(f));
         amplitudes.values_mut().for_each(|x| x.quantities(f));
@@ -861,6 +877,7 @@ impl Model {
         keep_map(&self.ties, &c.ties, &b.ties, &mut out.ties);
         keep_map(&self.masses, &c.masses, &b.masses, &mut out.masses);
         keep_map(&self.springs, &c.springs, &b.springs, &mut out.springs);
+        keep_map(&self.connectors, &c.connectors, &b.connectors, &mut out.connectors);
         keep_map(&self.boundary_conditions, &c.boundary_conditions, &b.boundary_conditions, &mut out.boundary_conditions);
         keep_map(&self.loads, &c.loads, &b.loads, &mut out.loads);
         keep_map(&self.amplitudes, &c.amplitudes, &b.amplitudes, &mut out.amplitudes);
