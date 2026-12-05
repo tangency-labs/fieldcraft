@@ -34,9 +34,11 @@ const RESCAN: Duration = Duration::from_millis(1500);
 const AFTER_LOSS: Duration = Duration::from_millis(250);
 /// Queued events beyond this are dropped (the oldest first). A hostile device cannot grow memory.
 const MAX_EVENTS: usize = 256;
-/// Read buffer: far larger than any 3Dconnexion input report (at most 13 bytes are used); a
-/// descriptor-described report longer than this is truncated and so dropped by the layout.
-const READ_BUF: usize = 64;
+/// Read buffer: 4096 bytes plus the report id, the largest report Linux hidraw delivers
+/// (`HID_MAX_BUFFER_SIZE`). That is an assumption about the backends, not checked against the
+/// descriptor: a longer report would arrive cut short and the decoder drops it, never misreads it.
+/// 3D mice send reports of 7 to 13 bytes. Allocated once per device session.
+const READ_BUF: usize = 4096 + 1;
 /// Calibrations kept per device ([`SpaceMouse::set_calibration`]); setting one more drops the
 /// oldest, so a caller in a loop cannot grow memory.
 pub const MAX_CALIBRATIONS: usize = 16;
@@ -291,9 +293,13 @@ pub(crate) fn run<S: Source>(mut source: S, shared: &Shared, rescan: Duration, a
 /// Reads one device until it is lost (`false`) or a stop is requested (`true`), and returns that
 /// with the buttons still held when it ended.
 fn read_session<P: Port>(mut port: P, mut decoder: Decoder, device: (u16, u16), shared: &Shared) -> (bool, u32) {
-    let mut buf = [0u8; READ_BUF];
+    let mut buf = vec![0u8; READ_BUF];
     let mut sequence = 0u64;
     loop {
+        // A stop requested between reports ends the session at once.
+        if shared.stopped() {
+            return (true, decoder.buttons());
+        }
         match port.read(&mut buf, shared) {
             Read::Stopped => return (true, decoder.buttons()),
             Read::Lost => return (false, decoder.buttons()),
@@ -575,11 +581,21 @@ mod tests {
         let (tx, rx) = channel();
         plug.send(rx).unwrap();
         wait_for(&sm, |p| p.events.iter().any(|e| matches!(e, DeviceEvent::Connected(_))).then_some(()));
-        assert!(count.load(Ordering::SeqCst) >= 1, "connected");
+        // The callback runs on the reader thread after the event is queued: wait for it rather
+        // than read the count at once.
+        wait_until(|| count.load(Ordering::SeqCst) >= 1, "connected");
         let before = count.load(Ordering::SeqCst);
         tx.send(Step::Report(combined([5, 0, 0, 0, 0, 0]))).unwrap();
         wait_for(&sm, |p| p.motion);
-        assert!(count.load(Ordering::SeqCst) > before, "motion");
+        wait_until(|| count.load(Ordering::SeqCst) > before, "motion");
+    }
+
+    fn wait_until(mut done: impl FnMut() -> bool, what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn wait_for<T>(sm: &SpaceMouse, mut check: impl FnMut(&Polled) -> Option<T>) -> T {
@@ -707,7 +723,9 @@ mod tests {
             tx.send(Step::Report(bytes)).unwrap();
         }
         tx.send(Step::Report(combined([5, 5, 5, 5, 5, 5]))).unwrap();
-        let s = wait_for(&sm, |p| p.motion);
+        // A hostile report may itself read as motion: wait for the good one, which proves the
+        // reader is still running after all of them.
+        let s = wait_for(&sm, |p| p.motion.filter(|s| s.axes == [5; 6]));
         assert_eq!(s.axes, [5; 6]);
     }
 

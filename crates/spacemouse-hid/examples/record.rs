@@ -325,7 +325,12 @@ the full list and what each take asks for. Re-record one take with `record --tak
 
     fn record_session(out: &Path, takes: &[&Take]) -> Result<(), String> {
         std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
-        std::fs::write(out.join("README.md"), README.replace('\n', "\r\n")).map_err(|e| format!("cannot write README.md: {e}"))?;
+        // The format description, unless the folder already has one (kept as it is: it may be
+        // the committed one, edited since).
+        let readme = out.join("README.md");
+        if !readme.exists() {
+            std::fs::write(&readme, README.replace('\n', "\r\n")).map_err(|e| format!("cannot write README.md: {e}"))?;
+        }
 
         let sm = SpaceMouse::start().map_err(|e| format!("could not start the reader thread: {e}"))?;
         println!("Looking for the SpaceMouse (leave 3DxWare running)...");
@@ -364,11 +369,25 @@ the full list and what each take asks for. Re-record one take with `record --tak
                 let dev = device.clone().unwrap_or_else(|| found.clone());
                 let path = out.join(format!("{}.json", take.name));
                 report(take, &result);
+                if result.disconnected {
+                    // An interrupted take is not a trace of the movement: never saved.
+                    println!("  The device disconnected during the take, so it is not saved. Let's do it again.\n");
+                    continue;
+                }
                 print!("Keep it? Enter = keep, r = redo: ");
                 let _ = std::io::stdout().flush();
-                if read_line().as_deref() == Some("r") {
-                    println!();
-                    continue;
+                match read_line().as_deref() {
+                    // The input ended (Ctrl+Z, Ctrl+D or a closed pipe): stop without writing,
+                    // so an unattended prompt never overwrites a take.
+                    None => {
+                        println!("\nStopped. This take was not saved; takes already written are kept.");
+                        return Ok(());
+                    }
+                    Some("r") => {
+                        println!();
+                        continue;
+                    }
+                    Some(_) => {}
                 }
                 std::fs::write(&path, trace_json(take.name, &dev, &result.samples).replace('\n', "\r\n"))
                     .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -422,15 +441,19 @@ the full list and what each take asks for. Re-record one take with `record --tak
                 match e {
                     DeviceEvent::Connected(d) => *device = Some(d),
                     DeviceEvent::Disconnected => disconnected = true,
-                    DeviceEvent::Buttons { state, at, .. } => {
+                    // Only what happened inside the take's window becomes a row.
+                    DeviceEvent::Buttons { state, at, .. } if at >= start && at <= end => {
+                        // Motion is stale once it is REST_TIMEOUT old or older (as the device
+                        // layer reads it), so a button edge copies only fresher axes.
                         let axes = latest
-                            .filter(|(t, _)| at.saturating_duration_since(*t) <= fieldcraft_spacemouse_hid::REST_TIMEOUT)
+                            .filter(|(t, _)| at.saturating_duration_since(*t) < fieldcraft_spacemouse_hid::REST_TIMEOUT)
                             .map_or([0; AXES], |(_, a)| a);
                         samples.push(Sample { t_ms: since_ms(at, start), axes, buttons: state, seq: None });
                     }
+                    DeviceEvent::Buttons { .. } => {}
                 }
             }
-            if let Some(m) = polled.motion.filter(|m| m.sequence > last_seq && m.at >= start) {
+            if let Some(m) = polled.motion.filter(|m| m.sequence > last_seq && m.at >= start && m.at <= end) {
                 if last_seq != 0 {
                     missed += m.sequence - last_seq - 1;
                 }

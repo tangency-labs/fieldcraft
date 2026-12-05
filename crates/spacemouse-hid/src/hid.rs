@@ -85,7 +85,9 @@ impl Source for HidSource {
                     product_id: device.product_id,
                     path: format!("{:?}", device.id),
                     motion_controller,
-                    has_descriptor: descriptor.is_some(),
+                    // A descriptor counts only when it describes a usable layout: one that names
+                    // no motion axes is read through the fixed format like no descriptor at all.
+                    has_descriptor: descriptor.as_deref().and_then(Decoder::from_descriptor).is_some(),
                 };
                 found.push((candidate, device, descriptor));
             }
@@ -133,13 +135,13 @@ struct Candidate {
     path: String,
     /// 3Dconnexion or Logitech ([`is_motion_controller`]).
     motion_controller: bool,
-    /// The platform handed over a report descriptor.
+    /// The platform handed over a report descriptor that describes a usable layout.
     has_descriptor: bool,
 }
 
 /// The order in which to try the candidates (indices into `candidates`), deterministic whatever
 /// order the OS enumerated them in: a 3Dconnexion/Logitech device first, then devices with a
-/// readable descriptor (so their layout is known, not assumed), then the rest; ties by vendor id,
+/// descriptor that describes a usable layout (so their layout is known, not assumed), then the rest; ties by vendor id,
 /// product id and path. Without a descriptor (Windows, macOS) an unrelated multi-axis device
 /// would be read with 3Dconnexion's fixed format, so it must never hide a real 3D mouse.
 fn rank_candidates(candidates: &[Candidate]) -> Vec<usize> {
@@ -188,7 +190,14 @@ impl Port for HidPort {
     fn read(&mut self, buf: &mut [u8], shared: &Shared) -> Read {
         // The device sends nothing at rest, so the read may wait for ever: race it with the
         // stop signal so dropping the handle ends the thread.
+        // The stop signal is polled first (`or` polls its first future first), so a stop wins
+        // over a report that is ready at the same moment and a device streaming reports cannot
+        // keep the thread alive after its handle was dropped.
         block_on(or(
+            async {
+                shared.stop_signal().await;
+                Read::Stopped
+            },
             async {
                 match self.reader.read_input_report(buf).await {
                     Ok(n) => Read::Report(n),
@@ -197,10 +206,6 @@ impl Port for HidPort {
                         Read::Lost
                     }
                 }
-            },
-            async {
-                shared.stop_signal().await;
-                Read::Stopped
             },
         ))
     }
