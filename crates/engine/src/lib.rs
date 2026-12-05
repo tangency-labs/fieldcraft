@@ -154,12 +154,16 @@ impl EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
-/// The result of a solved step, from the implicit, the explicit or the lattice Boltzmann solver.
+/// The result of a solved step, from the implicit, the explicit or the lattice Boltzmann solver,
+/// or from the finite cell solver on a grid.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepResult {
     Implicit(fieldcraft_solver::StepResult),
     Explicit(ExplicitResult),
     Fluid(Box<fieldcraft_lbm::FluidResult>),
+    /// A static step solved with no mesh (`solve.static.grid`), kept on the body's surface
+    /// ([`results::GridResult`]).
+    Grid(Box<results::GridResult>),
 }
 
 impl StepResult {
@@ -168,6 +172,7 @@ impl StepResult {
             StepResult::Implicit(r) => r.step(),
             StepResult::Explicit(r) => &r.step,
             StepResult::Fluid(r) => &r.step,
+            StepResult::Grid(r) => &r.result.step,
         }
     }
 
@@ -178,16 +183,19 @@ impl StepResult {
             StepResult::Explicit(r) => &r.nodes,
             // A fluid result is per cell, not per node.
             StepResult::Fluid(_) => &[],
+            // The points it is sampled at, labelled above every mesh node.
+            StepResult::Grid(r) => &r.result.nodes,
         }
     }
 
-    /// The result as a file keeps it.
-    pub fn as_stored(&self) -> fieldcraft_io::results::SolvedRef<'_> {
+    /// The result as a file keeps it; `None` for one files do not keep (a grid solve's).
+    pub fn as_stored(&self) -> Option<fieldcraft_io::results::SolvedRef<'_>> {
         use fieldcraft_io::results::SolvedRef;
         match self {
-            StepResult::Implicit(r) => SolvedRef::Implicit(r),
-            StepResult::Explicit(r) => SolvedRef::Explicit(r),
-            StepResult::Fluid(r) => SolvedRef::Fluid(r),
+            StepResult::Implicit(r) => Some(SolvedRef::Implicit(r)),
+            StepResult::Explicit(r) => Some(SolvedRef::Explicit(r)),
+            StepResult::Fluid(r) => Some(SolvedRef::Fluid(r)),
+            StepResult::Grid(_) => None,
         }
     }
 }
@@ -898,6 +906,8 @@ impl Session {
         }
         let step = result.step().to_string();
         let changed = self.results.get(&step).is_none_or(|(_, old)| old.as_ref() != &result);
+        // What a save writes changes when the new result is one files keep, or replaces one.
+        let saved = result.as_stored().is_some() || self.results.get(&step).is_some_and(|(_, old)| old.as_stored().is_some());
         match fieldcraft_io::results::definition_hash(&self.model, &step, &self.sources) {
             Some(f) => self.result_inputs.insert(step.clone(), f),
             None => self.result_inputs.remove(&step),
@@ -906,7 +916,9 @@ impl Session {
         if changed {
             self.invalidate_continued_after(&step);
         }
-        self.results_stored = self.results_stored.wrapping_add(1);
+        if saved {
+            self.results_stored = self.results_stored.wrapping_add(1);
+        }
         cmd::views::show_pending(self, &step);
     }
 
@@ -938,13 +950,14 @@ impl Session {
     }
 
     /// Every step's latest result with the definition it was solved from, as files keep them (a
-    /// result whose step is gone is kept with a definition no model has).
+    /// result whose step is gone is kept with a definition no model has); a result files do not
+    /// keep is left out.
     pub(crate) fn stored_results(&self) -> Vec<(&str, fieldcraft_io::results::StoredRef<'_>)> {
         self.results
             .iter()
-            .map(|(step, (_, r))| {
+            .filter_map(|(step, (_, r))| {
                 let definition = self.result_inputs.get(step).copied().unwrap_or([0; 32]);
-                (step.as_str(), fieldcraft_io::results::StoredRef { definition, result: r.as_stored() })
+                Some((step.as_str(), fieldcraft_io::results::StoredRef { definition, result: r.as_stored()? }))
             })
             .collect()
     }
@@ -954,9 +967,11 @@ impl Session {
     /// others go stale.
     fn refresh_results(&mut self) {
         let revision = self.revision;
-        for (step, (solved, _)) in self.results.iter_mut().filter(|(_, (r, _))| *r != revision) {
+        for (step, (solved, result)) in self.results.iter_mut().filter(|(_, (r, _))| *r != revision) {
             let read = self.result_inputs.get(step).copied();
-            if read.is_some() && read == fieldcraft_io::results::definition_hash(&self.model, step, &self.sources) {
+            // A grid solve's result is solved on the design itself, not on a mesh.
+            let same_design = result.grid().is_none_or(|g| g.design.is(self.design.as_ref()));
+            if same_design && read.is_some() && read == fieldcraft_io::results::definition_hash(&self.model, step, &self.sources) {
                 *solved = revision;
             }
         }

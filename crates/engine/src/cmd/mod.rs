@@ -364,15 +364,20 @@ pub(crate) fn points(p: &Value, key: &str, max_len: usize) -> Result<Vec<[f64; 3
 
 /// A required list of labels (each in 1..=MAX_LABEL), at most `max_len` long.
 pub(crate) fn labels(p: &Value, key: &str, max_len: usize) -> Result<Vec<u32>> {
+    labels_to(p, key, max_len, MAX_LABEL)
+}
+
+/// [`labels`] in 1..=`top`: a grid solve's result names its points above every mesh label.
+pub(crate) fn labels_to(p: &Value, key: &str, max_len: usize, top: u32) -> Result<Vec<u32>> {
     let raw = p
         .get(key)
         .and_then(Value::as_array)
         .filter(|a| a.len() <= max_len)
         .ok_or_else(|| wrong(p, key, ProblemKind::NotAList { max: max_len, what: "labels" }))?;
     raw.iter()
-        .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| (1..=MAX_LABEL).contains(n)))
+        .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| (1..=top).contains(n)))
         .collect::<Option<Vec<u32>>>()
-        .ok_or_else(|| EngineError::invalid(key, format!("must be labels in 1..={MAX_LABEL}")))
+        .ok_or_else(|| EngineError::invalid(key, format!("must be labels in 1..={top}")))
 }
 
 /// A required path parameter, as given.
