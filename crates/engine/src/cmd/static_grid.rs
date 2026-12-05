@@ -11,6 +11,7 @@ use fieldcraft_fcm::{Basis, MAX_DEGREE, MAX_REFINE, Options, Solution, Solver, S
 use fieldcraft_fcm_step::{Face, MAX_AT, MAX_RELATIVE_CELL, MIN_RELATIVE_CELL, Part, Peak, Problem, REFINE, RELATIVE_CELL};
 use fieldcraft_geometry::Shape;
 use fieldcraft_mesh::MIN_RELATIVE_TOLERANCE;
+use fieldcraft_mesh::surface::BoundarySurface;
 use fieldcraft_mesh::tet::geometry::AnalyticSurface;
 use fieldcraft_model::listed;
 use fieldcraft_model::units::Quantity;
@@ -173,6 +174,15 @@ fn length_in(s: &Session, p: &Value, key: &str, parts: (f64, f64), diagonal: f64
     }
 }
 
+/// The surface of `shape`, triangulated within `tolerance` (a length of the model), as the
+/// solver takes it: the geometry is in its own frame, the surface in the model's.
+pub(super) fn surface(shape: &Shape, tolerance: f64) -> Result<BoundarySurface> {
+    let mesh = shape.tessellate(crate::units::to_geometry_length(tolerance))?;
+    let positions: Vec<[f64; 3]> = mesh.positions.iter().map(|p| crate::units::geometry_point(*p)).collect();
+    let weld_distance = crate::units::geometry_length(mesh.weld_distance);
+    Ok(fieldcraft_fcm_step::surface(&shape.name, &positions, &mesh.triangles, &mesh.tri_face, weld_distance)?)
+}
+
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(p)?;
     let threads = threads(s, p)?;
@@ -206,10 +216,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     };
 
     fieldcraft_model::progress::check()?;
-    let mesh = shape.tessellate(crate::units::to_geometry_length(tolerance))?;
-    let positions: Vec<[f64; 3]> = mesh.positions.iter().map(|p| crate::units::geometry_point(*p)).collect();
-    let weld_distance = crate::units::geometry_length(mesh.weld_distance);
-    let surface = fieldcraft_fcm_step::surface(&shape.name, &positions, &mesh.triangles, &mesh.tri_face, weld_distance)?;
+    let surface = surface(shape, tolerance)?;
     let exact = super::mesh::analytic_surfaces(shape);
     let faces: Vec<Face> = shape
         .faces()

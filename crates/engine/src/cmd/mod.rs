@@ -1,6 +1,7 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
 mod block;
+mod bond_find;
 mod cells;
 mod contact;
 pub(crate) mod datum;
@@ -213,6 +214,7 @@ pub static ALL: &[CommandSpec] = &[
     contact::BOND,
     contact::BOND_EDIT,
     contact::BOND_DELETE,
+    bond_find::FIND,
     contact::RIGID_WALL,
     contact::RIGID_WALL_EDIT,
     contact::RIGID_WALL_DELETE,
