@@ -2082,6 +2082,7 @@ dependencies = [
  "egui",
  "embed-resource",
  "fieldcraft-engine",
+ "fieldcraft-fv-gpu",
  "fieldcraft-io",
  "fieldcraft-lbm-gpu",
  "fieldcraft-mesh-gpu",
@@ -2104,6 +2105,7 @@ name = "fieldcraft-cli"
 version = "0.9.1"
 dependencies = [
  "fieldcraft-engine",
+ "fieldcraft-fv-gpu",
  "fieldcraft-gpu",
  "fieldcraft-io",
  "fieldcraft-lbm-gpu",

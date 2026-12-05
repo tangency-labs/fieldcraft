@@ -22,6 +22,7 @@ neg_cmp_op_on_partial_ord = "allow"
 [dependencies]
 fieldcraft-engine = { workspace = true }
 fieldcraft-lbm-gpu = { workspace = true }
+fieldcraft-fv-gpu = { workspace = true }
 fieldcraft-mesh-gpu = { workspace = true }
 fieldcraft-ui-egui = { workspace = true }
 fieldcraft-io = { workspace = true }
