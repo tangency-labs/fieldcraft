@@ -16,8 +16,10 @@
 //! like an element's declared kinds; [`dof_of`] then finds its unknowns there.
 
 use fieldcraft_fem::{DofKind, DofSet};
-use fieldcraft_model::{Resolved, ResolvedSpring};
+use fieldcraft_model::connector::axis_zero;
+use fieldcraft_model::{Resolved, ResolvedConnector, ResolvedSpring};
 
+use crate::constraints::lever_zero;
 use crate::sparse::{Csr, add_entry};
 use crate::system::Mesh;
 use crate::{Error, Result};
@@ -34,12 +36,14 @@ pub struct MassAt {
     pub inertia: [[f64; 3]; 3],
 }
 
-/// A spring or dashpot on global degrees of freedom: the elongation is Σ c u over `terms`, whose
-/// coefficients are the direction's on the second end and their negatives on the first.
+/// A spring, dashpot or elastic/damped connector component on global degrees of freedom: the
+/// relative motion is Σ c u over `terms`, whose coefficients are the direction's on the second
+/// end and their negatives on the first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpringAt {
     pub name: String,
     pub dashpot: bool,
+    pub connector: bool,
     /// Connected to the ground (one end only).
     pub grounded: bool,
     pub terms: Vec<(usize, f64)>,
@@ -70,13 +74,23 @@ pub fn needs(resolved: &Resolved, planar: bool) -> impl Iterator<Item = (u32, Do
         let kinds = if s.direction.is_rotational() { rotations } else { translations };
         std::iter::once((s.first, kinds)).chain(s.second.map(|b| (b, kinds)))
     });
-    masses.chain(springs)
+    let connectors = resolved.connectors.iter().flat_map(move |c| {
+        let rot = c.kind.locks_rotation() || c.stiffness[3..].iter().any(|&v| v > 0.0) || c.damping[3..].iter().any(|&v| v > 0.0);
+        let kinds = if rot { translations.union(rotations) } else { translations };
+        std::iter::once((c.first, kinds)).chain(c.second.map(|b| (b, kinds)))
+    });
+    masses.chain(springs).chain(connectors)
 }
 
 /// The global degree of freedom of direction `d` (0–2 translations, 3–5 rotations) of a node or
 /// reference point label, or `None` when the node has no such direction.
 pub fn dof_of(mesh: &Mesh, label: u32, d: usize) -> Option<usize> {
     mesh.layout.dof(mesh.layout.slot(label)?, DofKind::from_direction(d)?)
+}
+
+fn label_xyz(mesh: &Mesh, label: u32) -> Option<[f64; 3]> {
+    let slot = mesh.layout.slot(label)?;
+    if slot < mesh.labels.len() { mesh.xyz.get(slot).copied() } else { mesh.points.get(slot - mesh.labels.len()).map(|p| p.xyz) }
 }
 
 fn missing(what: &str, name: &str, label: u32, d: usize) -> Error {
@@ -93,6 +107,23 @@ fn ends(mesh: &Mesh, s: &ResolvedSpring, label: u32, sign: f64) -> Result<Vec<(u
         .filter(|(_, c)| **c != 0.0)
         .map(|(d, c)| dof_of(mesh, label, d).map(|dof| (dof, sign * c)).ok_or_else(|| missing(s.kind(), &s.name, label, d)))
         .collect()
+}
+
+/// The connector terms at one end for local component `comp` (0..3 translations, 3..6 rotations).
+fn connector_end(mesh: &Mesh, c: &ResolvedConnector, label: u32, comp: usize, sign: f64) -> Result<Vec<(usize, f64)>> {
+    let rot = comp >= 3;
+    let axis = c.frame[comp % 3];
+    let offset = if rot { 3 } else { 0 };
+    let mut terms = Vec::with_capacity(3);
+    for (k, v) in axis.into_iter().enumerate() {
+        if axis_zero(v) {
+            continue;
+        }
+        let d = offset + k;
+        let dof = dof_of(mesh, label, d).ok_or_else(|| missing("connector", &c.name, label, d))?;
+        terms.push((dof, sign * v));
+    }
+    Ok(terms)
 }
 
 impl Discrete {
@@ -122,7 +153,76 @@ impl Discrete {
             if let Some(b) = s.second {
                 terms.extend(ends(mesh, s, b, 1.0)?);
             }
-            out.springs.push(SpringAt { name: s.name.clone(), dashpot: s.dashpot, grounded: s.second.is_none(), terms, value: s.value });
+            out.springs.push(SpringAt {
+                name: s.name.clone(),
+                dashpot: s.dashpot,
+                connector: false,
+                grounded: s.second.is_none(),
+                terms,
+                value: s.value,
+            });
+        }
+        let planar = mesh.theory.is_some();
+        for c in &resolved.connectors {
+            let xa = label_xyz(mesh, c.first);
+            let xb = c.second.and_then(|b| label_xyz(mesh, b));
+            if c.kind == fieldcraft_model::ConnectorKind::Bushing
+                && let (Some(xa), Some(xb)) = (xa, xb)
+                && !fieldcraft_model::connector::endpoints_coincide(xa, xb, mesh.coordinate_scale)
+            {
+                return Err(Error::Invalid(format!(
+                    "connector `{}`: a two-point bushing acts directly on endpoint DOFs without a lever-arm offset and requires coincident endpoints (place the endpoints at the same point or use a grounded bushing)",
+                    c.name
+                )));
+            }
+            for comp in 0..6 {
+                let k_val = c.stiffness[comp];
+                let c_val = c.damping[comp];
+                if k_val == 0.0 && c_val == 0.0 {
+                    continue;
+                }
+                let mut terms = connector_end(mesh, c, c.first, comp, -1.0)?;
+                if let Some(b) = c.second {
+                    terms.extend(connector_end(mesh, c, b, comp, 1.0)?);
+                    if comp < 3
+                        && c.kind != fieldcraft_model::ConnectorKind::Bushing
+                        && let (Some(xa), Some(xb)) = (xa, xb)
+                    {
+                        let r = [xb[0] - xa[0], xb[1] - xa[1], xb[2] - xa[2]];
+                        let e = c.frame[comp];
+                        // −eᵢ · (θ × r) = −(r × eᵢ) · θ_first, matching `connector_rows`.
+                        let lever = [r[1] * e[2] - r[2] * e[1], r[2] * e[0] - r[0] * e[2], r[0] * e[1] - r[1] * e[0]];
+                        for (k, &lv) in lever.iter().enumerate() {
+                            if lever_zero(lv, r) || (planar && k != 2) {
+                                continue;
+                            }
+                            if let Some(dr) = dof_of(mesh, c.first, 3 + k) {
+                                terms.push((dr, -lv));
+                            }
+                        }
+                    }
+                }
+                if k_val > 0.0 {
+                    out.springs.push(SpringAt {
+                        name: c.name.clone(),
+                        dashpot: false,
+                        connector: true,
+                        grounded: c.second.is_none(),
+                        terms: terms.clone(),
+                        value: k_val,
+                    });
+                }
+                if c_val > 0.0 {
+                    out.springs.push(SpringAt {
+                        name: c.name.clone(),
+                        dashpot: true,
+                        connector: true,
+                        grounded: c.second.is_none(),
+                        terms,
+                        value: c_val,
+                    });
+                }
+            }
         }
         Ok(out)
     }
@@ -138,14 +238,26 @@ impl Discrete {
         self.couplings().flatten()
     }
 
+    /// Whether any spring or elastic connector adds stiffness.
+    pub fn has_stiffness(&self) -> bool {
+        self.springs.iter().any(|s| !s.dashpot)
+    }
+
     /// Names of the dashpots, which static and frequency steps ignore.
     pub fn dashpots(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = self.springs.iter().filter(|s| s.dashpot).map(|s| s.name.as_str()).collect();
+        let mut names: Vec<&str> = self.springs.iter().filter(|s| s.dashpot && !s.connector).map(|s| s.name.as_str()).collect();
         names.dedup();
         names
     }
 
-    /// Add the springs' stiffness.
+    /// Names of connectors with viscous damping, which static and frequency steps ignore.
+    pub fn damped_connectors(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.springs.iter().filter(|s| s.dashpot && s.connector).map(|s| s.name.as_str()).collect();
+        names.dedup();
+        names
+    }
+
+    /// Add the springs' and elastic connectors' stiffness.
     pub fn add_stiffness(&self, k: &mut Csr) -> Result<()> {
         for s in self.springs.iter().filter(|s| !s.dashpot) {
             for (i, ci) in &s.terms {

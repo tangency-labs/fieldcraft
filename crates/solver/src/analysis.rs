@@ -13,7 +13,7 @@ use serde::Serialize;
 use fieldcraft_parallel as parallel;
 
 use crate::cholesky::{Factor, FactorError, UpperColumns};
-use crate::constraints::{Budget, Reduction, coupling_rows, support_rows, symmetry_rows};
+use crate::constraints::{Budget, Reduction, connector_rows, coupling_rows, support_rows, symmetry_rows};
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
 use crate::ordering::fill_reducing_order;
@@ -358,6 +358,13 @@ pub(crate) fn ignored_dashpots(mesh: &Mesh, warnings: &mut Vec<String>) {
             names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
         ));
     }
+    let connectors = mesh.discrete.damped_connectors();
+    if !connectors.is_empty() {
+        warnings.push(format!(
+            "connector damping on {} acts in dynamic and harmonic steps only; this step ignores it",
+            connectors.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
+        ));
+    }
 }
 
 /// Constraint rows, prescribed values and their elimination for a step.
@@ -371,14 +378,20 @@ pub(crate) struct Setup<'a> {
 
 pub(crate) fn reduction(s: &Setup, values: bool, order: &[usize], budget: Budget, warnings: &mut Vec<String>) -> Result<Reduction> {
     let mut rows = coupling_rows(s.model, s.resolved, s.mesh)?;
+    let (grounded_conn, linked_conn): (Vec<_>, Vec<_>) = connector_rows(s.model, s.resolved, s.mesh)?
+        .into_iter()
+        .partition(|r| matches!(r.source, crate::constraints::Source::Connector { grounded: true }));
+    rows.extend(linked_conn);
     rows.extend(crate::tie::rows(s.model, s.resolved, s.mesh, warnings)?);
     // Reference point directions exist when a coupling, tie or discrete element uses them.
-    let used: std::collections::BTreeSet<usize> = rows.iter().flat_map(|r| r.terms.iter().map(|t| t.0)).chain(s.mesh.extra_dofs()).collect();
+    let used: std::collections::BTreeSet<usize> =
+        rows.iter().chain(&grounded_conn).flat_map(|r| r.terms.iter().map(|t| t.0)).chain(s.mesh.extra_dofs()).collect();
     let node_dofs = s.mesh.layout.node_dofs();
-    // Boundary conditions first, as the elimination takes them: inclined symmetry planes, then
-    // frictionless and cylindrical supports.
+    // Boundary conditions first, as the elimination takes them: inclined symmetry planes,
+    // frictionless and cylindrical supports, and grounded connectors.
     let mut symmetry = symmetry_rows(s.model, s.resolved, s.mesh, s.step, |d| d < node_dofs || used.contains(&d))?;
     symmetry.extend(support_rows(s.model, s.resolved, s.mesh, s.step, values, warnings)?);
+    symmetry.extend(grounded_conn);
     symmetry.append(&mut rows);
     let rows = symmetry;
     Reduction::new(
@@ -967,5 +980,160 @@ mod tests {
             }
         });
         assert_eq!(model, before);
+    }
+
+    #[test]
+    fn bushing_harmonic_impedance_and_newmark_implicit_dynamic() {
+        use fieldcraft_model::{Connector, ConnectorKind, Load, PointMass, ReferencePoint, Target};
+        use num_complex::Complex64;
+
+        let mut model = Model::default();
+        model.add_reference_point("base", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 1 }).unwrap();
+        model.add_reference_point("tip", ReferencePoint { xyz: [0.0, 0.0, 0.0], label: 2 }).unwrap();
+        model.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::ReferencePoint("base".into()) }).unwrap();
+        let (k_ax, c_ax, m_val) = (1.0e4, 40.0, 2.5);
+        let (k_tr, c_tr, i_val) = (4.0e3, 8.0, 0.5);
+        let axis = [3.0, 4.0, 0.0];
+        let dir = [0.6, 0.8, 0.0];
+        let n_perp = [0.0, 0.0, 1.0];
+        model
+            .add_connector(
+                "bush",
+                Connector {
+                    kind: ConnectorKind::Bushing,
+                    first: Target::ReferencePoint("base".into()),
+                    second: Some(Target::ReferencePoint("tip".into())),
+                    axis: Some(axis),
+                    axis2: Some(n_perp),
+                    stiffness: Some([k_ax, k_tr, k_tr, 500.0, 500.0, 500.0]),
+                    damping: Some([c_ax, c_tr, c_tr, 2.0, 2.0, 2.0]),
+                },
+            )
+            .unwrap();
+        model
+            .add_mass(
+                "pm",
+                PointMass {
+                    target: Target::ReferencePoint("tip".into()),
+                    mass: Some(fieldcraft_model::Mass::Isotropic(m_val)),
+                    inertia: Some([i_val, i_val, i_val, 0.0, 0.0, 0.0]),
+                },
+            )
+            .unwrap();
+        let f_mag = 120.0;
+        model
+            .add_load(
+                "force",
+                Load::Force {
+                    target: Target::ReferencePoint("tip".into()),
+                    vector: dir.map(|v| v * f_mag),
+                    distribution: fieldcraft_model::Distribution::Total,
+                },
+            )
+            .unwrap();
+        let mut step = Step::new("Static", Procedure::Static {});
+        step.boundary_conditions.insert("hold".into());
+        step.loads.insert("force".into());
+        model.add_step(step, None).unwrap();
+
+        let resolved = model.resolve().unwrap();
+        let step_ref = model.step("Static").unwrap();
+        let limits = Limits::default();
+        let mesh = Mesh::new(&model, &resolved, limits.max_dofs).unwrap();
+        let (graph, order) = pattern(&mesh);
+        let mut warnings = Vec::new();
+        let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step: step_ref };
+        let red = reduction(&setup, true, &order, budget(&limits, &mesh, &graph, 3), &mut warnings).unwrap();
+        let Assembled { k, m } = assemble(&mesh, &graph, Some(MassKind::Lumped)).unwrap();
+        let mut c = graph.zero_matrix(&mesh.layout);
+        mesh.discrete.add_damping(&mut c).unwrap();
+        let m = m.unwrap();
+        let [kff, mff, cff] = red.reduce([&k, &m, &c]).unwrap();
+        let f_full = loads(&model, &resolved, &mesh, step_ref, &red.active).unwrap();
+        let f_red = red.rhs(&f_full, &k);
+
+        // 1. Harmonic frequency response: (K - ω² M + i ω C) q = F via complex LDLᵀ.
+        let omega = 50.0;
+        let kc = kff.map_values(Complex64::from);
+        let mc = mff.map_values(Complex64::from);
+        let cc = cff.map_values(Complex64::from);
+        let z = kc.add_scaled(Complex64::new(-omega * omega, 0.0), &mc).unwrap().add_scaled(Complex64::new(0.0, omega), &cc).unwrap();
+        let factor = crate::ldlt::LdltFactor::<Complex64>::new(&UpperColumns::from_symmetric(&z), limits.max_factor_entries).unwrap();
+        let mut q_harm: Vec<Complex64> = f_red.iter().map(|&v| Complex64::new(v, 0.0)).collect();
+        factor.solve(&mut q_harm).unwrap();
+        let mut u_real = vec![0.0; mesh.dofs()];
+        let mut u_imag = vec![0.0; mesh.dofs()];
+        let q_r = red.expand(&q_harm.iter().map(|z| z.re).collect::<Vec<_>>(), false);
+        let q_i = red.expand(&q_harm.iter().map(|z| z.im).collect::<Vec<_>>(), false);
+        u_real.copy_from_slice(&q_r);
+        u_imag.copy_from_slice(&q_i);
+        let (_, _, tip_r) = split(&u_real, &mesh);
+        let (_, _, tip_i) = split(&u_imag, &mesh);
+        let ux_complex = Complex64::new(tip_r[1][0], tip_i[1][0]) * dir[0] + Complex64::new(tip_r[1][1], tip_i[1][1]) * dir[1];
+        let exact = Complex64::new(f_mag, 0.0) / Complex64::new(k_ax - omega * omega * m_val, omega * c_ax);
+        assert!((ux_complex - exact).norm() < 1e-12, "harmonic mismatch: {ux_complex} vs {exact}");
+
+        // 2. Implicit dynamic decay via Newmark-β (γ = 1/2, β = 1/4) from initial axial unit displacement.
+        let neq = red.neq();
+        let dt = 1e-4;
+        let (gamma, beta) = (0.5, 0.25);
+        let eff = kff.add_scaled(1.0 / (beta * dt * dt), &mff).unwrap().add_scaled(gamma / (beta * dt), &cff).unwrap();
+        let eff_chol = factor_raw(&eff, &limits).unwrap();
+        // Map free equations for tip translations.
+        let mut u = vec![0.0; neq];
+        let mut v = vec![0.0; neq];
+        let tip_slot = mesh.layout.point_slot(1);
+        for (axis_i, &c_dir) in dir.iter().enumerate() {
+            if c_dir != 0.0 {
+                let d = mesh.layout.dof(tip_slot, DofKind::from_direction(axis_i).unwrap()).unwrap();
+                let eq = red.eq_dof.iter().position(|&ed| ed == d).unwrap();
+                u[eq] = c_dir * 1e-2;
+            }
+        }
+        // Solve M a0 = -(C v + K u).
+        let m_chol = factor_raw(&mff, &limits).unwrap();
+        let mut ku = vec![0.0; neq];
+        kff.mul(&u, &mut ku);
+        let mut a: Vec<f64> = ku.iter().map(|&x| -x).collect();
+        m_chol.solve(&mut a).unwrap();
+
+        let steps = 500;
+        let (mut m_rhs, mut c_rhs) = (vec![0.0; neq], vec![0.0; neq]);
+        for _ in 0..steps {
+            let mut u_pred = vec![0.0; neq];
+            let mut v_pred = vec![0.0; neq];
+            for i in 0..neq {
+                u_pred[i] = u[i] + dt * v[i] + 0.5 * (1.0 - 2.0 * beta) * dt * dt * a[i];
+                v_pred[i] = v[i] + (1.0 - gamma) * dt * a[i];
+            }
+            mff.mul(&u_pred, &mut m_rhs);
+            cff.mul(&u_pred, &mut c_rhs);
+            let mut cv = vec![0.0; neq];
+            cff.mul(&v_pred, &mut cv);
+            let mut rhs = vec![0.0; neq];
+            let a0 = 1.0 / (beta * dt * dt);
+            let a1 = gamma / (beta * dt);
+            for i in 0..neq {
+                rhs[i] = a0 * m_rhs[i] + a1 * c_rhs[i] - cv[i];
+            }
+            let mut u_next = rhs;
+            eff_chol.solve(&mut u_next).unwrap();
+            let mut a_next = vec![0.0; neq];
+            for i in 0..neq {
+                a_next[i] = a0 * (u_next[i] - u_pred[i]);
+                v[i] = v_pred[i] + gamma * dt * a_next[i];
+            }
+            u = u_next;
+            a = a_next;
+        }
+        let u_full = red.expand(&u, false);
+        let (_, _, tip_dyn) = split(&u_full, &mesh);
+        let u_axial = tip_dyn[1][0] * dir[0] + tip_dyn[1][1] * dir[1];
+        let t_end = f64::from(steps) * dt;
+        let wn = (k_ax / m_val).sqrt();
+        let zeta = c_ax / (2.0 * (k_ax * m_val).sqrt());
+        let wd = wn * (1.0 - zeta * zeta).sqrt();
+        let u_exact = 1e-2 * (-zeta * wn * t_end).exp() * ((wd * t_end).cos() + (zeta / (1.0 - zeta * zeta).sqrt()) * (wd * t_end).sin());
+        assert!((u_axial - u_exact).abs() < 2e-5, "Newmark-beta transient mismatch: {u_axial} vs {u_exact}");
     }
 }

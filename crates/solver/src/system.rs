@@ -579,6 +579,9 @@ pub struct Mesh {
     pub discrete: crate::discrete::Discrete,
     /// The generalized plane strain reference points' unknowns ([`GENERALIZED_KINDS`]).
     pub generalized: Vec<usize>,
+    /// The model's largest coordinate magnitude ([`fieldcraft_model::Model::coordinate_scale`]),
+    /// the scale coincidence of endpoints is judged against.
+    pub coordinate_scale: f64,
 }
 
 impl Mesh {
@@ -668,7 +671,10 @@ impl Mesh {
                     SectionKind::Beam { .. } => Some("beams"),
                     _ => None,
                 })
-                .or_else(|| (!model.masses().is_empty() || !model.springs().is_empty()).then_some("point masses, springs and dashpots"))
+                .or_else(|| {
+                    (!model.masses().is_empty() || !model.springs().is_empty() || !model.connectors().is_empty())
+                        .then_some("point masses, springs, dashpots and connectors")
+                })
         {
             return Err(Error::NotSupported(format!("{what} in axisymmetric models")));
         }
@@ -842,6 +848,7 @@ impl Mesh {
             warnings,
             discrete: crate::discrete::Discrete::default(),
             generalized: Vec::new(),
+            coordinate_scale: model.coordinate_scale(),
         };
         for e in elements {
             let idx: Vec<usize> = e.nodes.iter().filter_map(|n| mesh.node(*n)).collect();
@@ -978,7 +985,7 @@ pub fn prescribed(
             && mesh.point(rp).is_none()
         {
             warnings.push(format!(
-                "boundary condition `{name}` acts on reference point `{rp}`, which no coupling ties to the mesh and no spring or point mass uses; it holds nothing"
+                "boundary condition `{name}` acts on reference point `{rp}`, which no coupling ties to the mesh and no spring, connector or point mass uses; it holds nothing"
             ));
             continue;
         }
@@ -1081,7 +1088,7 @@ pub fn loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, activ
                     && mesh.point(rp).is_none()
                 {
                     return Err(Error::Invalid(format!(
-                        "load `{name}` acts on reference point `{rp}`, which no coupling ties to the mesh and no spring or point mass uses"
+                        "load `{name}` acts on reference point `{rp}`, which no coupling ties to the mesh and no spring, connector or point mass uses"
                     )));
                 }
                 // Moments act on the rotations, which reference points and the nodes of shells
