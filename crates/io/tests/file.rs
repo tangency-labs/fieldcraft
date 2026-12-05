@@ -375,7 +375,7 @@ fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
 #[test]
 fn prior_results_version_is_detected_without_decoding_it() {
     use fieldcraft_io::results::{self, Decoded};
-    assert_eq!(results::MAGIC, b"MCRSLT14");
+    assert_eq!(results::MAGIC, b"MCRSLT15");
     assert!(matches!(results::decode(b"MCRSLT09").unwrap(), Decoded::OtherVersion(version) if version == "MCRSLT09"));
 }
 
@@ -1073,14 +1073,14 @@ fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
     assert_eq!(with_results(&back, &again), bytes);
     let part = parts(&bytes)[4].1.clone();
-    assert_eq!(&part[..8], b"MCRSLT14");
-    assert_eq!(results::MAGIC, b"MCRSLT14");
+    assert_eq!(&part[..8], b"MCRSLT15");
+    assert_eq!(results::MAGIC, b"MCRSLT15");
     let kind_at = 12 + 8 + "Shake".len() + 32;
     assert_eq!(part[kind_at], 6, "a harmonic result is kind 6");
 
     // A newer encoding opens without its results and says it is newer; an older one only that it
     // is another.
-    for (magic, newer) in [(b"MCRSLT15", true), (b"MCRSLT13", false)] {
+    for (magic, newer) in [(b"MCRSLT16", true), (b"MCRSLT13", false)] {
         let mut other = part.clone();
         other[..8].copy_from_slice(magic);
         assert_eq!(results::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));
@@ -1092,8 +1092,8 @@ fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
     }
     // A kind this encoding does not know is refused, naming a newer encoding.
     let payload = part[kind_at + 9..].to_vec();
-    let e = results::decode(&results_part("Shake", 8, &payload)).unwrap_err().to_string();
-    assert!(e.contains("unknown kind 8") && e.contains("newer encoding"), "{e}");
+    let e = results::decode(&results_part("Shake", 9, &payload)).unwrap_err().to_string();
+    assert!(e.contains("unknown kind 9") && e.contains("newer encoding"), "{e}");
     // Hostile: a part cut anywhere is an error, damaged bytes an error or a result, never a panic.
     let whole = results_part("Shake", 6, &payload);
     for cut in 0..whole.len() {

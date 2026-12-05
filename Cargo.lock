@@ -2255,6 +2255,7 @@ version = "0.9.1"
 dependencies = [
  "base64 0.22.1",
  "fieldcraft-explicit",
+ "fieldcraft-fv",
  "fieldcraft-lbm",
  "fieldcraft-mesh",
  "fieldcraft-model",

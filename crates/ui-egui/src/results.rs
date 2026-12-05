@@ -110,7 +110,9 @@ impl Plot {
             Kind::Cavity(c) => {
                 c.modes.get(self.pick.mode.checked_sub(1)?).map(|m| (self.pick.mode, mode_value(false, 0.0, m.frequency, &self.units)))
             }
-            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Harmonic(_) | Kind::Magnetostatic(_) => None,
+            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::FluidFv(_) | Kind::Heat(_) | Kind::Harmonic(_) | Kind::Magnetostatic(_) => {
+                None
+            }
         }
     }
 
@@ -195,7 +197,7 @@ pub fn frame(view: &ResultsView, result: &StepResult, now: f64) -> Option<u64> {
     let plays = match result.kind() {
         // A temperature field and a cavity mode's field magnitude are drawn as they are.
         Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) => false,
-        Kind::Fluid(_) => true,
+        Kind::Fluid(_) | Kind::FluidFv(_) => true,
         Kind::Explicit(_) => view.deformed || view.contour.is_some(),
         Kind::Static(r) if r.nonlinear.is_some() => view.deformed || view.contour.is_some(),
         Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) | Kind::Harmonic(_) => {
@@ -217,7 +219,7 @@ pub fn swing(result: &StepResult, frame: Option<u64>) -> f64 {
         // A nonlinear step plays its increments' frames.
         Kind::Static(r) if r.nonlinear.is_some() => 1.0,
         Kind::Static(_) => 0.5 * (1.0 - a.cos()),
-        Kind::Explicit(_) | Kind::Fluid(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) => 1.0,
+        Kind::Explicit(_) | Kind::Fluid(_) | Kind::FluidFv(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) => 1.0,
     }
 }
 

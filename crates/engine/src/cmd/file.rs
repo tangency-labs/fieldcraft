@@ -1951,6 +1951,47 @@ mod tests {
         }
     }
 
+    /// A finite-volume result is saved with its model (kind 8) and opens as the step's current result.
+    #[test]
+    fn a_finite_volume_result_survives_save_and_open() {
+        use fieldcraft_fv::result::{ForceGroup, FvFrame, FvHistory, FvResult, FvStats, Reference, StopReason};
+        let mut s = crate::fv::case::tests::channel([2, 2, 2]);
+        let result = FvResult {
+            step: "Flow".into(),
+            cells: vec![0, 1, 2],
+            frames: vec![FvFrame { time: 0.0, velocity: vec![[1.0, 0.0, 0.0]; 3], pressure: vec![0.0, 0.5, -0.5] }],
+            history: FvHistory {
+                times: vec![0.0],
+                groups: vec![ForceGroup { name: "Wall".into(), about: [0.0; 3], forces: vec![[1.0, 0.0, 0.0]], moments: vec![[0.0; 3]] }],
+                probes: vec![],
+            },
+            reference: Some(Reference { density: 1.2, speed: 1.0, length: 1.0, depth: 1.0, drag: [1.0, 0.0, 0.0], lift: [0.0, 0.0, 1.0] }),
+            stats: FvStats {
+                cells: 3,
+                steps: 1,
+                dt: 1e-3,
+                sound_speed: 340.0,
+                mach: 0.003,
+                line_bound: 1.0,
+                sweeps: 1,
+                backend: "cpu".into(),
+                seconds: 0.0,
+                ns_per_cell_step: 1.0,
+            },
+            monitors: vec![],
+            warnings: vec![],
+            stop: StopReason::Completed {},
+        };
+        s.store_result(crate::StepResult::FluidFv(Box::new(result.clone())));
+        let d = dir("fv-result");
+        s.execute("file.save_as", &json!({"path": d.join("flow.fieldcraft")})).unwrap();
+        let mut opened = Session::default();
+        opened.execute("file.open", &json!({"path": d.join("flow.fieldcraft")})).unwrap();
+        let Some((r, current)) = opened.latest_result("Flow") else { panic!("the finite-volume result opens") };
+        assert!(current, "the result is the one solved for this model");
+        assert_eq!(r.as_ref(), &crate::StepResult::FluidFv(Box::new(result)));
+    }
+
     /// A fluid frame's density is checked where a file is read: one value per cell, and positive
     /// in every fluid cell (a solid cell's density is not read).
     #[test]
