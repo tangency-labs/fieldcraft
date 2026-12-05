@@ -15,11 +15,13 @@
 //!    Everything after this works on these identities, never on coordinates.
 //! 2. **Interval assignment** over the edges of all cells together ([`super::interval`]): the
 //!    four edges along each direction of every cell are equal, so a count is the same on both
-//!    sides of every interface. Edges that run away from a curved face (radial lines off a hole,
-//!    the diagonal off a fillet) are then graded: the spacing at that end matches the spacing
-//!    along the curved face there and grows by at most [`GROWTH`] per element towards the target
-//!    size; their counts are reassigned with the grading's goals.
-//! 3. **Edges** are divided once, on the geometry, and their nodes belong to the edge.
+//!    sides of every interface, and an exact edge seed decides the count of its whole line of
+//!    edges ([`super::interval::Intervals::hold_tied`]). Edges that run away from a curved face
+//!    (radial lines off a hole, the diagonal off a fillet; not an arc of the hole itself, which
+//!    lies on the next cell's piece of it) are then graded: the spacing at that end matches the
+//!    spacing along the curved face there and grows by at most [`GROWTH`] per element towards the
+//!    target size; their counts are reassigned with the grading's goals.
+//! 3. **Edges** are divided once, along their exact curves, and their nodes belong to the edge.
 //! 4. **Faces** get one transfinite grid each (Gordon and Hall), from their four edges and
 //!    projected onto the face; an interface's grid is made once and both cells use its nodes.
 //! 5. **Cells** fill their interior by trivariate transfinite interpolation (Gordon and Thiel)
@@ -597,11 +599,11 @@ impl Topology {
             .collect()
     }
 
-    /// The owner's polyline of an edge, from `a` to `b`.
+    /// The owner's polyline of an edge on its exact curve ([`Ctx::exact_edge_points`]), from `a` to `b`.
     fn polyline(&self, ctxs: &[Ctx], e: &Edge) -> Result<Vec<P>> {
         let (c, be, fwd) = e.owner;
         let ctx = ctxs.get(c).ok_or_else(|| Error::Failed("edge owner".into()))?;
-        let mut pts = ctx.brep.edge_points(be, fwd);
+        let mut pts = ctx.exact_edge_points(be, fwd);
         // The ends are the shared vertices.
         if let (Some(first), Some(a)) = (pts.first_mut(), self.vertices.get(e.a)) {
             *first = *a;
