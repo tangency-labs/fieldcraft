@@ -255,6 +255,7 @@ pub enum Collection {
     Tie,
     Mass,
     Spring,
+    Connector,
     BoundaryCondition,
     Load,
     /// An amplitude (`model.amplitude.*`).
@@ -308,6 +309,7 @@ impl Collection {
             Collection::Tie => "tie",
             Collection::Mass => "point mass",
             Collection::Spring => "spring",
+            Collection::Connector => "connector",
             Collection::BoundaryCondition => "boundary condition",
             Collection::Load => "load",
             Collection::Amplitude => "amplitude",
@@ -348,6 +350,7 @@ impl Session {
             Collection::Tie => Box::new(m.ties().keys().map(String::as_str)),
             Collection::Mass => Box::new(m.masses().keys().map(String::as_str)),
             Collection::Spring => Box::new(m.springs().keys().map(String::as_str)),
+            Collection::Connector => Box::new(m.connectors().keys().map(String::as_str)),
             Collection::BoundaryCondition => Box::new(m.boundary_conditions().keys().map(String::as_str)),
             Collection::Load => Box::new(m.loads().keys().map(String::as_str)),
             Collection::Amplitude => Box::new(m.amplitudes().keys().map(String::as_str)),
@@ -421,6 +424,10 @@ pub enum Dim {
     SpringStiffness,
     /// A dashpot's coefficient, torsional likewise.
     SpringDamping,
+    /// A connector's local stiffness `[k1, k2, k3, kr1, kr2, kr3]`: translational then rotational.
+    ConnectorStiffness,
+    /// A connector's local damping `[c1, c2, c3, cr1, cr2, cr3]`: translational then rotational.
+    ConnectorDamping,
     /// Prescribed motion `[u1, u2, u3, ur1, ur2, ur3]`: three lengths, then three angles.
     Motion,
     /// A reaction `[f1, f2, f3, m1, m2, m3]`: three forces, then three moments.
@@ -443,6 +450,8 @@ impl Dim {
             Dim::None
             | Dim::SpringStiffness
             | Dim::SpringDamping
+            | Dim::ConnectorStiffness
+            | Dim::ConnectorDamping
             | Dim::Motion
             | Dim::Reaction
             | Dim::DofDisplacement
@@ -504,6 +513,8 @@ impl Dim {
         match self {
             Dim::SpringStiffness => Some(if dof("direction").is_some_and(|d| d >= 4) { Q::RotationalStiffness } else { Q::Stiffness }),
             Dim::SpringDamping => Some(if dof("direction").is_some_and(|d| d >= 4) { Q::RotationalDamping } else { Q::Damping }),
+            Dim::ConnectorStiffness => Some(if index < 3 { Q::Stiffness } else { Q::RotationalStiffness }),
+            Dim::ConnectorDamping => Some(if index < 3 { Q::Damping } else { Q::RotationalDamping }),
             Dim::Motion => Some(if index < 3 { Q::Length } else { Q::Angle }),
             Dim::Reaction => Some(if index < 3 { Q::Force } else { Q::Moment }),
             Dim::DofDisplacement => {
@@ -521,6 +532,8 @@ impl Dim {
             Dim::None => return None,
             Dim::SpringStiffness => "stiffness",
             Dim::SpringDamping => "damping",
+            Dim::ConnectorStiffness => "stiffness",
+            Dim::ConnectorDamping => "damping",
             Dim::Motion => "displacement",
             Dim::Reaction => "force",
             Dim::DofDisplacement => "displacement",

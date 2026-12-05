@@ -45,6 +45,7 @@ pub const REFERENCE_POINT_DELETE: &[Field] = existing!("Reference point", C::Ref
 pub const COUPLING_DELETE: &[Field] = existing!("Coupling", C::Coupling);
 pub const MASS_DELETE: &[Field] = existing!("Point mass", C::Mass);
 pub const SPRING_DELETE: &[Field] = existing!("Spring", C::Spring);
+pub const CONNECTOR_DELETE: &[Field] = existing!("Connector", C::Connector);
 pub const BOUNDARY_CONDITION_DELETE: &[Field] = existing!("Boundary condition", C::BoundaryCondition);
 pub const LOAD_DELETE: &[Field] = existing!("Load", C::Load);
 pub const AMPLITUDE_DELETE: &[Field] = existing!("Amplitude", C::Amplitude);
@@ -626,6 +627,36 @@ pub const SPRING: &[Field] = &[
     .help("What kind of connector: a spring (stiffness) or a dashpot (damping).")
     .req()
     .def("\"spring\""),
+];
+
+pub const CONNECTOR: &[Field] = &[
+    NAME,
+    choice(
+        "kind",
+        "Kind",
+        &[
+            ("rigid", "Rigid"),
+            ("hinge", "Hinge"),
+            ("slider", "Slider"),
+            ("cylindrical", "Cylindrical"),
+            ("spherical", "Spherical"),
+            ("planar", "Planar"),
+            ("bushing", "Bushing"),
+        ],
+    )
+    .help("Joint type: rigid, hinge, slider, cylindrical, spherical, planar or bushing.")
+    .req()
+    .def("\"hinge\""),
+    target("first", "First end").help("Where the connector starts: a set or a reference point.").req(),
+    target("second", "Second end").help("Where the connector ends; ground when empty.").hint("ground when empty"),
+    xyz("axis", "Primary axis", D::None).help("Local axis 1 (joint axis, or plane normal for planar); global X when empty.").hint("global X"),
+    xyz("axis2", "Secondary axis", D::None).help("Optional vector in the local 1–2 plane (requires primary axis).").hint("auto"),
+    vector("stiffness", "Stiffness", D::ConnectorStiffness, &["K1", "K2", "K3", "KR1", "KR2", "KR3"])
+        .help("Optional local stiffness: three translational and three rotational values on unconstrained DOFs.")
+        .hint("none"),
+    vector("damping", "Damping", D::ConnectorDamping, &["C1", "C2", "C3", "CR1", "CR2", "CR3"])
+        .help("Optional local damping: three translational and three rotational values on unconstrained DOFs.")
+        .hint("none"),
 ];
 
 /// The target of a boundary condition, force, moment or temperature.
@@ -1798,6 +1829,7 @@ pub const RENAME: &[Field] = &[
             ("tie", "Tie"),
             ("point_mass", "Point mass"),
             ("spring", "Spring"),
+            ("connector", "Connector"),
             ("fluid_domain", "Fluid domain"),
             ("datum", "Datum"),
             ("amplitude", "Amplitude"),

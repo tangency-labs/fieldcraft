@@ -266,6 +266,8 @@ pub enum Def {
     Mass,
     /// A spring or dashpot (`model.spring.create`).
     Spring,
+    /// A mechanical connector (`model.connector.create`).
+    Connector,
     /// A local element size (`mesh.size.set`).
     SizeControl,
     /// Faces meshed as one (`geometry.faces.merge`), or a face absorbed into a neighbour
@@ -286,7 +288,7 @@ pub enum Def {
 }
 
 impl Def {
-    pub const ALL: [Def; 23] = [
+    pub const ALL: [Def; 24] = [
         Def::Set,
         Def::Material,
         Def::Section,
@@ -302,6 +304,7 @@ impl Def {
         Def::Partition,
         Def::Mass,
         Def::Spring,
+        Def::Connector,
         Def::SizeControl,
         Def::FaceMerge,
         Def::FaceSplit,
@@ -330,6 +333,7 @@ impl Def {
             Def::Datum => "datum",
             Def::Mass => "point_mass",
             Def::Spring => "spring",
+            Def::Connector => "connector",
             Def::Partition
             | Def::SizeControl
             | Def::FaceMerge
@@ -361,6 +365,7 @@ impl Def {
             | Def::Partition
             | Def::Mass
             | Def::Spring
+            | Def::Connector
             | Def::SizeControl
             | Def::FaceMerge
             | Def::FaceSplit
@@ -390,6 +395,7 @@ impl Def {
             Def::Partition => Collection::Partition,
             Def::Mass => Collection::Mass,
             Def::Spring => Collection::Spring,
+            Def::Connector => Collection::Connector,
             Def::SizeControl => Collection::SizeControl,
             Def::FaceMerge => Collection::FaceMerge,
             Def::FaceSplit => Collection::FaceSplit,
@@ -420,6 +426,7 @@ impl Def {
             Def::Partition => "partition",
             Def::Mass => "mass",
             Def::Spring => "spring",
+            Def::Connector => "connector",
             Def::SizeControl => "size_control",
             Def::FaceMerge => "face_merge",
             Def::FaceSplit => "face_split",
@@ -448,6 +455,7 @@ impl Def {
             Def::Partition => "Partition",
             Def::Mass => "Point Mass",
             Def::Spring => "Spring or Dashpot",
+            Def::Connector => "Connector",
             Def::SizeControl => "Size Control",
             Def::FaceMerge => "Face Merge",
             Def::FaceSplit => "Face Split",
@@ -477,6 +485,7 @@ impl Def {
             Def::Partition => "geometry.partition",
             Def::Mass => "model.mass.create",
             Def::Spring => "model.spring.create",
+            Def::Connector => "model.connector.create",
             Def::SizeControl => "mesh.size.set",
             Def::FaceMerge => "geometry.faces.merge",
             Def::FaceSplit => "geometry.face.split",
@@ -600,6 +609,7 @@ impl Def {
             | Def::Partition
             | Def::Mass
             | Def::Spring
+            | Def::Connector
             | Def::SizeControl
             | Def::FaceMerge
             | Def::FaceSplit
@@ -629,6 +639,7 @@ impl Def {
             Def::Partition => m.partitions().len(),
             Def::Mass => m.masses().len(),
             Def::Spring => m.springs().len(),
+            Def::Connector => m.connectors().len(),
             Def::SizeControl => m.size_controls().len(),
             Def::FaceMerge => m.face_merges().len(),
             Def::FaceSplit => m.face_splits().len(),
@@ -658,6 +669,7 @@ impl Def {
             Def::Partition => m.partitions().iter().any(|p| p.name == name),
             Def::Mass => m.mass(name).is_some(),
             Def::Spring => m.spring(name).is_some(),
+            Def::Connector => m.connector(name).is_some(),
             Def::SizeControl => m.size_controls().contains_key(name),
             Def::FaceMerge => m.face_merges().iter().any(|f| f.name == name),
             Def::FaceSplit => m.face_splits().iter().any(|f| f.name == name),
@@ -687,6 +699,7 @@ impl Def {
             Def::Partition => m.partitions().iter().map(|p| p.name.clone()).collect(),
             Def::Mass => m.masses().keys().cloned().collect(),
             Def::Spring => m.springs().keys().cloned().collect(),
+            Def::Connector => m.connectors().keys().cloned().collect(),
             Def::SizeControl => m.size_controls().keys().cloned().collect(),
             Def::FaceMerge => m.face_merges().iter().map(|f| f.name.clone()).collect(),
             Def::FaceSplit => m.face_splits().iter().map(|f| f.name.clone()).collect(),
@@ -712,6 +725,7 @@ pub fn definition_exists(m: &Model, kind: Def, name: &str) -> bool {
         Def::Relaxation => m.relaxation(name).is_some(),
         Def::Mass => m.mass(name).is_some(),
         Def::Spring => m.spring(name).is_some(),
+        Def::Connector => m.connector(name).is_some(),
         Def::Set => m.sets().contains_key(name),
         Def::Material => m.materials().contains_key(name),
         Def::Section => m.sections().contains_key(name),
@@ -756,6 +770,7 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
         }
         Def::Mass => serde_json::to_value(m.mass(name)?),
         Def::Spring => serde_json::to_value(m.spring(name)?),
+        Def::Connector => serde_json::to_value(m.connector(name)?),
         Def::Set => serde_json::to_value(m.sets().get(name)?),
         Def::Material => serde_json::to_value(m.materials().get(name)?),
         Def::Section => serde_json::to_value(m.sections().get(name)?),
@@ -1395,7 +1410,7 @@ const GROUPS: [(&str, &str, &[Def]); 7] = [
     ("sections", "Sections", &[Def::Section]),
     ("steps", "Steps", &[Def::Step]),
     ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField]),
-    ("interactions", "Interactions", &[Def::ReferencePoint, Def::Coupling, Def::Contact, Def::Tie, Def::Spring, Def::Mass]),
+    ("interactions", "Interactions", &[Def::ReferencePoint, Def::Coupling, Def::Contact, Def::Tie, Def::Spring, Def::Connector, Def::Mass]),
     ("fluids", "Fluid Domains", &[Def::FluidDomain]),
 ];
 
@@ -1407,6 +1422,7 @@ fn group_items(m: &Model, key: &str, kinds: &[Def]) -> Vec<Item> {
         for name in kind.names(m) {
             let note = match kind {
                 Def::Spring => m.spring(&name).map(|s| s.kind().to_string()),
+                Def::Connector => m.connector(&name).map(|c| c.kind.label().to_string()),
                 Def::InitialField => m.initial_field(&name).map(|f| format!("initial {}", f.kind())),
                 _ => None,
             };
@@ -1765,6 +1781,8 @@ pub(crate) mod tests {
             json!({"name": "mount", "type": "spring", "stiffness": 1000, "first": {"set": "tip"}, "direction": {"dof": 1}}),
         )
         .unwrap();
+        app.run("model.connector.create", json!({"name": "pin", "kind": "bushing", "first": {"set": "tip"}, "stiffness": [100, 0, 0, 0, 0, 0]}))
+            .unwrap();
         app.run("mesh.size.set", json!({"name": "Fine", "size": 1, "box": {"min": [0, 0, 0], "max": [10, 10, 10]}})).unwrap();
         app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
         // Merges, splits, stitches and defeatures need a design or a surface to be made by their
@@ -1825,6 +1843,7 @@ pub(crate) mod tests {
         for kind in [
             Def::Mass,
             Def::Spring,
+            Def::Connector,
             Def::SizeControl,
             Def::FaceMerge,
             Def::FaceSplit,

@@ -1424,6 +1424,7 @@ mod tests {
         let new = [
             Def::Mass,
             Def::Spring,
+            Def::Connector,
             Def::SizeControl,
             Def::FaceMerge,
             Def::FaceSplit,
@@ -1437,7 +1438,7 @@ mod tests {
             crate::browser::tests::listed(&app).into_iter().filter(|t| !matches!(t, Target::Def(k, _) if !new.contains(k))).collect();
         // The render before the view it starts from.
         targets.sort_by_key(|t| matches!(t, Target::View(_)));
-        assert_eq!(targets.len(), 14, "{targets:?}");
+        assert_eq!(targets.len(), 15, "{targets:?}");
         for target in targets {
             let before = app.session.journal.len();
             let deleted = match &target {
@@ -1478,9 +1479,12 @@ mod tests {
     #[test]
     fn edit_and_restore_on_the_new_kinds() {
         let mut app = crate::browser::tests::every_kind();
-        for (kind, name, command) in
-            [(Def::Mass, "motor", "model.mass.edit"), (Def::Spring, "mount", "model.spring.edit"), (Def::SizeControl, "Fine", "mesh.size.set")]
-        {
+        for (kind, name, command) in [
+            (Def::Mass, "motor", "model.mass.edit"),
+            (Def::Spring, "mount", "model.spring.edit"),
+            (Def::Connector, "pin", "model.connector.edit"),
+            (Def::SizeControl, "Fine", "mesh.size.set"),
+        ] {
             let before = definition_of(&app, kind, name);
             apply(&mut app, Target::Def(kind, name.into()), Action::Edit);
             assert_eq!(app.dialog.as_ref().map(|d| d.command), Some(command), "{kind:?}");
@@ -1511,7 +1515,10 @@ mod tests {
         ] {
             assert!(kind.edit_command(&app.session.model, name).is_none() && kind.rename_kind().is_none(), "{kind:?}");
         }
-        assert_eq!((Def::Mass.rename_kind(), Def::Spring.rename_kind()), (Some("point_mass"), Some("spring")));
+        assert_eq!(
+            (Def::Mass.rename_kind(), Def::Spring.rename_kind(), Def::Connector.rename_kind()),
+            (Some("point_mass"), Some("spring"), Some("connector"))
+        );
         apply(&mut app, Target::Render("Clip".into()), Action::Edit);
         assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("results.render.save"));
         app.close_dialog();

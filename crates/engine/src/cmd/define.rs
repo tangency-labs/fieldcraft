@@ -7,8 +7,8 @@
 //! existing definition, `delete` refuses while another definition refers to it.
 
 use fieldcraft_model::{
-    AbsorbingLayer, ActuatorDisk, Amplitude, BoundaryCondition, BoxFace, Coupling, FaceCondition, FluidBoundary, FluidDomain, Load, Material, Model,
-    PointMass, ReferencePoint, Section, Set, Spring, Step, ThermalCondition,
+    AbsorbingLayer, ActuatorDisk, Amplitude, BoundaryCondition, BoxFace, Connector, Coupling, FaceCondition, FluidBoundary, FluidDomain, Load,
+    Material, Model, PointMass, ReferencePoint, Section, Set, Spring, Step, ThermalCondition,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -473,6 +473,24 @@ definition_commands!(
     exists: Spring
 );
 
+definition_commands!(
+    "connector",
+    Connector,
+    "connector",
+    "Connector",
+    r#"{"name": "pin", "kind": "rigid|hinge|slider|cylindrical|spherical|planar|bushing", "first": {"set": "…"} | {"reference_point": "…"}, "second": (optional; without it `first` connects to ground), "axis": [x, y, z] (optional local axis 1; default [1, 0, 0]), "axis2": [x, y, z] (optional vector in the 1–2 plane), "stiffness": [k1, k2, k3, kr1, kr2, kr3] (optional local stiffness on unconstrained DOFs), "damping": [c1, c2, c3, cr1, cr2, cr3] (optional local damping on unconstrained DOFs)}"#,
+    super::forms::CONNECTOR,
+    super::forms::CONNECTOR_DELETE,
+    add_connector,
+    replace_connector,
+    remove_connector,
+    CONNECTOR_CREATE,
+    CONNECTOR_EDIT,
+    CONNECTOR_DELETE,
+    requires: &[Requirement::Target],
+    exists: Connector
+);
+
 attached_definition_commands!(
     "boundary condition",
     BoundaryCondition,
@@ -726,7 +744,7 @@ pub const STEP_ACTIVATE: CommandSpec = CommandSpec {
 pub const RENAME: CommandSpec = CommandSpec {
     id: "model.rename",
     label: "Rename",
-    params: r#"{"kind": "set" | "material" | "section" | "step" | "boundary_condition" | "load" | "reference_point" | "coupling" | "contact" | "tie" | "point_mass" | "spring" | "fluid_domain" | "datum" | "amplitude", "from": "end", "to": "Tip"} — renames the definition and every reference to it (sets in sections, couplings, contacts, ties, discrete elements, boundary conditions, loads and explicit steps; materials in sections and fluid domains; reference points; boundary conditions and loads in the steps they are active in; steps in imperfections; fluid domains in fluid steps; datum planes in partitions). A name already taken is refused; the viewport's hidden items follow the new name"#,
+    params: r#"{"kind": "set" | "material" | "section" | "step" | "boundary_condition" | "load" | "reference_point" | "coupling" | "contact" | "tie" | "point_mass" | "spring" | "connector" | "fluid_domain" | "datum" | "amplitude", "from": "end", "to": "Tip"} — renames the definition and every reference to it (sets in sections, couplings, contacts, ties, discrete elements, boundary conditions, loads and explicit steps; materials in sections and fluid domains; reference points; boundary conditions and loads in the steps they are active in; steps in imperfections; fluid domains in fluid steps; datum planes in partitions). A name already taken is refused; the viewport's hidden items follow the new name"#,
     form: Some(super::forms::RENAME),
     kind: CommandKind::Model,
     requires: &[],
@@ -747,6 +765,7 @@ pub const RENAME_KINDS: &[(&str, RenameKind)] = &[
     ("tie", RenameKind::Tie),
     ("point_mass", RenameKind::PointMass),
     ("spring", RenameKind::Spring),
+    ("connector", RenameKind::Connector),
     ("fluid_domain", RenameKind::FluidDomain),
     ("datum", RenameKind::Datum),
     ("amplitude", RenameKind::Amplitude),
@@ -1414,5 +1433,43 @@ pub(crate) mod tests {
         ] {
             assert!((got - want).abs() < 1e-3 * want.abs(), "{what}: {got} vs the tube's {want}");
         }
+    }
+
+    #[test]
+    fn connector_commands_round_trip_and_convert_units() {
+        let mut s = Session::default();
+        s.execute("model.reference_point.create", &json!({"name": "A", "xyz": [0, 0, 0]})).unwrap();
+        s.execute("model.reference_point.create", &json!({"name": "B", "xyz": [100, 0, 0]})).unwrap();
+        // Default display system is mm-t-s: translational stiffness in N/mm (10 N/mm = 10 000 N/m),
+        // rotational stiffness in N·mm/rad (2000 N·mm/rad = 2 N·m/rad).
+        s.execute(
+            "model.connector.create",
+            &json!({
+                "name": "J1",
+                "kind": "bushing",
+                "first": {"reference_point": "A"},
+                "second": {"reference_point": "B"},
+                "axis": [1, 0, 0],
+                "stiffness": [10, 20, 30, 2000, 3000, 4000],
+                "damping": [1, 2, 3, 500, 600, 700]
+            }),
+        )
+        .unwrap();
+        let c = s.model.connector("J1").unwrap();
+        let k = c.stiffness.unwrap();
+        let d = c.damping.unwrap();
+        assert!((k[0] - 10_000.0).abs() < 1e-8 && (k[3] - 2.0).abs() < 1e-9, "{k:?}");
+        assert!((d[0] - 1_000.0).abs() < 1e-8 && (d[3] - 0.5).abs() < 1e-9, "{d:?}");
+
+        s.execute(
+            "model.connector.edit",
+            &json!({"name": "J1", "kind": "hinge", "first": {"reference_point": "A"}, "second": {"reference_point": "B"}, "axis": [0, 0, 1]}),
+        )
+        .unwrap();
+        assert_eq!(s.model.connector("J1").unwrap().kind, fieldcraft_model::ConnectorKind::Hinge);
+        s.execute("model.rename", &json!({"kind": "connector", "from": "J1", "to": "Pin"})).unwrap();
+        assert!(s.model.connector("Pin").is_some());
+        s.execute("model.connector.delete", &json!({"name": "Pin"})).unwrap();
+        assert!(s.model.connectors().is_empty());
     }
 }
