@@ -5,16 +5,35 @@
 //! imposed values (Suss, Mary, Le Garrec & Marié 2023, AIAA 2023-3433, §III.A and §IV.A).
 
 use crate::mesh::{Mesh, Side};
-use crate::vec3::{add, cross, sub};
+use crate::vec3::{add, cross, scale, sub};
 use crate::{Error, Result};
+use std::f64::consts::PI;
+
+/// An inflow's start-up over `ramp` seconds: its velocity times ½(1 − cos πt/ramp), plus `gust`·sin(πt/ramp)
+/// (a kick across the stream that breaks a symmetric flow's symmetry; zero for none); steady from `ramp` on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Start {
+    pub ramp: f64,
+    pub gust: [f64; 3],
+}
+
+/// (rise, gust) of a start-up of `ramp` seconds at time `t`: (½(1 − cos πt/ramp), sin πt/ramp) before `ramp`, (1, 0) from it on.
+pub fn start_factors(ramp: f64, t: f64) -> (f64, f64) {
+    if t >= ramp {
+        return (1.0, 0.0);
+    }
+    let x = PI * t / ramp;
+    (0.5 * (1.0 - libm::cos(x)), libm::sin(x))
+}
 
 /// What a boundary patch imposes.
 pub enum Condition {
     /// No slip on a wall in rigid motion: at a point x it moves at velocity + spin × (x − about)
     /// (all zero for a fixed wall; a velocity for a sliding lid; a spin for a rotating cylinder).
     Wall { velocity: [f64; 3], spin: [f64; 3], about: [f64; 3] },
-    /// The velocity at a face centre and time; the density is extrapolated from the cell.
-    Inflow { velocity: Box<dyn Fn([f64; 3], f64) -> [f64; 3] + Send + Sync> },
+    /// The velocity `velocity(x)` at a face centre, through its start-up when it has one ([`Start`]; none: steady
+    /// from t = 0); the density is extrapolated from the cell.
+    Inflow { velocity: Box<dyn Fn([f64; 3]) -> [f64; 3] + Send + Sync>, start: Option<Start> },
     /// The pressure; the velocity has no normal gradient and the face carries no viscous traction.
     Outflow { pressure: f64 },
     /// The outer faces of a receiver port: its two cell layers are imposed, so nothing computed reads these faces.
@@ -37,8 +56,25 @@ impl Condition {
     pub fn velocity(&self, centre: [f64; 3], t: f64) -> Option<[f64; 3]> {
         match self {
             Condition::Wall { velocity, spin, about } => Some(add(*velocity, cross(*spin, sub(centre, *about)))),
-            Condition::Inflow { velocity } => Some(velocity(centre, t)),
+            Condition::Inflow { velocity, start } => {
+                let u = velocity(centre);
+                Some(match start {
+                    None => u,
+                    Some(s) => {
+                        let (rise, gust) = start_factors(s.ramp, t);
+                        add(scale(u, rise), scale(s.gust, gust))
+                    }
+                })
+            }
             Condition::Outflow { .. } | Condition::Port => None,
+        }
+    }
+
+    /// An inflow's profile value at a face centre and its start-up; None for the other conditions.
+    pub fn inflow(&self, centre: [f64; 3]) -> Option<([f64; 3], Option<Start>)> {
+        match self {
+            Condition::Inflow { velocity, start } => Some((velocity(centre), *start)),
+            _ => None,
         }
     }
 
@@ -92,6 +128,18 @@ impl Boundaries {
                 }
                 Condition::Outflow { pressure } if !pressure.is_finite() => {
                     return Err(Error::Invalid(format!("patch {patch}: the outflow pressure is not finite")));
+                }
+                Condition::Inflow { start: Some(s), .. } if !(s.ramp.is_finite() && s.ramp > 0.0 && s.gust.iter().all(|v| v.is_finite())) => {
+                    return Err(Error::Invalid(format!(
+                        "patch {patch}: the inflow's ramp time is not positive and finite, or its gust is not finite"
+                    )));
+                }
+                Condition::Inflow { velocity, .. } => {
+                    let finite =
+                        mesh.faces().iter().filter(|f| f.side == Side::Patch(patch)).all(|f| velocity(f.centre).iter().all(|v| v.is_finite()));
+                    if !finite {
+                        return Err(Error::Invalid(format!("patch {patch}: the inflow velocity is not finite at a face")));
+                    }
                 }
                 _ => {}
             }
@@ -197,7 +245,7 @@ mod tests {
     }
 
     fn inflow() -> Condition {
-        Condition::Inflow { velocity: Box::new(|_, _| [1.0, 0.0, 0.0]) }
+        Condition::Inflow { velocity: Box::new(|_: [f64; 3]| [1.0, 0.0, 0.0]), start: None }
     }
 
     fn message(r: Result<Boundaries>) -> String {
@@ -272,5 +320,40 @@ mod tests {
     fn a_port_taking_everything_is_refused() {
         let m = box_mesh([2.0, 2.0, 1.0], [2, 2, 1], &[]);
         assert!(receivers(&m, &[3, 5]).is_err());
+    }
+
+    /// An inflow is its profile times the rise plus the gust during its ramp, and the profile alone after it.
+    #[test]
+    fn an_inflow_follows_its_start_up() {
+        let profile = || Box::new(|x: [f64; 3]| [x[1], 0.0, 0.0]);
+        let started = Condition::Inflow { velocity: profile(), start: Some(Start { ramp: 2.0, gust: [0.0, 0.5, 0.0] }) };
+        let at = |c: &Condition, t: f64| c.velocity([0.0, 3.0, 0.0], t).expect("an inflow gives a velocity");
+        assert_eq!(at(&started, 0.0), [0.0; 3]);
+        let half = at(&started, 1.0);
+        assert!((half[0] - 1.5).abs() < 1e-15 && (half[1] - 0.5).abs() < 1e-15 && half[2] == 0.0, "{half:?}");
+        assert_eq!(at(&started, 2.0), [3.0, 0.0, 0.0]);
+        assert_eq!(at(&started, 5.0), [3.0, 0.0, 0.0]);
+        let steady = Condition::Inflow { velocity: profile(), start: None };
+        assert_eq!(at(&steady, 0.0), [3.0, 0.0, 0.0]);
+        assert_eq!(started.inflow([0.0, 3.0, 0.0]), Some(([3.0, 0.0, 0.0], Some(Start { ramp: 2.0, gust: [0.0, 0.5, 0.0] }))));
+    }
+
+    /// A ramp time that is not positive, a gust or a profile value that is not finite are refused.
+    #[test]
+    fn a_hostile_inflow_is_refused() {
+        let m = box_mesh([1.0; 3], [2, 2, 2], &[]);
+        let with = |inflow: Condition| {
+            let mut all: Vec<(u16, Condition)> = (0..5u16).map(|p| (p, wall())).collect();
+            all.push((5, inflow));
+            Boundaries::new(&m, all)
+        };
+        let uniform = || Box::new(|_: [f64; 3]| [1.0, 0.0, 0.0]);
+        for start in
+            [Start { ramp: 0.0, gust: [0.0; 3] }, Start { ramp: f64::NAN, gust: [0.0; 3] }, Start { ramp: 1.0, gust: [f64::INFINITY, 0.0, 0.0] }]
+        {
+            assert!(with(Condition::Inflow { velocity: uniform(), start: Some(start) }).is_err(), "{start:?}");
+        }
+        assert!(with(Condition::Inflow { velocity: Box::new(|_: [f64; 3]| [f64::NAN, 0.0, 0.0]), start: None }).is_err());
+        assert!(with(Condition::Inflow { velocity: uniform(), start: Some(Start { ramp: 1.0, gust: [0.0; 3] }) }).is_ok());
     }
 }

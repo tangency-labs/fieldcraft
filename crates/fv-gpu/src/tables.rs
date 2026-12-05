@@ -842,7 +842,7 @@ mod tests {
     fn refusals() {
         let (mesh, _, fluid, dt) = setup(Case::Hex);
         let mut inflow = walls_and_outflow();
-        inflow[4] = (X0, Condition::Inflow { velocity: Box::new(|_, _| [0.0; 3]) });
+        inflow[4] = (X0, Condition::Inflow { velocity: Box::new(|_: [f64; 3]| [0.0; 3]), start: None });
         let b = Boundaries::new(&mesh, inflow).expect("boundaries");
         let err = Tables::new(&mesh, &b, fluid, dt, &Limits::default()).expect_err("inflow refused");
         assert!(err.to_string().starts_with("not supported yet"), "{err}");
