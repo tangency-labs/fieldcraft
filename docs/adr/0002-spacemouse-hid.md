@@ -35,9 +35,14 @@ vendor driver when it is running. Everything it links must be permissively licen
   are logged and turn into a `Disconnected` event with a re-search, never a panic; the parser is
   total (tested on every prefix, all ids and lengths, and a pseudo-random sweep).
 - **Match by usage, not product id.** Usage page 0x01 / usage 0x08 (Multi-axis Controller), any
-  vendor. Product ids only name the
-  device; unknown 3Dconnexion ids work as "3Dconnexion device", another vendor's device shows its
-  own product string.
+  vendor; a device with that usage needs no listed product id. Product ids name the device:
+  unknown 3Dconnexion ids work as "3Dconnexion device", another vendor's device shows its own
+  product string. One exception: an interface whose usage the platform could not read (page and
+  usage both 0) is opened only when it is a 3Dconnexion-class product the id table lists as a 3D
+  mouse, or a receiver named for one 3D mouse (such as `256F:C62F`, the SpaceMouse Wireless
+  receiver). An unlisted product, another vendor, the Universal Receiver (which can pair keyboards
+  and other devices) and any interface with a known non-3D-mouse usage, such as a receiver's
+  keyboard interface, are not (`ids::is_known_3d_mouse_of_unknown_usage`).
 - **Native only.** The dependencies sit under `cfg(not(target_arch = "wasm32"))` and the crate
   body is `#![cfg(not(target_arch = "wasm32"))]`: on wasm32 it compiles to an empty crate.
   `cargo xtask layers` registers it at L7: it reaches SolidCraft's shared 3D mouse crate through
@@ -163,8 +168,10 @@ whether the buttons are left to FieldCraft.
 - **FieldCraft writes nothing into another vendor's configuration folder.** A command that wrote
   the profile for the user was proposed and declined by the maintainer (owner decision on
   tangency-labs/fieldcraft#1201, 2026-12-01); the manual steps are the shipped behaviour. The
-  status only reads, capped at 1 MB, and is reached only by the desktop app, never by tests,
-  scripts or `--control` runs.
+  status only reads, capped at 1 MB. The command itself is registered like any other, so tests,
+  scripts and `--control` runs can call it, but only the desktop app's normal startup opts in to
+  the installed folder (`use_installed_driver_folder`). Everywhere else it reads the folder
+  `FIELDCRAFT_3DXWARE_CFG_DIR` names (how its tests run it), or reports no driver.
 - **The profile format is undocumented.** What the status looks for (the executable's name and the
   buttons set to Disabled) was learned from such a user profile, saved by the driver after
   changing the buttons for FieldCraft in its window. Nothing depends on a driver version staying the same: a profile
