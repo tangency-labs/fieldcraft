@@ -5,7 +5,9 @@ mesh, by the finite cell method. The body's surface is triangulated and embedded
 cubic cells; every cell that holds material carries shape functions of a chosen polynomial
 degree, and the equilibrium is integrated over the body only. The step's boundary conditions and
 loads act on whole faces of the body. What the command cannot solve is refused by name, and
-whatever the solver did other than what was asked is in the reply.
+whatever the solver did other than what was asked is in the reply. The result is kept as the
+step's, on the body's surface: the results display draws it, and probes and reaction sums read
+it.
 
 | | |
 |---|---|
@@ -13,7 +15,7 @@ whatever the solver did other than what was asked is in the reply.
 | **Step procedure** | `{"type": "static"}` |
 | **Solver** | `crates/fcm` (CPU, f64), with the sparse matrix, ordering and Cholesky factorization of `crates/solver` |
 | **Method** | finite cell method (Parvizian, Düster & Rank 2007; Düster et al. 2008); multi-level hp refinement (Zander et al. 2015); supports by Nitsche's method (Nitsche 1971; Ruess et al. 2013); conjugate gradients with a two-level additive Schwarz preconditioner (Toselli & Widlund 2005; Pavarino 1993) stopped by Arioli's criterion (Arioli 2004) |
-| **Verified by** | `lame-cylinder-grid`, `cantilever-grid`; `crates/engine/src/cmd/static_grid/tests.rs`; `crates/fcm/tests/{patch,hydrostatic,lame,turning,benchmarks,hole,bracket,gap,tray,corpus,iteration}.rs` |
+| **Verified by** | `lame-cylinder-grid`, `cantilever-grid`; `crates/engine/src/cmd/static_grid/tests.rs`, `crates/engine/src/cmd/static_grid/sampled/tests.rs`, `crates/engine/src/results/grid_tests.rs`; `crates/fcm/tests/{patch,hydrostatic,lame,turning,benchmarks,hole,bracket,gap,tray,corpus,iteration}.rs` |
 
 ## Synopsis
 
@@ -206,15 +208,26 @@ Tichý 2005). ν is an estimate of the error and no bound of what is left of it.
 7. **Rounds** (`adapt`). Each divides and solves again. The rounds end when those asked for are
    done, when one has settled, when no cell is left to divide, or when one would pass a limit
    or could not be solved: that round is left out and the solution before it stands.
-8. **Read.** Displacement and stress at every vertex of the body's triangulation, for the two
-   largest values, and at the points of `at`; the reaction of every supported face; the totals.
+8. **Sample** (`sampled`). The body's triangulation is refined until no side is longer than the
+   size of the cell at either of its ends over the degree, the spacing at which a cell's
+   polynomial is read well. In rounds, each halves every side that is longer and the longest
+   side of every triangle that has a side halved (longest-edge refinement, Rivara 1984), and
+   divides every triangle into two, three or four by joining the midpoint of its longest side
+   to the opposite corner and to the midpoints of its other halved sides (Rivara and Iribarren
+   1996), so the triangulation stays conforming. Halving only the sides that are too long would
+   not end: beside a side too short to halve, a fine corner draws new sides as long as the
+   last. A round runs only while it keeps the points within 250 000, and at most 64 rounds run;
+   a warning says when either stops it short.
+9. **Read.** Displacement and stress at every point of the refined triangulation, for the result
+   kept and the two largest values, and at the points of `at`; the reaction of every supported
+   face; the totals.
 
 Every step is bounded: at most 6 levels and 6 rounds, 4 000 000 cells of the grid, 180 000 000
 entries of the stiffness, `max_dofs` unknowns and `max_factor_entries` entries of a factor. A
 step past one of them is refused as "limit reached: …", and a system that stays singular as
 "the stiffness is singular to working precision …". Everything is summed in a fixed order, so
 the result is the same bit for bit on any number of threads. The command changes nothing in the
-model.
+model; it keeps its result as the step's ([The result kept](#the-result-kept)).
 
 ## Output
 
@@ -227,11 +240,12 @@ The reply (in the display units, with a `units` map):
 | `adapt`, `settled` | the rounds that were solved, and the change of the strain energy in the last, (U − U_before) / U (`null` without a round) |
 | `gaps` | `"open"`, or `"joined"` when asked for or when the pieces had to be joined |
 | `triangles` | triangles of the body's surface |
+| `samples` | points the result is sampled at: the vertices of the triangulation and those added between them (step 8) |
 | `unknowns`, `stiffness_entries`, `factor_entries` | the system; `factor_entries` are those of the preconditioner's factors where the iteration gave the solution |
 | `cells` | `grid`: cells along X, Y and Z; `inside` the body and `cut` by its surface (of any level, not divided); `levels`: cells that hold material and are not divided, by level from the grid's own; `split`: cells that hold material in separate pieces; `at_gaps`: cells added where gaps end; `smallest_fraction`: the smallest fraction of its volume that a cut cell holds in material |
 | `solved_by` | `"factorization"`, also where an iteration gave way to it (`fallbacks.refactored`), or `"iteration"`, also where the iteration had nothing left to find and took no step (every shape function a single cell's own, or no load on the others) |
 | `iterations`, `iteration_error`, `iteration_condition` | the iteration's steps (0 when the system was factored without one, and when the iteration had nothing to find); its estimate ν / ξ at its last step, no bound of the error left; the ratio of the extreme Ritz values of its steps, at most the condition number of the preconditioned matrix. The last two are `null` unless `solved_by` is `"iteration"` |
-| `max_von_mises`, `max_displacement` | the largest over the vertices of the body's triangulation: `value`, where it is (`at`, the `face`), and the `fraction` of its cell's volume that holds material; `null` when no vertex is in a cell that holds material |
+| `max_von_mises`, `max_displacement` | the largest over the points the result is sampled at, as the contour shows them: `value`, where it is (`at`, the `face`), and the `fraction` of its cell's volume that holds material; `null` when no point is in a cell that holds material |
 | `reactions` | per supported face: `face`, `force` |
 | `applied_total`, `reaction_total` | force sums along X, Y, Z; a component at or below 10⁻⁹ of the sum of the forces' magnitudes is set to 0 |
 | `volume`, `surface_volume` | the volume the cells hold, and the volume the surface encloses: the difference is the error of the cells' integration |
@@ -258,8 +272,39 @@ The reply (in the display units, with a `units` map):
 | `unsettled_parameters` | Nitsche parameters from an eigenvalue iteration that used its steps up before it settled | nothing: each is shown to exceed its eigenvalue, as every parameter is; it has no sentence in `warnings` |
 
 Every other key has its sentence in `warnings` when it happened, as have a material solved with
-its elastic constants alone, rotations left out, a step that deforms nothing, and vertices of
-the triangulation that are in no cell that holds material.
+its elastic constants alone, rotations left out, a step that deforms nothing, points the result
+is sampled at that are in no cell that holds material, and a sampling that a cap stopped short.
+
+### The result kept
+
+The solve keeps its result as the step's, as `solve.static` does, at the points it is sampled at
+(step 8), labelled from 100 000 000 up so that no label is a mesh node's. Each point has the
+displacement and the stress of the cell that holds it; a point in no cell that holds material
+has none, and the triangles at it are drawn in the colour of a missing value.
+
+- The results display draws it on the body's surface, with the contour and the deformed shape
+  as for a mesh solve, and with lines where faces of the body meet. The other bodies and the
+  imported surfaces shown are drawn beside it as their geometry, without their meshes; while
+  its own body is hidden, the model is drawn instead. A section closes its cut in the colour of a missing value.
+- `solve.probe` reads it `at` points (the sampled point nearest each, with its `face` and its
+  `distance`) or at the `nodes` its replies name; a `set` or `elements` are refused.
+- `results.reactions` sums the reactions of the supported faces, over every set of faces asked
+  for and in all, with no moment: where on a face its reaction acts is not kept.
+- `results.export.csv` writes both, a probe's points with their faces.
+- `results.path`, `results.linearize`, `results.xy`, `results.export.vtu` and
+  `model.initial_field.map` read a result through a mesh's nodes and elements and refuse it,
+  naming the body.
+- The model file does not keep it: once the model is reopened, the step has no result until
+  `solve.static.grid` is run once more.
+- It goes stale on the same rule as a mesh solve's result, after an edit of anything the step
+  reads: the step and the loads, supports and sets it uses, every material and section, the
+  model's mesh (its nodes and elements, though the grid solve does not use them), connections
+  such as ties, contacts and springs, and the files the design and imported meshes come from.
+  A design edit (a defeature, a partition, a face merge or split, another design opened) leaves
+  it stale too: it rebuilds the whole design, even when it changes another body. Other edits,
+  such as one to another step or a mesh seed, leave it current, and undo brings it back. An
+  edit of a command older than the undo history keeps replays the model from the start, which
+  builds the design again: that leaves it stale too.
 
 ## Verification
 
@@ -298,9 +343,8 @@ meshing corpus under its own weight (`corpus.rs`); the iteration (`iteration.rs`
 - Sets must name whole geometry faces of the body (for gravity, whole bodies). A set that lists
   nodes, elements, element faces or edges of a mesh, one that names an edge or a vertex of the
   geometry or another body, and a reference point as a target are refused.
-- The result is not stored in the session yet. The reply is the result: `at` reads the
-  displacement and the stress at points, and the two largest values are read at the vertices
-  of the body's triangulation only.
+- The result is kept on the body's surface only: the stress inside the body is read with `at`.
+  The model file does not keep it ([The result kept](#the-result-kept)).
 - The accuracy is bounded by the triangulation of curved faces, by the fictitious stiffness and
   by the grid. The stress is the derivative of the cell's polynomial: least accurate on the
   boundary of the body, most of all where a supported face ends, and in a cell that holds
@@ -319,6 +363,8 @@ meshing corpus under its own weight (`corpus.rs`); the iteration (`iteration.rs`
 | File | Contents |
 |---|---|
 | `crates/engine/src/cmd/static_grid.rs` | `STATIC_GRID` spec, `run`, `body`, `refuse_interactions`, `material`, `supports`, `loads`, `default_tolerance`, `surface`, `peaks`, `fallbacks` |
+| `crates/engine/src/cmd/static_grid/sampled.rs` | the refined triangulation and the values at its points (`refine`, `read`), read by the threads (`each`), the surface drawn (`display`) |
+| `crates/engine/src/results.rs` | the result kept (`GridResult`, `GRID_LABELS`), and the refusal of commands that read a mesh (`StepResult::on_mesh`, `Want::Mesh` in `cmd/results.rs`) |
 | `crates/engine/src/cmd/forms.rs`, `crates/engine/src/units.rs` | the form `SOLVE_STATIC_GRID`; the units of the reply (`STATIC_GRID`) |
 | `crates/fcm/src/solve.rs` | `solve`, `Options`, `Stats`, `Solution`, `Support`, `Load`, the limits |
 | `crates/fcm/src/grid.rs`, `reach.rs`, `inside.rs` | the grid, cut cells by exact predicates, inside or outside |
@@ -348,3 +394,5 @@ meshing corpus under its own weight (`corpus.rs`); the iteration (`iteration.rs`
 - Z. Strakoš, P. Tichý. *Error estimation in preconditioned conjugate gradients.* BIT Numer. Math. 45:789–817, 2005.
 - J. N. Goodier. *Concentration of stress around spherical and cylindrical inclusions and flaws.* J. Appl. Mech. 1(2):39–44, 1933.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
+- M.-C. Rivara. *Algorithms for refining triangular grids suitable for adaptive and multigrid techniques.* Int. J. Numer. Meth. Engng 20(4):745–756, 1984.
+- M.-C. Rivara, G. Iribarren. *The 4-triangles longest-side partition of triangles and linear refinement algorithms.* Math. Comp. 65(216):1485–1502, 1996.

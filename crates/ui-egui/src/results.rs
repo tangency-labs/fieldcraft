@@ -264,7 +264,10 @@ pub fn scale(view: &ResultsView, result: &StepResult, pick: Pick, base: &Display
 /// The part of the session's results plot that depends on what is drawn (`pick`), not on the
 /// animation's deformation multiplier: the deformation scale and the contour values.
 pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str]) -> Option<Prepared> {
-    let (view, result, _) = shown(session)?;
+    let (view, result, _) = shown(session).filter(|(_, r, _)| r.drawn_in(session))?;
+    // A grid solve's result is on the surface it was sampled on, not on the model's mesh.
+    let own = result.own_display(base, bodies);
+    let base = own.as_ref().unwrap_or(base);
     if matches!(result.kind(), Kind::Fluid(_)) {
         let mut view = view.clone();
         view.frame = pick.frame;
@@ -321,8 +324,11 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
 
 /// The plot of the session's results view on the model's display data at animation `frame`,
 /// with its [`prepare`]d part.
-pub fn plot(session: &Session, base: &DisplayMesh, frame: Option<u64>, prepared: &Prepared) -> Option<Plot> {
-    let (view, result, current) = shown(session)?;
+pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Option<u64>, prepared: &Prepared) -> Option<Plot> {
+    // A result with nothing to draw (a grid solve's result on a hidden body): the model shows.
+    let (view, result, current) = shown(session).filter(|(_, r, _)| r.drawn_in(session))?;
+    let own = result.own_display(base, bodies);
+    let base = own.as_ref().unwrap_or(base);
     let nodes = result.nodes();
     let pick = pick(view, result, frame);
     let amplitude = amplitude(result, frame);
@@ -505,7 +511,7 @@ pub(crate) mod tests {
     fn plot_at(s: &Session, base: &DisplayMesh, frame: Option<u64>) -> Option<Plot> {
         let (view, result, _) = shown(s)?;
         let bodies: Vec<&str> = s.design.iter().flat_map(|d| &d.bodies).map(|b| b.name.as_str()).collect();
-        plot(s, base, frame, &prepare(s, base, pick(view, result, frame), &bodies)?)
+        plot(s, base, &bodies, frame, &prepare(s, base, pick(view, result, frame), &bodies)?)
     }
 
     /// The sample cantilever, solved (static step `Load`, frequency step `Modes`).
@@ -585,6 +591,60 @@ pub(crate) mod tests {
         let hidden = super::scene(&p, Style::ShadedEdges, crate::scene::Show { mesh: false, ..crate::scene::Show::DEFAULT }, &t, None);
         assert_eq!(hidden.tris, scene.tris);
         assert!(hidden.lines.iter().all(|l| l.color != rgb(t.mesh_edge)), "no element edges");
+    }
+
+    /// A grid solve's result is drawn on the surface it was sampled on, not on the model's mesh
+    /// (here none): a 20 × 10 × 10 mm block hanging from its end in gravity, solved on a grid.
+    #[test]
+    fn a_grid_result_is_drawn_on_its_own_surface() {
+        let recipe = r#"{"commands": [
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
+            {"command": "sketch.line", "params": {"points": [[0, 0], [20, 0], [20, 10], [0, 10]], "closed": true}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude", "params": {"distance": 10, "body_name": "Block"}}
+        ]}"#;
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("fieldcraft-ui-grid-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("block.solidcraft");
+        std::fs::write(&path, fieldcraft_geometry::script_design(recipe).unwrap()).unwrap();
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path.to_str().unwrap()})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let shape = s.design.as_deref().unwrap().body("Block").unwrap();
+        let end = shape.faces().iter().find(|f| shape.face_centre(&f.name).unwrap()[0].abs() < 1e-6).unwrap().name.clone();
+        s.run_script(&json!([
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Block"}]}},
+            {"command": "model.set.create", "params": {"name": "end", "geometry": [{"body": "Block", "face": end}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "density": 7.85e-9}},
+            {"command": "model.section.create", "params": {"name": "Solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "end"}}},
+            {"command": "model.load.create", "params": {"name": "Weight", "type": "gravity", "acceleration": [0, 0, -9810]}},
+            {"command": "model.step.create", "params": {"name": "Hang", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["Weight"]}},
+        ]))
+        .unwrap();
+        s.execute("solve.static.grid", &json!({"cell_size": 5, "degree": 2, "max_dofs": 4000})).unwrap();
+        s.execute("results.contour", &json!({"step": "Hang", "field": "von_mises"})).unwrap();
+        s.execute("results.deformed", &json!({"show": false})).unwrap();
+        let (base, _) = fieldcraft_engine::view::display(&s);
+        let (result, _) = s.latest_result("Hang").unwrap();
+        let surface = result.grid().unwrap().display.clone();
+        let p = plot_at(&s, &base, None).unwrap();
+        assert!(!surface.tris.is_empty() && p.display.tris == surface.tris);
+        let legend = p.contour.clone().unwrap();
+        assert!(legend.max.1 > legend.min.1, "{legend:?}");
+        let scene = scene(&p, Style::Shaded, crate::scene::Show::DEFAULT, &Tokens::light(), None);
+        assert!(scene.tris.len() >= surface.tris.len());
+        // Deformed, the free end sags: by a tenth of the block's size at the automatic scale.
+        s.execute("results.deformed", &json!({"show": true, "scale": "auto"})).unwrap();
+        let p = plot_at(&s, &base, None).unwrap();
+        let sag = AUTO_FRACTION * surface.bounds.diagonal();
+        assert!(p.display.bounds.min.z < surface.bounds.min.z - 0.5 * sag, "{:?}", p.display.bounds);
+        // With its body hidden, nothing of it is drawn: the model is shown.
+        s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Block"}]})).unwrap();
+        assert!(prepare(&s, &base, Pick::default(), &["Block"]).is_none());
+        assert!(plot(&s, &base, &["Block"], None, &Prepared::default()).is_none());
     }
 
     /// A 40 × 30 × 10 mm plate in a tank of 5 mm cells, a liquid flowing past it along x, solved.
@@ -800,7 +860,7 @@ pub(crate) mod tests {
         let values = vec![35.0; shown(&s).unwrap().1.nodes().len()];
         prepared.contour =
             Some(Arc::new(Contour { field: Field::Temperature, bands: Bands::new(20.0, 50.0, 6), min: (1, 35.0), max: (1, 35.0), values }));
-        let p = plot(&s, &base, Some(0), &prepared).unwrap();
+        let p = plot(&s, &base, &[], Some(0), &prepared).unwrap();
         assert!(Arc::ptr_eq(p.contour.as_ref().unwrap(), prepared.contour.as_ref().unwrap()));
         let mut view = shown(&s).unwrap().0.clone();
         for step in ["Load", "Modes"] {

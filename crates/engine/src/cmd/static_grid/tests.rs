@@ -118,6 +118,173 @@ fn number(v: &Value) -> f64 {
     v.as_f64().unwrap_or_else(|| panic!("{v} is no number"))
 }
 
+/// The result is kept as the step's, sampled on the block's surface with no side longer than
+/// a cell over the degree: the results display draws its uniform stress, a probe reads it at
+/// the sampled points with their faces, the reactions are those of the reply, and an edit of
+/// the model makes it stale.
+#[test]
+fn a_grid_solve_keeps_its_result_on_the_surface() {
+    let (_dir, mut s) = pulled();
+    let r = s.execute("solve.static.grid", &small()).unwrap();
+    let (result, current) = s.latest_result("Pull").unwrap();
+    let grid = result.grid().unwrap();
+    assert!(current && grid.body == "Block", "{r}");
+    let samples = grid.result.nodes.len();
+    assert_eq!(r["samples"].as_u64(), Some(samples as u64), "{r}");
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
+    // Cells of 5 mm, degree 2: no side longer than 2.5 mm, so far more points than the
+    // twelve triangles of the block's own triangulation have.
+    let spacing = crate::units::to_geometry_length(1.0);
+    for t in &grid.display.tris {
+        for k in 0..3 {
+            assert!((t.p[k] - t.p[(k + 1) % 3]).len() <= 2.5 / spacing * (1.0 + 1e-12), "{t:?}");
+        }
+    }
+    assert!(samples > 100 && grid.point_face.len() == samples, "{samples}");
+    assert_eq!(grid.faces.len(), 6);
+    // Every point is in the block, with the uniform stress.
+    assert!(grid.result.von_mises.iter().all(|v| v.is_finite()));
+    s.execute("results.contour", &json!({"step": "Pull", "field": "stress_xx"})).unwrap();
+    let (_, _, shown) = crate::view::scene(&s, &crate::view::Palette::LIGHT);
+    let (_, (_, low), (_, high)) = shown.contour.unwrap();
+    assert!(close(low, high, STRESS) && close(number(&r["max_von_mises"]["value"]), PULL, STRESS), "{low} {high}");
+    // A probe at the far corner reads the point there, on one of the faces that meet at it.
+    let p = s.execute("solve.probe", &json!({"step": "Pull", "at": [[20, 10, 10]]})).unwrap();
+    let corner = &p["nodes"][0];
+    assert_eq!((corner["xyz"].clone(), corner["distance"].as_f64()), (json!([20.0, 10.0, 10.0]), Some(0.0)), "{p}");
+    assert!(corner["face"].is_string() && close(number(&corner["von_mises"]), PULL, STRESS), "{p}");
+    // The far corner moves most.
+    let moved = (0..3).map(|k| number(&corner["displacement"][k]).powi(2)).sum::<f64>().sqrt();
+    assert!(close(moved, number(&r["max_displacement"]["value"]), 1e-12), "{p}");
+    let reactions = s.execute("results.reactions", &json!({"step": "Pull"})).unwrap();
+    // The faces' sum, which the reply's total is with its round-off set to 0.
+    let force = PULL * 100.0;
+    for k in 0..3 {
+        let (summed, replied) = (number(&reactions["total"]["force"][k]), number(&r["reaction_total"][k]));
+        assert!((summed - replied).abs() <= 1e-9 * force, "{reactions}");
+    }
+    assert!(reactions["total"]["moment"].is_null(), "{reactions}");
+    // A changed load leaves the result stale.
+    s.execute("model.load.edit", &json!({"name": "Pull", "type": "pressure", "set": "x1", "magnitude": -2.0 * PULL})).unwrap();
+    assert!(!s.latest_result("Pull").unwrap().1);
+}
+
+/// The result follows its body: a face split (which rebuilds the design and leaves the model's
+/// steps as they were) leaves it stale and undo makes it current again; a hidden body draws
+/// none of it; a camera aimed at the body frames it; and a section closes its cut.
+#[test]
+fn a_grid_result_follows_its_body() {
+    let (_dir, mut s) = pulled();
+    s.execute("solve.static.grid", &small()).unwrap();
+    s.execute("results.contour", &json!({"step": "Pull", "field": "von_mises"})).unwrap();
+    s.execute("results.deformed", &json!({"step": "Pull", "show": false})).unwrap();
+    let p = &crate::view::Palette::LIGHT;
+    let at = crate::view::orientation(&json!({"yaw": -70, "pitch": 18})).unwrap();
+    // Aimed at the block by name: its centre of mass (the scene is in metres), fitted as the
+    // whole picture is, since the block is all it draws.
+    let aimed = |target: Value| {
+        let aim = crate::view::camera(&json!({"yaw": 0, "pitch": 0, "target": target, "fit": true})).unwrap();
+        crate::view::aim(&s, &aim, fieldcraft_render::Camera::default(), 1.5).unwrap()
+    };
+    let (named, whole) = (aimed(json!({"center_of": "mass", "bodies": ["Block"]})), aimed(json!({"center_of": "mass"})));
+    let centre = fieldcraft_render::Vec3::new(0.010, 0.005, 0.005);
+    assert!(named.target.dist(centre) < 1e-12, "{:?}", named.target);
+    assert!(named.distance == whole.distance && named.distance != fieldcraft_render::Camera::default().distance, "{named:?}");
+    // Cut across x = 7 mm: the cap closes the block's 10 × 10 mm section, in one colour.
+    let cut = crate::view::Section { axis: 0, at: Some(7.0) };
+    let framed = crate::view::frame(&s, &at, 64, 48, p, Some(cut));
+    let on_plane = |t: &&fieldcraft_render::SceneTri| t.normal.x.abs() == 1.0 && t.p.iter().all(|q| (q.x - 0.007).abs() < 1e-12);
+    let caps: Vec<_> = framed.scene.tris.iter().filter(on_plane).collect();
+    let area: f64 = caps.iter().map(|t| (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len() / 2.0).sum();
+    assert!((area - 1e-4).abs() < 1e-12, "{area}");
+    assert!(caps.iter().all(|t| t.color == caps[0].color));
+    // Hidden, the block draws nothing; shown, it draws its result again.
+    s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Block"}]})).unwrap();
+    assert!(crate::view::frame(&s, &at, 64, 48, p, None).scene.tris.is_empty());
+    s.execute("view.show", &json!({"items": [{"kind": "body", "name": "Block"}]})).unwrap();
+    assert!(!crate::view::frame(&s, &at, 64, 48, p, None).scene.tris.is_empty());
+    // A face split rebuilds the body the result was solved on.
+    let top = face(&s, "Block", [10.0, 5.0, 10.0]);
+    s.execute("geometry.datum", &json!({"name": "Cut", "by": {"type": "offset", "plane": "yz", "offset": 10}})).unwrap();
+    assert!(s.latest_result("Pull").unwrap().1);
+    s.execute("geometry.face.split", &json!({"name": "Band", "face": {"body": "Block", "face": top}, "datum": "Cut"})).unwrap();
+    assert!(!s.latest_result("Pull").unwrap().1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.latest_result("Pull").unwrap().1);
+}
+
+/// Beside another body of the design and an imported surface, the result is drawn on its own
+/// body and the others stay drawn as they are, each once, and either body hidden leaves the
+/// rest drawn.
+#[test]
+fn a_grid_result_keeps_the_other_bodies_beside_it() {
+    let two = r#"{"commands": [
+        {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},
+        {"command": "sketch.line", "params": {"points": [[0, 0], [20, 0], [20, 10], [0, 10]], "closed": true}},
+        {"command": "sketch.finish", "params": {}},
+        {"command": "solid.extrude", "params": {"distance": 10, "body_name": "Block"}},
+        {"command": "sketch.create", "params": {"plane": "XY", "name": "Other"}},
+        {"command": "sketch.line", "params": {"points": [[30, 0], [40, 0], [40, 10], [30, 10]], "closed": true}},
+        {"command": "sketch.finish", "params": {}},
+        {"command": "solid.extrude", "params": {"distance": 10, "body_name": "Beside"}}
+    ]}"#;
+    let (dir, mut s) = opened(two, "Block", &[("x0", [0.0, 5.0, 5.0]), ("x1", [20.0, 5.0, 5.0])]);
+    // A triangle from x = 50 to 60 mm, imported as a surface.
+    let stl = dir.path().join("plate.stl");
+    let facet = "facet normal 0 0 1
+outer loop
+vertex 50 0 0
+vertex 60 0 0
+vertex 50 10 0
+endloop
+endfacet
+";
+    std::fs::write(
+        &stl,
+        format!(
+            "solid plate
+{facet}endsolid plate
+"
+        ),
+    )
+    .unwrap();
+    s.execute("geometry.import.mesh", &json!({"path": stl.to_string_lossy()})).unwrap();
+    s.run_script(&json!([
+        {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "x0"}}},
+        {"command": "model.load.create", "params": {"name": "Pull", "type": "pressure", "set": "x1", "magnitude": -PULL}},
+        {"command": "model.step.create", "params": {"name": "Pull", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["Pull"]}},
+    ]))
+    .unwrap();
+    s.execute("solve.static.grid", &with(small(), json!({"body": "Block"}))).unwrap();
+    s.execute("results.contour", &json!({"step": "Pull", "field": "von_mises"})).unwrap();
+    s.execute("results.deformed", &json!({"step": "Pull", "show": false})).unwrap();
+    let at = crate::view::orientation(&json!({"yaw": -70, "pitch": 18})).unwrap();
+    // The triangles drawn in the block (x up to 20 mm) and beside it (from 30 mm), in metres.
+    let drawn = |s: &Session| {
+        let scene = crate::view::frame(s, &at, 64, 48, &crate::view::Palette::LIGHT, None).scene;
+        let within = |t: &fieldcraft_render::SceneTri, lo: f64, hi: f64| t.p.iter().all(|q| q.x >= lo - 1e-9 && q.x <= hi + 1e-9);
+        let block: Vec<_> = scene.tris.iter().filter(|t| within(t, 0.0, 0.020)).copied().collect();
+        let beside: Vec<_> = scene.tris.iter().filter(|t| within(t, 0.030, 0.040)).copied().collect();
+        let imported = scene.tris.iter().filter(|t| within(t, 0.050, 0.060)).count();
+        (block, beside, imported)
+    };
+    let (block, beside, imported) = drawn(&s);
+    let samples = s.latest_result("Pull").unwrap().0.grid().unwrap().display.tris.len();
+    assert!(block.len() >= samples && !beside.is_empty() && imported == 1, "{} {} {imported}", block.len(), beside.len());
+    // The block is drawn once: as its result, none of it in the colour of the body beside it,
+    // and with no contour, one triangle a sampled triangle.
+    assert!(block.iter().all(|t| t.color != beside[0].color));
+    s.execute("results.contour", &json!({"step": "Pull", "field": "none"})).unwrap();
+    assert_eq!(drawn(&s).0.len(), samples);
+    s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Block"}]})).unwrap();
+    let (block, beside, imported) = drawn(&s);
+    assert!(block.is_empty() && !beside.is_empty() && imported == 1);
+    s.execute("view.show", &json!({"items": [{"kind": "body", "name": "Block"}]})).unwrap();
+    s.execute("view.hide", &json!({"items": [{"kind": "body", "name": "Beside"}]})).unwrap();
+    let (block, beside, imported) = drawn(&s);
+    assert!(block.len() >= samples && beside.is_empty() && imported == 1);
+}
+
 /// A block in tension (S. P. Timoshenko, J. N. Goodier, *Theory of Elasticity*, 3rd ed.,
 /// McGraw-Hill 1970, the uniform tension of a prismatic bar): the uniform stress, the stretch
 /// σ L / E with its Poisson contraction, the reaction of the held end and the block's volume,
