@@ -917,6 +917,14 @@ impl Solution {
         Some((u, self.stress_of(&g)))
     }
 
+    /// The size of the cell that holds a point of the part with the displacement and the stress
+    /// there ([`Solution::cell_size`], [`Solution::at`]), from one search for the cell.
+    pub fn sample(&self, x: [f64; 3]) -> Option<(f64, [f64; 3], [f64; 6])> {
+        let (element, xi, size) = self.locate(x)?;
+        let (u, g) = cell::field(&self.shapes, xi, size, &self.space.local(element, &self.u));
+        Some((size, u, self.stress_of(&g)))
+    }
+
     /// The stress of the displacement gradient `g`, in the order xx, yy, zz, xy, xz, yz.
     fn stress_of(&self, g: &[[f64; 3]; 3]) -> [f64; 6] {
         let (lambda, mu) = (self.lame.lambda, self.lame.mu);
@@ -3004,6 +3012,11 @@ pub(crate) mod tests {
         assert!((solution.material_fraction([0.1, 0.2, 0.1]).unwrap() - 1.0).abs() < 1e-12);
         assert!(solution.material_fraction([5.0, 0.2, 0.1]).is_none());
         assert_eq!((solution.cell_size([0.1, 0.2, 0.1]), solution.cell_size([5.0, 0.2, 0.1])), (Some(0.25), None));
+        // Read together, the size and the values are those read one by one.
+        for x in [[1e-7, 0.2, 0.1], [0.1, 0.2, 0.1], [0.6, 0.4, 0.3], [5.0, 0.2, 0.1]] {
+            let apart = solution.cell_size(x).zip(solution.at(x)).map(|(size, (u, stress))| (size, u, stress));
+            assert_eq!(solution.sample(x), apart, "{x:?}");
+        }
     }
 
     /// The sliding supports on the block's three lower faces and the pull on its upper x face,
