@@ -5,6 +5,7 @@
 //! The visitors destructure every type field by field, so a new field does not compile until it
 //! is given its quantity here (or said to be dimensionless).
 
+use crate::steps::{FluidFv, ForceReference};
 use crate::units::Quantity as Q;
 use crate::*;
 
@@ -483,6 +484,44 @@ impl Quantities for FluidDomain {
     }
 }
 
+impl Quantities for FluidRegion {
+    fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
+        let FluidRegion { material: _, bodies: _, boundaries, periodic: _, depth: _, initial_velocity, acceleration, mach: _ } = self;
+        each(initial_velocity, Q::Velocity, f);
+        each(acceleration, Q::Acceleration, f);
+        for RegionBoundary { faces: _, condition } in boundaries {
+            match condition {
+                RegionCondition::Wall {} => {}
+                RegionCondition::MovingWall { velocity } => each(velocity, Q::Velocity, f),
+                RegionCondition::RotatingWall { spin, about } => {
+                    each(spin, Q::AngularVelocity, f);
+                    each(about, Q::Length, f);
+                }
+                RegionCondition::Inflow { velocity, gust: _ } => each(velocity, Q::Velocity, f),
+                RegionCondition::Outflow { pressure } => f(Q::Pressure, pressure),
+            }
+        }
+    }
+}
+
+impl Quantities for FluidFv {
+    fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
+        let FluidFv { domain: _, end_time, time_step, frames: _, frames_from, ramp, reference, probes } = self;
+        f(Q::Time, end_time);
+        for t in [time_step, frames_from, ramp].into_iter().flatten() {
+            f(Q::Time, t);
+        }
+        if let Some(ForceReference { speed, length, depth }) = reference {
+            f(Q::Velocity, speed);
+            f(Q::Length, length);
+            f(Q::Length, depth);
+        }
+        for p in probes {
+            each(p, Q::Length, f);
+        }
+    }
+}
+
 impl Quantities for Step {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
         let Step { name: _, procedure, output: _, boundary_conditions: _, loads: _ } = self;
@@ -567,6 +606,7 @@ impl Quantities for Step {
                     each(velocity, Q::Velocity, f);
                 }
             }
+            Procedure::FluidFv(x) => x.quantities(f),
             Procedure::Fluid {
                 domain: _,
                 end_time,
@@ -744,6 +784,7 @@ impl Model {
             nodes,
             elements: _,
             classification: _,
+            fluid_regions,
             display_units: _,
             sets: _,
             materials,
@@ -804,6 +845,7 @@ impl Model {
             }
         }
         fluid_domains.values_mut().for_each(|x| x.quantities(f));
+        fluid_regions.values_mut().for_each(|x| x.quantities(f));
         steps.iter_mut().for_each(|x| x.quantities(f));
         datums.values_mut().for_each(|x| x.quantities(f));
         seeds.iter_mut().for_each(|x| x.quantities(f));
@@ -902,6 +944,7 @@ impl Model {
         keep_map(&self.amplitudes, &c.amplitudes, &b.amplitudes, &mut out.amplitudes);
         keep_map(&self.initial_fields, &c.initial_fields, &b.initial_fields, &mut out.initial_fields);
         keep_map(&self.fluid_domains, &c.fluid_domains, &b.fluid_domains, &mut out.fluid_domains);
+        keep_map(&self.fluid_regions, &c.fluid_regions, &b.fluid_regions, &mut out.fluid_regions);
         keep_list(&self.steps, &c.steps, &b.steps, &mut out.steps);
         keep_map(&self.datums, &c.datums, &b.datums, &mut out.datums);
         keep_list(&self.seeds, &c.seeds, &b.seeds, &mut out.seeds);
@@ -973,6 +1016,48 @@ mod tests {
         assert_eq!(back.instances()[1], i1);
         assert_eq!(back.instances()[2].id, "3");
         assert_eq!(back.instances()[2].origin(), [0.005, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_region_converts_to_millimetres_and_back() {
+        let mut m = Model::default();
+        m.add_material("Air", Material { density: Some(1.2), fluid: Some(Fluid::Newtonian { viscosity: 1.8e-5 }), ..Material::default() }).unwrap();
+        let inflow = RegionBoundary {
+            faces: vec![GeometryRef::face("Box", "x_min").unwrap()],
+            condition: RegionCondition::Inflow { velocity: [0.15, 0.0, 0.0], gust: None },
+        };
+        let region = FluidRegion {
+            material: "Air".into(),
+            bodies: vec![],
+            boundaries: vec![inflow],
+            periodic: vec![],
+            depth: Depth::Auto,
+            initial_velocity: [0.0; 3],
+            acceleration: [0.0; 3],
+            mach: None,
+        };
+        m.add_fluid_region("Wake", region).unwrap();
+        let flow = FluidFv {
+            domain: "Wake".into(),
+            end_time: 2.0,
+            time_step: None,
+            frames: 10,
+            frames_from: None,
+            ramp: None,
+            reference: None,
+            probes: vec![[0.5, 0.0, 0.0]],
+        };
+        m.add_step(Step::new("Flow", Procedure::FluidFv(flow)), None).unwrap();
+
+        let to_mm = |q: Q, v: f64| Some(if matches!(q, Q::Length | Q::Velocity) { v * 1e3 } else { v });
+        let to_m = |q: Q, v: f64| Some(if matches!(q, Q::Length | Q::Velocity) { v / 1e3 } else { v });
+        let mm = m.converted(&to_mm).unwrap();
+        let RegionCondition::Inflow { velocity, .. } = &mm.fluid_region("Wake").unwrap().boundaries[0].condition else { panic!("an inflow row") };
+        assert!((velocity[0] - 150.0).abs() < 1e-9);
+        let Procedure::FluidFv(converted) = &mm.step("Flow").unwrap().procedure else { panic!("a finite-volume step") };
+        assert!((converted.probes[0][0] - 500.0).abs() < 1e-9);
+        assert_eq!(converted.end_time, 2.0, "a time is not a length");
+        assert_eq!(mm.from_converted(&mm, &m, &to_m).unwrap(), m);
     }
 
     /// A general beam profile's areas convert as areas and its second moments and torsion

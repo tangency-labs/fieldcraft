@@ -45,6 +45,7 @@ mod convert;
 pub mod curves;
 pub mod datums;
 pub mod discrete;
+pub mod fluid_regions;
 pub mod fluid_zones;
 pub mod fluids;
 pub mod geometry;
@@ -85,6 +86,7 @@ pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};
 pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
 pub use datums::{Datum, Partition};
 pub use discrete::{Direction, Mass, PointMass, ResolvedDirection, ResolvedMass, ResolvedSpring, Spring};
+pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition};
 pub use fluid_zones::{ActuatorDisk, Axis, Fan, FanDirection, PorousZone, Resistance};
 pub use fluids::{
     AbsorbingLayer, BoxFace, BoxFaces, BoxThermalFaces, ConductingSolid, FaceCondition, FluidBoundary, FluidDomain, FluidThermal, FreeSurface,
@@ -114,10 +116,10 @@ pub use sets::Set;
 pub use sizes::{SizeControl, SizeRegion};
 pub use steps::{
     ArcConstraint, ArcLength, Averaging, BulkViscosity, Collision, DEFAULT_HRR_SIGMA, Damping, DisplacementLimit, ExplicitDynamic, FlowMonitor,
-    Harmonic, Hourglass, HourglassKind, HrrSigma, Imperfection, ImplicitDynamic, InitialVelocity, LoadPhase, MAX_DAMPING, MAX_HARMONIC_POINTS,
-    MAX_HZ, MAX_IMPLICIT_INCREMENTS, MAX_LOAD_PATH_POINTS, MAX_LOAD_PATHS, MAX_NONLINEAR_INCREMENTS, MAX_NONLINEAR_ITERATIONS, MIN_HHT_ALPHA,
-    MassScaling, NonlinearStatic, OutputVariable, Procedure, RigidWall, Spacing, Steady, Step, StepInputs, StressRate, Tolerances, Transient,
-    Turbulence, WallModel, WallTreatment,
+    FluidFv, ForceReference, Harmonic, Hourglass, HourglassKind, HrrSigma, Imperfection, ImplicitDynamic, InitialVelocity, LoadPhase, MAX_DAMPING,
+    MAX_HARMONIC_POINTS, MAX_HZ, MAX_IMPLICIT_INCREMENTS, MAX_LOAD_PATH_POINTS, MAX_LOAD_PATHS, MAX_NONLINEAR_INCREMENTS, MAX_NONLINEAR_ITERATIONS,
+    MIN_HHT_ALPHA, MassScaling, NonlinearStatic, OutputVariable, Procedure, RigidWall, Spacing, Steady, Step, StepInputs, StressRate, Tolerances,
+    Transient, Turbulence, WallModel, WallTreatment,
 };
 pub use tie::Tie;
 pub use units::DisplaySystem;
@@ -208,6 +210,9 @@ pub struct Model {
     initial_fields: BTreeMap<String, InitialField>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     fluid_domains: BTreeMap<String, FluidDomain>,
+    /// Finite-volume fluid regions (cells of the model's mesh), by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    fluid_regions: BTreeMap<String, FluidRegion>,
     /// In analysis order.
     steps: Vec<Step>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -296,6 +301,8 @@ struct ModelData {
     initial_fields: BTreeMap<String, InitialField>,
     #[serde(default)]
     fluid_domains: BTreeMap<String, FluidDomain>,
+    #[serde(default)]
+    fluid_regions: BTreeMap<String, FluidRegion>,
     #[serde(default)]
     steps: Vec<Step>,
     #[serde(default)]
@@ -407,6 +414,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (n, v) in d.fluid_domains {
             m.add_fluid_domain(&n, v)?;
+        }
+        for (n, v) in d.fluid_regions {
+            m.add_fluid_region(&n, v)?;
         }
         for s in d.steps {
             m.add_step(s, None)?;
@@ -584,6 +594,7 @@ impl Model {
             boundary_condition_amplitudes: self.boundary_condition_amplitudes.clone(),
             initial_fields: self.initial_fields.clone(),
             fluid_domains: self.fluid_domains.clone(),
+            fluid_regions: self.fluid_regions.clone(),
             steps: self.steps.clone(),
             datums: self.datums.clone(),
             partitions: self.partitions.clone(),
@@ -648,7 +659,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 23] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 24] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -664,6 +675,7 @@ impl Model {
             ("loads", self.loads.len()),
             ("initial_fields", self.initial_fields.len()),
             ("fluid_domains", self.fluid_domains.len()),
+            ("fluid_regions", self.fluid_regions.len()),
             ("steps", self.steps.len()),
             ("datums", self.datums.len()),
             ("partitions", self.partitions.len()),
