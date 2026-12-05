@@ -37,7 +37,7 @@ pub use face::{BodyFace, FaceQuadMesh, face_quad_mesh};
 mod tests;
 
 use super::{Fold, MappedMesh, QuadMesh, QuadOptions, QuadStats};
-use crate::predicates::{Point2, Sign, orient2d, snap_to_domain, tet_volume_sign_finite};
+use crate::predicates::{Point2, Sign, corner_turn_sign, orient2d, snap_to_domain};
 use crate::quality::quad_axes;
 use crate::size::SizeField;
 use crate::tet::geometry::AnalyticSurface;
@@ -445,7 +445,7 @@ impl<'a> Flat<'a> {
             let (c, m) = ([c0, c1, c2, c3], [m0, m1, m2, m3]);
             for i in 0..4 {
                 let (prev, cur, next) = (c[(i + 3) % 4], c[i], c[(i + 1) % 4]);
-                if tet_volume_sign_finite(prev, cur, next, add(prev, m[i]))? != Sign::Positive {
+                if corner_turn_sign(prev, cur, next, m[i])? != Sign::Positive {
                     folded += 1;
                     first_fold.get_or_insert((e, cur));
                     break;

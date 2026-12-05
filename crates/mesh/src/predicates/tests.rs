@@ -764,3 +764,17 @@ fn perturbed_generic_insphere_agrees_with_explicit_points() {
     }
     assert!(ties > 20, "{ties}");
 }
+
+#[test]
+fn a_corner_turn_keeps_every_component_of_the_normal() {
+    // Far from the origin, prev + n rounds n's x component (2^-30) away; the corner's turn
+    // about n depends on exactly that component.
+    let prev = [1e8, 0.0, 0.0];
+    let (cur, next) = ([1e8, 1.0, 0.0], [1e8, 0.0, 1.0]);
+    let n = [2f64.powi(-30), 0.0, 1.0];
+    assert_eq!(corner_turn_sign(prev, cur, next, n).unwrap(), Sign::Positive);
+    assert_eq!(corner_turn_sign(prev, next, cur, n).unwrap(), Sign::Negative);
+    let shifted = [prev[0] + n[0], prev[1] + n[1], prev[2] + n[2]];
+    assert_eq!(tet_volume_sign_finite(prev, cur, next, shifted).unwrap(), Sign::Zero, "the rounding the corner test avoids");
+    assert!(corner_turn_sign(prev, cur, next, [f64::NAN, 0.0, 1.0]).is_err());
+}

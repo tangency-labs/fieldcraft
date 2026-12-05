@@ -2620,6 +2620,9 @@ pub const PLANAR: &[Field] = &[
 
 pub const SHELL: &[Field] = &[
     positive("size", "Element size", D::Length).help("Target element edge length.").req(),
+    choice("kind", "Elements", &[("tri3", "Triangles (tri3)"), ("quad4", "Quadrilaterals (quad4)")])
+        .help("Quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once.")
+        .def("\"tri3\""),
     BODY,
     TOLERANCE.hint("size/20, at most 1e-3 of the diagonal; at most size/4"),
     range("corner_angle", "Corner angle", D::Degree, 1.0, 180.0)
