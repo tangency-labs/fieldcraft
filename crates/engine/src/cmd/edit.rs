@@ -1814,4 +1814,30 @@ mod tests {
         assert!(err.to_string().contains("no longer changes the model"), "{err}");
         assert_eq!((s.model.clone(), s.journal.clone(), s.undo_depth()), before, "the session is unchanged");
     }
+
+    #[test]
+    fn edit_undo_keeps_results_imported_after_the_edit() {
+        let dir = crate::tests::TempDir::new();
+        let design_path = dir.path().join("plate.solidcraft");
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [{"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "Base"}}]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(&design_path, &bytes).unwrap();
+        let vtu = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/recipes/vtu-bending-strip/start.vtu");
+
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": design_path.to_str().unwrap(), "model": "keep"})).unwrap();
+        s.execute("results.import.vtu", &json!({"path": vtu})).unwrap();
+        s.execute("edit.journal.step", &json!({"index": 0, "params": {"path": design_path.to_str().unwrap(), "model": "new"}})).unwrap();
+        assert!(s.external_results().is_none());
+
+        s.execute("results.import.vtu", &json!({"path": vtu})).unwrap();
+        let imported = s.external_generation();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.external_results().is_some(), "results imported after the edit stay");
+        assert_eq!(s.external_generation(), imported);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.external_generation(), imported);
+    }
 }

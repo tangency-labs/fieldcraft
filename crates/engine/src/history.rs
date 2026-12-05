@@ -135,6 +135,9 @@ struct EditSnapshot {
     undo_len: usize,
     redo_entries: Vec<(String, Value)>,
     external: Option<ExternalState>,
+    /// The session's external-results generation when the snapshot's edit is current; results
+    /// imported afterwards are newer than `external` and stay when the edit is undone or redone.
+    after_external_generation: u64,
     bytes: usize,
 }
 
@@ -499,6 +502,7 @@ impl Session {
             undo_len: pre_undo_len,
             redo_entries: pre_redo_entries,
             external: pre_external,
+            after_external_generation: self.external_generation,
             bytes,
         });
         self.history.recompute_bytes();
@@ -656,7 +660,8 @@ impl Session {
         let mut old_undo = std::mem::take(&mut self.history.undo);
         self.history.clear_redo();
 
-        let prev_external = snap.external.map(|ext| self.swap_external_state(ext));
+        let restore_external = self.external_generation == snap.after_external_generation;
+        let prev_external = snap.external.filter(|_| restore_external).map(|ext| self.swap_external_state(ext));
         let prev_state = self.restore(snap.state);
         let prev_journal = std::mem::replace(&mut self.journal, snap.journal);
         let prev_header = std::mem::replace(&mut self.journal_header, snap.journal_header);
@@ -673,6 +678,7 @@ impl Session {
             undo_len: cur_undo_len,
             redo_entries: cur_redo_entries,
             external: prev_external,
+            after_external_generation: self.external_generation,
             bytes: opp_bytes,
         };
 
