@@ -28,7 +28,8 @@ pub fn dead_zone(v: f64, dz: f64) -> f64 {
     if a <= dz {
         return 0.0;
     }
-    ((a - dz) / (1.0 - dz)).copysign(v)
+    // Clamped so the largest finite inputs stay finite (the division can only grow them).
+    ((a - dz) / (1.0 - dz)).min(f64::MAX).copysign(v)
 }
 
 /// Radial dead zone for one group of three axes (translation or rotation): with `m = |v|`, the group is exactly zero while `m <= dz`, and
@@ -46,15 +47,18 @@ pub fn radial_dead_zone(v: [f64; 3], dz: f64) -> [f64; 3] {
     if nonzero <= 1 {
         return v.map(|x| dead_zone(x, dz));
     }
-    // Scaled norm so huge finite values cannot overflow the squares.
+    // The norm is `big * r` with `r` in [1, sqrt 3]; it is never formed, so huge finite values
+    // can overflow neither the squares nor the norm.
+    let dz = clean_width(dz);
     let big = v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-    let m = big * v.iter().map(|x| (x / big) * (x / big)).sum::<f64>().sqrt();
-    let shaped = dead_zone(m, dz);
-    if shaped == 0.0 {
+    let r = v.iter().map(|x| (x / big) * (x / big)).sum::<f64>().sqrt();
+    // m <= dz, and the gain (m - dz) / (1 - dz) / m = (1 - dz / m) / (1 - dz).
+    let dz_over_m = dz / big / r;
+    if dz_over_m >= 1.0 {
         return [0.0; 3];
     }
-    let k = shaped / m;
-    v.map(|x| x * k)
+    let k = (1.0 - dz_over_m) / (1.0 - dz);
+    v.map(|x| (x * k).clamp(-f64::MAX, f64::MAX))
 }
 
 /// Response curve from linear (`curve = 0`) to cubic (`curve = 1`):
@@ -146,6 +150,20 @@ pub(crate) fn apply_dominance(v: &mut [f64; 6], mode: DominantAxis, thr: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_largest_finite_inputs_stay_finite() {
+        for dz in [0.0, 0.05, 0.5] {
+            assert!(dead_zone(f64::MAX, dz).is_finite() && dead_zone(-f64::MAX, dz) < 0.0);
+            let r = radial_dead_zone([f64::MAX, f64::MAX, -f64::MAX], dz);
+            assert!(r.iter().all(|x| x.is_finite()), "{r:?}");
+            assert!(r[0] > 0.0 && r[2] < 0.0, "moves, direction kept: {r:?}");
+        }
+        // Ordinary inputs are unchanged by the rewrite of the gain: inside stays 0, the edge is 0.
+        assert_eq!(radial_dead_zone([0.03, 0.03, 0.0], 0.05), [0.0; 3]);
+        let e = radial_dead_zone([0.6, 0.8, 0.0], 0.5);
+        assert!((e[0] - 0.6).abs() < 1e-15 && (e[1] - 0.8).abs() < 1e-15, "magnitude 1 stays 1: {e:?}");
+    }
 
     #[test]
     fn dead_zone_is_continuous_at_the_edge_and_reaches_one() {

@@ -46,6 +46,10 @@ fn integrate(settings: Settings, fps: f64, jitter_frac: f64) -> MotionCommand {
 
 fn max_relative_difference(a: &MotionCommand, b: &MotionCommand) -> f64 {
     let (a, b) = (a.to_array(), b.to_array());
+    // A non-finite command is a failure, never a small difference (NaN compares as nothing).
+    if !a.iter().chain(b.iter()).all(|x| x.is_finite()) {
+        return f64::INFINITY;
+    }
     let scale = a.iter().chain(b.iter()).fold(0.0_f64, |m, x| m.max(x.abs()));
     a.iter().zip(b).map(|(x, y)| (x - y).abs() / scale).fold(0.0, f64::max)
 }
@@ -95,14 +99,13 @@ fn rest_after_the_trace_is_exactly_zero_at_every_rate() {
     for fps in [30.0, 60.0, 144.0] {
         let mut p = MotionProcessor::default();
         let mut t = 0.0;
-        let mut tail = MotionCommand::ZERO;
         while t < DURATION {
             t += 1.0 / fps;
             let c = p.process(trace(t), 1.0 / fps);
+            // Every frame of the rest window, not their sum (opposite motions could cancel).
             if t > 4.5 {
-                tail.add(&c);
+                assert!(c.is_zero(), "{fps} Hz at {t:.3} s: {c:?}");
             }
         }
-        assert!(tail.is_zero(), "{fps} Hz: {tail:?}");
     }
 }
