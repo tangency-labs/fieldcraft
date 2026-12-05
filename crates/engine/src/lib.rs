@@ -1556,10 +1556,19 @@ mod tests {
     impl TempDir {
         pub(crate) fn new() -> Self {
             static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("fieldcraft-engine-{}-{n}", std::process::id()));
-            std::fs::create_dir(&dir).unwrap();
-            TempDir(dir)
+            Self::new_in(&std::env::temp_dir(), &N)
+        }
+
+        fn new_in(root: &std::path::Path, next: &std::sync::atomic::AtomicUsize) -> Self {
+            loop {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let dir = root.join(format!("fieldcraft-engine-{}-{n}", std::process::id()));
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => return TempDir(dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("creating temp dir {}: {e}", dir.display()),
+                }
+            }
         }
 
         pub(crate) fn path(&self) -> &std::path::Path {
@@ -1793,5 +1802,26 @@ mod tests {
         let failure = run.failure.unwrap();
         assert_eq!(failure.to_json(), json!({"step": 2, "error": "no `command`"}));
         assert_eq!(failure.into_error().to_string(), "step 2: no `command`");
+    }
+
+    #[test]
+    fn temp_dir_skips_colliding_leftover_and_removes_on_drop() {
+        let root = TempDir::new();
+        let pid = std::process::id();
+        let leftover = root.path().join(format!("fieldcraft-engine-{pid}-0"));
+        std::fs::create_dir(&leftover).unwrap();
+
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let created_path = {
+            let dir = TempDir::new_in(root.path(), &next);
+            let path = dir.path().to_path_buf();
+            assert_eq!(path, root.path().join(format!("fieldcraft-engine-{pid}-1")));
+            assert!(path.is_dir());
+            assert_eq!(next.load(std::sync::atomic::Ordering::Relaxed), 2);
+            path
+        };
+
+        assert!(!created_path.exists(), "TempDir should remove its directory on drop");
+        assert!(leftover.is_dir(), "pre-existing directory must not be touched");
     }
 }
