@@ -85,7 +85,7 @@ fn roll_history(s: &mut Session, p: &Value) -> Result<Value> {
 pub const JOURNAL_STEP: CommandSpec = CommandSpec {
     id: "edit.journal.step",
     label: "Edit History Step",
-    params: r#"{"index": 0, "params": {...}} — replaces the parameters of journal step `index` (0-based, in the session's input units: display units interactively, or the script header's units inside a script) and atomically replays downstream steps `[index..]`; refused unless the unmodified replay reproduces the session exactly, or when the edit leaves a step that changes nothing"#,
+    params: r#"{"index": 0, "params": {...}} — replaces the parameters of journal step `index` (0-based, in the session's input units: display units interactively, or the script header's units inside a script) and atomically replays downstream steps `[index..]`; refused unless the unmodified replay reproduces the session exactly, or when the edit leaves a step that changes nothing. The reply's `warnings` come from the replayed steps (such as a missing file read from its embedded copy)"#,
     form: Some(super::forms::EDIT_JOURNAL_STEP),
     kind: CommandKind::Session,
     requires: &[],
@@ -194,6 +194,7 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
         ));
     }
     verify_committed_sources(&full_journal, index, &target_id, &old_params, &prepared_params, &verified_sources, &work.sources)?;
+    let warnings = replay_warnings(&run.results, replay_start);
 
     work.non_journalled_base = if from_start { false } else { s.non_journalled_base };
     work.opened = s.opened;
@@ -223,7 +224,26 @@ fn edit_journal_step(s: &mut Session, p: &Value) -> Result<Value> {
         "from_start": from_start,
         "undo": undo_after.0,
         "redo": undo_after.1,
+        "warnings": warnings,
     }))
+}
+
+/// The `warnings` each replayed step replied with, prefixed by its journal step number (a packed
+/// source opened in place of a missing file is reported this way).
+fn replay_warnings(results: &[Value], replay_start: usize) -> Vec<String> {
+    results
+        .iter()
+        .enumerate()
+        .flat_map(|(k, reply)| {
+            reply
+                .get("warnings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(move |w| format!("step {}: {w}", replay_start + k + 1))
+        })
+        .collect()
 }
 
 fn prepare_replay_session(s: &Session, undo_budget: Option<usize>) -> Session {
@@ -630,6 +650,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ok["from_start"], true);
+        let warnings: Vec<&str> = ok["warnings"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+        assert!(warnings.iter().any(|w| w.starts_with("step 1: ") && w.contains("part.solidcraft")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.starts_with("step 2: ") && w.contains("tri.stl")), "{warnings:?}");
         assert!(reopened.design.is_some());
         assert_eq!(reopened.surfaces.len(), 1);
 
