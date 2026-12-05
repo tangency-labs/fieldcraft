@@ -15,7 +15,7 @@ draws it, and probes and reaction sums read it.
 | **Step procedure** | `{"type": "static"}` |
 | **Solver** | `crates/fcm` (CPU, f64), with the sparse matrix, ordering and Cholesky factorization of `crates/solver` |
 | **Method** | finite cell method (Parvizian, Düster & Rank 2007; Düster et al. 2008); multi-level hp refinement (Zander et al. 2015); supports by Nitsche's method (Nitsche 1971; Ruess et al. 2013); conjugate gradients with a two-level additive Schwarz preconditioner (Toselli & Widlund 2005; Pavarino 1993) stopped by Arioli's criterion (Arioli 2004) |
-| **Verified by** | `lame-cylinder-grid`, `cantilever-grid`; `crates/engine/src/cmd/static_grid/tests.rs`, `crates/engine/src/cmd/static_grid/tests/bodies.rs`, `crates/engine/src/cmd/static_grid/sampled/tests.rs`, `crates/engine/src/results/grid_tests.rs`; `crates/fcm/tests/{patch,hydrostatic,lame,turning,benchmarks,hole,bracket,gap,tray,corpus,iteration}.rs` |
+| **Verified by** | `lame-cylinder-grid`, `cantilever-grid`, `compound-cylinder-grid`; `crates/engine/src/cmd/static_grid/tests.rs`, `crates/engine/src/cmd/static_grid/tests/bodies.rs`, `crates/engine/src/cmd/static_grid/sampled/tests.rs`, `crates/engine/src/results/grid_tests.rs`; `crates/fcm/tests/{patch,hydrostatic,lame,turning,benchmarks,hole,bracket,gap,tray,corpus,iteration}.rs` |
 
 ## Synopsis
 
