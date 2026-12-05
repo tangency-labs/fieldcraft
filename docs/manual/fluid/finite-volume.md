@@ -44,8 +44,9 @@ Patch conditions (`boundary::Condition`):
 | `Outflow { pressure }` | The pressure; the velocity has no normal gradient and the face carries no viscous traction |
 | `Port` | The outer faces of a receiver port. Its two cell layers are imposed from outside each step |
 
-Periodic pairs (`mesh::Periodic`) merge matching faces into single faces. Inflow and receiver ports
-are CPU-only: the GPU zone refuses them as not supported yet.
+Periodic pairs (`mesh::Periodic`) merge matching faces into single faces. Receiver ports are CPU-only:
+the GPU zone refuses them as not supported yet. Inflows run on the GPU; the started inflows of one zone
+share one ramp time there.
 
 ## Theory
 
@@ -216,8 +217,8 @@ In short:
 - No command reaches the zone, so no model, step or result file uses it.
 - No turbulence model, no subgrid model and no wall function. The crate is laminar and wall-resolved.
 - The viscous term is explicit: Δt is bounded by the viscous number limit above.
-- The GPU zone takes periodic pairs, walls and pressure outflows. An inflow or a receiver port is
-  refused with "not supported yet"; inflow and receiver ports are not supported on the GPU yet.
+- The GPU zone takes periodic pairs, walls, inflows and pressure outflows. A receiver port is refused
+  with "not supported yet", and so are started inflows of different start-up times (one ramp per zone).
 - The GPU step is single precision and deterministic per device, not across devices.
 - The CPU step does not speed up with threads yet (see the measured cost above).
 - A grid-scale pressure noise in the lift of the 2D cylinder grows in an open domain over long runs.

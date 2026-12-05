@@ -145,8 +145,8 @@ In progress, in this order of landing:
    discretisation error from the solid-versus-shell model difference (−0.33 % today).
 8. M12 derived exchanger results (#837): arbitrary face sets, time-window averages,
    effectiveness/LMTD and the complete energy balance.
-9. Finite-volume flow (M26): the kernel byte reductions (#1363), CPU thread scaling, inflow and
-   receiver ports on the GPU, and the exchange with the lattice (S2).
+9. Finite-volume flow (M26): the kernel byte reductions (#1363), CPU thread scaling, receiver ports
+   on the GPU, and the exchange with the lattice (S2).
 
 ## Gap review (2026-10-14)
 
