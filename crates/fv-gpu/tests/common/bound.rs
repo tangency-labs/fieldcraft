@@ -1,7 +1,7 @@
 //! The rounding-error bound of one step against the CPU step, for a unit round-off `unit`.
 #![allow(dead_code)]
 
-use fieldcraft_fv::boundary::Boundaries;
+use fieldcraft_fv::boundary::{Boundaries, Condition};
 use fieldcraft_fv::flux;
 use fieldcraft_fv::gradient::LeastSquares;
 use fieldcraft_fv::mesh::{Mesh, Side};
@@ -24,6 +24,16 @@ pub const N_R: f64 = 3.0;
 const N_G_REST: f64 = 9.0 + 7.0 + 2.0;
 /// The two-point part's velocity difference over both time levels of AB2.
 const DIFFERENCE_FACTOR: f64 = 8.0;
+/// Roundings of a started inflow's velocity U·rise + G·gust: U and rise rounded, their product; G and gust rounded,
+/// their product; the sum.
+pub const N_GIVEN: f64 = 7.0;
+
+/// An inflow face over a step: |u(tⁿ)| ∨ |u(tⁿ⁺¹)| per component, and ρⁿ ∨ |2ρⁿ − ρⁿ⁻¹| of its cell (ρ_ahead).
+#[derive(Debug, Clone, Copy)]
+pub struct Imposed {
+    pub velocity: [f64; 3],
+    pub density: f64,
+}
 
 fn internal(what: String) -> fieldcraft_fv_gpu::Error {
     fieldcraft_fv_gpu::Error::Fv(fieldcraft_fv::Error::Internal(what))
@@ -85,7 +95,26 @@ pub fn max_stencil(mesh: &Mesh, boundaries: &Boundaries) -> Result<usize> {
     Ok(most)
 }
 
-/// (ε_ρ, ε_m) of one step from the CPU states before and after it.
+/// The inflow faces of the step from `before` (`earlier`: the state before that, None on the first step): per face,
+/// `Some` only where `boundaries` holds an inflow. The velocity is taken at tⁿ and tⁿ⁺¹; the density is the owner's.
+pub fn imposed_of(mesh: &Mesh, boundaries: &Boundaries, dt: f64, before: &State, earlier: Option<&State>) -> Vec<Option<Imposed>> {
+    (0..mesh.faces().len())
+        .map(|f| {
+            let c = boundaries.at_face(mesh, f)?;
+            if !matches!(c, Condition::Inflow { .. }) {
+                return None;
+            }
+            let face = &mesh.faces()[f];
+            let (now, next) = (c.velocity(face.centre, before.time)?, c.velocity(face.centre, before.time + dt)?);
+            let owner = face.owner as usize;
+            let rho_now = before.density[owner];
+            let rho_ahead = earlier.map_or(rho_now, |e| (2.0 * rho_now - e.density[owner]).abs());
+            Some(Imposed { velocity: [0, 1, 2].map(|k| now[k].abs().max(next[k].abs())), density: rho_now.max(rho_ahead) })
+        })
+        .collect()
+}
+
+/// (ε_ρ, ε_m) of one step from the CPU states before and after it, with the step's inflow faces (`imposed_of`).
 #[allow(clippy::too_many_arguments)]
 pub fn step_errors(
     unit: f64,
@@ -98,8 +127,10 @@ pub fn step_errors(
     before: &State,
     after: &State,
     delta_s: f64,
+    imposed: &[Option<Imposed>],
 ) -> (f64, f64) {
     let (rho_ref, c2) = (fluid.density, fluid.sound_speed * fluid.sound_speed);
+    let given = imposed.iter().any(Option::is_some);
     let n = mesh.cells();
     // |m| per cell and component: the larger of the two states'.
     let mag: Vec<[f64; 3]> = (0..n)
@@ -116,7 +147,8 @@ pub fn step_errors(
     let u_max = crate::fv_common::max_abs((0..n).map(|c| {
         let rho = before.density.get(c).copied().unwrap_or(rho_ref).min(after.density.get(c).copied().unwrap_or(rho_ref));
         crate::fv_common::max_abs(mag[c].iter().copied()) / rho
-    }));
+    }))
+    .max(crate::fv_common::max_abs(imposed.iter().flatten().flat_map(|i| i.velocity)));
 
     let volumes = mesh.volumes();
     let mut c_hat = 0.0f64;
@@ -133,14 +165,21 @@ pub fn step_errors(
                 let m = mag.get(own).map_or(0.0, |x| x[k]) + other.map_or(0.0, |o| mag.get(o).map_or(0.0, |x| x[k]));
                 phi += m * face.area[k].abs();
             }
+            // The prescribed flux ρ_ahead·u·S of an inflow face, which |m| does not bound when it is faster than its cell.
+            if let Some(Some(i)) = imposed.get(f as usize) {
+                for k in 0..3 {
+                    phi += i.density * i.velocity[k] * face.area[k].abs();
+                }
+            }
             sum += phi;
         }
         c_hat = c_hat.max(dt * sum / (rho_ref * volumes.get(c).copied().unwrap_or(f64::INFINITY)));
     }
     let v_hat = if viscous_dt.is_finite() { VISCOUS_NUMBER_LIMIT * dt / viscous_dt } else { 0.0 };
 
-    let (n_m, n_g) = (gradient_roundings(stencil) + N_M_REST, gradient_roundings(stencil) + N_G_REST);
-    let eps_rho = unit * ((N_B + n_m) * rho_ref * c_hat + N_R * rho_prime_max) + delta_s / c2;
+    let given_n = if given { N_GIVEN } else { 0.0 };
+    let (n_m, n_g) = (gradient_roundings(stencil) + N_M_REST + given_n, gradient_roundings(stencil) + N_G_REST);
+    let eps_rho = unit * ((N_B + given_n + n_m) * rho_ref * c_hat + N_R * rho_prime_max) + delta_s / c2;
     let eps_m = n_m * unit * (m_max + rho_ref * u_max * (c_hat + DIFFERENCE_FACTOR * v_hat)) + dt * k_grad * (c2 * eps_rho + n_g * unit * p_max);
     (eps_rho, eps_m)
 }

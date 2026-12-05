@@ -39,6 +39,12 @@ const AB_AT: u64 = 64;
 /// Bytes of one `Coef` record.
 const COEF_BYTES: u64 = 16;
 
+/// Steps of one submission the clock holds a record for.
+pub const CLOCK_STEPS: usize = 64;
+
+/// Bytes of one `Clock` record.
+const CLOCK_BYTES: u64 = 16;
+
 /// Options of a device.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
@@ -123,6 +129,7 @@ enum Slot {
     CalA,
     CalB,
     Vtx,
+    Clock,
 }
 
 fn slot_of_binding(binding: u32) -> Option<Slot> {
@@ -151,6 +158,7 @@ fn slot_of_binding(binding: u32) -> Option<Slot> {
         21 => Slot::CalA,
         22 => Slot::CalB,
         23 => Slot::Vtx,
+        24 => Slot::Clock,
         _ => return None,
     })
 }
@@ -257,6 +265,9 @@ struct Buffers {
     coef: wgpu::Buffer,
     /// Bytes between the sweeps' records in `coef`: the device's uniform offset alignment.
     coef_stride: u64,
+    /// The start-up records of a submission's steps, one per step at `clock_stride`.
+    clock: wgpu::Buffer,
+    clock_stride: u64,
     cal: Option<[wgpu::Buffer; 2]>,
 }
 
@@ -264,7 +275,7 @@ impl Buffers {
     /// The buffer a binding of a kernel's bind group `bind` reads or writes, `None` when it does not exist
     /// for this kernel (profiling buffers without profiling, sweep buffers outside the sweep).
     fn resource(&self, slot: Slot, bind: usize, sweep: Option<(usize, usize)>) -> Option<wgpu::BindingResource<'_>> {
-        let parity = if sweep.is_some() { 0 } else { bind };
+        let parity = if sweep.is_some() { 0 } else { bind % 2 };
         let buffer = match slot {
             Slot::Params => &self.params,
             Slot::CellFaces => &self.cell_faces,
@@ -296,6 +307,13 @@ impl Buffers {
                     buffer: &self.coef,
                     offset: i as u64 * self.coef_stride,
                     size: NonZeroU64::new(COEF_BYTES),
+                }));
+            }
+            Slot::Clock => {
+                return Some(wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.clock,
+                    offset: (bind / 2) as u64 * self.clock_stride,
+                    size: NonZeroU64::new(CLOCK_BYTES),
                 }));
             }
             Slot::CalA => self.cal.as_ref().map(|c| &c[0])?,
@@ -420,6 +438,15 @@ impl Device {
         let buffer = self.buffer(field)?;
         let count = self.sizes.count(field).ok_or_else(|| Error::Invalid(format!("the device has no field {field:?}")))?;
         self.compute.read_f32(buffer, 0, count, DEVICE_TIMEOUT).map_err(gpu_error)
+    }
+
+    /// The clock of the next submission's steps, in order: (rise, gust) at each step's start and end.
+    pub fn set_clock(&self, steps: &[[f32; 4]]) -> Result<()> {
+        if steps.len() > CLOCK_STEPS {
+            return Err(Error::Invalid(format!("{} clock records; a submission holds {CLOCK_STEPS} steps", steps.len())));
+        }
+        self.compute.queue().write_buffer(&self.buffers.clock, 0, &clock_bytes(steps, self.buffers.clock_stride));
+        Ok(())
     }
 
     /// The Adams–Bashforth weights: (1, 0) for a first step, (1.5, 0.5) otherwise.
@@ -573,7 +600,7 @@ fn params_bytes(tables: &Tables, slot_gx: u32, chunk_gx: u32) -> Result<Vec<u8>>
         to_u32(3 * tables.faces, "boundary record offset")?,
         to_u32(tables.vtx_at, "vertex offsets")?,
     ];
-    let path_words = [to_u32(tables.path_at, "path offsets")?, 0, 0, 0];
+    let path_words = [to_u32(tables.path_at, "path offsets")?, to_u32(3 * tables.faces + tables.boundary_faces, "gust record offset")?, 0, 0];
     let mut bytes = bytes_u32(words);
     let named = [
         ("dt", c.dt),
@@ -682,15 +709,37 @@ fn make_buffers(
         status: make("status", 16, storage, &[])?,
         coef: make("coef", iterations * alignment, uniform, &coef)?,
         coef_stride: alignment,
+        clock: make("clock", CLOCK_STEPS as u64 * alignment, uniform, &clock_bytes(&[[1.0, 0.0, 1.0, 0.0]; CLOCK_STEPS], alignment))?,
+        clock_stride: alignment,
         cal: if profile { Some([make("cal_a", 16 * slots, storage, &[])?, make("cal_b", 16 * slots, storage, &[])?]) } else { None },
     };
     Ok((buffers, resident))
 }
 
-/// A kernel's bind groups: one per sweep for `sweep`, one per step parity for the others; none when a
-/// buffer it binds does not exist on this device.
+/// The clock records at the buffer's stride.
+fn clock_bytes(steps: &[[f32; 4]], stride: u64) -> Vec<u8> {
+    let mut bytes = vec![0u8; CLOCK_STEPS * stride as usize];
+    for (i, record) in steps.iter().enumerate() {
+        for (k, b) in bytes_f32(record.iter().copied()).into_iter().enumerate() {
+            if let Some(at) = bytes.get_mut(i * stride as usize + k) {
+                *at = b;
+            }
+        }
+    }
+    bytes
+}
+
+/// A kernel's bind groups: one per sweep for `sweep`, one per step parity and step of a submission for the kernels
+/// that read the clock, one per step parity for the others; none when a buffer it binds does not exist on this device.
 fn bind_groups(device: &wgpu::Device, name: &str, kernel: &Kernel, buffers: &Buffers, iterations: usize) -> Vec<wgpu::BindGroup> {
-    let count = if name == "sweep" { iterations } else { 2 };
+    let clocked = kernel.bindings.iter().any(|&(b, _)| slot_of_binding(b) == Some(Slot::Clock));
+    let count = if name == "sweep" {
+        iterations
+    } else if clocked {
+        2 * CLOCK_STEPS
+    } else {
+        2
+    };
     let mut groups = Vec::with_capacity(count);
     for bind in 0..count {
         let sweep = (name == "sweep").then_some((iterations, bind));

@@ -17,6 +17,14 @@ fn boundary_at(e1: u32) -> vec4<f32> {
     return face_geo[P.bface_at + (e1 & BETA)];
 }
 
+// The velocity a wall or an inflow face imposes at the clock time k = (rise, gust): U, or U·rise + G·gust for a started inflow.
+fn imposed(e1: u32, k: vec2<f32>) -> vec3<f32> {
+    let u = face_geo[P.bface_at + (e1 & BETA)].xyz;
+    let g = face_geo[P.gust_at + (e1 & BETA)];
+    if g.w == 0.0 { return u; }
+    return u * k.x + g.xyz * k.y;
+}
+
 // The velocity of a stored state (m, rho').
 fn vel(s: vec4<f32>) -> vec3<f32> {
     return s.xyz / (P.rho_ref + s.w);
@@ -109,11 +117,12 @@ fn gradients(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (e0 & BOUNDARY) != 0u {
             let b = boundary_at(e1);
             if (e1 & WALL) != 0u {
-                let du = b.xyz - u;
+                let ub = imposed(e1, T.now);
+                let du = ub - u;
                 bu0 += fc.d * (fc.w * du.x);
                 bu1 += fc.d * (fc.w * du.y);
                 bu2 += fc.d * (fc.w * du.z);
-                conv += b.xyz * fl[phi];
+                conv += ub * fl[phi];
             } else {
                 let dpb = b.w - P.c2 * sc.w;
                 bp += fc.d * (fc.w * dpb);
@@ -182,7 +191,7 @@ fn forces(@builtin(global_invocation_id) gid: vec3<u32>) {
         let fc = face_at(e0 & FACE);
         if (e0 & BOUNDARY) != 0u {
             if (e1 & WALL) != 0u {
-                visc += stress_dot(r0, r1, r2, boundary_at(e1).xyz - u, fc.d, fc.w, fc.s);
+                visc += stress_dot(r0, r1, r2, imposed(e1, T.now) - u, fc.d, fc.w, fc.s);
             }
             continue;
         }

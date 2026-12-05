@@ -3,19 +3,32 @@
 
 use std::f64::consts::PI;
 
-use fieldcraft_fv::boundary::{Boundaries, Condition};
+use fieldcraft_fv::boundary::{Boundaries, Condition, Start};
 use fieldcraft_fv::mesh::Mesh;
 use fieldcraft_fv::step::{Fluid, Solver};
 use fieldcraft_model::ElementKind;
 
 // The test crate's root declares `fv_common` (the fv tests' mesh helpers).
+use crate::fv_common::channel::{CYL, H, INLET, OUTLET, WALL, build_mesh, min_cell_size};
 use crate::fv_common::{ALL, Wrap, X0, X1, Y0, Y1, Z0, Z1, box_mesh, fluid};
+
+/// A velocity profile of an inflow patch (`Condition` is not `Clone`).
+#[derive(Debug, Clone, Copy)]
+pub enum Profile {
+    Uniform([f64; 3]),
+    /// 4 peak y (h − y)/h² along x.
+    Parabola {
+        peak: f64,
+        height: f64,
+    },
+}
 
 /// What a boundary patch of a case holds (`Condition` is not `Clone`).
 #[derive(Debug, Clone, Copy)]
 pub enum Patch {
     Wall([f64; 3]),
     Outflow(f64),
+    Inflow(Profile, Option<Start>),
 }
 
 pub struct Case {
@@ -37,6 +50,15 @@ fn conditions_of(mesh: &Mesh, patches: &[(u16, Patch)]) -> Boundaries {
                 match c {
                     Patch::Wall(v) => Condition::wall(v),
                     Patch::Outflow(pressure) => Condition::Outflow { pressure },
+                    Patch::Inflow(profile, start) => Condition::Inflow {
+                        velocity: match profile {
+                            Profile::Uniform(u) => Box::new(move |_: [f64; 3]| u),
+                            Profile::Parabola { peak, height } => {
+                                Box::new(move |x: [f64; 3]| [4.0 * peak * x[1] * (height - x[1]) / (height * height), 0.0, 0.0])
+                            }
+                        },
+                        start,
+                    },
                 },
             )
         })
@@ -109,7 +131,36 @@ pub fn walls_and_outflow(kind: ElementKind) -> Case {
     }
 }
 
-/// The four cases: Taylor–Green, the cavity, walls and outflow on Hex8 and on Wedge6.
+/// A channel from rest: a uniform inflow rising over 30 steps with a transverse gust, walls, a pressure outflow. Ma 0.2.
+pub fn ramped_channel() -> Case {
+    let mesh = box_mesh(ElementKind::Hex8, [2.0, 1.0, 1.0 / 8.0], [16, 8, 1], Wrap { x: false, y: false, z: true }, 0.0);
+    let fluid = fluid(5.0, 0.01);
+    let steady = vec![
+        (X0, Patch::Inflow(Profile::Uniform([1.0, 0.0, 0.0]), None)),
+        (X1, Patch::Outflow(0.0)),
+        (Y0, Patch::Wall([0.0; 3])),
+        (Y1, Patch::Wall([0.0; 3])),
+    ];
+    let dt = viscous_limit(&mesh, &steady, &fluid).min(0.25 / 8.0);
+    let mut patches = steady;
+    patches[0].1 = Patch::Inflow(Profile::Uniform([1.0, 0.0, 0.0]), Some(Start { ramp: 30.0 * dt, gust: [0.0, 0.05, 0.0] }));
+    Case { name: "ramped channel", mesh, patches, fluid, dt, initial: Box::new(|_| (1.0, [0.0; 3])), steps: 40 }
+}
+
+/// The Schäfer–Turek channel (n_c = 8, n_r = 4) from rest: the parabolic inflow of 2D-1 (U_m = 0.3) rising over 16 steps,
+/// at Ma 0.2 (c_s = 1.5) as the other cases.
+pub fn cylinder_channel() -> Case {
+    let (mesh, _) = build_mesh(8, 4);
+    let fluid = fluid(1.5, 1e-3);
+    let inlet = |start| Patch::Inflow(Profile::Parabola { peak: 0.3, height: H }, start);
+    let steady = vec![(CYL, Patch::Wall([0.0; 3])), (WALL, Patch::Wall([0.0; 3])), (INLET, inlet(None)), (OUTLET, Patch::Outflow(0.0))];
+    let dt = viscous_limit(&mesh, &steady, &fluid).min(0.25 * min_cell_size(&mesh) / (1.5 * 0.3));
+    let mut patches = steady;
+    patches[2].1 = inlet(Some(Start { ramp: 16.0 * dt, gust: [0.0; 3] }));
+    Case { name: "cylinder channel", mesh, patches, fluid, dt, initial: Box::new(|_| (1.0, [0.0; 3])), steps: 20 }
+}
+
+/// The cases: Taylor–Green, the cavity, walls and outflow on Hex8 and on Wedge6, the ramped channel and the cylinder channel.
 pub fn all() -> Vec<Case> {
-    vec![taylor_green(), cavity(), walls_and_outflow(ElementKind::Hex8), walls_and_outflow(ElementKind::Wedge6)]
+    vec![taylor_green(), cavity(), walls_and_outflow(ElementKind::Hex8), walls_and_outflow(ElementKind::Wedge6), ramped_channel(), cylinder_channel()]
 }

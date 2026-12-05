@@ -11,6 +11,8 @@ use super::num::{Num, add3, dot3, scale3, sub3};
 pub struct View<'a> {
     pub tables: &'a Tables,
     pub rounded: bool,
+    /// The start-up factors of the step (rise, gust at its start; rise, gust at its end), as the device's clock holds them.
+    pub clock: [f64; 4],
 }
 
 /// The device's field buffers, by slot or device face.
@@ -191,6 +193,18 @@ impl<'a> View<'a> {
         FaceGeo { s: self.xyz(sa), a: self.leaf(sa[3]), d: self.xyz(dl), lambda: self.leaf(dl[3]), t: self.xyz(tw), w: self.leaf(tw[3]) }
     }
 
+    /// The velocity a wall or an inflow face imposes at the step's start (`next` false) or end: U, or U·rise + G·gust
+    /// for a started inflow (the device's `imposed`).
+    fn imposed<T: Num>(&self, beta: usize, next: bool) -> [T; 3] {
+        let at = 3 * self.tables.faces;
+        let (u, g) = (self.tables.face_geo[at + beta], self.tables.face_geo[at + self.tables.boundary_faces + beta]);
+        if g[3] == 0.0 {
+            return self.xyz::<T>(u);
+        }
+        let (rise, gust) = if next { (self.clock[2], self.clock[3]) } else { (self.clock[0], self.clock[1]) };
+        add3(scale3(self.xyz::<T>(u), self.leaf(rise)), scale3(self.xyz::<T>(g), self.leaf(gust)))
+    }
+
     /// (u_wall, p_out) of boundary face β.
     fn boundary<T: Num>(&self, beta: usize) -> ([T; 3], T) {
         let r = self.tables.face_geo[3 * self.tables.faces + beta];
@@ -317,7 +331,7 @@ pub fn gradients<T: Num>(v: &View, s: usize, ab: (f64, f64), f: &mut Fields<T>) 
             match e.kind {
                 Kind::SelfFace => {}
                 Kind::Wall(b) => {
-                    let (uw, _) = v.boundary::<T>(b);
+                    let uw = v.imposed::<T>(b, false);
                     let du = sub3(uw, u);
                     for i in 0..3 {
                         bu[i] = add3(bu[i], scale3(fg.d, fg.w * du[i]));
@@ -383,7 +397,7 @@ pub fn forces<T: Num>(v: &View, s: usize, ab: (f64, f64), f: &mut Fields<T>) {
             match e.kind {
                 Kind::SelfFace | Kind::Outflow(_) => {}
                 Kind::Wall(b) => {
-                    let (uw, _) = v.boundary::<T>(b);
+                    let uw = v.imposed::<T>(b, false);
                     visc = add3(visc, stress_dot(&k, rows, sub3(uw, u), fg.d, fg.w, fg.s));
                 }
                 Kind::Interior => {
@@ -424,7 +438,7 @@ pub fn flux_moments<T: Num>(v: &View, f: &mut Fields<T>) {
             match e.kind {
                 Kind::SelfFace | Kind::Outflow(_) => {}
                 Kind::Wall(b) => {
-                    let (uw, _) = v.boundary::<T>(b);
+                    let uw = v.imposed::<T>(b, true);
                     w = add3(w, scale3(fg.d, dot3(mh, fg.s) - rho_a * dot3(uw, fg.s)));
                 }
                 Kind::Interior => {
@@ -459,7 +473,7 @@ pub fn flux_rhs<T: Num>(v: &View, s: usize, f: &mut Fields<T>) {
                     continue;
                 }
                 Kind::Wall(b) => {
-                    let (uw, _) = v.boundary::<T>(b);
+                    let uw = v.imposed::<T>(b, true);
                     rho_a * dot3(uw, fg.s)
                 }
                 Kind::Outflow(b) => {
@@ -616,7 +630,7 @@ pub fn pass_convect<T: Num>(v: &View, s: usize, f: &mut Fields<T>) {
             match en.kind {
                 Kind::SelfFace => {}
                 Kind::Wall(b) => {
-                    let (uw, _) = v.boundary::<T>(b);
+                    let uw = v.imposed::<T>(b, true);
                     conv = add3(conv, scale3(uw, fl_new));
                 }
                 Kind::Outflow(_) => {
