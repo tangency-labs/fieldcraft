@@ -1124,6 +1124,17 @@ pub fn fluid_estimate(s: &Session, p: &Value) -> Result<FluidEstimate> {
 }
 
 fn run_fluid(s: &mut Session, p: &Value) -> Result<Value> {
+    // A finite-volume step (one named, or the only fluid step) goes to its own solver.
+    let named = opt::<String>(p, "step")?;
+    let fv = s
+        .model
+        .select_step(named.as_deref(), |pr| pr.is_fluid(), "fluid")
+        .ok()
+        .filter(|st| st.procedure.fluid_region().is_some())
+        .map(|st| st.name.clone());
+    if let Some(step) = fv {
+        return run_fluid_fv(s, p, &step);
+    }
     let checkpoint_path = opt::<String>(p, "checkpoint")?;
     if checkpoint_path.as_ref().is_some_and(|p| p.trim().is_empty()) {
         return Err(EngineError::Params("checkpoint must name a nonempty native restart file".into()));
@@ -2213,6 +2224,63 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
         })
         .collect::<Result<_>>()?;
     Ok(json!({"step": step, "frame": k, "time": f.time, "nodes": out, "elements": element_values}))
+}
+
+/// `solve.fluid` of a finite-volume step: its case solved on the GPU when one takes it, else the CPU
+/// ([`crate::fv::run`]); the reply summarises the run.
+fn run_fluid_fv(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
+    use fieldcraft_fv::backend::Choice;
+    let backend = match opt::<String>(p, "backend")? {
+        None => None,
+        Some(b) => Some(
+            Choice::parse(b.trim())
+                .ok_or_else(|| EngineError::Params(format!("`backend` must be `cpu` or `gpu`, not `{}`", b.chars().take(40).collect::<String>())))?,
+        ),
+    };
+    let max_steps = match p.get("max_steps") {
+        None => None,
+        Some(v) => Some(whole(v).filter(|n| *n >= 1).ok_or_else(|| EngineError::Params("`max_steps` must be a whole number of at least 1".into()))?),
+    };
+    let options = crate::fv::run::Options { backend, max_steps };
+    let thread_count = threads(s, p)?;
+    let model = &s.model;
+    let run = with_threads(thread_count, || crate::fv::run::solve(model, step, &options))?;
+    let r = &run.result;
+    let mut summary = json!({
+        "step": step,
+        "solver": "finite_volume",
+        "backend": r.stats.backend,
+        "cells": r.stats.cells,
+        "steps": r.stats.steps,
+        "time_step": r.stats.dt,
+        "sound_speed": r.stats.sound_speed,
+        "mach": r.stats.mach,
+        "frames": r.frames.len(),
+        // As the lattice step's `stop`: why the run ended, and what the solver said when it was not completed.
+        "stop": {
+            "reason": r.stop.name(),
+            "detail": match &r.stop {
+                fieldcraft_fv::result::StopReason::Unstable { detail, .. } | fieldcraft_fv::result::StopReason::Limit { detail } => Some(detail.as_str()),
+                _ => None,
+            },
+        },
+    });
+    let forces: Vec<Value> = r
+        .history
+        .groups
+        .iter()
+        .map(|g| {
+            let last = g.forces.last().copied();
+            let c = last.and_then(|f| r.coefficients(f));
+            json!({"wall": g.name, "force": last, "c_d": c.map(|c| c.0), "c_l": c.map(|c| c.1)})
+        })
+        .collect();
+    summary["forces"] = json!(forces);
+    if let Some(n) = &run.notice {
+        summary["notice"] = json!(n);
+    }
+    s.store_result(StepResult::FluidFv(Box::new(run.result)));
+    Ok(summary)
 }
 
 #[cfg(test)]
