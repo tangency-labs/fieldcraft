@@ -49,9 +49,12 @@ use fieldcraft_model::{BeamProfile, BeamProperties, BeamTheory, Elastic};
 
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
-use crate::frame::{Axes, Vec3, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, sub, to_local, translation, unit};
+use crate::frame::{
+    Axes, Vec3, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, scale, sub, to_global, to_local, translation, unit,
+};
 use crate::pipe::{PipePressure, PipeStress, PipeWall};
 use crate::quadrature::gauss_legendre;
+use crate::rotation::{self, Mat3};
 use crate::{Error, Result};
 
 /// The Young's and shear moduli and Poisson's ratio of an isotropic material.
@@ -185,9 +188,35 @@ pub(crate) fn section_axes(ex: Vec3, orientation: Vec3) -> Result<Axes> {
 }
 
 /// The beam's local axes from its end points and orientation vector.
-fn beam_axes(xyz: &[[f64; 3]], orientation: Vec3) -> Result<(Axes, f64)> {
+pub fn beam_axes(xyz: &[[f64; 3]], orientation: Vec3) -> Result<(Axes, f64)> {
     let (ex, length) = line_axis(xyz)?;
     Ok((section_axes(ex, orientation)?, length))
+}
+
+/// Result of evaluating a two-node beam element's internal forces in either the corotational
+/// finite-rotation frame or the small-displacement frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CorotationalResponse {
+    /// Nodal forces and moments in global axes: `[f_A, m_A, f_B, m_B]`.
+    pub global_forces: [f64; 12],
+    /// Section end forces `[N, V_y, V_z, T, M_y, M_z]` in the current local axes.
+    pub forces: BeamForces,
+    /// Mean centroidal Cauchy stress `[xx, yy, zz, xy, xz, yz]` in global axes.
+    pub stress: [f64; 6],
+    /// Mean centroidal strain `[xx, yy, zz, xy, xz, yz]` (engineering shears) in global axes.
+    pub strain: [f64; 6],
+    /// Current chord length between the two end nodes.
+    pub current_length: f64,
+}
+
+/// Antisymmetric and symmetric bending-rotational stiffnesses `(k_anti, k_sym)` for one plane
+/// (interdependent Timoshenko or Euler–Bernoulli when `shear` is `None`) in a corotational frame.
+fn bending_rotational_stiffness(ei: f64, shear: Option<f64>, length: f64) -> (f64, f64) {
+    let phi = match shear {
+        Some(gas) => 12.0 * ei / (gas * length * length),
+        None => 0.0,
+    };
+    (ei / length, 6.0 * ei / (length * (1.0 + phi)))
 }
 
 impl Beam {
@@ -202,6 +231,10 @@ impl Beam {
 
     pub fn length(&self) -> f64 {
         self.length
+    }
+
+    pub fn section(&self) -> &BeamSection {
+        &self.section
     }
 
     /// The element's unknowns: three translations and three rotations per node.
@@ -327,11 +360,148 @@ impl Beam {
         let at = |i: usize| end.get(i).copied().unwrap_or(0.0);
         Ok(BeamForces { axes: [self.axes; 2], ends: [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))] })
     }
+
+    /// Lumped translational mass and isotropic rotational inertia per node `(m_t, m_r)` for explicit
+    /// time integration: `m_t = ½ ρ A L`, and `m_r` is the maximum of the half polar inertia
+    /// `½ ρ (I_y + I_z) L` and the HRZ-scaled bending rotary diagonal of both planes (Hinton, Rock
+    /// & Zienkiewicz 1976). Making the rotary inertia isotropic in global axes keeps the nodal
+    /// mass matrix diagonal and rotationally invariant with zero gyroscopic coupling.
+    pub fn lumped_mass_components(&self, density: f64) -> (f64, f64) {
+        let (p, e, g, l) = (self.section.properties, self.section.young, self.section.shear_modulus, self.length);
+        let m_t = 0.5 * density * p.area * l;
+        let m_r_torsion = 0.5 * density * (p.iy + p.iz) * l;
+        let mut m_r = m_r_torsion;
+        for (i, shear) in [(p.iz, p.shear_y), (p.iy, p.shear_z)] {
+            let (shear_opt, rotary) = match self.section.theory {
+                BeamTheory::Timoshenko => (Some(g * shear), density * i),
+                BeamTheory::EulerBernoulli => (None, 0.0),
+            };
+            let (_, mp) = bending_plane(e * i, shear_opt, density * p.area, rotary, l);
+            let diag_sum = mp[0][0] + mp[2][2];
+            if diag_sum > 0.0 {
+                let scale = 2.0 * m_t / diag_sum;
+                m_r = m_r.max(scale * mp[1][1]);
+            }
+        }
+        (m_t, m_r)
+    }
+
+    /// Exact maximum squared natural frequency ω²_max of the decoupled two-node element on lumped
+    /// translational mass `m_t` and isotropic rotational inertia `m_r` at chord length `length`,
+    /// covering axial, torsional, antisymmetric bending, and symmetric bending–shear modes.
+    pub fn critical_frequency_bound(&self, m_t: f64, m_r: f64, length: f64) -> f64 {
+        let (p, e, g) = (self.section.properties, self.section.young, self.section.shear_modulus);
+        let omega_axial2 = 2.0 * (e * p.area / length) / m_t;
+        let omega_torsion2 = 2.0 * (g * p.torsion / length) / m_r;
+        let mut worst = omega_axial2.max(omega_torsion2);
+        for (i, shear) in [(p.iz, p.shear_y), (p.iy, p.shear_z)] {
+            let shear_opt = match self.section.theory {
+                BeamTheory::Timoshenko => Some(g * shear),
+                BeamTheory::EulerBernoulli => None,
+            };
+            let (k_anti, k_sym) = bending_rotational_stiffness(e * i, shear_opt, length);
+            let omega_anti2 = 2.0 * k_anti / m_r;
+            let omega_sym2 = k_sym * (4.0 / (length * length * m_t) + 1.0 / m_r);
+            worst = worst.max(omega_anti2).max(omega_sym2);
+        }
+        worst
+    }
+
+    /// Small-displacement internal forces, section forces, and centroidal stress/strain for global
+    /// nodal displacements and rotations `u` (`[u_A, θ_A, u_B, θ_B]`).
+    pub fn small_forces(&self, u: &[f64; 12]) -> CorotationalResponse {
+        let u_local = rotate_to_local(u, &self.axes);
+        let f_local = self.local(0.0).0.mul_vec(&u_local);
+        let global_vec = rotate_to_global(&f_local, &self.axes);
+        let global_forces: [f64; 12] = std::array::from_fn(|i| global_vec.get(i).copied().unwrap_or(0.0));
+        let at = |i: usize| f_local.get(i).copied().unwrap_or(0.0);
+        let forces = BeamForces { axes: [self.axes; 2], ends: [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))] };
+        let (n, vy, vz) = (at(6), at(7), at(8));
+        let eps_a = (u_local.get(6).copied().unwrap_or(0.0) - u_local.first().copied().unwrap_or(0.0)) / self.length;
+        let (stress, strain) = self.centroidal_stress_strain(&self.axes, n, vy, vz, eps_a);
+        CorotationalResponse { global_forces, forces, stress, strain, current_length: self.length }
+    }
+
+    /// Corotational finite-rotation internal forces (Belytschko & Schwer 1977; Crisfield 1990)
+    /// at deformed nodal positions `x` and nodal orientation matrices `triads` in SO(3).
+    ///
+    /// Deformational nodal rotations are extracted in the corotational element frame via
+    /// `log_so3(Q_eᵀ R_I Q_e⁰)`, giving zero strain and zero internal force identically under any
+    /// rigid-body translation and finite 3D rotation. Transverse shear forces use the current chord
+    /// length `L`, preserving exact moment equilibrium in the deformed configuration.
+    pub fn corotational_forces(&self, x: [[f64; 3]; 2], triads: [Mat3; 2]) -> Result<CorotationalResponse> {
+        let d = sub(x[1], x[0]);
+        let l = norm(d);
+        let e1 = unit(d).ok_or_else(|| Error::Degenerate("corotational beam element has collapsed to zero length".into()))?;
+        let p2a = rotation::apply(&triads[0], &self.axes[1]);
+        let p2b = rotation::apply(&triads[1], &self.axes[1]);
+        let p2_avg = [0, 1, 2].map(|k| 0.5 * (p2a[k] + p2b[k]));
+        let proj2 = sub(p2_avg, scale(e1, dot(p2_avg, e1)));
+        let e2 = if norm(proj2) > PARALLEL {
+            unit(proj2).ok_or_else(|| Error::Degenerate("corotational beam cross-section frame is degenerate".into()))?
+        } else {
+            let p3a = rotation::apply(&triads[0], &self.axes[2]);
+            let p3b = rotation::apply(&triads[1], &self.axes[2]);
+            let p3_avg = [0, 1, 2].map(|k| 0.5 * (p3a[k] + p3b[k]));
+            let proj3 = sub(p3_avg, scale(e1, dot(p3_avg, e1)));
+            let e3_fb = unit(proj3).ok_or_else(|| Error::Degenerate("corotational beam cross-section frame is degenerate".into()))?;
+            cross(e3_fb, e1)
+        };
+        let axes: Axes = [e1, e2, cross(e1, e2)];
+        // Q_eᵀ R_I Q_e⁰: `axes` has rows e_a (so `axes` = Q_eᵀ), `axes0`ᵀ = Q_e⁰.
+        let q0 = rotation::transpose(&self.axes);
+        let ta = rotation::log_so3(&rotation::mul(&axes, &rotation::mul(&triads[0], &q0)));
+        let tb = rotation::log_so3(&rotation::mul(&axes, &rotation::mul(&triads[1], &q0)));
+
+        let (p, e, g, l0) = (self.section.properties, self.section.young, self.section.shear_modulus, self.length);
+        let eps_a = (l - l0) / l0;
+        let n = e * p.area * eps_a;
+        let t = g * p.torsion / l0 * (tb[0] - ta[0]);
+        let (shear_y, shear_z) = match self.section.theory {
+            BeamTheory::Timoshenko => (Some(g * p.shear_y), Some(g * p.shear_z)),
+            BeamTheory::EulerBernoulli => (None, None),
+        };
+        let bend_moments = |ei: f64, shear: Option<f64>, a: f64, b: f64| -> (f64, f64) {
+            let (k_anti, k_sym) = bending_rotational_stiffness(ei, shear, l0);
+            let m_s = k_sym * 0.5 * (a + b);
+            let m_a = k_anti * (b - a);
+            (m_s - m_a, m_s + m_a)
+        };
+        let (m3a, m3b) = bend_moments(e * p.iz, shear_y, ta[2], tb[2]);
+        let (m2a, m2b) = bend_moments(e * p.iy, shear_z, ta[1], tb[1]);
+        let vy = -(m3a + m3b) / l;
+        let vz = (m2a + m2b) / l;
+        let f_local = [-n, -vy, -vz, -t, m2a, m3a, n, vy, vz, t, m2b, m3b];
+        let mut global_forces = [0.0; 12];
+        for blk in 0..4 {
+            let g_vec = to_global(&axes, [f_local[3 * blk], f_local[3 * blk + 1], f_local[3 * blk + 2]]);
+            for c in 0..3 {
+                global_forces[3 * blk + c] = g_vec[c];
+            }
+        }
+        let forces = BeamForces { axes: [axes; 2], ends: [std::array::from_fn(|c| -f_local[c]), std::array::from_fn(|c| f_local[6 + c])] };
+        let (stress, strain) = self.centroidal_stress_strain(&axes, n, vy, vz, eps_a);
+        Ok(CorotationalResponse { global_forces, forces, stress, strain, current_length: l })
+    }
+
+    /// Global centroidal stress and engineering strain 6-vectors from local section resultants.
+    fn centroidal_stress_strain(&self, axes: &Axes, n: f64, vy: f64, vz: f64, eps_a: f64) -> ([f64; 6], [f64; 6]) {
+        let (p, g) = (self.section.properties, self.section.shear_modulus);
+        let s_local = [n / p.area, 0.0, 0.0, vy / p.shear_y, vz / p.shear_z, 0.0];
+        let (gam_y, gam_z) = match self.section.theory {
+            BeamTheory::Timoshenko => (vy / (g * p.shear_y), vz / (g * p.shear_z)),
+            BeamTheory::EulerBernoulli => (0.0, 0.0),
+        };
+        let e_local = [eps_a, 0.0, 0.0, gam_y, gam_z, 0.0];
+        let r_t = rotation::transpose(axes);
+        (rotation::rotate(&r_t, &s_local), rotation::rotate_strain(&r_t, &e_local))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame::add;
 
     const STEEL: Elastic = Elastic::Isotropic { young: 210e3, poisson: 0.3 };
 
@@ -525,6 +695,84 @@ mod tests {
             assert_eq!(a.lumped_mass(7.8e-9), b.lumped_mass(7.8e-9));
             let u: Vec<f64> = (0..12).map(|i| 1e-3 * f64::from(i) - 4e-3).collect();
             assert_eq!(a.forces(&u, [0.0, 0.0, -9.81], None).unwrap(), b.forces(&u, [0.0, 0.0, -9.81], None).unwrap());
+        }
+    }
+
+    #[test]
+    fn corotational_beam_is_objective_and_matches_small_strain_limit() {
+        let profile = BeamProfile::Rectangle { width: 4.0, height: 8.0 };
+        let xyz = [[1.0, 2.0, -1.0], [21.0, 17.0, 11.0]];
+        for theory in [BeamTheory::Timoshenko, BeamTheory::EulerBernoulli] {
+            let section = BeamSection::new(&profile, &STEEL, theory).unwrap();
+            let beam = Beam::new(&xyz, [0.0, 0.0, 1.0], section).unwrap();
+            let q_rig = rotation::exp_so3([0.7, -1.1, 0.9]);
+            let shift = [12.0, -5.0, 3.0];
+            let x_rig = xyz.map(|p| add(shift, rotation::apply(&q_rig, &p)));
+            let r_rig = beam.corotational_forces(x_rig, [q_rig, q_rig]).unwrap();
+            assert!(r_rig.global_forces.iter().all(|v| v.abs() < 1e-8), "{theory:?}: {:?}", r_rig.global_forces);
+            assert!(r_rig.stress.iter().all(|v| v.abs() < 1e-10));
+            assert!(r_rig.strain.iter().all(|v| v.abs() < 1e-14));
+
+            // Deformed beam followed by finite rigid rotation: forces/moments rotate by Q_rig,
+            // local section forces are invariant.
+            let x_def = [add(xyz[0], [0.05, -0.02, 0.03]), add(xyz[1], [-0.04, 0.08, -0.05])];
+            let triads_def = [rotation::exp_so3([0.02, -0.03, 0.01]), rotation::exp_so3([-0.01, 0.04, -0.02])];
+            let r0 = beam.corotational_forces(x_def, triads_def).unwrap();
+            let x_rot = x_def.map(|p| add(shift, rotation::apply(&q_rig, &p)));
+            let triads_rot = triads_def.map(|t| rotation::mul(&q_rig, &t));
+            let r1 = beam.corotational_forces(x_rot, triads_rot).unwrap();
+            for blk in 0..4 {
+                let want = rotation::apply(&q_rig, &[r0.global_forces[3 * blk], r0.global_forces[3 * blk + 1], r0.global_forces[3 * blk + 2]]);
+                for c in 0..3 {
+                    let diff = (r1.global_forces[3 * blk + c] - want[c]).abs();
+                    assert!(diff < 1e-8 * (1.0 + want[c].abs()), "blk {blk} c {c}: {diff}");
+                }
+            }
+            for (a, b) in r0.forces.ends.iter().flatten().zip(r1.forces.ends.iter().flatten()) {
+                assert!((a - b).abs() < 1e-9 * (1.0 + a.abs()), "{a} vs {b}");
+            }
+
+            // Small-displacement limit matches K u.
+            let u_small: [f64; 12] = [1e-6, -2e-6, 1.5e-6, 3e-6, -1e-6, 2e-6, -2e-6, 3e-6, -1e-6, -1e-6, 4e-6, -3e-6];
+            let x_sm = [add(xyz[0], [u_small[0], u_small[1], u_small[2]]), add(xyz[1], [u_small[6], u_small[7], u_small[8]])];
+            let t_sm = [rotation::exp_so3([u_small[3], u_small[4], u_small[5]]), rotation::exp_so3([u_small[9], u_small[10], u_small[11]])];
+            let r_nl = beam.corotational_forces(x_sm, t_sm).unwrap();
+            let r_lin = beam.small_forces(&u_small);
+            let scale = r_lin.global_forces.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            for (a, b) in r_nl.global_forces.iter().zip(&r_lin.global_forces) {
+                assert!((a - b).abs() < 1e-4 * scale, "{a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn critical_frequency_bound_matches_largest_lumped_eigenvalue() {
+        let rho = 7.85e-9;
+        let xyz = [[1.0, 2.0, 3.0], [31.0, 22.0, -7.0]];
+        for (profile, theory) in [
+            (BeamProfile::Rectangle { width: 4.0, height: 10.0 }, BeamTheory::Timoshenko),
+            (BeamProfile::Pipe { radius: 20.0, thickness: 2.0 }, BeamTheory::Timoshenko),
+            (BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0 }, BeamTheory::EulerBernoulli),
+        ] {
+            let section = BeamSection::new(&profile, &STEEL, theory).unwrap();
+            let beam = Beam::new(&xyz, [0.0, 1.0, 0.0], section).unwrap();
+            let (m_t, m_r) = beam.lumped_mass_components(rho);
+            let omega2 = beam.critical_frequency_bound(m_t, m_r, beam.length());
+            // Power iteration on M^{-1} K: must converge to omega2.
+            let k = beam.stiffness();
+            let m_diag = [m_t, m_t, m_t, m_r, m_r, m_r, m_t, m_t, m_t, m_r, m_r, m_r];
+            let mut v: Vec<f64> = (0..12).map(|i| ((i * 7 + 3) % 11) as f64 - 5.0).collect();
+            let mut rayleigh = 0.0;
+            for _ in 0..80 {
+                let kv = k.mul_vec(&v);
+                let next: Vec<f64> = kv.iter().zip(&m_diag).map(|(f, m)| f / m).collect();
+                let num: f64 = v.iter().zip(&kv).map(|(a, b)| a * b).sum();
+                let den: f64 = v.iter().zip(&m_diag).map(|(a, m)| a * a * m).sum();
+                rayleigh = num / den;
+                let norm_v = next.iter().map(|x| x * x).sum::<f64>().sqrt();
+                v = next.into_iter().map(|x| x / norm_v).collect();
+            }
+            assert!((omega2 - rayleigh).abs() < 1e-10 * omega2, "{theory:?}: {omega2} vs {rayleigh}");
         }
     }
 }

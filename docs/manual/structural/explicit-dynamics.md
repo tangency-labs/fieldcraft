@@ -1,6 +1,6 @@
 # Explicit dynamics
 
-An explicit dynamic step computes the transient response of a solid, 2D plane continuum (`plane_stress`, `plane_strain`), or truss model to impact, wave
+An explicit dynamic step computes the transient response of a solid, 2D plane continuum (`plane_stress`, `plane_strain`), truss, or 2-node beam model to impact, wave
 propagation, short-duration loads and large, fast deformation. It integrates the equations of
 motion with the central-difference scheme on a lumped mass matrix, so each time increment is one
 pass over the elements, and the increment is bounded by the elements' highest frequencies. The
@@ -12,7 +12,7 @@ plastic with Johnson–Cook damage and element erosion, or hyperelastic.
 | **Commands** | `solve.explicit` (solve), `model.step.create` / `model.step.edit` (define), `interaction.rigid_wall`, `solve.history` (histories), `solve.probe` (frames) |
 | **Step procedure** | `"explicit_dynamic"` |
 | **Solver** | `crates/explicit` (CPU, f64) |
-| **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron and 2D quadrilateral; constant-strain 2D triangle; Bonet–Burton average nodal pressure tetrahedron |
+| **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron and 2D quadrilateral; constant-strain 2D triangle; Bonet–Burton average nodal pressure tetrahedron; Belytschko–Schwer / Crisfield corotational 2-node Timoshenko & Euler–Bernoulli beams (`SO(3)` nodal triads) |
 | **Verified by** | `crates/explicit/tests/*.rs`; oracle cases `bar-pressure-wave`, `bar-rigid-wall-impact`, `j2-uniaxial-explicit`, `explicit-neo-hookean-implicit`, `explicit-*` (contact) |
 
 ## Synopsis
@@ -225,8 +225,8 @@ the strain output.
 
 **Thermal strain.** A step's temperature loads strain the solid elements: each element's mean nodal
 temperature change from its material's reference is reached linearly over the step, so the thermal
-strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). Trusses take no
-thermal strain (a warning says so).
+strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). Trusses and beams
+take no thermal strain (a warning says so).
 
 ### Mass scaling
 
@@ -304,15 +304,18 @@ The reply of `solve.explicit`:
 | `mass_scaling` | `target_increment`, `elements`, `added_mass`, `fraction` of the model's mass, added mass per section |
 | `warnings` | As listed under Algorithm |
 
-Field frames (`solve.probe` with `frame`, `results.frame`): per node displacement and velocity;
-per element (one value each) the stress and, with `"strain"` output, the accumulated strain
-(small strain: the strain; large deformation: the integral of the rate of deformation, rotated
-with the material; hyperelastic: logarithmic); with plasticity the equivalent plastic strain,
-damage, temperature (NaN where the material has none) and whether the element has eroded.
+Field frames (`solve.probe` with `frame`, `results.frame`): per node displacement and velocity
+(plus rotation vector and angular velocity when beams are present); per element (one value each)
+the stress and, with `"strain"` output, the accumulated strain (small strain: the strain; large
+deformation: the integral of the rate of deformation, rotated with the material; hyperelastic:
+logarithmic), plus local beam end section forces and moments (`N, V_y, V_z, T, M_y, M_z`) in
+`solve.probe`; with plasticity the equivalent plastic strain, damage, temperature (NaN where the
+material has none) and whether the element has eroded.
 
 Histories (`solve.history`): time, increment, the energy account, total momentum, the sum of the
-forces of the boundary conditions and rigid walls, the normal force across each contact, and the
-history nodes' displacement and velocity.
+forces (and constraint moments when beams are present) of the boundary conditions and rigid walls,
+the normal force across each contact, and the history nodes' displacement and velocity (plus
+rotation and angular velocity on beam models).
 
 ## Worked example
 
@@ -404,6 +407,7 @@ Tests in `crates/explicit/tests/`:
 | `thermal.rs` | free bar expands without stress; clamped bar carries −EαΔT up to yield | 2 % |
 | `inclined_symmetry.rs` | turned symmetry planes move as the axis-aligned ones and the whole | 10⁻¹² |
 | `plane_continuum.rs` | `quad4` & `tri3` (`plane_stress`, `plane_strain`): rigid motion, patch test, 90° objectivity, Dienes simple shear, J2 plasticity, Neo-Hookean, 1D plane wave & convergence, thickness, loads/BCs, mixed elements, energy/momentum balance, determinism & refusals | 2–4 % (wave); exact determinism |
+| `beams.rs` | `beam2` (`timoshenko`, `euler_bernoulli`): rigid translation & finite 3D `SO(3)` rotation objectivity, cantilever bending under tip force & moment, fundamental frequency, planar mixed beam+`quad4`, rotational spring/dashpot & isotropic rotary inertia, mass scaling, determinism & refusals | 2–3 % (deflection & frequency); exact determinism |
 | `verification.rs::runs_are_bit_identical`, `caps_and_unsupported_models_are_errors` | determinism; caps and refusals | exact |
 
 Pending: `taylor-bar` (copper, Wilkins & Guinan 1973) waits for the measured shapes to be
@@ -412,20 +416,27 @@ transcribed.
 ## Limitations
 
 - Elements: one-point hex8 (reduced integration), full-integration tet4, one-point 2D quad4
-  (reduced integration) and full-integration 2D tri3 (`plane_stress`, `plane_strain`), rod2 and
-  rod3. Fully integrated or incompatible-mode hex8/quad4, reduced tet4/tri3, hybrid sections,
-  quadratic solids/2D elements (`tri6`, `quad8`), `generalized_plane_strain`, `axisymmetric`,
-  shells and beams are refused. rod3 is small-displacement only.
+  (reduced integration) and full-integration 2D tri3 (`plane_stress`, `plane_strain`), rod2, rod3,
+  and two-node beams (`beam2`, Timoshenko and Euler–Bernoulli, linear or corotational `SO(3)`).
+  Fully integrated or incompatible-mode hex8/quad4, reduced tet4/tri3/beam2, incompatible-mode
+  beam2, `beam3`, hybrid sections, quadratic solids/2D elements (`tri6`, `quad8`),
+  `generalized_plane_strain`, `axisymmetric`, and shells are refused. `rod3` is small-displacement
+  only.
+- Beams require isotropic linear-elastic materials (orthotropic, plastic, damaging, eroding, and
+  hyperelastic beam materials, as well as `pipe_pressure`, are refused); in 2D planar models,
+  beam orientations must lie along Z (`Ux, Uy, Rz` active) and applied moments must act about Z.
 - Contact on 2D continuum models is refused until its own increment adds edge-to-edge 2D contact;
   2D rigid walls, edge pressures (`Load::Pressure` on planar edges), `Symmetry`, and
-  `Frictionless` BCs require in-plane (`z = 0`) normals and zero out-of-plane (`Uz`) motion.
-- Orthotropic materials are refused on nodal-pressure tet4, and with plasticity, damage or
-  erosion; orthotropic thermal expansion is refused.
+  `Frictionless` BCs require in-plane (`z = 0`) normals and zero out-of-plane (`Uz`, `Rx`, `Ry`)
+  motion.
+- Orthotropic materials are refused on nodal-pressure tet4 and beams, and with plasticity, damage
+  or erosion; orthotropic thermal expansion is refused.
 - Hyperelastic materials need nonlinear geometry and take no thermal strain (both refused by
   name).
-- Couplings, ties, boundary conditions and loads on reference points, moments, temperature
-  boundary conditions and heat loads are refused. Rotary inertia and rotational springs need
-  rotational degrees of freedom, which the solver does not have.
+- Couplings, ties, boundary conditions and loads on reference points, temperature boundary
+  conditions, and heat loads are refused. Applied moments, rotary inertia (isotropic diagonal only;
+  anisotropic or off-diagonal inertia is refused), and rotational springs/dashpots require nodes
+  with rotational degrees of freedom (`beam2`).
 - Pressure loads act on the undeformed faces with constant magnitude.
 - The faces exposed by eroded elements do not join contact.
 - Every material needs a density.

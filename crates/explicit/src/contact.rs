@@ -133,8 +133,7 @@ use fieldcraft_fem::frame::{cross, dot, norm, sub};
 use fieldcraft_model::{Contact, ContactSurfaces, ElementFace, ElementKind, Friction, InitialPenetration, Model, Resolved};
 use serde::Serialize;
 
-use crate::elements::{State, add_at};
-use crate::system::NODE_DOFS;
+use crate::elements::State;
 use crate::{Error, Result};
 
 /// The penalty's share of the stability budget: ε = s γ min(m/A) / Δt² (see the module docs).
@@ -303,11 +302,11 @@ fn current_volume(x: &[Vec3]) -> f64 {
 /// finite distances count (`None` when there are none: an element turned inside out). `x` are
 /// the face's corners now. For a tetrahedron it is the opposite node's height, three times V/A;
 /// for a hexahedron squeezed evenly it is V/A.
-fn local_thickness(face: &Face, x: &[Vec3], xyz: &[Vec3], u: &[f64]) -> Option<f64> {
+fn local_thickness(face: &Face, x: &[Vec3], xyz: &[Vec3], u: &[f64], node_offset: &[usize]) -> Option<f64> {
     face.owner
         .iter()
         .filter(|node| !face.corners().contains(node))
-        .filter_map(|node| closest_point(x, position(xyz, u, *node)))
+        .filter_map(|node| closest_point(x, position(xyz, u, node_offset, *node)))
         .map(|p| -p.gap)
         .filter(|h| *h > 0.0 && h.is_finite())
         .min_by(f64::total_cmp)
@@ -329,14 +328,25 @@ fn size(x: &[Vec3]) -> f64 {
 }
 
 /// Where a node is: its rest position plus its displacement.
-fn position(xyz: &[Vec3], u: &[f64], node: usize) -> Vec3 {
+fn position(xyz: &[Vec3], u: &[f64], node_offset: &[usize], node: usize) -> Vec3 {
     let x = xyz.get(node).copied().unwrap_or_default();
-    [0, 1, 2].map(|k| x[k] + u.get(NODE_DOFS * node + k).copied().unwrap_or(0.0))
+    let off = node_offset.get(node).copied().unwrap_or(0);
+    [0, 1, 2].map(|k| x[k] + u.get(off + k).copied().unwrap_or(0.0))
 }
 
 /// A node's displacement increment.
-fn shift(du: &[f64], node: usize) -> Vec3 {
-    [0, 1, 2].map(|k| du.get(NODE_DOFS * node + k).copied().unwrap_or(0.0))
+fn shift(du: &[f64], node_offset: &[usize], node: usize) -> Vec3 {
+    let off = node_offset.get(node).copied().unwrap_or(0);
+    [0, 1, 2].map(|k| du.get(off + k).copied().unwrap_or(0.0))
+}
+
+fn add_force(force: &mut [f64], node_offset: &[usize], node: usize, v: &[f64; 3]) {
+    let off = node_offset.get(node).copied().unwrap_or(0);
+    for (k, c) in v.iter().enumerate() {
+        if let Some(slot) = force.get_mut(off + k) {
+            *slot += c;
+        }
+    }
 }
 
 impl Surface {
@@ -407,8 +417,8 @@ impl Surface {
     }
 
     /// The faces' corner positions at displacements `u`.
-    fn positions(&self, xyz: &[Vec3], u: &[f64]) -> Vec<Vec<Vec3>> {
-        self.faces.iter().map(|f| f.corners().iter().map(|n| position(xyz, u, *n)).collect()).collect()
+    fn positions(&self, xyz: &[Vec3], u: &[f64], node_offset: &[usize]) -> Vec<Vec<Vec3>> {
+        self.faces.iter().map(|f| f.corners().iter().map(|n| position(xyz, u, node_offset, *n)).collect()).collect()
     }
 
     /// Each face's depth limit at displacements `u` (corners at `positions`): [`DEPTH_FRACTION`]
@@ -419,19 +429,19 @@ impl Surface {
     /// through; the far side stays at least the main face's element's local thickness away, even
     /// where the element is much thinner than it is on average, and the element's own opposite
     /// face is never a candidate (see [`integrate_face`]).
-    fn depths(&self, xyz: &[Vec3], u: &[f64], positions: &[Vec<Vec3>]) -> Vec<f64> {
+    fn depths(&self, xyz: &[Vec3], u: &[f64], node_offset: &[usize], positions: &[Vec<Vec3>]) -> Vec<f64> {
         self.faces
             .iter()
             .zip(positions)
             .map(|(f, x)| {
                 let area = norm(area_vector(x));
-                let corners: Vec<Vec3> = f.owner.iter().map(|n| position(xyz, u, *n)).collect();
+                let corners: Vec<Vec3> = f.owner.iter().map(|n| position(xyz, u, node_offset, *n)).collect();
                 let average = current_volume(&corners) / area;
                 let mut depth = f.depth;
                 if average > 0.0 && average.is_finite() {
                     depth = depth.min(DEPTH_FRACTION * average);
                 }
-                if let Some(local) = local_thickness(f, x, xyz, u) {
+                if let Some(local) = local_thickness(f, x, xyz, u, node_offset) {
                     depth = depth.min(DEPTH_FRACTION * local);
                 }
                 depth
@@ -745,10 +755,10 @@ impl Interface {
         let extent = xyz.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
         for pass in &self.passes {
             let (Some(nodes), Some(faces)) = (self.surfaces.get(pass.secondary), self.surfaces.get(pass.main)) else { continue };
-            let positions = faces.positions(xyz, &zero);
+            let positions = faces.positions(xyz, &zero, &[]);
             let undeformed: Vec<f64> = faces.faces.iter().map(|f| f.depth).collect();
             let grid = grid(&positions, &undeformed);
-            let own = nodes.positions(xyz, &zero);
+            let own = nodes.positions(xyz, &zero, &[]);
             let normals = nodes.node_normals(&own);
             // Each move is decided on the positions before any move of this pass.
             let mut moves: Vec<(usize, Vec3, Adjustment)> = Vec::new();
@@ -795,6 +805,7 @@ impl Interface {
     pub fn forces(
         &mut self,
         xyz: &[Vec3],
+        node_offset: &[usize],
         u: &[f64],
         du: &[f64],
         dt_prev: f64,
@@ -804,7 +815,10 @@ impl Interface {
         force: &mut [f64],
     ) -> Evaluation {
         let mut e = Evaluation::default();
-        let node_mass = |n: usize| (0..3).map(|k| mass.get(NODE_DOFS * n + k).copied().unwrap_or(0.0)).fold(f64::INFINITY, f64::min);
+        let node_mass = |n: usize| {
+            let off = node_offset.get(n).copied().unwrap_or(0);
+            (0..3).map(|k| mass.get(off + k).copied().unwrap_or(0.0)).fold(f64::INFINITY, f64::min)
+        };
         let mass_per_area = *self.mass_per_area.get_or_insert_with(|| {
             self.surfaces
                 .iter()
@@ -824,8 +838,8 @@ impl Interface {
         let alive = |f: &Face| state.elements.get(f.index).is_none_or(|s| s.failed.is_none());
         // Everything the search needs is rebuilt from the positions every increment: no search
         // state carries from one increment to the next.
-        let positions: Vec<Vec<Vec<Vec3>>> = self.surfaces.iter().map(|s| s.positions(xyz, u)).collect();
-        let depths: Vec<Vec<f64>> = self.surfaces.iter().zip(&positions).map(|(s, p)| s.depths(xyz, u, p)).collect();
+        let positions: Vec<Vec<Vec<Vec3>>> = self.surfaces.iter().map(|s| s.positions(xyz, u, node_offset)).collect();
+        let depths: Vec<Vec<f64>> = self.surfaces.iter().zip(&positions).map(|(s, p)| s.depths(xyz, u, node_offset, p)).collect();
         let grids: Vec<Grid> = positions.iter().zip(&depths).map(|(p, d)| grid(p, d)).collect();
         let friction = self.friction;
         for pass in &mut self.passes {
@@ -854,7 +868,7 @@ impl Interface {
             let mut partner: Vec<Option<(usize, f64)>> = vec![None; secondary.nodes.len()];
             for face in blocks.iter().flatten() {
                 for (node, f) in &face.forces {
-                    add_at(force, *node, f);
+                    add_force(force, node_offset, *node, f);
                 }
                 for (node, share, c) in &face.normal {
                     if let Ok(k) = secondary.nodes.binary_search(node)
@@ -883,15 +897,15 @@ impl Interface {
                     .copied()
                     .flatten()
                     .filter(|_| fn_ > 0.0 && kt > 0.0)
-                    .and_then(|(c, _)| mx.get(c).and_then(|x| closest_point(x, position(xyz, u, n))).map(|q| (c, q)));
+                    .and_then(|(c, _)| mx.get(c).and_then(|x| closest_point(x, position(xyz, u, node_offset, n))).map(|q| (c, q)));
                 let Some((c, q)) = hit else {
                     *slip = Slip::default();
                     continue;
                 };
                 let Some(face) = main.faces.get(c) else { continue };
-                let mut rel = shift(du, n);
+                let mut rel = shift(du, node_offset, n);
                 for (m, w) in face.corners().iter().zip(q.weights) {
-                    let d = shift(du, *m);
+                    let d = shift(du, node_offset, *m);
                     for c in 0..3 {
                         rel[c] -= w * d[c];
                     }
@@ -912,9 +926,9 @@ impl Interface {
                     trial.map(|c| c * limit / size)
                 };
                 slip.force = tangential;
-                add_at(force, n, &tangential);
+                add_force(force, node_offset, n, &tangential);
                 for (m, w) in face.corners().iter().zip(q.weights) {
-                    add_at(force, *m, &tangential.map(|c| -w * c));
+                    add_force(force, node_offset, *m, &tangential.map(|c| -w * c));
                 }
             }
         }
