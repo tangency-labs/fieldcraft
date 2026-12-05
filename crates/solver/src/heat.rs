@@ -68,7 +68,7 @@ use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::constraints::{Budget, Reduction, Row};
 use crate::contact::thickness;
 use crate::ordering::fill_reducing_order;
-use crate::sparse::{Csr, NodeGraph, add_block};
+use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block};
 use crate::system::hold;
 use crate::tie::{TieFace, TieNodes, rows_of};
 use crate::{Error, Limits, Result, Stats};
@@ -421,13 +421,41 @@ fn assemble(model: &Model, resolved: &Resolved, mesh: &HeatMesh, graph: &NodeGra
     let layout = &mesh.layout;
     let mut k = graph.zero_matrix(layout);
     let mut c = transient.then(|| graph.zero_matrix(layout));
-    for e in &mesh.elements {
-        let kernel = e.kernel()?;
-        let at = |err| Error::element(e.label, err);
-        add_block(&mut k, layout, &e.nodes, DofSet::TEMPERATURE, &kernel.conductivity(e.conductivity).map_err(at)?.data)?;
+    let mut scatter = Scatter::new(layout.slots());
+    for round in fieldcraft_parallel::blocks(mesh.elements.len(), crate::analysis::ROUND) {
+        let elements = mesh.elements.get(round).unwrap_or_default();
+        let computed: Vec<_> = fieldcraft_parallel::map_grained(elements.len(), crate::analysis::GRAIN, |i| -> Result<_> {
+            let e = elements.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
+            let kernel = e.kernel()?;
+            let at = |err| Error::element(e.label, err);
+            let cond = kernel.conductivity(e.conductivity).map_err(at)?.data;
+            let cap = if transient {
+                let rho_c =
+                    e.capacity.ok_or_else(|| Error::Invalid(format!("element {}: its material needs a density and a specific heat", e.label)))?;
+                Some(kernel.capacity(rho_c).map_err(at)?.data)
+            } else {
+                None
+            };
+            Ok((cond, cap))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let k_entries: Vec<ElementMatrix<'_>> = elements
+            .iter()
+            .zip(&computed)
+            .map(|(e, (cond, _))| ElementMatrix::Block { nodes: &e.nodes, kinds: DofSet::TEMPERATURE, data: cond })
+            .collect();
+        scatter.add(&mut k, layout, &k_entries)?;
         if let Some(c) = c.as_mut() {
-            let rho_c = e.capacity.ok_or_else(|| Error::Invalid(format!("element {}: its material needs a density and a specific heat", e.label)))?;
-            add_block(c, layout, &e.nodes, DofSet::TEMPERATURE, &kernel.capacity(rho_c).map_err(at)?.data)?;
+            let c_entries: Vec<ElementMatrix<'_>> = elements
+                .iter()
+                .zip(&computed)
+                .filter_map(|(e, (_, cap))| {
+                    let data = cap.as_deref()?;
+                    Some(ElementMatrix::Block { nodes: &e.nodes, kinds: DofSet::TEMPERATURE, data })
+                })
+                .collect();
+            scatter.add(c, layout, &c_entries)?;
         }
     }
     let mut f = vec![0.0; layout.dofs()];

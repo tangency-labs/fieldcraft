@@ -18,7 +18,7 @@ use crate::constraints::{Budget, Reduction, connector_rows, coupling_rows, suppo
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
 use crate::ordering::fill_reducing_order;
-use crate::sparse::{Csr, NodeGraph, add_block, add_diagonal, add_dofs, add_scalar};
+use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter};
 use crate::system::{
     InitialState, Mesh, StructuralKernel, add_thermal_loads, inelastic_warnings, kind_block, kind_spread, loads, pipe_pressures, prescribed,
     structural_body_forces, temperature_loads, translation_block,
@@ -295,11 +295,13 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
     let layout = &mesh.layout;
     let mut k = graph.zero_matrix(layout);
     let mut m = mass.map(|_| graph.zero_matrix(layout));
-    // Element matrices are computed in parallel, a round at a time, and added in label order
-    // (the sums are those of a sequential loop).
+    let mut scatter = Scatter::new(layout.slots());
+    // Element matrices are computed in parallel, a round at a time, and scattered by fixed
+    // layout-slot ownership in label order (every entry receives the exact sums of a sequential
+    // loop, and errors are reported in element order).
     for round in parallel::blocks(mesh.elements.len(), ROUND) {
         let elements = mesh.elements.get(round).unwrap_or_default();
-        let matrices = parallel::map_grained(elements.len(), GRAIN, |i| -> Result<_> {
+        let computed: Vec<_> = parallel::map_grained(elements.len(), GRAIN, |i| -> Result<_> {
             let Some(e) = elements.get(i) else { return Err(Error::Internal("element index".into())) };
             let kernel = e.kernel()?;
             let at = |err| Error::element(e.label, err);
@@ -315,61 +317,126 @@ pub(crate) fn assemble(mesh: &Mesh, graph: &NodeGraph, mass: Option<MassKind>) -
                 }
             };
             Ok((kernel.dofs().node, stiffness, element_mass))
-        });
-        for (e, computed) in elements.iter().zip(matrices) {
-            let (kinds, stiffness, element_mass) = computed?;
-            match e.reference {
-                Some(_) => add_dofs(&mut k, &e.dofs(layout, kinds)?, &stiffness)?,
-                None => add_block(&mut k, layout, &e.nodes, kinds, &stiffness)?,
-            }
-            if let (Some(mm), Some(kind), Some(data)) = (m.as_mut(), mass, element_mass) {
-                match kind {
-                    MassKind::Consistent => add_scalar(mm, layout, &e.nodes, kinds, &data)?,
-                    MassKind::Lumped => add_diagonal(mm, layout, &e.nodes, kinds, &data)?,
-                }
-            }
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let has_ref = elements.iter().any(|e| e.reference.is_some());
+        let ref_dofs: Vec<Option<Vec<usize>>> = if has_ref {
+            elements.iter().zip(&computed).map(|(e, (kinds, _, _))| e.reference.map(|_| e.dofs(layout, *kinds)).transpose()).collect::<Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        let k_entries: Vec<ElementMatrix<'_>> = if has_ref {
+            elements
+                .iter()
+                .zip(&computed)
+                .zip(&ref_dofs)
+                .map(|((e, (kinds, stiffness, _)), dofs)| match dofs {
+                    Some(dofs) => ElementMatrix::Dofs { dofs, data: stiffness },
+                    None => ElementMatrix::Block { nodes: &e.nodes, kinds: *kinds, data: stiffness },
+                })
+                .collect()
+        } else {
+            elements
+                .iter()
+                .zip(&computed)
+                .map(|(e, (kinds, stiffness, _))| ElementMatrix::Block { nodes: &e.nodes, kinds: *kinds, data: stiffness })
+                .collect()
+        };
+        scatter.add(&mut k, layout, &k_entries)?;
+        if let (Some(mm), Some(kind)) = (m.as_mut(), mass) {
+            let m_entries: Vec<ElementMatrix<'_>> = elements
+                .iter()
+                .zip(&computed)
+                .filter_map(|(e, (kinds, _, element_mass))| {
+                    let data = element_mass.as_deref()?;
+                    Some(match kind {
+                        MassKind::Consistent => ElementMatrix::Scalar { nodes: &e.nodes, kinds: *kinds, data },
+                        MassKind::Lumped => ElementMatrix::Diagonal { nodes: &e.nodes, kinds: *kinds, data },
+                    })
+                })
+                .collect();
+            scatter.add(mm, layout, &m_entries)?;
         }
     }
     let kinds = mesh.translation_kinds();
-    for t in &mesh.trusses {
-        let truss = t.truss()?;
-        let at = |err| Error::element(t.label, err);
-        let stiffness = translation_block(&truss.stiffness(t.young, t.area).map_err(at)?.data, t.nodes.len(), kinds);
-        add_block(&mut k, layout, &t.nodes, kinds, &stiffness)?;
+    for round in parallel::blocks(mesh.trusses.len(), ROUND) {
+        let trusses = mesh.trusses.get(round).unwrap_or_default();
+        let computed: Vec<_> = parallel::map_grained(trusses.len(), GRAIN, |i| -> Result<_> {
+            let Some(t) = trusses.get(i) else { return Err(Error::Internal("element index".into())) };
+            let truss = t.truss()?;
+            let at = |err| Error::element(t.label, err);
+            let stiffness = translation_block(&truss.stiffness(t.young, t.area).map_err(at)?.data, t.nodes.len(), kinds);
+            let element_mass = match mass {
+                None => None,
+                Some(kind) => {
+                    let rho = t.density.ok_or_else(|| Error::Invalid(format!("element {} has no density", t.label)))?;
+                    Some(match kind {
+                        MassKind::Consistent => truss.mass(rho, t.area).map_err(at)?.data,
+                        MassKind::Lumped => truss.lumped_mass(rho, t.area).map_err(at)?,
+                    })
+                }
+            };
+            Ok((stiffness, element_mass))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let k_entries: Vec<ElementMatrix<'_>> =
+            trusses.iter().zip(&computed).map(|(t, (stiffness, _))| ElementMatrix::Block { nodes: &t.nodes, kinds, data: stiffness }).collect();
+        scatter.add(&mut k, layout, &k_entries)?;
         if let (Some(mm), Some(kind)) = (m.as_mut(), mass) {
-            let rho = t.density.ok_or_else(|| Error::Invalid(format!("element {} has no density", t.label)))?;
-            match kind {
-                MassKind::Consistent => add_scalar(mm, layout, &t.nodes, kinds, &truss.mass(rho, t.area).map_err(at)?.data)?,
-                MassKind::Lumped => add_diagonal(mm, layout, &t.nodes, kinds, &truss.lumped_mass(rho, t.area).map_err(at)?)?,
-            }
+            let m_entries: Vec<ElementMatrix<'_>> = trusses
+                .iter()
+                .zip(&computed)
+                .filter_map(|(t, (_, element_mass))| {
+                    let data = element_mass.as_deref()?;
+                    Some(match kind {
+                        MassKind::Consistent => ElementMatrix::Scalar { nodes: &t.nodes, kinds, data },
+                        MassKind::Lumped => ElementMatrix::Diagonal { nodes: &t.nodes, kinds, data },
+                    })
+                })
+                .collect();
+            scatter.add(mm, layout, &m_entries)?;
         }
     }
-    // Beams and shells as the solids: their matrices in parallel, a round at a time, added in
-    // order, so the sums and the first error are those of a sequential loop. In a 2D model a
+    // Beams and shells as the solids: their matrices in parallel, a round at a time, scattered in
+    // label order, so the sums and the first error are those of a sequential loop. In a 2D model a
     // beam keeps its in-plane block (Ux, Uy, Rz).
     let structural = mesh.structural_kinds();
     for round in parallel::blocks(mesh.structural.len(), ROUND) {
         let elements = mesh.structural.get(round).unwrap_or_default();
-        let matrices = parallel::map_grained(elements.len(), GRAIN, |i| -> Result<_> {
+        let computed: Vec<_> = parallel::map_grained(elements.len(), GRAIN, |i| -> Result<_> {
             let Some(s) = elements.get(i) else { return Err(Error::Internal("element index".into())) };
             let kernel = s.kernel()?;
             let at = |err| Error::element(s.label, err);
             let stiffness = kind_block(&kernel.stiffness().map_err(at)?.data, s.nodes.len(), DofSet::STRUCTURAL, structural);
-            let element_mass = match (m.is_some(), mass) {
-                (true, Some(kind)) => {
+            let element_mass = match mass {
+                Some(kind) => {
                     let rho = s.density.ok_or_else(|| Error::Invalid(format!("element {} has no density", s.label)))?;
                     Some(kind_block(&kernel.mass(rho, kind).map_err(at)?.data, s.nodes.len(), DofSet::STRUCTURAL, structural))
                 }
-                _ => None,
+                None => None,
             };
             Ok((stiffness, element_mass))
-        });
-        for (s, computed) in elements.iter().zip(matrices) {
-            let (stiffness, element_mass) = computed?;
-            add_block(&mut k, layout, &s.nodes, structural, &stiffness)?;
-            if let (Some(mm), Some(data)) = (m.as_mut(), element_mass) {
-                add_block(mm, layout, &s.nodes, structural, &data)?;
-            }
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let k_entries: Vec<ElementMatrix<'_>> = elements
+            .iter()
+            .zip(&computed)
+            .map(|(s, (stiffness, _))| ElementMatrix::Block { nodes: &s.nodes, kinds: structural, data: stiffness })
+            .collect();
+        scatter.add(&mut k, layout, &k_entries)?;
+        if let Some(mm) = m.as_mut() {
+            let m_entries: Vec<ElementMatrix<'_>> = elements
+                .iter()
+                .zip(&computed)
+                .filter_map(|(s, (_, element_mass))| {
+                    let data = element_mass.as_deref()?;
+                    Some(ElementMatrix::Block { nodes: &s.nodes, kinds: structural, data })
+                })
+                .collect();
+            scatter.add(mm, layout, &m_entries)?;
         }
     }
     mesh.discrete.add_stiffness(&mut k)?;
@@ -1362,5 +1429,145 @@ mod tests {
         let wd = wn * (1.0 - zeta * zeta).sqrt();
         let u_exact = 1e-2 * (-zeta * wn * t_end).exp() * ((wd * t_end).cos() + (zeta / (1.0 - zeta * zeta).sqrt()) * (wd * t_end).sin());
         assert!((u_axial - u_exact).abs() < 2e-5, "Newmark-beta transient mismatch: {u_axial} vs {u_exact}");
+    }
+
+    /// Build a warped structured 3D solid mesh of `cells` cells per side (`Hex8`, `Tet4`, or
+    /// `Tet10`) and its node graph, for assembly determinism and speed tests.
+    fn solid_grid_mesh(cells: usize, kind: ElementKind) -> (Mesh, NodeGraph) {
+        let size = 2 * cells + 1;
+        let label = |i: [usize; 3]| (1 + i[0] + size * (i[1] + size * i[2])) as u32;
+        let mut model = Model::default();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut add_node = |model: &mut Model, i: [usize; 3]| -> u32 {
+            let l = label(i);
+            if seen.insert(l) {
+                let x = i[0] as f64 / (2 * cells) as f64;
+                let y = i[1] as f64 / (2 * cells) as f64;
+                let z = i[2] as f64 / (2 * cells) as f64;
+                let p = [x + 0.02 * libm::sin(3.0 * y + z), y + 0.02 * libm::cos(2.0 * z + x), z + 0.02 * libm::sin(2.5 * x - y)];
+                model.set_node(l, p).unwrap();
+            }
+            l
+        };
+        let mut next = 1u32;
+        for cz in 0..cells {
+            for cy in 0..cells {
+                for cx in 0..cells {
+                    let base = [2 * cx, 2 * cy, 2 * cz];
+                    let at = |d: [usize; 3]| [base[0] + d[0], base[1] + d[1], base[2] + d[2]];
+                    match kind {
+                        ElementKind::Hex8 => {
+                            let corners = [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0], [0, 0, 2], [2, 0, 2], [2, 2, 2], [0, 2, 2]];
+                            let nodes: Vec<u32> = corners.iter().map(|c| add_node(&mut model, at(*c))).collect();
+                            model.set_element(next, kind, nodes).unwrap();
+                            next += 1;
+                        }
+                        ElementKind::Tet4 | ElementKind::Tet10 => {
+                            for perm in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+                                let mut v = [[0usize; 3]; 4];
+                                for s in 0..3 {
+                                    v[s + 1] = v[s];
+                                    v[s + 1][perm[s]] = 2;
+                                }
+                                let p = v.map(|c| c.map(|x| x as f64));
+                                let e = |i: usize| [0, 1, 2].map(|k| p[i][k] - p[0][k]);
+                                let (a, b, c) = (e(1), e(2), e(3));
+                                let vol =
+                                    a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+                                if vol < 0.0 {
+                                    v.swap(1, 2);
+                                }
+                                let mut nodes: Vec<u32> = v.iter().map(|c| add_node(&mut model, at(*c))).collect();
+                                if kind == ElementKind::Tet10 {
+                                    for edge in kind.edges() {
+                                        let (va, vb) = (v[edge[0]], v[edge[1]]);
+                                        nodes.push(add_node(&mut model, at([0, 1, 2].map(|k| (va[k] + vb[k]) / 2))));
+                                    }
+                                }
+                                model.set_element(next, kind, nodes).unwrap();
+                                next += 1;
+                            }
+                        }
+                        _ => panic!("unsupported test kind {kind:?}"),
+                    }
+                }
+            }
+        }
+        model.add_set("all", Set { elements: (1..next).collect(), ..Set::default() }).unwrap();
+        model
+            .add_material(
+                "Steel",
+                Material { elastic: Some(Elastic::Isotropic { young: 210e9, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+            )
+            .unwrap();
+        model
+            .add_section(
+                "solid",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        let resolved = model.resolve().unwrap();
+        let mesh = Mesh::new(&model, &resolved, Limits::default().max_dofs).unwrap();
+        let graph = NodeGraph::new(mesh.block_count(), mesh.blocks());
+        (mesh, graph)
+    }
+
+    fn assert_csr_bits(actual: &Csr, expected: &Csr, label: &str) {
+        assert_eq!(actual.ptr, expected.ptr, "{label}: ptr");
+        assert_eq!(actual.idx, expected.idx, "{label}: idx");
+        assert_eq!(actual.val.len(), expected.val.len(), "{label}: val len");
+        for (i, (a, b)) in actual.val.iter().zip(&expected.val).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{label}: entry {i} ({a:?} vs {b:?})");
+        }
+    }
+
+    #[test]
+    fn parallel_assembly_is_bit_identical_across_threads() {
+        for (name, cells, kind) in [("hex8", 8, ElementKind::Hex8), ("tet10", 4, ElementKind::Tet10)] {
+            let (mesh, graph) = solid_grid_mesh(cells, kind);
+            for mass in [Some(MassKind::Consistent), Some(MassKind::Lumped)] {
+                let reference = parallel::with_threads(1, || assemble(&mesh, &graph, mass)).unwrap();
+                for threads in [2, 4, 7] {
+                    let actual = parallel::with_threads(threads, || assemble(&mesh, &graph, mass)).unwrap();
+                    assert_csr_bits(&actual.k, &reference.k, &format!("{name} {mass:?} K ({threads}T)"));
+                    assert_csr_bits(actual.m.as_ref().unwrap(), reference.m.as_ref().unwrap(), &format!("{name} {mass:?} M ({threads}T)"));
+                }
+            }
+        }
+    }
+
+    /// A+B benchmark of parallel sparse matrix assembly on large 3D solid meshes (13k–16k
+    /// elements), comparing 1 thread against N threads and checking bit-for-bit identity.
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
+    fn bench_parallel_assembly_3d_solid() {
+        let max_threads = parallel::default_threads();
+        for (name, cells, kind) in [("hex8", 24, ElementKind::Hex8), ("tet10", 14, ElementKind::Tet10)] {
+            let (mesh, graph) = solid_grid_mesh(cells, kind);
+            let t1_start = std::time::Instant::now();
+            let one = parallel::with_threads(1, || assemble(&mesh, &graph, Some(MassKind::Consistent))).unwrap();
+            let ms_1 = t1_start.elapsed().as_secs_f64() * 1e3;
+
+            let tn_start = std::time::Instant::now();
+            let many = parallel::with_threads(max_threads, || assemble(&mesh, &graph, Some(MassKind::Consistent))).unwrap();
+            let ms_n = tn_start.elapsed().as_secs_f64() * 1e3;
+
+            let speedup = if ms_n > 0.0 { ms_1 / ms_n } else { 0.0 };
+            println!(
+                "parallel assembly ({name}, {} elems, {} dofs, {} nnz): 1T = {ms_1:.2} ms, {max_threads}T = {ms_n:.2} ms, speedup = {speedup:.2}x",
+                mesh.elements.len(),
+                one.k.n,
+                one.k.val.len(),
+            );
+            assert_csr_bits(&many.k, &one.k, &format!("bench {name} K ({max_threads}T)"));
+            assert_csr_bits(many.m.as_ref().unwrap(), one.m.as_ref().unwrap(), &format!("bench {name} M ({max_threads}T)"));
+        }
     }
 }

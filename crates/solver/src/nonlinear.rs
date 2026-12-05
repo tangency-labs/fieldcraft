@@ -151,7 +151,7 @@ use crate::cholesky::FactorError;
 use crate::constraints::Reduction;
 use crate::contact::{self, ContactResult, Interface};
 use crate::ldlt::{Kind, Symmetric};
-use crate::sparse::{Csr, NodeGraph, add_block, add_dofs, add_entry};
+use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block, add_entry};
 use crate::system::{Elem, Mesh, add_element_thermal_loads, loads, temperature_loads, translation_block, translations};
 use crate::{Error, Limits, Result};
 
@@ -724,33 +724,48 @@ impl Problem<'_> {
             }
         }
         let mut history = Vec::with_capacity(self.mesh.elements.len());
+        let mut scatter = k.as_ref().map(|_| Scatter::new(layout.slots()));
         for round in parallel::blocks(self.mesh.elements.len(), ROUND) {
             let start = round.start;
-            let computed = parallel::map_grained(round.len(), GRAIN, |i| {
+            let computed: Vec<_> = parallel::map_grained(round.len(), GRAIN, |i| {
                 self.element(start + i, u, lambda, tangent, committed.get(start + i).map(Vec::as_slice).unwrap_or_default())
-            });
-            for (i, c) in computed.into_iter().enumerate() {
-                let (f, ke, updated) = c?;
+            })
+            .into_iter()
+            .collect::<Result<_>>()?;
+            let mut tangents = Vec::with_capacity(if k.is_some() { computed.len() } else { 0 });
+            for (i, (f, ke, updated)) in computed.into_iter().enumerate() {
                 history.push(updated);
                 let e = start + i;
-                let el = self.mesh.elements.get(e).ok_or_else(|| Error::Internal("element index".into()))?;
+                if self.mesh.elements.get(e).is_none() {
+                    return Err(Error::Internal("element index".into()));
+                }
                 for (d, v) in self.element_dofs.get(e).into_iter().flatten().zip(&f) {
                     if let Some(x) = internal.get_mut(*d) {
                         *x += v;
                     }
                 }
-                if let (Some(k), Some(ke)) = (k.as_mut(), ke) {
-                    match el.reference {
-                        Some(_) => {
-                            let dofs = self.element_dofs.get(e).ok_or_else(|| Error::Internal("element degrees of freedom".into()))?;
-                            add_dofs(k, dofs, &ke.data)?;
-                        }
-                        None => {
-                            let kinds = self.element_kinds.get(e).copied().ok_or_else(|| Error::Internal("element kinds".into()))?;
-                            add_block(k, layout, &el.nodes, kinds, &ke.data)?;
-                        }
-                    }
+                if let Some(ke) = ke {
+                    tangents.push((e, ke));
                 }
+            }
+            if let (Some(k), Some(scatter)) = (k.as_mut(), scatter.as_mut()) {
+                let entries: Vec<ElementMatrix<'_>> = tangents
+                    .iter()
+                    .map(|(e, ke)| {
+                        let el = self.mesh.elements.get(*e).ok_or_else(|| Error::Internal("element index".into()))?;
+                        match el.reference {
+                            Some(_) => {
+                                let dofs = self.element_dofs.get(*e).ok_or_else(|| Error::Internal("element degrees of freedom".into()))?;
+                                Ok(ElementMatrix::Dofs { dofs, data: &ke.data })
+                            }
+                            None => {
+                                let kinds = self.element_kinds.get(*e).copied().ok_or_else(|| Error::Internal("element kinds".into()))?;
+                                Ok(ElementMatrix::Block { nodes: &el.nodes, kinds, data: &ke.data })
+                            }
+                        }
+                    })
+                    .collect::<Result<_>>()?;
+                scatter.add(k, layout, &entries)?;
             }
         }
         if let Some(s) = &self.springs {

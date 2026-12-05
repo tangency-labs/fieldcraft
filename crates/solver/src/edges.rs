@@ -32,7 +32,7 @@ use num_complex::Complex64;
 
 use crate::cavity::{SPEED_OF_LIGHT, Tet, VACUUM_PERMEABILITY, Walls, restrict, tetrahedra, walls};
 use crate::ordering::fill_reducing_order;
-use crate::sparse::{Csr, NodeGraph, add_block, add_entry};
+use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_entry};
 use crate::{Error, Limits, Result};
 
 /// The order of edge elements of a step's `order` (1 or 2).
@@ -338,19 +338,53 @@ impl EdgeSystem {
     /// they are integrated point by point.
     pub(crate) fn volume(&self, elements: &[EdgeTet], graph: &NodeGraph, free: &[usize], included: impl Fn(usize) -> bool) -> Result<(Csr, Csr)> {
         let kinds = self.order.kinds();
+        let active: Vec<usize> = (0..self.tets.len()).filter(|i| included(*i)).collect();
+        let mut scatter = Scatter::new(self.layout.slots());
         let mut k = graph.zero_matrix(&self.layout);
-        for (i, (t, s)) in self.tets.iter().zip(&self.slots).enumerate().filter(|(i, _)| included(*i)) {
+        for round in fieldcraft_parallel::blocks(active.len(), crate::analysis::ROUND) {
             fieldcraft_model::progress::check()?;
-            let e = elements.get(i).ok_or_else(|| Error::Internal(format!("no edge element {i}")))?;
-            add_block(&mut k, &self.layout, s, kinds, &e.curl_curl([t.nu; 3]).map_err(|source| Error::Element { label: t.label, source })?.data)?;
+            let batch = active.get(round).unwrap_or_default();
+            let computed: Vec<_> = fieldcraft_parallel::map_grained(batch.len(), crate::analysis::GRAIN, |bi| -> Result<_> {
+                let &i = batch.get(bi).ok_or_else(|| Error::Internal("edge batch index".into()))?;
+                let t = self.tets.get(i).ok_or_else(|| Error::Internal(format!("no edge tet {i}")))?;
+                let e = elements.get(i).ok_or_else(|| Error::Internal(format!("no edge element {i}")))?;
+                Ok(e.curl_curl([t.nu; 3]).map_err(|source| Error::Element { label: t.label, source })?.data)
+            })
+            .into_iter()
+            .collect::<Result<_>>()?;
+            let entries: Vec<ElementMatrix<'_>> = batch
+                .iter()
+                .zip(&computed)
+                .map(|(&i, data)| {
+                    let s = self.slots.get(i).ok_or_else(|| Error::Internal(format!("no edge slots {i}")))?;
+                    Ok(ElementMatrix::Block { nodes: s, kinds, data })
+                })
+                .collect::<Result<_>>()?;
+            scatter.add(&mut k, &self.layout, &entries)?;
         }
         let kf = restrict(&k, free);
         drop(k);
         let mut m = graph.zero_matrix(&self.layout);
-        for (i, (t, s)) in self.tets.iter().zip(&self.slots).enumerate().filter(|(i, _)| included(*i)) {
+        for round in fieldcraft_parallel::blocks(active.len(), crate::analysis::ROUND) {
             fieldcraft_model::progress::check()?;
-            let e = elements.get(i).ok_or_else(|| Error::Internal(format!("no edge element {i}")))?;
-            add_block(&mut m, &self.layout, s, kinds, &e.mass([t.eps; 3]).map_err(|source| Error::Element { label: t.label, source })?.data)?;
+            let batch = active.get(round).unwrap_or_default();
+            let computed: Vec<_> = fieldcraft_parallel::map_grained(batch.len(), crate::analysis::GRAIN, |bi| -> Result<_> {
+                let &i = batch.get(bi).ok_or_else(|| Error::Internal("edge batch index".into()))?;
+                let t = self.tets.get(i).ok_or_else(|| Error::Internal(format!("no edge tet {i}")))?;
+                let e = elements.get(i).ok_or_else(|| Error::Internal(format!("no edge element {i}")))?;
+                Ok(e.mass([t.eps; 3]).map_err(|source| Error::Element { label: t.label, source })?.data)
+            })
+            .into_iter()
+            .collect::<Result<_>>()?;
+            let entries: Vec<ElementMatrix<'_>> = batch
+                .iter()
+                .zip(&computed)
+                .map(|(&i, data)| {
+                    let s = self.slots.get(i).ok_or_else(|| Error::Internal(format!("no edge slots {i}")))?;
+                    Ok(ElementMatrix::Block { nodes: s, kinds, data })
+                })
+                .collect::<Result<_>>()?;
+            scatter.add(&mut m, &self.layout, &entries)?;
         }
         Ok((kf, restrict(&m, free)))
     }

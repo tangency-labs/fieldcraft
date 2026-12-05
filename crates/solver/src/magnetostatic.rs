@@ -19,7 +19,7 @@ use fieldcraft_model::{ElementKind, Load, MAGNETIC_POTENTIAL_DOF, Model, Procedu
 use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::constraints::{Budget, Reduction};
 use crate::ordering::fill_reducing_order;
-use crate::sparse::{NodeGraph, add_block};
+use crate::sparse::{ElementMatrix, NodeGraph, Scatter};
 use crate::system::hold;
 use crate::{Error, Limits, Result, Stats};
 
@@ -167,12 +167,29 @@ pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -
             }
         }
     };
-    for e in &mesh.elements {
-        let kernel = e.kernel()?;
-        let at = |err| Error::element(e.label, err);
-        add_block(&mut k, layout, &e.nodes, DofSet::MAGNETIC_POTENTIAL, &kernel.reluctivity(e.nu).map_err(at)?.data)?;
-        if e.magnetization != [0.0, 0.0] {
-            add(&mut f, &e.nodes, &kernel.magnetization(e.magnetization).map_err(at)?);
+    let mut scatter = Scatter::new(layout.slots());
+    for round in fieldcraft_parallel::blocks(mesh.elements.len(), crate::analysis::ROUND) {
+        let elements = mesh.elements.get(round).unwrap_or_default();
+        let computed: Vec<_> = fieldcraft_parallel::map_grained(elements.len(), crate::analysis::GRAIN, |i| -> Result<_> {
+            let e = elements.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
+            let kernel = e.kernel()?;
+            let at = |err| Error::element(e.label, err);
+            let reluctivity = kernel.reluctivity(e.nu).map_err(at)?.data;
+            let mag = if e.magnetization != [0.0, 0.0] { Some(kernel.magnetization(e.magnetization).map_err(at)?) } else { None };
+            Ok((reluctivity, mag))
+        })
+        .into_iter()
+        .collect::<Result<_>>()?;
+        let k_entries: Vec<ElementMatrix<'_>> = elements
+            .iter()
+            .zip(&computed)
+            .map(|(e, (reluctivity, _))| ElementMatrix::Block { nodes: &e.nodes, kinds: DofSet::MAGNETIC_POTENTIAL, data: reluctivity })
+            .collect();
+        scatter.add(&mut k, layout, &k_entries)?;
+        for (e, (_, mag)) in elements.iter().zip(&computed) {
+            if let Some(mag) = mag {
+                add(&mut f, &e.nodes, mag);
+            }
         }
     }
     // The elements that carry a current: a set around one is not vacuum even where it is air.
