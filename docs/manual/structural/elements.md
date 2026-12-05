@@ -135,7 +135,7 @@ unknowns per coupled reference point. Assembly (`sparse::add_block(k, layout, sl
 data)`, `add_scalar`, `add_diagonal`) works for any mix of kinds per node, so a solid sharing
 nodes with a shell adds its translation block into the shell nodes' six-unknown blocks. Boundary
 conditions and loads address (node, kind): a boundary condition holds the kinds a node carries,
-and a moment needs rotations. The explicit solver carries three translations (`NODE_DOFS = 3`, with `Uz = 0` held fixed on 2D plane continuum models where only `Ux` and `Uy` are active) for solid, 2D plane continuum (`plane_stress`, `plane_strain`), and truss nodes.
+and a moment needs rotations. The explicit solver carries three translations (`NODE_DOFS = 3`, with `Uz = 0` held fixed on 2D continuum models where only `Ux` and `Uy` are active) for solid, 2D continuum (`plane_stress`, `plane_strain`, `axisymmetric` without twist), and truss nodes.
 
 ### Shape functions
 
@@ -269,7 +269,7 @@ global axes work as in solids. Results are reported as the solids' 6-vectors wit
 (axisymmetric: rr, axial, hoop, r-axial). Plane elements integrate over their thickness t.
 Rules: tri3 one point, tri6 three points (degree 2), quad4 2 × 2, quad8 3 × 3 or 2 × 2 reduced;
 reduced quad4 needs hourglass control and is refused in the implicit solver (explicit dynamics
-supports plane-stress and plane-strain reduced quad4 with 2D hourglass control). On the axis (r = 0) the hoop strain is
+supports plane-stress, plane-strain, and axisymmetric reduced quad4 with 2D hourglass control). On the axis (r = 0) the hoop strain is
 evaluated only at integration points, which lie inside the element for every element with a node
 off the axis; the solver holds the radial displacement of nodes on the axis at zero.
 
@@ -633,7 +633,7 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | hybrid hex8, hex20, tet10 | yes | yes | yes (as the displacement element) | yes (needs the neo-Hookean option or another hyperelastic or plastic model with a volumetric split) | refused |
 | plane stress tri3, tri6, quad4, quad8 | yes | yes | refused | refused | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control) |
 | plane strain tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control); hybrid refused |
-| axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | refused |
+| axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control); hybrid refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
 | generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
 | shell tri3, quad4 | yes | refused | refused | refused | refused |

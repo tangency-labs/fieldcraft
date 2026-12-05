@@ -975,11 +975,11 @@ fn explicit_refusals_for_unsupported_2d_features() {
     .unwrap();
     expect_not_supported("hybrid_plane_strain", &m, "hybrid elements");
 
-    // GeneralizedPlaneStrain & Axisymmetric refused explicitly by the solver.
+    // GeneralizedPlaneStrain & Axisymmetric with twist refused explicitly by the solver.
     m.add_reference_point("RP", ReferencePoint { xyz: [0.0; 3], label: 0 }).unwrap();
     for (label, kind, rp, needle) in [
         ("gen_plane_strain", SectionKind::GeneralizedPlaneStrain { thickness: 0.1 }, Some("RP".into()), "generalized_plane_strain"),
-        ("axisymmetric", SectionKind::Axisymmetric { twist: false }, None, "axisymmetric"),
+        ("axisymmetric_twist", SectionKind::Axisymmetric { twist: true }, None, "twist"),
     ] {
         m.replace_section(
             "sec",
