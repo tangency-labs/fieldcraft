@@ -100,7 +100,9 @@ impl MotionProcessor {
         // 3. Radial dead zone per group (translation, rotation) with rescale.
         let t = radial_dead_zone([v[0], v[1], v[2]], s.dead_zone);
         let r = radial_dead_zone([v[3], v[4], v[5]], s.dead_zone);
-        v = [t[0], t[1], t[2], r[0], r[1], r[2]].map(|x| x.clamp(-MAX_AXIS, MAX_AXIS));
+        // Not clipped yet: the dominant-axis choice (step 5) compares the shaped values, and
+        // clipping first could make two axes tie at the clip.
+        v = [t[0], t[1], t[2], r[0], r[1], r[2]];
 
         // 4. Locks.
         match s.lock {
@@ -126,9 +128,9 @@ impl MotionProcessor {
         // 5. Dominant axis.
         apply_dominance(&mut v, s.dominant, s.dominance_threshold);
 
-        // 6. Response curve.
+        // 6. Clip, then the response curve.
         for x in &mut v {
-            *x = response_curve(*x, s.curve);
+            *x = response_curve(x.clamp(-MAX_AXIS, MAX_AXIS), s.curve);
         }
 
         // 7. Map device axes to channels [pan_x, pan_y, zoom, rot_x, rot_y, rot_z].
@@ -183,16 +185,17 @@ mod tests {
     fn noise_inside_the_dead_zone_is_exactly_zero() {
         let mut p = MotionProcessor::default();
         let mut seed = 12345_u64;
-        let mut total = MotionCommand::ZERO;
-        for _ in 0..60 * 60 {
+        for frame in 0..60 * 60 {
             let mut a = [0.0; 6];
             for x in &mut a {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                *x = ((seed >> 33) as f64 / f64::from(1u32 << 31) - 0.5) * 0.09; // |x| <= 0.045
+                // |x| <= 0.025, so each group's magnitude is at most 0.025 * sqrt 3 < 0.0434,
+                // inside the radial dead zone of 0.05.
+                *x = ((seed >> 33) as f64 / f64::from(1u32 << 31) - 0.5) * 0.05;
             }
-            total.add(&p.process(RawAxes::from_array(a), DT));
+            let c = p.process(RawAxes::from_array(a), DT);
+            assert!(c.is_zero(), "frame {frame}: {c:?}");
         }
-        assert!(total.is_zero(), "{total:?}");
     }
 
     #[test]
@@ -390,6 +393,19 @@ mod tests {
         // A pure tilt on a view without roll is no motion at all.
         let c = p.process(RawAxes::from_array([0.0, 0.0, 0.0, 0.0, 0.9, 0.0]), DT);
         assert!(c.is_zero());
+    }
+
+    #[test]
+    fn the_strongest_axis_is_chosen_before_clipping() {
+        // With a wide dead zone the rescale lifts both axes past the clip; the stronger one
+        // must still win rather than the first of two clipped equals.
+        let mut s = no_smoothing();
+        s.dead_zone = 0.5;
+        s.dominant = DominantAxis::Strongest;
+        s.curve = 0.0;
+        let c = MotionProcessor::new(s).process(RawAxes::from_array([1.4, 0.0, 0.0, 0.0, 0.0, 1.5]), DT);
+        assert!(c.pan_x == 0.0, "the weaker axis is suppressed: {c:?}");
+        assert!(c.rot_z != 0.0 || c.rot_y != 0.0, "the stronger one moves: {c:?}");
     }
 
     #[test]
