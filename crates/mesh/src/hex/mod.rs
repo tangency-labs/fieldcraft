@@ -695,8 +695,11 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
     if let Some(n) = uses.values().copied().max().filter(|&n| n > 2) {
         return Err(Error::Failed(format!("a hexahedron face is shared by {n} elements (the mesh is not a manifold)")));
     }
-    // A boundary face this close to another cell's boundary lies on it.
-    let gap = 2.0 * opts.chordal_tolerance + cells.ctxs.iter().map(|c| c.tol).fold(0.0, f64::max);
+    // A boundary face lies on another cell's boundary when it is within the deviation of the two
+    // tessellations from the surface they share: the classification tolerance on a plane (its
+    // triangles lie in it), each tessellation's chordal tolerance more on a curved face.
+    let flat = cells.ctxs.iter().map(|c| c.tol).fold(0.0, f64::max);
+    let gap = 2.0 * opts.chordal_tolerance + flat;
     let others = (cells.ctxs.len() > 1).then(|| CellGrid::new(cells.ctxs, gap));
     let mut skin: Vec<Skin> = Vec::new();
     let mut boundary = Vec::new();
@@ -719,10 +722,11 @@ fn finish(cells: &Cells, raw: Raw, method: HexMethod) -> Result<HexMesh> {
             let points = [at(&nodes, corners[0])?, at(&nodes, corners[1])?, at(&nodes, corners[2])?, at(&nodes, corners[3])?];
             let BoundaryMatch { centre, normal, area, distance, brep, tag } = classify_boundary(ctx, points, e, k)?;
             let cell = cells.cell(e);
+            let reach = if ctx.brep.faces.get(brep).is_some_and(|x| x.plane.is_some()) { flat } else { gap };
             if let Some(grid) = &others {
                 for &o in grid.near(centre) {
                     let Some(other) = cells.ctxs.get(o).filter(|_| o != cell) else { continue };
-                    if other.tree.closest_within(centre, gap, &|t| dot(other.tree.normal(t), normal) < -FACING).is_some() {
+                    if other.tree.closest_within(centre, reach, &|t| dot(other.tree.normal(t), normal) < -FACING).is_some() {
                         return Err(Error::Failed(format!(
                             "element {e}'s face {} lies on cell {}'s boundary without a neighbour there: cells {} and {} do not conform (split them so that they meet face to face)",
                             k + 1,
