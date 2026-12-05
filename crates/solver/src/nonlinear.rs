@@ -1255,6 +1255,11 @@ fn check_supported(model: &Model, mesh: &Mesh, step: &Step, settings: &Nonlinear
     {
         return Err(at(format!("contact (`{name}`) with arc-length control")));
     }
+    if settings.nonlinear_geometry
+        && let Some(name) = model.connectors().keys().next()
+    {
+        warnings.push(format!("connector `{name}` and the others use linear small-rotation kinematics and stiffness in this nonlinear step"));
+    }
     Ok(())
 }
 
@@ -1455,7 +1460,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>) -> R
     let dead = loads(model, &resolved, &mesh, &dead_step, &red.active)?;
     let mut table_ranges = Vec::new();
     let field = temperatures(model, &resolved, &mesh, step, limits, &mut warnings, &mut table_ranges)?;
-    let springs = if mesh.discrete.springs.iter().any(|s| !s.dashpot) {
+    let springs = if mesh.discrete.has_stiffness() {
         let mut s = graph.zero_matrix(&mesh.layout);
         mesh.discrete.add_stiffness(&mut s)?;
         Some(s)
