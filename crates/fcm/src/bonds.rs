@@ -147,6 +147,9 @@ use crate::solve::{self, BLOCK_BYTES, Body, ISLAND_NUMBERS, Load, MOST_BLOCK, Ma
 use crate::{Error, Result};
 
 mod free;
+mod touching;
+
+pub use touching::{MAX_TOUCH_LOOKS, MAX_TOUCHES, Touch, touching};
 
 /// Bodies of one solve, at most.
 pub const MAX_PARTS: usize = 64;
@@ -538,6 +541,30 @@ fn least_height(first: &[[f64; 3]; 3], second: &[[f64; 3]; 3], moved: f64, reach
     moved + SLIVER * size + CUT * reach
 }
 
+/// Where the piece `first` of a body's surface, with the unit normal `normal`, meets the piece
+/// `second` of another's, with its unit outward normal `outward`, as a bond joins them: the
+/// triangles of the polygon they meet in ([`meet`]) that are higher than [`least_height`]
+/// ([`fan`]), each with twice its area, their corners counted from the first corner of
+/// `first`. None where the material of the two is on one side of where they would touch.
+fn met(
+    first: &[[f64; 3]; 3],
+    normal: [f64; 3],
+    second: &[[f64; 3]; 3],
+    outward: [f64; 3],
+    tolerance: f64,
+    moved: f64,
+    reach: f64,
+) -> Vec<([[f64; 3]; 3], f64)> {
+    if !(dot(normal, outward) < 0.0) {
+        return Vec::new();
+    }
+    let polygon = meet(first, normal, second, tolerance);
+    if polygon.is_empty() {
+        return Vec::new();
+    }
+    fan(&polygon, least_height(first, second, moved, reach))
+}
+
 /// The triangles of a convex polygon, from its first corner to each of its sides, each with
 /// twice its area: those that are higher than `least` on their longest side
 /// ([`least_height`]).
@@ -649,17 +676,12 @@ fn joints(bodies: &[Body], ties: &[Tie], caps: Caps) -> Result<(Joints, Vec<f64>
                 let (lo, hi) = reach_of(&piece.corners, tie.tolerance);
                 for &(across, there, opposite, outward, (from, to)) in &opposites {
                     meetings = meetings.checked_sub(1).ok_or_else(too_many)?;
-                    // Apart by their boxes, or with their material on one side of where
-                    // they would touch: no meeting.
-                    if (0..3).any(|a| from[a] > hi[a] || to[a] < lo[a]) || !(dot(normal, outward) < 0.0) {
-                        continue;
-                    }
-                    let polygon = meet(&piece.corners, normal, &opposite.corners, tie.tolerance);
-                    if polygon.is_empty() {
+                    // Apart by their boxes: no meeting.
+                    if (0..3).any(|a| from[a] > hi[a] || to[a] < lo[a]) {
                         continue;
                     }
                     let origin = piece.corners[0];
-                    for (corners, doubled) in fan(&polygon, least_height(&piece.corners, &opposite.corners, moved, reach)) {
+                    for (corners, doubled) in met(&piece.corners, normal, &opposite.corners, outward, tie.tolerance, moved, reach) {
                         let corners = corners.map(|corner| [0, 1, 2].map(|a| corner[a] + origin[a]));
                         if let Some(face) = one.carrying(piece) {
                             return Err(carried(tie.flux, face));

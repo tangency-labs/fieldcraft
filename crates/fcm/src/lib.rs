@@ -128,7 +128,7 @@ mod schwarz;
 mod solve;
 mod space;
 
-pub use bonds::{Assembly, Bond, MAX_BONDS, MAX_PARTS, Part, solve_assembly};
+pub use bonds::{Assembly, Bond, MAX_BONDS, MAX_PARTS, MAX_TOUCH_LOOKS, MAX_TOUCHES, Part, Touch, solve_assembly, touching};
 pub use cell::{Curved, Grip};
 pub use grid::{MAX_DEPTH, MAX_REFINE};
 pub use iterative::{STOP_WINDOW, step_bound};
