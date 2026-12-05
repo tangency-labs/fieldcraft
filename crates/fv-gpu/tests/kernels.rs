@@ -124,7 +124,8 @@ fn compare(device: &Device, t: &Tables, inp: &Inputs, dispatch: Dispatch, twin: 
     (worst, written)
 }
 
-fn each_case(mut body: impl FnMut(&str, &Tables, &Device)) {
+/// Runs `body` on every case's device, with the clock of mid-ramp (rise ½, gust 1 of a started inflow).
+fn each_case(mut body: impl FnMut(&str, &Tables, &Device, [f64; 4])) {
     for case in cases::all() {
         let boundaries = case.boundaries();
         let t = Tables::new(&case.mesh, &boundaries, case.fluid, case.dt, &Limits::default()).expect("tables");
@@ -132,14 +133,16 @@ fn each_case(mut body: impl FnMut(&str, &Tables, &Device)) {
         if case.name == "walls and outflow, Wedge6" {
             assert!(!t.paths.is_empty(), "the walled wedge case has no vertex paths for the kernel test to exercise");
         }
-        body(case.name, &t, &device);
+        let clock = t.clock(0.5 * t.ramp.unwrap_or(0.0));
+        device.set_clock(&[clock.map(|x| x as f32)]).expect("clock");
+        body(case.name, &t, &device, clock);
     }
 }
 
 /// One kernel on both parities (and both Adams–Bashforth weights where `ab`: the twin then gets the weights).
 fn kernel_matches(kernel: &'static str, ab: bool, twin_kernel: &TwinKernel) {
-    each_case(|name, t, device| {
-        let view = View { tables: t, rounded: true };
+    each_case(|name, t, device, clock| {
+        let view = View { tables: t, rounded: true, clock };
         for s in 0..2 {
             for first in if ab { vec![true, false] } else { vec![false] } {
                 device.set_first_step(first);
@@ -216,8 +219,8 @@ fn final_state_matches_the_twin() {
 /// Sweeps 0, 1 and the last, singly.
 #[test]
 fn a_sweep_matches_the_twin() {
-    each_case(|name, t, device| {
-        let view = View { tables: t, rounded: true };
+    each_case(|name, t, device, clock| {
+        let view = View { tables: t, rounded: true, clock };
         for i in [0, 1, t.iterations() - 1] {
             let inp = inputs(t, 31);
             let d = Dispatch { kernel: "sweep", bind: i, over: Over::Chunks };
@@ -233,7 +236,7 @@ const KERNELS: [&str; 9] =
 /// Two runs of a kernel on the same inputs leave every field bit-identical.
 #[test]
 fn each_kernel_twice_is_bit_identical() {
-    each_case(|name, t, device| {
+    each_case(|name, t, device, _clock| {
         let inp = inputs(t, 53);
         let fields: Vec<Field> = inp.0.iter().map(|(f, _)| *f).collect();
         for kernel in KERNELS {

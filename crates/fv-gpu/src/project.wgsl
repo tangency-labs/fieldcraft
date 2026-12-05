@@ -20,7 +20,7 @@ fn flux_moments(@builtin(global_invocation_id) gid: vec3<u32>) {
         let fc = face_at(e0 & FACE);
         if (e0 & BOUNDARY) != 0u {
             if (e1 & WALL) != 0u {
-                w += fc.d * (dot(mh, fc.s) - rho_a * dot(boundary_at(e1).xyz, fc.s));
+                w += fc.d * (dot(mh, fc.s) - rho_a * dot(imposed(e1, T.next), fc.s));
             }
             continue;
         }
@@ -64,7 +64,7 @@ fn flux_rhs(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (e0 & BOUNDARY) != 0u {
             let b = boundary_at(e1);
             if (e1 & WALL) != 0u {
-                fs = rho_a * dot(b.xyz, fc.s);
+                fs = rho_a * dot(imposed(e1, T.next), fc.s);
             } else {
                 let r2 = ((b.w - ph) - dot(g1, fc.d)) - dot(g2, fc.d);
                 fs = (dot(mh, fc.s) + fc.w * dot(fc.d, beta)) - P.dt * (fc.a * r2);
@@ -167,7 +167,7 @@ fn pass_convect(@builtin(global_invocation_id) gid: vec3<u32>) {
         let fln = fl_alt[phi];
         if (e0 & BOUNDARY) != 0u {
             if (e1 & WALL) != 0u {
-                conv += boundary_at(e1).xyz * fln;
+                conv += imposed(e1, T.next) * fln;
             } else {
                 let f1 = fln - P.half_dt * (face_geo[3u * phi].w * (0.0 - pc.w));
                 conv += pc.xyz * f1;
