@@ -1710,7 +1710,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         notes.into_iter().chain(resolved.warnings.iter().map(ToString::to_string)).chain(mesh.warnings.iter().cloned()).collect();
     check_supported(model, &mesh, step, settings, &mut warnings)?;
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
-    let (graph, order) = pattern(&mesh);
+    let graph = pattern(&mesh);
     ignored_dashpots(&mesh, &mut warnings);
     let ndofs = mesh.dofs();
     let u0: Vec<f64> = match prev_state {
@@ -1721,7 +1721,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         None => Vec::new(),
     };
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
-    let red = reduction_from(&setup, true, &order, budget(limits, &mesh, &graph, 1), prev_state.map(|_| u0.as_slice()), &mut warnings)?;
+    let red = reduction_from(&setup, true, &graph, budget(limits, &mesh, &graph, 1), prev_state.map(|_| u0.as_slice()), &mut warnings)?;
     let couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry)?;
     if prev_state.is_some() && !couplings.is_empty() {
         return Err(Error::NotSupported(format!(
@@ -2676,10 +2676,10 @@ mod tests {
         let step = model.step("Step").unwrap();
         let Procedure::NonlinearStatic(settings) = &step.procedure else { panic!("test step") };
         let mesh = Mesh::new(model, &resolved, limits.max_dofs).unwrap();
-        let (graph, order) = pattern(&mesh);
+        let graph = pattern(&mesh);
         let mut warnings = Vec::new();
         let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
-        let red = reduction(&setup, true, &order, budget(&limits, &mesh, &graph, 1), &mut warnings).unwrap();
+        let red = reduction(&setup, true, &graph, budget(&limits, &mesh, &graph, 1), &mut warnings).unwrap();
         let couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry).unwrap();
         let dead = loads(model, &resolved, &mesh, step, &red.active).unwrap();
         let element_kinds: Vec<_> = mesh.elements.iter().map(|e| e.kernel().unwrap().dofs().node).collect();

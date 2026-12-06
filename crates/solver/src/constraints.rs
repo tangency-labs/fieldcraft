@@ -79,7 +79,7 @@ use fieldcraft_model::linalg::{Rank, spread_rank};
 use fieldcraft_model::nodal::surface_fit as model_surface_fit;
 use fieldcraft_model::{BoundaryCondition, ConnectorKind, CouplingKind, Model, Resolved, ResolvedSet, Step};
 
-use crate::sparse::Csr;
+use crate::sparse::{Csr, NodeGraph};
 use crate::system::Mesh;
 use crate::{Error, Result};
 
@@ -839,6 +839,166 @@ pub(crate) fn gigabytes(bytes: usize) -> String {
     format!("{:.2} GB", bytes as f64 / GIGABYTE)
 }
 
+/// How free equations are ordered after constraint elimination.
+enum Ordering<'a> {
+    /// Explicit mesh-node order (reference point equations follow).
+    Explicit(&'a [usize]),
+    /// Fill-reducing nested dissection on the post-elimination free-slot graph.
+    PostElimination { graph: &'a NodeGraph, xyz: &'a [[f64; 3]] },
+}
+
+/// Compute a fill-reducing order of the layout slots that keep at least one free degree of
+/// freedom, on the sparsity graph **after** constraint elimination (ties, couplings, connectors,
+/// inclined symmetries, supports, and prescribed boundary conditions).
+///
+/// Two free slots `u` and `v` are adjacent in the reduced graph whenever a pair `(s, t)` in
+/// `graph` connects a slot `s` whose degrees of freedom depend on `u` (directly or through
+/// `exprs`) with a slot `t` whose degrees of freedom depend on `v`. Ordering that graph sees
+/// connections introduced by ties, couplings, and connectors, so nested dissection puts interface
+/// layers into separators rather than treating tied parts as disconnected components.
+fn post_elimination_order(
+    layout: &DofLayout,
+    graph: &NodeGraph,
+    xyz: &[[f64; 3]],
+    state: &[State],
+    exprs: &[Vec<(usize, f64)>],
+    has_ties: bool,
+    budget: Budget,
+) -> Result<Vec<usize>> {
+    let n = layout.dofs();
+    let num_slots = layout.slots();
+    let mesh_slots = layout.locate(layout.node_dofs()).map_or(num_slots, |(s, _)| s);
+    let graph_slots = graph.adjacency.len().min(mesh_slots);
+    let mut slot_id = vec![usize::MAX; graph_slots];
+    let mut free_slots = Vec::with_capacity(graph_slots);
+    for slot in 0..graph_slots {
+        if layout.range(slot).any(|d| state.get(d) == Some(&State::Free)) {
+            let id = free_slots.len();
+            if let Some(x) = slot_id.get_mut(slot) {
+                *x = id;
+            }
+            free_slots.push(slot);
+        }
+    }
+    let ref_slots: Vec<usize> = (graph_slots..num_slots).filter(|&slot| layout.range(slot).any(|d| state.get(d) == Some(&State::Free))).collect();
+    let m = free_slots.len();
+    if m == 0 {
+        return Ok(ref_slots);
+    }
+    // When no tie constraints are present, keep the pre-elimination mesh ordering (filtered to
+    // free slots) with reference points after them, so tie-free models (including models with
+    // couplings, supports, or symmetries) stay bit-identical to the original node order.
+    if !has_ties || exprs.is_empty() {
+        let base_order = if graph.adjacency.len() == graph_slots {
+            crate::ordering::fill_reducing_order(xyz.get(..graph_slots).unwrap_or(xyz), &graph.adjacency)
+        } else {
+            let mesh_part: Vec<Vec<usize>> =
+                graph.adjacency.iter().take(graph_slots).map(|row| row.iter().copied().filter(|b| *b < graph_slots).collect()).collect();
+            crate::ordering::fill_reducing_order(xyz.get(..graph_slots).unwrap_or(xyz), &mesh_part)
+        };
+        let mut ordered: Vec<usize> =
+            base_order.into_iter().filter(|&slot| slot < graph_slots && slot_id.get(slot).copied().unwrap_or(usize::MAX) < m).collect();
+        ordered.extend(ref_slots);
+        return Ok(ordered);
+    }
+
+    let reduced_adj: Vec<Vec<usize>> = {
+        // Map every global DOF to its layout slot in O(n).
+        let mut dof_slot = vec![usize::MAX; n];
+        for slot in 0..num_slots {
+            for d in layout.range(slot) {
+                if let Some(s) = dof_slot.get_mut(d) {
+                    *s = slot;
+                }
+            }
+        }
+        // For each slot `s` in `0..graph_slots`, `target[s]` holds the unique compact free-slot
+        // indices `s` depends on through T_f; `sources[u]` is its transpose.
+        let mut target: Vec<Vec<usize>> = Vec::with_capacity(graph_slots);
+        let mut sources: Vec<Vec<usize>> = vec![Vec::new(); m];
+        let mut slot_mark = vec![usize::MAX; m];
+        for s in 0..graph_slots {
+            let mut row = Vec::new();
+            for d in layout.range(s) {
+                match state.get(d).copied() {
+                    Some(State::Free) => {
+                        let u = slot_id.get(s).copied().unwrap_or(usize::MAX);
+                        if u < m
+                            && let Some(mk) = slot_mark.get_mut(u)
+                            && *mk != s
+                        {
+                            *mk = s;
+                            row.push(u);
+                            if let Some(src) = sources.get_mut(u) {
+                                src.push(s);
+                            }
+                        }
+                    }
+                    Some(State::Dependent(e)) => {
+                        for &(f_dof, _) in exprs.get(e).map(Vec::as_slice).unwrap_or_default() {
+                            if state.get(f_dof) == Some(&State::Free) {
+                                let f_slot = dof_slot.get(f_dof).copied().unwrap_or(usize::MAX);
+                                let u = slot_id.get(f_slot).copied().unwrap_or(usize::MAX);
+                                if u < m
+                                    && let Some(mk) = slot_mark.get_mut(u)
+                                    && *mk != s
+                                {
+                                    *mk = s;
+                                    row.push(u);
+                                    if let Some(src) = sources.get_mut(u) {
+                                        src.push(s);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            target.push(row);
+        }
+        // Build the reduced slot adjacency T_fᵀ G T_f, enforcing the same memory budget as
+        // `Reduction::reduce`: every slot pair `(u, v)` corresponds to at least one structural
+        // entry in the DOF-level reduced matrix because `NodeGraph::zero_matrix` forms dense
+        // blocks per slot pair.
+        let mut mark = vec![usize::MAX; m];
+        let mut adj: Vec<Vec<usize>> = Vec::with_capacity(m);
+        let mut total_pairs = 0usize;
+        for u in 0..m {
+            let mut row = Vec::new();
+            for &s in sources.get(u).map(Vec::as_slice).unwrap_or_default() {
+                for &t in graph.adjacency.get(s).map(Vec::as_slice).unwrap_or_default() {
+                    for &v in target.get(t).map(Vec::as_slice).unwrap_or_default() {
+                        if let Some(mk) = mark.get_mut(v)
+                            && *mk != u
+                        {
+                            *mk = u;
+                            row.push(v);
+                        }
+                    }
+                }
+            }
+            total_pairs = total_pairs.saturating_add(row.len());
+            if budget.exceeded(total_pairs) {
+                return Err(Error::Limit(format!(
+                    "the reduced matrices need more than {} (the limit is {}); couplings tie too many nodes together",
+                    gigabytes(budget.bytes(total_pairs)),
+                    gigabytes(budget.max_bytes)
+                )));
+            }
+            row.sort_unstable();
+            adj.push(row);
+        }
+        adj
+    };
+
+    let reduced_xyz: Vec<[f64; 3]> = free_slots.iter().map(|&slot| xyz.get(slot).copied().unwrap_or([0.0; 3])).collect();
+    let perm = crate::ordering::fill_reducing_order(&reduced_xyz, &reduced_adj);
+    let mut ordered: Vec<usize> = perm.into_iter().filter_map(|u| free_slots.get(u).copied()).collect();
+    ordered.extend(ref_slots);
+    Ok(ordered)
+}
+
 impl Reduction {
     /// Eliminate the prescribed values (`prescribed(active)` gives them) and the constraint rows.
     /// `order` is the mesh nodes' order for numbering the free equations; reference point
@@ -854,6 +1014,32 @@ impl Reduction {
         layout: &DofLayout,
         extra: impl Iterator<Item = usize>,
         order: &[usize],
+        rows: &[Row],
+        prescribed: impl FnOnce(&[bool]) -> Result<Vec<Option<f64>>>,
+        budget: Budget,
+    ) -> Result<Reduction> {
+        Self::build(layout, extra, Ordering::Explicit(order), rows, prescribed, budget)
+    }
+
+    /// Like [`Reduction::new`], but computes the fill-reducing equation order on the
+    /// post-elimination slot graph built from `graph` and per-slot coordinates `xyz` after all
+    /// ties, couplings, connectors, supports, and boundary conditions have been eliminated.
+    pub fn ordered(
+        layout: &DofLayout,
+        extra: impl Iterator<Item = usize>,
+        graph: &NodeGraph,
+        xyz: &[[f64; 3]],
+        rows: &[Row],
+        prescribed: impl FnOnce(&[bool]) -> Result<Vec<Option<f64>>>,
+        budget: Budget,
+    ) -> Result<Reduction> {
+        Self::build(layout, extra, Ordering::PostElimination { graph, xyz }, rows, prescribed, budget)
+    }
+
+    fn build(
+        layout: &DofLayout,
+        extra: impl Iterator<Item = usize>,
+        ordering: Ordering<'_>,
         rows: &[Row],
         prescribed: impl FnOnce(&[bool]) -> Result<Vec<Option<f64>>>,
         budget: Budget,
@@ -1096,17 +1282,35 @@ impl Reduction {
                 *s = State::Dependent(index);
             }
         }
-        // Equations: free mesh degrees of freedom in node order, then reference point ones.
+        // Equations: free degrees of freedom in either the explicit node order (reference point
+        // equations following) or the fill-reducing order computed on the post-elimination graph.
         let mut eq = vec![usize::MAX; n];
         let mut eq_dof = Vec::new();
-        let mesh_order = order.iter().flat_map(|node| layout.range(*node));
-        for dof in mesh_order.chain(mesh_dofs..n) {
-            if state.get(dof) == Some(&State::Free)
-                && let Some(e) = eq.get_mut(dof)
-                && *e == usize::MAX
-            {
-                *e = eq_dof.len();
-                eq_dof.push(dof);
+        match ordering {
+            Ordering::Explicit(order) => {
+                let mesh_order = order.iter().flat_map(|node| layout.range(*node));
+                for dof in mesh_order.chain(mesh_dofs..n) {
+                    if state.get(dof) == Some(&State::Free)
+                        && let Some(e) = eq.get_mut(dof)
+                        && *e == usize::MAX
+                    {
+                        *e = eq_dof.len();
+                        eq_dof.push(dof);
+                    }
+                }
+            }
+            Ordering::PostElimination { graph, xyz } => {
+                let has_ties = rows.iter().any(|r| r.source == Source::Tie);
+                let slot_order = post_elimination_order(layout, graph, xyz, &state, &exprs, has_ties, budget)?;
+                for dof in slot_order.into_iter().flat_map(|slot| layout.range(slot)) {
+                    if state.get(dof) == Some(&State::Free)
+                        && let Some(e) = eq.get_mut(dof)
+                        && *e == usize::MAX
+                    {
+                        *e = eq_dof.len();
+                        eq_dof.push(dof);
+                    }
+                }
             }
         }
         if state.iter().enumerate().any(|(d, s)| *s == State::Free && eq.get(d) == Some(&usize::MAX)) {
@@ -2031,5 +2235,86 @@ mod tests {
             assert!(!budget.exceeded(entries));
             assert!(budget.exceeded(entries + 1));
         }
+    }
+
+    /// Two disconnected 3D block grids (each 4×6×6 cells) joined by nodal ties across the shared
+    /// interface: `Reduction::ordered` builds the post-elimination slot graph (connecting the two
+    /// parts) and produces strictly fewer Cholesky factor entries than ordering the pre-elimination
+    /// disconnected graph with `Reduction::new`, while keeping the same reduced equation count.
+    #[test]
+    fn post_elimination_order_connects_tied_grids_and_reduces_fill() {
+        let (nx, ny, nz) = (4usize, 6usize, 6usize);
+        let (px, py, pz) = (nx + 1, ny + 1, nz + 1);
+        let per_part = px * py * pz;
+        let id = |part: usize, i: usize, j: usize, k: usize| part * per_part + i + px * (j + py * k);
+        let mut xyz = vec![[0.0; 3]; 2 * per_part];
+        let mut elems: Vec<Vec<usize>> = Vec::new();
+        for part in 0..2 {
+            for k in 0..pz {
+                for j in 0..py {
+                    for i in 0..px {
+                        xyz[id(part, i, j, k)] = [part as f64 + i as f64 / nx as f64, 1.5 * j as f64 / ny as f64, 1.5 * k as f64 / nz as f64];
+                    }
+                }
+            }
+            for k in 0..nz {
+                for j in 0..ny {
+                    for i in 0..nx {
+                        elems.push(vec![
+                            id(part, i, j, k),
+                            id(part, i + 1, j, k),
+                            id(part, i + 1, j + 1, k),
+                            id(part, i, j + 1, k),
+                            id(part, i, j, k + 1),
+                            id(part, i + 1, j, k + 1),
+                            id(part, i + 1, j + 1, k + 1),
+                            id(part, i, j + 1, k + 1),
+                        ]);
+                    }
+                }
+            }
+        }
+        let graph = NodeGraph::new(2 * per_part, elems.iter());
+        let layout = DofLayout::uniform(1..=(2 * per_part) as u32, DofSet::TRANSLATIONS);
+        // Tie part 1's i = 0 face to part 0's i = nx face (node-to-node matching ties).
+        let mut rows = Vec::new();
+        for k in 0..pz {
+            for j in 0..py {
+                let main = id(0, nx, j, k);
+                let sec = id(1, 0, j, k);
+                for (md, sd) in layout.range(main).zip(layout.range(sec)) {
+                    rows.push(tie(vec![(sd, 1.0), (md, -1.0)], sd));
+                }
+            }
+        }
+        // Fix part 0's i = 0 face.
+        let mut fixed = vec![None; layout.dofs()];
+        for k in 0..pz {
+            for j in 0..py {
+                for d in layout.range(id(0, 0, j, k)) {
+                    fixed[d] = Some(0.0);
+                }
+            }
+        }
+        let budget = Budget { max_bytes: usize::MAX, pattern_entries: graph.entries(&layout), matrices: 1 };
+        let pre_order = crate::ordering::fill_reducing_order(&xyz, &graph.adjacency);
+        let red_before = Reduction::new(&layout, std::iter::empty(), &pre_order, &rows, |_| Ok(fixed.clone()), budget).unwrap();
+        let red_after = Reduction::ordered(&layout, std::iter::empty(), &graph, &xyz, &rows, |_| Ok(fixed.clone()), budget).unwrap();
+        assert_eq!(red_after.neq(), red_before.neq());
+
+        let k = graph.zero_matrix(&layout);
+        let [kff_before] = red_before.reduce([&k]).unwrap();
+        let [kff_after] = red_after.reduce([&k]).unwrap();
+        let entries_before = crate::cholesky::factor_entries(&crate::cholesky::UpperColumns::from_symmetric(&kff_before));
+        let entries_after = crate::cholesky::factor_entries(&crate::cholesky::UpperColumns::from_symmetric(&kff_after));
+        assert!(
+            entries_after < entries_before,
+            "expected post-tie ordering to reduce factor entries: after={entries_after}, before={entries_before}"
+        );
+
+        // Tight budget is refused before allocating an oversized reduced slot graph.
+        let tight = Budget { max_bytes: 32, pattern_entries: graph.entries(&layout), matrices: 1 };
+        let err = Reduction::ordered(&layout, std::iter::empty(), &graph, &xyz, &rows, |_| Ok(fixed), tight).unwrap_err();
+        assert!(matches!(err, Error::Limit(_)), "expected Error::Limit, got {err:?}");
     }
 }

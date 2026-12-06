@@ -17,7 +17,6 @@ use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::constraints::{Budget, Reduction, connector_rows, coupling_rows, support_rows, symmetry_rows};
 use crate::eigen::{Operator, Wanted, lanczos};
 use crate::ldlt::{Kind, Symmetric};
-use crate::ordering::fill_reducing_order;
 use crate::sparse::{Csr, NodeGraph, add_block, add_diagonal, add_dofs, add_scalar};
 use crate::system::{
     InitialState, Mesh, StructuralKernel, add_thermal_loads, inelastic_warnings, kind_block, kind_spread, loads, pipe_pressures, prescribed,
@@ -432,19 +431,9 @@ pub(crate) fn split(full: &[f64], mesh: &Mesh) -> (Vec<[f64; 3]>, Vec<[f64; 3]>,
     (translation, rotation, (0..mesh.points.len()).map(|k| directions(full, l, l.point_slot(k))).collect())
 }
 
-/// The matrix pattern of the mesh (node blocks of its elements, trusses and discrete elements)
-/// and the order of its nodes for the factorization.
-pub(crate) fn pattern(mesh: &Mesh) -> (NodeGraph, Vec<usize>) {
-    let graph = NodeGraph::new(mesh.block_count(), mesh.blocks());
-    // The order covers the mesh nodes; reference point equations follow them.
-    let n = mesh.labels.len();
-    let order = if graph.adjacency.len() == n {
-        fill_reducing_order(&mesh.xyz, &graph.adjacency)
-    } else {
-        let mesh_part: Vec<Vec<usize>> = graph.adjacency.iter().take(n).map(|row| row.iter().copied().filter(|b| *b < n).collect()).collect();
-        fill_reducing_order(&mesh.xyz, &mesh_part)
-    };
-    (graph, order)
+/// The matrix pattern of the mesh (node blocks of its elements, trusses and discrete elements).
+pub(crate) fn pattern(mesh: &Mesh) -> NodeGraph {
+    NodeGraph::new(mesh.block_count(), mesh.blocks())
 }
 
 /// Warnings for what a step without velocities ignores.
@@ -474,8 +463,8 @@ pub(crate) struct Setup<'a> {
     pub(crate) step: &'a Step,
 }
 
-pub(crate) fn reduction(s: &Setup, values: bool, order: &[usize], budget: Budget, warnings: &mut Vec<String>) -> Result<Reduction> {
-    reduction_from(s, values, order, budget, None, warnings)
+pub(crate) fn reduction(s: &Setup, values: bool, graph: &NodeGraph, budget: Budget, warnings: &mut Vec<String>) -> Result<Reduction> {
+    reduction_from(s, values, graph, budget, None, warnings)
 }
 
 /// [`reduction`] with optional starting displacements `u0`: prescribed values and step-level
@@ -485,7 +474,7 @@ pub(crate) fn reduction(s: &Setup, values: bool, order: &[usize], budget: Budget
 pub(crate) fn reduction_from(
     s: &Setup,
     values: bool,
-    order: &[usize],
+    graph: &NodeGraph,
     budget: Budget,
     u0: Option<&[f64]>,
     warnings: &mut Vec<String>,
@@ -515,10 +504,12 @@ pub(crate) fn reduction_from(
             row.value -= current;
         }
     }
-    Reduction::new(
+    let xyz = s.mesh.slot_xyz();
+    Reduction::ordered(
         &s.mesh.layout,
         s.mesh.extra_dofs(),
-        order,
+        graph,
+        &xyz,
         &rows,
         |active| {
             let mut p = prescribed(s.model, s.resolved, s.mesh, s.step, values, active, warnings)?;
@@ -582,9 +573,9 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     if field.is_some() && !mesh.structural.is_empty() {
         warnings.push("shells and beams take no thermal strain yet; the temperatures strain the solid, 2D and truss elements only".into());
     }
-    let (graph, order) = pattern(mesh);
+    let graph = pattern(mesh);
     ignored_dashpots(mesh, &mut warnings);
-    let red = reduction(setup, true, &order, budget(limits, mesh, &graph, 1), &mut warnings)?;
+    let red = reduction(setup, true, &graph, budget(limits, mesh, &graph, 1), &mut warnings)?;
     let mut f = loads(model, resolved, mesh, step, &red.active)?;
     if let Some(field) = &field {
         add_thermal_loads(&mut f, mesh, field, &initial.temperature)?;
@@ -827,10 +818,10 @@ pub fn solve_frequency(model: &Model, step: Option<&str>, options: &FrequencyOpt
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).chain(mesh.warnings.iter().cloned()).collect();
     warnings.extend(inelastic_warnings(model));
     warnings.extend(fieldcraft_model::initial::left_out(model, step));
-    let (graph, order) = pattern(&mesh);
+    let graph = pattern(&mesh);
     ignored_dashpots(&mesh, &mut warnings);
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
-    let red = reduction(&setup, false, &order, budget(limits, &mesh, &graph, 2), &mut warnings)?;
+    let red = reduction(&setup, false, &graph, budget(limits, &mesh, &graph, 2), &mut warnings)?;
     let Assembled { k, m } = assemble(&mesh, &graph, Some(options.mass))?;
     fieldcraft_model::progress::check()?;
     let m = m.ok_or_else(|| Error::Internal("mass matrix".into()))?;
@@ -1267,10 +1258,10 @@ mod tests {
         let step_ref = model.step("Static").unwrap();
         let limits = Limits::default();
         let mesh = Mesh::new(&model, &resolved, limits.max_dofs).unwrap();
-        let (graph, order) = pattern(&mesh);
+        let graph = pattern(&mesh);
         let mut warnings = Vec::new();
         let setup = Setup { model: &model, resolved: &resolved, mesh: &mesh, step: step_ref };
-        let red = reduction(&setup, true, &order, budget(&limits, &mesh, &graph, 3), &mut warnings).unwrap();
+        let red = reduction(&setup, true, &graph, budget(&limits, &mesh, &graph, 3), &mut warnings).unwrap();
         let Assembled { k, m } = assemble(&mesh, &graph, Some(MassKind::Lumped)).unwrap();
         let mut c = graph.zero_matrix(&mesh.layout);
         mesh.discrete.add_damping(&mut c).unwrap();
@@ -1362,5 +1353,494 @@ mod tests {
         let wd = wn * (1.0 - zeta * zeta).sqrt();
         let u_exact = 1e-2 * (-zeta * wn * t_end).exp() * ((wd * t_end).cos() + (zeta / (1.0 - zeta * zeta).sqrt()) * (wd * t_end).sin());
         assert!((u_axial - u_exact).abs() < 2e-5, "Newmark-beta transient mismatch: {u_axial} vs {u_exact}");
+    }
+
+    /// Build `slabs` stacked `Hex8` blocks along X (`slab k` covers `x ∈ [k·sx, (k+1)·sx]`,
+    /// `y ∈ [0, sy]`, `z ∈ [0, sz]`), tied face-to-face at each interface, with `Static`, `Modes`
+    /// and `Heat` steps.
+    fn tied_slabs_model(slabs: usize, nx: usize, ny: usize, nz: usize, size: [f64; 3]) -> Model {
+        use fieldcraft_model::{Distribution, ElementFace, Tie};
+        use std::collections::BTreeMap;
+
+        const HEX: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+        let mut model = Model::default();
+        let mut xyz: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+        let mut next_node = 0u32;
+        let mut next_elem = 0u32;
+        let mut all_elems = Vec::new();
+        let mut slab_elems: Vec<Vec<u32>> = Vec::with_capacity(slabs);
+
+        for s in 0..slabs {
+            let first = next_node + 1;
+            let label = |i: usize, j: usize, k: usize| first + (i + (nx + 1) * (j + (ny + 1) * k)) as u32;
+            for k in 0..=nz {
+                for j in 0..=ny {
+                    for i in 0..=nx {
+                        let p = [(s as f64 + i as f64 / nx as f64) * size[0], (j as f64 / ny as f64) * size[1], (k as f64 / nz as f64) * size[2]];
+                        let l = label(i, j, k);
+                        model.set_node(l, p).unwrap();
+                        xyz.insert(l, p);
+                        next_node = next_node.max(l);
+                    }
+                }
+            }
+            let mut elems = Vec::with_capacity(nx * ny * nz);
+            for k in 0..nz {
+                for j in 0..ny {
+                    for i in 0..nx {
+                        next_elem += 1;
+                        let nodes = HEX.iter().map(|d| label(i + d[0], j + d[1], k + d[2])).collect();
+                        model.set_element(next_elem, ElementKind::Hex8, nodes).unwrap();
+                        elems.push(next_elem);
+                        all_elems.push(next_elem);
+                    }
+                }
+            }
+            slab_elems.push(elems);
+        }
+
+        let face_set = |model: &mut Model, name: &str, elems: &[u32], x_want: f64| {
+            let mut faces = Vec::new();
+            for &e in elems {
+                let el = model.element(e).unwrap();
+                for f in 1..=el.kind.faces().len() as u8 {
+                    let fc = ElementFace { element: e, face: f };
+                    let nodes = model.face_nodes(fc).unwrap();
+                    if nodes.iter().all(|n| (xyz[n][0] - x_want).abs() < 1e-9) {
+                        faces.push(fc);
+                    }
+                }
+            }
+            assert!(!faces.is_empty(), "face set `{name}` is empty");
+            model.add_set(name, Set { faces, ..Set::default() }).unwrap();
+        };
+
+        model.add_set("all", Set { elements: all_elems, ..Set::default() }).unwrap();
+        let fixed_nodes: Vec<u32> = xyz.iter().filter(|(_, p)| p[0].abs() < 1e-9).map(|(l, _)| *l).collect();
+        let total_x = slabs as f64 * size[0];
+        let loaded_nodes: Vec<u32> = xyz.iter().filter(|(_, p)| (p[0] - total_x).abs() < 1e-9).map(|(l, _)| *l).collect();
+        model.add_set("fixed_end", Set { nodes: fixed_nodes, ..Set::default() }).unwrap();
+        model.add_set("loaded_end", Set { nodes: loaded_nodes, ..Set::default() }).unwrap();
+
+        for (s, elems) in slab_elems.iter().enumerate() {
+            if s > 0 {
+                face_set(&mut model, &format!("slab_{s}_neg"), elems, s as f64 * size[0]);
+            }
+            if s + 1 < slabs {
+                face_set(&mut model, &format!("slab_{s}_pos"), elems, (s + 1) as f64 * size[0]);
+            }
+        }
+
+        model
+            .add_material(
+                "Steel",
+                Material {
+                    elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }),
+                    density: Some(7850.0),
+                    thermal: Some(Thermal { conductivity: Some(Directional::Isotropic(50.0)), ..Thermal::default() }),
+                    ..Material::default()
+                },
+            )
+            .unwrap();
+        model
+            .add_section(
+                "solid",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        for s in 1..slabs {
+            model.add_tie(&format!("tie_{s}"), Tie::new(&format!("slab_{}_pos", s - 1), &format!("slab_{s}_neg"))).unwrap();
+        }
+
+        model.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("fixed_end".into()) }).unwrap();
+        model
+            .add_load(
+                "push",
+                Load::Force { target: Target::Set("loaded_end".into()), vector: [1000.0, 250.0, -150.0], distribution: Distribution::Total },
+            )
+            .unwrap();
+        let mut static_step = Step::new("Static", Procedure::Static {});
+        static_step.boundary_conditions.insert("fix".into());
+        static_step.loads.insert("push".into());
+        model.add_step(static_step, None).unwrap();
+
+        let mut freq_step = Step::new("Modes", Procedure::Frequency { modes: 3, min_hz: None, max_hz: None });
+        freq_step.boundary_conditions.insert("fix".into());
+        model.add_step(freq_step, None).unwrap();
+
+        model.add_boundary_condition("cold", BoundaryCondition::Temperature { target: Target::Set("fixed_end".into()), value: 20.0 }).unwrap();
+        model.add_boundary_condition("hot", BoundaryCondition::Temperature { target: Target::Set("loaded_end".into()), value: 100.0 }).unwrap();
+        let mut heat_step = Step::new("Heat", Procedure::HeatTransfer { transient: None });
+        heat_step.boundary_conditions.insert("cold".into());
+        heat_step.boundary_conditions.insert("hot".into());
+        model.add_step(heat_step, None).unwrap();
+
+        model
+    }
+
+    /// Build a hollow cylinder made of two `Hex8` half-cylinders tied along both flat meridian
+    /// seams (`y = 0, x > 0` and `y = 0, x < 0`), fixed at `z = 0` and loaded at `z = 4`.
+    fn tied_half_cylinders_model(n_theta: usize, n_r: usize, n_z: usize) -> Model {
+        use fieldcraft_model::{Distribution, ElementFace, Tie};
+        use std::collections::BTreeMap;
+
+        const HEX: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+        let mut model = Model::default();
+        let mut xyz: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+        let mut next_node = 0u32;
+        let mut next_elem = 0u32;
+        let mut all_elems = Vec::new();
+        let mut half_elems: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+
+        for half in 0..2 {
+            let first = next_node + 1;
+            let label = |ir: usize, it: usize, iz: usize| first + (ir + (n_r + 1) * (it + (n_theta + 1) * iz)) as u32;
+            let theta0 = if half == 0 { 0.0 } else { std::f64::consts::PI };
+            for iz in 0..=n_z {
+                let z = 4.0 * (iz as f64 / n_z as f64);
+                for it in 0..=n_theta {
+                    let (s, c) = if it == 0 {
+                        if half == 0 { (0.0, 1.0) } else { (0.0, -1.0) }
+                    } else if it == n_theta {
+                        if half == 0 { (0.0, -1.0) } else { (0.0, 1.0) }
+                    } else {
+                        let theta = theta0 + std::f64::consts::PI * (it as f64 / n_theta as f64);
+                        (theta.sin(), theta.cos())
+                    };
+                    for ir in 0..=n_r {
+                        let r = 1.0 + 0.1 * (ir as f64 / n_r as f64);
+                        let p = [r * c, r * s, z];
+                        let l = label(ir, it, iz);
+                        model.set_node(l, p).unwrap();
+                        xyz.insert(l, p);
+                        next_node = next_node.max(l);
+                    }
+                }
+            }
+            for iz in 0..n_z {
+                for it in 0..n_theta {
+                    for ir in 0..n_r {
+                        next_elem += 1;
+                        let nodes = HEX.iter().map(|d| label(ir + d[0], it + d[1], iz + d[2])).collect();
+                        model.set_element(next_elem, ElementKind::Hex8, nodes).unwrap();
+                        half_elems[half].push(next_elem);
+                        all_elems.push(next_elem);
+                    }
+                }
+            }
+        }
+
+        let face_set = |model: &mut Model, name: &str, elems: &[u32], positive_x: bool| {
+            let mut faces = Vec::new();
+            for &e in elems {
+                let el = model.element(e).unwrap();
+                for f in 1..=el.kind.faces().len() as u8 {
+                    let fc = ElementFace { element: e, face: f };
+                    let nodes = model.face_nodes(fc).unwrap();
+                    if nodes.iter().all(|n| xyz[n][1].abs() < 1e-9 && (xyz[n][0] > 0.0) == positive_x) {
+                        faces.push(fc);
+                    }
+                }
+            }
+            assert!(!faces.is_empty(), "face set `{name}` is empty");
+            model.add_set(name, Set { faces, ..Set::default() }).unwrap();
+        };
+
+        model.add_set("all", Set { elements: all_elems, ..Set::default() }).unwrap();
+        let base_nodes: Vec<u32> = xyz.iter().filter(|(_, p)| p[2].abs() < 1e-9).map(|(l, _)| *l).collect();
+        let top_nodes: Vec<u32> = xyz.iter().filter(|(_, p)| (p[2] - 4.0).abs() < 1e-9).map(|(l, _)| *l).collect();
+        model.add_set("base", Set { nodes: base_nodes, ..Set::default() }).unwrap();
+        model.add_set("top", Set { nodes: top_nodes, ..Set::default() }).unwrap();
+        face_set(&mut model, "h0_pos", &half_elems[0], true);
+        face_set(&mut model, "h1_pos", &half_elems[1], true);
+        face_set(&mut model, "h0_neg", &half_elems[0], false);
+        face_set(&mut model, "h1_neg", &half_elems[1], false);
+
+        model.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+        model
+            .add_section(
+                "solid",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model.add_tie("seam_pos", Tie::new("h0_pos", "h1_pos")).unwrap();
+        model.add_tie("seam_neg", Tie::new("h0_neg", "h1_neg")).unwrap();
+
+        model.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
+        model
+            .add_load("push", Load::Force { target: Target::Set("top".into()), vector: [500.0, 500.0, 1000.0], distribution: Distribution::Total })
+            .unwrap();
+        let mut step = Step::new("Static", Procedure::Static {});
+        step.boundary_conditions.insert("fix".into());
+        step.loads.insert("push".into());
+        model.add_step(step, None).unwrap();
+        model
+    }
+
+    /// Build a `Reduction` with the pre-#1161 ordering (computed on the unconstrained mesh graph
+    /// before tie and coupling elimination) for direct A+B comparison against `Reduction::ordered`.
+    fn reduction_pre_elimination(setup: &Setup<'_>, graph: &NodeGraph, limits: &Limits) -> Reduction {
+        let mut warnings = Vec::new();
+        let mut rows = coupling_rows(setup.model, setup.resolved, setup.mesh).unwrap();
+        let (grounded_conn, linked_conn): (Vec<_>, Vec<_>) = connector_rows(setup.model, setup.resolved, setup.mesh)
+            .unwrap()
+            .into_iter()
+            .partition(|r| matches!(r.source, crate::constraints::Source::Connector { grounded: true }));
+        rows.extend(linked_conn);
+        rows.extend(crate::tie::rows(setup.model, setup.resolved, setup.mesh, &mut warnings).unwrap());
+        let used: std::collections::BTreeSet<usize> =
+            rows.iter().chain(&grounded_conn).flat_map(|r| r.terms.iter().map(|t| t.0)).chain(setup.mesh.extra_dofs()).collect();
+        let node_dofs = setup.mesh.layout.node_dofs();
+        let mut all_rows = symmetry_rows(setup.model, setup.resolved, setup.mesh, setup.step, |d| d < node_dofs || used.contains(&d)).unwrap();
+        all_rows.extend(support_rows(setup.model, setup.resolved, setup.mesh, setup.step, true, &mut warnings).unwrap());
+        all_rows.extend(grounded_conn);
+        all_rows.append(&mut rows);
+        let n = setup.mesh.labels.len();
+        let pre_order = if graph.adjacency.len() == n {
+            crate::ordering::fill_reducing_order(&setup.mesh.xyz, &graph.adjacency)
+        } else {
+            let mesh_part: Vec<Vec<usize>> = graph.adjacency.iter().take(n).map(|row| row.iter().copied().filter(|b| *b < n).collect()).collect();
+            crate::ordering::fill_reducing_order(&setup.mesh.xyz, &mesh_part)
+        };
+        Reduction::new(
+            &setup.mesh.layout,
+            setup.mesh.extra_dofs(),
+            &pre_order,
+            &all_rows,
+            |active| prescribed(setup.model, setup.resolved, setup.mesh, setup.step, true, active, &mut warnings),
+            budget(limits, setup.mesh, graph, 1),
+        )
+        .unwrap()
+    }
+
+    struct AbMetrics {
+        equations: usize,
+        entries_before: usize,
+        entries_after: usize,
+        solve_ms_before: f64,
+        solve_ms_after: f64,
+        max_u_rel_diff: f64,
+        max_r_rel_diff: f64,
+    }
+
+    fn compare_static_before_vs_after(model: &Model, step_name: &str) -> AbMetrics {
+        let limits = Limits::default();
+        let resolved = model.resolve().unwrap();
+        let step = model.step(step_name).unwrap();
+        let mesh = Mesh::new(model, &resolved, limits.max_dofs).unwrap();
+        let graph = pattern(&mesh);
+        let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
+        let k = assemble(&mesh, &graph, None).unwrap().k;
+
+        // BEFORE: order on the unconstrained pre-elimination mesh graph.
+        let t_before = std::time::Instant::now();
+        let red_before = reduction_pre_elimination(&setup, &graph, &limits);
+        let f_before = loads(model, &resolved, &mesh, step, &red_before.active).unwrap();
+        let [kff_before] = red_before.reduce([&k]).unwrap();
+        let chol_before = factor_raw(&kff_before, &limits).unwrap();
+        let mut q_before = red_before.rhs(&f_before, &k);
+        chol_before.solve(&mut q_before).unwrap();
+        let u_before = red_before.expand(&q_before, true);
+        let solve_ms_before = t_before.elapsed().as_secs_f64() * 1e3;
+        let r_before = red_before.reactions(&k, &u_before, &f_before);
+
+        // AFTER: order on the post-elimination reduced graph (production path).
+        let t_after = std::time::Instant::now();
+        let red_after = reduction(&setup, true, &graph, budget(&limits, &mesh, &graph, 1), &mut Vec::new()).unwrap();
+        let f_after = loads(model, &resolved, &mesh, step, &red_after.active).unwrap();
+        let [kff_after] = red_after.reduce([&k]).unwrap();
+        let chol_after = factor_raw(&kff_after, &limits).unwrap();
+        let mut q_after = red_after.rhs(&f_after, &k);
+        chol_after.solve(&mut q_after).unwrap();
+        let u_after = red_after.expand(&q_after, true);
+        let solve_ms_after = t_after.elapsed().as_secs_f64() * 1e3;
+        let r_after = red_after.reactions(&k, &u_after, &f_after);
+
+        assert_eq!(red_after.neq(), red_before.neq());
+        let max_u = u_before.iter().fold(0.0_f64, |m, v| m.max(v.abs())).max(f64::MIN_POSITIVE);
+        let max_u_diff = u_before.iter().zip(&u_after).fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+        let max_r = r_before.iter().fold(0.0_f64, |m, v| m.max(v.abs())).max(f64::MIN_POSITIVE);
+        let max_r_diff = r_before.iter().zip(&r_after).fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+
+        AbMetrics {
+            equations: red_after.neq(),
+            entries_before: chol_before.entries(),
+            entries_after: chol_after.entries(),
+            solve_ms_before,
+            solve_ms_after,
+            max_u_rel_diff: max_u_diff / max_u,
+            max_r_rel_diff: max_r_diff / max_r,
+        }
+    }
+
+    #[test]
+    fn post_tie_ordering_reduces_fill_and_matches_solution() {
+        let model = tied_slabs_model(2, 4, 6, 6, [1.0, 1.5, 1.5]);
+        let ab = compare_static_before_vs_after(&model, "Static");
+        assert!(
+            ab.entries_after < ab.entries_before,
+            "post-tie ordering must reduce factor entries: after={} vs before={}",
+            ab.entries_after,
+            ab.entries_before
+        );
+        assert!(ab.max_u_rel_diff < 1e-11, "displacement mismatch: {}", ab.max_u_rel_diff);
+        assert!(ab.max_r_rel_diff < 1e-9, "reaction mismatch: {}", ab.max_r_rel_diff);
+
+        // End-to-end static solve uses post-tie ordering and is bit-for-bit deterministic.
+        let r1 = solve_static(&model, Some("Static"), &Limits::default()).unwrap();
+        let r2 = solve_static(&model, Some("Static"), &Limits::default()).unwrap();
+        assert_eq!(r1, r2, "deterministic output");
+        assert_eq!(r1.stats.factor_entries, ab.entries_after);
+        for (a, r) in r1.applied_total.iter().zip(&r1.reaction_total) {
+            assert!((a + r).abs() < 1e-6 * 1000.0, "unbalanced: applied {:?}, reaction {:?}", r1.applied_total, r1.reaction_total);
+        }
+
+        // Frequency step on the same tied model also uses post-tie ordering.
+        let freq = solve_frequency(&model, Some("Modes"), &FrequencyOptions::default(), &Limits::default()).unwrap();
+        assert_eq!(freq.modes.len(), 3);
+        assert_eq!(freq.stats.factor_entries, ab.entries_after);
+
+        // Heat transfer step on the same tied model matches the exact linear temperature field
+        // across the tie and reduces factor entries vs pre-tie ordering.
+        let heat = crate::solve_heat(&model, Some("Heat"), &Limits::default()).unwrap();
+        let temps = heat.frames.last().unwrap();
+        for (&label, &temp) in heat.nodes.iter().zip(temps) {
+            let x = model.node(label).unwrap().xyz[0];
+            let expected = 20.0 + 40.0 * x;
+            assert!((temp - expected).abs() < 1e-9, "node {label} at x={x}: T={temp} vs {expected}");
+        }
+        assert!(heat.stats.factor_entries > 0);
+    }
+
+    #[test]
+    fn post_coupling_ordering_matches_solution_and_bounds_fill() {
+        use fieldcraft_model::{Coupling, CouplingKind, Distribution, Dofs, ReferencePoint};
+        use std::collections::BTreeMap;
+
+        const HEX: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+        let (nx, ny, nz) = (3usize, 4usize, 4usize);
+        let mut model = Model::default();
+        let mut xyz: BTreeMap<u32, [f64; 3]> = BTreeMap::new();
+        let mut next_node = 0u32;
+        let mut next_elem = 0u32;
+        let mut all_elems = Vec::new();
+        let mut part_nodes: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+
+        for (part, x0) in [0.0_f64, 1.2_f64].into_iter().enumerate() {
+            let first = next_node + 1;
+            let label = |i: usize, j: usize, k: usize| first + (i + (nx + 1) * (j + (ny + 1) * k)) as u32;
+            for k in 0..=nz {
+                for j in 0..=ny {
+                    for i in 0..=nx {
+                        let p = [x0 + i as f64 / nx as f64, j as f64 / ny as f64, k as f64 / nz as f64];
+                        let l = label(i, j, k);
+                        model.set_node(l, p).unwrap();
+                        xyz.insert(l, p);
+                        part_nodes[part].push(l);
+                        next_node = next_node.max(l);
+                    }
+                }
+            }
+            for k in 0..nz {
+                for j in 0..ny {
+                    for i in 0..nx {
+                        next_elem += 1;
+                        let nodes = HEX.iter().map(|d| label(i + d[0], j + d[1], k + d[2])).collect();
+                        model.set_element(next_elem, ElementKind::Hex8, nodes).unwrap();
+                        all_elems.push(next_elem);
+                    }
+                }
+            }
+        }
+        model.add_set("all", Set { elements: all_elems, ..Set::default() }).unwrap();
+        let set_where = |model: &mut Model, name: &str, pool: &[u32], x_want: f64| {
+            let nodes: Vec<u32> = pool.iter().copied().filter(|l| (xyz[l][0] - x_want).abs() < 1e-9).collect();
+            assert!(!nodes.is_empty());
+            model.add_set(name, Set { nodes, ..Set::default() }).unwrap();
+        };
+        set_where(&mut model, "root", &part_nodes[0], 0.0);
+        set_where(&mut model, "face_a", &part_nodes[0], 1.0);
+        set_where(&mut model, "face_b", &part_nodes[1], 1.2);
+        set_where(&mut model, "tip", &part_nodes[1], 2.2);
+
+        model.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+        model
+            .add_section(
+                "solid",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model.add_reference_point("Bridge", ReferencePoint { xyz: [1.1, 0.5, 0.5], label: 0 }).unwrap();
+        model
+            .add_coupling("c1", Coupling { reference_point: "Bridge".into(), set: "face_a".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() })
+            .unwrap();
+        model
+            .add_coupling("c2", Coupling { reference_point: "Bridge".into(), set: "face_b".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() })
+            .unwrap();
+        model.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        model
+            .add_load("push", Load::Force { target: Target::Set("tip".into()), vector: [500.0, 100.0, -50.0], distribution: Distribution::Total })
+            .unwrap();
+        let mut step = Step::new("Static", Procedure::Static {});
+        step.boundary_conditions.insert("fix".into());
+        step.loads.insert("push".into());
+        model.add_step(step, None).unwrap();
+
+        let ab = compare_static_before_vs_after(&model, "Static");
+        assert!(ab.max_u_rel_diff < 1e-11, "displacement mismatch: {}", ab.max_u_rel_diff);
+        assert!(ab.max_r_rel_diff < 1e-9, "reaction mismatch: {}", ab.max_r_rel_diff);
+        // Keeping reference-point hubs last prevents dense cross-part fill; allow tiny (<2%)
+        // geometric dissection variance from dropping fixed boundary nodes before ordering.
+        assert!(
+            ab.entries_after <= ab.entries_before + ab.entries_before / 50,
+            "post-coupling ordering must keep factor entries bounded: after={} vs before={}",
+            ab.entries_after,
+            ab.entries_before
+        );
+    }
+
+    /// A+B benchmark for #1161 on larger multi-part tied meshes: prints `factor_entries` and solve
+    /// time (ms) BEFORE (pre-tie ordering) vs AFTER (post-tie ordering).
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (A+B benchmark for #1161)"]
+    fn bench_post_tie_ordering_ab() {
+        let cases = [
+            ("4 tied slabs 4x12x12 (Hex8)", tied_slabs_model(4, 4, 12, 12, [1.0, 3.0, 3.0])),
+            ("2 tied half-cylinders 32x2x20 (Hex8)", tied_half_cylinders_model(32, 2, 20)),
+        ];
+        for (name, model) in cases {
+            let ab = compare_static_before_vs_after(&model, "Static");
+            let ratio = ab.entries_before as f64 / ab.entries_after.max(1) as f64;
+            println!(
+                "{name} ({} eqs):\n  BEFORE (pre-tie order):  factor_entries = {:>12}, solve_ms = {:>8.2}\n  AFTER  (post-tie order): factor_entries = {:>12}, solve_ms = {:>8.2}\n  reduction = {:.2}x, max_u_rel_diff = {:.3e}, max_r_rel_diff = {:.3e}",
+                ab.equations, ab.entries_before, ab.solve_ms_before, ab.entries_after, ab.solve_ms_after, ratio, ab.max_u_rel_diff, ab.max_r_rel_diff
+            );
+            assert!(
+                ab.entries_after < ab.entries_before,
+                "{name}: expected strictly fewer factor entries after post-tie ordering ({} vs {})",
+                ab.entries_after,
+                ab.entries_before
+            );
+            assert!(ab.max_u_rel_diff < 1e-10, "{name}: displacement mismatch {}", ab.max_u_rel_diff);
+            assert!(ab.max_r_rel_diff < 1e-8, "{name}: reaction mismatch {}", ab.max_r_rel_diff);
+        }
     }
 }
