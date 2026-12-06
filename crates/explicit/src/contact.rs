@@ -128,6 +128,10 @@
 //! **Erosion.** The faces of eroded elements leave the contact; the faces their removal exposes
 //! do not join it (eroding contact is later work).
 
+use std::collections::BTreeMap;
+use std::ops::Deref;
+use std::sync::OnceLock;
+
 use fieldcraft_fem::contact::{Aabb, Grid, Projection, bounds, closest_point};
 use fieldcraft_fem::frame::{cross, dot, norm, sub};
 use fieldcraft_model::{Contact, ContactSurfaces, ElementFace, ElementKind, Friction, InitialPenetration, Model, Resolved};
@@ -154,8 +158,15 @@ pub const FACING: f64 = 0.1;
 /// coordinates are exact to a few units in the last place.
 const ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the coordinates' size
 
-/// Faces per parallel task.
+/// Faces per parallel integration / depth task.
 const BLOCK: usize = 64;
+
+/// Faces per parallel position / bounding-box task.
+const POS_BLOCK: usize = 256;
+
+/// Maximum vertices produced by clipping two triangles (convex bound is 6; even with
+/// adversarial sign flips across 3 clip edges, 3 -> 4 -> 6 -> 9 <= 16).
+const MAX_CLIP_POINTS: usize = 16;
 
 /// The three-point rule on a triangle, exact for quadratics: barycentric points (of the second
 /// and third corners), weights summing to one.
@@ -179,12 +190,89 @@ pub struct Face {
     pub owner: Vec<usize>,
     /// The penetration beyond which a point has passed through: [`DEPTH_FRACTION`] of the
     /// element's thickness under the face, undeformed (the initial-penetration check; during the
-    /// analysis no more than that fraction of its current thickness, `Surface::depths`).
+    /// analysis no more than that fraction of its current thickness, `Surface::fill_face_info`).
     pub depth: f64,
 }
 
 impl Face {
     fn corners(&self) -> &[usize] {
+        self.nodes.get(..self.count).unwrap_or_default()
+    }
+}
+
+/// Corner positions of a face (three for a triangle, four for a quadrilateral), kept inline.
+#[derive(Debug, Clone, Copy, Default)]
+struct FacePositions {
+    nodes: [Vec3; 4],
+    count: usize,
+}
+
+impl FacePositions {
+    fn from_face(face: &Face, xyz: &[Vec3], u: &[f64]) -> FacePositions {
+        let mut nodes = [[0.0; 3]; 4];
+        let corners = face.corners();
+        for (slot, &n) in nodes.iter_mut().zip(corners) {
+            *slot = position(xyz, u, n);
+        }
+        FacePositions { nodes, count: corners.len() }
+    }
+
+    fn as_slice(&self) -> &[Vec3] {
+        self.nodes.get(..self.count).unwrap_or_default()
+    }
+}
+
+/// The nodes of a face's owning element (tet4 or hex8), kept inline for volume evaluation.
+#[derive(Debug, Clone, Copy, Default)]
+struct OwnerNodes {
+    nodes: [usize; 8],
+    count: usize,
+}
+
+impl OwnerNodes {
+    fn from_slice(owner: &[usize]) -> OwnerNodes {
+        let mut nodes = [0; 8];
+        let count = if owner.len() <= 8 { owner.len() } else { 0 };
+        for (slot, &n) in nodes.iter_mut().zip(owner.iter().take(count)) {
+            *slot = n;
+        }
+        OwnerNodes { nodes, count }
+    }
+
+    fn positions(&self, xyz: &[Vec3], u: &[f64]) -> ([Vec3; 8], usize) {
+        let mut buf = [[0.0; 3]; 8];
+        for (slot, &n) in buf.iter_mut().zip(self.nodes.get(..self.count).unwrap_or_default()) {
+            *slot = position(xyz, u, n);
+        }
+        (buf, self.count)
+    }
+}
+
+/// The nodes of a face's owning element that are not corners of the face itself
+/// (1 for tet4, 4 for hex8), kept inline for [`local_thickness_opposites`].
+#[derive(Debug, Clone, Copy, Default)]
+struct OppositeNodes {
+    nodes: [usize; 8],
+    count: usize,
+}
+
+impl OppositeNodes {
+    fn from_face(face: &Face) -> OppositeNodes {
+        let mut nodes = [0; 8];
+        let mut count = 0;
+        let corners = face.corners();
+        for &n in &face.owner {
+            if !corners.contains(&n)
+                && let Some(slot) = nodes.get_mut(count)
+            {
+                *slot = n;
+                count += 1;
+            }
+        }
+        OppositeNodes { nodes, count }
+    }
+
+    fn as_slice(&self) -> &[usize] {
         self.nodes.get(..self.count).unwrap_or_default()
     }
 }
@@ -200,6 +288,14 @@ pub struct Surface {
     /// Per node, the area of the surface that bounds its contact stiffness (undeformed; see
     /// [`Interface::forces`]).
     area: Vec<f64>,
+    /// Unique owning elements of the surface's faces, for deduplicated volume evaluation.
+    owners: Vec<OwnerNodes>,
+    /// Per face, its owning element's slot in `owners`.
+    face_owner: Vec<usize>,
+    /// Per face, the nodes of its owning element that are not corners of the face itself.
+    opposites: Vec<OppositeNodes>,
+    /// Per face, each corner's index in `nodes` (`usize::MAX` if unused).
+    face_local_nodes: Vec<[usize; 4]>,
 }
 
 /// A node's friction state in one pass.
@@ -218,6 +314,19 @@ struct Pass {
     slip: Vec<Slip>,
 }
 
+/// Reusable per-increment workspace for [`Interface::forces`]. Every buffer is cleared or
+/// overwritten at the start of an increment; no search state carries across increments.
+#[derive(Debug, Clone, Default)]
+struct Scratch {
+    positions: Vec<Vec<FacePositions>>,
+    volumes: Vec<Vec<f64>>,
+    info: Vec<Vec<FaceInfo>>,
+    boxes: Vec<Vec<Aabb>>,
+    blocks: Vec<BlockScratch>,
+    normal: Vec<f64>,
+    partner: Vec<Option<(usize, f64)>>,
+}
+
 /// A contact as the solver runs it.
 #[derive(Debug, Clone)]
 pub struct Interface {
@@ -230,6 +339,7 @@ pub struct Interface {
     pub adjusted: Vec<Adjustment>,
     /// min over the contact's nodes of mass / area, once the masses are known.
     mass_per_area: Option<f64>,
+    scratch: Scratch,
 }
 
 /// A node moved onto a face before the analysis.
@@ -268,6 +378,19 @@ fn volume(kind: ElementKind, x: &[Vec3]) -> Option<f64> {
     }
 }
 
+/// Precomputed natural shape-function derivatives of `hex8` at its 2 × 2 × 2 Gauss points.
+fn hex8_gauss_derivatives() -> &'static [[[f64; 3]; 8]; 8] {
+    static DN: OnceLock<[[[f64; 3]; 8]; 8]> = OnceLock::new();
+    DN.get_or_init(|| {
+        let g = 1.0 / 3f64.sqrt();
+        std::array::from_fn(|gp| {
+            let p = fieldcraft_fem::shape::HEX_CORNERS[gp];
+            let s = fieldcraft_fem::shape::hex8(p.map(|c| c * g));
+            std::array::from_fn(|i| s.dn[i])
+        })
+    })
+}
+
 /// The volume of a solid element of corners `x` as it is now: a tet4's, or a hex8's trilinear
 /// map's by the 2 × 2 × 2 Gauss rule (exact: det J is at most quadratic in each natural
 /// coordinate); no check, so a distorted element gives what it gives (the caller falls back when
@@ -276,12 +399,10 @@ fn current_volume(x: &[Vec3]) -> f64 {
     match x {
         [a, b, c, d] => dot(sub(*b, *a), cross(sub(*c, *a), sub(*d, *a))) / 6.0,
         _ if x.len() == 8 => {
-            let g = 1.0 / 3f64.sqrt();
             let mut v = 0.0;
-            for p in fieldcraft_fem::shape::HEX_CORNERS {
-                let s = fieldcraft_fem::shape::hex8(p.map(|c| c * g));
+            for gp_dn in hex8_gauss_derivatives() {
                 let mut j = [[0.0; 3]; 3];
-                for (dn, y) in s.derivatives().iter().zip(x) {
+                for (dn, y) in gp_dn.iter().zip(x) {
                     for (row, d) in j.iter_mut().zip(dn) {
                         for k in 0..3 {
                             row[k] += d * y[k];
@@ -296,18 +417,17 @@ fn current_volume(x: &[Vec3]) -> f64 {
     }
 }
 
-/// The smallest current local thickness of `face`'s element under it: the smallest distance
-/// behind the face of the element's nodes that are not on the face, each taken at the closest
-/// point of the face's own (bilinear) surface along the normal there, the same measure the
-/// contact's gap uses, so a warped face or a sheared element is measured as it is. Only positive,
-/// finite distances count (`None` when there are none: an element turned inside out). `x` are
-/// the face's corners now. For a tetrahedron it is the opposite node's height, three times V/A;
-/// for a hexahedron squeezed evenly it is V/A.
-fn local_thickness(face: &Face, x: &[Vec3], xyz: &[Vec3], u: &[f64]) -> Option<f64> {
-    face.owner
+/// The smallest current local thickness of a face's element under it: the smallest distance
+/// behind the face of the element's precomputed `opposites` (nodes not on the face), each taken
+/// at the closest point of the face's own (bilinear) surface along the normal there, the same
+/// measure the contact's gap uses, so a warped face or a sheared element is measured as it is.
+/// Only positive, finite distances count (`None` when there are none: an element turned inside
+/// out). `x` are the face's corners now. For a tetrahedron it is the opposite node's height,
+/// three times V/A; for a hexahedron squeezed evenly it is V/A.
+fn local_thickness_opposites(opposites: &[usize], x: &[Vec3], xyz: &[Vec3], u: &[f64]) -> Option<f64> {
+    opposites
         .iter()
-        .filter(|node| !face.corners().contains(node))
-        .filter_map(|node| closest_point(x, position(xyz, u, *node)))
+        .filter_map(|&node| closest_point(x, position(xyz, u, node)))
         .map(|p| -p.gap)
         .filter(|h| *h > 0.0 && h.is_finite())
         .min_by(f64::total_cmp)
@@ -350,6 +470,7 @@ impl Surface {
         element: &impl Fn(u32) -> Option<usize>,
     ) -> Result<Surface> {
         let mut out = Surface::default();
+        let mut owner_map: BTreeMap<usize, usize> = BTreeMap::new();
         for f in faces {
             let at = |what: &str| invalid(format!("element {} face {}: {what}", f.element, f.face));
             let el = model.element(f.element).ok_or_else(|| at("the element is missing"))?;
@@ -364,32 +485,57 @@ impl Surface {
             let corners: Vec<usize> = labels.iter().map(|l| node(*l).ok_or_else(|| at("a node is not analysed"))).collect::<Result<_>>()?;
             let owner: Vec<usize> = el.nodes.iter().filter_map(|l| node(*l)).collect();
             let index = element(f.element).ok_or_else(|| at("the element is not analysed"))?;
-            let x: Vec<Vec3> = corners.iter().map(|n| xyz.get(*n).copied().unwrap_or_default()).collect();
-            let ex: Vec<Vec3> = owner.iter().map(|n| xyz.get(*n).copied().unwrap_or_default()).collect();
-            let area = norm(area_vector(&x));
+            let mut x = [[0.0; 3]; 4];
+            let x_len = corners.len().min(4);
+            for (slot, &n) in x.iter_mut().zip(&corners) {
+                *slot = xyz.get(n).copied().unwrap_or_default();
+            }
+            let x_slice = x.get(..x_len).unwrap_or_default();
+            let mut ex = [[0.0; 3]; 8];
+            let ex_len = if owner.len() <= 8 { owner.len() } else { 0 };
+            for (slot, &n) in ex.iter_mut().zip(owner.iter().take(ex_len)) {
+                *slot = xyz.get(n).copied().unwrap_or_default();
+            }
+            let ex_slice = ex.get(..ex_len).unwrap_or_default();
+            let area = norm(area_vector(x_slice));
             // Thickness V/A; a face of no area or an element of no volume falls back on its size.
-            let thickness = volume(el.kind, &ex).filter(|v| *v > 0.0 && area > 0.0).map_or(size(&x), |v| v / area);
+            let thickness = volume(el.kind, ex_slice).filter(|v| *v > 0.0 && area > 0.0).map_or(size(x_slice), |v| v / area);
             let mut nodes = [usize::MAX; 4];
             for (slot, n) in nodes.iter_mut().zip(&corners) {
                 *slot = *n;
             }
-            out.faces.push(Face { nodes, count: corners.len(), element: f.element, index, face: f.face, owner, depth: DEPTH_FRACTION * thickness });
+            let face = Face { nodes, count: corners.len(), element: f.element, index, face: f.face, owner, depth: DEPTH_FRACTION * thickness };
+            let owner_slot = *owner_map.entry(index).or_insert_with(|| {
+                let slot = out.owners.len();
+                out.owners.push(OwnerNodes::from_slice(&face.owner));
+                slot
+            });
+            out.face_owner.push(owner_slot);
+            out.opposites.push(OppositeNodes::from_face(&face));
+            out.faces.push(face);
         }
         out.nodes = out.faces.iter().flat_map(|f| f.corners().iter().copied()).collect();
         out.nodes.sort_unstable();
         out.nodes.dedup();
         out.node_faces = vec![Vec::new(); out.nodes.len()];
+        out.face_local_nodes = Vec::with_capacity(out.faces.len());
         // Per node and direction, Σ_f A_f |n_f,d| / count, and the largest Σ_d |n_d| of its faces.
         let mut directional = vec![[0.0; 3]; out.nodes.len()];
         let mut spread = vec![1.0f64; out.nodes.len()];
         for (i, f) in out.faces.iter().enumerate() {
-            let x: Vec<Vec3> = f.corners().iter().map(|n| xyz.get(*n).copied().unwrap_or_default()).collect();
-            let a = area_vector(&x);
+            let mut x = [[0.0; 3]; 4];
+            let corners = f.corners();
+            for (slot, &n) in x.iter_mut().zip(corners) {
+                *slot = xyz.get(n).copied().unwrap_or_default();
+            }
+            let a = area_vector(x.get(..corners.len()).unwrap_or_default());
             let l = norm(a);
             let share = a.map(|c| c.abs() / f.count as f64);
             let kappa = if l > 0.0 { a.iter().map(|c| c.abs()).sum::<f64>() / l } else { 1.0 };
-            for n in f.corners() {
+            let mut local = [usize::MAX; 4];
+            for (slot, n) in local.iter_mut().zip(corners) {
                 if let Ok(k) = out.nodes.binary_search(n) {
+                    *slot = k;
                     if let Some(list) = out.node_faces.get_mut(k) {
                         list.push(i);
                     }
@@ -401,51 +547,103 @@ impl Surface {
                     }
                 }
             }
+            out.face_local_nodes.push(local);
         }
         out.area = directional.iter().zip(&spread).map(|(d, s)| s * d.iter().copied().fold(0.0, f64::max)).collect();
         Ok(out)
     }
 
-    /// The faces' corner positions at displacements `u`.
-    fn positions(&self, xyz: &[Vec3], u: &[f64]) -> Vec<Vec<Vec3>> {
-        self.faces.iter().map(|f| f.corners().iter().map(|n| position(xyz, u, *n)).collect()).collect()
+    /// Fill `out` with the faces' corner positions at displacements `u`.
+    fn fill_positions(&self, xyz: &[Vec3], u: &[f64], out: &mut Vec<FacePositions>) {
+        out.resize(self.faces.len(), FacePositions::default());
+        fieldcraft_parallel::chunks_mut(out, POS_BLOCK, |b, chunk| {
+            let base = b * POS_BLOCK;
+            for (offset, slot) in chunk.iter_mut().enumerate() {
+                if let Some(f) = self.faces.get(base + offset) {
+                    *slot = FacePositions::from_face(f, xyz, u);
+                }
+            }
+        });
     }
 
-    /// Each face's depth limit at displacements `u` (corners at `positions`): [`DEPTH_FRACTION`]
-    /// of the smallest of its element's undeformed thickness, its current thickness V/A (where it
-    /// has a positive volume now) and its smallest current local thickness under the face
-    /// ([`local_thickness`]). A body squeezed through its thickness brings the far side of its own
-    /// layers of elements nearer than half an undeformed element without anything passing
-    /// through; the far side stays at least the main face's element's local thickness away, even
-    /// where the element is much thinner than it is on average, and the element's own opposite
-    /// face is never a candidate (see [`integrate_face`]).
-    fn depths(&self, xyz: &[Vec3], u: &[f64], positions: &[Vec<Vec3>]) -> Vec<f64> {
-        self.faces
-            .iter()
-            .zip(positions)
-            .map(|(f, x)| {
-                let area = norm(area_vector(x));
-                let corners: Vec<Vec3> = f.owner.iter().map(|n| position(xyz, u, *n)).collect();
-                let average = current_volume(&corners) / area;
+    /// The faces' corner positions at displacements `u`.
+    fn positions(&self, xyz: &[Vec3], u: &[f64]) -> Vec<FacePositions> {
+        let mut out = Vec::new();
+        self.fill_positions(xyz, u, &mut out);
+        out
+    }
+
+    /// Fill `out` with each face's geometry and depth limit at displacements `u` (corners at
+    /// `positions`): [`DEPTH_FRACTION`] of the smallest of its element's undeformed thickness,
+    /// its current thickness V/A (where it has a positive volume now) and its smallest current
+    /// local thickness under the face ([`local_thickness_opposites`]). A body squeezed through
+    /// its thickness brings the far side of its own layers of elements nearer than half an
+    /// undeformed element without anything passing through; the far side stays at least the main
+    /// face's element's local thickness away, even where the element is much thinner than it is
+    /// on average, and the element's own opposite face is never a candidate (see
+    /// [`integrate_face`]).
+    fn fill_face_info(
+        &self,
+        xyz: &[Vec3],
+        u: &[f64],
+        positions: &[FacePositions],
+        alive: &(impl Fn(&Face) -> bool + Sync),
+        volumes: &mut Vec<f64>,
+        out: &mut Vec<FaceInfo>,
+    ) {
+        let dedup = self.owners.len() < self.faces.len();
+        if dedup {
+            volumes.resize(self.owners.len(), 0.0);
+            fieldcraft_parallel::chunks_mut(volumes, BLOCK, |b, chunk| {
+                let base = b * BLOCK;
+                for (offset, slot) in chunk.iter_mut().enumerate() {
+                    if let Some(owner) = self.owners.get(base + offset) {
+                        let (buf, count) = owner.positions(xyz, u);
+                        *slot = current_volume(buf.get(..count).unwrap_or_default());
+                    }
+                }
+            });
+        }
+        let cached_volumes: &[f64] = if dedup { volumes.as_slice() } else { &[] };
+        out.resize(self.faces.len(), FaceInfo::default());
+        fieldcraft_parallel::chunks_mut(out, BLOCK, |b, chunk| {
+            let base = b * BLOCK;
+            for (offset, slot) in chunk.iter_mut().enumerate() {
+                let i = base + offset;
+                let (Some(f), Some(pos)) = (self.faces.get(i), positions.get(i)) else { continue };
+                let x = pos.as_slice();
+                let area = area_vector(x);
+                let length = norm(area);
+                let vol = if dedup {
+                    self.face_owner.get(i).and_then(|&owner_slot| cached_volumes.get(owner_slot)).copied().unwrap_or(0.0)
+                } else if let Some(owner) = self.face_owner.get(i).and_then(|&owner_slot| self.owners.get(owner_slot)) {
+                    let (buf, count) = owner.positions(xyz, u);
+                    current_volume(buf.get(..count).unwrap_or_default())
+                } else {
+                    0.0
+                };
+                let average = vol / length;
                 let mut depth = f.depth;
                 if average > 0.0 && average.is_finite() {
                     depth = depth.min(DEPTH_FRACTION * average);
                 }
-                if let Some(local) = local_thickness(f, x, xyz, u) {
+                if let Some(opposites) = self.opposites.get(i)
+                    && let Some(local) = local_thickness_opposites(opposites.as_slice(), x, xyz, u)
+                {
                     depth = depth.min(DEPTH_FRACTION * local);
                 }
-                depth
-            })
-            .collect()
+                *slot = FaceInfo { area, length, edge: EDGE_TOLERANCE * size(x), depth, alive: alive(f) };
+            }
+        });
     }
 
     /// The nodes' outward normals (the sum of their faces' area vectors; not normalised).
-    fn node_normals(&self, faces: &[Vec<Vec3>]) -> Vec<Vec3> {
+    fn node_normals(&self, faces: &[FacePositions]) -> Vec<Vec3> {
         self.node_faces
             .iter()
             .map(|list| {
                 let mut n = [0.0; 3];
-                for a in list.iter().filter_map(|i| faces.get(*i)).map(|x| area_vector(x)) {
+                for a in list.iter().filter_map(|i| faces.get(*i)).map(|x| area_vector(x.as_slice())) {
                     for k in 0..3 {
                         n[k] += a[k];
                     }
@@ -456,23 +654,38 @@ impl Surface {
     }
 }
 
+/// Fill `out` with each face's bounding box grown by its depth limit in `info`.
+fn fill_boxes(positions: &[FacePositions], info: &[FaceInfo], out: &mut Vec<Aabb>) {
+    out.resize(positions.len(), [[0.0; 3]; 2]);
+    fieldcraft_parallel::chunks_mut(out, POS_BLOCK, |b, chunk| {
+        let base = b * POS_BLOCK;
+        for (offset, slot) in chunk.iter_mut().enumerate() {
+            let i = base + offset;
+            if let (Some(pos), Some(fi)) = (positions.get(i), info.get(i)) {
+                *slot = bounds(pos.as_slice(), fi.depth);
+            }
+        }
+    });
+}
+
 /// The faces' grid for the global search at positions `positions`, each face's box grown by its
 /// depth limit in `depths`.
-fn grid(positions: &[Vec<Vec3>], depths: &[f64]) -> Grid {
-    let boxes: Vec<Aabb> = positions.iter().zip(depths).map(|(x, d)| bounds(x, *d)).collect();
+fn grid(positions: &[FacePositions], depths: &[f64]) -> Grid {
+    let boxes: Vec<Aabb> = positions.iter().zip(depths).map(|(x, d)| bounds(x.as_slice(), *d)).collect();
     Grid::new(&boxes, 4 * boxes.len() + 64)
 }
 
 /// The face a node at `x` (index `node`, outward normal `normal`) starts inside, among the grid's
 /// candidates: over it, behind it within its depth limit, facing it; the nearest.
-fn inside(surface: &Surface, positions: &[Vec<Vec3>], grid: &Grid, node: usize, x: Vec3, normal: Vec3) -> Option<(usize, Projection)> {
+fn inside(surface: &Surface, positions: &[FacePositions], grid: &Grid, node: usize, x: Vec3, normal: Vec3) -> Option<(usize, Projection)> {
     let mut best: Option<(usize, Projection)> = None;
     for &c in grid.candidates(x) {
         let c = c as usize;
-        let (Some(face), Some(fx)) = (surface.faces.get(c), positions.get(c)) else { continue };
+        let (Some(face), Some(fx_pos)) = (surface.faces.get(c), positions.get(c)) else { continue };
         if face.owner.contains(&node) {
             continue;
         }
+        let fx = fx_pos.as_slice();
         let Some(q) = closest_point(fx, x) else { continue };
         let over = q.lateral <= EDGE_TOLERANCE * size(fx);
         let n = norm(normal);
@@ -501,36 +714,121 @@ fn signed_area(p: &[Point]) -> f64 {
     0.5 * s
 }
 
+/// A small 2D polygon kept inline on the stack.
+#[derive(Debug, Clone, Copy)]
+struct Polygon {
+    points: [Point; MAX_CLIP_POINTS],
+    len: usize,
+}
+
+impl Polygon {
+    fn new() -> Polygon {
+        Polygon { points: [[0.0; 2]; MAX_CLIP_POINTS], len: 0 }
+    }
+
+    fn as_slice(&self) -> &[Point] {
+        self.points.get(..self.len).unwrap_or_default()
+    }
+
+    fn push(&mut self, p: Point) {
+        if let Some(slot) = self.points.get_mut(self.len) {
+            *slot = p;
+            self.len += 1;
+        }
+    }
+}
+
+impl Deref for Polygon {
+    type Target = [Point];
+
+    fn deref(&self) -> &[Point] {
+        self.as_slice()
+    }
+}
+
 /// `subject` clipped by the convex counter-clockwise polygon `clip` (Sutherland–Hodgman).
-fn clip(subject: &[Point], clip: &[Point]) -> Vec<Point> {
-    let mut out: Vec<Point> = subject.to_vec();
+fn clip(subject: &[Point], clip: &[Point]) -> Polygon {
+    let mut cur = Polygon::new();
+    for &p in subject {
+        cur.push(p);
+    }
+    let mut next = Polygon::new();
     for (i, a) in clip.iter().enumerate() {
         let Some(b) = clip.get((i + 1) % clip.len()).copied() else { break };
-        let input = std::mem::take(&mut out);
+        next.len = 0;
+        let input = cur.as_slice();
         let side = |p: Point| cross2(*a, b, p);
         for (j, p) in input.iter().enumerate() {
             let Some(q) = input.get((j + 1) % input.len()).copied() else { break };
             let (sp, sq) = (side(*p), side(q));
             if sp >= 0.0 {
-                out.push(*p);
+                next.push(*p);
             }
             if (sp >= 0.0) != (sq >= 0.0) {
                 let t = sp / (sp - sq);
-                out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+                next.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
             }
         }
-        if out.is_empty() {
+        std::mem::swap(&mut cur, &mut next);
+        if cur.is_empty() {
             break;
+        }
+    }
+    cur
+}
+
+/// Corner coordinates of a face projected onto a 2D plane (3 or 4 corners), kept inline.
+#[derive(Debug, Clone, Copy, Default)]
+struct FacePoints {
+    points: [Point; 4],
+    len: usize,
+}
+
+impl FacePoints {
+    fn as_slice(&self) -> &[Point] {
+        self.points.get(..self.len).unwrap_or_default()
+    }
+}
+
+fn project_corners(fx: &[Vec3], flat: impl Fn(Vec3) -> Point) -> FacePoints {
+    let mut out = FacePoints::default();
+    for &x in fx {
+        if let Some(slot) = out.points.get_mut(out.len) {
+            *slot = flat(x);
+            out.len += 1;
         }
     }
     out
 }
 
+/// Up to three 2D corners of a triangle, kept inline.
+#[derive(Debug, Clone, Copy, Default)]
+struct TriPoints {
+    points: [Point; 3],
+    len: usize,
+}
+
+impl TriPoints {
+    fn as_slice(&self) -> &[Point] {
+        self.points.get(..self.len).unwrap_or_default()
+    }
+}
+
 /// The corners `t` of `points`, counter-clockwise.
-fn counter_clockwise(t: &[usize; 3], points: &[Point]) -> Vec<Point> {
-    let mut out: Vec<Point> = t.iter().filter_map(|i| points.get(*i).copied()).collect();
-    if signed_area(&out) < 0.0 {
-        out.reverse();
+fn counter_clockwise(t: &[usize; 3], points: &[Point]) -> TriPoints {
+    let mut out = TriPoints::default();
+    for &i in t {
+        if let Some(&p) = points.get(i)
+            && let Some(slot) = out.points.get_mut(out.len)
+        {
+            *slot = p;
+            out.len += 1;
+        }
+    }
+    if signed_area(out.as_slice()) < 0.0
+        && let Some(slice) = out.points.get_mut(..out.len)
+    {
+        slice.reverse();
     }
     out
 }
@@ -541,77 +839,95 @@ fn triangles(count: usize) -> &'static [[usize; 3]] {
 }
 
 /// What the integration needs of each main face, worked out once per increment.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct FaceInfo {
     /// Area vector and its length.
     area: Vec3,
     length: f64,
     /// The lateral offset beyond which a point is past the face's edge.
     edge: f64,
-    /// The penetration beyond which a point has passed through it (see [`Surface::depths`]).
+    /// The penetration beyond which a point has passed through it (see `Surface::fill_face_info`).
     depth: f64,
     alive: bool,
 }
 
-fn face_info(surface: &Surface, positions: &[Vec<Vec3>], depths: &[f64], alive: &dyn Fn(&Face) -> bool) -> Vec<FaceInfo> {
-    surface
-        .faces
-        .iter()
-        .zip(positions)
-        .zip(depths)
-        .map(|((f, x), depth)| {
-            let area = area_vector(x);
-            FaceInfo { area, length: norm(area), edge: EDGE_TOLERANCE * size(x), depth: *depth, alive: alive(f) }
-        })
-        .collect()
-}
-
-/// One secondary face against the main surface: its contributions to the nodal forces and to
-/// each secondary node's normal force.
-#[derive(Debug, Default)]
-struct FaceForces {
-    /// (node, force) contributions, in order.
+/// One parallel block of secondary faces against the main surface: reusable scratch for its
+/// contributions to the nodal forces and to each secondary node's normal force.
+#[derive(Debug, Clone)]
+struct BlockScratch {
+    /// Candidate main faces returned by `Grid::candidates_in`.
+    found: Vec<u32>,
+    /// (node, force) contributions, in face and integration-point order.
     forces: Vec<(usize, Vec3)>,
-    /// (secondary node, normal force share, main face) of each integration point.
+    /// (secondary node local index, normal force share, main face) when friction is active.
     normal: Vec<(usize, f64, usize)>,
+    /// Per-face normal force total, summed sequentially in face order for bit-identical totals.
+    face_totals: [f64; BLOCK],
+    face_count: usize,
     penetration: f64,
     points: usize,
-    total: f64,
+}
+
+impl Default for BlockScratch {
+    fn default() -> BlockScratch {
+        BlockScratch {
+            found: Vec::new(),
+            forces: Vec::new(),
+            normal: Vec::new(),
+            face_totals: [0.0; BLOCK],
+            face_count: 0,
+            penetration: 0.0,
+            points: 0,
+        }
+    }
+}
+
+impl BlockScratch {
+    fn clear(&mut self) {
+        self.forces.clear();
+        self.normal.clear();
+        self.face_count = 0;
+        self.penetration = 0.0;
+        self.points = 0;
+    }
 }
 
 /// The penalty pressure integrated over the overlaps of secondary face `f` (corners `fx`) with
-/// the main faces facing it, at penalty `eps` per area.
+/// the main faces facing it, at penalty `eps` per area. Appends into `out` and returns this
+/// face's normal-force sum.
 #[allow(clippy::too_many_arguments)]
 fn integrate_face(
     f: &Face,
+    local_nodes: &[usize; 4],
     fx: &[Vec3],
     alive: bool,
     main: &Surface,
-    mx: &[Vec<Vec3>],
+    mx: &[FacePositions],
     info: &[FaceInfo],
     grid: &Grid,
     eps: f64,
-    found: &mut Vec<u32>,
-) -> FaceForces {
-    let mut out = FaceForces::default();
+    track_normal: bool,
+    out: &mut BlockScratch,
+) -> f64 {
+    let mut face_total = 0.0;
     if !alive {
-        return out;
+        return face_total;
     }
     let area = area_vector(fx);
     let a = norm(area);
     if !(a > 0.0 && a.is_finite()) {
-        return out;
+        return face_total;
     }
     let normal = area.map(|c| c / a);
     let n = fx.len() as f64;
     let center: Vec3 = [0, 1, 2].map(|k| fx.iter().map(|p| p[k]).sum::<f64>() / n);
-    let Some(first) = fx.first().copied() else { return out };
+    let Some(first) = fx.first().copied() else { return face_total };
     // A basis of the face's plane, (e1, e2, normal) right-handed.
     let r = sub(first, center);
     let r = sub(r, normal.map(|c| c * dot(r, normal)));
     let rl = norm(r);
     if !(rl > 0.0) {
-        return out;
+        return face_total;
     }
     let e1 = r.map(|c| c / rl);
     let e2 = cross(normal, e1);
@@ -620,12 +936,18 @@ fn integrate_face(
         [dot(d, e1), dot(d, e2)]
     };
     let lift = |p: Point| -> Vec3 { [0, 1, 2].map(|k| center[k] + p[0] * e1[k] + p[1] * e2[k]) };
-    let own: Vec<Point> = fx.iter().map(|x| flat(*x)).collect();
-    let own_triangles: Vec<Vec<Point>> = triangles(f.count).iter().map(|t| counter_clockwise(t, &own)).collect();
-    grid.candidates_in(&bounds(fx, 0.0), found);
-    for &c in found.iter() {
+    let own = project_corners(fx, flat);
+    let own_tris = triangles(f.count);
+    let mut own_triangles = [TriPoints::default(); 2];
+    let own_tri_count = own_tris.len().min(2);
+    for (slot, t) in own_triangles.iter_mut().zip(own_tris) {
+        *slot = counter_clockwise(t, own.as_slice());
+    }
+    grid.candidates_in(&bounds(fx, 0.0), &mut out.found);
+    for idx in 0..out.found.len() {
+        let Some(&c) = out.found.get(idx) else { break };
         let c = c as usize;
-        let (Some(m), Some(x), Some(mi)) = (main.faces.get(c), mx.get(c), info.get(c)) else { continue };
+        let (Some(m), Some(x_pos), Some(mi)) = (main.faces.get(c), mx.get(c), info.get(c)) else { continue };
         // Never a face of the same element (a hexahedron's opposite faces share no node), nor
         // one that shares a node with this face.
         if !mi.alive || m.index == f.index || m.corners().iter().any(|k| f.corners().contains(k)) {
@@ -634,16 +956,18 @@ fn integrate_face(
         if !(mi.length > 0.0) || dot(mi.area, normal) >= -FACING * mi.length {
             continue;
         }
-        let theirs: Vec<Point> = x.iter().map(|p| flat(*p)).collect();
-        for s in &own_triangles {
+        let x = x_pos.as_slice();
+        let theirs = project_corners(x, flat);
+        for s in own_triangles.get(..own_tri_count).unwrap_or_default() {
             for tm in triangles(m.count) {
-                let t = counter_clockwise(tm, &theirs);
-                let overlap = clip(&t, s);
+                let t = counter_clockwise(tm, theirs.as_slice());
+                let overlap = clip(t.as_slice(), s.as_slice());
                 if overlap.len() < 3 {
                     continue;
                 }
-                let Some(o) = overlap.first().copied() else { continue };
-                for w in overlap.windows(2).skip(1) {
+                let poly = overlap.as_slice();
+                let Some(o) = poly.first().copied() else { continue };
+                for w in poly.windows(2).skip(1) {
                     let (p, q) = (w[0], w[1]);
                     let tri_area = 0.5 * cross2(o, p, q);
                     if !(tri_area > 0.0) {
@@ -652,11 +976,15 @@ fn integrate_face(
                     for (bary, weight) in TRIANGLE_RULE {
                         let y = [0, 1].map(|k| o[k] + bary[0] * (p[k] - o[k]) + bary[1] * (q[k] - o[k]));
                         let point = lift(y);
-                        let (Some(qs), Some(qm)) = (closest_point(fx, point), closest_point(x, point)) else { continue };
-                        let gap = dot(sub(qs.point, qm.point), qm.normal);
+                        let Some(qm) = closest_point(x, point) else { continue };
                         // Over the main face (its foot not clamped to an edge), behind it, within
                         // its depth.
-                        if !(gap < 0.0 && -gap <= mi.depth && qm.lateral <= mi.edge) {
+                        if !(qm.lateral <= mi.edge) {
+                            continue;
+                        }
+                        let Some(qs) = closest_point(fx, point) else { continue };
+                        let gap = dot(sub(qs.point, qm.point), qm.normal);
+                        if !(gap < 0.0 && -gap <= mi.depth) {
                             continue;
                         }
                         let push = eps * (-gap) * weight * tri_area;
@@ -664,22 +992,28 @@ fn integrate_face(
                             continue;
                         }
                         let force = qm.normal.map(|k| push * k);
-                        for (node, w) in f.corners().iter().zip(qs.weights) {
-                            out.forces.push((*node, force.map(|k| w * k)));
-                            out.normal.push((*node, w * push, c));
+                        if track_normal {
+                            for ((node, local), w) in f.corners().iter().zip(local_nodes).zip(qs.weights) {
+                                out.forces.push((*node, force.map(|k| w * k)));
+                                out.normal.push((*local, w * push, c));
+                            }
+                        } else {
+                            for (node, w) in f.corners().iter().zip(qs.weights) {
+                                out.forces.push((*node, force.map(|k| w * k)));
+                            }
                         }
                         for (node, w) in m.corners().iter().zip(qm.weights) {
                             out.forces.push((*node, force.map(|k| -w * k)));
                         }
                         out.penetration = out.penetration.max(-gap);
                         out.points += 1;
-                        out.total += push;
+                        face_total += push;
                     }
                 }
             }
         }
     }
-    out
+    face_total
 }
 
 impl Interface {
@@ -732,6 +1066,7 @@ impl Interface {
             passes,
             adjusted: Vec::new(),
             mass_per_area: None,
+            scratch: Scratch::default(),
         };
         interface.adjust(xyz, labels, contact.initial_penetration)?;
         Ok(interface)
@@ -822,68 +1157,108 @@ impl Interface {
             return e;
         }
         let alive = |f: &Face| state.elements.get(f.index).is_none_or(|s| s.failed.is_none());
+        let friction = self.friction;
+        let track_normal = !friction.is_frictionless();
+        let Interface { surfaces, passes, scratch, .. } = self;
+        let n_surfaces = surfaces.len();
+        if scratch.positions.len() != n_surfaces {
+            scratch.positions.resize_with(n_surfaces, Vec::new);
+            scratch.volumes.resize_with(n_surfaces, Vec::new);
+            scratch.info.resize_with(n_surfaces, Vec::new);
+            scratch.boxes.resize_with(n_surfaces, Vec::new);
+        }
         // Everything the search needs is rebuilt from the positions every increment: no search
         // state carries from one increment to the next.
-        let positions: Vec<Vec<Vec<Vec3>>> = self.surfaces.iter().map(|s| s.positions(xyz, u)).collect();
-        let depths: Vec<Vec<f64>> = self.surfaces.iter().zip(&positions).map(|(s, p)| s.depths(xyz, u, p)).collect();
-        let grids: Vec<Grid> = positions.iter().zip(&depths).map(|(p, d)| grid(p, d)).collect();
-        let friction = self.friction;
-        for pass in &mut self.passes {
-            let (Some(secondary), Some(main), Some(sx), Some(mx), Some(md), Some(grid)) = (
-                self.surfaces.get(pass.secondary),
-                self.surfaces.get(pass.main),
-                positions.get(pass.secondary),
-                positions.get(pass.main),
-                depths.get(pass.main),
+        for s_idx in 0..n_surfaces {
+            let Some(surface) = surfaces.get(s_idx) else { continue };
+            let (Some(pos), Some(vols), Some(info), Some(boxes)) =
+                (scratch.positions.get_mut(s_idx), scratch.volumes.get_mut(s_idx), scratch.info.get_mut(s_idx), scratch.boxes.get_mut(s_idx))
+            else {
+                continue;
+            };
+            surface.fill_positions(xyz, u, pos);
+            surface.fill_face_info(xyz, u, pos, &alive, vols, info);
+            fill_boxes(pos, info, boxes);
+        }
+        let grids: Vec<Grid> = fieldcraft_parallel::map(n_surfaces, |s_idx| {
+            let boxes = scratch.boxes.get(s_idx).map_or(&[][..], Vec::as_slice);
+            Grid::new(boxes, 4 * boxes.len() + 64)
+        });
+        for pass in passes.iter_mut() {
+            let (Some(secondary), Some(main), Some(sx), Some(mx), Some(info), Some(grid)) = (
+                surfaces.get(pass.secondary),
+                surfaces.get(pass.main),
+                scratch.positions.get(pass.secondary),
+                scratch.positions.get(pass.main),
+                scratch.info.get(pass.main),
                 grids.get(pass.main),
             ) else {
                 continue;
             };
-            let info = face_info(main, mx, md, &alive);
-            let blocks = fieldcraft_parallel::map_grained(secondary.faces.len().div_ceil(BLOCK), 1, |b| {
-                let mut found = Vec::new();
-                (b * BLOCK..((b + 1) * BLOCK).min(secondary.faces.len()))
-                    .map(|i| match (secondary.faces.get(i), sx.get(i)) {
-                        (Some(f), Some(fx)) => integrate_face(f, fx, alive(f), main, mx, &info, grid, eps, &mut found),
-                        _ => FaceForces::default(),
-                    })
-                    .collect::<Vec<_>>()
+            let num_blocks = secondary.faces.len().div_ceil(BLOCK);
+            if scratch.blocks.len() < num_blocks {
+                scratch.blocks.resize_with(num_blocks, BlockScratch::default);
+            }
+            let blocks = scratch.blocks.get_mut(..num_blocks).unwrap_or_default();
+            fieldcraft_parallel::for_each_mut(blocks, |b, block| {
+                block.clear();
+                let start = b * BLOCK;
+                let end = (start + BLOCK).min(secondary.faces.len());
+                for i in start..end {
+                    let face_total = match (secondary.faces.get(i), secondary.face_local_nodes.get(i), sx.get(i)) {
+                        (Some(f), Some(local_nodes), Some(fx)) => {
+                            integrate_face(f, local_nodes, fx.as_slice(), alive(f), main, mx, info, grid, eps, track_normal, block)
+                        }
+                        _ => 0.0,
+                    };
+                    if let Some(slot) = block.face_totals.get_mut(block.face_count) {
+                        *slot = face_total;
+                        block.face_count += 1;
+                    }
+                }
             });
             // Per secondary node: its normal force, and the main face that gave it the most.
-            let mut normal = vec![0.0; secondary.nodes.len()];
-            let mut partner: Vec<Option<(usize, f64)>> = vec![None; secondary.nodes.len()];
-            for face in blocks.iter().flatten() {
-                for (node, f) in &face.forces {
+            if track_normal {
+                scratch.normal.clear();
+                scratch.normal.resize(secondary.nodes.len(), 0.0);
+                scratch.partner.clear();
+                scratch.partner.resize(secondary.nodes.len(), None);
+            }
+            for block in blocks.iter() {
+                for (node, f) in &block.forces {
                     add_at(force, *node, f);
                 }
-                for (node, share, c) in &face.normal {
-                    if let Ok(k) = secondary.nodes.binary_search(node)
-                        && let (Some(slot), Some(best)) = (normal.get_mut(k), partner.get_mut(k))
-                    {
-                        *slot += share;
-                        if best.is_none_or(|(_, s)| *share > s) {
-                            *best = Some((*c, *share));
+                if track_normal {
+                    for &(k, share, c) in &block.normal {
+                        if let (Some(slot), Some(best)) = (scratch.normal.get_mut(k), scratch.partner.get_mut(k)) {
+                            *slot += share;
+                            if best.is_none_or(|(_, s)| share > s) {
+                                *best = Some((c, share));
+                            }
                         }
                     }
                 }
-                e.normal_force += face.total;
-                e.penetration = e.penetration.max(face.penetration);
-                e.active += face.points;
+                for &total in block.face_totals.get(..block.face_count).unwrap_or_default() {
+                    e.normal_force += total;
+                }
+                e.penetration = e.penetration.max(block.penetration);
+                e.active += block.points;
             }
-            if friction.is_frictionless() {
+            if !track_normal {
                 continue;
             }
             // Friction at the secondary nodes, in node order, against the point under the node
             // of the main face that pressed it most.
             for (k, (&n, slip)) in secondary.nodes.iter().zip(pass.slip.iter_mut()).enumerate() {
-                let fn_ = normal.get(k).copied().unwrap_or(0.0);
+                let fn_ = scratch.normal.get(k).copied().unwrap_or(0.0);
                 let kt = eps * secondary.area.get(k).copied().unwrap_or(0.0);
-                let hit = partner
+                let hit = scratch
+                    .partner
                     .get(k)
                     .copied()
                     .flatten()
                     .filter(|_| fn_ > 0.0 && kt > 0.0)
-                    .and_then(|(c, _)| mx.get(c).and_then(|x| closest_point(x, position(xyz, u, n))).map(|q| (c, q)));
+                    .and_then(|(c, _)| mx.get(c).and_then(|x| closest_point(x.as_slice(), position(xyz, u, n))).map(|q| (c, q)));
                 let Some((c, q)) = hit else {
                     *slip = Slip::default();
                     continue;
@@ -949,7 +1324,191 @@ pub fn interfaces(
 
 #[cfg(test)]
 mod tests {
+    use fieldcraft_model::{
+        Elastic, ExplicitDynamic, Formulation, InitialVelocity, Integration, Material, Procedure, Section, SectionKind, Set, Step,
+    };
+
     use super::*;
+    use crate::{ExplicitResult, Limits, solve_explicit};
+
+    struct TestMesh {
+        model: Model,
+        next_node: u32,
+        next_element: u32,
+    }
+
+    impl TestMesh {
+        fn new() -> TestMesh {
+            TestMesh { model: Model::default(), next_node: 1, next_element: 1 }
+        }
+
+        fn add_hex_block(&mut self, origin: Vec3, size: Vec3, n: [usize; 3]) -> Vec<u32> {
+            let base = self.next_node;
+            let at = |i: usize, j: usize, k: usize| base + (i + (n[0] + 1) * (j + (n[1] + 1) * k)) as u32;
+            for k in 0..=n[2] {
+                for j in 0..=n[1] {
+                    for i in 0..=n[0] {
+                        let x = [0, 1, 2].map(|d| origin[d] + size[d] * [i, j, k][d] as f64 / n[d] as f64);
+                        self.model.set_node(at(i, j, k), x).unwrap();
+                    }
+                }
+            }
+            self.next_node = at(n[0], n[1], n[2]) + 1;
+            let mut out = Vec::with_capacity(n[0] * n[1] * n[2]);
+            for k in 0..n[2] {
+                for j in 0..n[1] {
+                    for i in 0..n[0] {
+                        let nodes = vec![
+                            at(i, j, k),
+                            at(i + 1, j, k),
+                            at(i + 1, j + 1, k),
+                            at(i, j + 1, k),
+                            at(i, j, k + 1),
+                            at(i + 1, j, k + 1),
+                            at(i + 1, j + 1, k + 1),
+                            at(i, j + 1, k + 1),
+                        ];
+                        self.model.set_element(self.next_element, ElementKind::Hex8, nodes).unwrap();
+                        out.push(self.next_element);
+                        self.next_element += 1;
+                    }
+                }
+            }
+            out
+        }
+
+        fn add_tet_block(&mut self, origin: Vec3, size: Vec3, n: [usize; 3]) -> Vec<u32> {
+            let base = self.next_node;
+            let at = |i: usize, j: usize, k: usize| base + (i + (n[0] + 1) * (j + (n[1] + 1) * k)) as u32;
+            for k in 0..=n[2] {
+                for j in 0..=n[1] {
+                    for i in 0..=n[0] {
+                        let x = [0, 1, 2].map(|d| origin[d] + size[d] * [i, j, k][d] as f64 / n[d] as f64);
+                        self.model.set_node(at(i, j, k), x).unwrap();
+                    }
+                }
+            }
+            self.next_node = at(n[0], n[1], n[2]) + 1;
+            let mut out = Vec::with_capacity(6 * n[0] * n[1] * n[2]);
+            for k in 0..n[2] {
+                for j in 0..n[1] {
+                    for i in 0..n[0] {
+                        for perm in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+                            let mut v = [[0usize; 3]; 4];
+                            for s in 0..3 {
+                                v[s + 1] = v[s];
+                                v[s + 1][perm[s]] = 1;
+                            }
+                            let e = |a: usize| [0, 1, 2].map(|d| v[a][d] as f64 - v[0][d] as f64);
+                            let (a, b, c) = (e(1), e(2), e(3));
+                            let vol = dot(a, cross(b, c));
+                            if vol < 0.0 {
+                                v.swap(1, 2);
+                            }
+                            let nodes = v.iter().map(|c| at(i + c[0], j + c[1], k + c[2])).collect();
+                            self.model.set_element(self.next_element, ElementKind::Tet4, nodes).unwrap();
+                            out.push(self.next_element);
+                            self.next_element += 1;
+                        }
+                    }
+                }
+            }
+            out
+        }
+
+        fn faces_where(&self, elements: &[u32], f: impl Fn(Vec3) -> bool) -> Vec<ElementFace> {
+            let mut out = Vec::new();
+            for &e in elements {
+                let el = self.model.element(e).unwrap();
+                for (i, local) in el.kind.faces().iter().enumerate() {
+                    let c = [0, 1, 2].map(|d| local.iter().map(|n| self.model.node(el.nodes[*n]).unwrap().xyz[d]).sum::<f64>() / local.len() as f64);
+                    if f(c) {
+                        out.push(ElementFace { element: e, face: i as u8 + 1 });
+                    }
+                }
+            }
+            out
+        }
+
+        fn add_material(&mut self, name: &str, young: f64, poisson: f64, density: f64) {
+            let m = Material { elastic: Some(Elastic::Isotropic { young, poisson }), density: Some(density), ..Material::default() };
+            self.model.add_material(name, m).unwrap();
+        }
+
+        fn add_solid_section(&mut self, name: &str, elements: &[u32], material: &str, integration: Integration) {
+            self.model.add_set(name, Set { elements: elements.to_vec(), ..Set::default() }).unwrap();
+            let formulation = Formulation { integration, ..Formulation::default() };
+            self.model
+                .add_section(
+                    name,
+                    Section { set: name.into(), material: material.into(), kind: SectionKind::Solid {}, formulation, reference_point: None },
+                )
+                .unwrap();
+        }
+    }
+
+    fn fnv1a_f64(mut hash: u64, value: f64) -> u64 {
+        for byte in value.to_bits().to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    fn field_checksum(r: &ExplicitResult) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        if let Some(frame) = r.frames.last() {
+            for &v in frame.displacement.iter().flatten().chain(frame.velocity.iter().flatten()) {
+                h = fnv1a_f64(h, v);
+            }
+        }
+        h
+    }
+
+    fn assert_results_bit_identical(a: &ExplicitResult, b: &ExplicitResult, label: &str) {
+        assert_eq!(a.increments, b.increments, "{label}: increments");
+        assert_eq!(a.time.to_bits(), b.time.to_bits(), "{label}: time");
+        let energies = |e: crate::Energies| {
+            [
+                e.kinetic.to_bits(),
+                e.internal.to_bits(),
+                e.hourglass.to_bits(),
+                e.viscous.to_bits(),
+                e.external.to_bits(),
+                e.constraint.to_bits(),
+                e.contact.to_bits(),
+                e.added_kinetic.to_bits(),
+                e.friction.to_bits(),
+                e.plastic.to_bits(),
+                e.eroded.to_bits(),
+                e.balance.to_bits(),
+            ]
+        };
+        assert_eq!(energies(a.energy), energies(b.energy), "{label}: energy bits");
+        assert_eq!(a.contacts.len(), b.contacts.len(), "{label}: contacts len");
+        for (ca, cb) in a.contacts.iter().zip(&b.contacts) {
+            assert_eq!(ca.peak_force.to_bits(), cb.peak_force.to_bits(), "{label}: peak_force");
+            assert_eq!(ca.peak_time.to_bits(), cb.peak_time.to_bits(), "{label}: peak_time");
+            assert_eq!(ca.max_penetration.to_bits(), cb.max_penetration.to_bits(), "{label}: max_penetration");
+            assert_eq!(ca.friction.to_bits(), cb.friction.to_bits(), "{label}: friction");
+        }
+        assert_eq!(a.history.contact_force.len(), b.history.contact_force.len(), "{label}: history len");
+        for (ha, hb) in a.history.contact_force.iter().zip(&b.history.contact_force) {
+            let bits_a: Vec<u64> = ha.iter().map(|v| v.to_bits()).collect();
+            let bits_b: Vec<u64> = hb.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(bits_a, bits_b, "{label}: contact_force history bits");
+        }
+        assert_eq!(a.frames.len(), b.frames.len(), "{label}: frames len");
+        for (fa, fb) in a.frames.iter().zip(&b.frames) {
+            assert_eq!(fa.time.to_bits(), fb.time.to_bits(), "{label}: frame time");
+            let disp_a: Vec<u64> = fa.displacement.iter().flatten().map(|v| v.to_bits()).collect();
+            let disp_b: Vec<u64> = fb.displacement.iter().flatten().map(|v| v.to_bits()).collect();
+            assert_eq!(disp_a, disp_b, "{label}: displacement bits");
+            let vel_a: Vec<u64> = fa.velocity.iter().flatten().map(|v| v.to_bits()).collect();
+            let vel_b: Vec<u64> = fb.velocity.iter().flatten().map(|v| v.to_bits()).collect();
+            assert_eq!(vel_a, vel_b, "{label}: velocity bits");
+        }
+    }
 
     #[test]
     fn clipping_two_triangles_gives_their_overlap() {
@@ -967,5 +1526,137 @@ mod tests {
         assert!(clip(&a, &[[5.0, 5.0], [6.0, 5.0], [5.0, 6.0]]).is_empty());
         let same = clip(&a, &a);
         assert!((signed_area(&same) - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn clip_handles_collinear_and_degenerate_triangles_without_overflow() {
+        // Two triangles sharing an edge and a vertex (collinear boundary).
+        let a = [[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]];
+        let shared_edge = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+        let o = clip(&a, &shared_edge);
+        assert!(o.len() <= MAX_CLIP_POINTS);
+        assert!((signed_area(&o) - 0.5).abs() < 1e-12, "{o:?} {}", signed_area(&o));
+        // Six-vertex overlap (hexagram: two opposing triangles).
+        let up = [[0.0, 2.0], [-2.0, -1.0], [2.0, -1.0]];
+        let down = [[0.0, -2.0], [2.0, 1.0], [-2.0, 1.0]];
+        let star = clip(&up, &down);
+        assert_eq!(star.len(), 6);
+        assert!(signed_area(&star) > 0.0);
+        // Clockwise winding reversed by counter_clockwise.
+        let cw = [[0.0, 0.0], [0.0, 2.0], [2.0, 0.0]];
+        let ccw = counter_clockwise(&[0, 1, 2], &cw);
+        assert!(signed_area(ccw.as_slice()) > 0.0);
+    }
+
+    #[test]
+    fn contact_forces_bit_identical_across_threads_tri3_and_quad4() {
+        // Case 1: Mixed quad4 (hex8) and tri3 (tet4) general contact with Coulomb friction,
+        // spanning > 2 * BLOCK faces so parallel blocks and owner deduplication are exercised.
+        let mut mixed = TestMesh::new();
+        let hex_block = mixed.add_hex_block([0.0, 0.0, 0.0], [1.0, 1.0, 0.5], [4, 4, 2]);
+        let tet_block = mixed.add_tet_block([0.0, 0.0, 0.5], [1.0, 1.0, 0.5], [3, 3, 2]);
+        mixed.add_material("Mat", 1.0e4, 0.3, 1.0);
+        mixed.add_solid_section("hex", &hex_block, "Mat", Integration::Reduced);
+        mixed.add_solid_section("tet", &tet_block, "Mat", Integration::Full);
+        mixed
+            .model
+            .add_contact("general", Contact { friction: Friction::coulomb(0.2), ..Contact::new(ContactSurfaces::General { surface: None }) })
+            .unwrap();
+        let mut step = ExplicitDynamic::new(0.025);
+        step.initial_velocities =
+            vec![InitialVelocity { set: "hex".into(), velocity: [0.3, 0.1, 0.5] }, InitialVelocity { set: "tet".into(), velocity: [0.0, 0.0, -0.5] }];
+        step.history_interval = Some(0.0025);
+        step.output_interval = Some(0.025);
+        mixed.model.add_step(Step::new("Impact", Procedure::ExplicitDynamic(step)), None).unwrap();
+
+        let one = fieldcraft_parallel::with_threads(1, || solve_explicit(&mixed.model, Some("Impact"), &Limits::default()).unwrap());
+        let two = fieldcraft_parallel::with_threads(2, || solve_explicit(&mixed.model, Some("Impact"), &Limits::default()).unwrap());
+        let four = fieldcraft_parallel::with_threads(4, || solve_explicit(&mixed.model, Some("Impact"), &Limits::default()).unwrap());
+        assert!(one.completed, "{:?}", one.warnings);
+        assert!(one.increments > 0);
+        assert!(one.contacts[0].peak_force > 0.0, "expected active tri3/quad4 contact");
+        assert!(one.energy.friction > 0.0, "expected active friction dissipation");
+        assert!(one.energy.contact != 0.0, "expected non-zero contact energy");
+        assert_results_bit_identical(&one, &two, "mixed tri3+quad4 1 vs 2 threads");
+        assert_results_bit_identical(&one, &four, "mixed tri3+quad4 1 vs 4 threads");
+
+        // Case 2: Frictionless pair contact (quad4 vs quad4, > BLOCK faces per surface) covering
+        // the frictionless fast path and non-deduplicated owner path.
+        let mut pair = TestMesh::new();
+        let lower = pair.add_hex_block([0.0, 0.0, 0.0], [1.0, 1.0, 0.2], [9, 9, 1]);
+        let upper = pair.add_hex_block([0.0, 0.0, 0.2], [1.0, 1.0, 0.2], [9, 9, 1]);
+        pair.add_material("Mat", 1.0e4, 0.3, 1.0);
+        pair.add_solid_section("lower", &lower, "Mat", Integration::Reduced);
+        pair.add_solid_section("upper", &upper, "Mat", Integration::Reduced);
+        let lower_top = pair.faces_where(&lower, |c| (c[2] - 0.2).abs() < 1e-9);
+        let upper_bot = pair.faces_where(&upper, |c| (c[2] - 0.2).abs() < 1e-9);
+        pair.model.add_set("lower_top", Set { faces: lower_top, ..Set::default() }).unwrap();
+        pair.model.add_set("upper_bot", Set { faces: upper_bot, ..Set::default() }).unwrap();
+        pair.model.add_contact("pair", Contact::new(ContactSurfaces::Pair { main: "lower_top".into(), secondary: "upper_bot".into() })).unwrap();
+        let mut step = ExplicitDynamic::new(0.015);
+        step.initial_velocities = vec![
+            InitialVelocity { set: "lower".into(), velocity: [0.0, 0.0, 0.5] },
+            InitialVelocity { set: "upper".into(), velocity: [0.0, 0.0, -0.5] },
+        ];
+        step.history_interval = Some(0.003);
+        step.output_interval = Some(0.015);
+        pair.model.add_step(Step::new("Pair", Procedure::ExplicitDynamic(step)), None).unwrap();
+
+        let p1 = fieldcraft_parallel::with_threads(1, || solve_explicit(&pair.model, Some("Pair"), &Limits::default()).unwrap());
+        let p4 = fieldcraft_parallel::with_threads(4, || solve_explicit(&pair.model, Some("Pair"), &Limits::default()).unwrap());
+        assert!(p1.completed, "{:?}", p1.warnings);
+        assert!(p1.contacts[0].peak_force > 0.0);
+        assert_eq!(p1.energy.friction, 0.0);
+        assert_results_bit_identical(&p1, &p4, "frictionless quad4 pair 1 vs 4 threads");
+    }
+
+    #[test]
+    #[ignore = "benchmark: run explicitly with -- --ignored --nocapture"]
+    fn bench_explicit_contact_forces_scaling() {
+        let mut mesh = TestMesh::new();
+        let lower = mesh.add_hex_block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [12, 12, 12]);
+        let upper = mesh.add_hex_block([0.0, 0.0, 1.0], [1.0, 1.0, 1.0], [12, 12, 12]);
+        mesh.add_material("Mat", 1.0e4, 0.3, 1.0);
+        mesh.add_solid_section("lower", &lower, "Mat", Integration::Reduced);
+        mesh.add_solid_section("upper", &upper, "Mat", Integration::Reduced);
+        mesh.model
+            .add_contact("general", Contact { friction: Friction::coulomb(0.2), ..Contact::new(ContactSurfaces::General { surface: None }) })
+            .unwrap();
+        let mut step = ExplicitDynamic::new(0.05);
+        step.initial_velocities = vec![
+            InitialVelocity { set: "lower".into(), velocity: [0.2, 0.0, 1.0] },
+            InitialVelocity { set: "upper".into(), velocity: [0.0, 0.0, -1.0] },
+        ];
+        step.history_interval = Some(0.005);
+        step.output_interval = Some(0.05);
+        mesh.model.add_step(Step::new("Impact", Procedure::ExplicitDynamic(step)), None).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let r = solve_explicit(&mesh.model, Some("Impact"), &Limits::default()).unwrap();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+        assert!(r.completed, "{:?}", r.warnings);
+        assert_eq!(r.elements.len(), 3456);
+        assert!((50..=120).contains(&r.increments), "increments={}", r.increments);
+        let summary = &r.contacts[0];
+        assert!(summary.peak_force > 0.0);
+        let disp_checksum = field_checksum(&r);
+        println!(
+            "bench_explicit_contact_forces_scaling: threads={} elements={} increments={} elapsed_ms={:.3} peak_force={:.12e} (0x{:016x}) contact_energy={:.12e} (0x{:016x}) friction_energy={:.12e} (0x{:016x}) kinetic={:.12e} (0x{:016x}) internal={:.12e} (0x{:016x}) disp_checksum=0x{:016x}",
+            fieldcraft_parallel::current_threads(),
+            r.elements.len(),
+            r.increments,
+            elapsed_ms,
+            summary.peak_force,
+            summary.peak_force.to_bits(),
+            r.energy.contact,
+            r.energy.contact.to_bits(),
+            r.energy.friction,
+            r.energy.friction.to_bits(),
+            r.energy.kinetic,
+            r.energy.kinetic.to_bits(),
+            r.energy.internal,
+            r.energy.internal.to_bits(),
+            disp_checksum,
+        );
     }
 }
