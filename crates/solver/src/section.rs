@@ -270,36 +270,10 @@ pub fn compute(loops: &[Vec<[f64; 2]>], opts: &Options) -> Result<SectionPropert
             _ => Err(crate::Error::Internal("the planar mesher gave a triangle without three corners".into())),
         })
         .collect::<std::result::Result<_, _>>()?;
-    let (coarse_nodes, triangles) = used(&mesh.nodes, &triangles)?;
-    let (fine_nodes, fine_triangles) = refine(&coarse_nodes, &triangles)?;
-    let coarse = warping(&geometric, coarse_nodes, &triangles, opts.max_factor_entries)?;
+    let (fine_nodes, fine_triangles) = refine(&mesh.nodes, &triangles)?;
+    let coarse = warping(&geometric, mesh.nodes, &triangles, opts.max_factor_entries)?;
     let fine = warping(&geometric, fine_nodes, &fine_triangles, opts.max_factor_entries)?;
     Ok(SectionProperties { geometric, fine, coarse })
-}
-
-/// The nodes the triangles use, in their order, and the triangles renumbered to them (the
-/// triangulator's mesh may hold points no triangle uses, such as its bounding triangle's corners).
-fn used(nodes: &[[f64; 2]], triangles: &[[u32; 3]]) -> Result<(Vec<[f64; 2]>, Vec<[u32; 3]>)> {
-    let mut new_id: Vec<Option<u32>> = vec![None; nodes.len()];
-    let mut kept = Vec::with_capacity(nodes.len());
-    let mut out = Vec::with_capacity(triangles.len());
-    for t in triangles {
-        let mut renumbered = [0u32; 3];
-        for (slot, v) in renumbered.iter_mut().zip(t) {
-            let id = new_id.get_mut(*v as usize).ok_or_else(|| crate::Error::Internal(format!("node {v} out of range")))?;
-            *slot = match id {
-                Some(id) => *id,
-                None => {
-                    let fresh = u32::try_from(kept.len()).map_err(|_| crate::Error::Limit("too many nodes".into()))?;
-                    kept.push(point(nodes, *v)?);
-                    *id = Some(fresh);
-                    fresh
-                }
-            };
-        }
-        out.push(renumbered);
-    }
-    Ok((kept, out))
 }
 
 /// Each triangle split into four through its edge midpoints, the corners counterclockwise.
