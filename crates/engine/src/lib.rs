@@ -182,8 +182,9 @@ impl StepResult {
         match self {
             StepResult::Implicit(r) => r.nodes(),
             StepResult::Explicit(r) => &r.nodes,
-            // A fluid result is per cell, not per node.
-            StepResult::Fluid(_) | StepResult::FluidFv(_) => &[],
+            // A lattice fluid result is per cell, not per node.
+            StepResult::Fluid(_) => &[],
+            StepResult::FluidFv(r) => &r.nodes,
         }
     }
 
