@@ -11,15 +11,18 @@
 //! explicit dynamic step.
 //!
 //! The examples gallery (docs/examples.md), each ready to solve with `solve.run`:
-//! [`ibeam`], [`drop_test`], [`rubber_seal`], [`flow_past`], [`heated_bracket`], [`bracket_hex`] and [`crank_arm`]. Their
+//! [`ibeam`], [`drop_test`], [`rubber_seal`], [`flow_past`], [`heated_bracket`], [`bracket_hex`] and [`crank_arm`], and the
+//! finite-volume [`cylinder_wake`]. Their
 //! geometry is a SolidCraft script run when the sample opens ([`Sample::design`]): a corpus
 //! recipe (`tests/corpus`) or [`UPRIGHT_BRACKET`].
 
+use crate::Result;
 use fieldcraft_geometry::Shape;
 use fieldcraft_model::units::{DisplaySystem, Preset, Quantity, Typed};
 use serde_json::{Value, json};
 
 mod cooling;
+pub(crate) mod cylinder_wake;
 mod heated_flow;
 
 /// A sample the app offers (Help › Samples, the empty viewport, `file.sample`, `--sample NAME`).
@@ -35,7 +38,7 @@ pub struct Sample {
     /// the script is given the bodies as they cut it.
     pub prepare: Option<fn() -> Value>,
     /// The model's commands, given the design's bodies (none without a design).
-    pub script: fn(&[Shape]) -> Value,
+    pub script: fn(&[Shape]) -> Result<Value>,
 }
 
 /// Every sample, the default first.
@@ -46,7 +49,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "A hex8 block beside a tet4 cube: meshes to look at, nothing to solve",
         design: None,
         prepare: None,
-        script: |_| script(),
+        script: |_| Ok(script()),
     },
     Sample {
         name: "cantilever",
@@ -54,7 +57,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "A clamped steel beam with an end load: a static and a frequency step, ready to solve",
         design: None,
         prepare: None,
-        script: |_| cantilever(),
+        script: |_| Ok(cantilever()),
     },
     Sample {
         name: "impact",
@@ -62,7 +65,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "The steel beam flying onto a rigid wall: an explicit dynamic step, ready to solve",
         design: None,
         prepare: None,
-        script: |_| impact(),
+        script: |_| Ok(impact()),
     },
     Sample {
         name: "ibeam",
@@ -70,7 +73,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "A 200 mm steel I-beam swept all-hex, clamped at one end with 1 kN on the other through a coupling: static, ready to solve",
         design: Some(CANTILEVER_I_BEAM),
         prepare: None,
-        script: |_| ibeam(),
+        script: |_| Ok(ibeam()),
     },
     Sample {
         name: "drop-test",
@@ -78,7 +81,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "An aluminium L-bracket dropped 2 m onto a tilted rigid floor: explicit dynamics, the strike and its stress waves",
         design: Some(UPRIGHT_BRACKET),
         prepare: None,
-        script: |_| drop_test(),
+        script: |_| Ok(drop_test()),
     },
     Sample {
         name: "rubber-seal",
@@ -86,7 +89,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "A rubber gasket ring squeezed 25 % between bonded plates: nonlinear static, Mooney–Rivlin, large strain",
         design: None,
         prepare: None,
-        script: |_| rubber_seal(),
+        script: |_| Ok(rubber_seal()),
     },
     Sample {
         name: "flow-past",
@@ -94,7 +97,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "Air flowing past an L-bracket on the floor: lattice Boltzmann flow and the force on each face",
         design: Some(UPRIGHT_BRACKET),
         prepare: None,
-        script: |_| flow_past(),
+        script: |_| Ok(flow_past()),
     },
     Sample {
         name: "heated-flow",
@@ -102,7 +105,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "Cool air passing an 80 °C bracket: temperature slices and signed wall heat, a small transient demonstration",
         design: Some(UPRIGHT_BRACKET),
         prepare: None,
-        script: heated_flow::script,
+        script: |b| Ok(heated_flow::script(b)),
     },
     Sample {
         name: "cooling-heat-sink",
@@ -110,7 +113,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "A six-fin heat sink held at 50 °C in a duct of 25 °C air at 0.1 m/s, buoyancy on: thermal lattice Boltzmann, the heat it sheds and the air's rise (minutes on a CPU)",
         design: Some(cooling::HEAT_SINK_DESIGN),
         prepare: None,
-        script: cooling::heat_sink,
+        script: |b| Ok(cooling::heat_sink(b)),
     },
     Sample {
         name: "cooling-enclosure",
@@ -118,7 +121,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "A 40 °C chip on a PCB in a sealed box with 25 °C walls, no fan: the buoyant plume and the heat natural convection carries, to steady state (minutes on a CPU)",
         design: Some(cooling::ENCLOSURE_DESIGN),
         prepare: None,
-        script: cooling::enclosure,
+        script: |b| Ok(cooling::enclosure(b)),
     },
     Sample {
         name: "cooling-aio",
@@ -126,7 +129,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "Fan air through the half of an AIO cooler's radiator held at a 45 °C coolant temperature: the heat the air takes and the exchanger effectiveness (5 M cells: solve on a GPU)",
         design: Some(cooling::AIO_HALF_DESIGN),
         prepare: None,
-        script: cooling::aio,
+        script: |b| Ok(cooling::aio(b)),
     },
     Sample {
         name: "heated-bracket",
@@ -134,7 +137,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "A steel bracket clamped at its holes and heated at one end: steady heat conduction and the thermal stress",
         design: Some(FILLETED_BRACKET),
         prepare: None,
-        script: |_| heated_bracket(),
+        script: |_| Ok(heated_bracket()),
     },
     Sample {
         name: "bracket-hex",
@@ -142,7 +145,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "The filleted bracket split into 30 cells and meshed all-hex (hex20): clamped, loaded, von Mises",
         design: Some(PARTITIONED_BRACKET),
         prepare: None,
-        script: bracket_hex,
+        script: |b| Ok(bracket_hex(b)),
     },
     Sample {
         name: "crank-mirror",
@@ -150,7 +153,7 @@ pub const SAMPLES: &[Sample] = &[
         about: "The crank arm of crank-arm under the name of its mirror workflow: a partitioned half meshed structured all-hex (hex20) and mirrored into one conforming mesh",
         design: Some(CRANK_ARM),
         prepare: Some(crank_prepare),
-        script: crank_arm,
+        script: |b| Ok(crank_arm(b)),
     },
     Sample {
         name: "crank-arm",
@@ -158,7 +161,15 @@ pub const SAMPLES: &[Sample] = &[
         about: "An aluminium bicycle crank meshed structured all-hex (hex20) from a partitioned half and its mirror image: square bore fixed, a rider's weight on the pedal, von Mises",
         design: Some(CRANK_ARM),
         prepare: Some(crank_prepare),
-        script: crank_arm,
+        script: |b| Ok(crank_arm(b)),
+    },
+    Sample {
+        name: "cylinder-wake",
+        label: "Cylinder Wake (Re 100)",
+        about: "Air past a 10 mm cylinder at Re 100: finite-volume flow on a body-fitted mesh, the von Kármán street, drag, lift and the Strouhal number",
+        design: Some(cylinder_wake::DESIGN),
+        prepare: Some(cylinder_wake::prepare),
+        script: cylinder_wake::script,
     },
 ];
 
@@ -1171,7 +1182,7 @@ mod tests {
         let (arm, mirror) = (find("crank-arm").unwrap(), find("crank-mirror").unwrap());
         let prepared = |x: &Sample| x.prepare.map(|f| f());
         assert!(
-            arm.design == mirror.design && prepared(arm) == prepared(mirror) && (arm.script)(&[]) == (mirror.script)(&[]),
+            arm.design == mirror.design && prepared(arm) == prepared(mirror) && (arm.script)(&[]).ok() == (mirror.script)(&[]).ok(),
             "one model under two names"
         );
         {
