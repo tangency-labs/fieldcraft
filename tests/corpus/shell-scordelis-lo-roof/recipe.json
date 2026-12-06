@@ -1,0 +1,7 @@
+{"corpus": {"categories": ["midsurface", "analytic"], "area_mm2": 1745.329252},
+ "commands": [
+  {"command": "sketch.create", "params": {"plane": "YZ", "name": "Arc"}},
+  {"command": "sketch.arc.three_point", "params": {"start": [-16.069690242, 19.151111078], "through": [0, 25], "end": [16.069690242, 19.151111078]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "surface.extrude", "params": {"sketch": "Arc", "curves": ["a1"], "distance": 50, "body_name": "Roof"}}
+ ]}

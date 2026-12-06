@@ -216,7 +216,10 @@ Three checks keep the pin current:
    corners that stay, and Delaunay flips remove the needles left. Nodes go onto the exact faces
    (or their tessellation) and curves, so the mesh conforms across faces and bodies. Every
    operation keeps its triangles facing as before (exact predicates), and the finished mesh is
-   refused if a triangle is turned over against its face or has no area seen from it.
+   refused if a triangle is turned over against its face or has no area seen from it. The reply
+   measures the finished mesh (`shell::shell_quality`): quad and triangle counts, the spreads of
+   corner angle, scaled Jacobian, warp and η, the share of regular interior vertices (d4) and
+   the size efficiency τ, which the shell corpus freezes (Test corpus).
 7. **Quality.** Scaled Jacobian, aspect ratio, dihedral angles; every generated mesh is checked
    for valid Jacobians and conserved volume before it reaches the model. Validity is one
    criterion shared with both solvers (`fieldcraft_model::admissible_jacobian`: normalized
@@ -780,14 +783,17 @@ search results and Solve, with the same text as their tooltip.
 Meshers are measured on our own parts (`docs/adr/0001-libraries.md`, test geometry). Each part is
 a SolidCraft command script in `tests/corpus/<name>/recipe.json` (the file `solidcraft-cli run`
 takes, plus a `corpus` object with its categories and, when it has one, its closed-form volume)
-with a one-line `README.md`; analytic shapes (sphere, torus, cylinder, thick-walled pipe, plate
+with a one-line `README.md` (a part of surface bodies, category `midsurface`, gives its
+closed-form area instead); analytic shapes (sphere, torus, cylinder, thick-walled pipe, plate
 with a hole) are generated in code. `fieldcraft-testkit` runs a recipe in SolidCraft's engine,
 saves the design and opens it through `open_design`, the path a person's design takes, so no
 geometry is stored. `cargo xtask corpus` (a release build of the testkit's `corpus` binary)
 builds every part, tessellates it and runs each stage of `fieldcraft_testkit::runner`, writing
 docs/meshing/corpus.md. A mesher joins by implementing `runner::Stage` (its columns, the measures
 it freezes, and a run over the part's tessellated surfaces) and adding itself to
-`runner::stages()`. Each part's outcomes and measures are frozen in
+`runner::stages()`; a stage runs on solids or, when it says so (`Stage::surfaces`), on the
+midsurface parts, which `mesh.shell` meshes through the engine with triangles and with
+quadrilaterals (the page's second table). Each part's outcomes and measures are frozen in
 `tests/corpus/<name>/fixture.json` (`fieldcraft_testkit::fixture`, the oracle's format), and every
 tet mesh is checked against validity invariants on the test side (`fieldcraft_testkit::validity`);
 the heavy test `corpus_matches_its_fixtures` makes the corpus a regression gate in the monthly heavy run.

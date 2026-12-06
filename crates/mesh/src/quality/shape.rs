@@ -10,6 +10,10 @@
 //!   `X2 = (p2 − p1) + (p3 − p0)` (Robinson, *CRE method of element testing and the Jacobian
 //!   shape parameters*, Eng. Comput. 4(2):113–118, 1987): aspect `max(|X1|, |X2|) / min(…)`, skew
 //!   `|X1 · X2| / (|X1| |X2|)`.
+//! - Quadrilateral warp (Robinson, *Some new distortion measures for quadrilaterals*, Finite
+//!   Elements in Analysis and Design 3(3):183–197, 1987): each diagonal splits the
+//!   quadrilateral into two triangles; the warp is the angle between their normals, the larger
+//!   over the two diagonals.
 //!
 //! Every metric is defined for degenerate input (no division by zero, no NaN): a degenerate
 //! element scores 0 on bounded metrics and `+∞` on aspect and edge ratios.
@@ -124,17 +128,9 @@ pub(crate) fn tri(p: [P; 3]) -> (f64, Vec<(Metric, f64)>) {
 /// a corner is measured against the normal of the diagonals, so a concave or bow-tie
 /// quadrilateral scores ≤ 0.
 pub(crate) fn quad(p: [P; 4]) -> (f64, Vec<(Metric, f64)>) {
-    let n = cross(sub(p[2], p[0]), sub(p[3], p[1]));
-    let area = 0.5 * norm(n);
-    let mut scaled = f64::INFINITY;
-    let mut angles = (180.0_f64, 0.0_f64);
-    for i in 0..4 {
-        let next = sub(p[(i + 1) % 4], p[i]);
-        let prev = sub(p[(i + 3) % 4], p[i]);
-        scaled = scaled.min(ratio(dot(cross(next, prev), n), norm(next) * norm(prev) * norm(n), 0.0));
-        let a = angle(next, prev);
-        angles = (angles.0.min(a), angles.1.max(a));
-    }
+    let area = 0.5 * norm(cross(sub(p[2], p[0]), sub(p[3], p[1])));
+    let scaled = quad_scaled_jacobian(p);
+    let angles = quad_corner_angles(p).iter().fold((360.0_f64, 0.0_f64), |(lo, hi), &a| (lo.min(a), hi.max(a)));
     let edges = [(0, 1), (1, 2), (2, 3), (3, 0)];
     let (aspect, skew) = quad_axes(p);
     (
@@ -146,8 +142,45 @@ pub(crate) fn quad(p: [P; 4]) -> (f64, Vec<(Metric, f64)>) {
             (Metric::EdgeRatio, edge_ratio(&p, &edges)),
             (Metric::AspectRatio, aspect),
             (Metric::Skew, skew),
+            (Metric::Warp, warp(p)),
         ],
     )
+}
+
+/// The smallest corner scaled Jacobian of a quadrilateral, measured against the normal of its
+/// diagonals (≤ 0 for a concave or bow-tie quadrilateral).
+pub(crate) fn quad_scaled_jacobian(p: [P; 4]) -> f64 {
+    let n = cross(sub(p[2], p[0]), sub(p[3], p[1]));
+    (0..4)
+        .map(|i| {
+            let (next, prev) = (sub(p[(i + 1) % 4], p[i]), sub(p[(i + 3) % 4], p[i]));
+            ratio(dot(cross(next, prev), n), norm(next) * norm(prev) * norm(n), 0.0)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The interior corner angles of a quadrilateral in degrees. A reflex corner, one that turns
+/// against the normal of the diagonals, is 360° less the angle between its edges, so the corners
+/// of a planar concave quadrilateral add up to 360°; a convex quadrilateral's are the angles
+/// between its edges.
+pub(crate) fn quad_corner_angles(p: [P; 4]) -> [f64; 4] {
+    let n = cross(sub(p[2], p[0]), sub(p[3], p[1]));
+    std::array::from_fn(|i| {
+        let (next, prev) = (sub(p[(i + 1) % 4], p[i]), sub(p[(i + 3) % 4], p[i]));
+        let a = angle(next, prev);
+        if dot(cross(next, prev), n) < 0.0 { 360.0 - a } else { a }
+    })
+}
+
+/// Robinson's warp of a quadrilateral in degrees: on each diagonal, the angle between the normals
+/// of the two triangles it makes (corners `0 1 2` and `0 2 3`, then `1 2 3` and `1 3 0`, each
+/// counterclockwise in the quadrilateral's order), the larger of the two. 0 for a convex planar
+/// quadrilateral; a concave or bow-tie one has a diagonal outside it, whose two triangles face
+/// opposite ways (180); a triangle without area scores 180 too.
+pub(crate) fn warp(p: [P; 4]) -> f64 {
+    let normal = |a: usize, b: usize, c: usize| cross(sub(p[b], p[a]), sub(p[c], p[a]));
+    let between = |x: P, y: P| if norm(x) > 0.0 && norm(y) > 0.0 { angle(x, y) } else { 180.0 };
+    between(normal(0, 1, 2), normal(0, 2, 3)).max(between(normal(1, 2, 3), normal(1, 3, 0)))
 }
 
 /// Corner `i` of a planar quadrilateral: the cross product `(p[i+1] − p[i]) × (p[i−1] − p[i])`

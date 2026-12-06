@@ -1026,6 +1026,10 @@ input points), Steiner points kept half the local spacing from the boundary.
   parameters*, Eng. Comput. 4(2):113–118, 1987, for aspect ratio and skew from the principal axes. Planar validity
   is exact: a planar bilinear quad's Jacobian is affine in each reference coordinate, so four exact `orient2d` corner
   tests decide it.
+- J. Robinson. *Some new distortion measures for quadrilaterals.* Finite Elements in Analysis and Design
+  3(3):183–197, 1987. DOI [10.1016/0168-874X(87)90023-0](https://doi.org/10.1016/0168-874X(87)90023-0). Warp of a
+  shell quad (`Metric::Warp`): the angle between the normals of the two triangles on a diagonal, the larger over the
+  two diagonals (#1397).
 
 **B7.6 Curved faces: meshing in a conformal flattening** (`quad::curved`, #1267). **Verdict: BUILD ON.**
 - B. Lévy, S. Petitjean, N. Ray, J. Maillot. *Least squares conformal maps for automatic texture atlas
@@ -1312,6 +1316,16 @@ faces and bodies share an edge.
   10:197–213, 1993).
 - **Poor elements**: the reply counts triangles with an angle below 20°, under the
   arcsin(1/(2√2)) ≈ 20.7° that Delaunay refinement guarantees (Ruppert 1995, B7.3).
+- **Quadrilaterals** (`shell::quad`, `"kind": "quad4"`, #1267): the triangle mesh at twice the
+  size, recombined greedily in pairs inside each face, best first by the smaller corner scaled
+  Jacobian about the face normal (Lee and Lo 1994, B7.2), then every quadrilateral split into four
+  and every leftover triangle into three through its edge midpoints and centre (the Catmull–Clark
+  topology, B7.2). All-quad whatever the recombination found, and conforming wherever the
+  triangles were (each midpoint belongs to its edge, and goes onto its curve or face). Then
+  constrained Laplacian smoothing kept only where no corner turns over and the worst scaled
+  Jacobian around the node does not drop (Freitag 1997, B7.4), and the exact corner test about the
+  face normal. The cross-field point placement of the shell survey (P3.4) can replace the
+  recombination later without changing the rest.
 
 ## Part C: Datasets and benchmarks
 

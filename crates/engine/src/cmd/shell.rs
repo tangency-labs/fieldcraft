@@ -7,7 +7,10 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_geometry::SurfaceMesh;
-use fieldcraft_mesh::shell::{DEFAULT_CORNER_ANGLE, DEFAULT_MAX_ELEMENTS, DEFAULT_PASSES, MAX_PASSES, ShellInput, ShellOptions, shell_mesh};
+use fieldcraft_mesh::shell::{
+    DEFAULT_CORNER_ANGLE, DEFAULT_MAX_ELEMENTS, DEFAULT_PASSES, MAX_PASSES, ShellInput, ShellKind, ShellOptions, ShellQuality, Spread, shell_mesh,
+    shell_quality,
+};
 use fieldcraft_model::{ElementKind, Entity, GeometryRef};
 use serde_json::{Value, json};
 
@@ -20,7 +23,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const SHELL: CommandSpec = CommandSpec {
     id: "mesh.shell",
     label: "Shell Mesh",
-    params: r#"{"size": 5.0, "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts, the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish). A mesh with an element turned over against its face, or with no area, is refused"#,
+    params: r#"{"size": 5.0, "kind"?: "tri3" (default) | "quad4" (all quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once, so every element is a quadrilateral of about `size`), "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 or quad4 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts, the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), `quads` and `triangles`, `quality` (the spread {min, mean, p1, p5, p50, p95, p99, max} of every element corner angle in degrees (`corner_angle`) and, over the quadrilaterals, of each one's smallest corner scaled Jacobian, its warp in degrees (the angle between the two triangles on a diagonal, the larger diagonal) and η (1 − its worst corner's distance from 90°, over 90°), null without quadrilaterals; the `interior_vertices` (every element edge at them inside one face), the `regular_vertices` among them (exactly four quadrilaterals around), `d4` their share, and `efficiency` τ: exp of the mean over the `edges` of l − 1 below the size and 1/l − 1 above it, l an edge's length over the size, so 1 when every edge is the size), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish). A mesh with an element turned over against its face, or with no area, is refused"#,
     form: Some(super::forms::SHELL),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -49,6 +52,14 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         corner_angle: number_in(p, "corner_angle", DEFAULT_CORNER_ANGLE, 1.0..=180.0)?,
         passes: optional_count(p, "passes", DEFAULT_PASSES as u64, 1..=MAX_PASSES as u64)?,
         max_elements: optional_count(p, "max_elements", DEFAULT_MAX_ELEMENTS as u64, 1..=MAX_SHELL_ELEMENTS)?,
+        kind: match p.get("kind") {
+            None => ShellKind::Tri3,
+            Some(v) => match v.as_str() {
+                Some("tri3") => ShellKind::Tri3,
+                Some("quad4") => ShellKind::Quad4,
+                _ => return Err(EngineError::param("kind", ProblemKind::NotAChoice)),
+            },
+        },
     };
     // Each body tessellated to the tolerance given, or to a twentieth of the size (no coarser
     // than the volume meshers' default).
@@ -128,10 +139,17 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         imprint_distance: 2.0 * largest,
     };
     let mesh = shell_mesh(&input, &options)?;
+    let measured = shell_quality(&mesh, size)?;
 
     // Replace the bodies' meshes (replace.rs); other bodies and the definitions stay.
     let cleared = super::replace::clear(&mut s.model, names.iter().map(String::as_str));
-    let (first_node, first_element) = super::fresh_labels(&s.model, mesh.points.len(), mesh.triangles.len())?;
+    // One of the two lists is empty: the elements, their kind and their faces.
+    let (kind, elements, element_face): (ElementKind, Vec<Vec<u32>>, &[u32]) = if mesh.quads.is_empty() {
+        (ElementKind::Tri3, mesh.triangles.iter().map(|t| t.to_vec()).collect(), &mesh.tri_face)
+    } else {
+        (ElementKind::Quad4, mesh.quads.iter().map(|q| q.to_vec()).collect(), &mesh.quad_face)
+    };
+    let (first_node, first_element) = super::fresh_labels(&s.model, mesh.points.len(), elements.len())?;
     for (i, xyz) in mesh.points.iter().enumerate() {
         s.model.set_node(first_node + i as u32, *xyz)?;
     }
@@ -142,9 +160,9 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut face_tags: BTreeMap<u32, u32> = BTreeMap::new();
     let mut per_body: BTreeMap<&str, usize> = BTreeMap::new();
-    for (i, (tri, &g)) in mesh.triangles.iter().zip(&mesh.tri_face).enumerate() {
+    for (i, (corners, &g)) in elements.iter().zip(element_face).enumerate() {
         let label = first_element + i as u32;
-        s.model.set_element(label, ElementKind::Tri3, tri.iter().map(|v| first_node + v).collect())?;
+        s.model.set_element(label, kind, corners.iter().map(|v| first_node + v).collect())?;
         let Some((body, face)) = face_name(g) else { continue };
         *per_body.entry(body).or_default() += 1;
         let tag = match face_tags.get(&g) {
@@ -162,7 +180,7 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         inputs.iter().map(|i| design.body(&i.name).map(|shape| shape.edge_names(&i.mesh)).unwrap_or_default()).collect();
     let mut edge_tags: BTreeMap<(u32, usize), Option<u32>> = BTreeMap::new();
     for &(t, k, c) in &mesh.curve_edges {
-        let Some(&g) = mesh.tri_face.get(t as usize) else { continue };
+        let Some(&g) = element_face.get(t as usize) else { continue };
         let Some(&(b, _)) = owner.get(g as usize) else { continue };
         let tag = if let Some(t) = edge_tags.get(&(c, b)) {
             *t
@@ -180,10 +198,10 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let r = &mesh.report;
     let reply = json!({
-        "kind": "tri3",
+        "kind": kind.name(),
         "size": size,
         "nodes": mesh.points.len(),
-        "elements": mesh.triangles.len(),
+        "elements": elements.len(),
         "first_node": first_node,
         "first_element": first_element,
         "bodies": names.iter().map(|n| json!({"body": n, "elements": per_body.get(n.as_str()).copied().unwrap_or(0)})).collect::<Vec<_>>(),
@@ -196,6 +214,10 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "min_angle": r.min_angle,
         "max_angle": r.max_angle,
         "poor": r.poor,
+        "recombined": r.recombined,
+        "quads": measured.quads,
+        "triangles": measured.triangles,
+        "quality": quality_reply(&measured),
         "free_edges": r.free_edges,
         "junction_edges": r.junction_edges,
         "imprinted": {"vertices": r.imprinted.vertices, "edges": r.imprinted.edges, "left": r.imprinted.left, "scanned": r.imprinted.scanned},
@@ -203,6 +225,30 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay},
     });
     Ok(cleared.report(s, reply))
+}
+
+/// The reply's `quality`: the spreads, the interior and regular vertices with d4, and τ.
+fn quality_reply(q: &ShellQuality) -> Value {
+    json!({
+        "corner_angle": spread(q.corner_angle),
+        "scaled_jacobian": spread(q.scaled_jacobian),
+        "warp": spread(q.warp),
+        "eta": spread(q.eta),
+        "interior_vertices": q.interior_vertices,
+        "regular_vertices": q.regular_vertices,
+        "d4": q.d4,
+        "edges": q.edges,
+        "efficiency": q.efficiency,
+    })
+}
+
+/// A spread as `{min, mean, p1, p5, p50, p95, p99, max}` ([`fieldcraft_mesh::shell::PERCENTILES`]),
+/// or null.
+fn spread(s: Option<Spread>) -> Value {
+    s.map_or(Value::Null, |s| {
+        let [p1, p5, p50, p95, p99] = s.percentiles;
+        json!({"min": s.min, "mean": s.mean, "p1": p1, "p5": p5, "p50": p50, "p95": p95, "p99": p99, "max": s.max})
+    })
 }
 
 /// The name of body `b`'s B-rep edge that curve `c` of the shell mesh lies on: an edge bounding
@@ -305,6 +351,16 @@ mod tests {
         // The rim is imprinted on the patch: a junction all round, nothing left free there.
         assert!(r["imprinted"]["edges"].as_u64().unwrap() > 0 && r["imprinted"]["left"] == 0, "{r}");
         assert!(r["min_angle"].as_f64().unwrap() > 15.0, "{r}");
+        // Its quality (#1397): triangles only, so no quadrilateral measures; edges near the size.
+        assert_eq!((r["quads"].as_u64(), r["triangles"].as_u64()), (Some(0), Some(elements)), "{r}");
+        let q = &r["quality"];
+        assert_eq!(q["corner_angle"]["min"], r["min_angle"], "{r}");
+        assert_eq!(q["corner_angle"]["max"], r["max_angle"], "{r}");
+        assert!(q["warp"].is_null() && q["scaled_jacobian"].is_null() && q["eta"].is_null() && q["d4"].is_null(), "{r}");
+        let tau = q["efficiency"].as_f64().unwrap();
+        assert!(tau > 0.75 && tau <= 1.0, "{r}");
+        let order: Vec<f64> = ["min", "p1", "p5", "p50", "p95", "p99", "max"].iter().map(|k| q["corner_angle"][k].as_f64().unwrap()).collect();
+        assert!(order.windows(2).all(|w| w[0] <= w[1]), "{r}");
         let uses = {
             let mut u = std::collections::BTreeMap::new();
             for e in s.model.elements().values() {
@@ -494,5 +550,123 @@ mod tests {
         assert!(s.model.elements().is_empty());
         // Without a design.
         assert!(Session::default().execute("mesh.shell", &json!({"size": 20})).is_err());
+    }
+    /// The Scordelis–Lo roof (MacNeal and Harder, *A proposed standard set of problems to test
+    /// finite element accuracy*, FEAD 1 (1985) 3–20, Fig. 8, Table 5(a); the oracle case
+    /// `scordelis-lo-roof-shell`): R 25, L 50, t 0.25, ±40°, E 4.32·10⁸, ν 0, a body force of
+    /// 360 per volume, rigid diaphragms at the curved ends; 0.3024 down at the middle of a free
+    /// edge. Here the whole roof is one SolidCraft surface extrude of an arc, meshed by
+    /// `mesh.shell`, in consistent units (mm, N, MPa). Returns the deflection and the elements.
+    fn scordelis_lo(kind: &str, size: f64) -> (f64, u64) {
+        let (s40, c40) = (25.0 * 40f64.to_radians().sin(), 25.0 * 40f64.to_radians().cos());
+        let commands = json!([
+            {"command": "sketch.create", "params": {"plane": "YZ", "name": "Arc"}},
+            {"command": "sketch.arc.three_point", "params": {"start": [-s40, c40], "through": [0, 25], "end": [s40, c40]}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "surface.extrude", "params": {"sketch": "Arc", "curves": ["a1"], "distance": "50 mm", "body_name": "Roof"}},
+        ]);
+        let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        let r = s.execute("mesh.shell", &json!({"size": size, "kind": kind})).unwrap();
+        assert_eq!(r["kind"], kind, "{r}");
+        let nodes: Vec<(u32, [f64; 3])> = s.model.nodes().iter().map(|(k, n)| (*k, n.xyz)).collect();
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for (_, p) in &nodes {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        // The diaphragms (x at either end), one node held along x, the free-edge node at mid-span.
+        let ends: Vec<u32> = nodes.iter().filter(|(_, p)| (p[0] - lo[0]).abs() < 1e-12 || (p[0] - hi[0]).abs() < 1e-12).map(|(k, _)| *k).collect();
+        let near = |t: [f64; 3]| {
+            nodes
+                .iter()
+                .min_by(|a, b| {
+                    let d = |p: [f64; 3]| (0..3).map(|k| (p[k] - t[k]).powi(2)).sum::<f64>();
+                    d(a.1).total_cmp(&d(b.1))
+                })
+                .unwrap()
+                .0
+        };
+        let xm = 0.5 * (lo[0] + hi[0]);
+        let (crown, free) = (near([xm, 0.0, hi[2]]), near([xm, hi[1], lo[2]]));
+        // Within half an element of mid-span, where the deflection is flat (a cosine across the span).
+        assert!((s.model.nodes()[&free].xyz[0] - xm).abs() < 0.5e-3 * size, "a node at the middle of the free edge");
+        for (command, params) in [
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Roof"}]})),
+            ("model.set.create", json!({"name": "ends", "nodes": ends})),
+            ("model.set.create", json!({"name": "pin", "nodes": [crown]})),
+            ("model.material.create", json!({"name": "Mat", "elastic": {"type": "isotropic", "young": 4.32e8, "poisson": 0.0}})),
+            ("model.section.create", json!({"name": "t", "set": "all", "material": "Mat", "kind": {"type": "shell", "thickness": 0.25}})),
+            (
+                "model.boundary_condition.create",
+                json!({"name": "dia", "type": "displacement", "target": {"set": "ends"}, "values": [null, 0, 0, 0, null, null]}),
+            ),
+            (
+                "model.boundary_condition.create",
+                json!({"name": "pin", "type": "displacement", "target": {"set": "pin"}, "values": [0, null, null, null, null, null]}),
+            ),
+            ("model.load.create", json!({"name": "w", "type": "body_force", "set": "all", "vector": [0, 0, -360.0]})),
+            ("model.step.create", json!({"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["dia", "pin"], "loads": ["w"]})),
+            ("solve.static", json!({})),
+        ] {
+            s.execute(command, &params).unwrap();
+        }
+        let probe = s.execute("solve.probe", &json!({"step": "Load", "nodes": [free]})).unwrap();
+        (probe["nodes"][0]["displacement"][2].as_f64().unwrap(), r["elements"].as_u64().unwrap())
+    }
+
+    /// Quad4 (MITC4) shells from `mesh.shell` carry the Scordelis–Lo roof within MacNeal and
+    /// Harder's 2 % grading on a coarse mesh (602 quadrilaterals at size 2; sizes 4, 1 and 0.5
+    /// give −0.1 %, −1.0 % and −0.5 %). Tri3 at size 2 is −5.4 % (−1.6 % at 1, −0.7 % at 0.5).
+    #[test]
+    fn quad_shells_carry_the_scordelis_lo_roof() {
+        let (uz, elements) = scordelis_lo("quad4", 2.0);
+        assert!((uz + 0.3024).abs() < 0.02 * 0.3024, "{uz} on {elements} quadrilaterals");
+    }
+
+    #[test]
+    fn quad_shells_are_all_quadrilaterals_and_conform_across_bodies() {
+        let (_dir, mut s) = cup();
+        let r = s.execute("mesh.shell", &json!({"size": 20, "kind": "quad4"})).unwrap();
+        assert_eq!(r["kind"], "quad4");
+        assert!(s.model.elements().values().all(|e| e.kind == fieldcraft_model::ElementKind::Quad4));
+        let mut uses = std::collections::BTreeMap::new();
+        for e in s.model.elements().values() {
+            for k in 0..4 {
+                let (a, b) = (e.nodes[k], e.nodes[(k + 1) % 4]);
+                *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        // The rim stands on the patch: a junction all round (three elements on each edge).
+        let junction: f64 = uses
+            .iter()
+            .filter(|(_, n)| **n == 3)
+            .map(|((a, b), _)| {
+                let (p, q) = (s.model.nodes()[a].xyz, s.model.nodes()[b].xyz);
+                (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>().sqrt()
+            })
+            .sum();
+        assert!((junction - std::f64::consts::TAU * 0.1).abs() < 0.002, "junction {junction} m");
+        assert!(r["min_angle"].as_f64().unwrap() > 25.0 && r["max_angle"].as_f64().unwrap() < 175.0, "{r}");
+        // Its quality (#1397): all quadrilaterals, none turned over, convex (warp below 180°), most
+        // interior vertices regular, edges near the size.
+        assert_eq!((r["quads"].clone(), r["triangles"].clone()), (r["elements"].clone(), json!(0)), "{r}");
+        let q = &r["quality"];
+        assert_eq!(q["corner_angle"]["min"], r["min_angle"], "{r}");
+        assert!(q["scaled_jacobian"]["min"].as_f64().unwrap() > 0.0 && q["eta"]["min"].as_f64().unwrap() > 0.0, "{r}");
+        assert!(q["warp"]["max"].as_f64().unwrap() < 45.0, "{r}");
+        let d4 = q["d4"].as_f64().unwrap();
+        assert!(d4 > 0.3 && d4 <= 1.0 && q["regular_vertices"].as_u64() <= q["interior_vertices"].as_u64(), "{r}");
+        assert!(q["efficiency"].as_f64().unwrap() > 0.7, "{r}");
+        assert!(s.execute("mesh.shell", &json!({"size": 20, "kind": "hex8"})).is_err());
+        // The same design gives the same mesh.
+        let first = s.model.clone();
+        s.execute("mesh.shell", &json!({"size": 20, "kind": "quad4"})).unwrap();
+        let nodes = |m: &fieldcraft_model::Model| m.nodes().values().copied().collect::<Vec<_>>();
+        assert_eq!(nodes(&first), nodes(&s.model));
     }
 }

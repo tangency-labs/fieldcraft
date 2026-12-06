@@ -416,3 +416,111 @@ fn imprinting_many_vertices_into_one_coarse_triangle_walks_a_few_triangles_each(
     let looked = imprint::LOCATED.with(std::cell::Cell::get);
     assert!(looked < 20 * 2001, "{looked} triangles looked at");
 }
+
+/// A planar `n` × `n` grid of unit squares as a quad shell mesh on face 0.
+fn grid(n: usize) -> ShellMesh {
+    let id = |i: usize, j: usize| (j * (n + 1) + i) as u32;
+    let points = (0..=n).flat_map(|j| (0..=n).map(move |i| [i as f64, j as f64, 0.0])).collect();
+    let quads: Vec<[u32; 4]> = (0..n).flat_map(|j| (0..n).map(move |i| [id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1)])).collect();
+    let quad_face = vec![0; quads.len()];
+    ShellMesh { points, quads, quad_face, ..ShellMesh::default() }
+}
+
+/// Nearest-rank percentiles, the mean in order, NaN left out, nothing to spread.
+#[test]
+fn spreads_take_nearest_rank_percentiles() {
+    let hundred: Vec<f64> = (1..=100).rev().map(f64::from).collect();
+    let s = Spread::of(hundred).unwrap();
+    assert_eq!((s.count, s.min, s.max, s.mean, s.percentiles), (100, 1.0, 100.0, 50.5, [1.0, 5.0, 50.0, 95.0, 99.0]));
+    let s = Spread::of(vec![3.0, f64::NAN, 1.0, 2.0]).unwrap();
+    assert_eq!((s.count, s.mean, s.percentiles), (3, 2.0, [1.0, 1.0, 2.0, 3.0, 3.0]));
+    assert_eq!(Spread::of(Vec::new()), None);
+    assert_eq!(Spread::of(vec![f64::NAN]), None);
+}
+
+/// A grid of unit squares is perfect: right corners, scaled Jacobian and η 1, no warp, every
+/// interior vertex regular (d4 = 1), and τ = 1 at size 1. Edges half or twice the size give
+/// δ = −1/2 each, τ = e^(−1/2). A curve between two faces takes its vertices out of the interior;
+/// two triangles in place of a quadrilateral make the vertices they touch irregular.
+#[test]
+fn a_grid_of_squares_measures_perfect() {
+    let mesh = grid(3);
+    let q = shell_quality(&mesh, 1.0).unwrap();
+    assert_eq!((q.quads, q.triangles, q.edges, q.interior_vertices, q.regular_vertices), (9, 0, 24, 4, 4));
+    assert_eq!(q.d4, Some(1.0));
+    assert!((q.efficiency.unwrap() - 1.0).abs() < 1e-15);
+    let a = q.corner_angle.unwrap();
+    assert_eq!(a.count, 36);
+    assert!((a.min - 90.0).abs() < 1e-12 && (a.max - 90.0).abs() < 1e-12, "{a:?}");
+    let (sj, warp, eta) = (q.scaled_jacobian.unwrap(), q.warp.unwrap(), q.eta.unwrap());
+    assert!((sj.min - 1.0).abs() < 1e-12 && warp.max.abs() < 1e-12 && (eta.min - 1.0).abs() < 1e-12, "{sj:?} {warp:?} {eta:?}");
+    for size in [2.0, 0.5] {
+        let tau = shell_quality(&mesh, size).unwrap().efficiency.unwrap();
+        assert!((tau - (-0.5f64).exp()).abs() < 1e-15, "{size}: {tau}");
+    }
+
+    // The left column on another face: the vertices at x = 1 are on the curve between them.
+    let mut two_faces = grid(3);
+    for (k, f) in two_faces.quad_face.iter_mut().enumerate() {
+        *f = u32::from(k % 3 == 0);
+    }
+    let q = shell_quality(&two_faces, 1.0).unwrap();
+    assert_eq!((q.interior_vertices, q.regular_vertices), (2, 2));
+
+    // The corner square as two triangles (45°, 45°, 90°): its interior vertex (1, 1) is irregular.
+    let mut mixed = grid(3);
+    let [a, b, c, d] = mixed.quads.remove(0);
+    mixed.quad_face.remove(0);
+    mixed.triangles = vec![[a, b, c], [a, c, d]];
+    mixed.tri_face = vec![0, 0];
+    let q = shell_quality(&mixed, 1.0).unwrap();
+    assert_eq!((q.quads, q.triangles, q.edges, q.interior_vertices, q.regular_vertices), (8, 2, 25, 4, 3));
+    assert_eq!(q.d4, Some(0.75));
+    assert!((q.corner_angle.unwrap().min - 45.0).abs() < 1e-12);
+    assert_eq!(q.scaled_jacobian.unwrap().count, 8);
+
+    // A triangle mesh has no quadrilateral measures and no d4.
+    let tris = ShellMesh { triangles: mixed.triangles.clone(), tri_face: vec![0, 0], points: mixed.points.clone(), ..ShellMesh::default() };
+    let q = shell_quality(&tris, 1.0).unwrap();
+    assert_eq!((q.scaled_jacobian, q.warp, q.eta, q.d4), (None, None, None, None));
+    assert_eq!(q.interior_vertices, 0);
+
+    // Hostile input is an error, not a panic.
+    assert!(shell_quality(&mesh, 0.0).is_err() && shell_quality(&mesh, f64::NAN).is_err());
+    let mut broken = grid(1);
+    broken.quads[0][2] = 99;
+    assert!(shell_quality(&broken, 1.0).is_err());
+    assert_eq!(shell_quality(&ShellMesh::default(), 1.0).unwrap().efficiency, None);
+}
+
+/// A warped grid: lifting the middle vertex of a 2 × 2 grid by h warps its four squares alike,
+/// each by the closed form of `quality`'s lifted square (60° at h = 1); η sees the corners, the
+/// spread every quadrilateral.
+#[test]
+fn warped_quadrilaterals_are_measured() {
+    let mut mesh = grid(2);
+    mesh.points[4][2] = 1.0;
+    let q = shell_quality(&mesh, 1.0).unwrap();
+    let warp = q.warp.unwrap();
+    assert_eq!(warp.count, 4);
+    assert!((warp.min - 60.0).abs() < 1e-9 && (warp.max - 60.0).abs() < 1e-9, "{warp:?}");
+    assert!(q.eta.unwrap().max < 1.0);
+}
+
+/// A concave quadrilateral's reflex corner is measured inside it: (0, 0), (2, 0), (0.5, 0.5),
+/// (0, 2) has corners 90°, 18.43°, 360° − 126.87° = 233.13° and 18.43°, which add up to 360°, and η
+/// is 0 (the reflex corner is 143° from a right angle).
+#[test]
+fn a_reflex_corner_is_measured_inside_the_quadrilateral() {
+    let mesh = ShellMesh {
+        points: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 2.0, 0.0]],
+        quads: vec![[0, 1, 2, 3]],
+        quad_face: vec![0],
+        ..ShellMesh::default()
+    };
+    let q = shell_quality(&mesh, 1.0).unwrap();
+    let a = q.corner_angle.unwrap();
+    assert!((a.max - (360.0 - 2.0 * 63.434_948_822_922_01)).abs() < 1e-9, "{a:?}");
+    assert!((a.mean * 4.0 - 360.0).abs() < 1e-9, "{a:?}");
+    assert_eq!(q.eta.unwrap().max, 0.0);
+}
