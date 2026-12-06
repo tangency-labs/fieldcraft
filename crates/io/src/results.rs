@@ -458,8 +458,10 @@ fn check_ref(r: SolvedRef<'_>) -> std::result::Result<(), String> {
                 ],
             )?;
             if let Some(h) = &s.nonlinear {
+                let points = s.reference_points.len();
                 for f in &h.frames {
                     lengths(n, &[("a frame's displacement", f.displacement.len(), false), ("a frame's stress", f.stress.len(), true)])?;
+                    lengths(points, &[("a frame's reference points", f.reference_points.len(), false)])?;
                     if !f.reaction.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0)) || f.reaction.iter().any(|(i, _)| *i >= n) {
                         return Err("a frame's reactions are not at ascending nodes of the result".into());
                     }
