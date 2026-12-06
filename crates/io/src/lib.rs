@@ -46,6 +46,7 @@ pub mod recovery;
 pub mod results;
 pub mod roots;
 pub mod stl;
+pub mod store;
 pub mod views;
 pub mod vol;
 pub mod vtk;
@@ -134,7 +135,12 @@ pub(crate) fn model_error(part: &str, e: fieldcraft_model::Error) -> Error {
 
 /// The lower-case hexadecimal SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    hex(&Sha256::digest(bytes))
+}
+
+/// `bytes` as lower-case hexadecimal.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A file the model is built on: its path and the SHA-256 of the content that was opened, and
