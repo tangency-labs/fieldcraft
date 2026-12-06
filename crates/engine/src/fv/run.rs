@@ -173,8 +173,9 @@ struct Watch<'a> {
     size: Vec<f64>,
     mass0: f64,
     volume: f64,
-    /// Lift coefficient of the first wall group with a reference, per history sample.
+    /// The first wall group's lift force and force magnitude per sample (the Strouhal estimate).
     lift: Vec<f64>,
+    magnitude: Vec<f64>,
     /// History samples between Strouhal estimates (each costs a pass over the history).
     strouhal_every: u64,
     samples: u64,
@@ -219,6 +220,7 @@ impl<'a> Watch<'a> {
             mass0,
             volume,
             lift: Vec::new(),
+            magnitude: Vec::new(),
             strouhal_every: samples.div_ceil(STROUHAL_ESTIMATES).max(1),
             samples: 0,
             time: 0.0,
@@ -267,7 +269,8 @@ impl<'a> Watch<'a> {
                 self.point(&format!("c_l:{}", g.name), &format!("C_l {}", g.name), None, t, cl);
                 if !lift_taken {
                     lift_taken = true;
-                    self.lift.push(cl);
+                    self.lift.push(force.iter().zip(r.lift).map(|(a, b)| a * b).sum());
+                    self.magnitude.push(force.iter().map(|a| a * a).sum::<f64>().sqrt());
                 }
             }
         }
@@ -307,8 +310,9 @@ impl<'a> Watch<'a> {
                 );
             }
             if self.lift.len() == history.times.len()
+                && self.magnitude.len() == history.times.len()
                 && (self.samples.is_multiple_of(self.strouhal_every) || last)
-                && let Some(s) = shedding(&history.times, &self.lift, c.ramp.value)
+                && let Some(s) = shedding(&history.times, &self.lift, &self.magnitude, c.ramp.value)
             {
                 self.point("strouhal", "Strouhal number", None, t, s.frequency * r.length / r.speed);
             }

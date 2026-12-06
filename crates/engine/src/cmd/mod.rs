@@ -35,6 +35,7 @@ pub use plan::untagged_faces;
 pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as relax_sphere};
 pub use solve::{FluidEstimate, fluid_estimate};
 mod external;
+mod fluid_forces;
 mod fluid_measure;
 mod fluid_region;
 mod library;
@@ -299,6 +300,7 @@ pub static ALL: &[CommandSpec] = &[
     results::STREAMLINES,
     results::REACTIONS,
     fluid_measure::MEASURE,
+    fluid_forces::FORCES,
     results::EXPORT_CSV,
     results::EXPORT_VTU,
     external::IMPORT,
