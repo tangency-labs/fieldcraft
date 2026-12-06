@@ -5,7 +5,7 @@
 use crate::schema::ProblemKind;
 use serde_json::{Value, json};
 
-use super::{opt, xyz};
+use super::{fluid_forces, opt, xyz};
 use crate::flow::{Axis, FlowView, MAX_STREAMLINE_STEPS, MAX_STREAMLINES, SliceView, symmetry_position};
 use crate::requirement::Requirement;
 use crate::results::{Field, Kind, MAX_BANDS, MIN_BANDS, ResultsView};
@@ -74,7 +74,7 @@ pub const REACTIONS: CommandSpec = CommandSpec {
 pub const EXPORT_VTU: CommandSpec = CommandSpec {
     id: "results.export.vtu",
     label: "Export VTU",
-    params: r#"{"step": "Load", "path": "out.vtu" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary"} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Fluid steps are not supported yet. Replies {files, bytes, points, cells}"#,
+    params: r#"{"step": "Load", "path": "out.vtu" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary"} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity and pressure per frame; `.pvd` frames). Replies {files, bytes, points, cells}"#,
     form: Some(super::forms::EXPORT_VTU),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -865,7 +865,6 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let states: Vec<State> = match r.kind() {
         Kind::Fluid(_) => return Err(EngineError::Params("fluid results are per cell; not supported yet".into())),
-        Kind::FluidFv(_) => return Err(EngineError::Params("finite-volume results are not written to VTU files yet".into())),
         Kind::Cavity(_) => return Err(EngineError::Params("cavity results are not written to VTU files yet".into())),
         Kind::Harmonic(_) => return Err(EngineError::Params("harmonic results are not written to VTU files yet".into())),
         Kind::Magnetostatic(_) => return Err(EngineError::Params("magnetostatic results are not written to VTU files yet".into())),
@@ -887,6 +886,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Kind::Explicit(e) => frames(e.frames.len(), "field frames")?,
         Kind::Heat(h) => frames(h.frames.len(), "temperatures")?,
+        Kind::FluidFv(f) => frames(f.frames.len(), "frames")?,
     };
     if states.len() > MAX_VTU_FILES {
         return Err(EngineError::Params(format!("step `{step}` has {} frames; at most {MAX_VTU_FILES} files are written", states.len())));
@@ -894,10 +894,22 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
 
     // Written in the display system, its units named in each file.
     let display = s.units().clone();
-    let model = &s.model.converted(&|q, v| display.express(q, v).ok())?;
+    // A finite-volume step is written as its cells, with their nodes.
+    let fv = match r.as_ref() {
+        crate::StepResult::FluidFv(f) => Some(f.as_ref()),
+        _ => None,
+    };
+    let converted = match fv {
+        Some(f) => fluid_forces::cell_model(&s.model, f)?.converted(&|q, v| display.express(q, v).ok())?,
+        None => s.model.converted(&|q, v| display.express(q, v).ok())?,
+    };
+    let model = &converted;
     let (nodes, elements) = vtk::points_and_cells(model);
     let build = |state: State| -> Result<(f64, String)> {
-        let (time, fields, data, units) = vtu_fields(&r, state, &nodes, &elements, &display);
+        let (time, fields, data, units) = match (fv, state) {
+            (Some(f), State::Frame(k)) => fluid_forces::frame_fields(f, k, &display)?,
+            _ => vtu_fields(&r, state, &nodes, &elements, &display),
+        };
         let data: Vec<(&str, f64)> = data.iter().map(|(n, v)| (*n, *v)).collect();
         Ok((time, vtk::write_vtu_in(model, &fields, &data, encoding, &units)?))
     };
@@ -1136,7 +1148,10 @@ fn export_csv(s: &mut Session, p: &Value) -> Result<Value> {
     let what: String = super::req(p, "what")?;
     let path = super::file_param(s, p, "path", fieldcraft_io::roots::Access::Write)?;
     let display = s.units().clone();
+    let fv = fluid_forces::is_fv_step(s, p)?;
     let (step, table) = match what.as_str() {
+        "forces" if fv => fluid_forces::forces_table(s, p, &display).map(|(step, t)| (json!(step), t))?,
+        "probe" if fv => fluid_forces::probe_table(s, p, &display).map(|(step, t)| (json!(step), t))?,
         "probe" => {
             let r = super::solve::probe(s, p)?;
             let position = |label: u32| s.model.node(label).map(|n| crate::results::shown_all(crate::results::Quantity::Length, n.xyz, &display));
@@ -1154,7 +1169,7 @@ fn export_csv(s: &mut Session, p: &Value) -> Result<Value> {
             crate::units::convert_reply("results.reactions", &mut r, crate::units::si(), &display)?;
             (r.get("step").cloned().unwrap_or(Value::Null), reactions_table(&r, &display))
         }
-        _ => return Err(EngineError::Params("`what` must be \"probe\" or \"reactions\"".into())),
+        _ => return Err(EngineError::Params("`what` must be \"probe\" or \"reactions\", or \"forces\" for a finite-volume step".into())),
     };
     let text = table.csv();
     fieldcraft_io::fs::write_output(std::path::Path::new(&path), text.as_bytes())?;

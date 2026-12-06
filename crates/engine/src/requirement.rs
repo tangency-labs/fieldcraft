@@ -97,6 +97,8 @@ pub enum Requirement {
     /// A flow result (a fluid step's): what slices, flow on surfaces, streamlines and flow
     /// measurements draw.
     FluidResult,
+    /// A solved finite-volume fluid step.
+    FluidFvResult,
     /// Modes to show (a frequency, buckling or cavity step's).
     ModalResult,
     /// A displacement field to deform the shape by (static, frequency or explicit steps).
@@ -171,6 +173,7 @@ impl Requirement {
             Requirement::ActiveStep => m.idle_steps().next().is_none(),
             Requirement::Result => s.result_steps().next().is_some(),
             Requirement::FluidResult => solved_kinds(s, |k| matches!(k, Kind::Fluid(_))),
+            Requirement::FluidFvResult => solved_kinds(s, |k| matches!(k, Kind::FluidFv(_))),
             Requirement::ModalResult => solved_kinds(s, |k| matches!(k, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_))),
             Requirement::DisplacementResult => {
                 solved_kinds(s, |k| matches!(k, Kind::Static(_) | Kind::Frequency(_) | Kind::Explicit(_) | Kind::Harmonic(_)))
@@ -235,6 +238,7 @@ impl Requirement {
             Requirement::AnimationSource => "a solved step or an imported time series",
             Requirement::ResultsShown => "results on the display",
             Requirement::FluidResult => "a solved fluid step",
+            Requirement::FluidFvResult => "a solved finite-volume fluid step",
             Requirement::ModalResult => "a solved frequency, buckling or cavity step",
             Requirement::DisplacementResult => "a solved static, frequency, harmonic or explicit step",
             Requirement::StressResult => "a solved static or explicit step",
@@ -285,6 +289,7 @@ impl Requirement {
             Requirement::AnimationSource => "results.import.vtu",
             Requirement::ResultsShown => "results.contour",
             Requirement::FluidResult | Requirement::ModalResult | Requirement::DisplacementResult | Requirement::StressResult => "solve.run",
+            Requirement::FluidFvResult => "solve.fluid",
             Requirement::SavedView => "view.save",
             Requirement::Render => "results.render.save",
         }
