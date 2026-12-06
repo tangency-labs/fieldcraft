@@ -124,7 +124,7 @@ pub fn write_array<S: WriteStore + ?Sized>(store: &mut S, prefix: &Key, meta: &A
 }
 
 /// `len` bytes of `fill`, repeated: the element bytes of a fill value, one element long at least.
-fn filled(fill: &[u8], len: usize) -> Result<Vec<u8>> {
+pub(crate) fn filled(fill: &[u8], len: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     out.try_reserve_exact(len).map_err(|_| limit("no memory for an array's buffer"))?;
     out.extend_from_slice(fill.get(..len.min(fill.len())).unwrap_or_default());
@@ -137,7 +137,7 @@ fn filled(fill: &[u8], len: usize) -> Result<Vec<u8>> {
 }
 
 /// Calls `f` with every index `lo..hi` per axis, in C order (last axis fastest). An empty box calls nothing.
-fn for_each_index(lo: &[u64], hi: &[u64], mut f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
+pub(crate) fn for_each_index(lo: &[u64], hi: &[u64], mut f: impl FnMut(&[u64]) -> Result<()>) -> Result<()> {
     if lo.iter().zip(hi).any(|(l, h)| l >= h) {
         return Ok(());
     }
@@ -160,7 +160,7 @@ fn for_each_index(lo: &[u64], hi: &[u64], mut f: impl FnMut(&[u64]) -> Result<()
 }
 
 /// The array-coordinate box of chunk `index`: its origin and its end (not clipped to the shape).
-fn chunk_box(index: &[u64], chunk: &[u64]) -> Result<(Vec<u64>, Vec<u64>)> {
+pub(crate) fn chunk_box(index: &[u64], chunk: &[u64]) -> Result<(Vec<u64>, Vec<u64>)> {
     let overflow = || limit("a chunk's position overflows");
     let origin: Vec<u64> = index.iter().zip(chunk).map(|(&i, &c)| i.checked_mul(c).ok_or_else(overflow)).collect::<Result<_>>()?;
     let end: Vec<u64> = origin.iter().zip(chunk).map(|(&o, &c)| o.checked_add(c).ok_or_else(overflow)).collect::<Result<_>>()?;
@@ -168,7 +168,7 @@ fn chunk_box(index: &[u64], chunk: &[u64]) -> Result<(Vec<u64>, Vec<u64>)> {
 }
 
 /// The intersection of two boxes, per axis (empty when some axis has `lo >= hi`).
-fn intersect(a_lo: &[u64], a_hi: &[u64], b_lo: &[u64], b_hi: &[u64]) -> (Vec<u64>, Vec<u64>) {
+pub(crate) fn intersect(a_lo: &[u64], a_hi: &[u64], b_lo: &[u64], b_hi: &[u64]) -> (Vec<u64>, Vec<u64>) {
     let lo = a_lo.iter().zip(b_lo).map(|(&a, &b)| a.max(b)).collect();
     let hi = a_hi.iter().zip(b_hi).map(|(&a, &b)| a.min(b)).collect();
     (lo, hi)
@@ -187,7 +187,7 @@ fn element_offset(index: &[u64], origin: &[u64], extent: &[u64]) -> Result<u64> 
 /// Copies the box `lo..hi` from `from` (a block at `from_origin` of extent `from_extent`) into `to` (a
 /// block at `to_origin` of extent `to_extent`), element by element of `size` bytes. Each run along the
 /// last axis is one copy.
-fn copy_box(
+pub(crate) fn copy_box(
     from: &[u8],
     from_origin: &[u64],
     from_extent: &[u64],

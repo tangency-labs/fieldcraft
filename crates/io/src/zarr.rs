@@ -1,6 +1,7 @@
 //! The results store's arrays: Zarr v3 (https://zarr-specs.readthedocs.io/en/latest/v3/core/v3.0.html)
 //! as FieldCraft reads and writes it. The codecs of a chunk live in [`codec`].
 
+pub mod append;
 pub mod array;
 pub mod codec;
 pub mod meta;
