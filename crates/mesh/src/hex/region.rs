@@ -430,6 +430,40 @@ fn rings(nodes: &mut Vec<Q>, outer: &[u32], inner: &[u32], m: usize, check: bool
     Ok(true)
 }
 
+/// Inset a mapped mesh about the mean of its perimeter nodes and connect one row to its
+/// original boundary. For a homothetic inset the perimeter-weighted mean normal gap is the
+/// scale reduction times twice the area over the perimeter. Set that gap to the local size.
+/// The same ring connectivity as the disk O-grid splits each original corner between two quads.
+pub(crate) fn add_outer_ring(mesh: &mut QuadMesh, outer: &[Q], size: &dyn SizeField, max_elements: usize) -> Result<bool> {
+    let n = outer.len();
+    if n.saturating_add(mesh.quads.len()) > max_elements {
+        return Ok(false);
+    }
+    let centre = outer.iter().fold([0.0; 2], |a, p| [a[0] + p[0] / n as f64, a[1] + p[1] / n as f64]);
+    let perimeter: f64 = outer.iter().zip(outer.iter().cycle().skip(1)).map(|(p, q)| libm::hypot(p[0] - q[0], p[1] - q[1])).sum();
+    let area = signed_area(outer);
+    let h = crate::size::checked_size(size, [centre[0], centre[1], 0.0])?;
+    let scale = 1.0 - h * perimeter / (2.0 * area.abs());
+    if !(scale > 0.0 && scale < 1.0) {
+        return Ok(false);
+    }
+    let mut nodes = outer.to_vec();
+    nodes.extend(mesh.nodes.iter().map(|p| std::array::from_fn(|i| centre[i] + scale * (p[i] - centre[i]))));
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    if area < 0.0 {
+        order.reverse();
+    }
+    let inner: Vec<u32> = order.iter().map(|id| id + n as u32).collect();
+    let mut quads = Vec::with_capacity(n + mesh.quads.len());
+    if !rings(&mut nodes, &order, &inner, 1, true, &mut quads)? {
+        return Ok(false);
+    }
+    quads.extend(mesh.quads.iter().map(|q| q.map(|id| id + n as u32)));
+    mesh.nodes = nodes;
+    mesh.quads = quads;
+    Ok(true)
+}
+
 /// The O-grid of one smooth loop whose length is a multiple of four (at least 8), or `None` when
 /// it would fold.
 fn disk(loops: &[Vec<Q>], size: &dyn SizeField, opts: &QuadOptions) -> Result<Option<QuadMesh>> {

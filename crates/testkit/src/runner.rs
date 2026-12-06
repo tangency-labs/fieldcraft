@@ -1110,6 +1110,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn loft_transition_has_good_hex8_and_hex20_jacobians() {
+        let part = corpus::read_recipe(&corpus::corpus_dir().join("loft-transition")).unwrap();
+        let (loaded, _) = load(&part).unwrap();
+        let result = StructuredHex.run(&loaded).unwrap();
+        assert_eq!(result.status, "ok: sweep", "{:?}", result.cells);
+        for metric in ["hex8_min_sj", "hex20_min_sj"] {
+            let (_, value) = result.values.iter().find(|(name, _)| *name == metric).unwrap();
+            assert!(value.value() >= 0.2, "{metric}: {}", value.value());
+        }
+    }
+
     /// The partitioned bracket's 30 cells mesh into one conforming hex mesh.
     #[test]
     fn partitioned_bracket_meshes_as_blocks() {
