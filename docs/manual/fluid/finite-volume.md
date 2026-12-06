@@ -8,7 +8,7 @@ describes the zone alone, on the CPU in double precision and on a GPU in single 
 
 | | |
 |---|---|
-| **Commands** | None yet. The crates are libraries: `fieldcraft-fv`, `fieldcraft-fv-gpu` |
+| **Commands** | The [finite-volume fluid analysis](finite-volume-analysis.md): `model.fluid_region.*`, the `fluid_fv` step, `solve.fluid` |
 | **Solver** | `crates/fv` (f64, CPU); `crates/fv-gpu` (wgpu, WGSL, f32) |
 | **Method** | Collocated cell-centred finite volumes; least-squares gradients; a fractional step with Adams–Bashforth 2, a trapezoidal convective corrector and Crank–Nicolson pressure–density coupling; the pressure Helmholtz equation by line-preconditioned Chebyshev iteration |
 | **Verified by** | `crates/fv/tests/*.rs` (theory and benchmarks), `crates/fv-gpu/tests/*.rs` (the device against the CPU); the cases are in [Verification](../../verification.md#finite-volume-flow) |
@@ -18,7 +18,9 @@ describes the zone alone, on the CPU in double precision and on a GPU in single 
 The zone is a library, reached from Rust. A mesh comes from block meshes (`Mesh::from_blocks`) with
 its patch conditions in `Boundaries`. `fieldcraft_fv::step::Solver` steps it on the CPU.
 `fieldcraft_fv_gpu::GpuZone::new` takes the same mesh, boundaries, fluid, time step and initial state, plus
-the device policy (`FIELDCRAFT_GPU`) and its options, and steps the same scheme on that device. No command or application reaches either crate.
+the device policy (`FIELDCRAFT_GPU`) and its options, and steps the same scheme on that device. In the app a fluid region and
+its finite-volume step reach both ([Finite-volume fluid analysis](finite-volume-analysis.md)): the apps register the GPU zone
+as the stepper `solve.fluid` prefers, and the CPU `Solver` is the reference.
 
 ## Parameters
 
@@ -214,7 +216,7 @@ In short:
 
 ## Limitations
 
-- No command reaches the zone, so no model, step or result file uses it.
+- The coupling with the lattice (receiver ports) is not reached from a command yet.
 - No turbulence model, no subgrid model and no wall function. The crate is laminar and wall-resolved.
 - The viscous term is explicit: Δt is bounded by the viscous number limit above.
 - The GPU zone takes periodic pairs, walls, inflows and pressure outflows. A receiver port is refused
