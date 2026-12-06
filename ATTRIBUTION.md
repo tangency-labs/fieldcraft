@@ -268,6 +268,7 @@ is committed and listed here with its exports.
 | crates/ui-egui/fonts/Inter-SemiBold.ttf | The Inter Project Authors | https://github.com/rsms/inter release v4.1 (Inter-4.1.zip, extras/ttf/Inter-SemiBold.ttf), unmodified; licence text in crates/ui-egui/fonts/OFL.txt; captions and labels in the media tools (tools/demo-video, tools/flow-clip, tools/cooling) and docs/media; the interface itself uses SolidCraft's fonts (solidcraft-look) | SIL OFL 1.1 |
 | crates/ui-egui/fonts/NotoSansHebrew-Regular.ttf | The Noto Project Authors | https://github.com/notofonts/hebrew, NotoSansHebrew-Regular.ttf (hinted TrueType from notofonts.github.io), unmodified; licence text in crates/ui-egui/fonts/NotoSansHebrew-OFL.txt; the interface's Hebrew fallback face, embedded on desktop and web | SIL OFL 1.1 |
 | docs/sponsors/blacksmith-ci-powered.png | Blacksmith (blacksmith.sh) | "CI powered by Blacksmith" sponsor banner supplied by Blacksmith for the sponsorship credit; used only to credit the sponsor, not part of the application | © Blacksmith, used with permission |
+| crates/io/tests/zarr/py/, crates/io/tests/zarr/README.md | FieldCraft contributors | Original test values written as Zarr v3 stores with zarr-python 3.4.2 and numcodecs 0.17.1 (MIT) by the script in the README | MIT OR Apache-2.0 |
 
 ## Adapted code
 

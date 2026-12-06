@@ -1,0 +1,64 @@
+{
+  "zarr_format": 3,
+  "node_type": "array",
+  "shape": [
+    474,
+    1563264,
+    3
+  ],
+  "data_type": "float32",
+  "chunk_grid": {
+    "name": "regular",
+    "configuration": {
+      "chunk_shape": [
+        1,
+        262144,
+        3
+      ]
+    }
+  },
+  "chunk_key_encoding": {
+    "name": "default",
+    "configuration": {
+      "separator": "/"
+    }
+  },
+  "fill_value": "NaN",
+  "codecs": [
+    {
+      "configuration": {
+        "endian": "little"
+      },
+      "name": "bytes"
+    },
+    {
+      "configuration": {
+        "elementsize": 4
+      },
+      "name": "numcodecs.shuffle"
+    },
+    {
+      "configuration": {
+        "checksum": true,
+        "level": 1
+      },
+      "name": "zstd"
+    },
+    {
+      "name": "crc32c"
+    }
+  ],
+  "dimension_names": [
+    "frame",
+    "cell",
+    "component"
+  ],
+  "attributes": {
+    "fieldcraft": {
+      "axis": "time",
+      "on": "cells",
+      "quantity": "velocity",
+      "role": "field"
+    }
+  }
+}
