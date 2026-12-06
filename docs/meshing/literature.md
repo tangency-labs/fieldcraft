@@ -1179,10 +1179,11 @@ of 2.5D bodies).**
   the layout (lines from the outer corners towards the hole or along their bisectors, from the hole's
   corners, or along four directions from the hole) chosen by the score of its pieces; pieces without
   holes are cut by a two-ply search over lines from concave corners and fillets (bisector, edge
-  extensions, normals of strongly turning curves) and convex corners' bisectors. In place of the
-  medial axis's geometric rules each candidate is scored by meshing its pieces with their schemes (the
-  smallest corner scaled Jacobian), preferring fewer free pieces, then less shortfall from 0.9, then
-  fewer pieces. A region's blocks are kept when fair (≥ 0.5) or no worse than its free mesh; cuts never
+  extensions, normals of strongly turning curves) and convex corners' bisectors. A short edge
+  extension between two 270° corners takes precedence when it separates a fair block. This keeps
+  a longer cut from splitting the root of a narrow branch and leaving part of it for free meshing.
+  The search scores candidates by meshing their pieces with the corresponding schemes. It prefers
+  fewer free pieces, then less shortfall from 0.9, then fewer pieces. A region's blocks are kept when fair (≥ 0.5) or no worse than its free mesh; cuts never
   end inside a seeded curve.
 
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**

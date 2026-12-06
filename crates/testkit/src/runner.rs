@@ -837,6 +837,47 @@ fn document(table: &str, parts: &[Part]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn thin_ribs_structured_hex() {
+        use fieldcraft_mesh::hex::HexMethod;
+        use std::collections::BTreeSet;
+
+        let part = corpus::read_recipe(&corpus::corpus_dir().join("thin-ribs")).unwrap();
+        let (loaded, _) = load(&part).unwrap();
+        let [body] = loaded.design.bodies.as_slice() else { panic!("expected one body") };
+        let surface = hex_surface(&loaded.surfaces[0]).unwrap();
+        let faces: Vec<_> = body.face_surfaces().unwrap().into_iter().map(|f| f.map(analytic)).collect();
+        let size = UniformSize(HEX_RELATIVE_SIZE * loaded.diagonal);
+        let tags: BTreeSet<_> = surface.tri_face().iter().copied().collect();
+        let mut method = HexMethod::Auto;
+        for quadratic in [false, true] {
+            let opts = HexOptions { method, chordal_tolerance: loaded.tolerance, quadratic, ..HexOptions::default() };
+            let mesh = hex_mesh(&surface, &faces, &size, &opts).unwrap();
+            method = mesh.report.method;
+            assert_eq!(method.name(), "extrude");
+            assert!(mesh.report.gate.passed());
+            assert!(mesh.report.min_scaled_jacobian >= 0.2, "{:?}", mesh.report);
+            assert!(mesh.report.mean_scaled_jacobian >= 0.3135, "{:?}", mesh.report);
+            assert!((mesh.report.volume - part.volume.unwrap()).abs() <= 1e-9 * mesh.report.surface_volume);
+            assert_eq!(mesh.boundary.iter().map(|b| b.brep_face).collect::<BTreeSet<_>>(), tags);
+            for face in &mesh.boundary {
+                let Some(Surface::Plane { point, normal }) = faces[face.brep_face as usize] else {
+                    panic!("expected a planar B-rep face");
+                };
+                let element = mesh.element(face.element as usize).unwrap();
+                for &local in mesh.kind.faces()[face.face as usize - 1] {
+                    let node = mesh.nodes[element[local] as usize];
+                    let distance: f64 = (0..3).map(|i| (node[i] - point[i]) * normal[i]).sum();
+                    assert!(distance.abs() <= 1e-9 * loaded.diagonal, "{face:?}: {node:?} is off its plane");
+                }
+            }
+            let repeat = hex_mesh(&surface, &faces, &size, &opts).unwrap();
+            assert_eq!(mesh.connectivity, repeat.connectivity);
+            assert_eq!(mesh.boundary, repeat.boundary);
+            assert!(mesh.nodes.iter().flatten().map(|x| x.to_bits()).eq(repeat.nodes.iter().flatten().map(|x| x.to_bits())));
+        }
+    }
+
     /// The analytic shapes come out of boundary preparation valid, with their genus.
     #[test]
     fn analytic_parts_are_valid_boundaries() {
