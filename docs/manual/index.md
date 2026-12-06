@@ -25,6 +25,7 @@ A step's procedure decides which solver runs it. `solve.run` solves every step i
 | `explicit_dynamic` | `solve.explicit` | Central differences, `crates/explicit` | f64, CPU | [Explicit dynamics](structural/explicit-dynamics.md) |
 | `implicit_dynamic` | `solve.implicit_dynamic` | Sparse direct (Cholesky), `crates/solver` | f64, CPU | [Implicit dynamics](structural/implicit-dynamics.md) |
 | `fluid` | `solve.fluid` | Lattice Boltzmann, `crates/lbm`, `crates/lbm-gpu` | f64 on the CPU, f32 on the GPU | [Lattice Boltzmann flow](fluid/lattice-boltzmann.md) |
+| `fluid_fv` | `solve.fluid` | Finite volume, `crates/fv`, `crates/fv-gpu` | f64 on the CPU, f32 on the GPU | [Finite-volume fluid analysis](fluid/finite-volume-analysis.md) |
 
 The structural pages that apply to several procedures: [elements](structural/elements.md),
 [materials](structural/materials.md), [contact](structural/contact.md),
@@ -34,7 +35,7 @@ The structural pages that apply to several procedures: [elements](structural/ele
 operators](fluid/collision.md), [boundary conditions](fluid/boundary-conditions.md),
 [turbulence](fluid/turbulence.md), [large-eddy simulation](fluid/les.md), [heat
 transfer](fluid/heat-transfer.md), [fans and vents](fluid/fans-and-vents.md), [free
-surface](fluid/free-surface.md), [steady state and averaging](fluid/steady-state-and-averaging.md), [the GPU backend](fluid/gpu.md), [finite-volume flow](fluid/finite-volume.md) (the wall zone's solver, a library so far) and [fluid
+surface](fluid/free-surface.md), [steady state and averaging](fluid/steady-state-and-averaging.md), [the GPU backend](fluid/gpu.md), [finite-volume flow](fluid/finite-volume.md) (the wall zone's solver) and its [fluid analysis in the app](fluid/finite-volume-analysis.md) and [fluid
 results](fluid/fluid-results.md).
 
 ## Conventions
