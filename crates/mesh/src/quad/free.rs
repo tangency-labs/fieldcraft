@@ -9,6 +9,7 @@ use super::cdt::{CLEARANCE, Cdt, Triangulation};
 use super::domain::{self, Region};
 use super::guard::Guard;
 use super::{QuadMesh, QuadOptions, finish};
+use crate::matching::{self, Candidate, Limits, Method};
 use crate::predicates::{Sign, orient2d};
 use crate::quality::{planar_corner, turns_left};
 use crate::size::SizeField;
@@ -71,13 +72,13 @@ fn attempt(region: &Region, coarse: Coarse, size: &dyn SizeField, opts: &QuadOpt
     cdt.refine(size, 2.0, &|p, h| guard.allows(p, CLEARANCE * h))?;
     cdt.ensure_fans(&need)?;
     let tri = cdt.into_triangulation();
-    let (quads, leftovers) = recombine(&tri, &need)?;
+    let Recombined { quads, leftovers, greedy } = recombine(&tri, &need, coarse.pts.len(), &opts.matching)?;
     let count = 4 * quads.len() + 3 * leftovers.len();
     if count > opts.max_elements {
         return Err(Error::Limit(format!("the mesh would have {count} quadrilaterals; the limit is {}", opts.max_elements)));
     }
     let (nodes, elements) = split(region, &tri, &to_input, &boundary_mid, &quads, &leftovers)?;
-    let stats = super::QuadStats { recombined: quads.len(), leftover_triangles: leftovers.len(), ..Default::default() };
+    let stats = super::QuadStats { recombined: quads.len(), leftover_triangles: leftovers.len(), greedy_pairing: greedy, ..Default::default() };
     finish(nodes, elements, region.pts.len(), opts, stats)
 }
 
@@ -217,21 +218,41 @@ pub(crate) fn min_scaled_jacobian(p: [[f64; 2]; 4]) -> f64 {
 /// degenerate.
 const MIN_RECOMBINED_QUALITY: f64 = 0.258_819_045_102_520_74;
 
-/// Greedy recombination of adjacent triangle pairs into strictly convex quadrilaterals, best
-/// first by the smallest corner scaled Jacobian (Lee and Lo 1994; Knupp 2001). Returns the
-/// quadrilaterals (coarse ids, counterclockwise) and the triangles left over.
+/// The quadrilaterals and leftover triangles of a recombination, and why the pairing is greedy
+/// when it is.
+struct Recombined {
+    quads: Vec<[u32; 4]>,
+    leftovers: Vec<[u32; 3]>,
+    greedy: Option<String>,
+}
+
+/// Recombination of adjacent triangle pairs into strictly convex quadrilaterals by an optimal
+/// matching (Blossom-Quad, [`crate::matching::pair`]): as few triangles left as the candidates
+/// allow, then the least total badness, then the triangles that stay kept off the boundary (a
+/// triangle with a boundary vertex counts as on it). A candidate pair needs a strictly convex
+/// union (exact `orient2d`) whose corners are all at least [`MIN_RECOMBINED_QUALITY`]. Returns the
+/// quadrilaterals (coarse ids, counterclockwise) and the triangles left over, in triangle order.
 ///
-/// A merge removes one element around the two shared vertices; it is skipped when a boundary
-/// vertex would drop below the elements it needs ([`fan_needs`]).
-fn recombine(tri: &Triangulation, need: &[usize]) -> Result<(Vec<[u32; 4]>, Vec<[u32; 3]>)> {
-    let mut count = vec![0usize; tri.pts.len()];
-    for t in &tri.tris {
-        for &v in t {
-            if let Some(c) = count.get_mut(v as usize) {
-                *c += 1;
-            }
+/// A merge removes one element around the two shared vertices, and a boundary vertex must keep the
+/// elements it needs ([`fan_needs`]). A pair whose diagonal ends at a vertex with no element to
+/// spare is never a candidate. A vertex with one to spare and more than one possible diagonal (a
+/// reflex corner needing three of four) can still lose too many in the matching: the worst
+/// quadrilaterals there are split back into their triangles until it keeps enough, and the
+/// candidates that the freed triangles still allow are then taken greedily, best first. So the
+/// fewest-triangles guarantee is the matching's, on the candidate graph; the repair after it can
+/// leave a few more.
+fn recombine(tri: &Triangulation, need: &[usize], boundary: usize, limits: &Limits) -> Result<Recombined> {
+    // Elements each vertex can lose to merges and still keep its fan.
+    let mut spare = vec![0usize; tri.pts.len()];
+    for &v in tri.tris.iter().flatten() {
+        if let Some(c) = spare.get_mut(v as usize) {
+            *c += 1;
         }
     }
+    for (c, &n) in spare.iter_mut().zip(need) {
+        *c = c.saturating_sub(n);
+    }
+    let spare_at = |v: u32| spare.get(v as usize).copied().unwrap_or(0);
     let mut edges: Vec<(u32, u32, u32, usize)> = Vec::with_capacity(3 * tri.tris.len());
     for (t, v) in tri.tris.iter().enumerate() {
         for i in 0..3 {
@@ -242,7 +263,9 @@ fn recombine(tri: &Triangulation, need: &[usize]) -> Result<(Vec<[u32; 4]>, Vec<
     edges.sort_unstable();
     let pt = |v: u32| tri.p2.get(v as usize).ok_or_else(|| Error::Failed("point index".into()));
     let xy = |v: u32| tri.pts.get(v as usize).copied().ok_or_else(|| Error::Failed("point index".into()));
-    let mut candidates: Vec<(f64, u32, u32, [u32; 4], (u32, u32))> = Vec::new();
+    // Candidates, and beside each its quadrilateral and diagonal.
+    let mut candidates = Vec::new();
+    let mut shapes: Vec<([u32; 4], [u32; 2])> = Vec::new();
     for w in edges.windows(2) {
         let [(a0, b0, t1, i), (a1, b1, t2, j)] = w else { continue };
         if (a0, b0) != (a1, b1) {
@@ -253,6 +276,9 @@ fn recombine(tri: &Triangulation, need: &[usize]) -> Result<(Vec<[u32; 4]>, Vec<
             _ => continue,
         };
         let (p, q, r, s) = (v1[*i], v1[(i + 1) % 3], v1[(i + 2) % 3], v2[*j]);
+        if spare_at(q) == 0 || spare_at(r) == 0 {
+            continue;
+        }
         let quad = [p, q, s, r];
         if !turns_left([pt(p)?, pt(q)?, pt(s)?, pt(r)?]) {
             continue;
@@ -261,34 +287,95 @@ fn recombine(tri: &Triangulation, need: &[usize]) -> Result<(Vec<[u32; 4]>, Vec<
         if quality < MIN_RECOMBINED_QUALITY {
             continue;
         }
-        candidates.push((quality, *t1, *t2, quad, (q, r)));
+        candidates.push(Candidate { a: *t1, b: *t2, badness: matching::badness(matching::eta(quality)) });
+        shapes.push((quad, [q, r]));
     }
-    candidates.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
-    let mut used = vec![false; tri.tris.len()];
-    let mut quads = Vec::new();
-    for (_, t1, t2, quad, (q, r)) in candidates {
-        let (Some(&u1), Some(&u2)) = (used.get(t1 as usize), used.get(t2 as usize)) else { continue };
-        if u1 || u2 {
-            continue;
-        }
-        let keeps = |v: u32| count.get(v as usize).copied().unwrap_or(0) > need.get(v as usize).copied().unwrap_or(0);
-        if !keeps(q) || !keeps(r) {
-            continue;
-        }
-        for v in [q, r] {
-            if let Some(c) = count.get_mut(v as usize) {
-                *c -= 1;
+    let on_curve: Vec<bool> = tri.tris.iter().map(|t| t.iter().any(|&v| (v as usize) < boundary)).collect();
+    let pairing = matching::pair(tri.tris.len(), &candidates, &on_curve, limits)?;
+    // The chosen pairs (badness, candidate, quadrilateral, diagonal), in candidate order; the
+    // chosen pairs at each boundary vertex, and how many elements each vertex loses.
+    let mut chosen = Vec::with_capacity(pairing.chosen.len());
+    let mut at_vertex: Vec<Vec<usize>> = vec![Vec::new(); boundary.min(tri.pts.len())];
+    let mut merged = vec![0usize; tri.pts.len()];
+    for &c in &pairing.chosen {
+        let (Some(cand), Some(&(quad, diagonal))) = (candidates.get(c), shapes.get(c)) else {
+            return Err(Error::Failed("candidate index".into()));
+        };
+        for v in diagonal {
+            if let Some(here) = at_vertex.get_mut(v as usize) {
+                here.push(chosen.len());
+            }
+            if let Some(m) = merged.get_mut(v as usize) {
+                *m += 1;
             }
         }
-        for t in [t1, t2] {
+        chosen.push((cand.badness, c, quad, diagonal, [cand.a, cand.b]));
+    }
+    // Keep every boundary vertex's fan: split back the worst quadrilaterals at a vertex that lost
+    // too many elements.
+    let mut dropped = vec![false; chosen.len()];
+    for (v, here) in at_vertex.iter().enumerate() {
+        let deficit = merged.get(v).copied().unwrap_or(0).saturating_sub(spare.get(v).copied().unwrap_or(0));
+        if deficit == 0 {
+            continue;
+        }
+        let mut worst: Vec<_> =
+            here.iter().filter_map(|&k| Some((k, chosen.get(k)?))).filter(|&(k, _)| !dropped.get(k).copied().unwrap_or(true)).collect();
+        worst.sort_by_key(|&(_, &(badness, c, ..))| std::cmp::Reverse((badness, c)));
+        for (k, &(_, _, _, diagonal, _)) in worst.into_iter().take(deficit) {
+            if let Some(d) = dropped.get_mut(k) {
+                *d = true;
+            }
+            for u in diagonal {
+                if let Some(m) = merged.get_mut(u as usize) {
+                    *m = m.saturating_sub(1);
+                }
+            }
+        }
+    }
+    let mut used = vec![false; tri.tris.len()];
+    for (&(.., pair), _) in chosen.iter().zip(&dropped).filter(|(_, d)| !**d) {
+        for t in pair {
             if let Some(u) = used.get_mut(t as usize) {
                 *u = true;
             }
         }
-        quads.push(quad);
     }
+    // A pair split back frees two triangles that another candidate may still join: take those
+    // whose triangles are both free and whose diagonal ends still have an element to spare, best
+    // first (ties by candidate). A matching that needed no repair is maximal, so this adds nothing
+    // to it.
+    if dropped.contains(&true) {
+        let mut order: Vec<usize> = (0..candidates.len()).collect();
+        order.sort_by_key(|&c| (candidates.get(c).map_or(u32::MAX, |x| x.badness), c));
+        for c in order {
+            let (Some(cand), Some(&(quad, diagonal))) = (candidates.get(c), shapes.get(c)) else { continue };
+            let free = |t: u32| used.get(t as usize) == Some(&false);
+            let room = |v: u32| (v as usize) >= boundary || merged.get(v as usize) < spare.get(v as usize);
+            if !(free(cand.a) && free(cand.b) && diagonal.iter().all(|&v| room(v))) {
+                continue;
+            }
+            for t in [cand.a, cand.b] {
+                if let Some(u) = used.get_mut(t as usize) {
+                    *u = true;
+                }
+            }
+            for v in diagonal {
+                if let Some(m) = merged.get_mut(v as usize) {
+                    *m += 1;
+                }
+            }
+            chosen.push((cand.badness, c, quad, diagonal, [cand.a, cand.b]));
+            dropped.push(false);
+        }
+    }
+    let quads: Vec<[u32; 4]> = chosen.iter().zip(&dropped).filter(|(_, d)| !**d).map(|(&(_, _, quad, ..), _)| quad).collect();
     let leftovers = tri.tris.iter().zip(&used).filter(|(_, u)| !**u).map(|(t, _)| *t).collect();
-    Ok((quads, leftovers))
+    let greedy = match pairing.method {
+        Method::Optimal => None,
+        Method::Greedy(why) => Some(why),
+    };
+    Ok(Recombined { quads, leftovers, greedy })
 }
 
 /// The uniform split: every coarse edge gets a mid node (on the boundary, the prescribed point
@@ -358,4 +445,41 @@ fn split(
         }
     }
     Ok((nodes, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::predicates::Point2;
+
+    /// A fan of four triangles around a reflex boundary vertex that can spare one element, and a
+    /// fifth across the outer edge of the last. The matching takes the pairs 0–1 and 2–3, both
+    /// with a diagonal at the fan vertex; the repair splits 2–3 back, and the refill then takes
+    /// 3–4, which the freed triangle 3 allows: two quadrilaterals and one triangle, not one and
+    /// three.
+    #[test]
+    fn a_pair_split_back_lets_its_triangles_pair_again() {
+        let ray = |deg: f64| {
+            let r = deg.to_radians();
+            [libm::cos(r), libm::sin(r)]
+        };
+        let mut pts = vec![[0.0, 0.0]];
+        pts.extend([0.0, 72.0, 147.0, 224.0, 304.0].map(ray));
+        // Triangle 4 across the edge from ray 3 to ray 4: (−0.8, −1.8) in the frame of that edge.
+        let (o, e) = (pts[4], [pts[5][0] - pts[4][0], pts[5][1] - pts[4][1]]);
+        let (s, t) = (-0.8, -1.8);
+        pts.push([o[0] + s * e[0] - t * e[1], o[1] + s * e[1] + t * e[0]]);
+        let tris = vec![[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5], [4, 6, 5]];
+        let p2 = pts.iter().map(|c| Point2::new(c[0], c[1])).collect::<Result<Vec<_>>>().unwrap();
+        let tri = Triangulation { pts: pts.clone(), p2, tris };
+        // The fan vertex keeps three of its four elements; every other vertex keeps one.
+        let mut need = vec![1; pts.len()];
+        need[0] = 3;
+        let r = recombine(&tri, &need, pts.len(), &Limits::default()).unwrap();
+        assert_eq!((r.quads.len(), r.leftovers.len()), (2, 1), "{:?} {:?}", r.quads, r.leftovers);
+        assert_eq!(r.greedy, None);
+        // The fan vertex lost one element, as it may.
+        let at_fan = r.quads.iter().filter(|q| q.contains(&0)).count() + r.leftovers.iter().filter(|t| t.contains(&0)).count();
+        assert_eq!(at_fan, 3);
+    }
 }

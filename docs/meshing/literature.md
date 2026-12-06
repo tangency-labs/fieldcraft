@@ -977,8 +977,9 @@ boundary nodes, so faces sharing an edge share its nodes. DOIs below were checke
   closing.
 - **Blossom-Quad.** J.-F. Remacle, J. Lambrechts, B. Seny, E. Marchandise, A. Johnen, C. Geuzaine. *Blossom-Quad: a
   non-uniform quadrilateral mesh generator using a minimum-cost perfect-matching algorithm.* IJNME 89(9):1102–1119,
-  2012. DOI [10.1002/nme.3279](https://doi.org/10.1002/nme.3279). **Verdict: reference (upgrade path for the
-  matching).** Paper only: the implementation lives in Gmsh, which is GPL and forbidden.
+  2012. DOI [10.1002/nme.3279](https://doi.org/10.1002/nme.3279). **Verdict: BUILD ON (the matching, B7.2a).**
+  Paper only: the implementation lives in Gmsh, which is GPL and forbidden. Its optimal matching chooses the
+  pairs; the split below stays as the all-quad guarantee.
 - **Recombination and split.** C. K. Lee, S. H. Lo. *A new scheme for the generation of a graded quadrilateral
   mesh.* Computers & Structures 52(5):847–857, 1994. DOI
   [10.1016/0045-7949(94)90070-1](https://doi.org/10.1016/0045-7949(94)90070-1). **Verdict: BUILD ON.** Triangles
@@ -987,8 +988,38 @@ boundary nodes, so faces sharing an edge share its nodes. DOIs below were checke
   [10.1016/0010-4485(78)90110-0](https://doi.org/10.1016/0010-4485(78)90110-0).
 - **Why the split method.** All-quad by construction given an even point count per loop; robustness is that of the
   constrained Delaunay triangulation (exists for every valid input; exact predicates); low implementation risk.
-  Its cost is irregular nodes and 120° corners in triangle-born quads, reduced by smoothing. The reasoning in full
-  is in the `quad` module docs.
+  Its cost is irregular nodes and 120° corners in triangle-born quads, reduced by smoothing and by pairing the
+  triangles optimally (B7.2a). The reasoning in full is in the `quad` module docs.
+
+**B7.2a Optimal pairing of triangles: maximum-weight matching** (implemented in `fieldcraft-mesh::matching`,
+used by `quad::free`, #1398). **Verdict: BUILD ON.** DOIs checked against Crossref on 2026-12-06.
+- J. Edmonds. *Paths, trees, and flowers.* Canad. J. Math. 17:449–467, 1965. DOI
+  [10.4153/CJM-1965-045-4](https://doi.org/10.4153/CJM-1965-045-4). Blossoms: shrinking odd cycles so augmenting
+  paths can be found in general graphs.
+- J. Edmonds. *Maximum matching and a polyhedron with 0,1-vertices.* J. Res. NBS 69B(1–2):125–130, 1965. DOI
+  [10.6028/jres.069B.013](https://doi.org/10.6028/jres.069B.013). The weighted problem, its linear programme and
+  the primal–dual method; the optimality conditions are checked on every result as a certificate.
+- Z. Galil. *Efficient algorithms for finding maximum matching in graphs.* ACM Comput. Surv. 18(1):23–38, 1986.
+  DOI [10.1145/6462.6502](https://doi.org/10.1145/6462.6502). The organisation in stages and dual changes
+  implemented.
+- Z. Galil, S. Micali, H. Gabow. *An O(EV log V) algorithm for finding a maximal weighted matching in general
+  graphs.* SIAM J. Comput. 15(1):120–130, 1986. DOI [10.1137/0215009](https://doi.org/10.1137/0215009). Duals kept
+  as a value and a rate, and the dual changes taken from a priority queue of events.
+- V. Kolmogorov. *Blossom V: a new implementation of a minimum cost perfect matching algorithm.* Math. Prog.
+  Comp. 1(1):43–67, 2009. DOI [10.1007/s12532-009-0002-8](https://doi.org/10.1007/s12532-009-0002-8). Paper only
+  (its code is under a research licence and was not read): the greedy, dual-feasible start, here for the
+  maximisation.
+- **Weights.** Blossom-Quad's cost `1 − η` (its eq. 4) as an integer badness `round(1000·(1 − η))`, in weights
+  that order three goals strictly: as many quadrilaterals as possible, then the least badness, then leftover
+  triangles away from the boundary (the proof is in the module docs). No hash maps, integer arithmetic, capped
+  work: past the cap the pairing is greedy, best first, and `QuadStats::greedy_pairing` says so.
+- **Measured** (`quad::tests::optimal_pairing_on_large_regions`, our own regions, matching at 2h then the split):
+  against greedy pairing of the same triangulations the optimal matching leaves 1–2% of the triangles (980 → 22,
+  1152 → 20, 494 → 12), so the share of interior nodes with four quadrilaterals rises from 0.84–0.85 to 0.90; mean η
+  is unchanged (0.79–0.80) and the worst η moves by a few hundredths either way (0.383 → 0.384, 0.415 → 0.368,
+  0.390 → 0.399). Blossom-Quad's Table I, on its own geometry, reports worst η 0.39 against 0.30 and mean 0.85
+  against 0.73; on ours the gain is in regularity, not in the worst element. The quality floor of a candidate pair
+  (today sin 15°, a numerical limit) is what trades triangles against bad quadrilaterals.
 
 **B7.3 Planar constrained Delaunay triangulation and refinement.** **Verdict: BUILD ON.**
 - A. Bowyer, *Computing Dirichlet tessellations*, Comput. J. 24(2):162–166, 1981,
