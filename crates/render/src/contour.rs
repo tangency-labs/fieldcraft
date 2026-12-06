@@ -16,6 +16,11 @@ pub struct Bands {
     /// Values above `max` go to an extra band, [`Bands::count`] (drawn in the "over" colour), not
     /// to the top band: the range was clamped below the field's maximum.
     pub over: bool,
+    /// The field is signed (see [`Bands::centred`]): [`bands_color`] draws it with the diverging map.
+    pub diverging: bool,
+    /// The field extends below `min` (a clamped legend): a diverging map then gives those values an "under" band,
+    /// [`Bands::under_band`], drawn in [`diverging_beyond`]. A sequential map keeps them in the bottom band.
+    pub clipped_below: bool,
 }
 
 impl Bands {
@@ -23,9 +28,9 @@ impl Bands {
     pub fn new(min: f64, max: f64, count: u32) -> Bands {
         let count = count.max(1);
         if !(min.is_finite() && max.is_finite()) {
-            return Bands { min: 0.0, max: 0.0, count, over: false };
+            return Bands { min: 0.0, max: 0.0, count, over: false, diverging: false, clipped_below: false };
         }
-        Bands { min: min.min(max), max: max.max(min), count, over: false }
+        Bands { min: min.min(max), max: max.max(min), count, over: false, diverging: false, clipped_below: false }
     }
 
     /// The bands of a field ranging over `[min, max]` drawn over `[lo, hi]` where given (a
@@ -36,12 +41,30 @@ impl Bands {
         if !(a < b) {
             return Bands::new(min, max, count);
         }
-        Bands { over: max > b, ..Bands::new(a, b, count) }
+        Bands { over: max > b, clipped_below: min < a, ..Bands::new(a, b, count) }
+    }
+
+    /// These bands for a signed field, drawn with the diverging map: an odd count when the range is symmetric about
+    /// zero (one more when the count is even), so zero lies mid-band and a field at rest is one colour, not two.
+    pub fn centred(self) -> Bands {
+        let symmetric = self.max > 0.0 && self.min == -self.max;
+        let count = if symmetric && self.count.is_multiple_of(2) { self.count + 1 } else { self.count };
+        Bands { count, diverging: true, ..self }
     }
 
     /// Whether band `k` is the "over" band (values above a clamped maximum).
     pub fn is_over(&self, k: u32) -> bool {
-        self.over && k >= self.count
+        self.over && k == self.count
+    }
+
+    /// The "under" band, after the "over" one when both exist: values below a clamped minimum of a diverging map.
+    pub fn under_band(&self) -> Option<u32> {
+        (self.diverging && self.clipped_below).then(|| self.count + u32::from(self.over))
+    }
+
+    /// Whether band `k` is the "under" band.
+    pub fn is_under(&self, k: u32) -> bool {
+        self.under_band() == Some(k)
     }
 
     /// The band a value lies in (values outside the range go to the end bands); `None` for a
@@ -52,6 +75,12 @@ impl Bands {
         }
         if self.over && v > self.max {
             return Some(self.count);
+        }
+        if v < self.min
+            && self.max > self.min
+            && let Some(under) = self.under_band()
+        {
+            return Some(under);
         }
         if self.max <= self.min {
             return Some(self.count / 2);
@@ -111,6 +140,41 @@ impl Bands {
     }
 }
 
+/// The smallest and largest finite value; `None` with no finite value.
+pub fn min_max(values: impl IntoIterator<Item = f64>) -> Option<(f64, f64)> {
+    values.into_iter().filter(|v| v.is_finite()).fold(None, |r, v| Some(r.map_or((v, v), |(lo, hi): (f64, f64)| (lo.min(v), hi.max(v)))))
+}
+
+/// A field's automatic colour range with some nodes left out (a wall layer whose values would flatten the rest).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerRange {
+    /// The range of the nodes kept: symmetric about zero for a signed field; `(0, 0)` with no finite value.
+    pub range: (f64, f64),
+    /// The extremes of the nodes left out, whether or not they lie in the range.
+    pub left_out: Option<(f64, f64)>,
+}
+
+impl LayerRange {
+    /// The left-out extremes when they lie beyond `[lo, hi]` (the end bands hold them).
+    pub fn beyond(&self, lo: f64, hi: f64) -> Option<(f64, f64)> {
+        self.left_out.filter(|&(a, b)| a < lo || b > hi)
+    }
+
+    /// The left-out extremes beyond the range itself.
+    pub fn wall(&self) -> Option<(f64, f64)> {
+        self.beyond(self.range.0, self.range.1)
+    }
+}
+
+/// The colour range of `values` (one per `labels`) over the nodes not in `left_out` (sorted labels). Every node sets it
+/// when there is no other finite value (or, for a `signed` field, no other nonzero one).
+pub fn layer_range(labels: &[u32], values: &[f64], left_out: &[u32], signed: bool) -> LayerRange {
+    let split = |out: bool| labels.iter().zip(values).filter(move |(l, _)| left_out.binary_search(l).is_ok() == out).map(|(_, v)| *v);
+    let kept = min_max(split(false)).filter(|(lo, hi)| !signed || lo.abs().max(hi.abs()) > 0.0).or_else(|| min_max(values.iter().copied()));
+    let range = kept.map_or((0.0, 0.0), |(lo, hi)| if signed { (-lo.abs().max(hi.abs()), lo.abs().max(hi.abs())) } else { (lo, hi) });
+    LayerRange { range, left_out: min_max(split(true)) }
+}
+
 /// Split a triangle (corners `p`, values `v`) into pieces that each lie in one band, and hand
 /// each piece (a convex polygon of 3 to 5 corners) to `out` with its band. A triangle with a
 /// value that is not a number is handed whole, with no band.
@@ -119,7 +183,9 @@ pub fn split_triangle(p: [Vec3; 3], v: [f64; 3], bands: &Bands, out: &mut impl F
         out(&p, None);
         return;
     };
-    if lo == hi {
+    // One band, unless a value lies below a clipped minimum: that part goes to the under band, as the over side's does.
+    let under = bands.under_band().is_some() && v.iter().any(|x| *x < bands.min);
+    if lo == hi && !under {
         out(&p, Some(lo));
         return;
     }
@@ -127,7 +193,7 @@ pub fn split_triangle(p: [Vec3; 3], v: [f64; 3], bands: &Bands, out: &mut impl F
     for k in lo..=hi {
         // The end bands also hold the values beyond the range, but for the "over" band above a
         // clamped maximum.
-        let below = if k == 0 { f64::NEG_INFINITY } else { bands.level(k.min(bands.count)) };
+        let below = if k == 0 && bands.under_band().is_none() { f64::NEG_INFINITY } else { bands.level(k.min(bands.count)) };
         let above = if k >= bands.count || (k + 1 == bands.count && !bands.over) { f64::INFINITY } else { bands.level(k + 1) };
         if below >= above {
             continue;
@@ -136,6 +202,13 @@ pub fn split_triangle(p: [Vec3; 3], v: [f64; 3], bands: &Bands, out: &mut impl F
         if piece.len() >= 3 {
             let pts: Vec<Vec3> = piece.iter().map(|(q, _)| *q).collect();
             out(&pts, Some(k));
+        }
+    }
+    if let Some(under) = bands.under_band() {
+        let piece = clip(&poly, bands.min, false);
+        if piece.len() >= 3 && poly.iter().any(|(_, v)| *v < bands.min) {
+            let pts: Vec<Vec3> = piece.iter().map(|(q, _)| *q).collect();
+            out(&pts, Some(under));
         }
     }
 }
@@ -175,14 +248,24 @@ fn clip(poly: &[(Vec3, f64)], level: f64, keep_above: bool) -> Vec<(Vec3, f64)> 
     out
 }
 
-/// The colour of band `k` of `count`: the colour scale `stops` (low to high) sampled at the
-/// band's middle.
-/// The colour of band `k` of `bands`: [`band_color`], or `over` for the band above a clamped
-/// maximum.
+/// The colour of band `k` of `bands`: [`band_color`], or `over` for the band above a clamped maximum. A diverging
+/// (signed) field takes the diverging map and [`diverging_beyond`] instead; `stops` and `over` are then unused.
 pub fn bands_color(stops: &[Rgb], over: Rgb, bands: &Bands, k: u32) -> Rgb {
+    if bands.diverging {
+        let count = bands.count.max(1);
+        return if bands.is_over(k) {
+            diverging_beyond(true)
+        } else if bands.is_under(k) {
+            diverging_beyond(false)
+        } else {
+            diverging_color((f64::from(k.min(count - 1)) + 0.5) / f64::from(count))
+        };
+    }
     if bands.is_over(k) { over } else { band_color(stops, k, bands.count) }
 }
 
+/// The colour of band `k` of `count`: the colour scale `stops` (low to high) sampled at the
+/// band's middle.
 pub fn band_color(stops: &[Rgb], k: u32, count: u32) -> Rgb {
     let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return Rgb(128, 128, 128) };
     if stops.len() == 1 {
@@ -197,6 +280,124 @@ pub fn band_color(stops: &[Rgb], k: u32, count: u32) -> Rgb {
     Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
 }
 
+// The diverging map: K. Moreland, "Diverging Color Maps for Scientific Visualization", ISVC 2009
+// (LNCS 5876, pp. 92-103), the cool-to-warm map. Colours are interpolated in Msh space, the polar form of
+// CIELAB (M = |Lab|, s = acos(L/M) the saturation angle, h = atan2(b, a) the hue).
+
+/// The cool end of the map, sRGB (the paper's blue).
+const COOL: Rgb = Rgb(59, 76, 192);
+/// The warm end of the map, sRGB (the paper's red).
+const WARM: Rgb = Rgb(180, 4, 38);
+/// The white point's `M` (L* = 100, a = b = 0): the midpoint of the map is white, so zero draws 255,255,255. Moreland
+/// (2009) puts the paper's midpoint at a near-white `M`; the owner chose the white point for readability. An end
+/// brighter than white keeps its own `M` as the floor.
+const WHITE_M: f64 = 100.0;
+/// Hue difference beyond which an interpolation between saturated colours is routed through the white midpoint (pi/3):
+/// Moreland (2009), the interpolation of section 5 and its sample code.
+const HUE_LIMIT: f64 = std::f64::consts::FRAC_PI_3;
+/// Saturation angle below which a colour counts as unsaturated and takes its hue from the other end: Moreland (2009),
+/// the same sample code.
+const UNSATURATED: f64 = 0.05;
+/// `M` margin within which a colour is as saturated as the reference when spinning the hue: Moreland (2009), the hue
+/// adjustment of the same sample code (`AdjustHue`).
+const SPIN_MARGIN: f64 = 0.1;
+/// D65 reference white (XYZ, Y = 1) of sRGB, the white point of the Lab conversion.
+const WHITE: [f64; 3] = [0.9505, 1.0, 1.089];
+/// The fraction of `M` kept by the colour beyond the range: the end colours darkened in Msh (our own choice,
+/// the paper has none) so they read as past the ends.
+const BEYOND_M: f64 = 0.6;
+
+#[derive(Clone, Copy)]
+struct Msh {
+    m: f64,
+    s: f64,
+    h: f64,
+}
+
+fn srgb_to_linear(c: u8) -> f64 {
+    let v = f64::from(c) / 255.0;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+fn linear_to_srgb(v: f64) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let c = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (c * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+const DELTA: f64 = 6.0 / 29.0;
+
+fn lab_f(t: f64) -> f64 {
+    if t > DELTA * DELTA * DELTA { t.cbrt() } else { t / (3.0 * DELTA * DELTA) + 4.0 / 29.0 }
+}
+
+fn lab_f_inv(t: f64) -> f64 {
+    if t > DELTA { t * t * t } else { 3.0 * DELTA * DELTA * (t - 4.0 / 29.0) }
+}
+
+fn rgb_to_msh(c: Rgb) -> Msh {
+    let (r, g, b) = (srgb_to_linear(c.0), srgb_to_linear(c.1), srgb_to_linear(c.2));
+    let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
+    let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
+    let z = 0.0193339 * r + 0.119_192 * g + 0.9503041 * b;
+    let (fx, fy, fz) = (lab_f(x / WHITE[0]), lab_f(y / WHITE[1]), lab_f(z / WHITE[2]));
+    let (l, a, bb) = (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
+    let m = (l * l + a * a + bb * bb).sqrt();
+    Msh { m, s: if m > 0.0 { (l / m).clamp(-1.0, 1.0).acos() } else { 0.0 }, h: bb.atan2(a) }
+}
+
+fn msh_to_rgb(c: Msh) -> Rgb {
+    let (l, a, b) = (c.m * c.s.cos(), c.m * c.s.sin() * c.h.cos(), c.m * c.s.sin() * c.h.sin());
+    let fy = (l + 16.0) / 116.0;
+    let (x, y, z) = (WHITE[0] * lab_f_inv(fy + a / 500.0), WHITE[1] * lab_f_inv(fy), WHITE[2] * lab_f_inv(fy - b / 200.0));
+    let r = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z;
+    let g = -0.969_266 * x + 1.8760108 * y + 0.0415560 * z;
+    let bl = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z;
+    Rgb(linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(bl))
+}
+
+/// The hue of an unsaturated colour of magnitude `unsat_m`, spun from the saturated colour `c` (the paper's AdjustHue).
+fn adjust_hue(c: Msh, unsat_m: f64) -> f64 {
+    if c.m >= unsat_m - SPIN_MARGIN {
+        return c.h;
+    }
+    let spin = c.s * (unsat_m * unsat_m - c.m * c.m).max(0.0).sqrt() / (c.m * c.s.sin());
+    if c.h > -HUE_LIMIT { c.h + spin } else { c.h - spin }
+}
+
+/// Moreland's cool-to-warm map at `t` in [0, 1] (0 cool, 0.5 white, 1 warm; outside is clamped).
+pub fn diverging_color(t: f64) -> Rgb {
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.5 };
+    msh_to_rgb(diverging_msh(rgb_to_msh(COOL), rgb_to_msh(WARM), t))
+}
+
+fn diverging_msh(mut a: Msh, mut b: Msh, mut t: f64) -> Msh {
+    if a.s > UNSATURATED && b.s > UNSATURATED && (a.h - b.h).abs() > HUE_LIMIT {
+        let mid = Msh { m: WHITE_M.max(a.m).max(b.m), s: 0.0, h: 0.0 };
+        if t < 0.5 {
+            b = mid;
+            t *= 2.0;
+        } else {
+            a = mid;
+            t = 2.0 * t - 1.0;
+        }
+    }
+    if a.s < UNSATURATED && b.s > UNSATURATED {
+        a.h = adjust_hue(b, a.m);
+    } else if b.s < UNSATURATED && a.s > UNSATURATED {
+        b.h = adjust_hue(a, b.m);
+    }
+    let mix = |x: f64, y: f64| (1.0 - t) * x + t * y;
+    Msh { m: mix(a.m, b.m), s: mix(a.s, b.s), h: mix(a.h, b.h) }
+}
+
+/// The colour of values beyond the map's warm (`high`) or cool end: that end with its `M` lowered by [`BEYOND_M`].
+pub fn diverging_beyond(high: bool) -> Rgb {
+    let mut c = rgb_to_msh(if high { WARM } else { COOL });
+    c.m *= BEYOND_M;
+    msh_to_rgb(c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +408,79 @@ mod tests {
             n = n + (p[i] - p[0]).cross(p[i + 1] - p[0]);
         }
         n.len() * 0.5
+    }
+
+    /// Moreland's cool-to-warm map at s = 0, 0.5, 1: the paper's ends within one 8-bit step, the white point between.
+    #[test]
+    fn the_diverging_map_matches_the_paper() {
+        let near = |a: Rgb, b: Rgb| a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1 && a.2.abs_diff(b.2) <= 1;
+        assert!(near(diverging_color(0.0), Rgb(59, 76, 192)), "{:?}", diverging_color(0.0));
+        assert_eq!(diverging_color(0.5), Rgb(255, 255, 255), "zero is the white point");
+        assert!(near(diverging_color(1.0), Rgb(180, 4, 38)), "{:?}", diverging_color(1.0));
+    }
+
+    /// A signed field's bands are symmetric about the white middle band; a one-sided field keeps its stops; the over
+    /// colour differs from both ends.
+    #[test]
+    fn signed_bands_use_the_diverging_map() {
+        let stops = [Rgb(0, 0, 255), Rgb(255, 0, 0)];
+        let b = Bands::new(-1.0, 1.0, 4).centred();
+        assert_eq!(b.count, 5);
+        let c = |k| bands_color(&stops, Rgb(1, 2, 3), &b, k);
+        assert_eq!(c(2), diverging_color(0.5));
+        assert!(c(2).0 > 200 && c(2).1 > 200 && c(2).2 > 200);
+        for k in 0..2 {
+            let (lo, hi) = (c(k), c(4 - k));
+            assert!(lo.2 > lo.0 && hi.0 > hi.2, "{lo:?} {hi:?}");
+        }
+        let one = Bands::new(0.0, 1.0, 4);
+        assert_eq!(bands_color(&stops, Rgb(1, 2, 3), &one, 1), band_color(&stops, 1, 4));
+        let over = Bands { over: true, ..b };
+        let beyond = bands_color(&stops, Rgb(1, 2, 3), &over, 5);
+        assert!(beyond != c(4) && beyond != c(0) && beyond != Rgb(1, 2, 3));
+        assert!(diverging_beyond(false) != c(0) && diverging_beyond(true) != c(4));
+    }
+
+    /// A triangle reaching below a clipped minimum draws that part in the under band, as one above a clipped maximum
+    /// draws in the over band.
+    #[test]
+    fn a_triangle_below_the_range_draws_the_under_band() {
+        let bands = Bands { clipped_below: true, ..Bands::new(-1.0, 1.0, 4).centred() };
+        let under = bands.under_band().expect("a signed range clipped below has an under band");
+        let p = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
+        let mut drawn = Vec::new();
+        split_triangle(p, [-5.0, -0.9, -0.9], &bands, &mut |_, band| drawn.push(band));
+        assert!(drawn.contains(&Some(under)), "{drawn:?}");
+        assert!(drawn.contains(&Some(0)), "the in-range part keeps band 0: {drawn:?}");
+    }
+
+    /// A range symmetric about zero gets an odd band count whose middle band holds zero; other ranges keep theirs.
+    #[test]
+    fn centred_bands_put_zero_mid_band() {
+        let b = Bands::new(-45.2, 45.2, 12).centred();
+        assert_eq!(b.count, 13);
+        assert_eq!(b.band(0.0), Some(6));
+        assert_eq!(b.band(1e-9), b.band(-1e-9));
+        assert_eq!(Bands::new(-1.0, 2.0, 12).centred().count, 12);
+        assert_eq!(Bands::new(-1.0, 1.0, 11).centred().count, 11);
+    }
+
+    /// The range leaves out the wall layer, symmetric about zero when signed; the layer's extremes beyond it are named.
+    #[test]
+    fn the_layer_range_leaves_out_the_wall_nodes() {
+        let (nodes, values) = ([1, 2, 3, 4], [0.5, -0.4, 5.0, -6.0]);
+        let unsigned = layer_range(&nodes, &values, &[3, 4], false);
+        assert_eq!((unsigned.range, unsigned.wall()), ((-0.4, 0.5), Some((-6.0, 5.0))));
+        assert_eq!(unsigned.beyond(-6.0, 5.0), None);
+        let signed = layer_range(&nodes, &values, &[3, 4], true);
+        assert_eq!((signed.range, signed.wall()), ((-0.5, 0.5), Some((-6.0, 5.0))));
+        for left_out in [&[][..], &[1, 2, 3, 4]] {
+            let all = layer_range(&nodes, &values, left_out, true);
+            assert_eq!((all.range, all.wall()), ((-6.0, 6.0), None));
+        }
+        assert_eq!(layer_range(&nodes, &values, &[], false).range, (-6.0, 5.0));
+        assert_eq!(layer_range(&[1, 2], &[f64::NAN, f64::NAN], &[], true).range, (0.0, 0.0));
+        assert_eq!(layer_range(&nodes, &[0.0, 0.0, 3.0, -2.0], &[3, 4], true).range, (-3.0, 3.0));
     }
 
     #[test]
