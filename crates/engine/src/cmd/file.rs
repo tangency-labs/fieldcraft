@@ -1959,7 +1959,8 @@ mod tests {
         let result = FvResult {
             step: "Flow".into(),
             cells: vec![0, 1, 2],
-            frames: vec![FvFrame { time: 0.0, velocity: vec![[1.0, 0.0, 0.0]; 3], pressure: vec![0.0, 0.5, -0.5] }],
+            nodes: vec![1, 2, 3],
+            frames: vec![FvFrame { time: 0.0, velocity: vec![[1.0, 0.0, 0.0]; 3], pressure: vec![0.0, 0.5, -0.5], vorticity: vec![0.0; 3] }],
             history: FvHistory {
                 times: vec![0.0],
                 groups: vec![ForceGroup { name: "Wall".into(), about: [0.0; 3], forces: vec![[1.0, 0.0, 0.0]], moments: vec![[0.0; 3]] }],

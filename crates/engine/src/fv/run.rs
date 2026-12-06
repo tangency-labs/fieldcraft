@@ -13,7 +13,7 @@ use fieldcraft_fv::step::{Evaluator, Solver, State, VISCOUS_NUMBER_LIMIT};
 use fieldcraft_model::Model;
 use fieldcraft_model::progress::{self, MAX_LIVE_ITEMS, Series};
 
-use super::case::{CONVECTIVE_NUMBER, FvCase, PatchKind, SPEED_FACTOR, case};
+use super::case::{CONVECTIVE_NUMBER, FvCase, PatchKind, SPEED_FACTOR, TwoD, case};
 use crate::{EngineError, Result};
 
 /// History samples per convective time L/U of the reference (the cylinder example's SAMPLES_PER_TIME): a shedding
@@ -93,7 +93,7 @@ pub fn solve(model: &Model, step: &str, options: &Options) -> Result<Run> {
     record(&evaluator, &start, &walls, &probes, &mut history)?;
     watch.sample(&start, &history, false);
     if schedule.is_frame(0) {
-        frames.push(frame_of(&start, &c.fluid));
+        frames.push(frame_of(&evaluator, &start, &c)?);
         watch.preview(&evaluator, &start, &labels);
     }
     while done < steps {
@@ -123,7 +123,7 @@ pub fn solve(model: &Model, step: &str, options: &Options) -> Result<Run> {
             watch.sample(&state, &history, done == steps);
         }
         if frame {
-            frames.push(frame_of(&state, &c.fluid));
+            frames.push(frame_of(&evaluator, &state, &c)?);
             watch.preview(&evaluator, &state, &labels);
         }
     }
@@ -148,6 +148,7 @@ pub fn solve(model: &Model, step: &str, options: &Options) -> Result<Run> {
     let result = FvResult {
         step: step.to_string(),
         cells: c.cells.clone(),
+        nodes: corner_nodes(model, &c.cells),
         frames,
         history,
         reference: c.reference,
@@ -318,18 +319,7 @@ impl<'a> Watch<'a> {
     /// The vorticity per cell (2D: the component along the normal of the one-cell-deep mesh; 3D: the magnitude) as the
     /// live preview. A state the evaluator refuses leaves the last preview.
     fn preview(&mut self, e: &Evaluator, state: &State, labels: &Arc<Vec<u32>>) {
-        let Ok(gradients) = e.velocity_gradients(state) else { return };
-        // g[k] is ∇u_k, so ω = ∇×u has the components below.
-        let values = gradients
-            .iter()
-            .map(|g| {
-                let w = [g[2][1] - g[1][2], g[0][2] - g[2][0], g[1][0] - g[0][1]];
-                match &self.case.two_dimensional {
-                    Some(d) => (0..3).map(|i| w[i] * d.normal[i]).sum::<f64>() as f32,
-                    None => w.iter().map(|x| x * x).sum::<f64>().sqrt() as f32,
-                }
-            })
-            .collect();
+        let Ok(values) = vorticity(e, state, self.case.two_dimensional.as_ref()) else { return };
         progress::live_preview("vorticity", state.time, labels, values);
     }
 
@@ -454,14 +444,39 @@ fn record(e: &Evaluator, state: &State, walls: &[(String, u16)], probes: &[([f64
     Ok(())
 }
 
-/// A frame of the cell fields in single precision: velocity and gauge pressure.
-fn frame_of(state: &State, fluid: &fieldcraft_fv::step::Fluid) -> FvFrame {
+/// The labels of the nodes of `cells` (model element labels), ascending and without repeats.
+fn corner_nodes(model: &Model, cells: &[u32]) -> Vec<u32> {
+    let mut nodes: Vec<u32> = cells.iter().filter_map(|l| model.element(*l)).flat_map(|e| e.nodes.iter().copied()).collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes
+}
+
+/// The vorticity per cell (2D: the component along the normal of the one-cell-deep mesh; else the magnitude).
+fn vorticity(e: &Evaluator, state: &State, two_d: Option<&TwoD>) -> Result<Vec<f32>> {
+    let gradients = e.velocity_gradients(state)?;
+    // g[k] is ∇u_k, so ω = ∇×u has the components below.
+    Ok(gradients
+        .iter()
+        .map(|g| {
+            let w = [g[2][1] - g[1][2], g[0][2] - g[2][0], g[1][0] - g[0][1]];
+            match two_d {
+                Some(d) => (0..3).map(|i| w[i] * d.normal[i]).sum::<f64>() as f32,
+                None => w.iter().map(|x| x * x).sum::<f64>().sqrt() as f32,
+            }
+        })
+        .collect())
+}
+
+/// A frame of the cell fields in single precision: velocity, gauge pressure and vorticity.
+fn frame_of(e: &Evaluator, state: &State, c: &FvCase) -> Result<FvFrame> {
     let n = state.density.len();
-    FvFrame {
+    Ok(FvFrame {
         time: state.time,
         velocity: (0..n).map(|i| state.velocity(i).map(|x| x as f32)).collect(),
-        pressure: state.density.iter().map(|r| fluid.pressure(*r) as f32).collect(),
-    }
+        pressure: state.density.iter().map(|r| c.fluid.pressure(*r) as f32).collect(),
+        vorticity: vorticity(e, state, c.two_dimensional.as_ref())?,
+    })
 }
 
 #[cfg(test)]

@@ -15,6 +15,8 @@ pub struct FvResult {
     pub step: String,
     /// Model element labels of the cells, strictly ascending.
     pub cells: Vec<u32>,
+    /// Model node labels of the cells' corners, strictly ascending.
+    pub nodes: Vec<u32>,
     pub frames: Vec<FvFrame>,
     pub history: FvHistory,
     /// The reference of force coefficients; None when the case has no flow direction (no inflow) or, in 3D, none was given.
@@ -32,6 +34,8 @@ pub struct FvFrame {
     pub time: f64,
     pub velocity: Vec<[f32; 3]>,
     pub pressure: Vec<f32>,
+    /// Per cell: the component along the normal of a one-cell-deep mesh, else the magnitude.
+    pub vorticity: Vec<f32>,
 }
 
 /// Sampled at `times`; `groups[g].forces[k]` is group g's force at time k, its moments about the group's point.
@@ -125,15 +129,19 @@ impl FvResult {
         if !self.cells.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
             return Err(Error::Invalid("the result's cells are not strictly ascending".into()));
         }
+        if !self.nodes.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
+            return Err(Error::Invalid("the result's nodes are not strictly ascending".into()));
+        }
         for (k, frame) in self.frames.iter().enumerate() {
             if !frame.time.is_finite() {
                 return Err(Error::Invalid(format!("frame {k} has the time {}, not a finite number", frame.time)));
             }
-            if frame.velocity.len() != n || frame.pressure.len() != n {
+            if frame.velocity.len() != n || frame.pressure.len() != n || frame.vorticity.len() != n {
                 return Err(Error::Invalid(format!(
-                    "frame {k} has {} velocities and {} pressures for {n} cells",
+                    "frame {k} has {} velocities, {} pressures and {} vorticities for {n} cells",
                     frame.velocity.len(),
-                    frame.pressure.len()
+                    frame.pressure.len(),
+                    frame.vorticity.len()
                 )));
             }
         }
