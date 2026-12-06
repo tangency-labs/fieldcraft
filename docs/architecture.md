@@ -185,7 +185,11 @@ Three checks keep the pin current:
 5. **Structured hex and face meshing.** Faces get all-quad meshes on shared, prescribed edge
    nodes (`fieldcraft-mesh::quad`): transfinite interpolation for four-sided faces (Gordon and
    Hall 1973), and for free faces a half-resolution constrained Delaunay triangulation,
-   recombination (Lee and Lo 1994) and one uniform split that lands on the boundary nodes, then
+   recombination (Lee and Lo 1994) whose pairs an optimal matching of the triangles chooses first
+   (Blossom-Quad, Remacle et al. 2012; Edmonds' weighted matching in `fieldcraft-mesh::matching`;
+   greedy pairing past its work cap), a repair that splits back pairs at boundary vertices that
+   lost too many elements and pairs the freed triangles again where it can, and one
+   uniform split that lands on the boundary nodes, then
    smoothing and untangling; every quad is checked with exact predicates. One `SizeField` trait
    (`fieldcraft-mesh::size`) sets interior sizes and edge divisions, with even counts per loop.
    Mapped and swept hex build on these face meshes (`fieldcraft-mesh::hex`, `mesh.hex.generate`):
