@@ -1323,6 +1323,24 @@ faces and bodies share an edge.
   Jacobian around the node does not drop (Freitag 1997, B7.4), and the exact corner test about the
   face normal. The cross-field point placement of the shell survey (P3.4) can replace the
   recombination later without changing the rest.
+- **Orientation (cross) field over the shell** (`shell::field`, #1400; the aligned quad
+  meshers of #1353 place points along it). Extrinsic 4-RoSy smoothing: neighbouring crosses
+  compared in 3D by their best-matching representatives, so the field follows sharp features and
+  curvature directions without detecting them; nonlinear Gauss–Seidel on a hierarchy of about
+  log₂|V| levels of neighbour pairings: W. Jakob, M. Tarini, D. Panozzo, O. Sorkine-Hornung,
+  *Instant field-aligned meshes*, ACM TOG 34(6), 2015 (the extrinsic energy: §3.2), DOI
+  [10.1145/2816795.2818078](https://doi.org/10.1145/2816795.2818078). Read: full (the authors'
+  PDF). Implemented from the paper only: its code belongs to a meshing application. Our changes:
+  curve tangents are hard constraints, the start is deterministic (curve tangents spread breadth
+  first on the coarsest level), pairing is in a sorted order with index tie-breaks and leftover
+  vertices join a neighbour's pair, and each greedy colour class is one parallel phase, so the
+  field does not depend on the thread count or platform. Singularity indices (quarter turns
+  around a triangle, the cross carried by the smallest rotation between vertex normals) and
+  their sum, the Euler characteristic: N. Ray, B. Vallet, W. C. Li, B. Lévy, *N-symmetry
+  direction field design*, ACM TOG 27(2), 2008, DOI
+  [10.1145/1356682.1356683](https://doi.org/10.1145/1356682.1356683); F. Knöppel, K. Crane,
+  U. Pinkall, P. Schröder, *Globally optimal direction fields*, ACM TOG 32(4), 2013, DOI
+  [10.1145/2461912.2462005](https://doi.org/10.1145/2461912.2462005).
 
 ## Part C: Datasets and benchmarks
 
