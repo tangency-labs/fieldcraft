@@ -8,12 +8,14 @@
 use fieldcraft_solver::{BucklingResult, FrequencyResult, StaticResult};
 use serde_json::{Value, json};
 
+use super::fluid_forces::{self, NO_REFERENCE};
 use super::opt;
 use super::results::{Cell, Table, Want, step_for};
 use crate::requirement::Requirement;
 use crate::results::{Field, Kind, Pick, Quantity, field_values, with_unit};
 use crate::schema::ProblemKind;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
+use fieldcraft_fv::result::FvResult;
 
 pub const XY: CommandSpec = CommandSpec {
     id: "results.xy",
@@ -154,6 +156,9 @@ fn ids(list: &[&str]) -> String {
 
 /// The series `y` asks for on step `step`'s result `r`, against `axis`.
 fn series<'a>(s: &'a Session, step: &str, r: &'a StepResult, axis: Axis, y: &Value) -> Result<Series<'a>> {
+    if let StepResult::FluidFv(f) = r {
+        return fv_series(s, step, f.as_ref(), y);
+    }
     let x_label = axis.label(s);
     let units = s.units();
     let unit = |q: Quantity| crate::results::unit_of(q, units);
@@ -441,8 +446,79 @@ fn natural(step: &str, r: &StepResult) -> Result<Axis> {
         Kind::Harmonic(_) => Ok(Axis::Frequency),
         Kind::Magnetostatic(_) => Err(EngineError::Params(format!("step `{step}` is a magnetostatic step: one state, nothing to plot against"))),
         Kind::Fluid(_) => Err(EngineError::Params(format!("step `{step}` is a fluid step: it has no series to plot yet"))),
-        Kind::FluidFv(_) => Err(EngineError::Params(format!("step `{step}` is a finite-volume fluid step: it has no series to plot yet"))),
+        Kind::FluidFv(_) => Ok(Axis::Time),
     }
+}
+
+/// A finite-volume step's series against time: `{"history": "c_d" | "c_l" | "force_x" | "force_y" | "force_z", "wall": group}`
+/// or `{"probe": k, "field": "speed" | "velocity_x" | "velocity_y" | "velocity_z" | "pressure"}`.
+fn fv_series<'a>(s: &'a Session, step: &str, f: &'a FvResult, y: &Value) -> Result<Series<'a>> {
+    let units = s.units();
+    let unit = |q: Quantity| crate::results::unit_of(q, units);
+    let times = &f.history.times;
+    let time = move |i: usize| times.get(i).copied().unwrap_or(f64::NAN);
+    let (y_label, values, y_shown): (String, Vec<f64>, Shown<'a>) = if let Some(name) = y.get("history") {
+        let name = name.as_str().ok_or_else(|| y_error("`history` must be a name"))?;
+        let wall = y.get("wall").and_then(Value::as_str).ok_or_else(|| y_error("a finite-volume history needs `wall`: a force group"))?;
+        let group = fluid_forces::wall_group(f, wall).map_err(|e| y_error(e.to_string()))?;
+        match name {
+            "c_d" | "c_l" => {
+                let reference = f.reference.as_ref().ok_or_else(|| y_error(format!("step `{step}`: {NO_REFERENCE}")))?;
+                let drag = name == "c_d";
+                let values = group.forces.iter().map(|force| {
+                    let (d, l) = reference.coefficients(*force);
+                    if drag { d } else { l }
+                });
+                let label = if drag { "Drag coefficient C_d" } else { "Lift coefficient C_l" };
+                (format!("{label} on {wall}"), values.collect(), plain())
+            }
+            "force_x" | "force_y" | "force_z" => {
+                let k = match name {
+                    "force_x" => 0,
+                    "force_y" => 1,
+                    _ => 2,
+                };
+                let values = group.forces.iter().map(|force| force[k]).collect();
+                let label =
+                    with_unit(&format!("Force {} on {wall}", name.trim_start_matches("force_").to_uppercase()), unit(Quantity::Force).as_deref());
+                (label, values, shown_as(s, Quantity::Force))
+            }
+            _ => return Err(y_error("`history` must be one of c_d, c_l, force_x, force_y, force_z")),
+        }
+    } else if let Some(k) = y.get("probe") {
+        let count = f.history.probes.len();
+        let index =
+            k.as_u64().and_then(|k| usize::try_from(k).ok()).filter(|k| *k < count).ok_or_else(|| {
+                y_error(if count == 0 { "the step has no probes".to_string() } else { format!("probe must be 0 to {}", count - 1) })
+            })?;
+        let probe = &f.history.probes[index];
+        let field = y.get("field").and_then(Value::as_str).ok_or_else(|| y_error("a probe needs `field`"))?;
+        let component = |c: usize| probe.velocity.iter().map(move |v| f64::from(v[c])).collect::<Vec<f64>>();
+        let (title, q, values): (&str, Quantity, Vec<f64>) = match field {
+            "speed" => (
+                "Speed",
+                Quantity::Velocity,
+                probe.velocity.iter().map(|v| v.iter().map(|c| f64::from(*c) * f64::from(*c)).sum::<f64>().sqrt()).collect(),
+            ),
+            "velocity_x" => ("Velocity X", Quantity::Velocity, component(0)),
+            "velocity_y" => ("Velocity Y", Quantity::Velocity, component(1)),
+            "velocity_z" => ("Velocity Z", Quantity::Velocity, component(2)),
+            "pressure" => ("Pressure", Quantity::Pressure, probe.pressure.iter().map(|p| f64::from(*p)).collect()),
+            _ => return Err(y_error("`field` must be speed, velocity_x, velocity_y, velocity_z or pressure")),
+        };
+        (with_unit(&format!("{title} at probe {index}"), unit(q).as_deref()), values, shown_as(s, q))
+    } else {
+        return Err(y_error("a finite-volume step has `history` (with `wall`) or `probe` (with `field`)"));
+    };
+    Ok(Series {
+        x_label: Axis::Time.label(s),
+        y_label,
+        len: times.len(),
+        point: Box::new(move |i| Ok((time(i), values.get(i).copied().unwrap_or(f64::NAN)))),
+        x_shown: shown_as(s, Quantity::Time),
+        y_shown,
+        frames: false,
+    })
 }
 
 fn xy(s: &mut Session, p: &Value) -> Result<Value> {

@@ -3892,6 +3892,13 @@ pub const FLOW_SURFACE: &[Field] = &[
     .hint("the field shown"),
     FLUID_FRAME,
 ];
+/// A finite-volume force group's name (`fluid_forces`' walls).
+const FV_WALL: Field = text("", "Wall").help("A wall group of the finite-volume step (its name as the step's results list it).").req();
+pub const FLUID_FORCES: &[Field] = &[
+    SOLVED,
+    num("from", "From", D::Time).help("Start of the statistics; empty: the end of the start-up ramp."),
+    list("walls", "Walls", &FV_WALL, 64).help("Wall groups to report; all when empty."),
+];
 pub const FLUID_MEASURE: &[Field] = &[
     SOLVED,
     int("frame", "Frame", 0, 1_000_000_000).help("Saved frame to measure; defaults to the last frame."),
@@ -3916,12 +3923,14 @@ pub const STREAMLINES: &[Field] = &[
     FLUID_FRAME,
 ];
 pub const EXPORT_CSV: &[Field] = &[
-    choice("what", "Export", &[("reactions", "Reaction sums"), ("probe", "Probed nodes")]).help("What to write.").req().def("\"reactions\""),
+    choice("what", "Export", &[("reactions", "Reaction sums"), ("probe", "Probed nodes or cells"), ("forces", "Fluid forces (finite volume)")]).help("What to write.").req().def("\"reactions\""),
     path("path", "File", true).help("The CSV file to write.").req(),
     SOLVED,
     references("sets", "Sets", C::Set).help("Reactions: the sets to sum; the step's BC sets when empty.").hint("the step's BC sets"),
     xyz("about", "About point", D::Length).help("Reactions: the point moments are taken about."),
     labels("nodes", "Nodes", LabelOf::Node).help("Probe: the node labels."),
+    list("walls", "Walls", &FV_WALL, 64).help("Fluid forces: the wall groups; all when empty."),
+    int("probe", "Probe", 0, 1_000_000).help("Finite-volume probe: the probe index from 0; all probes when empty."),
     reference("set", "Set", C::Set).help("Probe: a set whose nodes to read."),
     points("at", "Points", D::Length, 10_000).help("Probe: points to read at the nearest nodes."),
     int("mode", "Mode", 1, 1_000_000).help("Probe: the mode to read, for frequency and buckling steps."),
@@ -3978,6 +3987,8 @@ const XY_SERIES: &[Field] = &[
     choice("quantity", "Quantity", XY_NODE_QUANTITIES).help("What of the history node to plot."),
     reference("reaction", "Reaction set", C::Set).help("Nonlinear static: the reaction sum on this set per frame; with Component."),
     choice("component", "Component", XY_COMPONENTS).help("The reaction's component."),
+    int("probe", "Probe", 0, 1_000_000).help("A finite-volume step's probe, from 0; with Field."),
+    text("wall", "Wall").help("A finite-volume step's wall group; with History (c_d, c_l, force_x, force_y, force_z)."),
 ];
 
 pub const RESULTS_XY: &[Field] = &[
