@@ -192,7 +192,7 @@ mod disk {
     use super::{backup_path, version_backup_paths};
     use crate::{Error, FORMAT_VERSION, Result};
 
-    fn io_error(path: &Path, e: std::io::Error) -> Error {
+    pub(crate) fn io_error(path: &Path, e: std::io::Error) -> Error {
         Error::Io(format!("{}: {e}", path.display()))
     }
 
@@ -242,21 +242,21 @@ mod disk {
         result
     }
 
-    fn temp_beside(path: &Path, tag: &str) -> PathBuf {
+    pub(crate) fn temp_beside(path: &Path, tag: &str) -> PathBuf {
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         path.with_file_name(format!(".{name}.{tag}.{}.{seq}.tmp", std::process::id()))
     }
 
-    fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
         f.write_all(bytes)?;
         f.sync_all()
     }
 
     /// Flush the directory entry (the rename) to disk where the platform allows it.
-    fn sync_dir(path: &Path) {
+    pub(crate) fn sync_dir(path: &Path) {
         #[cfg(unix)]
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
             && let Ok(d) = fs::File::open(dir)
