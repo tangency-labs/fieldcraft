@@ -38,11 +38,16 @@ impl Stepper for GpuZone {
     }
 
     fn advance(&mut self, steps: u64) -> Result<(), FvError> {
-        GpuZone::advance(self, steps).map_err(to_fv)
+        GpuZone::advance_ahead(self, steps).map_err(to_fv)
+    }
+
+    fn request_state(&mut self) -> Result<Option<State>, FvError> {
+        GpuZone::request_state(self).map_err(to_fv)?;
+        Ok(None)
     }
 
     fn state(&mut self) -> Result<State, FvError> {
-        GpuZone::state(self).map_err(to_fv)
+        GpuZone::take_state(self).map_err(to_fv)
     }
 
     fn steps_done(&self) -> u64 {

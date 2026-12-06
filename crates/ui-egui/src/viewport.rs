@@ -57,10 +57,11 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     // model framed this frame keeps clear of it from the first frame on.
     let empty = app.display().bounds.is_empty() && app.busy().is_none();
     let external = fieldcraft_engine::external_view::visible(&app.session).is_some();
-    if !empty && !external {
+    if !empty && !external && app.chrome_drawn() {
         selection_bar(app, ui, content);
     }
-    app.viewport.overlays = overlays(app, ui, rect, content, &t);
+    // A clean capture is framed over the whole viewport: its hidden cards reserve nothing.
+    app.viewport.overlays = if app.chrome_drawn() { overlays(app, ui, rect, content, &t) } else { Vec::new() };
     // The overlays settle a frame or two after a resize or another step: the model is checked
     // again until they have.
     if app.viewport.recheck > 0 {
@@ -121,9 +122,11 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     if !external {
         crate::path_panel::overlay(app, &painter, rect, &t);
     }
-    axis_view(app, ui, content);
-    navigation::bar(app, ui, content);
-    status_toast(app, ui, content);
+    if app.chrome_drawn() {
+        axis_view(app, ui, content);
+        navigation::bar(app, ui, content);
+        status_toast(app, ui, content);
+    }
 }
 
 /// How long an information message stays in the view (seconds), SolidCraft's six.
@@ -199,6 +202,10 @@ fn overlays(app: &mut ModelApp, ui: &egui::Ui, rect: Rect, content: Rect, t: &To
     if let Some(plot) = app.plot() {
         let bar = selection_bar_rect(ui.ctx());
         let legend = crate::results_panel::legend_rect(&plot, &ui.painter_at(rect), rect, content, bar, t);
+        app.place("legend", legend);
+        out.push(legend);
+    }
+    if let Some(legend) = crate::monitor::legend_rect(app, &ui.painter_at(rect), content) {
         app.place("legend", legend);
         out.push(legend);
     }

@@ -1,12 +1,12 @@
 //! `results.*`: what the results display shows (deformed shape, contours, mode shapes,
 //! animation; a fluid step's slice, coloured obstacles and streamlines) and reaction sums. The display is session state ([`ResultsView`]): these
-//! commands are not edits, so they are not journalled or undone.
+//! commands are not edits, so they are not journalled or undone; `results.view.save` is the one that writes into the model (its step's saved range).
 
 use crate::schema::ProblemKind;
 use serde_json::{Value, json};
 
 use super::{fluid_forces, opt, xyz};
-use crate::flow::{Axis, FlowView, MAX_STREAMLINE_STEPS, MAX_STREAMLINES, SliceView, symmetry_position};
+use crate::flow::{Axis, FlowView, MAX_STREAMLINE_STEPS, MAX_STREAMLINES, SliceView, StreamlineView, symmetry_position};
 use crate::requirement::Requirement;
 use crate::results::{Field, Kind, MAX_BANDS, MIN_BANDS, ResultsView};
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
@@ -117,8 +117,18 @@ pub const STREAMLINES: CommandSpec = CommandSpec {
     params: r#"{"step": "Flow", "show": true, "field"?: "velocity" | "pressure" | "temperature", "count": 64, "max_steps": 4000, "seeds": [[x, y, z], …], "line": {"from": [x, y, z], "to": [x, y, z]}, "frame": 10} — streamlines of a fluid step, traced downstream through its velocity field (trilinear between the cells, midpoint rule, half-cell steps) and coloured by speed or temperature when that field is selected (plain for pressure): from `seeds` (at most 2000 points), from `count` points evenly along `line`, or else from `count` seeds (1 to 2000, default 64) on the inlet face upstream of the obstacles; each at most `max_steps` steps (1 to 100000, default 4000), 2 000 000 points in all; `show: false` hides them; `frame` as for results.slice. Replies with the view and `traced`: the streamlines, their points, the seeds and how many started none (outside the fluid)"#,
     form: Some(super::forms::STREAMLINES),
     kind: CommandKind::Session,
-    requires: &[Requirement::Result, Requirement::FluidResult],
+    requires: &[Requirement::Result, Requirement::FlowResult],
     run: streamlines,
+};
+
+pub const VIEW_SAVE: CommandSpec = CommandSpec {
+    id: "results.view.save",
+    label: "Save Range to Step",
+    params: r#"{} — saves the shown finite-volume vorticity range into its step as `vorticity_range`, a multiple of U/D (the reference's speed over its length), so the range follows unit and size changes; the shown upper bound is taken (a lower bound left must be its negative). A model edit: undo restores the step's range"#,
+    form: Some(&[]),
+    kind: CommandKind::Model,
+    requires: &[Requirement::ResultsShown],
+    run: view_save,
 };
 
 pub const CLEAR: CommandSpec = CommandSpec {
@@ -268,7 +278,12 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         if f == Field::WallHeatFlux {
             return Err(EngineError::Params(format!("wall heat flux is not available for step `{step}`: it requires thermal obstacle histories")));
         }
-        return Err(EngineError::Params(format!("{} is not available for step `{step}` (mode shapes have no stress scale)", f.label())));
+        let lacks = match r.kind() {
+            Kind::Fluid(_) | Kind::FluidFv(_) if f.is_stress() => format!("a flow result has no stress fields ({})", f.label()),
+            Kind::Frequency(_) | Kind::Buckling(_) if f.is_stress() => format!("{} is not available (mode shapes have no stress scale)", f.label()),
+            _ => format!("step `{step}` has no {}", f.label().to_lowercase()),
+        };
+        return Err(EngineError::Params(lacks));
     }
     // The legend's range is in the field's display unit; it is kept in SI.
     let range = match (p.get("range"), field, s.latest_result(&step)) {
@@ -554,10 +569,75 @@ fn surface(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn streamlines(s: &mut Session, p: &Value) -> Result<Value> {
-    let (step, r) = fluid_step(s, p)?;
+    let step = step_for(s, p, Want::Frames)?;
+    let r = s.latest_result(&step).map(|(r, _)| r.clone()).ok_or_else(|| EngineError::Params(solved_list(s)))?;
+    if let Kind::FluidFv(f) = r.kind() {
+        return fv_streamlines(s, p, &step, &r, f);
+    }
     let Kind::Fluid(f) = r.kind() else { return Err(EngineError::Params(format!("step `{step}` is not a fluid step"))) };
-    let show = opt::<bool>(p, "show")?.unwrap_or(true);
     let field = fluid_field(p, &r)?;
+    let args = streamline_args(p)?;
+    let frame = fluid_frame(f, p)?;
+    let v = view_of(s, &step)?;
+    set_fluid_field(v, field);
+    let mut flow = FlowView::of(v, f).into_owned();
+    flow.streamlines = streamline_settings(flow.streamlines.take(), args);
+    if frame.is_some() {
+        v.frame = frame;
+    }
+    let pick = v.pick();
+    let traced = flow.streamlines.clone();
+    v.flow = Some(flow);
+    let mut out = s.results_report();
+    if let Some(sl) = traced {
+        // Traced once: the plot drawn after this reply takes the same lines from the session.
+        let k = crate::flow::frame_index(f, pick)?;
+        let (seeds, lines) = s.traced.trace(&r, k, &sl)?;
+        out["traced"] = traced_report(&lines, seeds, sl.max_steps);
+    }
+    Ok(out)
+}
+
+/// [`streamlines`] for a finite-volume step: the same arguments, traced through its cells on the model.
+fn fv_streamlines(
+    s: &mut Session,
+    p: &Value,
+    step: &str,
+    r: &std::sync::Arc<crate::StepResult>,
+    f: &fieldcraft_fv::result::FvResult,
+) -> Result<Value> {
+    let args = streamline_args(p)?;
+    let last = f.frames.len().saturating_sub(1) as u64;
+    let frame = whole(p, "frame", 0..=last)?.and_then(|k| usize::try_from(k).ok());
+    let v = view_of(s, step)?;
+    let mut flow = v.flow.clone().unwrap_or(FlowView { slice: None, surface: false, streamlines: None });
+    flow.streamlines = streamline_settings(flow.streamlines.take(), args);
+    if frame.is_some() {
+        v.frame = frame;
+    }
+    let pick = v.pick();
+    let traced = flow.streamlines.clone();
+    v.flow = Some(flow);
+    let mut out = s.results_report();
+    if let Some(sl) = traced {
+        let (k, _) = crate::fv::fields::pick_frame(f, pick)?;
+        let (seeds, lines) = s.traced.trace_fv(&s.model, r, k, &sl)?;
+        out["traced"] = traced_report(&lines, seeds, sl.max_steps);
+    }
+    Ok(out)
+}
+
+/// The arguments of a streamlines command, checked.
+struct StreamlineArgs {
+    show: bool,
+    count: Option<u32>,
+    max_steps: Option<u32>,
+    seeds: Option<Vec<[f64; 3]>>,
+    line: Option<([f64; 3], [f64; 3])>,
+}
+
+fn streamline_args(p: &Value) -> Result<StreamlineArgs> {
+    let show = opt::<bool>(p, "show")?.unwrap_or(true);
     let count = count_param(p, "count", MAX_STREAMLINES)?;
     let max_steps = count_param(p, "max_steps", MAX_STREAMLINE_STEPS)?;
     let max = MAX_STREAMLINES as usize;
@@ -584,42 +664,46 @@ fn streamlines(s: &mut Session, p: &Value) -> Result<Value> {
     if seeds.is_some() && line.is_some() {
         return Err(EngineError::invalid("line", "give `seeds` or `line`, not both"));
     }
-    let frame = fluid_frame(f, p)?;
-    let v = view_of(s, &step)?;
-    set_fluid_field(v, field);
-    let mut flow = FlowView::of(v, f).into_owned();
-    flow.streamlines = if show {
-        let mut sl = flow.streamlines.take().unwrap_or_default();
-        sl.count = count.unwrap_or(sl.count);
-        sl.max_steps = max_steps.unwrap_or(sl.max_steps);
-        sl.seeds = match (seeds, line) {
-            (Some(points), _) => Some(points),
-            (None, Some((a, b))) => {
-                let n = sl.count.max(1);
-                let at = |i: u32| if n == 1 { 0.5 } else { f64::from(i) / f64::from(n - 1) };
-                Some((0..n).map(|i| std::array::from_fn(|k| a[k] + (b[k] - a[k]) * at(i))).collect())
-            }
-            (None, None) => None,
-        };
-        Some(sl)
-    } else {
-        None
+    Ok(StreamlineArgs { show, count, max_steps, seeds, line })
+}
+
+/// The streamline settings a command sets: `current` with the arguments applied, or none when they hide them.
+fn streamline_settings(current: Option<StreamlineView>, a: StreamlineArgs) -> Option<StreamlineView> {
+    if !a.show {
+        return None;
+    }
+    let mut sl = current.unwrap_or_default();
+    sl.count = a.count.unwrap_or(sl.count);
+    sl.max_steps = a.max_steps.unwrap_or(sl.max_steps);
+    sl.seeds = match (a.seeds, a.line) {
+        (Some(points), _) => Some(points),
+        (None, Some((from, to))) => {
+            let n = sl.count.max(1);
+            let at = |i: u32| if n == 1 { 0.5 } else { f64::from(i) / f64::from(n - 1) };
+            Some((0..n).map(|i| std::array::from_fn(|k| from[k] + (to[k] - from[k]) * at(i))).collect())
+        }
+        (None, None) => None,
     };
-    if frame.is_some() {
-        v.frame = frame;
+    Some(sl)
+}
+
+/// The `traced` part of a streamlines reply: the lines, their points, the seeds and how many started none.
+fn traced_report(lines: &[fieldcraft_render::flow::Streamline], seeds: usize, max_steps: u32) -> Value {
+    use fieldcraft_render::flow::{MAX_STREAMLINE_POINTS, StopReason};
+    let points: usize = lines.iter().map(|l| l.points.len()).sum();
+    let count = |why: StopReason| lines.iter().filter(|l| l.stop == why).count();
+    let (step_cap, budget) = (count(StopReason::StepCap), count(StopReason::Budget));
+    let mut warnings = Vec::new();
+    if step_cap > 0 {
+        warnings.push(format!("{step_cap} of {} lines reached the step cap of {max_steps} steps and were cut short", lines.len()));
     }
-    let pick = v.pick();
-    let traced = flow.streamlines.clone();
-    v.flow = Some(flow);
-    let mut out = s.results_report();
-    if let Some(sl) = traced {
-        // Traced once: the plot drawn after this reply takes the same lines from the session.
-        let k = crate::flow::frame_index(f, pick)?;
-        let (seeds, lines) = s.traced.trace(&r, k, &sl)?;
-        let points: usize = lines.iter().map(|l| l.points.len()).sum();
-        out["traced"] = json!({"streamlines": lines.len(), "points": points, "seeds": seeds, "no_start": seeds.saturating_sub(lines.len())});
+    if budget > 0 {
+        warnings.push(format!("{budget} of {} lines were cut short by the point budget of {MAX_STREAMLINE_POINTS} points", lines.len()));
     }
-    Ok(out)
+    json!({"streamlines": lines.len(), "points": points, "seeds": seeds, "no_start": seeds.saturating_sub(lines.len()),
+        "stopped": {"boundary": count(StopReason::Boundary), "solid": count(StopReason::Solid), "stagnant": count(StopReason::Stagnant),
+            "step_cap": step_cap, "budget": budget, "lost": count(StopReason::Lost)},
+        "warnings": warnings})
 }
 
 fn fluid_field(p: &Value, r: &crate::StepResult) -> Result<Option<Field>> {
@@ -646,6 +730,38 @@ fn set_fluid_field(view: &mut ResultsView, field: Option<Field>) {
         }
         view.contour = Some(field);
     }
+}
+
+/// Saves the shown vorticity range of a finite-volume step into its model step, as the multiple of U/D its bound is.
+fn view_save(s: &mut Session, _: &Value) -> Result<Value> {
+    let view = s.results_view.clone().ok_or_else(|| EngineError::Params("no result is shown".into()))?;
+    let multiple = {
+        let Some((r, _)) = s.latest_result(&view.step) else { return Err(EngineError::Params(format!("step `{}` has no result", view.step))) };
+        let crate::StepResult::FluidFv(f) = r.as_ref() else {
+            return Err(EngineError::Params("the shown result is not a finite-volume step".into()));
+        };
+        if view.contour != Some(Field::Vorticity) {
+            return Err(EngineError::Params("the shown contour is not the vorticity".into()));
+        }
+        let reference =
+            f.reference.as_ref().ok_or_else(|| EngineError::Params("the step has no reference speed and length to scale a range by".into()))?;
+        let Some(bound) = view.range_max else {
+            return Err(EngineError::Params("the shown range follows the field: set a range with results.contour first".into()));
+        };
+        if view.range_min.is_some_and(|lo| lo != -bound) {
+            return Err(EngineError::Params("the shown vorticity range is not symmetric about zero".into()));
+        }
+        (bound / reference.rate(), bound)
+    };
+    let (multiple, bound) = multiple;
+    let mut step = s.model.step(&view.step).cloned().ok_or_else(|| EngineError::Params(format!("no step `{}`", view.step)))?;
+    let fieldcraft_model::Procedure::FluidFv(mut flow) = step.procedure.clone() else {
+        return Err(EngineError::Params(format!("step `{}` is not a finite-volume step", view.step)));
+    };
+    flow.vorticity_range = Some(multiple);
+    step.set_procedure(fieldcraft_model::Procedure::FluidFv(flow));
+    s.model.replace_step(step)?;
+    Ok(json!({"step": view.step, "vorticity_range": multiple, "bound": bound}))
 }
 
 fn clear(s: &mut Session, _: &Value) -> Result<Value> {
@@ -1643,6 +1759,82 @@ mod tests {
         assert!(r["contour"].get("legend").is_none(), "{r}");
     }
 
+    /// On a solved finite-volume step every Results-tab command runs from its form, or is unavailable naming what the
+    /// result lacks, or refuses naming the result; none asks for a solve. The contour form offers the step's own fields.
+    #[test]
+    fn every_results_command_fits_a_finite_volume_result() {
+        let mut s = crate::fv::case::tests::channel([8, 4, 1]);
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        let ids = [
+            "results.deformed",
+            "results.contour",
+            "results.modes",
+            "results.animate",
+            "solve.probe",
+            "results.reactions",
+            "results.fluid.measure",
+            "results.fluid.forces",
+            "results.linearize",
+            "results.xy",
+            "results.path",
+            "results.streamlines",
+            "results.export.vtu",
+            "results.openfoam",
+        ];
+        for id in ids {
+            let spec = crate::find_command(id).unwrap();
+            let message = match s.availability(spec) {
+                Err(u) => u.to_string(),
+                Ok(()) => {
+                    let params = spec.form.map_or(json!({}), |f| crate::schema::prefill(f, &json!({})));
+                    match s.execute(id, &params) {
+                        Ok(_) => continue,
+                        Err(e) => e.to_string(),
+                    }
+                }
+            };
+            assert!(!message.contains("Needs a solved") && !message.contains("Solve ›"), "{id}: {message}");
+        }
+        let (choices, start) = Field::form_choices(&s, Some("Flow")).unwrap();
+        let result = s.latest_result("Flow").unwrap().0.clone();
+        let mut available: Vec<&str> = Field::available(&result).map(Field::id).collect();
+        available.push("none");
+        assert_eq!(choices, available);
+        assert_eq!(Some(start), s.results_view.as_ref().and_then(|v| v.contour).map(Field::id));
+        let e = s.execute("results.contour", &json!({"step": "Flow", "field": "von_mises"})).unwrap_err().to_string();
+        assert!(e.contains("a flow result has no stress fields"), "{e}");
+    }
+
+    /// results.view.save writes the shown vorticity range into its step as a multiple of U/D, undoably; a range that is
+    /// not symmetric about zero is refused.
+    #[test]
+    fn results_view_save_writes_the_shown_vorticity_range_into_its_step() {
+        let mut s = crate::fv::case::tests::channel([8, 4, 1]);
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        let scale = {
+            let r = s.latest_result("Flow").unwrap().0.clone();
+            let crate::StepResult::FluidFv(f) = r.as_ref() else { panic!("not a finite-volume result") };
+            let reference = f.reference.as_ref().expect("the channel has walls to set the reference length");
+            reference.speed / reference.length
+        };
+        let saved = |s: &crate::Session| match &s.model.step("Flow").unwrap().procedure {
+            fieldcraft_model::Procedure::FluidFv(f) => f.vorticity_range,
+            _ => None,
+        };
+        s.execute("results.contour", &json!({"field": "vorticity", "range": {"max": 3.0}})).unwrap();
+        let reply = s.execute("results.view.save", &json!({})).unwrap();
+        let written = saved(&s).expect("the range is saved");
+        let shown = s.units().express(fieldcraft_model::units::Quantity::StrainRate, written * scale).unwrap();
+        assert!((reply["bound"].as_f64().unwrap() - shown).abs() <= 1e-12 * shown.abs(), "{reply}");
+        assert_eq!(s.result_steps().collect::<Vec<_>>(), vec![("Flow", true)], "a display setting leaves the result current");
+        assert!((written - 3.0 / scale).abs() < 1e-12 * written.abs().max(1.0), "{written}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(saved(&s), None, "undo restores the automatic range");
+        s.execute("results.contour", &json!({"field": "vorticity", "range": {"min": -1.0, "max": 3.0}})).unwrap();
+        assert!(s.execute("results.view.save", &json!({})).is_err(), "an asymmetric range is refused");
+        assert_eq!(saved(&s), None);
+    }
+
     #[test]
     fn the_display_follows_the_commands_and_is_not_an_edit() {
         let mut s = solved();
@@ -1743,6 +1935,43 @@ mod tests {
         let mut s = Session { default_units: crate::units::si().clone(), ..Session::default() };
         s.store_result(crate::StepResult::Fluid(Box::new(crate::flow::tests::channel())));
         s
+    }
+
+    /// results.streamlines on a finite-volume step: the default seeds lie on the inflow face, every line runs to the
+    /// outflow, the plot carries them over the nodes' box, and hostile counts are refused.
+    #[test]
+    fn fv_streamlines_run_from_the_inflow_to_the_outflow() {
+        let mut s = crate::fv::case::tests::channel([8, 4, 1]);
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        let r = s.latest_result("Flow").unwrap().0.clone();
+        let reply = s.execute("results.streamlines", &json!({"step": "Flow", "count": 4})).unwrap();
+        assert_eq!((reply["traced"]["seeds"].as_u64(), reply["traced"]["no_start"].as_u64()), (Some(4), Some(0)), "{reply}");
+        let crate::StepResult::FluidFv(f) = r.as_ref() else { panic!("not a finite-volume result") };
+        let bounds = crate::fv::flow::bounds(&s.model, f);
+        let sl = StreamlineView { count: 4, ..StreamlineView::default() };
+        let (_, lines) = s.traced.trace_fv(&s.model, &r, f.frames.len() - 1, &sl).unwrap();
+        assert!(!lines.is_empty(), "{reply}");
+        let length = bounds.max.x - bounds.min.x;
+        for l in lines.iter() {
+            let (first, last) = (l.points[0], *l.points.last().unwrap());
+            // A seed sits inside the inflow face's first cell, a quarter of a cell from the face.
+            assert!(first.x >= bounds.min.x && first.x - bounds.min.x < 0.1 * length, "{first:?}");
+            // A line stops at its last point in the mesh: the midpoint sample past the outflow face ends it a step short.
+            assert!(bounds.max.x - last.x >= 0.0 && bounds.max.x - last.x < 0.1 * length, "{last:?}");
+        }
+        let view = s.results_view.clone().unwrap();
+        let plot = crate::flow::plot_fv(&s.model, &view, &r, &s.traced).unwrap();
+        assert!(!plot.streamlines.is_empty());
+        assert_eq!(plot.bounds(), bounds);
+        // A cap of two steps cuts every line short: the reply counts them and warns.
+        let capped = s.execute("results.streamlines", &json!({"step": "Flow", "count": 4, "max_steps": 2})).unwrap();
+        assert_eq!(
+            (capped["traced"]["stopped"]["step_cap"].as_u64(), capped["traced"]["warnings"].as_array().map(Vec::len)),
+            (Some(4), Some(1)),
+            "{capped}"
+        );
+        assert!(s.execute("results.streamlines", &json!({"step": "Flow", "count": 5000})).is_err());
+        assert!(s.execute("results.streamlines", &json!({"step": "Flow", "count": 4, "max_steps": 0})).is_err());
     }
 
     /// A fluid step is shown with velocity on a slice across the flow, its obstacles coloured

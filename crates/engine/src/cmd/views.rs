@@ -20,7 +20,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const SAVE: CommandSpec = CommandSpec {
     id: "view.save",
     label: "Save View",
-    params: r#"{"name": "Cutaway", "camera"?: {"yaw": -70, "pitch": 18, "distance"?: 300, "target"?: [x, y, z] | {"center_of": "mass" | "bbox", "bodies"?}, "fit"?: true, "fov"?: 0, "roll"?: 0}, "results"?: true} — keeps the camera (ui.camera's parameters; by default the one last aimed in this session: the app's viewport, or the last MCP picture's) and what the results display shows (`results: false` the camera only) as a named view, saved with the model and shown when it opens (it becomes the current view; a view of that name is replaced). Each part is stored in the parameter shape of the command that sets it (results.deformed, results.modes, results.frame, results.contour, results.slice, results.surface, results.streamlines), with `units` naming the system its bare numbers are in; view state, outside the definition and its results' hash"#,
+    params: r#"{"name": "Cutaway", "camera"?: {"yaw": -70, "pitch": 18, "distance"?: 300, "target"?: [x, y, z] | {"center_of": "mass" | "bbox", "bodies"?}, "fit"?: true, "box"?: {"min": [x, y, z], "max": [x, y, z]}, "fov"?: 0, "roll"?: 0}, "results"?: true} — keeps the camera (ui.camera's parameters, and `box`: the direction of view fitted to that box in model units, centred on it, in place of `target` and `distance`; by default the one last aimed in this session: the app's viewport, or the last MCP picture's) and what the results display shows (`results: false` the camera only) as a named view, saved with the model and shown when it opens (it becomes the current view; a view of that name is replaced). Each part is stored in the parameter shape of the command that sets it (results.deformed, results.modes, results.frame, results.contour, results.slice, results.surface, results.streamlines), with `units` naming the system its bare numbers are in; view state, outside the definition and its results' hash"#,
     form: Some(super::forms::VIEW_SAVE),
     kind: CommandKind::Session,
     requires: &[],
@@ -161,6 +161,8 @@ fn aim_in(aim: &Aim, from: &DisplaySystem, to: &DisplaySystem) -> Aim {
     if let Some(Target::Point(p)) = &aim.target {
         out.target = Some(Target::Point(fieldcraft_render::Vec3::new(length(p.x), length(p.y), length(p.z))));
     }
+    let point = |p: fieldcraft_render::Vec3| fieldcraft_render::Vec3::new(length(p.x), length(p.y), length(p.z));
+    out.fit_box = aim.fit_box.map(|b| fieldcraft_render::Aabb3 { min: point(b.min), max: point(b.max) });
     out
 }
 

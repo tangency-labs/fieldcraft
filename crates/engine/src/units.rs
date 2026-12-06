@@ -490,6 +490,7 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     ("deck.openfoam", &[("/location", Dim::Length)]),
+    ("results.view.save", &[("/bound", Dim::Of(Quantity::StrainRate))]),
     (
         "results.fluid.forces",
         &[

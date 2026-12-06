@@ -664,7 +664,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     };
     shown.step = Some(view.step.clone());
     let colors = p.glyphs.over_results(p.background.1);
-    if matches!(result.kind(), Kind::Fluid(_)) {
+    if matches!(result.kind(), Kind::Fluid(_) | Kind::FluidFv(_)) {
         // The part as it is, with the flow drawn through and around it.
         let mut scene = model_scene(s, &base, p);
         let mut bounds = base.bounds;
@@ -807,6 +807,9 @@ pub struct Aim {
     /// The roll about the line of sight in degrees, in (−180, 180] (0: upright, what a camera
     /// saved before the roll existed has).
     pub roll: f64,
+    /// A box the picture fits, instead of a target and a distance: its centre is the target and the distance fits
+    /// it to the frame at the viewport's aspect (the Fit path, [`Camera::fit_about`]).
+    pub fit_box: Option<Aabb3>,
 }
 
 impl Aim {
@@ -817,7 +820,7 @@ impl Aim {
 
     /// Looking from `at`, with the target left as it is.
     pub fn new(at: Orientation) -> Self {
-        Aim { at, target: None, fit: false, fov: None, roll: 0.0 }
+        Aim { at, target: None, fit: false, fov: None, roll: 0.0, fit_box: None }
     }
 
     /// The same, aimed at [`Target::MODEL`] unless it names a target: as a picture of its own is.
@@ -843,6 +846,9 @@ impl Aim {
         if self.roll != 0.0 {
             v["roll"] = self.roll.into();
         }
+        if let Some(b) = &self.fit_box {
+            v["box"] = serde_json::json!({"min": [b.min.x, b.min.y, b.min.z], "max": [b.max.x, b.max.y, b.max.z]});
+        }
         v
     }
 }
@@ -853,9 +859,9 @@ impl Aim {
 /// line of sight, degrees, wrapped to (−180, 180]). Hostile input is refused or clamped.
 pub fn camera(p: &Value) -> Result<Aim> {
     let bad = |m: &str| EngineError::Params(format!("camera: {m}"));
-    let o = p.as_object().ok_or_else(|| bad("an object {yaw, pitch, distance?, target?, fit?, fov?, roll?}"))?;
-    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "yaw" | "pitch" | "distance" | "target" | "fit" | "fov" | "roll")) {
-        return Err(bad(&format!("unknown field `{}` (yaw, pitch, distance, target, fit, fov, roll)", k.chars().take(40).collect::<String>())));
+    let o = p.as_object().ok_or_else(|| bad("an object {yaw, pitch, distance?, target?, fit?, box?, fov?, roll?}"))?;
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "yaw" | "pitch" | "distance" | "target" | "fit" | "box" | "fov" | "roll")) {
+        return Err(bad(&format!("unknown field `{}` (yaw, pitch, distance, target, fit, box, fov, roll)", k.chars().take(40).collect::<String>())));
     }
     let given = |k: &str| o.get(k).filter(|v| !v.is_null());
     let mut core = serde_json::Map::new();
@@ -873,6 +879,10 @@ pub fn camera(p: &Value) -> Result<Aim> {
     if fit && at.distance.is_some() {
         return Err(bad("give `distance` or `fit`, not both"));
     }
+    let fit_box = given("box").map(box_of).transpose()?;
+    if fit_box.is_some() && (at.distance.is_some() || target.is_some() || fit) {
+        return Err(bad("give `box` alone, or `target` with `distance` or `fit`"));
+    }
     let fov = match given("fov") {
         None => None,
         Some(v) => Some(
@@ -889,7 +899,28 @@ pub fn camera(p: &Value) -> Result<Aim> {
             if r > 180.0 { r - 360.0 } else { r }
         }
     };
-    Ok(Aim { at, target, fit, fov, roll })
+    Ok(Aim { at, target, fit, fov, roll, fit_box })
+}
+
+/// A camera's `box`: `{min: [x, y, z], max: [x, y, z]}`, each corner below the other in every axis.
+fn box_of(v: &Value) -> Result<Aabb3> {
+    let bad = |m: &str| EngineError::Params(format!("camera: box {m}"));
+    let o = v.as_object().ok_or_else(|| bad("must be {min: [x, y, z], max: [x, y, z]}"))?;
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "min" | "max")) {
+        return Err(bad(&format!("has an unknown field `{}` (min, max)", k.chars().take(40).collect::<String>())));
+    }
+    let corner = |k: &str| -> Result<Vec3> {
+        let v = o.get(k).ok_or_else(|| bad(&format!("needs `{k}`")))?;
+        match target(v)? {
+            Target::Point(p) => Ok(p),
+            _ => Err(bad(&format!("`{k}` must be [x, y, z]"))),
+        }
+    };
+    let (min, max) = (corner("min")?, corner("max")?);
+    if !(min.x < max.x && min.y < max.y && min.z < max.z) {
+        return Err(bad("`min` must be below `max` in every axis"));
+    }
+    Ok(Aabb3 { min, max })
 }
 
 fn target(v: &Value) -> Result<Target> {
@@ -997,6 +1028,12 @@ fn aimed_upright(pic: &Picture, aim: &Aim, mut cam: Camera, aspect: f64) -> Resu
     cam.orient(&Orientation { distance: None, ..aim.at });
     if let Some(f) = aim.fov {
         cam.fov = f.to_radians();
+    }
+    if let Some(b) = &aim.fit_box {
+        cam.target = Vec3::new(0.5 * (b.min.x + b.max.x), 0.5 * (b.min.y + b.max.y), 0.5 * (b.min.z + b.max.z));
+        cam.roll = aim.roll.to_radians();
+        cam.fit_about(b, aspect);
+        return Ok(cam);
     }
     let Some(target) = &aim.target else {
         cam.orient(&aim.at);
@@ -1119,7 +1156,9 @@ fn aim_si(s: &Session, aim: &Aim) -> Aim {
         Some(Target::Point(p)) => Some(Target::Point(Vec3::new(length_si(s, p.x), length_si(s, p.y), length_si(s, p.z)))),
         t => t.clone(),
     };
-    Aim { at: orientation_si(s, &aim.at), target, ..aim.clone() }
+    let point = |p: Vec3| Vec3::new(length_si(s, p.x), length_si(s, p.y), length_si(s, p.z));
+    let fit_box = aim.fit_box.map(|b| Aabb3 { min: point(b.min), max: point(b.max) });
+    Aim { at: orientation_si(s, &aim.at), target, fit_box, ..aim.clone() }
 }
 
 /// The camera `cam` as an [`Aim`] in the session's display units: what `view.save` keeps of a
@@ -1139,6 +1178,7 @@ pub fn aim_of(cam: &Camera, s: &Session) -> Aim {
         fit: false,
         fov: Some(cam.fov.to_degrees()).filter(|f| f.is_finite() && *f > 0.0),
         roll: Some(cam.roll.to_degrees()).filter(|r| r.is_finite()).unwrap_or(0.0),
+        fit_box: None,
     }
 }
 

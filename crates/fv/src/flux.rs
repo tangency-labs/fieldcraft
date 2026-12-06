@@ -91,10 +91,7 @@ pub fn face_stresses_into(
     fill(out, FACES_PER_TASK, |f| {
         let o = g.owner[f] as usize;
         let (gr, du) = match g.neighbour[f] {
-            NO_CELL => match boundary_u(f) {
-                Some(ub) => (grad_u[o], sub(ub, u[o])),
-                None => return [[0.0; 3]; 3],
-            },
+            NO_CELL => return boundary_u(f).map_or([[0.0; 3]; 3], |ub| boundary_face_stress(mesh, mu, mu_bulk, f, u[o], &grad_u[o], ub)),
             n => {
                 let n = n as usize;
                 (blend_t(g.lambda[f], &grad_u[o], &grad_u[n]), sub(u[n], u[o]))
@@ -103,6 +100,12 @@ pub fn face_stresses_into(
         stress(mu, mu_bulk, &correct_gradient(gr, g.delta[f], du, g.dd[f]))
     });
     Ok(())
+}
+
+/// The viscous stress of boundary face `f` that carries the velocity `ub`, from its owner's velocity and gradient.
+pub fn boundary_face_stress(mesh: &Mesh, mu: f64, mu_bulk: f64, f: usize, u_owner: V3, grad_owner: &T3, ub: V3) -> T3 {
+    let g = mesh.geometry();
+    stress(mu, mu_bulk, &correct_gradient(*grad_owner, g.delta[f], sub(ub, u_owner), g.dd[f]))
 }
 
 /// Viscous force on each cell: Σ ±τ_f S_f (τ_f·S_f with (τ·S)_i = Σ_j τ_ij S_j).

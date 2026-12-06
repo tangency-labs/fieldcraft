@@ -38,6 +38,15 @@ pub fn wall_force(mesh: &Mesh, patches: &[u16], face_pressure: &[f64], stresses:
             stresses.len()
         )));
     }
+    wall_force_by(mesh, patches, about, |f| match (face_pressure.get(f), stresses.get(f)) {
+        (Some(&p), Some(&tau)) => Ok((p, tau)),
+        _ => Err(Error::Internal(format!("face {f} has no pressure or stress"))),
+    })
+}
+
+/// [`wall_force`] with the pressure and stress of a wall face `f` from `at(f)`, called for the faces of `patches`
+/// only, in face order.
+pub fn wall_force_by(mesh: &Mesh, patches: &[u16], about: [f64; 3], mut at: impl FnMut(usize) -> Result<(f64, [[f64; 3]; 3])>) -> Result<WallForce> {
     if !about.iter().all(|c| c.is_finite()) {
         return Err(Error::Invalid("the moment point is not finite".into()));
     }
@@ -45,7 +54,7 @@ pub fn wall_force(mesh: &Mesh, patches: &[u16], face_pressure: &[f64], stresses:
         return Err(Error::Invalid(format!("patch {p} is not in the mesh ({} patches)", mesh.patches())));
     }
     let mut force = WallForce::default();
-    for ((face, &pressure), tau) in mesh.faces().iter().zip(face_pressure).zip(stresses) {
+    for (index, face) in mesh.faces().iter().enumerate() {
         let patch = match face.side {
             Side::Patch(patch) => patch,
             Side::Cell { .. } => continue,
@@ -53,6 +62,7 @@ pub fn wall_force(mesh: &Mesh, patches: &[u16], face_pressure: &[f64], stresses:
         if !patches.contains(&patch) {
             continue;
         }
+        let (pressure, tau) = at(index)?;
         // S points out of the fluid, into the wall: the pressure pushes the wall along S, the viscous
         // traction on the wall is −τ S.
         let s = face.area;

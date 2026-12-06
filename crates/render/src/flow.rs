@@ -26,9 +26,9 @@ pub const MAX_STREAMLINE_STEPS: usize = 100_000;
 /// Most points of all the streamlines traced at once.
 pub const MAX_STREAMLINE_POINTS: usize = 2_000_000;
 /// A streamline's step, in cells.
-const STEP: f64 = 0.5;
+pub(crate) const STEP: f64 = 0.5;
 /// A speed below this fraction of the field's largest is still fluid, where a streamline ends.
-const STILL: f64 = 1e-6; // unit-factors: relative to the field's largest speed
+pub(crate) const STILL: f64 = 1e-6; // unit-factors: relative to the field's largest speed
 /// Interpolation weights summing to less than this leave no value to interpolate.
 const NO_WEIGHT: f64 = 1e-9; // unit-factors: a sum of interpolation weights
 
@@ -304,11 +304,30 @@ pub fn sample_with(grid: &CellGrid, value: impl Fn(usize) -> Option<f64>, p: Vec
     best.map_or(f64::NAN, |(_, x)| x)
 }
 
-/// A traced streamline: its points from the seed downstream and the speed at each.
+/// Why a streamline stopped (the reply counts them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StopReason {
+    /// It left the domain or the mesh through a boundary face.
+    Boundary,
+    /// It entered a solid cell.
+    Solid,
+    /// Its speed fell to still fluid.
+    Stagnant,
+    /// It reached its step cap.
+    #[default]
+    StepCap,
+    /// The points of all the lines reached [`MAX_STREAMLINE_POINTS`].
+    Budget,
+    /// A point could not be located in a cell, or the velocity there was not finite.
+    Lost,
+}
+
+/// A traced streamline: its points from the seed downstream, the speed at each, and why it stopped.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Streamline {
     pub points: Vec<Vec3>,
     pub speed: Vec<f64>,
+    pub stop: StopReason,
 }
 
 /// The velocity at `p` interpolated trilinearly between the cell centres (solid cells at rest);
@@ -348,14 +367,14 @@ pub fn streamlines(grid: &CellGrid, velocity: &[[f32; 3]], solid: &[bool], seeds
     let still = STILL * fastest;
     let h = STEP * grid.spacing;
     // The flow's direction and speed at a point in the fluid.
-    let dir = |p: Vec3| -> Option<(Vec3, f64)> {
-        let cell = grid.cell_at(p)?;
+    let dir = |p: Vec3| -> Result<(Vec3, f64), StopReason> {
+        let cell = grid.cell_at(p).ok_or(StopReason::Boundary)?;
         if solid.get(cell).copied().unwrap_or(false) {
-            return None;
+            return Err(StopReason::Solid);
         }
-        let u = velocity_at(grid, velocity, solid, p)?;
+        let u = velocity_at(grid, velocity, solid, p).ok_or(StopReason::Boundary)?;
         let s = u.len();
-        (s > still).then(|| (u * (1.0 / s), s))
+        if s > still { Ok((u * (1.0 / s), s)) } else { Err(StopReason::Stagnant) }
     };
     let max_steps = max_steps.min(MAX_STREAMLINE_STEPS);
     let mut budget = MAX_STREAMLINE_POINTS;
@@ -364,27 +383,57 @@ pub fn streamlines(grid: &CellGrid, velocity: &[[f32; 3]], solid: &[bool], seeds
         if budget == 0 {
             break;
         }
-        let Some((mut d, s)) = dir(seed) else { continue };
-        let mut line = Streamline { points: vec![seed], speed: vec![s] };
-        budget -= 1;
-        let mut p = seed;
-        for _ in 0..max_steps {
-            if budget == 0 {
-                break;
-            }
-            let Some((mid, _)) = dir(p + d * (0.5 * h)) else { break };
-            let q = p + mid * h;
-            let Some((next, s)) = dir(q) else { break };
-            line.points.push(q);
-            line.speed.push(s);
-            budget -= 1;
-            (p, d) = (q, next);
-        }
+        let Ok(start) = dir(seed) else { continue };
+        let line = trace_line(seed, ((), start.0, start.1), max_steps, &mut budget, |()| h, |(), p| dir(p).map(|(d, s)| ((), d, s)));
         if line.points.len() >= 2 {
             out.push(line);
         }
     }
     out
+}
+
+/// One streamline from `seed` by the midpoint rule on the unit tangent: `start` is the hint (where the seed was
+/// found), unit direction and speed there; `step(hint)` the step length; `dir(hint, p)` the hint, direction and
+/// speed at `p`, or why the line ends. Each point spends one of `budget`.
+pub(crate) fn trace_line<H: Copy>(
+    seed: Vec3,
+    start: (H, Vec3, f64),
+    max_steps: usize,
+    budget: &mut usize,
+    step: impl Fn(H) -> f64,
+    mut dir: impl FnMut(H, Vec3) -> Result<(H, Vec3, f64), StopReason>,
+) -> Streamline {
+    let (mut hint, mut d, s) = start;
+    let mut line = Streamline { points: vec![seed], speed: vec![s], stop: StopReason::StepCap };
+    *budget -= 1;
+    let mut p = seed;
+    for _ in 0..max_steps {
+        if *budget == 0 {
+            line.stop = StopReason::Budget;
+            break;
+        }
+        let h = step(hint);
+        let (mid_hint, mid, _) = match dir(hint, p + d * (0.5 * h)) {
+            Ok(v) => v,
+            Err(why) => {
+                line.stop = why;
+                break;
+            }
+        };
+        let q = p + mid * h;
+        let (next_hint, next, s) = match dir(mid_hint, q) {
+            Ok(v) => v,
+            Err(why) => {
+                line.stop = why;
+                break;
+            }
+        };
+        line.points.push(q);
+        line.speed.push(s);
+        *budget -= 1;
+        (p, d, hint) = (q, next, next_hint);
+    }
+    line
 }
 
 /// `count` seeds (at most [`MAX_STREAMLINES`]) on a lattice across the grid's face at the low
@@ -550,11 +599,13 @@ mod tests {
         assert!(l.speed.iter().all(|s| (s - 2.0).abs() < 1e-6));
         // A step cap.
         assert_eq!(streamlines(&g, &u, &[], &[seed], 3)[0].points.len(), 4);
+        assert_eq!(streamlines(&g, &u, &[], &[seed], 3)[0].stop, StopReason::StepCap);
         // A solid cell across the way at x = 5.
         let mut solid = vec![false; n];
         solid[g.index([5, 1, 1])] = true;
         let blocked = streamlines(&g, &u, &solid, &[seed], 1000);
         assert!(blocked[0].points.iter().all(|p| p.x < 5.0), "{:?}", blocked[0].points.last());
+        assert_eq!((blocked[0].stop, streamlines(&g, &u, &[], &[seed], 1000)[0].stop), (StopReason::Solid, StopReason::Boundary));
         // Outside, in a solid cell, in still fluid: no streamline.
         let none = [Vec3::new(-1.0, 1.5, 1.5), Vec3::new(5.5, 1.5, 1.5), Vec3::new(f64::NAN, 0.0, 0.0)];
         assert!(streamlines(&g, &u, &solid, &none, 1000).is_empty());

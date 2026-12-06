@@ -22,7 +22,7 @@ pub const LINEARIZE: CommandSpec = CommandSpec {
     params: r#"{"step": "Pressure", "from": [x, y, z], "to": [x, y, z], "points": 41} — linearises the stresses of a solved linear static step along the line from `from` to `to` (a stress classification line through a wall, in undeformed reference coordinates, both ends on its surfaces), following ASME VIII-2 Annex 5-A: each containing solid element's own nodal stresses (extrapolated from its integration points, not averaged with its neighbours) are interpolated with its shape functions at `points` equally spaced stations (odd, 5 to 1001, default 41) and integrated with Simpson's rule. Replies, in the line's local frame (`frame`: x along the line, z the global axis least aligned with it, Z preferred, y completing the right-handed frame; tensors as `components`, xx, yy, zz, xy, xz, yz), the `membrane` tensor, the `bending` tensor at `from` and at `to` (the two normal stresses in the section and the shear between them carry bending; the normal stress along the line and the shears on its planes do not), the `peak` and `total` tensors at both ends, the `equivalent` (von Mises) stresses of the membrane, of membrane plus bending and of the total at both ends, the `length`, and the `samples` (`x` from `from`, `stress`). Refused by name: a stale result; a frequency, nonlinear static, explicit, heat or fluid step; axisymmetric and other 2D models (not supported yet); coincident ends or a length under 1e-9 of the model's size; an end or station outside the solid elements or across a gap (the first such point is named); an even number of points. Allowable stresses are not judged: they depend on the design code edition and the material. A query: not journalled"#,
     form: Some(super::forms::RESULTS_LINEARIZE),
     kind: CommandKind::Session,
-    requires: &[Requirement::Result],
+    requires: &[Requirement::Result, Requirement::LinearStaticResult],
     run: linearize,
 };
 
@@ -350,6 +350,10 @@ mod tests {
         let mut s = Session::default();
         crate::cmd::solve::tests::cantilever(&mut s);
         s.execute("solve.frequency", &json!({"step": "Modes"})).unwrap();
+        // With no linear static result the command is unavailable, and says what the results lack.
+        let err = s.execute("results.linearize", &json!({"step": "Modes", "from": [1, 0.5, 0.5], "to": [9, 0.5, 0.5]})).unwrap_err().to_string();
+        assert!(err.contains("no linear static stresses"), "{err}");
+        s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
         let err = s.execute("results.linearize", &json!({"step": "Modes", "from": [1, 0.5, 0.5], "to": [9, 0.5, 0.5]})).unwrap_err().to_string();
         assert!(err.contains("not a linear static step"), "{err}");
         s.execute("model.step.create", &json!({"name": "NL", "procedure": {"type": "nonlinear_static", "initial_increment": 0.5}, "boundary_conditions": ["clamp"], "loads": ["push"]}))

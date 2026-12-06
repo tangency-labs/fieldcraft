@@ -770,7 +770,17 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn flow(time_step: Option<f64>, ramp: Option<f64>) -> FluidFv {
-        FluidFv { domain: "Wake".into(), end_time: 1.0, time_step, frames: 10, frames_from: None, ramp, reference: None, probes: vec![] }
+        FluidFv {
+            domain: "Wake".into(),
+            end_time: 1.0,
+            time_step,
+            frames: 10,
+            frames_from: None,
+            ramp,
+            reference: None,
+            probes: vec![],
+            vorticity_range: None,
+        }
     }
 
     pub(crate) fn with_flow(mut s: Session, r: FluidRegion, f: FluidFv) -> Session {

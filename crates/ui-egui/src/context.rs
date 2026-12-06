@@ -91,7 +91,7 @@ fn inspector_selection(app: &ModelApp) -> Option<Info> {
 /// example, clicking Show on a Check Model row keeps the report open and shows the selected
 /// definition's properties beneath it).
 fn inspector_secondary(app: &ModelApp) -> Option<Info> {
-    if app.reply.is_some() && !crate::results::panel_active(&app.session) { inspector_selection(app) } else { None }
+    if app.reply.is_some() && !crate::results::panel_active(app) { inspector_selection(app) } else { None }
 }
 
 /// Whether the persistent `inspector` panel currently splits into a primary report and secondary
@@ -504,6 +504,22 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         match (spec.form, params.as_object().cloned()) {
             (Some(fields), Some(mut obj)) => {
                 let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
+                let step = obj.get("step").and_then(Value::as_str);
+                let field_choices = (spec.id == "results.contour")
+                    .then(|| fieldcraft_engine::results::Field::form_choices(session, step))
+                    .flatten()
+                    .map(|(ids, _)| ids.into_iter().map(String::from).collect::<Vec<_>>());
+                ui.data_mut(|d| {
+                    let id = egui::Id::unique(crate::form::FIELD_CHOICES);
+                    match field_choices {
+                        Some(ids) => {
+                            d.insert_temp(id, ids);
+                        }
+                        None => {
+                            d.remove::<Vec<String>>(id);
+                        }
+                    }
+                });
                 let cx = crate::form::Context {
                     units: &units,
                     names: &|c| {

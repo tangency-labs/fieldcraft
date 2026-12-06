@@ -2,7 +2,7 @@
 //! deformation scale, a stale-result warning), markers at the contour's largest and smallest
 //! value, and the probed node; and the results controls of the context panel (right), which run
 //! the `results.*` commands (a fluid step's: its slice, coloured obstacles, streamlines and
-//! frames). Numbers go through one formatter ([`crate::results::number`]), in the display
+//! frames). Numbers go through one formatter ([`crate::number`]), in the display
 //! units ([`Plot::units`]): the result is stored in SI and converted here as it is shown.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
@@ -15,6 +15,7 @@ use std::sync::Arc;
 use crate::ModelApp;
 use crate::results::{Plot, components, count, number, number_in, with_unit};
 use crate::theme::Tokens;
+use fieldcraft_render::contour::min_max;
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
 
@@ -37,6 +38,11 @@ const LABEL_PAD: egui::Vec2 = vec2(8.0, 4.0);
 /// on the legend's Max or Min line turns the view to that node and probes it; the probe's close
 /// button closes it.
 pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, t: &Tokens) {
+    if crate::monitor::active(app) {
+        let beside = crate::viewport::beside_card(app, rect);
+        crate::monitor::draw_legend(app, &ui.painter_at(rect), beside, t);
+        return;
+    }
     let Some(plot) = app.plot() else { return };
     let painter = ui.painter_at(rect);
     let bar = crate::viewport::selection_bar_rect(ui.ctx());
@@ -45,11 +51,12 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, t: &Tokens) {
     let extremes = legend(&plot, &painter, rect, beside, bar, t);
     // The markers and their labels keep off the legend: its Max and Min lines name a node under it.
     let covered = plot.contour.as_ref().map(|_| legend_layout(&plot, &painter, rect, beside, bar, t).frame);
-    let placed = if app.ui.result_extremes { markers(app, &plot, &painter, rect, covered, t) } else { Vec::new() };
+    // A clean capture is the picture alone: no pins and no probe card over it.
+    let placed = if app.ui.result_extremes && app.chrome_drawn() { markers(app, &plot, &painter, rect, covered, t) } else { Vec::new() };
     // The probe card keeps clear of the cards and the controls over the viewport, so its close
     // button can be hit.
     let avoid: Vec<Rect> = placed.iter().chain(&app.viewport.overlays).copied().collect();
-    if let Some((card, frame)) = probe(app, &plot, &painter, beside, covered, &avoid, t) {
+    if let Some((card, frame)) = probe(app, &plot, &painter, beside, covered, &avoid, t).filter(|_| app.chrome_drawn()) {
         let close = card.close(frame);
         app.place("probe:close", close);
         let r = ui.interact(close, ui.scope_id().with("fc_probe_close"), egui::Sense::click()).backing_on_hover_text("Close the probe (Esc)");
@@ -108,6 +115,32 @@ pub fn legend_rect(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect,
     legend_layout(plot, painter, view, rect, bar, t).frame
 }
 
+/// Whether the card offers deformation rows: a cavity mode, a magnetostatic field and a fluid flow are not deformations.
+fn shows_deformation(plot: &Plot) -> bool {
+    plot.result.kind().has_displacements()
+}
+
+/// Whether the plot shows a fluid step's cell fields (lattice or finite-volume): no displacements, so no deformed shape.
+fn fluid_result(plot: &Plot) -> bool {
+    plot.result.kind().is_flow()
+}
+
+/// A fluid step's step line: its name and the time shown, in the display units.
+fn fluid_step_text(step: &str, at: f64, time_unit: Option<&str>) -> String {
+    format!("Step {step} · t = {}", with_unit(number(at), time_unit))
+}
+
+/// A fluid step's frame line: `Frame k of n` (counted from 0), `Playing` while the frames play, `Final state` on the last.
+fn fluid_frame_line(playing: bool, k: usize, n: usize) -> String {
+    if !playing && k + 1 == n {
+        "Final state".into()
+    } else if playing {
+        format!("Playing · frame {k} of {n}")
+    } else {
+        format!("Frame {k} of {n}")
+    }
+}
+
 /// The legend's title: the field with its unit (a mode shape normalised), or the shape drawn.
 fn title(plot: &Plot) -> String {
     if plot.unavailable {
@@ -116,7 +149,7 @@ fn title(plot: &Plot) -> String {
     match (&plot.contour, plot.mode()) {
         (Some(l), _) => l.field.title(&plot.result, &plot.units),
         (None, Some(_)) => "Mode shape (normalised)".into(),
-        (None, None) if plot.is_fluid() => plot.view.contour.map_or_else(|| "Flow".into(), |f| f.title(&plot.result, &plot.units)),
+        (None, None) if fluid_result(plot) => plot.view.contour.map_or_else(|| "Flow".into(), |f| f.title(&plot.result, &plot.units)),
         (None, None) => "Deformed shape".into(),
     }
 }
@@ -166,13 +199,21 @@ fn frame_text(increments: bool, k: usize, n: usize, at: f64, time_unit: Option<&
 fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, bar: Option<Rect>, t: &Tokens) -> Legend {
     let mut lines: Vec<(String, Color32)> = Vec::new();
     let title = title(plot);
+    let fluid = fluid_result(plot);
     let mut step = format!("Step {}", plot.view.step);
     if let Some((mode, value)) = plot.mode() {
         step.push_str(&format!(", mode {mode}: {value}"));
     }
+    let mut frame_line = None;
     if let Some((k, at, n)) = plot.frame() {
-        let increments = matches!(plot.result.kind(), Kind::Static(_));
-        step.push_str(&frame_text(increments, k, n, at, unit_of(Quantity::Time, &plot.units).as_deref()));
+        let time_unit = unit_of(Quantity::Time, &plot.units);
+        if fluid {
+            step = fluid_step_text(&plot.view.step, at, time_unit.as_deref());
+            frame_line = Some(fluid_frame_line(plot.view.animate, k, n));
+        } else {
+            let increments = matches!(plot.result.kind(), Kind::Static(_));
+            step.push_str(&frame_text(increments, k, n, at, time_unit.as_deref()));
+        }
     }
     if let Some((_, f, _)) = plot.frequency() {
         step.push_str(&format!(", {}", with_unit(number(f), unit_of(Quantity::Frequency, &plot.units).as_deref())));
@@ -186,16 +227,24 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, b
         lines.push((solidcraft_ui_text::format("results.harmonic_cycle", &[("angle", angle.as_str())]), t.text_dim));
     }
     lines.push((step, t.overlay_text));
-    if !plot.is_fluid() && !matches!(plot.result.kind(), Kind::Cavity(_) | Kind::Magnetostatic(_)) {
+    lines.extend(frame_line.map(|text| (text, t.overlay_text)));
+    if plot.result.kind().has_displacements() {
         lines.push((deformation(plot), t.text_dim));
     }
     if plot.unavailable {
         lines.push(("Field not saved at this increment".into(), t.warm));
         lines.push(("No stress output, or past the step's field cap".into(), t.warm));
     }
+    if let Some(error) = &plot.flow_error {
+        lines.push((format!("Flow not drawn: {error}"), t.warm));
+    }
     if let Some(l) = plot.contour.as_ref().filter(|_| plot.view.range_min.is_some() || plot.view.range_max.is_some()) {
         let scale = l.max.1.abs().max(l.min.1.abs());
         lines.push((format!("Legend clamped to {} … {}", number_in(l.bands.min, scale), number_in(l.bands.max, scale)), t.warm));
+    }
+    if let Some((lo, hi)) = plot.contour.as_ref().and_then(|l| l.wall) {
+        let scale = lo.abs().max(hi.abs());
+        lines.push((format!("Wall layer beyond range: {} … {}", number_in(lo, scale), number_in(hi, scale)), t.text_dim));
     }
     if plot.stale {
         lines.push(("Stale: the model changed since this step was solved".into(), t.warm));
@@ -227,15 +276,15 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, b
     // their room. Keep the over-limit band full height so its true/clamped maxima stay legible.
     let nav = crate::navigation::bar_rect(view, rect);
     let bottom = if frame.left() < nav.right() && frame.right() > nav.left() { nav.top() - LEGEND_GAP } else { rect.bottom() - 12.0 };
-    let over_height = bands.filter(|b| b.over).map_or(0.0, |_| SWATCH.y);
+    let over_height = bands.map_or(0.0, |b| (u32::from(b.over) + u32::from(b.under_band().is_some())) as f32 * SWATCH.y);
     let band_height = bands.map_or(SWATCH.y, |b| ((bottom - frame.top() - fixed_height - over_height) / b.count.max(1) as f32).clamp(1.0, SWATCH.y));
     frame.max.y = frame.top() + fixed_height + over_height + bands.map_or(0.0, |b| b.count as f32 * band_height);
     Legend { frame, title, lines, band_height }
 }
 
-/// The legend's swatches: the bands, and the "over" band above a clamped maximum.
+/// The legend's swatches: the bands, the "over" band above a clamped maximum and the "under" band below a clamped minimum.
 fn swatches(b: &fieldcraft_render::contour::Bands) -> u32 {
-    b.count + u32::from(b.over)
+    b.count + u32::from(b.over) + u32::from(b.under_band().is_some())
 }
 
 /// The legend, top left under the view buttons. Returns the Max and Min lines' rects with their
@@ -263,7 +312,7 @@ fn legend(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, bar: Opt
     let rows = swatches(&l.bands);
     let over = crate::theme::rgb(t.contour_over);
     let swatch_top = y;
-    let swatch_bottom = y + l.bands.count as f32 * band_height + if l.bands.over { SWATCH.y } else { 0.0 };
+    let swatch_bottom = y + l.bands.count as f32 * band_height + (rows - l.bands.count) as f32 * SWATCH.y;
     let mut last_label = y;
     // The values are right-aligned on their widest, so their decimal points line up.
     let highest = if l.bands.over { l.max.1 } else { l.bands.level(l.bands.count) };
@@ -272,25 +321,29 @@ fn legend(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, bar: Opt
         .chain([highest])
         .map(|v| painter.layout_no_wrap(number_in(v, scale), font.clone(), t.overlay_text).size().x)
         .fold(0.0_f32, f32::max);
-    for k in (0..rows).rev() {
-        let h = if l.bands.is_over(k) { SWATCH.y } else { band_height };
+    // The under band is the bottom row; the rows above it are the bands in order.
+    let under = l.bands.under_band();
+    for row in (0..rows).rev() {
+        let k = match under {
+            Some(u) if row == 0 => u,
+            Some(_) => row - 1,
+            None => row,
+        };
+        let top_row = row + 1 == rows;
+        let h = if l.bands.is_over(k) || l.bands.is_under(k) { SWATCH.y } else { band_height };
         let r = Rect::from_min_size(pos2(origin.x + 10.0, y), vec2(SWATCH.x, h));
         let c = fieldcraft_render::contour::bands_color(&stops, over, &l.bands, k);
         painter.rect_filled(r, 0.0, Color32::from_rgb(c.0, c.1, c.2));
-        if k + 1 == rows {
+        if top_row {
             let top = if l.bands.is_over(k) { l.max.1 } else { l.bands.level(k + 1) };
             painter.text(pos2(r.right() + 6.0 + value_w, r.top()), Align2::RIGHT_CENTER, number_in(top, scale), font.clone(), t.overlay_text);
         }
         // Keep both end values and leave a readable gap between the remaining tick labels.
         // The selected contour bands and their colours never change when the window shrinks.
-        if k == 0 || (r.bottom() - last_label >= SWATCH.y && swatch_bottom - r.bottom() >= SWATCH.y) {
-            painter.text(
-                pos2(r.right() + 6.0 + value_w, r.bottom()),
-                Align2::RIGHT_CENTER,
-                number_in(l.bands.level(k), scale),
-                font.clone(),
-                t.overlay_text,
-            );
+        let bottom_row = row == 0;
+        if bottom_row || (r.bottom() - last_label >= SWATCH.y && swatch_bottom - r.bottom() >= SWATCH.y) {
+            let level = if l.bands.is_under(k) { l.min.1 } else { l.bands.level(k) };
+            painter.text(pos2(r.right() + 6.0 + value_w, r.bottom()), Align2::RIGHT_CENTER, number_in(level, scale), font.clone(), t.overlay_text);
             last_label = r.bottom();
         }
         y = r.bottom();
@@ -499,14 +552,26 @@ impl ProbeCard {
 
 /// Results panel body inside the hosted card: vertical scroll area with shared card padding.
 pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
+    if crate::monitor::active(app) {
+        crate::monitor::body(app, ui, t);
+        return;
+    }
     let plot = app.plot();
     if plot.is_none() && fieldcraft_engine::external_view::visible(&app.session).is_none() {
         return;
     }
+    // A finished fluid solve says how it stopped above its results.
+    let stopped = plot.as_ref().and_then(|p| match p.result.kind() {
+        Kind::FluidFv(r) => Some((r.stop.clone(), r.stats.steps)),
+        _ => None,
+    });
     let k = solidcraft_theme::Tokens::get();
     egui::ScrollArea::vertical().id_salt("fc_results_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(crate::context::panel_body_margin(&k)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = k.form_gap_y;
+            if let Some((reason, steps)) = &stopped {
+                crate::monitor::finished_banner(ui, reason, *steps);
+            }
             match plot {
                 Some(plot) => controls(app, &plot, ui, t),
                 None => crate::external_results::controls(app, ui),
@@ -554,6 +619,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
     // The legend's range: each end follows the field (Auto) or is clamped, e.g. below a
     // singular peak (#191).
     if let Some(l) = &plot.contour {
+        let unit = l.field.unit(&plot.result, &plot.units).map(|u| format!(" {u}")).unwrap_or_default();
         for (label, key, set, value) in
             [("Legend max", "max", plot.view.range_max, l.bands.max), ("Legend min", "min", plot.view.range_min, l.bands.min)]
         {
@@ -566,16 +632,29 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
                 // The clamp is stored in SI; the legend shows the display units.
                 let mut v = set.map_or(value, |v| l.field.shown(&plot.result, v, &plot.units));
                 let speed = (l.max.1 - l.min.1).abs().max(MIN_DRAG_SPAN) * 0.005;
-                if ui.add_enabled_ui(set.is_some(), |ui| column_number_field(ui, &mut v, f64::MIN..=f64::MAX, speed, "")).inner.changed() {
+                if ui.add_enabled_ui(set.is_some(), |ui| column_number_field(ui, &mut v, f64::MIN..=f64::MAX, speed, &unit)).inner.changed() {
                     run.push(("results.contour", legend_params(plot, key, json!(v))));
                 }
             });
         }
     }
+    // A finite-volume vorticity range is saved into the step (results.view.save), as the multiple of U/D its bound is.
+    if plot.view.contour == Some(Field::Vorticity) && matches!(plot.result.kind(), Kind::FluidFv(_)) {
+        kit::row(ui, "Saved range", |ui| {
+            if kit::button(ui, "Save to step", kit::Button::Normal)
+                .backing_on_hover_text("Save the legend's range into the step, as a multiple of U/D")
+                .clicked()
+            {
+                run.push(("results.view.save", json!({})));
+            }
+        });
+        if let Some(text) = saved_range_text(plot) {
+            kit::row(ui, "Stores", |ui| kit::text(ui, &text, kit::Text::Cell));
+        }
+    }
     if plot.is_fluid() {
         flow_rows(plot, ui, &mut run);
-    } else if !matches!(plot.result.kind(), Kind::Cavity(_) | Kind::Magnetostatic(_)) {
-        // A cavity mode and a magnetostatic field are not deformations.
+    } else if shows_deformation(plot) {
         deformation_rows(plot, ui, &mut run);
     }
     kit::row(ui, "Show", |ui| {
@@ -587,7 +666,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
     if let Kind::Explicit(e) = plot.result.kind() {
         kit::divider(ui, "fc_results_explicit");
         explicit(ui, e, plot, t, &mut run);
-    } else if let Some((k, at, n)) = plot.frame().filter(|_| plot.is_fluid()) {
+    } else if let Some((k, at, n)) = plot.frame().filter(|_| matches!(plot.result.kind(), Kind::Fluid(_) | Kind::FluidFv(_))) {
         // A fluid step: its frames, the slice, the obstacles and the streamlines following.
         kit::divider(ui, "fc_results_flow");
         kit::row(ui, "Frame", |ui| {
@@ -602,11 +681,10 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             {
                 run.push(("results.frame", json!({"frame": frame})));
             }
+        });
+        kit::row(ui, "Animate", |ui| {
             let mut animate = plot.view.animate;
-            if kit::checkbox(ui, "Animate", &mut animate)
-                .backing_on_hover_text("Play the frames from the start-up transient to the settled flow")
-                .changed()
-            {
+            if kit::checkbox(ui, "Play", &mut animate).backing_on_hover_text("Play the frames from the first to the last").changed() {
                 run.push(("results.animate", json!({"on": animate})));
             }
         });
@@ -700,6 +778,10 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             reactions_table(ui, r, plot);
         }
     }
+    if matches!(plot.result.kind(), Kind::FluidFv(_)) {
+        kit::divider(ui, "fc_results_forces");
+        forces_card(app, plot, ui, &mut run);
+    }
     let mut xy_export = None;
     if app.xy.is_some() {
         kit::divider(ui, "fc_results_xy");
@@ -784,6 +866,18 @@ fn modes(ui: &mut egui::Ui, plot: &Plot, labels: impl Iterator<Item = String>, r
     });
 }
 
+/// What "Save to step" stores: the shown vorticity range as a multiple of U/D and in the display unit
+/// ("±3 U/D = ±45.2 1/s"); `None` while the range follows the field or the step has no reference.
+fn saved_range_text(plot: &Plot) -> Option<String> {
+    let Kind::FluidFv(f) = plot.result.kind() else { return None };
+    let reference = f.reference.as_ref()?;
+    let bound = plot.view.range_max?;
+    let multiple = bound / reference.rate();
+    let shown = Field::Vorticity.shown(&plot.result, bound, &plot.units);
+    let unit = Field::Vorticity.unit(&plot.result, &plot.units).unwrap_or_default();
+    Some(format!("±{} U/D = ±{} {unit}", number(multiple), number(shown)))
+}
+
 /// The deformation rows of the results grid: Deformed (with its scale) and Animate.
 fn deformation_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)>) {
     kit::row(ui, "Deformed", |ui| {
@@ -855,10 +949,11 @@ fn flow_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)
             }
         });
     });
-    if let Some(s) = view.slice.as_ref().filter(|_| plot.view.contour != Some(Field::WallHeatFlux)) {
+    // Only a lattice step has a slice, and with it the grid that bounds it.
+    if let (Some(s), Some(g)) = (view.slice.as_ref().filter(|_| plot.view.contour != Some(Field::WallHeatFlux)), flow.grid.as_ref()) {
         kit::row(ui, "Position", |ui| {
             let length = |m: f64| shown_in(Quantity::Length, m, &plot.units);
-            let (lo, hi) = (length(flow.grid.start(s.axis.index())), length(flow.grid.end(s.axis.index())));
+            let (lo, hi) = (length(g.start(s.axis.index())), length(g.end(s.axis.index())));
             let mut at = length(slice_position(f, s));
             let speed = (hi - lo).abs().max(MIN_DRAG_SPAN) * 0.002;
             if column_number_field(ui, &mut at, lo..=hi, speed, "").backing_on_hover_text("Where the slice crosses its axis").changed() {
@@ -1001,13 +1096,13 @@ fn explicit(ui: &mut egui::Ui, e: &ExplicitResult, plot: &Plot, t: &Tokens, run:
 }
 
 /// A line of a plot: its colour and its (x, y) points (those not finite are left out).
-struct Line {
-    color: Color32,
-    points: Vec<(f64, f64)>,
+pub(crate) struct Line {
+    pub(crate) color: Color32,
+    pub(crate) points: Vec<(f64, f64)>,
 }
 
 /// Where a plot's values land: its drawing area and the x and value ranges it spans.
-struct Axes {
+pub(crate) struct Axes {
     rect: Rect,
     x0: f64,
     x1: f64,
@@ -1033,17 +1128,22 @@ impl Axes {
 /// A line plot the panel's width: the lines (at most [`MAX_PLOT_POINTS`] points each), the
 /// value range left (spanning 0, with a 0 line when it crosses it), the x range under it named
 /// `x_name` with `x_unit`, and a cursor at x `cursor`. The response senses clicks and drags.
-fn line_plot(ui: &mut egui::Ui, lines: &[Line], x_name: &str, x_unit: Option<&str>, cursor: Option<f64>, t: &Tokens) -> (egui::Response, Axes) {
+pub(crate) fn line_plot(
+    ui: &mut egui::Ui,
+    lines: &[Line],
+    x_name: &str,
+    x_unit: Option<&str>,
+    cursor: Option<f64>,
+    t: &Tokens,
+) -> (egui::Response, Axes) {
     let (outer, response) = ui.allocate_exact_size(vec2(ui.available_width(), PLOT_HEIGHT + AXIS_BOTTOM), egui::Sense::click_and_drag());
     let rect = Rect::from_min_max(outer.min + vec2(AXIS_LEFT, 0.0), outer.max - vec2(0.0, AXIS_BOTTOM));
     let painter = ui.painter_at(outer);
     let k = solidcraft_theme::Tokens::get();
     painter.rect_filled(rect, k.radius_sm, t.field);
     let finite = || lines.iter().flat_map(|l| l.points.iter()).filter(|(x, y)| x.is_finite() && y.is_finite());
-    let (mut x0, mut x1) = finite().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (x, _)| (a.min(*x), b.max(*x)));
-    if !(x0 <= x1) {
-        (x0, x1) = (0.0, 1.0);
-    } else if x0 == x1 {
+    let (x0, mut x1) = min_max(finite().map(|p| p.0)).unwrap_or((0.0, 1.0));
+    if x0 == x1 {
         x1 = x0 + 1.0;
     }
     let hi = finite().map(|p| p.1).fold(0.0, f64::max);
@@ -1086,9 +1186,59 @@ fn line_plot(ui: &mut egui::Ui, lines: &[Line], x_name: &str, x_unit: Option<&st
 /// nonlinear static step also offers the reaction on each of its boundary-condition sets,
 /// against the load factor and against the set's mean travel (a force–travel curve); all of
 /// them (the picker scrolls).
+/// A finite-volume step's forces card: per wall group its C_d mean, C_l amplitude and Strouhal number with the periods and
+/// window it used (or that it does not shed), from `results.fluid.forces`' reply.
+pub fn forces_rows(v: &Value) -> Vec<(String, String)> {
+    let time = v.pointer("/units/time").and_then(Value::as_str).unwrap_or_default();
+    let mut rows = Vec::new();
+    for w in v.get("walls").and_then(Value::as_array).into_iter().flatten() {
+        let name = w.get("wall").and_then(Value::as_str).unwrap_or("wall");
+        let at = |p: &str| w.pointer(p).and_then(Value::as_f64);
+        rows.push((format!("{name}: C_d mean"), at("/c_d/mean").map_or_else(|| "—".into(), number)));
+        rows.push((format!("{name}: C_l amplitude"), at("/c_l/amplitude").map_or_else(|| "—".into(), number)));
+        let strouhal = match w.get("strouhal").filter(|s| s.is_object()) {
+            Some(st) => {
+                let window: Vec<String> = st["window"].as_array().into_iter().flatten().filter_map(Value::as_f64).map(number).collect();
+                let periods = st["periods"].as_u64().unwrap_or(0);
+                let value = st["value"].as_f64().map_or_else(|| "—".into(), number);
+                format!("{value} over {periods} periods, window {} {time}", window.join(" to "))
+            }
+            None => "not shedding".into(),
+        };
+        rows.push((format!("{name}: St"), strouhal));
+    }
+    rows
+}
+
+/// The probe fields the XY picker offers (`results.xy`'s `{probe, field}`).
+const PROBE_FIELDS: [(&str, &str); 5] =
+    [("Speed", "speed"), ("Velocity X", "velocity_x"), ("Velocity Y", "velocity_y"), ("Velocity Z", "velocity_z"), ("Pressure", "pressure")];
+
+/// The finite-volume choices of the XY picker: C_d, C_l and the force components of each wall group, and each probe's fields.
+pub fn fv_options(walls: &[&str], probes: usize) -> Vec<(String, Value, Option<Value>)> {
+    let mut out = Vec::new();
+    for wall in walls {
+        out.push((format!("Drag coefficient C_d: {wall}"), json!({"history": "c_d", "wall": wall}), None));
+        out.push((format!("Lift coefficient C_l: {wall}"), json!({"history": "c_l", "wall": wall}), None));
+        for axis in ["x", "y", "z"] {
+            out.push((format!("Force {} on {wall}", axis.to_uppercase()), json!({"history": format!("force_{axis}"), "wall": wall}), None));
+        }
+    }
+    for probe in 0..probes {
+        for (label, field) in PROBE_FIELDS {
+            out.push((format!("{label} at probe {probe}"), json!({"probe": probe, "field": field}), None));
+        }
+    }
+    out
+}
+
 pub fn xy_options(s: &fieldcraft_engine::Session, r: &fieldcraft_engine::StepResult) -> Vec<(String, Value, Option<Value>)> {
     use fieldcraft_engine::cmd::xy;
     let mut out = Vec::new();
+    if let Kind::FluidFv(f) = r.kind() {
+        let walls: Vec<&str> = f.history.groups.iter().map(|g| g.name.as_str()).collect();
+        out.extend(fv_options(&walls, f.history.probes.len()));
+    }
     if let Some(modal) = r.kind().modal() {
         out.push(if modal.buckling {
             ("Buckling load factor".to_string(), json!("load_factor"), None)
@@ -1171,7 +1321,8 @@ fn xy_section(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens, ru
         })
     });
     (xy.y, xy.x) = (Some(picked.clone()), against.clone());
-    let y = if picked.get("field").is_some() {
+    // A nodal field is read at the probed node; a finite-volume probe names its own point.
+    let y = if picked.get("field").is_some() && picked.get("probe").is_none() {
         let Some(node) = xy.node else {
             (xy.key, xy.series) = (None, None);
             kit::status_line(ui, "Click the model to pick the node", kit::StatusTone::Dim);
@@ -1257,6 +1408,24 @@ impl ModelApp {
             let _ = self.run("results.deformed", json!({}));
         }
         self.xy.get_or_insert_with(Default::default);
+    }
+}
+
+/// The forces card of a finite-volume step: its rows from `results.fluid.forces`, asked for the first time it is shown.
+fn forces_card(app: &ModelApp, plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)>) {
+    let step = plot.view.step.clone();
+    match app.fluid_forces.as_ref().filter(|(s, _)| *s == step) {
+        None => run.push(("results.fluid.forces", json!({"step": step}))),
+        Some((_, None)) => {
+            kit::status_line(ui, "The forces of this step could not be read", kit::StatusTone::Dim);
+        }
+        Some((_, Some(reply))) => {
+            kit::text(ui, "Forces", kit::Text::Heading("fc_results_forces"));
+            // Wrapping lines: a row clips its value to one line.
+            for (label, value) in forces_rows(reply) {
+                kit::status_line(ui, &format!("{label}: {value}"), kit::StatusTone::Dim);
+            }
+        }
     }
 }
 
@@ -1462,6 +1631,76 @@ mod tests {
     use super::*;
     use crate::results;
 
+    /// "Save to step" names what it stores: the range as a multiple of U/D and in the display unit; an automatic range
+    /// stores nothing.
+    #[test]
+    fn the_saved_range_text_states_the_multiple_and_the_unit() {
+        let mut s = results::tests::solved_fv_channel([8, 4, 1]);
+        let base = fieldcraft_render::DisplayMesh::from_model(&s.model);
+        let pick = fieldcraft_engine::results::Pick::default();
+        let plot = |s: &fieldcraft_engine::Session| results::plot(s, &base, &[], None, &results::prepare(s, &base, pick, &[]).unwrap()).unwrap();
+        s.execute("results.contour", &json!({"field": "vorticity", "range": "auto"})).unwrap();
+        assert_eq!(saved_range_text(&plot(&s)), None);
+        let p = plot(&s);
+        let Kind::FluidFv(f) = p.result.kind() else { panic!("a finite-volume result") };
+        let r = f.reference.unwrap();
+        s.execute("results.contour", &json!({"field": "vorticity", "range": {"min": -2.0 * r.speed / r.length, "max": 2.0 * r.speed / r.length}}))
+            .unwrap();
+        let text = saved_range_text(&plot(&s)).unwrap();
+        assert!(text.starts_with(&format!("±{} U/D = ±", number(2.0))) && text.ends_with(" 1/s"), "{text}");
+    }
+
+    /// A finite-volume step's Results card has no deformation rows: its result has no displacements.
+    #[test]
+    fn a_finite_volume_card_has_no_deformation_rows() {
+        let s = results::tests::solved_fv_channel([8, 4, 1]);
+        let base = fieldcraft_render::DisplayMesh::from_model(&s.model);
+        let pick = fieldcraft_engine::results::Pick::default();
+        let p = results::plot(&s, &base, &[], None, &results::prepare(&s, &base, pick, &[]).unwrap()).unwrap();
+        assert!(fluid_result(&p) && !shows_deformation(&p));
+    }
+
+    /// A finite-volume contour's card is titled by its field, never "Deformed shape".
+    #[test]
+    fn fv_contour_card_title_is_field() {
+        let s = results::tests::solved_fv_channel([8, 4, 1]);
+        let base = fieldcraft_render::DisplayMesh::from_model(&s.model);
+        let pick = fieldcraft_engine::results::Pick::default();
+        let p = results::plot(&s, &base, &[], None, &results::prepare(&s, &base, pick, &[]).unwrap()).unwrap();
+        assert_eq!(title(&p), Field::Vorticity.title(&p.result, &p.units));
+    }
+
+    /// The forces card gives each wall's C_d mean, C_l amplitude and Strouhal number with its window, or that it does not shed.
+    #[test]
+    fn the_forces_card_shows_the_strouhal_number_or_no_shedding() {
+        let reply = json!({"units": {"time": "s"}, "walls": [
+            {"wall": "cylinder", "c_d": {"mean": 1.35}, "c_l": {"amplitude": 0.33},
+             "strouhal": {"value": 0.164, "periods": 6, "window": [40.0, 52.0]}},
+            {"wall": "channel", "c_d": {"mean": 0.02}, "c_l": {"amplitude": 0.0}, "strouhal": null}]});
+        let rows = forces_rows(&reply);
+        assert_eq!(
+            rows[2],
+            (
+                "cylinder: St".to_string(),
+                format!("{} over 6 periods, window {} to {} s", results::number(0.164), results::number(40.0), results::number(52.0))
+            )
+        );
+        assert_eq!(rows[5], ("channel: St".to_string(), "not shedding".to_string()));
+        assert_eq!(rows[0], ("cylinder: C_d mean".to_string(), results::number(1.35)));
+    }
+
+    /// The finite-volume picker offers C_d and C_l for each wall group, and each probe's fields.
+    #[test]
+    fn the_fv_picker_offers_coefficients_per_wall_and_probe_fields() {
+        let options = fv_options(&["cylinder", "channel"], 1);
+        let offered = |y: Value| options.iter().any(|(_, o, _)| *o == y);
+        assert!(offered(json!({"history": "c_d", "wall": "cylinder"})));
+        assert!(offered(json!({"history": "c_d", "wall": "channel"})));
+        assert!(offered(json!({"history": "c_l", "wall": "cylinder"})));
+        assert!(offered(json!({"probe": 0, "field": "speed"})));
+        assert!(!offered(json!({"probe": 1, "field": "speed"})));
+    }
+
     /// #205: nonlinear playback colours each increment by its own stress; a frame without
     /// its own stress (no stress output, or past the step's field cap) says so in the legend.
     #[test]
@@ -1553,6 +1792,16 @@ mod tests {
     /// one that would cover a placed label goes under it, or over it at the bottom edge.
     /// #590: 65 frames (0 to 64) end at "frame 64 of 65", not "64 of 64"; four increments after
     /// the unloaded state end at "increment 4 of 4".
+    /// A fluid step's card: its step line with the time, then the frame line (playing, the last frame, or the frame count).
+    #[test]
+    fn a_fluid_step_card_says_its_time_and_frame() {
+        assert_eq!(fluid_step_text("Flow", 4.2, Some("s")), format!("Step Flow · t = {} s", number(4.2)));
+        assert_eq!(fluid_frame_line(false, 50, 120), "Frame 50 of 120");
+        assert_eq!(fluid_frame_line(true, 50, 120), "Playing · frame 50 of 120");
+        assert_eq!(fluid_frame_line(false, 119, 120), "Final state");
+        assert!(fluid_frame_line(true, 119, 120).starts_with("Playing"));
+    }
+
     #[test]
     fn the_legend_counts_frames_from_zero_of_all_frames() {
         assert!(frame_text(false, 64, 65, 16.0, Some("s")).starts_with(", frame 64 of 65: t = 16"));

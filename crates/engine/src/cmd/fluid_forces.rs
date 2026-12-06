@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use fieldcraft_fv::result::{ForceGroup, FvResult, ProbeHistory};
-use fieldcraft_fv::shedding::{Shedding, period_spread, shedding};
+use fieldcraft_fv::shedding::{NotShedding, Shedding, acoustic_limit, shedding};
 use fieldcraft_io::vtk::{Field, Location};
 use fieldcraft_model::DisplaySystem;
 use fieldcraft_model::Model;
@@ -23,7 +23,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 pub const FORCES: CommandSpec = CommandSpec {
     id: "results.fluid.forces",
     label: "Fluid Forces",
-    params: r#"{"step": "Flow", "walls": ["walls"], "from": 20.0} — a finite-volume fluid step's force on each wall group (`walls`, default all), from the time `from` (default the end of the start-up ramp, or the first history time when the case no longer builds; `from_rule` says which). Per group: `force` (the last sample, N), `c_d` and `c_l` (mean, rms; c_l also its amplitude (max − min)/2) against ½ρU²LD over the samples from `from`, and `strouhal` (value f·L/U, frequency, periods, window, spread) from the lift's whole periods (`fieldcraft_fv::shedding`), with c_d's statistics over the same window; null when the lift does not shed: `shedding` says "none" and `period_spread` (relative to the mean period) shows why. Without a force reference the coefficients and the Strouhal number are null and `coefficients` says why. Refuses a result that is not a finite-volume step or is stale"#,
+    params: r#"{"step": "Flow", "walls": ["walls"], "from": 20.0} — a finite-volume fluid step's force on each wall group (`walls`, default all), from the time `from` (default the end of the start-up ramp, or the first history time when the case no longer builds; `from_rule` says which). Per group: `force` (the last sample, N), `c_d` and `c_l` (mean, rms; c_l also its amplitude (max − min)/2) against ½ρU²LD over the samples from `from`, and `strouhal` (value f·L/U, frequency, periods, window, power) from the lift's strongest line below the Nyquist frequency and the domain's acoustic limit c/(4d), d the mesh's diagonal (`fieldcraft_fv::shedding`), with c_d's statistics over its whole periods (`window`); `power` is the share of the lift's variance in the line; null when the lift does not shed: `shedding` says "none" and `why` gives the reason. Without a force reference the coefficients and the Strouhal number are null and `coefficients` says why. Refuses a result that is not a finite-volume step or is stale"#,
     form: Some(super::forms::FLUID_FORCES),
     kind: CommandKind::Session,
     requires: &[Requirement::Result, Requirement::FluidFvResult],
@@ -120,7 +120,7 @@ fn lift_json(v: &[f64]) -> Value {
 }
 
 /// One wall group's report from `from` on (SI).
-fn group_report(fv: &FvResult, g: &ForceGroup, from: f64) -> Value {
+fn group_report(fv: &FvResult, g: &ForceGroup, from: f64, limit: f64) -> Value {
     let times = &fv.history.times;
     let mut out = json!({"wall": g.name, "force": g.forces.last().map(|f| f.to_vec())});
     let Some(reference) = fv.reference.as_ref() else {
@@ -129,7 +129,7 @@ fn group_report(fv: &FvResult, g: &ForceGroup, from: f64) -> Value {
         out["c_l"] = Value::Null;
         out["strouhal"] = Value::Null;
         out["shedding"] = Value::Null;
-        out["period_spread"] = Value::Null;
+        out["why"] = Value::Null;
         return out;
     };
     let drag: Vec<f64> = g.forces.iter().map(|f| reference.coefficients(*f).0).collect();
@@ -139,26 +139,25 @@ fn group_report(fv: &FvResult, g: &ForceGroup, from: f64) -> Value {
     let along = |f: &[f64; 3], d: [f64; 3]| f[0] * d[0] + f[1] * d[1] + f[2] * d[2];
     let lift_force: Vec<f64> = g.forces.iter().map(|f| along(f, reference.lift)).collect();
     let magnitude: Vec<f64> = g.forces.iter().map(|f| along(f, *f).sqrt()).collect();
-    let shed: Option<Shedding> = shedding(times, &lift_force, &magnitude, from);
+    let shed: std::result::Result<Shedding, NotShedding> = shedding(times, &lift_force, &magnitude, from, limit);
     // C_d over the whole periods of the shedding, else from `from` on.
     let window: Vec<f64> = times
         .iter()
         .enumerate()
-        .filter(|(_, t)| **t >= from && shed.is_none_or(|s| **t >= s.window.0 && **t <= s.window.1))
+        .filter(|(_, t)| **t >= from && shed.as_ref().ok().is_none_or(|s| **t >= s.window.0 && **t <= s.window.1))
         .filter_map(|(k, _)| drag.get(k).copied())
         .collect();
     out["c_d"] = drag_json(&window);
     out["c_l"] = lift_json(lift.get(start..).unwrap_or(&[]));
-    // Periods that spread beyond two sample intervals are no shedding: the spread is still reported.
-    out["period_spread"] = json!(period_spread(times, &lift_force, from));
-    out["shedding"] = json!(if shed.is_some() { "shedding" } else { "none" });
-    out["strouhal"] = shed.map_or(Value::Null, |s| {
+    out["shedding"] = json!(if shed.is_ok() { "shedding" } else { "none" });
+    out["why"] = json!(shed.as_ref().err().map(|e| e.reason()));
+    out["strouhal"] = shed.ok().map_or(Value::Null, |s| {
         json!({
             "value": s.frequency * reference.length / reference.speed,
             "frequency": s.frequency,
             "periods": s.periods,
             "window": [s.window.0, s.window.1],
-            "spread": s.spread,
+            "power": s.power,
         })
     });
     out
@@ -170,7 +169,10 @@ fn forces(s: &mut Session, p: &Value) -> Result<Value> {
     let fv = fv_of(&step, current.as_ref())?;
     let groups = selected_groups(fv, p)?;
     let (from, rule) = start_time(s, &step, fv, p)?;
-    let walls: Vec<Value> = groups.into_iter().map(|g| group_report(fv, g, from)).collect();
+    // The acoustic limit of the estimate: from the result's own nodes and sound speed.
+    let points: Vec<[f64; 3]> = fv.nodes.iter().filter_map(|n| s.model.node(*n).map(|node| node.xyz)).collect();
+    let limit = acoustic_limit(&points, fv.stats.sound_speed);
+    let walls: Vec<Value> = groups.into_iter().map(|g| group_report(fv, g, from, limit)).collect();
     Ok(json!({"step": step, "from": from, "from_rule": rule, "walls": walls}))
 }
 
@@ -366,6 +368,9 @@ mod tests {
         assert_eq!(walls.len(), 1);
         assert!(walls[0]["c_d"]["mean"].as_f64().unwrap().is_finite());
         assert!(walls[0]["strouhal"].is_null());
+        assert_eq!(walls[0]["shedding"], "none");
+        assert!(walls[0]["why"].is_string());
+        assert!(walls[0].get("period_spread").is_none());
         assert_eq!(report["from_rule"], "given");
         assert_eq!(s.execute(FORCES.id, &json!({"step": "Flow"})).unwrap()["from_rule"], "start-up ramp");
 
@@ -376,6 +381,8 @@ mod tests {
         assert!((st["frequency"].as_f64().unwrap() / expect - 1.0).abs() < 1e-6, "{st}");
         assert!((st["value"].as_f64().unwrap() - 0.2).abs() < 1e-6, "St = fL/U with L = U = 1: {st}");
         assert!(st["periods"].as_u64().unwrap() >= 3);
+        assert!(st["power"].as_f64().unwrap() > 0.999, "{st}");
+        assert!(report["walls"][0]["why"].is_null());
     }
 
     /// The forces, the probes and the bad parameters: every refusal is an error, never a panic.

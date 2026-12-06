@@ -31,6 +31,7 @@ impl ModelApp {
     pub(crate) fn document_replaced(&mut self) {
         let tab = stage_tab(&self.session.progress());
         let results_shown = self.session.results_view.is_some();
+        let monitoring = crate::monitor::active(self);
         let ModelApp {
             // The document itself, replaced by the command.
             session: _,
@@ -66,11 +67,13 @@ impl ModelApp {
             // The units the probe was read in, followed by [`ModelApp::follow_units`].
             shown_units: _,
             reactions,
+            fluid_forces,
             xy,
             path_editor,
             reply,
             features_open,
             results_shown: shown,
+            monitor_shown,
             external_fit,
             external_bounds,
             external_clock,
@@ -86,6 +89,7 @@ impl ModelApp {
             bodies: _,
             prebuilt: _,
             prepared: _,
+            preview_cache: _,
             scene: _,
             symbols: _,
             step_glyphs: _,
@@ -139,6 +143,7 @@ impl ModelApp {
             selected_mesh,
             pick,
             capturing: _,
+            clean: _,
             // The navigation bar's mode, the user's.
             nav: _,
             layout: _,
@@ -171,12 +176,14 @@ impl ModelApp {
         }
         *probe = None;
         *reactions = None;
+        *fluid_forces = None;
         *xy = None;
         *path_editor = None;
         *reply = None;
         features_open.clear();
         // The new document's stage chose the workspace: results it opens with bring no tab.
         *shown = results_shown;
+        *monitor_shown = monitoring;
         *external_fit = None;
         *external_bounds = fieldcraft_render::Aabb3::EMPTY;
         *external_clock = None;

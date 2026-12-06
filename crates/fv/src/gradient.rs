@@ -151,6 +151,22 @@ impl LeastSquares {
         Ok(())
     }
 
+    /// The gradient of cell `c` alone: `gradient_into`'s entry for it, bit for bit. `values` holds every cell's value
+    /// (only `c` and its stencil are read) and `boundary(f)` an included boundary face's. `Error::Invalid` when `c`
+    /// or `values` do not fit the mesh.
+    pub fn gradient_at<const N: usize>(
+        &self,
+        mesh: &Mesh,
+        values: &[[f64; N]],
+        boundary: &(dyn Fn(usize) -> [f64; N] + Sync),
+        c: usize,
+    ) -> Result<[V3; N]> {
+        if c >= mesh.cells() || values.len() != mesh.cells() || self.inverse.len() != mesh.cells() || self.extra_ptr.len() != mesh.cells() + 1 {
+            return Err(Error::Invalid(format!("cell {c} of {} needs {} values and its factorisation of that mesh", mesh.cells(), mesh.cells())));
+        }
+        Ok(cell_gradient(self, mesh.geometry(), values, boundary, c))
+    }
+
     /// The transpose of [`LeastSquares::gradient_into`] on the face stencil: for per-cell moments W_c, one weight per
     /// face, t_f, with Σ_c g_c·W_c = Σ_f t_f (φ_N − φ_P) + Σ_b t_b (φ_b − φ_P) for every φ and boundary value φ_b.
     /// With β_c = G_c⁻¹ W_c: t_f = d·(β_P + β_N)/|d|² between cells, t_b = d·β_P/|d|² on an included boundary face, 0

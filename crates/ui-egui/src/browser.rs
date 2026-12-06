@@ -259,6 +259,8 @@ pub enum Def {
     /// A tie between two surfaces (`interaction.tie`).
     Tie,
     FluidDomain,
+    /// A finite-volume fluid region (`model.fluid_region.*`).
+    FluidRegion,
     /// A datum plane, axis or point.
     Datum,
     Partition,
@@ -288,7 +290,7 @@ pub enum Def {
 }
 
 impl Def {
-    pub const ALL: [Def; 24] = [
+    pub const ALL: [Def; 25] = [
         Def::Set,
         Def::Material,
         Def::Section,
@@ -300,6 +302,7 @@ impl Def {
         Def::Contact,
         Def::Tie,
         Def::FluidDomain,
+        Def::FluidRegion,
         Def::Datum,
         Def::Partition,
         Def::Mass,
@@ -330,6 +333,7 @@ impl Def {
             Def::Contact => "contact",
             Def::Tie => "tie",
             Def::FluidDomain => "fluid_domain",
+            Def::FluidRegion => return None,
             Def::Datum => "datum",
             Def::Mass => "point_mass",
             Def::Spring => "spring",
@@ -361,6 +365,7 @@ impl Def {
             | Def::Material
             | Def::Section
             | Def::FluidDomain
+            | Def::FluidRegion
             | Def::Datum
             | Def::Partition
             | Def::Mass
@@ -391,6 +396,7 @@ impl Def {
             Def::Contact => Collection::Contact,
             Def::Tie => Collection::Tie,
             Def::FluidDomain => Collection::FluidDomain,
+            Def::FluidRegion => Collection::FluidRegion,
             Def::Datum => Collection::Datum,
             Def::Partition => Collection::Partition,
             Def::Mass => Collection::Mass,
@@ -422,6 +428,7 @@ impl Def {
             Def::Contact => "contact",
             Def::Tie => "tie",
             Def::FluidDomain => "fluid_domain",
+            Def::FluidRegion => "fluid_region",
             Def::Datum => "datum",
             Def::Partition => "partition",
             Def::Mass => "mass",
@@ -451,6 +458,7 @@ impl Def {
             Def::Contact => "Contact",
             Def::Tie => "Tie",
             Def::FluidDomain => "Fluid Domain",
+            Def::FluidRegion => "Fluid Region",
             Def::Datum => "Datum",
             Def::Partition => "Partition",
             Def::Mass => "Point Mass",
@@ -481,6 +489,8 @@ impl Def {
             Def::Contact => "interaction.contact.pair",
             Def::Tie => "interaction.tie",
             Def::FluidDomain => "model.fluid_domain.create",
+            // The region commands are listed under the fluid domain entry (no icon of their own).
+            Def::FluidRegion => "model.fluid_domain.create",
             Def::Datum => "geometry.datum",
             Def::Partition => "geometry.partition",
             Def::Mass => "model.mass.create",
@@ -600,6 +610,7 @@ impl Def {
             Def::Load => m.load_users(name),
             Def::ReferencePoint => m.reference_point_users(name),
             Def::FluidDomain => m.fluid_domain_users(name),
+            Def::FluidRegion => Vec::new(),
             Def::Datum => m.datum_users(name),
             Def::Section
             | Def::Step
@@ -635,6 +646,7 @@ impl Def {
             Def::Contact => m.contacts().len(),
             Def::Tie => m.ties().len(),
             Def::FluidDomain => m.fluid_domains().len(),
+            Def::FluidRegion => m.fluid_regions().len(),
             Def::Datum => m.datums().len(),
             Def::Partition => m.partitions().len(),
             Def::Mass => m.masses().len(),
@@ -665,6 +677,7 @@ impl Def {
             Def::Contact => m.contacts().contains_key(name),
             Def::Tie => m.tie(name).is_some(),
             Def::FluidDomain => m.fluid_domain(name).is_some(),
+            Def::FluidRegion => m.fluid_region(name).is_some(),
             Def::Datum => m.datum(name).is_some(),
             Def::Partition => m.partitions().iter().any(|p| p.name == name),
             Def::Mass => m.mass(name).is_some(),
@@ -695,6 +708,7 @@ impl Def {
             Def::Contact => m.contacts().keys().cloned().collect(),
             Def::Tie => m.ties().keys().cloned().collect(),
             Def::FluidDomain => m.fluid_domains().keys().cloned().collect(),
+            Def::FluidRegion => m.fluid_regions().keys().cloned().collect(),
             Def::Datum => m.datums().keys().cloned().collect(),
             Def::Partition => m.partitions().iter().map(|p| p.name.clone()).collect(),
             Def::Mass => m.masses().keys().cloned().collect(),
@@ -737,6 +751,7 @@ pub fn definition_exists(m: &Model, kind: Def, name: &str) -> bool {
         Def::Contact => m.contacts().contains_key(name),
         Def::Tie => m.tie(name).is_some(),
         Def::FluidDomain => m.fluid_domain(name).is_some(),
+        Def::FluidRegion => m.fluid_region(name).is_some(),
         Def::Datum => m.datum(name).is_some(),
         Def::Partition => m.partitions().iter().any(|p| p.name == name),
     }
@@ -782,6 +797,7 @@ pub fn definition(m: &Model, kind: Def, name: &str) -> Option<Value> {
         Def::Contact => serde_json::to_value(m.contacts().get(name)?),
         Def::Tie => serde_json::to_value(m.tie(name)?),
         Def::FluidDomain => serde_json::to_value(m.fluid_domain(name)?),
+        Def::FluidRegion => serde_json::to_value(m.fluid_region(name)?),
         Def::Datum => serde_json::to_value(m.datum(name)?),
         Def::Partition => serde_json::to_value(m.partitions().iter().find(|p| p.name == name)?),
     }
@@ -1219,8 +1235,9 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
             },
             Act::Menu(target, action) => menu::apply(app, target, action),
             Act::ShowResult(step) => {
+                let (command, params) = show_result(&app.session, &step);
                 // Errors show in the status bar.
-                let _ = app.run("results.deformed", json!({"step": step}));
+                let _ = app.run(command, params);
             }
             Act::Start(command) => {
                 // A command that cannot run yet says why in the status bar.
@@ -1411,7 +1428,7 @@ const GROUPS: [(&str, &str, &[Def]); 7] = [
     ("steps", "Steps", &[Def::Step]),
     ("loads", "Loads & BCs", &[Def::BoundaryCondition, Def::Load, Def::InitialField]),
     ("interactions", "Interactions", &[Def::ReferencePoint, Def::Coupling, Def::Contact, Def::Tie, Def::Spring, Def::Connector, Def::Mass]),
-    ("fluids", "Fluid Domains", &[Def::FluidDomain]),
+    ("fluids", "Fluid Domains", &[Def::FluidDomain, Def::FluidRegion]),
 ];
 
 /// What a definition group lists: its kinds' definitions, and under Interactions the rigid
@@ -1729,7 +1746,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                     app,
                     ui,
                     egui::Id::unique(("fc_row_result", &step)),
-                    &Row { depth: 2, icon: Some("results.deformed"), label: &label, selected, dim: !current, ..Default::default() },
+                    &Row { depth: 2, icon: Some(show_result(&app.session, &step).0), label: &label, selected, dim: !current, ..Default::default() },
                     tree,
                 );
                 if r.clicked {
@@ -1762,12 +1779,53 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     }
 }
 
+/// What opening a solved step's row shows: its deformed shape when the result has displacements, else its first look's
+/// contour (a flow's vorticity or speed, a heat step's temperature), as `ResultsView::for_result` picks it.
+fn show_result(session: &fieldcraft_engine::Session, step: &str) -> (&'static str, Value) {
+    match session.latest_result(step) {
+        Some((r, _)) if !r.kind().has_displacements() => {
+            let field = fieldcraft_engine::results::ResultsView::for_result(r, &session.model).contour;
+            ("results.contour", json!({"step": step, "field": field.map_or("none", |f| f.id())}))
+        }
+        _ => ("results.deformed", json!({"step": step})),
+    }
+}
 #[cfg(test)]
 pub(crate) mod tests {
     use fieldcraft_engine::Session;
 
     use super::*;
     use Status::*;
+
+    /// A fluid region is listed in the Fluid Domains group by its name, counted and edited as its own kind.
+    /// Opening a solved finite-volume step's row shows its vorticity contour, a command that runs, never the deformed
+    /// shape it has none of.
+    #[test]
+    fn a_flow_steps_row_opens_its_contour() {
+        let mut app = ModelApp::new(crate::results::tests::solved_fv_channel([8, 4, 1]));
+        let (command, params) = show_result(&app.session, "Flow");
+        assert_eq!((command, params["field"].as_str()), ("results.contour", Some("vorticity")));
+        app.run(command, params).unwrap();
+    }
+
+    #[test]
+    fn a_fluid_region_is_listed_in_the_fluid_domains_group() {
+        let mut app = ModelApp::new(Session::default());
+        let air = fieldcraft_model::Material {
+            density: Some(1.2),
+            fluid: Some(fieldcraft_model::Fluid::Newtonian { viscosity: 1.8e-5 }),
+            ..Default::default()
+        };
+        app.session.model.add_material("Air", air).unwrap();
+        let region: fieldcraft_model::FluidRegion = serde_json::from_value(json!({"material": "Air"})).unwrap();
+        app.session.model.add_fluid_region("Wake", region).unwrap();
+        assert_eq!(Def::FluidRegion.names(&app.session.model), ["Wake"]);
+        assert_eq!(Def::FluidRegion.count(&app.session.model), 1);
+        assert_eq!(Def::FluidRegion.command("edit"), "model.fluid_region.edit");
+        let (_, kinds) = GROUPS.iter().find(|(key, ..)| *key == "fluids").map(|(_, _, kinds)| ((), *kinds)).unwrap();
+        assert!(kinds.contains(&Def::FluidRegion));
+        assert_eq!(group_items(&app.session.model, "fluids", kinds).len(), 1);
+    }
 
     /// The impact sample (an explicit step with a rigid wall) holding one of every other kind
     /// the browser lists: a point mass, a spring, a size control, a face merge and an absorb, a

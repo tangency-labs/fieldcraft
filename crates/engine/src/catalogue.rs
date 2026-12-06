@@ -893,7 +893,7 @@ pub static CATALOGUE: &[Capability] = &[
     soon("solve.fsi", "Fluid–Structure", Solve, "Fluids", "M13", "Coupled fluid and structure solve"),
     // ---- Results ----
     ready_more("results.deformed", "Deformed", Results, "Display", "The deformed shape of a solved step, to scale", &["results.clear"]),
-    ready("results.contour", "Contours", Results, "Display", "Contours of displacement and stress, with a legend"),
+    ready_more("results.contour", "Contours", Results, "Display", "Contours of displacement and stress, with a legend", &["results.view.save"]),
     ready("results.modes", "Mode Shapes", Results, "Display", "Mode shapes and frequencies of a frequency step"),
     ready_more(
         "results.animate",
@@ -917,8 +917,15 @@ pub static CATALOGUE: &[Capability] = &[
         "Fluid Measurements",
         Results,
         "Query",
-        "Saved-frame face averages, flow, heat rates and pressure drop, with CSV; drag, lift and the Strouhal number",
-        &["results.fluid.forces"],
+        "Saved-frame face averages, flow, heat rates and pressure drop, with CSV",
+        &[],
+    ),
+    ready(
+        "results.fluid.forces",
+        "Forces",
+        Results,
+        "Query",
+        "A finite-volume step's wall forces: C_d and C_l over an averaging window, and the Strouhal number",
     ),
     ready(
         "results.linearize",

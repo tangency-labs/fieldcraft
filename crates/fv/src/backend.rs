@@ -16,9 +16,16 @@ pub trait Stepper {
     /// `cpu` or `gpu: <adapter>`.
     fn name(&self) -> String;
     /// Advance `steps` time steps; stops with `Error::Limit` past the run's step cap and `Error::Cancelled` when the
-    /// caller cancelled it between steps.
+    /// caller cancelled it between steps. A device stepper may return before the steps are done and report an
+    /// `Error::Unstable` from them at a later `advance`, or at the `state` that follows them.
     fn advance(&mut self, steps: u64) -> Result<()>;
-    /// The state now (a copy).
+    /// Starts the copy of the state now, to come from the next [`Stepper::state`] while later steps run; `None` then.
+    /// A stepper with nothing to overlap returns the state itself.
+    fn request_state(&mut self) -> Result<Option<State>> {
+        self.state().map(Some)
+    }
+    /// The state of the last [`Stepper::request_state`] not yet returned, else the state now (a copy).
+    /// `Error::Unstable` when a step up to that state left the solution not finite.
     fn state(&mut self) -> Result<State>;
     fn steps_done(&self) -> u64;
     /// The pressure solve's line bound ρ and its Chebyshev iterations per solve.

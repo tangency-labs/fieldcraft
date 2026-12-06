@@ -286,7 +286,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 "file_picker": app.picker.is_some(),
                 "status": app.status,
                 "model": {"nodes": app.session.model.nodes().len(), "elements": app.session.model.elements().len()},
-                "results": app.session.results_report(),
+                "results": inspect_results(app),
                 "probe": app.probe,
                 "busy": app.busy(),
                 "job": app.loading.as_ref().map(|l| l.to_json()),
@@ -761,7 +761,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 (Ok(width), Ok(height), Ok(scale)) => CaptureSize { width, height, scale },
                 (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return err(e),
             };
-            Outcome::Done(capture_to(app, size, s("path")))
+            Outcome::Done(if b("clean") { capture_clean_to(app, size, s("path")) } else { capture_to(app, size, s("path")) })
         }
         "ui.render" => {
             let Some(path) = s("path") else { return err("missing `path`") };
@@ -816,7 +816,18 @@ pub fn window_size(ctx: &egui::Context) -> CaptureSize {
 
 /// Capture the whole window offscreen ([`ModelApp::capture`]) and save it as PNG (a reply).
 pub fn capture_to(app: &mut ModelApp, size: CaptureSize, path: Option<&str>) -> Value {
-    match app.capture(size) {
+    let image = app.capture(size);
+    saved_capture(image, size, path)
+}
+
+/// The viewport alone ([`ModelApp::capture_clean`]) saved as PNG (a reply).
+pub fn capture_clean_to(app: &mut ModelApp, size: CaptureSize, path: Option<&str>) -> Value {
+    let image = app.capture_clean(size);
+    saved_capture(image, size, path)
+}
+
+fn saved_capture(image: Result<egui::ColorImage, String>, size: CaptureSize, path: Option<&str>) -> Value {
+    match image {
         Ok(image) => {
             let mut reply = save_screenshot(&image, path);
             if let Some(r) = reply.get_mut("result").and_then(Value::as_object_mut) {
@@ -839,6 +850,18 @@ pub fn save_screenshot(image: &egui::ColorImage, path: Option<&str>) -> Value {
         Ok(()) => json!({"ok": true, "result": {"path": path, "width": w, "height": h}}),
         Err(e) => json!({"ok": false, "error": format!("{path}: {e}")}),
     }
+}
+
+/// The results report as drawn: while Animate plays, the view's frame is the animation's (the frame the picture shows),
+/// not the one last picked by `results.frame`, which the animation leaves as it is.
+fn inspect_results(app: &mut ModelApp) -> Value {
+    let mut report = app.session.results_report();
+    if let Some(plot) = app.plot().filter(|p| p.view.animate)
+        && let Some(k) = plot.pick.frame
+    {
+        report["view"]["frame"] = json!(k);
+    }
+    report
 }
 
 /// The title bar's Solve as `ui.inspect` reports it.
@@ -1990,5 +2013,19 @@ mod tests {
         call_in(&mut app, &ctx, "ui.settings", json!({"press": "cancel"}));
         assert_eq!(app.ui.nav_preset, crate::navigation::DEFAULT_PRESET);
         assert_eq!(app.ui.navigation, crate::navigation::NavSettings::default());
+    }
+
+    /// `ui.inspect` reports the frame the picture shows while Animate plays, not the frame last picked by hand.
+    #[test]
+    fn inspect_reports_the_animated_frame_drawn() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::impact()).unwrap();
+        app.run("solve.explicit", json!({})).unwrap();
+        app.run("results.frame", json!({"frame": 3})).unwrap();
+        app.run("results.animate", json!({})).unwrap();
+        app.now = crate::results::PERIOD * 0.5;
+        let drawn = app.plot().and_then(|p| p.pick.frame).unwrap();
+        let r = call(&mut app, "ui.inspect", json!({}));
+        assert_eq!(r["result"]["results"]["view"]["frame"], json!(drawn), "{r}");
     }
 }

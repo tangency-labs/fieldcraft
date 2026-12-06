@@ -707,36 +707,34 @@ impl Loading {
     /// The job for `ui.inspect` and `job.status`: what runs, where it is and for how long.
     pub fn to_json(&self) -> Value {
         let p = self.progress.snapshot();
-        let live = self.progress.live();
         let elapsed = self.started.elapsed().as_secs_f64();
-        // Cell-steps per second and their inverse in ns, over the job's elapsed time (set-up included), and the time left
-        // at that pace; none until a step and a cell are reported.
-        let cell_steps = live.cells as f64 * live.steps as f64;
-        let rate = (cell_steps > 0.0 && elapsed > 0.0).then(|| cell_steps / elapsed);
-        let eta = (live.steps > 0 && live.total_steps >= live.steps).then(|| elapsed * (live.total_steps - live.steps) as f64 / live.steps as f64);
-        json!({
-            "title": self.title,
-            "command": self.command,
-            "elapsed": elapsed,
-            "progress": p,
-            "fraction": p.fraction(),
-            "line": p.line(),
-            // SI throughout: each series and fact names its `quantity`, which the host converts to its display units.
-            "live": live,
-            "cell_steps_per_second": rate,
-            "ns_per_cell_step": rate.map(|r| 1e9 / r),
-            "eta": eta,
+        self.progress.with_live(|live| {
+            let pace = crate::monitor::pace(live, elapsed);
+            json!({
+                "title": self.title,
+                "command": self.command,
+                "elapsed": elapsed,
+                "progress": p,
+                "fraction": p.fraction(),
+                "line": p.line(),
+                // SI throughout: each series and fact names its `quantity`, which the host converts to its display units.
+                "live": live,
+                "cell_steps_per_second": pace.cell_steps_per_second,
+                "ns_per_cell_step": pace.ns_per_cell_step,
+                "eta": pace.eta,
+            })
         })
     }
 
     /// The field preview when its revision is not `seen`: `{field, time, revision, labels, values}`; else `{revision, same}`.
     pub fn preview(&self, seen: Option<u64>) -> Option<Value> {
-        let live = self.progress.live();
-        let p = live.preview?;
-        if seen == Some(p.revision) {
-            return Some(json!({"revision": p.revision, "same": true}));
-        }
-        Some(json!({"field": p.field, "time": p.time, "revision": p.revision, "labels": *p.labels, "values": *p.values}))
+        self.progress.with_live(|live| {
+            let p = live.preview.as_ref()?;
+            if seen == Some(p.revision) {
+                return Some(json!({"revision": p.revision, "same": true}));
+            }
+            Some(json!({"field": p.field, "time": p.time, "revision": p.revision, "labels": *p.labels, "values": *p.values}))
+        })
     }
 
     /// The overlay's line: `Solving · Step 1/2 Load · Load factor 0.3 of 1 · 12 s`.
@@ -1886,11 +1884,50 @@ fn answer<T>(closed: bool, action: kit::Action, ok: T, left: T, cancel: T) -> Op
     }
 }
 
+/// The one-line summary a running fluid solve shows over the view in place of the centred toast (its monitor is in the
+/// Results panel); `None` for any other job.
+fn fluid_summary(app: &ModelApp) -> Option<String> {
+    let l = app.loading.as_ref()?;
+    let step = l.progress.snapshot().step.map(|s| s.name);
+    l.progress.with_live(|live| {
+        crate::monitor::is_fluid_run(l.command, live)
+            .then(|| crate::monitor::status_line(step.as_deref(), live, l.started.elapsed().as_secs_f64(), app.session.units()))
+    })
+}
+
 /// The prompts (unsaved changes, recover), the loading overlay and the drop hint.
 pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
     let t = crate::theme::Tokens::get(app.ui.dark);
     let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-    if hovering || app.loading.is_some() {
+    // A fluid run is never the centred toast: its summary strip shows while the Results card does not show its monitor.
+    let monitored = crate::monitor::active(app);
+    let card_open = app.panels.as_ref().is_some_and(|p| p.is_open(crate::panels::PANEL_RESULTS));
+    let summary = crate::monitor::strip_shown(monitored, card_open).then(|| fluid_summary(app)).flatten();
+    if let Some(line) = &summary {
+        let k = solidcraft_theme::Tokens::get();
+        // Above the History card, when it is shown: the summary never covers the timeline.
+        let history = app.layout.get("timeline").map_or(0.0, |r| ctx.content_rect().bottom() - r.top());
+        let host = kit::Container::new(ctx, kit::Surface::Toast);
+        let mut cancel = false;
+        host.area(egui::Id::unique("fc_solve_summary"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::Vec2::new(0.0, -(history + k.space_16)))
+            .show(ctx, |ui| {
+                let frame =
+                    host.frame(ctx, k.panel, kit::frame::Side::Left).inner_margin(egui::Margin::symmetric(k.space_16 as i8, k.space_12 as i8));
+                host.show_frame(ui, frame, ctx.content_rect(), |ui| {
+                    ui.horizontal(|ui| {
+                        kit::text(ui, line, kit::Text::Inline);
+                        cancel = kit::button(ui, "Cancel", kit::Button::Normal).clicked();
+                    });
+                });
+            });
+        if cancel {
+            app.cancel_loading();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+    if hovering || (app.loading.is_some() && !monitored) {
         let fraction = app.loading.as_ref().and_then(|l| l.progress.snapshot().fraction());
         let text = match app.loading.as_ref() {
             Some(l) => l.line(),

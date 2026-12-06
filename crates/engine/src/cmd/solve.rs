@@ -1743,6 +1743,30 @@ fn probe_line(model: &fieldcraft_model::Model, r: &FluidResult, frame: usize, ti
     }}))
 }
 
+/// The nodes a structural probe reads: `nodes`, a node `set`, or the nodes nearest the points `at` (with where each was found).
+/// An explicit step may name none (only `elements`).
+#[allow(clippy::type_complexity)]
+fn probe_targets(model: &fieldcraft_model::Model, result: &StepResult, p: &Value) -> Result<(Vec<u32>, Option<Vec<(u32, [f64; 3], f64)>>)> {
+    match (p.get("nodes"), p.get("at")) {
+        (Some(_), None) => Ok((labels(p, "nodes", MAX_PROBE)?, None)),
+        (None, None) if p.get("set").is_some() => {
+            let name = opt::<String>(p, "set")?.unwrap_or_default();
+            let set = model.resolve_set(&name)?;
+            if set.nodes.len() > MAX_PROBE {
+                return Err(EngineError::Params(format!("set `{name}` has {} nodes; a probe takes at most {MAX_PROBE}", set.nodes.len())));
+            }
+            Ok((set.nodes, None))
+        }
+        (None, Some(_)) => {
+            let at = points(p, "at", MAX_PROBE)?;
+            let found = nearest_nodes(model, result.nodes(), &at)?;
+            Ok((found.iter().map(|(l, _, _)| *l).collect(), Some(found)))
+        }
+        (None, None) if matches!(result, StepResult::Explicit(_)) || p.get("elements").is_some() => Ok((Vec::new(), None)),
+        _ => Err(EngineError::Params("give one of `nodes`, `at` or `set`".into())),
+    }
+}
+
 pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
     let step = opt::<String>(p, "step")?.ok_or_else(|| EngineError::param("step", ProblemKind::Required))?;
     let result = s.result(&step).ok_or_else(|| {
@@ -1752,54 +1776,45 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
             format!("step `{step}` has no result; solve it first")
         })
     })?;
-    // A fluid result is read in its cells, a grid solve's at the points it is sampled at.
-    let own = match result.as_ref() {
-        StepResult::Fluid(r) => Some(probe_fluid(&s.model, r, p)?),
-        StepResult::Grid(grid) => Some(probe_grid(grid, &step, p)?),
-        StepResult::Implicit(_) | StepResult::Explicit(_) | StepResult::FluidFv(_) => None,
-    };
-    if let Some(mut out) = own {
-        let display = s.units().clone();
-        show_probe(&mut out, result, &display);
-        return Ok(out);
-    }
-    if let StepResult::FluidFv(r) = result.as_ref() {
-        let at = points(p, "points", MAX_PROBE)?;
-        let frame = opt::<usize>(p, "frame")?;
-        let mut out = crate::fv::fields::probe(&s.model, r, &at, crate::results::Pick { mode: 1, frame })?;
-        let display = s.units().clone();
-        show_probe(&mut out, result, &display);
-        return Ok(out);
-    }
-    let (nodes, located) = match (p.get("nodes"), p.get("at")) {
-        (Some(_), None) => (labels(p, "nodes", MAX_PROBE)?, None),
-        (None, None) if p.get("set").is_some() => {
-            let name = opt::<String>(p, "set")?.unwrap_or_default();
-            let set = s.model.resolve_set(&name)?;
-            if set.nodes.len() > MAX_PROBE {
-                return Err(EngineError::Params(format!("set `{name}` has {} nodes; a probe takes at most {MAX_PROBE}", set.nodes.len())));
-            }
-            (set.nodes, None)
-        }
-        (None, Some(_)) => {
-            let at = points(p, "at", MAX_PROBE)?;
-            let found = nearest_nodes(&s.model, result.nodes(), &at)?;
-            (found.iter().map(|(l, _, _)| *l).collect(), Some(found))
-        }
-        (None, None) if matches!(result.as_ref(), StepResult::Explicit(_)) || p.get("elements").is_some() => (Vec::new(), None),
-        _ => return Err(EngineError::Params("give one of `nodes`, `at` or `set`".into())),
-    };
+    let mut located = None;
     let mut out = match result.as_ref() {
+        StepResult::Fluid(r) => probe_fluid(&s.model, r, p)?,
+        StepResult::Grid(grid) => probe_grid(grid, &step, p)?,
+        StepResult::FluidFv(r) => {
+            // `points`, or the mesh nodes a click picks (`nodes`): the cell nearest each.
+            let at = match (p.get("points"), p.get("nodes")) {
+                (Some(_), Some(_)) => return Err(EngineError::Params("give `points` or `nodes`, not both".into())),
+                (None, Some(_)) => labels(p, "nodes", MAX_PROBE)?
+                    .into_iter()
+                    .map(|l| s.model.node(l).map(|n| n.xyz).ok_or_else(|| EngineError::Params(format!("node {l} does not exist"))))
+                    .collect::<Result<Vec<_>>>()?,
+                _ => points(p, "points", MAX_PROBE)?,
+            };
+            let frame = opt::<usize>(p, "frame")?;
+            crate::fv::fields::probe(&s.model, r, &at, crate::results::Pick { mode: 1, frame })?
+        }
         StepResult::Explicit(r) => {
+            let nodes;
+            (nodes, located) = probe_targets(&s.model, result, p)?;
             let elements = if p.get("elements").is_some() { labels(p, "elements", MAX_PROBE)? } else { Vec::new() };
             probe_frame(r, &step, &nodes, &elements, p)?
         }
-        StepResult::Implicit(r) => probe_implicit(&s.model, r, &step, &nodes, p)?,
-        StepResult::Fluid(r) => probe_fluid(&s.model, r, p)?,
-        StepResult::Grid(grid) => probe_grid(grid, &step, p)?,
-        StepResult::FluidFv(_) => return Err(EngineError::Params("a finite-volume step is probed at `points`".into())),
+        StepResult::Implicit(r) => {
+            let nodes;
+            (nodes, located) = probe_targets(&s.model, result, p)?;
+            probe_implicit(&s.model, r, &step, &nodes, p)?
+        }
     };
-    add_peak(&mut out);
+    // The largest von Mises stress among the probed nodes (static results).
+    let peak = out.get("nodes").and_then(Value::as_array).and_then(|entries| {
+        entries
+            .iter()
+            .filter_map(|e| Some((e.get("node")?.as_u64()?, e.get("von_mises")?.as_f64()?)))
+            .fold(None, |best: Option<(u64, f64)>, (n, v)| if best.is_none_or(|b| v > b.1) { Some((n, v)) } else { best })
+    });
+    if let (Some((node, value)), Some(obj)) = (peak, out.as_object_mut()) {
+        obj.insert("max_von_mises".into(), json!({"node": node, "value": value}));
+    }
     if let (Some(found), Some(entries)) = (located, out.get_mut("nodes").and_then(Value::as_array_mut)) {
         for (entry, (_, xyz, distance)) in entries.iter_mut().zip(found) {
             if let Some(obj) = entry.as_object_mut() {
@@ -2299,6 +2314,28 @@ fn run_fluid_fv(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// A finite-volume probe given both `points` and `nodes` is refused.
+    #[test]
+    fn a_finite_volume_probe_takes_points_or_nodes_not_both() {
+        let mut s = crate::fv::case::tests::channel([8, 4, 1]);
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        let e = s.execute("solve.probe", &json!({"step": "Flow", "points": [[0.5, 0.5, 0.05]], "nodes": [1]})).unwrap_err();
+        assert!(e.to_string().contains("not both"), "{e}");
+    }
+
+    /// A finite-volume step probed at `nodes` (what a viewport click sends) gives the velocity, pressure and vorticity there;
+    /// a node not in the result is refused.
+    #[test]
+    fn a_finite_volume_step_is_probed_at_nodes() {
+        let mut s = crate::fv::case::tests::channel([8, 4, 1]);
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        let node = *s.model.nodes().keys().next().unwrap();
+        let r = s.execute("solve.probe", &json!({"step": "Flow", "nodes": [node]})).unwrap();
+        let p = &r["points"][0];
+        assert!(p["velocity"].is_array() && p["pressure"].is_number() && p["vorticity"].is_number(), "{r}");
+        assert!(s.execute("solve.probe", &json!({"step": "Flow", "nodes": [999_999_999]})).is_err());
+    }
+
     /// `file.sample` opens the cantilever with nothing to save; `solve.run` solves both its steps
     /// in order and the results view comes up on the first.
     #[test]

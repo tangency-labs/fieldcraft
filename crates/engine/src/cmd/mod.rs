@@ -309,6 +309,7 @@ pub static ALL: &[CommandSpec] = &[
     render::DELETE,
     render::EXPORT,
     results::CLEAR,
+    results::VIEW_SAVE,
     xy::XY,
     path::PATH,
     linearize::LINEARIZE,

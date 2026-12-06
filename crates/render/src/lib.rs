@@ -12,6 +12,7 @@ pub mod caption;
 pub mod contour;
 mod display;
 pub mod flow;
+pub mod flow_mesh;
 mod font;
 pub mod glyphs;
 pub mod pick;

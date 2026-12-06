@@ -30,6 +30,15 @@ fn cell_values(frame: &FvFrame, field: Field) -> Option<Vec<f64>> {
     })
 }
 
+/// The nodes of the result's wall layer (the cells next to a wall face), sorted: a contour's automatic range leaves them
+/// out, as the wall's shear dwarfs the flow away from it.
+pub fn wall_nodes(model: &Model, r: &FvResult) -> Vec<u32> {
+    let mut nodes: Vec<u32> = r.wall_cells.iter().filter_map(|&e| model.element(e)).flat_map(|e| e.nodes.iter().copied()).collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes
+}
+
 /// A field at every node of the result (`r.nodes` order): the mean over the cells around the node.
 pub fn node_values(model: &Model, r: &FvResult, field: Field, pick: Pick) -> Result<Vec<f64>> {
     let (_, frame) = pick_frame(r, pick)?;
@@ -39,19 +48,24 @@ pub fn node_values(model: &Model, r: &FvResult, field: Field, pick: Pick) -> Res
 
 /// Cell values (in `cells` order) averaged at `nodes` over the cells around them; a node no cell reaches gets NaN.
 pub fn cell_to_node(model: &Model, cells: &[u32], nodes: &[u32], values: &[f64]) -> Vec<f64> {
-    let mut sum = vec![0.0; nodes.len()];
+    average_at_nodes(model, cells, nodes, values.iter().map(|v| [*v])).into_iter().map(|[v]| v).collect()
+}
+
+/// [`cell_to_node`] for N components at once, one pass over the cells.
+pub fn average_at_nodes<const N: usize>(model: &Model, cells: &[u32], nodes: &[u32], values: impl Iterator<Item = [f64; N]>) -> Vec<[f64; N]> {
+    let mut sum = vec![[0.0; N]; nodes.len()];
     let mut count = vec![0u32; nodes.len()];
     for (label, v) in cells.iter().zip(values) {
         let Some(e) = model.element(*label) else { continue };
         for n in &e.nodes {
             let Ok(i) = nodes.binary_search(n) else { continue };
             if let (Some(s), Some(c)) = (sum.get_mut(i), count.get_mut(i)) {
-                *s += v;
+                s.iter_mut().zip(v).for_each(|(s, v)| *s += v);
                 *c += 1;
             }
         }
     }
-    sum.into_iter().zip(count).map(|(s, c)| if c == 0 { f64::NAN } else { s / f64::from(c) }).collect()
+    sum.into_iter().zip(count).map(|(s, c)| if c == 0 { [f64::NAN; N] } else { s.map(|s| s / f64::from(c)) }).collect()
 }
 
 /// The centre of a cell: the mean of its nodes (not its volume centroid).

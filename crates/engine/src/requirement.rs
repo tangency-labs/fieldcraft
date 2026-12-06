@@ -99,12 +99,16 @@ pub enum Requirement {
     FluidResult,
     /// A solved finite-volume fluid step.
     FluidFvResult,
+    /// A solved fluid step of either solver (lattice Boltzmann or finite volume).
+    FlowResult,
     /// Modes to show (a frequency, buckling or cavity step's).
     ModalResult,
     /// A displacement field to deform the shape by (static, frequency or explicit steps).
     DisplacementResult,
     /// Stresses and reactions (static or explicit steps).
     StressResult,
+    /// A solved linear static step (stresses to linearise through a section).
+    LinearStaticResult,
     /// A saved view.
     SavedView,
     /// A render.
@@ -120,6 +124,24 @@ fn solved_kinds(s: &Session, fits: impl Fn(&Kind<'_>) -> bool) -> bool {
 }
 
 impl Requirement {
+    /// Whether a result of kind `k` satisfies it; `None` for a requirement that is not about a
+    /// result's kind.
+    pub fn fits(self, k: &Kind<'_>) -> Option<bool> {
+        Some(match self {
+            Requirement::FluidResult => matches!(k, Kind::Fluid(_)),
+            Requirement::FluidFvResult => matches!(k, Kind::FluidFv(_)),
+            Requirement::FlowResult => matches!(k, Kind::Fluid(_) | Kind::FluidFv(_)),
+            Requirement::ModalResult => matches!(k, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)),
+            Requirement::DisplacementResult => matches!(k, Kind::Static(_) | Kind::Frequency(_) | Kind::Explicit(_) | Kind::Harmonic(_)),
+            Requirement::StressResult => matches!(k, Kind::Static(_) | Kind::Explicit(_)),
+            Requirement::LinearStaticResult => matches!(k, Kind::Static(r) if r.nonlinear.is_none()),
+            // A lattice domain's results (OpenFOAM's read onto its lattice) belong with lattice results only.
+            Requirement::FluidDomain => matches!(k, Kind::Fluid(_)),
+            Requirement::AnimationSource => k.animates(),
+            _ => return None,
+        })
+    }
+
     /// Whether the session meets it.
     pub fn met(self, s: &Session) -> bool {
         let m = &s.model;
@@ -172,13 +194,13 @@ impl Requirement {
             Requirement::Step => !m.steps().is_empty(),
             Requirement::ActiveStep => m.idle_steps().next().is_none(),
             Requirement::Result => s.result_steps().next().is_some(),
-            Requirement::FluidResult => solved_kinds(s, |k| matches!(k, Kind::Fluid(_))),
-            Requirement::FluidFvResult => solved_kinds(s, |k| matches!(k, Kind::FluidFv(_))),
-            Requirement::ModalResult => solved_kinds(s, |k| matches!(k, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_))),
-            Requirement::DisplacementResult => {
-                solved_kinds(s, |k| matches!(k, Kind::Static(_) | Kind::Frequency(_) | Kind::Explicit(_) | Kind::Harmonic(_)))
-            }
-            Requirement::StressResult => solved_kinds(s, |k| matches!(k, Kind::Static(_) | Kind::Explicit(_))),
+            Requirement::FluidResult
+            | Requirement::FluidFvResult
+            | Requirement::FlowResult
+            | Requirement::ModalResult
+            | Requirement::DisplacementResult
+            | Requirement::StressResult
+            | Requirement::LinearStaticResult => solved_kinds(s, |k| self.fits(k) == Some(true)),
             Requirement::ExternalResults => s.external_results().is_some(),
             Requirement::AnimationSource => {
                 if crate::external_view::visible(s).is_some() {
@@ -227,7 +249,7 @@ impl Requirement {
             Requirement::BoundaryCondition => "a boundary condition",
             Requirement::Load => "a load",
             Requirement::Amplitude => "an amplitude",
-            Requirement::FluidDomain => "a fluid domain",
+            Requirement::FluidDomain => "a lattice Boltzmann fluid domain (a finite-volume fluid region is not one)",
             Requirement::FluidAnalysis => "a fluid domain or region",
             Requirement::FluidRegion => "a fluid region",
             Requirement::InitialField => "an initial field",
@@ -239,11 +261,27 @@ impl Requirement {
             Requirement::ResultsShown => "results on the display",
             Requirement::FluidResult => "a solved fluid step",
             Requirement::FluidFvResult => "a solved finite-volume fluid step",
+            Requirement::FlowResult => "a solved fluid step",
             Requirement::ModalResult => "a solved frequency, buckling or cavity step",
             Requirement::DisplacementResult => "a solved static, frequency, harmonic or explicit step",
             Requirement::StressResult => "a solved static or explicit step",
+            Requirement::LinearStaticResult => "a solved linear static step",
             Requirement::SavedView => "a saved view",
             Requirement::Render => "a render",
+        }
+    }
+
+    /// For a requirement on the kind of a solved step: what results of the other kinds lack ("displacements").
+    pub fn lacked(self) -> Option<&'static str> {
+        match self {
+            Requirement::DisplacementResult => Some("displacements (flow and heat results have none)"),
+            Requirement::ModalResult => Some("mode shapes (only frequency, buckling and cavity steps have them)"),
+            Requirement::StressResult => Some("stresses (only static and explicit steps have them)"),
+            Requirement::LinearStaticResult => Some("linear static stresses to linearise"),
+            Requirement::FluidResult => Some("lattice Boltzmann flow fields (a finite-volume step's forces are under Forces)"),
+            Requirement::FluidFvResult => Some("finite-volume flow fields"),
+            Requirement::FlowResult => Some("flow fields"),
+            _ => None,
         }
     }
 
@@ -288,8 +326,12 @@ impl Requirement {
             Requirement::ExternalResults => "results.import.vtu",
             Requirement::AnimationSource => "results.import.vtu",
             Requirement::ResultsShown => "results.contour",
-            Requirement::FluidResult | Requirement::ModalResult | Requirement::DisplacementResult | Requirement::StressResult => "solve.run",
-            Requirement::FluidFvResult => "solve.fluid",
+            Requirement::FluidResult
+            | Requirement::ModalResult
+            | Requirement::DisplacementResult
+            | Requirement::StressResult
+            | Requirement::LinearStaticResult => "solve.run",
+            Requirement::FluidFvResult | Requirement::FlowResult => "solve.fluid",
             Requirement::SavedView => "view.save",
             Requirement::Render => "results.render.save",
         }
@@ -367,11 +409,19 @@ pub struct Unavailable {
     /// design: why they do not stand in for one (triangles without a B-rep, #1049), naming the
     /// first surface's file and the way out.
     pub no_brep: Option<String>,
+    /// The session has solved steps, none of the kind a missing result requirement asks for: its line says what those
+    /// results lack instead of asking for a solve.
+    pub solved: bool,
 }
 
 impl std::fmt::Display for Unavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} cannot run yet. {}", self.command, self.joined("; "))
+        let head = if self.solved && self.missing.iter().all(|Missing(r)| r.lacked().is_some()) {
+            "does not apply to these results"
+        } else {
+            "cannot run yet"
+        };
+        write!(f, "{} {head}. {}", self.command, self.joined("; "))
     }
 }
 
@@ -379,8 +429,9 @@ impl Unavailable {
     fn joined(&self, separator: &str) -> String {
         self.missing
             .iter()
-            .map(|m| match (&self.no_brep, m) {
-                (Some(why), Missing(Requirement::Design)) => why.clone(),
+            .map(|m| match (&self.no_brep, m, self.solved.then(|| m.0.lacked()).flatten()) {
+                (Some(why), Missing(Requirement::Design), _) => why.clone(),
+                (_, _, Some(lacked)) => format!("The solved steps have no {lacked}"),
                 _ => m.to_string(),
             })
             .collect::<Vec<_>>()
@@ -413,6 +464,16 @@ impl Unavailable {
 }
 
 impl Session {
+    /// Whether `spec` belongs with the step the results view shows, or with the first solved step when none is shown (a
+    /// file just opened): false when one of its result-kind requirements does not fit that step's kind. True when
+    /// nothing is solved.
+    pub fn applies_to_shown(&self, spec: &CommandSpec) -> bool {
+        let step = self.results_view.as_ref().map(|v| v.step.clone()).or_else(|| self.result_steps().next().map(|(name, _)| name.to_string()));
+        let Some((r, _)) = step.and_then(|step| self.latest_result(&step)) else { return true };
+        let kind = r.kind();
+        spec.requires.iter().all(|req| req.fits(&kind) != Some(false))
+    }
+
     /// Whether `spec` can run now: `Err` names every requirement it misses.
     pub fn availability(&self, spec: &CommandSpec) -> std::result::Result<(), Unavailable> {
         let missing: Vec<Missing> = spec.requires.iter().filter(|r| !r.met(self)).map(|&r| Missing(r)).collect();
@@ -423,7 +484,8 @@ impl Session {
             .then(|| self.surfaces.first())
             .flatten()
             .map(|t| fieldcraft_geometry::formats::no_brep(if t.file.is_empty() { &t.name } else { &t.file }));
-        Err(Unavailable { command: spec.id, missing, no_brep })
+        let solved = Requirement::Result.met(self);
+        Err(Unavailable { command: spec.id, missing, no_brep, solved })
     }
 }
 
@@ -432,6 +494,57 @@ mod tests {
     use super::*;
     use crate::{EngineError, commands};
     use serde_json::json;
+
+    /// A command that needs a result of another kind says what the solved steps lack, not that a solve is missing.
+    #[test]
+    fn a_result_of_another_kind_is_named_not_a_missing_solve() {
+        let mut s = crate::fv::case::tests::channel([8, 4, 1]);
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        for id in ["results.deformed", "results.modes", "results.reactions"] {
+            let u = s.availability(crate::find_command(id).unwrap()).unwrap_err();
+            let text = u.to_string();
+            assert!(text.contains("does not apply to these results") && text.contains("The solved steps have no"), "{id}: {text}");
+        }
+        let u = Session::default().availability(crate::find_command("results.deformed").unwrap()).unwrap_err();
+        assert!(u.to_string().contains("cannot run yet"), "{u}");
+    }
+
+    /// The shown step's kind decides which result commands apply: a flow step hides the solid ones, a static step the fluid ones, a modal step keeps modes.
+    #[test]
+    fn applies_to_shown_follows_the_shown_steps_kind() {
+        let mut s = crate::fv::case::tests::channel([8, 4, 1]);
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        s.execute("results.contour", &json!({"step": "Flow", "field": "vorticity"})).unwrap();
+        for id in ["results.deformed", "results.modes", "results.reactions", "results.linearize"] {
+            assert!(!s.applies_to_shown(crate::find_command(id).unwrap()), "{id}");
+        }
+        assert!(!s.applies_to_shown(crate::find_command("results.openfoam").unwrap()), "results.openfoam");
+        s.execute("results.clear", &json!({})).unwrap();
+        assert!(!s.applies_to_shown(crate::find_command("results.deformed").unwrap()), "no step shown: the first solved step's kind");
+        assert!(s.applies_to_shown(crate::find_command("results.animate").unwrap()), "the flow has frames to play");
+        for id in ["results.contour", "results.streamlines", "results.fluid.forces"] {
+            assert!(s.applies_to_shown(crate::find_command(id).unwrap()), "{id}");
+        }
+    }
+
+    /// A steady heat result has nothing to animate: Animate does not apply to it, nor the solid displays.
+    #[test]
+    fn a_steady_heat_result_has_no_animation() {
+        let mut s = Session::default();
+        crate::cmd::solve::tests::cantilever(&mut s);
+        s.run_script(&json!([
+            {"command": "model.material.edit", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 1000, "poisson": 0}, "density": 1, "thermal": {"conductivity": 2}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "cold", "type": "temperature", "target": {"set": "root"}, "value": 0}},
+            {"command": "model.boundary_condition.create", "params": {"name": "hot", "type": "temperature", "target": {"set": "tip"}, "value": 100}},
+            {"command": "model.step.create", "params": {"name": "Heat", "procedure": {"type": "heat_transfer"}, "boundary_conditions": ["cold", "hot"]}},
+        ]))
+        .unwrap();
+        s.execute("solve.heat", &json!({"step": "Heat"})).unwrap();
+        for id in ["results.animate", "results.deformed"] {
+            assert!(!s.applies_to_shown(crate::find_command(id).unwrap()), "{id}");
+        }
+        assert!(s.applies_to_shown(crate::find_command("results.contour").unwrap()));
+    }
 
     fn missing(s: &Session, id: &str) -> Vec<Requirement> {
         let spec = crate::find_command(id).unwrap();

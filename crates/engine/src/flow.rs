@@ -301,6 +301,27 @@ impl TraceCache {
     pub fn trace(&self, result: &Arc<StepResult>, k: usize, s: &StreamlineView) -> Result<(usize, Arc<Vec<Streamline>>)> {
         let Kind::Fluid(r) = result.kind() else { return Err(EngineError::Params("streamlines are traced in fluid steps".into())) };
         let f = r.frames.get(k).ok_or_else(|| EngineError::Params(format!("step `{}` has no frame {k}", r.step)))?;
+        self.kept_or(result, k, s, || Ok(trace(r, f, s)))
+    }
+
+    /// [`TraceCache::trace`] for a finite-volume step, whose cells `model` holds.
+    pub fn trace_fv(&self, model: &Model, result: &Arc<StepResult>, k: usize, s: &StreamlineView) -> Result<(usize, Arc<Vec<Streamline>>)> {
+        let Kind::FluidFv(r) = result.kind() else {
+            return Err(EngineError::Params("finite-volume streamlines are traced in finite-volume steps".into()));
+        };
+        let f = r.frames.get(k).ok_or_else(|| EngineError::Params(format!("step `{}` has no frame {k}", r.step)))?;
+        let given = s.seeds.as_deref();
+        self.kept_or(result, k, s, || crate::fv::flow::trace(model, r, f, given, s.count as usize, s.max_steps as usize))
+    }
+
+    /// The kept trace when it is that of `result`'s frame `k` and settings `s`, else `trace` now, kept.
+    fn kept_or(
+        &self,
+        result: &Arc<StepResult>,
+        k: usize,
+        s: &StreamlineView,
+        trace: impl FnOnce() -> Result<(usize, Vec<Streamline>)>,
+    ) -> Result<(usize, Arc<Vec<Streamline>>)> {
         if let Some(t) = self.lock().as_ref()
             && t.frame == k
             && t.view == *s
@@ -308,11 +329,47 @@ impl TraceCache {
         {
             return Ok((t.seeds, t.lines.clone()));
         }
-        let (seeds, lines) = trace(r, f, s);
+        let (seeds, lines) = trace()?;
         let lines = Arc::new(lines);
         *self.lock() = Some(Traced { result: Arc::downgrade(result), frame: k, view: s.clone(), seeds, lines: lines.clone() });
         Ok((seeds, lines))
     }
+}
+
+/// The value of a lattice field at `p` for colouring a surface or a line (NaN without a grid).
+fn sample_at(plot: &FlowPlot, values: &[f64], p: Vec3) -> f64 {
+    plot.grid.as_ref().map_or(f64::NAN, |g| flow::sample(g, values, p))
+}
+
+/// The display of the finite-volume step `result` the view asks for: its streamlines from `traced` (on the cells of
+/// `model`), coloured by speed when the view shows velocity.
+pub fn plot_fv(model: &Model, view: &ResultsView, result: &Arc<StepResult>, traced: &TraceCache) -> Result<FlowPlot> {
+    let Kind::FluidFv(r) = result.kind() else { return Err(EngineError::Params("the finite-volume display shows finite-volume steps".into())) };
+    let (k, frame) = crate::fv::fields::pick_frame(r, view.pick())?;
+    let fv = view.flow.clone().unwrap_or(FlowView { slice: None, surface: false, streamlines: None });
+    let (seeds, streamlines) = match &fv.streamlines {
+        Some(s) => traced.trace_fv(model, result, k, s)?,
+        None => (0, Arc::default()),
+    };
+    let speed = if view.contour == Some(Field::Velocity) {
+        let speeds: Vec<f64> = frame.velocity.iter().map(|v| magnitude(v.map(f64::from))).collect();
+        cell_range(&speeds).map(|(lo, hi)| view.bands(lo.1, hi.1))
+    } else {
+        None
+    };
+    Ok(FlowPlot {
+        grid: None,
+        extent: crate::fv::flow::bounds(model, r),
+        contour: None,
+        slice: None,
+        surface: false,
+        streamlines,
+        seeds,
+        speed,
+        view: fv,
+        wall_values: Vec::new(),
+        wall_positions: Vec::new(),
+    })
 }
 
 /// A cell field ready to colour: its values, bands and extremes (with their cells).
@@ -330,7 +387,10 @@ pub struct CellContour {
 pub struct FlowPlot {
     /// What it shows: the view's settings, or the result's first look.
     pub view: FlowView,
-    pub grid: CellGrid,
+    /// The lattice's grid of cells; None for a finite-volume step, whose streamlines are its only drawing.
+    pub grid: Option<CellGrid>,
+    /// The box the drawn flow lives in.
+    pub extent: Aabb3,
     /// The field coloured, when there is one.
     pub contour: Option<CellContour>,
     /// The slice (with its normal axis and position), when there is one and a field to colour it.
@@ -352,7 +412,7 @@ pub struct FlowPlot {
 impl FlowPlot {
     /// The box around what is drawn of the flow: the domain, with a slice or streamlines.
     pub fn bounds(&self) -> Aabb3 {
-        if self.slice.is_some() || !self.streamlines.is_empty() { self.grid.bounds() } else { Aabb3::EMPTY }
+        if self.slice.is_some() || !self.streamlines.is_empty() { self.extent } else { Aabb3::EMPTY }
     }
 }
 
@@ -377,13 +437,15 @@ pub fn plot(view: &ResultsView, result: &Arc<StepResult>, traced: &TraceCache) -
         }
         _ => None,
     };
+    let extent = g.bounds();
     let (seeds, streamlines) = match &fv.streamlines {
         Some(s) => traced.trace(result, k, s)?,
         None => (0, Arc::default()),
     };
     let speed = contour.as_ref().filter(|c| c.field == Field::Velocity).map(|c| c.bands);
     Ok(FlowPlot {
-        grid: g,
+        grid: Some(g),
+        extent,
         contour,
         slice,
         surface: fv.surface,
@@ -405,6 +467,9 @@ pub fn plot_with_surfaces(
     base: &fieldcraft_render::DisplayMesh,
     bodies: &[&str],
 ) -> Result<FlowPlot> {
+    if matches!(result.kind(), Kind::FluidFv(_)) {
+        return plot_fv(&session.model, view, result, traced);
+    }
     let mut out = plot(view, result, traced)?;
     if view.contour == Some(Field::Temperature)
         && let Kind::Fluid(r) = result.kind()
@@ -535,7 +600,7 @@ pub fn draw(plot: &FlowPlot, scene: &mut Scene, colors: &FlowColors) {
                     banded(t.p, [*v; 3], t.normal, &c.bands, &color, &mut scene.tris);
                     continue;
                 }
-                let v = t.p.map(|p| flow::sample(&plot.grid, &c.values, p));
+                let v = t.p.map(|p| sample_at(plot, &c.values, p));
                 let (sum, known) = v.iter().filter(|x| !x.is_nan()).fold((0.0, 0u32), |(s, n), x| (s + x, n + 1));
                 if known == 0 {
                     scene.tris.push(t);
@@ -557,7 +622,7 @@ pub fn draw(plot: &FlowPlot, scene: &mut Scene, colors: &FlowColors) {
             let speed = 0.5 * (l.speed.get(k).copied().unwrap_or(0.0) + l.speed.get(k + 1).copied().unwrap_or(0.0));
             let temperature = plot.contour.as_ref().filter(|c| c.field == Field::Temperature);
             let color = if let Some(c) = temperature {
-                let value = flow::sample(&plot.grid, &c.values, (a + b) * 0.5);
+                let value = sample_at(plot, &c.values, (a + b) * 0.5);
                 c.bands.band(value).map(|k| bands_color(colors.stops, colors.over, &c.bands, k))
             } else {
                 plot.speed.as_ref().and_then(|b| b.band(speed).map(|k| bands_color(colors.stops, colors.over, b, k)))
@@ -1354,7 +1419,7 @@ pub(crate) mod tests {
         assert_eq!((*axis, *at), (Axis::Y, 2.0));
         assert!(!slice.tris.is_empty());
         assert!(!p.streamlines.is_empty() && p.speed.is_some());
-        assert_eq!(p.bounds(), p.grid.bounds());
+        assert_eq!(p.bounds(), p.extent);
         // A face of the block, at x = 5, and one far off the grid.
         let tri = |x: f64| fieldcraft_render::SceneTri {
             p: [Vec3::new(x, 1.0, 1.0), Vec3::new(x, 3.0, 1.0), Vec3::new(x, 1.0, 3.0)],

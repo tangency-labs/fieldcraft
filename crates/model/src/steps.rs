@@ -79,6 +79,10 @@ pub struct FluidFv {
     pub reference: Option<ForceReference>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub probes: Vec<[f64; 3]>,
+    /// The saved vorticity contour range: its symmetric bound, ±this multiple of U/D (the reference's speed over its
+    /// length), so it follows unit and size changes. None is the automatic range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vorticity_range: Option<f64>,
 }
 
 /// What force coefficients are taken against: C = F / (½ ρ U² L D).
@@ -120,6 +124,9 @@ impl FluidFv {
             for c in p {
                 finite("a probe coordinate", *c)?;
             }
+        }
+        if let Some(v) = self.vorticity_range {
+            positive("the saved vorticity range", v)?;
         }
         Ok(())
     }
@@ -1976,7 +1983,8 @@ pub struct StepInputs<'a> {
     fluid_domains: &'a BTreeMap<String, crate::FluidDomain>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     fluid_regions: &'a BTreeMap<String, crate::FluidRegion>,
-    step: &'a Step,
+    /// The step as solved: without its display settings (a saved contour range), which change no result.
+    step: std::borrow::Cow<'a, Step>,
     /// The buckling step whose mode perturbs the geometry, when `step` names one as its
     /// `imperfection`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2008,6 +2016,23 @@ struct StepOwn<'a> {
 
 /// What a step that takes no initial fields reads of them.
 static NO_FIELDS: BTreeMap<String, crate::InitialField> = BTreeMap::new();
+
+impl Step {
+    /// The step as its solve reads it: display settings (a finite-volume step's saved vorticity range) cleared, so changing
+    /// them leaves its result current.
+    fn as_solved(&self) -> std::borrow::Cow<'_, Step> {
+        match &self.procedure {
+            Procedure::FluidFv(f) if f.vorticity_range.is_some() => {
+                let mut step = self.clone();
+                if let Procedure::FluidFv(f) = &mut step.procedure {
+                    f.vorticity_range = None;
+                }
+                std::borrow::Cow::Owned(step)
+            }
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+}
 
 impl Model {
     /// What solving step `name` reads: the mesh, the materials, sections, interactions and every
@@ -2049,7 +2074,7 @@ impl Model {
             initial_fields: if crate::initial::acts_in(&step.procedure) { &self.initial_fields } else { &NO_FIELDS },
             fluid_domains: &self.fluid_domains,
             fluid_regions: &self.fluid_regions,
-            step,
+            step: step.as_solved(),
             imperfection: own.imperfection,
             continues_from,
         })

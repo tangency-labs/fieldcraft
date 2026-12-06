@@ -506,7 +506,7 @@ impl Quantities for FluidRegion {
 
 impl Quantities for FluidFv {
     fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
-        let FluidFv { domain: _, end_time, time_step, frames: _, frames_from, ramp, reference, probes } = self;
+        let FluidFv { domain: _, end_time, time_step, frames: _, frames_from, ramp, reference, probes, vorticity_range: _ } = self;
         f(Q::Time, end_time);
         for t in [time_step, frames_from, ramp].into_iter().flatten() {
             f(Q::Time, t);
@@ -1046,6 +1046,7 @@ mod tests {
             ramp: None,
             reference: None,
             probes: vec![[0.5, 0.0, 0.0]],
+            vorticity_range: None,
         };
         m.add_step(Step::new("Flow", Procedure::FluidFv(flow)), None).unwrap();
 

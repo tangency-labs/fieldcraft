@@ -539,7 +539,7 @@ impl PanelHost {
         let show_tree = app.ui.show_tree;
         let show_timeline = app.ui.show_timeline;
 
-        let results_active = crate::results::panel_active(&app.session);
+        let results_active = crate::results::panel_active(app);
         let inspector_active = crate::context::inspector_active(app);
         let inspector_heading = crate::context::inspector_heading(app);
 
@@ -817,7 +817,7 @@ impl PanelHost {
     ) -> PanelResult<()> {
         // Keep shared availability/headings current even when Start page is shown.
         let top_strip = app.ui.show_timeline && self.history_dock == HistoryDock::Top && self.history_in_bottom_zone();
-        let results_active = crate::results::panel_active(&app.session);
+        let results_active = crate::results::panel_active(app);
         let inspector_active = crate::context::inspector_active(app);
         let inspector_heading = crate::context::inspector_heading(app);
         {
@@ -1124,7 +1124,7 @@ impl PanelHost {
                 let has_content = match id {
                     PANEL_BROWSER => true,
                     PANEL_HISTORY => true,
-                    PANEL_RESULTS => crate::results::panel_active(&app.session),
+                    PANEL_RESULTS => crate::results::panel_active(app),
                     PANEL_INSPECTOR => crate::context::inspector_active(app),
                     _ => false,
                 };

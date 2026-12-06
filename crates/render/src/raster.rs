@@ -101,6 +101,9 @@ pub struct Scene {
     pub background: Option<(Rgb, Rgb)>,
     /// Scene radius around the camera target, for the clipping planes.
     pub radius: f64,
+    /// Draw the opaque triangles with their own colours, unlit: a flat model's contour shows
+    /// exactly its legend's colours (lighting one plane carries no shape).
+    pub unlit: bool,
 }
 
 impl Scene {
@@ -315,9 +318,10 @@ pub fn render_layers(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize,
         let (Some(a), Some(b), Some(cc)) = (corner(t.p[0]), corner(t.p[1]), corner(t.p[2])) else { continue };
         let allowance = if overlay { OVERLAY_DEPTH } else { 0.0 };
         let base = t.color.f();
-        let flat = shade(t.normal, view_dir, base);
+        let lit = |n: Vec3| if scene.unlit { base } else { shade(n, view_dir, base) };
+        let flat = lit(t.normal);
         // Smooth faces: the corners lit by their own normals, blended across (Gouraud).
-        let corners = t.normals.map(|n| n.map(|n| shade(n, view_dir, base)));
+        let corners = t.normals.map(|n| n.map(lit));
         raster_tri_weights(a, b, cc, sw, sh, |x, y, z, w| {
             if let Some(d) = c.depth.get_mut(y * sw + x)
                 && z < *d + allowance
@@ -565,6 +569,22 @@ mod tests {
             radius: 20.0,
             ..Default::default()
         }
+    }
+
+    /// An unlit scene draws a face in its own colour, whatever its normal; a lit one shades it.
+    #[test]
+    fn an_unlit_face_shows_its_colour_exactly() {
+        let mut scene = red_triangle();
+        scene.tris[0].normal = Vec3::new(0.3, -0.7, 0.6).normalized().unwrap();
+        scene.tris[0].color = Rgb(221, 221, 221);
+        let mut cam = Camera { distance: 50.0, ..Default::default() };
+        cam.set_view(StandardView::Front);
+        let px = |c: &Canvas| c.rgba[(32 * c.w + 32) * 4..(32 * c.w + 32) * 4 + 3].to_vec();
+        let lit = px(&render(&scene, &cam, 64, 64).unwrap());
+        scene.unlit = true;
+        let flat = px(&render(&scene, &cam, 64, 64).unwrap());
+        assert_eq!(flat, vec![221, 221, 221]);
+        assert_ne!(lit, flat);
     }
 
     #[test]

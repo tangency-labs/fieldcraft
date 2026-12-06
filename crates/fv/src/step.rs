@@ -39,9 +39,12 @@
 //! Every array of a step lives in [`Work`], sized once in [`Solver::new`]; a step writes each element it reads
 //! and swaps buffers at its end, so it allocates nothing.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
 use crate::boundary::{Boundaries, Condition, receivers};
 use crate::flux::{self, FilterScratch, TransposeScratch};
-use crate::force::{WallForce, wall_force};
+use crate::force::{WallForce, wall_force_by};
 use crate::geometry::{CELLS_PER_TASK, FACES_PER_TASK, NO_CELL, fill, map_in_place};
 use crate::gradient::{DifferenceFit, LeastSquares};
 use crate::mesh::Mesh;
@@ -338,10 +341,14 @@ fn owner_value<T: Copy>(mesh: &Mesh, values: &[T], f: usize, missing: T) -> T {
     mesh.faces().get(f).and_then(|x| values.get(x.owner as usize)).copied().unwrap_or(missing)
 }
 
-/// The owner's value carried to boundary face f by its gradient: q_P + ∇q_P·d.
+/// A cell's value q_P carried to its boundary face f by its gradient: q_P + ∇q_P·d.
+fn carry(mesh: &Mesh, f: usize, q: f64, g: V3) -> f64 {
+    q + dot(g, mesh.faces().get(f).map_or([f64::NAN; 3], |x| x.delta))
+}
+
+/// The owner's value carried to boundary face f by its gradient.
 fn extrapolate(mesh: &Mesh, q: &[f64], g: &[V3], f: usize) -> f64 {
-    let d = mesh.faces().get(f).map_or([f64::NAN; 3], |x| x.delta);
-    owner_value(mesh, q, f, f64::NAN) + dot(owner_value(mesh, g, f, [f64::NAN; 3]), d)
+    carry(mesh, f, owner_value(mesh, q, f, f64::NAN), owner_value(mesh, g, f, [f64::NAN; 3]))
 }
 
 /// What the state at one time gives on cells and faces.
@@ -443,6 +450,27 @@ impl<'a> Evaluator<'a> {
         self.mesh
     }
 
+    /// The prescribed outflow pressure of boundary face f, if it has one.
+    fn outflow(&self, f: usize) -> Option<f64> {
+        self.boundaries.at_face(self.mesh, f).and_then(Condition::pressure)
+    }
+
+    /// The velocity boundary face f prescribes at time t, if any.
+    fn given_velocity(&self, f: usize, t: f64) -> Option<V3> {
+        let centre = self.mesh.faces().get(f).map_or([f64::NAN; 3], |x| x.centre);
+        self.boundaries.at_face(self.mesh, f).and_then(|c| c.velocity(centre, t))
+    }
+
+    /// The pressure gradient's boundary value at face f: the outflow pressure, else the owner's.
+    fn pressure_boundary(&self, cells: &[[f64; 1]], f: usize) -> [f64; 1] {
+        [self.outflow(f).unwrap_or_else(|| owner_value(self.mesh, cells, f, [f64::NAN])[0])]
+    }
+
+    /// The velocity gradient's boundary value at face f at time t: the prescribed velocity, else the owner's.
+    fn velocity_boundary(&self, u: &[V3], t: f64, f: usize) -> V3 {
+        self.given_velocity(f, t).unwrap_or_else(|| owner_value(self.mesh, u, f, [f64::NAN; 3]))
+    }
+
     pub fn fluid(&self) -> Fluid {
         self.fluid
     }
@@ -456,8 +484,48 @@ impl<'a> Evaluator<'a> {
     /// The force and moment about `about` of the fluid on the walls of `patches`, from the pressures and viscous
     /// stresses the scheme takes through their faces. Errors with `Error::Invalid` when the state does not fit the mesh.
     pub fn wall_force(&self, state: &State, patches: &[u16], about: [f64; 3]) -> Result<WallForce> {
-        let fields = self.fields(state)?;
-        wall_force(self.mesh, patches, &fields.face_p, &fields.stresses, about)
+        self.check_state(state)?;
+        let (mesh, fluid, t) = (self.mesh, self.fluid, state.time);
+        let u: Vec<V3> = (0..mesh.cells()).map(|c| state.velocity(c)).collect();
+        let p: Vec<[f64; 1]> = state.density.iter().map(|r| [fluid.pressure(*r)]).collect();
+        let (mu, mu_bulk) = (fluid.density * fluid.viscosity, fluid.density * fluid.bulk_viscosity);
+        let owners = mesh.geometry();
+        // Only the owners of the wall faces are differentiated, each once; the cell fields are `fields_into`'s.
+        let mut grad_p: BTreeMap<usize, V3> = BTreeMap::new();
+        let mut grad_u: BTreeMap<usize, [V3; 3]> = BTreeMap::new();
+        wall_force_by(mesh, patches, about, |f| {
+            let o = owners.owner.get(f).map_or(usize::MAX, |&o| o as usize);
+            let gp = match grad_p.entry(o) {
+                Entry::Occupied(e) => *e.get(),
+                Entry::Vacant(e) => *e.insert(self.density_lsq.gradient_at(mesh, &p, &|g| self.pressure_boundary(&p, g), o)?[0]),
+            };
+            let pressure = self.outflow(f).unwrap_or_else(|| carry(mesh, f, p.get(o).map_or(f64::NAN, |v| v[0]), gp));
+            let tau = match self.given_velocity(f, t) {
+                Some(ub) => {
+                    let gu = match grad_u.entry(o) {
+                        Entry::Occupied(e) => *e.get(),
+                        Entry::Vacant(e) => *e.insert(self.velocity_lsq.gradient_at(mesh, &u, &|g| self.velocity_boundary(&u, t, g), o)?),
+                    };
+                    flux::boundary_face_stress(mesh, mu, mu_bulk, f, u[o], &gu, ub)
+                }
+                None => [[0.0; 3]; 3],
+            };
+            Ok((pressure, tau))
+        })
+    }
+
+    /// Refuses a state whose arrays do not match the mesh's cells and faces.
+    fn check_state(&self, state: &State) -> Result<()> {
+        let (cells, faces) = (self.mesh.cells(), self.mesh.faces().len());
+        if state.density.len() != cells || state.momentum.len() != cells || state.flux.len() != faces {
+            return Err(Error::Invalid(format!(
+                "the state has {} densities, {} momenta and {} fluxes; the mesh has {cells} cells and {faces} faces",
+                state.density.len(),
+                state.momentum.len(),
+                state.flux.len()
+            )));
+        }
+        Ok(())
     }
 
     /// The velocity gradient of every cell, from the least-squares gradient of the velocity. Errors with
@@ -468,15 +536,8 @@ impl<'a> Evaluator<'a> {
 
     /// The fields of `state` in new buffers. Refuses a state whose arrays do not match the mesh's cells and faces.
     fn fields(&self, state: &State) -> Result<Fields> {
+        self.check_state(state)?;
         let (cells, faces) = (self.mesh.cells(), self.mesh.faces().len());
-        if state.density.len() != cells || state.momentum.len() != cells || state.flux.len() != faces {
-            return Err(Error::Invalid(format!(
-                "the state has {} densities, {} momenta and {} fluxes; the mesh has {cells} cells and {faces} faces",
-                state.density.len(),
-                state.momentum.len(),
-                state.flux.len()
-            )));
-        }
         let mut fields = Fields::new(cells, faces);
         fields_into(self, state, &mut fields, &mut PressureScratch::new(cells))?;
         Ok(fields)
@@ -697,28 +758,26 @@ impl<'a> Solver<'a> {
 
 /// The fields of the state at its time into `fields`: velocity, pressure, face pressure, velocity gradient, stresses.
 fn fields_into(model: &Evaluator, state: &State, fields: &mut Fields, pressure: &mut PressureScratch) -> Result<()> {
-    let (mesh, bounds, fluid, t) = (model.mesh, model.boundaries, model.fluid, state.time);
+    let (mesh, fluid, t) = (model.mesh, model.fluid, state.time);
     let Fields { u, p, face_p, grad_u, stresses } = fields;
     fill(u, CELLS_PER_TASK, |c| state.velocity(c));
     fill(p, CELLS_PER_TASK, |c| fluid.pressure(state.density[c]));
     pressure_faces_into(model, p, pressure, face_p)?;
     let u: &[V3] = u;
-    let given_velocity = |f: usize| bounds.at_face(mesh, f).and_then(|c| c.velocity(mesh.faces().get(f).map_or([f64::NAN; 3], |x| x.centre), t));
-    model.velocity_lsq.gradient_into(mesh, u, &|f| given_velocity(f).unwrap_or_else(|| owner_value(mesh, u, f, [f64::NAN; 3])), grad_u)?;
+    model.velocity_lsq.gradient_into(mesh, u, &|f| model.velocity_boundary(u, t, f), grad_u)?;
     let (mu, mu_bulk) = (fluid.density * fluid.viscosity, fluid.density * fluid.bulk_viscosity);
-    flux::face_stresses_into(mesh, mu, mu_bulk, u, grad_u, &given_velocity, stresses)?;
+    flux::face_stresses_into(mesh, mu, mu_bulk, u, grad_u, &|f| model.given_velocity(f, t), stresses)?;
     Ok(())
 }
 
 /// The face pressures of a cell pressure p into `out`, from its least-squares cell gradient (outflow pressures on outflow faces).
 fn pressure_faces_into(model: &Evaluator, p: &[f64], s: &mut PressureScratch, out: &mut [f64]) -> Result<()> {
-    let (mesh, bounds) = (model.mesh, model.boundaries);
-    let outflow = |f: usize| bounds.at_face(mesh, f).and_then(Condition::pressure);
+    let mesh = model.mesh;
     let PressureScratch { cells, lsq, grad } = s;
     fill(cells, CELLS_PER_TASK, |c| [p[c]]);
-    model.density_lsq.gradient_into(mesh, cells, &|f| [outflow(f).unwrap_or_else(|| owner_value(mesh, cells, f, [f64::NAN])[0])], lsq)?;
+    model.density_lsq.gradient_into(mesh, cells, &|f| model.pressure_boundary(cells, f), lsq)?;
     fill(grad, CELLS_PER_TASK, |c| lsq[c][0]);
-    flux::face_pressure_into(mesh, p, grad, &|f| outflow(f).unwrap_or_else(|| extrapolate(mesh, p, grad, f)), out)
+    flux::face_pressure_into(mesh, p, grad, &|f| model.outflow(f).unwrap_or_else(|| extrapolate(mesh, p, grad, f)), out)
 }
 
 /// The Green–Gauss gradient per cell of a cell pressure p: the face pressures' integral, divided by the cell volume.
@@ -756,7 +815,7 @@ fn project(model: &Model, state: &State, ctx: &StepContext, force: &[V3], guess:
 
     // Face fluxes F* = T(m̂) − Δt D(p̂) on the projected faces, written into the pass's flux.
     half_pressure_into(&ctx.p, guess.dp, p_half);
-    let outflow = |f: usize| model.eval.boundaries.at_face(mesh, f).and_then(Condition::pressure).unwrap_or(f64::NAN);
+    let outflow = |f: usize| model.eval.outflow(f).unwrap_or(f64::NAN);
     flux::filtered_difference_flux_into(mesh, &model.difference_fit, p_half, &outflow, FILTER_ORDER, filter_scratch, filter)?;
     // T(m̂) is the transpose of the pressure integral (module doc, item 2), including the vertex points of walled corner
     // cells, whose weight rides the faces of their path (`LeastSquares::transpose_into`).
@@ -834,6 +893,7 @@ impl Zone {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::force::wall_force;
     use crate::testing::box_mesh;
     use fieldcraft_model::ElementKind;
 
@@ -849,5 +909,42 @@ mod tests {
         let solver = Solver::new(&mesh, &boundaries, fluid, dt, &initial, &Limits::default()).expect("solver");
         assert_eq!(solver.state(), &initial_state(&mesh, &boundaries, &initial).expect("initial state"));
         assert_eq!(solver.state().time, 0.0);
+    }
+
+    /// The wall force from the owners of the wall faces equals the sum over a full field evaluation, bit for bit.
+    #[test]
+    fn wall_force_from_the_wall_cells_is_the_full_field_sum() {
+        let mesh = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [4, 4, 4], &[]);
+        let conditions = (0..6u16).map(|p| (p, Condition::wall(if p == 5 { [0.5, 0.1, 0.0] } else { [0.0; 3] }))).collect();
+        let boundaries = Boundaries::new(&mesh, conditions).expect("boundaries");
+        let fluid = Fluid { density: 1.2, sound_speed: 10.0, viscosity: 0.01, bulk_viscosity: 0.0, body_force: [0.0; 3] };
+        let dt = 0.5 * Solver::viscous_time_step(&mesh, &boundaries, &fluid).expect("viscous step").min(0.05);
+        let mut solver = Solver::new(&mesh, &boundaries, fluid, dt, &|x| (1.2 + 0.1 * x[0], [0.0, x[2], 0.0]), &Limits::default()).expect("solver");
+        for _ in 0..8 {
+            solver.step().expect("step");
+        }
+        let evaluator = Evaluator::new(&mesh, &boundaries, fluid).expect("evaluator");
+        let fields = evaluator.fields(solver.state()).expect("fields");
+        let about = [0.2, 0.3, 0.4];
+        for patches in [vec![5u16], vec![0, 2], (0..6).collect()] {
+            let full = wall_force(&mesh, &patches, &fields.face_p, &fields.stresses, about).expect("full");
+            let local = evaluator.wall_force(solver.state(), &patches, about).expect("local");
+            assert_eq!(full, local, "patches {patches:?}");
+        }
+    }
+
+    /// A state that does not fit the mesh is refused by every evaluation, without recursing.
+    #[test]
+    fn a_state_that_does_not_fit_the_mesh_is_refused() {
+        let mesh = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [2, 2, 2], &[]);
+        let conditions = (0..6u16).map(|p| (p, Condition::wall([0.0; 3]))).collect();
+        let boundaries = Boundaries::new(&mesh, conditions).expect("boundaries");
+        let fluid = Fluid { density: 1.0, sound_speed: 1.0, viscosity: 0.01, bulk_viscosity: 0.0, body_force: [0.0; 3] };
+        let evaluator = Evaluator::new(&mesh, &boundaries, fluid).expect("evaluator");
+        let mut state = initial_state(&mesh, &boundaries, &|_| (1.0, [0.0; 3])).expect("state");
+        state.density.pop();
+        assert!(matches!(evaluator.wall_force(&state, &[0], [0.0; 3]), Err(Error::Invalid(_))));
+        assert!(matches!(evaluator.velocity_gradients(&state), Err(Error::Invalid(_))));
+        assert!(matches!(evaluator.fields(&state), Err(Error::Invalid(_))));
     }
 }

@@ -1317,11 +1317,7 @@ const REGION_CONDITION: &[Variant] = &[
                 .help("A sideways kick of this fraction of the speed during the start-up ramp, so a symmetric flow starts shedding; empty for none."),
         ],
     ),
-    variant(
-        "outflow",
-        "Outflow",
-        &[num("pressure", "Pressure", D::Stress).help("The gauge pressure the flow leaves at.").def("0")],
-    ),
+    variant("outflow", "Outflow", &[num("pressure", "Pressure", D::Stress).help("The gauge pressure the flow leaves at.").def("0")]),
 ];
 
 pub const FLUID_REGION: &[Field] = &[
@@ -1850,6 +1846,9 @@ const PROCEDURE: Field = variants(
                 int("frames", "Frames", 1, 1000).help("How many result frames to keep.").def("10"),
                 num("frames_from", "Frames from", D::Time).help("The time of the first frame; the frames then spread evenly to the end.").hint("0"),
                 positive("ramp", "Start-up ramp", D::Time).help("The time an inflow rises over, from rest.").hint("nine acoustic periods"),
+                positive("vorticity_range", "Saved vorticity range", D::None)
+                    .help("The vorticity contour range, ± this multiple of U/D (the reference's speed over its length).")
+                    .hint("the automatic range"),
                 group(
                     "reference",
                     "Force coefficients",
@@ -3108,6 +3107,11 @@ const CAMERA_CENTRE: &[Field] = &[
         .hint("mass"),
     references("bodies", "Bodies", C::Body).help("The bodies whose centre it looks at.").hint("every body drawn"),
 ];
+// A box the picture fits: its centre is looked at, and the frame fits it at the viewport's aspect.
+const CAMERA_BOX: &[Field] = &[
+    xyz("min", "Min", D::Length).help("The corner below the others in every axis."),
+    xyz("max", "Max", D::Length).help("The corner above the others in every axis."),
+];
 const CAMERA: &[Field] = &[
     num("yaw", "Yaw", D::Degree).help("The turn about the vertical (z) axis.").req(),
     num("pitch", "Pitch", D::Degree).help("The elevation above the horizontal plane.").req(),
@@ -3116,6 +3120,7 @@ const CAMERA: &[Field] = &[
         .help("What the camera looks at: a point, or the centre of bodies.")
         .hint("the model's centre of mass"),
     flag("fit", "Fit").help("The target's bodies fill the frame (not with a distance)."),
+    group("box", "Box", CAMERA_BOX).help("A box the frame fits (alone: not with a target, distance or fit)."),
     range("fov", "Field of view", D::Degree, 0.0, crate::view::Aim::MAX_FOV)
         .help("The vertical field of view; 0 is orthographic.")
         .hint("the camera's"),
@@ -4009,7 +4014,10 @@ pub const STREAMLINES: &[Field] = &[
     FLUID_FRAME,
 ];
 pub const EXPORT_CSV: &[Field] = &[
-    choice("what", "Export", &[("reactions", "Reaction sums"), ("probe", "Probed nodes or cells"), ("forces", "Fluid forces (finite volume)")]).help("What to write.").req().def("\"reactions\""),
+    choice("what", "Export", &[("reactions", "Reaction sums"), ("probe", "Probed nodes or cells"), ("forces", "Fluid forces (finite volume)")])
+        .help("What to write.")
+        .req()
+        .def("\"reactions\""),
     path("path", "File", true).help("The CSV file to write.").req(),
     SOLVED,
     references("sets", "Sets", C::Set).help("Reactions: the sets to sum; the step's BC sets when empty.").hint("the step's BC sets"),
@@ -4318,6 +4326,7 @@ mod tests {
         "`boundary_conditions` or `loads`",
         "give one of",
         "is not an explicit",
+        "is not a finite-volume step",
         "is neither an explicit dynamic nor a nonlinear static step",
         "has no explicit dynamics step",
         "has a result",
