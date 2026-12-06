@@ -210,13 +210,12 @@ impl Work<'_> {
             }
         }
 
-        // Quality and edge counts on the final mesh.
-        let (mut lo, mut hi, mut poor) = (180.0f64, 0.0f64, 0usize);
+        // Quality and edge counts on the final mesh. Corner angles are quality's (a reflex corner
+        // reads over 180°), so the report agrees with the reply's spread and with mesh.quality.
+        let (mut lo, mut hi, mut poor) = (360.0f64, 0.0f64, 0usize);
         for q in &quads {
-            let c = q.map(|v| self.pt(v));
-            let mut least = 180.0f64;
-            for k in 0..4 {
-                let a = crate::vec3::angle_deg(sub(c[(k + 1) % 4], c[k]), sub(c[(k + 3) % 4], c[k]));
+            let mut least = 360.0f64;
+            for a in crate::quality::shape::quad_corner_angles(q.map(|v| self.pt(v))) {
                 least = least.min(a);
                 lo = lo.min(a);
                 hi = hi.max(a);

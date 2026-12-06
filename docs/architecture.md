@@ -217,7 +217,10 @@ Three checks keep the pin current:
    corners that stay, and Delaunay flips remove the needles left. Nodes go onto the exact faces
    (or their tessellation) and curves, so the mesh conforms across faces and bodies. Every
    operation keeps its triangles facing as before (exact predicates), and the finished mesh is
-   refused if a triangle is turned over against its face or has no area seen from it.
+   refused if a triangle is turned over against its face or has no area seen from it. The reply
+   measures the finished mesh (`shell::shell_quality`): quad and triangle counts, the spreads of
+   corner angle, scaled Jacobian, warp and η, the share of regular interior vertices (d4) and
+   the size efficiency τ, which the shell corpus freezes (Test corpus).
    `shell::field` computes a cross (4-RoSy) orientation field over the whole finished mesh, across
    faces and bodies, for the aligned quad meshers to come (#1353): extrinsic smoothing (Jakob et
    al. 2015) on a multiresolution hierarchy, curve tangents as hard constraints, colour phases

@@ -2680,7 +2680,9 @@ const QUALITY_LIMITS: Field = group(
         num("max_dihedral", "Max dihedral at most", D::Degree).help("Tetrahedra with a larger dihedral angle are marked.").hint("165"),
         num("aspect_ratio", "Aspect ratio at most", D::None).help("Elements with a larger aspect ratio are marked.").hint("10"),
         num("min_angle", "Min angle at least", D::Degree).help("Shells with a smaller corner angle are marked.").hint("15"),
-        num("max_angle", "Max angle at most", D::Degree).help("Shells with a larger corner angle are marked.").hint("165"),
+        num("max_angle", "Max angle at most", D::Degree)
+            .help("Shells with a larger corner angle are marked. A concave quadrilateral's inward corner is over 180°, so the default marks it.")
+            .hint("165"),
     ],
 )
 .help("Elements worse than a limit are marked; a limit left empty keeps its default.");
