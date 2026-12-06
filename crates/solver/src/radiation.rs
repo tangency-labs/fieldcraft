@@ -24,7 +24,7 @@
 use std::f64::consts::PI;
 
 use fieldcraft_fem::frame::{Vec3, dot, sub, unit};
-use fieldcraft_fem::locate::bounds;
+use fieldcraft_fem::locate::{Bounds, INSIDE, bounds};
 use fieldcraft_fem::nedelec::{Barycentric, EdgeTet};
 use fieldcraft_model::ElementKind;
 use num_complex::Complex64;
@@ -316,49 +316,339 @@ pub struct FieldElement {
 /// How many element tests [`locate`] makes between checks for a cancel.
 const CANCEL_EVERY: usize = 4096;
 
-/// The element of `elements` (its place) and the barycentric coordinates of each point of
-/// `surface`: the element that held the point before it when it holds this one too
-/// ([`EdgeTet::holds`]), else the first in order that does, so a surface laid out panel by panel
-/// stays in one element for many points. It depends only on the mesh, so a sweep locates once.
-/// Each element tried costs one unit of `work` (its bounding box,
-/// `fieldcraft_fem::locate::Bounds`). Refuses a point no element holds as invalid input, work
-/// beyond `work` as a limit, a cancel (checked every few thousand tests) as cancelled, and an element with no bounding box as an internal error (an edge
-/// element is checked when it is built). E's tangential part is continuous across the
-/// elements' faces, H's is not, so a point on a face takes the first element's side.
-pub fn locate(elements: &[&EdgeTet], surface: &[SurfacePoint], work: usize) -> Result<Vec<(usize, Barycentric)>> {
-    let boxes = elements
-        .iter()
-        .enumerate()
-        .map(|(i, tet)| bounds(ElementKind::Tet4, &tet.corners()).map_err(|e| Error::Internal(format!("element {i} has no bounding box: {e}"))))
-        .collect::<Result<Vec<_>>>()?;
+/// Most cells of the spatial grid built by [`locate`].
+const MAX_GRID_CELLS: usize = 1 << 20;
+
+/// Most entries (element × cell overlaps) of the spatial grid built by [`locate`].
+const MAX_GRID_ITEMS: usize = 1 << 25;
+
+/// The smallest grid cell, as a fraction of the boxes' span (point-like boxes).
+const MIN_CELL: f64 = 1e-6; // unit-factors: relative to the boxes' span
+
+/// Minimum elements and surface points before [`locate`] builds a spatial grid (tiny queries
+/// such as a single dipole scan directly without grid overhead).
+const GRID_MIN_ELEMENTS: usize = 32;
+const GRID_MIN_POINTS: usize = 16;
+
+/// Fixed chunk size for deterministic parallel loops in [`locate`] and [`evaluate`].
+const PARALLEL_GRAIN: usize = 256;
+
+/// Maximum local unknowns of an [`EdgeTet`] (`Order::Two` has 20); used for stack gathers in
+/// [`evaluate`].
+const MAX_LOCAL_DOFS: usize = 20;
+
+/// Element bounding box expanded by the exact `INSIDE * span` band of [`Bounds::contains_near`].
+fn expanded_bounds(b: Bounds) -> [Vec3; 2] {
+    let span = (0..3).map(|k| b.max[k] - b.min[k]).fold(0.0, f64::max);
+    let tolerance = if span.is_finite() { INSIDE * span } else { 0.0 };
+    [[0, 1, 2].map(|k| b.min[k] - tolerance), [0, 1, 2].map(|k| b.max[k] + tolerance)]
+}
+
+/// Whether a finite `point` lies within an expanded box from [`expanded_bounds`], matching
+/// [`Bounds::contains_near`] bit for bit.
+fn in_box(b: [Vec3; 2], point: Vec3) -> bool {
+    (0..3).all(|k| point[k] >= b[0][k] && point[k] <= b[1][k])
+}
+
+/// Uniform spatial grid of expanded element boxes in strictly ascending element order.
+struct SpatialGrid {
+    lowest: Vec3,
+    highest: Vec3,
+    inv_cell: f64,
+    dims: [usize; 3],
+    start: Vec<usize>,
+    items: Vec<u32>,
+}
+
+impl SpatialGrid {
+    fn new(boxes: &[[Vec3; 2]]) -> Option<SpatialGrid> {
+        if boxes.is_empty() || u32::try_from(boxes.len()).is_err() {
+            return None;
+        }
+        let mut lowest = [f64::INFINITY; 3];
+        let mut highest = [f64::NEG_INFINITY; 3];
+        let mut extent = 0.0;
+        for b in boxes {
+            if b.iter().flatten().any(|c| !c.is_finite()) || (0..3).any(|k| b[0][k] > b[1][k]) {
+                return None;
+            }
+            for k in 0..3 {
+                lowest[k] = lowest[k].min(b[0][k]);
+                highest[k] = highest[k].max(b[1][k]);
+            }
+            extent += (0..3).map(|k| b[1][k] - b[0][k]).fold(0.0, f64::max);
+        }
+        let span = (0..3).map(|k| highest[k] - lowest[k]).fold(0.0, f64::max);
+        if !(span.is_finite() && extent.is_finite()) {
+            return None;
+        }
+        let max_cells = MAX_GRID_CELLS.min(8usize.saturating_mul(boxes.len().max(1)));
+        let mut cell = (extent / boxes.len() as f64).max(MIN_CELL * span).max(f64::MIN_POSITIVE);
+        for _ in 0..200 {
+            if !(cell > 0.0 && cell.is_finite()) {
+                return None;
+            }
+            let inv_cell = 1.0 / cell;
+            if !(inv_cell > 0.0 && inv_cell.is_finite()) {
+                return None;
+            }
+            let dims_f = [0, 1, 2].map(|k| ((highest[k] - lowest[k]) * inv_cell).floor() + 1.0);
+            let cells = dims_f[0] * dims_f[1] * dims_f[2];
+            if !(cells <= max_cells as f64) {
+                cell *= libm::cbrt(cells / max_cells as f64).max(1.01) * 1.01;
+                continue;
+            }
+            let dims = dims_f.map(|d| (d as usize).max(1));
+            let total_cells = dims[0].checked_mul(dims[1]).and_then(|n| n.checked_mul(dims[2]))?;
+            let mut grid = SpatialGrid { lowest, highest, inv_cell, dims, start: vec![0; total_cells + 1], items: Vec::new() };
+            let mut total = 0usize;
+            for b in boxes {
+                let (lo, hi) = (grid.coordinates(b[0]), grid.coordinates(b[1]));
+                let overlap = (hi[0] - lo[0] + 1).saturating_mul(hi[1] - lo[1] + 1).saturating_mul(hi[2] - lo[2] + 1);
+                total = total.saturating_add(overlap);
+                if total > MAX_GRID_ITEMS {
+                    break;
+                }
+            }
+            if total > MAX_GRID_ITEMS {
+                cell *= 2.0;
+                continue;
+            }
+            for b in boxes {
+                let (lo, hi) = (grid.coordinates(b[0]), grid.coordinates(b[1]));
+                for k in lo[2]..=hi[2] {
+                    for j in lo[1]..=hi[1] {
+                        let base = grid.dims[0] * (j + grid.dims[1] * k);
+                        for i in lo[0]..=hi[0] {
+                            if let Some(slot) = grid.start.get_mut(base + i + 1) {
+                                *slot += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            for c in 0..total_cells {
+                let prev = grid.start.get(c).copied().unwrap_or(0);
+                if let Some(next) = grid.start.get_mut(c + 1) {
+                    *next += prev;
+                }
+            }
+            let mut next = grid.start.clone();
+            let mut items = vec![0u32; total];
+            for (elem, b) in boxes.iter().enumerate() {
+                let item = u32::try_from(elem).ok()?;
+                let (lo, hi) = (grid.coordinates(b[0]), grid.coordinates(b[1]));
+                for k in lo[2]..=hi[2] {
+                    for j in lo[1]..=hi[1] {
+                        let base = grid.dims[0] * (j + grid.dims[1] * k);
+                        for i in lo[0]..=hi[0] {
+                            let c = base + i;
+                            if let Some(slot) = next.get_mut(c) {
+                                if let Some(dst) = items.get_mut(*slot) {
+                                    *dst = item;
+                                }
+                                *slot += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            grid.items = items;
+            return Some(grid);
+        }
+        None
+    }
+
+    /// Cell coordinates clamped to `0..dims`, monotonic in `x`.
+    fn coordinates(&self, x: Vec3) -> [usize; 3] {
+        [0, 1, 2].map(|k| {
+            let c = ((x[k] - self.lowest[k]) * self.inv_cell).floor();
+            if c > 0.0 { (c as usize).min(self.dims[k].saturating_sub(1)) } else { 0 }
+        })
+    }
+
+    /// Candidate element indices in strictly ascending order (empty outside the grid).
+    fn candidates(&self, p: Vec3) -> &[u32] {
+        if self.items.is_empty() || (0..3).any(|k| !p[k].is_finite() || p[k] < self.lowest[k] || p[k] > self.highest[k]) {
+            return &[];
+        }
+        let c = self.coordinates(p);
+        let idx = c[0] + self.dims[0] * (c[1] + self.dims[1] * c[2]);
+        match (self.start.get(idx), self.start.get(idx + 1)) {
+            (Some(&a), Some(&b)) => self.items.get(a..b).unwrap_or_default(),
+            _ => &[],
+        }
+    }
+}
+
+enum LocatePoint {
+    Found { at: usize, bary: Barycentric, tests: usize },
+    Missing { tests: usize },
+    Limit,
+    Cancelled,
+}
+
+fn locate_sequential(elements: &[&EdgeTet], boxes: &[[Vec3; 2]], surface: &[SurfacePoint], work: usize) -> Result<Vec<(usize, Barycentric)>> {
     let mut left = work;
     let mut last = 0;
-    let mut tries = |point: Vec3, at: usize| -> Result<Option<Barycentric>> {
+    let mut tries = |point: Vec3, finite: bool, at: usize| -> Result<Option<Barycentric>> {
         left = left.checked_sub(1).ok_or_else(|| Error::Limit(format!("sampling the surface took more than {work} element tests")))?;
         // One point may scan the whole mesh: a cancel is heard within it, not only between points.
         if left.is_multiple_of(CANCEL_EVERY) {
             fieldcraft_model::progress::check()?;
         }
         let (Some(tet), Some(b)) = (elements.get(at), boxes.get(at)) else { return Ok(None) };
-        Ok(if b.contains_near(point) { tet.holds(point) } else { None })
+        Ok(if finite && in_box(*b, point) { tet.holds(point) } else { None })
     };
     surface
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut found = tries(s.point, last)?.map(|l| (last, l));
+            let finite = s.point.iter().all(|c| c.is_finite());
+            let mut found = tries(s.point, finite, last)?.map(|l| (last, l));
             // The element tried first is not charged again.
             for at in (0..elements.len()).filter(|at| *at != last) {
                 if found.is_some() {
                     break;
                 }
-                found = tries(s.point, at)?.map(|l| (at, l));
+                found = tries(s.point, finite, at)?.map(|l| (at, l));
             }
             let (at, l) = found.ok_or_else(|| Error::Invalid(format!("surface point {i} at {:?} is in no element", s.point)))?;
             last = at;
             Ok((at, l))
         })
         .collect()
+}
+
+fn locate_grid(
+    elements: &[&EdgeTet],
+    boxes: &[[Vec3; 2]],
+    grid: &SpatialGrid,
+    surface: &[SurfacePoint],
+    work: usize,
+) -> Result<Vec<(usize, Barycentric)>> {
+    if work == 0 {
+        return Err(Error::Limit(format!("sampling the surface took more than {work} element tests")));
+    }
+    fieldcraft_model::progress::check()?;
+    // Every point consumes at least one test, so at most `work` points can succeed.
+    let count = surface.len().min(work);
+    let progress = fieldcraft_model::progress::current();
+    let cancelled = || progress.as_ref().is_some_and(|p| p.is_cancelled());
+    let results = fieldcraft_parallel::map_grained(count, PARALLEL_GRAIN, |i| {
+        if i.is_multiple_of(PARALLEL_GRAIN) && cancelled() {
+            return LocatePoint::Cancelled;
+        }
+        let Some(s) = surface.get(i) else {
+            return LocatePoint::Missing { tests: 1 };
+        };
+        let point = s.point;
+        if !point.iter().all(|c| c.is_finite()) {
+            return LocatePoint::Missing { tests: 1 };
+        }
+        let candidates = grid.candidates(point);
+        if candidates.is_empty() {
+            return LocatePoint::Missing { tests: 1 };
+        }
+        let mut tests = 0usize;
+        for &cand in candidates {
+            if tests == work {
+                return LocatePoint::Limit;
+            }
+            tests += 1;
+            if tests.is_multiple_of(CANCEL_EVERY) && cancelled() {
+                return LocatePoint::Cancelled;
+            }
+            let at = cand as usize;
+            if let (Some(tet), Some(b)) = (elements.get(at), boxes.get(at))
+                && in_box(*b, point)
+                && let Some(bary) = tet.holds(point)
+            {
+                return LocatePoint::Found { at, bary, tests };
+            }
+        }
+        LocatePoint::Missing { tests }
+    });
+
+    let mut out = Vec::with_capacity(surface.len());
+    let mut left = work;
+    let mut last = 0usize;
+    for (i, (s, res)) in surface.iter().zip(results).enumerate() {
+        match res {
+            LocatePoint::Cancelled => return Err(Error::Model(fieldcraft_model::Error::Cancelled)),
+            LocatePoint::Limit => return Err(Error::Limit(format!("sampling the surface took more than {work} element tests"))),
+            LocatePoint::Missing { tests } => {
+                left.checked_sub(tests).ok_or_else(|| Error::Limit(format!("sampling the surface took more than {work} element tests")))?;
+                return Err(Error::Invalid(format!("surface point {i} at {:?} is in no element", s.point)));
+            }
+            LocatePoint::Found { at, bary, tests } => {
+                left = left.checked_sub(tests).ok_or_else(|| Error::Limit(format!("sampling the surface took more than {work} element tests")))?;
+                // Preserve exact sequential `last`-element tie-breaking on shared faces:
+                // the ascending grid search already proved no element `< at` holds `s.point`,
+                // so `last` can only win over `at` when `last > at`.
+                let chosen = if last > at
+                    && let (Some(tet), Some(b)) = (elements.get(last), boxes.get(last))
+                    && in_box(*b, s.point)
+                    && let Some(last_bary) = tet.holds(s.point)
+                {
+                    (last, last_bary)
+                } else {
+                    (at, bary)
+                };
+                last = chosen.0;
+                out.push(chosen);
+            }
+        }
+    }
+    if count < surface.len() {
+        return Err(Error::Limit(format!("sampling the surface took more than {work} element tests")));
+    }
+    Ok(out)
+}
+
+/// The element of `elements` (its place) and the barycentric coordinates of each point of
+/// `surface`: the element that held the point before it when it holds this one too
+/// ([`EdgeTet::holds`]), else the first in order that does, so a surface laid out panel by panel
+/// stays in one element for many points. It depends only on the mesh, so a sweep locates once.
+/// Larger meshes and surfaces index the elements in a uniform spatial grid and search fixed
+/// chunks in parallel with identical element selection across thread counts. Each element tried
+/// costs one unit of `work` (its bounding box, `fieldcraft_fem::locate::Bounds`). Refuses a
+/// point no element holds as invalid input, work beyond `work` as a limit, a cancel (checked
+/// every few thousand tests) as cancelled, and an element with no bounding box as an internal
+/// error (an edge element is checked when it is built). E's tangential part is continuous across
+/// the elements' faces, H's is not, so a point on a face takes the first element's side.
+pub fn locate(elements: &[&EdgeTet], surface: &[SurfacePoint], work: usize) -> Result<Vec<(usize, Barycentric)>> {
+    let boxes = if elements.len() < PARALLEL_GRAIN {
+        elements
+            .iter()
+            .enumerate()
+            .map(|(i, tet)| {
+                bounds(ElementKind::Tet4, &tet.corners())
+                    .map(expanded_bounds)
+                    .map_err(|e| Error::Internal(format!("element {i} has no bounding box: {e}")))
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        fieldcraft_parallel::map_grained(elements.len(), PARALLEL_GRAIN, |i| {
+            let tet = elements.get(i).ok_or_else(|| Error::Internal(format!("element {i} out of range")))?;
+            bounds(ElementKind::Tet4, &tet.corners())
+                .map(expanded_bounds)
+                .map_err(|e| Error::Internal(format!("element {i} has no bounding box: {e}")))
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?
+    };
+    if surface.is_empty() {
+        return Ok(Vec::new());
+    }
+    if elements.len() >= GRID_MIN_ELEMENTS
+        && surface.len() >= GRID_MIN_POINTS
+        && work >= GRID_MIN_POINTS
+        && let Some(grid) = SpatialGrid::new(&boxes)
+    {
+        return locate_grid(elements, &boxes, &grid, surface, work);
+    }
+    locate_sequential(elements, &boxes, surface, work)
 }
 
 /// The fields of `solution` at the points of `surface` that [`locate`] placed in `elements`.
@@ -373,20 +663,36 @@ pub fn evaluate(
     if located.len() != surface.len() {
         return Err(Error::Internal(format!("{} points located for a surface of {}", located.len(), surface.len())));
     }
-    surface
-        .iter()
-        .zip(located)
-        .map(|(s, (at, l))| {
-            let el = elements.get(*at).ok_or_else(|| Error::Internal(format!("no element {at}")))?;
+    if surface.is_empty() {
+        return Ok(Vec::new());
+    }
+    let eval_one = |i: usize| -> Result<Sample> {
+        let (Some(s), Some(&(at, l))) = (surface.get(i), located.get(i)) else {
+            return Err(Error::Internal(format!("surface point {i} out of range")));
+        };
+        let el = elements.get(at).ok_or_else(|| Error::Internal(format!("no element {at}")))?;
+        let (e, h) = if el.dofs.len() <= MAX_LOCAL_DOFS {
+            let mut buf = [Complex64::new(0.0, 0.0); MAX_LOCAL_DOFS];
+            for (dst, d) in buf.iter_mut().zip(&el.dofs) {
+                *dst = solution.get(*d).copied().ok_or_else(|| Error::Internal(format!("the solution has no unknown {d}")))?;
+            }
+            let slice = buf.get(..el.dofs.len()).unwrap_or(&[]);
+            edge_fields(&el.tet, slice, l, frequency, el.nu)?
+        } else {
             let x = el
                 .dofs
                 .iter()
                 .map(|d| solution.get(*d).copied().ok_or_else(|| Error::Internal(format!("the solution has no unknown {d}"))))
                 .collect::<Result<Vec<_>>>()?;
-            let (e, h) = edge_fields(&el.tet, &x, *l, frequency, el.nu)?;
-            Ok(Sample { point: s.point, weight: s.weight, normal: s.normal, e, h })
-        })
-        .collect()
+            edge_fields(&el.tet, &x, l, frequency, el.nu)?
+        };
+        Ok(Sample { point: s.point, weight: s.weight, normal: s.normal, e, h })
+    };
+    if surface.len() < PARALLEL_GRAIN {
+        (0..surface.len()).map(eval_one).collect()
+    } else {
+        fieldcraft_parallel::map_grained(surface.len(), PARALLEL_GRAIN, eval_one).into_iter().collect()
+    }
 }
 
 #[cfg(test)]
@@ -679,5 +985,223 @@ mod tests {
         // A tiny box whose volume underflows: its faces still weigh their areas.
         let s = box_surface([0.0; 3], [1e-110; 3], [1; 3], 1).unwrap();
         assert!(s.len() == 6 && s.iter().all(|p| (p.weight / 1e-220 - 1.0).abs() < 1e-14), "{s:?}");
+    }
+
+    /// A structured `cells` × `cells` × `cells` grid of Kuhn's six tetrahedra on `[0, side]³`,
+    /// its edge layout at `order`, and the edge solution of a linear field `E = a + b × r`.
+    fn kuhn_grid(cells: usize, side: f64, order: Order, field: impl Fn(Vec3) -> Phasor) -> (Vec<FieldElement>, Vec<Complex64>) {
+        use fieldcraft_fem::dof::DofLayout;
+        use fieldcraft_fem::nedelec::{EDGES, Role, declare, slots};
+
+        let h = side / cells as f64;
+        let stride = cells + 1;
+        let node = |ix: usize, iy: usize, iz: usize| -> u32 { (ix + stride * (iy + stride * iz)) as u32 };
+        let xyz = |n: u32| -> Vec3 {
+            let n = n as usize;
+            let ix = n % stride;
+            let iy = (n / stride) % stride;
+            let iz = n / (stride * stride);
+            [ix as f64 * h, iy as f64 * h, iz as f64 * h]
+        };
+        let perms: [[usize; 3]; 6] = [[1, 2, 4], [1, 4, 2], [2, 1, 4], [2, 4, 1], [4, 1, 2], [4, 2, 1]];
+        let mut tets = Vec::with_capacity(6 * cells * cells * cells);
+        for iz in 0..cells {
+            for iy in 0..cells {
+                for ix in 0..cells {
+                    let corner = |m: usize| node(ix + (m & 1), iy + ((m >> 1) & 1), iz + ((m >> 2) & 1));
+                    for p in &perms {
+                        tets.push([corner(0), corner(p[0]), corner(p[0] + p[1]), corner(7)]);
+                    }
+                }
+            }
+        }
+        let mut builder = DofLayout::builder();
+        for t in &tets {
+            declare(&mut builder, *t, order).unwrap();
+        }
+        let layout = builder.build();
+        let mut solution = vec![c(0.0, 0.0); layout.dofs()];
+        let elements = tets
+            .iter()
+            .map(|t| {
+                let (tet, _) = EdgeTet::of_labels(order, t.map(xyz), *t).unwrap();
+                let dofs = layout.element_dofs(&slots(&layout, *t, order).unwrap(), order.kinds()).unwrap();
+                for (k, d) in dofs.iter().enumerate() {
+                    if let Some(Role::Whitney { edge }) = order.role(k) {
+                        let [i, j] = EDGES[edge];
+                        let (p, q) = (tet.corners()[i], tet.corners()[j]);
+                        let mid = std::array::from_fn(|a| 0.5 * (p[a] + q[a]));
+                        solution[*d] = field(mid).iter().zip(sub(q, p)).map(|(e, t)| e * t).sum();
+                    }
+                }
+                FieldElement { tet, dofs, nu: crate::excitation::VACUUM }
+            })
+            .collect();
+        (elements, solution)
+    }
+
+    #[test]
+    fn spatial_grid_locate_and_evaluate_match_sequential_bit_for_bit() {
+        let (a, b) = ([c(1.0, 0.5), c(-0.3, 0.0), c(0.2, -0.7)], [c(0.4, 0.1), c(0.0, 0.9), c(-0.6, 0.2)]);
+        let field = |r: Vec3| -> Phasor { std::array::from_fn(|k| a[k] + cross(r, b)[k] * -1.0) };
+        let hz = 1e9;
+        let (elements, solution) = kuhn_grid(4, 2.0, Order::Two, field);
+        assert!(elements.len() >= GRID_MIN_ELEMENTS);
+        let tets: Vec<&EdgeTet> = elements.iter().map(|el| &el.tet).collect();
+        let boxes: Vec<[Vec3; 2]> = tets.iter().map(|tet| expanded_bounds(bounds(ElementKind::Tet4, &tet.corners()).unwrap())).collect();
+
+        // Symmetric Huygens box (produces interior points plus diagonal shared-face points) plus
+        // explicit boundary, shared-face (both `last > at` and `last < at`), shared-edge, shared-
+        // vertex, and within-tolerance near-boundary points.
+        let mut surface = box_surface([0.3; 3], [1.7; 3], [4, 4, 4], 3).unwrap();
+        let pt = |point: Vec3| SurfacePoint { point, weight: 1.0, normal: [1.0, 0.0, 0.0] };
+        let centroid = |tet: &EdgeTet| tet.corners().iter().fold([0.0; 3], |m, p| std::array::from_fn(|k| m[k] + 0.25 * p[k]));
+        // Tet 0 and tet 1 share the diagonal face y = z in cube (0, 0, 0) (side 0.5).
+        let shared_face = [0.375, 0.125, 0.125];
+        assert!(tets[0].holds(shared_face).is_some() && tets[1].holds(shared_face).is_some());
+        let shared_idx = surface.len();
+        let near_eps = 0.25 * INSIDE * 0.5;
+        surface.extend([
+            pt(centroid(tets[1])),
+            pt(shared_face), // last == 1 > 0: keeps element 1
+            pt(centroid(tets[0])),
+            pt(shared_face), // last == 0: keeps element 0
+            pt([0.0, 0.25, 0.25]),
+            pt([2.0, 1.75, 1.75]),
+            pt([1.0, 1.0, 0.75]), // shared edge
+            pt([1.0, 1.0, 1.0]),  // shared vertex
+            pt([-near_eps, 0.25, 0.25]),
+            pt([2.0 + near_eps, 1.75, 1.75]),
+        ]);
+
+        let expected_loc = locate_sequential(&tets, &boxes, &surface, usize::MAX).unwrap();
+        let got_1 = fieldcraft_parallel::with_threads(1, || locate(&tets, &surface, usize::MAX).unwrap());
+        let got_4 = fieldcraft_parallel::with_threads(4, || locate(&tets, &surface, usize::MAX).unwrap());
+
+        assert_eq!(got_1[shared_idx + 1].0, 1);
+        assert_eq!(got_1[shared_idx + 3].0, 0);
+
+        assert_eq!(got_1.len(), expected_loc.len());
+        assert_eq!(got_4.len(), expected_loc.len());
+        for (i, ((want, g1), g4)) in expected_loc.iter().zip(&got_1).zip(&got_4).enumerate() {
+            assert_eq!(g1.0, want.0, "1-thread element mismatch at point {i}");
+            assert_eq!(g4.0, want.0, "4-thread element mismatch at point {i}");
+            for k in 0..4 {
+                assert_eq!(g1.1[k].to_bits(), want.1[k].to_bits(), "1-thread bary[{k}] mismatch at point {i}");
+                assert_eq!(g4.1[k].to_bits(), want.1[k].to_bits(), "4-thread bary[{k}] mismatch at point {i}");
+            }
+        }
+
+        // Parallel `evaluate` is bit-identical across thread counts and matches `edge_fields`.
+        let samples_1 = fieldcraft_parallel::with_threads(1, || evaluate(&elements, &got_1, &solution, hz, &surface).unwrap());
+        let samples_4 = fieldcraft_parallel::with_threads(4, || evaluate(&elements, &got_4, &solution, hz, &surface).unwrap());
+        assert_eq!(samples_1.len(), surface.len());
+        for (i, (s1, s4)) in samples_1.iter().zip(&samples_4).enumerate() {
+            for k in 0..3 {
+                assert_eq!(s1.e[k].re.to_bits(), s4.e[k].re.to_bits(), "E[{k}].re mismatch at {i}");
+                assert_eq!(s1.e[k].im.to_bits(), s4.e[k].im.to_bits(), "E[{k}].im mismatch at {i}");
+                assert_eq!(s1.h[k].re.to_bits(), s4.h[k].re.to_bits(), "H[{k}].re mismatch at {i}");
+                assert_eq!(s1.h[k].im.to_bits(), s4.h[k].im.to_bits(), "H[{k}].im mismatch at {i}");
+            }
+        }
+
+        // Outside-mesh error case on the spatial-grid path.
+        let mut with_outside: Vec<SurfacePoint> = surface.iter().take(20).copied().collect();
+        with_outside.push(pt([2.5, 1.0, 1.0]));
+        let err = locate(&tets, &with_outside, usize::MAX).unwrap_err();
+        assert!(matches!(err, Error::Invalid(ref msg) if msg.contains("surface point 20")), "{err:?}");
+
+        // Work-limit error case on the spatial-grid path.
+        assert!(matches!(locate(&tets, &surface, 20), Err(Error::Limit(_))));
+
+        // Cancellation on the spatial-grid path.
+        let progress = fieldcraft_model::progress::Progress::new();
+        progress.cancel();
+        let cancelled = fieldcraft_model::progress::scoped(Some(progress), || locate(&tets, &surface, usize::MAX));
+        assert!(matches!(cancelled, Err(Error::Model(fieldcraft_model::Error::Cancelled))), "{cancelled:?}");
+    }
+
+    #[test]
+    #[ignore = "benchmark: run explicitly with -- --ignored --nocapture"]
+    fn bench_radiation_locate_and_evaluate_scaling() {
+        use std::time::Instant;
+
+        let cells = 18usize;
+        let side = 1.0;
+        let h = side / cells as f64;
+        let stride = cells + 1;
+        let node = |ix: usize, iy: usize, iz: usize| -> u32 { (ix + stride * (iy + stride * iz)) as u32 };
+        let xyz = |n: u32| -> Vec3 {
+            let n = n as usize;
+            let ix = n % stride;
+            let iy = (n / stride) % stride;
+            let iz = n / (stride * stride);
+            [ix as f64 * h, iy as f64 * h, iz as f64 * h]
+        };
+        let perms: [[usize; 3]; 6] = [[1, 2, 4], [1, 4, 2], [2, 1, 4], [2, 4, 1], [4, 1, 2], [4, 2, 1]];
+        let n_cubes = cells * cells * cells;
+        let n_dofs = Order::Two.functions();
+        let elements: Vec<FieldElement> = fieldcraft_parallel::map_grained(n_cubes, 64, |cube| {
+            let ix = cube % cells;
+            let iy = (cube / cells) % cells;
+            let iz = cube / (cells * cells);
+            let corner = |m: usize| node(ix + (m & 1), iy + ((m >> 1) & 1), iz + ((m >> 2) & 1));
+            perms
+                .iter()
+                .enumerate()
+                .map(|(k, p)| {
+                    let labels = [corner(0), corner(p[0]), corner(p[0] + p[1]), corner(7)];
+                    let (tet, _) = EdgeTet::of_labels(Order::Two, labels.map(xyz), labels).unwrap();
+                    let base = (cube * 6 + k) * n_dofs;
+                    let dofs = (base..base + n_dofs).collect();
+                    FieldElement { tet, dofs, nu: crate::excitation::VACUUM }
+                })
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        let solution: Vec<Complex64> =
+            (0..elements.len() * n_dofs).map(|d| c(((d % 97) as f64 - 48.0) * 0.01, ((d % 89) as f64 - 44.0) * 0.01)).collect();
+        let tets: Vec<&EdgeTet> = elements.iter().map(|el| &el.tet).collect();
+        let surface = box_surface([0.2; 3], [0.8; 3], [20, 20, 20], 3).unwrap();
+        let hz = 1e9;
+
+        let located = locate(&tets, &surface, usize::MAX).unwrap();
+        let _ = evaluate(&elements, &located, &solution, hz, &surface).unwrap();
+
+        let t0 = Instant::now();
+        let located = locate(&tets, &surface, usize::MAX).unwrap();
+        let locate_ms = t0.elapsed().as_secs_f64() * 1e3;
+
+        let t1 = Instant::now();
+        let samples = evaluate(&elements, &located, &solution, hz, &surface).unwrap();
+        let evaluate_ms = t1.elapsed().as_secs_f64() * 1e3;
+
+        let mut loc_checksum = 0u64;
+        for (at, bary) in &located {
+            loc_checksum = loc_checksum.rotate_left(7) ^ (*at as u64);
+            for x in bary {
+                loc_checksum = loc_checksum.rotate_left(13) ^ x.to_bits();
+            }
+        }
+        let mut eval_checksum = 0u64;
+        for s in &samples {
+            for v in s.e.iter().chain(&s.h) {
+                eval_checksum = eval_checksum.rotate_left(11) ^ v.re.to_bits();
+                eval_checksum = eval_checksum.rotate_left(5) ^ v.im.to_bits();
+            }
+        }
+        println!(
+            "bench_radiation_locate_and_evaluate_scaling: tets={} surface={} locate_ms={:.3} evaluate_ms={:.3} loc_checksum={:#018x} eval_checksum={:#018x}",
+            tets.len(),
+            surface.len(),
+            locate_ms,
+            evaluate_ms,
+            loc_checksum,
+            eval_checksum,
+        );
+        assert_eq!(located.len(), surface.len());
+        assert_eq!(samples.len(), surface.len());
     }
 }
