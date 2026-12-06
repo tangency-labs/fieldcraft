@@ -10,6 +10,10 @@
 //!   `X2 = (p2 − p1) + (p3 − p0)` (Robinson, *CRE method of element testing and the Jacobian
 //!   shape parameters*, Eng. Comput. 4(2):113–118, 1987): aspect `max(|X1|, |X2|) / min(…)`, skew
 //!   `|X1 · X2| / (|X1| |X2|)`.
+//! - Quadrilateral warp (Robinson, *Some new distortion measures for quadrilaterals*, Finite
+//!   Elements in Analysis and Design 3(3):183–197, 1987): each diagonal splits the
+//!   quadrilateral into two triangles; the warp is the angle between their normals, the larger
+//!   over the two diagonals.
 //!
 //! Every metric is defined for degenerate input (no division by zero, no NaN): a degenerate
 //! element scores 0 on bounded metrics and `+∞` on aspect and edge ratios.
@@ -146,8 +150,20 @@ pub(crate) fn quad(p: [P; 4]) -> (f64, Vec<(Metric, f64)>) {
             (Metric::EdgeRatio, edge_ratio(&p, &edges)),
             (Metric::AspectRatio, aspect),
             (Metric::Skew, skew),
+            (Metric::Warp, warp(p)),
         ],
     )
+}
+
+/// Robinson's warp of a quadrilateral in degrees: on each diagonal, the angle between the normals
+/// of the two triangles it makes (corners `0 1 2` and `0 2 3`, then `1 2 3` and `1 3 0`, each
+/// counterclockwise in the quadrilateral's order), the larger of the two. 0 for a convex planar
+/// quadrilateral; a concave or bow-tie one has a diagonal outside it, whose two triangles face
+/// opposite ways (180); a triangle without area scores 180 too.
+pub(crate) fn warp(p: [P; 4]) -> f64 {
+    let normal = |a: usize, b: usize, c: usize| cross(sub(p[b], p[a]), sub(p[c], p[a]));
+    let between = |x: P, y: P| if norm(x) > 0.0 && norm(y) > 0.0 { angle(x, y) } else { 180.0 };
+    between(normal(0, 1, 2), normal(0, 2, 3)).max(between(normal(1, 2, 3), normal(1, 3, 0)))
 }
 
 /// Corner `i` of a planar quadrilateral: the cross product `(p[i+1] − p[i]) × (p[i−1] − p[i])`

@@ -1026,6 +1026,10 @@ input points), Steiner points kept half the local spacing from the boundary.
   parameters*, Eng. Comput. 4(2):113–118, 1987, for aspect ratio and skew from the principal axes. Planar validity
   is exact: a planar bilinear quad's Jacobian is affine in each reference coordinate, so four exact `orient2d` corner
   tests decide it.
+- J. Robinson. *Some new distortion measures for quadrilaterals.* Finite Elements in Analysis and Design
+  3(3):183–197, 1987. DOI [10.1016/0168-874X(87)90023-0](https://doi.org/10.1016/0168-874X(87)90023-0). Warp of a
+  shell quad (`Metric::Warp`): the angle between the normals of the two triangles on a diagonal, the larger over the
+  two diagonals (#1397).
 
 **B7.6 Curved faces: meshing in a conformal flattening** (`quad::curved`, #1267). **Verdict: BUILD ON.**
 - B. Lévy, S. Petitjean, N. Ray, J. Maillot. *Least squares conformal maps for automatic texture atlas
