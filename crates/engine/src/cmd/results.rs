@@ -162,7 +162,7 @@ impl Want {
             (Want::Mesh(_), _) => r.grid().is_none(),
             (Want::Any, _) | (Want::Frames | Want::Fluid, Kind::Fluid(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
-            (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_)) => true,
+            (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
             (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
             (Want::Modes | Want::Frames | Want::Fluid, _) => false,
         })
@@ -372,7 +372,7 @@ fn animate(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(s.results_report());
     }
     let step = step_for(s, &json!({}), Want::Any)?;
-    let fluid = s.latest_result(&step).is_some_and(|(r, _)| matches!(r.kind(), Kind::Fluid(_)));
+    let fluid = s.latest_result(&step).is_some_and(|(r, _)| matches!(r.kind(), Kind::Fluid(_) | Kind::FluidFv(_)));
     let v = view_of(s, &step)?;
     v.animate = true;
     // A fluid step has nothing to deform; animating plays its frames (as results.frame does) in
@@ -387,6 +387,7 @@ fn frame(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Kind::Explicit(e)) => e.frames.iter().map(|f| f.time).collect(),
         Some(Kind::Static(r)) => r.nonlinear.as_ref().map(|h| h.load_factors()).unwrap_or_default(),
         Some(Kind::Fluid(f)) => f.frames.iter().map(|f| f.time).collect(),
+        Some(Kind::FluidFv(f)) => f.frames.iter().map(|f| f.time).collect(),
         Some(Kind::Harmonic(h)) => h.frequencies(),
         _ => Vec::new(),
     };

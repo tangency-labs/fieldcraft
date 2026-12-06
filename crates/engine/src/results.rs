@@ -309,6 +309,12 @@ pub enum Field {
     DisplacementZ,
     /// Velocity magnitude (explicit steps; per cell in fluid steps).
     Velocity,
+    /// A velocity component (finite-volume steps).
+    VelocityX,
+    VelocityY,
+    VelocityZ,
+    /// The vorticity of a finite-volume step: along the normal of a one-cell-deep mesh, else its magnitude.
+    Vorticity,
     /// Gauge pressure (per cell, fluid steps).
     Pressure,
     VonMises,
@@ -348,12 +354,16 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Field; 43] = [
+    pub const ALL: [Field; 47] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
         Field::DisplacementZ,
         Field::Velocity,
+        Field::VelocityX,
+        Field::VelocityY,
+        Field::VelocityZ,
+        Field::Vorticity,
         Field::Pressure,
         Field::VonMises,
         Field::MaxPrincipal,
@@ -402,6 +412,10 @@ impl Field {
             Field::DisplacementY => "displacement_y",
             Field::DisplacementZ => "displacement_z",
             Field::Velocity => "velocity",
+            Field::VelocityX => "velocity_x",
+            Field::VelocityY => "velocity_y",
+            Field::VelocityZ => "velocity_z",
+            Field::Vorticity => "vorticity",
             Field::Pressure => "pressure",
             Field::VonMises => "von_mises",
             Field::MaxPrincipal => "max_principal",
@@ -434,6 +448,10 @@ impl Field {
             Field::DisplacementY => "Displacement Y",
             Field::DisplacementZ => "Displacement Z",
             Field::Velocity => "Velocity magnitude",
+            Field::VelocityX => "Velocity X",
+            Field::VelocityY => "Velocity Y",
+            Field::VelocityZ => "Velocity Z",
+            Field::Vorticity => "Vorticity",
             Field::Pressure => "Pressure (gauge)",
             Field::VonMises => "Von Mises stress",
             Field::MaxPrincipal => "Max. principal stress",
@@ -465,7 +483,8 @@ impl Field {
             Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ | Field::ContactSlip | Field::ContactGap => {
                 Quantity::Length
             }
-            Field::Velocity => Quantity::Velocity,
+            Field::Velocity | Field::VelocityX | Field::VelocityY | Field::VelocityZ => Quantity::Velocity,
+            Field::Vorticity => Quantity::StrainRate,
             Field::Pressure => Quantity::Pressure,
             Field::Temperature => Quantity::Temperature,
             Field::HeatFlux | Field::WallHeatFlux => Quantity::HeatFlux,
@@ -554,9 +573,15 @@ impl Field {
                 | Field::Temperature
                 | Field::HeatFlux
                 | Field::WallHeatFlux
-        ) && !self.is_contact()
+        ) && !self.is_finite_volume()
+            && !self.is_contact()
             && !self.is_electromagnetic()
             && !self.is_harmonic()
+    }
+
+    /// Whether it is a finite-volume step's velocity component or vorticity.
+    pub fn is_finite_volume(self) -> bool {
+        matches!(self, Field::VelocityX | Field::VelocityY | Field::VelocityZ | Field::Vorticity)
     }
 
     /// Whether it is a harmonic response quantity (amplitude, phase, imaginary part).
@@ -589,7 +614,11 @@ impl Field {
             Kind::Explicit(e) => {
                 e.frames.last().map_or((false, false, false, false), |f| (!f.stress.is_empty(), !f.velocity.is_empty(), false, false))
             }
-            Kind::FluidFv(_) => return Vec::new().into_iter(),
+            // Cell fields averaged at the nodes ([`crate::fv::fields`]).
+            Kind::FluidFv(_) => {
+                let fields = [Field::Velocity, Field::VelocityX, Field::VelocityY, Field::VelocityZ, Field::Pressure, Field::Vorticity];
+                return fields.into_iter().collect::<Vec<_>>().into_iter();
+            }
             // Cell fields, drawn by `crate::flow`.
             Kind::Fluid(f) => {
                 let mut fields = vec![Field::Velocity, Field::Pressure];
@@ -617,6 +646,7 @@ impl Field {
             .filter(move |f| match f {
                 Field::Velocity => velocity,
                 Field::Pressure => false,
+                f if f.is_finite_volume() => false,
                 Field::WallHeatFlux => false,
                 Field::Temperature => temperature,
                 Field::HeatFlux => flux,
@@ -749,6 +779,7 @@ impl ResultsView {
         let cavity = matches!(r.kind(), Kind::Cavity(_));
         let harmonic = matches!(r.kind(), Kind::Harmonic(_));
         let magnetostatic = matches!(r.kind(), Kind::Magnetostatic(_));
+        let fv = matches!(r.kind(), Kind::FluidFv(_));
         let flow = match r.kind() {
             Kind::Fluid(f) => Some(crate::flow::FlowView::for_result(f, crate::flow::symmetry_faces(model, f))),
             _ => None,
@@ -763,20 +794,30 @@ impl ResultsView {
             Field::Magnetic(MagneticField::Magnitude)
         } else if flow.is_some() {
             Field::Velocity
+        } else if fv {
+            Field::Vorticity
         } else if Field::available(r).any(|f| f == Field::VonMises) {
             Field::VonMises
         } else {
             Field::Displacement
         };
         let true_scale = true_scale(r);
+        // Vorticity changes sign: its bands are symmetric about zero.
+        let largest = match (r.kind(), contour) {
+            (Kind::FluidFv(f), Field::Vorticity) => crate::fv::fields::node_values(model, f, contour, Pick::default())
+                .map(|v| v.into_iter().filter(|x| x.is_finite()).fold(0.0, |m: f64, x| m.max(x.abs())))
+                .ok()
+                .filter(|m| *m > 0.0),
+            _ => None,
+        };
         ResultsView {
             step: r.step().to_string(),
             deformed: true_scale || r.kind().modal().is_some() || harmonic,
             scale: true_scale.then_some(1.0),
             contour: Some(contour),
             bands: DEFAULT_BANDS,
-            range_min: None,
-            range_max: None,
+            range_min: largest.map(|m| -m),
+            range_max: largest,
             mode: 1,
             frame: None,
             animate: false,
@@ -859,7 +900,7 @@ pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
             Ok(&f.displacement)
         }
         Kind::Fluid(f) => Err(EngineError::Params(format!("step `{}` is a fluid step: its fields are per cell (solve.probe)", f.step))),
-        Kind::FluidFv(f) => Err(EngineError::Params(format!("step `{}` is a finite-volume fluid step: its fields are not shown yet", f.step))),
+        Kind::FluidFv(f) => Err(EngineError::Params(format!("step `{}` is a finite-volume fluid step and has no displacements", f.step))),
         Kind::Heat(h) => Err(EngineError::Params(format!("step `{}` is heat transfer and has no displacements", h.step))),
         Kind::Cavity(c) => Err(EngineError::Params(format!("step `{}` is a cavity and has no displacements", c.step))),
         // The real part: the response at phase 0.
@@ -930,18 +971,22 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
                 let f = frame(e, pick)?;
                 if f.velocity.is_empty() { Err(unavailable()) } else { Ok(f.velocity.iter().map(|v| magnitude(*v)).collect()) }
             }
+            Kind::FluidFv(f) => crate::fv::fields::node_values(model, f, field, pick),
             Kind::Static(_)
             | Kind::Frequency(_)
             | Kind::Buckling(_)
             | Kind::Fluid(_)
-            | Kind::FluidFv(_)
             | Kind::Heat(_)
             | Kind::Cavity(_)
             | Kind::Harmonic(_)
             | Kind::Magnetostatic(_) => Err(unavailable()),
         },
-        // Per cell (crate::flow::cell_values), not per node.
-        Field::Pressure | Field::WallHeatFlux => Err(unavailable()),
+        // A lattice step's pressure is per cell (crate::flow::cell_values), not per node.
+        Field::VelocityX | Field::VelocityY | Field::VelocityZ | Field::Vorticity | Field::Pressure => match r.kind() {
+            Kind::FluidFv(f) => crate::fv::fields::node_values(model, f, field, pick),
+            _ => Err(unavailable()),
+        },
+        Field::WallHeatFlux => Err(unavailable()),
         Field::Temperature => match r.kind() {
             Kind::Heat(h) => Ok(heat_frame(h, pick)?.1.to_vec()),
             Kind::Static(StaticResult { temperature: Some(t), .. }) => Ok(t.clone()),
@@ -1124,7 +1169,12 @@ impl Session {
                     out["time"] = json!(time(f.time));
                 }
             }
-            Kind::FluidFv(_) => {}
+            Kind::FluidFv(f) => {
+                out["frames"] = f.frames.iter().map(|f| time(f.time)).collect();
+                if let Ok((_, frame)) = crate::fv::fields::pick_frame(f, v.pick()) {
+                    out["time"] = json!(time(frame.time));
+                }
+            }
             Kind::Fluid(f) => {
                 out["frames"] = f.frames.iter().map(|f| time(f.time)).collect();
                 if let Ok(frame) = crate::flow::frame_index(f, v.pick()) {
@@ -1456,8 +1506,8 @@ mod tests {
         assert_eq!(Field::available(modes).count(), 4);
         assert_eq!(
             Field::available(bend).count(),
-            Field::ALL.len() - 29,
-            "all but velocity, pressure, the thermal, the contact, the electromagnetic and the harmonic fields"
+            Field::ALL.len() - 33,
+            "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic and the finite-volume fields"
         );
         assert!(field_values(&s.model, modes, Field::VonMises, Pick { mode: 1, frame: None }).is_err());
         assert!(field_values(&s.model, modes, Field::Displacement, Pick { mode: 9, frame: None }).is_err());
@@ -1620,5 +1670,82 @@ mod tests {
         assert_eq!(Field::parse("nope"), None);
         assert_eq!(range(&[1, 2], &[f64::NAN, f64::INFINITY]), None);
         assert_eq!(range(&[1, 2, 3], &[2.0, -1.0, 5.0]), Some(((2, -1.0), (3, 5.0))));
+    }
+
+    /// A solved 2D finite-volume channel at the end of its run: the shown step, its result and the case's ramp.
+    fn solved_channel() -> (Session, std::sync::Arc<StepResult>, f64) {
+        let mut s = crate::fv::case::tests::channel([8, 4, 1]);
+        let ramp = crate::fv::case::tests::built(&s).ramp.value;
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        let r = s.latest_result("Flow").unwrap().0.clone();
+        (s, r, ramp)
+    }
+
+    /// A finite-volume step shows vorticity and speed at the nodes of its mesh: one finite value per node, the speed at the
+    /// inflow nodes the inflow speed times the start-up's rise.
+    #[test]
+    fn a_finite_volume_step_shows_its_vorticity_at_the_nodes() {
+        let (s, r, ramp) = solved_channel();
+        let StepResult::FluidFv(f) = r.as_ref() else { panic!("not a finite-volume result") };
+        let last = f.frames.last().unwrap().time;
+        let w = field_values(&s.model, &r, Field::Vorticity, Pick::default()).unwrap();
+        assert_eq!(w.len(), r.nodes().len());
+        assert!(!w.is_empty() && w.iter().all(|v| v.is_finite()));
+        let speed = field_values(&s.model, &r, Field::Velocity, Pick::default()).unwrap();
+        let rise = fieldcraft_fv::boundary::start_factors(ramp, last).0;
+        let x_min = r.nodes().iter().filter_map(|l| s.model.node(*l)).map(|n| n.xyz[0]).fold(f64::INFINITY, f64::min);
+        let inflow: Vec<f64> = r
+            .nodes()
+            .iter()
+            .zip(&speed)
+            .filter(|(l, _)| s.model.node(**l).is_some_and(|n| (n.xyz[0] - x_min).abs() < 1e-9))
+            .map(|(_, v)| *v)
+            .collect();
+        assert!(!inflow.is_empty());
+        for v in inflow {
+            assert!((v - rise).abs() < 0.1, "speed {v} at the inflow, rise {rise}");
+        }
+        assert!(Field::available(&r).any(|f| f == Field::Vorticity));
+        let view = ResultsView::for_result(&r, &s.model);
+        assert_eq!(view.contour, Some(Field::Vorticity));
+        assert_eq!(view.range_min.map(|v| -v), view.range_max);
+    }
+
+    /// The first and last frames of a finite-volume step are picked by `results.frame`; one past the last is refused.
+    #[test]
+    fn frames_of_a_finite_volume_step_are_picked_and_played() {
+        let (mut s, r, _) = solved_channel();
+        let StepResult::FluidFv(f) = r.as_ref() else { panic!("not a finite-volume result") };
+        let reply = s.execute("results.frame", &json!({"step": "Flow", "frame": 0})).unwrap();
+        assert_eq!(reply["view"]["frame"], 0, "{reply}");
+        assert_eq!(reply["frames"].as_array().map(Vec::len), Some(f.frames.len()));
+        let last = f.frames.len() - 1;
+        s.execute("results.frame", &json!({"step": "Flow", "frame": last})).unwrap();
+        assert!(s.execute("results.frame", &json!({"step": "Flow", "frame": last + 1})).is_err());
+        let first = field_values(&s.model, &r, Field::Velocity, Pick { mode: 1, frame: Some(0) }).unwrap();
+        assert!(first.iter().all(|v| *v == 0.0), "the flow starts at rest");
+        let animated = s.execute("results.animate", &json!({}));
+        assert!(animated.is_ok(), "{animated:?}");
+    }
+
+    /// A probe at a cell's centre returns that cell's label and its stored velocity.
+    #[test]
+    fn a_probe_reads_the_nearest_cell() {
+        let (mut s, r, _) = solved_channel();
+        let StepResult::FluidFv(f) = r.as_ref() else { panic!("not a finite-volume result") };
+        let i = f.cells.len() / 2;
+        let e = s.model.element(f.cells[i]).unwrap();
+        let mut c = [0.0; 3];
+        for n in &e.nodes {
+            let x = s.model.node(*n).unwrap().xyz;
+            c.iter_mut().zip(x).for_each(|(a, b)| *a += b / e.nodes.len() as f64);
+        }
+        let reply = s.execute("solve.probe", &json!({"step": "Flow", "points": [c]})).unwrap();
+        let point = &reply["points"][0];
+        assert_eq!(point["cell"], f.cells[i], "{reply}");
+        let u = f.frames.last().unwrap().velocity[i];
+        assert_eq!(point["velocity"], json!(u.map(f64::from)));
+        assert!(point["distance"].as_f64().unwrap() < 1e-9);
+        assert!(s.execute("solve.probe", &json!({"step": "Flow", "points": [c], "frame": 9999})).is_err());
     }
 }

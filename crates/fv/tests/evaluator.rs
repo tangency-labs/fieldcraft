@@ -38,7 +38,8 @@ fn result(cells: usize) -> FvResult {
     FvResult {
         step: "fluid".into(),
         cells: (0..cells as u32).collect(),
-        frames: vec![FvFrame { time: 0.0, velocity: vec![[0.0; 3]; cells], pressure: vec![0.0; cells] }],
+        nodes: (0..cells as u32).collect(),
+        frames: vec![FvFrame { time: 0.0, velocity: vec![[0.0; 3]; cells], pressure: vec![0.0; cells], vorticity: vec![0.0; cells] }],
         history: FvHistory { times: vec![0.0, 0.1], groups: Vec::new(), probes: Vec::new() },
         reference: Some(Reference { density: 1.0, speed: 1.0, length: 1.0, depth: 1.0, drag: [1.0, 0.0, 0.0], lift: [0.0, 1.0, 0.0] }),
         stats: FvStats { cells: cells as u64, steps: 2, dt: 0.05, sound_speed: 20.0, mach: 0.05, line_bound: 1.0, sweeps: 1, backend: "cpu".into() },
