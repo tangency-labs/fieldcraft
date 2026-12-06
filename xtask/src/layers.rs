@@ -253,6 +253,15 @@ pub fn check(crates: &[Crate]) -> Vec<Violation> {
             if d.name == c.name {
                 continue;
             }
+            // SolidCraft's crates are checked by name first, wherever they come from: a path
+            // dependency on a local checkout reads as "workspace" in the metadata, and must not
+            // slip past the rules for the git dependency.
+            if is_solidcraft_crate(&d.name) {
+                if !may_use_solidcraft(short_name(&c.name), &d.name) {
+                    out.push(Violation::SolidCraftOutsideGeometry { krate: c.name.clone(), dep: d.name.clone() });
+                }
+                continue;
+            }
             if d.workspace {
                 if class == Class::Standalone {
                     out.push(Violation::StandaloneHasWorkspaceDep { krate: c.name.clone(), dep: d.name.clone() });
@@ -278,8 +287,6 @@ pub fn check(crates: &[Crate]) -> Vec<Violation> {
                         }
                     }
                 }
-            } else if is_solidcraft_crate(&d.name) && !may_use_solidcraft(short_name(&c.name), &d.name) {
-                out.push(Violation::SolidCraftOutsideGeometry { krate: c.name.clone(), dep: d.name.clone() });
             } else if layer < UI_MIN_LAYER && is_ui_crate(&d.name) {
                 out.push(Violation::UiBelowUiLayer { krate: c.name.clone(), dep: d.name.clone(), layer });
             }
@@ -460,6 +467,26 @@ mod tests {
         for app in ["fieldcraft", "fieldcraft-cli", "xtask"] {
             assert!(check(&[c(app, &[("egui", Normal, false), ("fieldcraft-ui-egui", Normal, true)])]).is_empty());
         }
+    }
+
+    #[test]
+    fn a_path_dependency_on_solidcraft_is_checked_like_the_git_one() {
+        // A local checkout of SolidCraft gives its crates a "path" in the metadata.
+        let meta: Value = serde_json::from_str(
+            r#"{"packages":[
+                {"name":"fieldcraft-geometry","dependencies":[
+                    {"name":"solidcraft-space-mouse","kind":null,"path":"/x/solidcraft/crates/space-mouse"},
+                    {"name":"solidcraft-kernel","kind":null,"path":"/x/solidcraft/crates/kernel"}]},
+                {"name":"fieldcraft-spacemouse-hid","dependencies":[
+                    {"name":"solidcraft-ui-kit","kind":null,"path":"/x/solidcraft/crates/ui-kit"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let v = check(&from_metadata(&meta).unwrap());
+        assert!(
+            matches!(&v[..], [Violation::SolidCraftOutsideGeometry { krate, dep }] if krate == "fieldcraft-geometry" && dep == "solidcraft-space-mouse"),
+            "{v:?}"
+        );
     }
 
     #[test]

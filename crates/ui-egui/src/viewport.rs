@@ -598,12 +598,16 @@ fn navigate(app: &mut ModelApp, ui: &egui::Ui, response: &egui::Response, rect: 
         // zooms or moves the view: a trackpad's vertical scroll as well as the wheel's, by the
         // keys held with each scroll (Alt let go before the frame runs still sizes).
         let vertical = scroll.wheel + scroll.trackpad.iter().map(|(d, _)| d.y).sum::<f32>();
-        let step = (f64::from(scroll.alt_vertical) * ZOOM_PER_POINT).exp();
-        let sized = scroll.alt_vertical != 0.0
-            && ((app.relaxing() && app.relax_scale_radius(step)) || (app.moving_nodes() && app.node_move_scale_radius(step)));
-        // The 3Dconnexion driver, running alongside, can turn cap motion into wheel events.
+        // The 3Dconnexion driver, running alongside, can turn cap motion into wheel events: just
+        // after cap motion a scroll neither sizes nor zooms.
         #[cfg(not(target_arch = "wasm32"))]
-        let sized = sized || (vertical != 0.0 && app.spacemouse_wheel_blocked());
+        let blocked = vertical != 0.0 && app.spacemouse_wheel_blocked();
+        #[cfg(target_arch = "wasm32")]
+        let blocked = false;
+        let step = (f64::from(scroll.alt_vertical) * ZOOM_PER_POINT).exp();
+        let sized = blocked
+            || (scroll.alt_vertical != 0.0
+                && ((app.relaxing() && app.relax_scale_radius(step)) || (app.moving_nodes() && app.node_move_scale_radius(step))));
         let per_point = -ZOOM_PER_POINT * f64::from(app.ui.navigation.wheel_zoom_speed) * zoom_sign(app);
         if !sized {
             // Each trackpad scroll in turn, as its own keys say, so a pan after a zoom in the

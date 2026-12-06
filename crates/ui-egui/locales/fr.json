@@ -215,6 +215,7 @@
   "settings.mouse3d_unavailable": "Non disponible",
   "settings.mouse3d_off": "Désactivée",
   "settings.mouse3d_searching": "Recherche d'un appareil",
+  "settings.mouse3d_failed": "N'a pas démarré",
   "settings.mouse3d_connected": "Connectée",
   "settings.mouse3d_unavailable_note": "Cette version ne peut pas lire de souris 3D. Les réglages sont tout de même conservés.",
   "settings.mouse3d_speed": "Vitesse",
