@@ -84,6 +84,7 @@ const ATOMS: &[Atom] = &[
     ten(&["s"], T, 0),
     ten(&["ms"], T, -3),
     ten(&["µs", "μs", "us"], T, -6),
+    ten(&["ns"], T, -9),
     times(&["min"], T, 60.0),
     times(&["h"], T, 3600.0),
     ten(&["Hz"], FREQUENCY, 0),
@@ -113,6 +114,8 @@ const ATOMS: &[Atom] = &[
     Atom { names: &["ksi"], dimension: PRESSURE, mantissa: POUND_FORCE / (INCH * INCH), exp10: 3, offset: 0.0, angle: false },
     // Energy and power.
     ten(&["J"], ENERGY, 0),
+    ten(&["nJ"], ENERGY, -9),
+    ten(&["µJ", "μJ", "uJ"], ENERGY, -6),
     ten(&["mJ"], ENERGY, -3),
     ten(&["kJ"], ENERGY, 3),
     ten(&["W"], POWER, 0),
