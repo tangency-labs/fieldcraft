@@ -218,6 +218,10 @@ Three checks keep the pin current:
    (or their tessellation) and curves, so the mesh conforms across faces and bodies. Every
    operation keeps its triangles facing as before (exact predicates), and the finished mesh is
    refused if a triangle is turned over against its face or has no area seen from it.
+   `shell::field` computes a cross (4-RoSy) orientation field over the whole finished mesh, across
+   faces and bodies, for the aligned quad meshers to come (#1353): extrinsic smoothing (Jakob et
+   al. 2015) on a multiresolution hierarchy, curve tangents as hard constraints, colour phases
+   through `fieldcraft-parallel`, bit for bit the same on every platform and thread count.
 7. **Quality.** Scaled Jacobian, aspect ratio, dihedral angles; every generated mesh is checked
    for valid Jacobians and conserved volume before it reaches the model. Validity is one
    criterion shared with both solvers (`fieldcraft_model::admissible_jacobian`: normalized
