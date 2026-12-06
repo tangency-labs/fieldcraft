@@ -38,6 +38,7 @@
 //! and the element count ([`ShellOptions::max_elements`]); the report says which stopped early.
 
 mod exact;
+pub mod field;
 mod imprint;
 #[cfg(test)]
 mod tests;
@@ -261,14 +262,14 @@ fn edge_groups(edges: &[(u32, u32, u32)]) -> Vec<(u32, u32, std::ops::Range<usiz
 
 /// A list per vertex, all in one array (compressed rows): building `Vec<Vec<_>>` for a million
 /// vertices every sub-pass costs more than the remeshing itself.
-struct Rows {
+struct Rows<T = u32> {
     start: Vec<usize>,
-    items: Vec<u32>,
+    items: Vec<T>,
 }
 
-impl Rows {
+impl<T: Copy + Default> Rows<T> {
     /// The rows of `n` vertices from (vertex, item) pairs, each row in the pairs' order.
-    fn build<I: Iterator<Item = (u32, u32)>>(n: usize, pairs: impl Fn() -> I) -> Rows {
+    fn build<I: Iterator<Item = (u32, T)>>(n: usize, pairs: impl Fn() -> I) -> Rows<T> {
         let mut start = vec![0usize; n + 1];
         for (v, _) in pairs() {
             if let Some(c) = start.get_mut(v as usize + 1) {
@@ -282,7 +283,7 @@ impl Rows {
             }
         }
         let mut next = start.clone();
-        let mut items = vec![0u32; start.last().copied().unwrap_or(0)];
+        let mut items = vec![T::default(); start.last().copied().unwrap_or(0)];
         for (v, x) in pairs() {
             if let Some(slot) = next.get_mut(v as usize)
                 && let Some(item) = items.get_mut(*slot)
@@ -294,7 +295,7 @@ impl Rows {
         Rows { start, items }
     }
 
-    fn of(&self, v: u32) -> &[u32] {
+    fn of(&self, v: u32) -> &[T] {
         match (self.start.get(v as usize), self.start.get(v as usize + 1)) {
             (Some(&a), Some(&b)) => self.items.get(a..b).unwrap_or(&[]),
             _ => &[],
