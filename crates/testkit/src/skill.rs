@@ -93,7 +93,8 @@ fn script(commands: &str) -> Result<Vec<u8>, String> {
 /// The corpus parts, then the samples' designs that are not corpus parts.
 pub fn cases() -> Result<Vec<Case>, String> {
     let mut out = Vec::new();
-    for part in corpus::parts().map_err(|e| e.to_string())? {
+    // The skill meshes solids; the midsurface parts are mesh.shell's (the corpus's shell stages).
+    for part in corpus::parts().map_err(|e| e.to_string())?.into_iter().filter(|p| !p.is_surface()) {
         let design = corpus::design_bytes(&part).map_err(|e| e.to_string())?;
         let cells = part.categories.iter().any(|c| c == "partitioned");
         out.push(Case { name: part.name.clone(), about: format!("corpus: {}", part.description), design, bodies: Vec::new(), cells });

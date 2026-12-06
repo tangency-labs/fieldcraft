@@ -3,12 +3,16 @@
 //! Two kinds of part, both regenerated on every load (no geometry is stored):
 //! - **Recipes**: `tests/corpus/<name>/recipe.json`, a SolidCraft command script (the file
 //!   `solidcraft-cli run` takes) with a `corpus` object beside its `commands` giving the
-//!   categories it stresses and, when it has one, its closed-form volume; `README.md` beside it is
+//!   categories it stresses and, when it has one, its closed-form volume (or, for surface bodies,
+//!   its closed-form area); `README.md` beside it is
 //!   one line on what it stresses. The script runs in SolidCraft's engine, the design is saved and
 //!   opened again through [`fieldcraft_geometry::open_design`], the path a person's design takes.
 //! - **Analytic shapes** ([`Analytic`]): sphere, torus, cylinder, thick-walled pipe and a plate
 //!   with a hole, built in code with their exact volume, the classic solver verification
 //!   geometries.
+//!
+//! A part in the `midsurface` category is a midsurface model: surface bodies that the shell
+//! mesher meshes ([`Part::is_surface`]), where the other parts are solids for the volume meshers.
 //!
 //! Every part's accepted mesher results are frozen in `tests/corpus/<name>/fixture.json`
 //! ([`crate::fixture`]); an analytic shape's directory holds only that file.
@@ -45,7 +49,11 @@ pub const CATEGORIES: &[(&str, &str)] = &[
     ("assembly", "several bodies placed by component transforms"),
     ("partitioned", "split into cells that each mesh as a mapped block (conforming multi-block hex)"),
     ("analytic", "closed-form geometry for solver verification"),
+    (MIDSURFACE, "surface bodies of a midsurface model, meshed with shell elements (mesh.shell) instead of volumes"),
 ];
+
+/// The category of a part made of surface bodies.
+pub const MIDSURFACE: &str = "midsurface";
 
 /// Largest recipe or README read.
 const MAX_FILE_BYTES: u64 = 4 << 20;
@@ -63,7 +71,17 @@ pub struct Part {
     pub categories: Vec<String>,
     /// Closed-form volume (mm³), when the part has one.
     pub volume: Option<f64>,
+    /// Closed-form area of its faces (mm²), for a part of surface bodies that has one.
+    pub area: Option<f64>,
     pub source: Source,
+}
+
+impl Part {
+    /// Whether the part is made of surface bodies (the [`MIDSURFACE`] category): shell meshers
+    /// mesh it, volume meshers do not.
+    pub fn is_surface(&self) -> bool {
+        self.categories.iter().any(|c| c == MIDSURFACE)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +173,7 @@ pub fn analytic_parts() -> Vec<Part> {
             description: description.into(),
             categories: std::iter::once("analytic").chain(more.iter().copied()).map(str::to_string).collect(),
             volume: Some(shape.volume()),
+            area: None,
             source: Source::Analytic(shape),
         })
         .collect()
@@ -198,16 +217,18 @@ pub fn read_recipe(dir: &Path) -> Result<Part> {
     if let Some(c) = categories.iter().find(|c| !CATEGORIES.iter().any(|(k, _)| k == c)) {
         return Err(bad(format!("unknown category `{c}`")));
     }
-    let volume = meta
-        .get("volume_mm3")
-        .map(|v| v.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| bad("`corpus.volume_mm3` must be a positive number".into())))
-        .transpose()?;
+    let positive = |key: &str| {
+        meta.get(key)
+            .map(|v| v.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| bad(format!("`corpus.{key}` must be a positive number"))))
+            .transpose()
+    };
+    let (volume, area) = (positive("volume_mm3")?, positive("area_mm2")?);
     let readme = read(&dir.join("README.md"))?;
     let description = readme.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or_default().to_string();
     if description.is_empty() {
         return Err(bad("README.md is empty".into()));
     }
-    Ok(Part { name, description, categories, volume, source: Source::Recipe(script) })
+    Ok(Part { name, description, categories, volume, area, source: Source::Recipe(script) })
 }
 
 /// Every recipe under `dir`, by name.
@@ -257,8 +278,8 @@ mod tests {
         }
     }
 
-    /// Every committed recipe builds without a failed feature, and its volume matches the closed
-    /// form where it states one.
+    /// Every committed recipe builds without a failed feature, and its volume (its area, for
+    /// surface bodies) matches the closed form where it states one. Surface parts are open.
     #[test]
     #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
     fn every_recipe_builds() {
@@ -271,6 +292,25 @@ mod tests {
             if let Some(expect) = part.volume {
                 let got: f64 = design.bodies.iter().map(|b| b.measure().unwrap().volume).sum();
                 assert!((got - expect).abs() < 1e-3 * expect, "{}: {got} vs {expect}", part.name);
+            }
+            if let Some(expect) = part.area {
+                let got: f64 = design.bodies.iter().map(|b| b.measure().unwrap().area).sum();
+                assert!((got - expect).abs() < 1e-6 * expect, "{}: {got} vs {expect}", part.name);
+            }
+            if part.is_surface() {
+                // Every body has a free edge: a triangle edge of its welded tessellation used once.
+                // (B-rep edges are no test: a closed cylinder's periodic seam bounds one face too.)
+                let open = |b: &fieldcraft_geometry::Shape| {
+                    let mut uses = std::collections::BTreeMap::new();
+                    for t in b.tessellate(1.0).unwrap().triangles {
+                        for k in 0..3 {
+                            let (a, c) = (t[k], t[(k + 1) % 3]);
+                            *uses.entry((a.min(c), a.max(c))).or_insert(0) += 1;
+                        }
+                    }
+                    uses.values().any(|n| *n == 1)
+                };
+                assert!(design.bodies.iter().all(open), "{}: a body is closed", part.name);
             }
         }
         // Every category is covered.
@@ -315,6 +355,7 @@ mod tests {
             r#"{"corpus": {"categories": []}, "commands": []}"#,
             r#"{"corpus": {"categories": ["nope"]}, "commands": []}"#,
             r#"{"corpus": {"categories": ["blocky"], "volume_mm3": -1}, "commands": []}"#,
+            r#"{"corpus": {"categories": ["midsurface"], "area_mm2": "12"}, "commands": []}"#,
         ] {
             std::fs::write(part.join("recipe.json"), recipe).unwrap();
             assert!(read_recipe(&part).is_err(), "{recipe}");

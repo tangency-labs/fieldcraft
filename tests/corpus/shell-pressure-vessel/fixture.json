@@ -1,0 +1,152 @@
+{
+  "note": "The corpus part's accepted results, written by `cargo xtask corpus --bless` (docs/meshing/corpus.md). A stage whose outcome changes, or a value outside its band, fails the corpus run and CI's heavy job. `platforms` lists what each platform blessed measured differently.",
+  "platforms": {
+    "linux-x86_64": {
+      "stages": {},
+      "values": {}
+    }
+  },
+  "stages": {
+    "build": "ok",
+    "shell_quad4": "ok",
+    "shell_tri3": "ok"
+  },
+  "values": {
+    "build.bodies": {
+      "band": 0,
+      "value": 3
+    },
+    "build.faces": {
+      "band": 0,
+      "value": 4
+    },
+    "build.triangles": {
+      "band": 0,
+      "value": 3915
+    },
+    "shell_quad4.angle_max_deg": {
+      "band": 1.4523116423917142e-7,
+      "value": 145.23016423917142
+    },
+    "shell_quad4.angle_min_deg": {
+      "band": 3.3784959062629475e-8,
+      "value": 33.78395906262947
+    },
+    "shell_quad4.angle_p5_deg": {
+      "band": 6.224174373176267e-8,
+      "value": 62.24074373176266
+    },
+    "shell_quad4.angle_p95_deg": {
+      "band": 1.1824917014493296e-7,
+      "value": 118.24817014493296
+    },
+    "shell_quad4.area_vs_solidcraft": {
+      "band": 1e-9,
+      "value": -0.002299971466255213
+    },
+    "shell_quad4.d4": {
+      "band": 9.091364829396327e-10,
+      "value": 0.9081364829396326
+    },
+    "shell_quad4.efficiency": {
+      "band": 8.671437867513829e-10,
+      "value": 0.8661437867513828
+    },
+    "shell_quad4.elements": {
+      "band": 0,
+      "value": 2463
+    },
+    "shell_quad4.eta_mean": {
+      "band": 7.379385288709099e-10,
+      "value": 0.7369385288709099
+    },
+    "shell_quad4.eta_min": {
+      "band": 3.763773229181052e-10,
+      "value": 0.3753773229181052
+    },
+    "shell_quad4.interior_vertices": {
+      "band": 0,
+      "value": 2286
+    },
+    "shell_quad4.nodes": {
+      "band": 0,
+      "value": 2502
+    },
+    "shell_quad4.quads": {
+      "band": 0,
+      "value": 2463
+    },
+    "shell_quad4.regular_vertices": {
+      "band": 0,
+      "value": 2076
+    },
+    "shell_quad4.scaled_jacobian_mean": {
+      "band": 9.053425605451257e-10,
+      "value": 0.9043425605451256
+    },
+    "shell_quad4.scaled_jacobian_min": {
+      "band": 5.570249222982293e-10,
+      "value": 0.5560249222982293
+    },
+    "shell_quad4.triangles": {
+      "band": 0,
+      "value": 0
+    },
+    "shell_quad4.warp_max_deg": {
+      "band": 4.8767225502973205e-8,
+      "value": 48.7662255029732
+    },
+    "shell_quad4.warp_p95_deg": {
+      "band": 7.818518831677409e-9,
+      "value": 7.8175188316774085
+    },
+    "shell_tri3.angle_max_deg": {
+      "band": 1.1508564839703447e-7,
+      "value": 115.08464839703447
+    },
+    "shell_tri3.angle_min_deg": {
+      "band": 2.5001841093929873e-8,
+      "value": 25.00084109392987
+    },
+    "shell_tri3.angle_p5_deg": {
+      "band": 4.79916538020344e-8,
+      "value": 47.990653802034394
+    },
+    "shell_tri3.angle_p95_deg": {
+      "band": 7.318504563730068e-8,
+      "value": 73.18404563730067
+    },
+    "shell_tri3.area_vs_solidcraft": {
+      "band": 1e-9,
+      "value": -0.0012540082424295515
+    },
+    "shell_tri3.efficiency": {
+      "band": 9.065334216080726e-10,
+      "value": 0.9055334216080726
+    },
+    "shell_tri3.elements": {
+      "band": 0,
+      "value": 4678
+    },
+    "shell_tri3.interior_vertices": {
+      "band": 0,
+      "value": 2162
+    },
+    "shell_tri3.nodes": {
+      "band": 0,
+      "value": 2376
+    },
+    "shell_tri3.quads": {
+      "band": 0,
+      "value": 0
+    },
+    "shell_tri3.regular_vertices": {
+      "band": 0,
+      "value": 0
+    },
+    "shell_tri3.triangles": {
+      "band": 0,
+      "value": 4678
+    }
+  }
+}

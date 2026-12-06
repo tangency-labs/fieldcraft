@@ -1,0 +1,11 @@
+{"corpus": {"categories": ["midsurface"], "area_mm2": 278495.559215},
+ "commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "Rim"}},
+  {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": 100}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "surface.extrude", "params": {"sketch": "Rim", "distance": 300, "body_name": "Wall"}},
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "Floor"}},
+  {"command": "sketch.rectangle.two_point", "params": {"p0": [-150, -150], "p1": [150, 150]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "surface.patch", "params": {"sketch": "Floor", "body_name": "Base"}}
+ ]}

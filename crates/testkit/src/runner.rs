@@ -4,7 +4,9 @@
 //! ([`crate::fixture`]) and write the results table to docs/meshing/corpus.md.
 //!
 //! The table is a fixed part columns block (bodies, faces, the boundary surface and the time to
-//! build it) followed by one column group per stage. A mesher joins the corpus by implementing
+//! build it) followed by one column group per stage. Solid parts and midsurface parts (surface
+//! bodies, [`Part::is_surface`]) have a table each: volume meshers run on the solids, shell
+//! meshers ([`Stage::surfaces`]) on the surface bodies. A mesher joins the corpus by implementing
 //! [`Stage`] over a [`Loaded`] part (its tessellated boundary surfaces are ready in
 //! `Loaded::surfaces`), naming the measures it freezes, and adding itself to [`stages`]. A stage
 //! that fails on a part shows the error in its first column, and its fixture keeps the error's
@@ -17,6 +19,7 @@ use std::time::Instant;
 use crate::corpus::{self, CATEGORIES, Part};
 use crate::fixture::{self, Fixture, Metric, Results};
 use crate::validity;
+use fieldcraft_engine::Session;
 use fieldcraft_geometry::{Design, FaceSurface, Measure, SurfaceMesh};
 use fieldcraft_mesh::cdt::{CdtOptions, tetrahedralize};
 use fieldcraft_mesh::hex::{Cell, HexOptions, Surface, hex_mesh, hex_mesh_cells};
@@ -25,6 +28,7 @@ use fieldcraft_mesh::size::UniformSize;
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::canonical::CanonicalSoup;
 use fieldcraft_mesh::tet::{QualityOptions, quality_mesh};
+use serde_json::{Value, json};
 
 pub const FILE: &str = "docs/meshing/corpus.md";
 /// Chordal tolerance of the boundary surface, relative to the part's bounding-box diagonal.
@@ -112,11 +116,35 @@ pub trait Stage {
     fn name(&self) -> &'static str;
     fn headers(&self) -> &'static [&'static str];
     fn run(&self, part: &Loaded) -> Result<Outcome, Failure>;
+    /// Whether the stage meshes surface bodies (midsurface parts) rather than solids. A part
+    /// runs only the stages of its kind.
+    fn surfaces(&self) -> bool {
+        false
+    }
 }
 
 /// The stages, in column order. Meshers add theirs here.
 fn stages() -> Vec<Box<dyn Stage>> {
-    vec![Box::new(SurfaceVolume), Box::new(BoundaryCheck), Box::new(TetCdt), Box::new(TetQualityStage), Box::new(StructuredHex), Box::new(OctreeHex)]
+    vec![
+        Box::new(SurfaceVolume),
+        Box::new(BoundaryCheck),
+        Box::new(TetCdt),
+        Box::new(TetQualityStage),
+        Box::new(StructuredHex),
+        Box::new(OctreeHex),
+        Box::new(Shell::Tri3),
+        Box::new(Shell::Quad4),
+    ]
+}
+
+/// The stages of one kind: the volume meshers (solids) or the shell meshers (`surfaces`).
+fn stages_of(stages: &[Box<dyn Stage>], surfaces: bool) -> Vec<&dyn Stage> {
+    stages.iter().filter(|s| s.surfaces() == surfaces).map(|s| s.as_ref()).collect()
+}
+
+/// The stages a part runs: the volume meshers on a solid, the shell meshers on surface bodies.
+fn stages_for<'a>(stages: &'a [Box<dyn Stage>], part: &Part) -> Vec<&'a dyn Stage> {
+    stages_of(stages, part.is_surface())
 }
 
 /// The boundary surface's enclosed volume against SolidCraft's measured volume and the closed
@@ -498,6 +526,135 @@ impl Stage for OctreeHex {
     }
 }
 
+/// Element size of the shell stages, relative to the part's bounding-box diagonal.
+const SHELL_RELATIVE_SIZE: f64 = 1.0 / 40.0;
+
+/// `mesh.shell` on a midsurface part (#1397), run through the engine: the part's design in a
+/// [`Session`] (as the oracle sets it) and every body meshed together at 1/40 of the part's
+/// diagonal, with triangles (`tri3`) or all quadrilaterals (`quad4`, #1382). The columns and the
+/// fixture give the reply's quality (`fieldcraft_mesh::shell::shell_quality`): element counts,
+/// corner angles, and for quadrilaterals the scaled Jacobian, warp, η and d4; τ; and the mesh's
+/// area against SolidCraft's. This is the baseline the quadrilateral methods of #1353 are
+/// measured against.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shell {
+    Tri3,
+    Quad4,
+}
+
+/// The measures a shell stage freezes: key, pointer into `mesh.shell`'s reply, and whether it
+/// is a count. A real the reply gives as null (no quadrilaterals) is not frozen.
+const SHELL_VALUES: &[(&str, &str, bool)] = &[
+    ("elements", "/elements", true),
+    ("nodes", "/nodes", true),
+    ("quads", "/quads", true),
+    ("triangles", "/triangles", true),
+    ("interior_vertices", "/quality/interior_vertices", true),
+    ("regular_vertices", "/quality/regular_vertices", true),
+    ("angle_min_deg", "/quality/corner_angle/min", false),
+    ("angle_p5_deg", "/quality/corner_angle/p5", false),
+    ("angle_p95_deg", "/quality/corner_angle/p95", false),
+    ("angle_max_deg", "/quality/corner_angle/max", false),
+    ("efficiency", "/quality/efficiency", false),
+    ("scaled_jacobian_min", "/quality/scaled_jacobian/min", false),
+    ("scaled_jacobian_mean", "/quality/scaled_jacobian/mean", false),
+    ("warp_p95_deg", "/quality/warp/p95", false),
+    ("warp_max_deg", "/quality/warp/max", false),
+    ("eta_min", "/quality/eta/min", false),
+    ("eta_mean", "/quality/eta/mean", false),
+    ("d4", "/quality/d4", false),
+];
+
+impl Shell {
+    fn kind(self) -> &'static str {
+        match self {
+            Shell::Tri3 => "tri3",
+            Shell::Quad4 => "quad4",
+        }
+    }
+
+    /// `mesh.shell`'s reply on the part, and the mesh's area against SolidCraft's.
+    fn mesh(self, l: &Loaded) -> Result<(Value, f64), Failure> {
+        let mut s = Session::default();
+        s.design = Some(std::sync::Arc::new(l.design.clone()));
+        let engine = |e: fieldcraft_engine::EngineError| Failure::new("mesh.shell failed", e.to_string());
+        let reply = s.execute("mesh.shell", &json!({"size": SHELL_RELATIVE_SIZE * l.diagonal, "kind": self.kind()})).map_err(engine)?;
+        // In the session's display units, millimetres as SolidCraft's measures.
+        let meshed = s.execute("mesh.quality", &json!({"bins": 1})).map_err(engine)?["area"].as_f64().unwrap_or(f64::NAN);
+        let measured: f64 = l.measures.iter().map(|m| m.area).sum();
+        Ok((reply, if measured > 0.0 { (meshed - measured) / measured } else { f64::NAN }))
+    }
+}
+
+impl Stage for Shell {
+    fn name(&self) -> &'static str {
+        match self {
+            Shell::Tri3 => "shell_tri3",
+            Shell::Quad4 => "shell_quad4",
+        }
+    }
+
+    fn headers(&self) -> &'static [&'static str] {
+        match self {
+            Shell::Tri3 => &["tri3 quads / tris", "tri3 angle min–max °", "tri3 angle p5–p95 °", "tri3 τ", "tri3 area diff", "tri3 ms"],
+            Shell::Quad4 => &[
+                "quad4 quads / tris",
+                "quad4 angle min–max °",
+                "quad4 angle p5–p95 °",
+                "quad4 SJ min / mean",
+                "quad4 warp p95 / max °",
+                "quad4 η min / mean",
+                "quad4 d4",
+                "quad4 τ",
+                "quad4 area diff",
+                "quad4 ms",
+            ],
+        }
+    }
+
+    fn surfaces(&self) -> bool {
+        true
+    }
+
+    fn run(&self, l: &Loaded) -> Result<Outcome, Failure> {
+        let start = Instant::now();
+        let (r, area) = self.mesh(l)?;
+        let ms = elapsed_ms(start);
+        let mut values: Vec<(&'static str, Metric)> = SHELL_VALUES
+            .iter()
+            .filter_map(|&(key, pointer, count)| {
+                let v = r.pointer(pointer);
+                let metric = if count {
+                    Metric::Count(v.and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0))
+                } else {
+                    Metric::Real(v.and_then(Value::as_f64)?)
+                };
+                Some((key, metric))
+            })
+            .collect();
+        values.push(("area_vs_solidcraft", Metric::Relative(area)));
+        let get = |key: &str| values.iter().find(|(k, _)| *k == key).map(|(_, m)| m.value());
+        // Two measures in one cell, or a dash when the mesh has none.
+        let two = |a: &str, b: &str, sep: &str, digits: usize| match (get(a), get(b)) {
+            (Some(a), Some(b)) => format!("{a:.digits$}{sep}{b:.digits$}"),
+            _ => "–".into(),
+        };
+        let three = |k: &str| get(k).map_or("–".into(), |x| format!("{x:.3}"));
+        let mut cells =
+            vec![two("quads", "triangles", " / ", 0), two("angle_min_deg", "angle_max_deg", "–", 1), two("angle_p5_deg", "angle_p95_deg", "–", 1)];
+        if *self == Shell::Quad4 {
+            cells.extend([
+                two("scaled_jacobian_min", "scaled_jacobian_mean", " / ", 3),
+                two("warp_p95_deg", "warp_max_deg", " / ", 1),
+                two("eta_min", "eta_mean", " / ", 3),
+                three("d4"),
+            ]);
+        }
+        cells.extend([three("efficiency"), format!("{area:.1e}"), format!("{ms:.0}")]);
+        Ok(Outcome::ok(cells, values))
+    }
+}
+
 fn load(part: &Part) -> Result<(Loaded<'_>, f64), Failure> {
     let start = Instant::now();
     let design = corpus::load(part).map_err(|e| Failure::new("geometry", e.to_string()))?;
@@ -546,6 +703,7 @@ const BUILD: &str = "build";
 
 /// Build, tessellate and mesh one part through every stage.
 fn run_part(part: &Part, stages: &[Box<dyn Stage>]) -> PartRun {
+    let stages = stages_for(stages, part);
     let mut row = vec![part.name.clone(), part.categories.join(", ")];
     let mut results = Results::default();
     let mut checked = validity::Report::default();
@@ -566,7 +724,7 @@ fn run_part(part: &Part, stages: &[Box<dyn Stage>]) -> PartRun {
         results.values.insert(format!("{BUILD}.{k}"), Metric::Count(n));
     }
     row.extend([l.design.bodies.len().to_string(), faces.to_string(), triangles.to_string(), format!("{:.3}", l.tolerance), format!("{ms:.0}")]);
-    for s in stages {
+    for s in &stages {
         let width = s.headers().len();
         match s.run(&l) {
             Ok(o) if o.cells.len() == width => {
@@ -650,15 +808,20 @@ pub fn run(root: &Path, options: &Options) -> Result<(), String> {
     if !every {
         parts.retain(|p| options.parts.contains(&p.name));
     }
-    let mut header = PART_COLUMNS.to_vec();
-    for s in &stages() {
-        header.extend_from_slice(s.headers());
-    }
+    let all = stages();
+    let header = |surface: bool| -> Vec<&'static str> {
+        let mut h = PART_COLUMNS.to_vec();
+        for s in stages_of(&all, surface) {
+            h.extend_from_slice(s.headers());
+        }
+        h
+    };
     let runs = run_parts(&parts, options.jobs);
     if runs.len() != parts.len() {
         return Err(format!("corpus: {} of {} parts ran", runs.len(), parts.len()));
     }
-    let mut rows: Vec<Vec<String>> = Vec::new();
+    // Solid parts' rows, then the midsurface parts'.
+    let (mut rows, mut shell_rows): (Vec<Vec<String>>, Vec<Vec<String>>) = (Vec::new(), Vec::new());
     let mut problems = Vec::new();
     let platform = fixture::platform();
     for (part, run) in parts.iter().zip(runs) {
@@ -697,16 +860,17 @@ pub fn run(root: &Path, options: &Options) -> Result<(), String> {
         if !run.validity.is_valid() {
             problems.push(format!("{}: invalid tet mesh: {}", part.name, run.validity.summary()));
         }
-        rows.push(run.row);
+        if part.is_surface() { shell_rows.push(run.row) } else { rows.push(run.row) }
     }
     if every {
         problems.extend(stale_fixtures(&corpus_dir, &parts)?);
     }
-    let table = markdown_table(&header, &rows);
-    println!("{table}");
+    let table = markdown_table(&header(false), &rows);
+    let shell_table = markdown_table(&header(true), &shell_rows);
+    println!("{table}\n{shell_table}");
     if options.write && every {
         let path = root.join(FILE);
-        std::fs::write(&path, document(&table, &parts)).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(&path, document(&table, &shell_table, &parts)).map_err(|e| format!("{}: {e}", path.display()))?;
         println!("corpus: wrote {FILE}");
     }
     if problems.is_empty() { Ok(()) } else { Err(format!("corpus: {} problem(s):\n  {}", problems.len(), problems.join("\n  "))) }
@@ -740,7 +904,8 @@ const HEADER: &str = r#"# Meshing test corpus
 Generated by `cargo xtask corpus`; do not edit. The parts are our own: SolidCraft recipes in
 `tests/corpus/<name>/recipe.json` and analytic shapes generated in code
 (`crates/testkit/src/corpus.rs`). Each run rebuilds every part, tessellates it at a chordal
-tolerance of 1e-3 of its bounding-box diagonal and runs every stage on it. Times are wall
+tolerance of 1e-3 of its bounding-box diagonal and runs every stage of its kind on it: the
+volume meshers on solids, `mesh.shell` on midsurface parts (Shell meshes, below). Times are wall
 clock on the machine that ran it; every other column is deterministic on one platform.
 
 ## Regression gate
@@ -818,9 +983,29 @@ it measures differently. Blessing a part whose results did not move changes noth
 
 "#;
 
-fn document(table: &str, parts: &[Part]) -> String {
+/// The head of [`FILE`]'s second table: the midsurface parts and the shell stages.
+const SHELL_HEADER: &str = r#"
+### Shell meshes
+
+The midsurface parts (category `midsurface`: surface bodies, open by design) are meshed by
+`mesh.shell` instead of the volume meshers, through the engine as a person's design is (#1397):
+every body at once at 1/40 of the part's diagonal, with triangles (`tri3`) and with all
+quadrilaterals (`quad4`). The columns are the reply's measures of the finished mesh: element
+counts; the corner angles (smallest–largest, and the 5th–95th percentiles); for quadrilaterals
+the smallest and mean corner scaled Jacobian, the warp (95th percentile and largest; Robinson
+1987), η (1 − the worst corner's distance from 90° over 90°, smallest and mean; Blossom-Quad
+2012) and d4 (the share of interior vertices with exactly four quadrilaterals); τ, the size
+efficiency of Blossom-Quad's eq. 2 (1 when every edge has the target size); and the mesh's area
+against SolidCraft's. They are frozen as the baseline the quadrilateral methods of #1353 are
+measured against.
+
+"#;
+
+fn document(table: &str, shell_table: &str, parts: &[Part]) -> String {
     let mut s = String::from(HEADER);
     s.push_str(table);
+    s.push_str(SHELL_HEADER);
+    s.push_str(shell_table);
     s.push_str("\n## Categories\n\n| category | stresses | parts |\n|---|---|---|\n");
     for (c, what) in CATEGORIES {
         let n = parts.iter().filter(|p| p.categories.iter().any(|x| x == c)).count();
@@ -889,6 +1074,39 @@ mod tests {
             let (loaded, _) = load(part).unwrap();
             let cells = BoundaryCheck.run(&loaded).unwrap().cells;
             assert_eq!(cells[1], genus, "{name}: {cells:?}");
+        }
+    }
+
+    /// The Scordelis–Lo roof is a midsurface part: it runs the shell stages only, and a solid part
+    /// none of them. Both kinds mesh it through the engine: all triangles, then all
+    /// quadrilaterals with most interior vertices regular, the area within the tessellation's
+    /// chord of SolidCraft's, and every column filled.
+    #[test]
+    fn shell_stages_mesh_the_roof() {
+        let part = corpus::read_recipe(&corpus::corpus_dir().join("shell-scordelis-lo-roof")).unwrap();
+        assert!(part.is_surface());
+        let all = stages();
+        let names: Vec<&str> = stages_for(&all, &part).iter().map(|s| s.name()).collect();
+        assert_eq!(names, ["shell_tri3", "shell_quad4"]);
+        let solid = corpus::read_recipe(&corpus::corpus_dir().join("thin-wall-enclosure")).unwrap();
+        assert!(stages_for(&all, &solid).iter().all(|s| !s.surfaces()));
+
+        let (loaded, _) = load(&part).unwrap();
+        for stage in [Shell::Tri3, Shell::Quad4] {
+            let o = stage.run(&loaded).unwrap_or_else(|e| panic!("{}: {}", stage.kind(), e.message));
+            assert_eq!(o.cells.len(), stage.headers().len(), "{:?}", o.cells);
+            assert!(o.cells.iter().all(|c| !c.is_empty()), "{:?}", o.cells);
+            let value = |k: &str| o.values.iter().find(|(key, _)| *key == k).map(|(_, m)| m.value());
+            let (quads, triangles) = (value("quads").unwrap(), value("triangles").unwrap());
+            match stage {
+                Shell::Tri3 => assert!(quads == 0.0 && triangles > 100.0 && value("d4").is_none(), "{:?}", o.values),
+                Shell::Quad4 => {
+                    assert!(quads > 100.0 && triangles == 0.0, "{:?}", o.values);
+                    assert!(value("d4").unwrap() > 0.5 && value("scaled_jacobian_min").unwrap() > 0.0, "{:?}", o.values);
+                }
+            }
+            assert!(value("area_vs_solidcraft").unwrap().abs() < 1e-3, "{:?}", o.values);
+            assert!(value("efficiency").unwrap() > 0.7, "{:?}", o.values);
         }
     }
 
