@@ -1317,11 +1317,20 @@ impl ModelApp {
 
     /// Whether replacing the model would lose work: edits, or a still-unsaved imported deck
     /// whose history was intentionally cleared. A different document cannot inherit the marker.
-    pub(crate) fn has_unsaved_work(&self) -> bool {
+    pub fn has_unsaved_work(&self) -> bool {
         self.session.is_dirty()
             && (!self.session.journal.is_empty()
                 || self.session.external_results().is_some()
                 || self.imported_document == Some(self.session.opened()))
+    }
+
+    pub(crate) fn is_empty_launch_tab(&self) -> bool {
+        !self.has_unsaved_work()
+            && self.session.path.is_none()
+            && self.session.model.nodes().is_empty()
+            && self.session.model.elements().is_empty()
+            && self.session.model.materials().is_empty()
+            && self.loading.is_none()
     }
 
     /// Open a file the user chose (picked, dropped or from the recent list) by its type. A model
@@ -1336,7 +1345,7 @@ impl ModelApp {
             );
             return;
         };
-        if kind == Kind::Model && (self.has_unsaved_work() || !self.start_shown()) {
+        if kind == Kind::Model && !self.is_empty_launch_tab() {
             self.new_tab();
         }
         self.load(kind, path.to_string());
@@ -1362,7 +1371,7 @@ impl ModelApp {
             self.prompt = Some(Prompt::Samples);
             return;
         };
-        if self.has_unsaved_work() || !self.start_shown() {
+        if !self.is_empty_launch_tab() {
             self.new_tab();
         }
         self.load_sample(sample.name);

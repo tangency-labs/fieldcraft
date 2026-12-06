@@ -3528,8 +3528,22 @@ impl TabState {
     }
 
     pub fn load_into_app(self, app: &mut ModelApp) {
+        let dark = app.ui.dark;
+        let bw = app.ui.browser_width;
+        let bc = app.ui.browser_collapsed;
+        let bf = app.ui.browser_float;
+        let be = app.ui.browser_eye_left;
+        let hd = app.ui.history_dock;
+
         app.session = self.session;
         app.ui = self.ui;
+
+        app.ui.dark = dark;
+        app.ui.browser_width = bw;
+        app.ui.browser_collapsed = bc;
+        app.ui.browser_float = bf;
+        app.ui.browser_eye_left = be;
+        app.ui.history_dock = hd;
         app.cam = self.cam;
         app.status = self.status;
         app.dialog = self.dialog;
@@ -3667,6 +3681,7 @@ impl ModelApp {
                     && cur.session.model.nodes().is_empty()
                     && cur.session.model.elements().is_empty()
                     && cur.session.model.materials().is_empty()
+                    && cur.loading.is_none()
             } else {
                 false
             }
@@ -3768,11 +3783,12 @@ impl ModelApp {
         if let Some(t) = dirty_tab {
             self.close_tab(window_idx, t);
         } else {
-            while !self.windows[window_idx].tabs.is_empty() {
-                self.force_close_tab(window_idx, 0);
-                if window_idx >= self.windows.len() {
+            let count = self.windows[window_idx].tabs.len();
+            for _ in 0..count {
+                if window_idx >= self.windows.len() || self.windows[window_idx].tabs.is_empty() {
                     break;
                 }
+                self.force_close_tab(window_idx, 0);
             }
         }
     }
