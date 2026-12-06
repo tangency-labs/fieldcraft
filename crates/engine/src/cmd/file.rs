@@ -169,7 +169,7 @@ fn open_sample(s: &mut Session, p: &Value) -> Result<Value> {
         opened.run_script(&prepare())?;
     }
     let bodies = opened.design.as_ref().map_or(&[][..], |d| d.bodies.as_slice());
-    let script = (sample.script)(bodies);
+    let script = (sample.script)(bodies)?;
     opened.run_script(&script)?;
     // A sample just opened has nothing to save: it opens again the same way.
     opened.saved_revision = Some(opened.revision);
