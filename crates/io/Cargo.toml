@@ -26,3 +26,5 @@ roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 quick-xml = { workspace = true }
 base64 = "0.22"
 flate2 = "1"
+# zstd chunks of the results store (pure Rust)
+ruzstd = { workspace = true }

@@ -150,6 +150,11 @@ face has are read with skrifa, egui's own font reader (already in the tree), so 
 only for what egui will find in it. Cost if this
 is wrong: such text depends on the machine's fonts, and the remedy stays inside `fonts.rs`.
 
+**Compression: ruzstd** (MIT), in `fieldcraft-io` only: the zstd codec of the results store (`crates/io/src/zarr/codec.rs`).
+Pure Rust, builds for the browser, already in the tree through solidcraft-io. Its encoder implements one level
+(Fastest, about zstd level 1); the decoder reads every level. Its `hash` feature (twox-hash, MIT) is always on,
+so every frame carries its content checksum whatever else the build enables.
+
 **Allowed:** MIT, BSD-2/3, Apache-2.0, ISC, Zlib, Unicode, MPL-2.0 (as an unmodified dependency),
 CC0 and public domain.
 

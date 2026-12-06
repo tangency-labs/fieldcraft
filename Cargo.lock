@@ -2260,6 +2260,7 @@ dependencies = [
  "log",
  "quick-xml 0.42.0",
  "roxmltree",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha2 0.11.2",

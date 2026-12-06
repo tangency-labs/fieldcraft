@@ -50,6 +50,7 @@ pub mod views;
 pub mod vol;
 pub mod vtk;
 pub mod vtu;
+pub mod zarr;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
