@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Where a command is.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -110,10 +110,17 @@ pub const MAX_LIVE_WARNINGS: usize = 100;
 /// Most live series and facts a run keeps; a run past it drops the later ones.
 pub const MAX_LIVE_ITEMS: usize = 64;
 
+/// The wire format of [`Live`]: a host reading another one's live record (a remote solve) refuses another format.
+pub const LIVE_FORMAT: u32 = 1;
+
 /// What a run shows while it goes: bounded series, single numbers, warnings, the stop reason and a field preview.
-/// Reporting it never changes a result, and what it keeps depends only on what was reported, never on timing.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+/// Reporting it never changes a result, and what it keeps depends only on what was reported, never on timing. It is
+/// also the record a host sends and reads ([`Live::from_wire`]): numbers are finite, so it survives JSON.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Live {
+    /// [`LIVE_FORMAT`].
+    pub format: u32,
     pub time: f64,
     pub end_time: f64,
     pub steps: u64,
@@ -131,9 +138,40 @@ pub struct Live {
     pub preview: Option<Preview>,
 }
 
+impl Default for Live {
+    fn default() -> Live {
+        Live {
+            format: LIVE_FORMAT,
+            time: 0.0,
+            end_time: 0.0,
+            steps: 0,
+            total_steps: 0,
+            cells: 0,
+            device: String::new(),
+            series: Vec::new(),
+            facts: Vec::new(),
+            warnings: Vec::new(),
+            stop: None,
+            preview: None,
+        }
+    }
+}
+
+impl Live {
+    /// A live record read from its JSON wire form; another format is refused (the preview's arrays and the series'
+    /// thinning position are not part of the wire form).
+    pub fn from_wire(json: &str) -> crate::Result<Live> {
+        let live: Live = serde_json::from_str(json).map_err(|e| crate::Error::Invalid(format!("a live record: {e}")))?;
+        if live.format != LIVE_FORMAT {
+            return Err(crate::Error::Invalid(format!("a live record of format {}, this version reads {LIVE_FORMAT}", live.format)));
+        }
+        Ok(live)
+    }
+}
+
 /// A value over time, thinned deterministically: it keeps the points whose index is a multiple of `stride`, and
 /// when it holds [`MAX_LIVE_POINTS`] it drops every second point and doubles the stride.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Series {
     pub id: String,
     pub label: String,
@@ -174,7 +212,7 @@ impl Series {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fact {
     pub id: String,
     pub label: String,
@@ -182,13 +220,13 @@ pub struct Fact {
     pub quantity: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Warning {
     pub time: f64,
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stop {
     pub reason: String,
     pub time: f64,
@@ -197,7 +235,7 @@ pub struct Stop {
 
 /// A field the run shows as it goes: one value per model element (`labels`), written at `revision` (1, 2, …).
 /// Serialized without the arrays (the host reads them with [`Progress::live`] when the revision changed).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Preview {
     pub field: String,
     pub time: f64,
@@ -365,7 +403,8 @@ pub fn live_point(id: &str, label: &str, quantity: Option<&str>, t: f64, v: f64)
             }
             None => return,
         };
-        if let Some(s) = l.series.get_mut(at) {
+        // Only finite points: the record must survive its JSON wire form.
+        if let Some(s) = l.series.get_mut(at).filter(|_| t.is_finite() && v.is_finite()) {
             s.push(t, v);
         }
     });
@@ -374,7 +413,7 @@ pub fn live_point(id: &str, label: &str, quantity: Option<&str>, t: f64, v: f64)
 /// A single number that holds for the run (dropped past [`MAX_LIVE_ITEMS`]).
 pub fn live_fact(id: &str, label: &str, value: f64, quantity: Option<&str>) {
     live_set(|l| {
-        if l.facts.len() < MAX_LIVE_ITEMS {
+        if l.facts.len() < MAX_LIVE_ITEMS && value.is_finite() {
             l.facts.push(Fact { id: id.into(), label: label.into(), value, quantity: quantity.map(String::from) });
         }
     });
@@ -540,5 +579,37 @@ mod tests {
         }
         p.begin_command();
         assert_eq!(p.live(), Live::default());
+    }
+
+    /// A live record goes through its JSON wire form and back unchanged (the preview's arrays stay behind), non-finite
+    /// points and facts are never recorded, and another format is refused.
+    #[test]
+    fn a_live_record_survives_its_wire_form() {
+        let p = Progress::new();
+        scoped(Some(p.clone()), || {
+            live_set(|l| {
+                (l.time, l.end_time, l.steps, l.total_steps, l.cells) = (0.5, 2.0, 10, 40, 300);
+                l.device = "cpu".into();
+            });
+            for k in 0..5 {
+                live_point("c_d", "C_d", None, f64::from(k), 1.0 + f64::from(k));
+            }
+            live_point("c_d", "C_d", None, 6.0, f64::NAN);
+            live_fact("line_bound", "Line bound", 0.9, None);
+            live_fact("mach", "Mach number", f64::NAN, None);
+            live_warn(0.25, "the convective number passed 1/2");
+            live_preview("vorticity", 0.5, &Arc::new(vec![1, 2]), vec![0.5, -0.5]);
+            live_stop("completed", 2.0, None);
+        });
+        let live = p.live();
+        assert_eq!(live.series[0].points.len(), 5, "the NaN point is not recorded");
+        assert_eq!(live.facts.len(), 1, "the NaN fact is not recorded");
+        let wire = serde_json::to_string(&live).unwrap();
+        let back = Live::from_wire(&wire).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), wire);
+        assert_eq!(back.preview.as_ref().map(|p| p.revision), Some(1));
+        let newer = wire.replacen(&format!("\"format\":{LIVE_FORMAT}"), &format!("\"format\":{}", LIVE_FORMAT + 1), 1);
+        assert!(Live::from_wire(&newer).is_err());
+        assert!(Live::from_wire("{").is_err());
     }
 }
