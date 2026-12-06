@@ -33,6 +33,10 @@
 //! the size, recombined in pairs and every element split once, which makes the mesh all-quad and
 //! conforming wherever the triangles were.
 //!
+//! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
+//! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
+//! a finished mesh ([`measure`]).
+//!
 //! **Checks.** A collapse, flip, move or split that turns a triangle's normal by more than
 //! [`FOLD_ANGLE`] against the triangle before it, turns it over or leaves it without area is not
 //! made (a split whose midpoint would do so keeps the midpoint on the chord). Facing and area are
@@ -44,11 +48,13 @@
 mod exact;
 pub mod field;
 mod imprint;
+mod measure;
 mod quad;
 #[cfg(test)]
 mod tests;
 
 pub use imprint::Imprinted;
+pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
 
 use crate::predicates::Sign;
 use crate::surface::weld::weld;
