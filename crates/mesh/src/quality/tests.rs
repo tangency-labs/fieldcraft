@@ -304,8 +304,43 @@ fn shells() {
     // A concave quadrilateral: corner 3 pushed past the diagonal.
     let dart = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0.7, 0.3, 0.]];
     assert!(metric(&element_quality(ElementKind::Quad4, &dart).unwrap(), Metric::ScaledJacobian) < 0.0);
+    assert!(close(metric(&q, Metric::Warp), 0.0));
+    assert!(close(metric(&element_quality(ElementKind::Quad4, &dart).unwrap(), Metric::Warp), 180.0));
 
     assert!(element_quality(ElementKind::Rod2, &[[0.; 3], [1., 0., 0.]]).is_err());
+}
+
+/// Robinson's warp on closed forms. The unit square with corner 2 lifted by `h`: the normals of
+/// the triangles on diagonal 0–2 are (0, −h, 1) and (−h, 0, 1), cos = 1 / (1 + h²); on diagonal
+/// 1–3 they are (−h, −h, 1) and (0, 0, 1), cos = 1 / √(1 + 2h²). At h = 1 that is 60° and
+/// 54.74°, so the warp is 60°. Warp does not depend on the size, the position or the corner the
+/// numbering starts from; a quadrilateral folded flat onto itself or with a repeated corner
+/// scores 180°.
+#[test]
+fn quadrilateral_warp() {
+    let warp = |p: [[f64; 3]; 4]| metric(&element_quality(ElementKind::Quad4, &p).unwrap(), Metric::Warp);
+    let lifted = |h: f64| [[0., 0., 0.], [1., 0., 0.], [1., 1., h], [0., 1., 0.]];
+    assert!(close(warp(lifted(1.0)), 60.0), "{}", warp(lifted(1.0)));
+    for h in [1e-3_f64, 0.1, 0.5, 2.0] {
+        let expect = (1.0 / (1.0 + h * h)).acos().max((1.0 / (1.0 + 2.0 * h * h).sqrt()).acos()).to_degrees();
+        assert!((warp(lifted(h)) - expect).abs() < 1e-9, "h {h}: {} vs {expect}", warp(lifted(h)));
+    }
+    let p = lifted(0.5);
+    let moved = p.map(|c| [3.0 * c[0] - 7.0, 3.0 * c[1] + 2.0, 3.0 * c[2] + 11.0]);
+    let rolled = [p[1], p[2], p[3], p[0]];
+    assert!((warp(moved) - warp(p)).abs() < 1e-9 && (warp(rolled) - warp(p)).abs() < 1e-9);
+    // Quad8 measures its corners.
+    let q8 = midpoints(&lifted(1.0), &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+    assert!(close(metric(&element_quality(ElementKind::Quad8, &q8).unwrap(), Metric::Warp), 60.0));
+    // Degenerate: a repeated corner, and a bow-tie (corners 2 and 3 swapped).
+    assert_eq!(warp([[0., 0., 0.], [1., 0., 0.], [1., 0., 0.], [0., 1., 0.]]), 180.0);
+    assert!(close(warp([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]]), 180.0));
+    // Solids have no warp, and a warped quadrilateral is marked above a ceiling.
+    assert!(element_quality(ElementKind::Hex8, &UNIT_CUBE).unwrap().get(Metric::Warp).is_none());
+    let m = model_of(&[(ElementKind::Quad4, lifted(0.0).to_vec()), (ElementKind::Quad4, lifted(1.0).to_vec())]);
+    let (_, marked) = mark_elements(&m, None, &[(Metric::Warp, 30.0)]).unwrap();
+    assert_eq!(marked.iter().map(|k| k.label).collect::<Vec<_>>(), [2]);
+    assert_eq!(Metric::parse("warp"), Some(Metric::Warp));
 }
 
 #[test]
