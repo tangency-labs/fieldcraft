@@ -95,6 +95,8 @@ const MAX_CANDIDATES: usize = 40;
 const MAX_PIECE_POINTS: usize = 4096;
 /// The smallest angle (radians) a cut may make with the boundary at its ends (about 25°).
 const MIN_CUT_ANGLE: f64 = 0.436;
+/// Minimum cut length as a fraction of the target size, except between orthogonal reflex corners.
+const MIN_CUT_SIZE_RATIO: f64 = 0.25;
 /// Interior angles beyond this (radians, about 200°) are concave features.
 const CONCAVE: f64 = 3.49;
 /// Turning (radians) along one curve from which it is a rounded corner (about 40°).
@@ -371,7 +373,7 @@ fn inside(loops: &[Poly], p: Q) -> bool {
 fn admissible(loops: &[Poly], a: End, b: End, h: f64) -> bool {
     let (pa, pb) = (a.at(loops), b.at(loops));
     let l = len(sub(pb, pa));
-    if !(l > 0.25 * h) || a == b {
+    if a == b || !h.is_finite() || !l.is_finite() || l <= 0.0 {
         return false;
     }
     for e in [a, b] {
@@ -381,6 +383,7 @@ fn admissible(loops: &[Poly], a: End, b: End, h: f64) -> bool {
             return false;
         }
     }
+    let short = l <= MIN_CUT_SIZE_RATIO * h;
     // The angles the cut makes with the boundary at each end, on both sides.
     let Some(d) = unit(sub(pb, pa)) else { return false };
     for (e, dir) in [(a, d), (b, [-d[0], -d[1]])] {
@@ -401,6 +404,15 @@ fn admissible(loops: &[Poly], a: End, b: End, h: f64) -> bool {
         let (a1, a2) = (interior(prev, o, tip), interior(tip, o, next));
         let total = interior(prev, o, next);
         if (a1 + a2 - total).abs() > SAME_ANGLE || a1 < MIN_CUT_ANGLE || a2 < MIN_CUT_ANGLE {
+            return false;
+        }
+        // A short edge extension between existing right-angle reflex corners can
+        // separate a narrow branch without creating any new boundary vertices.
+        if short
+            && !(matches!(e, End::Point(li, i) if loops.get(li).is_some_and(|p| p.is_end(i)))
+                && (a1.min(a2) - std::f64::consts::FRAC_PI_2).abs() <= SAME_ANGLE
+                && (a1.max(a2) - std::f64::consts::PI).abs() <= SAME_ANGLE)
+        {
             return false;
         }
     }
@@ -752,7 +764,7 @@ fn candidates(loops: &[Poly], s: &Settings) -> Vec<(End, End)> {
         let mut push = |b: End| {
             let same = |p: End, q: End| len(sub(p.at(loops), q.at(loops))) <= s.tol;
             let known = out.iter().any(|&(p, q, _)| (same(p, a) && same(q, b)) || (same(p, b) && same(q, a)));
-            if !known && admissible(loops, a, b, h) {
+            if !known && len(sub(a.at(loops), b.at(loops))) > s.tol && admissible(loops, a, b, h) {
                 out.push((a, b, t));
             }
         };
@@ -789,10 +801,17 @@ fn search(piece: &[Poly], depth: usize, s: &Settings, budget: &mut usize) -> (Va
             let (v, _) = search(part, depth - 1, s, budget);
             total = Some(total.map_or(v, |t| t.add(v)));
         }
-        if let Some(v) = total
-            && v.better(best.0)
-        {
-            best = (v, Some((a, b)));
+        if let Some(v) = total {
+            // Detach a fair narrow branch before a longer cut can split its root.
+            // The two-ply score can favour that longer cut because it gives each
+            // child another cut, even when it leaves half of a branch unstructured.
+            let short = len(sub(b.at(piece), a.at(piece))) <= MIN_CUT_SIZE_RATIO * s.size(a.at(piece));
+            if short && here.is_none() && v.free < leaf.free && parts.iter().any(|p| score(p, s).is_some_and(|q| q >= FAIR)) {
+                return (v, Some((a, b)));
+            }
+            if v.better(best.0) {
+                best = (v, Some((a, b)));
+            }
         }
     }
     best
