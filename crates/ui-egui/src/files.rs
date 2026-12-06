@@ -1927,7 +1927,8 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
-    if app.quit_requested && app.prompt.is_none()
+    if app.quit_requested
+        && app.prompt.is_none()
         && let Some((w, t)) = app.first_dirty_tab()
     {
         app.prompt = Some(Prompt::Unsaved(Replace::CloseTab(w, t)));

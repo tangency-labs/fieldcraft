@@ -3859,7 +3859,12 @@ impl ModelApp {
         if window_idx == self.active_window && tab_idx == self.windows[self.active_window].active_tab {
             self.model_name()
         } else if let Some(tab) = self.windows.get(window_idx).and_then(|w| w.tabs.get(tab_idx)) {
-            tab.session.path.as_ref().map(|p| files::file_name(p)).or_else(|| tab.session.sample.map(String::from)).unwrap_or_else(|| "Untitled".into())
+            tab.session
+                .path
+                .as_ref()
+                .map(|p| files::file_name(p))
+                .or_else(|| tab.session.sample.map(String::from))
+                .unwrap_or_else(|| "Untitled".into())
         } else {
             "Untitled".into()
         }
