@@ -3648,7 +3648,8 @@ impl ModelApp {
 
     /// Open a new tab in active window.
     pub fn new_tab(&mut self) {
-        self.new_tab_with_session(Session::default());
+        let session = self.session.empty_like();
+        self.new_tab_with_session(session);
     }
 
     /// Open a new tab with `session` in active window.
@@ -3656,11 +3657,16 @@ impl ModelApp {
         self.save_active_tab();
         let tab_id = self.next_tab_id;
         self.next_tab_id += 1;
-        let tab = TabState::new(tab_id, session);
+        let mut tab = TabState::new(tab_id, session);
+        tab.ui = self.ui.clone();
         let current_is_empty_start = if let Some(win) = self.windows.get(self.active_window) {
             if win.tabs.len() == 1 {
                 let cur = &win.tabs[0];
-                !cur.session.is_dirty() && cur.session.model.nodes().is_empty() && cur.session.model.elements().is_empty()
+                !cur.session.is_dirty()
+                    && cur.session.path.is_none()
+                    && cur.session.model.nodes().is_empty()
+                    && cur.session.model.elements().is_empty()
+                    && cur.session.model.materials().is_empty()
             } else {
                 false
             }
@@ -3685,7 +3691,9 @@ impl ModelApp {
         self.next_window_id += 1;
         let tab_id = self.next_tab_id;
         self.next_tab_id += 1;
-        let tab = TabState::new(tab_id, Session::default());
+        let session = self.session.empty_like();
+        let mut tab = TabState::new(tab_id, session);
+        tab.ui = self.ui.clone();
         let title = "FieldCraft".to_string();
         let vp_id = egui::ViewportId::from_hash_of(format!("fc_win_{win_id}"));
         let win = WindowState { viewport_id: vp_id, tabs: vec![tab], active_tab: 0, title };
@@ -3715,15 +3723,17 @@ impl ModelApp {
         if window_idx >= self.windows.len() {
             return;
         }
-        if window_idx == self.active_window && tab_idx == self.windows[window_idx].active_tab {
-            self.save_active_tab();
-        }
+        self.save_active_tab();
+
         let num_wins = self.windows.len();
-        let win = &mut self.windows[window_idx];
-        if tab_idx < win.tabs.len() {
-            win.tabs.remove(tab_idx);
+        let active_w = self.active_window;
+        let active_t = self.windows[active_w].active_tab;
+
+        if tab_idx < self.windows[window_idx].tabs.len() {
+            self.windows[window_idx].tabs.remove(tab_idx);
         }
-        if win.tabs.is_empty() {
+
+        if self.windows[window_idx].tabs.is_empty() {
             if num_wins > 1 {
                 self.windows.remove(window_idx);
                 if self.active_window >= self.windows.len() {
@@ -3732,14 +3742,51 @@ impl ModelApp {
             } else {
                 let tab_id = self.next_tab_id;
                 self.next_tab_id += 1;
-                let tab = TabState::new(tab_id, Session::default());
-                win.tabs.push(tab);
-                win.active_tab = 0;
+                let session = self.session.empty_like();
+                let tab = TabState::new(tab_id, session);
+                self.windows[0].tabs.push(tab);
+                self.windows[0].active_tab = 0;
             }
-        } else if win.active_tab >= win.tabs.len() {
-            win.active_tab = win.tabs.len() - 1;
+        } else if window_idx == active_w {
+            if tab_idx < active_t {
+                self.windows[window_idx].active_tab = active_t - 1;
+            } else if active_t >= self.windows[window_idx].tabs.len() {
+                self.windows[window_idx].active_tab = self.windows[window_idx].tabs.len() - 1;
+            }
+        } else if self.windows[window_idx].active_tab >= self.windows[window_idx].tabs.len() {
+            self.windows[window_idx].active_tab = self.windows[window_idx].tabs.len() - 1;
         }
         self.load_active_tab();
+    }
+
+    /// Close an entire window. If any tab has unsaved edits, prompts to save first.
+    pub fn close_window(&mut self, window_idx: usize) {
+        if window_idx >= self.windows.len() {
+            return;
+        }
+        let dirty_tab = (0..self.windows[window_idx].tabs.len()).find(|&t| self.tab_is_dirty(window_idx, t));
+        if let Some(t) = dirty_tab {
+            self.close_tab(window_idx, t);
+        } else {
+            while !self.windows[window_idx].tabs.is_empty() {
+                self.force_close_tab(window_idx, 0);
+                if window_idx >= self.windows.len() {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Find the first window and tab index with unsaved changes.
+    pub fn first_dirty_tab(&self) -> Option<(usize, usize)> {
+        for (w, win) in self.windows.iter().enumerate() {
+            for (t, _) in win.tabs.iter().enumerate() {
+                if self.tab_is_dirty(w, t) {
+                    return Some((w, t));
+                }
+            }
+        }
+        None
     }
 
     /// Reorder tab from `from` to `to` in window `window_idx`.
@@ -3798,7 +3845,10 @@ impl ModelApp {
         if window_idx == self.active_window && tab_idx == self.windows[self.active_window].active_tab {
             self.has_unsaved_work()
         } else if let Some(tab) = self.windows.get(window_idx).and_then(|w| w.tabs.get(tab_idx)) {
-            tab.session.is_dirty() || tab.imported_document.is_some()
+            tab.session.is_dirty()
+                && (!tab.session.journal.is_empty()
+                    || tab.session.external_results().is_some()
+                    || tab.imported_document == Some(tab.session.opened()))
         } else {
             false
         }
@@ -3809,7 +3859,7 @@ impl ModelApp {
         if window_idx == self.active_window && tab_idx == self.windows[self.active_window].active_tab {
             self.model_name()
         } else if let Some(tab) = self.windows.get(window_idx).and_then(|w| w.tabs.get(tab_idx)) {
-            tab.session.path.as_ref().map(|p| files::file_name(p)).unwrap_or_else(|| "Untitled".into())
+            tab.session.path.as_ref().map(|p| files::file_name(p)).or_else(|| tab.session.sample.map(String::from)).unwrap_or_else(|| "Untitled".into())
         } else {
             "Untitled".into()
         }

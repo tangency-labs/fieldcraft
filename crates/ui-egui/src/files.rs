@@ -1721,15 +1721,15 @@ impl ModelApp {
     pub fn answer_unsaved(&mut self, answer: Answer) {
         let Some(Prompt::Unsaved(next)) = self.prompt.clone() else { return };
         self.prompt = None;
-        if answer == Answer::Save && self.session.path.is_none() {
-            self.save_as_then(json!({}), Some(next));
-            return;
-        }
         if let Replace::CloseTab(w, t) = next {
             match answer {
                 Answer::Save => {
-                    self.save_tab(w, t);
-                    self.force_close_tab(w, t);
+                    self.select_tab_index(w, t);
+                    if self.session.path.is_none() {
+                        self.save_as_then(json!({}), Some(next));
+                    } else if self.save() {
+                        self.force_close_tab(w, t);
+                    }
                 }
                 Answer::Discard => {
                     self.force_close_tab(w, t);
@@ -1738,6 +1738,10 @@ impl ModelApp {
                     self.quit_requested = false;
                 }
             }
+            return;
+        }
+        if answer == Answer::Save && self.session.path.is_none() {
+            self.save_as_then(json!({}), Some(next));
             return;
         }
         let go = match answer {
@@ -1922,6 +1926,11 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
         if app.loading.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+    }
+    if app.quit_requested && app.prompt.is_none()
+        && let Some((w, t)) = app.first_dirty_tab()
+    {
+        app.prompt = Some(Prompt::Unsaved(Replace::CloseTab(w, t)));
     }
     match app.prompt.clone() {
         Some(Prompt::Unsaved(next)) => {
