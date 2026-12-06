@@ -66,6 +66,10 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
     let neq = red.neq();
     let pres_max = red.largest_prescribed();
     let dead = loads(model, &resolved, &mesh, step, &red.active).unwrap();
+    let element_dofs: Vec<Vec<usize>> = mesh.elements.iter().zip(&kinds).map(|(e, k)| mesh.layout.element_dofs(&e.nodes, *k).unwrap()).collect();
+    let materials: Vec<MaterialModel> = mesh.elements.iter().map(|e| MaterialModel::from_elasticity(&e.d, None)).collect();
+    let pattern = graph.zero_matrix(&mesh.layout);
+    let (linear_stiffness, nonlinear_elements) = assemble_linear_stiffness(&mesh, false, &materials, &element_dofs, &kinds, &pattern).unwrap();
     let problem = Problem {
         mesh: &mesh,
         red,
@@ -79,13 +83,15 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         scheduled: Vec::new(),
         followers: Vec::new(),
         springs: None,
+        linear_stiffness,
+        nonlinear_elements,
         finite: false,
-        element_dofs: mesh.elements.iter().zip(&kinds).map(|(e, k)| mesh.layout.element_dofs(&e.nodes, *k).unwrap()).collect(),
+        element_dofs,
         element_kinds: kinds,
-        materials: mesh.elements.iter().map(|e| MaterialModel::from_elasticity(&e.d, None)).collect(),
+        materials,
         prev_temps: None,
         field: None,
-        pattern: graph.zero_matrix(&mesh.layout),
+        pattern,
         graph,
         contacts: Interface::all(model, &resolved, &mesh, false, &mut warnings).unwrap(),
     };
