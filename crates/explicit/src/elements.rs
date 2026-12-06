@@ -35,14 +35,17 @@
 //! one-point uniform strain with 2D Flanagan–Belytschko (1981) hourglass control on its single
 //! mode γ = h − (1/V) Σ_J (h_J x_J) b_J, with size h = V / √λ_max(Σ b bᵀ), viscous damping
 //! C = κ ρ c t h / 4, and stiffness k = κ ρ c² t / 4 (matching the 3D normalisation per unit
-//! thickness `t`). Under plane stress (`σ_zz = 0`), J2/Johnson–Cook flow enforces `σ_zz = 0` via
+//! thickness `t`, or effective circumference `t_eff = V / A = 2π r̄` on axisymmetric elements).
+//! Under plane stress (`σ_zz = 0`), J2/Johnson–Cook flow enforces `σ_zz = 0` via
 //! scalar bracketed secant/bisection over the radial return (J. C. Simo, R. L. Taylor, *A return
 //! mapping algorithm for plane stress elastoplasticity*, IJNME 22(3):649–670, 1986), nonlinear
 //! geometry updates thickness via `t_{n+1} = t_n exp(Δε_zz)` (T. Belytschko et al. 2014, §6.4.3),
 //! and hyperelastic plane stress solves `τ_zz(F_2D, λ_z) = 0` by safeguarded Newton with exact
 //! spatial derivative `∂τ_zz/∂λ_z = (c_zzzz + 2τ_zz)/λ_z` from `τ_zz = λ_z² S_zz` and
 //! `c_zzzz = λ_z⁴ C_zzzz` (J. C. Simo, T. J. R. Hughes, *Computational Inelasticity*, Springer
-//! 1998, §10.2; G. A. Holzapfel, *Nonlinear Solid Mechanics*, Wiley 2000, §6.6).
+//! 1998, §10.2; G. A. Holzapfel, *Nonlinear Solid Mechanics*, Wiley 2000, §6.6). Axisymmetric
+//! elements (`x = r ≥ 0`, `y = z`, revolved `2π` about Y) integrate `2πr ∂N_I/∂r`, `2πr ∂N_I/∂z`,
+//! and `b_θI = 2π ∫ N_I dA` so no term divides by `r` and nodes on `r = 0` stay regular.
 //!
 //! **Average nodal pressure tetrahedron** (J. Bonet, A. J. Burton, Commun. Numer. Methods Eng.
 //! 14(5):437–449, 1998), in rate form: the volumetric strain increment of each node is the
@@ -639,6 +642,7 @@ fn hyperelastic_plane(
     model: &MaterialModel,
     stiffest: f64,
     plane_stress: bool,
+    axisym: bool,
     es: &mut ElementState,
     f: &Mat3,
     j: f64,
@@ -660,7 +664,7 @@ fn hyperelastic_plane(
     if let Some(e) = fieldcraft_fem::constitutive::logarithmic_strain(f) {
         es.strain = e;
     }
-    let normal = r.tangent[0][0].max(r.tangent[1][1]) / j;
+    let normal = if axisym { r.tangent[0][0].max(r.tangent[1][1]).max(r.tangent[2][2]) } else { r.tangent[0][0].max(r.tangent[1][1]) } / j;
     let stress = es.point.stress.iter().fold(0.0f64, |m, s| m.max(s.abs()));
     Ok(((normal + stress) / stiffest).max(1.0))
 }
@@ -760,6 +764,38 @@ pub fn quad_scales(
         HourglassKind::Viscous => kappa * density * wave2.sqrt() * thickness * size / 4.0,
         HourglassKind::Stiffness => {
             let stiffness = kappa * density * wave2 * thickness / 4.0;
+            omega2 += stiffness * quad_hourglass_gram(gamma, mass);
+            stiffness
+        }
+    };
+    HexScales { size, coefficient, omega2 }
+}
+
+/// Axisymmetric frequency bound ω² ≤ k λ_max(Σ b_I b_Iᵀ / m_I) / V.
+pub fn axisym_frequency_bound<const N: usize>(k: &UniformStrain<N>, modulus: f64, mass: &[f64; N]) -> f64 {
+    modulus * k.axisym_mass_weighted_norm(mass) / k.volume
+}
+
+/// The [`HexScales`] of an axisymmetric 4-node quadrilateral in configuration `k` with shape
+/// vector `gamma`, using effective circumference `t_eff = V / A = 2π r̄`.
+pub fn quad_axisym_scales(
+    k: &Quad4,
+    gamma: &[f64; 4],
+    mass: &[f64; 4],
+    mat: &Material,
+    density: f64,
+    hourglass: fieldcraft_model::Hourglass,
+) -> HexScales {
+    let norm_2d = k.gradient_norm_2d();
+    let size = k.volume / norm_2d.sqrt();
+    let t_eff = k.axisym_effective_thickness();
+    let wave2 = mat.stiffest / density;
+    let mut omega2 = axisym_frequency_bound(k, mat.modulus, mass);
+    let kappa = hourglass.coefficient;
+    let coefficient = match hourglass.kind {
+        HourglassKind::Viscous => kappa * density * wave2.sqrt() * t_eff * size / 4.0,
+        HourglassKind::Stiffness => {
+            let stiffness = kappa * density * wave2 * t_eff / 4.0;
             omega2 += stiffness * quad_hourglass_gram(gamma, mass);
             stiffness
         }
@@ -944,7 +980,8 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
             }
         }
     }
-    let element = Element { now: &now, mid: &mid, density: rho_s, wave_speed: c_s, length: 2.0 * c_s / (stiffer * scales.omega2).sqrt() };
+    let element =
+        Element { now: &now, mid: &mid, density: rho_s, wave_speed: c_s, length: 2.0 * c_s / (stiffer * scales.omega2).sqrt(), axisym: false };
     let mut forces = element.finish(&es.point.stress, &e.v, m.bulk);
     forces.hourglass = Some(f);
     Ok(Outcome::Forces(forces))
@@ -1012,7 +1049,7 @@ fn tetrahedron(
         return Ok(Outcome::Eroded(failure));
     }
     let omega2 = stiffer * if sys.nonlinear { frequency_bound(&inc.now, inc.now.gradient_norm(), mat.modulus, &t.mass) } else { t.omega2 };
-    let element = Element { now: &inc.now, mid: &inc.mid, density: rho_s, wave_speed: c_s, length: 2.0 * c_s / omega2.sqrt() };
+    let element = Element { now: &inc.now, mid: &inc.mid, density: rho_s, wave_speed: c_s, length: 2.0 * c_s / omega2.sqrt(), axisym: false };
     Ok(Outcome::Forces(element.finish(&es.point.stress, &inc.v, m.bulk)))
 }
 
@@ -1036,7 +1073,7 @@ struct PlaneUpdate<const N: usize> {
     stiffer: f64,
 }
 
-/// Shared kinematic & constitutive step for 2D plane continuum elements (`Quad4` and `Tri3`).
+/// Shared kinematic & constitutive step for 2D continuum elements (`Quad4` and `Tri3`, plane or axisymmetric).
 fn plane_step<const N: usize>(
     sys: &System,
     p: &PlaneParams<'_, N>,
@@ -1055,7 +1092,8 @@ fn plane_step<const N: usize>(
     let t_prev = if es.thickness > 0.0 { es.thickness } else { p.rest_thickness };
     let build = |x: &[[f64; 3]; N], t: f64| deformed(x, t).map_err(|_| inverted(p.label, m.time));
     let (mut mid, mut now) = if sys.nonlinear { (build(&x_mid, t_prev)?, build(&x_now, t_prev)?) } else { (*p.rest, *p.rest) };
-    let g = mid.gradient(&e.du);
+    let axisym = p.theory == Theory::Axisymmetric;
+    let g = if axisym { mid.axisym_gradient(&e.du) } else { mid.gradient(&e.du) };
     let q = rotation_of(sys, mat, es, &g, p.label, m.time)?;
     let (d, _) = rotation::split(&g);
     let thermal = p.thermal_rate * m.dt;
@@ -1069,7 +1107,7 @@ fn plane_step<const N: usize>(
                     *h = rotation::apply(&q, h);
                 }
             }
-            let mut f = p.rest.gradient(&e.u);
+            let mut f = if axisym { p.rest.axisym_gradient(&e.u) } else { p.rest.gradient(&e.u) };
             for k in 0..3 {
                 f[k][k] += 1.0;
             }
@@ -1081,6 +1119,11 @@ fn plane_step<const N: usize>(
                 let lam_init = t_prev / p.rest_thickness;
                 solve_plane_stress_lambda(model, &mut f, det2, lam_init, stiffest)
                     .map_err(|e| Error::Unstable(format!("element {} at time {:.6e}: {e}", p.label, m.time)))?
+            } else if axisym {
+                if !(f[2][2] > 0.0 && f[2][2].is_finite()) {
+                    return Err(inverted(p.label, m.time));
+                }
+                (1.0, det2 * f[2][2])
             } else {
                 (1.0, det2)
             };
@@ -1092,7 +1135,7 @@ fn plane_step<const N: usize>(
                 es.thickness = t_now;
             }
             let d = mechanical(d, thermal);
-            let s = hyperelastic_plane(model, stiffest, plane_stress, es, &f, j, &d, mid.volume)
+            let s = hyperelastic_plane(model, stiffest, plane_stress, axisym, es, &f, j, &d, mid.volume)
                 .map_err(|e| Error::Unstable(format!("element {} at time {:.6e}: {e}", p.label, m.time)))?;
             (s, t_now)
         }
@@ -1123,6 +1166,7 @@ fn plane_step<const N: usize>(
 
 /// One 2D 4-node quadrilateral's update and forces (1-point reduced integration + hourglass control).
 fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut ElementState) -> Result<Outcome<4>> {
+    let axisym = q.theory == Theory::Axisymmetric;
     let params = PlaneParams {
         label: q.label,
         material: q.material,
@@ -1132,7 +1176,8 @@ fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut Ele
         thermal_rate: q.thermal_rate,
         mass_factor: q.mass_factor,
     };
-    let Some(step) = plane_step(sys, &params, &q.nodes, m, es, Quad4::quad4_deformed)? else {
+    let deformed = |x: &[[f64; 3]; 4], t: f64| if axisym { Quad4::quad4_axisym_deformed(x) } else { Quad4::quad4_deformed(x, t) };
+    let Some(step) = plane_step(sys, &params, &q.nodes, m, es, deformed)? else {
         return Ok(Outcome::Skipped);
     };
     if let Some(failure) = es.failed {
@@ -1143,7 +1188,11 @@ fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut Ele
     let x_now = step.e.positions(0.0);
     let (gamma, scales) = if sys.nonlinear {
         let gamma = step.now.hourglass_vector(&x_now);
-        let scales = quad_scales(&step.now, &gamma, &q.mass, q.theory, mat, step.density, step.thickness, hourglass);
+        let scales = if axisym {
+            quad_axisym_scales(&step.now, &gamma, &q.mass, mat, step.density, hourglass)
+        } else {
+            quad_scales(&step.now, &gamma, &q.mass, q.theory, mat, step.density, step.thickness, hourglass)
+        };
         (gamma, scales)
     } else {
         (q.gamma, q.rest)
@@ -1173,6 +1222,7 @@ fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut Ele
         density: step.density,
         wave_speed: step.wave_speed,
         length: 2.0 * step.wave_speed / (step.stiffer * scales.omega2).sqrt(),
+        axisym,
     };
     let mut forces = element.finish(&es.point.stress, &step.e.v, m.bulk);
     forces.hourglass = Some(f);
@@ -1181,6 +1231,7 @@ fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut Ele
 
 /// One 2D 3-node constant-strain triangle's update and forces.
 fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementState) -> Result<Outcome<3>> {
+    let axisym = t.theory == Theory::Axisymmetric;
     let params = PlaneParams {
         label: t.label,
         material: t.material,
@@ -1190,7 +1241,8 @@ fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementSt
         thermal_rate: t.thermal_rate,
         mass_factor: t.mass_factor,
     };
-    let Some(step) = plane_step(sys, &params, &t.nodes, m, es, Tri3::tri3)? else {
+    let deformed = |x: &[[f64; 3]; 3], thickness: f64| if axisym { Tri3::tri3_axisym(x) } else { Tri3::tri3(x, thickness) };
+    let Some(step) = plane_step(sys, &params, &t.nodes, m, es, deformed)? else {
         return Ok(Outcome::Skipped);
     };
     if let Some(failure) = es.failed {
@@ -1198,9 +1250,23 @@ fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementSt
     }
     let Some(mat) = sys.materials.get(t.material) else { return Ok(Outcome::Skipped) };
     let omega2 = step.stiffer
-        * if sys.nonlinear { frequency_bound(&step.now, step.now.gradient_norm(), mat.plane_modulus(t.theory), &t.mass) } else { t.omega2 };
-    let element =
-        Element { now: &step.now, mid: &step.mid, density: step.density, wave_speed: step.wave_speed, length: 2.0 * step.wave_speed / omega2.sqrt() };
+        * if sys.nonlinear {
+            if axisym {
+                axisym_frequency_bound(&step.now, mat.plane_modulus(t.theory), &t.mass)
+            } else {
+                frequency_bound(&step.now, step.now.gradient_norm(), mat.plane_modulus(t.theory), &t.mass)
+            }
+        } else {
+            t.omega2
+        };
+    let element = Element {
+        now: &step.now,
+        mid: &step.mid,
+        density: step.density,
+        wave_speed: step.wave_speed,
+        length: 2.0 * step.wave_speed / omega2.sqrt(),
+        axisym,
+    };
     Ok(Outcome::Forces(element.finish(&es.point.stress, &step.e.v, m.bulk)))
 }
 
@@ -1390,24 +1456,25 @@ struct TetIncrement {
     v: [[f64; 3]; 4],
 }
 
-/// What the hexahedron and the tetrahedron share once their stress is known.
+/// What the continuum elements share once their stress is known.
 struct Element<'a, const N: usize> {
     now: &'a UniformStrain<N>,
     mid: &'a UniformStrain<N>,
     density: f64,
     wave_speed: f64,
     length: f64,
+    axisym: bool,
 }
 
 impl<const N: usize> Element<'_, N> {
     /// The stress and bulk viscosity forces and the critical increment.
     fn finish(&self, sigma: &[f64; 6], v: &[[f64; 3]; N], bulk: &BulkViscosity) -> Forces<N> {
-        let rate = self.mid.divergence(v);
+        let rate = if self.axisym { self.mid.axisym_divergence(v) } else { self.mid.divergence(v) };
         let q = bulk_pressure(rate, self.density, self.length, self.wave_speed, bulk);
         Forces {
             hourglass: None,
-            stress: self.now.forces(sigma),
-            viscous: (q != 0.0).then(|| self.now.pressure_forces(q)),
+            stress: if self.axisym { self.now.axisym_forces(sigma) } else { self.now.forces(sigma) },
+            viscous: (q != 0.0).then(|| if self.axisym { self.now.axisym_pressure_forces(q) } else { self.now.pressure_forces(q) }),
             critical: critical_increment(rate, self.length, self.wave_speed, bulk),
         }
     }

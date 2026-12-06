@@ -1,6 +1,6 @@
 # Explicit dynamics
 
-An explicit dynamic step computes the transient response of a solid, 2D plane continuum (`plane_stress`, `plane_strain`), or truss model to impact, wave
+An explicit dynamic step computes the transient response of a solid, 2D continuum (`plane_stress`, `plane_strain`, `axisymmetric` without twist), or truss model to impact, wave
 propagation, short-duration loads and large, fast deformation. It integrates the equations of
 motion with the central-difference scheme on a lumped mass matrix, so each time increment is one
 pass over the elements, and the increment is bounded by the elements' highest frequencies. The
@@ -113,8 +113,8 @@ of the undeformed mesh: small-strain elasticity and plasticity.
 |---|---|
 | hex8, reduced integration | One-point uniform-strain hexahedron with Flanagan–Belytschko hourglass control (1981) |
 | tet4, full integration | Average nodal pressure tetrahedron (Bonet & Burton 1998), in rate form |
-| quad4, reduced integration (`plane_stress`, `plane_strain`) | One-point uniform-strain 2D quadrilateral with Flanagan–Belytschko hourglass control (`h = [1, −1, 1, −1]`), row-sum lumped mass, and updated thickness (`t` evolves with out-of-plane strain in nonlinear plane stress) |
-| tri3, full integration (`plane_stress`, `plane_strain`) | Constant-strain 2D triangle (`V/3` lumped mass) with plane stress thickness evolution or plane strain (`ε_zz = 0`) |
+| quad4, reduced integration (`plane_stress`, `plane_strain`, `axisymmetric`) | One-point uniform-strain 2D quadrilateral with Flanagan–Belytschko hourglass control (`h = [1, −1, 1, −1]`), row-sum lumped mass, and updated thickness (`t` evolves with out-of-plane strain in nonlinear plane stress; `2πr` revolved volume and `b_θ = 2π ∫ N dA` in axisymmetric) |
+| tri3, full integration (`plane_stress`, `plane_strain`, `axisymmetric`) | Constant-strain 2D triangle (`V/3` lumped mass in plane, exact `∫ N_I 2πr dA` in axisymmetric) with plane stress thickness evolution, plane strain (`ε_zz = 0`), or axisymmetric hoop strain |
 | rod2 | Elastic truss, lumped (HRZ) mass; corotational under nonlinear geometry: strain (l − L)/L, force along the current axis |
 | rod3 | Elastic truss with small displacements (`K u`) |
 
@@ -141,14 +141,19 @@ k = κ ρ c² t / 4      (stiffness)
 
 These normalisations are FieldCraft's; the paper leaves the scale to the user.
 
-**2D plane stress and plane strain.** A 2D model carries two active degrees of freedom (`Ux`, `Uy`)
+**2D plane stress, plane strain and axisymmetric.** A 2D model carries two active degrees of freedom (`Ux`, `Uy`)
 per node with `Uz = 0` constrained throughout. Under `plane_stress`, rate-form updates enforce
 `σ_zz = 0` (exact condensation for elasticity, and bracketed secant/bisection `d_zz` for J2/Johnson–Cook flow),
 while nonlinear geometry evolves thickness via `t_{n+1} = t_n exp(Δε_{zz})` (or solves `τ_zz(F_2D, λ_z) = 0`
-for hyperelasticity). Under `plane_strain`, `t` stays constant with `ε_zz = 0`. Stable increments use
-the 2D eigenvalue bound `modulus_bound_2d` and directional wave speed `√(max(D_00, D_11) / ρ)`
-(`√(E / (ρ(1 − ν²)))` in isotropic plane stress, `√((λ + 2μ)/ρ)` in plane strain). Plane stress,
-plane strain, `rod2`, and translational discrete elements may share nodes in the same 2D model.
+for hyperelasticity). Under `plane_strain`, `t` stays constant with `ε_zz = 0`. Under `axisymmetric`
+(without twist, revolved `2π` about Y with `x = r ≥ 0` and `y = z`), integrated gradients use
+`2πr ∂N_I/∂r`, `2πr ∂N_I/∂z`, and `b_θI = ∫ (N_I/r) 2πr dA = 2π ∫ N_I dA` so the `r` factor cancels
+`1/r` and elements touching the axis `r = 0` remain regular with strictly positive lumped masses
+`V_I = ∫ N_I 2πr dA`; nodes on `r = 0` are automatically constrained to `u_r = 0`. Hourglass scaling
+on axisymmetric `quad4` uses effective circumference `t_eff = V / A = 2π r̄`, and critical increments
+use the mass-weighted 3D bound `ω² ≤ k λ_max(Σ b_I b_Iᵀ / m_I) / V` with wave speed `√(M/ρ)`.
+Plane stress, plane strain, `rod2`, and translational discrete elements may share nodes in the same
+plane model; axisymmetric models refuse mixing with plane or truss sections.
 
 **Average nodal pressure.** Each node's volumetric strain increment is the volume-weighted mean of
 its tetrahedra's; each tetrahedron takes the mean of its nodes' as its own, so its pressure
@@ -404,6 +409,7 @@ Tests in `crates/explicit/tests/`:
 | `thermal.rs` | free bar expands without stress; clamped bar carries −EαΔT up to yield | 2 % |
 | `inclined_symmetry.rs` | turned symmetry planes move as the axis-aligned ones and the whole | 10⁻¹² |
 | `plane_continuum.rs` | `quad4` & `tri3` (`plane_stress`, `plane_strain`): rigid motion, patch test, 90° objectivity, Dienes simple shear, J2 plasticity, Neo-Hookean, 1D plane wave & convergence, thickness, loads/BCs, mixed elements, energy/momentum balance, determinism & refusals | 2–4 % (wave); exact determinism |
+| `axisymmetric.rs` | `quad4` & `tri3` (`axisymmetric` without twist): rigid axial motion, patch & pressure equilibrium, Lamé thick cylinder + convergence, solid cylinder on `r = 0` (automatic `u_r = 0`, centrifugal, thermal, J2, Neo-Hookean, energy balance), axial wave & `O(Δt²)` convergence, mass scaling, determinism & refusals | 1.5–4 % (Lamé, wave, centrifugal); exact determinism |
 | `verification.rs::runs_are_bit_identical`, `caps_and_unsupported_models_are_errors` | determinism; caps and refusals | exact |
 
 Pending: `taylor-bar` (copper, Wilkins & Guinan 1973) waits for the measured shapes to be
@@ -412,10 +418,11 @@ transcribed.
 ## Limitations
 
 - Elements: one-point hex8 (reduced integration), full-integration tet4, one-point 2D quad4
-  (reduced integration) and full-integration 2D tri3 (`plane_stress`, `plane_strain`), rod2 and
-  rod3. Fully integrated or incompatible-mode hex8/quad4, reduced tet4/tri3, hybrid sections,
-  quadratic solids/2D elements (`tri6`, `quad8`), `generalized_plane_strain`, `axisymmetric`,
-  shells and beams are refused. rod3 is small-displacement only.
+  (reduced integration) and full-integration 2D tri3 (`plane_stress`, `plane_strain`,
+  `axisymmetric` without twist), rod2 and rod3. Fully integrated or incompatible-mode hex8/quad4,
+  reduced tet4/tri3, hybrid sections, quadratic solids/2D elements (`tri6`, `quad8`),
+  `generalized_plane_strain`, `axisymmetric` with twist, shells and beams are refused. rod3 is
+  small-displacement only.
 - Contact on 2D continuum models is refused until its own increment adds edge-to-edge 2D contact;
   2D rigid walls, edge pressures (`Load::Pressure` on planar edges), `Symmetry`, and
   `Frictionless` BCs require in-plane (`z = 0`) normals and zero out-of-plane (`Uz`) motion.
