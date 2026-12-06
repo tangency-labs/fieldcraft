@@ -154,7 +154,7 @@ impl ModelApp {
             // The device and its settings are the window's; the gesture's pivot is the old model's.
             #[cfg(not(target_arch = "wasm32"))]
             spacemouse,
-            spacemouse_unsaved: _,
+            ..
         } = self;
         ui.document_replaced(tab);
         *dialog = None;
@@ -380,14 +380,14 @@ mod tests {
         app.run("model.reference_point.create", json!({"name": "RP", "xyz": [0, 0, 0]})).unwrap();
         assert!(app.has_unsaved_work(), "the tab's dot");
         let journal = app.session.journal.len();
-        app.new_model();
-        assert_eq!(app.prompt, Some(crate::files::Prompt::Unsaved(crate::files::Replace::New)), "it asks to save first");
+        app.close_current_tab();
+        assert_eq!(app.prompt, Some(crate::files::Prompt::Unsaved(crate::files::Replace::CloseTab(0, 0))), "it asks to save first");
         assert_eq!(app.session.journal.len(), journal, "the model is still there");
         assert!(app.selected.is_some() && app.session.results_view.is_some(), "nothing is reset before the answer");
         app.answer_unsaved(crate::files::Answer::Cancel);
         assert_eq!(app.session.journal.len(), journal, "Cancel keeps the model");
         assert!(app.selected.is_some(), "and its interface");
-        app.new_model();
+        app.close_current_tab();
         app.answer_unsaved(crate::files::Answer::Discard);
         assert_fresh(&app, "New after Don't Save");
     }

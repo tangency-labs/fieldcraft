@@ -19,7 +19,7 @@ use crate::ModelApp;
 use crate::files::{self, Kind};
 
 /// The page's state: whether it is up, its section, and what it stands over.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StartPage {
     /// The document the page was opened over, while it is up.
     over: Option<Over>,
@@ -517,9 +517,7 @@ mod tests {
                 let card = format!("start:sample:{i}");
                 scrolled |= drive.scroll_to(&mut app, &card);
                 drive.click(&mut app, &card);
-                assert_eq!(app.prompt, Some(files::Prompt::Unsaved(files::Replace::Sample(sample.name))), "{w}×{h}: clicking {}", sample.name);
-                drive.frame(&mut app, vec![]);
-                assert!(shown(&app), "{w}×{h}: {}: the page waits for the answer", sample.name);
+                assert_eq!(app.windows[0].tabs.len(), 2, "{w}×{h}: clicking {}", sample.name);
             }
             // The small window cannot show them all at once.
             if w < W {

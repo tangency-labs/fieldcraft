@@ -681,6 +681,11 @@ pub struct ModelApp {
     /// 3D mouse settings changed while a slider is dragged, not written to the preferences file
     /// yet ([`ModelApp::settle_spacemouse_prefs`]).
     spacemouse_unsaved: bool,
+    /// Open windows managed by the desktop UI.
+    pub windows: Vec<WindowState>,
+    pub active_window: usize,
+    pub next_tab_id: u64,
+    pub next_window_id: u64,
 }
 
 struct PrefsRetry {
@@ -710,7 +715,7 @@ impl ModelApp {
         // The window's own model: its commands count as clicks unless said otherwise.
         session.origin.get_or_insert(fieldcraft_engine::usage::Origin::Ui);
         session.usage.get_or_insert_with(|| Arc::new(fieldcraft_engine::usage::Recorder::new()));
-        ModelApp {
+        let mut app = ModelApp {
             session,
             ui: UiState::default(),
             cam: Camera::default(),
@@ -758,6 +763,10 @@ impl ModelApp {
             step_glyphs: (None, Glyphs::default()),
             // [`UiState::dark`]'s default.
             shown_dark: true,
+            windows: Vec::new(),
+            active_window: 0,
+            next_tab_id: 2,
+            next_window_id: 2,
             system_dark: false,
             appearance: Default::default(),
             pointer_held: false,
@@ -816,7 +825,17 @@ impl ModelApp {
             #[cfg(not(target_arch = "wasm32"))]
             spacemouse: None,
             spacemouse_unsaved: false,
-        }
+        };
+        let first_win = WindowState {
+            viewport_id: egui::ViewportId::ROOT,
+            tabs: vec![TabState::new(1, Session::default())],
+            active_tab: 0,
+            title: "FieldCraft".to_string(),
+        };
+        app.windows.push(first_win);
+        app.save_active_tab();
+        app.load_active_tab();
+        app
     }
 
     /// Serve control-channel requests (see [`control`]).
@@ -2759,12 +2778,15 @@ impl ModelApp {
         let shortcut = |modifiers, key| egui::KeyboardShortcut::new(modifiers, key);
         let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
         // The file's keys work on the start page too.
-        let (save_as, save, open, new) = ctx.input_mut(|i| {
+        let (save_as, save, open, new_win, new_tb, close_tb) = ctx.input_mut(|i| {
             // Shift first: the plain shortcut matches it too.
             let save_as = i.consume_shortcut(&shortcut(shift, egui::Key::S));
             let save = i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::S));
             let open = i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::O));
-            (save_as, save, open, i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::N)))
+            let new_win = i.consume_shortcut(&shortcut(shift, egui::Key::N));
+            let new_tb = i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::N));
+            let close_tb = i.consume_shortcut(&shortcut(egui::Modifiers::COMMAND, egui::Key::W));
+            (save_as, save, open, new_win, new_tb, close_tb)
         });
         if save_as {
             self.save_as();
@@ -2773,8 +2795,12 @@ impl ModelApp {
         }
         if open {
             self.open_dialog(None);
-        } else if new {
-            self.new_model();
+        } else if new_win {
+            self.new_window();
+        } else if new_tb {
+            self.new_tab();
+        } else if close_tb {
+            self.close_current_tab();
         }
         // The workspace's keys act on what it shows: the start page hides it, and Esc there is
         // the page's (Back).
@@ -2866,6 +2892,43 @@ impl ModelApp {
 
     /// Lay out the whole window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.render_window_contents(ui);
+
+        let num_windows = self.windows.len();
+        if num_windows > 1 {
+            let mut close_win = None;
+            for w_idx in 1..num_windows {
+                let vp_id = self.windows[w_idx].viewport_id;
+                let title = self.windows[w_idx].title.clone();
+                let builder = egui::ViewportBuilder::default().with_title(&title).with_inner_size([1400.0, 900.0]);
+
+                ctx.show_viewport_immediate(vp_id, builder, |sec_ui, class| {
+                    if class == egui::ViewportClass::EmbeddedWindow {
+                        return;
+                    }
+                    if sec_ui.input(|i| i.viewport().close_requested()) {
+                        close_win = Some(w_idx);
+                    }
+                    let prev_w = self.active_window;
+                    self.save_active_tab();
+                    self.active_window = w_idx;
+                    self.load_active_tab();
+
+                    self.render_window_contents(sec_ui);
+
+                    self.save_active_tab();
+                    self.active_window = prev_w;
+                    self.load_active_tab();
+                });
+            }
+            if let Some(w_idx) = close_win {
+                self.force_close_tab(w_idx, 0);
+            }
+        }
+    }
+
+    fn render_window_contents(&mut self, ui: &mut egui::Ui) {
         let _lang = crate::i18n::scope(&self.prefs.language);
         // The kit's widgets publish where they are drawn into its registry every frame; last
         // frame's entries go first (the registry's contract), or they pile up for the session.
@@ -3254,6 +3317,516 @@ impl ModelApp {
 /// Each drawn body: its names, its display tessellation (in metres) and the surface's unit
 /// normal at each of its positions (empty: drawn flat).
 type BodyMeshes = Vec<(selection::BodyNames, fieldcraft_geometry::SurfaceMesh, Vec<[f64; 3]>)>;
+
+/// The isolated state of a single document tab.
+pub struct TabState {
+    pub id: u64,
+    pub session: Session,
+    pub ui: UiState,
+    pub cam: Camera,
+    pub status: Option<Status>,
+    pub dialog: Option<ParamsDialog>,
+    pub preview: std::cell::RefCell<DatumPreview>,
+    pub merge_preview: std::cell::RefCell<MergePreview>,
+    pub relax_preview: std::cell::RefCell<RelaxPreview>,
+    pub fluid_note: std::cell::RefCell<FluidNote>,
+    pub node_move: std::cell::RefCell<node_move::Cache>,
+    pub node_drag: Option<node_move::Drag>,
+    pub forms_opened: u64,
+    pub viewport: Viewport,
+    pub shell: shell::State,
+    pub revision: u64,
+    pub display: (Option<u64>, DisplayMesh),
+    pub glyphs: Glyphs,
+    pub(crate) plot: (Option<PlotKey>, Option<Arc<results::Plot>>),
+    pub probe: Option<Probe>,
+    pub shown_units: String,
+    pub reactions: Option<Value>,
+    pub xy: Option<XyPlot>,
+    pub path_editor: Option<path_panel::Editor>,
+    pub reply: Option<reply::Reply>,
+    pub features_open: std::collections::BTreeSet<(String, u64)>,
+    pub results_shown: bool,
+    pub external_fit: Option<(u64, usize, u64, Option<String>)>,
+    pub external_bounds: Aabb3,
+    pub external_clock: Option<(u64, f64, usize)>,
+    pub external_display_error: Option<String>,
+    pub shape_shown: Option<(String, usize)>,
+    pub reframe: Option<framing::Reframe>,
+    pub camera_seen: u64,
+    pub framed_document: Option<u64>,
+    pub bodies: (Option<Arc<fieldcraft_geometry::Design>>, BodyMeshes),
+    pub prebuilt: Option<Prebuilt>,
+    pub(crate) prepared: (Option<PlotKey>, results::Prepared),
+    pub scene: (Option<u64>, Scene, Aabb3),
+    pub symbols: (Option<u64>, Scene, Drawn),
+    pub step_glyphs: (Option<(u64, String)>, Glyphs),
+    pub start_page: start::StartPage,
+    pub setup: (Option<(u64, u64, bool, bool)>, std::sync::Arc<Vec<fieldcraft_engine::progress::StageState>>),
+    pub loading: Option<files::Loading>,
+    pub refused: Option<fieldcraft_engine::requirement::Unavailable>,
+    pub prompt: Option<files::Prompt>,
+    pub report: Option<report::ReportForm>,
+    pub last_error: Option<String>,
+    pub held: Option<files::Opened>,
+    pub imported_document: Option<u64>,
+    pub palette_text: String,
+    pub tree_open: std::collections::BTreeSet<String>,
+    pub timeline_open: std::collections::BTreeSet<usize>,
+    pub(crate) last_timeline_roll: Option<timeline::RecentRoll>,
+    pub(crate) timeline_menu: Option<timeline::StepMenu>,
+    pub selected: Option<(browser::Def, String)>,
+    pub selected_seed: Option<fieldcraft_model::GeometryRef>,
+    pub selected_mesh: bool,
+    pub pick: PickState,
+    pub nav: NavMode,
+    pub timeline: Option<((u64, usize, (usize, usize)), std::sync::Arc<Vec<timeline::Item>>)>,
+    pub(crate) mesh_rows: (Option<u64>, Arc<[browser::MeshRow]>),
+    pub properties: Option<((u64, String, browser::Def, String), std::sync::Arc<Vec<(String, String)>>)>,
+    pub mesh_made: Option<((u64, String), std::sync::Arc<Vec<(String, Value, Vec<(String, String)>)>>)>,
+    pub search: Option<(String, std::sync::Arc<Vec<palette::Hit>>)>,
+}
+
+impl TabState {
+    pub fn new(id: u64, mut session: Session) -> Self {
+        session.origin.get_or_insert(fieldcraft_engine::usage::Origin::Ui);
+        session.usage.get_or_insert_with(|| Arc::new(fieldcraft_engine::usage::Recorder::new()));
+        Self {
+            id,
+            session,
+            ui: UiState::default(),
+            cam: Camera::default(),
+            status: None,
+            dialog: None,
+            preview: Default::default(),
+            merge_preview: Default::default(),
+            relax_preview: Default::default(),
+            fluid_note: Default::default(),
+            node_move: Default::default(),
+            node_drag: None,
+            forms_opened: 0,
+            viewport: Viewport::default(),
+            shell: shell::State::default(),
+            revision: 0,
+            display: (None, DisplayMesh::default()),
+            glyphs: Glyphs::default(),
+            plot: (None, None),
+            probe: None,
+            shown_units: String::new(),
+            reactions: None,
+            xy: None,
+            path_editor: None,
+            reply: None,
+            features_open: Default::default(),
+            results_shown: false,
+            external_fit: None,
+            external_bounds: Aabb3::EMPTY,
+            external_clock: None,
+            external_display_error: None,
+            shape_shown: None,
+            reframe: None,
+            camera_seen: 0,
+            framed_document: None,
+            bodies: (None, Vec::new()),
+            prebuilt: None,
+            prepared: (None, results::Prepared::default()),
+            scene: (None, Scene::default(), Aabb3::EMPTY),
+            symbols: (None, Scene::default(), Drawn::default()),
+            step_glyphs: (None, Glyphs::default()),
+            start_page: start::StartPage::default(),
+            setup: (None, Arc::default()),
+            loading: None,
+            refused: None,
+            prompt: None,
+            report: None,
+            last_error: None,
+            held: None,
+            imported_document: None,
+            palette_text: String::new(),
+            tree_open: document::TREE_OPEN.into_iter().map(str::to_string).collect(),
+            timeline_open: Default::default(),
+            last_timeline_roll: None,
+            timeline_menu: None,
+            selected: None,
+            selected_seed: None,
+            selected_mesh: false,
+            pick: PickState::default(),
+            nav: NavMode::default(),
+            timeline: None,
+            mesh_rows: (None, Arc::from([])),
+            properties: None,
+            mesh_made: None,
+            search: None,
+        }
+    }
+
+    pub fn save_from_app(&mut self, app: &mut ModelApp) {
+        self.session = std::mem::take(&mut app.session);
+        self.ui = app.ui.clone();
+        self.cam = app.cam;
+        self.status = app.status.clone();
+        self.dialog = app.dialog.take();
+        self.preview = std::mem::take(&mut app.preview);
+        self.merge_preview = std::mem::take(&mut app.merge_preview);
+        self.relax_preview = std::mem::take(&mut app.relax_preview);
+        self.fluid_note = std::mem::take(&mut app.fluid_note);
+        self.node_move = std::mem::take(&mut app.node_move);
+        self.node_drag = app.node_drag.take();
+        self.forms_opened = app.forms_opened;
+        self.viewport = std::mem::take(&mut app.viewport);
+        self.shell = std::mem::take(&mut app.shell);
+        self.revision = app.revision;
+        self.display = std::mem::take(&mut app.display);
+        self.glyphs = std::mem::take(&mut app.glyphs);
+        self.plot = std::mem::take(&mut app.plot);
+        self.probe = app.probe.take();
+        self.shown_units = std::mem::take(&mut app.shown_units);
+        self.reactions = app.reactions.take();
+        self.xy = app.xy.take();
+        self.path_editor = app.path_editor.take();
+        self.reply = app.reply.take();
+        self.features_open = std::mem::take(&mut app.features_open);
+        self.results_shown = app.results_shown;
+        self.external_fit = app.external_fit.take();
+        self.external_bounds = app.external_bounds;
+        self.external_clock = app.external_clock.take();
+        self.external_display_error = app.external_display_error.take();
+        self.shape_shown = app.shape_shown.take();
+        self.reframe = app.reframe.take();
+        self.camera_seen = app.camera_seen;
+        self.framed_document = app.framed_document.take();
+        self.bodies = std::mem::take(&mut app.bodies);
+        self.prebuilt = app.prebuilt.take();
+        self.prepared = std::mem::take(&mut app.prepared);
+        self.scene = std::mem::take(&mut app.scene);
+        self.symbols = std::mem::take(&mut app.symbols);
+        self.step_glyphs = std::mem::take(&mut app.step_glyphs);
+        self.start_page = app.start_page.clone();
+        self.setup = std::mem::take(&mut app.setup);
+        self.loading = app.loading.take();
+        self.refused = app.refused.take();
+        self.prompt = app.prompt.take();
+        self.report = app.report.take();
+        self.last_error = app.last_error.take();
+        self.held = app.held.take();
+        self.imported_document = app.imported_document;
+        self.palette_text = std::mem::take(&mut app.palette_text);
+        self.tree_open = std::mem::take(&mut app.tree_open);
+        self.timeline_open = std::mem::take(&mut app.timeline_open);
+        self.last_timeline_roll = app.last_timeline_roll.take();
+        self.timeline_menu = app.timeline_menu.take();
+        self.selected = app.selected.take();
+        self.selected_seed = app.selected_seed.take();
+        self.selected_mesh = app.selected_mesh;
+        self.pick = std::mem::take(&mut app.pick);
+        self.nav = app.nav;
+        self.timeline = app.timeline.take();
+        self.mesh_rows = std::mem::take(&mut app.mesh_rows);
+        self.properties = app.properties.take();
+        self.mesh_made = app.mesh_made.take();
+        self.search = app.search.take();
+    }
+
+    pub fn load_into_app(self, app: &mut ModelApp) {
+        app.session = self.session;
+        app.ui = self.ui;
+        app.cam = self.cam;
+        app.status = self.status;
+        app.dialog = self.dialog;
+        app.preview = self.preview;
+        app.merge_preview = self.merge_preview;
+        app.relax_preview = self.relax_preview;
+        app.fluid_note = self.fluid_note;
+        app.node_move = self.node_move;
+        app.node_drag = self.node_drag;
+        app.forms_opened = self.forms_opened;
+        app.viewport = self.viewport;
+        app.shell = self.shell;
+        app.revision = self.revision;
+        app.display = self.display;
+        app.glyphs = self.glyphs;
+        app.plot = self.plot;
+        app.probe = self.probe;
+        app.shown_units = self.shown_units;
+        app.reactions = self.reactions;
+        app.xy = self.xy;
+        app.path_editor = self.path_editor;
+        app.reply = self.reply;
+        app.features_open = self.features_open;
+        app.results_shown = self.results_shown;
+        app.external_fit = self.external_fit;
+        app.external_bounds = self.external_bounds;
+        app.external_clock = self.external_clock;
+        app.external_display_error = self.external_display_error;
+        app.shape_shown = self.shape_shown;
+        app.reframe = self.reframe;
+        app.camera_seen = self.camera_seen;
+        app.framed_document = self.framed_document;
+        app.bodies = self.bodies;
+        app.prebuilt = self.prebuilt;
+        app.prepared = self.prepared;
+        app.scene = self.scene;
+        app.symbols = self.symbols;
+        app.step_glyphs = self.step_glyphs;
+        app.start_page = self.start_page;
+        app.setup = self.setup;
+        app.loading = self.loading;
+        app.refused = self.refused;
+        app.prompt = self.prompt;
+        app.report = self.report;
+        app.last_error = self.last_error;
+        app.held = self.held;
+        app.imported_document = self.imported_document;
+        app.palette_text = self.palette_text;
+        app.tree_open = self.tree_open;
+        app.timeline_open = self.timeline_open;
+        app.last_timeline_roll = self.last_timeline_roll;
+        app.timeline_menu = self.timeline_menu;
+        app.selected = self.selected;
+        app.selected_seed = self.selected_seed;
+        app.selected_mesh = self.selected_mesh;
+        app.pick = self.pick;
+        app.nav = self.nav;
+        app.timeline = self.timeline;
+        app.mesh_rows = self.mesh_rows;
+        app.properties = self.properties;
+        app.mesh_made = self.mesh_made;
+        app.search = self.search;
+    }
+}
+
+pub struct WindowState {
+    pub viewport_id: egui::ViewportId,
+    pub tabs: Vec<TabState>,
+    pub active_tab: usize,
+    pub title: String,
+}
+
+impl ModelApp {
+    /// Save active fields into active window's active tab.
+    pub fn save_active_tab(&mut self) {
+        let w = self.active_window;
+        if w >= self.windows.len() {
+            return;
+        }
+        let t = self.windows[w].active_tab;
+        if t >= self.windows[w].tabs.len() {
+            return;
+        }
+        let mut tab = std::mem::replace(&mut self.windows[w].tabs[t], TabState::new(0, Session::default()));
+        tab.save_from_app(self);
+        self.windows[w].tabs[t] = tab;
+    }
+
+    /// Load active window's active tab into active fields.
+    pub fn load_active_tab(&mut self) {
+        if let Some(win) = self.windows.get_mut(self.active_window)
+            && win.active_tab < win.tabs.len()
+        {
+            let dummy = TabState::new(0, Session::default());
+            let tab = std::mem::replace(&mut win.tabs[win.active_tab], dummy);
+            tab.load_into_app(self);
+        }
+    }
+
+    /// Switch to `window_idx` and `tab_idx`.
+    pub fn select_tab_index(&mut self, window_idx: usize, tab_idx: usize) {
+        if window_idx >= self.windows.len() {
+            return;
+        }
+        if self.windows[window_idx].tabs.get(tab_idx).is_none() {
+            return;
+        }
+        if window_idx == self.active_window && tab_idx == self.windows[window_idx].active_tab {
+            return;
+        }
+        self.save_active_tab();
+        self.active_window = window_idx;
+        self.windows[window_idx].active_tab = tab_idx;
+        self.load_active_tab();
+    }
+
+    /// Open a new tab in active window.
+    pub fn new_tab(&mut self) {
+        self.new_tab_with_session(Session::default());
+    }
+
+    /// Open a new tab with `session` in active window.
+    pub fn new_tab_with_session(&mut self, session: Session) {
+        self.save_active_tab();
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let tab = TabState::new(tab_id, session);
+        let current_is_empty_start = if let Some(win) = self.windows.get(self.active_window) {
+            if win.tabs.len() == 1 {
+                let cur = &win.tabs[0];
+                !cur.session.is_dirty() && cur.session.model.nodes().is_empty() && cur.session.model.elements().is_empty()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if current_is_empty_start {
+            self.windows[self.active_window].tabs[0] = tab;
+            self.windows[self.active_window].active_tab = 0;
+        } else {
+            self.windows[self.active_window].tabs.push(tab);
+            self.windows[self.active_window].active_tab = self.windows[self.active_window].tabs.len() - 1;
+        }
+        self.load_active_tab();
+    }
+
+    /// Open a new window with a Start Page tab.
+    pub fn new_window(&mut self) {
+        self.save_active_tab();
+        let win_id = self.next_window_id;
+        self.next_window_id += 1;
+        let tab_id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let tab = TabState::new(tab_id, Session::default());
+        let title = "FieldCraft".to_string();
+        let vp_id = egui::ViewportId::from_hash_of(format!("fc_win_{win_id}"));
+        let win = WindowState { viewport_id: vp_id, tabs: vec![tab], active_tab: 0, title };
+        self.windows.push(win);
+        self.active_window = self.windows.len() - 1;
+        self.load_active_tab();
+        self.open_start();
+    }
+
+    /// Close tab (window_idx, tab_idx), asking to save if dirty.
+    pub fn close_tab(&mut self, window_idx: usize, tab_idx: usize) {
+        if self.tab_is_dirty(window_idx, tab_idx) {
+            self.prompt = Some(files::Prompt::Unsaved(files::Replace::CloseTab(window_idx, tab_idx)));
+        } else {
+            self.force_close_tab(window_idx, tab_idx);
+        }
+    }
+
+    /// Close current active tab.
+    pub fn close_current_tab(&mut self) {
+        let (w, t) = (self.active_window, self.windows[self.active_window].active_tab);
+        self.close_tab(w, t);
+    }
+
+    /// Force close tab (window_idx, tab_idx).
+    pub fn force_close_tab(&mut self, window_idx: usize, tab_idx: usize) {
+        if window_idx >= self.windows.len() {
+            return;
+        }
+        if window_idx == self.active_window && tab_idx == self.windows[window_idx].active_tab {
+            self.save_active_tab();
+        }
+        let num_wins = self.windows.len();
+        let win = &mut self.windows[window_idx];
+        if tab_idx < win.tabs.len() {
+            win.tabs.remove(tab_idx);
+        }
+        if win.tabs.is_empty() {
+            if num_wins > 1 {
+                self.windows.remove(window_idx);
+                if self.active_window >= self.windows.len() {
+                    self.active_window = self.windows.len() - 1;
+                }
+            } else {
+                let tab_id = self.next_tab_id;
+                self.next_tab_id += 1;
+                let tab = TabState::new(tab_id, Session::default());
+                win.tabs.push(tab);
+                win.active_tab = 0;
+            }
+        } else if win.active_tab >= win.tabs.len() {
+            win.active_tab = win.tabs.len() - 1;
+        }
+        self.load_active_tab();
+    }
+
+    /// Reorder tab from `from` to `to` in window `window_idx`.
+    pub fn reorder_tab(&mut self, window_idx: usize, from: usize, to: usize) {
+        if window_idx >= self.windows.len() {
+            return;
+        }
+        let len = self.windows[window_idx].tabs.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        if window_idx == self.active_window {
+            self.save_active_tab();
+        }
+        let tab = self.windows[window_idx].tabs.remove(from);
+        self.windows[window_idx].tabs.insert(to, tab);
+        if self.windows[window_idx].active_tab == from {
+            self.windows[window_idx].active_tab = to;
+        } else if from < self.windows[window_idx].active_tab && to >= self.windows[window_idx].active_tab {
+            self.windows[window_idx].active_tab -= 1;
+        } else if from > self.windows[window_idx].active_tab && to <= self.windows[window_idx].active_tab {
+            self.windows[window_idx].active_tab += 1;
+        }
+        if window_idx == self.active_window {
+            self.load_active_tab();
+        }
+    }
+
+    /// Detach tab to a new window.
+    pub fn detach_tab_to_new_window(&mut self, window_idx: usize, tab_idx: usize) {
+        if window_idx >= self.windows.len() {
+            return;
+        }
+        if self.windows[window_idx].tabs.len() <= 1 {
+            return;
+        }
+        if window_idx == self.active_window {
+            self.save_active_tab();
+        }
+        let tab = self.windows[window_idx].tabs.remove(tab_idx);
+        if self.windows[window_idx].active_tab >= self.windows[window_idx].tabs.len() {
+            self.windows[window_idx].active_tab = self.windows[window_idx].tabs.len() - 1;
+        }
+        let win_id = self.next_window_id;
+        self.next_window_id += 1;
+        let title = "FieldCraft".to_string();
+        let vp_id = egui::ViewportId::from_hash_of(format!("fc_win_{win_id}"));
+        let new_win = WindowState { viewport_id: vp_id, tabs: vec![tab], active_tab: 0, title };
+        self.windows.push(new_win);
+        self.active_window = self.windows.len() - 1;
+        self.load_active_tab();
+    }
+
+    /// Is tab dirty?
+    pub fn tab_is_dirty(&self, window_idx: usize, tab_idx: usize) -> bool {
+        if window_idx == self.active_window && tab_idx == self.windows[self.active_window].active_tab {
+            self.has_unsaved_work()
+        } else if let Some(tab) = self.windows.get(window_idx).and_then(|w| w.tabs.get(tab_idx)) {
+            tab.session.is_dirty() || tab.imported_document.is_some()
+        } else {
+            false
+        }
+    }
+
+    /// Tab model name.
+    pub fn tab_model_name(&self, window_idx: usize, tab_idx: usize) -> String {
+        if window_idx == self.active_window && tab_idx == self.windows[self.active_window].active_tab {
+            self.model_name()
+        } else if let Some(tab) = self.windows.get(window_idx).and_then(|w| w.tabs.get(tab_idx)) {
+            tab.session.path.as_ref().map(|p| files::file_name(p)).unwrap_or_else(|| "Untitled".into())
+        } else {
+            "Untitled".into()
+        }
+    }
+
+    /// Save specific tab.
+    pub fn save_tab(&mut self, window_idx: usize, tab_idx: usize) {
+        if window_idx == self.active_window && tab_idx == self.windows[window_idx].active_tab {
+            self.save();
+        } else {
+            let (prev_w, prev_t) = (self.active_window, self.windows[self.active_window].active_tab);
+            self.select_tab_index(window_idx, tab_idx);
+            self.save();
+            self.select_tab_index(prev_w, prev_t);
+        }
+    }
+}
 
 /// Whether `a` and `b` are the same open design (or both none).
 fn same_design(a: &Option<Arc<fieldcraft_geometry::Design>>, b: &Option<Arc<fieldcraft_geometry::Design>>) -> bool {

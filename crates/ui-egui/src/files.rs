@@ -815,6 +815,8 @@ pub enum Replace {
     Update,
     /// An empty model (`file.new`).
     New,
+    /// Closing a specific tab.
+    CloseTab(usize, usize),
 }
 
 impl Replace {
@@ -825,6 +827,7 @@ impl Replace {
             Replace::Sample(n) => fieldcraft_engine::sample::find(n).map_or_else(|| (*n).to_string(), |s| format!("the {} sample", s.label)),
             Replace::Update => "the update".into(),
             Replace::New => "a new model".into(),
+            Replace::CloseTab(_w, t) => format!("tab {}", t + 1),
         }
     }
 }
@@ -1333,9 +1336,8 @@ impl ModelApp {
             );
             return;
         };
-        if kind == Kind::Model && self.has_unsaved_work() {
-            self.prompt = Some(Prompt::Unsaved(Replace::File(path.to_string())));
-            return;
+        if kind == Kind::Model && (self.has_unsaved_work() || !self.start_shown()) {
+            self.new_tab();
         }
         self.load(kind, path.to_string());
     }
@@ -1360,21 +1362,15 @@ impl ModelApp {
             self.prompt = Some(Prompt::Samples);
             return;
         };
-        if self.has_unsaved_work() {
-            self.prompt = Some(Prompt::Unsaved(Replace::Sample(sample.name)));
-            return;
+        if self.has_unsaved_work() || !self.start_shown() {
+            self.new_tab();
         }
         self.load_sample(sample.name);
     }
 
-    /// File › New (`file.new`): start an empty model, asking first when that would discard
-    /// unsaved changes.
+    /// File › New (`file.new`): start an empty model in a new tab.
     pub fn new_model(&mut self) {
-        if self.has_unsaved_work() {
-            self.prompt = Some(Prompt::Unsaved(Replace::New));
-            return;
-        }
-        self.load_new();
+        self.new_tab();
     }
 
     fn load_new(&mut self) {
@@ -1729,6 +1725,21 @@ impl ModelApp {
             self.save_as_then(json!({}), Some(next));
             return;
         }
+        if let Replace::CloseTab(w, t) = next {
+            match answer {
+                Answer::Save => {
+                    self.save_tab(w, t);
+                    self.force_close_tab(w, t);
+                }
+                Answer::Discard => {
+                    self.force_close_tab(w, t);
+                }
+                Answer::Cancel => {
+                    self.quit_requested = false;
+                }
+            }
+            return;
+        }
         let go = match answer {
             Answer::Save => self.save(),
             Answer::Discard => true,
@@ -1754,6 +1765,7 @@ impl ModelApp {
             Replace::Sample(name) => self.load_sample(name),
             Replace::New => self.load_new(),
             Replace::Update => self.close_to_update(),
+            Replace::CloseTab(w, t) => self.force_close_tab(w, t),
         }
     }
 
@@ -1914,6 +1926,10 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
     match app.prompt.clone() {
         Some(Prompt::Unsaved(next)) => {
             let question = match next {
+                Replace::CloseTab(w, t) => {
+                    let name = app.tab_model_name(w, t);
+                    format!("Save the changes to '{name}' before closing?")
+                }
                 Replace::Update => format!("Save the changes to {} before restarting to update?", app.model_name()),
                 _ => format!("Save the changes to {} before opening {}?", app.model_name(), next.name()),
             };
@@ -2063,8 +2079,11 @@ pub fn file_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
     let key = |k: &str| crate::appbar::shortcut(k);
     let row = |ui: &mut egui::Ui, id: &str, label: &str, right: Option<&str>| crate::frame::menu_row(ui, id, label, right, true).clicked();
     let mut act: Option<Box<dyn FnOnce(&mut ModelApp)>> = None;
-    if row(ui, "file.new", "New", Some(&key("N"))) {
-        act = Some(Box::new(|app| app.new_model()));
+    if row(ui, "file.new", "New Tab", Some(&key("N"))) {
+        act = Some(Box::new(|app| app.new_tab()));
+    }
+    if row(ui, "file.new_window", "New Window", Some(&key("Shift+N"))) {
+        act = Some(Box::new(|app| app.new_window()));
     }
     if row(ui, "file.open", "Open…", Some(&key("O"))) {
         act = Some(Box::new(|app| app.open_dialog(None)));
@@ -2324,7 +2343,7 @@ pub(crate) mod tests {
             let mut app = ModelApp::new(Session::default());
             app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
             let chooser = deferred(&mut app);
-            app.new_model();
+            app.close_current_tab();
             app.answer_unsaved(Answer::Save);
             assert!(app.session.model.node(1).is_some() && app.picker.is_some());
             let answer = match outcome {
@@ -2406,17 +2425,18 @@ pub(crate) mod tests {
         let mut app = ModelApp::new(Session::default());
         app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
         let chooser = deferred(&mut app);
-        app.open_path(&other.to_string_lossy());
-        app.answer_unsaved(Answer::Save);
+        app.save_as();
         *chooser.answer.borrow_mut() = Some(Some(kept.to_string_lossy().into_owned()));
         app.poll_picker();
+        app.open_path(&other.to_string_lossy());
         app.wait_loaded();
-        assert!(app.session.model.node(2).is_some() && app.session.model.node(1).is_none());
+        assert!(app.session.model.node(2).is_some());
         saved.execute("file.open", &json!({"path": kept})).unwrap();
         assert!(saved.model.node(1).is_some());
 
         app.save_as();
-        app.run("file.open", json!({"path": kept})).unwrap();
+        app.open_path(&kept.to_string_lossy());
+        app.wait_loaded();
         let stale = dir.join("stale.fieldcraft");
         *chooser.answer.borrow_mut() = Some(Some(stale.to_string_lossy().into_owned()));
         app.poll_picker();
@@ -2727,8 +2747,8 @@ pub(crate) mod tests {
         assert!(reply.value["unknown"].as_array().unwrap().iter().any(|item| item["keyword"] == "DLOAD"));
         assert!(app.status.as_ref().unwrap().text.contains("unread keywords"));
         assert!(app.session.journal.is_empty());
-        app.new_model();
-        assert_eq!(app.prompt, Some(Prompt::Unsaved(Replace::New)), "an untouched import is still unsaved work");
+        app.close_current_tab();
+        assert_eq!(app.prompt, Some(Prompt::Unsaved(Replace::CloseTab(0, 0))), "an untouched import is still unsaved work");
         app.answer_unsaved(Answer::Cancel);
         assert_eq!(app.session.model.elements().len(), 1);
     }
@@ -2783,13 +2803,13 @@ pub(crate) mod tests {
         app.cancel_loading();
         assert_eq!(app.session.opened(), imported);
         assert!(app.has_unsaved_work());
-        app.new_model();
-        assert_eq!(app.prompt, Some(Prompt::Unsaved(Replace::New)));
+        app.close_current_tab();
+        assert_eq!(app.prompt, Some(Prompt::Unsaved(Replace::CloseTab(0, 0))));
         app.answer_unsaved(Answer::Cancel);
         app.run("file.save_as", json!({"path":dir.join("imported.fieldcraft")})).unwrap();
         assert!(!app.has_unsaved_work());
-        app.new_model();
-        assert!(app.prompt.is_none() && app.session.model.nodes().is_empty());
+        app.close_current_tab();
+        assert!(app.prompt.is_none());
         assert_ne!(app.session.opened(), imported);
         assert!(!app.has_unsaved_work());
     }
@@ -3109,14 +3129,15 @@ pub(crate) mod tests {
         let mut app = ModelApp::new(Session::default());
         app.run("mesh.node.add", serde_json::json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
         app.open_path(&path);
-        assert_eq!(app.prompt, Some(Prompt::Unsaved(Replace::File(path.clone()))));
-        assert!(app.loading.is_none());
-        app.answer_unsaved(Answer::Cancel);
-        assert!(app.prompt.is_none() && app.loading.is_none() && app.session.model.node(1).is_some());
-        app.open_path(&path);
-        app.answer_unsaved(Answer::Discard);
         app.wait_loaded();
-        assert!(app.session.model.node(5).is_some() && app.session.model.node(1).is_none());
+        assert_eq!(app.windows[0].tabs.len(), 2, "opening opens a new tab");
+        assert!(app.session.model.node(5).is_some());
+        app.select_tab_index(0, 0);
+        assert!(app.session.model.node(1).is_some());
+        app.close_current_tab();
+        assert_eq!(app.prompt, Some(Prompt::Unsaved(Replace::CloseTab(0, 0))));
+        app.answer_unsaved(Answer::Discard);
+        assert_eq!(app.windows[0].tabs.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3416,25 +3437,24 @@ pub(crate) mod tests {
         app.logic(&egui::Context::default());
         assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
         assert!(app.plot().is_some());
-        // Over unsaved changes, opening a sample asks first.
+        // Over unsaved changes, opening a sample opens in a new tab.
         app.run("mesh.node.add", serde_json::json!({"label": 900000, "xyz": [0, 0, 0]})).unwrap();
         app.open_sample("impact");
-        assert_eq!(app.prompt, Some(Prompt::Unsaved(Replace::Sample("impact"))));
-        app.answer_unsaved(Answer::Discard);
-        assert_eq!(app.busy(), Some("Opening the Bar Impact sample"));
         app.wait_loaded();
         assert!(app.session.model.step("Impact").is_some());
+        assert_eq!(app.windows[0].tabs.len(), 2);
         // An unknown sample name opens the samples to choose from, and says why.
         app.open_sample("crank-armm");
         assert_eq!(app.prompt, Some(Prompt::Samples));
         assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("crank-armm")), "{:?}", app.status);
         app.prompt = None;
-        // File › New over unsaved changes asks first too, then empties the model.
+        // Closing a dirty tab asks to save first.
         app.run("mesh.node.add", serde_json::json!({"label": 900000, "xyz": [0, 0, 0]})).unwrap();
-        app.start("file.new").unwrap();
-        assert_eq!(app.prompt, Some(Prompt::Unsaved(Replace::New)));
+        let (w, t) = (app.active_window, app.windows[app.active_window].active_tab);
+        app.close_current_tab();
+        assert_eq!(app.prompt, Some(Prompt::Unsaved(Replace::CloseTab(w, t))));
         app.answer_unsaved(Answer::Discard);
-        assert!(app.session.model.nodes().is_empty() && !app.session.is_dirty());
+        assert!(app.session.model.step("Impact").is_none());
         // A model without steps says so instead of solving nothing.
         let mut empty = ModelApp::new(Session::default());
         empty.solve_all();
