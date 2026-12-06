@@ -12,7 +12,12 @@ fn fv_result() -> FvResult {
         nodes: vec![1, 2, 4, 5, 8],
         frames: vec![
             FvFrame { time: 0.0, velocity: vec![[0.0; 3]; 3], pressure: vec![0.0; 3], vorticity: vec![0.0; 3] },
-            FvFrame { time: 0.5, velocity: vec![[1.0, -0.0, 2.5], [0.25, 0.5, 0.0], [-1.0, 0.0, 0.0]], pressure: vec![1.5, -2.0, 0.0], vorticity: vec![0.5, -0.25, 3.0] },
+            FvFrame {
+                time: 0.5,
+                velocity: vec![[1.0, -0.0, 2.5], [0.25, 0.5, 0.0], [-1.0, 0.0, 0.0]],
+                pressure: vec![1.5, -2.0, 0.0],
+                vorticity: vec![0.5, -0.25, 3.0],
+            },
         ],
         history: FvHistory {
             times: vec![0.0, 0.5],
@@ -29,6 +34,8 @@ fn fv_result() -> FvResult {
         monitors: vec![MonitorSeries { id: "drag".into(), times: vec![0.0, 0.5], values: vec![1.0, 2.0] }],
         warnings: vec!["a note".into()],
         stop: StopReason::Completed {},
+        normal: None,
+        wall_cells: Vec::new(),
     }
 }
 

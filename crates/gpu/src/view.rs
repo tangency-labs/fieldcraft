@@ -39,13 +39,15 @@ pub struct GpuScene {
     pub lines: Vec<u8>,
     /// Lines drawn over everything ([`Scene::on_top`]).
     pub top_lines: Vec<u8>,
+    /// Draw the opaque triangles with their own colours ([`Scene::unlit`]).
+    pub unlit: bool,
 }
 
 impl GpuScene {
     /// The scene's triangles, lines and points; widths and sizes scaled by `pixels_per_point`
     /// (the scene gives them in points).
     pub fn from_scene(scene: &Scene, pixels_per_point: f32) -> GpuScene {
-        let mut g = GpuScene { tris: Vec::with_capacity(scene.tris.len() * 3 * TRI_SIZE), ..GpuScene::default() };
+        let mut g = GpuScene { tris: Vec::with_capacity(scene.tris.len() * 3 * TRI_SIZE), unlit: scene.unlit, ..GpuScene::default() };
         for t in &scene.tris {
             // A smooth face's corners carry their own normals; the shader interpolates them.
             let normals = t.normals.unwrap_or([t.normal; 3]);
@@ -132,13 +134,14 @@ pub struct Layer {
     fills: Vec<Batch>,
     lines: Vec<Batch>,
     top_lines: Vec<Batch>,
+    unlit: bool,
 }
 
 impl Layer {
     /// Replace the layer's geometry with `sc`. The old buffers go first, so the new ones don't
     /// have to fit beside them.
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, sc: &GpuScene) {
-        *self = Layer::default();
+        *self = Layer { unlit: sc.unlit, ..Layer::default() };
         let max = device.limits().max_buffer_size;
         self.tris = upload(device, queue, "fc_tris", &sc.tris, TRI_SIZE, 3, max);
         self.fills = upload(device, queue, "fc_fills", &sc.fills, TRI_SIZE, 3, max);
@@ -170,6 +173,7 @@ fn paint_line_batches(batches: &[Batch], pass: &mut wgpu::RenderPass<'_>, line: 
 /// The viewport's pipelines and camera uniform, for one target configuration.
 pub struct Pipelines {
     tri: wgpu::RenderPipeline,
+    tri_unlit: wgpu::RenderPipeline,
     /// The overlay's faces: pulled toward the eye and depth-tested without writing depth.
     overlay_tri: wgpu::RenderPipeline,
     /// Translucent faces: blended, depth-tested without writing depth.
@@ -231,6 +235,12 @@ fn fs_tri(i: TOut) -> @location(0) vec4<f32> {
     let spec = pow(max(dot(n, h), 0.0), 40.0) * 0.25;
     let k = 0.42 + 0.38 * diff + 0.25 * fill;
     return out_color(vec4<f32>(min(i.c.rgb * k + vec3<f32>(spec), vec3<f32>(1.0)), i.c.a));
+}
+
+/// An unlit face (a flat model's contour): the colour as given, so it matches its legend.
+@fragment
+fn fs_tri_unlit(i: TOut) -> @location(0) vec4<f32> {
+    return out_color(i.c);
 }
 
 /// Clip-space z of `p` (clipped to `c`) pulled `s` depth biases toward the eye, so edges and
@@ -385,6 +395,7 @@ impl Pipelines {
         };
         Pipelines {
             tri: pipeline("fc_tris", "vs_tri", "fs_tri", tri_layout(), depth(wgpu::CompareFunction::Less, true), None),
+            tri_unlit: pipeline("fc_tris_unlit", "vs_tri", "fs_tri_unlit", tri_layout(), depth(wgpu::CompareFunction::Less, true), None),
             overlay_tri: pipeline("fc_overlay_tris", "vs_overlay_tri", "fs_tri", tri_layout(), depth(wgpu::CompareFunction::LessEqual, false), None),
             fill: pipeline(
                 "fc_fills",
@@ -426,8 +437,9 @@ impl Pipelines {
     /// highlighted faces, then the lines over everything (as the CPU renderer draws them).
     pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>, scene: &Layer, symbols: &Layer, overlay: &Layer) {
         pass.set_bind_group(0, &self.bind, &[]);
-        paint_tri_batches(&scene.tris, pass, &self.tri);
-        paint_tri_batches(&symbols.tris, pass, &self.tri);
+        let faces = |l: &Layer| if l.unlit { &self.tri_unlit } else { &self.tri };
+        paint_tri_batches(&scene.tris, pass, faces(scene));
+        paint_tri_batches(&symbols.tris, pass, faces(symbols));
         paint_tri_batches(&overlay.tris, pass, &self.overlay_tri);
         let layers = [scene, symbols, overlay];
         for layer in layers {

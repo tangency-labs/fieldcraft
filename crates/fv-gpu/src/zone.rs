@@ -5,14 +5,23 @@ use fieldcraft_fv::mesh::Mesh;
 use fieldcraft_fv::step::{Fluid, State, initial_state};
 use fieldcraft_fv::{Error as FvError, Limits};
 use fieldcraft_gpu::select::Policy;
+use std::collections::VecDeque;
 
 use crate::layout::Layout;
-use crate::native::{CLOCK_STEPS, Device, Dispatch, Field, Options, Over, Resolved, sweeps};
+use crate::native::{CLOCK_STEPS, Device, Dispatch, Field, Options, Over, Pending, Resolved, Staging, sweeps};
 use crate::tables::{Constants, Tables, clock, unpack_state};
 use crate::{Error, Result};
 
 /// Steps per submission: the stability check and a cancel take effect between submissions.
 const MAX_CHUNK: u64 = CLOCK_STEPS as u64;
+
+/// Slots of each staging ring. A ring holds the copies in flight: at most one status per chunk of the lag plus the one
+/// just submitted, and one state at a time.
+const RING: usize = 2;
+
+/// Submissions a status check may trail: [`GpuZone::advance_ahead`] reads the status of chunk k after it submitted
+/// chunk k + 1, [`GpuZone::advance`] after chunk k itself. A lag past `RING - 1` would reuse a slot still in flight.
+const AHEAD: usize = 1;
 
 /// A finite-volume zone stepping on the device. The host tables are dropped once uploaded: the zone keeps the
 /// layout (to pack and unpack states), the constants and what the sweeps need.
@@ -34,6 +43,16 @@ pub struct GpuZone {
     check: [Vec<Resolved>; 2],
     done: u64,
     max_steps: u64,
+    /// The status copies of submitted chunks not yet read, oldest first, each with the step its chunk ended at.
+    watching: VecDeque<(u64, Pending)>,
+    status_ring: [Staging; RING],
+    /// Chunks submitted: the next status slot is this modulo [`RING`].
+    chunks: u64,
+    state_ring: [Staging; RING],
+    /// The state copy in flight, with the step and the time it was taken at.
+    requested: Option<(Pending, u64, f64)>,
+    /// State copies requested: the next ring slot is this modulo [`RING`].
+    requests: usize,
 }
 
 fn stencil(kernel: &'static str, bind: usize) -> Dispatch {
@@ -111,6 +130,9 @@ impl GpuZone {
         };
         let steps = [resolve_steps(0)?, resolve_steps(1)?];
         let check = [device.resolve(&[stencil("check_state", 0)])?, device.resolve(&[stencil("check_state", 1)])?];
+        let status_ring = [device.status_staging(), device.status_staging()];
+        let fields = [Field::State(0), Field::Flux(0)];
+        let state_ring = [device.staging(&fields)?, device.staging(&fields)?];
         Ok(GpuZone {
             layout: tables.layout,
             constants: tables.constants,
@@ -124,12 +146,30 @@ impl GpuZone {
             check,
             done: 0,
             max_steps,
+            watching: VecDeque::new(),
+            status_ring,
+            chunks: 0,
+            state_ring,
+            requested: None,
+            requests: 0,
         })
     }
 
-    /// Advance `steps` steps in submissions of at most [`MAX_CHUNK`]; after each, a 16-byte readback tells whether the
-    /// solution stayed finite and a cancel is honoured, so one submission is in flight at most.
+    /// Advance `steps` steps in submissions of at most [`MAX_CHUNK`]; the solution is checked after each, a cancel is
+    /// honoured between them, and the call returns with every check done.
     pub fn advance(&mut self, steps: u64) -> Result<()> {
+        self.run(steps, 0)?;
+        self.settle(u64::MAX)
+    }
+
+    /// [`GpuZone::advance`] without waiting for the last chunks: the check of a chunk is read after the next is
+    /// submitted, so the device never idles for it, and the last chunk's stays pending until the next call or
+    /// [`GpuZone::state`]. A run that went non-finite is reported up to one chunk later than `advance` reports it.
+    pub fn advance_ahead(&mut self, steps: u64) -> Result<()> {
+        self.run(steps, AHEAD)
+    }
+
+    fn run(&mut self, steps: u64, lag: usize) -> Result<()> {
         if self.done.checked_add(steps).is_none_or(|end| end > self.max_steps) {
             return Err(Error::Fv(FvError::Limit(format!("the run reached its limit of {} steps", self.max_steps))));
         }
@@ -150,19 +190,82 @@ impl GpuZone {
                 t += self.constants.dt;
             }
             self.device.set_clock(&records)?;
-            self.device.submit(&[body, &self.check[last]])?;
+            let slot =
+                usize::try_from(self.chunks % RING as u64).map_err(|_| Error::Invalid("the status slot does not fit the address space".into()))?;
+            let status = self.status_ring.get(slot).ok_or_else(|| Error::Invalid("the status ring has no such slot".into()))?;
+            let pending = self.device.submit_watched(&[body, &self.check[last]], status)?;
+            self.chunks += 1;
             self.done += chunk;
             self.time = t;
             left -= chunk;
-            if self.device.take_status()? != 0 {
-                return Err(Error::Fv(FvError::Invalid(format!(
-                    "the solution stopped being finite with a positive density by step {} (the time step is past the stability limit of the viscous or convective terms)",
-                    self.done
-                ))));
+            self.watching.push_back((self.done, pending));
+            while self.watching.len() > lag {
+                self.read_status()?;
             }
             fieldcraft_model::progress::check()?;
         }
         Ok(())
+    }
+
+    /// Reads the oldest pending status; an error when the chunk it checked left the solution unsound.
+    fn read_status(&mut self) -> Result<()> {
+        let Some((ended, pending)) = self.watching.pop_front() else { return Ok(()) };
+        if Device::status_word(&self.device.collect(pending)?)? != 0 {
+            // The later copies still hold their slots: free them before the zone is looked at again.
+            while let Some((_, later)) = self.watching.pop_front() {
+                let _ = self.device.collect(later);
+            }
+            return Err(Error::Fv(FvError::Unstable(format!(
+                "the solution stopped being finite with a positive density by step {ended} (the time step is past the stability limit of the viscous or convective terms)"
+            ))));
+        }
+        Ok(())
+    }
+
+    /// Reads every pending status of a chunk that ended at step `upto` or before.
+    fn settle(&mut self, upto: u64) -> Result<()> {
+        while self.watching.front().is_some_and(|(ended, _)| *ended <= upto) {
+            self.read_status()?;
+        }
+        Ok(())
+    }
+
+    /// Starts the copy of the state now into the next slot of a ring, without waiting: [`GpuZone::take_state`]
+    /// returns it. One request at a time.
+    pub fn request_state(&mut self) -> Result<()> {
+        if self.requested.is_some() {
+            return Err(Error::Invalid("a state is already requested and not yet taken".into()));
+        }
+        let parity = usize::from(self.done % 2 == 1);
+        let staging = self.state_ring.get(self.requests % RING).ok_or_else(|| Error::Invalid("the state ring has no such slot".into()))?;
+        let pending = self.device.request(&[Field::State(parity), Field::Flux(parity)], staging)?;
+        self.requests += 1;
+        self.requested = Some((pending, self.done, self.time));
+        Ok(())
+    }
+
+    /// The state of the pending [`GpuZone::request_state`], or else the state now, after the checks of the chunks up to it
+    /// (`Error::Fv(FvError::Unstable)` when one failed). The chunks submitted since a request keep running.
+    pub fn take_state(&mut self) -> Result<State> {
+        let Some((pending, at, time)) = self.requested.take() else {
+            self.settle(u64::MAX)?;
+            return self.state();
+        };
+        self.settle(at)?;
+        let mut parts = self.device.collect(pending)?.into_iter();
+        let (Some(cells), Some(flux)) = (parts.next(), parts.next()) else {
+            return Err(Error::Device("the state readback returned too few fields".into()));
+        };
+        let floats = |bytes: &[u8]| -> Vec<f32> { bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() };
+        let record = |bytes: &[u8; 16]| {
+            let mut out = [0.0f32; 4];
+            for (o, b) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *o = f32::from_le_bytes(*b);
+            }
+            out
+        };
+        let records: Vec<[f32; 4]> = cells.as_chunks::<16>().0.iter().map(record).collect();
+        unpack_state(&self.layout, self.constants.rho_ref, &records, &floats(&flux), time)
     }
 
     /// The state now, read back (ρ = ρ_ref + ρ′ in f64; time: Δt added per step).
@@ -172,8 +275,7 @@ impl GpuZone {
         let (Some(cells), Some(flux)) = (fields.next(), fields.next()) else {
             return Err(Error::Device("the state readback returned too few fields".into()));
         };
-        let records: Vec<[f32; 4]> = cells.as_chunks::<4>().0.to_vec();
-        unpack_state(&self.layout, self.constants.rho_ref, &records, &flux, self.time)
+        unpack_state(&self.layout, self.constants.rho_ref, cells.as_chunks::<4>().0, &flux, self.time)
     }
 
     pub fn steps_done(&self) -> u64 {

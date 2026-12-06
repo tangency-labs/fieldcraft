@@ -46,6 +46,8 @@ fn result(cells: usize) -> FvResult {
         monitors: Vec::new(),
         warnings: Vec::new(),
         stop: StopReason::Completed {},
+        normal: None,
+        wall_cells: Vec::new(),
     }
 }
 

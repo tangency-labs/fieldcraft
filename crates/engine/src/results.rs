@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::{EngineError, Result, Session, StepResult};
 
 /// Loads and reactions balance when they differ by less than this fraction of the largest.
+pub use fieldcraft_fv::result::StopReason;
 pub use fieldcraft_lbm::{ComponentCheck, FluidResult, Peak};
 pub use fieldcraft_solver::system::BALANCE_TOLERANCE;
 
@@ -79,6 +80,29 @@ pub struct Modal<'a> {
 }
 
 impl<'a> Kind<'a> {
+    /// Whether it is a fluid flow (lattice or finite-volume): fields per cell, no displacements.
+    pub fn is_flow(&self) -> bool {
+        matches!(self, Kind::Fluid(_) | Kind::FluidFv(_))
+    }
+
+    /// Whether Animate has something to play: a proportional or modal shape to scale, or two or more frames. A steady
+    /// state (one frame), a temperature field, a cavity or a magnetostatic field has none.
+    pub fn animates(&self) -> bool {
+        match self {
+            Kind::Static(r) => r.nonlinear.as_ref().is_none_or(|h| h.frames.len() > 1),
+            Kind::Frequency(_) | Kind::Buckling(_) | Kind::Harmonic(_) => true,
+            Kind::Explicit(e) => e.frames.len() > 1,
+            Kind::Fluid(f) => f.frames.len() > 1,
+            Kind::FluidFv(f) => f.frames.len() > 1,
+            Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) => false,
+        }
+    }
+
+    /// Whether its nodes move: [`displacements`] has a shape for it.
+    pub fn has_displacements(&self) -> bool {
+        matches!(self, Kind::Static(_) | Kind::Frequency(_) | Kind::Buckling(_) | Kind::Explicit(_) | Kind::Harmonic(_))
+    }
+
     /// How many modes it has (frequency, buckling and cavity steps, a mode picked from 1); `None`
     /// for a result of frames or of one state.
     pub fn modes(&self) -> Option<usize> {
@@ -579,6 +603,12 @@ impl Field {
             && !self.is_harmonic()
     }
 
+    /// Whether it changes sign by nature, so its bands are symmetric about zero and drawn with the diverging map
+    /// (a finite-volume velocity component or vorticity).
+    pub fn is_signed(self) -> bool {
+        self.is_finite_volume()
+    }
+
     /// Whether it is a finite-volume step's velocity component or vorticity.
     pub fn is_finite_volume(self) -> bool {
         matches!(self, Field::VelocityX | Field::VelocityY | Field::VelocityZ | Field::Vorticity)
@@ -602,6 +632,20 @@ impl Field {
     /// Whether it is a heat transfer quantity.
     pub fn is_thermal(self) -> bool {
         matches!(self, Field::Temperature | Field::HeatFlux)
+    }
+
+    /// The ids a contour form offers for `step` (the shown step when `None`): that step's available fields, then
+    /// `none`; and the id it starts on, the field shown if it is one of them, else the first. `None` when the step has
+    /// no result.
+    pub fn form_choices(s: &Session, step: Option<&str>) -> Option<(Vec<&'static str>, &'static str)> {
+        let view = s.results_view.as_ref();
+        let step = step.or(view.map(|v| v.step.as_str()))?;
+        let (result, _) = s.latest_result(step)?;
+        let mut ids: Vec<&'static str> = Field::available(result).map(Field::id).collect();
+        let shown = view.filter(|v| v.step == step).and_then(|v| v.contour).map(Field::id).filter(|id| ids.contains(id));
+        let start = shown.or(ids.first().copied())?;
+        ids.push("none");
+        Some((ids, start))
     }
 
     /// The fields a result has: displacements everywhere, stresses for static steps and explicit
@@ -766,6 +810,23 @@ pub struct ResultsView {
     pub flow: Option<crate::flow::FlowView>,
 }
 
+/// A finite-volume step's saved vorticity range, from the model's step: its multiple of U/D and the bound it gives,
+/// the multiple times the result's reference speed over its length. None without a saved range or a reference.
+fn saved_vorticity(model: &fieldcraft_model::Model, f: &fieldcraft_fv::result::FvResult) -> Option<(f64, f64)> {
+    let fieldcraft_model::Procedure::FluidFv(flow) = &model.step(&f.step)?.procedure else { return None };
+    let multiple = flow.vorticity_range?;
+    let reference = f.reference.as_ref()?;
+    Some((multiple, multiple * reference.rate()))
+}
+
+/// The automatic bound of a signed field of a finite-volume step: the largest magnitude off the wall layer. None when the
+/// field is zero everywhere.
+fn automatic_bound(model: &fieldcraft_model::Model, f: &fieldcraft_fv::result::FvResult, field: Field) -> Option<f64> {
+    let values = crate::fv::fields::node_values(model, f, field, Pick::default()).ok()?;
+    let range = fieldcraft_render::contour::layer_range(&f.nodes, &values, &crate::fv::fields::wall_nodes(model, f), true).range;
+    Some(range.1).filter(|m| *m > 0.0)
+}
+
 impl ResultsView {
     /// How a step's result is shown first: a linear static step undeformed with von Mises
     /// contours, so they are read on the true geometry (`results.deformed` shows the deformed
@@ -802,12 +863,14 @@ impl ResultsView {
             Field::Displacement
         };
         let true_scale = true_scale(r);
-        // Vorticity changes sign: its bands are symmetric about zero.
-        let largest = match (r.kind(), contour) {
-            (Kind::FluidFv(f), Field::Vorticity) => crate::fv::fields::node_values(model, f, contour, Pick::default())
-                .map(|v| v.into_iter().filter(|x| x.is_finite()).fold(0.0, |m: f64, x| m.max(x.abs())))
-                .ok()
-                .filter(|m| *m > 0.0),
+        // A signed field's bands are symmetric about zero, over the nodes off the wall layer when there are any (the wall's
+        // shear would flatten the wake).
+        let largest = match r.kind() {
+            Kind::FluidFv(f) if contour.is_signed() => (contour == Field::Vorticity)
+                .then(|| saved_vorticity(model, f))
+                .flatten()
+                .map(|(_, bound)| bound)
+                .or_else(|| automatic_bound(model, f, contour)),
             _ => None,
         };
         ResultsView {
@@ -831,7 +894,9 @@ impl ResultsView {
 
     /// The contour bands for a field ranging from `min` to `max`, clamped to the view's range.
     pub fn bands(&self, min: f64, max: f64) -> fieldcraft_render::contour::Bands {
-        fieldcraft_render::contour::Bands::clamped(min, max, self.range_min, self.range_max, self.bands)
+        let bands = fieldcraft_render::contour::Bands::clamped(min, max, self.range_min, self.range_max, self.bands);
+        // A signed field has zero mid-band.
+        if self.contour.is_some_and(Field::is_signed) { bands.centred() } else { bands }
     }
 }
 
@@ -1133,6 +1198,13 @@ impl Session {
                         json!({"min": {"node": ln, "value": f.shown(r, lv, display)}, "max": {"node": hn, "value": f.shown(r, hv, display)}})
                     });
                     out["contour"] = json!({"field": f, "label": f.label(), "unit": f.unit(r, display), "range": ends});
+                    if let Kind::FluidFv(fv) = r.kind()
+                        && let Some((multiple, bound)) = saved_vorticity(&self.model, fv)
+                        && f == Field::Vorticity
+                        && v.range_max == Some(bound)
+                    {
+                        out["contour"]["range_source"] = json!(format!("the step's saved range ±{multiple} U/D"));
+                    }
                     if v.range_min.is_some() || v.range_max.is_some() {
                         out["contour"]["legend"] = legend(f);
                     }
@@ -1357,6 +1429,38 @@ mod tests {
     use super::*;
     use crate::cmd::solve::tests::cantilever;
     use serde_json::json;
+
+    /// A vorticity view's symmetric range puts zero mid-band (an odd count); another field keeps its count.
+    /// The signed fields, drawn on the diverging map: the velocity components and vorticity; magnitudes and stresses are not.
+    #[test]
+    fn signed_fields_are_the_components_and_vorticity() {
+        for f in [Field::VelocityX, Field::VelocityY, Field::VelocityZ, Field::Vorticity] {
+            assert!(f.is_signed(), "{f:?}");
+        }
+        for f in [Field::Velocity, Field::Pressure, Field::VonMises] {
+            assert!(!f.is_signed(), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn a_symmetric_vorticity_range_centres_its_bands() {
+        let mut view = ResultsView {
+            step: "Flow".into(),
+            deformed: false,
+            scale: None,
+            contour: Some(Field::Vorticity),
+            bands: 12,
+            range_min: Some(-2.0),
+            range_max: Some(2.0),
+            mode: 1,
+            frame: None,
+            animate: false,
+            flow: None,
+        };
+        assert_eq!(view.bands(-5.0, 5.0).count, 13);
+        view.contour = Some(Field::Velocity);
+        assert_eq!(view.bands(-5.0, 5.0).count, 12);
+    }
 
     /// #205: each frame of a nonlinear static step shows its own stress and contact fields. Two
     /// linear elastic blocks (ν = 0, small strain) squeezed by a prescribed travel ramped with the
@@ -1709,6 +1813,28 @@ mod tests {
         let view = ResultsView::for_result(&r, &s.model);
         assert_eq!(view.contour, Some(Field::Vorticity));
         assert_eq!(view.range_min.map(|v| -v), view.range_max);
+    }
+
+    /// A finite-volume step's saved vorticity range is its bound, the multiple of U/D its model carries; without one the
+    /// automatic range stands.
+    #[test]
+    fn a_saved_vorticity_range_bounds_the_shown_vorticity() {
+        let (mut s, r, _) = solved_channel();
+        let StepResult::FluidFv(f) = r.as_ref() else { panic!("not a finite-volume result") };
+        let reference = f.reference.as_ref().expect("the channel has walls to set the reference length");
+        let scale = reference.speed / reference.length;
+        let automatic = ResultsView::for_result(&r, &s.model).range_max.unwrap();
+        let mut step = s.model.step("Flow").cloned().unwrap();
+        let fieldcraft_model::Procedure::FluidFv(mut flow) = step.procedure.clone() else { panic!("a finite-volume step") };
+        flow.vorticity_range = Some(2.0);
+        step.set_procedure(fieldcraft_model::Procedure::FluidFv(flow));
+        s.model.replace_step(step).unwrap();
+        let view = ResultsView::for_result(&r, &s.model);
+        assert_eq!((view.range_min, view.range_max), (Some(-2.0 * scale), Some(2.0 * scale)));
+        assert_ne!(view.range_max, Some(automatic), "the saved range replaces the automatic one");
+        s.results_view = Some(view);
+        let report = s.results_report();
+        assert_eq!(report["contour"]["range_source"], "the step's saved range ±2 U/D", "{report}");
     }
 
     /// The first and last frames of a finite-volume step are picked by `results.frame`; one past the last is refused.

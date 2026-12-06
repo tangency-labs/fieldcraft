@@ -23,6 +23,9 @@ const FIELD_MIN: f32 = 48.0;
 /// Indentation of a group's fields.
 const INDENT: f32 = 10.0;
 
+/// The `ui` data key of the ids a `field` choice is limited to (a contour's fields, set by the form's card).
+pub const FIELD_CHOICES: &str = "fc_form_field_choices";
+
 /// What the form reads beside the parameters.
 pub struct Context<'a> {
     /// The display system: the numbers' units.
@@ -433,6 +436,15 @@ impl Form<'_> {
             }
             Kind::Choice(options) => {
                 let current = value.and_then(Value::as_str);
+                let limited: Vec<(&str, &str)>;
+                let offered: Option<Vec<String>> = ui.data(|d| d.get_temp(Id::unique(FIELD_CHOICES)));
+                let options = match offered.filter(|_| f.key == "field") {
+                    Some(ids) => {
+                        limited = options.iter().filter(|(v, _)| ids.iter().any(|i| i == v)).copied().collect();
+                        limited.as_slice()
+                    }
+                    None => options,
+                };
                 let selected = options
                     .iter()
                     .find(|(v, _)| Some(*v) == current)

@@ -9,7 +9,8 @@ use fieldcraft_engine::sample::{SAMPLES, Sample};
 use solidcraft_ui_kit::{self as kit, BackingTooltipExt as _, PreviewArt, PreviewImage, PreviewTextures};
 
 /// The order the samples are offered in: these first, then any other in the registry's order.
-const FLAGSHIP: &[&str] = &["crank-arm", "drop-test", "rubber-seal", "heated-bracket", "bracket-hex", "flow-past", "cylinder-wake", "cantilever", "impact", "parts"];
+const FLAGSHIP: &[&str] =
+    &["crank-arm", "drop-test", "rubber-seal", "heated-bracket", "bracket-hex", "flow-past", "cylinder-wake", "cantilever", "impact", "parts"];
 
 /// The embedded thumbnails (PNG, 320 px wide), by sample name.
 const THUMBNAILS: &[(&str, &[u8])] = &[

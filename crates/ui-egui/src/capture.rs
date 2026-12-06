@@ -73,6 +73,17 @@ impl CaptureSize {
 }
 
 impl ModelApp {
+    /// The viewport alone (the model and the results legend), with no cards, bars or toasts: a sample's thumbnail.
+    pub fn capture_clean(&mut self, size: CaptureSize) -> Result<ColorImage, String> {
+        // The picture frames the model over the whole image; the window's own view is kept.
+        let (cam, clean, reframe) = (self.cam, self.clean, self.reframe);
+        self.clean = true;
+        self.reframe = Some(crate::framing::Reframe::Fit);
+        let image = self.capture(size);
+        (self.cam, self.clean, self.reframe) = (cam, clean, reframe);
+        image
+    }
+
     /// The whole window as it would be drawn at `size`, rendered offscreen.
     pub fn capture(&mut self, size: CaptureSize) -> Result<ColorImage, String> {
         let [w, h] = size.pixels()?;
@@ -338,6 +349,16 @@ mod tests {
         image.pixels[y * image.size[0] + x]
     }
 
+    /// A clean capture fits the model for its picture and leaves the window's camera, framing and mode as they were.
+    #[test]
+    fn a_clean_capture_keeps_the_window_camera() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::script()).unwrap();
+        let before = (app.cam, app.reframe, app.clean);
+        app.capture_clean(size(640.0, 400.0)).unwrap();
+        assert_eq!((app.cam, app.reframe, app.clean), before);
+    }
+
     #[test]
     fn a_textured_mesh_is_clipped_and_blended() {
         let mut c = Canvas::new(8, 8, Color32::BLACK).unwrap();
@@ -440,6 +461,22 @@ mod tests {
         run_logic(&mut app);
         assert!(!app.ui.dark);
         assert_eq!(solidcraft_theme::Tokens::get(), crate::theme::kit(false));
+    }
+
+    /// A clean capture draws the viewport alone: the title bar's colour is gone, the image differs from the full one and
+    /// the app leaves clean mode afterwards.
+    #[test]
+    fn a_clean_capture_draws_no_cards_or_bars() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::script()).unwrap();
+        let full = app.capture(size(640.0, 400.0)).unwrap();
+        let clean = app.capture_clean(size(640.0, 400.0)).unwrap();
+        assert_eq!(clean.size, full.size);
+        assert_ne!(clean.pixels, full.pixels);
+        let t = Tokens::dark();
+        assert_eq!(pixel(&full, 639, 1), t.app_bar, "the full capture has the title bar");
+        assert_ne!(pixel(&clean, 639, 1), t.app_bar, "the clean one has none");
+        assert!(!app.clean);
     }
 
     #[test]

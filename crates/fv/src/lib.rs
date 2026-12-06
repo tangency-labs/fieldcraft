@@ -58,6 +58,9 @@ pub enum Error {
     Limit(String),
     #[error(transparent)]
     Mesh(#[from] fieldcraft_mesh::Error),
+    /// The solution stopped being finite or its density stopped being positive.
+    #[error("{0}")]
+    Unstable(String),
     /// The run was cancelled between steps (the caller's progress reported it).
     #[error("cancelled")]
     Cancelled,

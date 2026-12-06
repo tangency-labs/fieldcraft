@@ -73,6 +73,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("results.import.vtu", "import", ""),
     ("results.export.vtu", "export", ""),
     ("results.animate", "play", ""),
+    ("results.fluid.forces", "graph", ""),
     ("solve.probe", "measure", ""),
     ("model.section.compute", "measure", ""),
     // Time stepping, until an implicit dynamic icon of FieldCraft's own is drawn (`cargo xtask icons`).

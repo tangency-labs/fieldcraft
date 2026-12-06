@@ -49,6 +49,7 @@ pub mod icons;
 pub mod inbox;
 pub mod links;
 pub mod menu;
+pub mod monitor;
 pub mod navigation;
 pub mod node_move;
 pub mod orbit;
@@ -519,6 +520,8 @@ pub struct ModelApp {
     shown_units: String,
     /// The reaction sums asked for last in the results panel.
     pub reactions: Option<Value>,
+    /// The finite-volume forces asked for last, with the step they are for (`None` reply: the read failed).
+    pub fluid_forces: Option<(String, Option<Value>)>,
     /// The XY plot, while it is open in the results panel.
     pub xy: Option<XyPlot>,
     /// Reference-coordinate path editor; numerical samples remain engine session state.
@@ -529,6 +532,8 @@ pub struct ModelApp {
     pub features_open: std::collections::BTreeSet<(String, u64)>,
     /// Whether results were shown last frame (the Results tab comes up when they appear).
     results_shown: bool,
+    /// Whether a fluid solve's monitor was live last frame (the Results tab, which draws it, comes up when it starts).
+    monitor_shown: bool,
     external_fit: Option<(u64, usize, u64, Option<String>)>,
     external_bounds: Aabb3,
     external_clock: Option<(u64, f64, usize)>,
@@ -549,6 +554,8 @@ pub struct ModelApp {
     prebuilt: Option<Prebuilt>,
     /// The frame-independent part of the results plot (scale, contour) and what it was built for.
     prepared: (Option<PlotKey>, results::Prepared),
+    /// What the live preview derives from the running solve's record, once per preview revision ([`monitor`]).
+    preview_cache: monitor::PreviewCache,
     /// The built scene, its key and the box around its datums (they reach beyond the model).
     scene: (Option<u64>, Scene, Aabb3),
     /// The setup's symbols, a layer of their own drawn at the camera's scale, its key and what
@@ -658,6 +665,8 @@ pub struct ModelApp {
     /// Set while [`ModelApp::capture`] draws the window offscreen: no pointer there is the
     /// user's, so the hover stays as it is.
     capturing: bool,
+    /// Set while [`ModelApp::capture_clean`] draws: the viewport and the results legend alone, with no cards, bars or toasts.
+    clean: bool,
     /// What a left drag in the viewport does.
     pub nav: NavMode,
     /// Where the window's regions were drawn last frame (`ui.inspect`'s `layout`).
@@ -737,11 +746,13 @@ impl ModelApp {
             probe: None,
             shown_units: String::new(),
             reactions: None,
+            fluid_forces: None,
             xy: None,
             path_editor: None,
             reply: None,
             features_open: Default::default(),
             results_shown: false,
+            monitor_shown: false,
             external_fit: None,
             external_bounds: Aabb3::EMPTY,
             external_clock: None,
@@ -753,6 +764,7 @@ impl ModelApp {
             bodies: (None, Vec::new()),
             prebuilt: None,
             prepared: (None, results::Prepared::default()),
+            preview_cache: monitor::PreviewCache::default(),
             scene: (None, Scene::default(), Aabb3::EMPTY),
             symbols: (None, Scene::default(), Drawn::default()),
             step_glyphs: (None, Glyphs::default()),
@@ -805,6 +817,7 @@ impl ModelApp {
             selected_mesh: false,
             pick: PickState::default(),
             capturing: false,
+            clean: false,
             nav: NavMode::default(),
             layout: std::collections::BTreeMap::new(),
             panel_rects: Vec::new(),
@@ -923,13 +936,20 @@ impl ModelApp {
             self.dialog = None;
         }
         // The results display commands reply with what is shown, which the viewport shows.
-        let display = (id.starts_with("results.") && id != "results.reactions") || id == "solve.run";
+        // The reaction sums and the forces show in the results panel, not the context panel.
+        let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
+        let display = (id.starts_with("results.") && !in_panel) || id == "solve.run";
         // The reaction sums show in the results panel, however they were asked for.
         if id == "results.reactions"
             && let Ok(v) = &r
         {
             self.reactions = Some(v.clone());
             self.shown_units = self.session.units().label();
+        }
+        if id == "results.fluid.forces"
+            && let Some(step) = params.get("step").and_then(Value::as_str)
+        {
+            self.fluid_forces = Some((step.to_string(), r.as_ref().ok().cloned()));
         }
         // The XY plot's series, however it was asked for; the panel opens on it.
         if id == "results.xy" && (r.is_ok() || params.get("path").is_none()) {
@@ -970,7 +990,7 @@ impl ModelApp {
             // reaction sums have their own place in the results panel).
             Ok(v) => {
                 let mut line = format!("{label}: {}", reply::summary_in(id, v, Some(self.session.units())));
-                if reply::is_rich(v) && !(id == "results.reactions" && self.plot().is_some()) {
+                if reply::is_rich(v) && !(in_panel && self.plot().is_some()) {
                     line.push_str(" (details in the panel)");
                     // Kept with their units: a live reply runs again in whatever units are shown then.
                     let params = self.session.params_with_units(id, &params);
@@ -1101,6 +1121,7 @@ impl ModelApp {
                 Some(o) if o.is_empty() => self.last_mesher_params(spec.id).unwrap_or(params),
                 _ => params,
             };
+            let field_given = params.get("field").is_some_and(|f| !f.is_null());
             // The schema's defaults are filled in, so the form starts as the command would run.
             let mut params = spec.form.map_or(params.clone(), |form| fieldcraft_engine::schema::prefill(form, &params));
             // A required reference with one obvious candidate starts picked.
@@ -1127,6 +1148,13 @@ impl ModelApp {
                     _ => Some(session.names(c)).filter(|n| n.len() == 1).and_then(|n| n.into_iter().next()).filter(|n| fits(c, n)),
                 };
                 form::preselect(form, obj, &pick);
+                // A contour starts on the field shown, one the result has.
+                if spec.id == "results.contour"
+                    && !field_given
+                    && let Some((_, start)) = fieldcraft_engine::results::Field::form_choices(session, obj.get("step").and_then(Value::as_str))
+                {
+                    obj.insert("field".into(), json!(start));
+                }
                 // The model's first step starts with every boundary condition and load active: a
                 // step accepted as it opens otherwise constrains and loads nothing (A4-3).
                 if spec.id == "model.step.create" && self.session.model.steps().is_empty() {
@@ -1472,6 +1500,7 @@ impl ModelApp {
                 self.probe = Some(self.read_probe(&reply, old.node, old.step, pick));
             }
         }
+        self.fluid_forces = None;
         if let Some(step) = self.reactions.as_ref().and_then(|r| r["step"].as_str()).map(str::to_string) {
             self.reactions = self.session.execute("results.reactions", &json!({"step": step})).ok();
         }
@@ -1536,13 +1565,20 @@ impl ModelApp {
         &self.symbols.2.notes
     }
 
+    /// Whether the window's chrome (cards, bars, toasts, pins, the probe) is drawn: a clean capture ([`ModelApp::capture_clean`])
+    /// is the viewport and the results legend alone.
+    pub(crate) fn chrome_drawn(&self) -> bool {
+        !self.clean
+    }
+
     /// The key of the current scene: the model revision, every setting the scene depends on and
     /// the results plot shown.
     pub fn scene_key(&self) -> u64 {
         let mut h = std::hash::DefaultHasher::new();
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
         let marks = fieldcraft_engine::view::geometry_marks(&self.session).map(|m| m as *const _ as usize);
-        (self.revision, self.ui.style, self.ui.show(), self.ui.dark, theme::revision(), plot, self.selected_datum(), marks).hash(&mut h);
+        (self.revision, self.ui.style, self.ui.show(), self.ui.dark, theme::revision(), plot, self.selected_datum(), marks, monitor::revision(self))
+            .hash(&mut h);
         self.session.section.map(|p| [p.origin.x, p.origin.y, p.origin.z, p.normal.x, p.normal.y, p.normal.z].map(f64::to_bits)).hash(&mut h);
         if let Some((_, view)) = fieldcraft_engine::external_view::visible(&self.session) {
             (self.session.external_generation(), view.frame, view.association, &view.field, view.component, &view.displacement, view.scale.to_bits())
@@ -1612,9 +1648,10 @@ impl ModelApp {
             self.external_display_error = None;
             let t = theme::Tokens::get(self.ui.dark);
             let (style, show) = (self.ui.style, self.ui.show());
-            let mut s = match &self.plot.1 {
-                Some(p) => results::scene(p, style, show, &t, Some(&self.session)),
-                None => {
+            let mut s = match (monitor::preview_scene(self, style, show, &t), &self.plot.1) {
+                (Some(s), _) => s,
+                (None, Some(p)) => results::scene(p, style, show, &t, Some(&self.session)),
+                (None, None) => {
                     let mut s = scene::build(&self.display.1, style, show, &t);
                     if let Some(plane) = &self.session.section {
                         fieldcraft_engine::view::cut_scene(&mut s, &self.session, &self.display.1, show, plane, None, &t.palette());
@@ -1644,7 +1681,9 @@ impl ModelApp {
                 if let Some(d) = self.datum_preview() {
                     datums.union(scene::datum_preview(&mut s, d, &self.display.1.bounds, &t));
                 }
-                scene::seeds(&mut s, &self.session.model, &self.pick.names, &self.display.1, &t);
+                if scene::seeds_shown(monitor::active(self)) {
+                    scene::seeds(&mut s, &self.session.model, &self.pick.names, &self.display.1, &t);
+                }
                 scene::sizes(&mut s, &self.session.model, &self.pick.names, &self.display.1, self.session.units(), &t);
             }
             self.scene = (Some(key), s, datums);
@@ -2694,7 +2733,24 @@ impl ModelApp {
             self.ui.select_tab(Tab::Results);
             self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::IfOffscreen);
         }
+        // A one-cell-deep finite-volume result opens looking along its normal, its edges off.
+        if shown
+            && !self.results_shown
+            && let Some((view, style)) = framing::opening_view(results::shown_normal(&self.session))
+        {
+            self.ui.style = style;
+            self.set_view(view);
+        }
         self.results_shown = shown;
+        let monitoring = monitor::active(self);
+        if monitoring && !self.monitor_shown {
+            self.ui.select_tab(Tab::Results);
+            if let Some((view, style)) = framing::opening_view(monitor::normal(self)) {
+                self.ui.style = style;
+                self.set_view(view);
+            }
+        }
+        self.monitor_shown = monitoring;
         // Another step or mode shown: its shape is framed if part of it is out of view.
         let shape = self.session.results_view.as_ref().map(|v| (v.step.clone(), v.mode));
         if shape.is_some() && shape != self.shape_shown {
@@ -2872,6 +2928,11 @@ impl ModelApp {
         solidcraft_ui_registry::clear_handles();
         self.show_gpu_errors();
         self.layout.clear();
+        if !self.chrome_drawn() {
+            self.shell.clear(self.ui.history_dock);
+            viewport::show(self, ui);
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let had_dialog = self.dialog.is_some();
         #[cfg(not(target_arch = "wasm32"))]
@@ -3331,6 +3392,16 @@ const SECTION_SIDE: f64 = 1e-6; // unit-factors: relative to the model's diagona
 const MIN_SECTION_DIAGONAL: f64 = 1e-9; // unit-factors: a floor in metres (SI)
 
 impl ModelApp {
+    /// Whether the ribbon lists `id`: in the Results workspace a command that does not fit the
+    /// shown step's kind is left out (scripts still get its refusal).
+    pub fn listed(&self, id: &str) -> bool {
+        if self.ui.workspace != Workspace::Results {
+            return true;
+        }
+        let command = catalogue::find(id).map_or(Some(id), |c| c.command());
+        command.and_then(fieldcraft_engine::find_command).is_none_or(|spec| self.session.applies_to_shown(spec))
+    }
+
     /// Why a toolbar entry or a command cannot start now: what its command needs that the
     /// session lacks (`fieldcraft_engine::requirement`). `None` when it can start, and for
     /// coming-soon entries and unknown ids (which say so themselves).
@@ -3351,7 +3422,7 @@ pub fn command_label(id: &str) -> &str {
 /// contour shown when it is none of those. Round-off beside the result's largest value is 0.
 fn probe_rows(reply: &Value, plot: Option<&results::Plot>, units: &DisplaySystem, node: u32, mode: usize) -> Vec<(String, String)> {
     use fieldcraft_engine::results::{Field, Pick, Quantity, displacements, magnitude, unit_of, with_unit as titled};
-    let at = reply.pointer("/nodes/0").cloned().unwrap_or(Value::Null);
+    let at = reply.pointer("/nodes/0").or_else(|| reply.pointer("/points/0")).cloned().unwrap_or(Value::Null);
     let vector = |key: &str| at.get(key).and_then(|v| serde_json::from_value::<[f64; 3]>(v.clone()).ok());
     let unit = |q: Quantity| unit_of(q, units);
     // The largest displacement of the result shown, in the display units: the scale round-off
@@ -3403,6 +3474,9 @@ fn probe_rows(reply: &Value, plot: Option<&results::Plot>, units: &DisplaySystem
     if let Some(v) = vector("velocity") {
         vector_row(&mut rows, "V", v, Quantity::Velocity, 0.0);
     }
+    if let Some(p) = at.get("pressure").and_then(Value::as_f64) {
+        rows.push((titled("p", unit(Quantity::Pressure).as_deref()), results::number(p)));
+    }
     if let Some(shape) = vector("shape") {
         rows.push((format!("Mode {mode} shape (normalised)"), results::components(&shape, largest)));
     }
@@ -3430,6 +3504,14 @@ mod tests {
     use fieldcraft_render::Vec3;
 
     use super::*;
+
+    /// probe_rows reads a finite-volume reply (`points[0]`): its pressure row and the vorticity row.
+    #[test]
+    fn probe_rows_read_a_finite_volume_reply() {
+        let reply = json!({"points": [{"velocity": [1.0, 0.0, 0.0], "speed": 1.0, "pressure": 2.0, "vorticity": 3.0}]});
+        let rows = probe_rows(&reply, None, &DisplaySystem::default(), 1, 1);
+        assert!(rows.iter().any(|(k, _)| k.starts_with('p')), "{rows:?}");
+    }
 
     #[test]
     fn commands_run_through_the_engine_and_report_in_the_status_bar() {

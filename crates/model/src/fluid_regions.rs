@@ -316,7 +316,17 @@ mod tests {
     }
 
     fn flow() -> FluidFv {
-        FluidFv { domain: "Wake".into(), end_time: 1.0, time_step: None, frames: 10, frames_from: None, ramp: None, reference: None, probes: vec![] }
+        FluidFv {
+            domain: "Wake".into(),
+            end_time: 1.0,
+            time_step: None,
+            frames: 10,
+            frames_from: None,
+            ramp: None,
+            reference: None,
+            probes: vec![],
+            vorticity_range: None,
+        }
     }
 
     fn lattice_domain(name: &str) -> FluidDomain {
@@ -457,6 +467,21 @@ mod tests {
         assert!(ok(FluidFv { frames_from: Some(1.0), ..flow() }).is_err(), "frames from the end time");
         assert!(ok(FluidFv { reference: Some(ForceReference { speed: -1.0, length: 1.0, depth: 1.0 }), ..flow() }).is_err());
         assert!(ok(FluidFv { probes: vec![[f64::INFINITY, 0.0, 0.0]], ..flow() }).is_err(), "a probe off the mesh is not finite");
+        assert!(ok(FluidFv { vorticity_range: Some(2.0), ..flow() }).is_ok());
+        assert!(ok(FluidFv { vorticity_range: Some(0.0), ..flow() }).is_err(), "a saved vorticity range is positive");
+    }
+
+    /// A saved vorticity range round-trips as its multiple of U/D; without one the key is absent, and a file without the key reads None.
+    #[test]
+    fn a_saved_vorticity_range_round_trips() {
+        let saved = Procedure::FluidFv(FluidFv { vorticity_range: Some(2.5), ..flow() });
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["vorticity_range"], 2.5);
+        assert_eq!(serde_json::from_value::<Procedure>(json).unwrap(), saved);
+        let auto = Procedure::FluidFv(flow());
+        let json = serde_json::to_value(&auto).unwrap();
+        assert!(json.get("vorticity_range").is_none(), "{json}");
+        assert_eq!(serde_json::from_value::<Procedure>(json).unwrap(), auto);
     }
 
     #[test]

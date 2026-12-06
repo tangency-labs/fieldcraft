@@ -25,6 +25,10 @@ pub struct FvResult {
     pub monitors: Vec<MonitorSeries>,
     pub warnings: Vec<String>,
     pub stop: StopReason,
+    /// The 2D slab's normal when the mesh is one cell deep and its front and back are paired; None in 3D.
+    pub normal: Option<[f64; 3]>,
+    /// The labels of the cells next to a wall face, sorted: the wall layer a contour's automatic range leaves out.
+    pub wall_cells: Vec<u32>,
 }
 
 /// The velocity and pressure of every cell at one time.
@@ -120,6 +124,14 @@ impl StopReason {
             StopReason::Limit { .. } => "limit",
         }
     }
+
+    /// Why the run stopped unstable or at a limit; none for a completed or cancelled run.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            StopReason::Unstable { detail, .. } | StopReason::Limit { detail } => Some(detail.as_str()),
+            StopReason::Completed {} | StopReason::Cancelled { .. } => None,
+        }
+    }
 }
 
 impl FvResult {
@@ -189,6 +201,11 @@ impl FvResult {
 }
 
 impl Reference {
+    /// The vorticity scale U / L (1/s).
+    pub fn rate(&self) -> f64 {
+        self.speed / self.length
+    }
+
     /// The drag and lift coefficients of a force: its components along the drag and lift directions over ½ ρ U² L D.
     pub fn coefficients(&self, force: [f64; 3]) -> (f64, f64) {
         let q = 0.5 * self.density * self.speed * self.speed * self.length * self.depth;

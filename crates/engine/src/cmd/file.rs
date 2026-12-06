@@ -1907,6 +1907,9 @@ mod tests {
         let mut magnetic = Session::default();
         crate::cmd::solve::tests::magnetostatic_plate(&mut magnetic);
         magnetic.execute("solve.magnetostatic", &json!({"step": "Motor"})).unwrap();
+        // A finite-volume step (since MCRSLT15).
+        let mut finite_volume = crate::fv::case::tests::channel([8, 4, 1]);
+        finite_volume.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
         for (s, name) in [
             (&mut implicit, "cantilever"),
             (&mut fluid, "couette"),
@@ -1914,8 +1917,29 @@ mod tests {
             (&mut contact, "blocks"),
             (&mut harmonic, "harmonic"),
             (&mut magnetic, "magnetostatic"),
+            (&mut finite_volume, "finite-volume"),
         ] {
             s.execute("file.save_as", &json!({"path": d.join(format!("{name}.fieldcraft"))})).unwrap();
+        }
+    }
+
+    /// Files the previous encoding (MCRSLT14) wrote open with their results and no note: this encoding only adds a kind.
+    #[test]
+    fn results_of_the_previous_encoding_open() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT14");
+        for (name, steps) in [
+            ("cantilever", &["Bend", "Modes"][..]),
+            ("couette", &["Shear"]),
+            ("impact", &["Impact"]),
+            ("blocks", &["Squeeze"]),
+            ("harmonic", &["Modes", "Shake"]),
+            ("magnetostatic", &["Motor"]),
+        ] {
+            let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
+            let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(file.results_note.is_none(), "{name}: {:?}", file.results_note);
+            let read: Vec<&str> = file.results.iter().map(|r| r.result.step()).collect();
+            assert_eq!(read, steps, "{name}");
         }
     }
 
@@ -1931,6 +1955,7 @@ mod tests {
             ("blocks", &["Squeeze"]),
             ("harmonic", &["Modes", "Shake"]),
             ("magnetostatic", &["Motor"]),
+            ("finite-volume", &["Flow"]),
         ] {
             let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
             let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1971,6 +1996,8 @@ mod tests {
             monitors: vec![],
             warnings: vec![],
             stop: StopReason::Completed {},
+            normal: None,
+            wall_cells: Vec::new(),
         };
         s.store_result(crate::StepResult::FluidFv(Box::new(result.clone())));
         let d = dir("fv-result");

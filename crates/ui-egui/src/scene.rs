@@ -91,6 +91,11 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, t: &Tokens) -> Sce
     fieldcraft_engine::view::build(display, style, show, &t.palette())
 }
 
+/// Whether the seed ticks and their counts are drawn: not while a solve runs (its mesh is not the design's to check).
+pub fn seeds_shown(solving: bool) -> bool {
+    !solving
+}
+
 /// Size of a seed's tick (points).
 const SEED_TICK: f64 = 6.0;
 
@@ -203,9 +208,11 @@ pub fn sizes(
 /// How many element edges of the drawn mesh lie along the geometry edge `run` (its polyline,
 /// `length` long): those whose ends and middle are all on it, counted once per element edge
 /// (a quadratic edge is drawn in pieces). 0 when the mesh has none there (not meshed).
+///
+/// Mesh nodes of an edge sit on it to rounding, so "on it" is [`edge_tolerance`]: nothing
+/// nearer than a thin slab's other face or a graded layer is taken in.
 fn meshed_divisions(display: &DisplayMesh, run: &[fieldcraft_render::SurfaceCurve], length: f64) -> usize {
-    // Within a small part of the edge: a curved edge's polyline is a chord of the true curve.
-    let tol = 0.01 * length;
+    let tol = edge_tolerance(run, length);
     let near = |p: Vec3| run.iter().any(|c| distance_to_segment(p, c.a, c.b) <= tol);
     let mut on: std::collections::BTreeSet<[u32; 2]> = std::collections::BTreeSet::new();
     for e in &display.edges {
@@ -214,6 +221,16 @@ fn meshed_divisions(display: &DisplayMesh, run: &[fieldcraft_render::SurfaceCurv
         }
     }
     on.len()
+}
+
+/// How far from the polyline `run` a node on its edge may lie: the rounding of the node
+/// positions (`length` times the square root of the machine epsilon), and, on a curved edge, the
+/// most any vertex stands off the chord through its neighbours (the polyline is a chord of the true
+/// curve, which the nodes lie on).
+fn edge_tolerance(run: &[fieldcraft_render::SurfaceCurve], length: f64) -> f64 {
+    let rounding = length * f64::EPSILON.sqrt();
+    let bend = run.windows(2).map(|w| distance_to_segment(w[0].b, w[0].a, w[1].b)).fold(0.0, f64::max);
+    rounding.max(bend)
 }
 
 fn distance_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f64 {
@@ -233,6 +250,12 @@ mod tests {
     use fieldcraft_model::{ElementKind, Model};
 
     use super::*;
+
+    #[test]
+    fn the_seed_overlay_is_not_drawn_during_a_solve() {
+        assert!(seeds_shown(false));
+        assert!(!seeds_shown(true));
+    }
 
     #[test]
     fn seeds_draw_ticks_at_their_nodes() {
@@ -288,8 +311,41 @@ mod tests {
         assert!(s.labels.is_empty(), "the mesh follows the seed");
     }
 
-    /// A face seed ticks every edge of its face, each by its own length in millimetres (the scene
+    /// A seeded edge of a one-cell-deep slab counts only the element edges along it, not the slab's other face.
+    #[test]
+    fn a_thin_slab_edge_counts_its_own_divisions() {
+        use fieldcraft_model::{Divisions, Entity, GeometryRef, Seed, SeedConstraint};
+        let mut d = DisplayMesh::default();
+        d.add_curves(&[vec![[0.0; 3], [10.0, 0.0, 0.0]]]);
+        let names = [crate::selection::BodyNames {
+            name: "B".into(),
+            faces: vec![],
+            edges: vec!["a|b".into()],
+            edge_faces: Vec::new(),
+            vertices: Vec::new(),
+        }];
+        let mut m = Model::default();
+        let edge = GeometryRef::new("B", Entity::Edge("a|b".into())).unwrap();
+        m.set_seed(Seed::new(edge, Divisions::Count(4), None, SeedConstraint::Exact).unwrap()).unwrap();
+        // 4 divisions along the edge and 4 along the slab's other face, 0.001 deep (far below 1 % of the length).
+        let x = |k: u32, z: f64| Vec3::new(10.0 * f64::from(k) / 4.0, 0.0, z);
+        for (z, base) in [(0.0, 0u32), (1e-3, 10)] {
+            for k in 0..4 {
+                d.edges.push(fieldcraft_render::DisplayEdge {
+                    p: [x(k, z), x(k + 1, z)],
+                    nodes: [base + k, base + k + 1],
+                    corners: [base + k, base + k + 1],
+                    feature: true,
+                });
+            }
+        }
+        let mut s = Scene::default();
+        seeds(&mut s, &m, &names, &d, &Tokens::dark());
+        assert!(s.labels.is_empty(), "{:?}", s.labels.iter().map(|l| &l.text).collect::<Vec<_>>());
+    }
+
     /// is in metres), and an edge's own seed in its place.
+    /// A face seed ticks every edge of its face, each by its own length in millimetres (the scene
     #[test]
     fn face_seeds_draw_ticks_on_every_edge_of_the_face() {
         use fieldcraft_model::{Divisions, Entity, GeometryRef, Seed, SeedConstraint};

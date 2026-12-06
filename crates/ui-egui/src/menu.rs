@@ -137,6 +137,10 @@ pub enum Action {
     Delete,
     /// Check a body's geometry (`geometry.check`).
     CheckGeometry,
+    /// Check a fluid region's finite-volume case (`model.fluid_region.check`); its reply shows in the context panel.
+    CheckRegion,
+    /// Solve the finite-volume step that names a fluid region (`solve.fluid`).
+    SolveRegion,
     /// Verify the elements of a set (`mesh.verify`).
     VerifySet,
     /// The quality of the mesh, or of the picked elements (`mesh.quality`).
@@ -245,6 +249,19 @@ fn push_entry(items: &mut Vec<kit::Item>, target: &Target, enabled: bool, id: &s
     items.push(kit::Item { tip: hover, ..kit::Item::action(id, label, "").on(enabled) });
 }
 
+/// The finite-volume step that names fluid region `region`, the one a solve of the region runs.
+pub fn region_step(app: &ModelApp, region: &str) -> Option<String> {
+    app.session.model.steps().iter().find(|st| st.procedure.fluid_region() == Some(region)).map(|st| st.name.clone())
+}
+
+/// The name of a definition target.
+fn target_name(target: &Target) -> Option<&str> {
+    match target {
+        Target::Def(_, name) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
 /// Whether command `id` can run in the session: an entry that opens its form is offered only then.
 fn runnable(app: &ModelApp, id: &str) -> bool {
     fieldcraft_engine::find_command(id).is_some_and(|spec| app.session.availability(spec).is_ok())
@@ -295,6 +312,12 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             if let Some((_, suppressed)) = suppression(app, *def, name) {
                 let (id, label) = if suppressed { ("unsuppress", "Unsuppress") } else { ("suppress", "Suppress") };
                 push_entry(&mut items, target, true, id, label, Action::Suppress(!suppressed));
+            }
+            if *def == Def::FluidRegion && runnable(app, "model.fluid_region.check") {
+                push_entry(&mut items, target, true, "check_region", "Check…", Action::CheckRegion);
+            }
+            if *def == Def::FluidRegion && region_step(app, name).is_some() && runnable(app, "solve.fluid") {
+                push_entry(&mut items, target, true, "solve_region", "Solve…", Action::SolveRegion);
             }
             if *def == Def::Set && runnable(app, "mesh.verify") {
                 push_entry(&mut items, target, true, "verify_set", "Verify Set…", Action::VerifySet);
@@ -429,6 +452,8 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "fit_view" => Action::FitView,
         "delete" => Action::Delete,
         "check_geometry" => Action::CheckGeometry,
+        "check_region" => Action::CheckRegion,
+        "solve_region" => Action::SolveRegion,
         "verify_set" => Action::VerifySet,
         "inspect_quality" => Action::InspectQuality,
         "create_set" => Action::CreateSet,
@@ -578,6 +603,14 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             }
             Ok(Value::Null)
         }
+        Action::CheckRegion => match &target {
+            Target::Def(Def::FluidRegion, name) => app.run("model.fluid_region.check", json!({"region": name})),
+            _ => Ok(Value::Null),
+        },
+        Action::SolveRegion => match (&target, region_step(app, target_name(&target).unwrap_or_default())) {
+            (Target::Def(Def::FluidRegion, _), Some(step)) => app.run("solve.fluid", json!({"step": step})),
+            _ => Ok(Value::Null),
+        },
         Action::VerifySet => {
             if let Target::Def(Def::Set, name) = &target {
                 app.open_form("mesh.verify", json!({"set": name}));
@@ -896,6 +929,21 @@ mod tests {
 
     use super::*;
     use crate::viewport;
+
+    /// A fluid region that no finite-volume step names has no step to solve it by.
+    #[test]
+    fn a_region_no_step_names_has_no_step_to_solve() {
+        let mut app = ModelApp::new(Session::default());
+        let air = fieldcraft_model::Material {
+            density: Some(1.2),
+            fluid: Some(fieldcraft_model::Fluid::Newtonian { viscosity: 1.8e-5 }),
+            ..Default::default()
+        };
+        app.session.model.add_material("Air", air).unwrap();
+        let region: fieldcraft_model::FluidRegion = serde_json::from_value(serde_json::json!({"material": "Air"})).unwrap();
+        app.session.model.add_fluid_region("Wake", region).unwrap();
+        assert_eq!(region_step(&app, "Wake"), None);
+    }
 
     /// Every hover text the item menu and the viewport menu show says what the entry does in
     /// words: none names a command id (owner's rule: no command ids as UI text).

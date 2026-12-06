@@ -12,6 +12,25 @@
 //! Fit, home and the standard views frame on request.
 
 use egui::Rect;
+use fieldcraft_render::StandardView;
+
+use crate::scene::Style;
+
+/// The view a finite-volume result opens in: looking along its slab's normal from the normal's side, with the element
+/// edges off (a one-cell-deep mesh's edges draw over its two faces). `None` for a 3D result, which keeps its view.
+pub fn opening_view(normal: Option<[f64; 3]>) -> Option<(StandardView, Style)> {
+    let [x, y, z] = normal?;
+    let view = if z.abs() >= x.abs() && z.abs() >= y.abs() {
+        if z >= 0.0 { StandardView::Top } else { StandardView::Bottom }
+    } else if x.abs() >= y.abs() {
+        if x >= 0.0 { StandardView::Right } else { StandardView::Left }
+    } else if y >= 0.0 {
+        StandardView::Back
+    } else {
+        StandardView::Front
+    };
+    Some((view, Style::Shaded))
+}
 
 /// A framing the viewport does when it next draws, once it knows its size and its overlays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -72,6 +91,15 @@ pub fn free_part(view: Rect, overlays: &[Rect]) -> [f64; 4] {
 
 #[cfg(test)]
 mod tests {
+    /// A one-cell-deep result opens looking along its normal with the edges off; a 3D result keeps its view.
+    #[test]
+    fn a_slab_opens_along_its_normal_without_edges() {
+        assert_eq!(opening_view(Some([0.0, 0.0, 1.0])), Some((StandardView::Top, Style::Shaded)));
+        assert_eq!(opening_view(Some([0.0, 0.0, -1.0])), Some((StandardView::Bottom, Style::Shaded)));
+        assert_eq!(opening_view(Some([0.0, -1.0, 0.0])), Some((StandardView::Front, Style::Shaded)));
+        assert_eq!(opening_view(None), None);
+    }
+
     use egui::{pos2, vec2};
 
     use super::*;

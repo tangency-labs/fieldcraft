@@ -30,6 +30,25 @@ const SHADER: &str = concat!(
 /// How long one wait for the device may take before the run gives up on it.
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Bytes of the status word's buffer.
+const STATUS_BYTES: u64 = 16;
+
+/// How long one wait for a mapping callback lasts before the poll is repeated.
+const CALLBACK_WAIT: Duration = Duration::from_millis(5);
+
+/// A host-readable buffer a copy lands in: a slot of a ring, reused once its [`Pending`] is collected.
+#[derive(Clone)]
+pub struct Staging(wgpu::Buffer);
+
+/// A copy into a [`Staging`] buffer in flight: it holds what the queue held when it was issued.
+#[must_use = "a pending copy keeps its staging buffer mapped until collected"]
+pub struct Pending {
+    staging: wgpu::Buffer,
+    submission: wgpu::SubmissionIndex,
+    rx: std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    regions: Vec<u64>,
+}
+
 /// Bytes of the `Params` uniform (the field order of `common.wgsl`).
 const PARAMS_BYTES: usize = 112;
 
@@ -485,20 +504,7 @@ impl Device {
     /// Profiling puts each dispatch in its own timed pass.
     pub fn submit(&self, parts: &[&[Resolved]]) -> Result<()> {
         let Some(times) = &self.times else {
-            let mut enc = self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv step") });
-            {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fv step"), timestamp_writes: None });
-                let mut previous = None;
-                for step in parts.iter().flat_map(|p| p.iter()) {
-                    if previous != Some(step.kernel) {
-                        pass.set_pipeline(&step.pipeline);
-                        previous = Some(step.kernel);
-                    }
-                    pass.set_bind_group(0, &step.group, &[]);
-                    pass.dispatch_workgroups(step.grid.0, step.grid.1, 1);
-                }
-            }
-            self.compute.queue().submit([enc.finish()]);
+            self.compute.queue().submit([self.encode(parts).finish()]);
             return Ok(());
         };
         let steps: Vec<&Resolved> = parts.iter().flat_map(|p| p.iter()).collect();
@@ -522,6 +528,119 @@ impl Device {
             total.seconds += seconds;
         }
         Ok(())
+    }
+
+    /// The command encoder of the resolved `parts` in order, one pass; a pipeline that repeats is not set again.
+    fn encode(&self, parts: &[&[Resolved]]) -> wgpu::CommandEncoder {
+        let mut enc = self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv step") });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fv step"), timestamp_writes: None });
+            let mut previous = None;
+            for step in parts.iter().flat_map(|p| p.iter()) {
+                if previous != Some(step.kernel) {
+                    pass.set_pipeline(&step.pipeline);
+                    previous = Some(step.kernel);
+                }
+                pass.set_bind_group(0, &step.group, &[]);
+                pass.dispatch_workgroups(step.grid.0, step.grid.1, 1);
+            }
+        }
+        enc
+    }
+
+    /// A host-readable buffer for `fields` (or the status word) to be copied into.
+    pub fn staging(&self, fields: &[Field]) -> Result<Staging> {
+        let mut bytes = 0u64;
+        for &field in fields {
+            bytes += 4 * self.sizes.count(field).ok_or_else(|| Error::Invalid(format!("the device has no field {field:?}")))? as u64;
+        }
+        Ok(self.staging_of(bytes))
+    }
+
+    /// A staging buffer for the status word.
+    pub fn status_staging(&self) -> Staging {
+        self.staging_of(STATUS_BYTES)
+    }
+
+    fn staging_of(&self, bytes: u64) -> Staging {
+        Staging(self.compute.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fv staging"),
+            size: padded(bytes),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }))
+    }
+
+    /// Submits `encoder` and maps `staging`, without waiting; `regions` are the byte lengths copied into it, in order.
+    fn watch(&self, encoder: wgpu::CommandEncoder, staging: &Staging, regions: Vec<u64>) -> Pending {
+        let submission = self.compute.queue().submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.0.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        Pending { staging: staging.0.clone(), submission, rx, regions }
+    }
+
+    /// [`Device::submit`] with a copy of the status word into `status` queued behind it, mapped without waiting: the
+    /// word as the submission left it. `status` must not be in flight.
+    pub fn submit_watched(&self, parts: &[&[Resolved]], status: &Staging) -> Result<Pending> {
+        let mut enc = if self.times.is_some() {
+            self.submit(parts)?;
+            self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv status") })
+        } else {
+            self.encode(parts)
+        };
+        enc.copy_buffer_to_buffer(&self.buffers.status, 0, &status.0, 0, STATUS_BYTES);
+        Ok(self.watch(enc, status, vec![STATUS_BYTES]))
+    }
+
+    /// A copy of `fields` into `into`, queued behind the work submitted so far and mapped without waiting. `into` must
+    /// come from [`Device::staging`] of the same fields and not be in flight.
+    pub fn request(&self, fields: &[Field], into: &Staging) -> Result<Pending> {
+        let mut enc = self.compute.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv staged readback") });
+        let (mut at, mut regions) = (0u64, Vec::with_capacity(fields.len()));
+        for &field in fields {
+            let count = self.sizes.count(field).ok_or_else(|| Error::Invalid(format!("the device has no field {field:?}")))?;
+            let bytes = 4 * count as u64;
+            if at + bytes > into.0.size() {
+                return Err(Error::Invalid("the staging buffer is smaller than the fields".into()));
+            }
+            enc.copy_buffer_to_buffer(self.buffer(field)?, 0, &into.0, at, bytes);
+            at += bytes;
+            regions.push(bytes);
+        }
+        Ok(self.watch(enc, into, regions))
+    }
+
+    /// The bytes of each region of a pending copy, waiting for it (and for nothing submitted after it).
+    pub fn collect(&self, pending: Pending) -> Result<Vec<Vec<u8>>> {
+        let deadline = std::time::Instant::now() + DEVICE_TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            self.compute
+                .device()
+                .poll(wgpu::PollType::Wait { submission_index: Some(pending.submission.clone()), timeout: Some(left) })
+                .map_err(gpu_error)?;
+            // Another thread's poll may have collected the callback without running it yet.
+            match pending.rx.recv_timeout(CALLBACK_WAIT.min(left)) {
+                Ok(mapped) => {
+                    mapped.map_err(gpu_error)?;
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {}
+                Err(e) => return Err(gpu_error(format!("the staged readback did not complete: {e}"))),
+            }
+        }
+        let mapped = pending.staging.slice(..).get_mapped_range().map_err(gpu_error)?;
+        let (mut at, mut parts) = (0usize, Vec::with_capacity(pending.regions.len()));
+        for &bytes in &pending.regions {
+            let end = at + bytes as usize;
+            parts.push(mapped.get(at..end).ok_or_else(|| gpu_error("a staged readback came back short"))?.to_vec());
+            at = end;
+        }
+        drop(mapped);
+        pending.staging.unmap();
+        Ok(parts)
     }
 
     /// Copies field `from` over field `to` on the device (both of the same size).
@@ -558,6 +677,12 @@ impl Device {
             .zip(counts)
             .map(|(bytes, count)| bytes.as_chunks::<4>().0.iter().take(count).map(|b| f32::from_le_bytes(*b)).collect())
             .collect())
+    }
+
+    /// The status word of a collected status copy.
+    pub fn status_word(parts: &[Vec<u8>]) -> Result<u32> {
+        let word = parts.first().and_then(|b| b.first_chunk::<4>()).ok_or_else(|| gpu_error("short status readback"))?;
+        Ok(u32::from_le_bytes(*word))
     }
 
     /// The status word, read back (this waits for everything submitted) and cleared.

@@ -18,14 +18,25 @@ pub const REYNOLDS: f64 = 100.0;
 const QUARTER_CELLS: u32 = 32;
 const FIRST_CELL: f64 = 0.195;
 const BLOCK_SIZE: f64 = 8.0;
-/// The output: frames kept, and the probes' mid-plane height above the plate's (mm).
-const FRAMES: u32 = 50;
+/// Frames kept per shedding period (the period from [`strouhal`]), from the start to the end of the run: the sample's
+/// replay choice, enough to follow each vortex across a period.
+const FRAMES_PER_PERIOD: f64 = 8.0;
+/// The probes' mid-plane height above the plate's (mm).
 const PROBE_HEIGHT: f64 = 0.5;
-/// Simulated convective times D/U, and shedding periods before the first kept frame.
+/// The Wake view's upstream edge (mm), past the plate's: the contour legend covers the left of the app's viewport (about
+/// 0.45 of its width at 1.6:1), and this edge puts the cylinder to the right of it.
+const WAKE_UPSTREAM: f64 = -350.0;
+/// The plate of [`DESIGN`] (mm): its outlet at 40 D, half its width, its thickness (a test holds [`DESIGN`] to them).
+const OUTLET: f64 = 400.0;
+const PLATE_HALF: f64 = 200.0;
+const PLATE_THICKNESS: f64 = 1.0;
+/// Simulated convective times D/U.
 const CONVECTIVE_TIMES: f64 = 150.0;
-const KEPT_PERIODS: f64 = 2.0;
 /// The inflow's start-up gust, a fraction of the speed.
 const GUST: f64 = 0.05;
+/// The saved vorticity contour range, ± this multiple of U/D: a display choice of the sample, not physics. Measured on the
+/// solved wake at its last frame: the largest |ω| beyond 1 D behind the cylinder, off the wall layer, 2.61 U/D, rounded up.
+pub const VORTICITY_RANGE: f64 = 3.0;
 /// Two converged discretisations of this flow (Re 100, lateral boundaries 16 D apart) give St 0.1624 and 0.1661: Behr,
 /// Hastreiter, Mittal & Tezduyar, Comput. Methods Appl. Mech. Engrg. 123:309–316, 1995, Table 4 (mesh M320).
 #[cfg(test)]
@@ -205,6 +216,14 @@ pub fn seeds(bodies: &[Shape], n_c: u32, wall: f64) -> Result<Vec<Value>> {
     Ok(commands)
 }
 
+/// The Wake view: a top view fitted to the box from [`WAKE_UPSTREAM`] to the outlet (y across the plate), so the cylinder sits
+/// clear of the legend. A camera only (no results): it applies once the step is shown.
+fn wake_view() -> Value {
+    json!({"name": "Wake", "camera": {"yaw": 0, "pitch": 90, "box": {
+        "min": [WAKE_UPSTREAM, -PLATE_HALF, 0.0], "max": [OUTLET, PLATE_HALF, PLATE_THICKNESS]
+    }}, "results": false})
+}
+
 /// The model: the samples' units, the O-grid's seeds and the blocks, Air from the library at
 /// 20 °C, the region `Wake` (inflow on the left and the two sides with a gust, outflow on the
 /// right, the cylinder a wall at rest) and the step `Flow`. The inflow speed U gives
@@ -221,7 +240,8 @@ pub fn script(bodies: &[Shape]) -> Result<Value> {
     let convective = diameter / speed;
     let period = convective / strouhal(REYNOLDS);
     let end = CONVECTIVE_TIMES * convective;
-    let from = end - KEPT_PERIODS * period;
+    // The whole run, from the start-up through the street forming to the settled street.
+    let frames = (end / (period / FRAMES_PER_PERIOD)).ceil() as u32;
     let u = sample_value(Quantity::Velocity, Typed::new(speed, "m/s"));
     let d = sample_value(Quantity::Length, DIAMETER);
     let probe = |x: f64| json!([x, 0.0, PROBE_HEIGHT]);
@@ -238,9 +258,10 @@ pub fn script(bodies: &[Shape]) -> Result<Value> {
             {"faces": [face("F1:+x")], "condition": {"type": "outflow", "pressure": 0}}
         ]}}),
         json!({"command": "model.step.create", "params": {"name": "Flow", "procedure": {
-            "type": "fluid_fv", "domain": "Wake", "end_time": end, "frames": FRAMES, "frames_from": from,
-            "probes": [probe(2.0 * d), probe(5.0 * d)]
+            "type": "fluid_fv", "domain": "Wake", "end_time": end, "frames": frames,
+            "vorticity_range": VORTICITY_RANGE, "probes": [probe(2.0 * d), probe(5.0 * d)]
         }}}),
+        json!({"command": "view.save", "params": wake_view()}),
     ]);
     Ok(Value::Array(script))
 }
@@ -280,6 +301,57 @@ mod tests {
         let region = s.execute("model.fluid_region.check", &json!({"region": "Wake"})).unwrap();
         assert_eq!(region["ok"], true, "{region}");
     }
+
+    /// The plate the design draws is the one the view and the probes are placed on: its outlet, half width and thickness.
+    #[test]
+    fn the_design_is_the_plate_of_the_constants() {
+        let design: Value = serde_json::from_str(DESIGN).unwrap();
+        let plate = &design["commands"][0]["params"];
+        let (length, width, height) = (plate["length"].as_f64().unwrap(), plate["width"].as_f64().unwrap(), plate["height"].as_f64().unwrap());
+        let corner = |i: usize| plate["corner"][i].as_f64().unwrap();
+        assert_eq!((corner(0) + length, corner(1), width / 2.0, height), (OUTLET, -PLATE_HALF, PLATE_HALF, PLATE_THICKNESS));
+    }
+
+    /// The Wake view is the sample's current view: at any viewport aspect the cylinder sits at its box's share of the
+    /// upstream run, and past the contour legend (about 0.45 of the width at 1.6:1, the app's legend); the box spans the
+    /// picture's width below 2:1, where it is the wider of the two.
+    #[test]
+    fn the_wake_view_fits_its_box_with_the_cylinder_clear_of_the_legend() {
+        let s = opened();
+        assert_eq!(s.view.current.as_deref(), Some("Wake"));
+        let Some(view) = s.view.saved("Wake") else { panic!("the sample's Wake view") };
+        let camera = view.camera.as_ref().expect("a camera");
+        let corner = |k: &str, i: usize| camera["box"][k][i].as_f64().expect("a box corner");
+        assert!((corner("min", 0) - WAKE_UPSTREAM).abs() < 1e-9 && (corner("max", 0) - OUTLET).abs() < 1e-9, "{camera:?}");
+        let aim = crate::view::camera(&Value::Object(camera.clone())).unwrap();
+        let to_si = |mm: f64| s.units().to_si(fieldcraft_model::units::Quantity::Length, mm).unwrap();
+        let (left, right, cylinder) = (to_si(WAKE_UPSTREAM), to_si(OUTLET), to_si(0.0));
+        let margin = fieldcraft_render::FIT_MARGIN;
+        let share = -WAKE_UPSTREAM / (OUTLET - WAKE_UPSTREAM);
+        for aspect in [1.13, 1.6, 2.0] {
+            let cam = crate::view::aim(&s, &aim, fieldcraft_render::Camera::default(), aspect).unwrap();
+            let (w, h) = (aspect * 1000.0, 1000.0);
+            let x = |p: f64| cam.to_screen(fieldcraft_render::Vec3::new(p, 0.0, 0.0), w, h, 1.0).unwrap().0 / w;
+            let (fl, fr, fc) = (x(left), x(right), x(cylinder));
+            assert!(fl >= margin - 1e-9 && fr <= 1.0 - margin + 1e-9, "aspect {aspect}: box {fl}..{fr}");
+            assert!(((fc - fl) / (fr - fl) - share).abs() < 1e-9, "aspect {aspect}: cylinder at {fc}");
+            if aspect == 1.6 {
+                assert!(fc > 0.45, "aspect {aspect}: the cylinder clears the legend at {fc}");
+            }
+            if aspect < 2.0 {
+                assert!((fl - margin).abs() < 1e-9 && (fr - (1.0 - margin)).abs() < 1e-9, "a wide box fills the width");
+            }
+        }
+    }
+
+    /// The sample's step carries the saved vorticity range its display is set to.
+    #[test]
+    fn the_cylinder_wake_step_carries_its_saved_vorticity_range() {
+        let s = opened();
+        let Some(step) = s.model.step("Flow") else { panic!("the sample's step") };
+        let fieldcraft_model::Procedure::FluidFv(flow) = &step.procedure else { panic!("a finite-volume step") };
+        assert_eq!(flow.vorticity_range, Some(VORTICITY_RANGE));
+    }
     /// The sample's first 20 CPU steps stay finite and move the fluid (the inflow's start-up and the wall's no-slip hold).
     #[test]
     #[ignore = "heavy: cargo xtask test --heavy (monthly heavy run)"]
@@ -309,7 +381,9 @@ mod tests {
         let lift: Vec<f64> = group.forces.iter().map(|f| f.iter().zip(reference.lift).map(|(a, b)| a * b).sum()).collect();
         let end = r.history.times.last().copied().unwrap();
         let magnitude: Vec<f64> = group.forces.iter().map(|f| f.iter().map(|a| a * a).sum::<f64>().sqrt()).collect();
-        let shed = fieldcraft_fv::shedding::shedding(&r.history.times, &lift, &magnitude, end / 2.0).unwrap();
+        let c = crate::fv::case::case(&s.model, "Flow", &fieldcraft_fv::Limits::default()).unwrap();
+        let limit = fieldcraft_fv::shedding::acoustic_limit(c.mesh.points(), c.fluid.sound_speed);
+        let shed = fieldcraft_fv::shedding::shedding(&r.history.times, &lift, &magnitude, end / 2.0, limit).unwrap();
         let measured = shed.frequency * reference.length / reference.speed;
         let expected = strouhal(REYNOLDS);
         eprintln!("St {measured} against {expected} ({:+.2} %)", 100.0 * (measured / expected - 1.0));

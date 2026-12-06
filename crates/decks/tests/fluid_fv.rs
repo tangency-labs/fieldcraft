@@ -41,6 +41,7 @@ fn model() -> Model {
         ramp: None,
         reference: None,
         probes: Vec::new(),
+        vorticity_range: None,
     };
     m.add_step(Step::new("Flow", Procedure::FluidFv(step)), None).unwrap();
     m

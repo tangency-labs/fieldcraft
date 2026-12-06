@@ -15,7 +15,7 @@ use std::sync::Arc;
 use fieldcraft_engine::flow::FlowPlot;
 use fieldcraft_engine::results::{Field, Kind, Pick, ResultsView, displacements, field_values, range};
 use fieldcraft_engine::{Session, StepResult};
-use fieldcraft_render::contour::{Bands, banded, bands_color};
+use fieldcraft_render::contour::{Bands, banded, bands_color, layer_range};
 use fieldcraft_render::{DisplayMesh, Scene, Vec3};
 
 use crate::Style;
@@ -41,6 +41,8 @@ pub struct Contour {
     pub max: (u32, f64),
     /// The value at every node, in the result's node order (empty for a fluid step's cells).
     pub values: Vec<f64>,
+    /// A finite-volume step's wall layer, left out of the automatic range: its extremes when they lie beyond it.
+    pub wall: Option<(f64, f64)>,
 }
 
 impl Contour {
@@ -72,6 +74,8 @@ pub struct Plot {
     pub amplitude: Option<f64>,
     /// The selected nodal field was not recorded for this frame.
     pub unavailable: bool,
+    /// Why the flow's slice or streamlines could not be drawn ([`Prepared::flow_error`]).
+    pub flow_error: Option<Arc<str>>,
     /// The display units, which the numbers shown with the plot (the contour's too) are in.
     pub units: fieldcraft_model::DisplaySystem,
     /// A harmonic step's animation angle ωt (radians), while it plays: the drawn shape is
@@ -86,6 +90,8 @@ pub struct Prepared {
     pub contour: Option<Arc<Contour>>,
     pub flow: Option<Arc<FlowPlot>>,
     pub unavailable: bool,
+    /// Why the flow's slice or streamlines could not be drawn.
+    pub flow_error: Option<Arc<str>>,
 }
 
 /// A mode's value as the results show it: its frequency, or a buckling mode's load factor.
@@ -137,6 +143,7 @@ impl Plot {
             }
             Kind::Heat(h) if h.times.len() > 1 => (h.times.len(), &|k| h.times.get(k).copied()),
             Kind::Fluid(f) => (f.frames.len(), &|k| f.frames.get(k).map(|f| f.time)),
+            Kind::FluidFv(f) => (f.frames.len(), &|k| f.frames.get(k).map(|f| f.time)),
             _ => return None,
         };
         let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
@@ -178,6 +185,15 @@ impl Plot {
     }
 }
 
+/// The 2D slab's normal of the shown finite-volume result; `None` without one, or for a 3D result.
+pub fn shown_normal(session: &Session) -> Option<[f64; 3]> {
+    let (_, r, _) = shown(session)?;
+    match r.kind() {
+        Kind::FluidFv(f) => f.normal,
+        _ => None,
+    }
+}
+
 /// The result the session's view shows, and whether it is current.
 pub fn shown(session: &Session) -> Option<(&ResultsView, &Arc<StepResult>, bool)> {
     let view = session.results_view.as_ref()?;
@@ -185,9 +201,9 @@ pub fn shown(session: &Session) -> Option<(&ResultsView, &Arc<StepResult>, bool)
     Some((view, result, current))
 }
 
-/// Whether the Results panel has content: a native plot or a visible imported result.
-pub fn panel_active(session: &Session) -> bool {
-    shown(session).is_some() || fieldcraft_engine::external_view::visible(session).is_some()
+/// Whether the Results panel has content: a native plot, a visible imported result or a running fluid solve's monitor.
+pub fn panel_active(app: &crate::ModelApp) -> bool {
+    shown(&app.session).is_some() || fieldcraft_engine::external_view::visible(&app.session).is_some() || crate::monitor::active(app)
 }
 
 /// The animation frame shown at time `now` (seconds), when something in the plot animates.
@@ -248,6 +264,7 @@ pub fn pick(view: &ResultsView, result: &StepResult, frame: Option<u64>) -> Pick
     let frames = match result.kind() {
         Kind::Explicit(e) => e.frames.len(),
         Kind::Fluid(f) => f.frames.len(),
+        Kind::FluidFv(f) => f.frames.len(),
         Kind::Static(r) => r.nonlinear.as_ref().map_or(0, |h| h.frames.len()),
         _ => 0,
     };
@@ -257,10 +274,56 @@ pub fn pick(view: &ResultsView, result: &StepResult, frame: Option<u64>) -> Pick
     p
 }
 
+/// A fluid step's flow at `pick`'s frame, or why it could not be drawn.
+fn trace(
+    session: &Session,
+    view: &ResultsView,
+    result: &Arc<StepResult>,
+    pick: Pick,
+    base: &DisplayMesh,
+    bodies: &[&str],
+) -> Result<FlowPlot, Arc<str>> {
+    let mut view = view.clone();
+    view.frame = pick.frame;
+    fieldcraft_engine::flow::plot_with_surfaces(&view, result, &session.traced, session, base, bodies).map_err(|e| e.to_string().into())
+}
+
 /// The deformation scale factor: the view's, or automatic ([`auto_scale`]), whether or not the
 /// view is deformed.
 pub fn scale(view: &ResultsView, result: &StepResult, pick: Pick, base: &DisplayMesh, units: &fieldcraft_model::DisplaySystem) -> f64 {
     fieldcraft_engine::results::shown_scale(view, result, pick, base.bounds.diagonal(), units)
+}
+
+type RangeKey = (Arc<StepResult>, Field, String);
+
+thread_local! {
+    /// The last finite-volume field range over all frames, in display units.
+    static ALL_FRAMES: std::cell::RefCell<Option<(RangeKey, (f64, f64))>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The colour range of `field` over every frame of a finite-volume result (display units), computed once per
+/// result, field and unit system.
+fn all_frames_range(session: &Session, result: &Arc<StepResult>, field: Field, pick: Pick, wall_nodes: &[u32]) -> (f64, f64) {
+    let units = session.units();
+    let key: RangeKey = (result.clone(), field, units.label().to_string());
+    if let Some(range) =
+        ALL_FRAMES.with(|c| c.borrow().as_ref().filter(|(k, _)| Arc::ptr_eq(&k.0, &key.0) && k.1 == key.1 && k.2 == key.2).map(|(_, r)| *r))
+    {
+        return range;
+    }
+    let frames = match result.kind() {
+        Kind::FluidFv(f) => f.frames.len(),
+        _ => 0,
+    };
+    let range = (0..frames)
+        .filter_map(|k| {
+            let values = field_values(&session.model, result, field, Pick { frame: Some(k), ..pick }).ok()?;
+            let values: Vec<f64> = values.iter().map(|v| field.shown(result, *v, units)).collect();
+            Some(layer_range(result.nodes(), &values, wall_nodes, field.is_signed()).range)
+        })
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), (c, d)| (a.min(c), b.max(d)));
+    ALL_FRAMES.with(|c| *c.borrow_mut() = Some((key, range)));
+    range
 }
 
 /// The part of the session's results plot that depends on what is drawn (`pick`), not on the
@@ -271,18 +334,19 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
     let own = result.own_display(base, bodies);
     let base = own.as_ref().unwrap_or(base);
     if matches!(result.kind(), Kind::Fluid(_)) {
-        let mut view = view.clone();
-        view.frame = pick.frame;
-        let flow = fieldcraft_engine::flow::plot_with_surfaces(&view, result, &session.traced, session, base, bodies).ok();
+        let (flow, flow_error) = match trace(session, view, result, pick, base, bodies) {
+            Ok(flow) => (Some(flow), None),
+            Err(error) => (None, Some(error)),
+        };
         // The legend's numbers in the display units (the cells are coloured in SI: the same
         // bands, as the conversion keeps the order and the spacing of values).
         let units = session.units();
         let cell = |field: Field, (k, v): (usize, f64)| (u32::try_from(k).unwrap_or(u32::MAX), field.shown(result, v, units));
         let contour = flow.as_ref().and_then(|p| p.contour.as_ref()).map(|c| {
             let bands = Bands { min: c.field.shown(result, c.bands.min, units), max: c.field.shown(result, c.bands.max, units), ..c.bands };
-            Arc::new(Contour { field: c.field, bands, min: cell(c.field, c.min), max: cell(c.field, c.max), values: Vec::new() })
+            Arc::new(Contour { field: c.field, bands, min: cell(c.field, c.min), max: cell(c.field, c.max), values: Vec::new(), wall: None })
         });
-        return Some(Prepared { scale: 0.0, contour, flow: flow.map(Arc::new), unavailable: false });
+        return Some(Prepared { scale: 0.0, contour, flow: flow.map(Arc::new), unavailable: false, flow_error });
     }
     let units = session.units();
     let mut unavailable = false;
@@ -318,10 +382,33 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         } else {
             (min.1, max.1)
         };
+        // A finite-volume step's automatic range leaves out its wall layer, whose shear dwarfs the wake.
+        let wall_nodes = match result.kind() {
+            Kind::FluidFv(f) => fieldcraft_engine::fv::fields::wall_nodes(&session.model, f),
+            _ => Vec::new(),
+        };
+        let layer = (!wall_nodes.is_empty()).then(|| layer_range(result.nodes(), &values, &wall_nodes, field.is_signed()));
+        let (lo, hi) = layer.map_or((lo, hi), |l| l.range);
+        // One colour scale across the frames, unless the view fixes the range itself.
+        let (lo, hi) = match result.kind() {
+            Kind::FluidFv(_) if view.range_min.is_none() || view.range_max.is_none() => {
+                let (a, b) = all_frames_range(session, result, field, pick, &wall_nodes);
+                (a.min(lo), b.max(hi))
+            }
+            _ => (lo, hi),
+        };
         let bands = Bands::clamped(lo, hi, shown(view.range_min), shown(view.range_max), view.bands);
-        Some(Arc::new(Contour { field, bands, min, max, values }))
+        let bands = if field.is_signed() { bands.centred() } else { bands };
+        let wall = layer.and_then(|l| l.beyond(bands.min, bands.max));
+        Some(Arc::new(Contour { field, bands, min, max, values, wall }))
     });
-    Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow: None, unavailable })
+    // A finite-volume step's field is nodal, coloured on the mesh; its streamlines go over it.
+    let (flow, flow_error) = match matches!(result.kind(), Kind::FluidFv(_)).then(|| trace(session, view, result, pick, base, bodies)) {
+        Some(Ok(flow)) => (Some(Arc::new(flow)), None),
+        Some(Err(error)) => (None, Some(error)),
+        None => (None, None),
+    };
+    Some(Prepared { scale: scale(view, result, pick, base, units), contour, flow, unavailable, flow_error })
 }
 
 /// The plot of the session's results view on the model's display data at animation `frame`,
@@ -364,7 +451,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
         _ => (&[], 0.0),
     };
     // A fluid step does not move the part: it stays drawn as it is, geometry included.
-    let display = if matches!(result.kind(), Kind::Fluid(_)) {
+    let display = if result.kind().is_flow() {
         base.clone()
     } else {
         base.displaced(|label| {
@@ -387,6 +474,7 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
         pick,
         amplitude,
         unavailable: prepared.unavailable,
+        flow_error: prepared.flow_error.clone(),
         units: session.units().clone(),
         cycle,
     })
@@ -400,19 +488,28 @@ pub fn plot(session: &Session, base: &DisplayMesh, bodies: &[&str], frame: Optio
 pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, session: Option<&fieldcraft_engine::Session>) -> Scene {
     let (style, show) = if show.mesh { (style, show) } else { (Style::Shaded, crate::scene::Show { mesh: true, ..show }) };
     let mut s = crate::scene::build(&plot.display, style, show, t);
+    s.unlit = matches!(plot.result.kind(), Kind::FluidFv(f) if f.normal.is_some());
+    if !matches!(plot.result.kind(), Kind::Fluid(_)) {
+        contour_scene(&mut s, plot, style, show, t, session);
+    }
     if let Some(flow) = &plot.flow {
         let stops = t.contour_stops();
         let colors = fieldcraft_engine::flow::FlowColors { stops: &stops, over: rgb(t.contour_over), plain: rgb(t.streamline) };
         fieldcraft_engine::flow::draw(flow, &mut s, &colors);
-        return s;
     }
+    s
+}
+
+/// The plot's faces split into contour bands (and its section cut, its caps carrying the field) over the scene `s` of its
+/// elements as drawn.
+fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, session: Option<&fieldcraft_engine::Session>) {
     let section = session.and_then(|x| x.section.map(|p| (x, p)));
     let palette = t.palette();
     let Some(c) = plot.contour.as_ref().filter(|_| style != Style::Wireframe && show.mesh) else {
         if let Some((x, plane)) = &section {
-            fieldcraft_engine::view::cut_scene(&mut s, x, &plot.display, show, plane, None, &palette);
+            fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, None, &palette);
         }
-        return s;
+        return;
     };
     let nodes = plot.result.nodes();
     let stops = t.contour_stops();
@@ -425,9 +522,8 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
     if let Some((x, plane)) = &section {
         let at = |l: u32| c.at(nodes, l);
         let field = fieldcraft_engine::view::CapField { at: &at, bands: &c.bands, color: &color };
-        fieldcraft_engine::view::cut_scene(&mut s, x, &plot.display, show, plane, Some(field), &palette);
+        fieldcraft_engine::view::cut_scene(s, x, &plot.display, show, plane, Some(field), &palette);
     }
-    s
 }
 
 /// A number as the results show it (legend, probe, reaction sums, solve summary): four
@@ -523,6 +619,97 @@ pub(crate) mod tests {
         s.execute("solve.static", &json!({})).unwrap();
         s.execute("solve.frequency", &json!({})).unwrap();
         s
+    }
+
+    /// A 2D finite-volume channel (4 m × 2 m × 0.1 m, `divisions` hexes, inflow `left` 1 m/s, outflow `right`, no-slip
+    /// `bottom`/`top`), solved on the CPU with vorticity shown.
+    pub(crate) fn solved_fv_channel(divisions: [usize; 3]) -> Session {
+        use fieldcraft_model::{Fluid, Material, Procedure, Step, steps::FluidFv};
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        s.model
+            .add_material("Air", Material { density: Some(1.2), fluid: Some(Fluid::Newtonian { viscosity: 1.8e-5 }), ..Material::default() })
+            .unwrap();
+        let corners = [[0., 0., 0.], [4., 0., 0.], [4., 2., 0.], [0., 2., 0.], [0., 0., 0.1], [4., 0., 0.1], [4., 2., 0.1], [0., 2., 0.1]];
+        s.execute(
+            "mesh.block",
+            &json!({"body": "Wake", "kind": "hex8", "corners": corners, "divisions": divisions,
+                    "faces": {"1": "front", "2": "back", "3": "bottom", "4": "right", "5": "top", "6": "left"}}),
+        )
+        .unwrap();
+        let face = |f: &str| json!({"body": "Wake", "face": f});
+        s.execute(
+            "model.fluid_region.create",
+            &json!({"name": "Wake", "material": "Air", "boundaries": [
+                {"faces": [face("left")], "condition": {"type": "inflow", "velocity": [1.0, 0.0, 0.0]}},
+                {"faces": [face("right")], "condition": {"type": "outflow", "pressure": 0}}]}),
+        )
+        .unwrap();
+        let flow = FluidFv {
+            domain: "Wake".into(),
+            end_time: 1.0,
+            time_step: None,
+            frames: 10,
+            frames_from: None,
+            ramp: None,
+            reference: None,
+            probes: vec![],
+            vorticity_range: None,
+        };
+        s.model.add_step(Step::new("Flow", Procedure::FluidFv(flow)), None).unwrap();
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        s.execute("results.contour", &json!({"field": "vorticity"})).unwrap();
+        s
+    }
+
+    /// The vorticity of a solved finite-volume channel reaches the viewport as bands: a contour with a range, more than
+    /// one colour drawn.
+    #[test]
+    fn fv_vorticity_contour_is_banded() {
+        let s = solved_fv_channel([8, 4, 1]);
+        let base = DisplayMesh::from_model(&s.model);
+        let p = plot(&s, &base, &[], None, &prepare(&s, &base, Pick::default(), &[]).unwrap()).unwrap();
+        let c = p.contour.as_ref().expect("a vorticity contour");
+        assert!(c.min.1 < c.max.1 && c.bands.min < c.bands.max, "range {:?}..{:?}", c.min, c.max);
+        let scene = scene(&p, Style::Shaded, crate::scene::Show::DEFAULT, &Tokens::get(false), Some(&s));
+        let colours: std::collections::BTreeSet<_> = scene.tris.iter().map(|t| (t.color.0, t.color.1, t.color.2)).collect();
+        assert!(colours.len() > 1, "one colour drawn: the plain mesh");
+    }
+
+    /// A finite-volume contour's automatic range leaves out the wall layer and the legend names its extremes; a range that
+    /// holds them names none.
+    #[test]
+    fn a_finite_volume_contour_range_leaves_out_the_wall_layer() {
+        let mut s = solved_fv_channel([8, 8, 1]);
+        let base = DisplayMesh::from_model(&s.model);
+        let p = plot(&s, &base, &[], None, &prepare(&s, &base, Pick::default(), &[]).unwrap()).unwrap();
+        let c = p.contour.as_ref().unwrap();
+        let (lo, hi) = c.wall.expect("the no-slip walls' shear lies beyond the interior's range");
+        assert!(lo < c.bands.min || hi > c.bands.max, "{:?} against {}..{}", c.wall, c.bands.min, c.bands.max);
+        assert!(c.min.1 <= lo && hi <= c.max.1, "the wall extremes are the field's own");
+        s.execute("results.contour", &json!({"field": "vorticity", "range": {"min": c.min.1 - 1.0, "max": c.max.1 + 1.0}})).unwrap();
+        let p = plot(&s, &base, &[], None, &prepare(&s, &base, Pick::default(), &[]).unwrap()).unwrap();
+        assert_eq!(p.contour.as_ref().unwrap().wall, None);
+    }
+
+    /// The cylinder-wake sample's solve records its wall layer: the cells along the cylinder, whose nodes a contour's
+    /// automatic range leaves out.
+    #[test]
+    #[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+    fn the_sample_solve_records_its_wall_layer() {
+        let mut s = Session::default();
+        s.execute("file.sample", &json!({"name": "cylinder-wake"})).unwrap();
+        s.execute("model.step.edit", &json!({"name": "Flow", "procedure": {"type": "fluid_fv", "domain": "Wake", "end_time": 1e-3}})).unwrap();
+        s.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        let (_, result, _) = shown(&s).unwrap();
+        let Kind::FluidFv(f) = result.kind() else { panic!("a finite-volume result") };
+        let wall = fieldcraft_engine::fv::fields::wall_nodes(&s.model, f);
+        assert!(
+            !f.wall_cells.is_empty() && !wall.is_empty() && wall.len() < f.nodes.len(),
+            "{} wall cells, {} wall nodes",
+            f.wall_cells.len(),
+            wall.len()
+        );
     }
 
     /// The label of the node at `xyz`, given in millimetres (the model is in metres).
@@ -860,8 +1047,14 @@ pub(crate) mod tests {
         s.execute("results.animate", &json!({})).unwrap();
         let mut prepared = prepare(&s, &base, Pick::default(), &[]).unwrap();
         let values = vec![35.0; shown(&s).unwrap().1.nodes().len()];
-        prepared.contour =
-            Some(Arc::new(Contour { field: Field::Temperature, bands: Bands::new(20.0, 50.0, 6), min: (1, 35.0), max: (1, 35.0), values }));
+        prepared.contour = Some(Arc::new(Contour {
+            field: Field::Temperature,
+            bands: Bands::new(20.0, 50.0, 6),
+            min: (1, 35.0),
+            max: (1, 35.0),
+            values,
+            wall: None,
+        }));
         let p = plot(&s, &base, &[], Some(0), &prepared).unwrap();
         assert!(Arc::ptr_eq(p.contour.as_ref().unwrap(), prepared.contour.as_ref().unwrap()));
         let mut view = shown(&s).unwrap().0.clone();

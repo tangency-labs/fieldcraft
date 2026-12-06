@@ -111,7 +111,7 @@ pub const MAX_LIVE_WARNINGS: usize = 100;
 pub const MAX_LIVE_ITEMS: usize = 64;
 
 /// The wire format of [`Live`]: a host reading another one's live record (a remote solve) refuses another format.
-pub const LIVE_FORMAT: u32 = 1;
+pub const LIVE_FORMAT: u32 = 3;
 
 /// What a run shows while it goes: bounded series, single numbers, warnings, the stop reason and a field preview.
 /// Reporting it never changes a result, and what it keeps depends only on what was reported, never on timing. It is
@@ -136,6 +136,13 @@ pub struct Live {
     pub stop: Option<Stop>,
     /// The last field preview; serialized without its values (see [`Preview`]).
     pub preview: Option<Preview>,
+    /// The unit normal of a two-dimensional run's slab (SI, dimensionless), for a host that frames the view on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<[f64; 3]>,
+    /// The sorted labels of the preview's cells next to a wall: the host leaves them out of the automatic colour range.
+    /// Set once by [`live_preview_walls`].
+    #[serde(with = "shared_labels")]
+    pub wall_cells: Arc<Vec<u32>>,
 }
 
 impl Default for Live {
@@ -153,6 +160,8 @@ impl Default for Live {
             warnings: Vec::new(),
             stop: None,
             preview: None,
+            normal: None,
+            wall_cells: Arc::default(),
         }
     }
 }
@@ -169,6 +178,21 @@ impl Live {
     }
 }
 
+/// A shared label list on the wire: a plain array.
+mod shared_labels {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(labels: &Arc<Vec<u32>>, s: S) -> Result<S::Ok, S::Error> {
+        labels.as_slice().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Vec<u32>>, D::Error> {
+        Vec::deserialize(d).map(Arc::new)
+    }
+}
+
 /// A value over time, thinned deterministically: it keeps the points whose index is a multiple of `stride`, and
 /// when it holds [`MAX_LIVE_POINTS`] it drops every second point and doubles the stride.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -177,6 +201,9 @@ pub struct Series {
     pub label: String,
     /// The name of a `units::Quantity` (SI values), for the host's unit conversion; none: dimensionless.
     pub quantity: Option<String>,
+    /// The value the run's bound on this series is (SI, as the values): the host shows it beside the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
     pub stride: u32,
     /// `[time, value]`.
     pub points: Vec<[f64; 2]>,
@@ -187,7 +214,7 @@ pub struct Series {
 
 impl Series {
     pub fn new(id: &str, label: &str, quantity: Option<&str>) -> Series {
-        Series { id: id.into(), label: label.into(), quantity: quantity.map(String::from), stride: 1, points: Vec::new(), seen: 0 }
+        Series { id: id.into(), label: label.into(), quantity: quantity.map(String::from), limit: None, stride: 1, points: Vec::new(), seen: 0 }
     }
 
     /// Offers the next point `(t, v)`.
@@ -268,7 +295,16 @@ impl Progress {
 
     /// What the run shows now (a copy; the default if a reporter panicked while holding it).
     pub fn live(&self) -> Live {
-        self.live.lock().map(|l| l.clone()).unwrap_or_default()
+        self.with_live(Live::clone)
+    }
+
+    /// `f` on what the run shows now, without a copy (the default if a reporter panicked while holding it). `f` runs
+    /// under the reporters' lock: keep it short and never report from it.
+    pub fn with_live<R>(&self, f: impl FnOnce(&Live) -> R) -> R {
+        match self.live.lock() {
+            Ok(live) => f(&live),
+            Err(_) => f(&Live::default()),
+        }
     }
 
     /// Reports observed, even when two reports have identical final values.
@@ -410,6 +446,24 @@ pub fn live_point(id: &str, label: &str, quantity: Option<&str>, t: f64, v: f64)
     });
 }
 
+/// The bound of series `id` is `limit` (SI, its values' quantity), when that series is reported (a finite limit only).
+pub fn live_limit(id: &str, limit: f64) {
+    live_set(|l| {
+        if let Some(s) = l.series.iter_mut().find(|s| s.id == id).filter(|_| limit.is_finite()) {
+            s.limit = Some(limit);
+        }
+    });
+}
+
+/// The slab's unit normal, for a two-dimensional run (finite components only).
+pub fn live_normal(normal: [f64; 3]) {
+    live_set(|l| {
+        if normal.iter().all(|v| v.is_finite()) {
+            l.normal = Some(normal);
+        }
+    });
+}
+
 /// A single number that holds for the run (dropped past [`MAX_LIVE_ITEMS`]).
 pub fn live_fact(id: &str, label: &str, value: f64, quantity: Option<&str>) {
     live_set(|l| {
@@ -441,6 +495,11 @@ pub fn live_preview(field: &str, t: f64, labels: &Arc<Vec<u32>>, values: Vec<f32
     });
 }
 
+/// Sets the labels of the preview's cells next to a wall (sorted, without repeats), once at the first preview.
+pub fn live_preview_walls(labels: &Arc<Vec<u32>>) {
+    live_set(|l| l.wall_cells = labels.clone());
+}
+
 /// `Err(Cancelled)` when this thread's command was cancelled; `Ok` with no [`Progress`]
 /// installed.
 pub fn check() -> crate::Result<()> {
@@ -450,6 +509,15 @@ pub fn check() -> crate::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wall layer's cell list travels with the live record, so a remote host draws the same colour range.
+    #[test]
+    fn the_wall_cells_travel_on_the_wire() {
+        assert!(Live::default().wall_cells.is_empty());
+        let live = Live { wall_cells: Arc::new(vec![3, 4]), ..Live::default() };
+        let back = Live::from_wire(&serde_json::to_string(&live).unwrap()).unwrap();
+        assert_eq!(*back.wall_cells, vec![3, 4]);
+    }
 
     #[test]
     fn backend_context_stays_with_its_reporter_when_commands_overlap() {
@@ -579,6 +647,27 @@ mod tests {
         }
         p.begin_command();
         assert_eq!(p.live(), Live::default());
+    }
+
+    /// A series' limit and the slab normal reach the host through the wire form; a non-finite normal is not recorded.
+    #[test]
+    fn a_limit_and_a_normal_survive_the_wire() {
+        let p = Progress::new();
+        scoped(Some(p.clone()), || {
+            live_point("mass_drift", "Mass drift", None, 0.0, 1e-5);
+            live_limit("mass_drift", 1e-4);
+            live_limit("no_such_series", 2.0);
+            live_normal([0.0, 0.0, 1.0]);
+            live_normal([f64::NAN, 0.0, 1.0]);
+        });
+        let live = p.live();
+        assert_eq!(live.series[0].limit, Some(1e-4));
+        assert_eq!(live.normal, Some([0.0, 0.0, 1.0]));
+        let wire = serde_json::to_string(&live).unwrap();
+        let back = Live::from_wire(&wire).unwrap();
+        assert_eq!(back.series[0].limit, Some(1e-4));
+        assert_eq!(back.normal, Some([0.0, 0.0, 1.0]));
+        assert_eq!(serde_json::to_string(&back).unwrap(), wire);
     }
 
     /// A live record goes through its JSON wire form and back unchanged (the preview's arrays stay behind), non-finite
