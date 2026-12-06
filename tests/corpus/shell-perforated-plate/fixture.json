@@ -1,0 +1,76 @@
+{
+  "note": "The corpus part's accepted results, written by `cargo xtask corpus --bless` (docs/meshing/corpus.md). A stage whose outcome changes, or a value outside its band, fails the corpus run and CI's heavy job. `platforms` lists what each platform blessed measured differently.",
+  "platforms": {
+    "linux-x86_64": {
+      "stages": {},
+      "values": {}
+    }
+  },
+  "stages": {
+    "build": "ok",
+    "shell_quad4": "error: mesh.shell failed",
+    "shell_tri3": "ok"
+  },
+  "values": {
+    "build.bodies": {
+      "band": 0,
+      "value": 1
+    },
+    "build.faces": {
+      "band": 0,
+      "value": 1
+    },
+    "build.triangles": {
+      "band": 0,
+      "value": 2104
+    },
+    "shell_tri3.angle_max_deg": {
+      "band": 1.1884717680851882e-7,
+      "value": 118.8461768085188
+    },
+    "shell_tri3.angle_min_deg": {
+      "band": 2.42036890041112e-8,
+      "value": 24.202689004111196
+    },
+    "shell_tri3.angle_p5_deg": {
+      "band": 4.471973902514614e-8,
+      "value": 44.718739025146135
+    },
+    "shell_tri3.angle_p95_deg": {
+      "band": 7.65170409403874e-8,
+      "value": 76.51604094038738
+    },
+    "shell_tri3.area_vs_solidcraft": {
+      "band": 1e-9,
+      "value": 0.029018400807206433
+    },
+    "shell_tri3.efficiency": {
+      "band": 8.93945917159114e-10,
+      "value": 0.8929459171591139
+    },
+    "shell_tri3.elements": {
+      "band": 0,
+      "value": 1844
+    },
+    "shell_tri3.interior_vertices": {
+      "band": 0,
+      "value": 777
+    },
+    "shell_tri3.nodes": {
+      "band": 0,
+      "value": 1021
+    },
+    "shell_tri3.quads": {
+      "band": 0,
+      "value": 0
+    },
+    "shell_tri3.regular_vertices": {
+      "band": 0,
+      "value": 0
+    },
+    "shell_tri3.triangles": {
+      "band": 0,
+      "value": 1844
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{"corpus": {"categories": ["midsurface", "boolean", "organic"]},
+ "commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "ShellCircle"}},
+  {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": 500.0}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "surface.extrude", "params": {"sketch": "ShellCircle", "distance": 1200.0, "body_name": "Shell"}},
+  {"command": "sketch.create", "params": {"plane": "XZ", "name": "HeadProfile"}},
+  {"command": "sketch.arc.three_point", "params": {"start": [500.0, -1200.0], "through": [484.983659, -1252.704628], "end": [444.444444, -1289.580642]}},
+  {"command": "sketch.arc.three_point", "params": {"start": [444.444444, -1289.580642], "through": [228.247216, -1367.377434], "end": [0, -1393.774225]}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "surface.revolve", "params": {"sketch": "HeadProfile", "axis": "Z", "body_name": "Head", "curves": ["a1", "a2"]}},
+  {"command": "sketch.create", "params": {"plane": {"origin": [300, 0, 0], "x_dir": [0, 1, 0], "y_dir": [0, 0, 1]}, "name": "NozzleCircle"}},
+  {"command": "sketch.circle.center", "params": {"center": [0, 600], "radius": 80}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "surface.extrude", "params": {"sketch": "NozzleCircle", "distance": 400, "body_name": "Nozzle"}},
+  {"command": "surface.trim", "params": {"body": "Shell", "tool": {"body": "Nozzle"}, "keep": [-500, 0, 600]}},
+  {"command": "surface.trim", "params": {"body": "Nozzle", "tool": {"body": "Shell", "point": [-500, 0, 300]}, "keep": [650, 0, 600]}}
+ ]}
