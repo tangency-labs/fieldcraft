@@ -17,9 +17,17 @@
 //!    corners at even spacing survive) and build the constrained Delaunay triangulation of that
 //!    half-resolution region, refined to twice the target size ([`cdt`]: Bowyer–Watson, Sloan
 //!    1993 recovery, Ruppert 1995 refinement without segment splitting).
-//! 2. Recombine adjacent triangles into strictly convex quadrilaterals, greedily, best first by
-//!    the smallest corner scaled Jacobian (Lee and Lo, *A new scheme for the generation of a
-//!    graded quadrilateral mesh*, Computers & Structures 52(5):847–857, 1994).
+//! 2. Recombine adjacent triangles into strictly convex quadrilaterals by an optimal matching of
+//!    the triangle graph (Blossom-Quad, Remacle et al. 2012, below; [`crate::matching`]): of the
+//!    candidate pairs, as few triangles left as possible, then the least total badness `1 − η`,
+//!    then the triangles that stay kept off the boundary. Each boundary vertex keeps the elements
+//!    its fan needs inside the matching: the pairs whose diagonal ends there share a budget of its
+//!    spare elements, which the pairing keeps exactly ([`crate::matching::pair`]), so no repair
+//!    follows it. Recombination itself is the indirect method of Lee and Lo, *A new
+//!    scheme for the generation of a graded quadrilateral mesh*, Computers & Structures
+//!    52(5):847–857, 1994, which pairs greedily; past the matching's caps the pairing is the best
+//!    found so far, or greedy (best first, within the same budgets), and
+//!    [`QuadStats::greedy_pairing`] says so.
 //! 3. Split every element once: a quadrilateral into four, a leftover triangle into three, through
 //!    edge mid nodes and a centre node. On a boundary edge the mid node is the prescribed point the
 //!    half-resolution loop skipped, so the final boundary nodes are exactly the input points. The
@@ -37,22 +45,27 @@
 //!   to be removed.
 //! - *Paving* (Blacker and Stephenson, IJNME 32(4):811–847, 1991) has the same front-collision
 //!   problem with no background triangulation to fall back on; it is the highest-risk choice.
-//! - *Blossom-Quad* (Remacle, Lambrechts, Seny, Marchandise, Johnen, Geuzaine, *Blossom-Quad: a
-//!   non-uniform quadrilateral mesh generator using a minimum-cost perfect-matching algorithm*,
-//!   IJNME 89(9):1102–1119, 2012; paper only, Gmsh's code is GPL) gives the best matching, but a
-//!   perfect matching of the triangle graph need not exist, so it still needs a fallback, and it
-//!   needs Edmonds' weighted blossom algorithm (cubic in the worst case).
+//! - *Blossom-Quad* alone (Remacle, Lambrechts, Seny, Marchandise, Johnen, Geuzaine,
+//!   *Blossom-Quad: a non-uniform quadrilateral mesh generator using a minimum-cost
+//!   perfect-matching algorithm*, IJNME 89(9):1102–1119, 2012; paper only, Gmsh's code is GPL)
+//!   gives the best pairing, but a perfect matching of the triangle graph need not exist, so it
+//!   still needs a fallback. Here its matching chooses the pairs and the split is the fallback,
+//!   the combination of Blossom-Quad's Table I (matching at twice the size, then one split). On
+//!   our own regions (`quad::tests::optimal_pairing_*`) the measured gain over greedy pairing is
+//!   regularity: far fewer triangles left to split, so fewer valence-3 nodes and more interior
+//!   nodes with four quadrilaterals. Mean and worst η stay within a few hundredths of greedy
+//!   pairing, either way; we do not claim Table I's quality gain (worst η 0.39 against 0.30).
 //!
 //! The split method is **all-quad by construction**: any triangulation of the half-resolution
 //! region becomes quadrilaterals only, whatever the matching found, so the only requirement is an
 //! even number of boundary points on every loop. Robustness on concave regions with holes is
 //! that of the constrained Delaunay triangulation, which exists for every valid input and is
 //! built here with exact predicates. The implementation risk is low: one triangulator (which the
-//! surface and tetrahedral work need anyway), a greedy matching and a local split. The cost is
-//! quality: the split creates irregular nodes (valence 3 at triangle centres, 6 at some coarse
-//! vertices) and triangle-born quads have a 120° corner; smoothing removes most of the
-//! distortion. If that proves too weak, the greedy matching can be replaced by Blossom-Quad's
-//! minimum-cost matching without touching the rest (fewer leftover triangles, same guarantee).
+//! surface and tetrahedral work need anyway), a matching and a local split. The cost is quality:
+//! the split creates irregular nodes (valence 3 at triangle centres, 6 at some coarse vertices)
+//! and triangle-born quads have a 120° corner; the optimal matching leaves the fewest triangles
+//! its candidate pairs and the boundary fans allow (unless it stops at a cap), and smoothing
+//! removes most of the remaining distortion.
 //!
 //! **Requirements and failure modes.**
 //! - Every loop has an even number of points, at least 6 when there is more than one loop (a
@@ -90,11 +103,14 @@ pub struct QuadOptions {
     pub max_elements: usize,
     /// Smoothing sweeps of the free mesher (0 turns smoothing off).
     pub smoothing_sweeps: usize,
+    /// Caps on the free mesher's optimal pairing of triangles; past them it pairs greedily and
+    /// says so ([`QuadStats::greedy_pairing`]).
+    pub matching: crate::matching::Limits,
 }
 
 impl Default for QuadOptions {
     fn default() -> Self {
-        QuadOptions { max_elements: 4_000_000, smoothing_sweeps: 10 }
+        QuadOptions { max_elements: 4_000_000, smoothing_sweeps: 10, matching: crate::matching::Limits::default() }
     }
 }
 
@@ -113,6 +129,12 @@ pub struct QuadStats {
     /// Free mesher: triangle pairs recombined, and triangles split on their own.
     pub recombined: usize,
     pub leftover_triangles: usize,
+    /// Free mesher: the cap the pairing stopped at (of [`QuadOptions::matching`], or of the branch
+    /// search, [`crate::matching::MAX_BRANCHES`]), when it did: the pairing is then the best found
+    /// so far, or greedy (best first), keeping every boundary fan but not proven the best. `None`
+    /// when no cap was reported: the pairing completed, and the mesh uses exactly that optimal
+    /// pairing, or no pairing ran at all (a mapped mesh, a single quadrilateral).
+    pub greedy_pairing: Option<String>,
 }
 
 impl Default for QuadStats {
@@ -125,6 +147,7 @@ impl Default for QuadStats {
             smoothing_converged: true,
             recombined: 0,
             leftover_triangles: 0,
+            greedy_pairing: None,
         }
     }
 }

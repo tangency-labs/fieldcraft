@@ -143,13 +143,23 @@ struct Section {
     from: &'static str,
     /// Why a four-sided curved face was meshed free instead of mapped, when it was.
     mapped_fallback: Option<String>,
+    /// Why the free mesher paired its triangles greedily, when the optimal matching stopped at a
+    /// cap.
+    greedy_pairing: Option<String>,
 }
 
 impl Section {
     /// A section of model nodes: each label once, in order of first use.
     fn of_labels(model: &Model, quads: &[[u32; 4]], from: &'static str) -> Result<Section> {
         let mut index: BTreeMap<u32, u32> = BTreeMap::new();
-        let mut s = Section { nodes: Vec::new(), labels: Vec::new(), quads: Vec::with_capacity(quads.len()), from, mapped_fallback: None };
+        let mut s = Section {
+            nodes: Vec::new(),
+            labels: Vec::new(),
+            quads: Vec::with_capacity(quads.len()),
+            from,
+            mapped_fallback: None,
+            greedy_pairing: None,
+        };
         for q in quads {
             let mut local = [0u32; 4];
             for (slot, &l) in local.iter_mut().zip(q) {
@@ -283,7 +293,7 @@ fn mesh_source_face(shape: &Shape, face: u32, size: f64, tolerance: f64) -> Resu
             _ => Err(EngineError::Params("the section mesher made an element that is not a quadrilateral".into())),
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(Section { labels: vec![None; nodes.len()], nodes, quads, from: "meshed", mapped_fallback: None })
+    Ok(Section { labels: vec![None; nodes.len()], nodes, quads, from: "meshed", mapped_fallback: None, greedy_pairing: m.greedy_pairing })
 }
 
 /// A quad mesh of one curved face of `shape` (exact surface `surface`, if it has one).
@@ -302,7 +312,15 @@ fn mesh_curved_face(shape: &Shape, face: u32, surface: Option<FaceSurface>, size
     let opts = fieldcraft_mesh::quad::QuadOptions { max_elements: MAX_SECTION_QUADS, ..Default::default() };
     let m = fieldcraft_mesh::quad::curved::face_quad_mesh(&body, size, &opts)?;
     let mesh = m.mesh;
-    Ok(Section { labels: vec![None; mesh.nodes.len()], nodes: mesh.nodes, quads: mesh.quads, from: "meshed", mapped_fallback: m.mapped_fallback })
+    let greedy_pairing = mesh.stats.greedy_pairing;
+    Ok(Section {
+        labels: vec![None; mesh.nodes.len()],
+        nodes: mesh.nodes,
+        quads: mesh.quads,
+        from: "meshed",
+        mapped_fallback: m.mapped_fallback,
+        greedy_pairing,
+    })
 }
 
 fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
@@ -517,7 +535,7 @@ fn hex_extrude(s: &mut Session, p: &Value) -> Result<Value> {
     s.model = model;
     let reply = json!({
         "body": body,
-        "section": {"from": section.from, "quadrilaterals": section.quads.len(), "nodes": n_src, "shared_nodes": section.labels.iter().flatten().count(), "mapped_fallback": section.mapped_fallback},
+        "section": {"from": section.from, "quadrilaterals": section.quads.len(), "nodes": n_src, "shared_nodes": section.labels.iter().flatten().count(), "mapped_fallback": section.mapped_fallback, "greedy_pairing": section.greedy_pairing},
         "layers": m.layers,
         "kind": "hex8",
         "elements": m.hexes.len(),
