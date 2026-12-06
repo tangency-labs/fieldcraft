@@ -304,6 +304,10 @@ fn shells() {
     // A concave quadrilateral: corner 3 pushed past the diagonal.
     let dart = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0.7, 0.3, 0.]];
     assert!(metric(&element_quality(ElementKind::Quad4, &dart).unwrap(), Metric::ScaledJacobian) < 0.0);
+    // Its reflex corner is measured inside the quadrilateral, past 180°: the corners add up to 360°.
+    let corners = shape::quad_corner_angles(dart);
+    assert!(corners[3] > 180.0 && close(corners.iter().sum(), 360.0), "{corners:?}");
+    assert!(close(metric(&element_quality(ElementKind::Quad4, &dart).unwrap(), Metric::MaxAngle), corners[3]));
     assert!(close(metric(&q, Metric::Warp), 0.0));
     assert!(close(metric(&element_quality(ElementKind::Quad4, &dart).unwrap(), Metric::Warp), 180.0));
 

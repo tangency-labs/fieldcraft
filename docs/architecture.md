@@ -216,7 +216,10 @@ Three checks keep the pin current:
    corners that stay, and Delaunay flips remove the needles left. Nodes go onto the exact faces
    (or their tessellation) and curves, so the mesh conforms across faces and bodies. Every
    operation keeps its triangles facing as before (exact predicates), and the finished mesh is
-   refused if a triangle is turned over against its face or has no area seen from it.
+   refused if a triangle is turned over against its face or has no area seen from it. The reply
+   measures the finished mesh (`shell::shell_quality`): quad and triangle counts, the spreads of
+   corner angle, scaled Jacobian, warp and η, the share of regular interior vertices (d4) and
+   the size efficiency τ, which the shell corpus freezes (Test corpus).
 7. **Quality.** Scaled Jacobian, aspect ratio, dihedral angles; every generated mesh is checked
    for valid Jacobians and conserved volume before it reaches the model. Validity is one
    criterion shared with both solvers (`fieldcraft_model::admissible_jacobian`: normalized
