@@ -61,6 +61,10 @@ proc-macro2 = { version = "1", default-features = false, features = ["span-locat
 # 3MF packages (docs/formats/tagged-mesh.md). The same zip line as SolidCraft, so one is built.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
+# zstd chunks of the results store (pure Rust; the encoder writes one level, the decoder reads all).
+# `hash` always on: it decides whether a frame carries its content checksum, so leaving it to feature
+# unification (solidcraft-io enables it) would make the written bytes depend on the binary.
+ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
 
 # content hashes and part checksums of .fieldcraft files (the version SolidCraft uses)
 sha2 = "0.11"
