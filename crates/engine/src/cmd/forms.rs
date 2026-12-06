@@ -3475,6 +3475,7 @@ pub const SAMPLE: &[Field] = &[choice(
         ("cooling-heat-sink", "Heat sink in forced air"),
         ("cooling-enclosure", "Sealed enclosure cooling"),
         ("cooling-aio", "AIO cooler radiator"),
+        ("cylinder-wake", "Cylinder wake (Re 100)"),
         ("heated-bracket", "Heated bracket"),
         ("bracket-hex", "Hex-meshed bracket"),
         ("crank-arm", "Bicycle crank arm"),
