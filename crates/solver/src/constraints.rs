@@ -621,8 +621,18 @@ struct Terms {
 
 impl Terms {
     fn row(&self, r: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
+        let (idx, val) = self.row_slices(r);
+        idx.iter().copied().zip(val.iter().copied())
+    }
+
+    fn row_indices(&self, r: usize) -> &[usize] {
         let (a, b) = (self.ptr.get(r).copied().unwrap_or(0), self.ptr.get(r + 1).copied().unwrap_or(0));
-        self.idx.get(a..b).unwrap_or_default().iter().copied().zip(self.val.get(a..b).unwrap_or_default().iter().copied())
+        self.idx.get(a..b).unwrap_or_default()
+    }
+
+    fn row_slices(&self, r: usize) -> (&[usize], &[f64]) {
+        let (a, b) = (self.ptr.get(r).copied().unwrap_or(0), self.ptr.get(r + 1).copied().unwrap_or(0));
+        (self.idx.get(a..b).unwrap_or_default(), self.val.get(a..b).unwrap_or_default())
     }
 
     fn is_empty_row(&self, r: usize) -> bool {
@@ -768,6 +778,11 @@ impl Dropped {
 pub struct Reduction {
     /// The degree of freedom of each free equation.
     pub eq_dof: Vec<usize>,
+    /// The free equation index of each degree of freedom (`usize::MAX` if not free).
+    dof_to_eq: Vec<usize>,
+    /// Whether `eq_dof` is strictly increasing (so sorted mesh columns map to sorted reduced
+    /// columns without per-row sorting on the plain-selection fast path).
+    eq_dof_sorted: bool,
     /// Whether a degree of freedom exists (the mesh nodes', and the reference point directions
     /// some coupling ties).
     pub active: Vec<bool>,
@@ -828,11 +843,86 @@ impl Budget {
     }
 }
 
+/// Rows per fixed parallel block on the plain-selection (`!has_dependents`) fast path.
+const SELECTION_BLOCK_ROWS: usize = 512;
+
+/// Rows per fixed parallel block on the general (`has_dependents`) path.
+/// Capped at `u16::MAX` so per-block `mark` tables use compact `u16` row tags (2 bytes per
+/// equation) while staying independent of the thread count.
+fn general_block_rows(n: usize) -> usize {
+    n.div_ceil(32).clamp(256, u16::MAX as usize)
+}
+
 /// An empty vector with room for `n` elements, or a limit error when the memory is not there.
 fn reserved<T>(n: usize) -> Result<Vec<T>> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).map_err(|_| Error::Limit(format!("cannot allocate {} for the reduced matrices", gigabytes(n.saturating_mul(8)))))?;
     Ok(v)
+}
+
+/// A vector of `n` copies of `fill`, or a limit error when the memory is not there.
+fn allocated<T: Copy>(n: usize, fill: T) -> Result<Vec<T>> {
+    let mut v = reserved(n)?;
+    v.resize(n, fill);
+    Ok(v)
+}
+
+/// Safe entry range of row `dof` in `pattern`.
+fn row_bounds(pattern: &Csr, dof: usize) -> std::ops::Range<usize> {
+    let start = pattern.ptr.get(dof).copied().unwrap_or(0);
+    let end = pattern.ptr.get(dof + 1).copied().unwrap_or(0).min(pattern.idx.len());
+    if start <= end { start..end } else { 0..0 }
+}
+
+/// Split the preallocated reduced `idx` and `vals` buffers into disjoint per-block mutable slices
+/// matching `fieldcraft_parallel::blocks(n, block_rows)` and row offsets `ptr`.
+fn split_output_blocks<'a, const M: usize>(
+    n: usize,
+    block_rows: usize,
+    ptr: &[usize],
+    idx: &'a mut [usize],
+    vals: &'a mut [Vec<f64>; M],
+) -> Vec<(std::ops::Range<usize>, &'a mut [usize], [&'a mut [f64]; M])> {
+    let mut idx_rem = idx;
+    let mut val_rems: [&mut [f64]; M] = vals.each_mut().map(Vec::as_mut_slice);
+    let mut tasks = Vec::with_capacity(n.div_ceil(block_rows.max(1)));
+    for range in fieldcraft_parallel::blocks(n, block_rows) {
+        let start = ptr.get(range.start).copied().unwrap_or(0);
+        let end = ptr.get(range.end).copied().unwrap_or(start);
+        let block_nnz = end.saturating_sub(start);
+        let (idx_head, idx_tail) = idx_rem.split_at_mut(block_nnz.min(idx_rem.len()));
+        idx_rem = idx_tail;
+        let mut val_heads: [&mut [f64]; M] = std::array::from_fn(|_| Default::default());
+        for i in 0..M {
+            let rem = std::mem::take(&mut val_rems[i]);
+            let (head, tail) = rem.split_at_mut(block_nnz.min(rem.len()));
+            val_heads[i] = head;
+            val_rems[i] = tail;
+        }
+        tasks.push((range, idx_head, val_heads));
+    }
+    tasks
+}
+
+/// Assemble the `M` reduced matrices without cloning `ptr`/`idx` for the last matrix, and mirror
+/// the lower triangle onto the upper one when `mirror` is set (in parallel across `M > 1`).
+fn finish_reduced<const M: usize>(n: usize, ptr: Vec<usize>, idx: Vec<usize>, vals: [Vec<f64>; M], mirror: bool) -> [Csr; M] {
+    let mut ptr_opt = Some(ptr);
+    let mut idx_opt = Some(idx);
+    let mut rem = M;
+    let mut out = vals.map(|val| {
+        rem -= 1;
+        let (p, i) = if rem == 0 {
+            (ptr_opt.take().unwrap_or_default(), idx_opt.take().unwrap_or_default())
+        } else {
+            (ptr_opt.clone().unwrap_or_default(), idx_opt.clone().unwrap_or_default())
+        };
+        Csr { n, ptr: p, idx: i, val }
+    });
+    if mirror {
+        fieldcraft_parallel::for_each_mut(&mut out, |_, m| m.mirror_lower());
+    }
+    out
 }
 
 pub(crate) fn gigabytes(bytes: usize) -> String {
@@ -1205,8 +1295,11 @@ impl Reduction {
                 _ => transfer.push_row(std::iter::empty()),
             }
         }
+        let eq_dof_sorted = eq_dof.windows(2).all(|w| w[0] < w[1]);
         Ok(Reduction {
             eq_dof,
+            dof_to_eq: eq,
+            eq_dof_sorted,
             active,
             free,
             columns,
@@ -1242,85 +1335,203 @@ impl Reduction {
             return Err(Error::Internal("matrices with different patterns".into()));
         }
         let pattern = mats.first().ok_or_else(|| Error::Internal("no matrix to reduce".into()))?;
+        if !self.has_dependents && self.kinematic.is_none() { self.reduce_selection(pattern, mats) } else { self.reduce_general(pattern, mats) }
+    }
+
+    /// Plain-selection fast path when no degree of freedom depends on others (`T_f` is a pure
+    /// subset and permutation with unit coefficients): skips `mark`/`acc` tables and `ca * v * cb`,
+    /// avoids per-row sorting when `eq_dof` is strictly increasing, and parallelizes counting and
+    /// fill across fixed row blocks.
+    fn reduce_selection<const M: usize>(&self, pattern: &Csr, mats: [&Csr; M]) -> Result<[Csr; M]> {
         let n = self.neq();
-        let mut mark = vec![usize::MAX; n];
-        // A plain selection has at most the mesh pattern's entries; otherwise count them first
-        // (stopping at the budget) so nothing larger than the budget is ever allocated.
-        let entries = if self.has_dependents {
-            let budget = Budget { matrices: M, ..self.budget };
-            let mut count = 0usize;
-            for e in 0..n {
-                for (dof, _) in self.columns.row(e) {
-                    for b in pattern.row(dof).0 {
-                        for (f, _) in self.free.row(*b) {
+        let eq_dof = self.eq_dof.as_slice();
+        let dof_to_eq = self.dof_to_eq.as_slice();
+        let row_counts: Vec<usize> = fieldcraft_parallel::map_grained(n, SELECTION_BLOCK_ROWS, |e| {
+            let Some(&dof) = eq_dof.get(e) else { return 0 };
+            let Some(cols) = pattern.idx.get(row_bounds(pattern, dof)) else { return 0 };
+            cols.iter().filter(|&&b| dof_to_eq.get(b).copied().unwrap_or(usize::MAX) != usize::MAX).count()
+        });
+        let mut ptr = Vec::with_capacity(n + 1);
+        ptr.push(0);
+        let mut total = 0usize;
+        for &cnt in &row_counts {
+            total += cnt;
+            ptr.push(total);
+        }
+        let mut idx = allocated(total, 0usize)?;
+        let mut vals: [Vec<f64>; M] = std::array::from_fn(|_| Vec::new());
+        for v in &mut vals {
+            *v = allocated(total, 0.0f64)?;
+        }
+        let mut tasks = split_output_blocks(n, SELECTION_BLOCK_ROWS, &ptr, &mut idx, &mut vals);
+        let sorted = self.eq_dof_sorted;
+        fieldcraft_parallel::for_each_mut(&mut tasks, |_, (range, block_idx, block_vals)| {
+            if sorted {
+                let mut out = 0usize;
+                for e in range.clone() {
+                    let Some(&dof) = eq_dof.get(e) else { continue };
+                    let bounds = row_bounds(pattern, dof);
+                    let Some(cols) = pattern.idx.get(bounds.clone()) else { continue };
+                    for (offset, &b) in cols.iter().enumerate() {
+                        let f = dof_to_eq.get(b).copied().unwrap_or(usize::MAX);
+                        if f != usize::MAX {
+                            let at = bounds.start + offset;
+                            if let Some(slot) = block_idx.get_mut(out) {
+                                *slot = f;
+                            }
+                            for i in 0..M {
+                                if let Some(slot) = block_vals[i].get_mut(out) {
+                                    // `0.0 + v` normalizes `-0.0` to `+0.0`, matching Gustavson's
+                                    // `0.0 + 1.0 * v * 1.0` bit for bit.
+                                    *slot = 0.0 + mats[i].val.get(at).copied().unwrap_or(0.0);
+                                }
+                            }
+                            out += 1;
+                        }
+                    }
+                }
+            } else {
+                let mut row_pairs: Vec<(usize, usize)> = Vec::new();
+                let mut out = 0usize;
+                for e in range.clone() {
+                    let Some(&dof) = eq_dof.get(e) else { continue };
+                    let bounds = row_bounds(pattern, dof);
+                    let Some(cols) = pattern.idx.get(bounds.clone()) else { continue };
+                    row_pairs.clear();
+                    for (offset, &b) in cols.iter().enumerate() {
+                        let f = dof_to_eq.get(b).copied().unwrap_or(usize::MAX);
+                        if f != usize::MAX {
+                            row_pairs.push((f, bounds.start + offset));
+                        }
+                    }
+                    row_pairs.sort_unstable_by_key(|&(f, _)| f);
+                    let count = row_pairs.len();
+                    if let Some(dst_idx) = block_idx.get_mut(out..out + count) {
+                        for (slot, &(f, _)) in dst_idx.iter_mut().zip(&row_pairs) {
+                            *slot = f;
+                        }
+                    }
+                    for i in 0..M {
+                        let src_val = mats[i].val.as_slice();
+                        if let Some(dst_val) = block_vals[i].get_mut(out..out + count) {
+                            for (slot, &(_, at)) in dst_val.iter_mut().zip(&row_pairs) {
+                                *slot = 0.0 + src_val.get(at).copied().unwrap_or(0.0);
+                            }
+                        }
+                    }
+                    out += count;
+                }
+            }
+        });
+        Ok(finish_reduced(n, ptr, idx, vals, false))
+    }
+
+    /// General Gustavson reduction when dependent degrees of freedom exist: parallel symbolic
+    /// counting and numeric accumulation across fixed row blocks with per-block reusable
+    /// `mark`/`acc`/`touched` workspaces, preserving exact per-row accumulation order.
+    fn reduce_general<const M: usize>(&self, pattern: &Csr, mats: [&Csr; M]) -> Result<[Csr; M]> {
+        let n = self.neq();
+        let budget = Budget { matrices: M, ..self.budget };
+        let check_budget = self.has_dependents;
+        let block_rows = general_block_rows(n);
+        let mut row_counts = vec![0usize; n];
+        fieldcraft_parallel::chunks_mut(&mut row_counts, block_rows, |block_idx, counts| {
+            let row_start = block_idx * block_rows;
+            let mut mark = vec![u16::MAX; n];
+            let mut block_total = 0usize;
+            for (local_e, slot) in counts.iter_mut().enumerate() {
+                let e = row_start + local_e;
+                let tag = local_e as u16;
+                let mut row_nnz = 0usize;
+                for &dof in self.columns.row_indices(e) {
+                    let Some(cols) = pattern.idx.get(row_bounds(pattern, dof)) else { continue };
+                    for &b in cols {
+                        for &f in self.free.row_indices(b) {
                             if let Some(m) = mark.get_mut(f)
-                                && *m != e
+                                && *m != tag
                             {
-                                *m = e;
-                                count += 1;
+                                *m = tag;
+                                row_nnz += 1;
                             }
                         }
                     }
                 }
-                if budget.exceeded(count) {
-                    return Err(Error::Limit(format!(
-                        "the reduced matrices need more than {} (the limit is {}); couplings tie too many nodes together",
-                        gigabytes(budget.bytes(count)),
-                        gigabytes(budget.max_bytes)
-                    )));
+                *slot = row_nnz;
+                block_total = block_total.saturating_add(row_nnz);
+                if check_budget && budget.exceeded(block_total) {
+                    break;
                 }
             }
-            mark.iter_mut().for_each(|m| *m = usize::MAX);
-            count
-        } else {
-            pattern.idx.len()
-        };
-        let mut acc = vec![[0.0; M]; n];
-        let mut touched: Vec<usize> = Vec::new();
+        });
         let mut ptr = Vec::with_capacity(n + 1);
         ptr.push(0);
-        let mut idx: Vec<usize> = reserved(entries)?;
+        let mut total = 0usize;
+        for &cnt in &row_counts {
+            total = total.saturating_add(cnt);
+            if check_budget && budget.exceeded(total) {
+                return Err(Error::Limit(format!(
+                    "the reduced matrices need more than {} (the limit is {}); couplings tie too many nodes together",
+                    gigabytes(budget.bytes(total)),
+                    gigabytes(budget.max_bytes)
+                )));
+            }
+            ptr.push(total);
+        }
+        let mut idx = allocated(total, 0usize)?;
         let mut vals: [Vec<f64>; M] = std::array::from_fn(|_| Vec::new());
         for v in &mut vals {
-            *v = reserved(entries)?;
+            *v = allocated(total, 0.0f64)?;
         }
-        for e in 0..n {
-            touched.clear();
-            for (dof, ca) in self.columns.row(e) {
-                let (start, end) = (pattern.ptr.get(dof).copied().unwrap_or(0), pattern.ptr.get(dof + 1).copied().unwrap_or(0));
-                for at in start..end {
-                    let Some(&b) = pattern.idx.get(at) else { continue };
-                    let v: [f64; M] = std::array::from_fn(|i| mats.get(i).and_then(|m| m.val.get(at)).copied().unwrap_or(0.0));
-                    for (f, cb) in self.free.row(b) {
-                        let (Some(m), Some(x)) = (mark.get_mut(f), acc.get_mut(f)) else { continue };
-                        if *m != e {
-                            *m = e;
-                            *x = [0.0; M];
-                            touched.push(f);
+        let mut tasks = split_output_blocks(n, block_rows, &ptr, &mut idx, &mut vals);
+        fieldcraft_parallel::for_each_mut(&mut tasks, |_, (range, block_idx, block_vals)| {
+            let mut mark = vec![u16::MAX; n];
+            let mut acc = vec![[0.0; M]; n];
+            let mut touched: Vec<usize> = Vec::new();
+            let mut out = 0usize;
+            for (local_e, e) in range.clone().enumerate() {
+                let tag = local_e as u16;
+                touched.clear();
+                let (c_dofs, c_vals) = self.columns.row_slices(e);
+                for (&dof, &ca) in c_dofs.iter().zip(c_vals) {
+                    let bounds = row_bounds(pattern, dof);
+                    let Some(cols) = pattern.idx.get(bounds.clone()) else { continue };
+                    for (offset, &b) in cols.iter().enumerate() {
+                        let (f_cols, f_vals) = self.free.row_slices(b);
+                        if f_cols.is_empty() {
+                            continue;
                         }
-                        for i in 0..M {
-                            x[i] += ca * v[i] * cb;
+                        let at = bounds.start + offset;
+                        // `(ca * v[i]) * cb` is identical to `ca * v[i] * cb` in IEEE-754.
+                        let ca_v: [f64; M] = std::array::from_fn(|i| ca * mats[i].val.get(at).copied().unwrap_or(0.0));
+                        for (&f, &cb) in f_cols.iter().zip(f_vals) {
+                            let (Some(m), Some(x)) = (mark.get_mut(f), acc.get_mut(f)) else { continue };
+                            if *m != tag {
+                                *m = tag;
+                                *x = [0.0; M];
+                                touched.push(f);
+                            }
+                            for i in 0..M {
+                                x[i] += ca_v[i] * cb;
+                            }
                         }
                     }
                 }
-            }
-            touched.sort_unstable();
-            for &f in &touched {
-                idx.push(f);
-                let x = acc.get(f).copied().unwrap_or([0.0; M]);
-                for i in 0..M {
-                    vals[i].push(x[i]);
+                touched.sort_unstable();
+                let count = touched.len();
+                if let Some(dst_idx) = block_idx.get_mut(out..out + count) {
+                    dst_idx.copy_from_slice(&touched);
                 }
+                for i in 0..M {
+                    if let Some(dst_val) = block_vals[i].get_mut(out..out + count) {
+                        for (slot, &f) in dst_val.iter_mut().zip(&touched) {
+                            *slot = acc.get(f).map_or(0.0, |x| x[i]);
+                        }
+                    }
+                }
+                out += count;
             }
-            ptr.push(idx.len());
-        }
-        Ok(vals.map(|val| {
-            let mut out = Csr { n, ptr: ptr.clone(), idx: idx.clone(), val };
-            if self.has_dependents {
-                out.mirror_lower();
-            }
-            out
-        }))
+        });
+        Ok(finish_reduced(n, ptr, idx, vals, self.has_dependents))
     }
 
     /// The reduced right-hand side T_fᵀ (f − K T_p u_p); `k` is over the mesh's degrees of freedom.
@@ -2031,5 +2242,413 @@ mod tests {
             assert!(!budget.exceeded(entries));
             assert!(budget.exceeded(entries + 1));
         }
+    }
+
+    fn build_grid_3d(nx: usize, ny: usize, nz: usize, with_point: bool) -> (DofLayout, Csr, Csr, Csr) {
+        use crate::sparse::NodeGraph;
+        let nodes = nx * ny * nz;
+        let mut b = DofLayout::builder();
+        for label in 1..=nodes as u32 {
+            b.node(label, DofSet::TRANSLATIONS);
+        }
+        if with_point {
+            b.point((nodes + 1) as u32, DofSet::STRUCTURAL);
+        }
+        let layout = b.build();
+        let node = |ix: usize, iy: usize, iz: usize| (iz * ny + iy) * nx + ix;
+        let mut elems = Vec::with_capacity((nx - 1) * (ny - 1) * (nz - 1));
+        for iz in 0..nz - 1 {
+            for iy in 0..ny - 1 {
+                for ix in 0..nx - 1 {
+                    elems.push([
+                        node(ix, iy, iz),
+                        node(ix + 1, iy, iz),
+                        node(ix, iy + 1, iz),
+                        node(ix + 1, iy + 1, iz),
+                        node(ix, iy, iz + 1),
+                        node(ix + 1, iy, iz + 1),
+                        node(ix, iy + 1, iz + 1),
+                        node(ix + 1, iy + 1, iz + 1),
+                    ]);
+                }
+            }
+        }
+        let graph = NodeGraph::new(nodes, elems.iter());
+        let mut k = graph.zero_matrix(&layout);
+        let mut m = graph.zero_matrix(&layout);
+        let mut c = graph.zero_matrix(&layout);
+        for r in 0..k.n {
+            for at in k.ptr[r]..k.ptr[r + 1] {
+                let col = k.idx[at];
+                let (lo, hi) = if r <= col { (r, col) } else { (col, r) };
+                if r == col {
+                    k.val[at] = 100.0 + (r % 17) as f64 * 0.75;
+                    m.val[at] = 1.5 + (r % 13) as f64 * 0.125;
+                    c.val[at] = 0.25 + (r % 11) as f64 * 0.05;
+                } else if (lo + hi).is_multiple_of(29) {
+                    // Explicit `-0.0` entries verify IEEE-754 sign normalization bit for bit.
+                    k.val[at] = -0.0;
+                    m.val[at] = -0.0;
+                    c.val[at] = 0.01 * ((lo % 5) as f64 - 2.0);
+                } else {
+                    let sign = if (lo ^ hi) & 1 == 0 { 1.0 } else { -1.0 };
+                    k.val[at] = sign * (1.0 + ((lo * 7 + hi * 3) % 19) as f64) / 13.0;
+                    m.val[at] = sign * (0.2 + ((lo * 5 + hi * 11) % 17) as f64) / 31.0;
+                    c.val[at] = sign * (0.05 + ((lo * 3 + hi * 13) % 23) as f64) / 47.0;
+                }
+            }
+        }
+        (layout, k, m, c)
+    }
+
+    fn reference_reduce<const M: usize>(red: &Reduction, mats: [&Csr; M]) -> Result<[Csr; M]> {
+        let pattern = mats.first().ok_or_else(|| Error::Internal("no matrix to reduce".into()))?;
+        let n = red.neq();
+        let mut mark = vec![usize::MAX; n];
+        let mut acc = vec![[0.0; M]; n];
+        let mut touched: Vec<usize> = Vec::new();
+        let mut ptr = Vec::with_capacity(n + 1);
+        ptr.push(0);
+        let mut idx: Vec<usize> = Vec::new();
+        let mut vals: [Vec<f64>; M] = std::array::from_fn(|_| Vec::new());
+        for e in 0..n {
+            touched.clear();
+            for (dof, ca) in red.columns.row(e) {
+                let (start, end) = (pattern.ptr.get(dof).copied().unwrap_or(0), pattern.ptr.get(dof + 1).copied().unwrap_or(0));
+                for at in start..end {
+                    let Some(&b) = pattern.idx.get(at) else { continue };
+                    let v: [f64; M] = std::array::from_fn(|i| mats.get(i).and_then(|m| m.val.get(at)).copied().unwrap_or(0.0));
+                    for (f, cb) in red.free.row(b) {
+                        let (Some(m), Some(x)) = (mark.get_mut(f), acc.get_mut(f)) else { continue };
+                        if *m != e {
+                            *m = e;
+                            *x = [0.0; M];
+                            touched.push(f);
+                        }
+                        for i in 0..M {
+                            x[i] += ca * v[i] * cb;
+                        }
+                    }
+                }
+            }
+            touched.sort_unstable();
+            for &f in &touched {
+                idx.push(f);
+                let x = acc.get(f).copied().unwrap_or([0.0; M]);
+                for i in 0..M {
+                    vals[i].push(x[i]);
+                }
+            }
+            ptr.push(idx.len());
+        }
+        Ok(vals.map(|val| {
+            let mut out = Csr { n, ptr: ptr.clone(), idx: idx.clone(), val };
+            if red.has_dependents {
+                // Reference binary-search mirror_lower.
+                for r in 0..out.n {
+                    let (start, end) = (out.ptr[r], out.ptr[r + 1]);
+                    for at in start..end {
+                        let c = out.idx[at];
+                        if c <= r {
+                            continue;
+                        }
+                        let (cs, ce) = (out.ptr[c], out.ptr[c + 1]);
+                        if let Ok(i) = out.idx[cs..ce].binary_search(&r) {
+                            out.val[at] = out.val[cs + i];
+                        }
+                    }
+                }
+            }
+            out
+        }))
+    }
+
+    fn assert_csr_bit_identical(got: &Csr, want: &Csr, label: &str) {
+        assert_eq!(got.n, want.n, "{label}: n");
+        assert_eq!(got.ptr, want.ptr, "{label}: ptr");
+        assert_eq!(got.idx, want.idx, "{label}: idx");
+        assert_eq!(got.val.len(), want.val.len(), "{label}: val len");
+        for (i, (a, b)) in got.val.iter().zip(&want.val).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{label}: val[{i}] mismatch ({a:?} vs {b:?})");
+        }
+    }
+
+    fn csr_checksum(a: &Csr) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, x: u64| {
+            *h ^= x;
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        };
+        mix(&mut h, a.n as u64);
+        for &p in &a.ptr {
+            mix(&mut h, p as u64);
+        }
+        for &c in &a.idx {
+            mix(&mut h, c as u64);
+        }
+        for &v in &a.val {
+            mix(&mut h, v.to_bits());
+        }
+        h
+    }
+
+    fn build_dependent_rows(nx: usize, ny: usize, nz: usize, rp_base: usize) -> Vec<Row<'static>> {
+        let node = |ix: usize, iy: usize, iz: usize| (iz * ny + iy) * nx + ix;
+        let mut rows = Vec::new();
+        // Inclined symmetry plane on face iy == 0 (interior nodes): (u_x + u_y)/sqrt(2) = 0.
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        for iz in 1..nz - 1 {
+            for ix in 1..nx - 1 {
+                let d0 = node(ix, 0, iz) * 3;
+                rows.push(Row { terms: vec![(d0, s), (d0 + 1, s)], pivot: d0, value: 0.0, coupling: "sym_inclined", source: Source::Symmetry });
+            }
+        }
+        // Tie constraints on face ix == nx - 1 (interior nodes) to 4 neighboring interior nodes.
+        for iz in 1..nz - 1 {
+            for iy in 1..ny - 1 {
+                let sec = node(nx - 1, iy, iz) * 3;
+                let m0 = node(nx - 2, iy, iz) * 3;
+                let m1 = node(nx - 2, iy - 1, iz) * 3;
+                let m2 = node(nx - 2, iy, iz - 1) * 3;
+                let m3 = node(nx - 2, iy - 1, iz - 1) * 3;
+                for dir in 0..3 {
+                    rows.push(Row {
+                        terms: vec![(sec + dir, 1.0), (m0 + dir, -0.4), (m1 + dir, -0.25), (m2 + dir, -0.2), (m3 + dir, -0.15)],
+                        pivot: sec + dir,
+                        value: 0.0,
+                        coupling: "tie_face",
+                        source: Source::Tie,
+                    });
+                }
+            }
+        }
+        // Kinematic coupling patch on face iz == nz - 1 coupled to the reference point.
+        let patch_x = (nx / 2).saturating_sub(1).max(1)..((nx / 2) + 2).min(nx - 1);
+        let patch_y = (ny / 2).saturating_sub(1).max(1)..((ny / 2) + 2).min(ny - 1);
+        for iy in patch_y {
+            for ix in patch_x.clone() {
+                let d0 = node(ix, iy, nz - 1) * 3;
+                let rx = ix as f64 - (nx as f64) * 0.5;
+                let ry = iy as f64 - (ny as f64) * 0.5;
+                let rz = 1.5;
+                rows.push(Row {
+                    terms: vec![(d0, 1.0), (rp_base, -1.0), (rp_base + 4, -rz), (rp_base + 5, ry)],
+                    pivot: d0,
+                    value: 0.0,
+                    coupling: "kin_patch",
+                    source: Source::Coupling,
+                });
+                rows.push(Row {
+                    terms: vec![(d0 + 1, 1.0), (rp_base + 1, -1.0), (rp_base + 3, rz), (rp_base + 5, -rx)],
+                    pivot: d0 + 1,
+                    value: 0.0,
+                    coupling: "kin_patch",
+                    source: Source::Coupling,
+                });
+                rows.push(Row {
+                    terms: vec![(d0 + 2, 1.0), (rp_base + 2, -1.0), (rp_base + 3, -ry), (rp_base + 4, rx)],
+                    pivot: d0 + 2,
+                    value: 0.0,
+                    coupling: "kin_patch",
+                    source: Source::Coupling,
+                });
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn reduce_selection_is_bit_identical_across_orders_matrices_and_threads() {
+        let (nx, ny, nz) = (6usize, 6usize, 6usize);
+        let nodes = nx * ny * nz;
+        let (layout, k, m, c) = build_grid_3d(nx, ny, nz, false);
+        let budget = Budget { max_bytes: usize::MAX, pattern_entries: k.idx.len(), matrices: 3 };
+        let natural: Vec<usize> = (0..nodes).collect();
+        // 73 is coprime to 216 = 2^3 * 3^3, giving a deterministic non-sorted permutation.
+        let permuted: Vec<usize> = (0..nodes).map(|i| (i * 73 + 19) % nodes).collect();
+        let fixed_x0 = |active: &[bool]| {
+            Ok((0..active.len())
+                .map(|d| {
+                    let node_idx = d / 3;
+                    let ix = node_idx % nx;
+                    (ix == 0).then_some(0.0)
+                })
+                .collect())
+        };
+
+        for (order_name, order, expect_sorted) in [("natural", &natural, true), ("permuted", &permuted, false)] {
+            let red = Reduction::new(&layout, std::iter::empty(), order, &[], fixed_x0, budget).unwrap();
+            assert!(!red.has_dependents);
+            assert_eq!(red.eq_dof_sorted, expect_sorted, "{order_name}");
+            assert!(red.neq() > SELECTION_BLOCK_ROWS, "exercise multiple parallel blocks");
+
+            let [ref_k1] = reference_reduce(&red, [&k]).unwrap();
+            let [ref_k2, ref_m2] = reference_reduce(&red, [&k, &m]).unwrap();
+            let [ref_k3, ref_m3, ref_c3] = reference_reduce(&red, [&k, &m, &c]).unwrap();
+
+            for threads in [1usize, 2, 4] {
+                let ([got_k1], [got_k2, got_m2], [got_k3, got_m3, got_c3]) = fieldcraft_parallel::with_threads(threads, || {
+                    (red.reduce([&k]).unwrap(), red.reduce([&k, &m]).unwrap(), red.reduce([&k, &m, &c]).unwrap())
+                });
+                assert_csr_bit_identical(&got_k1, &ref_k1, &format!("{order_name}/1mat/{threads}t"));
+                assert_csr_bit_identical(&got_k2, &ref_k2, &format!("{order_name}/2mat-k/{threads}t"));
+                assert_csr_bit_identical(&got_m2, &ref_m2, &format!("{order_name}/2mat-m/{threads}t"));
+                assert_csr_bit_identical(&got_k3, &ref_k3, &format!("{order_name}/3mat-k/{threads}t"));
+                assert_csr_bit_identical(&got_m3, &ref_m3, &format!("{order_name}/3mat-m/{threads}t"));
+                assert_csr_bit_identical(&got_c3, &ref_c3, &format!("{order_name}/3mat-c/{threads}t"));
+            }
+        }
+    }
+
+    #[test]
+    fn reduce_with_dependents_is_bit_identical_for_ties_couplings_and_inclined_planes() {
+        let (nx, ny, nz) = (6usize, 6usize, 6usize);
+        let nodes = nx * ny * nz;
+        let (layout, k, m, _) = build_grid_3d(nx, ny, nz, true);
+        let rp_base = nodes * 3;
+        let rows = build_dependent_rows(nx, ny, nz, rp_base);
+        let budget = Budget { max_bytes: usize::MAX, pattern_entries: k.idx.len(), matrices: 2 };
+        let natural: Vec<usize> = (0..nodes).collect();
+        let permuted: Vec<usize> = (0..nodes).map(|i| (i * 73 + 19) % nodes).collect();
+        let fixed_x0 = |active: &[bool]| Ok((0..active.len()).map(|d| if d < rp_base && (d / 3) % nx == 0 { Some(0.0) } else { None }).collect());
+
+        for (order_name, order) in [("natural", &natural), ("permuted", &permuted)] {
+            let red = Reduction::new(&layout, std::iter::empty(), order, &rows, fixed_x0, budget).unwrap();
+            assert!(red.has_dependents);
+            assert!(red.neq() > 256, "exercise multiple parallel blocks in reduce_general");
+
+            let [ref_k1] = reference_reduce(&red, [&k]).unwrap();
+            let [ref_k2, ref_m2] = reference_reduce(&red, [&k, &m]).unwrap();
+
+            for threads in [1usize, 2, 4] {
+                let ([got_k1], [got_k2, got_m2]) =
+                    fieldcraft_parallel::with_threads(threads, || (red.reduce([&k]).unwrap(), red.reduce([&k, &m]).unwrap()));
+                assert_csr_bit_identical(&got_k1, &ref_k1, &format!("{order_name}/dep-1mat/{threads}t"));
+                assert_csr_bit_identical(&got_k2, &ref_k2, &format!("{order_name}/dep-2mat-k/{threads}t"));
+                assert_csr_bit_identical(&got_m2, &ref_m2, &format!("{order_name}/dep-2mat-m/{threads}t"));
+            }
+        }
+
+        // Tiny budget must still reject oversized dependent reductions cleanly.
+        let tight = Budget { max_bytes: 1024, pattern_entries: 0, matrices: 1 };
+        let red_tight = Reduction::new(&layout, std::iter::empty(), &natural, &rows, fixed_x0, tight).unwrap();
+        let err = red_tight.reduce([&k]).unwrap_err().to_string();
+        assert!(err.contains("couplings tie too many nodes together"), "{err}");
+    }
+
+    #[test]
+    #[ignore = "benchmark: run explicitly with -- --ignored --nocapture"]
+    fn bench_reduction_reduce_and_mirror_lower() {
+        const ITERS: usize = 15;
+        let (nx, ny, nz) = (24usize, 24usize, 24usize);
+        let nodes = nx * ny * nz;
+        let (layout, k, m, _) = build_grid_3d(nx, ny, nz, true);
+        let rp_base = nodes * 3;
+        let budget = Budget { max_bytes: usize::MAX, pattern_entries: k.idx.len(), matrices: 2 };
+        let natural: Vec<usize> = (0..nodes).collect();
+        // 7919 is prime and coprime to 24^3 = 13824, simulating a nested-dissection permutation.
+        let permuted: Vec<usize> = (0..nodes).map(|i| (i * 7919 + 13) % nodes).collect();
+        let fixed_x0 = |active: &[bool]| Ok((0..active.len()).map(|d| if d < rp_base && (d / 3) % nx == 0 { Some(0.0) } else { None }).collect());
+
+        let red_sel_sorted = Reduction::new(&layout, std::iter::empty(), &natural, &[], fixed_x0, budget).unwrap();
+        let red_sel_perm = Reduction::new(&layout, std::iter::empty(), &permuted, &[], fixed_x0, budget).unwrap();
+        let rows = build_dependent_rows(nx, ny, nz, rp_base);
+        let red_dep_perm = Reduction::new(&layout, std::iter::empty(), &permuted, &rows, fixed_x0, budget).unwrap();
+
+        let threads = fieldcraft_parallel::current_threads();
+        println!(
+            "bench_reduction_reduce_and_mirror_lower: grid={}x{}x{} ({} mesh dofs, {} nnz), threads={}, iters={}",
+            nx,
+            ny,
+            nz,
+            k.n,
+            k.idx.len(),
+            threads,
+            ITERS
+        );
+
+        let t0 = std::time::Instant::now();
+        let mut last_sel_sorted = None;
+        for _ in 0..ITERS {
+            let [out] = red_sel_sorted.reduce([&k]).unwrap();
+            last_sel_sorted = Some(out);
+        }
+        let dt = t0.elapsed().as_secs_f64() * 1e3;
+        let out = last_sel_sorted.unwrap();
+        println!(
+            "  selection_sorted   [1 mat]: total={:.2} ms ({:.2} ms/iter) neq={} nnz={} checksum={:#018x}",
+            dt,
+            dt / ITERS as f64,
+            out.n,
+            out.idx.len(),
+            csr_checksum(&out)
+        );
+
+        let t0 = std::time::Instant::now();
+        let mut last_sel_perm = None;
+        for _ in 0..ITERS {
+            let [out] = red_sel_perm.reduce([&k]).unwrap();
+            last_sel_perm = Some(out);
+        }
+        let dt = t0.elapsed().as_secs_f64() * 1e3;
+        let out = last_sel_perm.unwrap();
+        println!(
+            "  selection_permuted [1 mat]: total={:.2} ms ({:.2} ms/iter) neq={} nnz={} checksum={:#018x}",
+            dt,
+            dt / ITERS as f64,
+            out.n,
+            out.idx.len(),
+            csr_checksum(&out)
+        );
+
+        let t0 = std::time::Instant::now();
+        let mut last_sel_2 = None;
+        for _ in 0..ITERS {
+            let [out_k, out_m] = red_sel_perm.reduce([&k, &m]).unwrap();
+            last_sel_2 = Some((out_k, out_m));
+        }
+        let dt = t0.elapsed().as_secs_f64() * 1e3;
+        let (out_k, out_m) = last_sel_2.unwrap();
+        println!(
+            "  selection_permuted [2 mat]: total={:.2} ms ({:.2} ms/iter) neq={} nnz={} checksum={:#018x}/{:#018x}",
+            dt,
+            dt / ITERS as f64,
+            out_k.n,
+            out_k.idx.len(),
+            csr_checksum(&out_k),
+            csr_checksum(&out_m)
+        );
+
+        let t0 = std::time::Instant::now();
+        let mut last_dep = None;
+        for _ in 0..ITERS {
+            let [out] = red_dep_perm.reduce([&k]).unwrap();
+            last_dep = Some(out);
+        }
+        let dt = t0.elapsed().as_secs_f64() * 1e3;
+        let dep_out = last_dep.unwrap();
+        println!(
+            "  dependents_permuted[1 mat]: total={:.2} ms ({:.2} ms/iter) neq={} nnz={} checksum={:#018x}",
+            dt,
+            dt / ITERS as f64,
+            dep_out.n,
+            dep_out.idx.len(),
+            csr_checksum(&dep_out)
+        );
+
+        let mut mirror_mat = dep_out.clone();
+        let t0 = std::time::Instant::now();
+        for _ in 0..ITERS {
+            mirror_mat.mirror_lower();
+        }
+        let dt = t0.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "  mirror_lower       [1 mat]: total={:.2} ms ({:.2} ms/iter) n={} nnz={} checksum={:#018x}",
+            dt,
+            dt / ITERS as f64,
+            mirror_mat.n,
+            mirror_mat.idx.len(),
+            csr_checksum(&mirror_mat)
+        );
     }
 }
