@@ -14,7 +14,7 @@ use fieldcraft_fv::mesh::Mesh;
 use fieldcraft_fv::pressure::{SolveWork, for_zone, mass};
 use fieldcraft_fv_gpu::layout::{Layout, NO_CELL};
 use fieldcraft_fv_gpu::native::{Device, Dispatch, Field, Options, sweeps};
-use fieldcraft_fv_gpu::tables::{TAU, Tables};
+use fieldcraft_fv_gpu::tables::{TAU, Tables, device_solve};
 use fieldcraft_model::ElementKind;
 use fv_common::{ALL, Wrap, Z0, Z1, box_mesh, max_abs};
 
@@ -177,7 +177,7 @@ fn more_sweeps_change_nothing() {
             let tables = tables_for(s, dt);
             let Some(device) = common::open(&tables, Options::default()) else { return };
             // The lines do not depend on τ: the tables of the same layout with the solve at τ².
-            let (lines, more) = for_zone(&s.mesh, &s.boundaries, SOUND_SPEED, dt, TAU * TAU, &Limits::default()).expect("zone");
+            let (lines, more) = device_solve(&s.mesh, &s.boundaries, SOUND_SPEED, dt, TAU * TAU, &Limits::default()).expect("device solve");
             let layout = Layout::new(&s.mesh, &lines).expect("layout");
             let more_tables = Tables::with_layout(&s.mesh, &s.boundaries, fv_common::fluid(SOUND_SPEED, 0.0), dt, &Limits::default(), &more, layout)
                 .expect("tables with more sweeps");

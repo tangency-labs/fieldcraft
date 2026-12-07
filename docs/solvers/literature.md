@@ -2249,7 +2249,10 @@ With A = T + N (T the tridiagonal part inside lines with A's full diagonal, N th
 lines) and every coupling a_f > 0, the spectrum of T⁻¹A lies in [1 − ρ, 1 + ρ] with ρ = max_c
 n_c/(M_c + n_c), n_c the coupling of cell c to other lines and M_c its mass term: the mass term
 makes the bound local, independent of the mesh size and of the wall-normal aspect ratio. This bound
-is the solver's own (proof in `Lines::bound`). Chebyshev iteration on that interval needs no inner
+is the solver's own (proof in `Lines::bound`). The GPU backend's lines are the walks trimmed to
+the links the bound needs: a link is cut when both its cells keep n_c/(M_c + n_c) ≤ ρ with its
+coupling counted, tried from each line's far end (`Lines::trimmed`). ρ and the count are
+unchanged; the CPU reference keeps the walks. Chebyshev iteration on that interval needs no inner
 product, so its count is fixed before the run: k = ⌈ln(2/τ)/ln(1/q)⌉, q = (√κ − 1)/(√κ + 1),
 κ = (1 + ρ)/(1 − ρ) (Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2nd ed., SIAM 2003,
 §12.3, Algorithm 12.1).

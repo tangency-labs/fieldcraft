@@ -12,12 +12,11 @@ use std::time::Instant;
 use fieldcraft_fv::Limits;
 use fieldcraft_fv::boundary::{Boundaries, Condition};
 use fieldcraft_fv::mesh::{Mesh, Periodic};
-use fieldcraft_fv::pressure::for_zone;
 use fieldcraft_fv::step::{Fluid, initial_state};
 use fieldcraft_fv_gpu::GpuZone;
 use fieldcraft_fv_gpu::layout::{LANES, Layout, Order};
 use fieldcraft_fv_gpu::native::{Dispatch, KernelTime, Options, Over};
-use fieldcraft_fv_gpu::tables::{CHUNK_WORDS, TAU, Tables};
+use fieldcraft_fv_gpu::tables::{CHUNK_WORDS, TAU, Tables, device_solve};
 use fieldcraft_gpu::select::{self, Policy, Tier, gpu_required};
 use fieldcraft_gpu::wgpu;
 use fieldcraft_mesh::block::{Block, Curve, block};
@@ -120,7 +119,7 @@ fn hardware(software_reason: &str) -> Option<wgpu::Adapter> {
 fn open(case: &Case, order: Order, options: Options) -> Option<GpuZone> {
     let limits = Limits::default();
     let policy = Policy::from_env().expect("FIELDCRAFT_GPU names a policy");
-    let (lines, solve) = for_zone(&case.mesh, &case.boundaries, case.fluid.sound_speed, case.dt, TAU, &limits).expect("lines and solve");
+    let (lines, solve) = device_solve(&case.mesh, &case.boundaries, case.fluid.sound_speed, case.dt, TAU, &limits).expect("device solve");
     let layout = Layout::with_order(&case.mesh, &lines, order).expect("layout");
     let tables = Tables::with_layout(&case.mesh, &case.boundaries, case.fluid, case.dt, &limits, &solve, layout).expect("tables");
     let state = initial_state(&case.mesh, &case.boundaries, &*case.initial).expect("initial state");

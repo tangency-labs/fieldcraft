@@ -120,8 +120,8 @@ fn the_twin_is_the_cpu_step() {
     }
 }
 
-/// The twin's sweeps solve what the CPU line solve solves at the same τ and sweep count (the solve itself is the
-/// CPU's in the step test).
+/// The twin's sweeps are the device's line solve (its trimmed lines) at the same τ and sweep count; the step test
+/// compares the step with the CPU's own solve.
 #[test]
 fn the_twin_sweeps_are_the_line_solve() {
     let limits = Limits::default();
@@ -129,7 +129,9 @@ fn the_twin_sweeps_are_the_line_solve() {
         let boundaries = case.boundaries();
         let mesh = &case.mesh;
         let tables = Tables::new(mesh, &boundaries, case.fluid, case.dt, &limits).expect("tables");
-        let (_, line_solve) = for_zone(mesh, &boundaries, case.fluid.sound_speed, case.dt, fieldcraft_fv_gpu::tables::TAU, &limits).expect("zone");
+        let (_, line_solve) =
+            fieldcraft_fv_gpu::tables::device_solve(mesh, &boundaries, case.fluid.sound_speed, case.dt, fieldcraft_fv_gpu::tables::TAU, &limits)
+                .expect("device solve");
         assert_eq!(line_solve.iterations(), tables.iterations(), "{}", case.name);
         let view = View { tables: &tables, rounded: false, clock: [1.0, 0.0, 1.0, 0.0] };
         let mut f = Fields::<f64>::zeros(&tables);
