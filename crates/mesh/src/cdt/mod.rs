@@ -47,6 +47,7 @@
 mod complex;
 mod facets;
 mod meet;
+mod regions;
 mod repair;
 mod segments;
 
@@ -65,6 +66,8 @@ use crate::{Error, Result};
 
 use complex::{Complex, NONE, corrupt, face_toward, sorted3};
 use segments::Segment;
+
+pub use regions::{RegionMesh, tetrahedralize_regions, tetrahedralize_regions_with_budgets};
 
 /// Caps on the work of [`tetrahedralize`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,25 +180,29 @@ pub(crate) struct Recovery {
 
 /// The constrained Delaunay tetrahedralization of `surface` (see the module docs).
 pub fn tetrahedralize(surface: &BoundarySurface, options: &CdtOptions) -> Result<TetMesh> {
-    let mut rec = Recovery::new(surface, options)?;
-    rec.classify_acute()?;
-    rec.recover_segments()?;
-    for f in 0..rec.triangles.len() {
-        rec.recover_facet(f)?;
-    }
-    rec.verify()?;
+    let mut rec = Recovery::recover(surface.points(), surface.triangles(), options)?;
     let inside = rec.label()?;
     rec.output(&inside)
 }
 
 impl Recovery {
-    fn new(surface: &BoundarySurface, options: &CdtOptions) -> Result<Self> {
-        let n = surface.points().len();
-        let triangles = surface.triangles().to_vec();
+    fn recover(points: &[[f64; 3]], triangles: &[[u32; 3]], options: &CdtOptions) -> Result<Self> {
+        let mut rec = Self::new(points, triangles, options)?;
+        rec.classify_acute()?;
+        rec.recover_segments()?;
+        for f in 0..rec.triangles.len() {
+            rec.recover_facet(f)?;
+        }
+        rec.verify()?;
+        Ok(rec)
+    }
+
+    fn new(vertices: &[[f64; 3]], triangles: &[[u32; 3]], options: &CdtOptions) -> Result<Self> {
+        let n = vertices.len();
         if triangles.is_empty() {
             return Err(Error::Invalid("the surface has no triangles".into()));
         }
-        let mut points: Vec<[f64; 3]> = surface.points().iter().map(|p| p.map(|x| x + 0.0)).collect();
+        let mut points: Vec<[f64; 3]> = vertices.iter().map(|p| p.map(|x| x + 0.0)).collect();
         let mut bbox = Box3::EMPTY;
         for p in &points {
             bbox.add_point(*p);
@@ -223,7 +230,17 @@ impl Recovery {
         let segments: Vec<Segment> = edges.iter().map(|&(a, b)| Segment::new(a, b)).collect();
         let edge_segment = edges.iter().enumerate().map(|(i, &e)| (e, i)).collect();
         let stats = CdtStats { delaunay_tets: cx.live_count(), ..CdtStats::default() };
-        Ok(Recovery { cx, triangles, segments, edge_segment, constraint: HashMap::new(), surface: n, steiner: Vec::new(), options: *options, stats })
+        Ok(Recovery {
+            cx,
+            triangles: triangles.to_vec(),
+            segments,
+            edge_segment,
+            constraint: HashMap::new(),
+            surface: n,
+            steiner: Vec::new(),
+            options: *options,
+            stats,
+        })
     }
 
     /// Every segment is an edge, no edge crosses a facet, every facet has triangles, every
@@ -330,7 +347,7 @@ impl Recovery {
         Ok(label.into_iter().map(|l| l == Some(true)).collect())
     }
 
-    fn output(&self, inside: &[bool]) -> Result<TetMesh> {
+    fn rounded_points(&self) -> Result<Rounded> {
         let n = self.surface;
         // Surface vertices keep their ids; box corners disappear; Steiner points follow.
         let total = self.cx.points().len();
@@ -353,26 +370,45 @@ impl Recovery {
             points.push(self.cx.approx(v as u32)?.map(crate::predicates::snap_to_domain));
             steiner.push(SteinerPoint { segment: self.segment(s)?.ends, t });
         }
+        Ok(Rounded { id, points, steiner })
+    }
+
+    fn append_tet(&self, vs: [u32; 4], rounded: &Rounded, tets: &mut Vec<[u32; 4]>, boundary: &mut Vec<BoundaryFace>) -> Result<()> {
+        let mapped = vs.map(|v| rounded.id.get(v as usize).copied().unwrap_or(NONE));
+        if mapped.contains(&NONE) {
+            return Err(corrupt("an inside tetrahedron uses a bounding-box corner"));
+        }
+        for k in 0..4 {
+            if let Some(&f) = self.constraint.get(&sorted3(face_toward(vs, k))) {
+                boundary.push(BoundaryFace { tet: tets.len() as u32, opposite: k as u8, triangle: f });
+            }
+        }
+        tets.push(mapped);
+        Ok(())
+    }
+
+    fn output(&self, inside: &[bool]) -> Result<TetMesh> {
+        let rounded = self.rounded_points()?;
         let mut tets = Vec::new();
         let mut boundary = Vec::new();
         for (t, vs) in self.cx.live_tets() {
             if !inside.get(t as usize).copied().unwrap_or(false) {
                 continue;
             }
-            let mapped = vs.map(|v| id.get(v as usize).copied().unwrap_or(NONE));
-            if mapped.contains(&NONE) {
-                return Err(corrupt("an inside tetrahedron uses a bounding-box corner"));
-            }
-            for k in 0..4 {
-                if let Some(&f) = self.constraint.get(&sorted3(face_toward(vs, k))) {
-                    boundary.push(BoundaryFace { tet: tets.len() as u32, opposite: k as u8, triangle: f });
-                }
-            }
-            tets.push(mapped);
+            self.append_tet(vs, &rounded, &mut tets, &mut boundary)?;
         }
+        let Rounded { points, steiner, .. } = rounded;
         let mut stats = self.stats;
         stats.box_tets = self.cx.live_count();
-        stats.repaired = repair::repair(&points, &mut tets, &mut boundary, self.options.max_tets)?;
+        let repair_cap = self.options.max_tets.max(tets.len().saturating_mul(2));
+        stats.repaired = repair::repair(&points, &mut tets, &mut boundary, repair_cap, &[])?;
         Ok(TetMesh { points, steiner, tets, boundary, stats })
     }
+}
+
+/// One rounding of the whole constrained complex; all regions refer to these vertex ids.
+struct Rounded {
+    id: Vec<u32>,
+    points: Vec<[f64; 3]>,
+    steiner: Vec<SteinerPoint>,
 }

@@ -341,3 +341,90 @@ fn the_gate_reports_an_inverted_tetrahedron() {
     assert_eq!(report.invalid, vec![1]);
     assert!(report.into_result().is_err());
 }
+
+/// Two square pyramids sharing z = 0. Their close tips make a Delaunay edge through the
+/// midpoint of the prescribed diagonal: recovery must split that interface segment.
+fn marked_pyramids() -> (Vec<[f64; 3]>, Vec<[u32; 3]>, Vec<[u32; 2]>) {
+    let points = vec![[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.], [0., 0., -0.25], [0., 0., 0.25]];
+    let mut triangles = vec![[0, 1, 2], [0, 2, 3]];
+    let mut sides = vec![[1, 2]; 2];
+    for a in 0..4 {
+        let b = (a + 1) % 4;
+        triangles.extend([[b, a, 4], [a, b, 5]]);
+        sides.extend([[1, 0], [2, 0]]);
+    }
+    (points, triangles, sides)
+}
+
+fn shared_faces(region: &RegionMesh, shared: impl Fn(u32) -> bool) -> Vec<(u32, [u32; 3])> {
+    let mut faces: Vec<_> = region
+        .mesh
+        .boundary
+        .iter()
+        .filter(|b| shared(b.triangle))
+        .map(|b| {
+            let tet = region.mesh.tets[b.tet as usize];
+            let f = face_toward(tet, usize::from(b.opposite)).map(|v| region.point_ids[v as usize]);
+            (b.triangle, sorted3(f))
+        })
+        .collect();
+    faces.sort_unstable();
+    faces
+}
+
+#[test]
+fn material_interface_recovery_shares_steiner_ids_and_triangles() {
+    let (p, t, sides) = marked_pyramids();
+    let options = CdtOptions::default();
+    let regions = tetrahedralize_regions(&p, &t, &sides, &options).unwrap();
+    assert_eq!(regions, tetrahedralize_regions(&p, &t, &sides, &options).unwrap());
+    assert_eq!(regions.len(), 2);
+    for (i, region) in regions.iter().enumerate() {
+        assert_eq!(region.region as usize, i + 1);
+        assert!(region.mesh.gate(1.0 / 3.0).unwrap().passed());
+        assert!(region.mesh.steiner.iter().any(|sp| sp.segment.map(|v| region.point_ids[v as usize]) == [0, 2]));
+    }
+    let faces = shared_faces(&regions[0], |f| f < 2);
+    assert!(faces.len() > 2);
+    assert_eq!(faces, shared_faces(&regions[1], |f| f < 2));
+    let count = regions.iter().map(|r| r.mesh.tets.len()).sum::<usize>();
+    assert!(t.len() > count);
+    assert_eq!(tetrahedralize_regions_with_budgets(&p, &t, &sides, &options, count, false).unwrap(), regions);
+    assert!(tetrahedralize_regions_with_budgets(&p, &t, &sides, &options, count - 1, false).unwrap_err().is_limit());
+    assert!(tetrahedralize_regions(&p, &t, &sides, &CdtOptions { max_tets: count, ..options }).unwrap_err().is_limit());
+    assert!(tetrahedralize_regions(&p, &t, &sides, &CdtOptions { max_steiner: 0, ..options }).unwrap_err().is_limit());
+}
+
+#[test]
+fn material_labels_distinguish_an_inclusion_from_a_void() {
+    let p = [[0., 0., 0.], [4., 0., 0.], [0., 4., 0.], [0., 0., 4.], [0.5; 3], [1., 0.5, 0.5], [0.5, 1., 0.5], [0.5, 0.5, 1.]];
+    let outer: [[u32; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+    let t: Vec<_> = outer.into_iter().chain(outer.map(|f| f.map(|v| v + 4))).collect();
+    let mut sides = [[1, 0]; 8];
+    sides[4..].fill([2, 1]);
+    let regions = tetrahedralize_regions(&p, &t, &sides, &CdtOptions::default()).unwrap();
+    let inclusion_volume = 0.125 / 6.;
+    assert!(regions[0].mesh.gate(64. / 6. - inclusion_volume).unwrap().passed());
+    assert!(regions[1].mesh.gate(inclusion_volume).unwrap().passed());
+    assert_eq!(shared_faces(&regions[0], |f| f >= 4), shared_faces(&regions[1], |f| f >= 4));
+    // The full outer solid overlapping the full inner one contradicts the marked side.
+    sides[4..].fill([2, 0]);
+    assert!(tetrahedralize_regions(&p, &t, &sides, &CdtOptions::default()).is_err());
+}
+
+#[test]
+fn malformed_material_complexes_are_reported() {
+    let (p, t, mut sides) = marked_pyramids();
+    let options = CdtOptions::default();
+    assert!(tetrahedralize_regions(&p, &t, &[], &options).is_err());
+    sides[0] = [1, 1];
+    assert!(tetrahedralize_regions(&p, &t, &sides, &options).is_err());
+    sides[0] = [1, u32::MAX];
+    assert!(tetrahedralize_regions(&p, &t, &sides, &options).is_err());
+    sides[0] = [2, 1];
+    assert!(tetrahedralize_regions(&p, &t, &sides, &options).is_err());
+    sides[0] = [1, 2];
+    let mut invalid = t;
+    invalid[1][0] = u32::MAX;
+    assert!(tetrahedralize_regions(&p, &invalid, &sides, &options).is_err());
+}
