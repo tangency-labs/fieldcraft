@@ -15,6 +15,9 @@ const POUND_FORCE: f64 = POUND_MASS * STANDARD_GRAVITY;
 /// Celsius zero in kelvin.
 /// 0 °C in kelvin.
 pub const CELSIUS_ZERO: f64 = 273.15;
+/// One degree of angle in radians.
+pub(crate) const DEGREE: f64 = std::f64::consts::PI / 180.0;
+
 /// One degree Fahrenheit (or Rankine) in kelvin.
 const FAHRENHEIT_STEP: f64 = 5.0 / 9.0;
 /// Fahrenheit zero in kelvin: 459.67 °R.
@@ -134,7 +137,7 @@ const ATOMS: &[Atom] = &[
     ten(&["mT"], FLUX_DENSITY, -3),
     // Dimensionless: angles and ratios.
     angle(&["rad"], ONE, 1.0),
-    angle(&["deg", "°"], ONE, std::f64::consts::PI / 180.0),
+    angle(&["deg", "°"], ONE, DEGREE),
     // Revolutions per minute: an angular velocity.
     angle(&["rpm"], FREQUENCY, std::f64::consts::TAU / 60.0),
     ten(&["%"], ONE, -2),

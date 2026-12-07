@@ -47,6 +47,7 @@ pub mod results;
 pub mod roots;
 pub mod stl;
 pub mod store;
+pub mod touchstone;
 pub mod views;
 pub mod vol;
 pub mod vtk;

@@ -306,7 +306,7 @@ fn int32(x: f64) -> i32 {
 
 /// The shortest text that reads back to the same `f64` (Rust's `Debug` form: `1.0`, `0.1`,
 /// `1e-7`), which C and C++ number parsers read; non-finite values as 0.
-fn number(x: f64) -> String {
+pub(crate) fn number(x: f64) -> String {
     format!("{:?}", finite(x))
 }
 
