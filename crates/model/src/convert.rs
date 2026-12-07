@@ -794,6 +794,7 @@ impl Model {
             contacts,
             ties,
             bonds,
+            cyclic_symmetries,
             masses,
             springs,
             connectors,
@@ -835,6 +836,12 @@ impl Model {
         }
         for b in bonds.values_mut() {
             if let Some(t) = &mut b.tolerance {
+                f(Q::Length, t);
+            }
+        }
+        for c in cyclic_symmetries.values_mut() {
+            each(&mut c.axis_origin, Q::Length, f);
+            if let Some(t) = &mut c.tolerance {
                 f(Q::Length, t);
             }
         }
@@ -943,6 +950,7 @@ impl Model {
         keep_map(&self.contacts, &c.contacts, &b.contacts, &mut out.contacts);
         keep_map(&self.ties, &c.ties, &b.ties, &mut out.ties);
         keep_map(&self.bonds, &c.bonds, &b.bonds, &mut out.bonds);
+        keep_map(&self.cyclic_symmetries, &c.cyclic_symmetries, &b.cyclic_symmetries, &mut out.cyclic_symmetries);
         keep_map(&self.masses, &c.masses, &b.masses, &mut out.masses);
         keep_map(&self.springs, &c.springs, &b.springs, &mut out.springs);
         keep_map(&self.connectors, &c.connectors, &b.connectors, &mut out.connectors);
