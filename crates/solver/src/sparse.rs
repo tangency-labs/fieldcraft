@@ -44,16 +44,30 @@ impl<T: Scalar> Csr<T> {
         (self.idx.get(a..b).unwrap_or_default(), self.val.get(a..b).unwrap_or_default())
     }
 
-    /// y = A x.
-    /// Rows are computed in parallel blocks; each row's sum runs in column order.
-    pub fn mul(&self, x: &[T], y: &mut [T]) {
+    fn row_dot(&self, r: usize, x: &[T]) -> T {
+        let (cols, vals) = self.row(r);
+        cols.iter().zip(vals).map(|(c, v)| *v * x.get(*c).copied().unwrap_or(T::ZERO)).sum()
+    }
+
+    fn apply_rows(&self, x: &[T], y: &mut [T], combine: impl Fn(&mut T, T) + Sync + Send) {
         let n = self.n.min(y.len());
         fieldcraft_parallel::chunks_mut(y.get_mut(..n).unwrap_or_default(), ROWS, |b, block| {
             for (i, yr) in block.iter_mut().enumerate() {
-                let (cols, vals) = self.row(b * ROWS + i);
-                *yr = cols.iter().zip(vals).map(|(c, v)| *v * x.get(*c).copied().unwrap_or(T::ZERO)).sum();
+                combine(yr, self.row_dot(b * ROWS + i, x));
             }
         });
+    }
+
+    /// y = A x.
+    /// Rows are computed in parallel blocks; each row's sum runs in column order.
+    pub fn mul(&self, x: &[T], y: &mut [T]) {
+        self.apply_rows(x, y, |yr, sum| *yr = sum);
+    }
+
+    /// y += A x.
+    /// Rows are computed in parallel blocks; each row's sum runs in column order.
+    pub fn mul_add(&self, x: &[T], y: &mut [T]) {
+        self.apply_rows(x, y, |yr, sum| *yr += sum);
     }
 
     pub fn diagonal(&self) -> Vec<T> {
@@ -839,6 +853,9 @@ mod tests {
         let mut y = vec![0.0; 9];
         k.mul(&x, &mut y);
         assert_eq!(y, vec![1.0; 3].into_iter().chain([2.0; 3]).chain([1.0; 3]).collect::<Vec<_>>());
+        let mut y_acc = vec![10.0; 9];
+        k.mul_add(&x, &mut y_acc);
+        assert_eq!(y_acc, y.iter().map(|v| v + 10.0).collect::<Vec<_>>());
         // Mirroring keeps a symmetric matrix as it is.
         let mut mirrored = k.clone();
         mirrored.mirror_lower();
