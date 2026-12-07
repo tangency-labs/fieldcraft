@@ -2157,8 +2157,31 @@ const FEATURE_ANGLE: Field = range("feature_angle", "Feature angle", D::Degree, 
     .help("Edges where faces meet at more than this angle are kept as sharp features.")
     .hint("45");
 
+const INTERFACE_PAIR: &[Field] = &[
+    text("name", "Interface set").help("Name of the geometry set containing both sides. Several pairs may share this name.").req(),
+    group("a", "First CAD face", FACE_ROW).help("The planar face on the first material region.").req(),
+    group("b", "Second CAD face", FACE_ROW).help("The matching face on the neighboring material region.").req(),
+];
+
 pub const TET: &[Field] = &[
-    BODY,
+    variants(
+        "meshing",
+        "Body meshing",
+        &[
+            variant("independent", "Mesh bodies independently", &[]),
+            variant(
+                "together",
+                "Mesh bodies together",
+                &[rows_up_to("interfaces", "Material interfaces", INTERFACE_PAIR, super::mesh::joint::MAX_PAIRS)
+                    .help("Select opposing planar faces with the same boundary. Each participating body is regenerated with linear tetrahedra.")
+                    .req()],
+            ),
+        ],
+    )
+    .help("Joint meshing uses the finer body target and local face, box, or sphere sizes on the shared surface. Exact and minimum divisions apply to straight rim edges. The tetrahedron limit counts material output. Its temporary CDT allows at least the standard recovery budget.")
+    .def(r#"{"type":"independent"}"#),
+    reference("body", "Body", C::Body)
+        .help("In independent mode, mesh this body or leave empty for every body. In together mode, leave Body empty or choose a body that appears in a selected interface pair."),
     positive("size", "Element size", D::Length)
         .help("Target element edge length. Several elements through the thinnest wall are needed for accurate stresses.")
         .hint("1/20 of the diagonal"),

@@ -235,6 +235,30 @@ Delaunay methods with Voronoi/ODT improvement, then (2) all-hex and hex-dominant
     - §4.5 interior/exterior labelling;
     - §4.6 the full algorithm.
   - **Rounding, §5.1:** output can be rounded to floating-point coordinates afterwards.
+- **FieldCraft material regions (#1172).** Joint Tet4 meshing builds one planar constrained
+  triangulation of each matched trim domain (Sloan 1993 and Ruppert 1995, cited below) and recovers its
+  segments and facets once with the method above. FieldCraft extends the dual traversal in
+  §4.5 with the two material IDs of each oriented facet. An unmarked face retains its
+  region; crossing a marked face must agree with the region on both sides. Compaction retains
+  global interface vertex IDs. Final acceptance checks opposite face incidence and shared
+  coordinates, plus the signed volume and positive tetrahedra in each region. A spatial size
+  control acts on the shared patch through the same graded size field used for CAD faces
+  (Frey and George 2008, cited below). Straight boundary segments use the field-weighted arc
+  length integral to distribute their nodes. The planar triangulation evaluates the field
+  at its lifted triangle centroids. Exact edge divisions retain their prescribed spacing.
+  Minimum divisions use the specified geometric grading to place rim nodes and allow finer
+  subdivision. Recovery checks the ordered PLC subchain selected at assembly. Oblique patches
+  with identical three-dimensional vertex sets can use the uncertain stage-A orientation
+  filter (Shewchuk 1997, A0.1) to admit coplanarity at the resolution of the input coordinates.
+  Distinct vertex sets still require exact coplanarity and matching trims.
+  The command counts material tetrahedra after compaction and reserves each later body's
+  recovered count during quality improvement. The separate working CDT limit includes exterior
+  cells and is the greater of the material limit and the standard CDT working limit.
+  The [two-block STEP comparison](joint-tet4.svg) shows the element faces resolved on both CAD sides.
+- **Roundoff on shared straight edges.** On an already matched ridge, two evaluations of the
+  same linear interpolation can round differently. The bound for four floating-point operations
+  uses the standard γ₄ factor from Nicholas J. Higham, *Accuracy and Stability of Numerical
+  Algorithms*, second edition, chapter 3, SIAM, 2002. [DOI](https://doi.org/10.1137/1.9780898718027).
 - **Results.** **100% success on the 4,408 valid Thingi10K models.** The output conforms exactly to the input. It is
   parameter-free.
 - **Problem solved.** Exact boundary conformity, which CAE needs for face groups, contact pairs, shared interfaces

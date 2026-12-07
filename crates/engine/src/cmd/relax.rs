@@ -710,7 +710,7 @@ fn relax_nodes(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Apply field `name` to the nodes of `bodies` (or of the whole mesh).
-fn apply_field(s: &mut Session, name: &str, bodies: &[String], polish: f64) -> Result<Relaxed> {
+fn apply_field(s: &mut Session, name: &str, bodies: &[String], polish: f64, locked: &BTreeSet<u32>) -> Result<Relaxed> {
     let field = s
         .model
         .relaxation(name)
@@ -730,7 +730,7 @@ fn apply_field(s: &mut Session, name: &str, bodies: &[String], polish: f64) -> R
         }
     }
     // Only nodes the field reaches need constraints.
-    nodes.retain(|n| s.model.node(*n).is_some_and(|p| relax::field_displacement(&field.cells, p.xyz).is_some()));
+    nodes.retain(|n| !locked.contains(n) && s.model.node(*n).is_some_and(|p| relax::field_displacement(&field.cells, p.xyz).is_some()));
     let g = design_geometry(s, &nodes)?;
     let r = relax::apply_field(&s.model, &field.cells, Some(&nodes), &g, polish)?;
     for (n, x) in &r.positions {
@@ -746,7 +746,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     if !(0.0..=1.0).contains(&polish) {
         return Err(EngineError::param("polish", ProblemKind::NotInRange { min: 0.0, max: 1.0 }));
     }
-    let r = apply_field(s, &name, &bodies, polish)?;
+    let r = apply_field(s, &name, &bodies, polish, &BTreeSet::new())?;
     Ok(json!({
         "moved": r.moved,
         "nodes_changed": r.positions.len(),
@@ -755,15 +755,54 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// Keep the joint skin that passed the cross-region checks. For an independent Tet mesh,
+/// keep the nodes at the nominated positions of the exact CAD edge seeds.
+pub(super) fn tet_remesh_locks(s: &Session, reply: &Value) -> Result<BTreeSet<u32>> {
+    let joint = reply["meshing"] == "together";
+    let exact = fieldcraft_model::SeedConstraint::Exact;
+    if !joint && !s.model.seeds().iter().any(|seed| seed.constraint == exact) {
+        return Ok(BTreeSet::new());
+    }
+    let bodies: BTreeSet<&str> = reply["bodies"].as_array().into_iter().flatten().filter_map(|b| b["body"].as_str()).collect();
+    let tags = s.model.classification();
+    let mut skin = BTreeSet::new();
+    for (&element, c) in tags.elements() {
+        for (&face, &tag) in &c.faces {
+            if tags.entity(tag).is_some_and(|g| bodies.contains(g.body.as_str()))
+                && let Some(nodes) = s.model.face_nodes(fieldcraft_model::ElementFace { element, face })
+            {
+                skin.extend(nodes);
+            }
+        }
+    }
+    if joint {
+        return Ok(skin);
+    }
+
+    let coordinates: Vec<_> = skin.into_iter().filter_map(|n| s.model.node(n).map(|p| (n, p.xyz))).collect();
+    Ok(fieldcraft_mesh::seeds::exact_seed_nodes(&coordinates, &super::seeds::edge_seeds(s)?)?)
+}
+
 /// After a remesh (`id`), apply again every field marked `reapply`; its reply lists them.
 pub(crate) fn after_remesh(s: &mut Session, id: &str, mut reply: Value) -> Result<Value> {
     if !REMESH.contains(&id) {
         return Ok(reply);
     }
     let fields: Vec<String> = s.model.relaxations().iter().filter(|(_, f)| f.reapply).map(|(n, _)| n.clone()).collect();
+    let tet_bodies = (id == "mesh.tet.generate")
+        .then(|| reply["bodies"].as_array().into_iter().flatten().filter_map(|b| b["body"].as_str().map(str::to_owned)).collect::<Vec<_>>());
+    let locked = if tet_bodies.is_some() && !fields.is_empty() { tet_remesh_locks(s, &reply)? } else { BTreeSet::new() };
     let mut applied = Vec::new();
     for name in fields {
-        let r = apply_field(s, &name, &[], 0.3)?;
+        let mut scope = Vec::new();
+        if let Some(bodies) = &tet_bodies {
+            let original = &s.model.relaxation(&name).ok_or_else(|| EngineError::Params(format!("no relaxation field `{name}`")))?.bodies;
+            scope.extend(bodies.iter().filter(|b| original.is_empty() || original.contains(b)).cloned());
+            if scope.is_empty() {
+                continue;
+            }
+        }
+        let r = apply_field(s, &name, &scope, 0.3, &locked)?;
         applied.push(json!({"field": name, "moved": r.moved}));
     }
     if !applied.is_empty()

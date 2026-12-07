@@ -185,10 +185,11 @@ fn all_files() -> Filter {
 }
 
 pub(crate) fn deck_filters() -> Vec<Filter> {
-    let mut out = vec![deck()];
-    #[cfg(target_os = "linux")]
-    out.push(all_files());
-    out
+    vec![
+        deck(),
+        #[cfg(target_os = "linux")]
+        all_files(),
+    ]
 }
 
 /// The Open picker's filters: everything FieldCraft opens, then each type.
@@ -3564,7 +3565,12 @@ pub(crate) mod tests {
         assert!(!app.display().bounds.is_empty());
 
         app.start("mesh.tet.generate").unwrap();
-        assert_eq!(app.dialog.as_ref().map(|d| (d.command, d.text.as_str())), Some(("mesh.tet.generate", r#"{"order":"linear","quality":true}"#)));
+        let dialog = app.dialog.as_ref().unwrap();
+        assert_eq!(dialog.command, "mesh.tet.generate");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&dialog.text).unwrap(),
+            serde_json::json!({"meshing":{"type":"independent"},"order":"linear","quality":true})
+        );
         app.submit_dialog();
         assert_eq!(app.busy(), Some("Generate Tet Mesh"), "meshing runs off the window thread");
         app.wait_loaded();
