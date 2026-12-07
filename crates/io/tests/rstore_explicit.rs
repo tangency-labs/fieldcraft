@@ -1,0 +1,305 @@
+//! The `explicit` kind on the results store: an explicit run's frames, history, controlling elements, erosions, contact
+//! summaries, mass scaling and summary read back equal to what was written, and every hostile edit is refused.
+
+mod common;
+
+use fieldcraft_explicit::contact::Adjustment;
+use fieldcraft_explicit::{ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary};
+use fieldcraft_io::Error;
+use fieldcraft_io::rstore::ReadBudget;
+use fieldcraft_io::rstore::kinds::explicit;
+use fieldcraft_io::rstore::{Encoding, StepReader, StepWriter};
+use fieldcraft_io::store::{Key, MemoryStore};
+use fieldcraft_io::zarr::array::{Array, write_array};
+
+const BUDGET: u64 = 1 << 30;
+const STEP: &str = "s-explicit";
+
+fn key(s: &str) -> Result<Key, Error> {
+    Key::new(s)
+}
+
+fn energies(k: f64) -> Energies {
+    Energies {
+        kinetic: k,
+        internal: 2.0 * k,
+        hourglass: 0.5 * k,
+        viscous: 0.25 * k,
+        external: 3.0 * k,
+        constraint: 0.0,
+        contact: 0.125 * k,
+        added_kinetic: 0.0625 * k,
+        friction: 0.03125 * k,
+        plastic: 0.5 * k + 1.0,
+        eroded: 0.1 * k,
+        balance: -1e-9 * k,
+    }
+}
+
+/// A frame: three nodes of displacement and velocity scaled by `s`, two element rows of plastic strain and damage.
+fn frame(time: f64, s: f64, stress: bool, failed: [bool; 2]) -> Frame {
+    Frame {
+        time,
+        displacement: vec![[0.0; 3], [0.1 * s, -0.2 * s, 0.3], [0.0, 0.0, -s]],
+        velocity: vec![[1.0 * s, 0.0, 0.0], [0.0, 0.5 * s, -1.0], [s, s, s]],
+        stress: if stress { vec![[1e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0], [2e6, 0.0, 0.0, 0.0, 0.0, -s]] } else { Vec::new() },
+        strain: Vec::new(),
+        plastic_strain: vec![0.1 * s, 0.0],
+        damage: vec![0.0, 0.5 * s],
+        temperature: Vec::new(),
+        failed: failed.to_vec(),
+    }
+}
+
+/// Three nodes, two elements; three frames (stress in two of them, a failed element in all), five history samples
+/// with two history nodes and one contact, two erosions, two contact summaries and a mass scaling.
+fn base() -> ExplicitResult {
+    let samples = 5;
+    let sample = |i: usize| i as f64;
+    ExplicitResult {
+        step: "Explicit".into(),
+        nodes: vec![1, 4, 9],
+        elements: vec![2, 3],
+        frames: vec![frame(0.0, 1.0, true, [false, false]), frame(0.5, 2.0, false, [false, true]), frame(1.0, 3.0, true, [false, true])],
+        history: History {
+            time: (0..samples).map(|i| 0.1 * sample(i)).collect(),
+            increment: vec![1e-3, 1e-3, 9e-4, 9e-4, 8e-4],
+            energies: (0..samples).map(|i| energies(1.0 + sample(i))).collect(),
+            momentum: (0..samples).map(|i| [sample(i), -0.5 * sample(i), 0.25 * sample(i)]).collect(),
+            constraint_force: (0..samples).map(|i| [0.0, 0.0, 0.125 * sample(i)]).collect(),
+            contact_force: (0..samples).map(|i| vec![0.5 * sample(i)]).collect(),
+            nodes: vec![1, 9],
+            displacement: (0..samples).map(|i| vec![[sample(i), 0.0, 0.0], [0.0, 0.0, sample(i)]]).collect(),
+            velocity: (0..samples).map(|i| vec![[0.0, sample(i), 0.0], [0.0, 0.0, -sample(i)]]).collect(),
+        },
+        controlling: vec![ControllingElement { label: 2, increment: 1e-3 }, ControllingElement { label: 3, increment: 8e-4 }],
+        initial_increment: 1e-6,
+        increments: 5,
+        time: 0.4,
+        completed: true,
+        total_mass: 2.5,
+        energy: energies(2.0),
+        initial_kinetic: 0.5,
+        eroded: vec![
+            ErodedElement { label: 2, time: 0.1, failure: Failure::Damage, internal_energy: 0.5 },
+            ErodedElement { label: 3, time: 0.3, failure: Failure::PlasticStrain, internal_energy: 0.25 },
+        ],
+        contacts: vec![
+            ContactSummary {
+                name: "contact_a".into(),
+                adjusted: vec![Adjustment { node: 1, element: 2, face: 3, depth: 0.01 }],
+                peak_force: 5.0,
+                peak_time: 0.2,
+                first_contact: Some(0.05),
+                last_contact: None,
+                max_penetration: 1e-3,
+                friction: 0.3,
+            },
+            ContactSummary { name: "self".into(), ..ContactSummary::default() },
+        ],
+        mass_scaling: Some(MassScalingSummary {
+            target_increment: 1e-5,
+            elements: 2,
+            added_mass: 0.01,
+            fraction: 0.001,
+            sections: vec![("steel".into(), 0.02), ("rubber".into(), 0.0)],
+        }),
+        warnings: vec!["a warning".into()],
+    }
+}
+
+/// A run with no frames, no history, no erosions, contacts or mass scaling: every optional part empty.
+fn empty() -> ExplicitResult {
+    ExplicitResult {
+        step: "Empty".into(),
+        nodes: vec![1],
+        elements: Vec::new(),
+        frames: Vec::new(),
+        history: History::default(),
+        controlling: Vec::new(),
+        initial_increment: 0.0,
+        increments: 0,
+        time: 0.0,
+        completed: false,
+        total_mass: 0.0,
+        energy: Energies::default(),
+        initial_kinetic: 0.0,
+        eroded: Vec::new(),
+        contacts: Vec::new(),
+        mass_scaling: None,
+        warnings: Vec::new(),
+    }
+}
+
+/// Writes `r` as one committed step, committing its frame set at the count the writer reports.
+fn stored(r: &ExplicitResult, enc: Encoding) -> Result<MemoryStore, Error> {
+    let mut store = MemoryStore::new(BUDGET);
+    let mut w = StepWriter::create(&mut store, key(STEP)?)?;
+    let (head, frames) = explicit::write(&mut store, &mut w, r, enc)?;
+    let committed: Vec<(&str, u64)> = frames.iter().map(|(set, count)| (set.as_str(), *count)).collect();
+    w.commit(&mut store, &head, &committed)?;
+    Ok(store)
+}
+
+fn read_back(store: &MemoryStore) -> Result<ExplicitResult, Error> {
+    let budget = ReadBudget::new(BUDGET);
+    let reader = StepReader::open(store, key(STEP)?, &budget)?;
+    explicit::read(&reader)
+}
+
+fn round_trip(r: &ExplicitResult) -> Result<ExplicitResult, Error> {
+    read_back(&stored(r, Encoding::LOSSLESS)?)
+}
+
+/// Replaces the array at `path` (relative to the step) with `edit` applied to its bytes; `edit` gets the bytes and
+/// one row's byte count, and the row count follows from the bytes left.
+fn rewrite(store: &mut MemoryStore, path: &str, edit: impl FnOnce(&mut Vec<u8>, usize)) -> Result<(), Error> {
+    let at = key(STEP)?.join(path)?;
+    let (mut meta, mut data) = {
+        let array = Array::open(&*store, &at)?;
+        let meta = array.meta().clone();
+        let rows = meta.shape.first().copied().unwrap_or(0);
+        let data = array.read_rows(0..rows, BUDGET)?;
+        (meta, data)
+    };
+    let rows = meta.shape.first().copied().unwrap_or(0);
+    let row_bytes = data.len().checked_div(rows as usize).unwrap_or(0);
+    edit(&mut data, row_bytes);
+    if let Some(first) = meta.shape.first_mut() {
+        *first = data.len().checked_div(row_bytes).unwrap_or(0) as u64;
+    }
+    write_array(store, &at, &meta, &data)
+}
+
+fn invalid<T: std::fmt::Debug>(result: &Result<T, Error>) -> bool {
+    matches!(result, Err(Error::Invalid(_)))
+}
+
+fn energy_bits(e: &Energies) -> [u64; 12] {
+    [
+        e.kinetic.to_bits(),
+        e.internal.to_bits(),
+        e.hourglass.to_bits(),
+        e.viscous.to_bits(),
+        e.external.to_bits(),
+        e.constraint.to_bits(),
+        e.contact.to_bits(),
+        e.added_kinetic.to_bits(),
+        e.friction.to_bits(),
+        e.plastic.to_bits(),
+        e.eroded.to_bits(),
+        e.balance.to_bits(),
+    ]
+}
+
+#[test]
+fn run_with_frames_history_and_tables_round_trips() -> Result<(), Error> {
+    let r = base();
+    assert_eq!(round_trip(&r)?, r);
+    Ok(())
+}
+
+#[test]
+fn run_with_every_optional_part_empty_round_trips() -> Result<(), Error> {
+    let r = empty();
+    assert_eq!(round_trip(&r)?, r);
+    Ok(())
+}
+
+#[test]
+fn summary_nan_round_trips_bit_for_bit() -> Result<(), Error> {
+    let mut r = base();
+    r.energy.internal = f64::NAN;
+    r.initial_kinetic = f64::NAN;
+    r.total_mass = f64::NEG_INFINITY;
+    let back = round_trip(&r)?;
+    assert_eq!(energy_bits(&back.energy), energy_bits(&r.energy));
+    assert_eq!(back.initial_kinetic.to_bits(), r.initial_kinetic.to_bits());
+    assert_eq!(back.total_mass, r.total_mass);
+    assert_eq!(back.frames, r.frames);
+    assert_eq!(back.history, r.history);
+    assert_eq!(back.contacts, r.contacts);
+    Ok(())
+}
+
+/// Non-finite mass scaling floats, section masses and adjustment depths read back bit for bit.
+#[test]
+fn non_finite_mass_scaling_and_adjustments_read_back_bit_for_bit() {
+    let [payload, signalling, up, down] = common::ODD;
+    let mut r = base();
+    if let Some(m) = r.mass_scaling.as_mut() {
+        (m.target_increment, m.added_mass, m.fraction) = (payload, signalling, up);
+        m.sections = vec![("Steel".into(), down), ("Foam".into(), payload)];
+    }
+    for c in &mut r.contacts {
+        for a in &mut c.adjusted {
+            a.depth = signalling;
+        }
+    }
+    common::assert_bit_exact(fieldcraft_io::results::SolvedRef::Explicit(&r));
+}
+
+#[test]
+fn labels_not_ascending_are_refused() -> Result<(), Error> {
+    let mut store = stored(&base(), Encoding::LOSSLESS)?;
+    rewrite(&mut store, "nodes", |bytes, _| {
+        if bytes.len() >= 8 {
+            for i in 0..4 {
+                bytes.swap(i, 4 + i);
+            }
+        }
+    })?;
+    assert!(invalid(&read_back(&store)));
+    Ok(())
+}
+
+#[test]
+fn truncated_arrays_are_refused() -> Result<(), Error> {
+    let paths = [
+        "tables/eroded/label",
+        "tables/eroded/time",
+        "tables/controlling/increment",
+        "tables/history/time",
+        "tables/history/energies",
+        "tables/summary/energy",
+        "tables/contacts/peak_force",
+        "tables/contacts/first_contact_present",
+        "tables/frames/stress_present",
+        "tables/frames/failed_present",
+    ];
+    for path in paths {
+        let mut store = stored(&base(), Encoding::LOSSLESS)?;
+        rewrite(&mut store, path, |data, row_bytes| data.truncate(data.len().saturating_sub(row_bytes)))?;
+        assert!(invalid(&read_back(&store)), "{path} truncated by one row was read");
+    }
+    Ok(())
+}
+
+#[test]
+fn truncated_frame_field_is_refused() -> Result<(), Error> {
+    let mut store = stored(&base(), Encoding::LOSSLESS)?;
+    rewrite(&mut store, "frames/stress", |data, row_bytes| data.truncate(data.len().saturating_sub(row_bytes)))?;
+    assert!(invalid(&read_back(&store)));
+    Ok(())
+}
+
+#[test]
+fn unknown_failure_name_is_refused() -> Result<(), Error> {
+    let mut store = stored(&base(), Encoding::LOSSLESS)?;
+    rewrite(&mut store, "tables/eroded/failure_values", |bytes, _| {
+        if let Some(first) = bytes.first_mut() {
+            *first = b'x';
+        }
+    })?;
+    assert!(invalid(&read_back(&store)));
+    Ok(())
+}
+
+/// Every fixture reads back bit for bit with every array it wrote read, optional members absent or present.
+#[test]
+fn every_fixture_reads_back_with_every_array_read() {
+    use fieldcraft_io::results::SolvedRef;
+    for r in [base(), empty()] {
+        common::assert_bit_exact(SolvedRef::Explicit(&r));
+    }
+}

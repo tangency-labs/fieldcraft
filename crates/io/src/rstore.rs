@@ -3,6 +3,7 @@
 //! read from disk is capped before it is allocated; every document is canonical.
 
 pub mod frames;
+pub mod kinds;
 pub mod step;
 
 use std::collections::BTreeMap;

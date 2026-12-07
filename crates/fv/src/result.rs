@@ -72,7 +72,6 @@ pub struct ProbeHistory {
 
 /// The density, speed, length and depth the coefficients are made dimensionless with (SI).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Reference {
     pub density: f64,
     pub speed: f64,
@@ -84,7 +83,6 @@ pub struct Reference {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct FvStats {
     pub cells: u64,
     pub steps: u64,

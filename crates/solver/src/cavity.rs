@@ -90,8 +90,8 @@ pub struct CavityMode {
     /// The electric field at each node of [`CavityResult::nodes`], scaled to a largest |E| of 1;
     /// all zero (and a warning) for a mode with no field at the nodes.
     pub field: Vec<[f64; 3]>,
-    /// The quality factor of the conductors' losses, when a conductor is active. Not saved with
-    /// the results yet (it would change their encoding): a model read back has none until solved.
+    /// The quality factor of the conductors' losses, when a conductor is active. Saved with the
+    /// results (format 7, a column with a presence flag).
     #[serde(skip)]
     pub quality: Option<f64>,
 }

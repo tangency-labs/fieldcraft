@@ -260,10 +260,8 @@ pub struct FluidResult {
     pub forces: Vec<ForceHistory>,
     /// The heat every wall receives, with heat (empty otherwise), the same walls and times.
     pub heat: Vec<HeatHistory>,
-    /// Final surface temperatures and heat flux on each side of every thin wall. Part of the
-    /// solve's reply, not of the saved results (each side's heat is, in `heat`): storing it is
-    /// the next results encoding's. Boxed to keep the result (and the results file's
-    /// `Solved` enum) its size.
+    /// Final surface temperatures and heat flux on each side of every thin wall, saved with the
+    /// results (format 7). Boxed to keep the result (and the results file's `Solved` enum) its size.
     #[serde(skip)]
     #[allow(clippy::box_collection)]
     pub baffles: Box<Vec<crate::baffle::BaffleResult>>,
