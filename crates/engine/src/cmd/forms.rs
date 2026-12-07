@@ -2206,9 +2206,33 @@ const FEATURE_ANGLE: Field = range("feature_angle", "Feature angle", D::Degree, 
     .help("Edges where faces meet at more than this angle are kept as sharp features.")
     .hint("45");
 
+const INTERFACE_PAIR: &[Field] = &[
+    text("name", "Interface set").help("Name of the geometry set containing both sides. Several pairs may share this name.").req(),
+    group("a", "First CAD face", FACE_ROW).help("The face on the first material region.").req(),
+    group("b", "Second CAD face", FACE_ROW).help("The matching face on the neighboring material region.").req(),
+];
+
 pub const TET: &[Field] = &[
     BODY,
     BODIES,
+    variants(
+        "meshing",
+        "Body meshing",
+        &[
+            variant("automatic", "Automatic", &[rows_up_to("interfaces", "Named interfaces", INTERFACE_PAIR, super::tet_join::MAX_PAIRS)
+                .help("Optionally name pairs of entire faces. A set is created only when all its pairs match node for node.")]),
+            variant("independent", "Independent", &[]),
+            variant(
+                "together",
+                "Mesh together",
+                &[rows_up_to("interfaces", "Material interfaces", INTERFACE_PAIR, super::tet_join::MAX_PAIRS)
+                    .help("Select opposing planar faces with the same boundary. Each participating body is regenerated with linear tetrahedra.")
+                    .req()],
+            ),
+        ],
+    )
+    .help("Automatic mode tries to join touching faces and reports any that stay separate. Independent mode keeps bodies separate. Mesh together requires matching Tet4 faces or cancels the operation. Leave the body selection empty or list the paired bodies. The finer body target and local sizes apply on each interface. Exact and minimum divisions apply to straight rim edges.")
+    .def(r#"{"type":"automatic"}"#),
     positive("size", "Element size", D::Length)
         .help("Target element edge length. Several elements through the thinnest wall are needed for accurate stresses.")
         .hint("the global size, else 1/20 of the diagonal"),

@@ -249,11 +249,16 @@ pub(crate) fn joint_diagonal<'a>(shapes: impl IntoIterator<Item = &'a Shape>) ->
 /// given: the smallest and largest over the bodies. The structured hex meshers and the shell
 /// mesher take [`DEFAULT_RELATIVE_SIZE`] of the bodies' joint diagonal (one size for the run); the
 /// octree takes it of each body's diagonal; the tetrahedral mesher's base size is the diagonal
-/// (each body's, the joint one for several) over [`fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS`],
+/// (joint for automatic joining, per body otherwise) over [`fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS`],
 /// refined below it at curves and thin walls. An unknown body, or a command with no automatic size, is an error.
 pub fn automatic_size(s: &Session, command: &str, p: &Value) -> Result<(f64, f64)> {
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
-    let names = super::hex::targets(s, p)?;
+    let (names, automatic_join) = if command == "mesh.tet.generate" {
+        let (mode, names) = super::tet_join::selection(s, p)?;
+        (names, matches!(mode, super::tet_join::Mode::Automatic(_)))
+    } else {
+        (super::hex::targets(s, p)?, false)
+    };
     let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| super::hex::no_body(s, n))).collect::<Result<Vec<&Shape>>>()?;
     let each = || shapes.iter().map(|b| Ok(b.size()?)).collect::<Result<Vec<f64>>>();
     let sizes: Vec<f64> = match command {
@@ -261,7 +266,9 @@ pub fn automatic_size(s: &Session, command: &str, p: &Value) -> Result<(f64, f64
             vec![DEFAULT_RELATIVE_SIZE * joint_diagonal(shapes.iter().copied())?]
         }
         "mesh.hex.octree" => each()?.into_iter().map(|d| DEFAULT_RELATIVE_SIZE * d).collect(),
-        "mesh.tet.generate" if shapes.len() > 1 => vec![joint_diagonal(shapes.iter().copied())? / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS],
+        "mesh.tet.generate" if automatic_join && shapes.len() > 1 => {
+            vec![joint_diagonal(shapes.iter().copied())? / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS]
+        }
         "mesh.tet.generate" => each()?.into_iter().map(|d| d / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS).collect(),
         other => return Err(EngineError::Params(format!("`{other}` has no automatic size"))),
     };

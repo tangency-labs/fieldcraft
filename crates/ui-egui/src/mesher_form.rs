@@ -47,7 +47,7 @@ pub(crate) const HELD: [&str; 5] = ["source", "target", "direction", "axis", "to
 const TAKEN: [&str; 8] = ["source", "target", "direction", "axis", "to_surface", "layers", "bias", "segments"];
 
 /// The fields that stay in the form's body: how the mesh is built, not how it is tuned.
-const MAIN: [&str; 3] = ["method", "quality", "kind"];
+const MAIN: [&str; 4] = ["method", "meshing", "quality", "kind"];
 
 /// The tuning fields of `fields`, folded under Advanced.
 fn advanced(fields: &'static [Field]) -> Vec<&'static str> {
@@ -189,13 +189,17 @@ pub(crate) fn size_box(ui: &mut egui::Ui, line: &SizeLine, accent: Color32) -> b
     })
 }
 
-/// The Bodies row: Every body, or Picked (the picks flow in, `ModelApp::follow_form_picks`).
+fn paired(params: &Map<String, Value>) -> bool {
+    params.get("meshing").and_then(|mode| mode.get("type")).and_then(Value::as_str) == Some("together")
+}
+
+/// Without explicit picks, paired Tet4 uses only the bodies in its interface rows.
 /// Returns whether `params` changed.
 pub(crate) fn bodies_row(ui: &mut egui::Ui, params: &mut Map<String, Value>) -> bool {
     let picked = ["body", "bodies"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()));
     let index = usize::from(picked);
-    let Some(chosen) = crate::pick_form::options_row(ui, "Bodies", &["Every body", "Picked"], &["form:bodies:every", "form:bodies:picked"], index)
-    else {
+    let default = if paired(params) { "From pairs" } else { "Every body" };
+    let Some(chosen) = crate::pick_form::options_row(ui, "Bodies", &[default, "Picked"], &["form:bodies:every", "form:bodies:picked"], index) else {
         return false;
     };
     params.remove("body");
@@ -253,6 +257,9 @@ pub(crate) fn advanced_fold(ui: &mut egui::Ui, form: Id, keep_open: bool) -> boo
 /// The plain line Run waits with: the picks while Bodies is on Picked. Without a global size the
 /// mesher runs at its automatic size.
 pub(crate) fn waits(params: &Map<String, Value>) -> Option<&'static str> {
+    if paired(params) && params.get("order").and_then(Value::as_str) == Some("quadratic") {
+        return Some("Choose Linear for paired Tet4 interfaces.");
+    }
     let empty =
         |k: &str| params.get(k).is_none_or(|v| v.is_null() || v.as_str().is_some_and(str::is_empty) || v.as_array().is_some_and(Vec::is_empty));
     let picked = ["body", "bodies"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()));
@@ -1499,14 +1506,21 @@ mod tests {
     #[test]
     fn the_mesher_form_splits_its_fields() {
         let Some(tet) = fieldcraft_engine::find_command("mesh.tet.generate").and_then(|c| c.form) else { panic!("the tet form") };
+        assert_eq!(crate::pick_form::chosen("mesh.tet.generate", &Map::new()), ["meshing"]);
         let main = hidden_main(tet);
         let fold = hidden_advanced(tet);
         for key in ["size", "body", "bodies", "order", "tolerance", "weld", "weld_distance", "feature_angle"] {
             assert!(main.contains(&key), "{key} is not in the body");
         }
-        assert!(!main.contains(&"quality") && fold.contains(&"quality"));
+        for key in ["meshing", "quality"] {
+            assert!(!main.contains(&key) && fold.contains(&key));
+        }
         assert!(!fold.contains(&"tolerance") && fold.contains(&"size"));
         assert_eq!(waits(&Map::new()), None, "without a global size the mesher runs at its automatic size");
+        let mut joint = json!({"meshing":{"type":"together"},"order":"quadratic"}).as_object().cloned().unwrap_or_default();
+        assert_eq!(waits(&joint), Some("Choose Linear for paired Tet4 interfaces."));
+        joint.insert("order".into(), json!("linear"));
+        assert_eq!(waits(&joint), None);
         let picking = json!({"bodies": []}).as_object().cloned().unwrap_or_default();
         assert_eq!(waits(&picking), Some("Click the bodies to mesh in the view."));
         let mm = DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS);

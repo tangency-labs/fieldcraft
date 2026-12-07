@@ -1,5 +1,8 @@
 //! One triangulation of the faces where bodies touch, for tetrahedral meshes that conform there.
 //!
+//! Automatic mode shares as many faces as possible. Strict mode uses the same contact search
+//! and named sets, but requires every selected pair to pass one joint Tet4 recovery.
+//!
 //! The bodies' faces that touch are found on their tessellations as a bond finds them
 //! ([`fieldcraft_fcm::touching`], within [`fieldcraft_fcm_step::bond_tolerance`] of the chordal
 //! tolerance). Where one face of a touching pair covers the other whole (the same face of two
@@ -27,7 +30,7 @@
 //! faces lie within an element of where it failed, or else the pair whose addition to those
 //! before it fails it (a binary search over the pairs); a pair whose outlines do not separate
 //! the overlapping face is refused before. No failure of the sharing
-//! fails the meshing: the refused pairs keep their own triangulations, reported in `shared`.
+//! fails automatic meshing: the refused pairs keep their own triangulations, reported in `shared`.
 //!
 //! [`QualityOptions::frozen_faces`]: fieldcraft_mesh::tet::QualityOptions::frozen_faces
 
@@ -39,8 +42,22 @@ use fieldcraft_mesh::shell::{DEFAULT_MAX_ELEMENTS, ShellInput, ShellOptions, she
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::closest_on_triangle;
 
-use super::hex::Input;
-use crate::{EngineError, Result};
+use fieldcraft_mesh::cdt::CdtOptions;
+use fieldcraft_mesh::seeds::EdgeSeed;
+use fieldcraft_mesh::tet::QualityOptions;
+use fieldcraft_model::{GeometryRef, SeedConstraint};
+use serde_json::Value;
+
+use super::hex::{self, Input};
+use super::mesh::{BodyTets, mesh_body};
+use super::{seeds, sizes};
+use crate::{EngineError, Result, Session};
+
+mod selection;
+mod strict;
+
+use selection::Interface;
+pub(super) use selection::{MAX_PAIRS, Mode, name_interfaces, selection, targets};
 
 type P = [f64; 3];
 
@@ -60,7 +77,7 @@ type Remainders = BTreeMap<(usize, u32), (Vec<P>, Vec<[u32; 3]>)>;
 #[derive(Debug, Default)]
 pub(super) struct Shared {
     /// Per body (in the order of the inputs), the faces to freeze.
-    pub(super) frozen: Vec<Vec<u32>>,
+    frozen: Vec<Vec<u32>>,
     /// Touching face pairs meshed on one triangulation.
     pub(super) pairs: usize,
     /// The touching faces that keep their own triangulations, each with why.
@@ -102,10 +119,85 @@ fn face_measure(mesh: &SurfaceMesh, f: u32) -> (f64, f64) {
     (area, rim)
 }
 
+pub(super) struct Request<'a> {
+    pub(super) params: &'a Value,
+    pub(super) names: &'a [String],
+    pub(super) cdt: &'a CdtOptions,
+    pub(super) options: &'a QualityOptions,
+    pub(super) quality: bool,
+    pub(super) diagonal: Option<f64>,
+}
+
+// Keep per-body hard divisions before the general seed list coalesces coincident curves.
+#[derive(Default)]
+struct SeedRefs {
+    edges: BTreeMap<String, GeometryRef>,
+    rim: Vec<(usize, usize, GeometryRef, EdgeSeed)>,
+}
+
+fn resolved_seeds(s: &Session, pairs: &[Interface]) -> Result<(Vec<EdgeSeed>, SeedRefs)> {
+    let mut faces = BTreeMap::new();
+    for (i, pair) in pairs.iter().enumerate() {
+        faces.insert(&pair.a, (i, 0));
+        faces.insert(&pair.b, (i, 1));
+    }
+    let mut refs = SeedRefs::default();
+    let seeds = seeds::edge_seeds_with_refs(s, |seed, edge, adjacent| {
+        if faces.is_empty() {
+            return;
+        }
+        if seed.constraint != SeedConstraint::Free {
+            for face in adjacent {
+                if let Some(&(pair, side)) = faces.get(face) {
+                    refs.rim.push((pair, side, edge.clone(), seed.clone()));
+                }
+            }
+        }
+        refs.edges.insert(seed.name.clone(), edge);
+    })?;
+    Ok((seeds, refs))
+}
+
+/// Mesh all selected bodies before replacing any of them. Only automatic sharing may fall
+/// back to separate triangulations. Explicit pairs must survive recovery and refinement.
+pub(super) fn share(s: &Session, mode: &Mode, request: &Request<'_>) -> Result<(Vec<BodyTets>, Shared)> {
+    let p = request.params;
+    let strict_pairs = match mode {
+        Mode::Together(pairs) => pairs.as_slice(),
+        _ => &[],
+    };
+    let (seeds, refs) = resolved_seeds(s, strict_pairs)?;
+    let mut inputs = hex::inputs_for(s, p, request.names, &seeds)?;
+    let mut sizing = sizes::sizing(s)?;
+    if let Mode::Together(pairs) = mode {
+        let bodies = strict::recover(s, request, &inputs, pairs, &refs, sizing)?;
+        return Ok((bodies, Shared { pairs: pairs.len(), ..Shared::default() }));
+    }
+    let shared = match (request.diagonal, s.design.as_deref(), hex::number(p, "size")?, hex::number(p, "tolerance")?) {
+        (Some(_), Some(design), Some(size), Some(tolerance)) => {
+            sizing = sizing.joint(&request.names.iter().map(String::as_str).collect::<Vec<_>>());
+            match automatic(design, &mut inputs, size, tolerance) {
+                Ok(shared) => shared,
+                Err(e) if e.is_cancelled() => return Err(e),
+                Err(e) => Shared { refused: vec![format!("every touching face: sharing their triangles failed ({e})")], ..Default::default() },
+            }
+        }
+        _ => Shared::default(),
+    };
+    let several = inputs.len() > 1;
+    let mut meshed = Vec::with_capacity(inputs.len());
+    for (i, input) in inputs.into_iter().enumerate() {
+        let mut options = sizing.tet_options(&input.name, p, request.options);
+        options.frozen_faces = shared.frozen.get(i).cloned().unwrap_or_default();
+        meshed.push(mesh_body(s.design.as_deref(), p, input, request.cdt, &options, request.quality, several)?);
+    }
+    Ok((meshed, shared))
+}
+
 /// Put one triangulation of the touching faces of `inputs` (meshed at `size`, tessellated within
 /// `chordal`) into both bodies' boundaries, and say which faces to freeze. `inputs` change only
 /// where faces are shared.
-pub(super) fn share(design: &Design, inputs: &mut [Input], size: f64, chordal: f64) -> Result<Shared> {
+fn automatic(design: &Design, inputs: &mut [Input], size: f64, chordal: f64) -> Result<Shared> {
     let mut out = Shared { frozen: vec![Vec::new(); inputs.len()], ..Shared::default() };
     if inputs.len() < 2 {
         return Ok(out);
@@ -233,6 +325,13 @@ pub(super) fn share(design: &Design, inputs: &mut [Input], size: f64, chordal: f
     Ok(out)
 }
 
+/// Shared contact search before automatic keep/drop choices or strict trim validation.
+/// The returned face tags belong to the supplied surfaces, including any canonicalization.
+fn touching(surfaces: &[&BoundarySurface], chordal: impl Fn(usize) -> f64) -> Result<Vec<fieldcraft_fcm::Touch>> {
+    let reach = |a, b| fieldcraft_fcm_step::bond_tolerance(chordal(a), chordal(b));
+    Ok(fieldcraft_fcm::touching(surfaces, reach, &chordal).map_err(fieldcraft_fcm_step::Error::from)?)
+}
+
 /// The touching pairs of faces of `inputs` where one covers the other whole, then those of
 /// planar faces that overlap in part. A face is dropped once at most. One dropped whole stands
 /// for nothing; one dropped in part keeps its remainder, which may stand for other faces (and a
@@ -249,7 +348,7 @@ fn covering_pairs(inputs: &[Input], reach: f64, chordal: f64, planar: &dyn Fn((u
         surfaces.push(surface);
     }
     let refs: Vec<&BoundarySurface> = surfaces.iter().collect();
-    let touches = fieldcraft_fcm::touching(&refs, |_, _| reach, |_| chordal).map_err(fieldcraft_fcm_step::Error::from)?;
+    let touches = touching(&refs, |_| chordal)?;
     // A face covers the other whole where the area they share is the other's, short of at most
     // a band as wide as the reach along its rim.
     let measure = |(b, f): (usize, u32)| inputs.get(b).map_or((0.0, 0.0), |i| face_measure(&i.mesh, f));

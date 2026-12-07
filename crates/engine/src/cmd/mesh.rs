@@ -1,3 +1,5 @@
+use super::tet_join;
+
 use crate::schema::ProblemKind;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -168,7 +170,7 @@ pub const SURFACE_CHECK: CommandSpec = CommandSpec {
 pub const TET_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.tet.generate",
     label: "Generate Tet Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, all in one step at one size and tolerance from their joint bounding-box diagonal (the given or global size, else a twentieth of it; 1e-3 of it), and joined where their faces touch: where one face of a touching pair covers the other whole, the bodies' skins are remeshed together at the size so both bodies take one triangulation of it, frozen in both meshes (`shared`: `faces`, the pairs shared, and `refused`, each pair that was not and why), and the nodes there are merged; touching faces whose element faces do not match node for node are listed in `interfaces` as not conforming with a warning (mesh.cells ties them), and those whose tessellations touch but whose element faces do not lie on each other as `apart`, with why; default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the body's bounding-box diagonal, of the bodies' joint one for several), "weld": 1e-9 (fraction of the bounding-box diagonal, 0 or 1e-15..=1e-3), "weld_distance": length (default the surface's own: twice the kernel linear tolerance for a design body; the larger of this and weld times the diagonal is used), "feature_angle": 45 (degrees), optional "size": length (target edge length; default the global size (mesh.size.global), else a twentieth of the bounding-box diagonal), "order": "linear" | "quadratic" (tet4 or tet10; quadratic mid-edge nodes lie on the B-rep faces), "quality": true (false: the raw constrained Delaunay tetrahedralization), "quality_target": 40 (degrees: tetrahedra whose smallest dihedral-angle sine is at least sin of this are left alone by improvement, 5..=60), "curvature_angle": 22.5 (degrees per element along curved boundary, 0 for none, at most 90), "grading": 0.3 (largest size change per unit length, 0.05..=2; default the model's growth rate, mesh.size.growth), "max_passes": 200 (improvement passes, 0..=200: a bound on the work; improvement ends by itself after three passes that raise neither the worst quality at all nor a thresholded mean by 1e-4), "max_points": 1000000 (1..=20000000), "max_steiner": 50000 (0..=10000000), "max_tets": 5000000 (1..=50000000) — the constrained Delaunay tetrahedralization of the welded boundary (every boundary triangle a union of tet faces), refined to the size field with its boundary vertices on the B-rep faces, smoothed and improved (Delaunay refinement, ODT smoothing, Klingner–Shewchuk improvement), with a quality report. Replaces the mesh of each body it meshes (its elements and the nodes only they use; other bodies' meshes stay; the reply's `replaced`, `stale_sets` and `results_cleared` say what went), adds the elements and their nodes (labels after the largest existing ones), tags the elements with the body and each boundary element face with its geometry face, and fails, changing nothing, if a surface is invalid or a mesh does not pass the validity gate. An open-edge failure suggests mesh.surface.check and an explicit weld_distance or weld only for a confirmed small seam: keep it below features to preserve; the default does not cover every boolean retry displacement, and welding does not repair inconsistent face orientation. Edge seeds (mesh.seed.edge) divide their edges at the seeded nodes, and the size field grades from them; size controls (mesh.size.set) refine it, graded at the model's growth rate (mesh.size.growth) unless `grading` is given. Reports the totals and, under `bodies`, each body's counts, size, quality report (its `unsnapped` counts the boundary nodes left off their exact face or curve, where moving one would spoil an element, and `snap_gap` is the furthest of them) and `seeds` (per seeded edge, the mesh edges along it)"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (optional, mutually exclusive, each body once, only design bodies with a B-rep), "meshing"?: {"type": "automatic"} (default, optional named interfaces), {"type": "independent"} or {"type": "together", "interfaces": [{"name": "Joint", "a": {"body":"A","face":"F1"}, "b": {"body":"B","face":"F2"}}]}. Automatic and independent modes mesh every body unless a selection is given. Automatic mode uses one size and tolerance for several bodies from their joint bounding box. It tries to freeze one triangulation on touching faces and merge matching nodes. The reply lists shared and refused pairs under `shared`, joined, nonconforming or separated faces under `interfaces`, and warnings for unmatched meshes. Independent mode sizes each body separately and never joins nodes. Together mode regenerates only the paired bodies as distinct linear Tet4 regions. Leave the selection empty to infer it from the pairs, or list exactly the participating bodies. Each pair requires full matching planar faces on opposite material sides. The finer body target and local sizes control the shared surface. Together mode fails without changing the model if any required triangle or node cannot be shared. Its tetrahedron limit covers both temporary recovery cells and the combined output, subject to the session cap. Both joining modes accept the same named pairs and create a geometry set for both sides only when every pair under that name matches in full. Automatic mode reports unmatched pairs as warnings. All modes accept "tolerance": 0.05 (chordal tolerance of the tessellation, a length, default 1e-3 of the applicable bounding-box diagonal), "weld": 1e-9 (fraction of the bounding-box diagonal, 0 or 1e-15..=1e-3), "weld_distance": length (default the surface's own: twice the kernel linear tolerance for a design body; the larger of this and weld times the diagonal is used), "feature_angle": 45 (degrees), optional "size": length (target edge length; default the global size (mesh.size.global), else a twentieth of the bounding-box diagonal), "order": "linear" | "quadratic" (tet4 or tet10; quadratic mid-edge nodes lie on the B-rep faces), "quality": true (false: the raw constrained Delaunay tetrahedralization), "quality_target": 40 (degrees: tetrahedra whose smallest dihedral-angle sine is at least sin of this are left alone by improvement, 5..=60), "curvature_angle": 22.5 (degrees per element along curved boundary, 0 for none, at most 90), "grading": 0.3 (largest size change per unit length, 0.05..=2; default the model's growth rate, mesh.size.growth), "max_passes": 200 (improvement passes, 0..=200: a bound on the work; improvement ends by itself after three passes that raise neither the worst quality at all nor a thresholded mean by 1e-4), "max_points": 1000000 (1..=20000000), "max_steiner": 50000 (0..=10000000), "max_tets": 5000000 (1..=50000000) — the constrained Delaunay tetrahedralization of the welded boundary (every boundary triangle a union of tet faces), refined to the size field with its boundary vertices on the B-rep faces, smoothed and improved (Delaunay refinement, ODT smoothing, Klingner–Shewchuk improvement), with a quality report. Replaces the mesh of each body it meshes (its elements and the nodes only they use; other bodies' meshes stay; the reply's `replaced`, `stale_sets` and `results_cleared` say what went), adds the elements and their nodes (labels after the largest existing ones), tags the elements with the body and each boundary element face with its geometry face, and fails, changing nothing, if a surface is invalid or a mesh does not pass the validity gate. An open-edge failure suggests mesh.surface.check and an explicit weld_distance or weld only for a confirmed small seam: keep it below features to preserve; the default does not cover every boolean retry displacement, and welding does not repair inconsistent face orientation. Edge seeds (mesh.seed.edge) divide their edges at the seeded nodes, and the size field grades from them; size controls (mesh.size.set) refine it, graded at the model's growth rate (mesh.size.growth) unless `grading` is given. Reports the totals and, under `bodies`, each body's counts, size, quality report (its `unsnapped` counts the boundary nodes left off their exact face or curve, where moving one would spoil an element, and `snap_gap` is the furthest of them) and `seeds` (per seeded edge, the mesh edges along it)"#,
     form: Some(super::forms::TET),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -306,6 +308,8 @@ pub(super) struct BodyTets {
     pub(super) name: String,
     pub(super) face_names: Vec<String>,
     pub(super) mesh: QualityMesh,
+    /// Local nodes with a shared vertex ID from joint boundary recovery.
+    pub(super) shared_nodes: BTreeMap<u32, u32>,
     steiner: usize,
     cavities: usize,
     surface_volume: f64,
@@ -313,8 +317,26 @@ pub(super) struct BodyTets {
 
 impl BodyTets {
     pub(super) fn new(name: String, face_names: Vec<String>, mesh: QualityMesh, steiner: usize, cavities: usize, surface_volume: f64) -> Self {
-        BodyTets { name, face_names, mesh, steiner, cavities, surface_volume }
+        BodyTets { name, face_names, mesh, steiner, cavities, surface_volume, shared_nodes: BTreeMap::new() }
     }
+}
+
+/// Keep the face order, analytic data, and feature treatment identical in both recoveries.
+pub(super) struct TetBoundary {
+    pub(super) soup: CanonicalSoup,
+    pub(super) surface: BoundarySurface,
+    pub(super) analytic: Vec<Option<AnalyticSurface>>,
+}
+
+pub(super) fn tet_boundary(input: &super::hex::Input, shape: Option<&fieldcraft_geometry::Shape>, p: &Value, several: bool) -> Result<TetBoundary> {
+    fieldcraft_model::progress::stage(&format!("{}: boundary", input.name), None, "");
+    let soup = CanonicalSoup::new(&input.mesh.positions, &input.mesh.triangles, &input.mesh.tri_face)?;
+    let analytic = soup.analytic(&shape.map(analytic_surfaces).unwrap_or_default());
+    let surface = BoundarySurface::new(&soup.positions, &soup.triangles, &soup.tri_face, &surface_options(p, &input.mesh)?)
+        .map_err(|e| super::hex::surface_body(input, e, !several))
+        .map_err(tet_boundary_error)?
+        .smooth_inside(&smooth_faces(&analytic));
+    Ok(TetBoundary { soup, surface, analytic })
 }
 
 /// Mesh one body; the model is not touched. With `several` bodies an error names the body.
@@ -328,33 +350,18 @@ pub(super) fn mesh_body(
     several: bool,
 ) -> Result<BodyTets> {
     let mesh = || -> Result<BodyTets> {
-        // The exact faces of the body's B-rep.
-        let analytic = design.and_then(|d| d.body(&input.name)).map(analytic_surfaces).unwrap_or_default();
-        fieldcraft_model::progress::stage(&format!("{}: boundary", input.name), None, "");
-        // The mesh depends on the geometry only, not on the order the kernel lists it in.
-        let soup = CanonicalSoup::new(&input.mesh.positions, &input.mesh.triangles, &input.mesh.tri_face)?;
-        let surface = BoundarySurface::new(&soup.positions, &soup.triangles, &soup.tri_face, &surface_options(p, &input.mesh)?)
-            .map_err(|e| super::hex::surface_body(&input, e, !several))
-            .map_err(tet_boundary_error)?
-            .smooth_inside(&smooth_faces(&soup.analytic(&analytic)));
+        let TetBoundary { soup, surface, analytic } = tet_boundary(&input, design.and_then(|d| d.body(&input.name)), p, several)?;
         fieldcraft_model::progress::stage(&format!("{}: Delaunay", input.name), None, "");
         let tets = tetrahedralize(&surface, cdt)?;
         let mut mesh = if quality {
             let frozen_faces = options.frozen_faces.iter().filter_map(|&f| soup.canonical_tag(f)).collect();
             let options = QualityOptions { seeds: input.seeds.clone(), frozen_faces, ..options.clone() };
-            quality_mesh(&surface, &tets, soup.analytic(&analytic), &options)?
+            quality_mesh(&surface, &tets, analytic, &options)?
         } else {
             raw_mesh(&surface, &tets)?
         };
         soup.restore_tags(&mut mesh);
-        Ok(BodyTets {
-            name: input.name.clone(),
-            face_names: input.face_names.clone(),
-            mesh,
-            steiner: tets.steiner.len(),
-            cavities: tets.stats.cavities,
-            surface_volume: surface.volume(),
-        })
+        Ok(BodyTets::new(input.name.clone(), input.face_names.clone(), mesh, tets.steiner.len(), tets.stats.cavities, surface.volume()))
     };
     mesh().map_err(|e| if several { EngineError::context(format!("body `{}`", input.name), e) } else { e })
 }
@@ -376,45 +383,32 @@ fn tet_boundary_error(error: fieldcraft_mesh::Error) -> fieldcraft_mesh::Error {
 }
 
 fn tet_generate(s: &mut Session, p: &Value) -> Result<Value> {
-    let p = &super::sizes::sized(s, p);
-    // Several bodies take one size and tolerance from their joint extent, as the hex meshers do.
-    let names = super::hex::targets(s, p)?;
-    let (p, joint) = super::hex::one_size(s, p, &names, 1.0 / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS)?;
+    let (mode, names) = tet_join::selection(s, p)?;
+    let p = super::sizes::sized(s, p);
+    // Only automatic joining uses a common size and tolerance and merges matching nodes.
+    let (p, joint) = if matches!(mode, tet_join::Mode::Automatic(_)) {
+        super::hex::one_size(s, &p, &names, 1.0 / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS)?
+    } else {
+        (p, None)
+    };
     let p = &p;
     let (options, quality) = quality_options(p, s.limits.max_tets as u64)?;
     let cdt_options =
         CdtOptions { max_steiner: optional_count(p, "max_steiner", s.limits.max_steiner as u64, 0..=TET_MAX_STEINER)?, max_tets: options.max_tets };
-    // Every body is meshed before the model changes; with several, an error names its body.
-    let mut inputs = super::hex::inputs(s, p)?;
-    // Touching bodies share one triangulation of the faces they touch on, frozen in both meshes.
-    let shared = match (joint, s.design.as_deref(), super::hex::number(p, "size")?, super::hex::number(p, "tolerance")?) {
-        // Sharing never fails the meshing: an error refuses it, and every body keeps its own.
-        (Some(_), Some(design), Some(size), Some(tolerance)) => match super::tet_join::share(design, &mut inputs, size, tolerance) {
-            Ok(shared) => shared,
-            Err(e) if e.is_cancelled() => return Err(e),
-            Err(e) => {
-                super::tet_join::Shared { refused: vec![format!("every touching face: sharing their triangles failed ({e})")], ..Default::default() }
-            }
-        },
-        _ => super::tet_join::Shared::default(),
-    };
-    let sizing = match joint {
-        Some(_) => super::sizes::sizing(s)?.joint(&names.iter().map(String::as_str).collect::<Vec<_>>()),
-        None => super::sizes::sizing(s)?,
-    };
-    let several = inputs.len() > 1;
-    let mut meshed = Vec::with_capacity(inputs.len());
-    for (i, input) in inputs.into_iter().enumerate() {
-        let mut options = sizing.tet_options(&input.name, p, &options);
-        options.frozen_faces = shared.frozen.get(i).cloned().unwrap_or_default();
-        meshed.push(mesh_body(s.design.as_deref(), p, input, &cdt_options, &options, quality, several)?);
-    }
+    let request = tet_join::Request { params: p, names: &names, cdt: &cdt_options, options: &options, quality, diagonal: joint };
+    let (meshed, shared) = tet_join::share(s, &mode, &request)?;
 
     // Replace the bodies' meshes (replace.rs); other bodies and the definitions stay.
     let cleared = super::replace::clear(&mut s.model, meshed.iter().map(|b| b.name.as_str()));
     let mut bodies = Vec::with_capacity(meshed.len());
+    let mut labels = BTreeMap::new();
+    let mut reused = 0;
     for b in &meshed {
-        let (first_node, first_element) = add_tets(&mut s.model, &b.name, &b.face_names, &b.mesh)?;
+        let (first_node, first_element) = if b.shared_nodes.is_empty() {
+            add_tets(&mut s.model, &b.name, &b.face_names, &b.mesh)?
+        } else {
+            add_shared_tets(&mut s.model, b, &mut labels, &mut reused)?
+        };
         let r = &b.mesh.report;
         bodies.push(json!({
             "body": b.name,
@@ -445,22 +439,28 @@ fn tet_generate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Touching bodies join where their element faces match node for node; the rest are listed
     // as not conforming, with a warning per pair of bodies.
-    let joined = match joint {
+    let mut joined = match joint {
         Some(diagonal) => {
             let mut model = s.model.clone();
             let (interfaces, warnings) = super::hex::join_bodies(s, &mut model, p, &names, diagonal)?;
             s.model = model;
             Some((interfaces, warnings))
         }
+        None if matches!(mode, tet_join::Mode::Together(_)) => Some((Vec::new(), Vec::new())),
         None => None,
     };
-    let merged: usize = joined
-        .iter()
-        .flat_map(|(interfaces, _)| interfaces)
-        .filter(|i| i["joined"] == "merged")
-        .filter_map(|i| i["nodes"].as_u64())
-        .filter_map(|n| usize::try_from(n).ok())
-        .sum();
+    // Count each reused label once, even at a junction of several interfaces.
+    let merged = reused
+        + joined
+            .iter()
+            .flat_map(|(interfaces, _)| interfaces)
+            .filter(|i| i["joined"] == "merged")
+            .filter_map(|i| i["nodes"].as_u64())
+            .filter_map(|n| usize::try_from(n).ok())
+            .sum::<usize>();
+    if let Some((interfaces, warnings)) = &mut joined {
+        tet_join::name_interfaces(&mut s.model, &mode, interfaces, warnings)?;
+    }
     let sum = |f: fn(&BodyTets) -> f64| meshed.iter().map(f).sum::<f64>();
     let count = |f: fn(&BodyTets) -> usize| meshed.iter().map(f).sum::<usize>();
     let first = bodies.first();
@@ -476,6 +476,9 @@ fn tet_generate(s: &mut Session, p: &Value) -> Result<Value> {
         "surface_volume": sum(|b| b.surface_volume),
         "bodies": bodies,
     });
+    if matches!(mode, tet_join::Mode::Together(_)) {
+        reply["meshing"] = json!("together");
+    }
     if let Some((interfaces, warnings)) = joined {
         reply["interfaces"] = json!(interfaces);
         reply["warnings"] = json!(warnings);
@@ -491,10 +494,54 @@ pub(super) fn add_tets(model: &mut fieldcraft_model::Model, body: &str, face_nam
     for (i, xyz) in mesh.points.iter().enumerate() {
         model.set_node(first_node + i as u32, *xyz)?;
     }
+    add_tet_elements(model, body, face_names, mesh, first_element, |v| first_node.checked_add(v))?;
+    Ok((first_node, first_element))
+}
+
+/// Allocate a shared CDT vertex once. Equal coordinates away from a selected interface
+/// never imply a shared node. Each body still owns its elements and CAD classification.
+fn add_shared_tets(model: &mut fieldcraft_model::Model, b: &BodyTets, labels: &mut BTreeMap<u32, u32>, reused: &mut usize) -> Result<(u32, u32)> {
+    let count = b.shared_nodes.values().filter(|id| labels.contains_key(*id)).count();
+    let (first, element) = super::fresh_labels(model, b.mesh.points.len() - count, b.mesh.elements.len())?;
+    let mut next = first;
+    let mut local = Vec::with_capacity(b.mesh.points.len());
+    for (i, &xyz) in b.mesh.points.iter().enumerate() {
+        let id = b.shared_nodes.get(&(i as u32));
+        if let Some(&label) = id.and_then(|id| labels.get(id)) {
+            local.push(label);
+            continue;
+        }
+        model.set_node(next, xyz)?;
+        if let Some(&id) = id {
+            labels.insert(id, next);
+        }
+        local.push(next);
+        next += 1;
+    }
+    add_tet_elements(model, &b.name, &b.face_names, &b.mesh, element, |v| local.get(v as usize).copied())?;
+    *reused += count;
+    Ok((local.into_iter().min().unwrap_or(first), element))
+}
+
+/// Write a body's connectivity and classification using its local-to-model node labels.
+fn add_tet_elements(
+    model: &mut fieldcraft_model::Model,
+    body: &str,
+    face_names: &[String],
+    mesh: &QualityMesh,
+    first_element: u32,
+    node_label: impl Fn(u32) -> Option<u32>,
+) -> Result<()> {
     let body_tag = model.geometry_tag(&GeometryRef::body(body)?)?;
     for (i, e) in mesh.elements.iter().enumerate() {
         let label = first_element + i as u32;
-        model.set_element(label, mesh.kind, e.iter().map(|&v| first_node + v).collect())?;
+        let nodes = e
+            .iter()
+            .copied()
+            .map(&node_label)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| EngineError::Params(format!("missing node of element {label}")))?;
+        model.set_element(label, mesh.kind, nodes)?;
         model.tag_element(label, body_tag)?;
     }
     let mut face_tags: Vec<Option<u32>> = vec![None; face_names.len()];
@@ -514,7 +561,7 @@ pub(super) fn add_tets(model: &mut fieldcraft_model::Model, body: &str, face_nam
         let number = b.element_face().ok_or_else(|| EngineError::Params(format!("boundary face {} has no element face number", b.opposite)))?;
         model.tag_element_face(first_element + b.tet, number, tag)?;
     }
-    Ok((first_node, first_element))
+    Ok(())
 }
 
 pub const PLANAR: CommandSpec = CommandSpec {
@@ -1146,7 +1193,7 @@ fn defect_json(d: &Defect, display: &fieldcraft_model::DisplaySystem) -> Value {
 /// Whether each face is smooth inside: its exact surface is known
 /// ([`BoundarySurface::smooth_inside`]).
 pub(super) fn smooth_faces(analytic: &[Option<AnalyticSurface>]) -> Vec<bool> {
-    analytic.iter().map(Option::is_some).collect()
+    fieldcraft_mesh::region_surface::smooth_faces(analytic)
 }
 
 /// The faces whose tessellation has triangles facing the other way from the face's exact
