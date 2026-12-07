@@ -13,6 +13,7 @@ use fieldcraft_fcm::{Basis, Load as GridLoad, MAX_DEGREE, MAX_REFINE, Material a
 use fieldcraft_geometry::Shape;
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::AnalyticSurface;
+use fieldcraft_model::listed;
 use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{
     BoundaryCondition, Distribution, Elastic, Entity, GeometryRef, Load, Model, Procedure, SectionKind, Set, Step, Symmetry, Target,
@@ -56,23 +57,10 @@ const REFINE: u64 = 1;
 const FACETS_A_CELL: f64 = 5.0;
 /// The chordal tolerance, as parts of the diagonal: the meshers' default is the coarsest a
 /// body is triangulated at when none is given, and their floor the finest at all.
-const MAX_RELATIVE_TOLERANCE: f64 = super::hex::DEFAULT_RELATIVE_TOLERANCE;
-const MIN_RELATIVE_TOLERANCE: f64 = super::hex::MIN_RELATIVE_TOLERANCE;
+const MAX_RELATIVE_TOLERANCE: f64 = fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE;
+const MIN_RELATIVE_TOLERANCE: f64 = fieldcraft_mesh::MIN_RELATIVE_TOLERANCE;
 /// Points of `at`, at most.
 pub(super) const MAX_AT: usize = 10_000;
-/// Names shown of a list in a message.
-const NAMED: usize = 8;
-
-/// The first few of `names`, for a message.
-fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    let all: Vec<&str> = names.collect();
-    let mut shown: Vec<String> = all.iter().take(NAMED).map(|n| format!("`{}`", short(n))).collect();
-    if all.len() > NAMED {
-        shown.push(format!("{} more", all.len() - NAMED));
-    }
-    shown.join(", ")
-}
-
 fn refused(message: String) -> EngineError {
     EngineError::Solver(fieldcraft_solver::Error::NotSupported(message))
 }

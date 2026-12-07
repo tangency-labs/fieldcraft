@@ -200,10 +200,7 @@ impl StepResult {
     }
 }
 
-/// A name from the model, cut for a message.
-pub(crate) fn short(name: &str) -> String {
-    name.chars().take(100).collect()
-}
+pub(crate) use fieldcraft_model::short;
 
 /// The first label of the points a grid result is sampled at: above every label a mesh can
 /// have ([`fieldcraft_model::MAX_LABEL`]), so a value kept on a body's surface is never read

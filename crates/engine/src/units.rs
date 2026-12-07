@@ -34,25 +34,7 @@ pub fn geometry() -> &'static DisplaySystem {
     fieldcraft_model::units::geometry_frame()
 }
 
-/// A length of the geometry (millimetres) in SI.
-pub fn geometry_length(mm: f64) -> f64 {
-    geometry().to_si(Quantity::Length, mm).unwrap_or(f64::NAN)
-}
-
-/// A point of the geometry (millimetres) in SI.
-pub fn geometry_point(p: [f64; 3]) -> [f64; 3] {
-    p.map(geometry_length)
-}
-
-/// A length in SI as the geometry (millimetres) has it.
-pub fn to_geometry_length(m: f64) -> f64 {
-    geometry().express(Quantity::Length, m).unwrap_or(f64::NAN)
-}
-
-/// A point in SI as the geometry (millimetres) has it.
-pub fn to_geometry_point(p: [f64; 3]) -> [f64; 3] {
-    p.map(to_geometry_length)
-}
+pub use fieldcraft_model::units::{geometry_length, geometry_point, to_geometry_length, to_geometry_point};
 
 /// A session to preview a geometry command on (the interactive tools): the model expressed in
 /// millimetres, the design and the imported surfaces shared. Nothing else of `s` is kept.

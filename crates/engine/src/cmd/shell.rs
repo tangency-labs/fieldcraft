@@ -81,14 +81,14 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
                 // No finer than the kernel's minimum, which `shape_input` refuses below; when even
                 // that is coarser than a quarter of the size, the reach invariant cannot hold.
                 let diag = shape.size()?;
-                let finest = super::hex::MIN_RELATIVE_TOLERANCE * diag;
+                let finest = fieldcraft_mesh::MIN_RELATIVE_TOLERANCE * diag;
                 if finest > MAX_TOLERANCE_OF_SIZE * size {
                     return Err(EngineError::Params(format!(
                         "`size` is too small for body `{name}`: its finest tessellation ({:e} of its diagonal) is more than {MAX_TOLERANCE_OF_SIZE} of the size; mesh with a larger size",
-                        super::hex::MIN_RELATIVE_TOLERANCE
+                        fieldcraft_mesh::MIN_RELATIVE_TOLERANCE
                     )));
                 }
-                (TOLERANCE_OF_SIZE * size).min(super::hex::DEFAULT_RELATIVE_TOLERANCE * diag).max(finest)
+                (TOLERANCE_OF_SIZE * size).min(fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * diag).max(finest)
             }
         };
         largest = largest.max(tol);
