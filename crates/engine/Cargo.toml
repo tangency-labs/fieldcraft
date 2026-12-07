@@ -17,6 +17,7 @@ fieldcraft-io = { workspace = true }
 fieldcraft-decks = { workspace = true }
 fieldcraft-solver = { workspace = true }
 fieldcraft-fcm = { workspace = true }
+fieldcraft-fcm-step = { workspace = true }
 fieldcraft-explicit = { workspace = true }
 fieldcraft-fem = { workspace = true }
 fieldcraft-fv = { workspace = true }

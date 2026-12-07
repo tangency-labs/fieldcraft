@@ -3661,7 +3661,7 @@ pub const SOLVE_STATIC_GRID: &[Field] = &[
     above_zero("tolerance", "Chordal tolerance", D::Length)
         .help("How far the triangles of the body's surface may lie from its curved faces. When empty, fine enough for the smallest cells: facets a fifth of them where the surface is curved as tightly as those cells resolve.")
         .hint("automatic"),
-    points("at", "Points", D::Length, super::static_grid::MAX_AT).help("Points of the body at which the reply gives the displacement and the stress."),
+    points("at", "Points", D::Length, fieldcraft_fcm_step::MAX_AT).help("Points of the body at which the reply gives the displacement and the stress."),
     MAX_DOFS,
     MAX_FACTOR,
     THREADS,
