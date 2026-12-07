@@ -191,6 +191,8 @@ pub(crate) struct Face {
     pub(crate) thickness: f64,
     /// The penalty per length its element sets (before the penalty scale).
     stiffness: f64,
+    /// A 2D element's out-of-plane measure (`None` for a solid face).
+    extent: Option<Extent>,
 }
 
 /// A contact pair as the solver runs it.
@@ -214,8 +216,6 @@ pub struct Interface {
     fixed: Option<Vec<Vec<Fixed>>>,
     /// Coulomb friction (frictionless: none).
     friction: Option<Friction>,
-    /// A 2D model's out-of-plane measure (its surfaces are edges); `None`: solid faces.
-    extent: Option<Extent>,
     /// The mid-side nodes of the quadratic secondary faces, the corners at their ends (indices in
     /// [`Interface::nodes`]) and their faces' α, for the nodal forces in the multiplier basis.
     mid_sides: Vec<((usize, usize, usize), f64)>,
@@ -460,7 +460,7 @@ pub(crate) fn faces(model: &Model, resolved: &Resolved, mesh: &Mesh, owner: &str
 /// The edges of set `set` of a 2D model for definition `owner`, refused unless they are linear
 /// edges of analysed 2D elements.
 fn edges(model: &Model, resolved: &Resolved, mesh: &Mesh, owner: &str, set: &str) -> Result<Vec<Face>> {
-    edge_list(model, mesh, owner, resolved.sets.get(set).map(|s| s.edges.as_slice()).unwrap_or_default())
+    edge_list(model, resolved, mesh, owner, resolved.sets.get(set).map(|s| s.edges.as_slice()).unwrap_or_default())
 }
 
 /// The faces `list` for definition `owner`, as [`faces`].
@@ -475,30 +475,36 @@ fn face_list(model: &Model, mesh: &Mesh, owner: &str, list: &[ElementFace], quad
 }
 
 /// The edges `list` of a 2D model for definition `owner`, as [`edges`].
-fn edge_list(model: &Model, mesh: &Mesh, owner: &str, list: &[ElementEdge]) -> Result<Vec<Face>> {
+fn edge_list(model: &Model, resolved: &Resolved, mesh: &Mesh, owner: &str, list: &[ElementEdge]) -> Result<Vec<Face>> {
     list.iter()
         .map(|e| {
             let at = |what: String| Error::Invalid(format!("{owner}: element {} edge {}: {what}", e.element, e.edge));
             let labels = model.edge_nodes(*e).ok_or_else(|| at("no such edge".into()))?;
-            surface_face(mesh, owner, e.element, labels, Surface::Edges, at)
+            let extent =
+                resolved.planar.get(&e.element).copied().ok_or_else(|| at("the element is not a solid or 2D element of the analysis".into()))?;
+            surface_face(mesh, owner, e.element, labels, Surface::Edges(extent), at)
         })
         .collect()
 }
 
 /// What a surface is made of: faces of solid elements (quadratic ones too, or only linear
-/// ones), or linear edges of 2D elements.
+/// ones), or linear edges of 2D elements with their section's out-of-plane extent.
 #[derive(Debug, Clone, Copy)]
 enum Surface {
     Faces { quadratic: bool },
-    Edges,
+    Edges(Extent),
 }
 
 /// One face (or one edge of a 2D element) of element `element` with nodes `labels`.
 fn surface_face(mesh: &Mesh, owner: &str, element: u32, labels: Vec<u32>, surface: Surface, at: impl Fn(String) -> Error) -> Result<Face> {
     let el = mesh.element(element).ok_or_else(|| at("the element is not a solid or 2D element of the analysis".into()))?;
-    let edge = matches!(surface, Surface::Edges);
+    let extent = match surface {
+        Surface::Faces { .. } => None,
+        Surface::Edges(e) => Some(e),
+    };
+    let edge = extent.is_some();
     let (taken, takes) = match surface {
-        Surface::Edges => (labels.len() == 2 && el.kind.dimension() == 2, "the linear edges of tri3 and quad4 elements"),
+        Surface::Edges(_) => (labels.len() == 2 && el.kind.dimension() == 2, "the linear edges of tri3 and quad4 elements"),
         Surface::Faces { quadratic: false } => {
             (matches!(labels.len(), 3 | 4) && el.kind.dimension() == 3, "the linear faces of tet4, wedge6 and hex8 elements")
         }
@@ -549,7 +555,7 @@ fn surface_face(mesh: &Mesh, owner: &str, element: u32, labels: Vec<u32>, surfac
     let shear = (el.d[3][3] + el.d[4][4] + el.d[5][5]) / 3.0;
     let mut owner = el.nodes.clone();
     owner.sort_unstable();
-    Ok(Face { nodes, dofs, owner, depth: DEPTH_FRACTION * thickness, thickness, stiffness: PENALTY_FACTOR * 3.0 * shear / thickness })
+    Ok(Face { nodes, dofs, owner, depth: DEPTH_FRACTION * thickness, thickness, stiffness: PENALTY_FACTOR * 3.0 * shear / thickness, extent })
 }
 
 /// A face pair of small-sliding contact: its mortar integrals in the reference configuration,
@@ -881,13 +887,13 @@ impl Interface {
 
     fn new(model: &Model, resolved: &Resolved, mesh: &Mesh, name: &str, contact: &Contact) -> Result<Interface> {
         let owner = format!("contact `{name}`");
-        let extent = mesh.theory.map(|t| t.extent());
+        let planar = mesh.theory.is_some();
         // A set's faces or (2D) edges, or every exterior one of the model.
-        let surface = |set: Option<&String>| match (set, extent) {
-            (Some(s), None) => faces(model, resolved, mesh, &owner, s, true),
-            (Some(s), Some(_)) => edges(model, resolved, mesh, &owner, s),
-            (None, None) => face_list(model, mesh, &owner, &model.exterior_faces(), true),
-            (None, Some(_)) => edge_list(model, mesh, &owner, &model.exterior_edges()),
+        let surface = |set: Option<&String>| match (set, planar) {
+            (Some(s), false) => faces(model, resolved, mesh, &owner, s, true),
+            (Some(s), true) => edges(model, resolved, mesh, &owner, s),
+            (None, false) => face_list(model, mesh, &owner, &model.exterior_faces(), true),
+            (None, true) => edge_list(model, resolved, mesh, &owner, &model.exterior_edges()),
         };
         let (secondary, main) = match &contact.surfaces {
             ContactSurfaces::Pair { main, secondary } => (surface(Some(secondary))?, surface(Some(main))?),
@@ -906,7 +912,7 @@ impl Interface {
             let x: Vec<Vec3> = f.nodes.iter().map(|n| mesh.xyz.get(*n).copied().unwrap_or_default()).collect();
             // ∫ Φ_a over the face itself (the face against its own mirror image).
             let mut own = [0.0; FACE_NODES];
-            integrate_pair(extent, &x, &reversed(&x), |p| {
+            integrate_pair(f.extent, &x, &reversed(&x), |p| {
                 for (o, phi) in own.iter_mut().zip(p.multiplier) {
                     *o += p.weight * phi;
                 }
@@ -952,7 +958,6 @@ impl Interface {
             offset,
             fixed: None,
             friction: (!contact.friction.is_frictionless()).then_some(contact.friction),
-            extent,
             mid_sides: mid_sides.into_iter().map(|(edge, count)| (edge, alpha(count))).collect(),
         })
     }
@@ -1004,7 +1009,7 @@ impl Interface {
 
     /// The face pairs: per secondary face, the main faces it faces and their integrals.
     fn pairs(&self, mesh: &Mesh, u: &[f64]) -> Result<Vec<Vec<Found>>> {
-        let Some(fixed) = &self.fixed else { return self.search(mesh, u, 1.0, |_, _, found| found) };
+        let Some(fixed) = &self.fixed else { return self.search(mesh, u, 1.0, |_, _, _, found| found) };
         Ok(parallel::map_grained(self.secondary.len(), GRAIN, |s| {
             let (Some(f), Some(list)) = (self.secondary.get(s), fixed.get(s)) else { return Vec::new() };
             let xs = Interface::corners(mesh, u, f);
@@ -1032,14 +1037,14 @@ impl Interface {
     fn fixed_pairs(&self, mesh: &Mesh) -> Result<Vec<Vec<Fixed>>> {
         let zero = vec![0.0; mesh.dofs()];
         // Faces within a main element's thickness may touch later.
-        self.search(mesh, &zero, 2.0, |xs, xm, found| {
+        self.search(mesh, &zero, 2.0, |extent, xs, xm, found| {
             found
                 .into_iter()
                 .filter_map(|f| {
                     let xm = xm.get(f.main)?;
                     let (mut d, mut m, mut normal) = ([[0.0; FACE_NODES]; FACE_NODES], [[0.0; FACE_NODES]; FACE_NODES], [0.0; 3]);
                     let mut mean = [0.0; 3];
-                    integrate_pair(self.extent, xs, xm, |p| {
+                    integrate_pair(extent, xs, xm, |p| {
                         normal = p.normal;
                         (0..3).for_each(|k| mean[k] += p.weight * p.normal[k]);
                         for a in 0..FACE_NODES {
@@ -1062,16 +1067,22 @@ impl Interface {
     /// The global and local search at displacements `u`: per secondary face (corners `xs`), the
     /// main faces (corners `xm`, all of them) within `reach` times their depth limit that it
     /// faces, with their integrals, passed through `keep`.
-    fn search<T: Send>(&self, mesh: &Mesh, u: &[f64], reach: f64, keep: impl Fn(&[Vec3], &[Vec<Vec3>], Vec<Found>) -> T + Sync) -> Result<Vec<T>> {
+    fn search<T: Send>(
+        &self,
+        mesh: &Mesh,
+        u: &[f64],
+        reach: f64,
+        keep: impl Fn(Option<Extent>, &[Vec3], &[Vec<Vec3>], Vec<Found>) -> T + Sync,
+    ) -> Result<Vec<T>> {
         let main_x: Vec<Vec<Vec3>> = self.main.iter().map(|f| Interface::corners(mesh, u, f)).collect();
         let boxes: Vec<Aabb> = self.main.iter().zip(&main_x).map(|(f, x)| bounds(x, reach * f.depth)).collect();
         let grid = Grid::new(&boxes, 4 * boxes.len() + 64);
-        let main_normals: Vec<Option<Vec3>> = main_x.iter().map(|x| area_of(self.extent, x).filter(|a| norm(*a) > 0.0)).collect();
+        let main_normals: Vec<Option<Vec3>> = self.main.iter().zip(&main_x).map(|(m, x)| area_of(m.extent, x).filter(|a| norm(*a) > 0.0)).collect();
         Ok(parallel::map_grained(self.secondary.len(), GRAIN, |i| {
             let mut found = Vec::new();
-            let Some(f) = self.secondary.get(i) else { return keep(&[], &main_x, found) };
+            let Some(f) = self.secondary.get(i) else { return keep(None, &[], &main_x, found) };
             let xs = Interface::corners(mesh, u, f);
-            let Some(ns) = area_of(self.extent, &xs).filter(|a| norm(*a) > 0.0) else { return keep(&xs, &main_x, found) };
+            let Some(ns) = area_of(f.extent, &xs).filter(|a| norm(*a) > 0.0) else { return keep(f.extent, &xs, &main_x, found) };
             let mut candidates = Vec::new();
             grid.candidates_in(&bounds(&xs, 0.0), &mut candidates);
             for &c in &candidates {
@@ -1085,7 +1096,7 @@ impl Interface {
                 }
                 let (mut gap, mut support, mut normal) = ([0.0; FACE_NODES], [0.0; FACE_NODES], [[0.0; 3]; FACE_NODES]);
                 let (mut deepest, mut any) = (f64::INFINITY, false);
-                integrate_pair(self.extent, &xs, xm, |p| {
+                integrate_pair(f.extent, &xs, xm, |p| {
                     any = true;
                     let g = p.gap();
                     deepest = deepest.min(g);
@@ -1100,7 +1111,7 @@ impl Interface {
                     found.push(Found { main: c, gap, support, normal });
                 }
             }
-            keep(&xs, &main_x, found)
+            keep(f.extent, &xs, &main_x, found)
         }))
     }
 
@@ -1219,7 +1230,7 @@ impl Interface {
                 terms
             } else if tangent {
                 let (vs, vm) = variables(&xs, &xm, Hyper::var);
-                let Some(g) = weighted_gaps(self.extent, &vs, &vm) else { return Ok(None) };
+                let Some(g) = weighted_gaps(f.extent, &vs, &vm) else { return Ok(None) };
                 let mut h = vec![0.0; PACKED];
                 for (ga, p) in g.iter().zip(&pressure) {
                     h.iter_mut().zip(&ga.h).for_each(|(x, y)| *x += p * y);
@@ -1242,7 +1253,7 @@ impl Interface {
                 (g.iter().take(ns).map(|ga| by_node(&ga.g, ns, count)).collect::<Vec<_>>(), Some(data))
             } else {
                 let (vs, vm) = variables(&xs, &xm, Dual::var);
-                let Some(g) = weighted_gaps(self.extent, &vs, &vm) else { return Ok(None) };
+                let Some(g) = weighted_gaps(f.extent, &vs, &vm) else { return Ok(None) };
                 (g.iter().take(ns).map(|ga| by_node(&ga.g, ns, count)).collect(), None)
             };
             let nodes = f.nodes.iter().chain(&m.nodes).copied().collect();
@@ -1346,7 +1357,7 @@ impl Interface {
             let (rs, rm) = (Interface::corners(mesh, reference, f), Interface::corners(mesh, reference, m));
             let operator: Vec<[Vec<f64>; 3]> = match self.fixed.as_ref().and_then(|f| f.get(s)).and_then(|l| l.get(k)) {
                 Some(fixed) => (0..corners.len()).map(|a| fixed.slip_jacobian(a, xs.len(), xm.len())).collect(),
-                None => slip_operator(self.extent, &xs, &xm)?.into_iter().take(corners.len()).collect(),
+                None => slip_operator(f.extent, &xs, &xm)?.into_iter().take(corners.len()).collect(),
             };
             let delta: Vec<f64> = xs.iter().zip(&rs).chain(xm.iter().zip(&rm)).flat_map(|(x, r)| [0, 1, 2].map(|c| x[c] - r[c])).collect();
             let slips: Vec<(Vec3, [Vec<f64>; 3])> =
