@@ -376,7 +376,17 @@ fn document_tab(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32
     let close_key = shortcut("W");
     let menu = [kit::Item::action("close", "Close", "").key(&close_key)];
     let mut strip = app_bar::TabStrip {
-        tabs: vec![app_bar::DocTab { name: &name, list_name: &name, dirty, place: &place, security: None, views: &[], collapsed: false }],
+        tabs: vec![app_bar::DocTab {
+            name: &name,
+            list_name: &name,
+            dirty,
+            place: &place,
+            security: None,
+            views: &[],
+            collapsed: false,
+            agent: None,
+            agent_tip: "",
+        }],
         selected: 0,
         shown_selected: (!app.start_shown()).then_some(0),
         pop_out: false,

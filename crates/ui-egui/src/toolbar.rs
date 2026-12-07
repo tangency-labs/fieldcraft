@@ -278,7 +278,16 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                 }
             })
             .collect();
-        let row = ribbon::Row { groups, labels: true, accent, exit: false, reveal: None, more_tip: "More toolbar panels", handles: HANDLES };
+        let row = ribbon::Row {
+            groups,
+            labels: true,
+            small_icons: false,
+            accent,
+            exit: false,
+            reveal: None,
+            more_tip: "More toolbar panels",
+            handles: HANDLES,
+        };
         let out = ribbon::show(ui, &row, Rect::from_min_max(pos2(r.left(), top), r.max), &mut |_| None);
         // FieldCraft's part of each button: its hover text and milestone badge.
         for d in &out.buttons {
