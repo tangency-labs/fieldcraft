@@ -355,39 +355,61 @@ fn quick_button(ui: &mut egui::Ui, key: &str, icon: &'static str, rect: Rect, ti
     resp.backing_on_hover_text(tip).clicked()
 }
 
-/// The model's document tab: the kit's tab strip (SolidCraft's `documents::tabs`) with the one
-/// tab a FieldCraft window holds, from the documents separator at `x0` up to `x1`. Its × closes
-/// the model and its + starts a new one: both are File › New (`file.new`), which asks first
-/// when that would discard unsaved changes.
+/// The model's document tab: the kit's tab strip (SolidCraft's `documents::tabs`) with the
+/// tabs held by this window, from the documents separator at `x0` up to `x1`.
 fn document_tab(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
-    let migrated = app.session.migrated_from.map(|n| format!(" (from format {n})")).unwrap_or_default();
-    let name = format!("{}{migrated}", app.model_name());
-    let dirty = app.session.is_dirty();
     if x1 - x0 < TAB_STRIP_ROOM + TAB_MIN {
         return;
     }
-    let mut place = app.session.path.clone().unwrap_or_else(|| "Not saved yet".into());
-    if let Some(n) = app.session.migrated_from {
-        place.push_str(&format!("\nOpened from a format {n} file: the first save keeps that file as a copy beside it"));
-        for note in &app.session.migration_notes {
-            place.push_str(&format!("\n{note}"));
-        }
+    let win_idx = app.active_window;
+    let active_tab_idx = if win_idx < app.windows.len() { app.windows[win_idx].active_tab } else { 0 };
+    let num_tabs = if win_idx < app.windows.len() { app.windows[win_idx].tabs.len() } else { 1 };
+
+    let mut tab_labels = Vec::with_capacity(num_tabs);
+    for i in 0..num_tabs {
+        let name = app.tab_model_name(win_idx, i);
+        let place = if i == active_tab_idx {
+            let mut p = app.session.path.clone().unwrap_or_else(|| "Not saved yet".into());
+            if let Some(n) = app.session.migrated_from {
+                p.push_str(&format!("\nOpened from a format {n} file: the first save keeps that file as a copy beside it"));
+                for note in &app.session.migration_notes {
+                    p.push_str(&format!("\n{note}"));
+                }
+            }
+            p
+        } else {
+            app.windows[win_idx].tabs[i].session.path.clone().unwrap_or_else(|| "Not saved yet".into())
+        };
+        tab_labels.push((name.clone(), name, place));
     }
+
+    let doc_tabs: Vec<app_bar::DocTab> = (0..num_tabs)
+        .map(|i| {
+            let dirty = app.tab_is_dirty(win_idx, i);
+            let (ref name, ref list_name, ref place) = tab_labels[i];
+            app_bar::DocTab { name, list_name, dirty, place, security: None, views: &[], collapsed: false }
+        })
+        .collect();
+
     let close_key = shortcut("W");
-    let menu = [kit::Item::action("close", "Close", "").key(&close_key)];
+    let menu = [
+        kit::Item::action("save", "Save", "").key(&shortcut("S")),
+        kit::Item::action("detach", "Open in Separate Window", ""),
+        kit::Item::action("close", "Close", "").key(&close_key),
+    ];
     let mut strip = app_bar::TabStrip {
-        tabs: vec![app_bar::DocTab { name: &name, list_name: &name, dirty, place: &place, security: None, views: &[], collapsed: false }],
-        selected: 0,
-        shown_selected: (!app.start_shown()).then_some(0),
+        tabs: doc_tabs,
+        selected: active_tab_idx,
+        shown_selected: (!app.start_shown()).then_some(active_tab_idx),
         pop_out: false,
         title_bar: true,
         double_click_renames: false,
         rename: None,
         menu: &menu,
-        close_name: "Close the model",
-        close_tip: "Close the model: a new, empty one takes its place (File › New)",
+        close_name: "Close the tab",
+        close_tip: "Close the tab: prompts to save if unsaved changes exist",
         more_tip: "Every model",
-        new_tip: "New model (File › New)",
+        new_tip: "New tab (Ctrl+N / Cmd+N)",
         id: egui::Id::unique("fc_document_tabs"),
         handles: TAB_HANDLES,
         views_as_tabs: false,
@@ -414,7 +436,7 @@ fn document_tab(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32
         layout_fill: "",
         layout_fill_heading: "",
         switcher_menu: &[],
-        tear_off_below: 0.0,
+        tear_off_below: r.bottom(),
     };
     // The strip's hit regions stay clear of what is right of it.
     let room = Rect::from_min_max(pos2(x0, r.top()), pos2(x1, r.bottom()));
@@ -426,10 +448,21 @@ fn document_tab(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32
     }
     for action in actions {
         match action {
-            app_bar::TabAction::Close(_) | app_bar::TabAction::New => app.new_model(),
-            app_bar::TabAction::Menu { id, .. } if id == "close" => app.new_model(),
+            app_bar::TabAction::Close(idx) => app.close_tab(win_idx, idx),
+            app_bar::TabAction::New => app.new_tab(),
+            app_bar::TabAction::Select(idx) => {
+                app.close_start();
+                app.select_tab_index(win_idx, idx);
+            }
+            app_bar::TabAction::Reorder { from, to } => app.reorder_tab(win_idx, from, to),
+            app_bar::TabAction::TearOff(idx) => app.detach_tab_to_new_window(win_idx, idx),
+            app_bar::TabAction::Menu { tab, id } => match id.as_str() {
+                "save" => app.save_tab(win_idx, tab),
+                "detach" => app.detach_tab_to_new_window(win_idx, tab),
+                "close" => app.close_tab(win_idx, tab),
+                _ => {}
+            },
             app_bar::TabAction::Maximize => window_chrome::toggle_maximize(ui.ctx()),
-            app_bar::TabAction::Select(_) => app.close_start(),
             _ => {}
         }
     }

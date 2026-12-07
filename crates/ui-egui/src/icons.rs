@@ -158,13 +158,17 @@ mod tests {
             "ui.sun",
             "ui.moon",
             "ui.help",
+            "file.new_window",
         ];
         for id in CATALOGUE.iter().map(|c| c.id).chain(window) {
             let r = SET.resolve(id);
             assert!(!r.placeholder, "{id} has no icon");
         }
         for (id, _, _) in MASTERS {
-            assert!(id.starts_with("ui.") || CATALOGUE.iter().any(|c| c.id == *id), "assets/icons/{id}.svg belongs to no catalogue entry");
+            assert!(
+                id.starts_with("ui.") || id.starts_with("file.") || CATALOGUE.iter().any(|c| c.id == *id),
+                "assets/icons/{id}.svg belongs to no catalogue entry"
+            );
             assert!(!ALIASES.iter().any(|(a, ..)| a == id), "{id} is both an alias and a master");
         }
     }
