@@ -135,7 +135,7 @@ unknowns per coupled reference point. Assembly (`sparse::add_block(k, layout, sl
 data)`, `add_scalar`, `add_diagonal`) works for any mix of kinds per node, so a solid sharing
 nodes with a shell adds its translation block into the shell nodes' six-unknown blocks. Boundary
 conditions and loads address (node, kind): a boundary condition holds the kinds a node carries,
-and a moment needs rotations. The explicit solver carries three translations (`NODE_DOFS = 3`, with `Uz = 0` held fixed on 2D continuum models where only `Ux` and `Uy` are active) for solid, 2D continuum (`plane_stress`, `plane_strain`, `axisymmetric` without twist), and truss nodes.
+and a moment needs rotations. The explicit solver carries three translations (`DofSet::TRANSLATIONS`, with `Uz = 0` held fixed on 2D continuum models where only `Ux` and `Uy` are active) for solid, 2D continuum (`plane_stress`, `plane_strain`, `axisymmetric` without twist), and truss nodes, and six structural degrees of freedom (`DofSet::STRUCTURAL`: three translations plus `Rx, Ry, Rz`, with `Uz = Rx = Ry = 0` clamped in 2D planar models) for 2-node beam nodes.
 
 ### Shape functions
 
@@ -638,11 +638,11 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
 | shell tri3, quad4 | yes | refused | refused | refused | refused |
 | axisymmetric shell beam2 | yes | refused | refused | refused | refused |
-| beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | refused |
+| beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | beam2 (Timoshenko and Euler–Bernoulli; isotropic elastic, linear or corotational `SO(3)`); beam3, reduced integration and inelastic beam laws refused |
 | rod2, rod3 | yes | refused | refused | refused | rod2; rod3 with `nonlinear_geometry: false` only; elastic only |
-| point mass, spring, dashpot | yes (dashpots ignored) | yes (dashpots ignored) | — | springs, along their fixed directions | translational ones; rotary inertia and torsional springs refused |
+| point mass, spring, dashpot | yes (dashpots ignored) | yes (dashpots ignored) | — | springs, along their fixed directions | translational ones, plus isotropic rotary inertia and rotational springs/dashpots on rotational nodes (anisotropic/off-diagonal inertia refused) |
 
-A pipe pressure acts in linear static steps; frequency steps ignore loads, and explicit dynamics refuses it (it has no beams).
+A pipe pressure acts in linear static steps; frequency steps ignore loads, and explicit dynamics refuses it.
 
 Explicit dynamics uses its own kernels for the one-point hexahedron and one-point 2D quadrilateral
 (uniform strain with Flanagan–Belytschko hourglass control), the constant-strain 2D triangle,

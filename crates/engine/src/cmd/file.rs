@@ -1928,10 +1928,11 @@ mod tests {
         }
     }
 
-    /// Files the previous encoding (MCRSLT15) wrote open with their results and no note: this encoding only adds a kind.
+    /// Files the previous encoding (MCRSLT16) wrote open with their results and no note; explicit
+    /// steps default their new rotational/beam fields to empty.
     #[test]
     fn results_of_the_previous_encoding_open() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT15");
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT16");
         for (name, steps) in [
             ("cantilever", &["Bend", "Modes"][..]),
             ("couette", &["Shear"]),
@@ -1940,12 +1941,19 @@ mod tests {
             ("harmonic", &["Modes", "Shake"]),
             ("magnetostatic", &["Motor"]),
             ("finite-volume", &["Flow"]),
+            ("driven", &["Sweep"]),
         ] {
             let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
             let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(file.results_note.is_none(), "{name}: {:?}", file.results_note);
             let read: Vec<&str> = file.results.iter().map(|r| r.result.step()).collect();
             assert_eq!(read, steps, "{name}");
+            for stored in &file.results {
+                if let fieldcraft_io::results::Solved::Explicit(r) = &stored.result {
+                    assert!(r.frames.iter().all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.beams.is_empty()));
+                    assert!(r.history.constraint_moment.is_empty() && r.history.rotation.is_empty() && r.history.angular_velocity.is_empty());
+                }
+            }
         }
     }
 
@@ -2082,6 +2090,113 @@ mod tests {
         assert!(refused(&direction(|p| p.theta = f64::NAN)), "a far-field θ that is not a number");
         assert!(refused(&direction(|p| p.phi = f64::INFINITY)), "an infinite far-field φ");
         assert!(refused(&direction(|p| p.e_theta = [0.0, f64::NAN])), "a far-field E_θ that is not a number");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Backwards-compatible loading of `MCRSLT14` and `MCRSLT15` fixtures: every step keeps its
+    /// results and explicit steps default their new rotational/beam fields to empty.
+    #[test]
+    fn mcrslt14_fixtures_read_back_with_defaults() {
+        for (dir_name, fixtures) in [
+            (
+                "MCRSLT14",
+                &[
+                    ("cantilever", &["Bend", "Modes"][..]),
+                    ("couette", &["Shear"]),
+                    ("impact", &["Impact"]),
+                    ("blocks", &["Squeeze"]),
+                    ("harmonic", &["Modes", "Shake"]),
+                    ("magnetostatic", &["Motor"]),
+                ][..],
+            ),
+            (
+                "MCRSLT15",
+                &[
+                    ("cantilever", &["Bend", "Modes"][..]),
+                    ("couette", &["Shear"]),
+                    ("impact", &["Impact"]),
+                    ("blocks", &["Squeeze"]),
+                    ("harmonic", &["Modes", "Shake"]),
+                    ("magnetostatic", &["Motor"]),
+                    ("finite-volume", &["Flow"]),
+                ][..],
+            ),
+        ] {
+            let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results").join(dir_name);
+            for &(name, steps) in fixtures {
+                let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
+                let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{dir_name}/{name}: {e}"));
+                assert!(file.results_note.is_none(), "{dir_name}/{name}: {:?}", file.results_note);
+                let read: Vec<&str> = file.results.iter().map(|r| r.result.step()).collect();
+                assert_eq!(read, steps, "{dir_name}/{name}");
+                for stored in &file.results {
+                    if let fieldcraft_io::results::Solved::Explicit(r) = &stored.result {
+                        assert!(r.frames.iter().all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.beams.is_empty()));
+                        assert!(r.history.constraint_moment.is_empty() && r.history.rotation.is_empty() && r.history.angular_velocity.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    /// An explicit beam step's rotations, angular velocities, beam section end forces, and
+    /// reaction-moment / rotation histories survive `file.save_as` + `file.open` intact.
+    #[test]
+    fn explicit_beam_results_save_and_load_round_trip() {
+        let d = dir("explicit_beam_rt");
+        let path = d.join("beam.fieldcraft");
+        let mut s = Session::default();
+        let script = json!([
+            {"command": "model.units", "params": {"system": "m-kg-s-N-Pa"}},
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0.0, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [0.25, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [0.5, 0.0, 0.0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "beam2", "nodes": [2, 3]}},
+            {"command": "model.material.create", "params": {
+                "name": "Steel", "elastic": {"type": "isotropic", "young": 2.1e11, "poisson": 0.3}, "density": 7850.0
+            }},
+            {"command": "model.set.create", "params": {"name": "beam", "elements": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [3]}},
+            {"command": "model.section.create", "params": {
+                "name": "Bar", "set": "beam", "material": "Steel",
+                "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 0.02, "height": 0.04}, "orientation": [0, 1, 0]}
+            }},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "mz", "type": "moment", "target": {"set": "tip"}, "vector": [0.0, 0.0, 15.0]}},
+            {"command": "model.step.create", "params": {
+                "name": "Flex",
+                "procedure": {
+                    "type": "explicit_dynamic",
+                    "end_time": 6.0e-4,
+                    "output_interval": 3.0e-4,
+                    "history_interval": 2.0e-4,
+                    "history_nodes": "tip"
+                },
+                "boundary_conditions": ["clamp"],
+                "loads": ["mz"]
+            }}
+        ]);
+        s.run_script(&script).unwrap();
+        s.execute("solve.explicit", &json!({"step": "Flex"})).unwrap();
+        let probe_before = s.execute("solve.probe", &json!({"step": "Flex", "nodes": [3], "elements": [1]})).unwrap();
+        let hist_before = s.execute("solve.history", &json!({"step": "Flex", "every": 1})).unwrap();
+        assert!(probe_before["nodes"][0]["rotation"][2].as_f64().unwrap().abs() > 0.0, "{probe_before}");
+        assert!(probe_before["nodes"][0]["angular_velocity"][2].as_f64().unwrap().abs() > 0.0, "{probe_before}");
+        assert!(probe_before["elements"][0]["beam"]["ends"].as_array().is_some(), "{probe_before}");
+        assert!(!hist_before["constraint_moment"].as_array().unwrap().is_empty(), "{hist_before}");
+        assert!(!hist_before["nodes"][0]["rotation"].as_array().unwrap().is_empty(), "{hist_before}");
+        assert!(!hist_before["nodes"][0]["angular_velocity"].as_array().unwrap().is_empty(), "{hist_before}");
+
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut t = Session::default();
+        let open = t.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(open["warnings"], json!([]), "{open}");
+        let probe_after = t.execute("solve.probe", &json!({"step": "Flex", "nodes": [3], "elements": [1]})).unwrap();
+        let hist_after = t.execute("solve.history", &json!({"step": "Flex", "every": 1})).unwrap();
+        assert_eq!(probe_after, probe_before);
+        assert_eq!(hist_after, hist_before);
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -5,7 +5,7 @@
 //! Little-endian:
 //!
 //! ```text
-//! "MCRSLT16"                     magic, 8 bytes (the results encoding's version is 16)
+//! "MCRSLT17"                     magic, 8 bytes (the results encoding's version is 17)
 //! u32 steps
 //! steps × { u64 length, step name (UTF-8),
 //!           32 bytes: SHA-256 of the definition it was solved from ([`definition_hash`]),
@@ -15,17 +15,19 @@
 //!           u64 length, the result in the [`crate::codec`] encoding }   names ascending
 //! ```
 //!
-//! **Version 16** adds kind 9, a driven electromagnetic step's port modes and, per frequency, its
-//! S-matrix, propagation constants, absorbed shares and far field. Kinds 0 to 8 are encoded as in
-//! version 15, so parts of versions 14 and 15 ([`READ_AS_IS`]) are read as they are; a version 15
-//! reader opens a version 16 file without its results, as it does any other encoding.
-//! Version 15 added kind 8, a finite-volume fluid step's frames, force and probe histories,
-//! reference, statistics, monitors and stop reason.
-//! Version 14 added a nonlinear static step's end state (the state a continuing step starts
-//! from) to its history, which changed the bytes of kind 0 with nonlinear increments. Version 13
-//! added the 6-DOF modal fields to kind 1, version 12 the pyramid13 element kind, version 11 kind 7
-//! (a magnetostatic step's nodal potential and field), version 10 kind 6 (a harmonic step's
-//! frames). Version 13 and before open without their results.
+//! **Version 17** adds rotational and beam results to kind 3 (`ExplicitResult`: per-frame nodal
+//! rotations, angular velocities, and beam end forces; per-sample reaction moments, nodal
+//! rotations, and angular velocities). Parts written in versions 14, 15, and 16 (`MCRSLT14`,
+//! `MCRSLT15`, `MCRSLT16`) remain readable with those new fields defaulted to empty and kinds
+//! 0–2 and 4–9 read as they are. **Version 16** added kind 9, a driven electromagnetic step's
+//! port modes and, per frequency, its S-matrix, propagation constants, absorbed shares and far
+//! field. **Version 15** added kind 8, a finite-volume fluid step's frames, force and probe
+//! histories, reference, statistics, monitors and stop reason. Version 14 added a nonlinear static
+//! step's end state (the state a continuing step starts from) to its history, which changed the
+//! bytes of kind 0 with nonlinear increments. Version 13 added the 6-DOF modal fields to kind 1,
+//! version 12 the pyramid13 element kind, version 11 kind 7 (a magnetostatic step's nodal
+//! potential and field), version 10 kind 6 (a harmonic step's frames). Version 13 and before open
+//! without their results.
 //!
 //! **Kind 1** holds the modes of a frequency step or of a buckling step, in the layout this
 //! encoding always gave a frequency result (`Modal`): its last field is `None` for a frequency
@@ -57,7 +59,7 @@
 //! over, and every result is checked ([`check`]) before it is used: names, ascending labels, and
 //! per node, element and cell arrays the lengths of what they follow.
 
-use fieldcraft_explicit::ExplicitResult;
+use fieldcraft_explicit::{ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, MassScalingSummary};
 use fieldcraft_lbm::FluidResult;
 use fieldcraft_model::Model;
 use fieldcraft_solver::{Buckling, BucklingResult, FrequencyResult, Mode, Stats, StepResult};
@@ -65,11 +67,13 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Geometry, MAX_FILE_BYTES, Result, codec, invalid};
 
-/// The magic bytes the part starts with (the `16` is the results encoding's version).
-pub const MAGIC: &[u8; 8] = b"MCRSLT16";
+/// The magic bytes the part starts with (the `17` is the results encoding's version).
+pub const MAGIC: &[u8; 8] = b"MCRSLT17";
 
-/// The earlier encodings, whose bytes for every kind they have are this one's: read as it is.
-pub const READ_AS_IS: &[&[u8; 8]] = &[b"MCRSLT14", b"MCRSLT15"];
+/// Earlier results encodings (`MCRSLT14`, `MCRSLT15`, `MCRSLT16`) whose non-explicit kinds match
+/// this encoding and whose kind 3 (`ExplicitResult`) decodes via [`ExplicitResultV14`] with empty
+/// rotational/beam defaults.
+const LEGACY_EXPLICIT_MAGICS: &[&[u8; 8]] = &[b"MCRSLT14", b"MCRSLT15", b"MCRSLT16"];
 
 /// The kind code of a finite-volume fluid result.
 const FLUID_FV_KIND: u8 = 8;
@@ -267,6 +271,109 @@ impl<'a> ModalRef<'a> {
     }
 }
 
+/// Kind 3 (`ExplicitResult`) as `MCRSLT14` and `MCRSLT15` wrote it, before rotational and beam
+/// fields were serialized. Decoded for backwards-compatible loading with empty defaults.
+#[derive(serde::Deserialize)]
+struct FrameV14 {
+    time: f64,
+    displacement: Vec<[f64; 3]>,
+    velocity: Vec<[f64; 3]>,
+    stress: Vec<[f64; 6]>,
+    strain: Vec<[f64; 6]>,
+    plastic_strain: Vec<f64>,
+    damage: Vec<f64>,
+    temperature: Vec<f64>,
+    failed: Vec<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct HistoryV14 {
+    time: Vec<f64>,
+    increment: Vec<f64>,
+    energies: Vec<Energies>,
+    momentum: Vec<[f64; 3]>,
+    constraint_force: Vec<[f64; 3]>,
+    contact_force: Vec<Vec<f64>>,
+    nodes: Vec<u32>,
+    displacement: Vec<Vec<[f64; 3]>>,
+    velocity: Vec<Vec<[f64; 3]>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ExplicitResultV14 {
+    step: String,
+    nodes: Vec<u32>,
+    elements: Vec<u32>,
+    frames: Vec<FrameV14>,
+    history: HistoryV14,
+    controlling: Vec<ControllingElement>,
+    initial_increment: f64,
+    increments: u64,
+    time: f64,
+    completed: bool,
+    total_mass: f64,
+    energy: Energies,
+    initial_kinetic: f64,
+    eroded: Vec<ErodedElement>,
+    contacts: Vec<ContactSummary>,
+    mass_scaling: Option<MassScalingSummary>,
+    warnings: Vec<String>,
+}
+
+impl ExplicitResultV14 {
+    fn into_result(self) -> ExplicitResult {
+        ExplicitResult {
+            step: self.step,
+            nodes: self.nodes,
+            elements: self.elements,
+            frames: self
+                .frames
+                .into_iter()
+                .map(|f| Frame {
+                    time: f.time,
+                    displacement: f.displacement,
+                    velocity: f.velocity,
+                    stress: f.stress,
+                    strain: f.strain,
+                    plastic_strain: f.plastic_strain,
+                    damage: f.damage,
+                    temperature: f.temperature,
+                    failed: f.failed,
+                    rotation: Vec::new(),
+                    angular_velocity: Vec::new(),
+                    beams: Vec::new(),
+                })
+                .collect(),
+            history: History {
+                time: self.history.time,
+                increment: self.history.increment,
+                energies: self.history.energies,
+                momentum: self.history.momentum,
+                constraint_force: self.history.constraint_force,
+                contact_force: self.history.contact_force,
+                nodes: self.history.nodes,
+                displacement: self.history.displacement,
+                velocity: self.history.velocity,
+                constraint_moment: Vec::new(),
+                rotation: Vec::new(),
+                angular_velocity: Vec::new(),
+            },
+            controlling: self.controlling,
+            initial_increment: self.initial_increment,
+            increments: self.increments,
+            time: self.time,
+            completed: self.completed,
+            total_mass: self.total_mass,
+            energy: self.energy,
+            initial_kinetic: self.initial_kinetic,
+            eroded: self.eroded,
+            contacts: self.contacts,
+            mass_scaling: self.mass_scaling,
+            warnings: self.warnings,
+        }
+    }
+}
+
 /// A step's result as a file holds it: the definition it was solved from, by its hash.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stored {
@@ -387,12 +494,16 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
     }
     let mut r = Reader { bytes };
     let magic: [u8; 8] = r.array("the magic")?;
-    if &magic != MAGIC && !READ_AS_IS.contains(&&magic) {
+    let v14 = if &magic == MAGIC {
+        false
+    } else if LEGACY_EXPLICIT_MAGICS.contains(&&magic) {
+        true
+    } else {
         if magic.starts_with(b"MCRSLT") {
             return Ok(Decoded::OtherVersion(magic.iter().map(|b| if b.is_ascii_graphic() { *b as char } else { '?' }).collect()));
         }
         return invalid(format!("{PART} is not a results part (no {} magic)", String::from_utf8_lossy(MAGIC)));
-    }
+    };
     let count = u32::from_le_bytes(r.array("the step count")?) as usize;
     if count > MAX_STEPS {
         return Err(Error::Limit(format!("{PART} holds {count} steps' results (at most {MAX_STEPS})")));
@@ -416,7 +527,11 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
             0 => Solved::Implicit(fieldcraft_solver::StepResult::Static(codec::decode(payload).map_err(damaged)?)),
             1 => Solved::Implicit(codec::decode::<Modal>(payload).map_err(damaged)?.into_result()),
             2 => Solved::Implicit(fieldcraft_solver::StepResult::Heat(codec::decode(payload).map_err(damaged)?)),
-            3 => Solved::Explicit(codec::decode(payload).map_err(damaged)?),
+            3 => Solved::Explicit(if v14 {
+                codec::decode::<ExplicitResultV14>(payload).map_err(damaged)?.into_result()
+            } else {
+                codec::decode(payload).map_err(damaged)?
+            }),
             4 => Solved::Fluid(Box::new(codec::decode(payload).map_err(damaged)?)),
             5 => Solved::Implicit(fieldcraft_solver::StepResult::Cavity(codec::decode(payload).map_err(damaged)?)),
             6 => Solved::Implicit(fieldcraft_solver::StepResult::Harmonic(codec::decode(payload).map_err(damaged)?)),
@@ -653,7 +768,15 @@ fn check_ref(r: SolvedRef<'_>) -> std::result::Result<(), String> {
                 return Err("its node or element labels do not ascend".into());
             }
             for f in &e.frames {
-                lengths(e.nodes.len(), &[("a frame's displacement", f.displacement.len(), true), ("a frame's velocity", f.velocity.len(), true)])?;
+                lengths(
+                    e.nodes.len(),
+                    &[
+                        ("a frame's displacement", f.displacement.len(), true),
+                        ("a frame's velocity", f.velocity.len(), true),
+                        ("a frame's rotation", f.rotation.len(), true),
+                        ("a frame's angular velocity", f.angular_velocity.len(), true),
+                    ],
+                )?;
                 lengths(
                     e.elements.len(),
                     &[
@@ -666,6 +789,14 @@ fn check_ref(r: SolvedRef<'_>) -> std::result::Result<(), String> {
                     ],
                 )?;
             }
+            lengths(
+                e.history.time.len(),
+                &[
+                    ("the constraint moment history", e.history.constraint_moment.len(), true),
+                    ("the rotation history", e.history.rotation.len(), true),
+                    ("the angular velocity history", e.history.angular_velocity.len(), true),
+                ],
+            )?;
             Ok(())
         }
         SolvedRef::Fluid(f) => check_fluid(f),

@@ -1,6 +1,6 @@
 # Explicit dynamics
 
-An explicit dynamic step computes the transient response of a solid, 2D continuum (`plane_stress`, `plane_strain`, `axisymmetric` without twist), or truss model to impact, wave
+An explicit dynamic step computes the transient response of a solid, 2D continuum (`plane_stress`, `plane_strain`, `axisymmetric` without twist), truss, or 2-node beam model to impact, wave
 propagation, short-duration loads and large, fast deformation. It integrates the equations of
 motion with the central-difference scheme on a lumped mass matrix, so each time increment is one
 pass over the elements, and the increment is bounded by the elements' highest frequencies. The
@@ -12,7 +12,7 @@ plastic with Johnson–Cook damage and element erosion, or hyperelastic.
 | **Commands** | `solve.explicit` (solve), `model.step.create` / `model.step.edit` (define), `interaction.rigid_wall`, `solve.history` (histories), `solve.probe` (frames) |
 | **Step procedure** | `"explicit_dynamic"` |
 | **Solver** | `crates/explicit` (CPU, f64) |
-| **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron and 2D quadrilateral; constant-strain 2D triangle; Bonet–Burton average nodal pressure tetrahedron |
+| **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron and 2D quadrilateral; constant-strain 2D triangle; Bonet–Burton average nodal pressure tetrahedron; Belytschko–Schwer / Crisfield corotational 2-node Timoshenko & Euler–Bernoulli beams (`SO(3)` nodal triads) |
 | **Verified by** | `crates/explicit/tests/*.rs`; oracle cases `bar-pressure-wave`, `bar-rigid-wall-impact`, `j2-uniaxial-explicit`, `explicit-neo-hookean-implicit`, `explicit-*` (contact) |
 
 ## Synopsis
@@ -117,6 +117,9 @@ of the undeformed mesh: small-strain elasticity and plasticity.
 | tri3, full integration (`plane_stress`, `plane_strain`, `axisymmetric`) | Constant-strain 2D triangle (`V/3` lumped mass in plane, exact `∫ N_I 2πr dA` in axisymmetric) with plane stress thickness evolution, plane strain (`ε_zz = 0`), or axisymmetric hoop strain |
 | rod2 | Elastic truss, lumped (HRZ) mass; corotational under nonlinear geometry: strain (l − L)/L, force along the current axis |
 | rod3 | Elastic truss with small displacements (`K u`) |
+| beam2 (`timoshenko`, `euler_bernoulli`) | Two-node structural beam (6 DOFs/node in 3D, `Ux, Uy, Rz` active in 2D planar models) with 3 × 3 lumped rotary inertia (half polar inertia about the beam axis, HRZ-scaled bending rotary inertia about the transverse axes) and Belytschko–Schwer / Crisfield corotational `SO(3)` nodal triads under nonlinear geometry |
+
+**Rotational time integration.** For beam and other rotational nodes under nonlinear geometry, the body-frame Euler equations `J₀ Ω̇ = Rᵀ M − Ω × (J₀ Ω)` are advanced with a two-stage explicit midpoint (RK2) step on the staggered angular velocity and nodal triads are updated on `SO(3)` via `R ← exp(Δθ) R` (Belytschko, Liu, Moran & Elkhodary 2014, §6.2 and §9.4; Simo & Wong, *Int. J. Numer. Meth. Eng.* 31(1):19–52, 1991; Hairer, Lubich & Wanner, *Geometric Numerical Integration*, 2nd ed., Springer 2006, §IV.8). For small displacements, constant `J₀ ω̇ = M` is integrated directly.
 
 **Hourglass control.** With the hourglass shape vectors γ_α of the current configuration and the
 rates q̇_iα = Σ_I v_iI γ_αI, the generalized forces are Q_iα = C q̇_iα (viscous) or accumulate as
@@ -152,8 +155,8 @@ for hyperelasticity). Under `plane_strain`, `t` stays constant with `ε_zz = 0`.
 `V_I = ∫ N_I 2πr dA`; nodes on `r = 0` are automatically constrained to `u_r = 0`. Hourglass scaling
 on axisymmetric `quad4` uses effective circumference `t_eff = V / A = 2π r̄`, and critical increments
 use the mass-weighted 3D bound `ω² ≤ k λ_max(Σ b_I b_Iᵀ / m_I) / V` with wave speed `√(M/ρ)`.
-Plane stress, plane strain, `rod2`, and translational discrete elements may share nodes in the same
-plane model; axisymmetric models refuse mixing with plane or truss sections.
+Plane stress, plane strain, `rod2`, `beam2`, and discrete elements may share nodes in the same
+plane model; axisymmetric models refuse mixing with plane, truss, or beam sections.
 
 **Average nodal pressure.** Each node's volumetric strain increment is the volume-weighted mean of
 its tetrahedra's; each tetrahedron takes the mean of its nodes' as its own, so its pressure
@@ -230,8 +233,8 @@ the strain output.
 
 **Thermal strain.** A step's temperature loads strain the solid elements: each element's mean nodal
 temperature change from its material's reference is reached linearly over the step, so the thermal
-strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). Trusses take no
-thermal strain (a warning says so).
+strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). Trusses and beams
+take no thermal strain (a warning says so).
 
 ### Mass scaling
 
@@ -309,15 +312,18 @@ The reply of `solve.explicit`:
 | `mass_scaling` | `target_increment`, `elements`, `added_mass`, `fraction` of the model's mass, added mass per section |
 | `warnings` | As listed under Algorithm |
 
-Field frames (`solve.probe` with `frame`, `results.frame`): per node displacement and velocity;
-per element (one value each) the stress and, with `"strain"` output, the accumulated strain
-(small strain: the strain; large deformation: the integral of the rate of deformation, rotated
-with the material; hyperelastic: logarithmic); with plasticity the equivalent plastic strain,
-damage, temperature (NaN where the material has none) and whether the element has eroded.
+Field frames (`solve.probe` with `frame`, `results.frame`): per node displacement and velocity
+(plus rotation vector and angular velocity when beams are present); per element (one value each)
+the stress and, with `"strain"` output, the accumulated strain (small strain: the strain; large
+deformation: the integral of the rate of deformation, rotated with the material; hyperelastic:
+logarithmic), plus local beam end section forces and moments (`N, V_y, V_z, T, M_y, M_z`) in
+`solve.probe`; with plasticity the equivalent plastic strain, damage, temperature (NaN where the
+material has none) and whether the element has eroded.
 
 Histories (`solve.history`): time, increment, the energy account, total momentum, the sum of the
-forces of the boundary conditions and rigid walls, the normal force across each contact, and the
-history nodes' displacement and velocity.
+forces (and constraint moments when beams are present) of the boundary conditions and rigid walls,
+the normal force across each contact, and the history nodes' displacement and velocity (plus
+rotation and angular velocity on beam models).
 
 ## Worked example
 
@@ -410,6 +416,7 @@ Tests in `crates/explicit/tests/`:
 | `inclined_symmetry.rs` | turned symmetry planes move as the axis-aligned ones and the whole | 10⁻¹² |
 | `plane_continuum.rs` | `quad4` & `tri3` (`plane_stress`, `plane_strain`): rigid motion, patch test, 90° objectivity, Dienes simple shear, J2 plasticity, Neo-Hookean, 1D plane wave & convergence, thickness, loads/BCs, mixed elements, energy/momentum balance, determinism & refusals | 2–4 % (wave); exact determinism |
 | `axisymmetric.rs` | `quad4` & `tri3` (`axisymmetric` without twist): rigid axial motion, patch & pressure equilibrium, Lamé thick cylinder + convergence, solid cylinder on `r = 0` (automatic `u_r = 0`, centrifugal, thermal, J2, Neo-Hookean, energy balance), axial wave & `O(Δt²)` convergence, mass scaling, determinism & refusals | 1.5–4 % (Lamé, wave, centrifugal); exact determinism |
+| `beams.rs` | `beam2` (`timoshenko`, `euler_bernoulli`): rigid translation & finite 3D `SO(3)` rotation objectivity, cantilever bending under tip force & moment, bending & torsional natural frequencies, full-circle large-rotation roll-up (`M = 2πEI/L`), planar mixed beam+`quad4` & 2D `I33` rotary inertia, rotational spring/dashpot & diagonal 3D rotary inertia, mass scaling, determinism & refusals | 2–3 % (deflection, frequency & roll-up); exact determinism |
 | `verification.rs::runs_are_bit_identical`, `caps_and_unsupported_models_are_errors` | determinism; caps and refusals | exact |
 
 Pending: `taylor-bar` (copper, Wilkins & Guinan 1973) waits for the measured shapes to be
@@ -419,20 +426,27 @@ transcribed.
 
 - Elements: one-point hex8 (reduced integration), full-integration tet4, one-point 2D quad4
   (reduced integration) and full-integration 2D tri3 (`plane_stress`, `plane_strain`,
-  `axisymmetric` without twist), rod2 and rod3. Fully integrated or incompatible-mode hex8/quad4,
-  reduced tet4/tri3, hybrid sections, quadratic solids/2D elements (`tri6`, `quad8`),
-  `generalized_plane_strain`, `axisymmetric` with twist, shells and beams are refused. rod3 is
-  small-displacement only.
+  `axisymmetric` without twist), rod2, rod3, and two-node beams (`beam2`, Timoshenko and
+  Euler–Bernoulli, linear or corotational `SO(3)`). Fully integrated or incompatible-mode
+  hex8/quad4, reduced tet4/tri3/beam2, incompatible-mode beam2, `beam3`, hybrid sections,
+  quadratic solids/2D elements (`tri6`, `quad8`), `generalized_plane_strain`, `axisymmetric` with
+  twist, and shells are refused. `rod3` is small-displacement only.
+- Beams require isotropic linear-elastic materials (orthotropic, plastic, damaging, eroding, and
+  hyperelastic beam materials, as well as `pipe_pressure`, are refused); in 2D planar models,
+  beam orientations must lie along Z (`Ux, Uy, Rz` active) and applied moments must act about Z.
+  Beam and axisymmetric sections cannot be mixed in one model.
 - Contact on 2D continuum models is refused until its own increment adds edge-to-edge 2D contact;
   2D rigid walls, edge pressures (`Load::Pressure` on planar edges), `Symmetry`, and
-  `Frictionless` BCs require in-plane (`z = 0`) normals and zero out-of-plane (`Uz`) motion.
-- Orthotropic materials are refused on nodal-pressure tet4, and with plasticity, damage or
-  erosion; orthotropic thermal expansion is refused.
+  `Frictionless` BCs require in-plane (`z = 0`) normals and zero out-of-plane (`Uz`, `Rx`, `Ry`)
+  motion.
+- Orthotropic materials are refused on nodal-pressure tet4 and beams, and with plasticity, damage
+  or erosion; orthotropic thermal expansion is refused.
 - Hyperelastic materials need nonlinear geometry and take no thermal strain (both refused by
   name).
-- Couplings, ties, boundary conditions and loads on reference points, moments, temperature
-  boundary conditions and heat loads are refused. Rotary inertia and rotational springs need
-  rotational degrees of freedom, which the solver does not have.
+- Couplings, ties, boundary conditions and loads on reference points, temperature boundary
+  conditions, and heat loads are refused. Applied moments, rotary inertia (diagonal `I11`, `I22`,
+  `I33` in 3D, or `I33` about Z on 2D planar beam nodes; off-diagonal inertia is refused), and
+  rotational springs/dashpots require nodes with rotational degrees of freedom (`beam2`).
 - Pressure loads act on the undeformed faces with constant magnitude.
 - The faces exposed by eroded elements do not join contact.
 - Every material needs a density.

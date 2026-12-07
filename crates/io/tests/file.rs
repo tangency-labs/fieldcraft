@@ -375,7 +375,7 @@ fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
 #[test]
 fn prior_results_version_is_detected_without_decoding_it() {
     use fieldcraft_io::results::{self, Decoded};
-    assert_eq!(results::MAGIC, b"MCRSLT16");
+    assert_eq!(results::MAGIC, b"MCRSLT17");
     assert!(matches!(results::decode(b"MCRSLT09").unwrap(), Decoded::OtherVersion(version) if version == "MCRSLT09"));
 }
 
@@ -1085,14 +1085,14 @@ fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
     assert_eq!(with_results(&back, &again), bytes);
     let part = parts(&bytes)[4].1.clone();
-    assert_eq!(&part[..8], b"MCRSLT16");
-    assert_eq!(results::MAGIC, b"MCRSLT16");
+    assert_eq!(&part[..8], b"MCRSLT17");
+    assert_eq!(results::MAGIC, b"MCRSLT17");
     let kind_at = 12 + 8 + "Shake".len() + 32;
     assert_eq!(part[kind_at], 6, "a harmonic result is kind 6");
 
     // A newer encoding opens without its results and says it is newer; an older one only that it
     // is another.
-    for (magic, newer) in [(b"MCRSLT17", true), (b"MCRSLT13", false)] {
+    for (magic, newer) in [(b"MCRSLT18", true), (b"MCRSLT13", false)] {
         let mut other = part.clone();
         other[..8].copy_from_slice(magic);
         assert_eq!(results::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));
@@ -1169,4 +1169,184 @@ fn frequency_6dof_participation_round_trips() {
     let Decoded::Results(items) = results::decode(&encoded).unwrap() else { panic!("expected Results") };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].result, Solved::Implicit(StepResult::Frequency(freq)));
+}
+
+/// Explicit beam rotational fields, beam section forces, and reaction-moment / rotation histories
+/// survive `MCRSLT17` encode/decode bit for bit, and legacy `MCRSLT14`/`MCRSLT15`/`MCRSLT16`
+/// explicit payloads still decode with the new fields defaulted to empty.
+#[test]
+fn explicit_beam_results_round_trip_and_v14_compat() {
+    use fieldcraft_explicit::{BeamForces, BeamFrame, Energies, ExplicitResult, Frame, History};
+    use fieldcraft_io::codec;
+    use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
+
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let explicit = ExplicitResult {
+        step: "Flex".into(),
+        nodes: vec![1, 2],
+        elements: vec![1],
+        frames: vec![Frame {
+            time: 1.0e-3,
+            displacement: vec![[0.0; 3], [1.0e-4, 2.0e-3, 0.0]],
+            velocity: vec![[0.0; 3], [0.0, 0.5, 0.0]],
+            stress: vec![[1.2e7, 0.0, 0.0, 3.0e5, 0.0, 0.0]],
+            strain: vec![[5.0e-5, 0.0, 0.0, 2.0e-6, 0.0, 0.0]],
+            plastic_strain: Vec::new(),
+            damage: Vec::new(),
+            temperature: Vec::new(),
+            failed: vec![false],
+            rotation: vec![[0.0; 3], [0.01, -0.02, 0.15]],
+            angular_velocity: vec![[0.0; 3], [1.5, -2.5, 12.0]],
+            beams: vec![BeamFrame {
+                label: 1,
+                forces: BeamForces { axes: [axes; 2], ends: [[100.0, 10.0, 0.0, 5.0, 0.0, -40.0], [100.0, 10.0, 0.0, 5.0, 0.0, 0.0]] },
+            }],
+        }],
+        history: History {
+            time: vec![0.0, 1.0e-3],
+            increment: vec![1.0e-6, 1.0e-6],
+            energies: vec![Energies::default(), Energies { kinetic: 0.25, internal: 0.75, external: 1.0, ..Energies::default() }],
+            momentum: vec![[0.0; 3], [0.0, 0.1, 0.0]],
+            constraint_force: vec![[0.0; 3], [0.0, -10.0, 0.0]],
+            contact_force: vec![Vec::new(), Vec::new()],
+            nodes: vec![2],
+            displacement: vec![vec![[0.0; 3]], vec![[1.0e-4, 2.0e-3, 0.0]]],
+            velocity: vec![vec![[0.0; 3]], vec![[0.0, 0.5, 0.0]]],
+            constraint_moment: vec![[0.0; 3], [-5.0, 0.0, -40.0]],
+            rotation: vec![vec![[0.0; 3]], vec![[0.01, -0.02, 0.15]]],
+            angular_velocity: vec![vec![[0.0; 3]], vec![[1.5, -2.5, 12.0]]],
+        },
+        controlling: Vec::new(),
+        initial_increment: 1.0e-6,
+        increments: 1000,
+        time: 1.0e-3,
+        completed: true,
+        total_mass: 2.5,
+        energy: Energies { kinetic: 0.25, internal: 0.75, external: 1.0, ..Energies::default() },
+        initial_kinetic: 0.0,
+        eroded: Vec::new(),
+        contacts: Vec::new(),
+        mass_scaling: None,
+        warnings: Vec::new(),
+    };
+    let encoded = results::encode(&[("Flex", StoredRef { definition: [9u8; 32], result: SolvedRef::Explicit(&explicit) })]).unwrap();
+    assert_eq!(&encoded[..8], b"MCRSLT17");
+    let Decoded::Results(items) = results::decode(&encoded).unwrap() else { panic!("expected Results") };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].result, Solved::Explicit(explicit.clone()));
+
+    // Length mismatches on the newly serialized rotational arrays are refused on encode.
+    let mut bad_rot = explicit.clone();
+    bad_rot.frames[0].rotation.pop();
+    assert_encode_refused("Flex", SolvedRef::Explicit(&bad_rot), "a frame's rotation has 1 values for 2");
+    let mut bad_hist = explicit.clone();
+    bad_hist.history.constraint_moment.pop();
+    assert_encode_refused("Flex", SolvedRef::Explicit(&bad_hist), "the constraint moment history has 1 values for 2");
+
+    // Legacy MCRSLT14 explicit payload (without the 6 newly serialized fields) reads back with
+    // empty defaults.
+    #[derive(serde::Serialize)]
+    struct Frame14 {
+        time: f64,
+        displacement: Vec<[f64; 3]>,
+        velocity: Vec<[f64; 3]>,
+        stress: Vec<[f64; 6]>,
+        strain: Vec<[f64; 6]>,
+        plastic_strain: Vec<f64>,
+        damage: Vec<f64>,
+        temperature: Vec<f64>,
+        failed: Vec<bool>,
+    }
+    #[derive(serde::Serialize)]
+    struct History14 {
+        time: Vec<f64>,
+        increment: Vec<f64>,
+        energies: Vec<Energies>,
+        momentum: Vec<[f64; 3]>,
+        constraint_force: Vec<[f64; 3]>,
+        contact_force: Vec<Vec<f64>>,
+        nodes: Vec<u32>,
+        displacement: Vec<Vec<[f64; 3]>>,
+        velocity: Vec<Vec<[f64; 3]>>,
+    }
+    #[derive(serde::Serialize)]
+    struct Explicit14 {
+        step: String,
+        nodes: Vec<u32>,
+        elements: Vec<u32>,
+        frames: Vec<Frame14>,
+        history: History14,
+        controlling: Vec<fieldcraft_explicit::ControllingElement>,
+        initial_increment: f64,
+        increments: u64,
+        time: f64,
+        completed: bool,
+        total_mass: f64,
+        energy: Energies,
+        initial_kinetic: f64,
+        eroded: Vec<fieldcraft_explicit::ErodedElement>,
+        contacts: Vec<fieldcraft_explicit::ContactSummary>,
+        mass_scaling: Option<fieldcraft_explicit::MassScalingSummary>,
+        warnings: Vec<String>,
+    }
+    let v14 = Explicit14 {
+        step: "Legacy".into(),
+        nodes: vec![1, 2],
+        elements: vec![1],
+        frames: vec![Frame14 {
+            time: 0.5e-3,
+            displacement: vec![[0.0; 3], [1.0e-4, 0.0, 0.0]],
+            velocity: vec![[0.0; 3], [0.2, 0.0, 0.0]],
+            stress: vec![[1.0e6, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            strain: vec![[1.0e-5, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            plastic_strain: Vec::new(),
+            damage: Vec::new(),
+            temperature: Vec::new(),
+            failed: vec![false],
+        }],
+        history: History14 {
+            time: vec![0.0],
+            increment: vec![1.0e-6],
+            energies: vec![Energies::default()],
+            momentum: vec![[0.0; 3]],
+            constraint_force: vec![[0.0; 3]],
+            contact_force: vec![Vec::new()],
+            nodes: vec![2],
+            displacement: vec![vec![[0.0; 3]]],
+            velocity: vec![vec![[0.0; 3]]],
+        },
+        controlling: Vec::new(),
+        initial_increment: 1.0e-6,
+        increments: 500,
+        time: 0.5e-3,
+        completed: true,
+        total_mass: 1.0,
+        energy: Energies::default(),
+        initial_kinetic: 0.0,
+        eroded: Vec::new(),
+        contacts: Vec::new(),
+        mass_scaling: None,
+        warnings: Vec::new(),
+    };
+    let payload14 = codec::encode(&v14).unwrap();
+    for legacy_magic in [b"MCRSLT14", b"MCRSLT15", b"MCRSLT16"] {
+        let mut part_legacy = legacy_magic.to_vec();
+        part_legacy.extend_from_slice(&1u32.to_le_bytes());
+        part_legacy.extend_from_slice(&("Legacy".len() as u64).to_le_bytes());
+        part_legacy.extend_from_slice(b"Legacy");
+        part_legacy.extend_from_slice(&[3u8; 32]);
+        part_legacy.push(3u8);
+        part_legacy.extend_from_slice(&(payload14.len() as u64).to_le_bytes());
+        part_legacy.extend_from_slice(&payload14);
+        let Decoded::Results(legacy_items) = results::decode(&part_legacy).unwrap() else { panic!("legacy explicit must decode") };
+        let Solved::Explicit(decoded_legacy) = &legacy_items[0].result else { panic!("expected Explicit") };
+        assert_eq!(decoded_legacy.step, "Legacy");
+        assert_eq!(decoded_legacy.frames[0].displacement[1], [1.0e-4, 0.0, 0.0]);
+        assert!(decoded_legacy.frames[0].rotation.is_empty());
+        assert!(decoded_legacy.frames[0].angular_velocity.is_empty());
+        assert!(decoded_legacy.frames[0].beams.is_empty());
+        assert!(decoded_legacy.history.constraint_moment.is_empty());
+        assert!(decoded_legacy.history.rotation.is_empty());
+        assert!(decoded_legacy.history.angular_velocity.is_empty());
+    }
 }
