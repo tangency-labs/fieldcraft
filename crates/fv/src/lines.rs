@@ -2,7 +2,8 @@
 //! stretched meshes: implicit lines run from each wall through the stretched layers (D. J. Mavriplis,
 //! "Multigrid strategies for viscous flow solvers on anisotropic unstructured meshes", J. Comput. Phys.
 //! 145(1):141–165, 1998). The line bound ρ and the Chebyshev iteration count follow Y. Saad, *Iterative
-//! Methods for Sparse Linear Systems*, 2nd ed., SIAM 2003, §12.3 (Algorithm 12.1).
+//! Methods for Sparse Linear Systems*, 2nd ed., SIAM 2003, §12.3 (Algorithm 12.1). Lines may then be trimmed
+//! to the links the bound needs (`Lines::trimmed`).
 
 use crate::mesh::{Face, Mesh, Side};
 use crate::{Error, Result};
@@ -202,29 +203,67 @@ impl Lines {
         let mut rho = 0.0f64;
         for &cell in &self.cells {
             let c = cell as usize;
-            let m = mass.get(c).copied().ok_or_else(|| Error::Internal(format!("cell {c} has no mass")))?;
-            if !(m.is_finite() && m > 0.0) {
-                return Err(Error::Invalid(format!("cell {c}: its mass {m} is not positive")));
-            }
-            let own = self.links_of(c)?;
-            for g in own.into_iter().flatten() {
-                coupling(g as usize, face_at(mesh, g as usize)?.coeff)?;
-            }
-            let mut n = 0.0;
-            for &f in mesh.faces_of(c) {
-                if own.contains(&Some(f)) {
-                    continue;
-                }
-                let face = face_at(mesh, f as usize)?;
-                let Some(o) = face.other(c) else { continue };
-                if o == c || self.line_of(o).is_none() {
-                    continue;
-                }
-                n += coupling(f as usize, face.coeff)?;
-            }
-            rho = rho.max(n / (m + n));
+            rho = rho.max(self.ratio(mesh, mass, c, self.links_of(c)?)?);
         }
         Ok(rho)
+    }
+
+    /// n_c/(M_c + n_c) of `cell` whose links in its line are `own`: n_c sums the couplings of its other faces to cells
+    /// in lines.
+    fn ratio(&self, mesh: &Mesh, mass: &[f64], cell: usize, own: [Option<u32>; 2]) -> Result<f64> {
+        let m = mass.get(cell).copied().ok_or_else(|| Error::Internal(format!("cell {cell} has no mass")))?;
+        if !(m.is_finite() && m > 0.0) {
+            return Err(Error::Invalid(format!("cell {cell}: its mass {m} is not positive")));
+        }
+        for g in own.into_iter().flatten() {
+            coupling(g as usize, face_at(mesh, g as usize)?.coeff)?;
+        }
+        let mut n = 0.0;
+        for &f in mesh.faces_of(cell) {
+            if own.contains(&Some(f)) {
+                continue;
+            }
+            let face = face_at(mesh, f as usize)?;
+            let Some(o) = face.other(cell) else { continue };
+            if o == cell || self.line_of(o).is_none() {
+                continue;
+            }
+            n += coupling(f as usize, face.coeff)?;
+        }
+        Ok(n / (m + n))
+    }
+
+    /// The same cells in the same order, with every link cut that the bound ρ of these lines does not need: a link is
+    /// cut when both its cells keep n_c/(M_c + n_c) ≤ ρ with its coupling counted in n_c. Links are tried from each
+    /// line's last to its first, so no kept link can be cut afterwards. The result's bound is ρ.
+    pub fn trimmed(&self, mesh: &Mesh, mass: &[f64]) -> Result<Lines> {
+        let rho = self.bound(mesh, mass)?;
+        let missing = |j: usize| Error::Internal(format!("slot {j} is missing"));
+        let kept = |links: &[u32], j: usize| links.get(j).copied().filter(|&g| g != NO_LINK);
+        let mut links = self.links.clone();
+        for k in 0..self.count() {
+            let Some(span) = self.span(k) else { continue };
+            // Slot j's link joins it to slot j + 1.
+            for j in (span.start..span.end.saturating_sub(1)).rev() {
+                let p = *self.cells.get(j).ok_or_else(|| missing(j))?;
+                let q = *self.cells.get(j + 1).ok_or_else(|| missing(j + 1))?;
+                let before = if j > span.start { kept(&links, j - 1) } else { None };
+                let after = if j + 2 < span.end { kept(&links, j + 1) } else { None };
+                if self.ratio(mesh, mass, p as usize, [before, None])? <= rho && self.ratio(mesh, mass, q as usize, [None, after])? <= rho {
+                    *links.get_mut(j).ok_or_else(|| missing(j))? = NO_LINK;
+                }
+            }
+        }
+        let mut ptr = vec![0];
+        let mut line = vec![NO_LINK; self.line.len()];
+        for (j, &cell) in self.cells.iter().enumerate() {
+            let slot = line.get_mut(cell as usize).ok_or_else(|| Error::Internal(format!("cell {cell} is missing")))?;
+            *slot = id(ptr.len() - 1)?;
+            if links.get(j) == Some(&NO_LINK) {
+                ptr.push(j + 1);
+            }
+        }
+        Ok(Lines { ptr, cells: self.cells.clone(), links, slot: self.slot.clone(), line })
     }
 }
 
@@ -363,6 +402,88 @@ mod tests {
         }
     }
 
+    /// A full annulus from radius `inner`: `layers` cells across, each as long as it is wide, `around` cells around;
+    /// patch 5 is the inner wall.
+    fn graded_annulus(inner: f64, layers: usize, around: usize) -> Mesh {
+        let growth = (2.0 * PI / around as f64).exp();
+        let outer = inner * growth.powi(layers as i32);
+        let z = inner * 2.0 * PI / around as f64;
+        let quarter = |k: u32| {
+            let (s, c) = (PI / 2.0 * f64::from(k)).sin_cos();
+            let rot = |p: [f64; 3]| [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]];
+            let corners = [
+                [inner, 0.0, 0.0],
+                [outer, 0.0, 0.0],
+                [0.0, outer, 0.0],
+                [0.0, inner, 0.0],
+                [inner, 0.0, z],
+                [outer, 0.0, z],
+                [0.0, outer, z],
+                [0.0, inner, z],
+            ];
+            Block {
+                kind: ElementKind::Hex8,
+                corners: corners.map(rot),
+                divisions: [layers, around / 4, 1],
+                bias: [growth.powi(layers as i32 - 1), 1.0, 1.0],
+                curves: vec![
+                    ([1, 2], Curve::Arc { center: [0.0; 3] }),
+                    ([0, 3], Curve::Arc { center: [0.0; 3] }),
+                    ([5, 6], Curve::Arc { center: [0.0, 0.0, z] }),
+                    ([4, 7], Curve::Arc { center: [0.0, 0.0, z] }),
+                ],
+            }
+        };
+        let blocks: Vec<Block> = (0..4).map(quarter).collect();
+        let bms: Vec<_> = blocks.iter().map(|b| block::block(b).expect("block")).collect();
+        Mesh::from_blocks(&bms, ElementKind::Hex8, &[PATCH_OF_FACE; 4], &[], &Limits::default()).expect("mesh")
+    }
+
+    /// On an annulus whose cells grow away from the wall, the trimmed lines keep the bound and the cells' order, keep only
+    /// links the bound needs, and end near the wall.
+    #[test]
+    fn trimmed_lines_end_where_the_bound_no_longer_needs_them() {
+        let (inner, layers, around) = (0.5, 16, 32);
+        let mesh = graded_annulus(inner, layers, around);
+        let full = Lines::new(&mesh, &walls(&[5]), &none(&mesh), Limits::MAX_LINE_CELLS).expect("lines");
+        assert_eq!((full.count(), full.longest()), (around, layers));
+        // c Δt is ten wall-cell widths: an acoustic Courant number of 10 across the lines at the wall.
+        let c_dt = 10.0 * inner * 2.0 * PI / around as f64;
+        let mass: Vec<f64> = mesh.volumes().iter().map(|v| 4.0 * v / (c_dt * c_dt)).collect();
+        let rho = full.bound(&mesh, &mass).expect("bound");
+        let trimmed = full.trimmed(&mesh, &mass).expect("trimmed");
+        assert_eq!(trimmed.bound(&mesh, &mass).expect("bound"), rho);
+        assert_eq!(trimmed.cells, full.cells);
+        let over = |cell: usize, own: [Option<u32>; 2]| trimmed.ratio(&mesh, &mass, cell, own).expect("ratio") > rho;
+        for k in 0..trimmed.count() {
+            assert_walk(&mesh, &trimmed, k);
+            for pair in trimmed.line(k).windows(2) {
+                let (p, q) = (pair[0] as usize, pair[1] as usize);
+                let [before, _] = trimmed.links_of(p).expect("links");
+                let [_, after] = trimmed.links_of(q).expect("links");
+                assert!(over(p, [before, None]) || over(q, [None, after]), "line {k}: the link from cell {p} to {q} could be cut");
+            }
+        }
+        for k in 0..full.count() {
+            let walk = full.line(k);
+            let at_wall = trimmed.line_of(walk[0] as usize).expect("line");
+            let far = trimmed.line_of(walk[layers - 1] as usize).expect("line");
+            assert!(trimmed.line(at_wall).len() >= 2, "walk {k}: the wall cell lost its link");
+            assert_eq!(trimmed.line(far).len(), 1, "walk {k}: the outermost cell is still in a line");
+        }
+        assert!(trimmed.longest() < layers / 2, "longest {}", trimmed.longest());
+    }
+
+    /// A line that is the whole matrix (ρ = 0) keeps every link.
+    #[test]
+    fn a_line_that_is_the_whole_matrix_is_not_cut() {
+        let mesh = box_mesh(ElementKind::Hex8, [1.0, 1.0, 1.0], [1, 1, 6], &[]);
+        let lines = Lines::new(&mesh, &walls(&[0]), &none(&mesh), Limits::MAX_LINE_CELLS).expect("lines");
+        let mass = vec![1.0; mesh.cells()];
+        assert_eq!(lines.bound(&mesh, &mass).expect("bound"), 0.0);
+        assert_eq!(lines.trimmed(&mesh, &mass).expect("trimmed"), lines);
+    }
+
     #[test]
     fn wedge_lines_cross_the_triangles_only() {
         let mesh = box_mesh(ElementKind::Wedge6, [1.0, 1.0, 1.0], [2, 3, 4], &[]);
@@ -479,16 +600,23 @@ mod tests {
         let mass: Vec<f64> = mesh.volumes().iter().map(|v| 4.0 * v / (dt * dt)).collect();
         let rho = lines.bound(mesh, &mass).expect("bound");
         assert!(rho < 1.0, "{name}: rho {rho}");
-        let (a, t, n) = systems(mesh, &lines, dt);
-        let c = whitened(&a, &t, n);
-        let (lambda, _) = symmetric_eigen(&c, n).expect("eigen");
-        // The computed eigenvalues are those of C + E with ‖E‖₂ of order n·ε·‖C‖₂ (Golub & Van Loan, Matrix
-        // Computations, 4th ed. 2013, §8.3: symmetric QR and its reduction are backward stable), and by Weyl's
-        // inequality each moves by at most ‖E‖₂; ‖C‖_F ≥ ‖C‖₂.
-        let tol = n as f64 * f64::EPSILON * c.iter().map(|x| x * x).sum::<f64>().sqrt();
-        for &l in &lambda {
-            assert!(l >= 1.0 - rho - tol && l <= 1.0 + rho + tol, "{name}: eigenvalue {l} outside 1 ± {rho} (± {tol:e})");
-        }
+        let spectrum = |lines: &Lines| {
+            let (a, t, n) = systems(mesh, lines, dt);
+            let c = whitened(&a, &t, n);
+            let (lambda, _) = symmetric_eigen(&c, n).expect("eigen");
+            // The computed eigenvalues are those of C + E with ‖E‖₂ of order n·ε·‖C‖₂ (Golub & Van Loan, Matrix
+            // Computations, 4th ed. 2013, §8.3: symmetric QR and its reduction are backward stable), and by Weyl's
+            // inequality each moves by at most ‖E‖₂; ‖C‖_F ≥ ‖C‖₂.
+            let tol = n as f64 * f64::EPSILON * c.iter().map(|x| x * x).sum::<f64>().sqrt();
+            for &l in &lambda {
+                assert!(l >= 1.0 - rho - tol && l <= 1.0 + rho + tol, "{name}: eigenvalue {l} outside 1 ± {rho} (± {tol:e})");
+            }
+            lambda
+        };
+        let lambda = spectrum(&lines);
+        let trimmed = lines.trimmed(mesh, &mass).expect("trimmed");
+        assert_eq!(trimmed.bound(mesh, &mass).expect("bound"), rho, "{name}: the trimmed bound");
+        spectrum(&trimmed);
         let worst = lambda.iter().map(|l| (l - 1.0).abs()).fold(0.0, f64::max);
         let kappa = (1.0 + rho) / (1.0 - rho);
         eprintln!(
@@ -546,6 +674,7 @@ mod tests {
             let mut mass = vec![1.0; mesh.cells()];
             mass[first] = bad;
             assert!(lines.bound(&mesh, &mass).is_err(), "mass {bad}");
+            assert!(lines.trimmed(&mesh, &mass).is_err(), "mass {bad}");
         }
         assert!(matches!(coupling(3, 0.0), Err(Error::Invalid(_))));
         assert!(matches!(coupling(3, f64::NAN), Err(Error::Invalid(_))));
