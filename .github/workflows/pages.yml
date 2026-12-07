@@ -45,7 +45,9 @@ jobs:
     # main it runs in `release`, elsewhere in no environment and with an empty key.
     environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # The release web build alone took 43 minutes with a warm cache (2026-12-04) and passes 60
+    # cold (the cache is saved only by a successful develop run, so failures leave it cold).
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@1.99.1  # the version in rust-toolchain.toml
