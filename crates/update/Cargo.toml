@@ -24,8 +24,10 @@ minisign-verify = "0.3"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # HTTPS with rustls on ring, checked against the operating system's certificates: the same
 # client the app's usage sending uses (apps/fieldcraft).
+# rustls stays below 0.23.48: that release deprecates the ring provider with no ring
+# replacement (post-quantum key exchange only with aws-lc-rs); the provider is its own decision.
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = ">=0.23, <0.23.48", default-features = false, features = ["ring", "std"] }
 zip = { workspace = true }
 flate2 = "1"
 tar = { version = "0.4", default-features = false }

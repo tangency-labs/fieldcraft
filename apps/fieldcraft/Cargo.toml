@@ -34,8 +34,10 @@ serde_json = { workspace = true }
 log = { workspace = true }
 # Usage analytics (docs/privacy.md): an HTTPS POST with rustls on ring, checked against the
 # operating system's certificates (no bundled root list), and a random install id.
+# rustls stays below 0.23.48: that release deprecates the ring provider with no ring
+# replacement (post-quantum key exchange only with aws-lc-rs); the provider is its own decision.
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = ">=0.23, <0.23.48", default-features = false, features = ["ring", "std"] }
 getrandom = "0.4"
 
 # A termination signal (SIGTERM, SIGINT) closes the window the normal way (terminate.rs).
