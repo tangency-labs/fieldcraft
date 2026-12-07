@@ -45,6 +45,22 @@ cp "$ROOT/THIRD-PARTY-LICENSES.txt" "$SRC/"
 # The vendored crates, and the source replacement that makes cargo use them (`cargo vendor`
 # prints it; its relative path resolves against the folder holding .cargo/).
 (cd "$SRC" && cargo vendor --locked vendor) >>"$SRC/.cargo/config.toml"
+# solidcraft-kernel's build script copies the files its package-inputs.txt lists, from its whole
+# repository in a git checkout or from embedded/ in a published package. A vendored git crate is
+# neither (cargo vendor copies only the crate's folder), so stage them under embedded/ from cargo's
+# own checkout of that repository. cargo checks only the files .cargo-checksum.json lists, so
+# adding these leaves the vendored crate valid.
+kernel_manifest=$(cd "$SRC" && cargo metadata --locked --format-version 1 \
+  | python3 -c 'import json,sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"]=="solidcraft-kernel"))')
+kernel_repo=$(dirname "$kernel_manifest")/../..
+for vendored in "$SRC"/vendor/solidcraft-kernel*/; do
+  [ -f "$vendored/package-inputs.txt" ] || continue
+  while IFS= read -r input; do
+    [ -n "$input" ] || continue
+    mkdir -p "$vendored/embedded/$(dirname "$input")"
+    cp "$kernel_repo/$input" "$vendored/embedded/$input"
+  done <"$vendored/package-inputs.txt"
+done
 {
   printf 'export FIELDCRAFT_VERSION=%q\n' "$VERSION"
   printf 'export FIELDCRAFT_RELEASE_DATE=%q\n' "$(git -C "$ROOT" log -1 --format=%cs)"
