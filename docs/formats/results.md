@@ -36,7 +36,7 @@ keys, two-space indent and a final newline. A velocity field of 474 frames on 1,
   "codecs": [
     {"configuration": {"endian": "little"}, "name": "bytes"},
     {"configuration": {"elementsize": 4}, "name": "numcodecs.shuffle"},
-    {"configuration": {"checksum": true, "level": 1}, "name": "zstd"},
+    {"configuration": {"level": 6}, "name": "gzip"},
     {"name": "crc32c"}
   ],
   "dimension_names": ["frame", "cell", "component"],
@@ -57,8 +57,9 @@ axis is fastest, so a vector field's components are contiguous per entity.
 
 Each chunk is encoded as `[bitround] → bytes(little) → [numcodecs.shuffle] → [zstd | gzip] → crc32c`.
 The `crc32c` codec appends four little-endian bytes of the Castagnoli CRC-32C of the encoded
-payload. The shuffle element size is the element size (8 for `complex128`'s parts). `zstd` is
-written at level 1 with each frame's content checksum (either is read); `gzip` is written at a level from 0 to 9 with no header time.
+payload. The shuffle element size is the element size (8 for `complex128`'s parts). FieldCraft writes byte shuffle
+and `gzip` level 6 with no header time (lossless); the uncompressed chain is written where asked. `zstd` chunks are
+read (at any level, with or without the frame's content checksum) but not written by default.
 `bitround` keeps the given number of mantissa bits (lossy, opt-in). The codecs follow the zarr-extensions
 registry (`bytes`, `zstd`, `gzip`, `crc32c`, `bitround`) and numcodecs' `numcodecs.shuffle`.
 
@@ -94,3 +95,122 @@ root = zarr.open_group("bracket.results", mode="r")
 zarr-python 3 opens a folder store and reads the arrays by name. The stores in
 `crates/io/tests/zarr/py` were written by zarr-python; `crates/io/tests/zarr_array.rs` reads them and
 checks the values.
+
+## Layout
+
+A results store holds one Zarr v3 group per step, under a root index. Every group carries a `zarr.json`
+(Zarr v3 has no implicit groups); an array carries its metadata in its own `zarr.json`.
+
+### The tree
+
+```
+zarr.json                       root index: attributes.fieldcraft (see below)
+s-<id>/zarr.json                step group: attributes.fieldcraft = {"head": {…}, "frames": {set: count}}
+s-<id>/nodes                    labels: entity list (uint32, ascending)
+s-<id>/elements                 labels
+s-<id>/supports/<name>          support: row indices into an entity list (uint32, ascending)
+s-<id>/<field>                  field: [entity] or [entity, component]
+s-<id>/tables/<table>/<column>  table column: one row per record, [rows] or [rows, component]
+s-<id>/<name>_offsets           ragged pair: uint64 offsets, in items; starts at 0, ends at the item count
+s-<id>/<name>_values            ragged pair: the items' values, [items] or [items, component]
+s-<id>/state/…                  restart state (lossless)
+s-<id>/<set>/<axis>             frame set axis: float64, one value per frame
+s-<id>/<set>/<field>            framed field: [frame, rows(on), comps…] or [frame, nz, ny, nx(, comps)]
+```
+
+### Root index
+
+The root `zarr.json` holds the store version, the generator and the steps:
+
+```json
+{"attributes": {"fieldcraft": {"generator": "FieldCraft 0.10.0", "results": 1,
+  "running": {},
+  "steps": {"Flow": {"definition": "<64 hex digits>", "id": "s-3fa1c09b7d2e4a10",
+                     "kind": "fluid.fv", "schema": 1, "state": "complete"}}}},
+ "node_type": "group", "zarr_format": 3}
+```
+
+A reader refuses a `results` version above its own with a message naming the generator. A step name is a
+valid step name; its `id` is `"s-"` followed by the first 16 hex digits of the SHA-256 of the name, so two
+names differ in folder name on every platform. `state` is `complete`, `partial` or `running`. A step being
+written is under `s-<id>.run/` and listed under `running` until it commits.
+
+### Roles
+
+Each array's `attributes.fieldcraft.role` says what it is:
+
+| Role | Holds | Other attributes |
+|---|---|---|
+| `labels` | an entity list, strictly ascending | |
+| `support` | rows of an entity list, strictly ascending | `on`: the entity list |
+| `field` | values over an entity list or support | `on`, `components`, `quantity` (optional), `solved` (`"float64"` when stored single) |
+| `column` | one table column | |
+| `ragged` | items of a ragged pair | |
+| `text` | UTF-8 strings: offsets in bytes and the bytes | |
+| `axis` | a frame set's axis, one float64 per frame | `set` |
+
+Field dimension names are `[on]` or `[on, "component"]`, with `/` in `on` written as `.`.
+A `single` field stores float32; a lossy field under `state/` or `checkpoints/` is refused.
+
+### Frame sets
+
+A frame set (`frames`, `frames_wall`, …) is a group under the step with an axis array and framed fields.
+Each framed field has `[frame, rows(on), comps…]` (over an entity list or support, `on`) or
+`[frame, nz, ny, nx(, comps)]` (a lattice, `grid` = `[nz, ny, nx]`, one frame per chunk). Its attributes carry
+`on` or `grid`, `components`, `axis` (the axis name), `index` (its position among the set's fields, the order a push
+takes them) and `solved` when stored single.
+
+Frames per chunk are `max(1, 2^22 / chunk bytes of one frame)`, capped at the planned frame count; a lattice
+chunk holds one frame and at most 64 cells per axis. The planned count is set at creation (at most 1,000,000)
+and each array is trimmed to its durable frames on finish, so a third-party reader sees fill values for
+frames not yet written.
+
+Commit rule: a push writes the frame's chunks and the axis value; `flush` makes them durable and returns the
+count; `StepWriter::commit` writes that count in the step group's `frames` in one atomic `set`. A frame is
+read only below the committed count: a reader past it gets `Invalid` ("frame k of n committed"), and a
+fresh reader after a crash, a cancelled run or a refused push sees the last commit. `reopen` at the committed
+count cuts the arrays back to it and resumes. The head is committed with the counts, in the same write.
+
+### Heads
+
+The head holds the step's names, counts and flags: statistics' counts, the stop reason, which optional
+members are present. It lives in the step group's `zarr.json`, which is capped at 1 MiB. JSON holds no NaN
+or infinity, so a float is a head member only when its kind's check holds it finite (a lattice's grid and
+port properties). Every other scalar float (totals, statistics, references, factors) is a column of the
+one-row table `summary`, kept bit for bit, NaN payloads and infinities included; an optional one has the
+flag column `<name>_present`. Anything that grows with the model (per-element lists, warnings, histories,
+loads, bodies) is an array, never a head member. A commit that would exceed the cap is refused and the
+previous commit still reads.
+
+### Tables, text and supports
+
+A table's columns share one row count; a text column is a table member too, its rows counted from its
+offsets. A record member of several values (`[f64; 6]`) is one column with six components. A support
+names the entity list it indexes in `on`.
+
+### Reading
+
+`StepReader::open(store, prefix, max_bytes)` reads the head and frame counts and lists the arrays. Each
+read refuses a whole-array load over `max_bytes`. An absent array reads as empty. `unread()` names the
+arrays no read has asked for, so a caller can report what it did not use.
+
+### Versions
+
+The store version is `results: 1`. A layout change a reader cannot ignore raises it; an added array or
+head member does not. A step's `schema` versions its kind's meaning.
+
+### Kinds
+
+| Kind | Schema | Written by |
+|---|---|---|
+| `static` | 1 | the linear static solve: `nodes`, `displacement`, `rotation`, `reaction` and `reaction_moment` (supports `reacted_force`, `reacted_moment`), `stress`, `von_mises`, `temperature`, tables `elements`, `shells`, `beams` (each end's axes as `first_axes`, `second_axes`: 9 components, row by row), `reference_points`, `warnings`; `summary` (`applied_total`, `reaction_total`); stats and whether `reaction`, `reaction_moment` and `temperature` were solved in the head |
+| `static` (nonlinear) | 1 | a nonlinear static step adds: frame set `frames` (axis `load_factor`) with `displacement` and `stress` (NaN rows for a frame without stress); table `frames` (`stress_present`, ragged `reaction_rows`, `reaction`, `reference_points`); table `increments` (number, load factor, size, converged, cutback, pivots, augmentations; ragged per-iteration norms); table `critical_points`; tables `end_state` (u, external, dead external, internal over the dofs), `end_state_elements` (ragged committed state), `end_state_contacts`; temperature weights and offsets on the nodes; tables `contacts` and `frame_contacts` (per-node data as ragged members, status as an index into the head's `contact_status_names`); table `follower_loads` (name, magnitude); iterations in the head |
+| `frequency` | 1 | a natural frequency solve: `nodes`; frame set `modes` (axis `mode`: 0, 1, …) with `shape` and `rotation` (NaN rows for a mode without one); table `modes` (eigenvalue, frequency, participation, effective mass, rotation participation and effective mass, `rotation_present`, ragged `point_shape`); table `reference_points` (name, label); `warnings`; `summary` (`total_mass`, `total_mass_axis`, `center_of_mass`, `total_inertia`); stats in the head |
+| `buckling` | 1 | a buckling solve: as `frequency`, without the totals; table `negative_factors` (factor); `summary` (`shift`, optional); the count below the shift in the head |
+| `cavity` | 1 | an electromagnetic cavity solve: `nodes`; frame set `modes` (axis `mode`) with `field`; table `modes` (frequency, quality with `quality_present`); order, null space and stats in the head |
+| `harmonic` | 1 | a steady-state harmonic solve: `nodes`; frame set `frames` (axis `frequency`, each positive) with complex `displacement` and `rotation` (NaN rows for a frame without rotation); table `frames` (`rotation_present`, ragged `point_motion`: real then imaginary parts); table `reference_points`; `warnings`; stats in the head |
+| `heat` | 1 | a heat transfer solve: `nodes`; frame set `frames` (axis `time`) with `temperature`; `flux` and `reaction` on the nodes when solved; table `elements` (label, kind, ragged flux points); `warnings`; table `loads` (name, kind, heat); `summary` (`applied_total`, `reaction_total`); stats in the head |
+| `magnetostatic` | 1 | a magnetostatic solve: `nodes`; `potential` and `b` on the nodes; table `elements` (label, kind, ragged field points); `warnings`; table `bodies` (name, force, torque); stats in the head |
+| `explicit`, `implicit_dynamic` | 1 | an explicit or implicit dynamic run (one mapping): `nodes`, `elements`; frame set `frames` (axis `time`) with `displacement`, `velocity` on the nodes and `stress`, `strain`, `plastic_strain`, `damage`, `temperature`, `failed` on the elements, each declared when a frame has it (table `frames` holds `<field>_present`; a frame without it stores NaN or false); table `history` (time, increment, 12 energies, momentum, constraint force; ragged contact forces and history-node displacement and velocity) and `history_nodes`; tables `controlling`, `eroded`, `contacts` (ragged adjusted node, element, face and depth); `summary` (energies, initial kinetic energy, time, total mass, initial increment, and with mass scaling its target increment, added mass and fraction: they may be NaN after an unstable run); table `mass_scaling_sections` (name, added mass); increments, completion and the mass-scaled element count in the head |
+| `fluid.lattice` | 1 | a lattice Boltzmann flow solve: the grid (origin, spacing, cells), open faces, port properties, the stats' counts and backend, and the steady report's reason, quantities and message in the head; `summary` (`temperature_reference`, `stats`: time step, end time, τ⁺, τ⁻, magic, velocity, lattice velocity, Mach; optional `tau_thermal`, `eddy_viscosity_ratio`; `steady`: tolerance, window); table `solid` (indices of the solid cells); frame set `frames` (axis `time`) with lattice fields `velocity` and `pressure` and, when the run has them, `temperature`, `fill` and `density` (float32, `[frame, nz, ny, nx(, 3)]`, x fastest as the solver's cell index; NaN for a frame without a declared field); table `frames` (step, mass, presence flags); tables `history` (sample times), `forces`, `heat`, `zones` (ragged series per monitor), `surface`, `solids`, `baffles` (name, area, each side's temperature and heat flux with presence flags); tables `steady_samples` (step, time; ragged values with a count per quantity, changes with presence flags) and `steady_averages` (from, samples; ragged mean, rms, min, max); `warnings` |
+| `fluid.fv` | 1 | a finite-volume flow solve: `cells` and `nodes`; frame set `frames` (axis `time`) with float32 `velocity`, `pressure` (gauge pressure in Pa) and `vorticity` on the cells (quantity `angular_velocity`, in 1/s; stored, as the io layer has no mesh geometry to derive it); table `history` (time); tables `force_groups` (name, moment point; ragged forces and moments per time), `probes` (point, cell; ragged velocity and pressure) and `monitors` (id; ragged times and values); support `wall` of the cells next to a wall; `summary` (`stats`: dt, sound speed, Mach, line bound; optional `reference` and `normal`); the statistics' counts and backend and the stop reason in the head; `warnings` |

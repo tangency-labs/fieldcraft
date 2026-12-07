@@ -14,6 +14,7 @@ fieldcraft-mesh = { workspace = true }
 # The solvers' result types, kept in `results.bin`.
 fieldcraft-solver = { workspace = true }
 fieldcraft-explicit = { workspace = true }
+fieldcraft-fem = { workspace = true }
 fieldcraft-lbm = { workspace = true }
 # The finite-volume fluid result, kept in `results.bin` (kind 8).
 fieldcraft-fv = { workspace = true }
