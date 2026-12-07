@@ -2270,7 +2270,7 @@ dependencies = [
 name = "fieldcraft-io"
 version = "0.9.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "fieldcraft-explicit",
  "fieldcraft-fv",
  "fieldcraft-lbm",

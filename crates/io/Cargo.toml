@@ -26,7 +26,7 @@ sha2 = { workspace = true }
 # VTK XML metadata and binary DataArray encodings.
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 quick-xml = { workspace = true }
-base64 = "0.22"
+base64 = "0.23"
 flate2 = "1"
 # zstd chunks of the results store (pure Rust)
 ruzstd = { workspace = true }
