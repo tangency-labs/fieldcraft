@@ -322,10 +322,17 @@ pub fn mass(mesh: &Mesh, sound_speed: f64, dt: f64) -> Vec<f64> {
     mesh.volumes().iter().map(|v| per_volume * v).collect()
 }
 
-/// The zone's line solve from its mesh and boundaries: lines from the wall patches with the receivers of the port
-/// patches left out, mass 4V/(c²Δt²) per cell, pressure held on the outflow patches. `Error::Invalid` unless the
-/// speed of sound and the time step are positive and finite.
+/// The zone's line solve from its mesh and boundaries: its walks and mass ([`zone_lines`]), pressure held on the
+/// outflow patches.
 pub fn for_zone(mesh: &Mesh, boundaries: &Boundaries, sound_speed: f64, dt: f64, tau: f64, limits: &Limits) -> Result<(Lines, LineSolve)> {
+    let (lines, mass) = zone_lines(mesh, boundaries, sound_speed, dt, limits)?;
+    let solve = LineSolve::new(mesh, &lines, &mass, &boundaries.pressure_given(), tau, limits.max_solve_iterations)?;
+    Ok((lines, solve))
+}
+
+/// The zone's walks and mass: lines from the wall patches with the receivers of the port patches left out, mass
+/// 4V/(c²Δt²) per cell. `Error::Invalid` unless the speed of sound and the time step are positive and finite.
+pub fn zone_lines(mesh: &Mesh, boundaries: &Boundaries, sound_speed: f64, dt: f64, limits: &Limits) -> Result<(Lines, Vec<f64>)> {
     let positive = |v: f64| v.is_finite() && v > 0.0;
     if !(positive(sound_speed) && positive(dt)) {
         return Err(Error::Invalid(format!("the speed of sound {sound_speed} and the time step {dt} must be positive and finite")));
@@ -337,9 +344,7 @@ pub fn for_zone(mesh: &Mesh, boundaries: &Boundaries, sound_speed: f64, dt: f64,
     }
     let excluded = receivers(mesh, &boundaries.ports())?;
     let lines = Lines::new(mesh, &walls, &excluded, limits.max_line_cells)?;
-    let mass = mass(mesh, sound_speed, dt);
-    let solve = LineSolve::new(mesh, &lines, &mass, &boundaries.pressure_given(), tau, limits.max_solve_iterations)?;
-    Ok((lines, solve))
+    Ok((lines, mass(mesh, sound_speed, dt)))
 }
 
 /// The (β, α) of `iterations` Chebyshev sweeps on [1 − ρ, 1 + ρ] (Saad 2003, Algorithm 12.1, without the direction vector).
