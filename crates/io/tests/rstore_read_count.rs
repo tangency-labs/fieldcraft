@@ -61,6 +61,7 @@ fn run() -> ExplicitResult {
             rotation: Vec::new(),
             angular_velocity: Vec::new(),
             beams: Vec::new(),
+            shells: Vec::new(),
         })
         .collect();
     ExplicitResult {

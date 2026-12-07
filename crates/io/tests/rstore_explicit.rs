@@ -6,6 +6,7 @@ mod common;
 use fieldcraft_explicit::contact::Adjustment;
 use fieldcraft_explicit::{
     BeamForces, BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary,
+    ShellFrame, ShellStress,
 };
 use fieldcraft_io::Error;
 use fieldcraft_io::rstore::ReadBudget;
@@ -53,6 +54,7 @@ fn frame(time: f64, s: f64, stress: bool, failed: [bool; 2]) -> Frame {
         rotation: Vec::new(),
         angular_velocity: Vec::new(),
         beams: Vec::new(),
+        shells: Vec::new(),
     }
 }
 
@@ -325,6 +327,28 @@ fn with_beams() -> ExplicitResult {
     r
 }
 
+/// A run with rotational nodal fields, per-frame shell section forces/stresses, and rotational histories.
+fn with_shells() -> ExplicitResult {
+    let mut r = with_beams();
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for (k, f) in r.frames.iter_mut().enumerate() {
+        let s = (k + 1) as f64;
+        if k != 1 {
+            f.shells = vec![ShellFrame {
+                label: 3,
+                stress: ShellStress {
+                    axes,
+                    forces: vec![[10.0 * s, 2.0, 0.5, 1.0, 0.2, 0.1, 0.3, -0.4]; 3],
+                    bottom: vec![[1e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0]; 3],
+                    middle: vec![[0.5e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0]; 3],
+                    top: vec![[-1e6 * s, 0.0, 0.0, 0.0, 0.0, 0.0]; 3],
+                },
+            }];
+        }
+    }
+    r
+}
+
 #[test]
 fn rotational_and_beam_fields_are_validated() {
     // Frame rotation and angular velocity must be both present or both empty.
@@ -358,6 +382,16 @@ fn rotational_and_beam_fields_are_validated() {
     let mut unknown_beam = with_beams();
     unknown_beam.frames[0].beams[0].label = 999;
     assert!(invalid(&stored(&unknown_beam, Encoding::LOSSLESS)));
+
+    // Shell labels must be unique per frame and belong to the solved elements.
+    let mut dup_shell = with_shells();
+    let first_shell = dup_shell.frames[0].shells[0].clone();
+    dup_shell.frames[0].shells.push(first_shell);
+    assert!(invalid(&stored(&dup_shell, Encoding::LOSSLESS)));
+
+    let mut unknown_shell = with_shells();
+    unknown_shell.frames[0].shells[0].label = 999;
+    assert!(invalid(&stored(&unknown_shell, Encoding::LOSSLESS)));
 }
 
 /// Beams added arrays to the `explicit` kind (nodal rotation and angular velocity, section forces, constraint moment,
@@ -384,7 +418,7 @@ fn a_run_stored_without_beams_has_none_of_their_arrays_and_reads_with_them_empty
 #[test]
 fn every_fixture_reads_back_with_every_array_read() {
     use fieldcraft_io::results::SolvedRef;
-    for r in [base(), empty(), with_beams()] {
+    for r in [base(), empty(), with_beams(), with_shells()] {
         common::assert_bit_exact(SolvedRef::Explicit(&r));
     }
 }

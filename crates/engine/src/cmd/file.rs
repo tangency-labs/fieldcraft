@@ -1995,7 +1995,9 @@ mod tests {
             assert_eq!(read, steps, "{name}");
             for stored in &file.results {
                 if let fieldcraft_io::results::Solved::Explicit(r) = &stored.result {
-                    assert!(r.frames.iter().all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.beams.is_empty()));
+                    assert!(
+                        r.frames.iter().all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.beams.is_empty() && f.shells.is_empty())
+                    );
                     assert!(r.history.constraint_moment.is_empty() && r.history.rotation.is_empty() && r.history.angular_velocity.is_empty());
                 }
             }
@@ -2177,7 +2179,11 @@ mod tests {
                 assert_eq!(read, steps, "{dir_name}/{name}");
                 for stored in &file.results {
                     if let fieldcraft_io::results::Solved::Explicit(r) = &stored.result {
-                        assert!(r.frames.iter().all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.beams.is_empty()));
+                        assert!(
+                            r.frames
+                                .iter()
+                                .all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.beams.is_empty() && f.shells.is_empty())
+                        );
                         assert!(r.history.constraint_moment.is_empty() && r.history.rotation.is_empty() && r.history.angular_velocity.is_empty());
                     }
                 }
