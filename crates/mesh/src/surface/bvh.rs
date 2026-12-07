@@ -25,12 +25,12 @@ struct Node {
     end: usize,
 }
 
-struct Bvh {
+pub(crate) struct Bvh {
     nodes: Vec<Node>,
     order: Vec<u32>,
 }
 
-fn build(boxes: &[Box3]) -> Bvh {
+pub(crate) fn build(boxes: &[Box3]) -> Bvh {
     let mut order: Vec<u32> = (0..boxes.len()).map(super::index).collect();
     let empty = Node { bounds: Box3::EMPTY, children: None, start: 0, end: 0 };
     let mut nodes = vec![empty];
@@ -70,6 +70,81 @@ fn build(boxes: &[Box3]) -> Bvh {
         }
     }
     Bvh { nodes, order }
+}
+
+impl Bvh {
+    /// Combine per-facet values bottom-up, yielding one value for each subtree.
+    pub(crate) fn summarize<T: Copy>(&self, empty: T, facet: impl Fn(u32) -> Result<T>, combine: impl Fn(T, T) -> T) -> Result<Vec<T>> {
+        let invalid = || Error::Failed("inconsistent surface hierarchy".into());
+        let mut values = vec![empty; self.nodes.len()];
+        for (i, node) in self.nodes.iter().enumerate().rev() {
+            let value = match node.children {
+                Some(l) => {
+                    let &[a, b] = values.get(l..).and_then(|v| v.first_chunk()).ok_or_else(invalid)?;
+                    combine(a, b)
+                }
+                None => {
+                    let ids = self.order.get(node.start..node.end).ok_or_else(invalid)?;
+                    let mut value = None;
+                    for &id in ids {
+                        let item = facet(id)?;
+                        value = Some(value.map_or(item, |v| combine(v, item)));
+                    }
+                    value.unwrap_or(empty)
+                }
+            };
+            *values.get_mut(i).ok_or_else(invalid)? = value;
+        }
+        Ok(values)
+    }
+
+    /// Visit each potentially overlapping pair once. Subtree pairs may be skipped,
+    /// and the facet visitor can stop the traversal after collecting enough results.
+    pub(crate) fn pairs(&self, mut skip: impl FnMut(usize, usize) -> Result<bool>, mut pair: impl FnMut(u32, u32) -> Result<bool>) -> Result<()> {
+        let leaf = |n: &Node| self.order.get(n.start..n.end).unwrap_or(&[]);
+        let mut stack = vec![(0usize, 0usize)];
+        while let Some((a, b)) = stack.pop() {
+            let (Some(na), Some(nb)) = (self.nodes.get(a), self.nodes.get(b)) else { continue };
+            if skip(a, b)? {
+                continue;
+            }
+            if a == b {
+                match na.children {
+                    Some(l) => stack.extend([(l, l + 1), (l + 1, l + 1), (l, l)]),
+                    None => {
+                        let tris = leaf(na);
+                        for (i, &s) in tris.iter().enumerate() {
+                            for &t in tris.iter().skip(i + 1) {
+                                if !pair(s, t)? {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if !na.bounds.touches(&nb.bounds) {
+                continue;
+            }
+            match (na.children, nb.children) {
+                (None, None) => {
+                    for &s in leaf(na) {
+                        for &t in leaf(nb) {
+                            if !pair(s, t)? {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+                (Some(l), None) => stack.extend([(l + 1, b), (l, b)]),
+                (None, Some(l)) => stack.extend([(a, l + 1), (a, l)]),
+                (Some(l), Some(_)) if na.end - na.start >= nb.end - nb.start => stack.extend([(l + 1, b), (l, b)]),
+                (Some(_), Some(l)) => stack.extend([(a, l + 1), (a, l)]),
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Search<'a> {
@@ -115,45 +190,7 @@ pub(crate) fn self_intersections(surface: &Surface) -> Result<Defects> {
         .collect();
     let bvh = build(&boxes);
     let mut search = Search { surface, boxes: &boxes, tests: 0, defects: Defects::new() };
-    let leaf = |n: &Node| bvh.order.get(n.start..n.end).unwrap_or(&[]);
-    let mut stack = vec![(0usize, 0usize)];
-    'search: while let Some((a, b)) = stack.pop() {
-        let (Some(na), Some(nb)) = (bvh.nodes.get(a), bvh.nodes.get(b)) else { continue };
-        if a == b {
-            match na.children {
-                Some(l) => stack.extend([(l, l + 1), (l + 1, l + 1), (l, l)]),
-                None => {
-                    let tris = leaf(na);
-                    for (i, &s) in tris.iter().enumerate() {
-                        for &t in tris.iter().skip(i + 1) {
-                            if !search.pair(s, t)? {
-                                break 'search;
-                            }
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        if !na.bounds.touches(&nb.bounds) {
-            continue;
-        }
-        match (na.children, nb.children) {
-            (None, None) => {
-                for &s in leaf(na) {
-                    for &t in leaf(nb) {
-                        if !search.pair(s, t)? {
-                            break 'search;
-                        }
-                    }
-                }
-            }
-            (Some(l), None) => stack.extend([(l + 1, b), (l, b)]),
-            (None, Some(l)) => stack.extend([(a, l + 1), (a, l)]),
-            (Some(l), Some(_)) if na.end - na.start >= nb.end - nb.start => stack.extend([(l + 1, b), (l, b)]),
-            (Some(_), Some(l)) => stack.extend([(a, l + 1), (a, l)]),
-        }
-    }
+    bvh.pairs(|_, _| Ok(false), |s, t| search.pair(s, t))?;
     let mut defects = search.defects;
     defects.listed.sort_by_key(|d| match d {
         Defect::SelfIntersection { triangles, .. } => *triangles,
