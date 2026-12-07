@@ -4231,6 +4231,62 @@ pub(crate) mod tests {
         assert_eq!(probe_after, probe);
     }
 
+    /// 2D axisymmetric continuum explicit dynamics (`Axisymmetric` Quad4 touching `r = 0`) through
+    /// commands: active DOF count, automatic `u_r = 0` on `r = 0`, hoop stress, `solve.probe`,
+    /// `solve.history`, and `results.contour` work end-to-end.
+    #[test]
+    fn explicit_axisymmetric_continuum_through_commands() {
+        let mut s = Session::default();
+        let script = json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0.0, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [10.0, 0.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [10.0, 10.0, 0.0]}},
+            {"command": "mesh.node.add", "params": {"label": 4, "xyz": [0.0, 10.0, 0.0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 3, 4]}},
+            {"command": "model.material.create", "params": {
+                "name": "Steel", "elastic": {"type": "isotropic", "young": 210_000.0, "poisson": 0.3}, "density": 7.85e-9
+            }},
+            {"command": "model.set.create", "params": {"name": "all", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "bottom", "nodes": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "outer", "nodes": [2, 3]}},
+            {"command": "model.section.create", "params": {
+                "name": "Cylinder", "set": "all", "material": "Steel",
+                "kind": {"type": "axisymmetric", "twist": false},
+                "formulation": {"integration": "reduced"}
+            }},
+            {"command": "model.boundary_condition.create", "params": {
+                "name": "fix_y", "type": "displacement", "target": {"set": "bottom"}, "values": [null, 0, null, null, null, null]
+            }},
+            {"command": "model.amplitude.create", "params": {
+                "name": "ramp", "type": "smooth_step", "start_time": 0.0, "start_value": 0.0, "end_time": 1.0e-5, "end_value": 1.0
+            }},
+            {"command": "model.load.create", "params": {
+                "name": "pull_r", "type": "force", "target": {"set": "outer"}, "vector": [500.0, 0.0, 0.0], "amplitude": "ramp"
+            }},
+            {"command": "model.step.create", "params": {
+                "name": "Wave",
+                "procedure": {"type": "explicit_dynamic", "end_time": 2.0e-5, "dt_scale": 0.5, "output_interval": 5.0e-6, "history_interval": 1.0e-6, "history_nodes": "outer"},
+                "boundary_conditions": ["fix_y"],
+                "loads": ["pull_r"]
+            }}
+        ]);
+        s.run_script(&script).unwrap();
+        let r = s.execute("solve.explicit", &json!({"step": "Wave"})).unwrap();
+        assert_eq!(r["completed"].as_bool(), Some(true), "{r}");
+        assert_eq!(r["dofs"].as_u64(), Some(8), "4 nodes * 2 active DOFs: {r}");
+        assert!(r["energy_balance"].as_f64().unwrap() < 0.05, "{r}");
+        let probe = s.execute("solve.probe", &json!({"step": "Wave", "nodes": [1, 2], "elements": [1]})).unwrap();
+        assert_eq!(probe["nodes"][0]["displacement"][0].as_f64(), Some(0.0), "axis node r=0 stays at u_r=0: {probe}");
+        assert!(probe["nodes"][1]["displacement"][0].as_f64().unwrap() > 0.0, "{probe}");
+        assert_eq!(probe["nodes"][1]["displacement"][2].as_f64(), Some(0.0), "{probe}");
+        assert!(probe["elements"][0]["stress"][2].as_f64().unwrap() > 0.0, "axisymmetric hoop stress > 0: {probe}");
+        let hist = s.execute("solve.history", &json!({"step": "Wave", "every": 1})).unwrap();
+        assert!(!hist["time"].as_array().unwrap().is_empty(), "{hist}");
+        let contour = s.execute("results.contour", &json!({"step": "Wave", "field": "von_mises"})).unwrap();
+        assert_eq!(contour["contour"]["field"], "von_mises", "{contour}");
+        assert!(contour["contour"]["range"]["max"]["value"].as_f64().unwrap() > 0.0, "{contour}");
+    }
+
     /// A mass on a spring and a dashpot, defined, solved and written through commands; editing
     /// and deleting them goes through the same checks as every definition.
     #[test]
