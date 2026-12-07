@@ -1265,6 +1265,7 @@ fn explicit_beam_results_round_trip_and_v14_compat() {
                 label: 1,
                 forces: BeamForces { axes: [axes; 2], ends: [[100.0, 10.0, 0.0, 5.0, 0.0, -40.0], [100.0, 10.0, 0.0, 5.0, 0.0, 0.0]] },
             }],
+            shells: Vec::new(),
         }],
         history: History {
             time: vec![0.0, 1.0e-3],
@@ -1410,6 +1411,7 @@ fn explicit_beam_results_round_trip_and_v14_compat() {
         assert!(decoded_legacy.frames[0].rotation.is_empty());
         assert!(decoded_legacy.frames[0].angular_velocity.is_empty());
         assert!(decoded_legacy.frames[0].beams.is_empty());
+        assert!(decoded_legacy.frames[0].shells.is_empty());
         assert!(decoded_legacy.history.constraint_moment.is_empty());
         assert!(decoded_legacy.history.rotation.is_empty());
         assert!(decoded_legacy.history.angular_velocity.is_empty());

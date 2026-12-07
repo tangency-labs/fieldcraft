@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use fieldcraft_explicit::contact::Adjustment;
 use fieldcraft_explicit::{
     BeamForces, BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Failure, Frame, History, MassScalingSummary,
+    ShellFrame, ShellStress,
 };
 use fieldcraft_fem::frame::Axes;
 use serde::{Deserialize, Serialize};
@@ -251,7 +252,109 @@ fn write_frames<S: WriteStore + ?Sized>(
     if frames.iter().any(|f| !f.beams.is_empty()) {
         write_frame_beams(store, w, frames)?;
     }
+    if frames.iter().any(|f| !f.shells.is_empty()) {
+        write_frame_shells(store, w, frames)?;
+    }
     Ok(())
+}
+
+fn write_frame_shells<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, frames: &[Frame]) -> Result<()> {
+    let frame_at = ragged_offsets(frames.iter().map(|f| f.shells.len()))?;
+    let all = || frames.iter().flat_map(|f| f.shells.iter());
+    let labels: Vec<u32> = all().map(|s| s.label).collect();
+    w.ragged_u32(store, "tables/frames/shell_label", &frame_at, &labels)?;
+    let axes: Vec<f64> = all().flat_map(|s| s.stress.axes.iter().flatten().copied()).collect();
+    w.ragged_f64(store, "tables/frames/shell_axes", 9, &frame_at, &axes)?;
+    let write_rows = |store: &mut S, w: &mut StepWriter, name: &str, k: usize, counts: Vec<usize>, values: Vec<f64>| -> Result<()> {
+        let at = ragged_offsets(counts)?;
+        w.ragged_f64(store, name, k, &at, &values)
+    };
+    write_rows(
+        store,
+        w,
+        "tables/frame_shells/forces",
+        8,
+        all().map(|s| s.stress.forces.len()).collect(),
+        all().flat_map(|s| flat(&s.stress.forces)).collect(),
+    )?;
+    write_rows(
+        store,
+        w,
+        "tables/frame_shells/bottom",
+        6,
+        all().map(|s| s.stress.bottom.len()).collect(),
+        all().flat_map(|s| flat(&s.stress.bottom)).collect(),
+    )?;
+    write_rows(
+        store,
+        w,
+        "tables/frame_shells/middle",
+        6,
+        all().map(|s| s.stress.middle.len()).collect(),
+        all().flat_map(|s| flat(&s.stress.middle)).collect(),
+    )?;
+    write_rows(store, w, "tables/frame_shells/top", 6, all().map(|s| s.stress.top.len()).collect(), all().flat_map(|s| flat(&s.stress.top)).collect())
+}
+
+fn read_frame_shells<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, count: usize) -> Result<Vec<Vec<ShellFrame>>> {
+    let (label_offsets, label_values) = r.ragged_u32("tables/frames/shell_label")?;
+    let axes = read_optional_ragged_f64::<_, 9>(r, "tables/frames/shell_axes", count)?;
+    let labels_absent = label_offsets.is_empty() && label_values.is_empty();
+    let total_shells = label_values.len();
+    let forces = read_optional_ragged_f64::<_, 8>(r, "tables/frame_shells/forces", total_shells)?;
+    let bottom = read_optional_ragged_f64::<_, 6>(r, "tables/frame_shells/bottom", total_shells)?;
+    let middle = read_optional_ragged_f64::<_, 6>(r, "tables/frame_shells/middle", total_shells)?;
+    let top = read_optional_ragged_f64::<_, 6>(r, "tables/frame_shells/top", total_shells)?;
+    if labels_absent && axes.is_none() && forces.is_none() && bottom.is_none() && middle.is_none() && top.is_none() {
+        return Ok(vec![Vec::new(); count]);
+    }
+    let (Some(axes), Some(forces), Some(bottom), Some(middle), Some(top)) = (axes, forces, bottom, middle, top) else {
+        return Err(Error::Invalid("the frame shell tables are incomplete".into()));
+    };
+    if labels_absent {
+        return Err(Error::Invalid("the frame shell labels are missing".into()));
+    }
+    check_count("tables/frames/shell_label", label_offsets.len().saturating_sub(1), count, false)?;
+    let labels = label_offsets
+        .windows(2)
+        .map(|w| {
+            let [start, end] = w else {
+                return Err(Error::Invalid("the offsets of `tables/frames/shell_label` are not pairs".into()));
+            };
+            let start = usize::try_from(*start).map_err(|_| Error::Invalid("the offsets of `tables/frames/shell_label` are out of range".into()))?;
+            let end = usize::try_from(*end).map_err(|_| Error::Invalid("the offsets of `tables/frames/shell_label` are out of range".into()))?;
+            if start > end || end > label_values.len() {
+                return Err(Error::Invalid("the offsets of `tables/frames/shell_label` are out of range".into()));
+            }
+            label_values
+                .get(start..end)
+                .map(<[u32]>::to_vec)
+                .ok_or_else(|| Error::Invalid("the items of `tables/frames/shell_label` are out of range".into()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut forces = forces.into_iter();
+    let mut bottom = bottom.into_iter();
+    let mut middle = middle.into_iter();
+    let mut top = top.into_iter();
+    let mut out = Vec::with_capacity(count);
+    for (ls, ax) in labels.into_iter().zip(axes) {
+        check_count("a frame's shell axes", ax.len(), ls.len(), false)?;
+        let mut frame_shells = Vec::with_capacity(ls.len());
+        for (label, a) in ls.into_iter().zip(ax) {
+            frame_shells.push(ShellFrame {
+                label,
+                stress: ShellStress {
+                    axes: axes_of(&a),
+                    forces: next_of(&mut forces, "frame_shells")?,
+                    bottom: next_of(&mut bottom, "frame_shells")?,
+                    middle: next_of(&mut middle, "frame_shells")?,
+                    top: next_of(&mut top, "frame_shells")?,
+                },
+            });
+        }
+        out.push(frame_shells);
+    }
+    Ok(out)
 }
 
 fn write_frame_beams<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, frames: &[Frame]) -> Result<()> {
@@ -390,6 +493,7 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, eleme
         _ => None,
     };
     let mut beams = read_frame_beams(r, count)?.into_iter();
+    let mut shells = read_frame_shells(r, count)?.into_iter();
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let mut values: Vec<Vec<f64>> = Vec::with_capacity(FIELDS.len());
@@ -420,6 +524,7 @@ fn read_frames<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, nodes: usize, eleme
             rotation: records::<3>(&rotation)?,
             angular_velocity: records::<3>(&angular_velocity)?,
             beams: next_of(&mut beams, "frames")?,
+            shells: next_of(&mut shells, "frames")?,
         });
     }
     Ok(out)
@@ -729,6 +834,17 @@ pub fn check(e: &ExplicitResult) -> Result<()> {
                 }
                 if e.elements.binary_search(&beam.label).is_err() {
                     return Err(Error::Invalid(format!("a frame's beam element {} is not in the solved elements", beam.label)));
+                }
+            }
+        }
+        if !f.shells.is_empty() {
+            let mut seen = HashSet::with_capacity(f.shells.len());
+            for shell in &f.shells {
+                if !seen.insert(shell.label) {
+                    return Err(Error::Invalid(format!("a frame lists shell element {} twice", shell.label)));
+                }
+                if e.elements.binary_search(&shell.label).is_err() {
+                    return Err(Error::Invalid(format!("a frame's shell element {} is not in the solved elements", shell.label)));
                 }
             }
         }

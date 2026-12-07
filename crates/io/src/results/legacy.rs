@@ -193,6 +193,7 @@ impl ExplicitV16 {
                     rotation: Vec::new(),
                     angular_velocity: Vec::new(),
                     beams: Vec::new(),
+                    shells: Vec::new(),
                 })
                 .collect(),
             history: ExplicitHistory {

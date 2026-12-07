@@ -46,8 +46,11 @@ pub mod system;
 
 pub use elements::Failure;
 pub use fieldcraft_fem::beam::BeamForces;
+pub use fieldcraft_fem::shell::ShellStress;
 pub use integrate::solve_explicit;
-pub use result::{BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, MassScalingSummary};
+pub use result::{
+    BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, MassScalingSummary, ShellFrame,
+};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {

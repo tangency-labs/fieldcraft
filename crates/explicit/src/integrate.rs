@@ -48,7 +48,7 @@ use fieldcraft_model::{ExplicitDynamic, Model, OutputVariable, Procedure, Step};
 
 use crate::contact::{Evaluation, Interface};
 use crate::elements::{Motion, State, Workspace, internal_forces, update_rotational_triads};
-use crate::result::{BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History};
+use crate::result::{BeamFrame, ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, ShellFrame};
 use crate::system::{RotSymmetry, System};
 use crate::{Error, Limits, Result};
 
@@ -708,6 +708,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
                 label: b.label,
                 increment: crate::discrete::damped_increment(b.omega2 + b.link_omega2, b.link_damping),
             }))
+            .chain(sys.shells.iter().map(|s| ControllingElement { label: s.label, increment: s.with_links(2.0 / s.omega2.sqrt()) }))
             .collect();
     critical.sort_by(|a, b| a.increment.total_cmp(&b.increment).then(a.label.cmp(&b.label)));
     critical.truncate(CONTROLLING);
@@ -785,11 +786,14 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     let samples = (end / settings.history_interval()).ceil() + 2.0;
     // A frame also keeps the rotation and angular velocity of every node (with rotational nodes, when displacements are
     // output) and, for each beam, its label and its two end axes and end forces (3 × 3 × 2 + 2 × 6 numbers); a history
-    // sample the constraint moment and its history nodes' rotation and angular velocity. None of it without beams.
+    // sample the constraint moment and its history nodes' rotation and angular velocity. None of it without beams. With stress
+    // output a frame also keeps, for each shell, its label, its axes and, at each node, its 8 section forces and 3 × 6 stresses
+    // (10 numbers and 26 more per node).
     let rotational = !rot_inertias.is_empty();
     let per_frame = (if output.displacement { 6 * nodes } else { 0 })
         + (if output.displacement && rotational { 6 * nodes } else { 0 })
         + 31 * sys.beams.len()
+        + (if output.stress { sys.shells.iter().map(|s| 10 + 26 * s.node_count).sum::<usize>() } else { 0 })
         + 6 * elements * (usize::from(output.stress) + usize::from(output.strain));
     let per_sample = 16 + 6 * sys.history_nodes.len() + if rotational { 3 + 6 * sys.history_nodes.len() } else { 0 };
     let values = frames * per_frame as f64 + samples * per_sample as f64;
@@ -939,6 +943,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         let inelastic = output.stress && inelastic;
         let has_rot = !rot_inertias.is_empty();
         let has_beams = !sys.beams.is_empty();
+        let has_shells = !sys.shells.is_empty();
         Frame {
             time: t,
             displacement: if output.displacement { per_node_trans(&sys, u) } else { Vec::new() },
@@ -955,6 +960,11 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
             },
             beams: if has_beams {
                 sys.beams.iter().zip(&state.beams).map(|(b, &forces)| BeamFrame { label: b.label, forces }).collect()
+            } else {
+                Vec::new()
+            },
+            shells: if output.stress && has_shells {
+                sys.shells.iter().zip(&state.shells).map(|(s, stress)| ShellFrame { label: s.label, stress: stress.clone() }).collect()
             } else {
                 Vec::new()
             },

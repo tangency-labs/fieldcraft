@@ -84,8 +84,9 @@ use fieldcraft_fem::material::stress;
 use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::plasticity::{Increment, PointState};
 use fieldcraft_fem::rotation::{self, IDENTITY, Mat3, Polar};
+use fieldcraft_fem::shell::{ExplicitShellResponse, ShellStress};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
-use fieldcraft_model::{BulkViscosity, HourglassKind, StressRate};
+use fieldcraft_model::{BulkViscosity, Hourglass, HourglassKind, StressRate};
 
 use crate::system::{Material, System};
 use crate::{Error, Result};
@@ -170,10 +171,12 @@ pub struct State {
     pub elements: Vec<ElementState>,
     /// Elements eroded during the latest evaluation: (index, failure).
     pub eroded: Vec<(usize, Failure)>,
-    /// Nodal finite-rotation triads R ∈ SO(3) (when the system carries beams).
+    /// Nodal finite-rotation triads R ∈ SO(3) (when any node carries rotational DOFs).
     pub triads: Vec<Mat3>,
     /// End section forces of each beam element, in [`System::beams`] order.
     pub beams: Vec<BeamForces>,
+    /// Section forces and surface stresses of each shell element, in [`System::shells`] order.
+    pub shells: Vec<ShellStress>,
 }
 
 impl State {
@@ -186,6 +189,7 @@ impl State {
             .chain(sys.tets.iter().map(|t| (t.index, t.material, 1.0)))
             .chain(sys.quads.iter().map(|q| (q.index, q.material, q.thickness)))
             .chain(sys.tris.iter().map(|t| (t.index, t.material, t.thickness)))
+            .chain(sys.shells.iter().map(|s| (s.index, s.material, s.shell.shell().section().thickness)))
         {
             if let Some(slot) = info.get_mut(index) {
                 *slot = (m, t);
@@ -211,7 +215,18 @@ impl State {
             .collect();
         let triads = if sys.has_rotations.iter().any(|&r| r) { vec![IDENTITY; sys.labels.len()] } else { Vec::new() };
         let beams = sys.beams.iter().map(|b| BeamForces { axes: [b.beam.axes(); 2], ends: [[0.0; 6]; 2] }).collect();
-        State { elements, eroded: Vec::new(), triads, beams }
+        let shells = sys
+            .shells
+            .iter()
+            .map(|s| ShellStress {
+                axes: s.shell.shell().axes(),
+                forces: vec![[0.0; 8]; s.node_count],
+                bottom: vec![[0.0; 6]; s.node_count],
+                middle: vec![[0.0; 6]; s.node_count],
+                top: vec![[0.0; 6]; s.node_count],
+            })
+            .collect();
+        State { elements, eroded: Vec::new(), triads, beams, shells }
     }
 }
 
@@ -1349,8 +1364,11 @@ pub fn update_rotational_triads(sys: &System, du: &[f64], state: &mut State) -> 
 /// Evaluate the internal forces at the motion `m` into `ws`, updating the element states, and
 /// return the smallest critical increment of the elements still in the analysis.
 ///
+/// Call [`update_rotational_triads`] once per increment before calling this function so models
+/// mixing rotational elements (shells, beams) share a single triad update per rotational node.
+///
 /// The elements are updated in parallel (each owns its state); their nodal forces are added in
-/// element order (`hexes`, `tets`, `quads`, `tris`, `rods`, `beams`, then `discrete`), so every
+/// element order (`hexes`, `tets`, `quads`, `tris`, `rods`, `beams`, `shells`, then `discrete`), so every
 /// sum is the one of a sequential loop and the result does not depend on the number of threads.
 pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Workspace) -> Result<f64> {
     for f in [&mut ws.stress_force, &mut ws.hourglass_force, &mut ws.viscous_force] {
@@ -1565,6 +1583,76 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                     *slot = resp.forces;
                 }
                 critical = critical.min(dt);
+            }
+        }
+    }
+    if !sys.shells.is_empty() {
+        let triads = &state.triads;
+        let hourglass = Hourglass { kind: sys.hourglass, coefficient: sys.hourglass_coefficient };
+        let round_size = ROUND * BLOCK;
+        let mut results: Vec<Option<Result<ExplicitShellResponse>>> = Vec::with_capacity(sys.shells.len().min(round_size));
+        for round_start in (0..sys.shells.len()).step_by(round_size) {
+            let round_end = (round_start + round_size).min(sys.shells.len());
+            let round_len = round_end - round_start;
+            results.clear();
+            results.resize_with(round_len, || None);
+            let mut chunks: Vec<&mut [Option<Result<ExplicitShellResponse>>]> = results.chunks_mut(BLOCK).collect();
+            fieldcraft_parallel::for_each_mut(&mut chunks, |c, slots| {
+                let start = round_start + c * BLOCK;
+                for (k, slot) in slots.iter_mut().enumerate() {
+                    let Some(s) = sys.shells.get(start + k) else { continue };
+                    let nc = s.node_count;
+                    let rho = sys.materials.get(s.material).map_or(0.0, |mat| mat.density) * s.mass_factor;
+                    *slot = Some(if sys.nonlinear {
+                        let mut x = [[0.0; 3]; 4];
+                        let mut r = [IDENTITY; 4];
+                        let mut vt = [[0.0; 3]; 4];
+                        let mut vr = [[0.0; 3]; 4];
+                        for i in 0..nc {
+                            let n = s.nodes[i];
+                            let p = sys.xyz.get(n).copied().unwrap_or_default();
+                            let off = sys.trans_offset(n);
+                            let roff = sys.rot_offset(n).unwrap_or(off + 3);
+                            for d in 0..3 {
+                                x[i][d] = p[d] + m.u.get(off + d).copied().unwrap_or(0.0);
+                                vt[i][d] = m.v.get(off + d).copied().unwrap_or(0.0);
+                                vr[i][d] = m.v.get(roff + d).copied().unwrap_or(0.0);
+                            }
+                            r[i] = triads.get(n).copied().unwrap_or(IDENTITY);
+                        }
+                        s.shell
+                            .corotational_forces(&x[..nc], &r[..nc], &vt[..nc], &vr[..nc], &s.mass[..nc], &s.rotary[..nc], rho, hourglass)
+                            .map_err(|e| Error::element(s.label, e))
+                    } else {
+                        let u_el: [f64; 24] = std::array::from_fn(|d| if d < 6 * nc { m.u.get(s.dofs[d]).copied().unwrap_or(0.0) } else { 0.0 });
+                        let v_el: [f64; 24] = std::array::from_fn(|d| if d < 6 * nc { m.v.get(s.dofs[d]).copied().unwrap_or(0.0) } else { 0.0 });
+                        s.shell
+                            .small_forces(&u_el[..6 * nc], &v_el[..6 * nc], &s.mass[..nc], &s.rotary[..nc], rho, hourglass)
+                            .map_err(|e| Error::element(s.label, e))
+                    });
+                }
+            });
+            for (s, res) in sys.shells[round_start..round_end].iter().zip(results.drain(..)) {
+                let resp = res.ok_or_else(|| Error::Internal("shell evaluation".into()))??;
+                let ndofs = 6 * s.node_count;
+                for (d, f) in s.dofs.iter().zip(resp.global_forces).take(ndofs) {
+                    if let Some(slot) = ws.stress_force.get_mut(*d) {
+                        *slot += f;
+                    }
+                }
+                for (d, f) in s.dofs.iter().zip(resp.hourglass_forces).take(ndofs) {
+                    if let Some(slot) = ws.hourglass_force.get_mut(*d) {
+                        *slot += f;
+                    }
+                }
+                if let Some(es) = state.elements.get_mut(s.index) {
+                    es.point.stress = resp.top_stress;
+                    es.strain = resp.top_strain;
+                }
+                if let Some(slot) = state.shells.get_mut(s.shell_index) {
+                    *slot = resp.shell_stress;
+                }
+                critical = critical.min(s.with_links(resp.critical_increment));
             }
         }
     }

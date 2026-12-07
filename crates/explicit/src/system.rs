@@ -1,7 +1,8 @@
 //! From the resolved model to the explicit system: elements (solids, 2D plane stress/strain,
-//! axisymmetric, trusses and beams) with their materials and stable lengths, lumped masses and
-//! rotary inertias with the point masses, springs and dashpots ([`crate::discrete`]), prescribed
-//! velocities, rigid walls, initial velocities and the load vector of an explicit dynamic step.
+//! axisymmetric, trusses, beams and 3D shells) with their materials and stable lengths, lumped
+//! masses and rotary inertias with the point masses, springs and dashpots ([`crate::discrete`]),
+//! prescribed velocities, rigid walls, initial velocities and the load vector of an explicit
+//! dynamic step.
 
 use fieldcraft_fem::beam::{Beam, BeamSection};
 use fieldcraft_fem::constitutive::MaterialModel;
@@ -10,12 +11,13 @@ use fieldcraft_fem::material::Elasticity;
 use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::plasticity::J2;
 use fieldcraft_fem::rotation::Mat3;
+use fieldcraft_fem::shell::{ExplicitShell, ShellSection};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, modulus_bound, modulus_bound_2d};
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, face};
 use fieldcraft_model::nodal::edge_pressure;
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, Elastic, ElementKind, ExplicitDynamic, Friction, HourglassKind, Integration, Load, Model, Resolved,
-    SectionKind, Step, StressRate, Target,
+    BeamProfile, BeamTheory, BoundaryCondition, Elastic, ElementKind, ExplicitDynamic, Friction, Hourglass, HourglassKind, Integration, Load, Model,
+    Resolved, SectionKind, Step, StressRate, Target,
 };
 
 use crate::contact::Interface;
@@ -224,6 +226,56 @@ impl BeamElement {
     }
 }
 
+/// A 3- or 4-node structural shell element (`Tri3` or `Quad4`, 6 DOFs per node).
+#[derive(Debug, Clone)]
+pub struct ShellElement {
+    pub label: u32,
+    /// Position in [`System::elements`].
+    pub index: usize,
+    /// Position in [`System::shells`] and [`crate::elements::State::shells`].
+    pub shell_index: usize,
+    pub nodes: [usize; 4],
+    pub node_count: usize,
+    /// Global DOF indices `[u_0(3), θ_0(3), …]` (`0..6 * node_count` active).
+    pub dofs: [usize; 24],
+    pub material: usize,
+    pub shell: ExplicitShell,
+    /// Undeformed nodal volumes `t · a_i` (for gravity and body forces).
+    pub nodal_volume: [f64; 4],
+    /// Lumped translational mass per node (`ρ t a_i`).
+    pub mass: [f64; 4],
+    /// Lumped isotropic rotary inertia per node.
+    pub rotary: [f64; 4],
+    /// Density scale factor from mass scaling (1.0 without).
+    pub mass_factor: f64,
+    /// Undeformed critical circular frequency bound ω².
+    pub omega2: f64,
+    /// The squared frequency bound of the springs on this shell's nodes, added to the shell's own
+    /// (zero without springs): both act on the same degrees of freedom.
+    pub link_omega2: f64,
+    /// The damping row sum of the dashpots on this shell's nodes (zero without dashpots).
+    pub link_damping: f64,
+}
+
+impl ShellElement {
+    /// The stable increment `increment` of the shell alone, lowered by the springs on its nodes
+    /// (`ω² + ω²_links` with `ω = 2 / increment`) and damped by the dashpots on them
+    /// ([`crate::discrete::damped_increment`]). Unchanged without springs and dashpots.
+    pub fn with_links(&self, increment: f64) -> f64 {
+        if !(self.link_omega2 > 0.0 || self.link_damping > 0.0) {
+            return increment;
+        }
+        let own = if increment.is_finite() && increment > 0.0 { 4.0 / (increment * increment) } else { 0.0 };
+        let omega2 = own + self.link_omega2;
+        if omega2 > 0.0 { crate::discrete::damped_increment(omega2, self.link_damping) } else { 2.0 / self.link_damping }
+    }
+}
+
+/// The cross product of two vectors.
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
 /// A fixed rigid plane.
 #[derive(Debug, Clone)]
 pub struct Wall {
@@ -310,6 +362,7 @@ pub struct System {
     pub tris: Vec<Tri>,
     pub rods: Vec<Rod>,
     pub beams: Vec<BeamElement>,
+    pub shells: Vec<ShellElement>,
     /// Whether this is a 2D plane or axisymmetric model (Z translation and X/Y rotations held at zero).
     pub planar: bool,
     /// Whether this is an axisymmetric continuum model (revolved 2π about Y, x = r ≥ 0).
@@ -444,7 +497,7 @@ fn check_formulation(kind: ElementKind, section_name: &str, f: &fieldcraft_model
         ElementKind::Beam2 => Ok(()),
         ElementKind::Beam3 => refuse("3-node beam elements (beam3) in explicit dynamics (use 2-node beam2 elements)"),
         other => refuse(&format!(
-            "{} elements in explicit dynamics (it has one-point hex8, nodal-pressure tet4, 2D plane stress/strain and axisymmetric quad4 and tri3, trusses, and 2-node beams so far)",
+            "{} elements in explicit dynamics (it has one-point hex8, nodal-pressure tet4, 2D plane stress/strain and axisymmetric quad4 and tri3, 3D tri3 and quad4 shells, trusses, and 2-node beams so far)",
             other.name()
         )),
     }
@@ -456,6 +509,7 @@ enum SectionShape<'a> {
     Rod(f64),
     Plane(Theory, f64),
     Beam { profile: &'a BeamProfile, orientation: [f64; 3], theory: BeamTheory },
+    Shell { thickness: f64, offset: f64, points: u32 },
 }
 
 impl System {
@@ -474,12 +528,13 @@ impl System {
         // Elements by label, with their section's material.
         let mut materials: Vec<Material> = Vec::new();
         let mut chosen: Vec<(u32, ElementKind, Vec<u32>, usize, SectionShape<'_>, &str)> = Vec::new();
-        let mut beam_nodes = std::collections::BTreeSet::new();
+        let mut rotational_nodes = std::collections::BTreeSet::new();
         let mut has_solid = false;
         let mut has_plane = false;
         let mut has_axisym = false;
         let mut has_rod = false;
         let mut has_beam = false;
+        let mut has_shell = false;
         for (name, section) in model.sections() {
             let shape = match &section.kind {
                 SectionKind::Solid {} => {
@@ -493,6 +548,10 @@ impl System {
                 SectionKind::Beam { profile, orientation } => {
                     has_beam = true;
                     SectionShape::Beam { profile, orientation: *orientation, theory: section.formulation.beam_theory }
+                }
+                SectionKind::Shell { thickness, offset, points } => {
+                    has_shell = true;
+                    SectionShape::Shell { thickness: *thickness, offset: *offset, points: *points }
                 }
                 SectionKind::PlaneStress { thickness } => {
                     has_plane = true;
@@ -511,7 +570,7 @@ impl System {
                 }
                 _ => {
                     return Err(Error::NotSupported(format!(
-                        "{} sections (section `{name}`); explicit dynamics has solid, plane stress, plane strain, axisymmetric, truss and beam elements so far",
+                        "{} sections (section `{name}`); explicit dynamics has solid, plane stress, plane strain, axisymmetric, shell, truss and beam elements so far",
                         section.kind.name()
                     )));
                 }
@@ -521,6 +580,9 @@ impl System {
             }
             if has_plane && has_axisym {
                 return Err(invalid("axisymmetric and plane (stress or strain) sections cannot be mixed in one model"));
+            }
+            if (has_plane || has_axisym) && has_shell {
+                return Err(invalid("2D plane or axisymmetric and 3D shell sections cannot be mixed in one model"));
             }
             if has_axisym && has_rod {
                 return Err(invalid("truss and axisymmetric sections cannot be mixed in one model"));
@@ -542,7 +604,7 @@ impl System {
                     SectionShape::Solid => el.kind.dimension() == 3,
                     SectionShape::Rod(_) => matches!(el.kind, ElementKind::Rod2 | ElementKind::Rod3),
                     SectionShape::Beam { .. } => matches!(el.kind, ElementKind::Beam2 | ElementKind::Beam3),
-                    SectionShape::Plane(_, _) => el.kind.dimension() == 2,
+                    SectionShape::Plane(_, _) | SectionShape::Shell { .. } => el.kind.dimension() == 2,
                 };
                 if !fits {
                     return Err(invalid(format!(
@@ -558,8 +620,8 @@ impl System {
                         section.material
                     )));
                 }
-                if matches!(shape, SectionShape::Beam { .. }) {
-                    beam_nodes.extend(el.nodes.iter().copied());
+                if matches!(shape, SectionShape::Beam { .. } | SectionShape::Shell { .. }) {
+                    rotational_nodes.extend(el.nodes.iter().copied());
                 }
                 chosen.push((label, el.kind, el.nodes.clone(), mi, shape, name.as_str()));
             }
@@ -583,12 +645,12 @@ impl System {
         labels.extend(resolved.discrete_labels().filter(|l| model.node(*l).is_some()));
         labels.sort_unstable();
         labels.dedup();
-        let layout = if beam_nodes.is_empty() {
+        let layout = if rotational_nodes.is_empty() {
             DofLayout::uniform(labels.iter().copied(), DofSet::TRANSLATIONS)
         } else {
             let mut b = DofLayout::builder();
             for &l in &labels {
-                let kinds = if beam_nodes.contains(&l) { DofSet::STRUCTURAL } else { DofSet::TRANSLATIONS };
+                let kinds = if rotational_nodes.contains(&l) { DofSet::STRUCTURAL } else { DofSet::TRANSLATIONS };
                 b.node(l, kinds);
             }
             b.build()
@@ -618,7 +680,7 @@ impl System {
             }
         }
         let (n, dofs) = (labels.len(), layout.dofs());
-        let has_any_rot = !beam_nodes.is_empty();
+        let has_any_rot = !rotational_nodes.is_empty();
         let mut sys = System {
             layout,
             node_offset,
@@ -632,6 +694,7 @@ impl System {
             tris: Vec::new(),
             rods: Vec::new(),
             beams: Vec::new(),
+            shells: Vec::new(),
             planar,
             axisymmetric,
             mass: vec![0.0; n],
@@ -876,6 +939,72 @@ impl System {
                         link_damping: 0.0,
                     });
                 }
+                (ElementKind::Tri3 | ElementKind::Quad4, SectionShape::Shell { thickness, offset, points }) => {
+                    let source = model.material(&mat.name).ok_or_else(|| Error::Internal("shell material".into()))?;
+                    if source.erosion.is_some() {
+                        return Err(Error::NotSupported(format!("element erosion on shells (material `{}`, element {label})", mat.name)));
+                    }
+                    if source.plastic.is_some() || source.damage.is_some() {
+                        return Err(Error::NotSupported(format!(
+                            "plastic or damaging materials on shells (material `{}`, element {label}): explicit shells are linear-elastic so far",
+                            mat.name
+                        )));
+                    }
+                    if source.hyperelastic.is_some() {
+                        return Err(Error::NotSupported(format!("hyperelastic materials on shells (material `{}`, element {label})", mat.name)));
+                    }
+                    let elastic = source.elastic.as_ref().ok_or_else(|| Error::Internal("shell material".into()))?;
+                    let section = ShellSection::new(thickness, offset, elastic).map_err(|e| match e {
+                        fieldcraft_fem::Error::NotSupported(m) => Error::NotSupported(format!("section `{section_name}`: {m}")),
+                        other => invalid(format!("section `{section_name}`, material `{}`: {other}", mat.name)),
+                    })?;
+                    let node_count = idx.len();
+                    let x: Vec<[f64; 3]> = idx.iter().map(|i| sys.xyz.get(*i).copied().unwrap_or_default()).collect();
+                    let shell = ExplicitShell::new(kind, &x, section, points).map_err(at)?;
+                    let areas = shell.shell().nodal_areas().map_err(at)?;
+                    let (mt, mr) = shell.shell().lumped_mass_components(rho).map_err(at)?;
+                    sys.lump(&idx, &mt);
+                    for (node, &m_r) in idx.iter().zip(&mr) {
+                        if let Some(j) = sys.rotary_inertia.get_mut(*node) {
+                            add_mat3(j, &[[m_r, 0.0, 0.0], [0.0, m_r, 0.0], [0.0, 0.0, m_r]]);
+                        }
+                    }
+                    let mut nodes_arr = [0usize; 4];
+                    let mut nodal_volume = [0.0; 4];
+                    let mut mass = [0.0; 4];
+                    let mut rotary = [0.0; 4];
+                    let mut dofs = [0usize; 24];
+                    for i in 0..node_count {
+                        nodes_arr[i] = idx[i];
+                        nodal_volume[i] = thickness * areas[i];
+                        mass[i] = mt[i];
+                        rotary[i] = mr[i];
+                        let base = sys.trans_offset(idx[i]);
+                        for k in 0..6 {
+                            dofs[6 * i + k] = base + k;
+                        }
+                    }
+                    let hourglass = Hourglass { kind: settings.hourglass.kind, coefficient: settings.hourglass.coefficient };
+                    let omega2 = shell.critical_frequency_bound(&mt, &mr, rho, hourglass).map_err(at)?;
+                    let shell_index = sys.shells.len();
+                    sys.shells.push(ShellElement {
+                        label,
+                        index,
+                        shell_index,
+                        nodes: nodes_arr,
+                        node_count,
+                        dofs,
+                        material: mi,
+                        shell,
+                        nodal_volume,
+                        mass,
+                        rotary,
+                        mass_factor: 1.0,
+                        omega2,
+                        link_omega2: 0.0,
+                        link_damping: 0.0,
+                    });
+                }
                 (other, _) => return Err(Error::Internal(format!("{} element kind", other.name()))),
             }
         }
@@ -885,11 +1014,15 @@ impl System {
         sys.discrete = Discrete::new(resolved, &sys.layout, &sys.node_offset, &sys.xyz, sys.planar, |l| sys.node(l))?;
         let link_mass = sys.link_mass();
         sys.discrete_increment = sys.discrete.critical_increment(&link_mass, sys.nonlinear);
-        if !sys.beams.is_empty() {
+        if !sys.beams.is_empty() || !sys.shells.is_empty() {
             let (stiff, damp) = sys.discrete.link_rows(&link_mass, sys.nonlinear);
             for b in &mut sys.beams {
                 b.link_omega2 = b.dofs.iter().filter_map(|d| stiff.get(*d)).fold(0.0_f64, |most, w| most.max(*w));
                 b.link_damping = b.dofs.iter().filter_map(|d| damp.get(*d)).fold(0.0_f64, |most, w| most.max(*w));
+            }
+            for s in &mut sys.shells {
+                s.link_omega2 = s.dofs.iter().take(6 * s.node_count).filter_map(|d| stiff.get(*d)).fold(0.0_f64, |most, w| most.max(*w));
+                s.link_damping = s.dofs.iter().take(6 * s.node_count).filter_map(|d| damp.get(*d)).fold(0.0_f64, |most, w| most.max(*w));
             }
         }
         sys.prescribe(model, resolved, step, settings.end_time)?;
@@ -1015,6 +1148,31 @@ impl System {
             b.omega2 /= f;
             b.mass_factor = f;
             by_element.push((b.label, extra_t.iter().sum()));
+        }
+        for s in self.shells.iter_mut().filter(|s| wanted(s.label)) {
+            let dt = settings.dt_scale * (2.0 / s.omega2.sqrt());
+            let f = if dt > 0.0 && dt < scaling.target_increment { (scaling.target_increment / dt).powi(2) } else { 1.0 };
+            if f == 1.0 {
+                continue;
+            }
+            let mut sum_extra = 0.0;
+            for i in 0..s.node_count {
+                let node = s.nodes[i];
+                let xt = s.mass[i] * (f - 1.0);
+                let xr = s.rotary[i] * (f - 1.0);
+                if let Some(a) = added.get_mut(node) {
+                    *a += xt;
+                }
+                if let Some(a) = added_rot.get_mut(node) {
+                    add_mat3(a, &[[xr, 0.0, 0.0], [0.0, xr, 0.0], [0.0, 0.0, xr]]);
+                }
+                s.mass[i] *= f;
+                s.rotary[i] *= f;
+                sum_extra += xt;
+            }
+            s.omega2 /= f;
+            s.mass_factor = f;
+            by_element.push((s.label, sum_extra));
         }
         for (m, a) in self.mass.iter_mut().zip(&added) {
             *m += a;
@@ -1439,6 +1597,9 @@ impl System {
         if !self.beams.is_empty() {
             self.warnings.push("beams take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
         }
+        if !self.shells.is_empty() {
+            self.warnings.push("shells take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
+        }
         let materials = &self.materials;
         let rate = |nodes: &[usize], material: usize| -> f64 {
             let Some((alpha, reference)) = materials.get(material).and_then(|m| m.expansion) else { return 0.0 };
@@ -1570,6 +1731,14 @@ impl System {
                             add_at(&mut f, self.trans_offset(*node), &acceleration.map(|a| rho * w * a));
                         }
                     });
+                    // The mass of an offset shell lies on its mid-surface, off the nodes: its weight has a moment about them.
+                    self.each_offset_shell(chosen, |nodes, weights, rho, arm| {
+                        for (node, w) in nodes.iter().zip(weights) {
+                            if let Some(off) = self.rot_offset(*node) {
+                                add_at(&mut f, off, &cross(arm, acceleration.map(|a| rho * w * a)));
+                            }
+                        }
+                    });
                     // Point masses take gravity on the whole model (translational mass only).
                     if set.is_none() {
                         for node in 0..self.labels.len() {
@@ -1589,6 +1758,14 @@ impl System {
                             add_at(&mut f, self.trans_offset(*node), &vector.map(|b| w * b));
                         }
                     });
+                    // An offset shell's body force acts on its mid-surface: it has a moment about the nodes.
+                    self.each_offset_shell(Some(chosen), |nodes, weights, _, arm| {
+                        for (node, w) in nodes.iter().zip(weights) {
+                            if let Some(off) = self.rot_offset(*node) {
+                                add_at(&mut f, off, &cross(arm, vector.map(|b| w * b)));
+                            }
+                        }
+                    });
                 }
                 Load::Centrifugal { angular_velocity, point, axis, set } => {
                     let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
@@ -1598,6 +1775,20 @@ impl System {
                             let x = xyz.get(*node).copied().unwrap_or_default();
                             let a = fieldcraft_model::centrifugal_acceleration(*angular_velocity, *point, *axis, x);
                             add_at(&mut f, self.trans_offset(*node), &a.map(|c| rho * w * c));
+                        }
+                    });
+                    // An offset shell's mass is on its mid-surface, `arm` from the nodes: it is accelerated there, and the
+                    // difference with the nodal acceleration is a force and a moment about the nodes.
+                    self.each_offset_shell(chosen, |nodes, weights, rho, arm| {
+                        for (node, w) in nodes.iter().zip(weights) {
+                            let x = xyz.get(*node).copied().unwrap_or_default();
+                            let at = [x[0] + arm[0], x[1] + arm[1], x[2] + arm[2]];
+                            let a0 = fieldcraft_model::centrifugal_acceleration(*angular_velocity, *point, *axis, x);
+                            let a1 = fieldcraft_model::centrifugal_acceleration(*angular_velocity, *point, *axis, at);
+                            add_at(&mut f, self.trans_offset(*node), &[0, 1, 2].map(|k| rho * w * (a1[k] - a0[k])));
+                            if let Some(off) = self.rot_offset(*node) {
+                                add_at(&mut f, off, &cross(arm, a1.map(|c| rho * w * c)));
+                            }
                         }
                     });
                 }
@@ -1673,6 +1864,23 @@ impl System {
         for b in self.beams.iter().filter(|b| wanted(b.label)) {
             let vol = 0.5 * b.beam.section().properties.area * b.length;
             visit(&b.nodes, &[vol, vol], density(b.material));
+        }
+        for s in self.shells.iter().filter(|s| wanted(s.label)) {
+            visit(&s.nodes[..s.node_count], &s.nodal_volume[..s.node_count], density(s.material));
+        }
+    }
+
+    /// Visit the shells (all, or those listed) whose section's mid-surface is off their nodes: their nodes, nodal
+    /// volumes, density and the arm from each node to the mid-surface (the eccentricity along the element normal).
+    fn each_offset_shell(&self, only: Option<&[u32]>, mut visit: impl FnMut(&[usize], &[f64], f64, [f64; 3])) {
+        for s in self.shells.iter().filter(|s| only.is_none_or(|l| l.binary_search(&s.label).is_ok())) {
+            let eccentricity = s.shell.shell().section().eccentricity;
+            if eccentricity == 0.0 {
+                continue;
+            }
+            let [_, _, normal] = s.shell.shell().axes();
+            let density = self.materials.get(s.material).map_or(0.0, |m| m.density);
+            visit(&s.nodes[..s.node_count], &s.nodal_volume[..s.node_count], density, normal.map(|c| eccentricity * c));
         }
     }
 
