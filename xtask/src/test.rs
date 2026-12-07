@@ -63,14 +63,15 @@ fn binary(b: &TestBin) -> Command {
 
 /// Build the tests of `packages` (every workspace package when empty) with `cargo_args` (e.g. `--locked`) and run
 /// them in `tier`. The gate passes `test_args` to libtest; the heavy and nightly tiers take them as
-/// name filters that narrow the tier. `side` jobs (the doc tests) run alongside the heavy tier. Each
-/// job prints a line when it ends; a failure prints its whole output.
+/// name filters that narrow the tier. `side` jobs (the gate's wasm check, the heavy tier's doc tests)
+/// run alongside in every tier, and a failed one fails the run. Each job prints a line when it ends;
+/// a failure prints its whole output.
 pub fn run(tier: Tier, packages: &[&str], cargo_args: &[&str], test_args: &[&str], side: Vec<(String, Command)>) -> Result<(), String> {
     let bins = build(packages, cargo_args)?;
     let start = Instant::now();
     let failed = match tier {
         Tier::Gate => {
-            let jobs = bins
+            let mut jobs: Vec<(String, Command)> = bins
                 .iter()
                 .map(|b| {
                     let mut c = binary(b);
@@ -78,6 +79,7 @@ pub fn run(tier: Tier, packages: &[&str], cargo_args: &[&str], test_args: &[&str
                     (b.label.clone(), c)
                 })
                 .collect();
+            jobs.extend(side);
             parallel(jobs)
         }
         Tier::Heavy => {
@@ -94,7 +96,11 @@ pub fn run(tier: Tier, packages: &[&str], cargo_args: &[&str], test_args: &[&str
             jobs.extend(side);
             parallel(jobs)
         }
-        Tier::Nightly => nightly(&bins, test_args)?,
+        Tier::Nightly => {
+            let mut failed = nightly(&bins, test_args)?;
+            failed.extend(parallel(side));
+            failed
+        }
     };
     println!("test: {} binaries in {:.1}s", bins.len(), start.elapsed().as_secs_f64());
     if failed.is_empty() { Ok(()) } else { Err(format!("failed: {}", failed.join(", "))) }
