@@ -1,0 +1,8 @@
+{"corpus": {"categories": ["sweepable", "boolean", "thin-wall"], "volume_mm3": 1886.666},
+ "commands": [
+  {"command": "solid.cylinder", "params": {"base": [-30, 0, 0], "axis": [1, 0, 0], "radius": 24, "height": 60, "body_name": "Boss"}},
+  {"command": "solid.cylinder", "params": {"base": [-31, 0, 0], "axis": [1, 0, 0], "radius": 20, "height": 62, "body_name": "Core", "operation": "new"}},
+  {"command": "solid.combine", "params": {"target": "Boss", "tools": ["Core"], "operation": "cut"}},
+  {"command": "solid.cylinder", "params": {"base": [0, 0, 0], "axis": [0, 0, 1], "radius": 12, "height": 30, "body_name": "Plug", "operation": "new"}},
+  {"command": "solid.combine", "params": {"target": "Boss", "tools": ["Plug"], "operation": "intersect"}}
+ ]}
