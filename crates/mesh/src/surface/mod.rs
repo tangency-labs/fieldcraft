@@ -43,7 +43,7 @@
 //!   Oosterom, J. Strackee, *The Solid Angle of a Plane Triangle*, IEEE TBME 30(2):125–126, 1983:
 //!   shell nesting.
 
-mod bvh;
+pub(crate) mod bvh;
 pub mod intersect;
 mod topology;
 pub(crate) mod weld;
@@ -304,6 +304,7 @@ pub struct BoundarySurface {
     tri_shell: Vec<u32>,
     shells: Vec<Shell>,
     feature_edges: Vec<FeatureEdge>,
+    feature_angle: f64,
     source_vertex: Vec<u32>,
     source_triangle: Vec<u32>,
 }
@@ -361,6 +362,7 @@ impl BoundarySurface {
             tri_shell: shells.tri_shell,
             shells: shells.shells,
             feature_edges,
+            feature_angle: options.feature_angle,
             source_vertex,
             source_triangle,
         })
@@ -533,6 +535,10 @@ impl BoundarySurface {
     /// The enclosed volume: the sum of the shells' signed volumes.
     pub fn volume(&self) -> f64 {
         self.shells.iter().map(|s| s.volume).sum()
+    }
+
+    pub(crate) fn feature_angle(&self) -> f64 {
+        self.feature_angle
     }
 
     /// Feature edges, sorted by vertices.

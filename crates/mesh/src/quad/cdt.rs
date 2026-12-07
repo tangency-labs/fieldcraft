@@ -633,6 +633,17 @@ impl Cdt {
     /// for local size `h` is skipped when `allows(p, h)` refuses it (the caller's clearance from
     /// the true boundary) or when it comes closer than [`CLEARANCE`]` × h` to a vertex.
     pub fn refine(&mut self, size: &dyn SizeField, scale: f64, allows: &dyn Fn(&Point2, f64) -> bool) -> Result<()> {
+        self.refine_with_budget(size, scale, allows, usize::MAX)
+    }
+
+    pub(crate) fn refine_with_budget(
+        &mut self,
+        size: &dyn SizeField,
+        scale: f64,
+        allows: &dyn Fn(&Point2, f64) -> bool,
+        max_added_points: usize,
+    ) -> Result<()> {
+        let max_len = self.pts.len().saturating_add(max_added_points);
         for _ in 0..MAX_REFINE_PASSES {
             let mut inserted = 0usize;
             let n = self.tris.len();
@@ -663,6 +674,11 @@ impl Cdt {
                     if let Some(p) = steiner_point(c).filter(|p| allows(p, h))
                         && self.try_steiner(p, t, CLEARANCE * h)?
                     {
+                        if self.pts.len() > max_len {
+                            return Err(Error::Limit(format!(
+                                "joint surface exceeds max_points during patch triangulation ({max_added_points} interior points available)"
+                            )));
+                        }
                         inserted += 1;
                         break;
                     }

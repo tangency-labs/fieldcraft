@@ -383,6 +383,23 @@ mod tests {
     }
 
     #[test]
+    fn final_assembly_rejects_an_intersection_created_after_regional_quality() {
+        let a = pyramid(1.0, false, false, 1.0);
+        let mut b = pyramid(1.0, false, false, 1.0);
+        for p in &mut b.mesh.points {
+            p[0] += 2.0;
+            p[1] += 0.2;
+            p[2] += 0.25;
+        }
+        crate::region_surface::verify_finished_regions(&[("A", &a), ("B", &b)], &[]).unwrap();
+        for p in &mut b.mesh.points {
+            p[0] -= 1.8;
+        }
+        let error = crate::region_surface::verify_finished_regions(&[("A", &a), ("B", &b)], &[]).unwrap_err().to_string();
+        assert!(error.contains("intersect outside"), "{error}");
+    }
+
+    #[test]
     fn a_matching_vertex_set_and_face_count_do_not_hide_an_incompatible_interface() {
         let a = pyramid(1.0, false, false, 1.0);
         let crossed = pyramid(-1.0, true, false, 1.0);
