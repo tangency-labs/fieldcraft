@@ -66,3 +66,14 @@ license-files = [{ path = "LICENSE", hash = 0x4b91093f }]
 [[licenses.exceptions]]
 crate = "solidcraft-look"
 allow = ["LicenseRef-SolidCraft-Brand"]
+
+# SolidCraft's scripting engine (craft-script, rhai) pulls these two. docs/adr/0001-libraries.md
+# ("Allowed") permits MPL-2.0 as an unmodified dependency and CC0, so each is allowed for its own
+# crate only, not globally.
+[[licenses.exceptions]]
+crate = "smartstring"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "tiny-keccak"
+allow = ["CC0-1.0"]

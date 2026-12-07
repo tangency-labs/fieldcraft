@@ -86,18 +86,18 @@ pollster = "1.0"
 # only fieldcraft-ui-egui uses them, and fieldcraft-spacemouse-hid the kit's shared 3D mouse crate
 # (`solidcraft_ui_kit::space_mouse`, tangency-labs/fieldcraft#1143). Tag v0.51.2 was the first
 # release that shares it. The same commit as the geometry crates below.
-solidcraft-ui-kit = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-solidcraft-theme = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-solidcraft-look = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+solidcraft-ui-kit = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+solidcraft-theme = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+solidcraft-look = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
 # The kit's widget registry (where its widgets were drawn, by name; MIT OR Apache-2.0): the UI
 # reads the application bar's parts from it and clears it as each frame starts.
-solidcraft-ui-registry = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+solidcraft-ui-registry = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
 # The kit's message catalogues (MIT OR Apache-2.0): FieldCraft installs its own English text for
 # the kit's message ids (crates/ui-egui/locales/en.json).
-solidcraft-ui-text = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+solidcraft-ui-text = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
 # Panel placement core used by solidcraft-ui-kit::panel_runtime (MIT OR Apache-2.0): layouts,
 # zones, persistence envelopes, and validation.
-solidcraft-panel-layout = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+solidcraft-panel-layout = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
 # native file pickers (the desktop app only; the UI crate takes them as services)
 rfd = "0.17"
 # The installed fonts, for a character the interface's faces lack (the desktop only, #991; MIT,
@@ -108,24 +108,24 @@ fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] 
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 
 # Geometry: SolidCraft's B-rep kernel (MIT OR Apache-2.0), pinned at a commit of its main branch
-# (tag v0.54.0, which contains the relicence 615a4adc1f: docs/architecture.md, "SolidCraft pin"). Its
+# (tag v0.57.0, which contains the relicence 615a4adc1f: docs/architecture.md, "SolidCraft pin"). Its
 # modelling kernel is solidcore (Apache-2.0), vendored in SolidCraft's repository. Only
 # crates/geometry uses it (docs/adr/0001-libraries.md).
-solidcraft-geom = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-solidcraft-kernel = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-solidcraft-doc = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-solidcraft-io = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+solidcraft-geom = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+solidcraft-kernel = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+solidcraft-doc = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+solidcraft-io = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
 # Runs SolidCraft command scripts (the test corpus recipes); only behind fieldcraft-geometry's
 # `scripts` feature. Without its default `plugins` feature (from v0.42, a sandboxed WebAssembly
 # plugin host on wasmtime): the recipes are plain command scripts and never load a plugin.
-solidcraft-engine = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0", default-features = false }
+solidcraft-engine = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0", default-features = false }
 # The geometry records SolidCraft's API speaks in (points, planes, profiles): solidcore's record
 # crate (Apache-2.0), from the copy of solidcore SolidCraft vendors (its `solidcore/`), at the same
 # rev as the crates above, so the build carries one copy of it and the types match.
-solidcore-record = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+solidcore-record = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
 # solidcore's tessellator (Apache-2.0), same copy and tag: the analysis meshes of the B-rep faces
 # (`solidcore_tess::mesh`) that fieldcraft-geometry hands the volume meshers.
-solidcore-tess = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+solidcore-tess = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -189,18 +189,18 @@ debug = "line-tables-only"
 # Patches don't reach a dependent workspace, so FieldCraft mirrors them from the same SolidCraft
 # commit as the crates above: without them the workspace carries two copies of emath and epaint.
 [patch.crates-io]
-ecolor = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-eframe = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-egui = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+ecolor = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+eframe = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+egui = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
 # egui-wgpu as SolidCraft vendors it (vendor/egui/crates/egui-wgpu): stock from v0.52 but for its
 # fixes (the drawable acquired before paint callbacks are prepared, a clamped oversized surface);
 # it no longer clamps MSAA, so the desktop app picks a 4x adapter itself (`msaa_adapter`).
-egui-wgpu = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-egui-winit = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-egui_glow = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-emath = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-epaint = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
-epaint_default_fonts = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+egui-wgpu = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+egui-winit = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+egui_glow = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+emath = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+epaint = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
+epaint_default_fonts = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }
 # winit with SolidCraft's fix (vendor/winit there): trackpad pinch and rotation gestures on Wayland
 # (zwp_pointer_gestures_v1), which winit 0.30 never binds.
-winit = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.54.0" }
+winit = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.57.0" }

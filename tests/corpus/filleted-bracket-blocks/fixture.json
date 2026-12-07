@@ -3,16 +3,16 @@
   "platforms": {
     "linux-x86_64": {
       "stages": {},
-      "values": {}
-    },
-    "macos-aarch64": {
-      "stages": {},
       "values": {
         "quality.tets": {
           "band": 0,
-          "value": 172838
+          "value": 173689
         }
       }
+    },
+    "macos-aarch64": {
+      "stages": {},
+      "values": {}
     }
   },
   "stages": {
@@ -90,16 +90,16 @@
       "value": 63442
     },
     "octree.mean_sj": {
-      "band": 9.090217815697296e-10,
-      "value": 0.9080217815697296
+      "band": 9.090217824069764e-10,
+      "value": 0.9080217824069763
     },
     "octree.min_sj": {
       "band": 1.127494646882886e-10,
       "value": 0.1117494646882886
     },
     "octree.volume_mm3": {
-      "band": 0.000032180385364666413,
-      "value": 32180.384364666406
+      "band": 0.000032180385364677,
+      "value": 32180.384364676996
     },
     "quality.max_dihedral_deg": {
       "band": 1.3821820518990458e-7,
@@ -123,7 +123,7 @@
     },
     "quality.tets": {
       "band": 0,
-      "value": 173402
+      "value": 173125
     },
     "surface.enclosed_mm3": {
       "band": 0.00003216628146702483,

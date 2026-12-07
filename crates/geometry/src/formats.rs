@@ -3,7 +3,7 @@
 //! never keeps an extension list of its own (#1049).
 //!
 //! - Rows importing a design open as a [`Source::Design`]: SolidCraft's design files
-//!   (`solidcraft_io::DESIGN_EXTS`: `.sc`, `.solidcraft`). The row's plain `.json`
+//!   (`solidcraft_io::DESIGN_EXTS`: `.sc`, `.scprt`, `.scasm`, `.solidcraft`). The row's plain `.json`
 //!   design is left out: a `.json` file in FieldCraft is a command script (File › Run Script).
 //! - Rows importing B-rep CAD open as a [`Source::Brep`]: STEP and IGES, and FreeCAD and Rhino
 //!   (read through cadmpeg) in native builds ([`NATIVE`]).
@@ -44,7 +44,7 @@ fn source_of_row(row: &FormatSpec) -> Option<Source> {
         ImportTarget::Brep => Some(Source::Brep),
         ImportTarget::Mesh => Some(Source::Triangles),
         ImportTarget::PointCloud if row.extensions.iter().any(|e| solidcraft_io::is_ply_path(&format!("x.{e}"))) => Some(Source::Triangles),
-        ImportTarget::PointCloud | ImportTarget::Kicad | ImportTarget::Sketch => None,
+        ImportTarget::PointCloud | ImportTarget::Kicad | ImportTarget::Sketch | ImportTarget::Drawing => None,
     }
 }
 
@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn designs_cad_and_triangles_follow_the_table() {
-        assert_eq!(extensions(Source::Design), vec!["sc", "solidcraft"]);
+        assert_eq!(extensions(Source::Design), vec!["sc", "scprt", "scasm", "solidcraft"]);
         let brep = extensions(Source::Brep);
         for e in ["step", "stp", "igs", "iges"] {
             assert!(brep.contains(&e), "{e}");
@@ -115,6 +115,10 @@ mod tests {
             ("a/Part.SC", Some(Source::Design)),
             ("old.SolidCraft", Some(Source::Design)),
             ("old.SolveCraft", None),
+            ("bracket.scprt", Some(Source::Design)),
+            ("Frame.SCASM", Some(Source::Design)),
+            // A drawing (`solidcraft_io::DRAWING_EXT`) is no design: SolidCraft keeps it apart.
+            ("sheet.scdwg", None),
             ("p.StP", Some(Source::Brep)),
             ("p.IGES", Some(Source::Brep)),
             ("bin.STL", Some(Source::Triangles)),
