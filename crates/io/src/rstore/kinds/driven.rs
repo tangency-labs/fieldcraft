@@ -1,0 +1,221 @@
+//! The `driven` kind: a driven electromagnetic step's port modes and, per frequency, its S-matrix, propagation
+//! constants, absorbed shares and far field. It holds no nodal field.
+//!
+//! The table `ports` holds one row per port: its number, mode name, sides (broad, narrow) and cutoffs (its own, the
+//! next mode's). The table `points` holds one row per frequency: the frequency, the S-matrix as ragged
+//! (re, im) records row by row (`ports²` of them), β per port as (re, im), the absorbed share per port, the far
+//! field's flag and power, and its pattern as ragged records (θ, φ, E_θ re, im, E_φ re, im, directivity,
+//! cross-section). An absent absorbed share, directivity, cross-section or power is NaN: the check holds every
+//! present one finite, so NaN stands for absent alone.
+
+use fieldcraft_solver::analysis::Stats;
+use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, PatternPoint, PortMode};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::common::{ascending, check_count, head_value, next_of, ragged, ragged_offsets, read_head, records, scalars};
+use crate::rstore::{Encoding, StepReader, StepWriter};
+use crate::store::{ReadStore, WriteStore};
+use crate::{Error, Result};
+
+pub const KIND: &str = "driven";
+pub const SCHEMA: u32 = 1;
+
+/// The values of one pattern record.
+const PATTERN: usize = 8;
+
+/// The head: the step's name, the order of the edge elements, and the stats.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Head {
+    step: String,
+    order: u8,
+    stats: Stats,
+}
+
+/// Checks the result, then writes it.
+pub fn write<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, r: &DrivenResult, enc: Encoding) -> Result<(Value, Vec<(String, u64)>)> {
+    check(r)?;
+    write_unchecked(store, w, r, enc)
+}
+
+/// Writes a result that `check` has passed (the caller checks it once).
+pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
+    store: &mut S,
+    w: &mut StepWriter,
+    r: &DrivenResult,
+    _enc: Encoding,
+) -> Result<(Value, Vec<(String, u64)>)> {
+    if !r.ports.is_empty() {
+        write_ports(store, w, &r.ports)?;
+    }
+    if !r.points.is_empty() {
+        write_points(store, w, &r.points)?;
+    }
+    w.strings(store, "warnings", &r.warnings)?;
+    let head = Head { step: r.step.clone(), order: r.order, stats: r.stats.clone() };
+    Ok((head_value(&head, "the driven head")?, Vec::new()))
+}
+
+pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<DrivenResult> {
+    let head: Head = read_head(r, "the driven head")?;
+    let ports = read_ports(r)?;
+    let points = read_points(r)?;
+    Ok(DrivenResult { step: head.step, ports, points, order: head.order, stats: head.stats, warnings: r.strings("warnings")? })
+}
+
+fn write_ports<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, ports: &[PortMode]) -> Result<()> {
+    let numbers: Vec<u32> = ports.iter().map(|p| p.port).collect();
+    w.column_u32(store, "ports", "port", &numbers)?;
+    let modes: Vec<String> = ports.iter().map(|p| p.mode.clone()).collect();
+    w.strings(store, "tables/ports/mode", &modes)?;
+    let sides: Vec<f64> = ports.iter().flat_map(|p| [p.width, p.height]).collect();
+    w.column_f64(store, "ports", "sides", 2, &sides)?;
+    let cutoffs: Vec<f64> = ports.iter().flat_map(|p| [p.cutoff, p.next_cutoff]).collect();
+    w.column_f64(store, "ports", "cutoffs", 2, &cutoffs)
+}
+
+fn read_ports<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<PortMode>> {
+    let numbers = r.column_u32("ports", "port")?;
+    let modes = r.strings("tables/ports/mode")?;
+    check_count("the port modes", modes.len(), numbers.len(), false)?;
+    let sides = records::<2>(&r.column_f64("ports", "sides", 2)?)?;
+    check_count("the port sides", sides.len(), numbers.len(), false)?;
+    let cutoffs = records::<2>(&r.column_f64("ports", "cutoffs", 2)?)?;
+    check_count("the port cutoffs", cutoffs.len(), numbers.len(), false)?;
+    Ok(numbers
+        .into_iter()
+        .zip(modes)
+        .zip(sides.into_iter().zip(cutoffs))
+        .map(|((port, mode), ([width, height], [cutoff, next_cutoff]))| PortMode { port, mode, width, height, cutoff, next_cutoff })
+        .collect())
+}
+
+fn write_points<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, points: &[DrivenPoint]) -> Result<()> {
+    let frequency: Vec<f64> = points.iter().map(|p| p.frequency).collect();
+    w.column_f64(store, "points", "frequency", 1, &frequency)?;
+    let s_at = ragged_offsets(points.iter().map(|p| p.s.iter().map(Vec::len).sum::<usize>()))?;
+    let s: Vec<f64> = points.iter().flat_map(|p| p.s.iter().flatten().flatten().copied()).collect();
+    w.ragged_f64(store, "tables/points/s", 2, &s_at, &s)?;
+    let beta_at = ragged_offsets(points.iter().map(|p| p.beta.len()))?;
+    let beta: Vec<f64> = points.iter().flat_map(|p| p.beta.iter().flatten().copied()).collect();
+    w.ragged_f64(store, "tables/points/beta", 2, &beta_at, &beta)?;
+    let absorbed_at = ragged_offsets(points.iter().map(|p| p.absorbed.len()))?;
+    let absorbed: Vec<f64> = points.iter().flat_map(|p| p.absorbed.iter().map(|a| a.unwrap_or(f64::NAN))).collect();
+    w.ragged_f64(store, "tables/points/absorbed", 1, &absorbed_at, &absorbed)?;
+
+    let present: Vec<bool> = points.iter().map(|p| p.far_field.is_some()).collect();
+    w.column_bool(store, "points", "far_field_present", &present)?;
+    let power: Vec<f64> = points.iter().map(|p| p.far_field.as_ref().map_or(f64::NAN, |f| f.power)).collect();
+    w.column_f64(store, "points", "far_field_power", 1, &power)?;
+    let pattern_at = ragged_offsets(points.iter().map(|p| p.far_field.as_ref().map_or(0, |f| f.pattern.len())))?;
+    let pattern: Vec<f64> = points.iter().flat_map(|p| p.far_field.iter().flat_map(|f| &f.pattern)).flat_map(pattern_values).collect();
+    w.ragged_f64(store, "tables/points/pattern", PATTERN, &pattern_at, &pattern)
+}
+
+fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<DrivenPoint>> {
+    let frequency = r.column_f64("points", "frequency", 1)?;
+    let count = frequency.len();
+    let s = ragged::<_, 2>(r, "tables/points/s", count)?;
+    let beta = ragged::<_, 2>(r, "tables/points/beta", count)?;
+    let absorbed = scalars(ragged::<_, 1>(r, "tables/points/absorbed", count)?);
+    let present = r.column_bool("points", "far_field_present")?;
+    check_count("the far-field flags", present.len(), count, false)?;
+    let power = r.column_f64("points", "far_field_power", 1)?;
+    check_count("the far-field powers", power.len(), count, false)?;
+    let pattern = ragged::<_, PATTERN>(r, "tables/points/pattern", count)?;
+
+    let (mut s, mut beta, mut absorbed) = (s.into_iter(), beta.into_iter(), absorbed.into_iter());
+    let (mut present, mut power, mut pattern) = (present.into_iter(), power.into_iter(), pattern.into_iter());
+    frequency
+        .into_iter()
+        .map(|frequency| {
+            let s = square(next_of(&mut s, "points")?)?;
+            let absorbed = next_of(&mut absorbed, "points")?.into_iter().map(|a| (!a.is_nan()).then_some(a)).collect();
+            let (has_far_field, power, pattern) =
+                (next_of(&mut present, "points")?, next_of(&mut power, "points")?, next_of(&mut pattern, "points")?);
+            let far_field = if has_far_field {
+                Some(FarFieldPoint { power, pattern: pattern.into_iter().map(pattern_of).collect() })
+            } else if pattern.is_empty() {
+                None
+            } else {
+                return Err(Error::Invalid("a frequency without a far field has a pattern".into()));
+            };
+            Ok(DrivenPoint { frequency, s, beta: next_of(&mut beta, "points")?, absorbed, far_field })
+        })
+        .collect()
+}
+
+/// The S-matrix of one frequency from its records row by row: a square count of them, split into its rows.
+fn square(entries: Vec<[f64; 2]>) -> Result<Vec<Vec<[f64; 2]>>> {
+    let n = entries.len().isqrt();
+    if n * n != entries.len() {
+        return Err(Error::Invalid(format!("an S-matrix of {} entries is not square", entries.len())));
+    }
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(entries.chunks(n).map(<[[f64; 2]]>::to_vec).collect())
+}
+
+/// The record of one pattern direction; an absent directivity or cross-section is NaN.
+fn pattern_values(p: &PatternPoint) -> [f64; PATTERN] {
+    let ([theta_re, theta_im], [phi_re, phi_im]) = (p.e_theta, p.e_phi);
+    [p.theta, p.phi, theta_re, theta_im, phi_re, phi_im, p.directivity.unwrap_or(f64::NAN), p.cross_section.unwrap_or(f64::NAN)]
+}
+
+fn pattern_of(v: [f64; PATTERN]) -> PatternPoint {
+    let [theta, phi, theta_re, theta_im, phi_re, phi_im, directivity, cross_section] = v;
+    PatternPoint {
+        theta,
+        phi,
+        e_theta: [theta_re, theta_im],
+        e_phi: [phi_re, phi_im],
+        directivity: (!directivity.is_nan()).then_some(directivity),
+        cross_section: (!cross_section.is_nan()).then_some(cross_section),
+    }
+}
+
+/// A driven result is checked for what its readers index: ascending ports with finite sides and cutoffs; per
+/// frequency (positive, ascending) an S-matrix of ports × ports, a β and an absorbed share per port, and far fields
+/// that all hold the same directions, each value finite.
+pub fn check(d: &DrivenResult) -> Result<()> {
+    let n = d.ports.len();
+    if !ascending(&d.ports.iter().map(|m| m.port).collect::<Vec<_>>()) {
+        return Err(Error::Invalid("its ports do not ascend".into()));
+    }
+    if d.ports.iter().any(|m| ![m.width, m.height, m.cutoff, m.next_cutoff].iter().all(|x| x.is_finite())) {
+        return Err(Error::Invalid("a port's sides or cutoffs are not finite numbers".into()));
+    }
+    let bad = |x: &f64| !x.is_finite();
+    let mut last = 0.0;
+    let mut directions = None;
+    for p in &d.points {
+        if !(p.frequency.is_finite() && p.frequency > last) {
+            return Err(Error::Invalid(format!("a frequency {} is not positive and above the one before", p.frequency)));
+        }
+        last = p.frequency;
+        if p.s.iter().any(|row| row.len() != n) {
+            return Err(Error::Invalid(format!("an S-matrix row is not {n} long")));
+        }
+        check_count("an S-matrix", p.s.len(), n, false)?;
+        check_count("a β", p.beta.len(), n, false)?;
+        check_count("an absorbed share", p.absorbed.len(), n, false)?;
+        if p.s.iter().flatten().chain(&p.beta).flatten().any(bad) || p.absorbed.iter().flatten().any(bad) {
+            return Err(Error::Invalid(format!("an S-matrix, β or absorbed share at {} Hz is not a finite number", p.frequency)));
+        }
+        if let Some(f) = &p.far_field {
+            let any_bad = |d: &PatternPoint| {
+                [d.theta, d.phi].into_iter().chain(d.e_theta).chain(d.e_phi).chain(d.directivity).chain(d.cross_section).any(|x| bad(&x))
+            };
+            if bad(&f.power) || f.pattern.iter().any(any_bad) {
+                return Err(Error::Invalid("a far field's direction, field, power or directivity is not a finite number".into()));
+            }
+            match directions {
+                Some(k) if k != f.pattern.len() => return Err(Error::Invalid(format!("a far field has {} directions for {k}", f.pattern.len()))),
+                _ => directions = Some(f.pattern.len()),
+            }
+        }
+    }
+    Ok(())
+}
