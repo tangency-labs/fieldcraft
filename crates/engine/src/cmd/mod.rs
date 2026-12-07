@@ -4,6 +4,7 @@ mod block;
 pub(crate) mod bond_find;
 mod cells;
 mod contact;
+mod cyclic;
 pub(crate) mod datum;
 pub(crate) mod deck;
 mod defeature;
@@ -233,6 +234,8 @@ pub static ALL: &[CommandSpec] = &[
     define::BOUNDARY_CONDITION_DELETE,
     symmetry::SYMMETRY,
     supports::REMOTE,
+    cyclic::CYCLIC_SYMMETRY_CREATE,
+    cyclic::CYCLIC_SYMMETRY_DELETE,
     define::LOAD_CREATE,
     define::LOAD_EDIT,
     define::LOAD_DELETE,

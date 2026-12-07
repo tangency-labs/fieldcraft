@@ -155,6 +155,7 @@ impl Model {
         users.extend(self.contact_users(set));
         users.extend(self.tie_users(set));
         users.extend(self.bond_users(set));
+        users.extend(self.cyclic_symmetries.iter().filter(|(_, c)| c.low == set || c.high == set).map(|(n, _)| format!("cyclic symmetry `{n}`")));
         users.extend(self.discrete_users(|t| t.set() == Some(set)));
         users
     }

@@ -2507,6 +2507,20 @@ pub const SYMMETRY: &[Field] = &[
     references("bodies", "Bodies", C::Body).help("The bodies cut by the symmetry plane; every body when empty.").hint("every body"),
 ];
 
+pub const CYCLIC_SYMMETRY_CREATE: &[Field] = &[
+    NAME,
+    xyz("origin", "Axis point", POINT).help("A point on the rotation axis.").req(),
+    xyz("direction", "Axis direction", D::None).help("The rotation axis; any length.").req(),
+    int("sectors", "Sectors", 2, 1000).help("The number of sectors in the full part.").req(),
+    reference("low", "Low cut", C::Set).help("The cut the rotation starts from.").req(),
+    reference("high", "High cut", C::Set).help("The cut the low one maps onto after 2π/sectors.").req(),
+    number_or_auto("tolerance", "Tolerance", POINT, Some(0.0))
+        .help("How far a rotated node may lie from its partner; auto: 1e-6 of the cuts' size.")
+        .def("\"auto\""),
+];
+
+pub const CYCLIC_SYMMETRY_DELETE: &[Field] = &[NAME];
+
 pub const HEX_OCTREE: &[Field] = &[
     BODY,
     HEX_SIZE,

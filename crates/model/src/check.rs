@@ -563,6 +563,15 @@ impl Model {
             }
         }
 
+        // Cyclic symmetries: the solvers do not tie a sector's cut faces yet, so the sector must
+        // not be solved as if it were the whole part.
+        for name in self.cyclic_symmetries.keys() {
+            d.error(
+                format!("cyclic symmetry `{name}`"),
+                "the solvers do not tie a sector's cut faces yet (remove it, or model the whole part)".to_string(),
+            );
+        }
+
         // Ties: their surfaces are element faces of solids too.
         for (name, t) in &self.ties {
             for set in [&t.main, &t.secondary] {

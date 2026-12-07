@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-121 ready, 23 coming soon.
+122 ready, 23 coming soon.
 
 ## Geometry
 
@@ -129,6 +129,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Constraints | Tie — Tie non-matching meshes together (dual mortar constraints) | ready | `interaction.tie`, `interaction.tie.edit`, `interaction.tie.delete` |
 | Constraints | Bond — Hold two bodies of the design to each other where their faces touch, bonded or sliding (grid solve) | ready | `interaction.bond`, `interaction.bond.edit`, `interaction.bond.delete` |
 | Constraints | Find Bonds — Find where faces of the design's bodies touch, and bond them | ready | `interaction.bond.find` |
+| Constraints | Cyclic Symmetry — Model one sector of a rotationally periodic part: its low and high cuts paired node by node about the axis | ready | `model.cyclic_symmetry.create`, `model.cyclic_symmetry.delete` |
 | Contact | General Contact — Contact between everything that may touch, or self contact of a surface, with friction (explicit dynamics and nonlinear static steps) | ready | `interaction.contact.general`, `interaction.contact.edit`, `interaction.contact.delete` |
 | Contact | Contact Pair — Contact between two surfaces: with friction in explicit dynamics, mortar contact with friction in nonlinear static steps | ready | `interaction.contact.pair` |
 | Contact | Find Contacts — Find the parts of the mesh that touch, and make contact pairs of them | ready | `interaction.contact.find` |

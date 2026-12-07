@@ -325,6 +325,10 @@ impl Model {
             swap(&mut b.first, from, to);
             swap(&mut b.second, from, to);
         }
+        for c in self.cyclic_symmetries.values_mut() {
+            swap(&mut c.low, from, to);
+            swap(&mut c.high, from, to);
+        }
         for step in &mut self.steps {
             if let Procedure::ExplicitDynamic(e) = &mut step.procedure {
                 swap_opt(&mut e.history_nodes, from, to);
