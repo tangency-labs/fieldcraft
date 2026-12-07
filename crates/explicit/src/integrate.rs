@@ -7,16 +7,20 @@
 //! 2. internal forces f^n from u^n (stresses, hourglass stiffness) and v^{n−½} (hourglass and
 //!    bulk viscosity), and the next increment Δt^{n+½} = scale · min_e Δt_e;
 //! 3. the contact forces c^n at u^n ([`crate::contact`], with the stable increment Δt^{n+½});
-//!    v^{n+½} = v^{n−½} + Δt^n M⁻¹(f_ext + c^n − f^n), then the constraints: rigid walls set the
-//!    normal velocity of a node that would cross its wall so it lands on it (a kinematic contact
+//!    v^{n+½} = v^{n−½} + Δt^n M⁻¹(f_ext + c^n − f^n), then the constraints: prescribed degrees of
+//!    freedom (including 2D `u_z = 0` and the axisymmetric `u_r = 0` symmetry-axis condition) take
+//!    their velocity first; rigid walls then set the normal velocity of a node that would cross
+//!    its wall so it lands on it, projecting the correction onto the node's free degrees of
+//!    freedom so constrained nodes (such as axisymmetric `r = 0` nodes against an inclined conical
+//!    wall) stay on their constraint without pushing through the wall (a kinematic contact
 //!    condition: T. J. R. Hughes, R. L. Taylor, J. L. Sackman, A. Curnier, W. Kanoknukulchai,
 //!    *A finite element method for a class of contact-impact problems*, CMAME 8(3):249–276,
 //!    1976), with Coulomb friction as a tangential impulse at most μ times the normal one (the
-//!    tangential velocity stops, or loses μ Δv_n when it slides), prescribed degrees of
-//!    freedom take their velocity, and a symmetry plane not normal to an axis removes its nodes'
-//!    velocity along its normal (from their free components: the lumped mass is the same on a
-//!    node's three translations, so this is the mass-weighted projection onto the constraint). The change a constraint makes is the impulse of its reaction,
-//!    r^n = M Δv / Δt^n;
+//!    free tangential velocity stops, or loses μ Δv_n when it slides); and a symmetry plane not
+//!    normal to an axis removes its nodes' velocity along its normal (from their free components:
+//!    the lumped mass is the same on a node's three translations, so this is the mass-weighted
+//!    projection onto the constraint). The change a constraint makes is the impulse of its
+//!    reaction, r^n = M Δv / Δt^n;
 //! 4. energies: the works of the internal, contact and external forces by the trapezoidal rule,
 //!    W += ½ Δu · (f^{n−1} + f^n) (exactly the strain energy for a linear elastic material),
 //!    the constraints' work Δt^n r^n · ½(v^{n−½} + v^{n+½}) (exactly the kinetic energy their
@@ -58,6 +62,10 @@ const SAME_TIME: f64 = 1e-12; // unit-factors: relative to the time compared wit
 /// Hourglass energy below this fraction of the run's largest energy is round-off.
 const HOURGLASS_ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the largest energy
 
+/// Squared length of a rigid wall normal's free projection below which every component along the
+/// wall normal is held by prescribed degrees of freedom.
+const FREE_NORMAL_FLOOR: f64 = 1e-20;
+
 /// The step named `name`, or the model's only explicit dynamic step (an implicit dynamic step
 /// beside it is not a candidate: [`Procedure::is_dynamic`] covers both).
 fn select_step<'m>(model: &'m Model, name: Option<&str>) -> Result<(&'m Step, &'m ExplicitDynamic)> {
@@ -91,33 +99,12 @@ struct Output {
     strain: bool,
 }
 
-/// Velocity constraints over an increment of length `dt` (rigid walls when dt > 0, then
-/// prescribed degrees of freedom, then inclined symmetry planes); returns the kinetic energy the walls' friction took (`mass`
-/// per degree of freedom; `rates` each amplitude's mean rate over the increment,
-/// [`System::amplitude_rates`]).
+/// Velocity constraints over an increment of length `dt` (prescribed degrees of freedom first —
+/// including 2D `u_z = 0` and the axisymmetric `u_r = 0` axis condition — then rigid walls
+/// projected onto each node's free degrees of freedom when dt > 0, then inclined symmetry planes);
+/// returns the kinetic energy the walls' friction took (`mass` per degree of freedom; `rates` each
+/// amplitude's mean rate over the increment, [`System::amplitude_rates`]).
 fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rates: &[f64]) -> f64 {
-    let mut dissipated = 0.0;
-    if dt > 0.0 {
-        for w in &sys.walls {
-            for &node in &w.nodes {
-                let x = sys.xyz.get(node).copied().unwrap_or_default();
-                let at = |k: usize| NODE_DOFS * node + k;
-                let gap: f64 = (0..3).map(|k| (x[k] + u.get(at(k)).copied().unwrap_or(0.0) - w.point[k]) * w.normal[k]).sum();
-                let normal: f64 = (0..3).map(|k| v.get(at(k)).copied().unwrap_or(0.0) * w.normal[k]).sum();
-                if gap + dt * normal < 0.0 {
-                    let change = -gap / dt - normal;
-                    for k in 0..3 {
-                        if let Some(c) = v.get_mut(at(k)) {
-                            *c += change * w.normal[k];
-                        }
-                    }
-                    if !w.friction.is_frictionless() {
-                        dissipated += wall_friction(v, node, w, change, mass.get(at(0)).copied().unwrap_or(0.0));
-                    }
-                }
-            }
-        }
-    }
     for (c, p) in v.iter_mut().zip(&sys.prescribed) {
         if let Some(p) = p {
             *c = *p;
@@ -128,29 +115,76 @@ fn constrain(sys: &System, u: &[f64], v: &mut [f64], dt: f64, mass: &[f64], rate
             *c = value * rate;
         }
     }
+    let mut dissipated = 0.0;
+    if dt > 0.0 && !sys.walls.is_empty() {
+        let is_held = |dof: usize| {
+            sys.prescribed.get(dof).is_some_and(Option::is_some)
+                || (!sys.scaled_prescribed.is_empty() && sys.scaled_prescribed.iter().any(|&(d, _, _)| d == dof))
+        };
+        for w in &sys.walls {
+            for &node in &w.nodes {
+                let x = sys.xyz.get(node).copied().unwrap_or_default();
+                let at = |k: usize| NODE_DOFS * node + k;
+                let gap: f64 = (0..3).map(|k| (x[k] + u.get(at(k)).copied().unwrap_or(0.0) - w.point[k]) * w.normal[k]).sum();
+                let normal: f64 = (0..3).map(|k| v.get(at(k)).copied().unwrap_or(0.0) * w.normal[k]).sum();
+                if gap + dt * normal < 0.0 {
+                    let held = [0, 1, 2].map(|k| is_held(at(k)));
+                    let n_free = [0, 1, 2].map(|k| if held[k] { 0.0 } else { w.normal[k] });
+                    let denom: f64 = n_free.iter().map(|c| c * c).sum();
+                    if denom <= FREE_NORMAL_FLOOR {
+                        continue;
+                    }
+                    let impulse = (-gap / dt - normal) / denom;
+                    for k in 0..3 {
+                        if !held[k]
+                            && let Some(c) = v.get_mut(at(k))
+                        {
+                            *c += impulse * n_free[k];
+                        }
+                    }
+                    if !w.friction.is_frictionless() {
+                        dissipated += wall_friction(v, node, w, &held, &n_free, denom, impulse, mass.get(at(0)).copied().unwrap_or(0.0));
+                    }
+                }
+            }
+        }
+    }
     for row in &sys.planes {
         row.project(v);
     }
     dissipated
 }
 
-/// Coulomb friction of a node the wall `w` stopped with a normal velocity change `change`: its
-/// tangential velocity changes by at most μ · change (stick when that stops it); returns the
-/// kinetic energy taken, ½ m (|v_t|² − |v_t′|²).
-fn wall_friction(v: &mut [f64], node: usize, w: &crate::system::Wall, change: f64, mass: f64) -> f64 {
+/// Coulomb friction of a node the wall `w` stopped with normal impulse per unit mass `impulse`:
+/// its free tangential velocity (orthogonal to the wall normal with `held` components kept fixed)
+/// changes by at most μ · impulse (stick when that stops it); returns the kinetic energy taken,
+/// ½ m (|v_t|² − |v_t′|²).
+#[allow(clippy::too_many_arguments)]
+fn wall_friction(
+    v: &mut [f64],
+    node: usize,
+    w: &crate::system::Wall,
+    held: &[bool; 3],
+    n_free: &[f64; 3],
+    denom: f64,
+    impulse: f64,
+    mass: f64,
+) -> f64 {
     let at = |k: usize| NODE_DOFS * node + k;
-    let vel = [0, 1, 2].map(|k| v.get(at(k)).copied().unwrap_or(0.0));
-    let vn: f64 = (0..3).map(|k| vel[k] * w.normal[k]).sum();
-    let tangential = [0, 1, 2].map(|k| vel[k] - vn * w.normal[k]);
+    let vel = [0, 1, 2].map(|k| if held[k] { 0.0 } else { v.get(at(k)).copied().unwrap_or(0.0) });
+    let vn = (0..3).map(|k| vel[k] * n_free[k]).sum::<f64>() / denom;
+    let tangential = [0, 1, 2].map(|k| vel[k] - vn * n_free[k]);
     let slide = tangential.iter().map(|c| c * c).sum::<f64>().sqrt();
     if slide == 0.0 {
         return 0.0;
     }
-    let cap = w.friction.coefficient(slide) * change;
+    let cap = w.friction.coefficient(slide) * impulse;
     let keep = if slide <= cap { 0.0 } else { 1.0 - cap / slide };
     for k in 0..3 {
-        if let Some(c) = v.get_mut(at(k)) {
-            *c = vn * w.normal[k] + keep * tangential[k];
+        if !held[k]
+            && let Some(c) = v.get_mut(at(k))
+        {
+            *c = vn * n_free[k] + keep * tangential[k];
         }
     }
     0.5 * mass * slide * slide * (1.0 - keep * keep)
