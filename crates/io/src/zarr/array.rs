@@ -28,6 +28,11 @@ impl<'s, S: ReadStore + ?Sized> Array<'s, S> {
         Ok(Array { store, prefix: prefix.clone(), meta: ArrayMeta::from_bytes(&bytes)? })
     }
 
+    /// The array at `prefix` with metadata already read from its `zarr.json`, so it is not read again.
+    pub(crate) fn from_meta(store: &'s S, prefix: Key, meta: ArrayMeta) -> Array<'s, S> {
+        Array { store, prefix, meta }
+    }
+
     pub fn meta(&self) -> &ArrayMeta {
         &self.meta
     }
@@ -51,18 +56,16 @@ impl<'s, S: ReadStore + ?Sized> Array<'s, S> {
         self.read_region(&ranges, max_bytes)
     }
 
+    /// What reading rows `rows` costs, from the metadata alone, before any chunk is read.
+    pub fn read_rows_cost(&self, rows: Range<u64>) -> Result<ReadCost> {
+        let ranges: Vec<Range<u64>> = std::iter::once(rows).chain(self.meta.shape.iter().skip(1).map(|&n| 0..n)).collect();
+        self.region_cost(&ranges)
+    }
+
     /// The hyper-rectangle `ranges` (one per axis), as element bytes in C order. Only the chunks it meets
     /// are read. Ranges outside the shape are `Error::Invalid`; an output over `max_bytes` is `Error::Limit`.
     pub fn read_region(&self, ranges: &[Range<u64>], max_bytes: u64) -> Result<Vec<u8>> {
-        let shape = &self.meta.shape;
-        if ranges.len() != shape.len() {
-            return Err(invalid(format!("{} ranges for an array of {} dimensions", ranges.len(), shape.len())));
-        }
-        for (range, &n) in ranges.iter().zip(shape) {
-            if range.start > range.end || range.end > n {
-                return Err(invalid(format!("range {range:?} is outside an axis of {n}")));
-            }
-        }
+        self.check_ranges(ranges)?;
         let size = self.meta.data_type.size();
         let out_bytes =
             ranges.iter().try_fold(size as u64, |acc, r| acc.checked_mul(r.end - r.start)).ok_or_else(|| limit("the region's size overflows"))?;
@@ -90,6 +93,46 @@ impl<'s, S: ReadStore + ?Sized> Array<'s, S> {
     fn chunk_key(&self, index: &[u64]) -> Result<Key> {
         self.prefix.join(&self.meta.chunk_key(index)?)
     }
+
+    /// Ranges outside the shape are `Error::Invalid`.
+    fn check_ranges(&self, ranges: &[Range<u64>]) -> Result<()> {
+        let shape = &self.meta.shape;
+        if ranges.len() != shape.len() {
+            return Err(invalid(format!("{} ranges for an array of {} dimensions", ranges.len(), shape.len())));
+        }
+        for (range, &n) in ranges.iter().zip(shape) {
+            if range.start > range.end || range.end > n {
+                return Err(invalid(format!("range {range:?} is outside an axis of {n}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// The cost of reading `ranges`: its output bytes, and the decoded bytes of every chunk it meets at full chunk
+    /// size (a missing chunk decodes to fill at that size, so it counts too). Checked products; no chunk is read.
+    fn region_cost(&self, ranges: &[Range<u64>]) -> Result<ReadCost> {
+        self.check_ranges(ranges)?;
+        let overflow = || limit("a read's size overflows");
+        let size = self.meta.data_type.size() as u64;
+        let output = ranges.iter().try_fold(size, |acc, r| acc.checked_mul(r.end - r.start)).ok_or_else(overflow)?;
+        if output == 0 {
+            return Ok(ReadCost { output: 0, decoded: 0 });
+        }
+        let chunks = ranges
+            .iter()
+            .zip(&self.meta.chunk_shape)
+            .try_fold(1u64, |acc, (r, &c)| acc.checked_mul(r.end.div_ceil(c) - r.start / c))
+            .ok_or_else(overflow)?;
+        let decoded = chunks.checked_mul(self.meta.chunk_bytes()? as u64).ok_or_else(overflow)?;
+        Ok(ReadCost { output, decoded })
+    }
+}
+
+/// What a read costs: the bytes it returns and the bytes it decodes, both known from the metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadCost {
+    pub output: u64,
+    pub decoded: u64,
 }
 
 /// Replaces whatever is at `prefix` with the array: erases the prefix, writes `<prefix>/zarr.json`, then
