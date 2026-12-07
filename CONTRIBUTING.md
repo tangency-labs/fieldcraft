@@ -66,7 +66,8 @@ Every change starts from an issue, and only the maintainer merges.
    issue an open pull request already covers, and an issue without **help wanted** or **good
    first issue**: on those, say what you would like to do and the maintainer replies. Work on
    unassigned issues may not be accepted.
-3. Open a draft pull request early, linked with `Closes #N`. A pull request that references an
+3. Open a draft pull request early, linked with `Closes #N`, and mark it ready for review when
+   it is done (a draft starts no CI run). A pull request that references an
    open-for-contributors issue nobody holds (`Closes #N` in the body, `(#N)` in the title) claims
    it the same way; if someone holds it already, or an older open pull request references it,
    the bot says so on your pull request instead.
@@ -132,7 +133,24 @@ outside hides. A picture is often the fastest way for someone else to see what y
 
 By contributing you agree your work is licensed under MIT OR Apache-2.0.
 
+## Commit history
+
 `develop` and `main` are protected: changes land on `develop` only through pull requests that the
-maintainer has reviewed,
-as rebase merges (keep each commit building and passing its tests). Be kind: see the
-[code of conduct](CODE_OF_CONDUCT.md).
+maintainer has reviewed, as rebase merges. Each of your commits lands on `develop` as it is, and
+`git bisect` walks them one by one, so the history of a pull request has to stand on its own:
+
+- **Rebase onto `develop`; never merge it into your branch.** Working from a fork, add this
+  repository as a remote once (`git remote add upstream https://github.com/tangency-labs/fieldcraft`).
+  When `develop` moves on, `git fetch upstream` then `git rebase upstream/develop`, and push to your
+  fork with `--force-with-lease`. A pull request that contains a merge commit is not merged until
+  the merge is rebased out (`develop` keeps a linear history).
+- **Fold fixes into the commit they fix.** Review fixes, `cargo fmt`, clippy fixes and regenerated
+  pages (`docs/features.md`, `docs/oracle.md`) never get commits of their own: commit them with
+  `git commit --fixup <sha>`, then `git rebase -i --autosquash upstream/develop`.
+- **Every commit builds and passes its tests.** Split the work into steps that each compile and
+  pass (a layer and its tests), and say in each message what that step does.
+
+A pull request whose history breaks these rules is sent back with a pointer here, however good its
+code is.
+
+Be kind: see the [code of conduct](CODE_OF_CONDUCT.md).
