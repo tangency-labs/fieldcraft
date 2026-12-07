@@ -44,7 +44,10 @@ jobs:
     # already uses github-pages and a job has one environment, so the build job reads the key: on
     # main it runs in `release`, elsewhere in no environment and with an empty key.
     environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
-    runs-on: ubuntu-24.04
+    # The release web build (wasm-bindgen, then wasm-opt -Oz over the whole module) outgrows the
+    # standard runner's memory: two runs on 2026-12-07 lost the runner there. It runs on the same
+    # Blacksmith machine as CI's heavy jobs.
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     # The release web build alone took 43 minutes with a warm cache (2026-12-04) and passes 60
     # cold (the cache is saved only by a successful develop run, so failures leave it cold).
     timeout-minutes: 120
