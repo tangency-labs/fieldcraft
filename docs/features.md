@@ -42,7 +42,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Panel | Capability | Status | Command |
 |---|---|---|---|
 | Volume | Hex Mesh — Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down) | ready | `mesh.hex.generate`, (`mesh.hex.mapped`), (`mesh.hex.detect`), (`mesh.hex.extrude`), (`mesh.hex.sweep`) |
-| Volume | Tet Mesh — Quality tet4 or tet10 mesh of a body: refined, smoothed and improved, boundary on the B-rep faces, faces tagged | ready | `mesh.tet.generate` |
+| Volume | Tet Mesh — Generate Tet4 or Tet10 meshes with automatic or independent boundaries, or require shared Tet4 faces on selected planar CAD interfaces | ready | `mesh.tet.generate` |
 | Volume | Partitioned Mesh — One mesh of a partitioned part, a method per cell (hex, tet, or all hex as conforming blocks); cells joined across partitions, tet cells to hex cells through conforming pyramids | ready | `mesh.cells`, (`mesh.hex.blocks`) |
 | Volume | Octree Hex — Unstructured all-hex mesh of any part: adaptive grid, boundary layers on every sharp edge, untangled and proven valid | ready | `mesh.hex.octree` |
 | Volume | Sweep Hex — Structured hex mesh of a body swept from a source face to a target face: Hex Mesh with the Sweep method | ready | `mesh.hex.generate {"method":"sweep"}` |

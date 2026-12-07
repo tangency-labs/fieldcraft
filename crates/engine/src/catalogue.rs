@@ -459,7 +459,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Tet Mesh",
         Mesh,
         "Volume",
-        "Quality tet4 or tet10 mesh of a body: refined, smoothed and improved, boundary on the B-rep faces, faces tagged",
+        "Generate Tet4 or Tet10 meshes with automatic or independent boundaries, or require shared Tet4 faces on selected planar CAD interfaces",
     ).short("Tet"),
     covering(
         "mesh.cells",

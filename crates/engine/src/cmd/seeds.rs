@@ -83,11 +83,11 @@ fn face_ref(body: &Shape, index: u32) -> Option<GeometryRef> {
 }
 
 /// The faces `edge` of `body` bounds.
-fn edge_faces(body: &Shape, edge: &Edge) -> Vec<GeometryRef> {
+pub(super) fn edge_faces(body: &Shape, edge: &Edge) -> Vec<GeometryRef> {
     edge.faces.iter().filter_map(|&f| face_ref(body, f)).collect()
 }
 
-fn edge_ref(body: &Shape, edge: &Edge) -> Option<GeometryRef> {
+pub(super) fn edge_ref(body: &Shape, edge: &Edge) -> Option<GeometryRef> {
     GeometryRef::new(body.name.clone(), Entity::Edge(edge.name.clone())).ok()
 }
 
@@ -113,6 +113,15 @@ pub(crate) fn resolves(design: &Design, r: &GeometryRef) -> Result<bool> {
     })
 }
 
+pub(super) fn mesh_seed(seed: &Seed, body: &Shape, e: &Edge, tolerance: f64) -> EdgeSeed {
+    let mut name = format!("{}:{}", body.name, e.name);
+    if let Entity::Face(face) = &seed.on.entity {
+        name.push_str(" from the seed on face ");
+        name.push_str(face);
+    }
+    EdgeSeed { name, count: seed.count(e.length()) as usize, points: e.points.clone(), tolerance, bias: seed.bias, constraint: seed.constraint }
+}
+
 /// Every seed on the open design's edges, as the meshers take them: each edge seed on its edges
 /// (in the order of the seeds, which the meshers' results depend on), then on each edge without
 /// one the face seed that decides it ([`fieldcraft_model::Model::edge_seed`]), less those an edge
@@ -120,6 +129,11 @@ pub(crate) fn resolves(design: &Design, r: &GeometryRef) -> Result<bool> {
 /// ([`fieldcraft_mesh::seeds::with_face_seeds`]). A mesher matches them to its own curves by
 /// position, so a seed on an edge two partition cells share holds in both.
 pub(crate) fn edge_seeds(s: &Session) -> Result<Vec<EdgeSeed>> {
+    edge_seeds_with_refs(s, |_, _, _| {})
+}
+
+/// Keep the persistent CAD reference available to callers that combine multiple seed reports.
+pub(super) fn edge_seeds_with_refs(s: &Session, mut record: impl FnMut(&EdgeSeed, GeometryRef, &[GeometryRef])) -> Result<Vec<EdgeSeed>> {
     let Some(design) = s.design.as_deref() else { return Ok(Vec::new()) };
     let seeds = s.model.seeds();
     // Each seeded body's edge tolerance and edges, found once.
@@ -127,19 +141,14 @@ pub(crate) fn edge_seeds(s: &Session) -> Result<Vec<EdgeSeed>> {
     for body in design.bodies.iter().filter(|b| seeds.iter().any(|seed| seed.on.body == b.name)) {
         bodies.insert(body.name.as_str(), (body, (body.size()? * fieldcraft_geometry::EDGE_TOLERANCE).max(1e-4), body.edges()?));
     }
-    let to_mesh = |seed: &Seed, e: &Edge, tolerance: f64, name: String| EdgeSeed {
-        name,
-        count: seed.count(e.length()) as usize,
-        points: e.points.clone(),
-        tolerance,
-        bias: seed.bias,
-        constraint: seed.constraint,
-    };
     let mut on_edges = Vec::new();
     for seed in seeds.iter().filter(|seed| !seed.on_face()) {
         let Some((body, tolerance, edges)) = bodies.get(seed.on.body.as_str()) else { continue };
-        for e in edges.iter().filter(|e| edge_ref(body, e).is_some_and(|g| seed.on.selects(&g))) {
-            on_edges.push(to_mesh(seed, e, *tolerance, format!("{}:{}", body.name, e.name)));
+        for e in edges {
+            let Some(edge) = edge_ref(body, e).filter(|g| seed.on.selects(g)) else { continue };
+            let resolved = mesh_seed(seed, body, e, *tolerance);
+            record(&resolved, edge, &edge_faces(body, e));
+            on_edges.push(resolved);
         }
     }
     let mut on_faces = Vec::new();
@@ -147,9 +156,11 @@ pub(crate) fn edge_seeds(s: &Session) -> Result<Vec<EdgeSeed>> {
         for (body, tolerance, edges) in bodies.values() {
             for e in edges {
                 let Some(edge) = edge_ref(body, e) else { continue };
-                if let Some(face) = s.model.edge_seed(&edge, &edge_faces(body, e), e.length()).filter(|seed| seed.on_face()) {
-                    let name = format!("{}:{} from the seed on face {}", body.name, e.name, face.on.entity.name().unwrap_or_default());
-                    on_faces.push(to_mesh(face, e, *tolerance, name));
+                let adjacent = edge_faces(body, e);
+                if let Some(face) = s.model.edge_seed(&edge, &adjacent, e.length()).filter(|seed| seed.on_face()) {
+                    let resolved = mesh_seed(face, body, e, *tolerance);
+                    record(&resolved, edge, &adjacent);
+                    on_faces.push(resolved);
                 }
             }
         }
