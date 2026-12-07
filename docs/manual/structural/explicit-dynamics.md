@@ -1,18 +1,20 @@
 # Explicit dynamics
 
-An explicit dynamic step computes the transient response of a solid, 2D continuum (`plane_stress`, `plane_strain`, `axisymmetric` without twist), truss, or 2-node beam model to impact, wave
+An explicit dynamic step computes the transient response of a solid, 2D continuum (`plane_stress`, `plane_strain`, `axisymmetric` without twist), 3D structural shell (`tri3`, `quad4`), truss, or 2-node beam model to impact, wave
 propagation, short-duration loads and large, fast deformation. It integrates the equations of
-motion with the central-difference scheme on a lumped mass matrix, so each time increment is one
+motion with the central-difference scheme on a lumped mass matrix (including the 3 × 3 rotary inertia
+and `SO(3)` nodal triad updates of shells and beams), so each time increment is one
 pass over the elements, and the increment is bounded by the elements' highest frequencies. The
-elements are updated Lagrangian with an objective stress rate; materials are hypoelastic, J2
-plastic with Johnson–Cook damage and element erosion, or hyperelastic.
+elements are updated Lagrangian with an objective stress rate; solid and 2D materials are
+hypoelastic, J2 plastic with Johnson–Cook damage and element erosion, or hyperelastic, while
+shells are isotropic linear-elastic so far.
 
 | | |
 |---|---|
 | **Commands** | `solve.explicit` (solve), `model.step.create` / `model.step.edit` (define), `interaction.rigid_wall`, `solve.history` (histories), `solve.probe` (frames) |
 | **Step procedure** | `"explicit_dynamic"` |
 | **Solver** | `crates/explicit` (CPU, f64) |
-| **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron and 2D quadrilateral; constant-strain 2D triangle; Bonet–Burton average nodal pressure tetrahedron; Belytschko–Schwer / Crisfield corotational 2-node Timoshenko & Euler–Bernoulli beams (`SO(3)` nodal triads) |
+| **Method** | Central differences with variable increments (Belytschko, Liu, Moran & Elkhodary 2014, Box 6.1); Flanagan–Belytschko one-point hexahedron and 2D quadrilateral; constant-strain 2D triangle; Belytschko–Lin–Tsay one-point `quad4` shell and MITC3 `tri3` shell with `SO(3)` nodal triads; Bonet–Burton average nodal pressure tetrahedron; Belytschko–Schwer / Crisfield corotational 2-node Timoshenko & Euler–Bernoulli beams (`SO(3)` nodal triads) |
 | **Verified by** | `crates/explicit/tests/*.rs`; oracle cases `bar-pressure-wave`, `bar-rigid-wall-impact`, `j2-uniaxial-explicit`, `explicit-neo-hookean-implicit`, `explicit-*` (contact) |
 
 ## Synopsis
@@ -41,10 +43,10 @@ Step procedure (`model.step.create`, `"type": "explicit_dynamic"`):
 | `max_increments` | 1 to 10⁹ | 10⁷ | Cap on the time increments; the run stops early and says so. |
 | `output_interval` | > 0 | `end_time`/20 | Time between field frames; at most 10 000 frames over the step. |
 | `history_interval` | > 0 | `end_time`/1000 | Time between history samples; at most 10⁶ samples. |
-| `history_nodes` | set | none | Nodes whose displacement and velocity are recorded as histories (at most 1000 nodes). |
+| `history_nodes` | set | none | Nodes whose displacement, velocity (and rotation/angular velocity on shell nodes) are recorded as histories (at most 1000 nodes). |
 | `initial_velocities` | `[{"set", "velocity": [vx, vy, vz]}]` | none | Velocities at the start; a node in several sets takes the last one listed. |
 | `rigid_walls` | `[{"set", "point", "normal", "friction"}]` | none | Fixed rigid planes the set's nodes cannot pass; the normal points to the side the nodes stay on ([contact](contact.md)). |
-| `hourglass` | `{"type": "viscous" \| "stiffness", "coefficient"}` | viscous, 0.1 | Hourglass control of one-point hexahedra and 2D quadrilaterals; coefficient 0 to 0.25. |
+| `hourglass` | `{"type": "viscous" \| "stiffness", "coefficient"}` | viscous, 0.1 | Hourglass control of one-point hexahedra, 2D quadrilaterals, and 3D `quad4` shells; coefficient 0 to 0.25. |
 | `bulk_viscosity` | `{"linear", "quadratic"}` | 0.06, 1.5 | Artificial bulk viscosity coefficients, each 0 to 10. |
 | `nonlinear_geometry` | bool | `true` | Updated Lagrangian kinematics; `false` keeps the gradients of the undeformed mesh. |
 | `stress_rate` | `"jaumann"` \| `"green_naghdi"` | `"jaumann"` | The objective stress rate of large deformation. |
@@ -115,6 +117,8 @@ of the undeformed mesh: small-strain elasticity and plasticity.
 | tet4, full integration | Average nodal pressure tetrahedron (Bonet & Burton 1998), in rate form |
 | quad4, reduced integration (`plane_stress`, `plane_strain`, `axisymmetric`) | One-point uniform-strain 2D quadrilateral with Flanagan–Belytschko hourglass control (`h = [1, −1, 1, −1]`), row-sum lumped mass, and updated thickness (`t` evolves with out-of-plane strain in nonlinear plane stress; `2πr` revolved volume and `b_θ = 2π ∫ N dA` in axisymmetric) |
 | tri3, full integration (`plane_stress`, `plane_strain`, `axisymmetric`) | Constant-strain 2D triangle (`V/3` lumped mass in plane, exact `∫ N_I 2πr dA` in axisymmetric) with plane stress thickness evolution, plane strain (`ε_zz = 0`), or axisymmetric hoop strain |
+| quad4, reduced integration (`shell`) | Belytschko–Lin–Tsay one-point structural shell (`6 DOFs/node`) with Flanagan–Belytschko orthogonal hourglass control on membrane (`u`, `v`), out-of-plane warping (`w`), and bending (`θ_x`, `θ_y`) modes, warped rigid links (Belytschko, Wong & Chiang 1992), and Hughes–Brezzi drilling |
+| tri3, full integration (`shell`) | Flat `MITC3` triangular structural shell (`6 DOFs/node`) with assumed transverse shear strains and Hughes–Brezzi drilling |
 | rod2 | Elastic truss, lumped (HRZ) mass; corotational under nonlinear geometry: strain (l − L)/L, force along the current axis |
 | rod3 | Elastic truss with small displacements (`K u`) |
 | beam2 (`timoshenko`, `euler_bernoulli`) | Two-node structural beam (6 DOFs/node in 3D, `Ux, Uy, Rz` active in 2D planar models) with 3 × 3 lumped rotary inertia (half polar inertia about the beam axis, HRZ-scaled bending rotary inertia about the transverse axes) and Belytschko–Schwer / Crisfield corotational `SO(3)` nodal triads under nonlinear geometry |
@@ -157,6 +161,27 @@ on axisymmetric `quad4` uses effective circumference `t_eff = V / A = 2π r̄`, 
 use the mass-weighted 3D bound `ω² ≤ k λ_max(Σ b_I b_Iᵀ / m_I) / V` with wave speed `√(M/ρ)`.
 Plane stress, plane strain, `rod2`, `beam2`, and discrete elements may share nodes in the same
 plane model; axisymmetric models refuse mixing with plane, truss, or beam sections.
+
+**3D structural shells (`quad4` reduced integration, `tri3` full integration).** Shell nodes carry
+six active degrees of freedom (`Ux, Uy, Uz, Rx, Ry, Rz`) via `DofLayout`, so solids, trusses, and
+shells can share nodes in the same 3D model (rotational BCs, `Symmetry` planes, `Load::Moment`,
+`Load::Pressure` on shell faces, torsional springs/dashpots, and diagonal point-mass rotary inertia
+all act on shell nodes). Sections use `points` (2–15) Gauss–Legendre integration across the offset
+thickness `[e − t/2, e + t/2]`: one point samples only the mid-surface and integrates no bending
+stiffness (`t³/12`), so `points < 2` is refused (the implicit shell integrates the section in closed
+form, which the explicit shell does not). With `nonlinear_geometry: true`, nodal finite-rotation triads
+`R ∈ SO(3)` are updated once per increment via `exp_so3(Δθ)` (`update_rotational_triads`) and
+elements compute strains in a corotational frame constructed from the current node coordinates and
+nodal triads (remaining objective under arbitrarily large 3D rigid rotations). Lumped translational
+mass is `ρ t a_i` and isotropic rotary inertia is `ρ t max(t²/12 + e², A/12) a_i`
+(Belytschko, Lin & Tsay 1984, §3; Hughes, Cohen & Haroun 1978), keeping flexural/drilling
+frequencies comparable to membrane CFL bounds even on thin shells (`t ≪ √A`). For `quad4` shells,
+Flanagan–Belytschko orthogonal hourglass control acts on the membrane (`u, v`), out-of-plane
+warping (`w`, scaled by `κ_s G I_t / A` per Belytschko & Tsay 1983 and Belytschko, Lin
+& Tsay 1984), and bending (`θ_x, θ_y`) modes in either viscous or stiffness form, and the closed-form
+element spectral bound (`critical_frequency_bound`) accounts for membrane, bending, transverse
+shear, drilling, and both stiffness and viscous hourglass stabilization (via the lagged-damping
+criterion `(2/ω)(√(1 + ξ²) − ξ)` of Belytschko et al. 2014, §6.3).
 
 **Average nodal pressure.** Each node's volumetric strain increment is the volume-weighted mean of
 its tetrahedra's; each tetrahedron takes the mean of its nodes' as its own, so its pressure
@@ -208,6 +233,15 @@ step of the gyroscopic term (which multiplies a transverse perturbation of the a
 nutation frequency, at most `|Ω|` times the ratio of the largest to the smallest principal inertia
 of the node (`|Ω|` for a symmetric inertia).
 
+A shell's bound (membrane, bending, transverse shear, drilling and hourglass modes) adds, like a
+beam's, the squared bound of the springs on its nodes (the springs and the shell act on the same
+degrees of freedom, such as the drilling rotation), and the dashpots on them damp its increment as
+they do a beam's; the spin limit above applies to shell nodes too.
+The shell's force is the strain of the reference shape on the current frame (a
+small-strain element in a large-motion frame, like the beam): it is not the gradient of an energy,
+and its tangent stiffness grows by about `2λ − 1` under an in-plane stretch `λ`, which the bound
+does not follow. Stretches of tens of percent are outside what it is made for.
+
 ### Materials
 
 | Material | Explicit update |
@@ -247,23 +281,23 @@ increment follows the tangent: each element's frequency bound is scaled by the r
 tangent's largest normal stiffness, plus the stress, to the small-strain one. Logarithmic strain is
 the strain output.
 
-**Thermal strain.** A step's temperature loads strain the solid elements: each element's mean nodal
+**Thermal strain.** A step's temperature loads strain the solid and 2D elements: each element's mean nodal
 temperature change from its material's reference is reached linearly over the step, so the thermal
-strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). Trusses and beams
-take no thermal strain (a warning says so).
+strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). Trusses, beams,
+and shells take no thermal strain in explicit dynamics (a warning says so).
 
 ### Mass scaling
 
-Opt-in per step: every solid element and 2-node beam element (of the set, or of the model) whose
-stable increment times the step's scale is below `target_increment` has its density raised by
+Opt-in per step: every continuum, 2-node beam, or 3D shell element (of the set, or of the model)
+whose stable increment times the step's scale is below `target_increment` has its density raised by
 (target / increment)², which brings its increment to the target. For solids, its lumped masses,
 frequency bound and hourglass and bulk-viscosity scales follow; adiabatic heating keeps the
-physical density. For beams, both translational lumped mass and 3 × 3 rotary inertia scale by the
-same factor, so scaling a selected beam can change its flexural and torsional dynamic response in a
-mixed model. The kinetic energy of the added mass is reported (`energy.added_kinetic`, part of the
-kinetic energy, so the balance holds). Mass scaling adds inertia only: gravity and centrifugal
-loads keep the physical weight (density × volume), for solids and beams alike, so a scaled model
-accelerates less; use it for quasi-static runs.
+physical density. For beams and shells, both translational lumped mass and rotary inertia scale by
+the same factor, so scaling a selected structural element can change its flexural and torsional
+dynamic response in a mixed model. The kinetic energy of the added mass is reported
+(`energy.added_kinetic`, part of the kinetic energy, so the balance holds). Mass scaling adds
+inertia only: gravity and centrifugal loads keep the physical weight (density × volume), for
+solids, beams and shells alike, so a scaled model accelerates less; use it for quasi-static runs.
 
 ### Energy account
 
@@ -333,18 +367,22 @@ The reply of `solve.explicit`:
 | `warnings` | As listed under Algorithm |
 
 Field frames (`solve.probe` with `frame`, `results.frame`): per node displacement and velocity
-(plus rotation vector and angular velocity when beams are present; all of them need `"displacement"`
-in the step's output); per element (one value each)
-the stress and, with `"strain"` output, the accumulated strain (small strain: the strain; large
-deformation: the integral of the rate of deformation, rotated with the material; hyperelastic:
-logarithmic), plus local beam end section forces and moments (`N, V_y, V_z, T, M_y, M_z`) in
-`solve.probe` (kept whatever the step's output, so a beam probes without `"stress"`); with plasticity the equivalent plastic strain, damage, temperature (NaN where the
-material has none) and whether the element has eroded.
+(plus rotation vector and angular velocity when beams or shells are present; all of them need
+`"displacement"` in the step's output); per element (one value each) the stress and, with `"strain"`
+output, the accumulated strain (small strain: the strain; large deformation: the integral of the
+rate of deformation, rotated with the material; hyperelastic: logarithmic), plus local beam end
+section forces and moments (`N, V_y, V_z, T, M_y, M_z`; kept whatever the step's output, so a beam
+probes without `"stress"`) and shell section forces and surface stresses (`ShellFrame`, with
+`"stress"` output) in `solve.probe` (each value of a vector is shown in its own unit, and the
+`units` entry of a beam's `ends` or a shell's `forces` names both: the shell's `N_x, N_y, N_xy,
+Q_x, Q_y` are forces per length and its `M_x, M_y, M_xy` moments per length, in force units); with
+plasticity the equivalent plastic strain, damage, temperature (NaN where the material has none) and
+whether the element has eroded.
 
 Histories (`solve.history`): time, increment, the energy account, total momentum, the sum of the
-forces (and constraint moments when beams are present) of the boundary conditions and rigid walls,
-the normal force across each contact, and the history nodes' displacement and velocity (plus
-rotation and angular velocity on beam models).
+forces (and `constraint_moment` when rotational DOFs are active) of the boundary conditions and
+rigid walls, the normal force across each contact, and the history nodes' displacement and velocity
+(plus `rotation` and `angular_velocity` on beam and shell models).
 
 ## Worked example
 
@@ -438,6 +476,7 @@ Tests in `crates/explicit/tests/`:
 | `plane_continuum.rs` | `quad4` & `tri3` (`plane_stress`, `plane_strain`): rigid motion, patch test, 90° objectivity, Dienes simple shear, J2 plasticity, Neo-Hookean, 1D plane wave & convergence, thickness, loads/BCs, mixed elements, energy/momentum balance, determinism & refusals | 2–4 % (wave); exact determinism |
 | `axisymmetric.rs` | `quad4` & `tri3` (`axisymmetric` without twist): rigid axial motion, patch & pressure equilibrium, Lamé thick cylinder + convergence, solid cylinder on `r = 0` (automatic `u_r = 0`, centrifugal, thermal, J2, Neo-Hookean, energy balance), axial wave & `O(Δt²)` convergence, mass scaling, determinism & refusals | 1.5–4 % (Lamé, wave, centrifugal); exact determinism |
 | `beams.rs` | `beam2` (`timoshenko`, `euler_bernoulli`): rigid translation & finite 3D `SO(3)` rotation objectivity, cantilever bending under tip force & moment, bending & torsional natural frequencies, full-circle large-rotation roll-up (`M = 2πEI/L`), planar mixed beam+`quad4` & 2D `I33` rotary inertia, rotational spring/dashpot & diagonal 3D rotary inertia, mass scaling, determinism & refusals | 2–3 % (deflection, frequency & roll-up); exact determinism |
+| `shells.rs` | `quad4` & `tri3` 3D shells: 135° SO(3) objectivity (flat & warped), membrane/bending patch tests (offset & thickness points), Navier simply-supported plate static deflection & frequency, Scordelis–Lo roof benchmark, moments/rotary inertia/rotational springs/mass scaling, mixed solid+shell & beam+shell triad-once determinism & refusals (`points < 2`) | < 3.5 % (Navier & Scordelis–Lo); exact determinism |
 | `verification.rs::runs_are_bit_identical`, `caps_and_unsupported_models_are_errors` | determinism; caps and refusals | exact |
 
 Pending: `taylor-bar` (copper, Wilkins & Guinan 1973) waits for the measured shapes to be
@@ -447,17 +486,20 @@ transcribed.
 
 - Elements: one-point hex8 (reduced integration), full-integration tet4, one-point 2D quad4
   (reduced integration) and full-integration 2D tri3 (`plane_stress`, `plane_strain`,
-  `axisymmetric` without twist), rod2, rod3, and two-node beams (`beam2`, Timoshenko and
+  `axisymmetric` without twist), 3D Belytschko–Lin–Tsay `quad4` shell (reduced integration) and
+  `MITC3` `tri3` shell (full integration), rod2, rod3, and two-node beams (`beam2`, Timoshenko and
   Euler–Bernoulli, linear or corotational `SO(3)`). Fully integrated or incompatible-mode
   hex8/quad4, reduced tet4/tri3/beam2, incompatible-mode beam2, `beam3`, hybrid sections,
-  quadratic solids/2D elements (`tri6`, `quad8`), `generalized_plane_strain`, `axisymmetric` with
-  twist, and shells are refused. `rod3` is small-displacement only.
-- Beams require isotropic linear-elastic materials (orthotropic, plastic, damaging, eroding, and
-  hyperelastic beam materials, as well as `pipe_pressure`, are refused); in 2D planar models,
-  beam orientations must lie along Z (`Ux, Uy, Rz` active) and applied moments must act about Z.
-  Beam and axisymmetric sections cannot be mixed in one model. A 2D model takes Timoshenko beams only
-  (an Euler–Bernoulli section is refused there by the model check), and a spring or dashpot about X or
-  Y on a 2D beam node is refused (only rotation about Z is active).
+  quadratic solids/2D elements (`tri6`, `quad8`), `generalized_plane_strain`, and `axisymmetric` with
+  twist are refused. `rod3` is small-displacement only.
+- Beams and shells require isotropic linear-elastic materials (orthotropic, plastic, damaging,
+  eroding, and hyperelastic beam/shell materials, `pipe_pressure`, and single-point `points < 2`
+  shell thickness integration are refused); in 2D planar models, beam orientations must lie along Z
+  (`Ux, Uy, Rz` active) and applied moments must act about Z. 2D plane/axisymmetric sections cannot
+  be mixed with 3D shells, and beam and axisymmetric sections cannot be mixed in one model. A 2D
+  model takes Timoshenko beams only (an Euler–Bernoulli section is refused there by the model
+  check), and a spring or dashpot about X or Y on a 2D beam node is refused (only rotation about Z
+  is active).
 - The corotational beam takes small rotations of its ends relative to the element's frame (bending
   or twist of the element itself, not the motion of the beam; Crisfield 1990, Battini & Pacoste
   2002), and its accuracy falls with them well before a quarter turn. The rotation of each end
@@ -473,18 +515,20 @@ transcribed.
   node turns past 162° (0.9 π), where the vector is no longer continuous. A 2D model keeps the sum
   of the increments about Z, which is exact.
 - Mass scaling does not scale gravity and centrifugal loads (see Mass scaling).
-- Contact on 2D continuum models is refused until its own increment adds edge-to-edge 2D contact;
-  2D rigid walls, edge pressures (`Load::Pressure` on planar edges), `Symmetry`, and
+- Contact on 2D continuum models and 3D shells is refused (contact acts on `hex8` and `tet4`
+  faces): a named surface that holds shell faces is refused, and a general contact without a surface
+  takes the exterior faces of the solid elements only, so the shells of a mixed model are left out of
+  it. 2D rigid walls, edge pressures (`Load::Pressure` on planar edges), `Symmetry`, and
   `Frictionless` BCs require in-plane (`z = 0`) normals and zero out-of-plane (`Uz`, `Rx`, `Ry`)
   motion.
-- Orthotropic materials are refused on nodal-pressure tet4 and beams, and with plasticity, damage
-  or erosion; orthotropic thermal expansion is refused.
+- Orthotropic materials are refused on nodal-pressure tet4, beams, and shells, and with plasticity,
+  damage or erosion; orthotropic thermal expansion is refused.
 - Hyperelastic materials need nonlinear geometry and take no thermal strain (both refused by
   name).
 - Couplings, ties, boundary conditions and loads on reference points, temperature boundary
   conditions, and heat loads are refused. Applied moments, rotary inertia (diagonal `I11`, `I22`,
   `I33` in 3D, or `I33` about Z on 2D planar beam nodes; off-diagonal inertia is refused), and
-  rotational springs/dashpots require nodes with rotational degrees of freedom (`beam2`).
+  rotational springs/dashpots require nodes with rotational degrees of freedom (`beam2` or `shell`).
 - Pressure loads act on the undeformed faces with constant magnitude.
 - The faces exposed by eroded elements do not join contact.
 - Every material needs a density.
@@ -493,14 +537,15 @@ transcribed.
 
 - `crates/explicit/src/integrate.rs`: `solve_explicit`, the time loop, constraints, energy
   account, output schedule, warnings.
-- `crates/explicit/src/elements.rs`: hexahedron, tetrahedron, 2D quadrilateral, and 2D
-  triangle forces, stress update, plane-stress condensation and thickness evolution, hourglass,
-  bulk viscosity, critical increments, erosion (`Failure`).
-- `crates/explicit/src/system.rs`: the explicit system from the model, materials, refusals, mass
+- `crates/explicit/src/elements.rs`: hexahedron, tetrahedron, 2D quadrilateral, 2D triangle, and
+  3D shell (`tri3`, `quad4`) forces, `SO(3)` nodal triad updates, stress update, plane-stress
+  condensation and thickness evolution, hourglass, bulk viscosity, critical increments, erosion (`Failure`).
+- `crates/explicit/src/system.rs`: the explicit system from the model (`DofLayout`), materials, refusals, mass
   scaling, loads, temperatures, prescribed velocities.
-- `crates/explicit/src/discrete.rs`: trusses, point masses, springs and dashpots.
+- `crates/explicit/src/discrete.rs`: trusses, point masses, isotropic rotary inertia, springs and dashpots.
 - `crates/explicit/src/contact.rs`: penalty contact ([contact](contact.md)).
-- `crates/explicit/src/result.rs`: `ExplicitResult`, `Energies`, `Frame`, `History`.
+- `crates/explicit/src/result.rs`: `ExplicitResult`, `Energies`, `Frame`, `History`, `ShellFrame`.
+- `crates/fem/src/shell.rs`: `ExplicitShell` kernels, thickness quadrature, corotational kinematics, frequency bounds.
 - `crates/fem/src/plasticity.rs`: `J2::radial_return`, Johnson–Cook flow and damage.
 - `crates/fem/src/rotation.rs`, `crates/fem/src/uniform.rs`: objective rotations, frequency
   bounds.
@@ -524,3 +569,9 @@ transcribed.
 - G. R. Johnson, W. H. Cook. *Fracture characteristics of three metals subjected to various strains, strain rates, temperatures and pressures.* Eng. Fract. Mech. 21(1):31–48, 1985. doi:[10.1016/0013-7944(85)90052-9](https://doi.org/10.1016/0013-7944(85)90052-9)
 - G. R. Johnson, R. A. Stryk. *Eroding interface and improved tetrahedral element algorithms for high-velocity impact computations in three dimensions.* Int. J. Impact Eng. 5:411–421, 1987. doi:[10.1016/0734-743X(87)90057-1](https://doi.org/10.1016/0734-743X(87)90057-1)
 - T. Belytschko, J. I. Lin. *A three-dimensional impact-penetration algorithm with erosion.* Int. J. Impact Eng. 5:111–127, 1987. doi:[10.1016/0734-743X(87)90033-9](https://doi.org/10.1016/0734-743X(87)90033-9)
+- T. Belytschko, C.-S. Tsay. *A stabilization procedure for the quadrilateral plate element with one-point quadrature.* IJNME 19(3):405–419, 1983.
+- T. Belytschko, J. I. Lin, C.-S. Tsay. *Explicit algorithms for the nonlinear dynamics of shells.* CMAME 42(2):225–251, 1984.
+- T. Belytschko, B. L. Wong, H.-Y. Chiang. *Advances in one-point quadrature shell elements.* CMAME 96(1):93–107, 1992.
+- T. J. R. Hughes, M. Cohen, M. Haroun. *Reduced and selective integration techniques in the finite element analysis of plates.* Nucl. Eng. Des. 46(1):203–222, 1978.
+- T. J. R. Hughes, F. Brezzi. *On drilling degrees of freedom.* CMAME 72(1):105–121, 1989.
+- P.-S. Lee, K.-J. Bathe. *Development of MITC isotropic triangular shell finite elements.* Comput. Struct. 82(11–13):945–962, 2004.

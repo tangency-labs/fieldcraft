@@ -3,6 +3,8 @@
 
 use serde::Serialize;
 
+pub use fieldcraft_fem::shell::ShellStress;
+
 use crate::elements::Failure;
 
 /// The energy account at one time (Belytschko, Liu, Moran, Elkhodary 2014, §6.2.3). The works of
@@ -63,6 +65,13 @@ pub struct BeamFrame {
     pub forces: fieldcraft_fem::beam::BeamForces,
 }
 
+/// Section forces and surface stresses of one shell element at one frame.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ShellFrame {
+    pub label: u32,
+    pub stress: fieldcraft_fem::shell::ShellStress,
+}
+
 /// The fields at one time. Vectors that the step's output does not request are empty.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
@@ -96,6 +105,10 @@ pub struct Frame {
     /// step's output (empty only without beams).
     #[serde(default)]
     pub beams: Vec<BeamFrame>,
+    /// Section forces and surface stresses per shell element in label order (empty without shells
+    /// or stress output).
+    #[serde(default)]
+    pub shells: Vec<ShellFrame>,
 }
 
 /// An element removed from the analysis.

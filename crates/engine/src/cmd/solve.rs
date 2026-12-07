@@ -8,7 +8,7 @@ use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::AnalyticSurface;
 use fieldcraft_model::FluidDomain;
 use fieldcraft_model::units::Quantity;
-use fieldcraft_model::{BoxFace, DisplaySystem, Model, Procedure};
+use fieldcraft_model::{BoxFace, DisplaySystem, Model, Procedure, SectionKind};
 use fieldcraft_parallel as parallel;
 use fieldcraft_solver::{
     FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity,
@@ -696,17 +696,33 @@ fn run_explicit(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn explicit_dofs(r: &ExplicitResult, model: &Model, planar: bool) -> usize {
-    let mut beam_nodes = std::collections::BTreeSet::new();
-    if let Some(beams) = r.frames.first().map(|f| f.beams.as_slice()) {
-        for b in beams {
+    let mut rotational = std::collections::BTreeSet::new();
+    if let Some(frame) = r.frames.first() {
+        for b in &frame.beams {
             if let Some(el) = model.element(b.label) {
-                beam_nodes.extend(el.nodes.iter().copied());
+                rotational.extend(el.nodes.iter().copied());
+            }
+        }
+        for s in &frame.shells {
+            if let Some(el) = model.element(s.label) {
+                rotational.extend(el.nodes.iter().copied());
+            }
+        }
+    }
+    for sec in model.sections().values() {
+        if matches!(sec.kind, SectionKind::Beam { .. } | SectionKind::Shell { .. })
+            && let Ok(resolved) = model.resolve_set(&sec.set)
+        {
+            for &el in &resolved.elements {
+                if let Some(elem) = model.element(el) {
+                    rotational.extend(elem.nodes.iter().copied());
+                }
             }
         }
     }
     r.nodes
         .iter()
-        .map(|l| match (planar, beam_nodes.contains(l)) {
+        .map(|l| match (planar, rotational.contains(l)) {
             (true, true) => 3,
             (true, false) => 2,
             (false, true) => 6,
@@ -1964,6 +1980,13 @@ fn show_probe(out: &mut Value, r: &StepResult, display: &fieldcraft_model::Displ
         use fieldcraft_model::units::Quantity as Q;
         *unit = json!(format!("{} (N, V_y, V_z), {} (T, M_y, M_z)", display.symbol(Q::Force), display.symbol(Q::Moment)));
     }
+    // A shell's section forces hold forces per length then moments per length (force units).
+    if let Some(unit) = units.get_mut("forces") {
+        use fieldcraft_model::units::Quantity as Q;
+        if *unit == json!(display.symbol(Q::ForcePerLength)) {
+            *unit = json!(format!("{} (N_x, N_y, N_xy, Q_x, Q_y), {} (M_x, M_y, M_xy)", display.symbol(Q::ForcePerLength), display.symbol(Q::Force)));
+        }
+    }
     if let Some(o) = out.as_object_mut() {
         o.insert("units".into(), Value::Object(units));
     }
@@ -2406,10 +2429,15 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
                 "temperature": f.temperature.get(i),
                 "eroded": f.failed.get(i),
             });
-            if let Some(beam) = f.beams.iter().find(|b| b.label == l)
+            if let Some(beam) = by_label(&f.beams, l, |b| b.label)
                 && let Some(map) = obj.as_object_mut()
             {
                 map.insert("beam".into(), json!(beam.forces));
+            }
+            if let Some(shell) = by_label(&f.shells, l, |s| s.label)
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert("shell".into(), json!(shell.stress));
             }
             Ok(obj)
         })
@@ -4588,6 +4616,106 @@ pub(crate) mod tests {
 
         let err = s.execute("solve.explicit", &json!({"step": "Flex", "max_dofs": 23})).unwrap_err().to_string();
         assert!(err.contains("24 degrees of freedom") && err.contains("23"), "expected 24-DOF limit error, got: {err}");
+    }
+
+    #[test]
+    fn explicit_shell_through_commands() {
+        let mut s = Session::default();
+        let mut script = Vec::new();
+        for (label, xyz) in [(1, [0, 0, 0]), (2, [10, 0, 0]), (3, [20, 0, 0]), (4, [0, 5, 0]), (5, [10, 5, 0]), (6, [20, 5, 0])] {
+            script.push(json!({"command": "mesh.node.add", "params": {"label": label, "xyz": xyz}}));
+        }
+        script.extend([
+            json!({"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 5, 4]}}),
+            json!({"command": "mesh.element.add", "params": {"label": 2, "kind": "quad4", "nodes": [2, 3, 6, 5]}}),
+            json!({"command": "model.material.create", "params": {
+                "name": "Steel", "elastic": {"type": "isotropic", "young": 210_000.0, "poisson": 0.3}, "density": 7.85e-9
+            }}),
+            json!({"command": "model.set.create", "params": {"name": "plate", "elements": [1, 2]}}),
+            json!({"command": "model.set.create", "params": {"name": "root", "nodes": [1, 4]}}),
+            json!({"command": "model.set.create", "params": {"name": "tip", "nodes": [3, 6]}}),
+            json!({"command": "model.section.create", "params": {
+                "name": "skin", "set": "plate", "material": "Steel",
+                "kind": {"type": "shell", "thickness": 1.0, "points": 3},
+                "formulation": {"integration": "reduced"}
+            }}),
+            json!({"command": "model.boundary_condition.create", "params": {
+                "name": "clamp", "type": "fixed", "target": {"set": "root"}
+            }}),
+            json!({"command": "model.amplitude.create", "params": {
+                "name": "ramp", "type": "smooth_step", "start_time": 0.0, "start_value": 0.0, "end_time": 5.0e-5, "end_value": 1.0
+            }}),
+            json!({"command": "model.load.create", "params": {
+                "name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0.0, 0.0, -5.0], "amplitude": "ramp"
+            }}),
+            json!({"command": "model.load.create", "params": {
+                "name": "twist", "type": "moment", "target": {"set": "tip"}, "vector": [0.0, 10.0, 0.0], "amplitude": "ramp"
+            }}),
+            json!({"command": "model.step.create", "params": {
+                "name": "Bend",
+                "procedure": {"type": "explicit_dynamic", "end_time": 1.5e-4, "dt_scale": 0.5, "output_interval": 5.0e-5, "history_interval": 1.0e-5, "history_nodes": "tip"},
+                "boundary_conditions": ["clamp"],
+                "loads": ["push", "twist"]
+            }}),
+        ]);
+        s.run_script(&Value::Array(script)).unwrap();
+        let r = s.execute("solve.explicit", &json!({"step": "Bend"})).unwrap();
+        assert_eq!(r["completed"].as_bool(), Some(true), "{r}");
+        assert_eq!(r["dofs"].as_u64(), Some(36), "6 nodes * 6 active DOFs: {r}");
+        assert!(r["energy_balance"].as_f64().unwrap() < 0.05, "{r}");
+
+        let probe = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap();
+        assert!(probe["nodes"][0]["displacement"][2].as_f64().unwrap() < 0.0, "{probe}");
+        assert!(probe["nodes"][0]["rotation"][1].as_f64().unwrap() > 0.0, "{probe}");
+        assert_eq!(probe["nodes"][0]["angular_velocity"].as_array().unwrap().len(), 3, "{probe}");
+        assert_eq!(probe["units"]["rotation"], "rad", "{probe}");
+        assert_eq!(probe["units"]["angular_velocity"], "rad/s", "{probe}");
+        assert_eq!(probe["elements"][0]["shell"]["forces"].as_array().unwrap().len(), 4, "{probe}");
+        let force_units = probe["units"]["forces"].as_str().unwrap();
+        assert!(force_units.contains("(N_x, N_y, N_xy, Q_x, Q_y)") && force_units.contains("(M_x, M_y, M_xy)"), "{probe}");
+        assert!(probe["elements"][0]["shell"]["forces"][0][3].as_f64().unwrap().abs() > 0.0, "{probe}");
+
+        let hist = s.execute("solve.history", &json!({"step": "Bend", "every": 1})).unwrap();
+        assert!(!hist["time"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["nodes"][0]["rotation"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["nodes"][0]["angular_velocity"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["constraint_moment"].as_array().unwrap().is_empty(), "{hist}");
+        // Session::default() displays in mm-t-s-N-MPa, so SI N·m moments convert ×1000 to N·mm.
+        assert_eq!(hist["units"]["moment"], "N·mm", "{hist}");
+        assert_eq!(hist["units"]["angle"], "rad", "{hist}");
+        assert_eq!(hist["units"]["angular_velocity"], "rad/s", "{hist}");
+        let raw_last_moment = match s.result("Bend").unwrap().as_ref() {
+            StepResult::Explicit(er) => *er.history.constraint_moment.last().unwrap(),
+            other => panic!("expected explicit result, got {other:?}"),
+        };
+        let shown_last_moment = hist["constraint_moment"].as_array().unwrap().last().unwrap();
+        for k in 0..3 {
+            let got = shown_last_moment[k].as_f64().unwrap();
+            let want = raw_last_moment[k] * 1000.0;
+            assert!((got - want).abs() <= 1e-9 * (1.0 + want.abs()), "moment[{k}]: {got} vs {want}");
+        }
+
+        // A saved .fieldcraft keeps the rotational and shell fields (optional arrays of the `explicit` kind).
+        let dir = std::env::temp_dir().join(format!("fieldcraft-explicit-shell-io-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shell.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut reopened = Session::default();
+        let opened = reopened.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(opened["warnings"], json!([]), "{opened}");
+        assert_eq!(reopened.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap(), probe);
+        assert_eq!(reopened.execute("solve.history", &json!({"step": "Bend", "every": 1})).unwrap(), hist);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let contour = s.execute("results.contour", &json!({"step": "Bend", "field": "von_mises"})).unwrap();
+        assert_eq!(contour["contour"]["field"], "von_mises", "{contour}");
+        assert!(contour["contour"]["range"]["max"]["value"].as_f64().unwrap() > 0.0, "{contour}");
+
+        // Hostile parameter: max_dofs below 36 (6 nodes * 6) is refused and preserves the stored result.
+        let err = s.execute("solve.explicit", &json!({"step": "Bend", "max_dofs": 35})).unwrap_err().to_string();
+        assert!(err.contains("36 degrees of freedom") && err.contains("35"), "expected shell DOF-limit error, got: {err}");
+        let probe_after = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap();
+        assert_eq!(probe_after, probe);
     }
 
     /// A mass on a spring and a dashpot, defined, solved and written through commands; editing
