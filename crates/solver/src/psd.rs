@@ -62,6 +62,15 @@ const ONE_THIRD_OCTAVE: f64 = 1.259_921_049_894_873_2;
 /// allocations on hostile multi-hundred-decade gaps).
 const MAX_SUBDIVISIONS_PER_GAP: usize = 64;
 
+/// Fixed node tile size for parallel modal superposition (chosen so work partitioning does not
+/// depend on thread count and cancellation is checked once per tile).
+const NODE_TILE: usize = 256;
+
+/// Sub-tile size inside each parallel tile so the four `t_i` stress accumulators
+/// (`4 * 64 * 6 * 8 = 12 KiB`) plus the active source mode slice (`3 KiB`, `15 KiB` total;
+/// half as much for 3-component displacements) stay L1d-resident.
+const SUB_TILE: usize = 64;
+
 /// Interpolation law between adjacent tabulated PSD breakpoints.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -409,8 +418,12 @@ fn mode_nodal_stresses(
         }
     }
     let structural = mesh.structural_kinds();
-    for s in &mesh.structural {
-        fieldcraft_model::progress::check()?;
+    let progress = fieldcraft_model::progress::current();
+    let all_shells = parallel::map_grained(mesh.structural.len(), GRAIN, |i| -> Result<_> {
+        if let Some(p) = &progress {
+            p.check()?;
+        }
+        let Some(s) = mesh.structural.get(i) else { return Err(Error::Internal("structural element index".into())) };
         let at = |err| Error::element(s.label, err);
         let mut own = Vec::with_capacity(s.nodes.len() * structural.len());
         for &node in &s.nodes {
@@ -436,7 +449,12 @@ fn mode_nodal_stresses(
             StructuralKernel::AxiShell(shell) => shell.stresses(&ue).map_err(at)?,
             StructuralKernel::Beam(_) | StructuralKernel::Beam3(_) => return Err(Error::Internal("beam in a stress pass".into())),
         };
-        for (layer, surface) in [&stress.top, &stress.bottom].into_iter().enumerate() {
+        Ok((stress.top, stress.bottom))
+    });
+    for (s, computed) in mesh.structural.iter().zip(all_shells) {
+        fieldcraft_model::progress::check()?;
+        let (top, bottom) = computed?;
+        for (layer, surface) in [&top, &bottom].into_iter().enumerate() {
             for (n, v) in s.nodes.iter().zip(surface) {
                 add(&mut sum, &mut count, layer, *n, v);
             }
@@ -518,6 +536,410 @@ fn modal_covariance(
     Ok((cq, input_ms))
 }
 
+/// Whether the row-major `m × m` matrix `cq` is symmetric (`C_ij == C_ji` for all `i, j`).
+fn is_symmetric(cq: &[f64], m: usize) -> bool {
+    if m.checked_mul(m) != Some(cq.len()) {
+        return false;
+    }
+    for i in 0..m {
+        for j in (i + 1)..m {
+            if cq.get(i * m + j) != cq.get(j * m + i) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Gather `len` consecutive nodes starting at `start` from each mode into a contiguous
+/// mode-major scratch buffer `dst` (`m * len` entries), zero-filling any out-of-range tail.
+fn gather_sub_tile<const K: usize>(modes: &[&[[f64; K]]], start: usize, len: usize, dst: &mut [[f64; K]]) {
+    for (i, &mode) in modes.iter().enumerate() {
+        let Some(out) = i.checked_mul(len).and_then(|lo| lo.checked_add(len).and_then(|hi| dst.get_mut(lo..hi))) else {
+            continue;
+        };
+        if let Some(src) = start.checked_add(len).and_then(|end| mode.get(start..end)) {
+            out.copy_from_slice(src);
+        } else {
+            let avail = mode.len().saturating_sub(start).min(len);
+            if let (Some(dst_head), Some(src_head)) = (out.get_mut(..avail), start.checked_add(avail).and_then(|end| mode.get(start..end))) {
+                dst_head.copy_from_slice(src_head);
+            }
+            if let Some(dst_tail) = out.get_mut(avail..) {
+                dst_tail.fill([0.0; K]);
+            }
+        }
+    }
+}
+
+#[inline]
+fn scale_copy(dst: &mut [f64], src: &[f64], scale: f64) {
+    if scale == 0.0 {
+        dst.fill(0.0);
+    } else {
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = scale * s;
+        }
+    }
+}
+
+#[inline]
+fn axpy(dst: &mut [f64], src: &[f64], scale: f64) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d += scale * s;
+    }
+}
+
+#[inline]
+fn axpy4(d0: &mut [f64], d1: &mut [f64], d2: &mut [f64], d3: &mut [f64], src: &[f64], w: [f64; 4]) {
+    let [w0, w1, w2, w3] = w;
+    for ((((y0, y1), y2), y3), &x) in d0.iter_mut().zip(d1).zip(d2).zip(d3).zip(src) {
+        *y0 += w0 * x;
+        *y1 += w1 * x;
+        *y2 += w2 * x;
+        *y3 += w3 * x;
+    }
+}
+
+#[inline]
+fn axpy4_sparse(d0: &mut [f64], d1: &mut [f64], d2: &mut [f64], d3: &mut [f64], src: &[f64], w: [f64; 4]) {
+    let [w0, w1, w2, w3] = w;
+    if w0 != 0.0 && w1 != 0.0 && w2 != 0.0 && w3 != 0.0 {
+        axpy4(d0, d1, d2, d3, src, w);
+    } else {
+        if w0 != 0.0 {
+            axpy(d0, src, w0);
+        }
+        if w1 != 0.0 {
+            axpy(d1, src, w1);
+        }
+        if w2 != 0.0 {
+            axpy(d2, src, w2);
+        }
+        if w3 != 0.0 {
+            axpy(d3, src, w3);
+        }
+    }
+}
+
+/// For a gathered sub-tile `s_sub` (`m * sub_len` contiguous `[f64; K]` blocks), form the
+/// modal covariance contraction `t_i = Σ_j C_ij s_j` and pass `(s_i, t_i)` to `accumulate` in
+/// ascending mode order `0..m`.
+///
+/// When `C` is symmetric (`C_ij == C_ji`), any symmetric bilinear form `B(s_i, s_j)` satisfies
+/// `Σ_{i,j} C_ij B(s_i, s_j) = Σ_i B(s_i, C_ii s_i + 2 Σ_{j > i} C_ij s_j)`, halving both
+/// floating-point work and memory traffic while blocking 4 modes at a time in L1d cache. For a
+/// general (possibly asymmetric) `C`, `t_i = Σ_j C_ij s_j` is formed directly and remains exact
+/// for every bilinear form `B`.
+fn tile_modal_contraction<const K: usize>(
+    s_sub: &[[f64; K]],
+    sub_len: usize,
+    m: usize,
+    cq: &[f64],
+    symmetric: bool,
+    t0: &mut [[f64; K]; SUB_TILE],
+    t1: &mut [[f64; K]; SUB_TILE],
+    t2: &mut [[f64; K]; SUB_TILE],
+    t3: &mut [[f64; K]; SUB_TILE],
+    mut accumulate: impl FnMut(&[[f64; K]], &[[f64; K]]),
+) {
+    let (Some(t0_nodes), Some(t1_nodes), Some(t2_nodes), Some(t3_nodes)) =
+        (t0.get_mut(..sub_len), t1.get_mut(..sub_len), t2.get_mut(..sub_len), t3.get_mut(..sub_len))
+    else {
+        return;
+    };
+    let mode_slice = |mode: usize| -> Option<&[[f64; K]]> {
+        let lo = mode.checked_mul(sub_len)?;
+        let hi = lo.checked_add(sub_len)?;
+        s_sub.get(lo..hi)
+    };
+    let cov_row = |mode: usize| -> Option<&[f64]> {
+        let lo = mode.checked_mul(m)?;
+        let hi = lo.checked_add(m)?;
+        cq.get(lo..hi)
+    };
+
+    if symmetric {
+        let mut i = 0;
+        while i + 4 <= m {
+            let (Some(s0_nodes), Some(s1_nodes), Some(s2_nodes), Some(s3_nodes)) =
+                (mode_slice(i), mode_slice(i + 1), mode_slice(i + 2), mode_slice(i + 3))
+            else {
+                break;
+            };
+            let (Some(r0), Some(r1), Some(r2), Some(r3)) = (cov_row(i), cov_row(i + 1), cov_row(i + 2), cov_row(i + 3)) else {
+                break;
+            };
+            let s0 = s0_nodes.as_flattened();
+            let s1 = s1_nodes.as_flattened();
+            let s2 = s2_nodes.as_flattened();
+            let s3 = s3_nodes.as_flattened();
+            {
+                let d0 = t0_nodes.as_flattened_mut();
+                let d1 = t1_nodes.as_flattened_mut();
+                let d2 = t2_nodes.as_flattened_mut();
+                let d3 = t3_nodes.as_flattened_mut();
+                scale_copy(d0, s0, r0.get(i).copied().unwrap_or(0.0));
+                scale_copy(d1, s1, r1.get(i + 1).copied().unwrap_or(0.0));
+                scale_copy(d2, s2, r2.get(i + 2).copied().unwrap_or(0.0));
+                scale_copy(d3, s3, r3.get(i + 3).copied().unwrap_or(0.0));
+
+                let c01 = 2.0 * r0.get(i + 1).copied().unwrap_or(0.0);
+                if c01 != 0.0 {
+                    axpy(d0, s1, c01);
+                }
+                let c02 = 2.0 * r0.get(i + 2).copied().unwrap_or(0.0);
+                let c12 = 2.0 * r1.get(i + 2).copied().unwrap_or(0.0);
+                if c02 != 0.0 {
+                    axpy(d0, s2, c02);
+                }
+                if c12 != 0.0 {
+                    axpy(d1, s2, c12);
+                }
+                let c03 = 2.0 * r0.get(i + 3).copied().unwrap_or(0.0);
+                let c13 = 2.0 * r1.get(i + 3).copied().unwrap_or(0.0);
+                let c23 = 2.0 * r2.get(i + 3).copied().unwrap_or(0.0);
+                if c03 != 0.0 {
+                    axpy(d0, s3, c03);
+                }
+                if c13 != 0.0 {
+                    axpy(d1, s3, c13);
+                }
+                if c23 != 0.0 {
+                    axpy(d2, s3, c23);
+                }
+
+                for j in (i + 4)..m {
+                    let w = [
+                        2.0 * r0.get(j).copied().unwrap_or(0.0),
+                        2.0 * r1.get(j).copied().unwrap_or(0.0),
+                        2.0 * r2.get(j).copied().unwrap_or(0.0),
+                        2.0 * r3.get(j).copied().unwrap_or(0.0),
+                    ];
+                    if w == [0.0; 4] {
+                        continue;
+                    }
+                    let Some(sj_nodes) = mode_slice(j) else { continue };
+                    axpy4_sparse(d0, d1, d2, d3, sj_nodes.as_flattened(), w);
+                }
+            }
+            accumulate(s0_nodes, t0_nodes);
+            accumulate(s1_nodes, t1_nodes);
+            accumulate(s2_nodes, t2_nodes);
+            accumulate(s3_nodes, t3_nodes);
+            i += 4;
+        }
+        while i < m {
+            let (Some(si_nodes), Some(row)) = (mode_slice(i), cov_row(i)) else { break };
+            {
+                let d0 = t0_nodes.as_flattened_mut();
+                scale_copy(d0, si_nodes.as_flattened(), row.get(i).copied().unwrap_or(0.0));
+                for j in (i + 1)..m {
+                    let w = 2.0 * row.get(j).copied().unwrap_or(0.0);
+                    if w != 0.0
+                        && let Some(sj_nodes) = mode_slice(j)
+                    {
+                        axpy(d0, sj_nodes.as_flattened(), w);
+                    }
+                }
+            }
+            accumulate(si_nodes, t0_nodes);
+            i += 1;
+        }
+    } else {
+        for i in 0..m {
+            let (Some(si_nodes), Some(row)) = (mode_slice(i), cov_row(i)) else { break };
+            {
+                let d0 = t0_nodes.as_flattened_mut();
+                d0.fill(0.0);
+                for j in 0..m {
+                    let w = row.get(j).copied().unwrap_or(0.0);
+                    if w != 0.0
+                        && let Some(sj_nodes) = mode_slice(j)
+                    {
+                        axpy(d0, sj_nodes.as_flattened(), w);
+                    }
+                }
+            }
+            accumulate(si_nodes, t0_nodes);
+        }
+    }
+}
+
+/// Parallel, cache-tiled modal superposition for 1σ/3σ nodal displacement components and
+/// resultant magnitudes across fixed `NODE_TILE` node tiles.
+fn superpose_displacements(shapes: &[&[[f64; 3]]], cq: &[f64], n_nodes: usize) -> Result<(Vec<[f64; 3]>, Vec<[f64; 3]>, Vec<f64>, Vec<f64>)> {
+    fieldcraft_model::progress::check()?;
+    let m = shapes.len();
+    if m.checked_mul(m) != Some(cq.len()) {
+        return Err(Error::Internal(format!("modal covariance has {} entries, expected {}", cq.len(), m.saturating_mul(m))));
+    }
+    let mut disp_1sigma = vec![[0.0; 3]; n_nodes];
+    let mut disp_3sigma = vec![[0.0; 3]; n_nodes];
+    let mut disp_mag_1sigma = vec![0.0; n_nodes];
+    let mut disp_mag_3sigma = vec![0.0; n_nodes];
+    if n_nodes == 0 || m == 0 {
+        return Ok((disp_1sigma, disp_3sigma, disp_mag_1sigma, disp_mag_3sigma));
+    }
+    let symmetric = is_symmetric(cq, m);
+    let progress = fieldcraft_model::progress::current();
+    let cancelled = || progress.as_ref().is_some_and(|p| p.is_cancelled());
+    let mut tiles: Vec<(&mut [[f64; 3]], &mut [[f64; 3]], &mut [f64], &mut [f64])> = disp_1sigma
+        .chunks_mut(NODE_TILE)
+        .zip(disp_3sigma.chunks_mut(NODE_TILE))
+        .zip(disp_mag_1sigma.chunks_mut(NODE_TILE))
+        .zip(disp_mag_3sigma.chunks_mut(NODE_TILE))
+        .map(|(((d1, d3), m1), m3)| (d1, d3, m1, m3))
+        .collect();
+    parallel::for_each_mut(&mut tiles, |tile_idx, (d1_tile, d3_tile, m1_tile, m3_tile)| {
+        if cancelled() {
+            return;
+        }
+        let tile_start = tile_idx * NODE_TILE;
+        let tile_len = d1_tile.len();
+        let sub_cap = tile_len.min(SUB_TILE);
+        let mut u_sub = vec![[0.0; 3]; m * sub_cap];
+        let mut t0 = [[0.0; 3]; SUB_TILE];
+        let mut t1 = [[0.0; 3]; SUB_TILE];
+        let mut t2 = [[0.0; 3]; SUB_TILE];
+        let mut t3 = [[0.0; 3]; SUB_TILE];
+        let mut var = [[0.0; 3]; SUB_TILE];
+        for sub_off in (0..tile_len).step_by(SUB_TILE) {
+            let sub_len = (tile_len - sub_off).min(SUB_TILE);
+            let sub_start = tile_start + sub_off;
+            gather_sub_tile(shapes, sub_start, sub_len, &mut u_sub);
+            let Some(var_sub) = var.get_mut(..sub_len) else { continue };
+            var_sub.fill([0.0; 3]);
+            tile_modal_contraction(&u_sub, sub_len, m, cq, symmetric, &mut t0, &mut t1, &mut t2, &mut t3, |si_nodes, ti_nodes| {
+                for ((dst, si), ti) in var_sub.iter_mut().zip(si_nodes).zip(ti_nodes) {
+                    dst[0] += si[0] * ti[0];
+                    dst[1] += si[1] * ti[1];
+                    dst[2] += si[2] * ti[2];
+                }
+            });
+            if let (Some(d1_sub), Some(d3_sub), Some(m1_sub), Some(m3_sub)) = (
+                d1_tile.get_mut(sub_off..sub_off + sub_len),
+                d3_tile.get_mut(sub_off..sub_off + sub_len),
+                m1_tile.get_mut(sub_off..sub_off + sub_len),
+                m3_tile.get_mut(sub_off..sub_off + sub_len),
+            ) {
+                for ((((d1, d3), m1), m3), &v) in d1_sub.iter_mut().zip(d3_sub).zip(m1_sub).zip(m3_sub).zip(var_sub.iter()) {
+                    let s1 = v.map(|x| x.max(0.0).sqrt());
+                    let mag1 = (v[0].max(0.0) + v[1].max(0.0) + v[2].max(0.0)).sqrt();
+                    *d1 = s1;
+                    *d3 = s1.map(|x| 3.0 * x);
+                    *m1 = mag1;
+                    *m3 = 3.0 * mag1;
+                }
+            }
+        }
+    });
+    fieldcraft_model::progress::check()?;
+    Ok((disp_1sigma, disp_3sigma, disp_mag_1sigma, disp_mag_3sigma))
+}
+
+/// Parallel, cache-tiled modal superposition for 1σ/3σ nodal stress components and exact
+/// Segalman–Preumont RMS von Mises stress across fixed `NODE_TILE` node tiles.
+fn superpose_stresses(
+    modal_stresses: &[Vec<Vec<[f64; 6]>>],
+    cq: &[f64],
+    layers: usize,
+    n_nodes: usize,
+) -> Result<(Vec<[f64; 6]>, Vec<[f64; 6]>, Vec<f64>, Vec<f64>)> {
+    fieldcraft_model::progress::check()?;
+    let m = modal_stresses.len();
+    if m.checked_mul(m) != Some(cq.len()) {
+        return Err(Error::Internal(format!("modal covariance has {} entries, expected {}", cq.len(), m.saturating_mul(m))));
+    }
+    let mut stress_1sigma = vec![[0.0; 6]; n_nodes];
+    let mut stress_3sigma = vec![[0.0; 6]; n_nodes];
+    let mut vm_1sigma = vec![0.0; n_nodes];
+    let mut vm_3sigma = vec![0.0; n_nodes];
+    if n_nodes == 0 || m == 0 || layers == 0 {
+        return Ok((stress_1sigma, stress_3sigma, vm_1sigma, vm_3sigma));
+    }
+    let mut layer_modes: Vec<&[[f64; 6]]> = Vec::with_capacity(layers * m);
+    for layer in 0..layers {
+        for mode in modal_stresses {
+            layer_modes.push(mode.get(layer).map_or(&[][..], Vec::as_slice));
+        }
+    }
+    let symmetric = is_symmetric(cq, m);
+    let progress = fieldcraft_model::progress::current();
+    let cancelled = || progress.as_ref().is_some_and(|p| p.is_cancelled());
+    let mut tiles: Vec<(&mut [[f64; 6]], &mut [[f64; 6]], &mut [f64], &mut [f64])> = stress_1sigma
+        .chunks_mut(NODE_TILE)
+        .zip(stress_3sigma.chunks_mut(NODE_TILE))
+        .zip(vm_1sigma.chunks_mut(NODE_TILE))
+        .zip(vm_3sigma.chunks_mut(NODE_TILE))
+        .map(|(((s1, s3), v1), v3)| (s1, s3, v1, v3))
+        .collect();
+    parallel::for_each_mut(&mut tiles, |tile_idx, (s1_tile, s3_tile, vm1_tile, vm3_tile)| {
+        if cancelled() {
+            return;
+        }
+        let tile_start = tile_idx * NODE_TILE;
+        let tile_len = s1_tile.len();
+        let sub_cap = tile_len.min(SUB_TILE);
+        let mut s_sub = vec![[0.0; 6]; m * sub_cap];
+        let mut t0 = [[0.0; 6]; SUB_TILE];
+        let mut t1 = [[0.0; 6]; SUB_TILE];
+        let mut t2 = [[0.0; 6]; SUB_TILE];
+        let mut t3 = [[0.0; 6]; SUB_TILE];
+        let mut svar = [[0.0; 6]; SUB_TILE];
+        let mut vm_var = [0.0; SUB_TILE];
+        let mut worst: [Option<(f64, [f64; 6])>; SUB_TILE] = [None; SUB_TILE];
+        for sub_off in (0..tile_len).step_by(SUB_TILE) {
+            let sub_len = (tile_len - sub_off).min(SUB_TILE);
+            let sub_start = tile_start + sub_off;
+            let (Some(worst_sub), Some(svar_sub), Some(vm_var_sub)) = (worst.get_mut(..sub_len), svar.get_mut(..sub_len), vm_var.get_mut(..sub_len))
+            else {
+                continue;
+            };
+            worst_sub.fill(None);
+            for layer in 0..layers {
+                let Some(modes) = layer.checked_mul(m).and_then(|lo| lo.checked_add(m).and_then(|hi| layer_modes.get(lo..hi))) else {
+                    continue;
+                };
+                gather_sub_tile(modes, sub_start, sub_len, &mut s_sub);
+                svar_sub.fill([0.0; 6]);
+                vm_var_sub.fill(0.0);
+                tile_modal_contraction(&s_sub, sub_len, m, cq, symmetric, &mut t0, &mut t1, &mut t2, &mut t3, |si_nodes, ti_nodes| {
+                    for (((dst, vm_dst), si), ti) in svar_sub.iter_mut().zip(vm_var_sub.iter_mut()).zip(si_nodes).zip(ti_nodes) {
+                        for ((d, &s), &t) in dst.iter_mut().zip(si).zip(ti) {
+                            *d += s * t;
+                        }
+                        *vm_dst += von_mises_bilinear(si, ti);
+                    }
+                });
+                for ((w_slot, &vm_v), sv) in worst_sub.iter_mut().zip(vm_var_sub.iter()).zip(svar_sub.iter()) {
+                    let v1 = vm_v.max(0.0).sqrt();
+                    if w_slot.is_none_or(|(w, _)| v1 > w) {
+                        *w_slot = Some((v1, sv.map(|v| v.max(0.0).sqrt())));
+                    }
+                }
+            }
+            if let (Some(s1_sub), Some(s3_sub), Some(vm1_sub), Some(vm3_sub)) = (
+                s1_tile.get_mut(sub_off..sub_off + sub_len),
+                s3_tile.get_mut(sub_off..sub_off + sub_len),
+                vm1_tile.get_mut(sub_off..sub_off + sub_len),
+                vm3_tile.get_mut(sub_off..sub_off + sub_len),
+            ) {
+                for ((((s1_out, s3_out), vm1_out), vm3_out), &w) in s1_sub.iter_mut().zip(s3_sub).zip(vm1_sub).zip(vm3_sub).zip(worst_sub.iter()) {
+                    if let Some((v1, s1)) = w {
+                        *s1_out = s1;
+                        *s3_out = s1.map(|v| 3.0 * v);
+                        *vm1_out = v1;
+                        *vm3_out = 3.0 * v1;
+                    }
+                }
+            }
+        }
+    });
+    fieldcraft_model::progress::check()?;
+    Ok((stress_1sigma, stress_3sigma, vm_1sigma, vm_3sigma))
+}
+
 /// Solve a base-excited random vibration (PSD) analysis from a solved [`FrequencyResult`].
 pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits: &Limits) -> Result<PsdResult> {
     fieldcraft_model::progress::check()?;
@@ -597,36 +1019,8 @@ pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits
 
     let (cq, input_ms) = modal_covariance(&table, input.interpolation, &grid, &omegas, &active_dampings, &active_gammas)?;
 
-    let mut disp_1sigma = vec![[0.0; 3]; n_nodes];
-    let mut disp_3sigma = vec![[0.0; 3]; n_nodes];
-    let mut disp_mag_1sigma = vec![0.0; n_nodes];
-    let mut disp_mag_3sigma = vec![0.0; n_nodes];
-
-    for node in 0..n_nodes {
-        fieldcraft_model::progress::check()?;
-        let mut var = [0.0; 3];
-        for i in 0..m {
-            let Some(mi) = freq.modes.get(active_indices[i]) else { continue };
-            let Some(ui) = mi.shape.get(node) else { continue };
-            for j in 0..m {
-                let c = cq[i * m + j];
-                if c == 0.0 {
-                    continue;
-                }
-                let Some(mj) = freq.modes.get(active_indices[j]) else { continue };
-                let Some(uj) = mj.shape.get(node) else { continue };
-                for k in 0..3 {
-                    var[k] += ui[k] * uj[k] * c;
-                }
-            }
-        }
-        let s1 = var.map(|v| v.max(0.0).sqrt());
-        let mag1 = (var[0].max(0.0) + var[1].max(0.0) + var[2].max(0.0)).sqrt();
-        disp_1sigma[node] = s1;
-        disp_3sigma[node] = s1.map(|v| 3.0 * v);
-        disp_mag_1sigma[node] = mag1;
-        disp_mag_3sigma[node] = 3.0 * mag1;
-    }
+    let shapes: Vec<&[[f64; 3]]> = active_indices.iter().map(|&idx| freq.modes.get(idx).map_or(&[][..], |mode| mode.shape.as_slice())).collect();
+    let (disp_1sigma, disp_3sigma, disp_mag_1sigma, disp_mag_3sigma) = superpose_displacements(&shapes, &cq, n_nodes)?;
 
     // Modal nodal stresses for RMS stress components and exact Segalman–Preumont RMS von Mises,
     // per stress surface; a node reports the surface with the larger RMS von Mises stress.
@@ -637,44 +1031,9 @@ pub fn solve_psd(model: &Model, freq: &FrequencyResult, input: &PsdInput, limits
         modal_stresses.push(mode_nodal_stresses(&mesh, &mode.shape, &mode.rotation, &mode.point_shape, layers)?);
     }
 
-    let mut stress_1sigma = vec![[0.0; 6]; n_nodes];
-    let mut stress_3sigma = vec![[0.0; 6]; n_nodes];
-    let mut vm_1sigma = vec![0.0; n_nodes];
-    let mut vm_3sigma = vec![0.0; n_nodes];
-    for node in 0..n_nodes {
-        fieldcraft_model::progress::check()?;
-        let mut worst: Option<(f64, [f64; 6])> = None;
-        for layer in 0..layers {
-            let mut svar = [0.0; 6];
-            let mut vm_var = 0.0;
-            for i in 0..m {
-                let Some(si) = modal_stresses.get(i).and_then(|v| v.get(layer)).and_then(|v| v.get(node)) else { continue };
-                for j in 0..m {
-                    let c = cq[i * m + j];
-                    if c == 0.0 {
-                        continue;
-                    }
-                    let Some(sj) = modal_stresses.get(j).and_then(|v| v.get(layer)).and_then(|v| v.get(node)) else { continue };
-                    for k in 0..6 {
-                        svar[k] += si[k] * sj[k] * c;
-                    }
-                    vm_var += c * von_mises_bilinear(si, sj);
-                }
-            }
-            let v1 = vm_var.max(0.0).sqrt();
-            if worst.is_none_or(|(w, _)| v1 > w) {
-                worst = Some((v1, svar.map(|v| v.max(0.0).sqrt())));
-            }
-        }
-        if let Some((v1, s1)) = worst {
-            stress_1sigma[node] = s1;
-            stress_3sigma[node] = s1.map(|v| 3.0 * v);
-            vm_1sigma[node] = v1;
-            vm_3sigma[node] = 3.0 * v1;
-        }
-    }
+    let (stress_1sigma, stress_3sigma, vm_1sigma, vm_3sigma) = superpose_stresses(&modal_stresses, &cq, layers, n_nodes)?;
 
-    let modal_rms = (0..m).map(|i| cq[i * m + i].max(0.0).sqrt()).collect();
+    let modal_rms = (0..m).map(|i| cq.get(i * m + i).copied().unwrap_or(0.0).max(0.0).sqrt()).collect();
 
     Ok(PsdResult {
         step: freq.step.clone(),
@@ -764,5 +1123,714 @@ mod tests {
         let miles = gammas[0] * gammas[0] * s0 / (8.0 * zetas[0] * omegas[0].powi(3));
         assert!((cq[0] / miles - 1.0).abs() < 1e-8, "{} against Miles {miles}", cq[0]);
         assert!(cq[1] < 0.0, "modes with opposite participation anti-correlate");
+    }
+
+    fn next_unit(state: &mut u64) -> f64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        ((x >> 11) as f64) * (1.0 / ((1u64 << 53) as f64)) * 2.0 - 1.0
+    }
+
+    /// Higham's `γ_n = n u / (1 - n u)` for IEEE 754 binary64 unit roundoff `u = ε / 2`
+    /// (N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM, 2002, §3.1).
+    fn higham_gamma(n: usize) -> f64 {
+        let nu = (n as f64) * (0.5 * f64::EPSILON);
+        assert!(nu < 1.0, "Higham gamma requires n*u < 1, got {nu}");
+        nu / (1.0 - nu)
+    }
+
+    /// Strict upper bound on `|fl(sqrt(max(v_got, 0))) - fl(sqrt(max(v_ref, 0)))|` given
+    /// `|v_got - v_ref| <= dv`, including `0.5 ulp <= u` rounding on each IEEE 754 `sqrt`.
+    fn sqrt_error_bound(v_ref: f64, dv: f64, got_rms: f64, want_rms: f64) -> f64 {
+        let u = 0.5 * f64::EPSILON;
+        let v = v_ref.max(0.0);
+        let s = v.sqrt();
+        let delta = if dv == 0.0 {
+            0.0
+        } else if v == 0.0 {
+            dv.sqrt()
+        } else if dv < v {
+            // Cancellation-free max of `sqrt(v + dv) - sqrt(v)` and `sqrt(v) - sqrt(v - dv)`.
+            dv / (s + (v - dv).sqrt())
+        } else {
+            (dv / ((v + dv).sqrt() + s)).max(s)
+        };
+        delta * (1.0 + 2.0 * u) + u * (got_rms.abs() + want_rms.abs())
+    }
+
+    /// Upper bound on `|fl(3 * got_1sigma) - fl(3 * want_1sigma)|` given `bound_1sigma`.
+    fn three_sigma_error_bound(bound_1sigma: f64, got_3sigma: f64, want_3sigma: f64) -> f64 {
+        let u = 0.5 * f64::EPSILON;
+        3.0 * bound_1sigma + u * (got_3sigma.abs() + want_3sigma.abs())
+    }
+
+    /// Absolute-value majorant `B_abs(a, b) >= |von_mises_bilinear(a, b)|` for Higham rounding
+    /// bounds on `σ_iᵀ A σ_j`.
+    fn von_mises_bilinear_abs(a: &[f64; 6], b: &[f64; 6]) -> f64 {
+        let a = a.map(f64::abs);
+        let b = b.map(f64::abs);
+        let normal = 0.5 * ((a[0] + a[1]) * (b[0] + b[1]) + (a[1] + a[2]) * (b[1] + b[2]) + (a[2] + a[0]) * (b[2] + b[0]));
+        let shear = 3.0 * (a[3] * b[3] + a[4] * b[4] + a[5] * b[5]);
+        normal + shear
+    }
+
+    struct SuperposedField<'a, const K: usize> {
+        comp_1sigma: &'a [[f64; K]],
+        comp_3sigma: &'a [[f64; K]],
+        scalar_1sigma: &'a [f64],
+        scalar_3sigma: &'a [f64],
+    }
+
+    /// Verify displacement superposition against the original scalar double-loop within the exact
+    /// Higham floating-point summation bound `|v_got - v_ref| <= (γ_{2m} + γ_{m²+1}) Σ |C_ij||u_i||u_j|`
+    /// propagated through `sqrt(max(v, 0))` and the `3σ` scaling.
+    fn assert_displacements_within_higham_bound(got: SuperposedField<'_, 3>, shapes: &[&[[f64; 3]]], cq: &[f64], n_nodes: usize, label: &str) {
+        assert_eq!(got.comp_1sigma.len(), n_nodes, "{label}: disp_1sigma length");
+        assert_eq!(got.comp_3sigma.len(), n_nodes, "{label}: disp_3sigma length");
+        assert_eq!(got.scalar_1sigma.len(), n_nodes, "{label}: disp_mag_1sigma length");
+        assert_eq!(got.scalar_3sigma.len(), n_nodes, "{label}: disp_mag_3sigma length");
+        let m = shapes.len();
+        let g_ref = higham_gamma(m * m + 1);
+        let g_tiled = higham_gamma(2 * m);
+        // Divide by `1 - g_ref` so rounding in accumulating `abs_sum` itself cannot understate the bound.
+        let var_factor = (g_ref + g_tiled) / (1.0 - g_ref);
+        let g_mag_add = higham_gamma(2);
+        for node in 0..n_nodes {
+            let mut var = [0.0; 3];
+            let mut abs_sum = [0.0; 3];
+            for i in 0..m {
+                let Some(ui) = shapes[i].get(node) else { continue };
+                for j in 0..m {
+                    let c = cq[i * m + j];
+                    if c == 0.0 {
+                        continue;
+                    }
+                    let Some(uj) = shapes[j].get(node) else { continue };
+                    let c_abs = c.abs();
+                    for k in 0..3 {
+                        var[k] += ui[k] * uj[k] * c;
+                        abs_sum[k] += ui[k].abs() * uj[k].abs() * c_abs;
+                    }
+                }
+            }
+            let want_d1 = var.map(|v| v.max(0.0).sqrt());
+            let want_d3 = want_d1.map(|v| 3.0 * v);
+            let mut dv = [0.0; 3];
+            for k in 0..3 {
+                dv[k] = var_factor * abs_sum[k];
+                let b1 = sqrt_error_bound(var[k], dv[k], got.comp_1sigma[node][k], want_d1[k]);
+                let err1 = (got.comp_1sigma[node][k] - want_d1[k]).abs();
+                assert!(
+                    err1 <= b1,
+                    "{label} disp_1sigma[{node}][{k}]: got {:.15e}, want {:.15e}, err {err1:.3e} > Higham bound {b1:.3e} (dv={:.3e}, abs_sum={:.3e})",
+                    got.comp_1sigma[node][k],
+                    want_d1[k],
+                    dv[k],
+                    abs_sum[k]
+                );
+                let b3 = three_sigma_error_bound(b1, got.comp_3sigma[node][k], want_d3[k]);
+                let err3 = (got.comp_3sigma[node][k] - want_d3[k]).abs();
+                assert!(
+                    err3 <= b3,
+                    "{label} disp_3sigma[{node}][{k}]: got {:.15e}, want {:.15e}, err {err3:.3e} > Higham bound {b3:.3e}",
+                    got.comp_3sigma[node][k],
+                    want_d3[k]
+                );
+            }
+            let v_mag = var[0].max(0.0) + var[1].max(0.0) + var[2].max(0.0);
+            let want_m1 = v_mag.sqrt();
+            let want_m3 = 3.0 * want_m1;
+            let dv_mag = (dv[0] + dv[1] + dv[2]) * (1.0 + g_mag_add) + 2.0 * g_mag_add * v_mag / (1.0 - g_mag_add);
+            let bm1 = sqrt_error_bound(v_mag, dv_mag, got.scalar_1sigma[node], want_m1);
+            let em1 = (got.scalar_1sigma[node] - want_m1).abs();
+            assert!(
+                em1 <= bm1,
+                "{label} disp_mag_1sigma[{node}]: got {:.15e}, want {want_m1:.15e}, err {em1:.3e} > Higham bound {bm1:.3e}",
+                got.scalar_1sigma[node]
+            );
+            let bm3 = three_sigma_error_bound(bm1, got.scalar_3sigma[node], want_m3);
+            let em3 = (got.scalar_3sigma[node] - want_m3).abs();
+            assert!(
+                em3 <= bm3,
+                "{label} disp_mag_3sigma[{node}]: got {:.15e}, want {want_m3:.15e}, err {em3:.3e} > Higham bound {bm3:.3e}",
+                got.scalar_3sigma[node]
+            );
+        }
+    }
+
+    /// Verify stress and Segalman–Preumont von Mises superposition against the original scalar
+    /// double-loop within exact Higham floating-point summation bounds.
+    fn assert_stresses_within_higham_bound(
+        got: SuperposedField<'_, 6>,
+        modal_stresses: &[Vec<Vec<[f64; 6]>>],
+        cq: &[f64],
+        layers: usize,
+        n_nodes: usize,
+        label: &str,
+    ) {
+        assert_eq!(got.comp_1sigma.len(), n_nodes, "{label}: stress_1sigma length");
+        assert_eq!(got.comp_3sigma.len(), n_nodes, "{label}: stress_3sigma length");
+        assert_eq!(got.scalar_1sigma.len(), n_nodes, "{label}: vm_1sigma length");
+        assert_eq!(got.scalar_3sigma.len(), n_nodes, "{label}: vm_3sigma length");
+        let m = modal_stresses.len();
+        let g_ref = higham_gamma(m * m + 1);
+        let g_tiled = higham_gamma(2 * m);
+        let svar_factor = (g_ref + g_tiled) / (1.0 - g_ref);
+        let g_vm_ref = higham_gamma(m * m + 6);
+        let g_vm_tiled = higham_gamma(2 * m + 6);
+        let vm_factor = (g_vm_ref + g_vm_tiled) / (1.0 - g_vm_ref);
+
+        for node in 0..n_nodes {
+            let mut layer_svar = Vec::with_capacity(layers);
+            let mut layer_s_abs = Vec::with_capacity(layers);
+            let mut layer_vm_var = Vec::with_capacity(layers);
+            let mut layer_vm_abs = Vec::with_capacity(layers);
+            let mut layer_v1 = Vec::with_capacity(layers);
+            let mut layer_s1 = Vec::with_capacity(layers);
+            let mut best_layer: Option<usize> = None;
+
+            for layer in 0..layers {
+                let mut svar = [0.0; 6];
+                let mut s_abs = [0.0; 6];
+                let mut vm_var = 0.0;
+                let mut vm_abs = 0.0;
+                for i in 0..m {
+                    let Some(si) = modal_stresses.get(i).and_then(|v| v.get(layer)).and_then(|v| v.get(node)) else { continue };
+                    for j in 0..m {
+                        let c = cq[i * m + j];
+                        if c == 0.0 {
+                            continue;
+                        }
+                        let Some(sj) = modal_stresses.get(j).and_then(|v| v.get(layer)).and_then(|v| v.get(node)) else { continue };
+                        let c_abs = c.abs();
+                        for k in 0..6 {
+                            svar[k] += si[k] * sj[k] * c;
+                            s_abs[k] += si[k].abs() * sj[k].abs() * c_abs;
+                        }
+                        vm_var += c * von_mises_bilinear(si, sj);
+                        vm_abs += c_abs * von_mises_bilinear_abs(si, sj);
+                    }
+                }
+                let v1 = vm_var.max(0.0).sqrt();
+                let s1 = svar.map(|v| v.max(0.0).sqrt());
+                if best_layer.is_none_or(|b| v1 > layer_v1[b]) {
+                    best_layer = Some(layer);
+                }
+                layer_svar.push(svar);
+                layer_s_abs.push(s_abs);
+                layer_vm_var.push(vm_var);
+                layer_vm_abs.push(vm_abs);
+                layer_v1.push(v1);
+                layer_s1.push(s1);
+            }
+
+            let Some(best) = best_layer else { continue };
+            let want_v1 = layer_v1[best];
+            let want_v3 = 3.0 * want_v1;
+            // `max` over layers is 1-Lipschitz, so the max-layer von Mises error is bounded by
+            // the largest single-layer Higham von Mises bound.
+            let b_v1 = (0..layers)
+                .map(|l| sqrt_error_bound(layer_vm_var[l], vm_factor * layer_vm_abs[l], got.scalar_1sigma[node], layer_v1[l]))
+                .fold(0.0, f64::max);
+            let err_v1 = (got.scalar_1sigma[node] - want_v1).abs();
+            assert!(
+                err_v1 <= b_v1,
+                "{label} vm_1sigma[{node}]: got {:.15e}, want {want_v1:.15e}, err {err_v1:.3e} > Higham bound {b_v1:.3e}",
+                got.scalar_1sigma[node]
+            );
+            let b_v3 = three_sigma_error_bound(b_v1, got.scalar_3sigma[node], want_v3);
+            let err_v3 = (got.scalar_3sigma[node] - want_v3).abs();
+            assert!(
+                err_v3 <= b_v3,
+                "{label} vm_3sigma[{node}]: got {:.15e}, want {want_v3:.15e}, err {err_v3:.3e} > Higham bound {b_v3:.3e}",
+                got.scalar_3sigma[node]
+            );
+
+            // Any layer whose von Mises interval overlaps the winning layer's interval could win
+            // the `v1 > w` comparison under floating-point reassociation; `got` must match at
+            // least one plausible winning layer within that layer's Higham component bounds.
+            let best_vm_err = sqrt_error_bound(layer_vm_var[best], vm_factor * layer_vm_abs[best], want_v1, want_v1);
+            let matches_layer = |l: usize| -> bool {
+                (0..6).all(|k| {
+                    let dv = svar_factor * layer_s_abs[l][k];
+                    let b1 = sqrt_error_bound(layer_svar[l][k], dv, got.comp_1sigma[node][k], layer_s1[l][k]);
+                    let b3 = three_sigma_error_bound(b1, got.comp_3sigma[node][k], 3.0 * layer_s1[l][k]);
+                    (got.comp_1sigma[node][k] - layer_s1[l][k]).abs() <= b1 && (got.comp_3sigma[node][k] - 3.0 * layer_s1[l][k]).abs() <= b3
+                })
+            };
+            let plausible_match = (0..layers).any(|l| {
+                let err_l = sqrt_error_bound(layer_vm_var[l], vm_factor * layer_vm_abs[l], layer_v1[l], layer_v1[l]);
+                layer_v1[l] + err_l >= want_v1 - best_vm_err && matches_layer(l)
+            });
+            assert!(
+                plausible_match,
+                "{label} stress[{node}]: got 1sigma={:?} 3sigma={:?} outside Higham bound for winning layer {best} (want 1sigma={:?})",
+                got.comp_1sigma[node], got.comp_3sigma[node], layer_s1[best]
+            );
+        }
+    }
+
+    fn assert_psd_bit_identical(a: &PsdResult, b: &PsdResult, label: &str) {
+        assert_eq!(a.nodes, b.nodes, "{label}: nodes");
+        assert_eq!(a.modes_used, b.modes_used, "{label}: modes_used");
+        assert_eq!(a.input_rms_acceleration.to_bits(), b.input_rms_acceleration.to_bits(), "{label}: input_rms");
+        assert_eq!(a.modal_rms.len(), b.modal_rms.len(), "{label}: modal_rms len");
+        for (i, (x, y)) in a.modal_rms.iter().zip(&b.modal_rms).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{label}: modal_rms[{i}]");
+        }
+        for (i, (x, y)) in a.displacement_1sigma.iter().flatten().zip(b.displacement_1sigma.iter().flatten()).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{label}: disp_1sigma[{i}]");
+        }
+        for (i, (x, y)) in a.displacement_3sigma.iter().flatten().zip(b.displacement_3sigma.iter().flatten()).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{label}: disp_3sigma[{i}]");
+        }
+        for (i, (x, y)) in a.displacement_mag_1sigma.iter().zip(&b.displacement_mag_1sigma).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{label}: disp_mag_1sigma[{i}]");
+        }
+        for (i, (x, y)) in a.displacement_mag_3sigma.iter().zip(&b.displacement_mag_3sigma).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{label}: disp_mag_3sigma[{i}]");
+        }
+        for (i, (x, y)) in a.stress_1sigma.iter().flatten().zip(b.stress_1sigma.iter().flatten()).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{label}: stress_1sigma[{i}]");
+        }
+        for (i, (x, y)) in a.stress_3sigma.iter().flatten().zip(b.stress_3sigma.iter().flatten()).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{label}: stress_3sigma[{i}]");
+        }
+        for (i, (x, y)) in a.von_mises_1sigma.iter().zip(&b.von_mises_1sigma).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{label}: vm_1sigma[{i}]");
+        }
+        for (i, (x, y)) in a.von_mises_3sigma.iter().zip(&b.von_mises_3sigma).enumerate() {
+            assert_eq!(x.to_bits(), y.to_bits(), "{label}: vm_3sigma[{i}]");
+        }
+    }
+
+    fn build_solid_cantilever_model() -> Model {
+        use fieldcraft_model::{BoundaryCondition, Elastic, ElementKind, Formulation, Material, Procedure, Section, SectionKind, Set, Step, Target};
+        let (nx, ny, nz) = (4u32, 2u32, 2u32);
+        let (lx, ly, lz) = (1.0, 0.2, 0.21);
+        let mut model = Model::default();
+        let node_id = |i: u32, j: u32, k: u32| 1 + i + (nx + 1) * (j + (ny + 1) * k);
+        let mut root_nodes = Vec::new();
+        for k in 0..=nz {
+            for j in 0..=ny {
+                for i in 0..=nx {
+                    let id = node_id(i, j, k);
+                    model
+                        .set_node(id, [lx * f64::from(i) / f64::from(nx), ly * f64::from(j) / f64::from(ny), lz * f64::from(k) / f64::from(nz)])
+                        .unwrap();
+                    if i == 0 {
+                        root_nodes.push(id);
+                    }
+                }
+            }
+        }
+        let mut elems = Vec::new();
+        let mut el = 1u32;
+        for k in 0..nz {
+            for j in 0..ny {
+                for i in 0..nx {
+                    model
+                        .set_element(
+                            el,
+                            ElementKind::Hex8,
+                            vec![
+                                node_id(i, j, k),
+                                node_id(i + 1, j, k),
+                                node_id(i + 1, j + 1, k),
+                                node_id(i, j + 1, k),
+                                node_id(i, j, k + 1),
+                                node_id(i + 1, j, k + 1),
+                                node_id(i + 1, j + 1, k + 1),
+                                node_id(i, j + 1, k + 1),
+                            ],
+                        )
+                        .unwrap();
+                    elems.push(el);
+                    el += 1;
+                }
+            }
+        }
+        model.add_set("all", Set { elements: elems, ..Set::default() }).unwrap();
+        model.add_set("root", Set { nodes: root_nodes, ..Set::default() }).unwrap();
+        model
+            .add_material(
+                "Steel",
+                Material { elastic: Some(Elastic::Isotropic { young: 200.0e9, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+            )
+            .unwrap();
+        model
+            .add_section(
+                "solid",
+                Section {
+                    set: "all".into(),
+                    material: "Steel".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None }), None).unwrap();
+        model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        model.set_boundary_condition_active("Modes", "clamp", true).unwrap();
+        model
+    }
+
+    fn build_shell_plate_model() -> Model {
+        use fieldcraft_model::{BoundaryCondition, Elastic, ElementKind, Formulation, Material, Procedure, Section, SectionKind, Set, Step, Target};
+        let (nx, ny) = (8u32, 8u32);
+        let (lx, ly) = (1.0, 1.05);
+        let mut model = Model::default();
+        let node_id = |i: u32, j: u32| 1 + i + (nx + 1) * j;
+        let mut root_nodes = Vec::new();
+        for j in 0..=ny {
+            for i in 0..=nx {
+                let id = node_id(i, j);
+                model.set_node(id, [lx * f64::from(i) / f64::from(nx), ly * f64::from(j) / f64::from(ny), 0.0]).unwrap();
+                if i == 0 {
+                    root_nodes.push(id);
+                }
+            }
+        }
+        let mut elems = Vec::new();
+        let mut el = 1u32;
+        for j in 0..ny {
+            for i in 0..nx {
+                model.set_element(el, ElementKind::Quad4, vec![node_id(i, j), node_id(i + 1, j), node_id(i + 1, j + 1), node_id(i, j + 1)]).unwrap();
+                elems.push(el);
+                el += 1;
+            }
+        }
+        model.add_set("all", Set { elements: elems, ..Set::default() }).unwrap();
+        model.add_set("root", Set { nodes: root_nodes, ..Set::default() }).unwrap();
+        model
+            .add_material(
+                "Al",
+                Material { elastic: Some(Elastic::Isotropic { young: 70.0e9, poisson: 0.33 }), density: Some(2700.0), ..Material::default() },
+            )
+            .unwrap();
+        model
+            .add_section(
+                "shell",
+                Section {
+                    set: "all".into(),
+                    material: "Al".into(),
+                    kind: SectionKind::Shell { thickness: 0.02, offset: 0.0, points: 5 },
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model.add_step(Step::new("Modes", Procedure::Frequency { modes: 6, min_hz: None, max_hz: None }), None).unwrap();
+        model.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        model.set_boundary_condition_active("Modes", "clamp", true).unwrap();
+        model
+    }
+
+    fn verify_model_psd_parity_and_determinism(model: &Model, direction: [f64; 3], label: &str) {
+        let freq = crate::solve_frequency(model, Some("Modes"), &crate::FrequencyOptions::default(), &Limits::default()).unwrap();
+        let input = PsdInput {
+            direction,
+            damping: PsdDamping::Uniform(0.05),
+            table: vec![[1.0, 2.0], [5000.0, 2.0]],
+            interpolation: PsdInterpolation::LogLog,
+            max_modes: None,
+        };
+        let psd_1 = parallel::with_threads(1, || solve_psd(model, &freq, &input, &Limits::default())).unwrap();
+        let psd_4 = parallel::with_threads(4, || solve_psd(model, &freq, &input, &Limits::default())).unwrap();
+        assert_psd_bit_identical(&psd_1, &psd_4, label);
+
+        // Compute the exact original double-loop reference from the model's modal covariance and
+        // modal stresses, and verify non-diagonal cross-mode covariance is genuinely non-zero.
+        let dir = normalize_direction(input.direction).unwrap();
+        let resolved = model.resolve().unwrap();
+        let mesh = Mesh::new(model, &resolved, Limits::default().max_dofs).unwrap();
+        let layers = stress_layers(&mesh).unwrap();
+        let highest = freq.modes.iter().map(|m| m.frequency).filter(|f| f.is_finite()).fold(0.0, f64::max);
+        let mut active_indices = Vec::new();
+        let mut active_freqs = Vec::new();
+        let mut active_gammas = Vec::new();
+        for (idx, mode) in freq.modes.iter().enumerate() {
+            if is_rigid_mode(mode.frequency, highest) {
+                continue;
+            }
+            active_indices.push(idx);
+            active_freqs.push(mode.frequency);
+            active_gammas.push(dir[0] * mode.participation[0] + dir[1] * mode.participation[1] + dir[2] * mode.participation[2]);
+        }
+        let m = active_indices.len();
+        let dampings = vec![0.05; m];
+        let omegas: Vec<f64> = active_freqs.iter().map(|f| 2.0 * std::f64::consts::PI * f).collect();
+        let (grid, _) = build_frequency_grid(&input.table, &active_freqs, &dampings);
+        let (cq, _) = modal_covariance(&input.table, input.interpolation, &grid, &omegas, &dampings, &active_gammas).unwrap();
+        let mut max_offdiag = 0.0_f64;
+        for i in 0..m {
+            for j in (i + 1)..m {
+                max_offdiag = max_offdiag.max(cq[i * m + j].abs());
+            }
+        }
+        assert!(max_offdiag > 0.0, "{label}: expected non-zero off-diagonal covariance C_ij");
+
+        let shapes: Vec<&[[f64; 3]]> = active_indices.iter().map(|&idx| freq.modes[idx].shape.as_slice()).collect();
+        assert_displacements_within_higham_bound(
+            SuperposedField {
+                comp_1sigma: &psd_1.displacement_1sigma,
+                comp_3sigma: &psd_1.displacement_3sigma,
+                scalar_1sigma: &psd_1.displacement_mag_1sigma,
+                scalar_3sigma: &psd_1.displacement_mag_3sigma,
+            },
+            &shapes,
+            &cq,
+            freq.nodes.len(),
+            label,
+        );
+
+        let mut modal_stresses = Vec::with_capacity(m);
+        for &idx in &active_indices {
+            let mode = &freq.modes[idx];
+            let s1 = parallel::with_threads(1, || mode_nodal_stresses(&mesh, &mode.shape, &mode.rotation, &mode.point_shape, layers)).unwrap();
+            let s4 = parallel::with_threads(4, || mode_nodal_stresses(&mesh, &mode.shape, &mode.rotation, &mode.point_shape, layers)).unwrap();
+            assert_eq!(s1.len(), s4.len());
+            for (l1, l4) in s1.iter().zip(&s4) {
+                for (a, b) in l1.as_flattened().iter().zip(l4.as_flattened()) {
+                    assert_eq!(a.to_bits(), b.to_bits(), "{label}: mode_nodal_stresses 1 vs 4 threads");
+                }
+            }
+            modal_stresses.push(s1);
+        }
+        assert_stresses_within_higham_bound(
+            SuperposedField {
+                comp_1sigma: &psd_1.stress_1sigma,
+                comp_3sigma: &psd_1.stress_3sigma,
+                scalar_1sigma: &psd_1.von_mises_1sigma,
+                scalar_3sigma: &psd_1.von_mises_3sigma,
+            },
+            &modal_stresses,
+            &cq,
+            layers,
+            freq.nodes.len(),
+            label,
+        );
+
+        // Verify cancellation propagates through mode_nodal_stresses (including the parallel shell loop).
+        let progress = fieldcraft_model::progress::Progress::new();
+        progress.cancel();
+        let mode0 = &freq.modes[active_indices[0]];
+        fieldcraft_model::progress::scoped(Some(progress), || {
+            assert_eq!(
+                mode_nodal_stresses(&mesh, &mode0.shape, &mode0.rotation, &mode0.point_shape, layers),
+                Err(Error::Model(fieldcraft_model::Error::Cancelled))
+            );
+        });
+    }
+
+    #[test]
+    fn psd_modal_superposition_matches_reference_and_is_thread_deterministic() {
+        // 1. Direct kernel verification spanning > NODE_TILE nodes, non-multiple of SUB_TILE,
+        //    non-multiple of 4 modes (m = 11), 2 stress layers, non-diagonal cross-mode covariance
+        //    C_ij != 0, and a zero-participation mode exercising the sparse skip path.
+        let n_nodes = NODE_TILE + SUB_TILE - 10; // 310 nodes
+        let m = 11;
+        let layers = 2;
+        let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+        let shapes_owned: Vec<Vec<[f64; 3]>> =
+            (0..m).map(|_| (0..n_nodes).map(|_| [next_unit(&mut rng), next_unit(&mut rng), next_unit(&mut rng)]).collect()).collect();
+        let shapes: Vec<&[[f64; 3]]> = shapes_owned.iter().map(Vec::as_slice).collect();
+        let modal_stresses: Vec<Vec<Vec<[f64; 6]>>> = (0..m)
+            .map(|_| {
+                (0..layers)
+                    .map(|_| {
+                        (0..n_nodes)
+                            .map(|_| {
+                                [
+                                    next_unit(&mut rng),
+                                    next_unit(&mut rng),
+                                    next_unit(&mut rng),
+                                    next_unit(&mut rng),
+                                    next_unit(&mut rng),
+                                    next_unit(&mut rng),
+                                ]
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+
+        // Build a symmetric PSD covariance matrix from close modes (with mode 5 having gamma = 0).
+        let freqs: Vec<f64> = (0..m).map(|i| 40.0 + 3.5 * i as f64).collect();
+        let dampings = vec![0.04; m];
+        let gammas: Vec<f64> = (0..m)
+            .map(|i| {
+                if i == 5 {
+                    0.0
+                } else if i.is_multiple_of(2) {
+                    1.3
+                } else {
+                    -0.9
+                }
+            })
+            .collect();
+        let table = [[1.0, 1.5], [1000.0, 1.5]];
+        let (grid, _) = build_frequency_grid(&table, &freqs, &dampings);
+        let omegas: Vec<f64> = freqs.iter().map(|f| 2.0 * std::f64::consts::PI * f).collect();
+        let (cq, _) = modal_covariance(&table, PsdInterpolation::LogLog, &grid, &omegas, &dampings, &gammas).unwrap();
+        assert!(is_symmetric(&cq, m));
+        assert!(cq[1].abs() > 0.0, "expected non-zero cross-mode covariance");
+
+        let (d1_1t, d3_1t, m1_1t, m3_1t) = parallel::with_threads(1, || superpose_displacements(&shapes, &cq, n_nodes)).unwrap();
+        let (d1_4t, d3_4t, m1_4t, m3_4t) = parallel::with_threads(4, || superpose_displacements(&shapes, &cq, n_nodes)).unwrap();
+        assert_displacements_within_higham_bound(
+            SuperposedField { comp_1sigma: &d1_1t, comp_3sigma: &d3_1t, scalar_1sigma: &m1_1t, scalar_3sigma: &m3_1t },
+            &shapes,
+            &cq,
+            n_nodes,
+            "sym",
+        );
+        for (a, b) in d1_1t.as_flattened().iter().zip(d1_4t.as_flattened()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (a, b) in d3_1t.as_flattened().iter().zip(d3_4t.as_flattened()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (a, b) in m1_1t.iter().zip(&m1_4t) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (a, b) in m3_1t.iter().zip(&m3_4t) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+
+        let (s1_1t, s3_1t, v1_1t, v3_1t) = parallel::with_threads(1, || superpose_stresses(&modal_stresses, &cq, layers, n_nodes)).unwrap();
+        let (s1_4t, s3_4t, v1_4t, v3_4t) = parallel::with_threads(4, || superpose_stresses(&modal_stresses, &cq, layers, n_nodes)).unwrap();
+        assert_stresses_within_higham_bound(
+            SuperposedField { comp_1sigma: &s1_1t, comp_3sigma: &s3_1t, scalar_1sigma: &v1_1t, scalar_3sigma: &v3_1t },
+            &modal_stresses,
+            &cq,
+            layers,
+            n_nodes,
+            "sym",
+        );
+        for (a, b) in s1_1t.as_flattened().iter().zip(s1_4t.as_flattened()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (a, b) in s3_1t.as_flattened().iter().zip(s3_4t.as_flattened()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (a, b) in v1_1t.iter().zip(&v1_4t) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (a, b) in v3_1t.iter().zip(&v3_4t) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+
+        // 2. Non-symmetric covariance fallback path must also match the reference double-loop.
+        let mut cq_asym = cq.clone();
+        cq_asym[1] *= 1.37;
+        assert!(!is_symmetric(&cq_asym, m));
+        let (ad1, ad3, am1, am3) = superpose_displacements(&shapes, &cq_asym, n_nodes).unwrap();
+        assert_displacements_within_higham_bound(
+            SuperposedField { comp_1sigma: &ad1, comp_3sigma: &ad3, scalar_1sigma: &am1, scalar_3sigma: &am3 },
+            &shapes,
+            &cq_asym,
+            n_nodes,
+            "asym",
+        );
+        let (as1, as3, av1, av3) = superpose_stresses(&modal_stresses, &cq_asym, layers, n_nodes).unwrap();
+        assert_stresses_within_higham_bound(
+            SuperposedField { comp_1sigma: &as1, comp_3sigma: &as3, scalar_1sigma: &av1, scalar_3sigma: &av3 },
+            &modal_stresses,
+            &cq_asym,
+            layers,
+            n_nodes,
+            "asym",
+        );
+
+        // 3. Cancellation must propagate identically through parallel tiled superposition.
+        let progress = fieldcraft_model::progress::Progress::new();
+        progress.cancel();
+        fieldcraft_model::progress::scoped(Some(progress), || {
+            assert_eq!(superpose_displacements(&shapes, &cq, n_nodes), Err(Error::Model(fieldcraft_model::Error::Cancelled)));
+            assert_eq!(superpose_stresses(&modal_stresses, &cq, layers, n_nodes), Err(Error::Model(fieldcraft_model::Error::Cancelled)));
+        });
+
+        // 4. End-to-end solid and shell PSD solves (1 vs 4 threads + Higham summation bound parity).
+        let solid = build_solid_cantilever_model();
+        verify_model_psd_parity_and_determinism(&solid, [0.2, 1.0, 1.0], "solid_cantilever");
+
+        let shell = build_shell_plate_model();
+        verify_model_psd_parity_and_determinism(&shell, [0.3, 0.4, 1.0], "shell_plate");
+    }
+
+    #[test]
+    #[ignore = "benchmark: run explicitly with -- --ignored --nocapture"]
+    fn bench_psd_modal_superposition_scaling() {
+        let n_nodes = 50_000;
+        let m = 80;
+        let layers = 1;
+        let mut rng = 0x517c_c1b7_2722_0a95_u64;
+        let shapes_owned: Vec<Vec<[f64; 3]>> =
+            (0..m).map(|_| (0..n_nodes).map(|_| [next_unit(&mut rng), next_unit(&mut rng), next_unit(&mut rng)]).collect()).collect();
+        let shapes: Vec<&[[f64; 3]]> = shapes_owned.iter().map(Vec::as_slice).collect();
+        let modal_stresses: Vec<Vec<Vec<[f64; 6]>>> = (0..m)
+            .map(|_| {
+                vec![
+                    (0..n_nodes)
+                        .map(|_| {
+                            [
+                                next_unit(&mut rng),
+                                next_unit(&mut rng),
+                                next_unit(&mut rng),
+                                next_unit(&mut rng),
+                                next_unit(&mut rng),
+                                next_unit(&mut rng),
+                            ]
+                        })
+                        .collect(),
+                ]
+            })
+            .collect();
+
+        let freqs: Vec<f64> = (0..m).map(|i| 20.0 + 10.0 * i as f64).collect();
+        let dampings = vec![0.02; m];
+        let gammas: Vec<f64> = (0..m).map(|i| if i.is_multiple_of(2) { 1.0 } else { -0.8 }).collect();
+        let table = [[1.0, 1.0], [2000.0, 1.0]];
+        let (grid, _) = build_frequency_grid(&table, &freqs, &dampings);
+        let omegas: Vec<f64> = freqs.iter().map(|f| 2.0 * std::f64::consts::PI * f).collect();
+        let (cq, _) = modal_covariance(&table, PsdInterpolation::LogLog, &grid, &omegas, &dampings, &gammas).unwrap();
+
+        let run_once = |threads: usize| {
+            parallel::with_threads(threads, || {
+                let t0 = std::time::Instant::now();
+                let (d1, _, m1, _) = superpose_displacements(&shapes, &cq, n_nodes).unwrap();
+                let disp_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let t1 = std::time::Instant::now();
+                let (s1, _, v1, _) = superpose_stresses(&modal_stresses, &cq, layers, n_nodes).unwrap();
+                let stress_ms = t1.elapsed().as_secs_f64() * 1000.0;
+                let checksum: f64 = m1.iter().copied().sum::<f64>() + v1.iter().copied().sum::<f64>();
+                let mut bits = 0u64;
+                for &x in d1.as_flattened().iter().chain(&m1).chain(s1.as_flattened()).chain(&v1) {
+                    bits = bits.rotate_left(7) ^ x.to_bits();
+                }
+                (disp_ms, stress_ms, checksum, bits)
+            })
+        };
+
+        let (d1_ms, s1_ms, sum_1, bits_1) = run_once(1);
+        let total_1 = d1_ms + s1_ms;
+        println!(
+            "bench_psd_modal_superposition_scaling: nodes={n_nodes} modes={m} threads=1 disp_ms={d1_ms:.3} stress_ms={s1_ms:.3} total_ms={total_1:.3} checksum={sum_1:.12e} bits={bits_1:#018x}"
+        );
+
+        let default_threads = parallel::default_threads();
+        let (dn_ms, sn_ms, sum_n, bits_n) = run_once(default_threads);
+        let total_n = dn_ms + sn_ms;
+        let speedup = total_1 / total_n.max(1e-9);
+        println!(
+            "bench_psd_modal_superposition_scaling: nodes={n_nodes} modes={m} threads={default_threads} disp_ms={dn_ms:.3} stress_ms={sn_ms:.3} total_ms={total_n:.3} speedup={speedup:.2}x checksum={sum_n:.12e} bits={bits_n:#018x}"
+        );
+        assert_eq!(bits_1, bits_n, "1-thread vs {default_threads}-thread output must be bit-identical");
     }
 }
