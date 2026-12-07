@@ -6,8 +6,9 @@ use fieldcraft_fv::Limits;
 use fieldcraft_fv::boundary::{Boundaries, Condition, start_factors};
 use fieldcraft_fv::geometry::NO_CELL as MESH_NO_CELL;
 use fieldcraft_fv::gradient::{DifferenceFit, LeastSquares};
+use fieldcraft_fv::lines::Lines;
 use fieldcraft_fv::mesh::Mesh;
-use fieldcraft_fv::pressure::{LineSolve, Row, for_zone, mass};
+use fieldcraft_fv::pressure::{LineSolve, Row, mass, zone_lines};
 use fieldcraft_fv::step::{Fluid, State, check_inputs};
 
 use crate::Error;
@@ -136,14 +137,15 @@ impl Tables {
     pub fn new(mesh: &Mesh, boundaries: &Boundaries, fluid: Fluid, dt: f64, limits: &Limits) -> Result<Tables> {
         refuse_unsupported(mesh, boundaries)?;
         check_inputs(mesh, boundaries, &fluid, dt, limits)?;
-        let (lines, solve) = for_zone(mesh, boundaries, fluid.sound_speed, dt, TAU, limits)?;
+        let (lines, solve) = device_solve(mesh, boundaries, fluid.sound_speed, dt, TAU, limits)?;
         let layout = Layout::new(mesh, &lines)?;
         build(mesh, boundaries, fluid, dt, &solve, layout, limits)
     }
 
-    /// The same in a given layout of the same lines. `solve` is the zone's own `for_zone` solve (its τ may differ) at
-    /// this `dt` and speed of sound; `Error::Invalid` when its matrix is another one, `Error::Limit` above the
-    /// solve-iteration or line-length limit.
+    /// The same in a given layout of the same lines. `solve` is the device's own solve ([`device_solve`], its τ may
+    /// differ) at this `dt` and speed of sound; `Error::Invalid` when its rows are not that solve's: another matrix, or
+    /// the same matrix on other lines (the CPU's untrimmed walks). `Error::Limit` above the solve-iteration or
+    /// line-length limit.
     #[allow(clippy::too_many_arguments)]
     pub fn with_layout(
         mesh: &Mesh,
@@ -156,10 +158,12 @@ impl Tables {
     ) -> Result<Tables> {
         refuse_unsupported(mesh, boundaries)?;
         check_inputs(mesh, boundaries, &fluid, dt, limits)?;
-        let (_, expected) = for_zone(mesh, boundaries, fluid.sound_speed, dt, TAU, limits)?;
+        let (_, expected) = device_solve(mesh, boundaries, fluid.sound_speed, dt, TAU, limits)?;
         let same = solve.unknowns() == expected.unknowns() && (0..solve.unknowns()).all(|j| solve.row(j) == expected.row(j));
         if !same {
-            return Err(Error::Invalid("the prepared solve is not the pressure matrix of this zone at this time step and speed of sound".into()));
+            return Err(Error::Invalid(
+                "the prepared solve is not the device's: another pressure matrix, or this zone's matrix on lines that are not the device's trimmed lines".into(),
+            ));
         }
         build(mesh, boundaries, fluid, dt, solve, layout, limits)
     }
@@ -255,6 +259,15 @@ fn refuse_unsupported(mesh: &Mesh, boundaries: &Boundaries) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The device's lines and solve of a zone: the walks of `for_zone` trimmed to the links the line bound needs. The CPU
+/// reference keeps the walks; both have the same matrix, bound ρ and Chebyshev count.
+pub fn device_solve(mesh: &Mesh, boundaries: &Boundaries, sound_speed: f64, dt: f64, tau: f64, limits: &Limits) -> Result<(Lines, LineSolve)> {
+    let (walks, mass) = zone_lines(mesh, boundaries, sound_speed, dt, limits)?;
+    let lines = walks.trimmed(mesh, &mass)?;
+    let solve = LineSolve::new(mesh, &lines, &mass, &boundaries.pressure_given(), tau, limits.max_solve_iterations)?;
+    Ok((lines, solve))
 }
 
 /// The tables for a validated zone: the device order of its faces, cells, rows and lines.
@@ -534,6 +547,8 @@ mod tests {
     use fieldcraft_mesh::block::{Block, block};
     use fieldcraft_model::ElementKind;
 
+    use fieldcraft_fv::pressure::for_zone;
+
     use super::*;
     use crate::layout::NO_CELL;
 
@@ -804,7 +819,7 @@ mod tests {
         for case in ALL {
             let (mesh, boundaries, fluid, dt) = setup(case);
             let limits = Limits::default();
-            let (lines, solve) = for_zone(&mesh, &boundaries, fluid.sound_speed, dt, TAU, &limits).expect("zone");
+            let (lines, solve) = device_solve(&mesh, &boundaries, fluid.sound_speed, dt, TAU, &limits).expect("device solve");
             let layout = Layout::new(&mesh, &lines).expect("layout");
             let t = Tables::with_layout(&mesh, &boundaries, fluid, dt, &limits, &solve, layout.clone()).expect("tables");
             let x: Vec<f64> = (0..t.slots).map(|s| ((s * 37 % 101) as f64) / 101.0 - 0.5).collect();
@@ -940,7 +955,7 @@ mod tests {
     fn a_prepared_solve_is_checked() {
         let (mesh, b, fluid, dt) = setup(Case::Hex);
         let limits = Limits::default();
-        let (lines, solve) = for_zone(&mesh, &b, fluid.sound_speed, dt, TAU, &limits).expect("zone");
+        let (lines, solve) = device_solve(&mesh, &b, fluid.sound_speed, dt, TAU, &limits).expect("device solve");
         let layout = || Layout::new(&mesh, &lines).expect("layout");
         assert!(Tables::with_layout(&mesh, &b, fluid, dt, &limits, &solve, layout()).is_ok());
         let few = Limits { max_solve_iterations: 1, ..limits };
@@ -950,6 +965,22 @@ mod tests {
         assert!(matches!(err, Error::Invalid(_)), "{err}");
         let short = Limits { max_line_cells: 1, ..limits };
         assert!(Tables::with_layout(&mesh, &b, fluid, dt, &short, &solve, layout()).is_err(), "lines past the line limit");
+    }
+
+    /// In a box walled all round, the device trims its lines to the links the bound needs and keeps the CPU's ρ and
+    /// Chebyshev count.
+    #[test]
+    fn the_device_trims_its_lines_and_keeps_the_count() {
+        let mesh = mesh_of(ElementKind::Hex8, [1.0, 1.0, 1.0], [6, 6, 2], [false; 3], 0.0);
+        let boundaries = Boundaries::new(&mesh, (0u16..6).map(|p| (p, Condition::wall([0.0; 3]))).collect()).expect("boundaries");
+        // Mass 4V/(c²Δt²) = 0.25 per cell with V = 1/72 and c = 1.
+        let (sound_speed, dt) = (1.0, (2.0f64 / 9.0).sqrt());
+        let limits = Limits::default();
+        let (walks, cpu) = for_zone(&mesh, &boundaries, sound_speed, dt, TAU, &limits).expect("zone");
+        assert_eq!((walks.count(), walks.longest()), (36, 2), "the CPU keeps its walks");
+        let (lines, device) = device_solve(&mesh, &boundaries, sound_speed, dt, TAU, &limits).expect("device solve");
+        assert_eq!((lines.count(), lines.longest()), (16 + 2 * 20, 2));
+        assert_eq!((device.rho(), device.iterations(), device.coefficients()), (cpu.rho(), cpu.iterations(), cpu.coefficients()));
     }
 
     #[test]

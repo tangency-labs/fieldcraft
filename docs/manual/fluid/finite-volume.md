@@ -120,7 +120,8 @@ line preconditioner: block Jacobi over lines of cells walked from each wall face
 stretched layers (Mavriplis 1998). With A = T + N and every coupling a_f > 0, the spectrum of T⁻¹A
 lies in [1 − ρ, 1 + ρ], where ρ = max_c n_c/(M_c + n_c). n_c is the coupling of cell c to other lines
 and M_c its mass term. The bound is local, so it does not depend on the mesh size or the wall-normal
-aspect ratio. The iteration count is fixed at set-up:
+aspect ratio. The GPU backend trims each walk to the links the bound needs, which keeps ρ and the
+count; the CPU reference keeps the walks. The iteration count is fixed at set-up:
 
 - k = ⌈ln(2/τ)/ln(1/q)⌉, with q = (√κ − 1)/(√κ + 1) and κ = (1 + ρ)/(1 − ρ).
 - On the CPU τ = 2⁻⁵³. On the GPU τ is the f32 unit round-off.
