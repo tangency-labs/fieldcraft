@@ -8,6 +8,14 @@ use super::*;
 use crate::Session;
 use crate::requirement::Missing;
 use crate::tests::TempDir;
+use fieldcraft_fcm::{Load as GridLoad, Material as GridMaterial, Support};
+use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
+
+/// The reply's `fallbacks` and their sentences, as `solve.static.grid` gives them.
+fn fallbacks(stats: &Stats, asked: &Options, warnings: &mut Vec<String>) -> Value {
+    fieldcraft_fcm_step::fallbacks(stats, asked, warnings);
+    counts(stats)
+}
 
 /// A 20 × 10 × 10 mm block from (0, 0, 0), body `Block`.
 const BLOCK: &str = r#"{"commands": [

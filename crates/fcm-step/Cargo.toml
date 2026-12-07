@@ -1,0 +1,18 @@
+[package]
+name = "fieldcraft-fcm-step"
+description = "FieldCraft's grid step: a model and one body's tagged surface solved by the finite cell solver and sampled on the surface, with no session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fieldcraft-model = { workspace = true }
+fieldcraft-mesh = { workspace = true }
+fieldcraft-fem = { workspace = true }
+fieldcraft-fcm = { workspace = true }
+fieldcraft-solver = { workspace = true }
+fieldcraft-parallel = { workspace = true }
+thiserror = { workspace = true }
