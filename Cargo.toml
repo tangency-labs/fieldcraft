@@ -104,7 +104,7 @@ rfd = "0.17"
 # not mapped, so one truncated meanwhile cannot fault. skrifa, which egui draws with, reads the
 # characters each face maps, so the provider and egui agree on them.
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs"] }
-skrifa = { version = "0.44", default-features = false, features = ["std"] }
+skrifa = { version = "0.49", default-features = false, features = ["std"] }
 
 # Geometry: SolidCraft's B-rep kernel (MIT OR Apache-2.0), pinned at a commit of its main branch
 # (tag v0.54.0, which contains the relicence 615a4adc1f: docs/architecture.md, "SolidCraft pin"). Its
