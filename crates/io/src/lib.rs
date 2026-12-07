@@ -16,8 +16,9 @@
 //!   form ([`mesh`]).
 //! - `journal.json`: the commands that built the model, one per line, as typed: a script that
 //!   replays, headed by the unit system its bare numbers are in ([`JournalHeader`]).
-//! - `results.bin` (optional): every solved step's result with the hash of the definition it was
-//!   solved from ([`results`]), so a model opens with its results.
+//! - `results/<key>` (optional, format 7): every solved step's result, packed as the entries of a
+//!   results store, with the manifest's count, size and SHA-256 over them ([`packed`]); formats 3
+//!   to 6 keep them in `results.bin` ([`results`]). A model opens with its results.
 //! - `external.bin` (optional): imported result frames with their visualization grids and fields.
 //! - `geometry/<file>` (optional): copies of the geometry files, when the file embeds them
 //!   ([`Extras::embed`]); opened when the file a reference names is missing.
@@ -42,6 +43,7 @@ pub mod gmsh;
 pub mod memory;
 pub mod mesh;
 pub mod migrate;
+mod packed;
 pub mod recovery;
 pub mod results;
 pub mod roots;
@@ -64,10 +66,10 @@ use sha2::{Digest, Sha256};
 
 /// The format version of the files this version writes, and the latest it reads (it reads every
 /// earlier one through [`migrate`]).
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 
 /// The format tag of the files this version writes: `fieldcraft/<FORMAT_VERSION>`.
-pub const FORMAT: &str = "fieldcraft/6";
+pub const FORMAT: &str = "fieldcraft/7";
 
 /// The file name extension.
 pub const EXTENSION: &str = "fieldcraft";
@@ -475,7 +477,7 @@ pub struct ModelFile {
     /// What migrating an older file changed in what it means (empty for a current file, and
     /// never written): the reader's note to the user.
     pub notes: Vec<String>,
-    /// The solved results the file keeps (`results.bin`), in step name order.
+    /// The solved results the file keeps, in step name order.
     pub results: Vec<results::Stored>,
     /// Imported result frames with their own sampling grids.
     pub external: Option<external::Series>,
@@ -510,7 +512,7 @@ struct Manifest {
 /// when there is some.
 #[derive(Debug, Clone, Default)]
 pub struct Extras<'a> {
-    /// Solved results to keep (`results.bin`), by step name.
+    /// Solved results to keep (packed under `results/`), by step name.
     pub results: Vec<(&'a str, results::StoredRef<'a>)>,
     /// Imported result series to embed.
     pub external: Option<&'a external::Series>,
@@ -523,11 +525,14 @@ pub struct Extras<'a> {
     pub run: Run,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Part {
     bytes: u64,
     sha256: String,
+    /// The number of entries of the packed results ([`packed::PART`] only): its aggregate's count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entries: Option<u64>,
 }
 
 /// `journal.json`: the header and the commands.
@@ -613,9 +618,12 @@ pub fn write_with(
     let journal = journal_text(header, journal)?;
     let mut parts: Vec<(String, std::borrow::Cow<'_, [u8]>)> =
         vec![(MODEL.into(), model_json.into()), (MESH.into(), mesh.into()), (JOURNAL.into(), journal.into())];
-    if !extras.results.is_empty() {
-        parts.push((results::PART.into(), results::encode(&extras.results)?.into()));
-    }
+    let (packed_entries, packed_digest) = if extras.results.is_empty() {
+        (Vec::new(), None)
+    } else {
+        let (entries, digest) = packed::pack(model, &extras.results)?;
+        (entries, Some(digest))
+    };
     if let Some(series) = extras.external {
         parts.push((external::PART.into(), external::encode(series)?.into()));
     }
@@ -651,6 +659,12 @@ pub fn write_with(
         };
         source.embedded = Some(name);
     }
+    let mut listed: BTreeMap<String, Part> =
+        parts.iter().map(|(name, bytes)| (name.clone(), Part { bytes: bytes.len() as u64, sha256: sha256_hex(bytes), entries: None })).collect();
+    if let Some(digest) = &packed_digest {
+        let part = Part { bytes: digest.bytes, sha256: digest.sha256.clone(), entries: Some(digest.entries) };
+        listed.insert(packed::PART.into(), part);
+    }
     let manifest = Manifest {
         format: FORMAT.into(),
         generator: format!("FieldCraft {}", env!("CARGO_PKG_VERSION")),
@@ -658,14 +672,15 @@ pub fn write_with(
         view: view.clone(),
         run: extras.run.clone(),
         external_view: extras.external_view.clone(),
-        parts: parts.iter().map(|(name, bytes)| (name.clone(), Part { bytes: bytes.len() as u64, sha256: sha256_hex(bytes) })).collect(),
+        parts: listed,
     };
     let mut manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| json_error(MANIFEST, e))?;
     manifest_json.push(b'\n');
 
-    let total = parts
-        .iter()
-        .try_fold(manifest_json.len(), |size, (_, bytes)| size.checked_add(bytes.len()))
+    let total = std::iter::once(manifest_json.len())
+        .chain(parts.iter().map(|(_, bytes)| bytes.len()))
+        .chain(packed_entries.iter().map(|(_, bytes)| bytes.len()))
+        .try_fold(0usize, |size, len| size.checked_add(len))
         .ok_or_else(|| Error::Limit("model package exceeds this platform's address space".into()))?;
     if total as u64 > MAX_FILE_BYTES {
         return Err(Error::Limit(format!(
@@ -678,7 +693,10 @@ pub fn write_with(
     output.try_reserve_exact(total.saturating_add(1024)).map_err(|_| Error::Limit("not enough memory to build the model package".into()))?;
     let mut zip = zip::ZipWriter::new(Cursor::new(output));
     let zip_error = |e: zip::result::ZipError| Error::Io(format!("cannot build the package: {e}"));
-    for (name, bytes) in std::iter::once((MANIFEST, manifest_json.as_slice())).chain(parts.iter().map(|(n, b)| (n.as_str(), b.as_ref()))) {
+    let members = std::iter::once((MANIFEST, manifest_json.as_slice()))
+        .chain(parts.iter().map(|(n, b)| (n.as_str(), b.as_ref())))
+        .chain(packed_entries.iter().map(|(n, b)| (n.as_str(), b.as_slice())));
+    for (name, bytes) in members {
         // Fixed time and permissions: the bytes depend on the model only.
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored)
@@ -741,8 +759,12 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
     if format < 5 && manifest.get("external_view").is_some() {
         return invalid(format!("`{MANIFEST}` of format {format} cannot carry external_view"));
     }
-    let optional =
-        |name: &str| (format >= 3 && (name == results::PART || check_geometry_part(name).is_ok())) || (format >= 5 && name == external::PART);
+    // Format 6 keeps its results in `results.bin`; format 7 packs them under `results/`.
+    let optional = |name: &str| {
+        (format >= 3 && ((format < 7 && name == results::PART) || check_geometry_part(name).is_ok()))
+            || (format >= 5 && name == external::PART)
+            || (format >= 7 && name == packed::PART)
+    };
     if let Some(extra) = listed.keys().find(|n| !required.contains(&n.as_str()) && !optional(n)) {
         return invalid(if format >= 3 {
             format!("`{MANIFEST}` lists an unexpected part `{}`", extra.chars().filter(|c| !c.is_control()).take(80).collect::<String>())
@@ -753,10 +775,18 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
     if listed.len() > required.len() + 3 + MAX_MESH_SOURCES {
         return Err(Error::Limit(format!("`{MANIFEST}` lists {} parts", listed.len())));
     }
+    // Only the packed results' aggregate is listed; each of its entries is covered by it.
+    for (name, entry) in &listed {
+        if (name == packed::PART) != entry.entries.is_some() {
+            return invalid(format!("`{MANIFEST}` gives an entry count for `{name}` only, and for the packed results it must"));
+        }
+    }
+    let packed_listed = listed.contains_key(packed::PART);
     let mut seen = BTreeSet::new();
     for name in zip.file_names() {
         let name = name.map_err(|e| Error::Invalid(format!("not a FieldCraft file: {e}")))?;
-        if name != MANIFEST && !listed.contains_key(name.as_ref()) {
+        let packed_entry = packed_listed && name.starts_with(packed::PART);
+        if name != MANIFEST && !listed.contains_key(name.as_ref()) && !packed_entry {
             return invalid(format!("unexpected part `{}`", name.chars().filter(|c| !c.is_control()).take(80).collect::<String>()));
         }
         if !seen.insert(name.to_string()) {
@@ -780,7 +810,18 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
         embedded.insert(entry.sha256.clone(), data);
     }
     // Decoded at once, so the part's bytes are not kept beside the results.
-    let decoded = if listed.contains_key(results::PART) { Some(results::decode(&part(results::PART, results::MAX_BYTES)?)?) } else { None };
+    let decoded = if listed.contains_key(results::PART) { Some(results::legacy::decode(&part(results::PART, results::MAX_BYTES)?)?) } else { None };
+    let packed = match listed.get(packed::PART) {
+        Some(entry) => {
+            let expected = store::PackDigest {
+                entries: entry.entries.ok_or_else(|| Error::Invalid(format!("`{MANIFEST}` gives no entry count for `{}`", packed::PART)))?,
+                bytes: entry.bytes,
+                sha256: entry.sha256.clone(),
+            };
+            Some(packed::unpack(bytes, &expected)?)
+        }
+        None => None,
+    };
     let external =
         if listed.contains_key(external::PART) { Some(external::decode(&part(external::PART, external::MAX_BYTES as u64)?)?) } else { None };
     let model_json = part(MODEL, MAX_TEXT_PART_BYTES)?;
@@ -836,15 +877,16 @@ pub fn read_versioned(bytes: &[u8]) -> Result<(ModelFile, u32)> {
     if let Some(orphan) = embedded_parts.keys().find(|n| !sources.iter().any(|s| s.embedded() == Some(n.as_str()))) {
         return invalid(format!("part `{orphan}` is a copy of no geometry file the model names"));
     }
-    let (results, results_note) = match decoded {
-        None => (Vec::new(), None),
-        Some(results::Decoded::Results(r)) => (r, None),
-        Some(results::Decoded::OtherVersion(magic)) => (
+    let (results, results_note) = match (packed, decoded) {
+        (Some((results, notes)), _) => (results, (!notes.is_empty()).then(|| notes.join("; "))),
+        (None, None) => (Vec::new(), None),
+        (None, Some(results::legacy::Decoded::Results(r))) => (r, None),
+        (None, Some(results::legacy::Decoded::OtherVersion(magic))) => (
             Vec::new(),
             Some(format!(
                 "the file's results were saved in another results encoding ({magic}{}; this version reads {}): it opens without them, solve again",
-                if results::is_newer(&magic) { ", a newer encoding than this version's" } else { "" },
-                String::from_utf8_lossy(results::MAGIC)
+                if results::legacy::is_newer(&magic) { ", a newer encoding than this version's" } else { "" },
+                String::from_utf8_lossy(results::legacy::MAGIC)
             )),
         ),
     };

@@ -1563,6 +1563,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The package's entries, by name, in order.
+    fn entries_of(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        (0..zip.len())
+            .map(|i| {
+                let mut f = zip.by_index(i).unwrap();
+                let mut b = Vec::new();
+                f.read_to_end(&mut b).unwrap();
+                (f.name().unwrap().to_string(), b)
+            })
+            .collect()
+    }
+
+    fn package_of(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, b) in entries {
+            out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+            out.write_all(b).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    /// `bytes` with entry `name` edited by `edit` and the manifest left as it was (the edit is damage).
+    fn with_entry_edited(bytes: &[u8], name: &str, edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let mut entries = entries_of(bytes);
+        edit(&mut entries.iter_mut().find(|(n, _)| n == name).unwrap().1);
+        package_of(&entries)
+    }
+
+    /// `bytes` with the packed results' root index edited by `edit`, and the manifest's aggregate following it, so
+    /// the edit reaches the results reader (as a file another version wrote would).
+    fn with_results_edited(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let mut entries = entries_of(bytes);
+        let root = entries.iter_mut().find(|(n, _)| n == "results/zarr.json").unwrap();
+        let mut value: Value = serde_json::from_slice(&root.1).unwrap();
+        edit(&mut value);
+        root.1 = serde_json::to_vec(&value).unwrap();
+        let packed: Vec<(String, Vec<u8>)> =
+            entries.iter().filter_map(|(n, b)| n.strip_prefix("results/").map(|k| (k.to_string(), b.clone()))).collect();
+        let digest = fieldcraft_io::store::pack_digest(&packed).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&entries[0].1).unwrap();
+        manifest["parts"]["results/"] = json!({"bytes": digest.bytes, "sha256": digest.sha256, "entries": digest.entries});
+        entries[0].1 = serde_json::to_vec(&manifest).unwrap();
+        package_of(&entries)
+    }
+
     /// `bytes` with part `name` edited by `edit` and the manifest's size and hash following it.
     fn with_part_edited(bytes: &[u8], name: &str, edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
         use std::io::{Read, Write};
@@ -1650,20 +1698,22 @@ mod tests {
         // Autosaves omit native solver results.
         assert!(fieldcraft_io::read(&u.recovery_bytes().unwrap()).unwrap().results.is_empty());
 
-        // Results of another results encoding: the model opens without them, saying why.
-        let later = with_part_edited(&std::fs::read(&path).unwrap(), "results.bin", |b| b[6..8].copy_from_slice(b"77"));
+        // A step of a kind this version does not read: the model opens without that step's results, saying why.
+        let later = with_results_edited(&std::fs::read(&path).unwrap(), |root| {
+            root["attributes"]["fieldcraft"]["steps"]["Bend"]["kind"] = json!("fluid.vortex");
+        });
         let other = d.join("later.fieldcraft");
         std::fs::write(&other, later).unwrap();
         let mut v = Session::default();
         let r = v.execute("file.open", &json!({"path": other})).unwrap();
-        assert_eq!(r["results"], json!([]));
-        assert!(r["warnings"][0].as_str().unwrap().contains("another results encoding (MCRSLT77"), "{r}");
+        assert_eq!(r["results"], json!([{"step": "Modes", "stale": true}]), "{r}");
+        assert!(r["warnings"].to_string().contains("fluid.vortex"), "{r}");
         assert_eq!(v.model, t.model);
-        // A damaged results part is a damaged file: refused, the session unchanged.
-        let damaged = with_part_edited(&std::fs::read(&path).unwrap(), "results.bin", |b| b.truncate(b.len() - 3));
+        // A damaged results entry is a damaged file: refused, the session unchanged.
+        let damaged = with_entry_edited(&std::fs::read(&path).unwrap(), "results/zarr.json", |b| b.push(b' '));
         std::fs::write(&other, damaged).unwrap();
         let before = v.model.clone();
-        assert!(v.execute("file.open", &json!({"path": other})).unwrap_err().to_string().contains("results.bin"));
+        assert!(v.execute("file.open", &json!({"path": other})).unwrap_err().to_string().contains("results/"));
         assert_eq!(v.model, before);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1876,51 +1926,7 @@ mod tests {
     /// The results fixtures: files whose results.bin this version's encoding wrote, one per kind
     /// of result (crates/engine/tests/results/).
     fn results_fixtures() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results").join(String::from_utf8_lossy(fieldcraft_io::results::MAGIC).as_ref())
-    }
-
-    /// Writes the results fixtures: run once for each new results encoding (a new magic), then
-    /// the files are never edited.
-    #[test]
-    #[ignore = "writes the results fixtures for a new results encoding"]
-    fn write_the_results_fixtures() {
-        let d = results_fixtures();
-        std::fs::create_dir_all(&d).unwrap();
-        let mut implicit = Session::default();
-        crate::cmd::solve::tests::cantilever(&mut implicit);
-        implicit.execute("solve.run", &json!({})).unwrap();
-        let mut fluid = Session::default();
-        crate::cmd::solve::tests::heated_couette(&mut fluid);
-        fluid.execute("solve.fluid", &json!({})).unwrap();
-        let mut explicit = Session::default();
-        crate::cmd::solve::tests::explicit_impact(&mut explicit);
-        explicit.execute("solve.explicit", &json!({"step": "Impact"})).unwrap();
-        // A nonlinear static step with contact: its frames keep stresses and contact states.
-        let mut contact = Session::default();
-        crate::cmd::solve::tests::pressed_blocks(&mut contact);
-        contact.execute("solve.nonlinear", &json!({"step": "Squeeze"})).unwrap();
-        // A harmonic step (since MCRSLT10), with the frequency step its sweep is centred on.
-        let mut harmonic = Session::default();
-        shaken_cantilever(&mut harmonic);
-        harmonic.execute("solve.harmonic", &json!({"step": "Shake"})).unwrap();
-        // A magnetostatic step (since MCRSLT11).
-        let mut magnetic = Session::default();
-        crate::cmd::solve::tests::magnetostatic_plate(&mut magnetic);
-        magnetic.execute("solve.magnetostatic", &json!({"step": "Motor"})).unwrap();
-        // A finite-volume step (since MCRSLT15).
-        let mut finite_volume = crate::fv::case::tests::channel([8, 4, 1]);
-        finite_volume.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
-        for (s, name) in [
-            (&mut implicit, "cantilever"),
-            (&mut fluid, "couette"),
-            (&mut explicit, "impact"),
-            (&mut contact, "blocks"),
-            (&mut harmonic, "harmonic"),
-            (&mut magnetic, "magnetostatic"),
-            (&mut finite_volume, "finite-volume"),
-        ] {
-            s.execute("file.save_as", &json!({"path": d.join(format!("{name}.fieldcraft"))})).unwrap();
-        }
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results").join(String::from_utf8_lossy(fieldcraft_io::results::legacy::MAGIC).as_ref())
     }
 
     /// Files the previous encoding (MCRSLT14) wrote open with their results and no note: this encoding only adds a kind.
@@ -2013,37 +2019,42 @@ mod tests {
     /// in every fluid cell (a solid cell's density is not read).
     #[test]
     fn a_saved_fluid_density_is_checked_on_read() {
-        use fieldcraft_io::results::{Solved, check};
+        use fieldcraft_io::results::SolvedRef;
+        use fieldcraft_io::rstore::kinds::check_solved;
         let mut flow = crate::flow::tests::channel();
         let n = flow.grid.len();
         let fluid_cell = flow.solid.iter().position(|s| !s).unwrap();
         let mut density = vec![1.0f32; n];
         density[flow.solid.iter().position(|s| *s).unwrap()] = 0.0;
         flow.frames.last_mut().unwrap().density = density.clone();
-        assert!(check(&Solved::Fluid(Box::new(flow.clone()))).is_ok());
+        assert!(check_solved(SolvedRef::Fluid(&flow)).is_ok());
         flow.frames.last_mut().unwrap().density = density[1..].to_vec();
-        assert!(check(&Solved::Fluid(Box::new(flow.clone()))).is_err(), "one value short");
+        assert!(check_solved(SolvedRef::Fluid(&flow)).is_err(), "one value short");
         density[fluid_cell] = 0.0;
         flow.frames.last_mut().unwrap().density = density;
-        assert!(check(&Solved::Fluid(Box::new(flow))).is_err(), "zero in a fluid cell");
+        assert!(check_solved(SolvedRef::Fluid(&flow)).is_err(), "zero in a fluid cell");
     }
 
     /// What reading refuses is not written: a density that is infinite (a temperature near zero read
-    /// back from a case) makes `results::encode` refuse, so no file is saved that will not open.
+    /// back from a case) makes the save refuse, so no file is saved that will not open.
     #[test]
     fn a_fluid_density_that_would_not_open_is_not_saved() {
-        use fieldcraft_io::results::{self, Solved, SolvedRef, StoredRef, check};
+        use fieldcraft_io::results::SolvedRef;
+        use fieldcraft_io::rstore::kinds::check_solved;
         let mut flow = crate::flow::tests::channel();
         let fluid_cell = flow.solid.iter().position(|s| !s).unwrap();
         let mut density = vec![1.0f32; flow.grid.len()];
         density[fluid_cell] = f32::INFINITY;
         flow.frames.last_mut().unwrap().density = density;
-        assert!(check(&Solved::Fluid(Box::new(flow.clone()))).is_err());
-        let name = flow.step.clone();
-        let refused = results::encode(&[(name.as_str(), StoredRef { definition: [0; 32], result: SolvedRef::Fluid(&flow) })]);
-        assert!(refused.unwrap_err().to_string().contains("density"));
+        assert!(check_solved(SolvedRef::Fluid(&flow)).is_err());
+        let path = dir("fluid-density").join("flow.fieldcraft");
+        let mut s = Session::default();
+        s.store_result(crate::StepResult::Fluid(Box::new(flow.clone())));
+        let refused = s.execute("file.save_as", &json!({"path": path})).unwrap_err();
+        assert!(refused.to_string().contains("density"), "{refused}");
         flow.frames.last_mut().unwrap().density[fluid_cell] = 1.0;
-        results::encode(&[(name.as_str(), StoredRef { definition: [0; 32], result: SolvedRef::Fluid(&flow) })]).unwrap();
+        s.store_result(crate::StepResult::Fluid(Box::new(flow)));
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
     }
 
     /// Older result encodings keep their model definitions and request a new solve.

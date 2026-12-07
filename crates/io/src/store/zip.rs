@@ -60,6 +60,11 @@ impl<'a> ZipStore<'a> {
         Ok(ZipStore { bytes, index })
     }
 
+    /// The entries in key order, their bytes borrowed from the package. `new` has checked each range lies inside it.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &[u8])> + '_ {
+        self.index.iter().filter_map(|(key, entry)| self.bytes.get(entry.range.clone()).map(|data| (key.as_str(), data)))
+    }
+
     fn data(&self, key: &Key, entry: &Entry) -> Result<&[u8]> {
         let data = self.bytes.get(entry.range.clone());
         data.ok_or_else(|| Error::Invalid(format!("results entry `{}` lies past the end of the package", key.as_str())))
