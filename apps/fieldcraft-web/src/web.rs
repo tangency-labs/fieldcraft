@@ -92,10 +92,14 @@ pub fn start() {
                     let inbox = Inbox::default();
                     let mut app = ModelApp::new(Session::default()).with_services(services(inbox.clone(), cc.egui_ctx.clone()));
                     // Anonymous usage: asked once, recorded only when the user agreed (docs/privacy.md).
-                    let usage = crate::usage::host(std::sync::Arc::clone(&usage_recorder)).map(|host| {
-                        app = app.with_usage(host);
-                        usage_recorder
-                    });
+                    // `with_usage` takes the app by value, so it is called here, not in a closure.
+                    let usage = match crate::usage::host(std::sync::Arc::clone(&usage_recorder)) {
+                        Some(host) => {
+                            app = app.with_usage(host);
+                            Some(usage_recorder)
+                        }
+                        None => None,
+                    };
                     if let Some(rs) = &cc.wgpu_render_state {
                         let info = rs.adapter.get_info();
                         log::info!("fieldcraft-web: graphics {:?} {}, MSAA {SAMPLES}x", info.backend, info.name);
