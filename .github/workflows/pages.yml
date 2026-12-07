@@ -77,6 +77,10 @@ jobs:
           # Usage analytics only in the deployed build (main), and only with the user's consent
           # (docs/privacy.md); develop builds get an empty key, which sends nothing.
           FIELDCRAFT_POSTHOG_KEY: ${{ github.ref == 'refs/heads/main' && secrets.POSTHOG_KEY || '' }}
+          # No DWARF in the web build: the release profile keeps line tables for the desktop crash
+          # reports, but the deployed wasm never uses them, and wasm-bindgen and wasm-opt -Oz carrying
+          # them through the whole module ran the runner out of memory (2026-12-07).
+          CARGO_PROFILE_RELEASE_DEBUG: "false"
         run: trunk build --release --public-url /fieldcraft/app/
       - name: Bundle size
         run: |
