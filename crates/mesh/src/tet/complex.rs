@@ -1219,7 +1219,7 @@ impl TetComplex {
         let bnd: Vec<usize> = (0..4).filter(|&k| ns[k] == NONE).collect();
         let &[i, j] = bnd.as_slice() else { return Ok(false) };
         let tag = tags[i];
-        if tags[j] != tag || tag == NONE {
+        if tags[j] != tag || tag == NONE || self.is_frozen(tag) {
             return Ok(false);
         }
         // The two boundary faces share the edge of the two other vertices.
