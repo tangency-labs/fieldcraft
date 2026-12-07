@@ -853,12 +853,13 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready("solve.psd", "Random PSD", Solve, "Implicit", "Base-excited random vibration (PSD) 1σ/3σ RMS displacement and von Mises stress"),
     ready("solve.cavity", "Cavity", Solve, "Implicit", "Resonant modes of an electromagnetic cavity step on Nédélec edge elements"),
-    ready(
+    ready_more(
         "solve.driven",
         "Driven",
         Solve,
         "Implicit",
         "S-parameters of an electromagnetic driven step's waveguide ports, or the far field of its sources in open space, over a frequency sweep",
+        &["results.sparameters", "results.port_modes", "results.far_field"],
     ),
     ready(
         "solve.implicit_dynamic",

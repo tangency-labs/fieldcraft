@@ -152,7 +152,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Implicit | Frequency — Natural frequencies, mode shapes, participation factors and effective masses of a frequency step; the steady-state response of a harmonic step in the drop-down | ready | `solve.frequency`, `solve.harmonic` |
 | Implicit | Random PSD — Base-excited random vibration (PSD) 1σ/3σ RMS displacement and von Mises stress | ready | `solve.psd` |
 | Implicit | Cavity — Resonant modes of an electromagnetic cavity step on Nédélec edge elements | ready | `solve.cavity` |
-| Implicit | Driven — S-parameters of an electromagnetic driven step's waveguide ports, or the far field of its sources in open space, over a frequency sweep | ready | `solve.driven` |
+| Implicit | Driven — S-parameters of an electromagnetic driven step's waveguide ports, or the far field of its sources in open space, over a frequency sweep | ready | `solve.driven`, `results.sparameters`, `results.port_modes`, `results.far_field` |
 | Implicit | Implicit Dynamic — Linear transient response of an implicit dynamic step by Newmark's average acceleration or HHT-α, on one factorization | ready | `solve.implicit_dynamic` |
 | Implicit | Magnetostatic — Linear 2D magnetostatics of a magnetostatic step: nodal A_z, B and Maxwell-stress force per unit depth | ready | `solve.magnetostatic` |
 | Explicit | Explicit — Transient dynamics of an explicit step by central differences (contact and erosion coming in M10) | ready | `solve.explicit` |

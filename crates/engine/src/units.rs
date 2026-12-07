@@ -558,6 +558,20 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/points/*/far_field/pattern/*/cross_section", Dim::Area),
         ],
     ),
+    ("results.sparameters", &[("/points/*/frequency", Dim::Hertz)]),
+    (
+        "results.port_modes",
+        &[
+            ("/ports/*/width", Dim::Length),
+            ("/ports/*/height", Dim::Length),
+            ("/ports/*/cutoff", Dim::Hertz),
+            ("/ports/*/next_cutoff", Dim::Hertz),
+            ("/points/*/frequency", Dim::Hertz),
+            ("/points/*/beta", Dim::InverseLength),
+            ("/points/*/guide_wavelength", Dim::Length),
+        ],
+    ),
+    ("results.far_field", &[("/points/*/frequency", Dim::Hertz), ("/points/*/power", Dim::Power), ("/points/*/pattern/*/cross_section", Dim::Area)]),
     (
         "solve.magnetostatic",
         &[

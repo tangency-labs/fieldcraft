@@ -4170,6 +4170,11 @@ pub const INITIAL_FIELD_MAP: &[Field] = &[
 ];
 pub const INITIAL_FIELD_DELETE: &[Field] = &[reference("name", "Initial field", C::InitialField).req().help("The initial field to remove, by name.")];
 
+const DRIVEN_STEP: Field =
+    reference("step", "Step", C::SolvedStep).help("The solved driven step; the driven step shown when empty.").hint("the step shown");
+pub const RESULTS_SPARAMETERS: &[Field] = &[DRIVEN_STEP];
+pub const RESULTS_PORT_MODES: &[Field] = &[DRIVEN_STEP];
+pub const RESULTS_FAR_FIELD: &[Field] = &[DRIVEN_STEP];
 pub const REACTIONS: &[Field] = &[
     SOLVED,
     references("sets", "Sets", C::Set)

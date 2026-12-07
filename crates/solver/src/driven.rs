@@ -179,6 +179,32 @@ pub struct PatternPoint {
     pub cross_section: Option<f64>,
 }
 
+/// An S-parameter (real, imaginary) as its magnitude and angle (radians), with the portable
+/// `libm` functions so the numbers are the same on every platform; `hypot` neither overflows for
+/// large parts nor underflows for tiny ones.
+pub fn magnitude_and_phase([re, im]: [f64; 2]) -> (f64, f64) {
+    (libm::hypot(re, im), libm::atan2(im, re))
+}
+
+/// An S-parameter (real, imaginary) as 20 log₁₀ |S| (dB) and its angle (radians), by
+/// [`magnitude_and_phase`]; a zero magnitude gives the smallest normal number's level rather
+/// than −∞, and every other magnitude, subnormal ones too, its own. Finite parts whose magnitude
+/// passes `f64::MAX` still give a finite level, from the larger part m and the smaller n:
+/// 20 log₁₀ m + 10 log₁₀ (1 + (n/m)²).
+pub fn decibels_and_phase(s: [f64; 2]) -> [f64; 2] {
+    let (magnitude, phase) = magnitude_and_phase(s);
+    let level = if magnitude == 0.0 {
+        20.0 * libm::log10(f64::MIN_POSITIVE)
+    } else if magnitude.is_finite() {
+        20.0 * libm::log10(magnitude)
+    } else {
+        let [re, im] = s.map(f64::abs);
+        let (m, n) = if re >= im { (re, im) } else { (im, re) };
+        20.0 * libm::log10(m) + 10.0 * libm::log10(1.0 + (n / m) * (n / m))
+    };
+    [level, phase]
+}
+
 /// A port's mode.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PortMode {

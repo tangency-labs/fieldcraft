@@ -277,9 +277,14 @@ pub fn find_command(id: &str) -> Option<&'static CommandSpec> {
 
 /// Parameters commands no longer take but still read, so a script written for the earlier
 /// command is refused with the reason rather than "has no parameter": (key, commands). The
-/// volume meshers' `surface`, an imported surface, is triangles without a B-rep (#1049).
-const RETIRED: &[(&str, &[&str])] =
-    &[("surface", &["mesh.tet.generate", "mesh.hex.generate", "mesh.hex.sweep", "mesh.hex.mapped", "mesh.hex.octree"])];
+/// volume meshers' `surface`, an imported surface, is triangles without a B-rep (#1049);
+/// `results.sparameters`' `path` and `format`, a Touchstone file, wait for renormalisation to a
+/// reference impedance.
+const RETIRED: &[(&str, &[&str])] = &[
+    ("surface", &["mesh.tet.generate", "mesh.hex.generate", "mesh.hex.sweep", "mesh.hex.mapped", "mesh.hex.octree"]),
+    ("path", &["results.sparameters"]),
+    ("format", &["results.sparameters"]),
+];
 
 /// Refuse a parameter the command does not take, naming the ones it does: a script that sets
 /// `deformed` on `results.contour` learns it belongs elsewhere instead of being ignored. A

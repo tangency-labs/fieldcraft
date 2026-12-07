@@ -9,6 +9,7 @@ mod defeature;
 pub(crate) mod define;
 pub mod diagnostics;
 pub(crate) mod edit;
+mod em_results;
 mod extrude;
 pub(crate) mod file;
 pub(crate) mod forms;
@@ -303,6 +304,9 @@ pub static ALL: &[CommandSpec] = &[
     fluid_forces::FORCES,
     results::EXPORT_CSV,
     results::EXPORT_VTU,
+    em_results::SPARAMETERS,
+    em_results::PORT_MODES,
+    em_results::FAR_FIELD,
     external::IMPORT,
     external::VIEW,
     render::SAVE,
