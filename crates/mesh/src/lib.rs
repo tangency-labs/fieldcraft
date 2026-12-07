@@ -29,6 +29,11 @@ pub mod tet;
 pub mod transition;
 mod vec3;
 
+/// Smallest chordal tolerance, relative to the bounding-box diagonal.
+pub const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
+/// Default chordal tolerance, relative to the bounding-box diagonal.
+pub const DEFAULT_RELATIVE_TOLERANCE: f64 = 1e-3; // unit-factors: relative to the bounding-box diagonal
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
     #[error("invalid input: {0}")]

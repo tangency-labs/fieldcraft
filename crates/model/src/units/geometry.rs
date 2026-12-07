@@ -12,6 +12,26 @@ pub fn geometry_frame() -> &'static DisplaySystem {
     MM.get_or_init(|| DisplaySystem::new(Preset::MmTonneS))
 }
 
+/// A length of the geometry (millimetres) in SI.
+pub fn geometry_length(mm: f64) -> f64 {
+    geometry_frame().to_si(Quantity::Length, mm).unwrap_or(f64::NAN)
+}
+
+/// A point of the geometry (millimetres) in SI.
+pub fn geometry_point(p: [f64; 3]) -> [f64; 3] {
+    p.map(geometry_length)
+}
+
+/// A length in SI as the geometry (millimetres) has it.
+pub fn to_geometry_length(m: f64) -> f64 {
+    geometry_frame().express(Quantity::Length, m).unwrap_or(f64::NAN)
+}
+
+/// A point in SI as the geometry (millimetres) has it.
+pub fn to_geometry_point(p: [f64; 3]) -> [f64; 3] {
+    p.map(to_geometry_length)
+}
+
 /// An absolute amount of the geometry frame, written with its unit (`Typed::new(1e-9, "mm")`):
 /// its value in the frame's millimetres.
 pub fn geometry_amount(q: Quantity, t: Typed) -> f64 {

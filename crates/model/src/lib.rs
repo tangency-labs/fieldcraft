@@ -143,6 +143,27 @@ pub const MAX_DEFINITIONS: usize = 100_000;
 /// every deck format can carry them unquoted.
 pub const MAX_NAME_LEN: usize = 64;
 
+/// Characters of a name a message shows.
+pub const SHOWN_NAME: usize = 100;
+
+/// A name from the model, cut for a message.
+pub fn short(name: &str) -> String {
+    name.chars().take(SHOWN_NAME).collect()
+}
+
+/// Names a message lists, at most; the rest are counted.
+const LISTED: usize = 8;
+
+/// The first few of `names`, for a message: each [`short`] and quoted, the rest counted.
+pub fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let all: Vec<&str> = names.collect();
+    let mut shown: Vec<String> = all.iter().take(LISTED).map(|n| format!("`{}`", short(n))).collect();
+    if all.len() > LISTED {
+        shown.push(format!("{} more", all.len() - LISTED));
+    }
+    shown.join(", ")
+}
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {
     #[error("invalid input: {0}")]
