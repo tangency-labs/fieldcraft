@@ -68,18 +68,44 @@ impl<T: Scalar> Csr<T> {
     /// Make the matrix exactly symmetric by copying the lower triangle (what the factorization
     /// reads) onto the upper one; the pattern must be structurally symmetric.
     pub fn mirror_lower(&mut self) {
-        for r in 0..self.n {
-            let (start, end) = (self.ptr.get(r).copied().unwrap_or(0), self.ptr.get(r + 1).copied().unwrap_or(0));
-            for at in start..end {
-                let Some(&c) = self.idx.get(at) else { continue };
+        let n = self.n;
+        let ptr = &self.ptr;
+        let idx = &self.idx;
+        let val = &mut self.val;
+        // As `r` advances in ascending order, every row `c > r` only needs to scan its lower
+        // triangle monotonically; a per-row cursor replaces the O(nnz log deg) binary search
+        // with an O(nnz) sweep while keeping identical behavior on asymmetric patterns too.
+        let mut cursor: Vec<usize> = (0..n).map(|r| ptr.get(r).copied().unwrap_or(0)).collect();
+        for r in 0..n {
+            let start = cursor.get(r).copied().unwrap_or(0);
+            let end = ptr.get(r + 1).copied().unwrap_or(0).min(idx.len());
+            let Some(row_cols) = idx.get(start..end) else { continue };
+            for (offset, &c) in row_cols.iter().enumerate() {
                 if c <= r {
                     continue;
                 }
-                let (cs, ce) = (self.ptr.get(c).copied().unwrap_or(0), self.ptr.get(c + 1).copied().unwrap_or(0));
-                let mirror = self.idx.get(cs..ce).and_then(|cols| cols.binary_search(&r).ok()).and_then(|i| self.val.get(cs + i)).copied();
-                if let (Some(v), Some(x)) = (mirror, self.val.get_mut(at)) {
-                    *x = v;
+                let (Some(cur_slot), Some(&ce_raw)) = (cursor.get_mut(c), ptr.get(c + 1)) else {
+                    continue;
+                };
+                let ce = ce_raw.min(idx.len());
+                let mut cur = *cur_slot;
+                while cur < ce {
+                    let Some(&col) = idx.get(cur) else { break };
+                    match col.cmp(&r) {
+                        std::cmp::Ordering::Less => cur += 1,
+                        std::cmp::Ordering::Equal => {
+                            if let Some(&v) = val.get(cur)
+                                && let Some(x) = val.get_mut(start + offset)
+                            {
+                                *x = v;
+                            }
+                            cur += 1;
+                            break;
+                        }
+                        std::cmp::Ordering::Greater => break,
+                    }
                 }
+                *cur_slot = cur;
             }
         }
     }
@@ -861,6 +887,117 @@ mod tests {
         add_entries_expanding(&mut k, &[(0, 1, 3.0), (0, 1, 4.0), (1, 1, 5.0)]).unwrap();
         assert_eq!(k.row(0), (&[0, 1][..], &[1.0, 7.0][..]));
         assert_eq!(k.row(1), (&[1][..], &[7.0][..]));
+    }
+
+    fn reference_mirror_lower<T: Scalar>(a: &Csr<T>) -> Csr<T> {
+        let mut out = a.clone();
+        for r in 0..out.n {
+            let (start, end) = (out.ptr.get(r).copied().unwrap_or(0), out.ptr.get(r + 1).copied().unwrap_or(0));
+            for at in start..end {
+                let Some(&c) = out.idx.get(at) else { continue };
+                if c <= r {
+                    continue;
+                }
+                let (cs, ce) = (out.ptr.get(c).copied().unwrap_or(0), out.ptr.get(c + 1).copied().unwrap_or(0));
+                let mirror = out.idx.get(cs..ce).and_then(|cols| cols.binary_search(&r).ok()).and_then(|i| out.val.get(cs + i)).copied();
+                if let (Some(v), Some(x)) = (mirror, out.val.get_mut(at)) {
+                    *x = v;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mirror_lower_matches_binary_search_on_symmetric_and_asymmetric_patterns() {
+        // Empty and 1x1 edge cases.
+        let mut empty = Csr { n: 0, ptr: vec![0], idx: Vec::new(), val: Vec::<f64>::new() };
+        let empty_ref = reference_mirror_lower(&empty);
+        empty.mirror_lower();
+        assert_eq!(empty, empty_ref);
+
+        let mut single = Csr { n: 1, ptr: vec![0, 1], idx: vec![0], val: vec![42.5] };
+        let single_ref = reference_mirror_lower(&single);
+        single.mirror_lower();
+        assert_eq!(single, single_ref);
+
+        // Symmetric 3x3x3 grid pattern with intentionally skewed upper vs lower values and -0.0.
+        let (nx, ny, nz) = (3usize, 3usize, 3usize);
+        let node = |ix: usize, iy: usize, iz: usize| (iz * ny + iy) * nx + ix;
+        let mut elems = Vec::new();
+        for iz in 0..nz - 1 {
+            for iy in 0..ny - 1 {
+                for ix in 0..nx - 1 {
+                    elems.push([
+                        node(ix, iy, iz),
+                        node(ix + 1, iy, iz),
+                        node(ix, iy + 1, iz),
+                        node(ix + 1, iy + 1, iz),
+                        node(ix, iy, iz + 1),
+                        node(ix + 1, iy, iz + 1),
+                        node(ix, iy + 1, iz + 1),
+                        node(ix + 1, iy + 1, iz + 1),
+                    ]);
+                }
+            }
+        }
+        let graph = NodeGraph::new(nx * ny * nz, elems.iter());
+        let layout = DofLayout::uniform(0..(nx * ny * nz) as u32, DofSet::TRANSLATIONS);
+        let mut sym = graph.zero_matrix(&layout);
+        for r in 0..sym.n {
+            for at in sym.ptr[r]..sym.ptr[r + 1] {
+                let c = sym.idx[at];
+                sym.val[at] = if r > c && (r + c).is_multiple_of(11) {
+                    -0.0
+                } else if r == c {
+                    100.0 + r as f64
+                } else {
+                    (r as f64 * 1.375 - c as f64 * 0.625) / (1.0 + ((r ^ c) % 7) as f64)
+                };
+            }
+        }
+        let sym_ref = reference_mirror_lower(&sym);
+        let mut sym_got = sym.clone();
+        sym_got.mirror_lower();
+        assert_eq!(sym_got.ptr, sym_ref.ptr);
+        assert_eq!(sym_got.idx, sym_ref.idx);
+        assert!(sym_got.val.iter().zip(&sym_ref.val).all(|(a, b)| a.to_bits() == b.to_bits()));
+
+        // Asymmetric pattern: missing lower mirrors, missing upper mirrors, missing diagonals, empty row.
+        let rows: Vec<Vec<(usize, f64)>> = vec![
+            vec![(0, 1.0), (1, 10.0), (3, 30.0), (5, 50.0)],
+            vec![(0, -10.5), (1, 2.0), (2, 20.0), (4, 40.0)],
+            vec![(0, -99.0), (2, 3.0), (5, 52.0)],
+            vec![(0, -30.5), (1, -31.5), (4, 43.0)],
+            vec![],
+            vec![(1, -51.5), (2, -52.5), (3, -53.5), (5, 6.0)],
+        ];
+        let mut ptr = vec![0];
+        let mut idx = Vec::new();
+        let mut val = Vec::new();
+        for row in &rows {
+            for &(c, v) in row {
+                idx.push(c);
+                val.push(v);
+            }
+            ptr.push(idx.len());
+        }
+        let asym = Csr { n: rows.len(), ptr, idx, val };
+        let asym_ref = reference_mirror_lower(&asym);
+        let mut asym_got = asym.clone();
+        asym_got.mirror_lower();
+        assert_eq!(asym_got.ptr, asym_ref.ptr);
+        assert_eq!(asym_got.idx, asym_ref.idx);
+        assert!(asym_got.val.iter().zip(&asym_ref.val).all(|(a, b)| a.to_bits() == b.to_bits()));
+
+        // Complex-valued CSR uses the same cursor sweep.
+        let complex = sym.map_values(|v| num_complex::Complex64::new(v, -0.25 * v));
+        let complex_ref = reference_mirror_lower(&complex);
+        let mut complex_got = complex.clone();
+        complex_got.mirror_lower();
+        assert_eq!(complex_got.ptr, complex_ref.ptr);
+        assert_eq!(complex_got.idx, complex_ref.idx);
+        assert!(complex_got.val.iter().zip(&complex_ref.val).all(|(a, b)| a.re.to_bits() == b.re.to_bits() && a.im.to_bits() == b.im.to_bits()));
     }
 
     /// Fixed-band parallel scatter must reproduce serial `add_block`, `add_scalar`,
