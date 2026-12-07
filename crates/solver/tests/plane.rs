@@ -1596,6 +1596,163 @@ fn generalized_plane_strain_refuses_pressure_and_contact_with_nonlinear_geometry
     assert!(solve_nonlinear(&capped.model, Some("Step"), &Limits::default()).is_err());
 }
 
+/// A plane strain region carrying follower pressure or contact beside a generalized plane strain
+/// region carrying neither is allowed with nonlinear geometry, using each section's own thickness
+/// (not the first 2D section's); pressure or contact on the generalized plane strain region itself
+/// is still refused.
+#[test]
+fn plane_strain_next_to_generalized_plane_strain_allows_pressure_and_contact() {
+    let (young, poisson, t_ps, t_gps) = (10.0, 0.3, 3.0, 1.0);
+    let mut model = Model::default();
+    let block = |model: &mut Model, first_node: u32, el: u32, x0: f64, y0: f64| {
+        for (k, [dx, dy]) in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].iter().enumerate() {
+            model.set_node(first_node + k as u32, [x0 + dx, y0 + dy, 0.0]).unwrap();
+        }
+        model.set_element(el, ElementKind::Quad4, vec![first_node, first_node + 1, first_node + 2, first_node + 3]).unwrap();
+    };
+    block(&mut model, 1, 1, 0.0, 0.0);
+    block(&mut model, 5, 2, 0.0, 1.0);
+    block(&mut model, 9, 3, 5.0, 0.0);
+
+    model
+        .add_material(
+            "Mat",
+            Material { elastic: Some(Elastic::Isotropic { young, poisson }), hyperelastic: Some(Hyperelastic::NeoHookean {}), ..Material::default() },
+        )
+        .unwrap();
+    model.add_reference_point("RP", fieldcraft_model::ReferencePoint { xyz: [5.5, 0.5, 0.0], label: 0 }).unwrap();
+    model.add_set("ps", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+    model.add_set("gps", Set { elements: vec![3], ..Set::default() }).unwrap();
+    // `"gps"` sorts before `"ps"`, so `mesh.theory` carries `t_gps` while the loaded/contacting
+    // plane-strain blocks have a different thickness `t_ps`.
+    model
+        .add_section(
+            "ps",
+            Section {
+                set: "ps".into(),
+                material: "Mat".into(),
+                kind: SectionKind::PlaneStrain { thickness: t_ps },
+                formulation: full(),
+                reference_point: None,
+            },
+        )
+        .unwrap();
+    model
+        .add_section(
+            "gps",
+            Section {
+                set: "gps".into(),
+                material: "Mat".into(),
+                kind: SectionKind::GeneralizedPlaneStrain { thickness: t_gps },
+                formulation: full(),
+                reference_point: Some("RP".into()),
+            },
+        )
+        .unwrap();
+
+    let edge_at = |el: u32, y_target: f64| -> ElementEdge {
+        let e = model.element(el).unwrap();
+        let idx = e.kind.edges().iter().position(|edge| edge.iter().all(|k| near(model.node(e.nodes[*k]).unwrap().xyz[1], y_target))).unwrap();
+        ElementEdge { element: el, edge: idx as u8 + 1 }
+    };
+    let (e1, e2, e3) = (edge_at(1, 1.0), edge_at(2, 1.0), edge_at(3, 1.0));
+    model.add_set("ps_top", Set { edges: vec![e1], ..Set::default() }).unwrap();
+    model.add_set("ps2_bot", Set { edges: vec![e2], ..Set::default() }).unwrap();
+    model.add_set("gps_top", Set { edges: vec![e3], ..Set::default() }).unwrap();
+    model.add_set("bottom_y", Set { nodes: vec![1, 2], ..Set::default() }).unwrap();
+    model.add_set("x0_ps", Set { nodes: vec![1, 4, 5, 8], ..Set::default() }).unwrap();
+    model.add_set("fixed_gps", Set { nodes: vec![9, 10], ..Set::default() }).unwrap();
+    model.add_set("upper_top", Set { nodes: vec![7, 8], ..Set::default() }).unwrap();
+
+    let step = Procedure::NonlinearStatic(NonlinearStatic {
+        nonlinear_geometry: true,
+        // Default `force = 1e-6` bounds `|r_x| / |F_y| ≈ (|σ_xx| / |σ_yy|) * (l_y / l_x)`, which
+        // permits `|σ_xx| / |σ_yy|` slightly above `1e-6` under compression (`l_y < l_x`).
+        tolerances: Tolerances { force: 1e-8, displacement: 1e-7, energy: 1e-12 },
+        ..NonlinearStatic::default()
+    });
+    model.add_step(Step::new("Step", step), None).unwrap();
+    for (name, bc) in [
+        ("bottom_y", BoundaryCondition::Symmetry { target: Target::Set("bottom_y".into()), plane: Symmetry::Y }),
+        ("x0_ps", BoundaryCondition::Symmetry { target: Target::Set("x0_ps".into()), plane: Symmetry::X }),
+        ("fixed_gps", BoundaryCondition::Fixed { target: Target::Set("fixed_gps".into()) }),
+        ("upper_top", BoundaryCondition::Displacement { target: Target::Set("upper_top".into()), values: [None, Some(0.0), None, None, None, None] }),
+        ("rp", BoundaryCondition::Fixed { target: Target::ReferencePoint("RP".into()) }),
+    ] {
+        model.add_boundary_condition(name, bc).unwrap();
+        model.set_boundary_condition_active("Step", name, true).unwrap();
+    }
+
+    // Follower pressure on the plane-strain section succeeds alongside an unloaded GPS section,
+    // with the applied force and reaction scaled by `t_ps` (not `t_gps`).
+    let p_load = 1.0;
+    let mut pressure_ps = model.clone();
+    pressure_ps.add_load("p", Load::Pressure { set: "ps_top".into(), magnitude: p_load }).unwrap();
+    pressure_ps.set_load_active("Step", "p", true).unwrap();
+    let r = solve_nonlinear(&pressure_ps, Some("Step"), &Limits::default()).unwrap();
+    let u3 = r.displacement[r.nodes.binary_search(&3).unwrap()];
+    assert!(u3[1] < 0.0, "expected downward compression: {u3:?}");
+    let width = 1.0 + u3[0];
+    let want_force = p_load * t_ps * width;
+    assert!((r.applied_total[1] + want_force).abs() < 1e-9 * want_force, "applied {:?} vs -{want_force}", r.applied_total);
+    assert!((r.reaction_total[1] - want_force).abs() < 1e-9 * want_force, "reaction {:?} vs {want_force}", r.reaction_total);
+    for pt in &r.elements.iter().find(|e| e.label == 1).unwrap().points {
+        assert!((pt.stress[1] + p_load).abs() < 1e-9 * p_load, "σyy {:?} vs -{p_load}", pt.stress);
+    }
+
+    // Contact between the plane-strain blocks succeeds alongside an uncontacted GPS section,
+    // with contact force and pressure using `t_ps` (not `t_gps`).
+    let delta = 0.05;
+    let mut contact_ps = model.clone();
+    contact_ps
+        .replace_boundary_condition(
+            "upper_top",
+            BoundaryCondition::Displacement { target: Target::Set("upper_top".into()), values: [None, Some(-delta), None, None, None, None] },
+        )
+        .unwrap();
+    contact_ps
+        .add_contact(
+            "touch",
+            fieldcraft_model::Contact::new(fieldcraft_model::ContactSurfaces::Pair { main: "ps_top".into(), secondary: "ps2_bot".into() }),
+        )
+        .unwrap();
+    let r = solve_nonlinear(&contact_ps, Some("Step"), &Limits::default()).unwrap();
+    let u3 = r.displacement[r.nodes.binary_search(&3).unwrap()];
+    let (lx, ly) = (1.0 + u3[0], 1.0 + u3[1]);
+    assert!((ly - (1.0 - delta / 2.0)).abs() < 1e-5, "uniform compression stretch {ly}");
+    let (mu, bulk) = (young / (2.0 * (1.0 + poisson)), young / (3.0 * (1.0 - 2.0 * poisson)));
+    let j = lx * ly;
+    let scale = j.powf(-2.0 / 3.0);
+    let (bx, by, bz) = (scale * lx * lx, scale * ly * ly, scale);
+    let tr = bx + by + bz;
+    let sigma_xx = mu / j * (bx - tr / 3.0) + bulk * (j - 1.0);
+    let sigma_yy = mu / j * (by - tr / 3.0) + bulk * (j - 1.0);
+    assert!(sigma_xx.abs() < 1e-6 * sigma_yy.abs(), "lateral stress {sigma_xx} vs {sigma_yy}");
+    let want_pressure = -sigma_yy;
+    let want_normal_force = want_pressure * lx * t_ps;
+    let c = &r.contacts[0];
+    assert!((c.normal_force - want_normal_force).abs() < 1e-4 * want_normal_force, "normal_force {} vs {want_normal_force}", c.normal_force);
+    assert!((c.force[1] - want_normal_force).abs() < 1e-4 * want_normal_force, "force {:?} vs {want_normal_force}", c.force);
+    assert!(c.pressure.iter().all(|p| (*p - want_pressure).abs() < 1e-4 * want_pressure), "pressure {:?} vs {want_pressure}", c.pressure);
+    assert!(c.multiplier.iter().all(|m| (*m - want_pressure).abs() < 1e-4 * want_pressure), "multiplier {:?} vs {want_pressure}", c.multiplier);
+    let top_reaction: f64 = [7u32, 8].iter().map(|l| r.reaction[r.nodes.binary_search(l).unwrap()][1]).sum();
+    assert!((c.normal_force + top_reaction).abs() < 1e-4 * want_normal_force, "normal_force {} vs top reaction {top_reaction}", c.normal_force);
+
+    // Pressure or contact on the GPS section itself in the same mixed model is refused.
+    let mut pressure_gps = model.clone();
+    pressure_gps.add_load("p_gps", Load::Pressure { set: "gps_top".into(), magnitude: 1.0 }).unwrap();
+    pressure_gps.set_load_active("Step", "p_gps", true).unwrap();
+    let e = solve_nonlinear(&pressure_gps, Some("Step"), &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("not supported yet") && e.contains("pressure") && e.contains("generalized plane strain"), "{e}");
+
+    let mut contact_gps = model;
+    contact_gps
+        .add_contact("touch_gps", fieldcraft_model::Contact::new(fieldcraft_model::ContactSurfaces::General { surface: Some("gps_top".into()) }))
+        .unwrap();
+    let e = solve_nonlinear(&contact_gps, Some("Step"), &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("not supported yet") && e.contains("contact") && e.contains("generalized plane strain"), "{e}");
+}
+
 /// Each frame of a nonlinear step carries the reference points' motion and reaction.
 #[test]
 fn the_reference_point_is_in_every_frame() {
