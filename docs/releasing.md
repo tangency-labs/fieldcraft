@@ -194,7 +194,7 @@ the version instead.
 | 1st of each month (03:23 UTC) and `gh workflow run heavy.yml --ref <branch>` | `Heavy tests` (`heavy.yml`, Blacksmith): the ignored long solver, convergence and corpus tests and the doc tests. Never on pull requests or merges to `develop`: contributors run the heavy tests of the crates they change and report it in the pull request; the maintainer runs the whole suite monthly. Releases still run it (`verify-heavy`). |
 | Weekly (Sunday) | The oracle on macOS. |
 | Daily (06:07 UTC) and `gh workflow run solidcraft-compat.yml` | `SolidCraft compatibility`: SolidCraft's latest release saves the design test recipes and `fieldcraft-geometry`'s design tests open them (docs/architecture.md, "SolidCraft pin"). |
-| Nightly (05:43 UTC) and `gh workflow run solidcraft-canary.yml --ref <branch> [-f tag=<tag>]` | `SolidCraft canary` (`solidcraft-canary.yml`): rewrites the SolidCraft pins to SolidCraft's newest tag, release or nightly (or the `tag` input) in the runner's checkout only, runs `cargo update -p` for the solidcraft crates, fetches the locked packages for the runner's host (the UI kit test reads `cargo metadata --offline`), then `fieldcraft-geometry`'s tests with the scripts feature, `fieldcraft-ui-egui`'s library tests, `cargo deny check licenses bans` and the meshing corpus check. A scheduled run on develop opens, updates or closes the one issue labelled `solidcraft-canary` (on a failure: the failing step's log tail); a manual run writes its verdict to its run summary only. Two jobs: the check job on Blacksmith, 60 minutes at most, holds no write token and commits nothing; the report job checks out nothing and holds `issues: write` ([SolidCraft canary](#solidcraft-canary)). |
+| Nightly (05:43 UTC) and `gh workflow run solidcraft-canary.yml --ref <branch> [-f tag=<tag>]` | `SolidCraft canary` (`solidcraft-canary.yml`): rewrites the SolidCraft pins to SolidCraft's newest tag, release or nightly (or the `tag` input) in the runner's checkout only, runs `cargo update -p` for the solidcraft crates, fetches the locked packages for the runner's host (the UI kit test reads `cargo metadata --offline`), then `fieldcraft-geometry`'s tests with the scripts feature, `fieldcraft-ui-egui`'s library tests, `cargo deny check licenses bans` and the meshing corpus check. A scheduled run on develop opens, updates or closes the one issue labelled `solidcraft-canary` (on a failure: the failing step's log tail); a manual run writes its verdict to its run summary only. Three jobs: the check job on Blacksmith, 60 minutes at most, holds no write token and commits nothing; the `repin` job, on a scheduled run only and when a release newer than the pin passes, opens one repin PR with the `solidcraft-repin` environment's `REPIN_TOKEN` and runs no repository code ([Nightly repin](#nightly-repin)); the report job checks out nothing and holds `issues: write` ([SolidCraft canary](#solidcraft-canary)). |
 | `gh workflow run corpus-bless.yml --ref <branch> -f parts=<names>` | `Corpus bless`: blesses the named meshing corpus parts on Linux x86_64 (the monthly heavy run's runner and toolchain) and uploads the fixtures that changed as an artifact; it pushes nothing (docs/meshing/corpus.md, "Blessing"). |
 | Nightly (`release.yml`, when CI's nightly run on `develop` completes) | The packaging jobs and the `release` job, which publishes the nightly pre-release; no verify jobs, since the CI run that started it passed them ([Nightly builds](#nightly-builds)). Every other completed CI run on `develop` starts a `release.yml` run whose jobs are all skipped. |
 | Release (`release.yml`, push to `main` and dry runs) | `verify-ci` (full `cargo xtask ci`), `verify-heavy`, and `verify-oracle` on Linux and macOS, in parallel with the packaging jobs (macOS aarch64, Linux, Flatpak, Windows), which only upload workflow artifacts. The `release` job, the only one that signs `SHA256SUMS.txt` or creates/updates the draft, needs every verify and packaging job but Flatpak, which is not yet part of the release: a failing verify means no draft and no signature. The verify jobs restore develop's CI caches (shared keys); only `main` saves release caches. A run takes about as long as its slowest job, ~30 min with warm caches (the macOS package; it was ~55–60 min when packaging waited for verify). |
@@ -222,8 +222,8 @@ The canary (`.github/workflows/solidcraft-canary.yml`) builds against SolidCraft
 release or a nightly, every night, so drift shows the day it lands instead of in one big repin.
 
 - **What it changes.** Only the runner's checkout: each SolidCraft `tag` line is rewritten to the
-  tag under test, then `cargo update -p` moves the solidcraft crates. Nothing is committed or
-  pushed. The check job's checkout keeps no token, and the code it builds runs in a VM that holds
+  tag under test, then `cargo update -p` moves the solidcraft crates. The canary commits and
+  pushes nothing; the `repin` job pushes one branch ([Nightly repin](#nightly-repin)). The check job's checkout keeps no token, and the code it builds runs in a VM that holds
   no write token. Only the report job, which runs no repository code, holds `issues: write`.
 - **What it runs.** `cargo fetch --locked` for the runner's host, then
   `cargo test --profile ci -p fieldcraft-geometry --features scripts` (the design
@@ -234,7 +234,66 @@ release or a nightly, every night, so drift shows the day it lands instead of in
   failed: <step>"; any later one is titled "SolidCraft canary: <tag> breaks FieldCraft". Either
   carries the step's log tail. A green scheduled run afterwards comments on the issue and closes it.
 - **Try a tag.** `gh workflow run solidcraft-canary.yml -R tangency-labs/fieldcraft --ref <branch> -f tag=<tag>`
-  (a release such as `v0.50.0`, or a nightly); empty means the newest tag of either kind.
+  (a release such as `v0.50.0`, or a nightly); empty means the newest tag of either kind. A manual
+  run never repins.
+
+### Nightly repin
+
+A scheduled run tests SolidCraft's newest release instead of its newest tag when that release is
+newer than the pin and no PR from `solidcraft-repin/<tag>` was ever opened, open or closed. Nightlies
+sort above their release, so without that exception a new release would almost never be tested. A
+run that tested a release for its repin never closes the canary issue, which may be about a nightly.
+
+When every step passes, or every step but the meshing corpus and the corpus only found values that
+moved against their fixtures, the `repin` job opens the repin PR (`deps: repin SolidCraft to <tag>`,
+into `develop`). A corpus that did not build, panicked otherwise, found an invalid mesh, a missing
+fixture or a part that did not run blocks the PR like any other failing step. The PR holds:
+
+- `tag = "<tag>"` on every SolidCraft line of the workspace `Cargo.toml` and the comments naming the
+  pin, and `Cargo.lock` for the SolidCraft packages (["Repinning SolidCraft"](#repinning-solidcraft),
+  steps 1 and 2);
+- the version in docs/architecture.md's "SolidCraft pin" (step 3).
+
+The canary job ran SolidCraft's code, so the `repin` job trusts nothing it hands over. It resolves
+the newest release again and stops unless it is the tag tested, reads the pin from its own checkout of
+the tested commit, makes the `Cargo.toml` and docs edits itself (every mention of the pin becomes the
+tag, and nothing else changes), and takes only the `Cargo.lock` diff from the canary. That diff must
+touch `Cargo.lock` alone, and every package entry it adds or removes must be a SolidCraft package from
+SolidCraft's repository at the tag (added) or at the pin (removed). A new or dropped crates.io package,
+a changed checksum or source, or a changed header stops the job with that said in its summary: such a
+repin is a person's (["Repinning SolidCraft"](#repinning-solidcraft)).
+
+The PR body leaves to a person the designs of the release (step 4) and, when the corpus moved, its
+bless (step 5, with the corpus log tail, its backticks, tildes and `@` replaced so it can neither close
+its block nor mention anyone). API adaptation is never automatic: a PR exists only when the build and
+tests passed on the unadapted code. A failing step opens no PR and stays the report's issue. A branch
+`solidcraft-repin/<tag>` that exists with no PR (a run that stopped between the push and the PR) gets
+its PR opened by the next run. The commit's author is the token's owner. A scheduled run is never
+cancelled by a newer one, and the `repin` job runs one at a time.
+
+`REPIN_TOKEN` is a secret of the GitHub environment `solidcraft-repin`, not a repository secret: a
+repository secret can be read by any workflow a writer pushes to any branch, whatever the job's `if`
+says. An environment secret reaches only a job that names the environment and runs from a branch the
+environment allows. The owner sets it up once, in **Settings → Environments → New environment**:
+
+- name `solidcraft-repin`;
+- **Deployment branches and tags**: **Selected branches and tags**, one rule, branch `develop`;
+- no required reviewers and no wait timer (the PR it opens is what a person reviews);
+- **Environment secrets**: `REPIN_TOKEN`, a fine-grained personal access token of a maintainer,
+  **Repository access** `tangency-labs/fieldcraft` only, **Permissions** Contents: read and write and
+  Pull requests: read and write, nothing else, with an expiry, renewed before it ends.
+
+```sh
+gh api -X PUT repos/tangency-labs/fieldcraft/environments/solidcraft-repin \
+  -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api -X POST repos/tangency-labs/fieldcraft/environments/solidcraft-repin/deployment-branch-policies -f name=develop -f type=branch
+gh secret set REPIN_TOKEN -R tangency-labs/fieldcraft --env solidcraft-repin   # prompts for the value
+```
+
+The token is needed because a PR opened with `GITHUB_TOKEN` starts no CI. The job checks out, applies
+the checked patch as data, pushes and opens the PR; it runs no code from the repository. With the
+secret missing, the run's summary says `REPIN_TOKEN is not set: no repin PR was opened for <tag>` and
+the job fails; nothing falls back to `GITHUB_TOKEN`. An expired token fails the checkout step instead.
 
 ### Repinning SolidCraft
 
@@ -242,8 +301,9 @@ A repin is a pull request that moves the tag:
 
 1. Pick the tag the canary passes, or the release that supersedes it, and check it exists:
    `git ls-remote --tags https://github.com/tangency-labs/solidcraft refs/tags/<tag>`.
-2. Set `tag = "<tag>"` on every SolidCraft line of the workspace `Cargo.toml` (the 14 lines the
-   canary rewrites); they must all name the same tag. Refresh `Cargo.lock` for the solidcraft crates.
+2. Set `tag = "<tag>"` on every SolidCraft line of the workspace `Cargo.toml` (every line the
+   canary rewrites: the `solidcraft-*` and `solidcore-*` crates and the patches); they must all name
+   the same tag. Refresh `Cargo.lock` for the solidcraft crates.
 3. Adapt `fieldcraft-geometry` and the UI crate to the API changes until the build and the canary's
    checks pass. Update the version named in docs/architecture.md ("SolidCraft pin").
 4. Designs: a release that raises the design format must still be read, since the pin decides which
