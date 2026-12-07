@@ -222,6 +222,7 @@ fn values(r: &Implicit, stress: bool, frame: Option<usize>) -> Result<InitialFie
         (_, Implicit::Heat(_)) => Err(wrong("a heat transfer step")),
         (_, Implicit::Frequency(_) | Implicit::Buckling(_)) => Err(wrong("a frequency or buckling step")),
         (_, Implicit::Cavity(_)) => Err(wrong("a cavity step")),
+        (_, Implicit::Driven(_)) => Err(wrong("a driven step")),
         (_, Implicit::Harmonic(_)) => Err(wrong("a harmonic step")),
         (_, Implicit::Magnetostatic(_)) => Err(wrong("a magnetostatic step")),
     }

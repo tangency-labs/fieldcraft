@@ -1910,6 +1910,10 @@ mod tests {
         // A finite-volume step (since MCRSLT15).
         let mut finite_volume = crate::fv::case::tests::channel([8, 4, 1]);
         finite_volume.execute("solve.fluid", &json!({"step": "Flow", "backend": "cpu"})).unwrap();
+        // A driven step (since MCRSLT16): a copper guide's two ports.
+        let mut driven = Session::default();
+        crate::cmd::solve::tests::copper_guide(&mut driven);
+        driven.execute("solve.driven", &json!({"step": "Sweep"})).unwrap();
         for (s, name) in [
             (&mut implicit, "cantilever"),
             (&mut fluid, "couette"),
@@ -1918,15 +1922,16 @@ mod tests {
             (&mut harmonic, "harmonic"),
             (&mut magnetic, "magnetostatic"),
             (&mut finite_volume, "finite-volume"),
+            (&mut driven, "driven"),
         ] {
             s.execute("file.save_as", &json!({"path": d.join(format!("{name}.fieldcraft"))})).unwrap();
         }
     }
 
-    /// Files the previous encoding (MCRSLT14) wrote open with their results and no note: this encoding only adds a kind.
+    /// Files the previous encoding (MCRSLT15) wrote open with their results and no note: this encoding only adds a kind.
     #[test]
     fn results_of_the_previous_encoding_open() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT14");
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT15");
         for (name, steps) in [
             ("cantilever", &["Bend", "Modes"][..]),
             ("couette", &["Shear"]),
@@ -1934,6 +1939,7 @@ mod tests {
             ("blocks", &["Squeeze"]),
             ("harmonic", &["Modes", "Shake"]),
             ("magnetostatic", &["Motor"]),
+            ("finite-volume", &["Flow"]),
         ] {
             let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
             let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1956,6 +1962,7 @@ mod tests {
             ("harmonic", &["Modes", "Shake"]),
             ("magnetostatic", &["Motor"]),
             ("finite-volume", &["Flow"]),
+            ("driven", &["Sweep"]),
         ] {
             let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
             let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -2007,6 +2014,75 @@ mod tests {
         let Some((r, current)) = opened.latest_result("Flow") else { panic!("the finite-volume result opens") };
         assert!(current, "the result is the one solved for this model");
         assert_eq!(r.as_ref(), &crate::StepResult::FluidFv(Box::new(result)));
+    }
+
+    /// A driven result is saved with its model (kind 9), far field and all, and opens as the
+    /// step's current result; one whose S-matrix does not fit its ports is refused on read.
+    #[test]
+    fn a_driven_result_survives_save_and_open() {
+        use fieldcraft_io::results::{Solved, check};
+        let mut s = Session::default();
+        crate::cmd::solve::tests::copper_guide(&mut s);
+        s.execute("solve.driven", &json!({"step": "Sweep"})).unwrap();
+        let Some(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Driven(solved))) =
+            s.latest_result("Sweep").map(|(r, _)| r.as_ref().clone())
+        else {
+            panic!("solve.driven keeps its result")
+        };
+        // A far field beside the S-matrix, as a step its sources drive would hold.
+        let mut result = solved.clone();
+        result.points[0].far_field = Some(fieldcraft_solver::FarFieldPoint {
+            power: 1e-3,
+            pattern: vec![fieldcraft_solver::PatternPoint {
+                theta: std::f64::consts::FRAC_PI_2,
+                phi: 0.0,
+                e_theta: [1.0, -0.5],
+                e_phi: [0.0, 0.0],
+                directivity: Some(1.5),
+                cross_section: None,
+            }],
+        });
+        s.store_result(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Driven(result.clone())));
+        let d = dir("driven-result");
+        s.execute("file.save_as", &json!({"path": d.join("guide.fieldcraft")})).unwrap();
+        let mut opened = Session::default();
+        opened.execute("file.open", &json!({"path": d.join("guide.fieldcraft")})).unwrap();
+        let Some((r, current)) = opened.latest_result("Sweep") else { panic!("the driven result opens") };
+        assert!(current, "the result is the one solved for this model");
+        assert_eq!(r.as_ref(), &crate::StepResult::Implicit(fieldcraft_solver::StepResult::Driven(result.clone())));
+
+        let refused = |f: &dyn Fn(&mut fieldcraft_solver::DrivenResult)| {
+            let mut bad = result.clone();
+            f(&mut bad);
+            check(&Solved::Implicit(fieldcraft_solver::StepResult::Driven(bad))).is_err()
+        };
+        assert!(check(&Solved::Implicit(fieldcraft_solver::StepResult::Driven(result.clone()))).is_ok());
+        assert!(
+            refused(&|r| {
+                r.points[0].s.pop();
+            }),
+            "an S-matrix a row short"
+        );
+        assert!(refused(&|r| r.points[0].s[0].push([0.0; 2])), "an S-matrix row too long");
+        assert!(refused(&|r| r.points[0].beta.clear()), "no β");
+        assert!(refused(&|r| r.points[0].frequency = f64::NAN), "a frequency that is not a number");
+        assert!(refused(&|r| r.points[0].frequency = -1.0), "a negative frequency");
+        assert!(refused(&|r| r.ports.swap(0, 1)), "ports out of order");
+        assert!(refused(&|r| r.ports[0].width = f64::NAN), "a port width that is not a number");
+        assert!(refused(&|r| r.ports[1].next_cutoff = f64::INFINITY), "an infinite next cutoff");
+        assert!(refused(&|r| r.points[0].s[0][0] = [f64::NAN, 0.0]), "an S-parameter that is not a number");
+        assert!(refused(&|r| r.points[0].beta[0][1] = f64::INFINITY), "an infinite β");
+        let direction = |f: fn(&mut fieldcraft_solver::PatternPoint)| {
+            move |r: &mut fieldcraft_solver::DrivenResult| {
+                if let Some(p) = r.points[0].far_field.as_mut() {
+                    f(&mut p.pattern[0]);
+                }
+            }
+        };
+        assert!(refused(&direction(|p| p.theta = f64::NAN)), "a far-field θ that is not a number");
+        assert!(refused(&direction(|p| p.phi = f64::INFINITY)), "an infinite far-field φ");
+        assert!(refused(&direction(|p| p.e_theta = [0.0, f64::NAN])), "a far-field E_θ that is not a number");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A fluid frame's density is checked where a file is read: one value per cell, and positive

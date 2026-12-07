@@ -103,7 +103,7 @@ pub const CAVITY: CommandSpec = CommandSpec {
 pub const DRIVEN: CommandSpec = CommandSpec {
     id: "solve.driven",
     label: "Solve Driven Step",
-    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its TE₁₀ mode with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's; the result is not stored yet; `max_factor_entries` and `threads` as for solve.static"#,
+    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its TE₁₀ mode with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); ports are rectangles in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns below cutoff and above the next mode's; the result stays in the session and is saved with the results; `max_factor_entries` and `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_DRIVEN),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -630,22 +630,34 @@ fn run_driven(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let model = &s.model;
-    let mut r = with_threads(threads(s, p)?, || fieldcraft_solver::solve_driven_with(model, step.as_deref(), &limits, far.as_ref()))?;
-    for pattern in r.points.iter_mut().filter_map(|p| p.far_field.as_mut()) {
-        for (point, [theta, phi]) in pattern.pattern.iter_mut().zip(&degrees) {
-            (point.theta, point.phi) = (*theta, *phi);
+    let r = with_threads(threads(s, p)?, || fieldcraft_solver::solve_driven_with(model, step.as_deref(), &limits, far.as_ref()))?;
+    // The stored result keeps its directions in radians (SI); the reply gives them as they came.
+    let points = if degrees.is_empty() {
+        json!(r.points)
+    } else {
+        let mut points = r.points.clone();
+        for pattern in points.iter_mut().filter_map(|p| p.far_field.as_mut()) {
+            for (point, [theta, phi]) in pattern.pattern.iter_mut().zip(&degrees) {
+                (point.theta, point.phi) = (*theta, *phi);
+            }
         }
-    }
-    Ok(json!({
+        json!(points)
+    };
+    let summary = json!({
         "step": r.step,
         "order": r.order,
         "dofs": r.stats.dofs,
         "equations": r.stats.equations,
         "factor_entries": r.stats.factor_entries,
         "ports": r.ports,
-        "points": r.points,
+        "points": points,
         "warnings": r.warnings,
-    }))
+    });
+    // The reply goes to the session's units after this returns. One they cannot hold (a far-field
+    // power too large for mW) is refused here, before the result replaces the stored one.
+    crate::units::convert_reply("solve.driven", &mut summary.clone(), crate::units::si(), s.units())?;
+    s.store_result(StepResult::Implicit(ImplicitResult::Driven(r)));
+    Ok(summary)
 }
 
 fn run_buckle(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1776,6 +1788,9 @@ pub(crate) fn probe(s: &mut Session, p: &Value) -> Result<Value> {
             format!("step `{step}` has no result; solve it first")
         })
     })?;
+    if let crate::results::Kind::Driven(_) = result.kind() {
+        return Err(crate::results::no_nodal_field(&step));
+    }
     let mut located = None;
     let mut out = match result.as_ref() {
         StepResult::Fluid(r) => probe_fluid(&s.model, r, p)?,
@@ -1992,7 +2007,8 @@ fn modal_parts(r: &ImplicitResult) -> (&[fieldcraft_solver::Mode], &[(String, u3
         | ImplicitResult::Heat(_)
         | ImplicitResult::Cavity(_)
         | ImplicitResult::Harmonic(_)
-        | ImplicitResult::Magnetostatic(_) => (&[], &[]),
+        | ImplicitResult::Magnetostatic(_)
+        | ImplicitResult::Driven(_) => (&[], &[]),
     }
 }
 
@@ -2135,6 +2151,7 @@ fn probe_implicit(model: &fieldcraft_model::Model, result: &ImplicitResult, step
                 .collect::<Result<Vec<Value>>>()?;
             return Ok(json!({"step": step, "time": time, "nodes": out}));
         }
+        ImplicitResult::Driven(_) => return Err(crate::results::no_nodal_field(step)),
         ImplicitResult::Magnetostatic(r) => {
             let out = nodes
                 .iter()
@@ -5191,11 +5208,26 @@ pub(crate) mod tests {
         ] {
             assert!(s.execute("solve.driven", &json!({"far_field": bad})).is_err(), "{bad}");
         }
+        // A dipole so strong that the power overflows: refused, the stored result kept, and the
+        // model still saves (the results file holds finite far fields only).
+        let stored = s.latest_result("Radiate").map(|(r, _)| std::sync::Arc::clone(r)).unwrap();
+        s.execute("model.load.edit", &json!({"name": "feed", "type": "dipole", "point": [11, 7, 13], "moment": [0, 0, 1e160]})).unwrap();
+        let e = s.execute("solve.driven", &json!({"far_field": far})).unwrap_err().to_string();
+        assert!(e.contains("not a finite number: the sources are too strong"), "{e}");
+        assert!(s.latest_result("Radiate").is_some_and(|(r, _)| std::sync::Arc::ptr_eq(r, &stored)), "the earlier result stays");
+        // One whose power is finite but too large for the reply's mW: refused the same way.
+        s.execute("model.load.edit", &json!({"name": "feed", "type": "dipole", "point": [11, 7, 13], "moment": [0, 0, 5e151]})).unwrap();
+        let e = s.execute("solve.driven", &json!({"far_field": far})).unwrap_err().to_string();
+        assert!(!e.contains("not a finite number: the sources are too strong"), "the solver passes it, the reply refuses it: {e}");
+        assert!(s.latest_result("Radiate").is_some_and(|(r, _)| std::sync::Arc::ptr_eq(r, &stored)), "the earlier result stays: {e}");
+        let path = std::env::temp_dir().join(format!("fieldcraft-strong-dipole-{}.fieldcraft", std::process::id()));
+        s.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A straight guide through the commands: a block of tetrahedra, copper on its sides, a
     /// waveguide port on each end and a driven step `Sweep` at 1.5 times the cutoff.
-    fn copper_guide(s: &mut Session) {
+    pub(crate) fn copper_guide(s: &mut Session) {
         // In the session's millimetres: a 1 m × 0.5 m guide, 2 m long.
         let corners = json!([[0, 0, 0], [1000, 0, 0], [1000, 500, 0], [0, 500, 0], [0, 0, 2000], [1000, 0, 2000], [1000, 500, 2000], [0, 500, 2000]]);
         let faces = json!({"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"});
@@ -5251,7 +5283,7 @@ pub(crate) mod tests {
     fn driven_hostile_params_never_panic() {
         let mut s = Session::default();
         copper_guide(&mut s);
-        // A stored result each refusal must leave as it is: solve.driven stores none of its own.
+        // The stored results each refusal must leave as they are: the cavity's and the sweep's own.
         s.execute("model.step.create", &json!({"name": "Modes", "procedure": {"type": "cavity", "modes": 1}, "boundary_conditions": ["copper"]}))
             .unwrap();
         s.execute("solve.cavity", &json!({"step": "Modes"})).unwrap();
@@ -5275,12 +5307,12 @@ pub(crate) mod tests {
             let mut t = s.clone();
             let before = t.model.clone();
             let results = t.results.clone();
-            assert_eq!(t.solved_steps().collect::<Vec<_>>(), ["Modes"]);
+            assert_eq!(t.solved_steps().collect::<Vec<_>>(), ["Modes", "Sweep"]);
             match t.execute("solve.driven", p) {
                 Err(_) => {
                     assert_eq!(t.model, before, "{p}");
                     assert_eq!(t.results, results, "{p}");
-                    assert_eq!(t.solved_steps().collect::<Vec<_>>(), ["Modes"], "{p}");
+                    assert_eq!(t.solved_steps().collect::<Vec<_>>(), ["Modes", "Sweep"], "{p}");
                 }
                 Ok(reply) => panic!("solve.driven {p} was accepted: {reply}"),
             }

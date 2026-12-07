@@ -13,7 +13,9 @@ use fieldcraft_model::Model;
 use fieldcraft_model::units::DisplaySystem;
 pub use fieldcraft_model::units::Quantity;
 use fieldcraft_render::DisplayMesh;
-use fieldcraft_solver::{BucklingResult, CavityResult, FrequencyResult, HarmonicResult, HeatResult, MagnetostaticResult, Mode, StaticResult};
+use fieldcraft_solver::{
+    BucklingResult, CavityResult, DrivenResult, FrequencyResult, HarmonicResult, HeatResult, MagnetostaticResult, Mode, StaticResult,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -68,6 +70,9 @@ pub enum Kind<'a> {
     Harmonic(&'a HarmonicResult),
     /// Linear 2D magnetostatics: nodal \(A_z\) and \(\mathbf{B}\).
     Magnetostatic(&'a MagnetostaticResult),
+    /// A driven electromagnetic step: its ports' S-matrix and its far field per frequency, no
+    /// nodal field (`results.sparameters`, `results.far_field`).
+    Driven(&'a DrivenResult),
 }
 
 /// What a frequency result and a buckling result share: the modes' shapes at the nodes.
@@ -94,7 +99,7 @@ impl<'a> Kind<'a> {
             Kind::Explicit(e) => e.frames.len() > 1,
             Kind::Fluid(f) => f.frames.len() > 1,
             Kind::FluidFv(f) => f.frames.len() > 1,
-            Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) => false,
+            Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) | Kind::Driven(_) => false,
         }
     }
 
@@ -110,9 +115,14 @@ impl<'a> Kind<'a> {
             Kind::Frequency(f) => Some(f.modes.len()),
             Kind::Buckling(b) => Some(b.modes.len()),
             Kind::Cavity(c) => Some(c.modes.len()),
-            Kind::Static(_) | Kind::Explicit(_) | Kind::Fluid(_) | Kind::FluidFv(_) | Kind::Heat(_) | Kind::Harmonic(_) | Kind::Magnetostatic(_) => {
-                None
-            }
+            Kind::Static(_)
+            | Kind::Explicit(_)
+            | Kind::Fluid(_)
+            | Kind::FluidFv(_)
+            | Kind::Heat(_)
+            | Kind::Harmonic(_)
+            | Kind::Magnetostatic(_)
+            | Kind::Driven(_) => None,
         }
     }
 
@@ -128,7 +138,8 @@ impl<'a> Kind<'a> {
             | Kind::Heat(_)
             | Kind::Cavity(_)
             | Kind::Harmonic(_)
-            | Kind::Magnetostatic(_) => None,
+            | Kind::Magnetostatic(_)
+            | Kind::Driven(_) => None,
         }
     }
 }
@@ -143,6 +154,7 @@ impl StepResult {
             StepResult::Implicit(fieldcraft_solver::StepResult::Cavity(r)) => Kind::Cavity(r),
             StepResult::Implicit(fieldcraft_solver::StepResult::Harmonic(r)) => Kind::Harmonic(r),
             StepResult::Implicit(fieldcraft_solver::StepResult::Magnetostatic(r)) => Kind::Magnetostatic(r),
+            StepResult::Implicit(fieldcraft_solver::StepResult::Driven(r)) => Kind::Driven(r),
             StepResult::Explicit(r) => Kind::Explicit(r),
             StepResult::Fluid(r) => Kind::Fluid(r),
             // A static result like any other to the display: its nodes are points of a surface.
@@ -189,6 +201,9 @@ impl StepResult {
     /// Refuse a result that is not on the model's mesh, for `what`: a command that reads values
     /// at the mesh's nodes and elements.
     pub fn on_mesh(&self, what: &str) -> Result<()> {
+        if let Kind::Driven(_) = self.kind() {
+            return Err(no_nodal_field(self.step()));
+        }
         match self.grid() {
             Some(g) => Err(EngineError::Params(format!(
                 "step `{}` was solved on a grid (solve.static.grid): its result is kept on the surface of body `{}`, with no mesh, and {what} reads a result on a mesh (solve.static)",
@@ -201,6 +216,14 @@ impl StepResult {
 }
 
 pub(crate) use fieldcraft_model::short;
+
+/// The refusal for what reads a nodal field from a driven step, which holds none.
+pub(crate) fn no_nodal_field(step: &str) -> EngineError {
+    EngineError::Params(format!(
+        "step `{}` is a driven step: it holds no nodal field; read results.sparameters, results.port_modes or results.far_field",
+        short(step)
+    ))
+}
 
 /// The first label of the points a grid result is sampled at: above every label a mesh can
 /// have ([`fieldcraft_model::MAX_LABEL`]), so a value kept on a body's surface is never read
@@ -632,15 +655,15 @@ impl Field {
     }
 
     /// The ids a contour form offers for `step` (the shown step when `None`): that step's available fields, then
-    /// `none`; and the id it starts on, the field shown if it is one of them, else the first. `None` when the step has
-    /// no result.
+    /// `none`; and the id it starts on, the field shown if it is one of them, else the first, else `none` (a driven
+    /// result has no field, so its form offers `none` alone). `None` when the step has no result.
     pub fn form_choices(s: &Session, step: Option<&str>) -> Option<(Vec<&'static str>, &'static str)> {
         let view = s.results_view.as_ref();
         let step = step.or(view.map(|v| v.step.as_str()))?;
         let (result, _) = s.latest_result(step)?;
         let mut ids: Vec<&'static str> = Field::available(result).map(Field::id).collect();
         let shown = view.filter(|v| v.step == step).and_then(|v| v.contour).map(Field::id).filter(|id| ids.contains(id));
-        let start = shown.or(ids.first().copied())?;
+        let start = shown.or(ids.first().copied()).unwrap_or("none");
         ids.push("none");
         Some((ids, start))
     }
@@ -681,6 +704,7 @@ impl Field {
             Kind::Magnetostatic(_) => {
                 return Field::ALL.into_iter().filter(|f| matches!(f, Field::Magnetic(_))).collect::<Vec<_>>().into_iter();
             }
+            Kind::Driven(_) => return Vec::new().into_iter(),
         };
         Field::ALL
             .into_iter()
@@ -747,7 +771,8 @@ pub fn deformation_unit(r: &StepResult, display: &DisplaySystem) -> f64 {
         | Kind::Heat(_)
         | Kind::Cavity(_)
         | Kind::Harmonic(_)
-        | Kind::Magnetostatic(_) => 1.0,
+        | Kind::Magnetostatic(_)
+        | Kind::Driven(_) => 1.0,
     }
 }
 
@@ -874,7 +899,8 @@ impl ResultsView {
             step: r.step().to_string(),
             deformed: true_scale || r.kind().modal().is_some() || harmonic,
             scale: true_scale.then_some(1.0),
-            contour: Some(contour),
+            // None for a result without the field (a driven step has no nodal field at all).
+            contour: Field::available(r).any(|f| f == contour).then_some(contour),
             bands: DEFAULT_BANDS,
             range_min: largest.map(|m| -m),
             range_max: largest,
@@ -916,7 +942,8 @@ pub fn true_scale(r: &StepResult) -> bool {
         | Kind::Heat(_)
         | Kind::Cavity(_)
         | Kind::Harmonic(_)
-        | Kind::Magnetostatic(_) => false,
+        | Kind::Magnetostatic(_)
+        | Kind::Driven(_) => false,
     }
 }
 
@@ -968,6 +995,7 @@ pub fn displacements(r: &StepResult, pick: Pick) -> Result<&[[f64; 3]]> {
         // The real part: the response at phase 0.
         Kind::Harmonic(h) => Ok(&harmonic::frame(h, pick)?.displacement),
         Kind::Magnetostatic(m) => Err(EngineError::Params(format!("step `{}` is magnetostatic and has no displacements", m.step))),
+        Kind::Driven(d) => Err(EngineError::Params(format!("step `{}` is a driven step and has no displacements", d.step))),
     }
 }
 
@@ -1011,7 +1039,8 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
             | Kind::Heat(_)
             | Kind::Cavity(_)
             | Kind::Harmonic(_)
-            | Kind::Magnetostatic(_) => Err(unavailable()),
+            | Kind::Magnetostatic(_)
+            | Kind::Driven(_) => Err(unavailable()),
             Kind::Explicit(e) => {
                 let f = frame(e, pick)?;
                 if f.stress.is_empty() {
@@ -1041,7 +1070,8 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
             | Kind::Heat(_)
             | Kind::Cavity(_)
             | Kind::Harmonic(_)
-            | Kind::Magnetostatic(_) => Err(unavailable()),
+            | Kind::Magnetostatic(_)
+            | Kind::Driven(_) => Err(unavailable()),
         },
         // A lattice step's pressure is per cell (crate::flow::cell_values), not per node.
         Field::VelocityX | Field::VelocityY | Field::VelocityZ | Field::Vorticity | Field::Pressure => match r.kind() {
@@ -1318,6 +1348,10 @@ impl Session {
                 if let Ok(f) = harmonic::frame(h, v.pick()) {
                     out["frequency"] = json!(hz(f.frequency));
                 }
+            }
+            // No field to draw: its numbers are read by results.sparameters and results.far_field.
+            Kind::Driven(d) => {
+                out["frequencies"] = d.points.iter().map(|p| shown(Quantity::Frequency, p.frequency, display)).collect();
             }
         }
         out

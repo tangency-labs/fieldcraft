@@ -169,7 +169,7 @@ pub(super) enum Want {
 impl Want {
     fn fits(self, s: &Session, step: &str) -> bool {
         s.latest_result(step).is_some_and(|(r, _)| match (self, r.kind()) {
-            (Want::Mesh(_), _) => r.grid().is_none(),
+            (Want::Mesh(_), _) => r.on_mesh("").is_ok(),
             (Want::Any, _) | (Want::Frames | Want::Fluid, Kind::Fluid(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
             (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
@@ -984,6 +984,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
         Kind::Cavity(_) => return Err(EngineError::Params("cavity results are not written to VTU files yet".into())),
         Kind::Harmonic(_) => return Err(EngineError::Params("harmonic results are not written to VTU files yet".into())),
         Kind::Magnetostatic(_) => return Err(EngineError::Params("magnetostatic results are not written to VTU files yet".into())),
+        Kind::Driven(d) => return Err(crate::results::no_nodal_field(&d.step)),
         Kind::Static(st) => match &st.nonlinear {
             Some(h) if !h.frames.is_empty() => frames(h.frames.len(), "frames")?,
             _ => vec![State::Final],
@@ -1472,6 +1473,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A mesh reader passes over a driven step, which holds no nodal field, even when it is the
+    /// step shown; named, the driven step is refused with the commands that read it, and nothing
+    /// is written.
+    #[test]
+    fn a_mesh_reader_passes_over_a_driven_step() {
+        let mut guide = Session::default();
+        crate::cmd::solve::tests::copper_guide(&mut guide);
+        guide.execute("solve.driven", &json!({"step": "Sweep"})).unwrap();
+        let driven = crate::StepResult::clone(guide.latest_result("Sweep").unwrap().0);
+        let mut s = Session::default();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        s.store_result(driven.clone());
+        s.results_view = Some(ResultsView::for_result(&driven, &s.model));
+        assert_eq!(step_for(&s, &json!({}), Want::Mesh("results.export.vtu")).unwrap(), "Load");
+        let dir = scratch("driven");
+        let out = dir.join("sweep.vtu").to_string_lossy().into_owned();
+        let e = s.execute("results.export.vtu", &json!({"step": "Sweep", "path": out})).unwrap_err().to_string();
+        assert!(e.contains("driven step") && e.contains("results.sparameters"), "{e}");
+        assert!(std::fs::metadata(&out).is_err(), "nothing is written");
+        s.execute("results.export.vtu", &json!({"path": out})).unwrap();
+        assert!(std::fs::metadata(&out).is_ok(), "the static step is written");
+    }
+
+    /// A driven result stored over a view that contours the same step's nodal field clears the
+    /// contour: the report then names no field the result does not have.
+    #[test]
+    fn a_driven_result_clears_its_view_contour() {
+        let mut s = Session::default();
+        crate::cmd::solve::tests::copper_guide(&mut s);
+        s.execute("solve.driven", &json!({"step": "Sweep"})).unwrap();
+        let driven = crate::StepResult::clone(s.latest_result("Sweep").unwrap().0);
+        s.results_view.as_mut().unwrap().contour = Some(Field::Displacement);
+        s.store_result(driven);
+        assert_eq!(s.results_view.as_ref().unwrap().contour, None);
+        let report = s.results_report();
+        assert!(report.get("contour_unavailable").is_none(), "{report}");
+        // Its contour form offers `none` alone, not every field.
+        assert_eq!(Field::form_choices(&s, Some("Sweep")), Some((vec!["none"], "none")));
     }
 
     #[test]

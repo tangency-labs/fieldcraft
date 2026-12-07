@@ -910,6 +910,10 @@ impl Session {
             Some(v) if v.step == result.step() && results::displacements(&result, v.pick()).is_err() => {
                 v.mode = 1;
                 v.frame = None;
+                // A driven result has no nodal field to contour.
+                if matches!(result.kind(), results::Kind::Driven(_)) {
+                    v.contour = None;
+                }
             }
             Some(_) => {}
         }

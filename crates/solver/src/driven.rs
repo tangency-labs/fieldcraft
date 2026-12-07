@@ -340,7 +340,22 @@ fn port(number: u32, name: &str, faces: Vec<Face>, tets: &[Tet], elements: &[Edg
     // TE₁₀: the field along the narrow side, varying across the broad one.
     let (across, along, width, height) = if eu >= ev { (u, v, eu, ev) } else { (v, u, ev, eu) };
     let start = lo.get(across).copied().unwrap_or(0.0);
-    Ok(Port { number, faces, across, along, start, width, height, nu, eps })
+    Port { number, faces, across, along, start, width, height, nu, eps }.finite(name)
+}
+
+impl Port {
+    /// The port, if its sides and both cutoffs are finite numbers. A side small enough, or a
+    /// medium extreme enough, overflows k_c² or the cutoff frequency; such a port is refused
+    /// rather than solved into a result the results file cannot hold.
+    fn finite(self, name: &str) -> Result<Port> {
+        let values = [self.width, self.height, self.hz(self.cutoff2()), self.hz(self.next_cutoff2())];
+        if !values.iter().all(|v| v.is_finite()) {
+            return Err(Error::Invalid(format!(
+                "port `{name}`: its sides or cutoff frequencies are not finite numbers (a side too small or a medium too extreme)"
+            )));
+        }
+        Ok(self)
+    }
 }
 
 /// The box round `elements`' corners.
@@ -633,13 +648,21 @@ impl Sampling {
         let samples = evaluate(&self.field, &self.located, solution, frequency, &self.surface)?;
         let huygens = Huygens::new(frequency, self.centre, &samples)?;
         let power = huygens.power();
-        let radiates = power > 0.0 && power.is_finite();
+        // Sources so strong that the power or a pattern value overflows: refused, so no result
+        // the results file cannot hold is stored.
+        if !power.is_finite() {
+            return Err(Error::Invalid("the power through the Huygens box is not a finite number: the sources are too strong".into()));
+        }
+        let radiates = power > 0.0;
         let pattern = self
             .angles
             .iter()
             .map(|[theta, phi]| {
                 fieldcraft_model::progress::check()?;
                 let f = huygens.far_field(*theta, *phi)?;
+                if ![f.e_theta.re, f.e_theta.im, f.e_phi.re, f.e_phi.im].iter().all(|v| v.is_finite()) {
+                    return Err(Error::Invalid("the far field in a direction asked for is not a finite number: the sources are too strong".into()));
+                }
                 Ok(PatternPoint {
                     theta: *theta,
                     phi: *phi,
@@ -736,6 +759,25 @@ fn sweep(
         return Err(Error::Invalid(format!("step `{}` is a {} step, not a driven one", step.name, step.procedure.name())));
     };
     step.procedure.validate()?;
+    // The sweep, checked before any work: frequencies too close for `f64` to tell apart would
+    // repeat, and a stored result's frequencies ascend strictly.
+    let frequencies: Vec<f64> = (0..points)
+        .map(|i| match i {
+            0 => start_hz,
+            // The last one is the stop frequency as given, not as the interpolation rounds it.
+            i if i + 1 == points => stop_hz,
+            i => start_hz + (stop_hz - start_hz) * f64::from(i) / f64::from(points - 1),
+        })
+        .collect();
+    if let Some(twice) = frequencies.windows(2).find_map(|w| match w {
+        [a, b] if b <= a => Some(*a),
+        _ => None,
+    }) {
+        return Err(Error::Invalid(format!(
+            "step `{}`: its {points} frequencies from {start_hz} Hz to {stop_hz} Hz are too close to tell apart ({twice} Hz twice); give fewer points or a wider sweep",
+            step.name
+        )));
+    }
     let mut warnings: Vec<String> = resolved.warnings.iter().map(ToString::to_string).collect();
     // The layout first: its size is checked before any element's basis is built.
     let system = EdgeSystem::new(model, &resolved, &step.boundary_conditions, degree, false, limits, &mut warnings)?;
@@ -992,15 +1034,6 @@ fn sweep(
         _ => None,
     };
 
-    // The sweep.
-    let frequencies: Vec<f64> = (0..points)
-        .map(|i| match i {
-            0 => start_hz,
-            // The last one is the stop frequency as given, not as the interpolation rounds it.
-            i if i + 1 == points => stop_hz,
-            i => start_hz + (stop_hz - start_hz) * f64::from(i) / f64::from(points - 1),
-        })
-        .collect();
     let j = Complex64::new(0.0, 1.0);
     if keep_fields {
         let values = frequencies.len().saturating_mul(drives).saturating_mul(layout.dofs()).saturating_mul(2);
@@ -1170,7 +1203,21 @@ fn sweep(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::radiation::FarField;
+
+    /// A port whose sides are small enough for k_c² to overflow (1e-160 m), or whose medium
+    /// makes the cutoff frequency overflow, is refused; an ordinary one passes.
+    #[test]
+    fn a_port_with_cutoffs_that_overflow_is_refused() {
+        let port =
+            |width: f64, height: f64, eps: f64| Port { number: 1, faces: Vec::new(), across: 0, along: 1, start: 0.0, width, height, nu: 1.0, eps };
+        assert!(port(0.02, 0.01, 1.0).finite("ok").is_ok());
+        for (width, height, eps) in [(1e-160, 5e-161, 1.0), (0.02, 0.01, 1e-320)] {
+            let e = port(width, height, eps).finite("tiny").err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(e.contains("not finite numbers"), "{width} {height} {eps}: {e}");
+        }
+    }
 
     #[test]
     fn a_triangle_crosses_a_box_when_no_axis_parts_them() {
