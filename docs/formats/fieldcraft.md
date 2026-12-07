@@ -151,7 +151,7 @@ results without solving again (`results.contour`, `results.frame`, `results.slic
 `results.streamlines`, `solve.probe` and the rest work at once). Little-endian:
 
 ```
-"MCRSLT15"                     magic (the results encoding's version is 15)
+"MCRSLT16"                     magic (the results encoding's version is 16)
 u32 steps
 steps × { u64 length, step name (UTF-8),
           32 bytes: SHA-256 of the definition it was solved from,
@@ -205,6 +205,17 @@ version 11 reader opens a version 12 file's results part as it does any encoding
 without its results, and a newer encoding's warning says it is newer; a model that holds a
 `harmonic` or `magnetostatic` step needs a reader that knows that step type, whatever its results
 encoding.
+
+Version 15 adds kind 8, a finite-volume fluid step's frames (per-cell velocity and pressure in f32),
+force and probe histories, reference, statistics, monitors and stop reason. Kinds 0 to 7 are the same
+bytes as in version 14, so a version 14 part is read as it is, with no warning; earlier versions open
+without their results. Version 13 added the 6-DOF modal fields to kind 1, and version 14 added
+a nonlinear static step's end state to kind 0. Version 16 persists explicit rotational and shell result fields in kind 3
+(`rotation`, `angular_velocity` and `shells` per frame; `constraint_moment`, `rotation` and
+`angular_velocity` in history). Kinds 0 to 2 and 4 to 8 are unchanged from version 15 (and 0 to 7
+from version 14), and version 14 and 15 kind 3 payloads decode with empty rotational and shell
+fields, so version 14 and 15 files open with all their results intact and no warning; versions 13
+and before open without their results.
 
 The definition hash is the SHA-256 of what solving the step reads (the mesh, the definitions the
 step uses and the step itself, as their JSON) and of the hashes of the geometry files the model is

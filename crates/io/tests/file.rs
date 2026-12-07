@@ -375,7 +375,8 @@ fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
 #[test]
 fn prior_results_version_is_detected_without_decoding_it() {
     use fieldcraft_io::results::{self, Decoded};
-    assert_eq!(results::MAGIC, b"MCRSLT15");
+    assert_eq!(results::MAGIC, b"MCRSLT16");
+    assert_eq!(results::PREVIOUS, b"MCRSLT15");
     assert!(matches!(results::decode(b"MCRSLT09").unwrap(), Decoded::OtherVersion(version) if version == "MCRSLT09"));
 }
 
@@ -1073,14 +1074,24 @@ fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
     assert_eq!(with_results(&back, &again), bytes);
     let part = parts(&bytes)[4].1.clone();
-    assert_eq!(&part[..8], b"MCRSLT15");
-    assert_eq!(results::MAGIC, b"MCRSLT15");
+    assert_eq!(&part[..8], b"MCRSLT16");
+    assert_eq!(results::MAGIC, b"MCRSLT16");
     let kind_at = 12 + 8 + "Shake".len() + 32;
     assert_eq!(part[kind_at], 6, "a harmonic result is kind 6");
 
+    // Earlier encodings 14 and 15 wrote non-explicit kinds identically: they open with their results.
+    for prev_magic in results::LEGACY_EXPLICIT {
+        let mut previous = part.clone();
+        previous[..8].copy_from_slice(*prev_magic);
+        let Decoded::Results(opened) = results::decode(&previous).unwrap() else { panic!("encoding is read") };
+        assert_eq!(opened.len(), 1);
+        let file_prev = read(&with_part(&bytes, "results.bin", previous)).unwrap();
+        assert!(file_prev.results_note.is_none() && file_prev.results.len() == 1);
+    }
+
     // A newer encoding opens without its results and says it is newer; an older one only that it
     // is another.
-    for (magic, newer) in [(b"MCRSLT16", true), (b"MCRSLT13", false)] {
+    for (magic, newer) in [(b"MCRSLT17", true), (b"MCRSLT13", false)] {
         let mut other = part.clone();
         other[..8].copy_from_slice(magic);
         assert_eq!(results::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));
@@ -1157,4 +1168,191 @@ fn frequency_6dof_participation_round_trips() {
     let Decoded::Results(items) = results::decode(&encoded).unwrap() else { panic!("expected Results") };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].result, Solved::Implicit(StepResult::Frequency(freq)));
+}
+
+/// Explicit rotational and shell fields survive `MCRSLT16` round-trip bit for bit, hostile
+/// mismatched lengths are refused, and legacy `MCRSLT14`/`MCRSLT15` explicit payloads decode
+/// cleanly with empty rotational/shell vectors.
+#[test]
+fn explicit_rotational_and_shell_results_round_trip_and_v14_reads_back() {
+    use fieldcraft_explicit::{Energies, ExplicitResult, Frame, History, ShellFrame, ShellStress};
+    use fieldcraft_io::codec;
+    use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
+
+    let shell_stress = ShellStress {
+        axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        forces: vec![[10.0, -5.0, 2.0, 1.5, -0.75, 0.25, 3.0, -1.0]; 4],
+        bottom: vec![[1.0, 2.0, 0.0, 3.0, 0.0, 0.0]; 4],
+        middle: vec![[0.5, 1.0, 0.0, 1.5, 4.5, -1.5]; 4],
+        top: vec![[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; 4],
+    };
+    let want = ExplicitResult {
+        step: "ShellStep".into(),
+        nodes: vec![1, 2, 3, 4],
+        elements: vec![10],
+        frames: vec![Frame {
+            time: 0.001,
+            displacement: vec![[0.0, 0.0, -0.01]; 4],
+            velocity: vec![[0.0, 0.0, -1.0]; 4],
+            stress: vec![[1e6, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            strain: vec![[5e-6, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            plastic_strain: Vec::new(),
+            damage: Vec::new(),
+            temperature: Vec::new(),
+            failed: vec![false],
+            rotation: vec![[0.01, -0.02, 0.005]; 4],
+            angular_velocity: vec![[0.5, -1.0, 0.25]; 4],
+            shells: vec![ShellFrame { label: 10, stress: shell_stress }],
+        }],
+        history: History {
+            time: vec![0.0, 0.001],
+            increment: vec![1e-5, 1e-5],
+            energies: vec![Energies::default(), Energies { kinetic: 1.0, internal: 2.0, ..Energies::default() }],
+            momentum: vec![[0.0; 3], [0.0, 0.0, -0.5]],
+            constraint_force: vec![[0.0; 3], [0.0, 0.0, 10.0]],
+            contact_force: vec![Vec::new(), Vec::new()],
+            nodes: vec![3, 4],
+            displacement: vec![vec![[0.0; 3]; 2], vec![[0.0, 0.0, -0.01]; 2]],
+            velocity: vec![vec![[0.0; 3]; 2], vec![[0.0, 0.0, -1.0]; 2]],
+            constraint_moment: vec![[0.0; 3], [1.2, -3.4, 0.0]],
+            rotation: vec![vec![[0.0; 3]; 2], vec![[0.01, -0.02, 0.005]; 2]],
+            angular_velocity: vec![vec![[0.0; 3]; 2], vec![[0.5, -1.0, 0.25]; 2]],
+        },
+        controlling: Vec::new(),
+        initial_increment: 1e-5,
+        increments: 100,
+        time: 0.001,
+        completed: true,
+        total_mass: 1.5,
+        energy: Energies { kinetic: 1.0, internal: 2.0, ..Energies::default() },
+        initial_kinetic: 0.0,
+        eroded: Vec::new(),
+        contacts: Vec::new(),
+        mass_scaling: None,
+        warnings: Vec::new(),
+    };
+
+    // 1. Round-trip in MCRSLT16 keeps every rotational and shell field.
+    let encoded = results::encode(&[("ShellStep", StoredRef { definition: [9u8; 32], result: SolvedRef::Explicit(&want) })]).unwrap();
+    assert_eq!(&encoded[..8], b"MCRSLT16");
+    let Decoded::Results(items) = results::decode(&encoded).unwrap() else { panic!("expected Results") };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].result, Solved::Explicit(want.clone()));
+
+    // 2. Hostile length / label checks reject malformed rotational and shell fields.
+    let mut bad_rot = want.clone();
+    bad_rot.frames[0].rotation.pop();
+    assert_encode_refused("ShellStep", SolvedRef::Explicit(&bad_rot), "rotation has 3 values for 4");
+    let mut bad_shell_label = want.clone();
+    bad_shell_label.frames[0].shells[0].label = 99;
+    assert_encode_refused("ShellStep", SolvedRef::Explicit(&bad_shell_label), "not in the result's elements");
+    let mut bad_moment = want.clone();
+    bad_moment.history.constraint_moment.pop();
+    assert_encode_refused("ShellStep", SolvedRef::Explicit(&bad_moment), "constraint moment history has 1 values for 2");
+    let mut bad_hrot = want.clone();
+    bad_hrot.history.rotation[1].pop();
+    assert_encode_refused("ShellStep", SolvedRef::Explicit(&bad_hrot), "rotation history sample has 1 values for 2");
+
+    // 3. MCRSLT14/MCRSLT15 kind-3 payloads (9-field Frame & 9-field History) decode backwards-compatibly.
+    #[derive(serde::Serialize)]
+    struct FrameV14 {
+        time: f64,
+        displacement: Vec<[f64; 3]>,
+        velocity: Vec<[f64; 3]>,
+        stress: Vec<[f64; 6]>,
+        strain: Vec<[f64; 6]>,
+        plastic_strain: Vec<f64>,
+        damage: Vec<f64>,
+        temperature: Vec<f64>,
+        failed: Vec<bool>,
+    }
+    #[derive(serde::Serialize)]
+    struct HistoryV14 {
+        time: Vec<f64>,
+        increment: Vec<f64>,
+        energies: Vec<Energies>,
+        momentum: Vec<[f64; 3]>,
+        constraint_force: Vec<[f64; 3]>,
+        contact_force: Vec<Vec<f64>>,
+        nodes: Vec<u32>,
+        displacement: Vec<Vec<[f64; 3]>>,
+        velocity: Vec<Vec<[f64; 3]>>,
+    }
+    #[derive(serde::Serialize)]
+    struct ExplicitV14 {
+        step: String,
+        nodes: Vec<u32>,
+        elements: Vec<u32>,
+        frames: Vec<FrameV14>,
+        history: HistoryV14,
+        controlling: Vec<fieldcraft_explicit::ControllingElement>,
+        initial_increment: f64,
+        increments: u64,
+        time: f64,
+        completed: bool,
+        total_mass: f64,
+        energy: Energies,
+        initial_kinetic: f64,
+        eroded: Vec<fieldcraft_explicit::ErodedElement>,
+        contacts: Vec<fieldcraft_explicit::ContactSummary>,
+        mass_scaling: Option<fieldcraft_explicit::MassScalingSummary>,
+        warnings: Vec<String>,
+    }
+    let v14 = ExplicitV14 {
+        step: want.step.clone(),
+        nodes: want.nodes.clone(),
+        elements: want.elements.clone(),
+        frames: vec![FrameV14 {
+            time: want.frames[0].time,
+            displacement: want.frames[0].displacement.clone(),
+            velocity: want.frames[0].velocity.clone(),
+            stress: want.frames[0].stress.clone(),
+            strain: want.frames[0].strain.clone(),
+            plastic_strain: Vec::new(),
+            damage: Vec::new(),
+            temperature: Vec::new(),
+            failed: vec![false],
+        }],
+        history: HistoryV14 {
+            time: want.history.time.clone(),
+            increment: want.history.increment.clone(),
+            energies: want.history.energies.clone(),
+            momentum: want.history.momentum.clone(),
+            constraint_force: want.history.constraint_force.clone(),
+            contact_force: want.history.contact_force.clone(),
+            nodes: want.history.nodes.clone(),
+            displacement: want.history.displacement.clone(),
+            velocity: want.history.velocity.clone(),
+        },
+        controlling: Vec::new(),
+        initial_increment: want.initial_increment,
+        increments: want.increments,
+        time: want.time,
+        completed: want.completed,
+        total_mass: want.total_mass,
+        energy: want.energy,
+        initial_kinetic: want.initial_kinetic,
+        eroded: Vec::new(),
+        contacts: Vec::new(),
+        mass_scaling: None,
+        warnings: Vec::new(),
+    };
+    let payload = codec::encode(&v14).unwrap();
+    for prev_magic in results::LEGACY_EXPLICIT {
+        let mut part = prev_magic.to_vec();
+        part.extend_from_slice(&1u32.to_le_bytes());
+        part.extend_from_slice(&(want.step.len() as u64).to_le_bytes());
+        part.extend_from_slice(want.step.as_bytes());
+        part.extend_from_slice(&[9u8; 32]);
+        part.push(3);
+        part.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        part.extend_from_slice(&payload);
+        let Decoded::Results(v14_decoded) = results::decode(&part).unwrap() else { panic!("legacy explicit result should decode") };
+        assert_eq!(v14_decoded.len(), 1);
+        let Solved::Explicit(r14) = &v14_decoded[0].result else { panic!("expected Explicit") };
+        assert_eq!(r14.step, want.step);
+        assert_eq!(r14.frames[0].displacement, want.frames[0].displacement);
+        assert!(r14.frames[0].rotation.is_empty() && r14.frames[0].angular_velocity.is_empty() && r14.frames[0].shells.is_empty());
+        assert!(r14.history.constraint_moment.is_empty() && r14.history.rotation.is_empty() && r14.history.angular_velocity.is_empty());
+    }
 }

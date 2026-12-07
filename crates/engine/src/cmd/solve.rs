@@ -8,7 +8,7 @@ use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::AnalyticSurface;
 use fieldcraft_model::FluidDomain;
 use fieldcraft_model::units::Quantity;
-use fieldcraft_model::{BoxFace, DisplaySystem, Procedure};
+use fieldcraft_model::{BoxFace, DisplaySystem, Model, Procedure, SectionKind};
 use fieldcraft_parallel as parallel;
 use fieldcraft_solver::{
     FrequencyOptions, HarmonicOptions, Limits, Location, MassKind, StaticResult, StepResult as ImplicitResult, solve_buckle, solve_cavity,
@@ -678,16 +678,34 @@ fn run_explicit(s: &mut Session, p: &Value) -> Result<Value> {
     let model = &s.model;
     let planar = model.sections().values().any(|sec| sec.kind.is_continuum_2d());
     let r = with_threads(threads(s, p)?, || solve_explicit(model, step.as_deref(), &limits))?;
-    let summary = explicit_summary(&r, planar);
+    let summary = explicit_summary(&r, model, planar);
     s.store_result(StepResult::Explicit(r));
     Ok(summary)
 }
 
-fn explicit_summary(r: &ExplicitResult, planar: bool) -> Value {
-    let dofs_per_node = if planar { 2 } else { 3 };
+fn explicit_dofs(r: &ExplicitResult, model: &Model, planar: bool) -> usize {
+    if planar {
+        return 2 * r.nodes.len();
+    }
+    let mut rotational = std::collections::HashSet::new();
+    for sec in model.sections().values() {
+        if matches!(sec.kind, SectionKind::Shell { .. })
+            && let Ok(resolved) = model.resolve_set(&sec.set)
+        {
+            for &el in &resolved.elements {
+                if let Some(elem) = model.element(el) {
+                    rotational.extend(elem.nodes.iter().copied());
+                }
+            }
+        }
+    }
+    r.nodes.iter().map(|l| if rotational.contains(l) { 6 } else { 3 }).sum()
+}
+
+fn explicit_summary(r: &ExplicitResult, model: &Model, planar: bool) -> Value {
     json!({
         "step": r.step,
-        "dofs": dofs_per_node * r.nodes.len(),
+        "dofs": explicit_dofs(r, model, planar),
         "elements": r.elements.len(),
         "increments": r.increments,
         "time": r.time,
@@ -733,14 +751,23 @@ fn history(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .enumerate()
         .map(|(k, label)| {
-            json!({
+            let mut node = json!({
                 "node": label,
                 "displacement": pick(&|i| json!(h.displacement.get(i).and_then(|d| d.get(k)))),
                 "velocity": pick(&|i| json!(h.velocity.get(i).and_then(|d| d.get(k)))),
-            })
+            });
+            if let Some(obj) = node.as_object_mut() {
+                if !h.rotation.is_empty() {
+                    obj.insert("rotation".to_owned(), json!(pick(&|i| json!(h.rotation.get(i).and_then(|d| d.get(k))))));
+                }
+                if !h.angular_velocity.is_empty() {
+                    obj.insert("angular_velocity".to_owned(), json!(pick(&|i| json!(h.angular_velocity.get(i).and_then(|d| d.get(k))))));
+                }
+            }
+            node
         })
         .collect();
-    Ok(json!({
+    let mut out = json!({
         "step": step,
         "every": every,
         "time": pick(&|i| json!(h.time.get(i))),
@@ -751,7 +778,13 @@ fn history(s: &mut Session, p: &Value) -> Result<Value> {
         "contact_force": pick(&|i| json!(h.contact_force.get(i))),
         "contacts": r.contacts.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         "nodes": nodes,
-    }))
+    });
+    if !h.constraint_moment.is_empty()
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("constraint_moment".to_owned(), json!(pick(&|i| json!(h.constraint_moment.get(i)))));
+    }
+    Ok(out)
 }
 
 /// solve.history of a nonlinear static step: per frame the load factor, per set the mean
@@ -1880,6 +1913,7 @@ fn probe_quantity(r: &StepResult, display: &fieldcraft_model::DisplaySystem, key
         "density" => Q::Density,
         "heat_flux" => Q::HeatFlux,
         "velocity" | "speed" => Q::Velocity,
+        "angular_velocity" => Q::AngularVelocity,
         "vorticity" => Q::StrainRate,
         "extent" | "depth" => Q::Length,
         "volume" => Q::Volume,
@@ -2221,7 +2255,7 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
         .map(|&l| {
             let i =
                 r.elements.binary_search(&l).map_err(|_| EngineError::Params(format!("element {l} has no result (it is not a solved element)")))?;
-            Ok(json!({
+            let mut elem = json!({
                 "element": l,
                 "stress": f.stress.get(i),
                 "von_mises": f.stress.get(i).map(fieldcraft_fem::von_mises),
@@ -2230,7 +2264,13 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
                 "damage": f.damage.get(i),
                 "temperature": f.temperature.get(i),
                 "eroded": f.failed.get(i),
-            }))
+            });
+            if let Some(shell) = by_label(&f.shells, l, |s| s.label)
+                && let Some(obj) = elem.as_object_mut()
+            {
+                obj.insert("shell".to_owned(), json!(shell.stress));
+            }
+            Ok(elem)
         })
         .collect::<Result<_>>()?;
     if nodes.is_empty() {
@@ -2244,7 +2284,14 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
         .map(|&l| {
             let i =
                 r.nodes.binary_search(&l).map_err(|_| EngineError::Params(format!("node {l} has no result (it belongs to no solved element)")))?;
-            Ok(json!({"node": l, "displacement": f.displacement.get(i), "velocity": f.velocity.get(i)}))
+            let mut node = json!({"node": l, "displacement": f.displacement.get(i), "velocity": f.velocity.get(i)});
+            if !f.rotation.is_empty()
+                && let Some(obj) = node.as_object_mut()
+            {
+                obj.insert("rotation".to_owned(), json!(f.rotation.get(i)));
+                obj.insert("angular_velocity".to_owned(), json!(f.angular_velocity.get(i)));
+            }
+            Ok(node)
         })
         .collect::<Result<_>>()?;
     Ok(json!({"step": step, "frame": k, "time": f.time, "nodes": out, "elements": element_values}))
@@ -4228,6 +4275,104 @@ pub(crate) mod tests {
         let err = s.execute("solve.explicit", &json!({"step": "Wave", "max_dofs": 7})).unwrap_err().to_string();
         assert!(err.contains("8 degrees of freedom") && err.contains("7"), "expected planar DOF-limit error, got: {err}");
         let probe_after = s.execute("solve.probe", &json!({"step": "Wave", "nodes": [2], "elements": [1]})).unwrap();
+        assert_eq!(probe_after, probe);
+    }
+
+    #[test]
+    fn explicit_shell_through_commands() {
+        let mut s = Session::default();
+        let mut script = Vec::new();
+        for (label, xyz) in [(1, [0, 0, 0]), (2, [10, 0, 0]), (3, [20, 0, 0]), (4, [0, 5, 0]), (5, [10, 5, 0]), (6, [20, 5, 0])] {
+            script.push(json!({"command": "mesh.node.add", "params": {"label": label, "xyz": xyz}}));
+        }
+        script.extend([
+            json!({"command": "mesh.element.add", "params": {"label": 1, "kind": "quad4", "nodes": [1, 2, 5, 4]}}),
+            json!({"command": "mesh.element.add", "params": {"label": 2, "kind": "quad4", "nodes": [2, 3, 6, 5]}}),
+            json!({"command": "model.material.create", "params": {
+                "name": "Steel", "elastic": {"type": "isotropic", "young": 210_000.0, "poisson": 0.3}, "density": 7.85e-9
+            }}),
+            json!({"command": "model.set.create", "params": {"name": "plate", "elements": [1, 2]}}),
+            json!({"command": "model.set.create", "params": {"name": "root", "nodes": [1, 4]}}),
+            json!({"command": "model.set.create", "params": {"name": "tip", "nodes": [3, 6]}}),
+            json!({"command": "model.section.create", "params": {
+                "name": "skin", "set": "plate", "material": "Steel",
+                "kind": {"type": "shell", "thickness": 1.0, "points": 3},
+                "formulation": {"integration": "reduced"}
+            }}),
+            json!({"command": "model.boundary_condition.create", "params": {
+                "name": "clamp", "type": "fixed", "target": {"set": "root"}
+            }}),
+            json!({"command": "model.amplitude.create", "params": {
+                "name": "ramp", "type": "smooth_step", "start_time": 0.0, "start_value": 0.0, "end_time": 5.0e-5, "end_value": 1.0
+            }}),
+            json!({"command": "model.load.create", "params": {
+                "name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0.0, 0.0, -5.0], "amplitude": "ramp"
+            }}),
+            json!({"command": "model.load.create", "params": {
+                "name": "twist", "type": "moment", "target": {"set": "tip"}, "vector": [0.0, 10.0, 0.0], "amplitude": "ramp"
+            }}),
+            json!({"command": "model.step.create", "params": {
+                "name": "Bend",
+                "procedure": {"type": "explicit_dynamic", "end_time": 1.5e-4, "dt_scale": 0.5, "output_interval": 5.0e-5, "history_interval": 1.0e-5, "history_nodes": "tip"},
+                "boundary_conditions": ["clamp"],
+                "loads": ["push", "twist"]
+            }}),
+        ]);
+        s.run_script(&Value::Array(script)).unwrap();
+        let r = s.execute("solve.explicit", &json!({"step": "Bend"})).unwrap();
+        assert_eq!(r["completed"].as_bool(), Some(true), "{r}");
+        assert_eq!(r["dofs"].as_u64(), Some(36), "6 nodes * 6 active DOFs: {r}");
+        assert!(r["energy_balance"].as_f64().unwrap() < 0.05, "{r}");
+
+        let probe = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap();
+        assert!(probe["nodes"][0]["displacement"][2].as_f64().unwrap() < 0.0, "{probe}");
+        assert!(probe["nodes"][0]["rotation"][1].as_f64().unwrap() > 0.0, "{probe}");
+        assert_eq!(probe["nodes"][0]["angular_velocity"].as_array().unwrap().len(), 3, "{probe}");
+        assert_eq!(probe["units"]["rotation"], "rad", "{probe}");
+        assert_eq!(probe["units"]["angular_velocity"], "rad/s", "{probe}");
+        assert_eq!(probe["elements"][0]["shell"]["forces"].as_array().unwrap().len(), 4, "{probe}");
+        assert!(probe["elements"][0]["shell"]["forces"][0][3].as_f64().unwrap().abs() > 0.0, "{probe}");
+
+        let hist = s.execute("solve.history", &json!({"step": "Bend", "every": 1})).unwrap();
+        assert!(!hist["time"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["nodes"][0]["rotation"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["nodes"][0]["angular_velocity"].as_array().unwrap().is_empty(), "{hist}");
+        assert!(!hist["constraint_moment"].as_array().unwrap().is_empty(), "{hist}");
+        // Session::default() displays in mm-t-s-N-MPa, so SI N·m moments convert ×1000 to N·mm.
+        assert_eq!(hist["units"]["moment"], "N·mm", "{hist}");
+        assert_eq!(hist["units"]["angle"], "rad", "{hist}");
+        assert_eq!(hist["units"]["angular_velocity"], "rad/s", "{hist}");
+        let raw_last_moment = match s.result("Bend").unwrap().as_ref() {
+            StepResult::Explicit(er) => *er.history.constraint_moment.last().unwrap(),
+            other => panic!("expected explicit result, got {other:?}"),
+        };
+        let shown_last_moment = hist["constraint_moment"].as_array().unwrap().last().unwrap();
+        for k in 0..3 {
+            let got = shown_last_moment[k].as_f64().unwrap();
+            let want = raw_last_moment[k] * 1000.0;
+            assert!((got - want).abs() <= 1e-9 * (1.0 + want.abs()), "moment[{k}]: {got} vs {want}");
+        }
+
+        // Saved .fieldcraft round-trip persists rotational and shell fields (MCRSLT16).
+        let dir = std::env::temp_dir().join(format!("fieldcraft-explicit-shell-io-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shell.fieldcraft");
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut reopened = Session::default();
+        let opened = reopened.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(opened["warnings"], json!([]), "{opened}");
+        assert_eq!(reopened.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap(), probe);
+        assert_eq!(reopened.execute("solve.history", &json!({"step": "Bend", "every": 1})).unwrap(), hist);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let contour = s.execute("results.contour", &json!({"step": "Bend", "field": "von_mises"})).unwrap();
+        assert_eq!(contour["contour"]["field"], "von_mises", "{contour}");
+        assert!(contour["contour"]["range"]["max"]["value"].as_f64().unwrap() > 0.0, "{contour}");
+
+        // Hostile parameter: max_dofs below 36 (6 nodes * 6) is refused and preserves the stored result.
+        let err = s.execute("solve.explicit", &json!({"step": "Bend", "max_dofs": 35})).unwrap_err().to_string();
+        assert!(err.contains("36 degrees of freedom") && err.contains("35"), "expected shell DOF-limit error, got: {err}");
+        let probe_after = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [3], "elements": [1]})).unwrap();
         assert_eq!(probe_after, probe);
     }
 

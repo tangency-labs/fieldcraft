@@ -18,7 +18,8 @@
 //!   quadrilateral shell element*, Computers & Structures 8:175–183, 1978; R. L. Taylor, *Finite
 //!   element analysis of linear shell problems*, in The Mathematics of Finite Elements and
 //!   Applications VI, Academic Press, 1988; the same coupling of the membrane to the rotations
-//!   through the warp offset as T. Belytschko, B. L. Wong, H.-Y. Chiang, CMAME 96(1):93–107, 1992).
+//!   through the warp offset as T. Belytschko, B. L. Wong, H.-Y. Chiang, *Advances in one-point
+//!   quadrature shell elements*, CMAME 96(1):93–107, 1992).
 //!   Elements warped by more than a tenth of their size are refused. Mass and body force
 //!   are built from the nodal translations and are not linked (the link changes the stiffness
 //!   and stresses only).
@@ -68,13 +69,37 @@
 //!   at the integration points, extrapolated bilinearly to the nodes (quadrilateral) or taken at
 //!   the nodes (triangle, constant membrane and bending fields). Transverse shear stresses are
 //!   reported at the mid-surface as the peak of the parabolic distribution, 3/2 Q/t.
+//! - **Explicit shells ([`ExplicitShell`]).** For explicit central-difference dynamics, `Quad4`
+//!   uses the one-point Belytschko–Lin–Tsay formulation (T. Belytschko, J. I. Lin, C.-S. Tsay,
+//!   *Explicit algorithms for the nonlinear dynamics of shells*, CMAME 42(2):225–251, 1984) with
+//!   warped-quadrilateral rigid links (T. Belytschko, B. L. Wong, H.-Y. Chiang, *Advances in
+//!   one-point quadrature shell elements*, CMAME 96(1):93–107, 1992), orthogonal hourglass control
+//!   (D. P. Flanagan, T. Belytschko, *A uniform strain hexahedron and quadrilateral with
+//!   orthogonal hourglass control*, IJNME 17(5):679–706, 1981; T. Belytschko, C.-S. Tsay, *A
+//!   stabilization procedure for the quadrilateral plate element with one-point quadrature*,
+//!   IJNME 19(3):405–419, 1983, §3; Belytschko, Lin & Tsay 1984, §4) on the membrane, warping `w`,
+//!   and bending modes, and Hughes–Brezzi (1989) drilling stabilization; `Tri3` uses the full
+//!   MITC3 assumed transverse shear (Lee & Bathe 2004) with Hughes–Brezzi drilling. Through-thickness
+//!   integration uses 1–15 Gauss–Legendre stations. Nodal rotary inertia is scaled with
+//!   `max(t²/12 + e², A/12)` so thin shells remain governed by the in-plane element length rather
+//!   than thickness (Belytschko, Lin & Tsay 1984, §3, pp. 233–235; T. J. R. Hughes, M. Cohen,
+//!   M. Haroun, *Reduced and selective integration techniques in the finite element analysis of
+//!   plates*, Nuclear Engineering and Design 46(1):203–222, 1978; T. Belytschko, W. K. Liu,
+//!   B. Moran, K. Elkhodary, *Nonlinear Finite Elements for Continua and Structures*, 2nd ed.,
+//!   Wiley, 2014, §8.5, pp. 488–503). The stable time increment bound accounts for membrane,
+//!   bending, transverse shear, drilling, and both stiffness and viscous hourglass stabilization
+//!   via the lagged-damping central-difference criterion `Δt ≤ (2/ω)(√(1 + ξ²) − ξ)`
+//!   (Belytschko, Liu, Moran & Elkhodary 2014, §6.3, pp. 333–344).
 
-use fieldcraft_model::{Elastic, ElementKind};
+use fieldcraft_model::{Elastic, ElementKind, Hourglass, HourglassKind};
 
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
-use crate::frame::{Axes, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, sub, tensor_to_global, to_local, translation, unit};
-use crate::quadrature::Rule;
+use crate::frame::{
+    Axes, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, sub, tensor_to_global, to_global, to_local, translation, unit,
+};
+use crate::quadrature::{Rule, legendre};
+use crate::rotation::{self, Mat3};
 use crate::{Error, Result};
 
 /// Transverse shear correction factor of a homogeneous section.
@@ -214,6 +239,47 @@ pub struct Shell {
     offsets: [f64; 4],
 }
 
+/// Compute the local corotational frame `(axes, local_xy, offsets, max_radius)` for a
+/// 3-node triangle or 4-node quadrilateral shell, checking convexity and non-degeneracy.
+fn frame_geometry(kind: ElementKind, nodes: usize, xyz: &[[f64; 3]]) -> Result<(Axes, [[f64; 2]; 4], [f64; 4], f64)> {
+    let degenerate = || Error::Degenerate(format!("a {} shell element is degenerate (zero area, inverted or not convex)", kind.name()));
+    let p = |i: usize| xyz.get(i).copied().unwrap_or_default();
+    let (normal, along) = if nodes == 3 {
+        (cross(sub(p(1), p(0)), sub(p(2), p(0))), sub(p(1), p(0)))
+    } else {
+        let along = sub([0, 1, 2].map(|k| p(1)[k] + p(2)[k]), [0, 1, 2].map(|k| p(0)[k] + p(3)[k]));
+        (cross(sub(p(2), p(0)), sub(p(3), p(1))), along)
+    };
+    let e3 = unit(normal).ok_or_else(degenerate)?;
+    let e1 = unit(sub(along, e3.map(|c| c * dot(along, e3)))).ok_or_else(degenerate)?;
+    let e2 = cross(e3, e1);
+    let axes = [e1, e2, e3];
+    let mut centre = [0.0; 3];
+    for x in xyz {
+        for k in 0..3 {
+            centre[k] += x[k] / nodes as f64;
+        }
+    }
+    let mut local = [[0.0; 2]; 4];
+    let mut size = 0.0f64;
+    for (l, x) in local.iter_mut().zip(xyz) {
+        let d = sub(*x, centre);
+        *l = [dot(d, e1), dot(d, e2)];
+        size = size.max(norm(d));
+    }
+    // Corners turn left (counter-clockwise about e₃) by a margin: positive area, convex.
+    for i in 0..nodes {
+        let (a, b, c) = (local[(i + nodes - 1) % nodes], local[i], local[(i + 1) % nodes]);
+        let turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+        if !(turn > 1e-10 * size * size) {
+            return Err(degenerate());
+        }
+    }
+    // A quadrilateral's nodes lie h, −h, h, −h off its mean plane (e₃ is normal to both diagonals); a triangle is flat.
+    let h = if nodes == 4 { 0.25 * dot(sub([0, 1, 2].map(|k| p(0)[k] + p(2)[k]), [0, 1, 2].map(|k| p(1)[k] + p(3)[k])), e3) } else { 0.0 };
+    Ok((axes, local, [h, -h, h, -h], size))
+}
+
 impl Shell {
     pub fn new(kind: ElementKind, xyz: &[[f64; 3]], section: ShellSection) -> Result<Shell> {
         let nodes = match kind {
@@ -228,54 +294,32 @@ impl Shell {
             return Err(Error::Invalid(format!("a {} element has {nodes} nodes, got {}", kind.name(), xyz.len())));
         }
         fieldcraft_model::check_coordinates(xyz.as_flattened()).map_err(|e| Error::Invalid(e.to_string()))?;
-        let degenerate = || Error::Degenerate(format!("a {} shell element is degenerate (zero area, inverted or not convex)", kind.name()));
-        let p = |i: usize| xyz.get(i).copied().unwrap_or_default();
-        let (normal, along) = if nodes == 3 {
-            (cross(sub(p(1), p(0)), sub(p(2), p(0))), sub(p(1), p(0)))
-        } else {
-            let along = sub([0, 1, 2].map(|k| p(1)[k] + p(2)[k]), [0, 1, 2].map(|k| p(0)[k] + p(3)[k]));
-            (cross(sub(p(2), p(0)), sub(p(3), p(1))), along)
-        };
-        let e3 = unit(normal).ok_or_else(degenerate)?;
-        let e1 = unit(sub(along, e3.map(|c| c * dot(along, e3)))).ok_or_else(degenerate)?;
-        let e2 = cross(e3, e1);
-        let axes = [e1, e2, e3];
-        let mut centre = [0.0; 3];
-        for x in xyz {
-            for k in 0..3 {
-                centre[k] += x[k] / nodes as f64;
-            }
-        }
-        let mut local = [[0.0; 2]; 4];
-        let mut size = 0.0f64;
-        for (l, x) in local.iter_mut().zip(xyz) {
-            let d = sub(*x, centre);
-            *l = [dot(d, e1), dot(d, e2)];
-            size = size.max(norm(d));
-        }
-        // Corners turn left (counter-clockwise about e₃) by a margin: positive area, convex.
-        for i in 0..nodes {
-            let (a, b, c) = (local[(i + nodes - 1) % nodes], local[i], local[(i + 1) % nodes]);
-            let turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
-            if !(turn > 1e-10 * size * size) {
-                return Err(degenerate());
-            }
-        }
-        // A quadrilateral's nodes lie h, −h, h, −h off its mean plane (e₃ is normal to both diagonals); a triangle is flat.
-        let h = if nodes == 4 { 0.25 * dot(sub([0, 1, 2].map(|k| p(0)[k] + p(2)[k]), [0, 1, 2].map(|k| p(1)[k] + p(3)[k])), e3) } else { 0.0 };
-        let warp = h.abs();
+        let (axes, local, offsets, size) = frame_geometry(kind, nodes, xyz)?;
+        let warp = offsets[0].abs();
         // A strongly warped quadrilateral is not a facet.
         if warp > 0.1 * size {
             return Err(Error::Degenerate(format!(
                 "a quad4 shell element is warped by {warp:.3e} out of its plane (more than a tenth of its size); split it into triangles"
             )));
         }
-        let mut shell = Shell { kind, nodes, axes, local, section, area: 0.0, offsets: [h, -h, h, -h] };
+        let mut shell = Shell { kind, nodes, axes, local, section, area: 0.0, offsets };
         shell.area = shell.rule().points().iter().map(|q| shell.map(q.xi[0], q.xi[1]).map_or(0.0, |m| m.det * q.weight)).sum();
         if !(shell.area > 0.0) {
-            return Err(degenerate());
+            return Err(Error::Degenerate(format!("a {} shell element is degenerate (zero area, inverted or not convex)", kind.name())));
         }
         Ok(shell)
+    }
+
+    pub fn kind(&self) -> ElementKind {
+        self.kind
+    }
+
+    pub fn nodes_count(&self) -> usize {
+        self.nodes
+    }
+
+    pub fn section(&self) -> ShellSection {
+        self.section
     }
 
     pub fn axes(&self) -> Axes {
@@ -284,6 +328,45 @@ impl Shell {
 
     pub fn area(&self) -> f64 {
         self.area
+    }
+
+    /// HRZ-scaled nodal area weights summing to `self.area`.
+    pub fn nodal_areas(&self) -> Result<Vec<f64>> {
+        let mut diag = vec![0.0; self.nodes];
+        let mut sum = 0.0;
+        for p in self.rule().points() {
+            let m = self.map(p.xi[0], p.xi[1])?;
+            for i in 0..self.nodes {
+                let v = m.det * p.weight * m.n[i] * m.n[i];
+                diag[i] += v;
+                sum += v;
+            }
+        }
+        if !(sum > 0.0) {
+            return Err(Error::Degenerate("a shell element has no area".into()));
+        }
+        let scale = self.area / sum;
+        Ok(diag.into_iter().map(|d| d * scale).collect())
+    }
+
+    /// Lumped translational mass and isotropic rotary inertia per node `(m_t, m_r)` for explicit
+    /// time integration: `m_t = ρ t a_i`, and `m_r = ρ t max(t²/12 + e², A/12) a_i`.
+    ///
+    /// Scaling the squared radius of gyration by `A/12` prevents thin-shell rotational and
+    /// transverse-shear frequencies from shrinking the explicit CFL increment below the in-plane
+    /// membrane bound (T. Belytschko, J. I. Lin, C.-S. Tsay, *Explicit algorithms for the
+    /// nonlinear dynamics of shells*, CMAME 42(2):225–251, 1984, §3; T. J. R. Hughes, M. Cohen,
+    /// M. Haroun, *Reduced and selective integration techniques in the finite element analysis of
+    /// plates*, Nuclear Engineering and Design 46(1):203–222, 1978; T. Belytschko, W. K. Liu,
+    /// B. Moran, K. Elkhodary, *Nonlinear Finite Elements for Continua and Structures*, 2nd ed.,
+    /// Wiley, 2014, §8.5).
+    pub fn lumped_mass_components(&self, density: f64) -> Result<(Vec<f64>, Vec<f64>)> {
+        let (t, e) = (self.section.thickness, self.section.eccentricity);
+        let areas = self.nodal_areas()?;
+        let r2 = (t * t / 12.0 + e * e).max(self.area / 12.0);
+        let trans = areas.iter().map(|&a| density * t * a).collect();
+        let rot = areas.iter().map(|&a| density * t * r2 * a).collect();
+        Ok((trans, rot))
     }
 
     /// The element's unknowns: three translations and three rotations per node.
@@ -551,6 +634,570 @@ impl Shell {
     }
 }
 
+/// Output of one explicit shell evaluation (internal nodal forces/moments, hourglass stabilization,
+/// section resultants and surface stresses, and stable critical time increment).
+#[derive(Debug, Clone)]
+pub struct ExplicitShellResponse {
+    pub global_forces: [f64; MAX_DOFS],
+    pub hourglass_forces: [f64; MAX_DOFS],
+    pub shell_stress: ShellStress,
+    pub top_stress: [f64; 6],
+    pub top_strain: [f64; 6],
+    pub thickness_stresses: [[f64; 3]; fieldcraft_model::sections::MAX_SHELL_POINTS as usize],
+    pub critical_increment: f64,
+}
+
+/// Geometry data on one element configuration (reference or deformed) for explicit shell forces.
+#[derive(Debug, Clone)]
+struct ExplicitFrame {
+    kind: ElementKind,
+    nodes: usize,
+    axes: Axes,
+    offsets: [f64; 4],
+    area: f64,
+    bx: [f64; 4],
+    by: [f64; 4],
+    gamma: [f64; 4],
+    /// `(weight, row)` at quadrature points for drilling `θ_z − ω` in mean-plane local DOFs.
+    drill: Vec<(f64, Row)>,
+    /// For `Tri3`: `(weight, row_xz, row_yz)` at the 3 symmetric Gauss points for MITC3 shear.
+    tri_shear: Vec<(f64, Row, Row)>,
+}
+
+/// Gauss–Legendre thickness integration points `(z_k, w_k)` across `[e − t/2, e + t/2]`.
+pub fn thickness_points(section: ShellSection, points: u32) -> Result<Vec<(f64, f64)>> {
+    let gl = legendre(usize::try_from(points).unwrap_or(0))?;
+    let (t, e) = (section.thickness, section.eccentricity);
+    Ok(gl.iter().map(|&(zeta, w)| (e + 0.5 * t * zeta, 0.5 * t * w)).collect())
+}
+
+/// Largest eigenvalue of a 2 × 2 symmetric matrix `[[a, b], [b, c]]`.
+fn max_eig2(a: f64, b: f64, c: f64) -> f64 {
+    0.5 * (a + c) + (0.25 * (a - c) * (a - c) + b * b).sqrt()
+}
+
+/// Effective squared circular frequency `ω_eff²` for central differences with undamped squared
+/// frequency `omega2` and mass-weighted damping spectral bound `damp = λ_max(M⁻¹/² C M⁻¹/²)` so
+/// `2 / ω_eff = (2 / ω)(√(1 + ξ²) − ξ)` with `ξ = damp / (2 ω)` (Belytschko, Liu, Moran &
+/// Elkhodary 2014, §6.3, eq. 6.3.13; reduces to `2 / damp` when `omega2 == 0`).
+fn damped_omega2(omega2: f64, damp: f64) -> f64 {
+    if damp <= 0.0 {
+        return omega2;
+    }
+    let half_d = 0.5 * damp;
+    let w_eff = (omega2 + half_d * half_d).sqrt() + half_d;
+    w_eff * w_eff
+}
+
+/// 1-point center shape function derivatives `(bx, by)` and area from local plane coordinates.
+fn center_derivatives(kind: ElementKind, local: &[[f64; 2]; 4]) -> Result<([f64; 4], [f64; 4], f64)> {
+    let err = || Error::Degenerate(format!("a {} shell element is degenerate", kind.name()));
+    if kind == ElementKind::Tri3 {
+        let area2 = (local[1][0] - local[0][0]) * (local[2][1] - local[0][1]) - (local[2][0] - local[0][0]) * (local[1][1] - local[0][1]);
+        if !(area2 > 0.0 && area2.is_finite()) {
+            return Err(err());
+        }
+        let bx = [(local[1][1] - local[2][1]) / area2, (local[2][1] - local[0][1]) / area2, (local[0][1] - local[1][1]) / area2, 0.0];
+        let by = [(local[2][0] - local[1][0]) / area2, (local[0][0] - local[2][0]) / area2, (local[1][0] - local[0][0]) / area2, 0.0];
+        Ok((bx, by, 0.5 * area2))
+    } else {
+        let area2 = (local[2][0] - local[0][0]) * (local[3][1] - local[1][1]) - (local[3][0] - local[1][0]) * (local[2][1] - local[0][1]);
+        if !(area2 > 0.0 && area2.is_finite()) {
+            return Err(err());
+        }
+        let bx = [
+            (local[1][1] - local[3][1]) / area2,
+            (local[2][1] - local[0][1]) / area2,
+            (local[3][1] - local[1][1]) / area2,
+            (local[0][1] - local[2][1]) / area2,
+        ];
+        let by = [
+            (local[3][0] - local[1][0]) / area2,
+            (local[0][0] - local[2][0]) / area2,
+            (local[1][0] - local[3][0]) / area2,
+            (local[2][0] - local[0][0]) / area2,
+        ];
+        Ok((bx, by, 0.5 * area2))
+    }
+}
+
+fn build_explicit_frame(
+    kind: ElementKind,
+    nodes: usize,
+    axes: Axes,
+    local: [[f64; 2]; 4],
+    offsets: [f64; 4],
+    section: ShellSection,
+) -> Result<ExplicitFrame> {
+    let (bx, by, area) = center_derivatives(kind, &local)?;
+    let gamma = if kind == ElementKind::Quad4 {
+        const H: [f64; 4] = [1.0, -1.0, 1.0, -1.0];
+        let mut hx = [0.0; 2];
+        for (hj, x) in H.iter().zip(&local) {
+            hx[0] += hj * x[0];
+            hx[1] += hj * x[1];
+        }
+        std::array::from_fn(|k| H[k] - (hx[0] * bx[k] + hx[1] * by[k]))
+    } else {
+        [0.0; 4]
+    };
+    let helper = Shell { kind, nodes, axes, local, section, area, offsets };
+    let rule = if kind == ElementKind::Tri3 { Rule::Tri3 } else { Rule::Quad(2) };
+    let tying = if kind == ElementKind::Tri3 { Some(helper.tying()?) } else { None };
+    let mut drill = Vec::new();
+    let mut tri_shear = Vec::new();
+    for q in rule.points() {
+        let m = helper.map(q.xi[0], q.xi[1])?;
+        let w = m.det * q.weight;
+        let mut drow = [0.0; MAX_DOFS];
+        for i in 0..nodes {
+            drow[6 * i + 5] = m.n[i];
+            drow[6 * i] = 0.5 * m.dx[i][1];
+            drow[6 * i + 1] = -0.5 * m.dx[i][0];
+        }
+        drill.push((w, drow));
+        if let Some(t) = &tying {
+            let [ert, est] = helper.assumed_shear(t, q.xi[0], q.xi[1]);
+            let mut s0 = [0.0; MAX_DOFS];
+            let mut s1 = [0.0; MAX_DOFS];
+            for k in 0..MAX_DOFS {
+                s0[k] = m.inv[0][0] * ert[k] + m.inv[0][1] * est[k];
+                s1[k] = m.inv[1][0] * ert[k] + m.inv[1][1] * est[k];
+            }
+            tri_shear.push((w, s0, s1));
+        }
+    }
+    Ok(ExplicitFrame { kind, nodes, axes, offsets, area, bx, by, gamma, drill, tri_shear })
+}
+
+impl ExplicitFrame {
+    fn gradient_norm(&self) -> f64 {
+        let (mut m00, mut m01, mut m11) = (0.0, 0.0, 0.0);
+        for i in 0..self.nodes {
+            m00 += self.bx[i] * self.bx[i];
+            m01 += self.bx[i] * self.by[i];
+            m11 += self.by[i] * self.by[i];
+        }
+        max_eig2(m00, m01, m11)
+    }
+}
+
+/// Explicit 3D structural shell element (`Tri3` with MITC3 assumed transverse shear + drilling,
+/// `Quad4` Belytschko–Lin–Tsay 1-point element with Flanagan–Belytschko hourglass control,
+/// Belytschko–Wong–Chiang warp rigid links, and Hughes–Brezzi drilling stabilization), with
+/// Gauss–Legendre thickness integration across `points`.
+#[derive(Debug, Clone)]
+pub struct ExplicitShell {
+    shell: Shell,
+    rest: ExplicitFrame,
+    thickness_pts: Vec<(f64, f64)>,
+    effective_t: f64,
+    effective_te: f64,
+    effective_it: f64,
+}
+
+impl ExplicitShell {
+    pub fn new(kind: ElementKind, xyz: &[[f64; 3]], section: ShellSection, points: u32) -> Result<ExplicitShell> {
+        let shell = Shell::new(kind, xyz, section)?;
+        let rest = build_explicit_frame(shell.kind, shell.nodes, shell.axes, shell.local, shell.offsets, section)?;
+        let thickness_pts = thickness_points(section, points)?;
+        let effective_t: f64 = thickness_pts.iter().map(|(_, w)| w).sum();
+        let effective_te: f64 = thickness_pts.iter().map(|(z, w)| w * z).sum();
+        let effective_it: f64 = thickness_pts.iter().map(|(z, w)| w * z * z).sum();
+        Ok(ExplicitShell { shell, rest, thickness_pts, effective_t, effective_te, effective_it })
+    }
+
+    pub fn shell(&self) -> &Shell {
+        &self.shell
+    }
+
+    pub fn points_count(&self) -> usize {
+        self.thickness_pts.len()
+    }
+
+    /// Reference out-of-plane warping (`w`) hourglass stiffness for a `Quad4` shell of area `area`:
+    /// the transverse-shear-weighted bending rigidity `κ_s G I_t / A` (for zero offset,
+    /// `κ_s G t³ / (12 A)`), capped at the thick-shell transverse shear rigidity `k_s = κ_s G t`.
+    ///
+    /// In the thin-shell regime (`I_t / (t A) < 1`), this follows the perturbation warping scaling
+    /// of T. Belytschko & C.-S. Tsay (IJNME 19(3):405–419, 1983, §3) and T. Belytschko, J. I. Lin
+    /// & C.-S. Tsay (CMAME 42(2):225–251, 1984, §4) so thin shells do not shear-lock in twist;
+    /// capping at `k_s` keeps thick-shell warping frequencies bounded by the shear wave speed.
+    fn warping_hourglass_ref(&self, area: f64) -> f64 {
+        let sec = self.shell.section;
+        let ks = sec.shear();
+        (SHEAR_CORRECTION * sec.shear_modulus() * self.effective_it / area).min(ks)
+    }
+
+    /// Hourglass coefficients `(c_m, c_w, c_b)` for a `Quad4` shell on `frame`: viscous damping
+    /// coefficients (`HourglassKind::Viscous`) or elastic stiffnesses (`HourglassKind::Stiffness`).
+    fn hourglass_coefficients(&self, frame: &ExplicitFrame, rotary: &[f64], density: f64, hourglass: Hourglass) -> (f64, f64, f64) {
+        if frame.kind != ElementKind::Quad4 || !(hourglass.coefficient > 0.0) {
+            return (0.0, 0.0, 0.0);
+        }
+        let sec = self.shell.section;
+        let (e, nu) = (sec.young, sec.poisson);
+        let c_ps2 = e / (density * (1.0 - nu * nu));
+        let kappa_hg = hourglass.coefficient;
+        let kw_ref = self.warping_hourglass_ref(frame.area);
+        match hourglass.kind {
+            HourglassKind::Viscous => {
+                let c_ps = c_ps2.sqrt();
+                let g_norm = frame.gradient_norm();
+                let h_size = if g_norm > 0.0 { frame.area / g_norm.sqrt() } else { 0.0 };
+                let mr_mean = 0.25 * rotary.iter().take(4).sum::<f64>();
+                let cm = 0.25 * kappa_hg * density * c_ps * sec.thickness * h_size;
+                let cw = 0.25 * kappa_hg * (kw_ref * sec.thickness * density).sqrt() * h_size;
+                let cb = 0.25 * kappa_hg * c_ps * (density * self.effective_it * mr_mean).sqrt();
+                (cm, cw, cb)
+            }
+            HourglassKind::Stiffness => {
+                let km = 0.25 * kappa_hg * density * c_ps2 * sec.thickness;
+                let kw = 0.25 * kappa_hg * kw_ref;
+                let kb = 0.25 * kappa_hg * density * c_ps2 * self.effective_it;
+                (km, kw, kb)
+            }
+        }
+    }
+
+    /// Upper bound `ω²_eff` on the element's effective squared circular frequency for lumped
+    /// translational masses `mass` and isotropic rotary inertias `rotary`, including both stiffness
+    /// and viscous hourglass stabilization so `2 / √ω²_eff` is the stable central-difference
+    /// increment.
+    pub fn critical_frequency_bound(&self, mass: &[f64], rotary: &[f64], density: f64, hourglass: Hourglass) -> f64 {
+        self.frame_frequency_bound(&self.rest, mass, rotary, density, hourglass)
+    }
+
+    fn frame_frequency_bound(&self, frame: &ExplicitFrame, mass: &[f64], rotary: &[f64], density: f64, hourglass: Hourglass) -> f64 {
+        let m_t_min = mass.iter().copied().fold(f64::INFINITY, f64::min);
+        let m_r_min = rotary.iter().copied().fold(f64::INFINITY, f64::min);
+        let sec = self.shell.section;
+        let (e, nu) = (sec.young, sec.poisson);
+        let q_max = (e / (1.0 - nu)).max(e / (1.0 + nu));
+        let ks = sec.shear();
+        let drill_k = DRILLING * sec.shear_modulus() * sec.thickness;
+        let g_norm = frame.gradient_norm();
+        let a = frame.area;
+        let h_max = frame.offsets.iter().take(frame.nodes).fold(0.0f64, |m, h| m.max(h.abs()));
+
+        let inv_m = |dof_idx: usize| -> f64 {
+            let node = dof_idx / NODE_DOFS;
+            let local_d = dof_idx % NODE_DOFS;
+            if local_d < 3 { 1.0 / mass[node] } else { 1.0 / rotary[node] }
+        };
+        let row_norm = |row: &Row| -> f64 { (0..NODE_DOFS * frame.nodes).map(|k| row[k] * row[k] * inv_m(k)).sum() };
+
+        // Drilling bound (including warp rigid links for Quad4).
+        let mut omega_drill2 = 0.0;
+        for (w, drow) in &frame.drill {
+            let mut r = *drow;
+            if h_max > 0.0 {
+                for i in 0..frame.nodes {
+                    let h = frame.offsets[i];
+                    r[6 * i + 4] -= h * r[6 * i];
+                    r[6 * i + 3] += h * r[6 * i + 1];
+                }
+            }
+            omega_drill2 += w * drill_k * row_norm(&r);
+        }
+
+        // Transverse shear bound.
+        let omega_shear2 = if frame.kind == ElementKind::Tri3 {
+            let mut s = 0.0;
+            for (w, s0, s1) in &frame.tri_shear {
+                let g00 = row_norm(s0);
+                let g11 = row_norm(s1);
+                let g01: f64 = (0..NODE_DOFS * frame.nodes).map(|k| s0[k] * s1[k] * inv_m(k)).sum();
+                s += w * ks * max_eig2(g00, g01, g11);
+            }
+            s
+        } else {
+            ks * a * (g_norm / m_t_min + 0.25 / m_r_min)
+        };
+
+        // Hourglass stiffness or viscous damping bounds for Quad4.
+        let (cm, cw, cb) = self.hourglass_coefficients(frame, rotary, density, hourglass);
+        let (gram_t, gram_r) = if frame.kind == ElementKind::Quad4 && hourglass.coefficient > 0.0 {
+            let gt: f64 = (0..4).map(|i| frame.gamma[i] * frame.gamma[i] / mass[i]).sum();
+            let gr: f64 = (0..4).map(|i| frame.gamma[i] * frame.gamma[i] / rotary[i]).sum();
+            (gt, gr)
+        } else {
+            (0.0, 0.0)
+        };
+        let (omega_hg_mem2, omega_hg_w2, omega_hg_b2, damp_hg_mem, damp_hg_w, damp_hg_b) = match hourglass.kind {
+            HourglassKind::Stiffness => (cm * (gram_t + h_max * h_max * gram_r), cw * gram_t, cb * gram_r, 0.0, 0.0, 0.0),
+            HourglassKind::Viscous => (0.0, 0.0, 0.0, cm * (gram_t + h_max * h_max * gram_r), cw * gram_t, cb * gram_r),
+        };
+
+        if h_max == 0.0 && self.effective_te == 0.0 {
+            // Flat, zero-offset shell: in-plane (u, v, θ_z) and out-of-plane (w, θ_x, θ_y) are
+            // strictly orthogonal subspaces.
+            let omega_mem2 = q_max * self.effective_t * a * g_norm / m_t_min;
+            let omega_bend2 = q_max * self.effective_it * a * g_norm / m_r_min;
+            let inplane = damped_omega2(omega_mem2 + omega_drill2 + omega_hg_mem2, damp_hg_mem);
+            let plate = damped_omega2(omega_bend2 + omega_shear2 + omega_hg_w2.max(omega_hg_b2), damp_hg_w.max(damp_hg_b));
+            inplane.max(plate)
+        } else {
+            let te_abs = self.effective_te.abs();
+            let s00 = self.effective_t / m_t_min;
+            let s01 = (self.effective_t * h_max + te_abs) / (m_t_min * m_r_min).sqrt();
+            let s11 = (self.effective_t * h_max * h_max + 2.0 * te_abs * h_max + self.effective_it) / m_r_min;
+            let omega_mb2 = q_max * a * g_norm * max_eig2(s00, s01, s11);
+            let undamped = omega_mb2 + omega_shear2 + omega_drill2 + omega_hg_mem2 + omega_hg_w2.max(omega_hg_b2);
+            let damp = damp_hg_mem + damp_hg_w.max(damp_hg_b);
+            damped_omega2(undamped, damp)
+        }
+    }
+
+    /// Small-displacement internal forces, hourglass forces, stresses, and critical increment from
+    /// global nodal displacements `u` and velocities `v` (6 DOFs per node).
+    pub fn small_forces(&self, u: &[f64], v: &[f64], mass: &[f64], rotary: &[f64], density: f64, hourglass: Hourglass) -> ExplicitShellResponse {
+        let nodes = self.shell.nodes;
+        let mut u_loc = [[0.0; 3]; 4];
+        let mut t_loc = [[0.0; 3]; 4];
+        let mut vt_loc = [[0.0; 3]; 4];
+        let mut vr_loc = [[0.0; 3]; 4];
+        for i in 0..nodes {
+            let b = 6 * i;
+            u_loc[i] = to_local(&self.shell.axes, [u[b], u[b + 1], u[b + 2]]);
+            t_loc[i] = to_local(&self.shell.axes, [u[b + 3], u[b + 4], u[b + 5]]);
+            vt_loc[i] = to_local(&self.shell.axes, [v[b], v[b + 1], v[b + 2]]);
+            vr_loc[i] = to_local(&self.shell.axes, [v[b + 3], v[b + 4], v[b + 5]]);
+        }
+        self.eval_local(&self.rest, &u_loc, &t_loc, &vt_loc, &vr_loc, mass, rotary, density, hourglass)
+    }
+
+    /// Corotational finite-rotation internal forces, hourglass forces, stresses, and critical
+    /// increment at deformed nodal positions `x`, nodal orientation triads `triads` in SO(3), and
+    /// global velocities `(v_trans, v_rot)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn corotational_forces(
+        &self,
+        x: &[[f64; 3]],
+        triads: &[Mat3],
+        v_trans: &[[f64; 3]],
+        v_rot: &[[f64; 3]],
+        mass: &[f64],
+        rotary: &[f64],
+        density: f64,
+        hourglass: Hourglass,
+    ) -> Result<ExplicitShellResponse> {
+        let nodes = self.shell.nodes;
+        let (axes, local, offsets, _) = frame_geometry(self.shell.kind, nodes, x)?;
+        let now = build_explicit_frame(self.shell.kind, nodes, axes, local, offsets, self.shell.section)?;
+        let q0 = rotation::transpose(&self.shell.axes);
+        let mut u_loc = [[0.0; 3]; 4];
+        let mut t_loc = [[0.0; 3]; 4];
+        let mut vt_loc = [[0.0; 3]; 4];
+        let mut vr_loc = [[0.0; 3]; 4];
+        for i in 0..nodes {
+            u_loc[i] = [local[i][0] - self.shell.local[i][0], local[i][1] - self.shell.local[i][1], offsets[i] - self.shell.offsets[i]];
+            t_loc[i] = rotation::log_so3(&rotation::mul(&axes, &rotation::mul(&triads[i], &q0)));
+            vt_loc[i] = to_local(&axes, v_trans[i]);
+            vr_loc[i] = to_local(&axes, v_rot[i]);
+        }
+        Ok(self.eval_local(&now, &u_loc, &t_loc, &vt_loc, &vr_loc, mass, rotary, density, hourglass))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_local(
+        &self,
+        now: &ExplicitFrame,
+        u_loc: &[[f64; 3]; 4],
+        t_loc: &[[f64; 3]; 4],
+        vt_loc: &[[f64; 3]; 4],
+        vr_loc: &[[f64; 3]; 4],
+        mass: &[f64],
+        rotary: &[f64],
+        density: f64,
+        hourglass: Hourglass,
+    ) -> ExplicitShellResponse {
+        let nodes = self.shell.nodes;
+        let sec = self.shell.section;
+        let q_mat = sec.plane_stress();
+        let ks = sec.shear();
+        let drill_k = DRILLING * sec.shear_modulus() * sec.thickness;
+
+        // Rigid-link reduction from nodes to the mean plane (offsets0 for strain, now.offsets for force equilibrium).
+        let mut d0 = [0.0; MAX_DOFS];
+        let mut v_mean = [[0.0; 3]; 4];
+        for i in 0..nodes {
+            let h0 = self.rest.offsets[i];
+            let h = now.offsets[i];
+            d0[6 * i] = u_loc[i][0] - h0 * t_loc[i][1];
+            d0[6 * i + 1] = u_loc[i][1] + h0 * t_loc[i][0];
+            d0[6 * i + 2] = u_loc[i][2];
+            d0[6 * i + 3] = t_loc[i][0];
+            d0[6 * i + 4] = t_loc[i][1];
+            d0[6 * i + 5] = t_loc[i][2];
+            v_mean[i][0] = vt_loc[i][0] - h * vr_loc[i][1];
+            v_mean[i][1] = vt_loc[i][1] + h * vr_loc[i][0];
+            v_mean[i][2] = vt_loc[i][2];
+        }
+
+        // Center membrane strains & curvatures in reference geometry.
+        let (mut eps_m, mut kappa) = ([0.0; 3], [0.0; 3]);
+        for i in 0..nodes {
+            let (bx, by) = (self.rest.bx[i], self.rest.by[i]);
+            let (u, v, tx, ty) = (d0[6 * i], d0[6 * i + 1], d0[6 * i + 3], d0[6 * i + 4]);
+            eps_m[0] += bx * u;
+            eps_m[1] += by * v;
+            eps_m[2] += by * u + bx * v;
+            kappa[0] += bx * ty;
+            kappa[1] -= by * tx;
+            kappa[2] += by * ty - bx * tx;
+        }
+
+        // Integrate through thickness Gauss–Legendre stations.
+        let mut thickness_stresses = [[0.0; 3]; fieldcraft_model::sections::MAX_SHELL_POINTS as usize];
+        let (mut n_res, mut m_res) = ([0.0; 3], [0.0; 3]);
+        for (k, &(z, w)) in self.thickness_pts.iter().enumerate() {
+            let e_k = [eps_m[0] + z * kappa[0], eps_m[1] + z * kappa[1], eps_m[2] + z * kappa[2]];
+            let s_k: [f64; 3] = std::array::from_fn(|a| q_mat[a][0] * e_k[0] + q_mat[a][1] * e_k[1] + q_mat[a][2] * e_k[2]);
+            if let Some(slot) = thickness_stresses.get_mut(k) {
+                *slot = s_k;
+            }
+            for a in 0..3 {
+                n_res[a] += w * s_k[a];
+                m_res[a] += w * z * s_k[a];
+            }
+        }
+
+        // Assemble mean-plane internal forces on the current configuration `now` (deformed self-equilibrium).
+        let mut f_mean = [0.0; MAX_DOFS];
+        let a_now = now.area;
+        for i in 0..nodes {
+            let (bx, by) = (now.bx[i], now.by[i]);
+            f_mean[6 * i] += a_now * (bx * n_res[0] + by * n_res[2]);
+            f_mean[6 * i + 1] += a_now * (by * n_res[1] + bx * n_res[2]);
+            f_mean[6 * i + 3] += a_now * (-by * m_res[1] - bx * m_res[2]);
+            f_mean[6 * i + 4] += a_now * (bx * m_res[0] + by * m_res[2]);
+        }
+
+        // Transverse shear forces.
+        let (qx, qy) = if self.shell.kind == ElementKind::Tri3 {
+            let mut q_avg = [0.0; 2];
+            let mut total_w = 0.0;
+            for ((_, s0_r, s1_r), (w_now, s0_n, s1_n)) in self.rest.tri_shear.iter().zip(&now.tri_shear) {
+                let g_xz: f64 = (0..18).map(|k| s0_r[k] * d0[k]).sum();
+                let g_yz: f64 = (0..18).map(|k| s1_r[k] * d0[k]).sum();
+                let (qx_p, qy_p) = (ks * g_xz, ks * g_yz);
+                for k in 0..18 {
+                    f_mean[k] += w_now * (qx_p * s0_n[k] + qy_p * s1_n[k]);
+                }
+                q_avg[0] += w_now * qx_p;
+                q_avg[1] += w_now * qy_p;
+                total_w += w_now;
+            }
+            if total_w > 0.0 { (q_avg[0] / total_w, q_avg[1] / total_w) } else { (0.0, 0.0) }
+        } else {
+            let mut g_xz = 0.0;
+            let mut g_yz = 0.0;
+            for i in 0..4 {
+                g_xz += self.rest.bx[i] * d0[6 * i + 2] + 0.25 * d0[6 * i + 4];
+                g_yz += self.rest.by[i] * d0[6 * i + 2] - 0.25 * d0[6 * i + 3];
+            }
+            let (qx_c, qy_c) = (ks * g_xz, ks * g_yz);
+            for i in 0..4 {
+                f_mean[6 * i + 2] += a_now * (now.bx[i] * qx_c + now.by[i] * qy_c);
+                f_mean[6 * i + 3] += -0.25 * a_now * qy_c;
+                f_mean[6 * i + 4] += 0.25 * a_now * qx_c;
+            }
+            (qx_c, qy_c)
+        };
+
+        // Drilling penalty (integrated over the element rule).
+        let n_dofs = NODE_DOFS * nodes;
+        for ((_, r0), (w_now, r_now)) in self.rest.drill.iter().zip(&now.drill) {
+            let diff: f64 = (0..n_dofs).map(|k| r0[k] * d0[k]).sum();
+            let c = w_now * drill_k * diff;
+            for k in 0..n_dofs {
+                f_mean[k] += c * r_now[k];
+            }
+        }
+
+        // Hourglass stabilization for Quad4.
+        let mut hg_mean = [0.0; MAX_DOFS];
+        if self.shell.kind == ElementKind::Quad4 && hourglass.coefficient > 0.0 {
+            let (cm, cw, cb) = self.hourglass_coefficients(now, rotary, density, hourglass);
+            let (mut qx_m, mut qy_m, mut qw, mut qbx, mut qby) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            if hourglass.kind == HourglassKind::Viscous {
+                for i in 0..4 {
+                    let g = now.gamma[i];
+                    qx_m += g * v_mean[i][0];
+                    qy_m += g * v_mean[i][1];
+                    qw += g * v_mean[i][2];
+                    qbx += g * vr_loc[i][0];
+                    qby += g * vr_loc[i][1];
+                }
+            } else {
+                for i in 0..4 {
+                    let g = self.rest.gamma[i];
+                    qx_m += g * d0[6 * i];
+                    qy_m += g * d0[6 * i + 1];
+                    qw += g * d0[6 * i + 2];
+                    qbx += g * d0[6 * i + 3];
+                    qby += g * d0[6 * i + 4];
+                }
+            }
+            for i in 0..4 {
+                let g = now.gamma[i];
+                hg_mean[6 * i] = cm * qx_m * g;
+                hg_mean[6 * i + 1] = cm * qy_m * g;
+                hg_mean[6 * i + 2] = cw * qw * g;
+                hg_mean[6 * i + 3] = cb * qbx * g;
+                hg_mean[6 * i + 4] = cb * qby * g;
+            }
+        }
+
+        // Transform mean-plane forces back to node locations and rotate to global axes.
+        let mut global_forces = [0.0; MAX_DOFS];
+        let mut hourglass_forces = [0.0; MAX_DOFS];
+        let finish = |mean: &mut [f64; MAX_DOFS], out: &mut [f64; MAX_DOFS]| {
+            for i in 0..nodes {
+                let h = now.offsets[i];
+                let (fx, fy) = (mean[6 * i], mean[6 * i + 1]);
+                mean[6 * i + 3] += h * fy;
+                mean[6 * i + 4] -= h * fx;
+                let gf = to_global(&now.axes, [mean[6 * i], mean[6 * i + 1], mean[6 * i + 2]]);
+                let gm = to_global(&now.axes, [mean[6 * i + 3], mean[6 * i + 4], mean[6 * i + 5]]);
+                out[6 * i] = gf[0];
+                out[6 * i + 1] = gf[1];
+                out[6 * i + 2] = gf[2];
+                out[6 * i + 3] = gm[0];
+                out[6 * i + 4] = gm[1];
+                out[6 * i + 5] = gm[2];
+            }
+        };
+        finish(&mut f_mean, &mut global_forces);
+        finish(&mut hg_mean, &mut hourglass_forces);
+
+        // Surface stresses and section forces in the current element frame.
+        let (t, e) = (sec.thickness, sec.eccentricity);
+        let at_z = |z: f64, shear_factor: f64| {
+            let eps = [eps_m[0] + z * kappa[0], eps_m[1] + z * kappa[1], eps_m[2] + z * kappa[2]];
+            let s: [f64; 3] = std::array::from_fn(|a| q_mat[a][0] * eps[0] + q_mat[a][1] * eps[1] + q_mat[a][2] * eps[2]);
+            let (txz, tyz) = (shear_factor * qx / t, shear_factor * qy / t);
+            tensor_to_global(&now.axes, [[s[0], s[2], txz], [s[2], s[1], tyz], [txz, tyz, 0.0]])
+        };
+        let bot = at_z(e - 0.5 * t, 0.0);
+        let mid = at_z(e, 1.5);
+        let top = at_z(e + 0.5 * t, 0.0);
+        let top_eps = [eps_m[0] + (e + 0.5 * t) * kappa[0], eps_m[1] + (e + 0.5 * t) * kappa[1], eps_m[2] + (e + 0.5 * t) * kappa[2]];
+        let top_ezz = -sec.poisson / (1.0 - sec.poisson) * (top_eps[0] + top_eps[1]);
+        let r_t = rotation::transpose(&now.axes);
+        let top_strain = rotation::rotate_strain(&r_t, &[top_eps[0], top_eps[1], top_ezz, top_eps[2], 0.0, 0.0]);
+        let f_vec = [n_res[0], n_res[1], n_res[2], m_res[0], m_res[1], m_res[2], qx, qy];
+        let shell_stress =
+            ShellStress { axes: now.axes, forces: vec![f_vec; nodes], bottom: vec![bot; nodes], middle: vec![mid; nodes], top: vec![top; nodes] };
+
+        let omega2 = self.frame_frequency_bound(now, mass, rotary, density, hourglass);
+        let critical_increment = if omega2 > 0.0 && omega2.is_finite() { 2.0 / omega2.sqrt() } else { f64::INFINITY };
+
+        ExplicitShellResponse { global_forces, hourglass_forces, shell_stress, top_stress: top, top_strain, thickness_stresses, critical_increment }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +1288,129 @@ mod tests {
                 let stress = shell.stresses(&motion).unwrap();
                 assert!(stress.forces.iter().flatten().all(|v| v.abs() < 1e-9 * young * thickness), "rigid {m}: {:?}", stress.forces);
             }
+        }
+    }
+
+    #[test]
+    fn explicit_shell_matches_implicit_on_tri3_and_is_objective_under_3d_rotation() {
+        let section = ShellSection::new(0.4, 0.15, &STEEL).unwrap();
+        let rho = 7.8e-9;
+        let tilt = |x: f64, y: f64| [x, 0.6 * y, 0.8 * y + 1.0];
+        let tri = [tilt(0.0, 0.0), tilt(2.0, 0.2), tilt(0.4, 1.5)];
+        let imp = Shell::new(ElementKind::Tri3, &tri, section).unwrap();
+        let exp = ExplicitShell::new(ElementKind::Tri3, &tri, section, 5).unwrap();
+        let (mass, rotary) = imp.lumped_mass_components(rho).unwrap();
+        let hg = Hourglass::default();
+
+        // Small-displacement forces on Tri3 match MITC3 stiffness exactly.
+        let k = imp.stiffness().unwrap();
+        let u: Vec<f64> = (0..18).map(|i| 1e-4 * ((i as f64 * 1.3).sin())).collect();
+        let v = vec![0.0; 18];
+        let f_imp = k.mul_vec(&u);
+        let resp = exp.small_forces(&u, &v, &mass, &rotary, rho, hg);
+        let scale = f_imp.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        for (a, b) in f_imp.iter().zip(&resp.global_forces[..18]) {
+            assert!((a - b).abs() < 1e-9 * scale, "{a} vs {b}");
+        }
+
+        // Finite 3D rotation (>125°) on both tilted Tri3 and warped Quad4 gives zero strain/forces.
+        let node = |x: f64, s: f64| {
+            let twist = std::f64::consts::FRAC_PI_2 * x / 12.0;
+            [x, s * twist.cos(), s * twist.sin()]
+        };
+        let quad = [node(0.0, -0.55), node(1.0, -0.55), node(1.0, 0.0), node(0.0, 0.0)];
+        let axis = [1.0 / 3.0f64.sqrt(); 3];
+        let rot = rotation::exp_so3(axis.map(|c| c * 2.2));
+        let shift = [5.0, -3.0, 2.0];
+        for (kind, xyz) in [(ElementKind::Tri3, &tri[..]), (ElementKind::Quad4, &quad[..])] {
+            let sh = ExplicitShell::new(kind, xyz, section, 5).unwrap();
+            let (mt, mr) = sh.shell().lumped_mass_components(rho).unwrap();
+            let x_rot: Vec<[f64; 3]> = xyz
+                .iter()
+                .map(|p| {
+                    let r = rotation::apply(&rot, p);
+                    [r[0] + shift[0], r[1] + shift[1], r[2] + shift[2]]
+                })
+                .collect();
+            let triads = vec![rot; xyz.len()];
+            let omega = [0.7, -1.2, 0.4];
+            let xc: [f64; 3] = [0, 1, 2].map(|c| x_rot.iter().map(|p| p[c]).sum::<f64>() / xyz.len() as f64);
+            let vt: Vec<[f64; 3]> = x_rot.iter().map(|p| cross(omega, sub(*p, xc))).collect();
+            let vr = vec![omega; xyz.len()];
+            let r = sh.corotational_forces(&x_rot, &triads, &vt, &vr, &mt, &mr, rho, hg).unwrap();
+            assert!(r.global_forces[..6 * xyz.len()].iter().all(|f| f.abs() < 1e-7), "{kind:?}: {:?}", &r.global_forces[..6 * xyz.len()]);
+            assert!(r.hourglass_forces[..6 * xyz.len()].iter().all(|f| f.abs() < 1e-7));
+            assert!(r.top_stress.iter().all(|s| s.abs() < 1e-8));
+        }
+
+        // Deformed self-equilibrium: Σ f_I = 0 and Σ (x_I × f_I + m_I) = 0.
+        let sh_q = ExplicitShell::new(ElementKind::Quad4, &quad, section, 5).unwrap();
+        let (mt_q, mr_q) = sh_q.shell().lumped_mass_components(rho).unwrap();
+        let mut x_def = quad.to_vec();
+        x_def[2][2] += 0.03;
+        x_def[1][0] += 0.02;
+        let triads_def = [
+            rotation::exp_so3([0.05, -0.02, 0.01]),
+            rotation::exp_so3([-0.03, 0.04, 0.02]),
+            rotation::exp_so3([0.02, 0.03, -0.04]),
+            rotation::exp_so3([-0.01, -0.02, 0.03]),
+        ];
+        let resp_def = sh_q.corotational_forces(&x_def, &triads_def, &[[0.0; 3]; 4], &[[0.0; 3]; 4], &mt_q, &mr_q, rho, hg).unwrap();
+        let mut sum_f = [0.0; 3];
+        let mut sum_m = [0.0; 3];
+        for i in 0..4 {
+            let fi = [resp_def.global_forces[6 * i], resp_def.global_forces[6 * i + 1], resp_def.global_forces[6 * i + 2]];
+            let mi = [resp_def.global_forces[6 * i + 3], resp_def.global_forces[6 * i + 4], resp_def.global_forces[6 * i + 5]];
+            let rx_f = cross(x_def[i], fi);
+            for c in 0..3 {
+                sum_f[c] += fi[c];
+                sum_m[c] += rx_f[c] + mi[c];
+            }
+        }
+        let f_scale = resp_def.global_forces.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        assert!(sum_f.iter().all(|v| v.abs() < 1e-11 * f_scale), "force balance: {sum_f:?}");
+        assert!(sum_m.iter().all(|v| v.abs() < 1e-11 * f_scale), "moment balance: {sum_m:?}");
+    }
+
+    #[test]
+    fn viscous_hourglass_reduces_stable_increment_and_scales_with_mass_factor() {
+        let quad = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let thin = ShellSection::new(0.05, 0.0, &STEEL).unwrap();
+        let thick = ShellSection::new(4.0, 0.0, &STEEL).unwrap();
+        let rho = 7.85e-9;
+
+        // Warping reference stiffness: thin limit uses κ_s G I_t / A, thick limit caps at k_s.
+        let sh_thin = ExplicitShell::new(ElementKind::Quad4, &quad, thin, 5).unwrap();
+        let expected_thin = SHEAR_CORRECTION * thin.shear_modulus() * sh_thin.effective_it / sh_thin.shell().area();
+        assert!((sh_thin.warping_hourglass_ref(sh_thin.shell().area()) - expected_thin).abs() < 1e-12 * expected_thin);
+        let sh_thick = ExplicitShell::new(ElementKind::Quad4, &quad, thick, 5).unwrap();
+        assert!((sh_thick.warping_hourglass_ref(sh_thick.shell().area()) - thick.shear()).abs() < 1e-12 * thick.shear());
+
+        // Viscous hourglass lowers the critical increment via (2/ω)(√(1 + ξ²) − ξ), strictly below undamped.
+        let (mt, mr) = sh_thin.shell().lumped_mass_components(rho).unwrap();
+        let hg_zero = Hourglass { kind: HourglassKind::Viscous, coefficient: 0.0 };
+        let hg_visc = Hourglass { kind: HourglassKind::Viscous, coefficient: 0.2 };
+        let hg_stiff = Hourglass { kind: HourglassKind::Stiffness, coefficient: 0.2 };
+        let w2_zero = sh_thin.critical_frequency_bound(&mt, &mr, rho, hg_zero);
+        let w2_visc = sh_thin.critical_frequency_bound(&mt, &mr, rho, hg_visc);
+        let w2_stiff = sh_thin.critical_frequency_bound(&mt, &mr, rho, hg_stiff);
+        assert!(w2_visc > w2_zero, "viscous hourglass must tighten stable increment: {w2_visc} vs {w2_zero}");
+        assert!(w2_stiff > w2_zero, "stiffness hourglass must tighten stable increment: {w2_stiff} vs {w2_zero}");
+
+        // Exact damped-bound check on unit square (membrane-controlled): dt_visc < dt_zero and matches eval_local.
+        let resp_zero = sh_thin.small_forces(&[0.0; 24], &[0.0; 24], &mt, &mr, rho, hg_zero);
+        let resp_visc = sh_thin.small_forces(&[0.0; 24], &[0.0; 24], &mt, &mr, rho, hg_visc);
+        assert!((resp_visc.critical_increment - 2.0 / w2_visc.sqrt()).abs() < 1e-14 * resp_visc.critical_increment);
+        assert!(resp_visc.critical_increment < resp_zero.critical_increment);
+
+        // Mass scaling by factor f scales effective ω² by 1/f for both viscous and stiffness hourglass.
+        let f = 9.0;
+        let mt_s: Vec<f64> = mt.iter().map(|m| m * f).collect();
+        let mr_s: Vec<f64> = mr.iter().map(|m| m * f).collect();
+        for hg in [hg_visc, hg_stiff] {
+            let w2_base = sh_thin.critical_frequency_bound(&mt, &mr, rho, hg);
+            let w2_scaled = sh_thin.critical_frequency_bound(&mt_s, &mr_s, rho * f, hg);
+            assert!((w2_scaled * f - w2_base).abs() < 1e-12 * w2_base, "{hg:?}: {w2_scaled} * {f} vs {w2_base}");
         }
     }
 }

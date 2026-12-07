@@ -3,6 +3,8 @@
 
 use serde::Serialize;
 
+pub use fieldcraft_fem::shell::ShellStress;
+
 use crate::elements::Failure;
 
 /// The energy account at one time (Belytschko, Liu, Moran, Elkhodary 2014, §6.2.3). The works of
@@ -56,8 +58,15 @@ impl Energies {
     }
 }
 
-/// The fields at one time. Vectors that the step's output does not request are empty.
+/// Section forces and surface stresses of one shell element at one frame.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ShellFrame {
+    pub label: u32,
+    pub stress: fieldcraft_fem::shell::ShellStress,
+}
+
+/// The fields at one time. Vectors that the step's output does not request are empty.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub time: f64,
     /// Per node in [`ExplicitResult::nodes`] order.
@@ -76,6 +85,15 @@ pub struct Frame {
     pub temperature: Vec<f64>,
     /// Per element, with stress output: whether it has eroded.
     pub failed: Vec<bool>,
+    /// Nodal rotation vectors (principal rotation vector `log_so3(R)` when nonlinear) per node in
+    /// [`ExplicitResult::nodes`] order (empty when no node carries rotations).
+    pub rotation: Vec<[f64; 3]>,
+    /// Nodal angular velocities per node in [`ExplicitResult::nodes`] order (empty when no node
+    /// carries rotations).
+    pub angular_velocity: Vec<[f64; 3]>,
+    /// Section forces and surface stresses per shell element in label order (empty without shells
+    /// or stress output).
+    pub shells: Vec<ShellFrame>,
 }
 
 /// An element removed from the analysis.
@@ -106,6 +124,12 @@ pub struct History {
     pub nodes: Vec<u32>,
     pub displacement: Vec<Vec<[f64; 3]>>,
     pub velocity: Vec<Vec<[f64; 3]>>,
+    /// Sum of the reaction moments exerted by rotational boundary conditions (empty without
+    /// rotational DOFs).
+    pub constraint_moment: Vec<[f64; 3]>,
+    /// Rotations and angular velocities of `nodes` per sample (empty without rotational DOFs).
+    pub rotation: Vec<Vec<[f64; 3]>>,
+    pub angular_velocity: Vec<Vec<[f64; 3]>>,
 }
 
 /// What mass scaling added to a run.

@@ -1923,10 +1923,11 @@ mod tests {
         }
     }
 
-    /// Files the previous encoding (MCRSLT14) wrote open with their results and no note: this encoding only adds a kind.
+    /// Files the previous encoding (MCRSLT15) wrote open with their results and no note; explicit steps
+    /// default their new rotational/shell fields to empty.
     #[test]
     fn results_of_the_previous_encoding_open() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT14");
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT15");
         for (name, steps) in [
             ("cantilever", &["Bend", "Modes"][..]),
             ("couette", &["Shear"]),
@@ -1934,12 +1935,19 @@ mod tests {
             ("blocks", &["Squeeze"]),
             ("harmonic", &["Modes", "Shake"]),
             ("magnetostatic", &["Motor"]),
+            ("finite-volume", &["Flow"]),
         ] {
             let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
             let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(file.results_note.is_none(), "{name}: {:?}", file.results_note);
             let read: Vec<&str> = file.results.iter().map(|r| r.result.step()).collect();
             assert_eq!(read, steps, "{name}");
+            for stored in &file.results {
+                if let fieldcraft_io::results::Solved::Explicit(r) = &stored.result {
+                    assert!(r.frames.iter().all(|f| f.rotation.is_empty() && f.angular_velocity.is_empty() && f.shells.is_empty()));
+                    assert!(r.history.constraint_moment.is_empty() && r.history.rotation.is_empty() && r.history.angular_velocity.is_empty());
+                }
+            }
         }
     }
 
@@ -2007,6 +2015,30 @@ mod tests {
         let Some((r, current)) = opened.latest_result("Flow") else { panic!("the finite-volume result opens") };
         assert!(current, "the result is the one solved for this model");
         assert_eq!(r.as_ref(), &crate::StepResult::FluidFv(Box::new(result)));
+    }
+
+    /// The `MCRSLT14` results encoding (before explicit rotational/shell persistence) is
+    /// still read with all its results intact and no note.
+    #[test]
+    fn results_of_the_previous_encoding_still_open() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/results/MCRSLT14");
+        for (name, steps) in [
+            ("cantilever", &["Bend", "Modes"][..]),
+            ("couette", &["Shear"]),
+            ("impact", &["Impact"]),
+            ("blocks", &["Squeeze"]),
+            ("harmonic", &["Modes", "Shake"]),
+            ("magnetostatic", &["Motor"]),
+        ] {
+            let bytes = std::fs::read(d.join(format!("{name}.fieldcraft"))).unwrap();
+            let file = fieldcraft_io::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(file.results_note.is_none(), "{name}: {:?}", file.results_note);
+            let read: Vec<&str> = file.results.iter().map(|r| r.result.step()).collect();
+            assert_eq!(read, steps, "{name}");
+            let mut s = Session::default();
+            s.execute("file.open", &json!({"path": d.join(format!("{name}.fieldcraft"))})).unwrap();
+            assert_eq!(s.result_steps().count(), steps.len(), "{name}");
+        }
     }
 
     /// A fluid frame's density is checked where a file is read: one value per cell, and positive
