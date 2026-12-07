@@ -1104,6 +1104,9 @@ pub enum StepResult {
     Buckling(crate::buckle::BucklingResult),
     Harmonic(crate::harmonic::HarmonicResult),
     Magnetostatic(crate::magnetostatic::MagnetostaticResult),
+    /// A driven electromagnetic step: its ports' S-matrix and, for one its sources drive, the
+    /// far field, per frequency. It holds no nodal field.
+    Driven(crate::driven::DrivenResult),
 }
 
 impl StepResult {
@@ -1116,6 +1119,7 @@ impl StepResult {
             StepResult::Buckling(r) => &r.step,
             StepResult::Harmonic(r) => &r.step,
             StepResult::Magnetostatic(r) => &r.step,
+            StepResult::Driven(r) => &r.step,
         }
     }
 
@@ -1128,6 +1132,7 @@ impl StepResult {
             StepResult::Buckling(r) => &r.nodes,
             StepResult::Harmonic(r) => &r.nodes,
             StepResult::Magnetostatic(r) => &r.nodes,
+            StepResult::Driven(_) => &[],
         }
     }
 
@@ -1142,7 +1147,7 @@ impl StepResult {
             StepResult::Frequency(r) => r.reference_points.iter().position(|p| p.1 == label),
             StepResult::Buckling(r) => r.reference_points.iter().position(|p| p.1 == label),
             StepResult::Harmonic(r) => r.reference_points.iter().position(|p| p.1 == label),
-            StepResult::Heat(_) | StepResult::Cavity(_) | StepResult::Magnetostatic(_) => None,
+            StepResult::Heat(_) | StepResult::Cavity(_) | StepResult::Magnetostatic(_) | StepResult::Driven(_) => None,
         }
         .map(Location::Point)
     }

@@ -209,8 +209,19 @@ fn draw_clip(s: &mut Session, render: &Render, path: &str) -> Result<Value> {
         Some(Kind::FluidFv(f)) => f.frames.len(),
         Some(Kind::Static(r)) => r.nonlinear.as_ref().map_or(0, |h| h.frames.len()),
         Some(Kind::Harmonic(h)) => h.frames.len(),
-        Some(Kind::Frequency(_) | Kind::Buckling(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_)) => 0,
+        Some(Kind::Frequency(_) | Kind::Buckling(_) | Kind::Heat(_) | Kind::Cavity(_) | Kind::Magnetostatic(_) | Kind::Driven(_)) => 0,
     };
+    // A still is drawn as the view shows it: refused when the view shows another step, rather
+    // than drawing that step under the render's name.
+    let shown = s.results_view.as_ref().map(|v| v.step.clone());
+    if count == 0 && shown.as_deref() != Some(step.as_str()) {
+        return Err(EngineError::Params(format!(
+            "render `{}`: step `{step}` has one state, drawn as view `{}` shows it, and that view shows {}; save a view of step `{step}` or leave out `step`",
+            render.name,
+            render.view,
+            shown.map_or_else(|| "no results".to_string(), |v| format!("step `{v}`"))
+        )));
+    }
     let units = s.units().clone();
     let frames: Vec<Option<usize>> = if count == 0 {
         vec![None]
@@ -292,6 +303,27 @@ mod tests {
     fn png_size(bytes: &[u8]) -> (u32, u32) {
         let d = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
         (d.info().width, d.info().height)
+    }
+
+    /// A step with one state is drawn as the render's view shows it: a render naming another
+    /// step than the view's is refused and writes nothing; naming the view's step draws it.
+    #[test]
+    fn a_still_of_another_step_than_its_view_is_refused() {
+        let d = dir("still");
+        let mut s = Session::default();
+        crate::cmd::solve::tests::cantilever(&mut s);
+        s.execute("solve.static", &json!({})).unwrap();
+        s.execute("solve.frequency", &json!({})).unwrap();
+        s.execute("results.deformed", &json!({"step": "Bend"})).unwrap();
+        s.execute("view.save", &json!({"name": "Shape", "camera": {"yaw": -70, "pitch": 18, "fit": true}})).unwrap();
+        let path = d.join("still.mp4");
+        s.execute("results.render.save", &json!({"name": "Modes", "view": "Shape", "step": "Modes", "size": [32, 32]})).unwrap();
+        let e = s.execute("results.export.animation", &json!({"render": "Modes", "path": path})).unwrap_err().to_string();
+        assert!(e.contains("view `Shape` shows it, and that view shows step `Bend`"), "{e}");
+        assert!(std::fs::metadata(picture_path(&path.to_string_lossy(), 0)).is_err(), "nothing is written");
+        s.execute("results.render.save", &json!({"name": "Bend", "view": "Shape", "step": "Bend", "size": [32, 32]})).unwrap();
+        let r = s.execute("results.export.animation", &json!({"render": "Bend", "path": path})).unwrap();
+        assert_eq!(r["pictures"], 1, "{r}");
     }
 
     /// #646: a saved render draws its view at every frame, with the caption bar, as numbered

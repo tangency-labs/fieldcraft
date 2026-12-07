@@ -114,6 +114,9 @@ fn pick(result: &StepResult, field: Field, p: &Value) -> Result<Pick> {
         Kind::FluidFv(_) => {
             return Err(EngineError::invalid("step", "path plots currently interpolate solid nodal fields; finite-volume fields are per cell"));
         }
+        Kind::Driven(_) => {
+            return Err(crate::results::no_nodal_field(result.step()));
+        }
         Kind::Magnetostatic(_) => {
             if mode.is_some() {
                 return Err(EngineError::invalid("mode", "magnetostatic results have no modes"));

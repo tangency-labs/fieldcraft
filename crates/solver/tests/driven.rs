@@ -251,6 +251,13 @@ fn a_sweep_gives_a_point_per_frequency() {
 }
 
 #[test]
+fn a_sweep_too_narrow_for_its_points_is_refused() {
+    // One ulp from start to stop in three points: the middle one repeats an end.
+    let refused = solve_driven(&guide([2, 1, 2], 1, vacuum, pec(), (F, F.next_up(), 3)).model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(refused.contains("too close to tell apart"), "{refused}");
+}
+
+#[test]
 fn one_mode_only() {
     // Above TE₂₀'s cutoff (2 × TE₁₀'s) the port holds TE₁₀ alone no more: a warning.
     let r = solve(&guide([3, 1, 6], 1, vacuum, pec(), (F, 2.2 * SPEED_OF_LIGHT / 2.0, 2)));
