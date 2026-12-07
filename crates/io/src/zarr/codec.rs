@@ -292,6 +292,12 @@ impl Pipeline {
             Compressor::Zstd { .. } => {
                 let decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(payload, MAX_CHUNK_BYTES as u64)
                     .map_err(|e| invalid(format!("zstd: {e}")))?;
+                // ruzstd reports 0 both for a frame that declares no size and for one that declares 0, so only a
+                // non-zero declaration is checked here; the decoded length check below covers the rest.
+                let declared = decoder.decoder.content_size();
+                if declared != 0 && declared != decoded_len as u64 {
+                    return Err(invalid(format!("zstd frame declares {declared} bytes, the chunk is {decoded_len}")));
+                }
                 Cow::Owned(read_capped(decoder, decoded_len)?)
             }
             Compressor::Gzip { .. } => Cow::Owned(read_capped(flate2::read::GzDecoder::new(payload), decoded_len)?),

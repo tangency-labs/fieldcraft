@@ -45,6 +45,7 @@ pub mod migrate;
 pub mod recovery;
 pub mod results;
 pub mod roots;
+pub mod rstore;
 pub mod stl;
 pub mod store;
 pub mod views;
