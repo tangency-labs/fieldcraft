@@ -1,6 +1,10 @@
 //! The `results.bin` encoding as the library wrote it before format 7: a test-only writer, so the legacy reader is
 //! tested against bytes it did not write. Its layout is the one [`fieldcraft_io::results::legacy`] documents.
 
+use fieldcraft_explicit::{
+    ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame as ExplicitFrame, History as ExplicitHistory,
+    MassScalingSummary,
+};
 use fieldcraft_io::codec::{self, CodecError};
 use fieldcraft_io::results::legacy::MAGIC;
 use fieldcraft_io::results::{MAX_STEPS, PART, SolvedRef, StoredRef};
@@ -34,7 +38,7 @@ fn payload(solved: SolvedRef<'_>, out: &mut Vec<u8>) -> std::result::Result<(), 
         SolvedRef::Implicit(StepResult::Frequency(r)) => codec::encode_into(&ModalRef::frequency(r), out),
         SolvedRef::Implicit(StepResult::Buckling(r)) => codec::encode_into(&ModalRef::buckling(r), out),
         SolvedRef::Implicit(StepResult::Heat(r)) => codec::encode_into(r, out),
-        SolvedRef::Explicit(r) => codec::encode_into(r, out),
+        SolvedRef::Explicit(r) => codec::encode_into(&ExplicitV16Ref::from(r), out),
         SolvedRef::Fluid(r) => codec::encode_into(r, out),
         SolvedRef::Implicit(StepResult::Cavity(r)) => codec::encode_into(r, out),
         SolvedRef::Implicit(StepResult::Harmonic(r)) => codec::encode_into(r, out),
@@ -182,6 +186,104 @@ impl<'a> ModalRef<'a> {
             center_of_mass: [0.0; 3],
             total_inertia: [0.0; 3],
             buckling: Some(&r.found),
+        }
+    }
+}
+
+/// Kind 3 as `MCRSLT16` holds it: before rotational and beam results were added in format 7.
+#[derive(serde::Serialize)]
+struct ExplicitFrameV16Ref<'a> {
+    time: f64,
+    displacement: &'a [[f64; 3]],
+    velocity: &'a [[f64; 3]],
+    stress: &'a [[f64; 6]],
+    strain: &'a [[f64; 6]],
+    plastic_strain: &'a [f64],
+    damage: &'a [f64],
+    temperature: &'a [f64],
+    failed: &'a [bool],
+}
+
+#[derive(serde::Serialize)]
+struct ExplicitHistoryV16Ref<'a> {
+    time: &'a [f64],
+    increment: &'a [f64],
+    energies: &'a [Energies],
+    momentum: &'a [[f64; 3]],
+    constraint_force: &'a [[f64; 3]],
+    contact_force: &'a [Vec<f64>],
+    nodes: &'a [u32],
+    displacement: &'a [Vec<[f64; 3]>],
+    velocity: &'a [Vec<[f64; 3]>],
+}
+
+#[derive(serde::Serialize)]
+struct ExplicitV16Ref<'a> {
+    step: &'a str,
+    nodes: &'a [u32],
+    elements: &'a [u32],
+    frames: Vec<ExplicitFrameV16Ref<'a>>,
+    history: ExplicitHistoryV16Ref<'a>,
+    controlling: &'a [ControllingElement],
+    initial_increment: f64,
+    increments: u64,
+    time: f64,
+    completed: bool,
+    total_mass: f64,
+    energy: &'a Energies,
+    initial_kinetic: f64,
+    eroded: &'a [ErodedElement],
+    contacts: &'a [ContactSummary],
+    mass_scaling: Option<&'a MassScalingSummary>,
+    warnings: &'a [String],
+}
+
+impl<'a> From<&'a ExplicitResult> for ExplicitV16Ref<'a> {
+    fn from(r: &'a ExplicitResult) -> Self {
+        let frames = r
+            .frames
+            .iter()
+            .map(|f: &ExplicitFrame| ExplicitFrameV16Ref {
+                time: f.time,
+                displacement: &f.displacement,
+                velocity: &f.velocity,
+                stress: &f.stress,
+                strain: &f.strain,
+                plastic_strain: &f.plastic_strain,
+                damage: &f.damage,
+                temperature: &f.temperature,
+                failed: &f.failed,
+            })
+            .collect();
+        let h: &ExplicitHistory = &r.history;
+        Self {
+            step: &r.step,
+            nodes: &r.nodes,
+            elements: &r.elements,
+            frames,
+            history: ExplicitHistoryV16Ref {
+                time: &h.time,
+                increment: &h.increment,
+                energies: &h.energies,
+                momentum: &h.momentum,
+                constraint_force: &h.constraint_force,
+                contact_force: &h.contact_force,
+                nodes: &h.nodes,
+                displacement: &h.displacement,
+                velocity: &h.velocity,
+            },
+            controlling: &r.controlling,
+            initial_increment: r.initial_increment,
+            increments: r.increments,
+            time: r.time,
+            completed: r.completed,
+            total_mass: r.total_mass,
+            energy: &r.energy,
+            initial_kinetic: r.initial_kinetic,
+            eroded: &r.eroded,
+            contacts: &r.contacts,
+            mass_scaling: r.mass_scaling.as_ref(),
+            warnings: &r.warnings,
         }
     }
 }

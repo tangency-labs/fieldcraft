@@ -98,6 +98,7 @@ fn as_explicit(r: DynamicResult) -> ExplicitResult {
             damage: Vec::new(),
             temperature: Vec::new(),
             failed: Vec::new(),
+            ..Frame::default()
         })
         .collect();
     let h = r.history;
@@ -116,6 +117,7 @@ fn as_explicit(r: DynamicResult) -> ExplicitResult {
             nodes: h.nodes,
             displacement: h.displacement,
             velocity: h.velocity,
+            ..History::default()
         },
         controlling: Vec::new(),
         initial_increment: r.increment,

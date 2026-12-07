@@ -78,6 +78,7 @@
 //! reaches its material's erosion plastic strain is removed: it carries no stress from then on,
 //! its nodes keep their mass and momentum, and its internal energy at that moment is reported.
 
+use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::material::stress;
 use fieldcraft_fem::plane::Theory;
@@ -86,7 +87,7 @@ use fieldcraft_fem::rotation::{self, IDENTITY, Mat3, Polar};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
 use fieldcraft_model::{BulkViscosity, HourglassKind, StressRate};
 
-use crate::system::{Material, NODE_DOFS, System};
+use crate::system::{Material, System};
 use crate::{Error, Result};
 
 /// Scratch vectors of one evaluation.
@@ -169,6 +170,10 @@ pub struct State {
     pub elements: Vec<ElementState>,
     /// Elements eroded during the latest evaluation: (index, failure).
     pub eroded: Vec<(usize, Failure)>,
+    /// Nodal finite-rotation triads R ∈ SO(3) (when the system carries beams).
+    pub triads: Vec<Mat3>,
+    /// End section forces of each beam element, in [`System::beams`] order.
+    pub beams: Vec<BeamForces>,
 }
 
 impl State {
@@ -204,33 +209,37 @@ impl State {
                 }
             })
             .collect();
-        State { elements, eroded: Vec::new() }
+        let triads = if sys.has_rotations.iter().any(|&r| r) { vec![IDENTITY; sys.labels.len()] } else { Vec::new() };
+        let beams = sys.beams.iter().map(|b| BeamForces { axes: [b.beam.axes(); 2], ends: [[0.0; 6]; 2] }).collect();
+        State { elements, eroded: Vec::new(), triads, beams }
     }
 }
 
-pub(crate) fn gather<const N: usize>(x: &[f64], nodes: &[usize; N]) -> [[f64; 3]; N] {
+pub(crate) fn gather<const N: usize>(x: &[f64], node_offset: &[usize], nodes: &[usize; N]) -> [[f64; 3]; N] {
     // Loops rather than nested array maps, which were not inlined in the element loops.
     let mut out = [[0.0; 3]; N];
     for (o, n) in out.iter_mut().zip(nodes) {
+        let base = node_offset.get(*n).copied().unwrap_or(0);
         for (k, c) in o.iter_mut().enumerate() {
-            *c = x.get(NODE_DOFS * n + k).copied().unwrap_or(0.0);
+            *c = x.get(base + k).copied().unwrap_or(0.0);
         }
     }
     out
 }
 
-/// Add a node's vector into a per-degree-of-freedom vector.
-pub(crate) fn add_at(f: &mut [f64], node: usize, v: &[f64; 3]) {
+/// Add a 3-component nodal vector at DOF `offset` (`offset..offset + 3`) into `f`.
+pub(crate) fn add_at(f: &mut [f64], offset: usize, v: &[f64; 3]) {
     for (k, c) in v.iter().enumerate() {
-        if let Some(x) = f.get_mut(NODE_DOFS * node + k) {
+        if let Some(x) = f.get_mut(offset + k) {
             *x += c;
         }
     }
 }
 
-fn scatter<const N: usize>(f: &mut [f64], nodes: &[usize; N], v: &[[f64; 3]; N]) {
+fn scatter<const N: usize>(f: &mut [f64], node_offset: &[usize], nodes: &[usize; N], v: &[[f64; 3]; N]) {
     for (n, vi) in nodes.iter().zip(v) {
-        add_at(f, *n, vi);
+        let off = node_offset.get(*n).copied().unwrap_or(0);
+        add_at(f, off, vi);
     }
 }
 
@@ -287,7 +296,7 @@ impl<const N: usize> Nodal<N> {
         for (x, n) in x.iter_mut().zip(nodes) {
             *x = sys.xyz.get(*n).copied().unwrap_or_default();
         }
-        Nodal { x, u: gather(m.u, nodes), du: gather(m.du, nodes), v: gather(m.v, nodes) }
+        Nodal { x, u: gather(m.u, &sys.node_offset, nodes), du: gather(m.du, &sys.node_offset, nodes), v: gather(m.v, &sys.node_offset, nodes) }
     }
 
     /// The positions X + u − s·Δu.
@@ -903,18 +912,18 @@ fn run<T: Send>(
 }
 
 /// Add an element's forces into the workspace and return its critical increment.
-fn add<const N: usize>(ws: &mut Workspace, nodes: &[usize; N], f: &Forces<N>) -> f64 {
-    add_into([&mut ws.stress_force, &mut ws.hourglass_force, &mut ws.viscous_force], nodes, f)
+fn add<const N: usize>(ws: &mut Workspace, node_offset: &[usize], nodes: &[usize; N], f: &Forces<N>) -> f64 {
+    add_into([&mut ws.stress_force, &mut ws.hourglass_force, &mut ws.viscous_force], node_offset, nodes, f)
 }
 
 /// [`add`] into the stress, hourglass and viscous force vectors given apart from the workspace.
-fn add_into<const N: usize>([stress, hourglass, viscous]: [&mut [f64]; 3], nodes: &[usize; N], f: &Forces<N>) -> f64 {
+fn add_into<const N: usize>([stress, hourglass, viscous]: [&mut [f64]; 3], node_offset: &[usize], nodes: &[usize; N], f: &Forces<N>) -> f64 {
     if let Some(h) = &f.hourglass {
-        scatter(hourglass, nodes, h);
+        scatter(hourglass, node_offset, nodes, h);
     }
-    scatter(stress, nodes, &f.stress);
+    scatter(stress, node_offset, nodes, &f.stress);
     if let Some(q) = &f.viscous {
-        scatter(viscous, nodes, q);
+        scatter(viscous, node_offset, nodes, q);
     }
     f.critical
 }
@@ -1039,7 +1048,7 @@ fn tetrahedron(
         // strain): each node's pressure U′(J_a) from its tetrahedra's volume ratio, the element's
         // the mean of its nodes', with the isochoric stress of its own F.
         Some(model) => {
-            let u = gather(m.u, &t.nodes);
+            let u = gather(m.u, &sys.node_offset, &t.nodes);
             let mut f = t.kinematics.gradient(&u);
             for k in 0..3 {
                 f[k][k] += 1.0;
@@ -1283,19 +1292,78 @@ fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementSt
     Ok(Outcome::Forces(element.finish(&es.point.stress, &step.e.v, m.bulk)))
 }
 
+/// Minimum residual norm kept when projecting the second row onto the complement of the first in
+/// [`orthonormalize`], relative to the second row's norm.
+const ORTHONORMAL_COLLINEAR_TOL: f64 = 1e-12; // unit-factors: relative to the second row's norm
+
+/// Project a 3 × 3 matrix back onto SO(3) via modified Gram–Schmidt on its rows.
+/// Returns `None` if either of the first two rows has a zero or non-finite norm.
+fn orthonormalize(r: &Mat3) -> Option<Mat3> {
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let n0 = norm(r[0]);
+    if n0 == 0.0 || !n0.is_finite() {
+        return None;
+    }
+    let e0 = r[0].map(|c| c / n0);
+    let proj = dot(r[1], e0);
+    let r1 = [r[1][0] - proj * e0[0], r[1][1] - proj * e0[1], r[1][2] - proj * e0[2]];
+    let n1 = norm(r1);
+    let r1_norm = norm(r[1]);
+    if n1 == 0.0 || !n1.is_finite() || !r1_norm.is_finite() || n1 <= ORTHONORMAL_COLLINEAR_TOL * r1_norm {
+        return None;
+    }
+    let e1 = r1.map(|c| c / n1);
+    let e2 = [e0[1] * e1[2] - e0[2] * e1[1], e0[2] * e1[0] - e0[0] * e1[2], e0[0] * e1[1] - e0[1] * e1[0]];
+    Some([e0, e1, e2])
+}
+
+/// Advance every rotational node's SO(3) triad once per increment from its incremental spatial
+/// rotation vector `Δθ` in `du`, when `sys.nonlinear` is enabled.
+///
+/// Kept outside [`internal_forces`] so mixed beam/shell models update each rotational node's triad
+/// exactly once per time increment before element internal forces are evaluated. Returns
+/// [`Error::Unstable`] if any rotational increment is non-finite or a triad degenerates.
+pub fn update_rotational_triads(sys: &System, du: &[f64], state: &mut State) -> Result<()> {
+    if !sys.nonlinear || state.triads.is_empty() {
+        return Ok(());
+    }
+    for (node, triad) in state.triads.iter_mut().enumerate() {
+        if let Some(roff) = sys.rot_offset(node) {
+            let dtheta = [0, 1, 2].map(|k| du.get(roff + k).copied().unwrap_or(0.0));
+            if !dtheta.iter().all(|c| c.is_finite()) {
+                let label = sys.labels.get(node).copied().unwrap_or(0);
+                return Err(Error::Unstable(format!("node {label}: non-finite rotational increment")));
+            }
+            if dtheta != [0.0; 3] {
+                let q = rotation::exp_so3(dtheta);
+                *triad = orthonormalize(&rotation::mul(&q, triad)).ok_or_else(|| {
+                    let label = sys.labels.get(node).copied().unwrap_or(0);
+                    Error::Unstable(format!("node {label}: degenerate rotational triad"))
+                })?;
+            } else if orthonormalize(triad).is_none() {
+                let label = sys.labels.get(node).copied().unwrap_or(0);
+                return Err(Error::Unstable(format!("node {label}: degenerate rotational triad")));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Evaluate the internal forces at the motion `m` into `ws`, updating the element states, and
 /// return the smallest critical increment of the elements still in the analysis.
 ///
 /// The elements are updated in parallel (each owns its state); their nodal forces are added in
-/// element order (`hexes`, `tets`, `quads`, `tris`, then `rods` and `discrete`), so every sum is
-/// the one of a sequential loop and the result does not depend on the number of threads.
+/// element order (`hexes`, `tets`, `quads`, `tris`, `rods`, `beams`, then `discrete`), so every
+/// sum is the one of a sequential loop and the result does not depend on the number of threads.
 pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Workspace) -> Result<f64> {
     for f in [&mut ws.stress_force, &mut ws.hourglass_force, &mut ws.viscous_force] {
         f.fill(0.0);
     }
     state.eroded.clear();
     let mut critical = f64::INFINITY;
-    let State { elements, eroded } = state;
+    let elements = &mut state.elements;
+    let eroded = &mut state.eroded;
     let hexes = &sys.hexes;
     run(
         elements,
@@ -1310,7 +1378,7 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
             match outcome {
                 Outcome::Skipped => {}
                 Outcome::Eroded(failure) => eroded.push((h.index, failure)),
-                Outcome::Forces(f) => critical = critical.min(add(ws, &h.nodes, &f)),
+                Outcome::Forces(f) => critical = critical.min(add(ws, &sys.node_offset, &h.nodes, &f)),
             }
             Ok(())
         },
@@ -1373,7 +1441,8 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
         }
         // Pass 2: each tetrahedron's update, its forces added in tetrahedron order as they come
         // (the workspace's fields borrowed apart, so no list of them is kept).
-        let State { elements, eroded } = state;
+        let elements = &mut state.elements;
+        let eroded = &mut state.eroded;
         let Workspace { theta, tet_ratio, tet_increment, stress_force, hourglass_force, viscous_force, .. } = &mut *ws;
         let (theta, ratio, increments) = (&*theta, &*tet_ratio, &*tet_increment);
         run(
@@ -1388,7 +1457,8 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 match (tets.get(k), outcome) {
                     (Some(t), Outcome::Eroded(failure)) => eroded.push((t.index, failure)),
                     (Some(t), Outcome::Forces(f)) => {
-                        critical = critical.min(add_into([&mut *stress_force, &mut *hourglass_force, &mut *viscous_force], &t.nodes, &f));
+                        critical =
+                            critical.min(add_into([&mut *stress_force, &mut *hourglass_force, &mut *viscous_force], &sys.node_offset, &t.nodes, &f));
                     }
                     _ => {}
                 }
@@ -1397,7 +1467,8 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
         )?;
     }
     if !sys.quads.is_empty() {
-        let State { elements, eroded } = state;
+        let elements = &mut state.elements;
+        let eroded = &mut state.eroded;
         let quads = &sys.quads;
         run(
             elements,
@@ -1412,14 +1483,15 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 match outcome {
                     Outcome::Skipped => {}
                     Outcome::Eroded(failure) => eroded.push((q.index, failure)),
-                    Outcome::Forces(f) => critical = critical.min(add(ws, &q.nodes, &f)),
+                    Outcome::Forces(f) => critical = critical.min(add(ws, &sys.node_offset, &q.nodes, &f)),
                 }
                 Ok(())
             },
         )?;
     }
     if !sys.tris.is_empty() {
-        let State { elements, eroded } = state;
+        let elements = &mut state.elements;
+        let eroded = &mut state.eroded;
         let tris = &sys.tris;
         run(
             elements,
@@ -1434,7 +1506,7 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 match outcome {
                     Outcome::Skipped => {}
                     Outcome::Eroded(failure) => eroded.push((t.index, failure)),
-                    Outcome::Forces(f) => critical = critical.min(add(ws, &t.nodes, &f)),
+                    Outcome::Forces(f) => critical = critical.min(add(ws, &sys.node_offset, &t.nodes, &f)),
                 }
                 Ok(())
             },
@@ -1450,13 +1522,103 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
             critical = critical.min(r.length / mat.wave_speed);
         }
     }
+    if !sys.beams.is_empty() {
+        let triads = &state.triads;
+        let round_size = ROUND * BLOCK;
+        let mut results: Vec<Option<Result<(fieldcraft_fem::beam::CorotationalResponse, f64)>>> = Vec::with_capacity(sys.beams.len().min(round_size));
+        for round_start in (0..sys.beams.len()).step_by(round_size) {
+            let round_end = (round_start + round_size).min(sys.beams.len());
+            let round_len = round_end - round_start;
+            results.clear();
+            results.resize_with(round_len, || None);
+            let mut chunks: Vec<&mut [Option<Result<(fieldcraft_fem::beam::CorotationalResponse, f64)>>]> = results.chunks_mut(BLOCK).collect();
+            fieldcraft_parallel::for_each_mut(&mut chunks, |c, slots| {
+                let start = round_start + c * BLOCK;
+                for (k, slot) in slots.iter_mut().enumerate() {
+                    let Some(b) = sys.beams.get(start + k) else { continue };
+                    *slot = Some(if sys.nonlinear {
+                        let x = b.nodes.map(|n| {
+                            let p = sys.xyz.get(n).copied().unwrap_or_default();
+                            let off = sys.trans_offset(n);
+                            [0, 1, 2].map(|d| p[d] + m.u.get(off + d).copied().unwrap_or(0.0))
+                        });
+                        let r = b.nodes.map(|n| triads.get(n).copied().unwrap_or(IDENTITY));
+                        b.beam
+                            .corotational_forces(x, r)
+                            .map_err(|e| Error::element(b.label, e))
+                            .map(|resp| (resp, b.increment(resp.current_length, sys.planar)))
+                    } else {
+                        let u_el = std::array::from_fn(|d| m.u.get(b.dofs[d]).copied().unwrap_or(0.0));
+                        let resp = b.beam.small_forces(&u_el);
+                        Ok((resp, crate::discrete::damped_increment(b.omega2 + b.link_omega2, b.link_damping)))
+                    });
+                }
+            });
+            for (b, res) in sys.beams[round_start..round_end].iter().zip(results.drain(..)) {
+                let (resp, dt) = res.ok_or_else(|| Error::Internal("beam evaluation".into()))??;
+                for (d, f) in b.dofs.iter().zip(resp.global_forces) {
+                    if let Some(slot) = ws.stress_force.get_mut(*d) {
+                        *slot += f;
+                    }
+                }
+                if let Some(es) = state.elements.get_mut(b.index) {
+                    es.point.stress = resp.stress;
+                    es.strain = resp.strain;
+                }
+                if let Some(slot) = state.beams.get_mut(b.beam_index) {
+                    *slot = resp.forces;
+                }
+                critical = critical.min(dt);
+            }
+        }
+    }
+    let spring_u = spring_displacements(sys, state, m.u)?;
     for l in &sys.discrete.links {
-        l.forces(&sys.xyz, m.u, m.v, sys.nonlinear, &mut ws.stress_force, &mut ws.viscous_force);
+        l.forces(&sys.xyz, &spring_u, m.v, sys.nonlinear, &mut ws.stress_force, &mut ws.viscous_force);
     }
     if let Some((dt, _)) = &sys.discrete_increment {
         critical = critical.min(*dt);
     }
     Ok(critical)
+}
+
+/// A rotational spring reads a node's orientation up to this angle, 162 degrees (0.9 π).
+const MAX_SPRING_ROTATION: f64 = 0.9 * std::f64::consts::PI;
+
+/// The displacements the springs read. With nonlinear geometry in 3D a rotational degree of
+/// freedom holds the sum of its node's rotation increments, which is not the orientation:
+/// rotations about different axes do not add, so a node turned about X, then Y, then back about X
+/// and Z would leave a spring loaded at its reference orientation. A spring reads the rotation
+/// vector of the node's triad instead, the same `rotation` the results report. That vector is
+/// continuous only below a half turn (past it the principal value jumps from +π to −π and the
+/// spring would change sign), so a node with a spring that turns past [`MAX_SPRING_ROTATION`] is an
+/// [`Error::Unstable`]. A 2D model turns about Z only, where the sum of the increments is the
+/// angle: it is read as it is, as are the displacements without rotational springs or without
+/// nonlinear geometry.
+fn spring_displacements<'a>(sys: &System, state: &State, u: &'a [f64]) -> Result<std::borrow::Cow<'a, [f64]>> {
+    if !sys.nonlinear || sys.planar || sys.discrete.rotational_spring_nodes.is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(u));
+    }
+    let mut out = u.to_vec();
+    for &node in &sys.discrete.rotational_spring_nodes {
+        let (Some(roff), Some(triad)) = (sys.rot_offset(node), state.triads.get(node)) else { continue };
+        let vector = rotation::log_so3(triad);
+        let angle = vector.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if !(angle <= MAX_SPRING_ROTATION) {
+            let label = sys.labels.get(node).copied().unwrap_or(0);
+            return Err(Error::Unstable(format!(
+                "node {label} has a rotational spring and turned {:.0} degrees from its reference orientation: a spring reads the orientation only below {:.0} degrees",
+                angle.to_degrees(),
+                MAX_SPRING_ROTATION.to_degrees()
+            )));
+        }
+        for (k, value) in vector.into_iter().enumerate() {
+            if let Some(slot) = out.get_mut(roff + k) {
+                *slot = value;
+            }
+        }
+    }
+    Ok(std::borrow::Cow::Owned(out))
 }
 
 /// A tetrahedron's increment between the two passes: the gradient of its displacement increment,
@@ -1490,5 +1652,127 @@ impl<const N: usize> Element<'_, N> {
             viscous: (q != 0.0).then(|| if self.axisym { self.now.axisym_pressure_forces(q) } else { self.now.pressure_forces(q) }),
             critical: critical_increment(rate, self.length, self.wave_speed, bulk),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{State, orthonormalize, spring_displacements, update_rotational_triads};
+    use crate::Error;
+    use crate::system::System;
+    use fieldcraft_fem::rotation::{self, IDENTITY};
+    use fieldcraft_model::{
+        BeamProfile, BeamTheory, Elastic, ElementKind, ExplicitDynamic, Material, Model, Procedure, Section, SectionKind, Set, Step,
+    };
+
+    #[test]
+    fn orthonormalize_returns_none_on_degenerate_or_non_finite_matrix() {
+        assert!(orthonormalize(&IDENTITY).is_some());
+        assert!(orthonormalize(&[[0.0; 3]; 3]).is_none());
+        let collinear = [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(orthonormalize(&collinear).is_none());
+        let collinear_diag = [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0], [0.0, 0.0, 1.0]];
+        assert!(orthonormalize(&collinear_diag).is_none());
+        let nan_mat = [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(orthonormalize(&nan_mat).is_none());
+    }
+
+    #[test]
+    fn update_rotational_triads_reports_unstable_on_non_finite_increment_or_degenerate_triad() {
+        let mut m = Model::default();
+        let _ = m.set_node(1, [0.0, 0.0, 0.0]);
+        let _ = m.set_node(2, [1.0, 0.0, 0.0]);
+        let _ = m.set_element(1, ElementKind::Beam2, vec![1, 2]);
+        let _ = m.add_set("all", Set { elements: vec![1], ..Set::default() });
+        let _ = m.add_material(
+            "Steel",
+            Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+        );
+        let _ = m.add_section(
+            "Bar",
+            Section {
+                set: "all".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.02, height: 0.04 }, orientation: [0.0, 1.0, 0.0] },
+                formulation: fieldcraft_model::Formulation { beam_theory: BeamTheory::Timoshenko, ..Default::default() },
+                reference_point: None,
+            },
+        );
+        let mut ed = ExplicitDynamic::new(1.0e-4);
+        ed.nonlinear_geometry = true;
+        let _ = m.add_step(Step::new("Run", Procedure::ExplicitDynamic(ed.clone())), None);
+        let resolved = m.resolve().unwrap();
+        let step = m.step("Run").unwrap();
+        let sys = System::new(&m, &resolved, step, &ed, &crate::Limits::default()).unwrap();
+        let roff = sys.rot_offset(1).unwrap();
+        let mut state = State::new(&sys);
+        let mut du = vec![0.0; sys.dofs()];
+        du[roff] = f64::NAN;
+        assert!(matches!(update_rotational_triads(&sys, &du, &mut state), Err(Error::Unstable(_))));
+
+        // A degenerate triad also raises Error::Unstable instead of resetting to IDENTITY,
+        // both with a nonzero increment and with a zero increment.
+        let mut state = State::new(&sys);
+        state.triads[1] = [[0.0; 3]; 3];
+        let mut du = vec![0.0; sys.dofs()];
+        du[roff] = 0.01;
+        assert!(matches!(update_rotational_triads(&sys, &du, &mut state), Err(Error::Unstable(_))));
+
+        let zero_du = vec![0.0; sys.dofs()];
+        assert!(matches!(update_rotational_triads(&sys, &zero_du, &mut state), Err(Error::Unstable(_))));
+    }
+
+    /// A rotational spring of a node under nonlinear geometry reads the orientation of the node's
+    /// triad (the `rotation` result), not the sum of its rotation increments; the translations and a
+    /// model without rotational springs are read as they are.
+    #[test]
+    fn rotational_springs_read_the_triad_not_the_summed_increments() {
+        let mut m = Model::default();
+        let _ = m.set_node(1, [0.0, 0.0, 0.0]);
+        let _ = m.set_node(2, [1.0, 0.0, 0.0]);
+        let _ = m.set_element(1, ElementKind::Beam2, vec![1, 2]);
+        let _ = m.add_set("all", Set { elements: vec![1], ..Set::default() });
+        let _ = m.add_material(
+            "Steel",
+            Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), density: Some(7850.0), ..Material::default() },
+        );
+        let _ = m.add_section(
+            "Bar",
+            Section {
+                set: "all".into(),
+                material: "Steel".into(),
+                kind: SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.02, height: 0.04 }, orientation: [0.0, 1.0, 0.0] },
+                formulation: fieldcraft_model::Formulation { beam_theory: BeamTheory::Timoshenko, ..Default::default() },
+                reference_point: None,
+            },
+        );
+        let mut ed = ExplicitDynamic::new(1.0e-4);
+        ed.nonlinear_geometry = true;
+        let _ = m.add_step(Step::new("Run", Procedure::ExplicitDynamic(ed.clone())), None);
+        let resolved = m.resolve().unwrap();
+        let step = m.step("Run").unwrap();
+        let mut sys = System::new(&m, &resolved, step, &ed, &crate::Limits::default()).unwrap();
+        let roff = sys.rot_offset(1).unwrap();
+        let mut state = State::new(&sys);
+        let triad = rotation::exp_so3([0.3, -0.2, 0.1]);
+        state.triads[1] = triad;
+        let mut u = vec![0.0; sys.dofs()];
+        u[roff] = 5.0;
+        u[roff - 3] = 0.25;
+        assert_eq!(spring_displacements(&sys, &state, &u).unwrap()[roff], 5.0, "no rotational spring: read as is");
+        sys.discrete.rotational_spring_nodes = vec![1];
+        let read = spring_displacements(&sys, &state, &u).unwrap();
+        let want = rotation::log_so3(&triad);
+        for k in 0..3 {
+            assert!((read[roff + k] - want[k]).abs() < 1e-12, "axis {k}: {} vs {}", read[roff + k], want[k]);
+        }
+        assert_eq!(read[roff - 3], 0.25, "translations are not touched");
+        // Past 162 degrees the principal rotation vector would jump from +π to −π: the spring is refused, not flipped.
+        state.triads[1] = rotation::exp_so3([0.0, 0.0, 2.7]);
+        assert!(spring_displacements(&sys, &state, &u).is_ok());
+        state.triads[1] = rotation::exp_so3([0.0, 0.0, 2.9]);
+        assert!(matches!(spring_displacements(&sys, &state, &u), Err(Error::Unstable(_))));
+        state.triads[1] = rotation::exp_so3([0.0, 0.0, 3.1]);
+        assert!(matches!(spring_displacements(&sys, &state, &u), Err(Error::Unstable(_))));
     }
 }
