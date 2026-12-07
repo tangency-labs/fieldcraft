@@ -94,7 +94,7 @@ pub enum Role {
 
 impl Order {
     /// Unknowns per edge: the Whitney function, and at order 2 the edge's gradient.
-    pub fn per_edge(self) -> usize {
+    pub const fn per_edge(self) -> usize {
         match self {
             Order::One => 1,
             Order::Two => 2,
@@ -102,7 +102,7 @@ impl Order {
     }
 
     /// Unknowns per face.
-    pub fn per_face(self) -> usize {
+    pub const fn per_face(self) -> usize {
         match self {
             Order::One => 0,
             Order::Two => 2,
@@ -118,7 +118,7 @@ impl Order {
     }
 
     /// Basis functions per tetrahedron.
-    pub fn functions(self) -> usize {
+    pub const fn functions(self) -> usize {
         EDGES.len() * self.per_edge() + FACES.len() * self.per_face()
     }
 
