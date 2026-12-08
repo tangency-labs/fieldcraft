@@ -1,53 +1,16 @@
 {
   "note": "The corpus part's accepted results, written by `cargo xtask corpus --bless` (docs/meshing/corpus.md). A stage whose outcome changes, or a value outside its band, fails the corpus run and CI's heavy job. `platforms` lists what each platform blessed measured differently.",
   "platforms": {
-    "linux-x86_64": {
+    "windows-x86_64": {
       "stages": {},
       "values": {}
-    },
-    "macos-aarch64": {
-      "stages": {},
-      "values": {
-        "cdt.tets": {
-          "band": 0,
-          "value": 9917
-        },
-        "quality.max_dihedral_deg": {
-          "band": 1.362351823424184e-7,
-          "value": 136.2341823424184
-        },
-        "quality.min_dihedral_deg": {
-          "band": 3.1633649047476284e-8,
-          "value": 31.63264904747628
-        },
-        "quality.min_radius_ratio": {
-          "band": 3.164447136712989e-10,
-          "value": 0.3154447136712989
-        },
-        "quality.slivers_cdt": {
-          "band": 0,
-          "value": 5678
-        },
-        "quality.tets": {
-          "band": 0,
-          "value": 9819
-        },
-        "surface.enclosed_mm3": {
-          "band": 0.0000321731000847869,
-          "value": 32173.099084786896
-        },
-        "surface.enclosed_vs_exact": {
-          "band": 1e-9,
-          "value": -0.005953183704620982
-        }
-      }
     }
   },
   "stages": {
     "boundary": "ok",
     "build": "ok",
     "cdt": "ok",
-    "hex": "no: not supported yet",
+    "hex": "ok: auto",
     "octree": "no: meshing failed",
     "quality": "ok",
     "surface": "ok"
@@ -96,6 +59,18 @@
     "cdt.tets": {
       "band": 0,
       "value": 9919
+    },
+    "hex.elements": {
+      "band": 0,
+      "value": 3328
+    },
+    "hex.hex20_min_sj": {
+      "band": 6.916562158693485e-10,
+      "value": 0.6906562158693484
+    },
+    "hex.hex8_min_sj": {
+      "band": 6.971110135012926e-10,
+      "value": 0.6961110135012926
     },
     "quality.max_dihedral_deg": {
       "band": 1.3835447094326696e-7,

@@ -561,6 +561,7 @@ fn hex_project(s: &mut Session, raw: &Value) -> Result<Value> {
         size,
         max_arc_angle: max_arc_angle.to_radians(),
         divisions,
+        min_divisions: Vec::new(),
         faces,
         smoothing,
         iterations,

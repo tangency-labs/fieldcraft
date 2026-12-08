@@ -49,6 +49,8 @@ mod arrangement;
 mod brep;
 mod cells;
 mod decompose;
+mod decompose_3d;
+mod decompose_common;
 mod extrude_to;
 pub(crate) mod geom;
 mod interval;
@@ -437,6 +439,19 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
         }
         if let Some(e) = last {
             reasons.push(message![format!("{}: ", method.name())].then(plain(&e)));
+        }
+    }
+    if opts.method == HexMethod::Auto {
+        fieldcraft_model::progress::check()?;
+        match decompose_3d::mesh(&ctx).and_then(|raw| finish(&Cells::one(&ctx), raw, HexMethod::Auto)) {
+            Ok(mesh) if mesh.report.min_scaled_jacobian >= crate::project::DEFAULT_MIN_QUALITY => return Ok(mesh),
+            Ok(mesh) => reasons.push(message![format!(
+                "decompose: final mesh minimum scaled Jacobian {:.3} is below {:.1}",
+                mesh.report.min_scaled_jacobian,
+                crate::project::DEFAULT_MIN_QUALITY
+            )]),
+            Err(e) if stops_dispatch(&e) => return Err(e),
+            Err(e) => reasons.push(message!["decompose: "].then(plain(&e))),
         }
     }
     Err(Error::Measured(
