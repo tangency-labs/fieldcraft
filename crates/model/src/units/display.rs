@@ -140,6 +140,14 @@ impl Preset {
 /// Most per-quantity overrides a display system holds (one per quantity).
 const MAX_OVERRIDES: usize = 64;
 
+/// The override that shows a quantity with a prefix chosen per value.
+pub const AUTO: &str = "auto";
+
+/// The units an `auto` quantity is shown in, smallest first: a value takes the largest one that
+/// keeps it at one or more, and is typed in the first. Only frequency has a ladder: its prefixes
+/// span the range from structural modes (Hz) to waveguides (GHz) and beyond.
+const LADDERS: &[(Quantity, &[&str])] = &[(Quantity::Frequency, &["Hz", "kHz", "MHz", "GHz", "THz"])];
+
 /// The units values are shown and typed in: a preset with optional per-quantity overrides (say
 /// mm-t-s-N-MPa with energies in J and angles in degrees).
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +155,9 @@ pub struct DisplaySystem {
     preset: Preset,
     /// Sorted by quantity, one per quantity.
     overrides: Vec<(Quantity, Unit)>,
+    /// The quantities shown with a prefix per value ([`AUTO`]), sorted, each with its ladder
+    /// (see [`LADDERS`]); none of them is in `overrides`.
+    auto: Vec<(Quantity, Vec<Unit>)>,
     /// Every quantity's unit, in [`Quantity::ALL`] order, parsed once.
     units: Vec<Unit>,
 }
@@ -182,7 +193,7 @@ fn degree_symbol(u: &Unit) -> Option<&'static str> {
 
 impl DisplaySystem {
     pub fn new(preset: Preset) -> DisplaySystem {
-        let mut d = DisplaySystem { preset, overrides: Vec::new(), units: Vec::new() };
+        let mut d = DisplaySystem { preset, overrides: Vec::new(), auto: Vec::new(), units: Vec::new() };
         d.build();
         d
     }
@@ -200,8 +211,8 @@ impl DisplaySystem {
         let step = self.preset.symbol(Quantity::TemperatureDifference);
         self.units = Quantity::ALL
             .iter()
-            .map(|&q| match self.overrides.iter().find(|(o, _)| *o == q) {
-                Some((_, u)) => u.clone(),
+            .map(|&q| match self.overrides.iter().find(|(o, _)| *o == q).map(|(_, u)| u).or_else(|| self.auto_first(q)) {
+                Some(u) => u.clone(),
                 None => {
                     let symbol = match degree {
                         Some(d) if PER_DEGREE.contains(&q) && d != step => self.preset.symbol(q).replace(step, d),
@@ -217,20 +228,40 @@ impl DisplaySystem {
             .collect();
     }
 
+    /// The unit an [`AUTO`] quantity is typed in: the first of its ladder.
+    fn auto_first(&self, q: Quantity) -> Option<&Unit> {
+        self.auto.iter().find(|(o, _)| *o == q).and_then(|(_, l)| l.first())
+    }
+
     pub fn preset(&self) -> Preset {
         self.preset
     }
 
-    /// The overrides, by quantity.
+    /// The overrides, by quantity: a unit's symbol, or [`AUTO`].
     pub fn overrides(&self) -> impl Iterator<Item = (Quantity, &str)> {
-        self.overrides.iter().map(|(q, u)| (*q, u.symbol()))
+        let mut all: Vec<(Quantity, &str)> =
+            self.overrides.iter().map(|(q, u)| (*q, u.symbol())).chain(self.auto.iter().map(|(q, _)| (*q, AUTO))).collect();
+        all.sort_by_key(|(q, _)| *q);
+        all.into_iter()
     }
 
     /// Shows `q` in `unit` instead of the preset's unit; refused when the dimension differs.
+    /// [`AUTO`] shows each value of `q` with the prefix that suits it (frequency only).
     pub fn with_override(mut self, q: Quantity, unit: &str) -> Result<DisplaySystem, UnitError> {
+        if unit == AUTO {
+            let ladder = LADDERS.iter().find(|(o, _)| *o == q).ok_or(UnitError::NoAuto(q.name()))?.1;
+            let ladder = ladder.iter().map(|u| Unit::parse(u)).collect::<Result<Vec<_>, _>>()?;
+            self.overrides.retain(|(o, _)| *o != q);
+            self.auto.retain(|(o, _)| *o != q);
+            self.auto.push((q, ladder));
+            self.auto.sort_by_key(|(o, _)| *o);
+            self.build();
+            return Ok(self);
+        }
         let unit = Unit::parse(unit)?;
         q.express(0.0, &unit)?;
         self.overrides.retain(|(o, _)| *o != q);
+        self.auto.retain(|(o, _)| *o != q);
         if unit.symbol() != self.preset.symbol(q) {
             self.overrides.push((q, unit));
             self.overrides.sort_by_key(|(o, _)| *o);
@@ -255,6 +286,39 @@ impl DisplaySystem {
         self.unit_ref(q).symbol()
     }
 
+    /// Whether `q` is shown with a prefix per value ([`AUTO`]).
+    pub fn is_auto(&self, q: Quantity) -> bool {
+        self.auto.iter().any(|(o, _)| *o == q)
+    }
+
+    /// The unit an SI value `si` of `q` is shown in: the system's unit, or for an [`AUTO`]
+    /// quantity the largest unit of its ladder that keeps the value at one or more (the first
+    /// below that, and for zero or a value that is not finite). Values shown together (an axis,
+    /// a column) pass their largest magnitude, so they share one unit.
+    pub fn unit_for(&self, q: Quantity, si: f64) -> &Unit {
+        let Some((_, ladder)) = self.auto.iter().find(|(o, _)| *o == q) else {
+            return self.unit_ref(q);
+        };
+        let fits = |u: &&Unit| si.is_finite() && q.express(si, u).is_ok_and(|v| v.abs() >= 1.0);
+        ladder.iter().rev().find(fits).or_else(|| ladder.first()).unwrap_or_else(|| self.unit_ref(q))
+    }
+
+    /// An SI value of `q` as it is shown, with the unit it is shown in ([`Self::unit_for`]).
+    pub fn shown(&self, q: Quantity, si: f64) -> Result<(f64, &Unit), UnitError> {
+        let unit = self.unit_for(q, si);
+        Ok((q.express(si, unit)?, unit))
+    }
+
+    /// This system with `q`, if [`AUTO`], fixed at the unit an SI magnitude `largest` takes: for
+    /// outputs whose values share one unit, such as a plot's axis.
+    pub fn settled(&self, q: Quantity, largest: f64) -> DisplaySystem {
+        if !self.is_auto(q) {
+            return self.clone();
+        }
+        let symbol = self.unit_for(q, largest).symbol().to_string();
+        self.clone().with_override(q, &symbol).unwrap_or_else(|_| self.clone())
+    }
+
     /// The SI value of `value` given in this system's unit for `q`.
     pub fn to_si(&self, q: Quantity, value: f64) -> Result<f64, UnitError> {
         q.to_si(value, self.unit_ref(q))
@@ -267,10 +331,10 @@ impl DisplaySystem {
 
     /// The preset's label, with the overrides: `mm-t-s-N-MPa (energy: J)`.
     pub fn label(&self) -> String {
-        if self.overrides.is_empty() {
+        if self.overrides.is_empty() && self.auto.is_empty() {
             return self.preset.label().to_string();
         }
-        let list: Vec<String> = self.overrides.iter().map(|(q, u)| format!("{}: {}", q.name(), u.symbol())).collect();
+        let list: Vec<String> = self.overrides().map(|(q, u)| format!("{}: {u}", q.name())).collect();
         format!("{} ({})", self.preset.label(), list.join(", "))
     }
 }
@@ -293,10 +357,10 @@ struct Full {
 
 impl Serialize for DisplaySystem {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        if self.overrides.is_empty() {
+        if self.overrides.is_empty() && self.auto.is_empty() {
             return Repr::Preset(self.preset).serialize(s);
         }
-        let overrides = self.overrides.iter().map(|(q, u)| (q.name().to_string(), u.symbol().to_string())).collect();
+        let overrides = self.overrides().map(|(q, u)| (q.name().to_string(), u.to_string())).collect();
         Repr::Full(Full { preset: self.preset, overrides }).serialize(s)
     }
 }
@@ -375,5 +439,50 @@ mod tests {
         }
         assert_eq!(DisplaySystem::from_label("unspecified"), Some(DisplaySystem::new(Preset::MmTonneS)));
         assert_eq!(DisplaySystem::from_label("SI"), Some(DisplaySystem::new(Preset::MKgS)));
+    }
+
+    #[test]
+    fn an_auto_frequency_takes_the_prefix_each_value_reaches_one_in() {
+        let d = DisplaySystem::new(Preset::MmKgMs).with_override(Quantity::Frequency, AUTO).unwrap();
+        assert!(d.is_auto(Quantity::Frequency));
+        // Typed (and given to scripts) in hertz, the ladder's first unit.
+        assert_eq!(d.symbol(Quantity::Frequency), "Hz");
+        let shown = |si: f64| d.shown(Quantity::Frequency, si).map(|(v, u)| (v, u.symbol().to_string())).unwrap();
+        for (si, value, unit) in [
+            (0.5, 0.5, "Hz"),
+            (1637.0, 1.637, "kHz"),
+            (2.9e8, 290.0, "MHz"),
+            (1.6e9, 1.6, "GHz"),
+            (2.5e12, 2.5, "THz"),
+            (4.0e15, 4000.0, "THz"),
+            (0.0, 0.0, "Hz"),
+        ] {
+            let (v, u) = shown(si);
+            assert_eq!(u, unit, "{si}");
+            assert!((v - value).abs() <= 1e-9 * value.abs().max(1.0), "{si}: {v}");
+        }
+        assert_eq!(d.unit_for(Quantity::Frequency, f64::NAN).symbol(), "Hz");
+        // Shown together, values share the unit of the largest.
+        let axis = d.settled(Quantity::Frequency, 2.0e9);
+        assert!(!axis.is_auto(Quantity::Frequency));
+        assert_eq!(axis.symbol(Quantity::Frequency), "GHz");
+        // Other quantities keep their units.
+        assert_eq!(d.symbol(Quantity::Time), "ms");
+        assert_eq!(d.unit_for(Quantity::Time, 5.0).symbol(), "ms");
+    }
+
+    #[test]
+    fn auto_is_stored_named_and_replaced_like_any_override() {
+        let d = DisplaySystem::default().with_override(Quantity::Frequency, AUTO).unwrap();
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v, serde_json::json!({"preset": "mm-t-s-N-MPa", "overrides": {"frequency": "auto"}}));
+        assert_eq!(serde_json::from_value::<DisplaySystem>(v).unwrap(), d);
+        assert_eq!(d.label(), "mm-t-s-N-MPa (frequency: auto)");
+        // A unit of its own ends `auto`; back to the preset's unit is no override at all.
+        let khz = d.clone().with_override(Quantity::Frequency, "kHz").unwrap();
+        assert!(!khz.is_auto(Quantity::Frequency));
+        assert_eq!(khz.symbol(Quantity::Frequency), "kHz");
+        assert_eq!(d.with_override(Quantity::Frequency, "Hz").unwrap(), DisplaySystem::default());
+        assert!(matches!(DisplaySystem::default().with_override(Quantity::Pressure, AUTO), Err(UnitError::NoAuto(_))));
     }
 }

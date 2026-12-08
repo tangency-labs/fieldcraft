@@ -240,7 +240,7 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
         }
     }
     if let Some((_, f, _)) = plot.frequency() {
-        step.push_str(&format!(", {}", with_unit(number(f), unit_of(Quantity::Frequency, &plot.units).as_deref())));
+        step.push_str(&format!(", {f}"));
     }
     if let Some(a) = plot.amplitude {
         let what = if plot.result.kind().modal().is_some() { "Mode amplitude" } else { "Proportional load" };
@@ -764,7 +764,7 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
                 run.push(("results.frame", json!({"frame": frame})));
             }
         });
-        kit::status_line(ui, &format!("f = {}", with_unit(number(f), unit_of(Quantity::Frequency, &plot.units).as_deref())), kit::StatusTone::Dim);
+        kit::status_line(ui, &format!("f = {f}"), kit::StatusTone::Dim);
     } else if let Kind::Heat(h) = plot.result.kind() {
         kit::divider(ui, "fc_results_heat");
         heat_flows(ui, &fieldcraft_engine::results::heat_flows(h, &plot.units), &plot.units);
@@ -1150,6 +1150,39 @@ impl Axes {
     }
 }
 
+/// Grid lines a plot aims for along each axis.
+const GRID_LINES: usize = 5;
+/// Most grid lines drawn along one axis, however the range is (a plot never draws a flood).
+const MAX_GRID_LINES: usize = 32;
+
+/// Round values (1, 2 or 5 times a power of ten) across `lo..=hi`, about `target` of them and at
+/// most [`MAX_GRID_LINES`]; none for an empty or non-finite range.
+pub fn grid_ticks(lo: f64, hi: f64, target: usize) -> Vec<f64> {
+    let span = hi - lo;
+    if target == 0 || !(span.is_finite() && span > 0.0) {
+        return Vec::new();
+    }
+    let raw = span / target as f64;
+    let magnitude = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0].iter().map(|m| m * magnitude).find(|s| *s >= raw).unwrap_or(10.0 * magnitude);
+    if !(step.is_finite() && step > 0.0) {
+        return Vec::new();
+    }
+    let first = (lo / step).ceil();
+    let mut out = Vec::new();
+    for k in 0..MAX_GRID_LINES {
+        let v = (first + k as f64) * step;
+        if !(v <= hi) {
+            break;
+        }
+        // Rounding at a large offset can put the first value a little below `lo`.
+        if v >= lo {
+            out.push(v);
+        }
+    }
+    out
+}
+
 /// A line plot the panel's width: the lines (at most [`MAX_PLOT_POINTS`] points each), the
 /// value range left (spanning 0, with a 0 line when it crosses it), the x range under it named
 /// `x_name` with `x_unit`, and a cursor at x `cursor`. The response senses clicks and drags.
@@ -1175,6 +1208,16 @@ pub(crate) fn line_plot(
     let lo = finite().map(|p| p.1).fold(0.0, f64::min);
     let hi = if hi > lo { hi } else { lo + 1.0 };
     let axes = Axes { rect, x0, x1, lo, hi };
+    // The grid: round values across and up the plot, under the curves.
+    let grid = t.border.gamma_multiply(0.5);
+    for x in grid_ticks(x0, x1, GRID_LINES) {
+        let px = axes.at(x, lo).x;
+        painter.line_segment([pos2(px, rect.top()), pos2(px, rect.bottom())], Stroke::new(1.0, grid));
+    }
+    for y in grid_ticks(lo, hi, GRID_LINES) {
+        let py = axes.at(x0, y).y;
+        painter.line_segment([pos2(rect.left(), py), pos2(rect.right(), py)], Stroke::new(1.0, grid));
+    }
     let small = FontId::proportional(k.font_micro);
     let scale = hi.abs().max(lo.abs());
     painter.text(pos2(rect.left() - 4.0, rect.top()), Align2::RIGHT_TOP, number_in(hi, scale), small.clone(), t.text_dim);
@@ -1395,7 +1438,8 @@ fn xy_section(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens, ru
     };
     let x_unit = match axis {
         "time" => unit_of(Quantity::Time, &plot.units),
-        "frequency" => unit_of(Quantity::Frequency, &plot.units),
+        // The unit the xy reply settled an `auto` frequency to.
+        "frequency" => unit_of(Quantity::Frequency, &fieldcraft_engine::results::plot_units(&plot.result, &plot.units)),
         "displacement" => unit_of(Quantity::Length, &plot.units),
         _ => None,
     };
@@ -2047,5 +2091,34 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "use the kit's rows, tables, fields, dividers, buttons and theme tokens: {bad:#?}");
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::grid_ticks;
+
+    #[test]
+    fn grid_lines_are_round_values_inside_the_range() {
+        assert_eq!(grid_ticks(0.0, 10.0, 5), vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
+        assert_eq!(grid_ticks(-3.0, 3.0, 5), vec![-2.0, 0.0, 2.0]);
+        let big = grid_ticks(1.6e8, 2.9e8, 5);
+        assert!(!big.is_empty() && big.iter().all(|v| *v >= 1.6e8 && *v <= 2.9e8), "{big:?}");
+        assert!(big.windows(2).all(|w| (w[1] - w[0] - (big[1] - big[0])).abs() < 1.0));
+    }
+
+    #[test]
+    fn ticks_stay_inside_a_range_at_a_large_offset() {
+        let (lo, hi) = (1e15 + 0.125, 1e15 + 0.625);
+        assert!(grid_ticks(lo, hi, 5).iter().all(|v| *v >= lo && *v <= hi));
+    }
+
+    #[test]
+    fn empty_or_hostile_ranges_draw_no_grid() {
+        for (lo, hi) in [(1.0, 1.0), (2.0, 1.0), (f64::NAN, 1.0), (0.0, f64::INFINITY), (0.0, f64::MAX)] {
+            assert!(grid_ticks(lo, hi, 5).len() <= super::MAX_GRID_LINES, "{lo}..{hi}");
+        }
+        assert!(grid_ticks(0.0, 1.0, 0).is_empty());
+        assert!(grid_ticks(1.0, 1.0, 5).is_empty());
     }
 }

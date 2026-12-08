@@ -1966,7 +1966,9 @@ const UNIT_OVERRIDES: &[Field] = &[
         .help("Shows and takes specific volume per temperature values in this unit.")
         .hint("m³/(kg·K) in SI"),
     text("time", "Time").help("Shows and takes time values in this unit.").hint("s in SI"),
-    text("frequency", "Frequency").help("Shows and takes frequency values in this unit.").hint("Hz in SI"),
+    text("frequency", "Frequency")
+        .help("Shows and takes frequency values in this unit. auto shows each value with the prefix that suits it (Hz to THz) and takes Hz.")
+        .hint("Hz in SI, or auto"),
     text("angular_velocity", "Angular velocity").help("Shows and takes angular velocity values in this unit.").hint("rad/s in SI"),
     text("strain_rate", "Strain rate").help("Shows and takes strain rate values in this unit.").hint("1/s in SI"),
     text("eigenvalue", "Eigenvalue").help("Shows and takes eigenvalue values in this unit.").hint("1/s² in SI"),

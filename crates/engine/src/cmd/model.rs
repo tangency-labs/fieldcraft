@@ -14,7 +14,7 @@ pub const INFO: CommandSpec =
 pub const UNITS: CommandSpec = CommandSpec {
     id: "model.units",
     label: "Unit System",
-    params: r#"{"system": "mm-t-s-N-MPa|m-kg-s-N-Pa|mm-kg-ms-kN-GPa|mm-g-ms-N-MPa|in-lbf-s-psi|default", "temperature"?: "°C|K|°F" (temperature differences and per-degree units follow it), "overrides": {"energy": "J", "angle": "deg", …}} — the units this model is shown and typed in (bare numbers of later commands are in them); `default` follows the user's setting. Stored values never change: every quantity is stored in SI. `unspecified` (older models) reads as mm-t-s-N-MPa"#,
+    params: r#"{"system": "mm-t-s-N-MPa|m-kg-s-N-Pa|mm-kg-ms-kN-GPa|mm-g-ms-N-MPa|in-lbf-s-psi|default", "temperature"?: "°C|K|°F" (temperature differences and per-degree units follow it), "overrides": {"energy": "J", "angle": "deg", "frequency": "auto", …}} — the units this model is shown and typed in (bare numbers of later commands are in them); `default` follows the user's setting. Stored values never change: every quantity is stored in SI. `unspecified` (older models) reads as mm-t-s-N-MPa"#,
     form: Some(super::forms::UNITS),
     kind: CommandKind::Model,
     requires: &[],

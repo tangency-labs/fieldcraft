@@ -127,8 +127,13 @@ fn bar(s: &Session, render: &Render, report: &Value) -> Bar {
             report.get("load_factor").and_then(Value::as_f64),
         ) {
             (Some(t), _, _) => Some(format!("t = {}{}", number(t), unit_of(Quantity::Time, display).map(|u| format!(" {u}")).unwrap_or_default())),
+            // The report's frequency is in the display unit; an `auto` one takes its own prefix.
             (None, Some(f), _) => {
-                Some(format!("f = {}{}", number(f), unit_of(Quantity::Frequency, display).map(|u| format!(" {u}")).unwrap_or_default()))
+                let shown = display.to_si(Quantity::Frequency, f).and_then(|si| display.shown(Quantity::Frequency, si));
+                Some(match shown {
+                    Ok((v, u)) => format!("f = {} {}", number(v), u.symbol()),
+                    Err(_) => format!("f = {}{}", number(f), unit_of(Quantity::Frequency, display).map(|u| format!(" {u}")).unwrap_or_default()),
+                })
             }
             (None, None, Some(f)) => Some(format!("load factor {}", number(f))),
             _ => None,

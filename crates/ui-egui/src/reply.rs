@@ -153,7 +153,7 @@ fn forces_sentence(v: &Value) -> Option<String> {
 /// The status line after `command` changed the model or the display, written for the person
 /// rather than from the command's label: "Showing Load deformed ×2", "Mode 2: 1637 Hz", "Added
 /// load Push". Commands without a sentence of their own say "<label> done".
-pub fn done(command: &str, label: &str, params: &Value, v: &Value) -> String {
+pub fn done(command: &str, label: &str, params: &Value, v: &Value, units: &DisplaySystem) -> String {
     let view = v.get("view").filter(|x| x.is_object());
     let step = view.and_then(|x| x["step"].as_str()).unwrap_or("the step");
     let line = match command {
@@ -174,7 +174,9 @@ pub fn done(command: &str, label: &str, params: &Value, v: &Value) -> String {
                 .and_then(|m| m.iter().find(|m| m["mode"].as_u64() == Some(mode)))
                 .and_then(|m| m["frequency"].as_f64());
             Some(match hz {
-                Some(hz) => format!("Mode {mode}: {} Hz", crate::describe::quantity(hz)),
+                Some(hz) => {
+                    format!("Mode {mode}: {}", frequency_in(hz, Some(units)))
+                }
                 None => format!("Showing mode {mode} of {step}"),
             })
         }
@@ -1036,7 +1038,7 @@ fn solve_line(v: &Value, units: Option<&DisplaySystem>) -> String {
     }
     if let Some(m) = v["modes"].as_array().and_then(|m| m.first()) {
         if let Some(f) = m["frequency"].as_f64() {
-            parts.push(format!("mode 1 at {} Hz", number(f)));
+            parts.push(format!("mode 1 at {}", frequency_in(f, units)));
         } else if let Some(l) = m["load_factor"].as_f64() {
             parts.push(format!("first load factor {}", number(l)));
         }
@@ -1237,6 +1239,18 @@ fn more(ui: &mut egui::Ui, t: &Tokens, n: usize) {
     }
 }
 
+/// A frequency given in the reply's display units, shown as the system shows frequencies
+/// ([`crate::results::frequency_text`], an `auto` unit included). A reply without a system gives
+/// SI, so hertz.
+fn frequency_in(value: f64, units: Option<&DisplaySystem>) -> String {
+    use fieldcraft_model::units::Quantity;
+    let Some(d) = units else { return format!("{} Hz", crate::describe::quantity(value)) };
+    match d.to_si(Quantity::Frequency, value) {
+        Ok(hz) => crate::results::frequency_text(hz, d),
+        Err(_) => format!("{} {}", crate::describe::quantity(value), d.symbol(Quantity::Frequency)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1285,11 +1299,12 @@ mod tests {
                 "results.view.save",
                 "Save View",
                 &json!({}),
-                &json!({"step": "Flow", "vorticity_range": 3.0, "bound": 45.2, "units": {"strain_rate": "1/s"}})
+                &json!({"step": "Flow", "vorticity_range": 3.0, "bound": 45.2, "units": {"strain_rate": "1/s"}}),
+                &DisplaySystem::default()
             ),
             "Saved ±3 U/D = ±45.2 1/s into Flow"
         );
-        assert_eq!(done("edit.undo", "Undo", &json!({}), &json!({"undone": "mesh.hex.octree"})), "Undid Octree Hex Mesh");
+        assert_eq!(done("edit.undo", "Undo", &json!({}), &json!({"undone": "mesh.hex.octree"}), &DisplaySystem::default()), "Undid Octree Hex Mesh");
         assert_eq!(sentence("model.info", &json!({})), None);
     }
 

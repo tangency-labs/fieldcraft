@@ -94,14 +94,20 @@ pub struct Prepared {
     pub flow_error: Option<Arc<str>>,
 }
 
-/// A mode's value as the results show it: its frequency, or a buckling mode's load factor.
-pub fn mode_value(buckling: bool, eigenvalue: f64, frequency: f64, units: &fieldcraft_model::DisplaySystem) -> String {
-    use fieldcraft_engine::results::{Quantity, shown, unit_of};
-    if buckling {
-        format!("λ = {}", number(eigenvalue))
-    } else {
-        with_unit(number(shown(Quantity::Frequency, frequency, units)), unit_of(Quantity::Frequency, units).as_deref())
+/// An SI frequency as `units` shows it: in the system's frequency unit, or with an `auto` one the
+/// prefix that suits the value (1.637 kHz rather than 1637 Hz).
+pub fn frequency_text(hz: f64, units: &fieldcraft_model::DisplaySystem) -> String {
+    use fieldcraft_engine::results::Quantity;
+    match units.shown(Quantity::Frequency, hz) {
+        Ok((v, unit)) => with_unit(number(v), Some(unit.symbol())),
+        Err(_) => with_unit(number(f64::NAN), Some(units.symbol(Quantity::Frequency))),
     }
+}
+
+/// A mode's value as the results show it: its frequency ([`frequency_text`]), or a buckling
+/// mode's load factor.
+pub fn mode_value(buckling: bool, eigenvalue: f64, frequency: f64, units: &fieldcraft_model::DisplaySystem) -> String {
+    if buckling { format!("λ = {}", number(eigenvalue)) } else { frequency_text(frequency, units) }
 }
 
 impl Plot {
@@ -127,14 +133,13 @@ impl Plot {
         }
     }
 
-    /// A harmonic step's frequency shown (in the display units), its frame and the number of
+    /// A harmonic step's frequency shown ([`frequency_text`]), its frame and the number of
     /// frequencies.
-    pub fn frequency(&self) -> Option<(usize, f64, usize)> {
+    pub fn frequency(&self) -> Option<(usize, String, usize)> {
         let Kind::Harmonic(h) = self.result.kind() else { return None };
         let n = h.frames.len();
         let k = self.pick.frame.unwrap_or(n.checked_sub(1)?);
-        let f = h.frames.get(k)?.frequency;
-        Some((k, fieldcraft_engine::results::shown(fieldcraft_engine::results::Quantity::Frequency, f, &self.units), n))
+        Some((k, frequency_text(h.frames.get(k)?.frequency, &self.units), n))
     }
 
     /// An explicit or transient heat step's frame shown, its time in the display units (a nonlinear static step's:
@@ -1093,5 +1098,26 @@ pub(crate) mod tests {
         assert_eq!(number_in(0.5, 1000.0), "0.5000");
         assert_eq!(components(&[9.497e-17, -3.463e-14, -0.2415], 0.0), "0, 0, -0.2415");
         assert_eq!(with_unit(number(0.1048), Some("mm")), "0.1048 mm");
+    }
+}
+
+#[cfg(test)]
+mod frequency_tests {
+    use super::frequency_text;
+    use fieldcraft_engine::results::Quantity;
+    use fieldcraft_model::DisplaySystem;
+    use fieldcraft_model::units::{AUTO, Preset};
+
+    #[test]
+    fn a_frequency_follows_the_display_unit_auto_included() {
+        // A fixed unit is kept whatever the value: kHz in mm-kg-ms, so 0.5 Hz is 0.0005 kHz.
+        let khz = DisplaySystem::new(Preset::MmKgMs);
+        assert_eq!(frequency_text(0.5, &khz), format!("{} kHz", super::number(0.0005)));
+        assert_eq!(frequency_text(1637.0, &DisplaySystem::default()), format!("{} Hz", super::number(1637.0)));
+        // Auto takes the prefix each value reaches one in.
+        let auto = khz.with_override(Quantity::Frequency, AUTO).unwrap();
+        for (hz, value, unit) in [(0.5, 0.5, "Hz"), (1637.0, 1.637, "kHz"), (2.9e8, 290.0, "MHz"), (1.6e9, 1.6, "GHz"), (2.5e12, 2.5, "THz")] {
+            assert_eq!(frequency_text(hz, &auto), format!("{} {unit}", super::number(value)), "{hz}");
+        }
     }
 }

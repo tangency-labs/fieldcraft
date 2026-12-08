@@ -95,6 +95,9 @@ const ATOMS: &[Atom] = &[
     // Standard gravity acceleration (ISO 80000-3 g_n; uppercase G is standard in vibration PSDs
     // such as G²/Hz so lowercase `g` remains gram).
     times(&["G", "gn"], ACCELERATION, STANDARD_GRAVITY),
+    ten(&["MHz"], FREQUENCY, 6),
+    ten(&["GHz"], FREQUENCY, 9),
+    ten(&["THz"], FREQUENCY, 12),
     // Temperature: as an absolute temperature °C and °F carry their offset; inside a compound unit
     // (W/(m·°C)) or as a temperature difference they are only a step size.
     ten(&["K"], TH, 0),
@@ -449,6 +452,10 @@ mod tests {
             ("S/cm", Dimension::new(-3, -1, 3, 0).with_current(2), 1e2),
             ("A²·s³/(kg·m³)", Dimension::new(-3, -1, 3, 0).with_current(2), 1.0),
             ("mA", Dimension::CURRENT, 1e-3),
+            ("kHz", FREQUENCY, 1e3),
+            ("MHz", FREQUENCY, 1e6),
+            ("GHz", FREQUENCY, 1e9),
+            ("THz", FREQUENCY, 1e12),
         ];
         for (text, dim, factor) in cases {
             let u = Unit::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));

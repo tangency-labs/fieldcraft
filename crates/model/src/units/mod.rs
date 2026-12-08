@@ -17,7 +17,7 @@ mod quantity;
 mod unit;
 
 pub use dimension::Dimension;
-pub use display::{DisplaySystem, Preset};
+pub use display::{AUTO, DisplaySystem, Preset};
 pub use geometry::{
     MIN_GEOMETRY_LENGTH, geometry_amount, geometry_frame, geometry_length, geometry_point, min_geometry_length, to_geometry_length, to_geometry_point,
 };
@@ -47,6 +47,8 @@ pub enum UnitError {
     WrongKind { unit: String, quantity: &'static str },
     #[error("`{unit}` is {found}, but a {quantity} is {expected}")]
     WrongDimension { unit: String, found: Dimension, quantity: &'static str, expected: Dimension },
+    #[error("`auto` (a prefix per value) is offered for frequency only, not for {0}")]
+    NoAuto(&'static str),
 }
 
 /// `kelvin` less `zero`, in decimal when both are short decimals (so 293.15 K less 273.15 is 20).

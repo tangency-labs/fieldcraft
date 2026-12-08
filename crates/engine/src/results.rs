@@ -761,6 +761,18 @@ impl Field {
     }
 }
 
+/// `display` as a plot of step result `r` uses it: an `auto` frequency settled to the one unit
+/// the step's largest frequency (of its modes or its frames) takes, so an axis shares one unit.
+pub fn plot_units(r: &StepResult, display: &DisplaySystem) -> DisplaySystem {
+    let modes = r.kind().modal().into_iter().flat_map(|m| m.modes.iter().map(|m| m.frequency));
+    let frames: Vec<f64> = match r.kind() {
+        Kind::Harmonic(h) => h.frames.iter().map(|f| f.frequency).collect(),
+        _ => Vec::new(),
+    };
+    let largest = modes.chain(frames).filter(|f| f.is_finite()).fold(0.0, |m: f64, f| m.max(f.abs()));
+    display.settled(Quantity::Frequency, largest)
+}
+
 /// The unit of `q` in `display`: `None` for a number without one.
 pub fn unit_of(q: Quantity, display: &DisplaySystem) -> Option<String> {
     let symbol = display.symbol(q);
