@@ -495,6 +495,16 @@ impl BoundarySurface {
         if self.points.is_empty() { 0.0 } else { norm(sub(hi, lo)) }
     }
 
+    /// Clone this validated surface with its triangle face tags relabeled by a bijection `map`,
+    /// preserving vertices, triangles, topology, shells, and feature edges verbatim (no re-welding).
+    pub(crate) fn with_remapped_face_tags(&self, map: impl Fn(u32) -> u32) -> Self {
+        let mut out = self.clone();
+        for tag in &mut out.tri_face {
+            *tag = map(*tag);
+        }
+        out
+    }
+
     /// Welded vertex positions.
     pub fn points(&self) -> &[[f64; 3]] {
         &self.points

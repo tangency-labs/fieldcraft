@@ -48,6 +48,8 @@
 mod arrangement;
 mod brep;
 mod cells;
+mod decompose_3d;
+mod decompose_common;
 mod extrude_to;
 pub(crate) mod geom;
 mod interval;
@@ -753,6 +755,27 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             reasons.push((method, plain(&e)));
         }
     }
+    // Last, a body no single method fits is cut into blocks ([`decompose_3d`]).
+    let mut uncut = None;
+    if opts.method == HexMethod::Auto {
+        fieldcraft_model::progress::check()?;
+        if faces_held {
+            uncut = Some(message!["decompose: it takes no source or target face"]);
+        } else {
+            match decompose_3d::mesh(&ctx).and_then(|raw| finish(&Cells::one(&ctx), raw, HexMethod::Auto)) {
+                Ok(mesh) if mesh.report.min_scaled_jacobian >= crate::project::DEFAULT_MIN_QUALITY => return Ok(mesh),
+                Ok(mesh) => {
+                    uncut = Some(message![format!(
+                        "decompose: final mesh minimum scaled Jacobian {:.3} is below {:.1}",
+                        mesh.report.min_scaled_jacobian,
+                        crate::project::DEFAULT_MIN_QUALITY
+                    )]);
+                }
+                Err(e) if stops_dispatch(&e) => return Err(e),
+                Err(e) => uncut = Some(message!["decompose: "].then(plain(&e))),
+            }
+        }
+    }
     // A method chosen alone says its own reason; several, each one's.
     let why = match reasons.as_slice() {
         [(method, why)] if methods.len() == 1 => {
@@ -761,7 +784,7 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
             message![format!("{title}: ")].then(why.clone())
         }
         _ => {
-            let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why));
+            let each = reasons.into_iter().map(|(method, why)| message![format!("{}: ", method.name())].then(why)).chain(uncut);
             message!["no structured hex method fits this body ("].then(Message::join(each, "; ")).then(message![")"])
         }
     };

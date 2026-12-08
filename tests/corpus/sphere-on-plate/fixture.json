@@ -4,13 +4,17 @@
     "linux-x86_64": {
       "stages": {},
       "values": {}
+    },
+    "windows-x86_64": {
+      "stages": {},
+      "values": {}
     }
   },
   "stages": {
     "boundary": "ok",
     "build": "ok",
     "cdt": "ok",
-    "hex": "no: not supported yet",
+    "hex": "ok: auto",
     "octree": "ok",
     "quality": "ok",
     "surface": "ok"
@@ -59,6 +63,18 @@
     "cdt.tets": {
       "band": 0,
       "value": 4405
+    },
+    "hex.elements": {
+      "band": 0,
+      "value": 4576
+    },
+    "hex.hex20_min_sj": {
+      "band": 7.017513497892836e-10,
+      "value": 0.7007513497892836
+    },
+    "hex.hex8_min_sj": {
+      "band": 7.017513497892841e-10,
+      "value": 0.7007513497892841
     },
     "octree.hexes": {
       "band": 0,
