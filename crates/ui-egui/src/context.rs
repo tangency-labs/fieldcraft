@@ -891,6 +891,25 @@ mod tests {
         frame(app, ctx, vec![]);
     }
 
+    /// With the Results card folded the compass and the legend's room reach the viewport's right
+    /// edge, below the folded header; open, they keep left of its column.
+    #[test]
+    fn a_folded_results_card_frees_its_column() {
+        let ctx = egui::Context::default();
+        let mut app = with_results();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
+        let (axis, results) = (app.layout["axis_view"], app.layout["context:results"]);
+        assert!(axis.right() <= results.left(), "open: compass {axis:?} beside {results:?}");
+        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_RESULTS, true)).expect("panels").expect("fold");
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
+        let (axis, strip, view) = (app.layout["axis_view"], app.layout["context:results"], app.layout["viewport"]);
+        assert!(strip.height() < results.height(), "folded: {strip:?}");
+        assert!(
+            axis.right() > view.right() - 2.0 * kit::SHELL_GAP - 130.0 && axis.top() >= strip.bottom(),
+            "folded: compass {axis:?} under {strip:?} in {view:?}"
+        );
+    }
+
     /// The right side places persistent Results in `Zone::Right` and the transient form side-by-side
     /// beside it, each inside the viewport between the ribbon and History, while the viewport
     /// reaches the window's right edge.

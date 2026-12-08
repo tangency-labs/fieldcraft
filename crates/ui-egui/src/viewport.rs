@@ -174,6 +174,10 @@ pub(crate) fn beside_card(app: &ModelApp, rect: Rect) -> Rect {
     for card in app.shell.cards.iter().filter(|c| c.intersects(rect)) {
         content.min.y = kit::within(card.bottom() + gap, content.top(), content.bottom());
     }
+    // The compass's column starts below a folded card standing over it, not below every folded card.
+    let compass = axis_view_rect(rect);
+    let column = Rect::from_min_max(pos2(compass.left(), rect.top()), pos2(compass.right(), rect.bottom()));
+    content.min.y = kit::within(app.shell.below_folded(column, content.top(), gap), content.top(), content.bottom());
     if let Some(top) = app.shell.top_dock_bottom {
         content.min.y = kit::within(top + gap, content.top(), content.bottom());
     }
@@ -1168,10 +1172,39 @@ mod tests {
         assert_eq!((top.top(), top.bottom()), (204.0 + gap, 900.0));
         app.shell.clear(crate::shell::HistoryDock::Bottom);
         app.shell.cards = vec![egui::Rect::from_min_max(egui::pos2(7.0, 47.0), egui::pos2(1393.0, 157.0))];
-        app.shell
-            .set_panel_geometry(solidcraft_panel_layout::Zone::Bottom, egui::Rect::from_min_max(egui::pos2(7.0, 853.0), egui::pos2(1393.0, 893.0)));
+        app.shell.set_panel_geometry(
+            solidcraft_panel_layout::Zone::Bottom,
+            egui::Rect::from_min_max(egui::pos2(7.0, 853.0), egui::pos2(1393.0, 893.0)),
+            false,
+        );
         let bottom = super::beside_card(&app, view);
         assert_eq!((bottom.top(), bottom.bottom()), (157.0 + gap, 853.0 - gap));
+    }
+
+    /// A folded side card reserves its header strip, not its column; an open one reserves the column.
+    #[test]
+    fn a_folded_side_card_keeps_its_strip_but_not_its_column() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let view = egui::Rect::from_min_max(egui::pos2(0.0, 40.0), egui::pos2(1400.0, 900.0));
+        let gap = solidcraft_ui_kit::SHELL_GAP;
+        let strip = egui::Rect::from_min_size(egui::pos2(1090.0, 165.0), egui::vec2(300.0, 32.0));
+        app.shell.clear(crate::shell::HistoryDock::Bottom);
+        app.shell.set_panel_geometry(solidcraft_panel_layout::Zone::Right, strip, true);
+        let folded = super::beside_card(&app, view);
+        assert_eq!((folded.right(), folded.top()), (1400.0, strip.bottom() + gap));
+        assert_eq!(app.shell.covered().count(), 1, "framing still keeps clear of the strip");
+        app.shell.clear(crate::shell::HistoryDock::Bottom);
+        app.shell.set_panel_geometry(solidcraft_panel_layout::Zone::Right, egui::Rect::from_min_max(strip.min, egui::pos2(1390.0, 880.0)), false);
+        let open = super::beside_card(&app, view);
+        assert_eq!((open.right(), open.top()), (1090.0 - gap, 40.0));
+        // A folded card on the left does not lower the compass's column on the right.
+        app.shell.clear(crate::shell::HistoryDock::Bottom);
+        app.shell.set_panel_geometry(
+            solidcraft_panel_layout::Zone::Left,
+            egui::Rect::from_min_size(egui::pos2(7.0, 165.0), egui::vec2(300.0, 32.0)),
+            true,
+        );
+        assert_eq!(super::beside_card(&app, view).top(), 40.0);
     }
 
     /// The sampled-symbols note stops short of the navigation bar (#206).
