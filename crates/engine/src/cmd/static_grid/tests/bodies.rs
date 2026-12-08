@@ -187,3 +187,84 @@ fn a_point_is_read_on_the_body_it_is_in() {
     let bodies: Vec<_> = r["points"].as_array().unwrap().iter().map(|p| p["body"].as_str()).collect();
     assert_eq!(bodies, [Some("Cap"), Some("Cap"), Some("Base"), Some("Base")], "{r}");
 }
+
+/// A 20 × 20 × 10 mm plate `Plate` with a hole of 10 mm through it, and a pin `Pin` that fills
+/// the hole.
+const PIN: &str = r#"{"commands": [
+    {"command": "solid.box", "params": {"length": 20, "width": 20, "height": 10, "body_name": "Plate"}},
+    {"command": "solid.cylinder", "params": {"diameter": 10, "height": 10, "base": [10, 10, 0], "axis": "Z", "operation": "cut", "targets": ["Plate"]}},
+    {"command": "solid.cylinder", "params": {"diameter": 10, "height": 10, "base": [10, 10, 0], "axis": "Z", "operation": "new_body", "touching": "separate", "body_name": "Pin"}}
+]}"#;
+
+/// The faces of `body` whose exact surface is `on`, as a set names them.
+fn faces_on(s: &Session, body: &str, on: impl Fn(&AnalyticSurface) -> bool) -> Vec<Value> {
+    let shape = s.design.as_deref().unwrap().body(body).unwrap();
+    let exact = crate::cmd::mesh::analytic_surfaces(shape);
+    let found = shape.faces().iter().zip(&exact).filter(|(_, e)| e.as_ref().is_some_and(&on));
+    found.map(|(f, _)| json!({"body": body, "face": f.name})).collect()
+}
+
+/// The faces of `body` that lie on a cylinder.
+fn round(s: &Session, body: &str) -> Vec<Value> {
+    faces_on(s, body, |e| matches!(e, AnalyticSurface::Cylinder { .. }))
+}
+
+/// The faces of `body` that lie in the plane z = `z` mm.
+fn flat(s: &Session, body: &str, z: f64) -> Vec<Value> {
+    faces_on(
+        s,
+        body,
+        |e| matches!(e, AnalyticSurface::Plane { normal, point } if (normal[2].abs() - 1.0).abs() < 1e-12 && (point[2] - z).abs() < 1e-9),
+    )
+}
+
+/// [`PIN`] in steel: the plate clamped at its bottom, the pin resting on a frictionless
+/// support at its own and pressed with [`PULL`] at its top (step `Press`), and the pin's round
+/// face sliding in the hole (bond `Fit`).
+fn pinned() -> (TempDir, Session) {
+    let bytes = fieldcraft_geometry::script_design(PIN).unwrap();
+    let (dir, path) = crate::tests::design_file(&bytes);
+    let mut s = Session::default();
+    s.execute("geometry.open", &json!({"path": path})).unwrap();
+    let (hole, side) = (round(&s, "Plate"), round(&s, "Pin"));
+    assert!(!hole.is_empty() && !side.is_empty(), "{hole:?} {side:?}");
+    let (plate_bottom, pin_bottom, pin_top) = (flat(&s, "Plate", 0.0), flat(&s, "Pin", 0.0), flat(&s, "Pin", 10.0));
+    assert_eq!([&plate_bottom, &pin_bottom, &pin_top].map(Vec::len), [1, 1, 1]);
+    s.run_script(&json!([
+        {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Plate"}, {"body": "Pin"}]}},
+        {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": YOUNG, "poisson": POISSON}, "density": DENSITY}},
+        {"command": "model.section.create", "params": {"name": "Solid", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+        {"command": "model.set.create", "params": {"name": "hole", "geometry": hole}},
+        {"command": "model.set.create", "params": {"name": "side", "geometry": side}},
+        {"command": "model.set.create", "params": {"name": "plate_bottom", "geometry": plate_bottom}},
+        {"command": "model.set.create", "params": {"name": "pin_bottom", "geometry": pin_bottom}},
+        {"command": "model.set.create", "params": {"name": "pin_top", "geometry": pin_top}},
+        {"command": "interaction.bond", "params": {"name": "Fit", "first": "hole", "second": "side", "grip": "sliding"}},
+        {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "plate_bottom"}}},
+        {"command": "model.boundary_condition.create", "params": {"name": "Rest", "type": "frictionless", "target": {"set": "pin_bottom"}}},
+        {"command": "model.load.create", "params": {"name": "Press", "type": "pressure", "set": "pin_top", "magnitude": PULL}},
+        {"command": "model.step.create", "params": {"name": "Press", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp", "Rest"], "loads": ["Press"]}},
+    ]))
+    .unwrap();
+    (dir, s)
+}
+
+/// A pin that slides in its hole turns in it: refused unless held, and then solved.
+#[test]
+fn a_pin_turns_in_its_hole_unless_held() {
+    // The round faces slide across their cylinder, not across their facets, which would hold it.
+    let (_dir, mut s) = pinned();
+    let params = with(pair(), json!({"refine": 0, "tolerance": 0.05}));
+    let e = s.execute("solve.static.grid", &params).unwrap_err().to_string();
+    let turns = ["body 1 turns about (0.000, 0.000, 1.000)", "body 1 turns about (0.000, 0.000, -1.000)"];
+    assert!(turns.iter().any(|t| e.contains(t)) && e.ends_with("(body 1 is `Pin`)"), "{e}");
+    // Held across x at its top, it is solved, and what holds the two balances the press.
+    s.run_script(&json!([
+        {"command": "model.boundary_condition.create", "params": {"name": "Key", "type": "displacement", "target": {"set": "pin_top"}, "values": [0, null, null, null, null, null]}},
+        {"command": "model.step.edit", "params": {"name": "Press", "boundary_conditions": ["Clamp", "Rest", "Key"]}},
+    ]))
+    .unwrap();
+    let r = s.execute("solve.static.grid", &params).unwrap();
+    let (applied, held) = (number(&r["applied_total"][2]), number(&r["reaction_total"][2]));
+    assert!(applied < 0.0 && close(held, -applied, 1e-6), "{r}");
+}

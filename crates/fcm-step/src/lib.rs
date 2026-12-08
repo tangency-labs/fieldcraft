@@ -19,7 +19,7 @@ use sampled::{Read, Sampled};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fieldcraft_fcm::{Load as GridLoad, MAX_PARTS, Material as GridMaterial, Options, Solution, Stats, Support};
+use fieldcraft_fcm::{Curved, Load as GridLoad, MAX_PARTS, Material as GridMaterial, Options, Solution, Stats, Support};
 use fieldcraft_fem::frame;
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_model::{
@@ -196,13 +196,17 @@ fn of_geometry(set: &Set) -> bool {
     set.nodes.is_empty() && set.elements.is_empty() && set.faces.is_empty() && set.edges.is_empty()
 }
 
-/// A face of the body: its name as a set names it, and the outward normal of a plane face.
+/// A face of the body: its name as a set names it, the outward normal of a plane face and the
+/// surface of a round one.
 pub struct Face {
     /// The name a set's `GeometryRef::face` gives the face.
     pub name: String,
     /// The outward unit normal of a plane face, which a frictionless support holds it along;
     /// `None` for a curved face.
     pub plane_normal: Option<[f64; 3]>,
+    /// The cylinder, sphere, cone or torus a round face lies on, in the frame and unit of the
+    /// body's surface; `None` for any other face. A sliding bond's faces slide across it.
+    pub curved: Option<Curved>,
 }
 
 /// One body as the solver takes it: its surface, and what its faces are called and lie on.
@@ -249,6 +253,17 @@ impl Part {
 
     fn area(&self, face: u32) -> (f64, [f64; 3]) {
         self.areas.get(&face).copied().unwrap_or((0.0, [0.0; 3]))
+    }
+
+    /// The faces `faces` selects that lie on a round surface, with that surface, as the solver
+    /// takes them ([`fieldcraft_fcm::Part::curved`]). A face the triangulation has none of is
+    /// left out: the solver knows no such face.
+    fn curved(&self, faces: impl Fn(u32) -> bool) -> Vec<(u32, Curved)> {
+        (0u32..)
+            .zip(&self.faces)
+            .filter(|(tag, _)| faces(*tag) && self.areas.contains_key(tag))
+            .filter_map(|(tag, face)| Some((tag, face.curved?)))
+            .collect()
     }
 
     /// The axis a plane face is normal to, if it is one.
@@ -923,16 +938,28 @@ pub fn solve(problem: &Problem, mut warnings: Vec<String>) -> Result<Solved> {
             (vec![fieldcraft_fcm::solve(body.part.surface(), body.material, supports, loads, body.options, problem.limits)?], Vec::new())
         }
         _ => {
+            // The round faces of a sliding bond slide across the surface they lie on and not
+            // across their facets: a pin held across every facet of its hole could not turn in
+            // it. Elsewhere the surface changes nothing, and is not given.
+            let sliding: BTreeSet<(usize, u32)> = joints
+                .iter()
+                .filter(|(_, bond)| bond.grip == fieldcraft_fcm::Grip::Sliding)
+                .flat_map(|(_, bond)| [&bond.first, &bond.second])
+                .flat_map(|(body, faces)| faces.iter().map(move |face| (*body, *face)))
+                .collect();
+            let curved: Vec<Vec<(u32, Curved)>> =
+                parts.iter().enumerate().map(|(index, part)| part.curved(|face| sliding.contains(&(index, face)))).collect();
             let assembled: Vec<fieldcraft_fcm::Part> = bodies
                 .iter()
                 .zip(supports.iter().zip(&loads))
-                .map(|(body, (supports, loads))| fieldcraft_fcm::Part {
+                .zip(&curved)
+                .map(|((body, (supports, loads)), curved)| fieldcraft_fcm::Part {
                     surface: body.part.surface(),
                     material: *body.material,
                     supports,
                     loads,
                     options: *body.options,
-                    curved: &[],
+                    curved,
                 })
                 .collect();
             let tied: Vec<fieldcraft_fcm::Bond> = joints.iter().map(|(_, bond)| bond.clone()).collect();

@@ -89,15 +89,18 @@ Each body is solved on a grid of its own, with its own cell size (a twentieth of
 diagonal unless `cell_size` gives one for all) and its own triangulation, and all of them in one
 system. A bond (`interaction.bond`) holds two of them to each other where its two sets of faces
 lie on each other: `"bonded"` shares every component of the displacement, `"sliding"` only the
-component across the faces. Its `tolerance`, how far apart the faces may be and still touch, is
-twice the larger chordal tolerance of the two bodies' triangulations unless the bond gives one:
-two triangulations of one surface lie apart by at most the sum of their chordal tolerances. It
-is at most the smallest cell of either body. `interaction.bond.find` finds the faces that touch.
+component across the faces. A face of a sliding bond that lies on a cylinder, a sphere, a cone or
+a torus slides across that surface, as the kernel gives it, and not across its facets, whose
+normals a round face has not: a pin slides and turns in its hole. A bond's `tolerance`, how far
+apart the faces may be and still touch, is twice the larger chordal tolerance of the two bodies'
+triangulations unless the bond gives one: two triangulations of one surface lie apart by at most
+the sum of their chordal tolerances. It is at most the smallest cell of either body.
+`interaction.bond.find` finds the faces that touch.
 
 Each set of a bond names faces of one body solved, and the two sets two different bodies. A
 bond whose sets name only bodies that are not solved is left out, with a warning; a bond, or a
-set of the step, that names a body solved and one that is not is refused. A body that no
-support holds, and no chain of bonds to a body a support holds, is refused, as are rounds of
+set of the step, that names a body solved and one that is not is refused. A step whose supports
+and bonds leave a body free to slide or to turn is refused, naming the motion, as are rounds of
 `adapt`. The solver numbers the bodies in the order of `bodies` (of the design, without it),
 and its messages are followed by the names of the numbers.
 
