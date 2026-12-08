@@ -1,6 +1,6 @@
 # Flatpak manifest: FieldCraft built from source on the freedesktop runtime, offline. Build it
 # with packaging/linux/flatpak-bundle.sh, which stages the source tree into `source/`: the
-# committed files (`git archive`), every crate `cargo vendor` fetched (vendor/, with the
+# committed files (`git archive`), every crate `cargo vendor` fetched (vendor/crates/, with the
 # .cargo/config.toml that points cargo at it), THIRD-PARTY-LICENSES.txt and
 # flatpak-build-env.sh (the version, release date, commit and, in release builds, the analytics
 # key; it is read by the build and not installed). flatpak-builder runs no network during the
@@ -47,8 +47,9 @@ modules:
       - install -Dm755 -t /app/bin target/release/fieldcraft target/release/fieldcraft-cli
       - . ./flatpak-build-env.sh && sed "s/@VERSION@/$FIELDCRAFT_VERSION/g; s/@DATE@/$FIELDCRAFT_RELEASE_DATE/g"
         "packaging/linux/$FLATPAK_ID.metainfo.xml" | install -Dm644 /dev/stdin "/app/share/metainfo/$FLATPAK_ID.metainfo.xml"
-      # The desktop entry, icons and docs, as in the other Linux packages.
-      - bash -c '. packaging/env.sh && install_share /app/share'
+      # The desktop entry, icons and docs, as in the other Linux packages; icons up to 512 px, the
+      # largest flatpak-builder exports.
+      - bash -c '. packaging/env.sh && install_share /app/share 512'
     sources:
       - type: dir
         path: source

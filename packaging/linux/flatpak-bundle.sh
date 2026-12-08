@@ -42,25 +42,36 @@ rm -rf "$SRC" "$WORK/build" "$WORK/repo"
 mkdir -p "$SRC"
 git -C "$ROOT" archive --format=tar HEAD | tar -x -C "$SRC"
 cp "$ROOT/THIRD-PARTY-LICENSES.txt" "$SRC/"
+# Some git crates (SolidCraft's kernel, doc, engine, io, ...) have a build script that copies the
+# files their package-inputs.txt lists, from their whole repository in a git checkout or from
+# embedded/ in a published package. A vendored git crate is neither (cargo vendor copies only the
+# crate's folder), so stage them under embedded/ from cargo's own checkout of each repository.
+# Those checkouts are read before vendoring: once the source replacement is in
+# .cargo/config.toml, cargo metadata names the vendored copies instead. cargo checks only the
+# files .cargo-checksum.json lists, so adding these leaves the vendored crates valid.
+(cd "$SRC" && cargo metadata --locked --format-version 1) >"$WORK/metadata.json"
 # The vendored crates, and the source replacement that makes cargo use them (`cargo vendor`
-# prints it; its relative path resolves against the folder holding .cargo/).
-(cd "$SRC" && cargo vendor --locked vendor) >>"$SRC/.cargo/config.toml"
-# solidcraft-kernel's build script copies the files its package-inputs.txt lists, from its whole
-# repository in a git checkout or from embedded/ in a published package. A vendored git crate is
-# neither (cargo vendor copies only the crate's folder), so stage them under embedded/ from cargo's
-# own checkout of that repository. cargo checks only the files .cargo-checksum.json lists, so
-# adding these leaves the vendored crate valid.
-kernel_manifest=$(cd "$SRC" && cargo metadata --locked --format-version 1 \
-  | python3 -c 'import json,sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"]=="solidcraft-kernel"))')
-kernel_repo=$(dirname "$kernel_manifest")/../..
-for vendored in "$SRC"/vendor/solidcraft-kernel*/; do
-  [ -f "$vendored/package-inputs.txt" ] || continue
-  while IFS= read -r input; do
-    [ -n "$input" ] || continue
-    mkdir -p "$vendored/embedded/$(dirname "$input")"
-    cp "$kernel_repo/$input" "$vendored/embedded/$input"
-  done <"$vendored/package-inputs.txt"
-done
+# prints it; its relative path resolves against the folder holding .cargo/). They go one level
+# down, in vendor/crates: those build scripts take the folder two above their own for their
+# repository when it holds a Cargo.lock and an xtask folder, which FieldCraft's root does, so a
+# crate at vendor/<name> would read its inputs from here instead of embedded/.
+(cd "$SRC" && cargo vendor --locked vendor/crates) >>"$SRC/.cargo/config.toml"
+python3 -I - "$WORK/metadata.json" "$SRC/vendor/crates" <<'PY'
+import json, pathlib, shutil, sys, tomllib
+packages = {(p["name"], p["version"]): pathlib.Path(p["manifest_path"]).parent
+            for p in json.load(open(sys.argv[1]))["packages"] if p["source"]}
+for vendored in sorted(pathlib.Path(sys.argv[2]).iterdir()):
+    inputs = vendored / "package-inputs.txt"
+    if not inputs.is_file():
+        continue
+    package = tomllib.load(open(vendored / "Cargo.toml", "rb"))["package"]
+    repository = packages[(package["name"], package["version"])] / ".." / ".."
+    for line in inputs.read_text().splitlines():
+        if line:
+            (vendored / "embedded" / line).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repository / line, vendored / "embedded" / line)
+    print(f"staged {package['name']} {package['version']}: package inputs")
+PY
 {
   printf 'export FIELDCRAFT_VERSION=%q\n' "$VERSION"
   printf 'export FIELDCRAFT_RELEASE_DATE=%q\n' "$(git -C "$ROOT" log -1 --format=%cs)"
