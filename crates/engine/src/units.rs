@@ -485,7 +485,10 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ("view.section", &[("/origin", Dim::Length)]),
     ("results.openfoam", &[("/spacing", Dim::Length), ("/end_time", Dim::Time), ("/max_speed", Dim::Velocity)]),
     ("model.initial_field.map", &[("/max_distance", Dim::Length), ("/tolerance", Dim::Length)]),
-    ("interaction.bond.find", &[("/tolerance", Dim::Length), ("/pairs/*/area", Dim::Area), ("/pairs/*/faces/*/area", Dim::Area)]),
+    (
+        "interaction.bond.find",
+        &[("/tolerance", Dim::Length), ("/pairs/*/tolerance", Dim::Length), ("/pairs/*/area", Dim::Area), ("/pairs/*/faces/*/area", Dim::Area)],
+    ),
     (
         "model.fluid_region.check",
         &[
@@ -900,6 +903,11 @@ const STATIC_GRID: &[(&str, Dim)] = &[
     ("/volume", Dim::Of(Quantity::Volume)),
     ("/surface_volume", Dim::Of(Quantity::Volume)),
     ("/strain_energy", Dim::Of(Quantity::Energy)),
+    ("/parts/*/cell_size", Dim::Length),
+    ("/parts/*/tolerance", Dim::Length),
+    ("/parts/*/volume", Dim::Of(Quantity::Volume)),
+    ("/parts/*/surface_volume", Dim::Of(Quantity::Volume)),
+    ("/bonds/*/area", Dim::Area),
     ("/points/*/at", Dim::Length),
     ("/points/*/displacement", Dim::Length),
     ("/points/*/stress", Dim::Stress),

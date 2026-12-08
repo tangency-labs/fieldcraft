@@ -884,6 +884,12 @@ impl Solution {
         self.fractions.get(element).copied()
     }
 
+    /// Whether the point is in the part's material, by the exact inside test of its surface; a
+    /// point on the surface may be taken to be either side.
+    pub fn holds(&self, x: [f64; 3]) -> bool {
+        self.solid.contains(x).unwrap_or(false)
+    }
+
     /// The size of the cell that holds a point of the part (with refinement, the cell that is
     /// not divided). The solution is one polynomial over that length, so its stress is read
     /// well at points this far apart over the degree.
@@ -1439,6 +1445,85 @@ fn divide_cells(
     Ok(())
 }
 
+/// The size of the smallest cells `refine` divides a grid of `options` into for `surface`: a cut
+/// cell is divided while a facet it holds turns more than the limit across it ([`turns`]), so
+/// the cells are halved while the most curved facet does, for `refine` levels at most. A flat
+/// face and a sharp edge divide none. The surface is read as the solve reads it, on the planes
+/// of the finest cells ([`on_grid`]); the levels `adapt` and the ends of gaps add (by the
+/// solution and by the cells) are not counted. The solve divides no cell finer than this for
+/// the surface's curvature, and divides down to it where a cut cell holds the most curved
+/// facet: a facet's curvature is that of an edge, which the facet across it shares, and one
+/// of the two passes through the inside of a cell, so through a cut one, unless both lie on
+/// planes of the grid. Refused as the solve refuses a surface it cannot put on that grid.
+pub fn finest_cell(surface: &BoundarySurface, options: &Options) -> Result<f64> {
+    let (_, corners) = on_grid(surface, options)?;
+    let normals = unit_normals(&corners);
+    let feature = grid::feature_flags(surface);
+    let curvature = grid::curvatures(&Triangles { corners: &corners, normals: &normals, across: surface.neighbors(), feature: &feature });
+    let most = curvature.iter().copied().filter(|k| k.is_finite()).fold(0.0, f64::max);
+    let mut size = options.cell_size;
+    for _ in 0..options.refine.min(MAX_REFINE) {
+        if size * most > options.turn_limit() * (1.0 + AT_LIMIT) {
+            size /= 2.0;
+        } else {
+            break;
+        }
+    }
+    Ok(size)
+}
+
+/// The surface on the grid of `options`: the grid over the surface's box, and its triangles
+/// with their corners on the planes of the finest cells the options allow, where a corner is
+/// within [`grid::SNAP`] of the size of those cells from one. A face of the part that lies on
+/// one lies on it exactly, so the surface that is solved depends on those options, by that
+/// little. The finest cells there can be are divided for the surface's curvature, then by the
+/// rounds that follow the solution (each a level at most), then where gaps end: the same in
+/// every round, so a cell is the same cell in each.
+fn on_grid(surface: &BoundarySurface, options: &Options) -> Result<(Grid, Vec<[[f64; 3]; 3]>)> {
+    let vertices = surface.points();
+    if surface.triangles().is_empty() {
+        return Err(Error::Invalid("the surface has no triangles".into()));
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in vertices {
+        for a in 0..3 {
+            lo[a] = lo[a].min(v[a]);
+            hi[a] = hi[a].max(v[a]);
+        }
+    }
+    let grid = Grid::over(lo, hi, options.cell_size, options.offset, MAX_CELLS)?;
+    let finest = options.finest();
+    if !grid.resolves(finest) {
+        return Err(Error::Invalid(format!(
+            "cells of {}, the finest the levels of refinement ask for, are below the resolution of the coordinates (use fewer levels or a larger cell size)",
+            grid.step(finest)
+        )));
+    }
+    let mut triangles = Vec::with_capacity(surface.triangles().len());
+    for t in surface.triangles() {
+        let corner = |v: u32| {
+            vertices
+                .get(v as usize)
+                .map(|x| grid.snap_to(*x, finest))
+                .ok_or_else(|| Error::Internal("a surface triangle names a missing vertex".into()))
+        };
+        triangles.push([corner(t[0])?, corner(t[1])?, corner(t[2])?]);
+    }
+    Ok((grid, triangles))
+}
+
+/// The outward unit normal of each triangle; none (zero) for one without area.
+fn unit_normals(triangles: &[[[f64; 3]; 3]]) -> Vec<[f64; 3]> {
+    triangles
+        .iter()
+        .map(|t| {
+            let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            let length = dot(normal, normal).sqrt();
+            if length > 0.0 { [normal[0] / length, normal[1] / length, normal[2] / length] } else { [0.0; 3] }
+        })
+        .collect()
+}
+
 /// Whether the surface turns across a cell of `size` that owns the pieces `owned` by more than
 /// `turn`, by the curvature at its triangles ([`grid::curvatures`]).
 fn turns(curvature: &[f64], turn: f64, size: f64, owned: Option<&Vec<Piece>>) -> bool {
@@ -1613,52 +1698,15 @@ pub(crate) fn prepare(
     let shapes = Shapes::new(p, local_modes(p, trunk)).ok_or_else(|| Error::Internal("the cell's modes lack a vertex mode".into()))?;
     let m = shapes.len();
 
-    // The surface on the grid.
-    let vertices = surface.points();
-    if surface.triangles().is_empty() {
-        return Err(Error::Invalid("the surface has no triangles".into()));
-    }
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in vertices {
-        for a in 0..3 {
-            lo[a] = lo[a].min(v[a]);
-            hi[a] = hi[a].max(v[a]);
-        }
-    }
-    let grid = Grid::over(lo, hi, options.cell_size, options.offset, MAX_CELLS)?;
-    let mut triangles = Vec::with_capacity(surface.triangles().len());
-    // The finest cells there can be: divided for the surface's curvature, then by the rounds
-    // that follow the solution (each a level at most), then where gaps end. The same in every
-    // round, so a cell is the same cell in each.
+    let (grid, triangles) = on_grid(surface, options)?;
     let finest = options.finest();
-    if !grid.resolves(finest) {
-        return Err(Error::Invalid(format!(
-            "cells of {}, the finest the levels of refinement ask for, are below the resolution of the coordinates (use fewer levels or a larger cell size)",
-            grid.step(finest)
-        )));
-    }
-    for t in surface.triangles() {
-        // On the planes of the finest cells the options allow, where a vertex is within
-        // [`grid::SNAP`] of the size of those cells from one: a face of the part that lies on
-        // one lies on it exactly. So the surface that is solved depends on those options, by
-        // that little.
-        let corner = |v: u32| {
-            vertices
-                .get(v as usize)
-                .map(|x| grid.snap_to(*x, finest))
-                .ok_or_else(|| Error::Internal("a surface triangle names a missing vertex".into()))
-        };
-        triangles.push([corner(t[0])?, corner(t[1])?, corner(t[2])?]);
-    }
     let reach = triangles.iter().flatten().flatten().fold(0.0f64, |most, x| most.max(x.abs()));
     let tags: Vec<u32> = (0..triangles.len()).map(|t| surface.tri_face().get(t).copied().unwrap_or(0)).collect();
-    let mut normals = Vec::with_capacity(triangles.len());
+    let normals = unit_normals(&triangles);
     let mut areas: BTreeMap<u32, f64> = BTreeMap::new();
     for (t, tag) in triangles.iter().zip(&tags) {
         let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-        let length = dot(normal, normal).sqrt();
-        normals.push(if length > 0.0 { [normal[0] / length, normal[1] / length, normal[2] / length] } else { [0.0; 3] });
-        *areas.entry(*tag).or_insert(0.0) += 0.5 * length;
+        *areas.entry(*tag).or_insert(0.0) += 0.5 * dot(normal, normal).sqrt();
     }
     let (faces, force) = conditions(supports, loads, &areas, material.density, bonded.is_some())?;
     let on_surface = Surface { normals: &normals, tags: &tags, faces: &faces };
@@ -3121,6 +3169,64 @@ pub(crate) mod tests {
         let force = STRESS * 0.05 * 0.05;
         let reaction = solution.reactions.iter().find(|r| r.face == 0).unwrap().force[0];
         assert!((reaction + force).abs() < 1e-6 * force, "{reaction} against {force}");
+    }
+
+    /// The cells [`finest_cell`] foresees are those the solve divides to, at the limit as well.
+    #[test]
+    fn the_finest_cell_is_the_one_the_solve_divides_to() {
+        // A prism of 48 sides about the z axis, whose facets turn by one over its radius: cells
+        // of 1 are divided where the radius is below 1 / limit.
+        let prism = |radius: f64| {
+            let sides = 48;
+            let mut points = vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0]];
+            for i in 0..sides {
+                let angle = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(sides);
+                points.push([radius * libm::cos(angle), radius * libm::sin(angle), 0.0]);
+                points.push([radius * libm::cos(angle), radius * libm::sin(angle), 2.0]);
+            }
+            let (mut triangles, mut tags) = (Vec::new(), Vec::new());
+            for i in 0..sides {
+                let (a, b) = (2 + 2 * i, 2 + 2 * ((i + 1) % sides));
+                triangles.extend([[0, b, a], [1, a + 1, b + 1], [a, b, b + 1], [a, b + 1, a + 1]]);
+                tags.extend([0, 1, 2, 2]);
+            }
+            BoundarySurface::new(&points, &triangles, &tags, &SurfaceOptions::default()).unwrap()
+        };
+        let plain = Options { refine: 1, ..Options::new(1.0) };
+        let at = 1.0 / (plain.turn_limit() * (1.0 + AT_LIMIT));
+        // The grid shifted so that, at that radius, the corner at angle 0 (twice the radius
+        // from the grid's corner) is a quarter of a snap from a plane of the half cells: the
+        // solve moves it onto that plane, and the facets beside it turn a little more.
+        let offset = 8.0 + 0.25 * grid::SNAP - 2.0 * at;
+        let options = Options { offset: [offset, 0.0, 0.0], ..plain };
+        let mut sizes = BTreeSet::new();
+        for scale in [0.9, 1.0 - 1e-7, 1.0 - 1e-12, 1.0, 1.0 + 1e-12, 1.0 + 1e-7, 1.1] {
+            let surface = prism(at * scale);
+            if scale == 1.0 {
+                let (_, moved) = on_grid(&surface, &options).unwrap();
+                assert!(moved.iter().flatten().any(|c| c[0] != at && (c[0] - at).abs() < 1e-9), "nothing is moved");
+            }
+            let foreseen = finest_cell(&surface, &options).unwrap();
+            let none = BTreeSet::new();
+            let body = prepare(
+                &surface,
+                &STEEL,
+                &STEEL.lame().unwrap(),
+                &[],
+                &[],
+                &options,
+                &Limits::default(),
+                options.fictitious,
+                None,
+                &Round::default(),
+                Some(&none),
+            )
+            .unwrap();
+            assert_eq!(foreseen, body.smallest_cell(), "radius {}", at * scale);
+            sizes.insert(foreseen.to_bits());
+        }
+        // Cells whole on the one side of the limit and halved on the other.
+        assert_eq!(sizes.len(), 2, "{sizes:?}");
     }
 
     /// Boxes, each from a corner with a size, in one surface: the faces of the i-th are tagged

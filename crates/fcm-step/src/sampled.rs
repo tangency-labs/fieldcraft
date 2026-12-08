@@ -78,25 +78,30 @@ pub struct Sampled<T> {
 impl<T> Sampled<T> {
     /// The face (its tag) of every point: that of the first triangle that has it.
     pub fn point_faces(&self) -> Vec<Option<u32>> {
-        let mut out = vec![None; self.points.len()];
-        for (t, face) in self.triangles.iter().zip(&self.tri_face) {
-            for corner in t {
-                if let Some(slot @ None) = out.get_mut(*corner as usize) {
-                    *slot = Some(*face);
-                }
-            }
-        }
-        out
+        first_faces(self.points.len(), &self.triangles, &self.tri_face)
     }
 }
 
-/// `f` at every point, in the order of the points, read by the threads in chunks with a look
-/// at whether the command was cancelled before each.
-pub(crate) fn each<T: Send>(points: &[[f64; 3]], f: impl Fn([f64; 3]) -> T + Sync + Send) -> Result<Vec<T>> {
-    let mut out = Vec::with_capacity(points.len());
-    for chunk in points.chunks(CHUNK) {
+/// The face of each of `count` points: that of the first of `triangles` that has it.
+fn first_faces(count: usize, triangles: &[[u32; 3]], tri_face: &[u32]) -> Vec<Option<u32>> {
+    let mut out = vec![None; count];
+    for (t, face) in triangles.iter().zip(tri_face) {
+        for corner in t {
+            if let Some(slot @ None) = out.get_mut(*corner as usize) {
+                *slot = Some(*face);
+            }
+        }
+    }
+    out
+}
+
+/// `f` of every item, in their order, by the threads in chunks with a look at whether the
+/// command was cancelled before each.
+pub(crate) fn each<P: Copy + Send + Sync, T: Send>(items: &[P], f: impl Fn(P) -> T + Sync + Send) -> Result<Vec<T>> {
+    let mut out = Vec::with_capacity(items.len());
+    for chunk in items.chunks(CHUNK) {
         fieldcraft_model::progress::check()?;
-        out.extend(fieldcraft_parallel::map_grained(chunk.len(), GRAIN, |i| f(chunk.get(i).copied().unwrap_or([f64::NAN; 3]))));
+        out.extend(fieldcraft_parallel::map_grained(chunk.len(), GRAIN, |i| chunk.get(i).copied().map(&f)).into_iter().flatten());
     }
     Ok(out)
 }
@@ -135,19 +140,24 @@ fn at(points: &[[f64; 3]], i: u32) -> [f64; 3] {
 
 /// The triangulation `points`, `triangles`, `tri_face` refined: every side halved until it is
 /// no longer than the spacing `read` gives at either of its ends (see the module),
-/// with what `read` gives at every point.
+/// with what `read` gives at every point. `read` is given the point and a face it lies on: of
+/// a point of the triangulation, that of the first triangle that has it (none for a point of
+/// no triangle); of a midpoint, that of the first triangle that has its side. A triangulation
+/// of several bodies, none sharing a point with another, is so read on each point's own body.
 pub fn refine<T: Send>(
     points: &[[f64; 3]],
     triangles: &[[u32; 3]],
     tri_face: &[u32],
-    read: impl Fn([f64; 3]) -> (f64, T) + Sync + Send,
+    read: impl Fn([f64; 3], Option<u32>) -> (f64, T) + Sync + Send,
 ) -> Result<Sampled<T>> {
     let corners = triangles.iter().flatten().all(|i| (*i as usize) < points.len());
     if !corners || tri_face.len() != triangles.len() {
         return Err(Error::Params("the surface to sample is not a triangulation of its points".into()));
     }
     let mut points = points.to_vec();
-    let (mut spacings, mut values): (Vec<f64>, Vec<T>) = each(&points, &read)?.into_iter().unzip();
+    let faced: Vec<([f64; 3], Option<u32>)> = points.iter().copied().zip(first_faces(points.len(), triangles, tri_face)).collect();
+    let read = |(x, face): ([f64; 3], Option<u32>)| read(x, face);
+    let (mut spacings, mut values): (Vec<f64>, Vec<T>) = each(&faced, read)?.into_iter().unzip();
     let (mut triangles, mut tri_face) = (triangles.to_vec(), tri_face.to_vec());
     let mut rounds = 0;
     loop {
@@ -169,17 +179,27 @@ pub fn refine<T: Send>(
         rounds += 1;
         let first = points.len();
         u32::try_from(first + halved.len()).map_err(|_| Error::Params("the sampled surface has too many points".into()))?;
-        let added: Vec<[f64; 3]> = halved
+        // Every midpoint on the face of the first triangle that has its side.
+        let mut faces: Vec<Option<u32>> = vec![None; halved.len()];
+        for (t, face) in triangles.iter().zip(&tri_face) {
+            for (a, b) in sides(*t) {
+                if let Some(slot @ None) = halved.binary_search(&side(a, b)).ok().and_then(|k| faces.get_mut(k)) {
+                    *slot = Some(*face);
+                }
+            }
+        }
+        let added: Vec<([f64; 3], Option<u32>)> = halved
             .iter()
-            .map(|&(a, b)| {
+            .zip(faces)
+            .map(|(&(a, b), face)| {
                 let (p, q) = (at(&points, a), at(&points, b));
-                [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), 0.5 * (p[2] + q[2])]
+                ([0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), 0.5 * (p[2] + q[2])], face)
             })
             .collect();
-        let (more_spacings, more_values): (Vec<f64>, Vec<T>) = each(&added, &read)?.into_iter().unzip();
+        let (more_spacings, more_values): (Vec<f64>, Vec<T>) = each(&added, read)?.into_iter().unzip();
         spacings.extend(more_spacings);
         values.extend(more_values);
-        points.extend(added);
+        points.extend(added.into_iter().map(|(x, _)| x));
         let midpoint = |(a, b): (u32, u32)| halved.binary_search(&side(a, b)).ok().and_then(|k| u32::try_from(first + k).ok());
         let mut divided = Vec::with_capacity(2 * triangles.len());
         let mut faces = Vec::with_capacity(2 * triangles.len());

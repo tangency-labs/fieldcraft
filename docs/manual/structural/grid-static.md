@@ -1,13 +1,13 @@
 # Static analysis on a grid
 
-`solve.static.grid` solves a linear static step for one body of the open design with no volume
-mesh, by the finite cell method. The body's surface is triangulated and embedded in a grid of
-cubic cells; every cell that holds material carries shape functions of a chosen polynomial
-degree, and the equilibrium is integrated over the body only. The step's boundary conditions and
-loads act on whole faces of the body. What the command cannot solve is refused by name, and
-whatever the solver did other than what was asked is in the reply. The result is kept as the
-step's, on the body's surface: the results display draws it, and probes and reaction sums read
-it.
+`solve.static.grid` solves a linear static step for one body of the open design, or for several
+held to each other by bonds, with no volume mesh, by the finite cell method. Each body's surface
+is triangulated and embedded in a grid of cubic cells; every cell that holds material carries
+shape functions of a chosen polynomial degree, and the equilibrium is integrated over the bodies
+only. The step's boundary conditions and loads act on whole faces of the bodies. What the
+command cannot solve is refused by name, and whatever the solver did other than what was asked
+is in the reply. The result is kept as the step's, on the bodies' surfaces: the results display
+draws it, and probes and reaction sums read it.
 
 | | |
 |---|---|
@@ -15,7 +15,7 @@ it.
 | **Step procedure** | `{"type": "static"}` |
 | **Solver** | `crates/fcm` (CPU, f64), with the sparse matrix, ordering and Cholesky factorization of `crates/solver` |
 | **Method** | finite cell method (Parvizian, Düster & Rank 2007; Düster et al. 2008); multi-level hp refinement (Zander et al. 2015); supports by Nitsche's method (Nitsche 1971; Ruess et al. 2013); conjugate gradients with a two-level additive Schwarz preconditioner (Toselli & Widlund 2005; Pavarino 1993) stopped by Arioli's criterion (Arioli 2004) |
-| **Verified by** | `lame-cylinder-grid`, `cantilever-grid`; `crates/engine/src/cmd/static_grid/tests.rs`, `crates/engine/src/cmd/static_grid/sampled/tests.rs`, `crates/engine/src/results/grid_tests.rs`; `crates/fcm/tests/{patch,hydrostatic,lame,turning,benchmarks,hole,bracket,gap,tray,corpus,iteration}.rs` |
+| **Verified by** | `lame-cylinder-grid`, `cantilever-grid`; `crates/engine/src/cmd/static_grid/tests.rs`, `crates/engine/src/cmd/static_grid/tests/bodies.rs`, `crates/engine/src/cmd/static_grid/sampled/tests.rs`, `crates/engine/src/results/grid_tests.rs`; `crates/fcm/tests/{patch,hydrostatic,lame,turning,benchmarks,hole,bracket,gap,tray,corpus,iteration}.rs` |
 
 ## Synopsis
 
@@ -45,8 +45,9 @@ it.
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `step` | step name | the only static step | the step to solve; with several static steps and none named: "name the step: the model has static steps …" |
-| `body` | body name | the only body of the open design | the body to solve |
-| `cell_size` | a length, 10⁻⁴ to 2 of the body's bounding-box diagonal | a twentieth of the diagonal | the size of the grid's cubic cells |
+| `body` | body name | `bodies` | one body to solve |
+| `bodies` | 1 to 64 body names | the only body of the open design; of several, every body a section is assigned to (a warning names the others) | the bodies to solve, held to each other by the model's bonds ([Several bodies](#several-bodies)); not with `body` |
+| `cell_size` | a length, 10⁻⁴ to 2 of each body's bounding-box diagonal | a twentieth of each body's diagonal | the size of the grid's cubic cells |
 | `degree` | 1 to 8 | 3 | the polynomial degree of the shape functions of every cell |
 | `basis` | `"tensor"`, `"trunk"` | `"tensor"` | the full tensor product, (p + 1)³ modes a cell, or its trunk space: fewer unknowns a cell, less accurate degree for degree |
 | `refine` | 0 to 6 | 1 | levels by which a cell is divided into eight where the surface in it is curved more tightly than its degree resolves |
@@ -55,7 +56,7 @@ it.
 | `gaps` | `"open"`, `"joined"` | `"open"` | `"open"`: material on the two sides of a gap narrower than a cell is kept apart; `"joined"`: such a gap is solved as if closed wherever a cell reaches across it |
 | `gap_levels` | 0 to 6 | 0 | levels by which the cells where a narrow gap ends are divided; not used with `"gaps": "joined"` |
 | `solver` | `"auto"`, `"factor"`, `"iterate"` | `"auto"` | `"auto"`: factored where the factor fits `max_factor_entries`, iterated on by conjugate gradients where it does not; `"factor"` refuses a factor that does not fit; `"iterate"` iterates whatever the size |
-| `tolerance` | a length, 10⁻⁵ to 1 of the diagonal | see below | the chordal tolerance of the body's triangulation |
+| `tolerance` | a length, 10⁻⁵ to 1 of each body's diagonal | see below | the chordal tolerance of the bodies' triangulations |
 | `at` | up to 10 000 points `[x, y, z]` | none | points at which the reply gives the displacement and the stress |
 | `max_dofs` | 1 to 6 000 000 | 6 000 000 | cap on the unknowns; may only be lowered |
 | `max_factor_entries` | 1 to 2 000 000 000 | 400 000 000 | cap on the factor's entries, as for `solve.static` ([Linear solvers](linear-solvers.md#memory-limits)) |
@@ -77,14 +78,33 @@ tolerance = finest · turn / (8 · 5²),  kept between 10⁻⁵ and 10⁻³ of t
 `turn` is the cell's size over R, one over the cells a radius in the table under
 [Theory](#theory). With every default and the diagonal d this is d/40 · ¼ / 200 = d / 32 000.
 
-**The material.** The body takes the isotropic elastic constants, and the density, of the
+**The material.** Each body takes the isotropic elastic constants, and the density, of the
 material of its solid section: the one section on a set that names the body
 (`{"geometry": [{"body": …}]}`). No such section, or more than one, is an error. Plastic,
 hyperelastic and temperature-dependent data are left out, with a warning.
 
+### Several bodies
+
+Each body is solved on a grid of its own, with its own cell size (a twentieth of its own
+diagonal unless `cell_size` gives one for all) and its own triangulation, and all of them in one
+system. A bond (`interaction.bond`) holds two of them to each other where its two sets of faces
+lie on each other: `"bonded"` shares every component of the displacement, `"sliding"` only the
+component across the faces. Its `tolerance`, how far apart the faces may be and still touch, is
+twice the larger chordal tolerance of the two bodies' triangulations unless the bond gives one:
+two triangulations of one surface lie apart by at most the sum of their chordal tolerances. It
+is at most the smallest cell of either body. `interaction.bond.find` finds the faces that touch.
+
+Each set of a bond names faces of one body solved, and the two sets two different bodies. A
+bond whose sets name only bodies that are not solved is left out, with a warning; a bond, or a
+set of the step, that names a body solved and one that is not is refused. A body that no
+support holds, and no chain of bonds to a body a support holds, is refused, as are rounds of
+`adapt`. The solver numbers the bodies in the order of `bodies` (of the design, without it),
+and its messages are followed by the names of the numbers.
+
 ### Boundary conditions and loads that act
 
-Each acts on a set of geometry faces of this body: whole faces, and nothing else.
+Each acts on a set of geometry faces of the bodies solved: whole faces, and nothing else. Gravity
+is the one exception: it acts on a set of whole bodies, or with no set on every body solved.
 
 | Definition | Acts as |
 |---|---|
@@ -92,14 +112,14 @@ Each acts on a set of geometry faces of this body: whole faces, and nothing else
 | `displacement` | the given values of u1, u2, u3 (`null` free); rotations are left out with a warning ("a solid has none"), and a condition that prescribes rotations only is refused |
 | `symmetry`, `plane` `x`, `y` or `z` | the displacement component along that axis held at zero |
 | `frictionless` | on a plane face normal to X, Y or Z: the component along the normal held at zero |
-| `force`, `distribution` `total` | the total spread evenly over the area of all the set's faces together |
+| `force`, `distribution` `total` | the total spread evenly over the area of all the set's faces together, on every body they are of |
 | `traction` | a force per area on the faces, in the global axes |
 | `pressure` | uniform, positive pushing into the body |
-| `gravity` | ρ a on the whole body; with a `set`, one of whole bodies (a set that does not name this body does not load it); needs the material's density |
+| `gravity` | ρ a on every body solved; with a `set`, one of whole bodies (a body the set does not name is not loaded; a set of some bodies solved and some not is refused, and one of no body solved loads none, with a warning); needs the density of each material it loads |
 
 Two boundary conditions that prescribe different values for one component of one face are an
-error, as is a step that holds the body nowhere. A step that neither loads the body nor moves a
-support is solved, with a warning.
+error, as is a step that holds a body solved on its own nowhere. A step that neither loads the
+bodies nor moves a support is solved, with a warning.
 
 ## Theory
 
@@ -183,18 +203,20 @@ Tichý 2005). ν is an estimate of the error and no bound of what is left of it.
 
 ## Algorithm
 
-1. **Select and check.** The parameters; the body named, or the only body of the open design;
-   the step named, or the only static step. A model with contacts, ties, couplings, point masses
+1. **Select and check.** The parameters; the bodies named, the only body of the open design, or
+   every body a section is assigned to; the step named, or the only static step. A model with contacts, ties, couplings, point masses
    or springs is refused, naming them, as is one with initial fields (an initial stress or
    temperature is given at the nodes of a mesh) and a step with a load or boundary condition
-   that follows an amplitude (a static step has no time). The material is that of the body's
-   solid section.
-2. **Surface.** The cell size and the tolerance are checked against the body's bounding-box
-   diagonal, and the body is triangulated within the tolerance into a welded, closed,
+   that follows an amplitude (a static step has no time). The material of each body is that of
+   its solid section.
+2. **Surface.** The cell size and the tolerance are checked against each body's bounding-box
+   diagonal, and each body is triangulated within the tolerance into a welded, closed,
    face-tagged surface; one that cannot bound a solid is an error.
 3. **Supports and loads.** The step's boundary conditions become prescribed components of faces,
-   one support a face; its loads become forces, tractions and pressures on faces, and gravity.
-4. **Grid** (`fieldcraft_fcm::solve`). Cubic cells over the surface's bounding box. A cell a
+   one support a face; its loads become forces, tractions and pressures on faces, and gravity;
+   the model's bonds become the faces of two bodies that touch.
+4. **Grid** (`fieldcraft_fcm::solve`; `fieldcraft_fcm::solve_assembly` for several bodies). Cubic
+   cells over each surface's bounding box. A cell a
    triangle reaches into is cut; any other is inside or outside by its centre, by the winding
    number of the surface. Both are decided by exact predicates.
 5. **Divide and integrate.** Cells are divided at curved faces (`refine`) and where gaps end
@@ -208,8 +230,8 @@ Tichý 2005). ν is an estimate of the error and no bound of what is left of it.
 7. **Rounds** (`adapt`). Each divides and solves again. The rounds end when those asked for are
    done, when one has settled, when no cell is left to divide, or when one would pass a limit
    or could not be solved: that round is left out and the solution before it stands.
-8. **Sample** (`sampled`). The body's triangulation is refined until no side is longer than the
-   size of the cell at either of its ends over the degree, the spacing at which a cell's
+8. **Sample** (`sampled`). The bodies' triangulations, as one, are refined until no side is
+   longer than the size of the cell of its own body at either of its ends over the degree, the spacing at which a cell's
    polynomial is read well. In rounds, each halves every side that is longer and the longest
    side of every triangle that has a side halved (longest-edge refinement, Rivara 1984), and
    divides every triangle into two, three or four by joining the midpoint of its longest side
@@ -235,22 +257,24 @@ The reply (in the display units, with a `units` map):
 
 | Key | Meaning |
 |---|---|
-| `step`, `body`, `material` | what was solved |
+| `step`, `bodies`; with one body `body`, `material` | what was solved |
 | `cell_size`, `degree`, `basis`, `refine`, `tolerance` | as solved, defaults filled in |
 | `adapt`, `settled` | the rounds that were solved, and the change of the strain energy in the last, (U − U_before) / U (`null` without a round) |
 | `gaps` | `"open"`, or `"joined"` when asked for or when the pieces had to be joined |
 | `triangles` | triangles of the body's surface |
 | `samples` | points the result is sampled at: the vertices of the triangulation and those added between them (step 8) |
-| `unknowns`, `stiffness_entries`, `factor_entries` | the system; `factor_entries` are those of the preconditioner's factors where the iteration gave the solution |
+| `unknowns`, `stiffness_entries`, `factor_entries` | the system, of all the bodies; `factor_entries` are those of the preconditioner's factors where the iteration gave the solution |
 | `cells` | `grid`: cells along X, Y and Z; `inside` the body and `cut` by its surface (of any level, not divided); `levels`: cells that hold material and are not divided, by level from the grid's own; `split`: cells that hold material in separate pieces; `at_gaps`: cells added where gaps end; `smallest_fraction`: the smallest fraction of its volume that a cut cell holds in material |
 | `solved_by` | `"factorization"`, also where an iteration gave way to it (`fallbacks.refactored`), or `"iteration"`, also where the iteration had nothing left to find and took no step (every shape function a single cell's own, or no load on the others) |
 | `iterations`, `iteration_error`, `iteration_condition` | the iteration's steps (0 when the system was factored without one, and when the iteration had nothing to find); its estimate ν / ξ at its last step, no bound of the error left; the ratio of the extreme Ritz values of its steps, at most the condition number of the preconditioned matrix. The last two are `null` unless `solved_by` is `"iteration"` |
-| `max_von_mises`, `max_displacement` | the largest over the points the result is sampled at, as the contour shows them: `value`, where it is (`at`, the `face`), and the `fraction` of its cell's volume that holds material; `null` when no point is in a cell that holds material |
-| `reactions` | per supported face: `face`, `force` |
+| `max_von_mises`, `max_displacement` | the largest over the points the result is sampled at, as the contour shows them: `value`, where it is (`at`, the `body` and the `face`), and the `fraction` of its cell's volume that holds material; `null` when no point is in a cell that holds material |
+| `reactions` | per supported face: `body`, `face`, `force` |
 | `applied_total`, `reaction_total` | force sums along X, Y, Z; a component at or below 10⁻⁹ of the sum of the forces' magnitudes is set to 0 |
 | `volume`, `surface_volume` | the volume the cells hold, and the volume the surface encloses: the difference is the error of the cells' integration |
-| `strain_energy` | ½ ∫ σ : ε dV over the body |
-| `points` | per point of `at`: `at`, `displacement`, `stress` (xx, yy, zz, xy, xz, yz), `von_mises`, `fraction`; the last four are `null` where the point is in no cell that holds material |
+| `strain_energy` | ½ ∫ σ : ε dV over the bodies |
+| `points` | per point of `at`, read on the first body whose material holds it, or where none does (a point on a surface) on the first whose cells hold it: `at`, `body`, `displacement`, `stress` (xx, yy, zz, xy, xz, yz), `von_mises`, `fraction`; all but `at` are `null` where no cell holds it |
+| `parts` | with several bodies, what is each body's own: `body`, `material`, `cell_size`, `adapt`, `settled`, `gaps`, `tolerance`, `triangles`, `unknowns`, `cells`, `volume`, `surface_volume`, `fallbacks`; with one body these are keys of the reply |
+| `bonds` | with several bodies, each bond solved: its `name` and the `area` it joins |
 | `fallbacks` | what the solver did other than what was asked: counts, yes or no, and the `fictitious` stiffness it solved with (below) |
 | `warnings` | each fallback that happened in words, and what was left out |
 
@@ -271,7 +295,8 @@ The reply (in the display units, with a `units` map):
 | `bounded_parameters` | Nitsche parameters that are twice a bound of their eigenvalue and can be well above what is needed | the supports are less accurate in those cells; it never costs stability |
 | `unsettled_parameters` | Nitsche parameters from an eigenvalue iteration that used its steps up before it settled | nothing: each is shown to exceed its eigenvalue, as every parameter is; it has no sentence in `warnings` |
 
-Every other key has its sentence in `warnings` when it happened, as have a material solved with
+Every other key has its sentence in `warnings` when it happened (with several bodies, after the
+name of the body it is of), as have a material solved with
 its elastic constants alone, rotations left out, a step that deforms nothing, points the result
 is sampled at that are in no cell that holds material, and a sampling that a cap stopped short.
 
@@ -282,10 +307,11 @@ The solve keeps its result as the step's, as `solve.static` does, at the points 
 displacement and the stress of the cell that holds it; a point in no cell that holds material
 has none, and the triangles at it are drawn in the colour of a missing value.
 
-- The results display draws it on the body's surface, with the contour and the deformed shape
-  as for a mesh solve, and with lines where faces of the body meet. The other bodies and the
-  imported surfaces shown are drawn beside it as their geometry, without their meshes; while
-  its own body is hidden, the model is drawn instead. A section closes its cut in the colour of a missing value.
+- The results display draws it on the bodies' surfaces, with the contour and the deformed shape
+  as for a mesh solve, and with lines where faces of a body meet. The other bodies and the
+  imported surfaces shown are drawn beside it as their geometry, without their meshes. A body of
+  the result that is hidden is left out of it; while every one of them is hidden, the model is
+  drawn instead. A section closes its cut in the colour of a missing value.
 - `solve.probe` reads it `at` points (the sampled point nearest each, with its `body`, its
   `face` and its `distance`) or at the `nodes` its replies name; a `set` or `elements` are refused.
 - `results.reactions` sums the reactions of the supported faces, over every set of faces asked
@@ -299,7 +325,7 @@ has none, and the triangles at it are drawn in the colour of a missing value.
 - It goes stale on the same rule as a mesh solve's result, after an edit of anything the step
   reads: the step and the loads, supports and sets it uses, every material and section, the
   model's mesh (its nodes and elements, though the grid solve does not use them), connections
-  such as ties, contacts and springs, and the files the design and imported meshes come from.
+  such as bonds, ties, contacts and springs, and the files the design and imported meshes come from.
   A design edit (a defeature, a partition, a face merge or split, another design opened) leaves
   it stale too: it rebuilds the whole design, even when it changes another body. Other edits,
   such as one to another step or a mesh seed, leave it current, and undo brings it back. An
@@ -330,7 +356,7 @@ meshing corpus under its own weight (`corpus.rs`); the iteration (`iteration.rs`
 
 ## Limitations
 
-- One body of the open design, solved on its own. Several bodies in one solve and imported
+- Bodies of the open design, one on its own or several held to each other by bonds. Imported
   surface meshes are refused as "not supported yet: …" (with imported surfaces and no open
   design the command is not available); a cell of a partitioned body and a model with contacts,
   ties, couplings, point masses, springs or initial fields are refused.

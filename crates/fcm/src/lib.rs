@@ -133,7 +133,7 @@ pub use cell::{Curved, Grip};
 pub use grid::{MAX_DEPTH, MAX_REFINE};
 pub use iterative::{STOP_WINDOW, step_bound};
 pub use legendre::MAX_DEGREE;
-pub use solve::{Basis, Change, Load, Material, Options, Reaction, Solution, Solver, Stats, Support, solve};
+pub use solve::{Basis, Change, Load, Material, Options, Reaction, Solution, Solver, Stats, Support, finest_cell, solve};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {

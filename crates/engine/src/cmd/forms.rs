@@ -3666,7 +3666,10 @@ const GRID_DEGREES: i64 = fieldcraft_fcm::MAX_DEGREE as i64;
 const GRID_LEVELS: i64 = fieldcraft_fcm::MAX_REFINE as i64;
 pub const SOLVE_STATIC_GRID: &[Field] = &[
     STEP,
-    reference("body", "Body", C::Body).help("The body to solve; the only one when empty.").hint("the only one"),
+    reference("body", "Body", C::Body).help("One body to solve; leave it empty to solve the bodies below.").hint("the bodies below"),
+    references("bodies", "Bodies", C::Body)
+        .help("The bodies to solve, held to each other by their bonds; the only body, or every body with a section, when both are empty.")
+        .hint("every body with a section"),
     above_zero("cell_size", "Cell size", D::Length)
         .help("The size of the grid's cubic cells; a twentieth of the body's bounding-box diagonal when empty. Smaller cells resolve more and cost more.")
         .hint("automatic"),

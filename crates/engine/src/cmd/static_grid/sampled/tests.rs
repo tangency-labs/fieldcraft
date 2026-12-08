@@ -9,13 +9,11 @@ fn square() -> (Vec<[f64; 3]>, Vec<[u32; 3]>, Vec<u32>) {
     (vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], vec![[0, 1, 2], [0, 2, 3]], vec![0, 1])
 }
 
-/// What was read stays with its point, and the surface the display draws: every point a node labelled from [`GRID_LABELS`] in order,
-/// every triangle with its points' labels and its normal, and as feature lines the square's
-/// outline and the diagonal between its two faces, no side inside a face.
+/// The display draws the refined square: its labelled nodes, its triangles and faces' outlines.
 #[test]
 fn the_display_has_the_faces_outlines() {
     let (points, triangles, faces) = square();
-    let s = refine(&points, &triangles, &faces, |x| (0.3, x)).unwrap();
+    let s = refine(&points, &triangles, &faces, |x, _| (0.3, x)).unwrap();
     // What was read at each point stays with it, and each point lies on its triangles' face.
     assert_eq!(s.values, s.points);
     for (p, face) in s.points.iter().zip(s.point_faces()) {
@@ -31,6 +29,7 @@ fn the_display_has_the_faces_outlines() {
         assert_eq!(tri.nodes, t.map(|i| GRID_LABELS + i));
         assert!((tri.normal.z - 1.0).abs() < 1e-12, "{tri:?}");
     }
+    // The feature lines are the square's outline and the diagonal between its two faces.
     let length: f64 = d.edges.iter().map(|e| (e.p[1] - e.p[0]).len()).sum();
     assert!((length - 4.0 - 2.0f64.sqrt()).abs() < 1e-12, "{length}");
     assert!(d.edges.iter().all(|e| e.feature));

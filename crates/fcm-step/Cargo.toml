@@ -1,6 +1,6 @@
 [package]
 name = "fieldcraft-fcm-step"
-description = "FieldCraft's grid step: a model and one body's tagged surface solved by the finite cell solver and sampled on the surface, with no session"
+description = "FieldCraft's grid step: a model and its bodies' tagged surfaces solved by the finite cell solver and sampled on the surfaces, with no session"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
