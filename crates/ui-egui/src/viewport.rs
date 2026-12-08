@@ -174,10 +174,6 @@ pub(crate) fn beside_card(app: &ModelApp, rect: Rect) -> Rect {
     for card in app.shell.cards.iter().filter(|c| c.intersects(rect)) {
         content.min.y = kit::within(card.bottom() + gap, content.top(), content.bottom());
     }
-    // The compass's column starts below a folded card standing over it, not below every folded card.
-    let compass = axis_view_rect(rect);
-    let column = Rect::from_min_max(pos2(compass.left(), rect.top()), pos2(compass.right(), rect.bottom()));
-    content.min.y = kit::within(app.shell.below_folded(column, content.top(), gap), content.top(), content.bottom());
     if let Some(top) = app.shell.top_dock_bottom {
         content.min.y = kit::within(top + gap, content.top(), content.bottom());
     }
@@ -201,11 +197,11 @@ pub(crate) fn beside_card(app: &ModelApp, rect: Rect) -> Rect {
 /// navigation bar and the cards.
 fn overlays(app: &mut ModelApp, ui: &egui::Ui, rect: Rect, content: Rect, t: &Tokens) -> Vec<Rect> {
     let mut out: Vec<Rect> =
-        [axis_view_rect(content), navigation::bar_rect(rect, content)].into_iter().filter(|r| content.contains_rect(*r)).collect();
+        [compass_rect(app, content), navigation::bar_rect(rect, content)].into_iter().filter(|r| content.contains_rect(*r)).collect();
     out.extend(app.shell.covered());
     if let Some(plot) = app.plot() {
-        let bar = selection_bar_rect(ui.ctx());
-        let legend = crate::results_panel::legend_rect(&plot, &ui.painter_at(rect), rect, content, bar, t);
+        let avoid = legend_avoid(app, ui.ctx(), content);
+        let legend = crate::results_panel::legend_rect(&plot, &ui.painter_at(rect), rect, content, &avoid, app.ui.legend_anchor, t);
         app.place("legend", legend);
         out.push(legend);
     }
@@ -449,6 +445,21 @@ const SELECTION_BAR: &str = "fc_selection_bar";
 
 /// Where the selection bar was drawn last: egui keeps an area's rectangle after it stops being
 /// drawn, so a hidden bar (the Start screen) still answers with where it was.
+/// The compass in `content`, below the folded side cards' header strips that stand over its column.
+pub(crate) fn compass_rect(app: &ModelApp, content: Rect) -> Rect {
+    let area = axis_view_rect(content);
+    let column = Rect::from_min_max(pos2(area.left(), content.top()), pos2(area.right(), content.bottom()));
+    let top = app.shell.below_folded(column, area.top(), kit::SHELL_GAP);
+    area.translate(vec2(0.0, top - area.top()))
+}
+
+/// What the legend keeps clear of beyond the navigation bar: the selection bar, the folded side
+/// cards' header strips and the compass (when it is drawn in `content`).
+pub(crate) fn legend_avoid(app: &ModelApp, ctx: &egui::Context, content: Rect) -> Vec<Rect> {
+    let compass = Some(compass_rect(app, content)).filter(|c| content.contains_rect(*c));
+    selection_bar_rect(ctx).into_iter().chain(app.shell.folded.iter().copied()).chain(compass).collect()
+}
+
 pub(crate) fn selection_bar_rect(ctx: &egui::Context) -> Option<Rect> {
     ctx.memory(|m| m.area_rect(egui::Id::unique(SELECTION_BAR)))
 }
@@ -1032,7 +1043,7 @@ fn view_along(d: Vec3) -> StandardView {
     best.0
 }
 
-fn axis_view_rect(rect: Rect) -> Rect {
+pub(crate) fn axis_view_rect(rect: Rect) -> Rect {
     Rect::from_center_size(pos2(rect.right() - 68.0, rect.top() + 68.0), Vec2::splat(116.0))
 }
 
@@ -1040,7 +1051,7 @@ fn axis_view_rect(rect: Rect) -> Rect {
 /// poses them, as SolidCraft draws it. Clicking a tip looks along it, the house returns to the
 /// home view.
 fn axis_view(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
-    let area = axis_view_rect(rect);
+    let area = compass_rect(app, rect);
     if !rect.contains_rect(area) {
         return;
     }
@@ -1191,12 +1202,26 @@ mod tests {
         app.shell.clear(crate::shell::HistoryDock::Bottom);
         app.shell.set_panel_geometry(solidcraft_panel_layout::Zone::Right, strip, true);
         let folded = super::beside_card(&app, view);
-        assert_eq!((folded.right(), folded.top()), (1400.0, strip.bottom() + gap));
+        assert_eq!((folded.right(), folded.top()), (1400.0, 40.0), "the strip does not lower the shared content");
+        let compass = super::compass_rect(&app, folded);
+        assert_eq!(compass.top(), strip.bottom() + gap, "the compass goes below the strip over its column");
         assert_eq!(app.shell.covered().count(), 1, "framing still keeps clear of the strip");
         app.shell.clear(crate::shell::HistoryDock::Bottom);
         app.shell.set_panel_geometry(solidcraft_panel_layout::Zone::Right, egui::Rect::from_min_max(strip.min, egui::pos2(1390.0, 880.0)), false);
         let open = super::beside_card(&app, view);
         assert_eq!((open.right(), open.top()), (1090.0 - gap, 40.0));
+        // A strip under the right dock's edge: the compass, drawn from the narrowed content, clears it.
+        app.shell.clear(crate::shell::HistoryDock::Bottom);
+        app.shell.set_panel_geometry(
+            solidcraft_panel_layout::Zone::Right,
+            egui::Rect::from_min_max(egui::pos2(970.0, 100.0), egui::pos2(1390.0, 880.0)),
+            false,
+        );
+        let narrow = egui::Rect::from_min_max(egui::pos2(0.0, 40.0), egui::pos2(1280.0, 900.0));
+        let strip = egui::Rect::from_min_size(egui::pos2(650.0, 165.0), egui::vec2(310.0, 32.0));
+        app.shell.set_panel_geometry(solidcraft_panel_layout::Zone::Left, strip, true);
+        let content = super::beside_card(&app, narrow);
+        assert!(!super::compass_rect(&app, content).intersects(strip));
         // A folded card on the left does not lower the compass's column on the right.
         app.shell.clear(crate::shell::HistoryDock::Bottom);
         app.shell.set_panel_geometry(

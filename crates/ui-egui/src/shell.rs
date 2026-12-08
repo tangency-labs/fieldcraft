@@ -20,6 +20,139 @@ pub enum HistoryDock {
     Bottom,
 }
 
+/// The viewport corner a [`LegendAnchor`] measures from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// Where the results legend sits in the viewport content: the nearest corner and the legend's
+/// distance from it in points, so a window resize keeps it in its corner. Remembered per user.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "LegendAnchorWire")]
+pub struct LegendAnchor {
+    pub corner: Corner,
+    /// `[dx, dy]` from that corner, each in `0..=`[`LegendAnchor::MAX_OFFSET`].
+    pub offset: [f32; 2],
+}
+
+/// What `ui.set` and the preferences hold: a corner name alone (the default margin), or a corner with its offset.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum LegendAnchorWire {
+    Corner(Corner),
+    Full { corner: Corner, offset: Option<[f32; 2]> },
+}
+
+impl TryFrom<LegendAnchorWire> for LegendAnchor {
+    type Error = String;
+
+    fn try_from(wire: LegendAnchorWire) -> Result<Self, String> {
+        let (corner, offset) = match wire {
+            LegendAnchorWire::Corner(corner) => (corner, Self::margin()),
+            LegendAnchorWire::Full { corner, offset } => (corner, offset.unwrap_or_else(Self::margin)),
+        };
+        if offset.iter().any(|v| !v.is_finite() || !(0.0..=Self::MAX_OFFSET).contains(v)) {
+            return Err(format!("`legend_anchor` offset must be finite and within 0-{} points", Self::MAX_OFFSET));
+        }
+        Ok(LegendAnchor { corner, offset })
+    }
+}
+
+impl Default for LegendAnchor {
+    fn default() -> Self {
+        LegendAnchor { corner: Corner::TopLeft, offset: Self::margin() }
+    }
+}
+
+impl LegendAnchor {
+    /// The default distance from the corner: the theme's `space_12`.
+    fn margin() -> [f32; 2] {
+        [Tokens::get().space_12; 2]
+    }
+    /// The largest offset accepted (a viewport is never wider).
+    pub const MAX_OFFSET: f32 = 16384.0;
+
+    /// The anchor that keeps `frame`'s top where it is in `content`: the corner nearest its centre,
+    /// measured as the legend of `natural_height` (before its bands are fitted to the room)
+    /// would sit from a bottom corner, or from the top corner on that side when that would not fit or
+    /// the legend is fitted (its top, not its bottom, is what stays).
+    pub fn of(frame: Rect, content: Rect, natural_height: f32) -> Self {
+        let natural = Rect::from_min_size(frame.min, egui::vec2(frame.width(), natural_height.max(frame.height())));
+        let left = frame.center().x < content.center().x;
+        let fitted = frame.height() < natural_height;
+        let top = frame.center().y < content.center().y || natural.bottom() > content.bottom() || fitted;
+        let corner = match (left, top) {
+            (true, true) => Corner::TopLeft,
+            (false, true) => Corner::TopRight,
+            (true, false) => Corner::BottomLeft,
+            (false, false) => Corner::BottomRight,
+        };
+        let dx = if left { frame.left() - content.left() } else { content.right() - frame.right() };
+        let dy = if top { frame.top() - content.top() } else { content.bottom() - natural.bottom() };
+        LegendAnchor { corner, offset: [kit::within(dx, 0.0, Self::MAX_OFFSET), kit::within(dy, 0.0, Self::MAX_OFFSET)] }
+    }
+
+    /// Where a legend of `size` sits in `content`, kept inside it.
+    pub fn place(self, content: Rect, size: egui::Vec2) -> Rect {
+        let [dx, dy] = self.offset;
+        let (left, top) = match self.corner {
+            Corner::TopLeft => (content.left() + dx, content.top() + dy),
+            Corner::TopRight => (content.right() - dx - size.x, content.top() + dy),
+            Corner::BottomLeft => (content.left() + dx, content.bottom() - dy - size.y),
+            Corner::BottomRight => (content.right() - dx - size.x, content.bottom() - dy - size.y),
+        };
+        let x = left.min(content.right() - size.x).max(content.left());
+        let y = top.min(content.bottom() - size.y).max(content.top());
+        Rect::from_min_size(pos2(x, y), size)
+    }
+
+    /// `frame` moved clear of every `avoid` rectangle (a `gap` apart). Candidates, in order: the
+    /// anchored spot; for each obstacle the spot just below it (above it from a bottom corner)
+    /// and the other vertical one, then those beside it; each kept inside `content` sideways
+    /// and not above its top. The first clear one that also ends inside `content` wins, vertical
+    /// before sideways; failing that the first clear one that starts inside `content` and runs past the bottom (the
+    /// caller's band fitting shrinks it). With none clear the anchored spot stays, shrunk the same way.
+    fn clear_of(self, frame: Rect, content: Rect, avoid: impl IntoIterator<Item = Rect>, gap: f32) -> Rect {
+        let avoid: Vec<Rect> = avoid.into_iter().collect();
+        let (size, top) = (frame.size(), matches!(self.corner, Corner::TopLeft | Corner::TopRight));
+        let inside = |p: egui::Pos2| {
+            let x = kit::within(p.x, content.left(), (content.right() - size.x).max(content.left()));
+            Rect::from_min_size(pos2(x, p.y.max(content.top())), size)
+        };
+        // Strict: a spot exactly `gap` away is clear.
+        let overlap = |a: Rect, b: Rect| a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y;
+        let clear = |c: &Rect| avoid.iter().all(|r| !overlap(r.expand(gap), *c));
+        if clear(&frame) {
+            return frame;
+        }
+        let (mut vertical, mut sideways) = (Vec::new(), Vec::new());
+        for r in &avoid {
+            let (above, below) = (pos2(frame.left(), r.top() - gap - size.y), pos2(frame.left(), r.bottom() + gap));
+            vertical.extend(if top { [below, above] } else { [above, below] }.map(inside));
+            sideways.extend([pos2(r.left() - gap - size.x, frame.top()), pos2(r.right() + gap, frame.top())].map(inside));
+        }
+        let pick = |list: &[Rect], fit: bool| {
+            list.iter().copied().find(|c| clear(c) && (if fit { c.bottom() <= content.bottom() } else { c.top() < content.bottom() }))
+        };
+        pick(&vertical, true).or_else(|| pick(&sideways, true)).or_else(|| pick(&vertical, false)).unwrap_or(frame)
+    }
+
+    /// Where a legend of `size` goes in `content` (`view` is the whole viewport): from its corner,
+    /// clear of the `avoid` rectangles (the selection bar, folded cards, the compass) and, from a
+    /// bottom corner, the navigation bar.
+    pub fn frame(self, content: Rect, view: Rect, size: egui::Vec2, avoid: &[Rect], gap: f32) -> Rect {
+        let nav = crate::navigation::bar_rect(view, content);
+        let bottom = matches!(self.corner, Corner::BottomLeft | Corner::BottomRight);
+        self.clear_of(self.place(content, size), content, avoid.iter().copied().chain(bottom.then_some(nav)), gap)
+    }
+}
+
 /// Zone-keyed exclusion geometry over the viewport this frame. Window state, never saved.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -184,6 +317,62 @@ mod tests {
         // A card squeezed past the window gives an empty space, never a panic.
         s.cards = vec![Rect::from_min_size(pos2(0.0, 2000.0), vec2(10.0, 10.0))];
         assert_eq!(s.panel_space(full).height(), 0.0);
+    }
+
+    #[test]
+    fn the_legend_anchor_keeps_its_corner_and_stays_inside() {
+        let content = Rect::from_min_size(pos2(10.0, 50.0), vec2(1000.0, 600.0));
+        let size = vec2(200.0, 100.0);
+        assert_eq!(LegendAnchor::default().place(content, size).min, pos2(22.0, 62.0));
+        let moved = Rect::from_min_size(pos2(700.0, 500.0), size);
+        let anchor = LegendAnchor::of(moved, content, moved.height());
+        assert_eq!((anchor.corner, anchor.offset), (Corner::BottomRight, [110.0, 50.0]));
+        assert_eq!(anchor.place(content, size), moved);
+        let wider = Rect::from_min_size(content.min, vec2(1400.0, 800.0));
+        assert_eq!(anchor.place(wider, size).max, pos2(1410.0 - 110.0, 850.0 - 50.0));
+        // A window smaller than the legend and offset gives a rectangle at the content's edge, never outside.
+        let tiny = Rect::from_min_size(content.min, vec2(100.0, 60.0));
+        assert_eq!(anchor.place(tiny, size).min, tiny.min);
+    }
+
+    #[test]
+    fn a_bottom_legend_with_no_room_above_the_compass_goes_beside_it() {
+        let content = Rect::from_min_size(pos2(0.0, 100.0), vec2(1000.0, 406.0));
+        let compass = crate::viewport::axis_view_rect(content);
+        let anchor = LegendAnchor { corner: Corner::BottomRight, offset: [0.0, 0.0] };
+        let nav = crate::navigation::bar_rect(content, content);
+        let frame = anchor.frame(content, content, vec2(200.0, 380.0), &[compass], 6.0);
+        assert!(!frame.intersects(compass) && !frame.intersects(nav), "{frame:?} over {compass:?} or {nav:?}");
+    }
+
+    #[test]
+    fn a_later_obstacle_never_pushes_the_legend_back_onto_an_earlier_one() {
+        let content = Rect::from_min_max(pos2(0.0, 100.0), pos2(1000.0, 700.0));
+        let compass = Rect::from_min_max(pos2(874.0, 110.0), pos2(990.0, 226.0));
+        let anchor = LegendAnchor { corner: Corner::BottomRight, offset: [0.0, 0.0] };
+        let nav = crate::navigation::bar_rect(content, content);
+        let frame = anchor.frame(content, content, vec2(400.0, 446.0), &[compass], 6.0);
+        assert!(!frame.intersects(compass) && !frame.intersects(nav), "{frame:?} over {compass:?} or {nav:?}");
+    }
+
+    #[test]
+    fn with_every_candidate_blocked_the_legend_keeps_its_anchored_spot() {
+        let content = Rect::from_min_max(pos2(0.0, 100.0), pos2(1000.0, 700.0));
+        let anchor = LegendAnchor { corner: Corner::TopLeft, offset: [12.0, 12.0] };
+        let size = vec2(300.0, 200.0);
+        let frame = anchor.frame(content, content, size, &[content.expand(500.0)], 6.0);
+        assert_eq!(frame, anchor.place(content, size));
+    }
+
+    #[test]
+    fn the_legend_anchor_reads_a_corner_or_an_offset_and_refuses_hostile_numbers() {
+        let read = |v: serde_json::Value| serde_json::from_value::<LegendAnchor>(v);
+        assert_eq!(read(serde_json::json!("bottom_right")).map(|a| a.corner).ok(), Some(Corner::BottomRight));
+        let a = read(serde_json::json!({"corner": "top_right", "offset": [30.0, 40.0]})).unwrap();
+        assert_eq!((a.corner, a.offset), (Corner::TopRight, [30.0, 40.0]));
+        assert!(read(serde_json::json!({"corner": "top_right", "offset": [-1.0, 0.0]})).is_err());
+        assert!(read(serde_json::json!({"corner": "top_right", "offset": [1e30, 0.0]})).is_err());
+        assert!(read(serde_json::json!("middle")).is_err());
     }
 
     #[test]

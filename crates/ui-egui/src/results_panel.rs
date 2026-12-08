@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use crate::ModelApp;
 use crate::results::{Plot, components, count, number, number_in, with_unit};
+use crate::shell::LegendAnchor;
 use crate::theme::Tokens;
 use fieldcraft_render::contour::min_max;
 use solidcraft_ui_kit as kit;
@@ -40,17 +41,24 @@ const LABEL_PAD: egui::Vec2 = vec2(8.0, 4.0);
 pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, t: &Tokens) {
     if crate::monitor::active(app) {
         let beside = crate::viewport::beside_card(app, rect);
-        crate::monitor::draw_legend(app, &ui.painter_at(rect), beside, t);
+        if let Some((frame, natural)) = crate::monitor::draw_legend(app, &ui.painter_at(rect), beside, t) {
+            drag_legend(app, ui, frame, natural, beside);
+        }
         return;
     }
     let Some(plot) = app.plot() else { return };
     let painter = ui.painter_at(rect);
-    let bar = crate::viewport::selection_bar_rect(ui.ctx());
     // The legend sits beside the browser card.
     let beside = crate::viewport::beside_card(app, rect);
-    let extremes = legend(&plot, &painter, rect, beside, bar, t);
+    let avoid = crate::viewport::legend_avoid(app, ui.ctx(), beside);
+    let mut layout = legend_layout(&plot, &painter, rect, beside, &avoid, app.ui.legend_anchor, t);
+    // A drag moved the anchor: lay it out again from there.
+    if drag_legend(app, ui, layout.frame, layout.natural_height, beside) {
+        layout = legend_layout(&plot, &painter, rect, beside, &avoid, app.ui.legend_anchor, t);
+    }
     // The markers and their labels keep off the legend: its Max and Min lines name a node under it.
-    let covered = plot.contour.as_ref().map(|_| legend_layout(&plot, &painter, rect, beside, bar, t).frame);
+    let covered = plot.contour.as_ref().map(|_| layout.frame);
+    let extremes = legend(&plot, &painter, layout, t);
     // A clean capture is the picture alone: no pins and no probe card over it.
     let placed = if app.ui.result_extremes && app.chrome_drawn() { markers(app, &plot, &painter, rect, covered, t) } else { Vec::new() };
     // The probe card keeps clear of the cards and the controls over the viewport, so its close
@@ -97,12 +105,28 @@ fn focus_node(app: &mut ModelApp, plot: &Plot, node: u32) {
     let _ = app.probe_node(node);
 }
 
+/// Dragging the legend by its body moves it: the anchor becomes the corner nearest where it is
+/// let go, with its distance from that corner, so a resize keeps it in place. Whether it moved.
+fn drag_legend(app: &mut ModelApp, ui: &egui::Ui, frame: Rect, natural_height: f32, content: Rect) -> bool {
+    if !app.chrome_drawn() {
+        return false;
+    }
+    let response = ui.interact(frame, ui.scope_id().with("fc_legend_drag"), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        app.ui.legend_anchor = crate::shell::LegendAnchor::of(frame.translate(response.drag_delta()), content, natural_height);
+    }
+    response.dragged()
+}
+
 /// What the legend shows and where: its frame, title and text lines.
 struct Legend {
     frame: Rect,
     title: String,
     lines: Vec<(String, Color32)>,
     band_height: f32,
+    /// The frame's height before its bands are fitted to the room.
+    natural_height: f32,
 }
 
 const LEGEND_LINE: f32 = 16.0;
@@ -111,8 +135,8 @@ const LEGEND_GAP: f32 = 6.0;
 
 /// Where the legend of `plot` goes in `rect`, the part of the viewport `view` clear of the cards,
 /// clear of the selection `bar` (a fit leaves it free).
-pub fn legend_rect(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, bar: Option<Rect>, t: &Tokens) -> Rect {
-    legend_layout(plot, painter, view, rect, bar, t).frame
+pub fn legend_rect(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, avoid: &[Rect], anchor: LegendAnchor, t: &Tokens) -> Rect {
+    legend_layout(plot, painter, view, rect, avoid, anchor, t).frame
 }
 
 /// Whether the card offers deformation rows: a cavity mode, a magnetostatic field and a fluid flow are not deformations.
@@ -196,7 +220,7 @@ fn frame_text(increments: bool, k: usize, n: usize, at: f64, time_unit: Option<&
 
 /// The legend's text and frame: top left (below the selection bar when they would meet), as wide
 /// as its longest line. All bands fit above navigation; short plots thin their tick labels.
-fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, bar: Option<Rect>, t: &Tokens) -> Legend {
+fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, avoid: &[Rect], anchor: LegendAnchor, t: &Tokens) -> Legend {
     let mut lines: Vec<(String, Color32)> = Vec::new();
     let title = title(plot);
     let fluid = fluid_result(plot);
@@ -250,7 +274,6 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, b
         lines.push(("Stale: the model changed since this step was solved".into(), t.warm));
     }
     let k = solidcraft_theme::Tokens::get();
-    let origin = rect.left_top() + vec2(k.space_12, k.space_12);
     let font = FontId::proportional(k.font_body);
     let line_h = LEGEND_LINE;
     let bands = plot.contour.as_ref().map(|l| &l.bands);
@@ -267,19 +290,21 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, b
     // Padding and title, the lines, then the swatches with the range lines under them.
     let fixed_height = 36.0 + line_h * lines.len() as f32 + if bands.is_some() { 16.0 + 2.0 * line_h } else { 0.0 };
     let height = fixed_height + bands.map_or(0.0, |b| swatches(b) as f32 * SWATCH.y);
-    let mut frame = Rect::from_min_size(origin, vec2(width, height));
-    // A viewport too narrow for the legend beside the selection bar puts it below the bar (#559).
-    if let Some(b) = bar.filter(|b| b.expand(LEGEND_GAP).intersects(frame)) {
-        frame = Rect::from_min_size(pos2(origin.x, b.bottom() + LEGEND_GAP), frame.size());
-    }
+    // From its corner, clear of the other overlays (and above the navigation bar from a bottom corner).
+    let nav = crate::navigation::bar_rect(view, rect);
+    let mut frame = anchor.frame(rect, view, vec2(width, height), avoid, LEGEND_GAP);
     // Reserve the full-size title, metadata and clickable extremes before giving the bands
     // their room. Keep the over-limit band full height so its true/clamped maxima stay legible.
-    let nav = crate::navigation::bar_rect(view, rect);
-    let bottom = if frame.left() < nav.right() && frame.right() > nav.left() { nav.top() - LEGEND_GAP } else { rect.bottom() - 12.0 };
+    let over_nav = frame.left() < nav.right() && frame.right() > nav.left();
+    let bottom = if over_nav { nav.top() - LEGEND_GAP } else { rect.bottom() - 12.0 };
     let over_height = bands.map_or(0.0, |b| (u32::from(b.over) + u32::from(b.under_band().is_some())) as f32 * SWATCH.y);
     let band_height = bands.map_or(SWATCH.y, |b| ((bottom - frame.top() - fixed_height - over_height) / b.count.max(1) as f32).clamp(1.0, SWATCH.y));
     frame.max.y = frame.top() + fixed_height + over_height + bands.map_or(0.0, |b| b.count as f32 * band_height);
-    Legend { frame, title, lines, band_height }
+    // What the bands cannot shrink (no bands, or their minimum) goes up above the navigation bar.
+    if over_nav && frame.bottom() > bottom {
+        frame = frame.translate(vec2(0.0, (bottom - frame.bottom()).max(rect.top() - frame.top())));
+    }
+    Legend { frame, title, lines, band_height, natural_height: height }
 }
 
 /// The legend's swatches: the bands, the "over" band above a clamped maximum and the "under" band below a clamped minimum.
@@ -289,8 +314,8 @@ fn swatches(b: &fieldcraft_render::contour::Bands) -> u32 {
 
 /// The legend, top left under the view buttons. Returns the Max and Min lines' rects with their
 /// nodes.
-fn legend(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, bar: Option<Rect>, t: &Tokens) -> Vec<(Rect, u32)> {
-    let Legend { frame, title, lines, band_height } = legend_layout(plot, painter, view, rect, bar, t);
+fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> Vec<(Rect, u32)> {
+    let Legend { frame, title, lines, band_height, .. } = layout;
     let origin = frame.min;
     let k = solidcraft_theme::Tokens::get();
     let (font, line_h) = (FontId::proportional(k.font_body), LEGEND_LINE);
@@ -1733,7 +1758,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let view = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
-            let legend = legend_layout(&capped, &ui.ctx().debug_painter(), view, view, None, &Tokens::dark());
+            let legend = legend_layout(&capped, &ui.ctx().debug_painter(), view, view, &[], LegendAnchor::default(), &Tokens::dark());
             assert!(legend.lines.iter().any(|(line, _)| line == "Field not saved at this increment"));
         });
         out.textures_delta.clear();
@@ -1756,8 +1781,8 @@ mod tests {
             plot.stale = stale;
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 let painter = ui.painter_at(view);
-                let layout = legend_layout(&plot, &painter, view, view, bar, &t);
-                let targets = legend(&plot, &painter, view, view, bar, &t);
+                let layout = legend_layout(&plot, &painter, view, view, bar.as_slice(), LegendAnchor::default(), &t);
+                let targets = legend(&plot, &painter, legend_layout(&plot, &painter, view, view, bar.as_slice(), LegendAnchor::default(), &t), &t);
                 assert_eq!(targets.len(), 2);
                 assert!(layout.band_height < SWATCH.y);
                 for (target, node) in targets {
@@ -1848,6 +1873,24 @@ mod tests {
 
     /// A3-3: a marker under the legend is not drawn over it, and a label that would cover the
     /// legend goes under (or over) it instead; with no free place the label is left out.
+    #[test]
+    fn a_legend_without_bands_goes_up_above_the_navigation_bar() {
+        let ctx = egui::Context::default();
+        let content = Rect::from_min_max(pos2(0.0, 100.0), pos2(1000.0, 700.0));
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("solve.run", json!({})).unwrap();
+        let mut plot = app.plot().unwrap().as_ref().clone();
+        plot.contour = None;
+        let anchor = LegendAnchor { corner: crate::shell::Corner::TopLeft, offset: [500.0, LegendAnchor::MAX_OFFSET] };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let layout = legend_layout(&plot, &ui.ctx().debug_painter(), content, content, &[], anchor, &Tokens::dark());
+            let nav = crate::navigation::bar_rect(content, content);
+            assert!(!layout.frame.intersects(nav) && content.contains_rect(layout.frame), "{:?} over {nav:?}", layout.frame);
+        });
+        out.textures_delta.clear();
+    }
+
     #[test]
     fn markers_and_their_labels_keep_off_the_legend() {
         let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 400.0));
@@ -1942,7 +1985,8 @@ mod tests {
         let t = Tokens::get(true);
         let view = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            legend(&plot, &ui.painter_at(view), view, view, None, &t);
+            let painter = ui.painter_at(view);
+            legend(&plot, &painter, legend_layout(&plot, &painter, view, view, &[], LegendAnchor::default(), &t), &t);
         });
         out.textures_delta.clear();
         let rights: Vec<f32> = out

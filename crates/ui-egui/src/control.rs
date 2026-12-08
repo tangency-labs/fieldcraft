@@ -1575,6 +1575,24 @@ mod tests {
     }
 
     #[test]
+    fn ui_set_places_the_legend_and_refuses_hostile_offsets() {
+        let mut app = ModelApp::new(Session::default());
+        let r = call(&mut app, "ui.set", json!({"legend_anchor": "bottom_right"}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(app.ui.legend_anchor.corner, crate::shell::Corner::BottomRight);
+        let r = call(&mut app, "ui.set", json!({"legend_anchor": {"corner": "top_right", "offset": [40.0, 80.0]}}));
+        assert_eq!(r["ok"], true, "{r}");
+        let inspect = call(&mut app, "ui.inspect", json!({}));
+        assert_eq!(inspect["result"]["ui"]["legend_anchor"], json!({"corner": "top_right", "offset": [40.0, 80.0]}));
+        for bad in [json!({"corner": "top_right", "offset": [-5.0, 0.0]}), json!({"corner": "top_right", "offset": [1e30, 0.0]}), json!("centre")] {
+            assert_eq!(call(&mut app, "ui.set", json!({"legend_anchor": bad.clone()}))["ok"], false, "{bad}");
+        }
+        assert_eq!(app.ui.legend_anchor.corner, crate::shell::Corner::TopRight, "a refusal changes nothing");
+        assert_eq!(call(&mut app, "ui.reset_layout", json!({}))["ok"], true);
+        assert_eq!(app.ui.legend_anchor, crate::shell::LegendAnchor::default());
+    }
+
+    #[test]
     fn ui_set_propagates_panel_visibility_error() {
         let mut app = ModelApp::new(Session::default());
         // Toggling Timeline off and back on while docked at Top succeeds (top-strip availability

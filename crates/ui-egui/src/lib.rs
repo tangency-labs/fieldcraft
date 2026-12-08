@@ -150,6 +150,9 @@ pub struct UiState {
     pub show_timeline: bool,
     /// Where History docks, top or bottom (its grip moves it; remembered per user).
     pub history_dock: shell::HistoryDock,
+    /// Where the results legend sits (the nearest corner and its distance; dragging the legend
+    /// sets it; remembered per user).
+    pub legend_anchor: shell::LegendAnchor,
     /// The status bar along the window's bottom edge (Settings › General › Window; off by default,
     /// remembered per user).
     pub status_bar: bool,
@@ -192,6 +195,7 @@ impl Default for UiState {
             browser_eye_left: false,
             show_timeline: true,
             history_dock: shell::HistoryDock::default(),
+            legend_anchor: shell::LegendAnchor::default(),
             status_bar: false,
             nav_preset: navigation::DEFAULT_PRESET.into(),
             reverse_zoom: false,
@@ -853,6 +857,7 @@ impl ModelApp {
         self.ui.browser_eye_left = self.prefs.browser_eye_left;
         self.ui.status_bar = self.prefs.status_bar;
         self.ui.history_dock = self.prefs.history_dock;
+        self.ui.legend_anchor = self.prefs.legend_anchor;
         // The theme the window opens in; one that follows the system is corrected at the first
         // frame, once the window says how the system is.
         self.appearance = self.prefs.appearance();
@@ -3014,6 +3019,7 @@ impl ModelApp {
             return Err(err);
         }
         self.ui.history_dock = shell::HistoryDock::Bottom;
+        self.ui.legend_anchor = shell::LegendAnchor::default();
         self.ui.browser_float = false;
         self.ui.show_tree = true;
         self.ui.show_timeline = true;
@@ -3183,6 +3189,7 @@ impl ModelApp {
             || u.browser_eye_left != p.browser_eye_left
             || u.status_bar != p.status_bar
             || u.history_dock != p.history_dock
+            || u.legend_anchor != p.legend_anchor
             || (!self.pointer_held && self.appearance != p.appearance());
         if !panel_dirty && !ui_changed {
             self.prefs_retry = None;
@@ -3201,6 +3208,7 @@ impl ModelApp {
         next.browser_eye_left = self.ui.browser_eye_left;
         next.status_bar = self.ui.status_bar;
         next.history_dock = self.ui.history_dock;
+        next.legend_anchor = self.ui.legend_anchor;
         if !self.pointer_held {
             next.set_appearance(self.appearance.clone());
         }

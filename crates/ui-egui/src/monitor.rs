@@ -465,6 +465,10 @@ struct PreviewLegend {
     bands: Bands,
     /// The wall layer's extremes beyond the range, as a line under the swatches.
     wall: Option<String>,
+    /// One swatch's height: squeezed when the legend would run onto the navigation bar.
+    swatch_h: f32,
+    /// The frame's height before the swatches are fitted to the room.
+    natural_h: f32,
 }
 
 const LEGEND_SWATCH: egui::Vec2 = vec2(18.0, 9.0);
@@ -489,8 +493,25 @@ fn preview_legend(app: &ModelApp, painter: &egui::Painter, content: Rect) -> Opt
     let beside = LEGEND_SWATCH.x + LEGEND_PAD + text_w(&format!("max {}", number(hi))).max(text_w(&format!("min {}", number(lo))));
     let width = text_w(&title).max(beside).max(wall.as_deref().map_or(0.0, text_w)) + 2.0 * LEGEND_PAD;
     let height = 2.0 * LEGEND_PAD + LEGEND_LINE + LEGEND_SWATCH.y * bands.count as f32 + if wall.is_some() { LEGEND_LINE } else { 0.0 };
-    let origin = content.left_top() + vec2(LEGEND_PAD, LEGEND_PAD);
-    Some(PreviewLegend { frame: Rect::from_min_size(origin, vec2(width, height)), title, bands, wall })
+    let view = app.viewport.rect.unwrap_or(content);
+    let avoid = crate::viewport::legend_avoid(app, painter.ctx(), content);
+    let frame = app.ui.legend_anchor.frame(content, view, vec2(width, height), &avoid, LEGEND_PAD);
+    let nav = crate::navigation::bar_rect(view, content);
+    let fixed = height - LEGEND_SWATCH.y * bands.count as f32;
+    let (frame, swatch_h) = fit_above_nav(frame, nav, content, fixed, bands.count);
+    Some(PreviewLegend { frame, title, bands, wall, swatch_h, natural_h: height })
+}
+
+/// The preview legend's frame and swatch height with the swatches squeezed (down to one point) so it ends above the
+/// navigation bar `nav` where it stands over it, and within `content` elsewhere; moved up when its top is already too low.
+/// `fixed` is the height without the swatches.
+fn fit_above_nav(frame: Rect, nav: Rect, content: Rect, fixed: f32, count: u32) -> (Rect, f32) {
+    let n = count.max(1) as f32;
+    let over_nav = frame.left() < nav.right() && frame.right() > nav.left();
+    let limit = if over_nav { nav.top() - LEGEND_PAD } else { content.bottom() };
+    let top = frame.top().min(limit - fixed - n).max(content.top());
+    let swatch = ((limit - top - fixed) / n).clamp(1.0, LEGEND_SWATCH.y);
+    (Rect::from_min_size(pos2(frame.left(), top), vec2(frame.width(), fixed + n * swatch)), swatch)
 }
 
 /// The legend's frame during a monitored solve (the view frames clear of it); `None` with no preview.
@@ -499,8 +520,9 @@ pub fn legend_rect(app: &ModelApp, painter: &egui::Painter, content: Rect) -> Op
 }
 
 /// Draw the live preview's legend: the field and its unit, the band colours, the largest value above and the smallest below.
-pub fn draw_legend(app: &ModelApp, painter: &egui::Painter, content: Rect, t: &Tokens) {
-    let Some(PreviewLegend { frame, title, bands, wall }) = preview_legend(app, painter, content) else { return };
+/// Returns its frame and its height before fitting.
+pub fn draw_legend(app: &ModelApp, painter: &egui::Painter, content: Rect, t: &Tokens) -> Option<(Rect, f32)> {
+    let PreviewLegend { frame, title, bands, wall, swatch_h, natural_h } = preview_legend(app, painter, content)?;
     let k = solidcraft_theme::Tokens::get();
     let font = egui::FontId::proportional(k.font_body);
     painter.rect_filled(frame, k.radius_sm, t.overlay);
@@ -516,18 +538,19 @@ pub fn draw_legend(app: &ModelApp, painter: &egui::Painter, content: Rect, t: &T
     let left = frame.left() + LEGEND_PAD;
     let top = frame.top() + LEGEND_PAD + LEGEND_LINE;
     for band in 0..bands.count {
-        let at = top + (bands.count - 1 - band) as f32 * LEGEND_SWATCH.y;
+        let at = top + (bands.count - 1 - band) as f32 * swatch_h;
         let c = bands_color(&stops, over, &bands, band);
-        painter.rect_filled(Rect::from_min_size(pos2(left, at), LEGEND_SWATCH), 0.0, Color32::from_rgb(c.0, c.1, c.2));
+        painter.rect_filled(Rect::from_min_size(pos2(left, at), vec2(LEGEND_SWATCH.x, swatch_h)), 0.0, Color32::from_rgb(c.0, c.1, c.2));
     }
     // The range beside the ends of the swatch column.
     let x = left + LEGEND_SWATCH.x + LEGEND_PAD;
-    let bottom = top + bands.count as f32 * LEGEND_SWATCH.y;
+    let bottom = top + bands.count as f32 * swatch_h;
     painter.text(pos2(x, top), Align2::LEFT_TOP, format!("max {}", number(bands.max)), font.clone(), t.overlay_text);
     painter.text(pos2(x, bottom), Align2::LEFT_BOTTOM, format!("min {}", number(bands.min)), font.clone(), t.overlay_text);
     if let Some(wall) = wall {
         painter.text(pos2(left, bottom + 2.0), Align2::LEFT_TOP, wall, font, t.text_dim);
     }
+    Some((frame, natural_h))
 }
 
 /// The viewport's scene for the live preview: the model's elements banded by the preview's value at their nodes, over
@@ -680,6 +703,44 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         (app, ctx)
+    }
+
+    /// A preview legend anchored far down (top left, offset [500, 16384]) ends above the navigation bar, from any corner.
+    #[test]
+    fn the_preview_legend_stays_above_the_navigation_bar() {
+        let content = Rect::from_min_max(pos2(0.0, 100.0), pos2(1000.0, 700.0));
+        let nav = crate::navigation::bar_rect(content, content);
+        let size = vec2(180.0, 2.0 * LEGEND_PAD + LEGEND_LINE + LEGEND_SWATCH.y * 12.0);
+        for corner in
+            [crate::shell::Corner::TopLeft, crate::shell::Corner::TopRight, crate::shell::Corner::BottomLeft, crate::shell::Corner::BottomRight]
+        {
+            let anchor = crate::shell::LegendAnchor { corner, offset: [500.0, crate::shell::LegendAnchor::MAX_OFFSET] };
+            let placed = anchor.frame(content, content, size, &[], LEGEND_PAD);
+            let (frame, swatch) = fit_above_nav(placed, nav, content, size.y - LEGEND_SWATCH.y * 12.0, 12);
+            assert!(
+                content.contains_rect(frame) && (frame.bottom() <= nav.top() || frame.right() <= nav.left() || frame.left() >= nav.right()),
+                "{corner:?}: {frame:?} over {nav:?}"
+            );
+            assert!((1.0..=LEGEND_SWATCH.y).contains(&swatch));
+        }
+    }
+
+    /// A horizontal-only drag of a fitted preview legend keeps its top, bottom and swatch height.
+    #[test]
+    fn a_horizontal_drag_keeps_the_fitted_preview_legend_where_it_is() {
+        let content = Rect::from_min_max(pos2(0.0, 100.0), pos2(1000.0, 700.0));
+        let nav = crate::navigation::bar_rect(content, content);
+        let (natural, fixed) = (2.0 * LEGEND_PAD + LEGEND_LINE + LEGEND_SWATCH.y * 40.0, 2.0 * LEGEND_PAD + LEGEND_LINE);
+        let show = |anchor: crate::shell::LegendAnchor| {
+            let placed = anchor.frame(content, content, vec2(180.0, natural), &[], LEGEND_PAD);
+            fit_above_nav(placed, nav, content, fixed, 40)
+        };
+        let before = crate::shell::LegendAnchor { corner: crate::shell::Corner::TopLeft, offset: [400.0, 300.0] };
+        let (frame, swatch) = show(before);
+        assert!(frame.height() < natural, "fitted: {frame:?}");
+        let moved = crate::shell::LegendAnchor::of(frame.translate(vec2(80.0, 0.0)), content, natural);
+        let (after, swatch_after) = show(moved);
+        assert_eq!((after.top(), after.bottom(), swatch_after), (frame.top(), frame.bottom(), swatch));
     }
 
     /// A fluid solve brings the Results tab up, so its monitor is seen while the solve runs.

@@ -234,6 +234,7 @@ impl UiState {
             browser_eye_left: _,
             show_timeline: _,
             history_dock: _,
+            legend_anchor: _,
             status_bar: _,
             nav_preset: _,
             reverse_zoom: _,
