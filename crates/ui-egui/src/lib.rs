@@ -991,7 +991,7 @@ impl ModelApp {
         }
         match &r {
             Ok(v) if v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display => {
-                self.set_status(reply::done(id, label, &params, v), false)
+                self.set_status(reply::done(id, label, &params, v, self.session.units()), false)
             }
             // Saving and writing a deck say what they wrote, in a sentence (A4-6).
             Ok(v) if let Some(line) = reply::sentence(id, v) => self.set_status(line, false),
@@ -3693,7 +3693,17 @@ mod tests {
         app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
         assert_eq!(status(&app), "Showing Von Mises stress on Load");
         app.run("results.modes", json!({"step": "Modes", "mode": 2})).unwrap();
-        assert!(status(&app).starts_with("Mode 2: ") && status(&app).ends_with(" Hz"), "{}", status(&app));
+        // The default system shows frequencies in Hz; with `auto` the mode takes the prefix its
+        // value reaches one in.
+        let fixed = status(&app);
+        let hz: f64 =
+            fixed.strip_prefix("Mode 2: ").and_then(|s| s.strip_suffix(" Hz")).and_then(|s| s.replace(',', "").parse().ok()).unwrap_or(f64::NAN);
+        assert!(hz.is_finite(), "{fixed}");
+        app.run("model.units", json!({"system": "mm-t-s-N-MPa", "overrides": {"frequency": "auto"}})).unwrap();
+        app.run("results.modes", json!({"step": "Modes", "mode": 2})).unwrap();
+        let unit = app.session.units().unit_for(fieldcraft_model::units::Quantity::Frequency, hz).symbol().to_string();
+        assert!(status(&app).starts_with("Mode 2: ") && status(&app).ends_with(&format!(" {unit}")), "{} in {unit}", status(&app));
+        app.run("model.units", json!({"system": "default"})).unwrap();
         app.run("results.clear", json!({})).unwrap();
         assert_eq!(status(&app), "Back to the model");
         app.run("model.material.create", json!({"name": "Al", "elastic": {"type": "isotropic", "young": 70000, "poisson": 0.33}})).unwrap();
