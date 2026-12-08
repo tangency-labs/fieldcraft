@@ -64,7 +64,7 @@ fn model() -> Model {
 fn part() -> Part {
     let (points, triangles, tags) = cube();
     let surface = surface("Cube", &points, &triangles, &tags, geometry_length(WELD_MM)).unwrap();
-    let faces = (0..6).map(|k| Face { name: format!("f{k}"), plane_normal: None }).collect();
+    let faces = (0..6).map(|k| Face { name: format!("f{k}"), plane_normal: None, curved: None }).collect();
     Part::new("Cube", surface, faces)
 }
 
@@ -92,7 +92,7 @@ fn a_face_tag_far_past_the_others_makes_one_face() {
         *tag = far;
     }
     let surface = surface("Cube", &points, &triangles, &tags, geometry_length(WELD_MM)).unwrap();
-    let faces = (0..6).map(|k| Face { name: format!("f{k}"), plane_normal: None }).collect();
+    let faces = (0..6).map(|k| Face { name: format!("f{k}"), plane_normal: None, curved: None }).collect();
     let part = Part::new("Cube", surface, faces);
     let step = step(&model, None).unwrap();
     let mut warnings = Vec::new();
