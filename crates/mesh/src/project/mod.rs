@@ -98,6 +98,9 @@ pub struct ProjectOptions {
     /// Division counts set by hand: `(block, direction 0..3, count)`; the count applies to the
     /// whole class of parallel edges.
     pub divisions: Vec<(usize, usize, usize)>,
+    /// Minimum division counts: `(block, direction 0..3, min_count)`; raises the class's automatic
+    /// count to at least `min_count` without coarsening finer automatic counts.
+    pub min_divisions: Vec<(usize, usize, usize)>,
     /// Targets set by hand: `(block, hex8 face, B-rep faces)`. Other outer faces take the smooth
     /// group of B-rep faces nearest them.
     pub faces: Vec<(usize, u8, Vec<u32>)>,
@@ -144,6 +147,7 @@ impl Default for ProjectOptions {
             size: 1.0,
             max_arc_angle: DEFAULT_MAX_ARC_ANGLE,
             divisions: Vec::new(),
+            min_divisions: Vec::new(),
             faces: Vec::new(),
             smoothing: Smoothing::Elliptic,
             iterations: 100,
@@ -708,6 +712,15 @@ fn project_ordered_with_field(
             (mean.max((longest / MAX_STRETCH).ceil()) as usize).max(arc).max(bent).clamp(1, crate::block::MAX_DIVISIONS)
         })
         .collect();
+    for &(b, d, n) in &opts.min_divisions {
+        let cls = classes.get(b).and_then(|c| c.get(d)).ok_or_else(|| Error::Invalid(format!("no direction {d} of block {b}")))?;
+        if !(1..=crate::block::MAX_DIVISIONS).contains(&n) {
+            return Err(Error::Invalid(format!("{n} divisions are out of range")));
+        }
+        if let Some(slot) = class_n.get_mut(*cls) {
+            *slot = (*slot).max(n);
+        }
+    }
     for &(b, d, n) in &opts.divisions {
         let cls = classes.get(b).and_then(|c| c.get(d)).ok_or_else(|| Error::Invalid(format!("no direction {d} of block {b}")))?;
         if !(1..=crate::block::MAX_DIVISIONS).contains(&n) {
