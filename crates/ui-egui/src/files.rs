@@ -411,6 +411,9 @@ pub struct Prefs {
     /// Where History docks.
     #[serde(deserialize_with = "known_or_default")]
     pub history_dock: crate::shell::HistoryDock,
+    /// Where the results legend sits.
+    #[serde(deserialize_with = "known_or_default")]
+    pub legend_anchor: crate::shell::LegendAnchor,
     /// The title bar shows the Donate and the Discord pills ([`crate::links`]).
     pub show_donate_button: bool,
     pub show_discord_button: bool,
@@ -564,6 +567,7 @@ impl Default for Prefs {
             browser_eye_left: false,
             status_bar: false,
             history_dock: crate::shell::HistoryDock::default(),
+            legend_anchor: crate::shell::LegendAnchor::default(),
             show_donate_button: true,
             show_discord_button: true,
             color_vision: appearance.color_vision,

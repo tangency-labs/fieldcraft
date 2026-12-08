@@ -259,6 +259,11 @@ pub(crate) fn mark_selected(app: &mut ModelApp, selected: Option<(Def, String)>)
     app.selected = selected;
 }
 
+/// The column the transient cards cover: [`WIDTH`] wide, ending at the cards' right edge `right`.
+fn form_column(right: f32, space: Rect) -> Rect {
+    Rect::from_min_max(pos2(right - WIDTH, space.top()), pos2(right, space.bottom()))
+}
+
 /// Draw transient cards (`app.refused` stacked above `app.dialog`) above `panel_runtime` in Step 4 of
 /// `ModelApp::shell`. Anchors beside `Zone::Right` when at least `MIN_VIEWPORT_WIDTH` remains for
 /// the 3D viewport, and overlaps `Zone::Right` at `space.right()` on narrow windows.
@@ -286,6 +291,10 @@ pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
         .width(WIDTH)
         .bounded_anchor(&ctx)
         .x;
+    // The cards start below a folded side card's header strip they would stand over.
+    let column = form_column(right, space);
+    let mut area = area;
+    area.min.y = kit::within(app.shell.below_folded(column, area.top(), gap), area.top(), area.bottom());
     let mut drawn: Vec<Rect> = Vec::new();
     for card in &shown {
         let bounds = match drawn.last() {
@@ -900,14 +909,89 @@ mod tests {
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
         let (axis, results) = (app.layout["axis_view"], app.layout["context:results"]);
         assert!(axis.right() <= results.left(), "open: compass {axis:?} beside {results:?}");
+        let bar_open = app.layout.get("selection_bar").copied().expect("the selection bar is drawn");
         app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_RESULTS, true)).expect("panels").expect("fold");
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
+        assert_eq!(app.layout["selection_bar"].top(), bar_open.top(), "folding Results does not move the selection bar");
         let (axis, strip, view) = (app.layout["axis_view"], app.layout["context:results"], app.layout["viewport"]);
         assert!(strip.height() < results.height(), "folded: {strip:?}");
         assert!(
             axis.right() > view.right() - 2.0 * kit::SHELL_GAP - 130.0 && axis.top() >= strip.bottom(),
             "folded: compass {axis:?} under {strip:?} in {view:?}"
         );
+    }
+
+    /// A horizontal-only drag of the results legend keeps its top and bottom.
+    #[test]
+    fn a_horizontal_legend_drag_keeps_its_height_and_top() {
+        let ctx = egui::Context::default();
+        let mut app = with_results();
+        app.run("results.contour", json!({"field": "von_mises", "bands": 24})).unwrap();
+        app.ui.legend_anchor = crate::shell::LegendAnchor { corner: crate::shell::Corner::BottomRight, offset: [20.0, 20.0] };
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
+        let before = app.layout["legend"];
+        let from = before.left_top() + vec2(30.0, 6.0);
+        drag(&mut app, &ctx, from, from - vec2(30.0, 0.0));
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 2);
+        let after = app.layout["legend"];
+        assert!(after.left() < before.left() - 15.0, "{before:?} {after:?}");
+        assert_eq!((after.top(), after.bottom()), (before.top(), before.bottom()));
+    }
+
+    /// The cards' column ends at their right edge, so a strip in the dock column beside it is not covered.
+    #[test]
+    fn the_form_column_ends_at_the_cards_right_edge() {
+        let space = Rect::from_min_max(pos2(0.0, 100.0), pos2(1280.0, 700.0));
+        let column = form_column(1270.0, space);
+        assert_eq!((column.left(), column.right()), (1270.0 - WIDTH, 1270.0));
+        let strip_beside = Rect::from_min_size(pos2(1270.0 + 4.0, 165.0), vec2(WIDTH, 32.0));
+        assert!(!column.intersects(strip_beside));
+    }
+
+    /// A transient form beside a folded Results card starts below its header strip.
+    #[test]
+    fn a_form_stays_below_a_folded_results_strip() {
+        let ctx = egui::Context::default();
+        let mut app = with_results();
+        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_RESULTS, true)).expect("panels").expect("fold");
+        app.start("model.material.create").unwrap();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
+        let (form, strip) = (app.layout["context:form"], app.layout["context:results"]);
+        assert!(!form.intersects(strip), "form {form:?} over folded strip {strip:?}");
+    }
+
+    /// Dragging the legend by its body moves it and keeps its corner; Reset Layout puts it back; it
+    /// never overlaps the compass or the navigation bar from any corner.
+    #[test]
+    fn the_legend_drags_and_stays_clear_of_the_other_overlays() {
+        let ctx = egui::Context::default();
+        let mut app = with_results();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
+        let legend = app.layout["legend"];
+        let from = legend.left_top() + vec2(30.0, 6.0);
+        let to = egui::pos2(700.0, 600.0);
+        drag(&mut app, &ctx, from, to);
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 2);
+        let moved = app.layout["legend"];
+        assert!(moved.center().distance(legend.center()) > 200.0, "moved from {legend:?} to {moved:?}");
+        assert!(app.ui.legend_anchor != crate::shell::LegendAnchor::default());
+        assert!(app.viewport.rect.is_some_and(|v| v.contains_rect(moved)));
+        // Another window size keeps it in its corner.
+        let corner = app.ui.legend_anchor.corner;
+        frames_at(&mut app, &ctx, vec2(1100.0, 700.0), 3);
+        assert_eq!(app.ui.legend_anchor.corner, corner);
+        for corner in ["top_left", "top_right", "bottom_left", "bottom_right"] {
+            app.ui.legend_anchor = serde_json::from_value(json!({"corner": corner, "offset": [0.0, 0.0]})).unwrap();
+            frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+            let legend = app.layout["legend"];
+            for other in ["axis_view", "nav_bar", "selection_bar"] {
+                if let Some(o) = app.layout.get(other) {
+                    assert!(!o.intersects(legend), "{corner}: legend {legend:?} over {other} {o:?}");
+                }
+            }
+        }
+        app.reset_panel_layout().expect("reset");
+        assert_eq!(app.ui.legend_anchor, crate::shell::LegendAnchor::default());
     }
 
     /// The right side places persistent Results in `Zone::Right` and the transient form side-by-side
