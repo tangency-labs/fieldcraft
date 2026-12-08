@@ -63,6 +63,7 @@ theory with shear 0.177 mm).
 - **macOS:** [fieldcraft-0.8.1-macos-aarch64.dmg][macos-dmg]: open it and drag FieldCraft into Applications (Apple silicon).
 - **Windows:** [fieldcraft-0.8.1-windows-x64.zip][windows-zip]: unzip and run `fieldcraft.exe`.
 - **Linux:** the [AppImage][linux-appimage] (allow it to run as a program), the [.tar.gz][linux-tar], the [.deb][linux-deb] or the [.rpm][linux-rpm].
+  With Flatpak: `flatpak install --user https://tangency-labs.github.io/fieldcraft/flatpak/fieldcraft.flatpakref`.
 - **Browser:** [try it at tangency-labs.github.io/fieldcraft/app](https://tangency-labs.github.io/fieldcraft/app/), no install.
 - **Nightly:** the [nightly pre-releases](https://github.com/tangency-labs/fieldcraft/releases?q=nightly&expanded=true) build `develop` each night it has moved and passed CI ([docs/updates.md](docs/updates.md#nightly-builds)).
 - **Command line:** `fieldcraft-cli` ships in every package; AI agents connect to it over MCP

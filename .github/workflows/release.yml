@@ -379,10 +379,9 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
-  # Not yet part of the release: the `release` job neither waits for it nor attaches its bundle
-  # (the artifact name is outside `release-*`) until a dry run has built it, so a failure here costs
-  # no draft and no signature. It runs on every release run and dry run, and uploads the bundle as
-  # the `flatpak-x86_64` workflow artifact (docs/releasing.md, "Flatpak repository").
+  # Part of the release since 0.10.1: the `release` job waits for it and attaches the bundle (in
+  # SHA256SUMS.txt), which the Flatpak repository on Pages then serves (docs/releasing.md,
+  # "Flatpak repository").
   flatpak:
     name: Flatpak x86_64
     needs: version
@@ -422,7 +421,7 @@ jobs:
         run: packaging/linux/flatpak-bundle.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: flatpak-x86_64
+          name: release-flatpak-x86_64
           path: dist/release/*.flatpak
           if-no-files-found: error
 
@@ -467,10 +466,11 @@ jobs:
     name: Draft release, nightly or dry-run artifacts
     # The only job that publishes anything: it waits for every verify and packaging job, but a
     # nightly, whose verify jobs reuse CI's nightly run and are skipped (packaging/nightly.sh).
-    needs: [version, verify-ci, verify-heavy, verify-oracle, macos, linux, windows]
+    needs: [version, verify-ci, verify-heavy, verify-oracle, macos, linux, flatpak, windows]
     if: >-
       !cancelled() && needs.version.outputs.build == 'true' &&
-      needs.macos.result == 'success' && needs.linux.result == 'success' && needs.windows.result == 'success' &&
+      needs.macos.result == 'success' && needs.linux.result == 'success' && needs.flatpak.result == 'success' &&
+      needs.windows.result == 'success' &&
       (needs.version.outputs.nightly == 'true' ||
         (needs.verify-ci.result == 'success' && needs.verify-heavy.result == 'success' && needs.verify-oracle.result == 'success'))
     # The secrets' environment: `release` on main and for a nightly only (the version job).
@@ -518,11 +518,13 @@ jobs:
           cp -- "fieldcraft-$VERSION-linux-x86_64.tar.gz" fieldcraft-linux-x86_64.tar.gz
           cp -- "fieldcraft-$VERSION.x86_64.rpm" fieldcraft-linux-x86_64.rpm
           cp -- "fieldcraft_${VERSION}_amd64.deb" fieldcraft-linux-x86_64.deb
+          cp -- "fieldcraft-$VERSION-linux-x86_64.flatpak" fieldcraft-linux-x86_64.flatpak
       - name: Check the set and write the checksums
         run: |
           for f in "fieldcraft-$VERSION-macos-aarch64.dmg" "fieldcraft-cli-$VERSION-macos-aarch64.zip" \
             "fieldcraft-$VERSION-linux-x86_64.tar.gz" "fieldcraft-$VERSION-linux-x86_64.AppImage" \
             "fieldcraft_${VERSION}_amd64.deb" "fieldcraft-$VERSION.x86_64.rpm" \
+            "fieldcraft-$VERSION-linux-x86_64.flatpak" \
             "fieldcraft-$VERSION-windows-x64.zip" THIRD-PARTY-LICENSES.txt; do
             test -s "artifacts/$f" || { echo "::error::missing $f"; exit 1; }
           done
