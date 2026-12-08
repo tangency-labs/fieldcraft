@@ -63,10 +63,13 @@ copy_docs() {
 # Install the Linux desktop entry, the hicolor icons and the docs under a share/ folder (the
 # tar.gz, AppImage, .deb and .rpm by packaging/linux/package.sh; the Flatpak's /app/share).
 install_share() {
-  local share="$1" size file
+  # $2 (optional): the largest icon size to install. flatpak-builder refuses an exported icon
+  # above 512x512, so the Flatpak passes 512; the other packages install every size.
+  local share="$1" max="${2:-0}" size file
   install -Dm644 "$ROOT/packaging/linux/$APP_ID.desktop" "$share/applications/$APP_ID.desktop"
   # hicolor icons: <size> <the iconset export of that size>.
   while read -r size file; do
+    if [ "$max" -gt 0 ] && [ "$size" -gt "$max" ]; then continue; fi
     install -Dm644 "$ROOT/assets/app-icon/icon.iconset/$file" "$share/icons/hicolor/${size}x${size}/apps/$APP_ID.png"
   done <<'ICONS'
 16 icon_16x16.png
