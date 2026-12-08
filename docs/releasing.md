@@ -14,7 +14,7 @@ are in `packaging/` and run the same way on a developer machine.
 |---|---|---|
 | macOS 11+, Apple silicon (aarch64; no Intel build since 0.8.0) | `fieldcraft-<v>-macos-aarch64.dmg` (FieldCraft.app, including `Contents/MacOS/fieldcraft-cli`, on a drag-to-Applications image), `fieldcraft-cli-<v>-macos-aarch64.zip` | `packaging/macos/package.sh` |
 | Linux x86_64, glibc 2.35+ | `fieldcraft-<v>-linux-x86_64.tar.gz` (`bin/`, `share/`), `fieldcraft-<v>-linux-x86_64.AppImage`, `fieldcraft_<v>_amd64.deb` (Debian, Ubuntu 22.04+), `fieldcraft-<v>.x86_64.rpm` (Fedora, RHEL, openSUSE) | `packaging/linux/package.sh` |
-| Linux x86_64 Flatpak | `fieldcraft-<v>-linux-x86_64.flatpak`: built from source with flatpak-builder on the freedesktop runtime (`org.freedesktop.Platform` 26.08, Rust from the `rust-stable` SDK extension), offline against the crates `cargo vendor` fetched; the job installs it and runs both programs. Not yet attached to the release ([Flatpak repository](#flatpak-repository)) | `packaging/linux/flatpak-bundle.sh`, manifest `packaging/linux/flatpak/io.github.tangencylabs.fieldcraft.yml` |
+| Linux x86_64 Flatpak | `fieldcraft-<v>-linux-x86_64.flatpak`: built from source with flatpak-builder on the freedesktop runtime (`org.freedesktop.Platform` 26.08, Rust from the `rust-stable` SDK extension), offline against the crates `cargo vendor` fetched (into `vendor/crates`, with the package inputs of SolidCraft's git crates staged under each crate's `embedded/`); the job installs it and runs both programs. Attached to the release since 0.10.1 ([Flatpak repository](#flatpak-repository)) | `packaging/linux/flatpak-bundle.sh`, manifest `packaging/linux/flatpak/io.github.tangencylabs.fieldcraft.yml` |
 | Windows x64 | `fieldcraft-<v>-windows-x64.zip` (`fieldcraft.exe`, `fieldcraft-cli.exe`) | `packaging/windows/package.ps1` |
 
 Plus `SHA256SUMS.txt`, its signature `SHA256SUMS.txt.minisig` (below), and the notes from `.github/release-notes.md` followed by GitHub's
@@ -197,7 +197,7 @@ the version instead.
 | Nightly (05:43 UTC) and `gh workflow run solidcraft-canary.yml --ref <branch> [-f tag=<tag>]` | `SolidCraft canary` (`solidcraft-canary.yml`): rewrites the SolidCraft pins to SolidCraft's newest tag, release or nightly (or the `tag` input) in the runner's checkout only, runs `cargo update -p` for the solidcraft crates, fetches the locked packages for the runner's host (the UI kit test reads `cargo metadata --offline`), then `fieldcraft-geometry`'s tests with the scripts feature, `fieldcraft-ui-egui`'s library tests, `cargo deny check licenses bans` and the meshing corpus check. A scheduled run on develop opens, updates or closes the one issue labelled `solidcraft-canary` (on a failure: the failing step's log tail); a manual run writes its verdict to its run summary only. Three jobs: the check job on Blacksmith, 60 minutes at most, holds no write token and commits nothing; the `repin` job, on a scheduled run only and when a release newer than the pin passes, opens one repin PR with the `solidcraft-repin` environment's `REPIN_TOKEN` and runs no repository code ([Nightly repin](#nightly-repin)); the report job checks out nothing and holds `issues: write` ([SolidCraft canary](#solidcraft-canary)). |
 | `gh workflow run corpus-bless.yml --ref <branch> -f parts=<names>` | `Corpus bless`: blesses the named meshing corpus parts on Linux x86_64 (the monthly heavy run's runner and toolchain) and uploads the fixtures that changed as an artifact; it pushes nothing (docs/meshing/corpus.md, "Blessing"). |
 | Nightly (`release.yml`, when CI's nightly run on `develop` completes) | The packaging jobs and the `release` job, which publishes the nightly pre-release; no verify jobs, since the CI run that started it passed them ([Nightly builds](#nightly-builds)). Every other completed CI run on `develop` starts a `release.yml` run whose jobs are all skipped. |
-| Release (`release.yml`, push to `main` and dry runs) | `verify-ci` (full `cargo xtask ci`), `verify-heavy`, and `verify-oracle` on Linux and macOS, in parallel with the packaging jobs (macOS aarch64, Linux, Flatpak, Windows), which only upload workflow artifacts. The `release` job, the only one that signs `SHA256SUMS.txt` or creates/updates the draft, needs every verify and packaging job but Flatpak, which is not yet part of the release: a failing verify means no draft and no signature. The verify jobs restore develop's CI caches (shared keys); only `main` saves release caches. A run takes about as long as its slowest job, ~30 min with warm caches (the macOS package; it was ~55–60 min when packaging waited for verify). |
+| Release (`release.yml`, push to `main` and dry runs) | `verify-ci` (full `cargo xtask ci`), `verify-heavy`, and `verify-oracle` on Linux and macOS, in parallel with the packaging jobs (macOS aarch64, Linux, Flatpak, Windows), which only upload workflow artifacts. The `release` job, the only one that signs `SHA256SUMS.txt` or creates/updates the draft, needs every verify and packaging job: a failing verify or package means no draft and no signature. The verify jobs restore develop's CI caches (shared keys); only `main` saves release caches. A run takes about as long as its slowest job, ~30 min with warm caches (the macOS package; it was ~55–60 min when packaging waited for verify). |
 
 `cargo xtask affected --base <rev> [--head <rev>]` prints the plan for any range, e.g. what a
 commit needs: `cargo xtask affected --base <sha>^ --head <sha>`. A file outside every crate
@@ -338,7 +338,7 @@ Publishing is a maintainer's call; an agent preparing a release stops at the dra
 5. Publish: `gh release edit v<version> -R tangency-labs/fieldcraft --draft=false --latest`
    (a release candidate: `--draft=false --prerelease --latest=false`). Publishing creates the tag
    at the draft's commit; never push release tags by hand.
-6. Once releases carry the Flatpak bundle, check the Flatpak repository took it: the `Flatpak
+6. Check the Flatpak repository took the release's bundle: the `Flatpak
    repository` run starts a `Pages` run on `main`, whose `Install from the Flatpak repository` job
    installs the new version from Pages and runs it ([Flatpak repository](#flatpak-repository)).
 
@@ -394,8 +394,7 @@ its `release.yml` run (`gh run rerun <id> -R tangency-labs/fieldcraft`).
 ## Flatpak repository
 
 Pages serves a Flatpak repository with the latest published release (not pre-releases) at
-<https://tangency-labs.github.io/fieldcraft/flatpak/>, next to the book and the web app, once
-releases carry the bundle (below; until then the site has no repository). Users will install and
+<https://tangency-labs.github.io/fieldcraft/flatpak/>, next to the book and the web app. Users install and
 update FieldCraft with:
 
 ```sh
@@ -407,12 +406,9 @@ flatpak update --user
 Flathub. `fieldcraft.flatpakrepo` adds the remote alone.) How it is made:
 
 - `release.yml` builds `fieldcraft-<v>-linux-x86_64.flatpak` (`packaging/linux/flatpak-bundle.sh`).
-  **Not yet in the release:** the job runs on every release run and dry run and uploads the bundle
-  as the `flatpak-x86_64` workflow artifact, but the `release` job neither waits for it nor
-  attaches it. Once a dry run (`gh workflow run release.yml --ref <branch>` on a branch of this
-  repository) has built it, a follow-up change adds `flatpak` to the `release` job's `needs`,
-  renames its artifact into `release-*`, adds the file to the set (so it is in `SHA256SUMS.txt`)
-  and adds the install lines to the release notes and the README.
+  The `release` job waits for it and attaches the bundle (artifact `release-flatpak-x86_64`), so it
+  is in `SHA256SUMS.txt` and its signature, with a version-less copy
+  `fieldcraft-linux-x86_64.flatpak`; the release notes and the README carry the install lines.
 - Every Pages deploy (`pages.yml` on `main`) runs `packaging/flatpak-site.sh` in its own `flatpak`
   job, the only one that gets `FLATPAK_GPG_KEY`: a fresh runner with Ubuntu's flatpak, ostree and
   minisign, no Rust toolchain and nothing from the book or web build (which runs crates.io build
