@@ -17,6 +17,8 @@ fn fallbacks(stats: &Stats, asked: &Options, warnings: &mut Vec<String>) -> Valu
     counts(stats)
 }
 
+mod bodies;
+
 /// A 20 × 10 × 10 mm block from (0, 0, 0), body `Block`.
 const BLOCK: &str = r#"{"commands": [
     {"command": "sketch.create", "params": {"plane": "XY", "name": "Profile"}},

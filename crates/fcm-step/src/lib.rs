@@ -1,14 +1,15 @@
-//! FieldCraft's grid step: one body of a model, given as its tagged surface, solved by the finite
-//! cell solver ([`fieldcraft_fcm`]) under the model's one static step, and sampled on that
-//! surface. What `solve.static.grid` and SolidCraft's stress check both run, with no session.
+//! FieldCraft's grid step: bodies of a model, each given as its tagged surface and held to the
+//! others by the model's bonds, solved by the finite cell solver ([`fieldcraft_fcm`]) under the
+//! model's one static step, and sampled on those surfaces. What `solve.static.grid` and
+//! SolidCraft's stress check both run, with no session.
 //!
 //! The model supplies the step's boundary conditions and loads, whose sets name whole faces of
-//! the body, and the isotropic material of the body's solid section. The caller supplies the
-//! surface and the settings. Every number in and out is SI, the model's: a caller whose geometry
-//! is in millimetres converts at its own boundary through `fieldcraft_model::units`
-//! (`geometry_point`, `geometry_length`, `to_geometry_length`). What the solver cannot do is refused by
-//! name and never left out in silence, and whatever the solver did other than what was asked is
-//! among the warnings ([`fallbacks`]).
+//! the bodies, the bonds between them, and the isotropic material of each body's solid section.
+//! The caller supplies the surfaces and the settings. Every number in and out is SI, the
+//! model's: a caller whose geometry is in millimetres converts at its own boundary through
+//! `fieldcraft_model::units` (`geometry_point`, `geometry_length`, `to_geometry_length`). What
+//! the solver cannot do is refused by name and never left out in silence, and whatever the
+//! solver did other than what was asked is among the warnings ([`fallbacks`]).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -16,13 +17,14 @@ pub mod sampled;
 
 use sampled::{Read, Sampled};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use fieldcraft_fcm::{Load as GridLoad, Material as GridMaterial, Options, Solution, Stats, Support};
+use fieldcraft_fcm::{Load as GridLoad, MAX_PARTS, Material as GridMaterial, Options, Solution, Stats, Support};
 use fieldcraft_fem::frame;
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_model::{
-    BoundaryCondition, Distribution, Elastic, Entity, GeometryRef, Load, Model, Procedure, SectionKind, Set, Step, Symmetry, Target, listed, short,
+    BoundaryCondition, Distribution, Elastic, Entity, GeometryRef, Load, Model, Procedure, SectionKind, Set, Step, Symmetry, Target, bodies_named,
+    first_few, listed, short,
 };
 use fieldcraft_solver::Limits;
 
@@ -75,7 +77,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The static step to solve (the only one when `name` is None), refused when the model holds
-/// what a one-body grid solve would leave out.
+/// what a grid solve would leave out.
 pub fn step<'a>(model: &'a Model, name: Option<&str>) -> Result<&'a Step> {
     let step = model.select_step(name, |procedure| matches!(procedure, Procedure::Static {}), "static")?;
     refuse_interactions(model)?;
@@ -83,12 +85,11 @@ pub fn step<'a>(model: &'a Model, name: Option<&str>) -> Result<&'a Step> {
     Ok(step)
 }
 
-/// What the model holds that a solve of one body on its own would leave out.
+/// What the model holds that the grid would leave out: it joins bodies by bonds alone.
 fn refuse_interactions(model: &Model) -> Result<()> {
-    let kinds: [(&str, Vec<&str>); 6] = [
+    let kinds: [(&str, Vec<&str>); 5] = [
         ("contact", model.contacts().keys().map(String::as_str).collect()),
         ("tie", model.ties().keys().map(String::as_str).collect()),
-        ("bond", model.bonds().keys().map(String::as_str).collect()),
         ("coupling", model.couplings().keys().map(String::as_str).collect()),
         ("point mass", model.masses().keys().map(String::as_str).collect()),
         ("spring", model.springs().keys().map(String::as_str).collect()),
@@ -96,7 +97,7 @@ fn refuse_interactions(model: &Model) -> Result<()> {
     for (what, names) in kinds {
         if !names.is_empty() {
             return Err(Error::Refused(format!(
-                "the model has {what} {}: the grid solves one body on its own, without contacts, ties, bonds, couplings, point masses or springs (solve.static solves all but bonds on a mesh)",
+                "the model has {what} {}: the grid joins bodies by bonds alone, without contacts, ties, couplings, point masses or springs (solve.static solves them on a mesh)",
                 listed(names.into_iter())
             )));
         }
@@ -138,10 +139,20 @@ fn refuse_fields_and_amplitudes(model: &Model, step: &Step) -> Result<()> {
     Ok(())
 }
 
+/// Whether set `set` names `body` as a whole.
+fn names_body(model: &Model, set: &str, body: &str) -> bool {
+    model.set(set).is_some_and(|set| set.geometry.iter().any(|g| g.body == body && g.entity == Entity::Body))
+}
+
+/// Whether a section is assigned to `body`: one on a set that names the body as a whole.
+pub fn sectioned(model: &Model, body: &str) -> bool {
+    model.sections().values().any(|section| names_body(model, &section.set, body))
+}
+
 /// The isotropic material of the body's solid section, and the material's name.
 pub fn material<'a>(model: &'a Model, body: &str, warnings: &mut Vec<String>) -> Result<(GridMaterial, &'a str)> {
-    let on_body = |set: &str| model.set(set).is_some_and(|set| set.geometry.iter().any(|g| g.body == body && g.entity == Entity::Body));
-    let sections: Vec<(&String, &fieldcraft_model::Section)> = model.sections().iter().filter(|(_, section)| on_body(&section.set)).collect();
+    let sections: Vec<(&String, &fieldcraft_model::Section)> =
+        model.sections().iter().filter(|(_, section)| names_body(model, &section.set, body)).collect();
     let (name, section) = match sections.as_slice() {
         [one] => *one,
         [] => {
@@ -248,50 +259,67 @@ impl Part {
         }
     }
 
-    /// The faces (their tags) that set `set` names, for `what` ("boundary condition `Clamp`"):
-    /// whole faces of this body and nothing else.
-    fn faces(&self, model: &Model, set: &str, what: &str) -> Result<Vec<u32>> {
-        let definition = model.set(set).ok_or_else(|| Error::Params(format!("{what}: no set `{}`", short(set))))?;
-        if !of_geometry(definition) {
-            return Err(Error::Refused(format!(
-                "{what}: set `{}` lists nodes, elements or element faces of a mesh; the grid has none and takes whole faces of the body (a set of geometry faces)",
-                short(set)
-            )));
-        }
+    /// The faces (their tags) of this body that `g`, its face `face`, names, for `what`.
+    fn tags(&self, g: &GeometryRef, face: &str, what: &str) -> Result<Vec<u32>> {
         let mut out = Vec::new();
-        for g in &definition.geometry {
-            if g.body != self.name() {
-                return Err(Error::Refused(format!(
-                    "{what}: set `{}` names body `{}`; the grid solves body `{}` on its own",
-                    short(set),
-                    short(&g.body),
-                    short(self.name())
-                )));
-            }
-            let Entity::Face(face) = &g.entity else {
-                return Err(Error::Refused(format!(
-                    "{what}: set `{}` names {}; the grid supports and loads whole faces only",
-                    short(set),
-                    short(&g.to_string())
-                )));
-            };
-            let before = out.len();
-            for (index, named) in self.named.iter().enumerate() {
-                if named.as_ref().is_some_and(|tag| g.selects(tag)) {
-                    out.push(u32::try_from(index).map_err(|_| Error::Params("the body has too many faces".into()))?);
-                }
-            }
-            if out.len() == before {
-                return Err(Error::Params(format!("{what}: body `{}` has no face `{}`", short(self.name()), short(face))));
+        for (index, named) in self.named.iter().enumerate() {
+            if named.as_ref().is_some_and(|tag| g.selects(tag)) {
+                out.push(u32::try_from(index).map_err(|_| Error::Params("the body has too many faces".into()))?);
             }
         }
         if out.is_empty() {
-            return Err(Error::Refused(format!("{what}: set `{}` names no geometry face", short(set))));
+            return Err(Error::Params(format!("{what}: body `{}` has no face `{}`", short(self.name()), short(face))));
         }
-        out.sort_unstable();
-        out.dedup();
         Ok(out)
     }
+}
+
+/// The faces (their tags) of each part that set `set` names, for `what` ("boundary condition
+/// `Clamp`"), in the order of the parts; none for a part it names no face of. The set is to
+/// name whole faces of the bodies solved, at least one, and nothing else.
+fn faces_of(model: &Model, parts: &[&Part], set: &str, what: &str) -> Result<Vec<Vec<u32>>> {
+    let definition = model.set(set).ok_or_else(|| Error::Params(format!("{what}: no set `{}`", short(set))))?;
+    if !of_geometry(definition) {
+        return Err(Error::Refused(format!(
+            "{what}: set `{}` lists nodes, elements or element faces of a mesh; the grid has none and takes whole faces of the body (a set of geometry faces)",
+            short(set)
+        )));
+    }
+    let mut out = vec![Vec::new(); parts.len()];
+    for g in &definition.geometry {
+        let Some((at, part)) = parts.iter().enumerate().find(|(_, part)| part.name() == g.body) else {
+            return Err(not_solved(what, set, &g.body, parts));
+        };
+        let Entity::Face(face) = &g.entity else {
+            return Err(Error::Refused(format!(
+                "{what}: set `{}` names {}; the grid supports and loads whole faces only",
+                short(set),
+                short(&g.to_string())
+            )));
+        };
+        let tags = part.tags(g, face, what)?;
+        if let Some(faces) = out.get_mut(at) {
+            faces.extend(tags);
+        }
+    }
+    for faces in &mut out {
+        faces.sort_unstable();
+        faces.dedup();
+    }
+    if out.iter().all(Vec::is_empty) {
+        return Err(Error::Refused(format!("{what}: set `{}` names no geometry face", short(set))));
+    }
+    Ok(out)
+}
+
+/// The refusal of set `set`, for `what`, that names `body`, which is none of `parts`.
+fn not_solved(what: &str, set: &str, body: &str, parts: &[&Part]) -> Error {
+    Error::Refused(format!(
+        "{what}: set `{}` names body `{}`, which is not solved with {}",
+        short(set),
+        short(body),
+        listed(parts.iter().map(|part| part.name()))
+    ))
 }
 
 /// The set a boundary condition or a force acts on; a reference point is refused.
@@ -308,9 +336,11 @@ fn target_set<'a>(target: &'a Target, what: &str) -> Result<&'a str> {
 /// condition that prescribes it.
 type Held<'a> = [Option<(f64, &'a str)>; 3];
 
-/// The step's boundary conditions as supports of faces, one per face.
-fn supports(model: &Model, part: &Part, step: &Step, warnings: &mut Vec<String>) -> Result<Vec<Support>> {
-    let mut held: BTreeMap<u32, Held> = BTreeMap::new();
+/// The step's boundary conditions as supports of faces, one per face, for each part in order.
+/// One body is to be held by some; of several, a body that only bonds hold has none, and the
+/// solver refuses a body that nothing holds.
+fn supports(model: &Model, parts: &[&Part], step: &Step, warnings: &mut Vec<String>) -> Result<Vec<Vec<Support>>> {
+    let mut held: BTreeMap<(usize, u32), Held> = BTreeMap::new();
     for name in &step.boundary_conditions {
         let what = format!("boundary condition `{}`", short(name));
         let bc = model
@@ -344,7 +374,9 @@ fn supports(model: &Model, part: &Part, step: &Step, warnings: &mut Vec<String>)
                 )));
             }
         };
-        for face in part.faces(model, target_set(bc.target(), &what)?, &what)? {
+        let on = faces_of(model, parts, target_set(bc.target(), &what)?, &what)?;
+        for (index, face) in on.iter().enumerate().flat_map(|(index, faces)| faces.iter().map(move |face| (index, *face))) {
+            let Some(part) = parts.get(index) else { continue };
             let on_face = match &components {
                 Some(all) => all.clone(),
                 None => match part.normal_axis(face) {
@@ -357,7 +389,7 @@ fn supports(model: &Model, part: &Part, step: &Step, warnings: &mut Vec<String>)
                     }
                 },
             };
-            let entry = held.entry(face).or_default();
+            let entry = held.entry((index, face)).or_default();
             for (k, v) in on_face {
                 let Some(component) = entry.get_mut(k) else { continue };
                 match *component {
@@ -375,17 +407,22 @@ fn supports(model: &Model, part: &Part, step: &Step, warnings: &mut Vec<String>)
             }
         }
     }
-    if held.is_empty() {
+    if let [part] = parts
+        && held.is_empty()
+    {
         return Err(Error::Params(format!(
             "step `{}` holds body `{}` nowhere: none of its boundary conditions supports a face of the body",
             short(&step.name),
             short(part.name())
         )));
     }
-    Ok(held
-        .into_iter()
-        .map(|(face, held)| Support { face, fixed: held.map(|c| c.is_some()), value: held.map(|c| c.map_or(0.0, |(value, _)| value)) })
-        .collect())
+    let mut out: Vec<Vec<Support>> = parts.iter().map(|_| Vec::new()).collect();
+    for ((index, face), held) in held {
+        if let Some(supports) = out.get_mut(index) {
+            supports.push(Support { face, fixed: held.map(|c| c.is_some()), value: held.map(|c| c.map_or(0.0, |(value, _)| value)) });
+        }
+    }
+    Ok(out)
 }
 
 /// The area of every face of the surface, by tag, and the sum of its triangles' area vectors.
@@ -404,9 +441,12 @@ fn face_areas(surface: &BoundarySurface) -> BTreeMap<u32, (f64, [f64; 3])> {
     out
 }
 
-/// The step's loads as the solver's: one per loaded face, and one for gravity.
-fn loads(model: &Model, part: &Part, step: &Step, density: f64, material_name: &str) -> Result<Vec<GridLoad>> {
-    let mut out = Vec::new();
+/// The step's loads as the solver's, for each body in order: one per loaded face, and one for
+/// gravity; a gravity on a set of bodies none of which is solved is said in `warnings`.
+fn loads(model: &Model, bodies: &[Body], step: &Step, warnings: &mut Vec<String>) -> Result<Vec<Vec<GridLoad>>> {
+    let parts: Vec<&Part> = bodies.iter().map(|body| body.part).collect();
+    let parts = parts.as_slice();
+    let mut out: Vec<Vec<GridLoad>> = parts.iter().map(|_| Vec::new()).collect();
     for name in &step.loads {
         let what = format!("load `{}`", short(name));
         let load =
@@ -416,45 +456,67 @@ fn loads(model: &Model, part: &Part, step: &Step, density: f64, material_name: &
                 if *distribution != Distribution::Total {
                     return Err(Error::Refused(format!("{what} is a force at every node of a mesh; the grid takes a force as a total over faces")));
                 }
-                // The total, spread evenly over the area of all the set's faces together.
-                let on = part.faces(model, target_set(target, &what)?, &what)?;
-                let total: f64 = on.iter().map(|f| part.area(*f).0).sum();
+                // The total, spread evenly over the area of all the set's faces together, on
+                // every body they are of.
+                let on = faces_of(model, parts, target_set(target, &what)?, &what)?;
+                let area = |index: usize, face: u32| parts.get(index).map_or(0.0, |part| part.area(face).0);
+                let total: f64 = on.iter().enumerate().flat_map(|(index, faces)| faces.iter().map(move |face| area(index, *face))).sum();
                 if !(total > 0.0) {
                     return Err(Error::Params(format!("{what}: its faces have no area")));
                 }
-                for face in on {
-                    let share = part.area(face).0 / total;
-                    out.push(GridLoad::Force { face, force: vector.map(|c| c * share) });
+                for ((index, faces), loads) in on.iter().enumerate().zip(&mut out) {
+                    for face in faces {
+                        let share = area(index, *face) / total;
+                        loads.push(GridLoad::Force { face: *face, force: vector.map(|c| c * share) });
+                    }
                 }
             }
             Load::Traction { set, vector } => {
-                for face in part.faces(model, set, &what)? {
-                    out.push(GridLoad::Traction { face, traction: *vector });
+                for (faces, loads) in faces_of(model, parts, set, &what)?.into_iter().zip(&mut out) {
+                    loads.extend(faces.into_iter().map(|face| GridLoad::Traction { face, traction: *vector }));
                 }
             }
             Load::Pressure { set, magnitude } => {
-                for face in part.faces(model, set, &what)? {
-                    out.push(GridLoad::Pressure { face, pressure: *magnitude });
+                for (faces, loads) in faces_of(model, parts, set, &what)?.into_iter().zip(&mut out) {
+                    loads.extend(faces.into_iter().map(|face| GridLoad::Pressure { face, pressure: *magnitude }));
                 }
             }
             Load::Gravity { acceleration, set } => {
-                if let Some(set) = set {
-                    let definition = model.set(set).ok_or_else(|| Error::Params(format!("{what}: no set `{}`", short(set))))?;
-                    if !of_geometry(definition) || definition.geometry.iter().any(|g| g.entity != Entity::Body) {
-                        return Err(Error::Refused(format!(
-                            "{what}: set `{}` is not a set of whole bodies; on the grid gravity acts on the whole body",
-                            short(set)
-                        )));
+                let named = match set {
+                    Some(set) => {
+                        let definition = model.set(set).ok_or_else(|| Error::Params(format!("{what}: no set `{}`", short(set))))?;
+                        if !of_geometry(definition) || definition.geometry.iter().any(|g| g.entity != Entity::Body) {
+                            return Err(Error::Refused(format!(
+                                "{what}: set `{}` is not a set of whole bodies; on the grid gravity acts on the whole body",
+                                short(set)
+                            )));
+                        }
+                        let named: Vec<&str> = definition.geometry.iter().map(|g| g.body.as_str()).collect();
+                        // As a set of supports or loads: bodies solved, and nothing else; a set
+                        // of other bodies only loads none of these.
+                        let solved = |name: &&str| parts.iter().any(|part| part.name() == *name);
+                        match (named.iter().find(|name| solved(name)), named.iter().find(|name| !solved(name))) {
+                            (Some(_), Some(away)) => return Err(not_solved(&what, set, away, parts)),
+                            (None, _) => warnings.push(format!(
+                                "{what} acts on set `{}`, whose bodies are not solved here, and loads none of the bodies solved",
+                                short(set)
+                            )),
+                            (Some(_), None) => {}
+                        }
+                        Some(named)
                     }
+                    None => None,
+                };
+                for (body, loads) in bodies.iter().zip(&mut out) {
                     // Gravity of other bodies does not load this one.
-                    if !definition.geometry.iter().any(|g| g.body == part.name()) {
+                    if named.as_ref().is_some_and(|named| !named.contains(&body.part.name())) {
                         continue;
                     }
+                    if !(body.material.density > 0.0) {
+                        return Err(Error::Params(format!("{what} needs the density of material `{}`", short(body.material_name))));
+                    }
+                    loads.push(GridLoad::Gravity { acceleration: *acceleration });
                 }
-                if !(density > 0.0) {
-                    return Err(Error::Params(format!("{what} needs the density of material `{}`", short(material_name))));
-                }
-                out.push(GridLoad::Gravity { acceleration: *acceleration });
             }
             other => {
                 return Err(Error::Refused(format!(
@@ -499,6 +561,14 @@ pub fn tolerance(options: &Options, diagonal: f64) -> Result<f64> {
     Ok(default_tolerance(finest, options.turn_limit(), diagonal))
 }
 
+/// The tolerance of a bond that gives none, between two bodies triangulated within the
+/// chordal tolerances `first` and `second`: each triangulation lies within its own of the
+/// surface, so where faces of the two lie on each other their triangulations are apart by no
+/// more than the sum of the two, which twice the larger bounds.
+pub fn bond_tolerance(first: f64, second: f64) -> f64 {
+    2.0 * first.max(second)
+}
+
 /// Body `body`'s triangulation as the solver takes it: corners that `weld_distance` apart or
 /// closer are one, and every triangle has the tag of its face (`tri_face`).
 pub fn surface(body: &str, positions: &[[f64; 3]], triangles: &[[u32; 3]], tri_face: &[u32], weld_distance: f64) -> Result<BoundarySurface> {
@@ -513,27 +583,29 @@ pub struct Peak {
     pub value: f64,
     /// The sampled point it is at.
     pub at: [f64; 3],
-    /// The tag of the face the point is on.
+    /// The body the point is on (its place among [`Problem::bodies`]).
+    pub body: usize,
+    /// The tag of the face of that body the point is on.
     pub face: u32,
 }
 
 /// The largest von Mises stress and displacement over the points the result is sampled at,
-/// each on its face of `point_faces` ([`Sampled::point_faces`]), and the points that are in no
-/// cell that holds material.
-fn peaks(sampled: &Sampled<Read>, point_faces: &[Option<u32>]) -> (Option<Peak>, Option<Peak>, usize) {
+/// each on its face of `point_faces` ([`Sampled::point_faces`]), which is the body and the tag
+/// its place in `faces` gives, and the points that are in no cell that holds material.
+fn peaks(sampled: &Sampled<Read>, point_faces: &[Option<u32>], faces: &[(usize, u32)]) -> (Option<Peak>, Option<Peak>, usize) {
     let (mut stress, mut travel, mut outside) = (None::<Peak>, None::<Peak>, 0usize);
     for ((at, face), read) in sampled.points.iter().zip(point_faces).zip(&sampled.values) {
-        let Some(face) = *face else { continue };
+        let Some(&(body, face)) = face.and_then(|face| faces.get(face as usize)) else { continue };
         let Some((u, s)) = *read else {
             outside += 1;
             continue;
         };
         let (von_mises, moved) = (fieldcraft_fem::von_mises(&s), frame::norm(u));
         if stress.is_none_or(|p| von_mises > p.value) {
-            stress = Some(Peak { value: von_mises, at: *at, face });
+            stress = Some(Peak { value: von_mises, at: *at, body, face });
         }
         if travel.is_none_or(|p| moved > p.value) {
-            travel = Some(Peak { value: moved, at: *at, face });
+            travel = Some(Peak { value: moved, at: *at, body, face });
         }
     }
     (stress, travel, outside)
@@ -610,12 +682,8 @@ fn sum(terms: &[[f64; 3]]) -> [f64; 3] {
     terms.iter().fold([0.0; 3], |sum, t| [sum[0] + t[0], sum[1] + t[1], sum[2] + t[2]])
 }
 
-/// What `solve` solves: the model's step, the body's part, its material and the settings.
-pub struct Problem<'a> {
-    /// The model whose step, sets, boundary conditions and loads are solved.
-    pub model: &'a Model,
-    /// The step ([`step`]).
-    pub step: &'a Step,
+/// One body of a problem: its part, its material and the settings it is solved with.
+pub struct Body<'a> {
     /// The body.
     pub part: &'a Part,
     /// The body's material and its name in the model ([`material`]).
@@ -623,16 +691,52 @@ pub struct Problem<'a> {
     pub material_name: &'a str,
     /// The grid, the basis and the solver ([`tolerance`] is the surface's for them).
     pub options: &'a Options,
+    /// The chordal tolerance the body's surface was triangulated within: a bond of the body that
+    /// gives no tolerance of its own takes [`bond_tolerance`] of the two bodies'.
+    pub tolerance: f64,
+}
+
+/// What `solve` solves: the model's step, the bodies and the settings.
+pub struct Problem<'a> {
+    /// The model whose step, sets, boundary conditions, loads and bonds are solved.
+    pub model: &'a Model,
+    /// The step ([`step`]).
+    pub step: &'a Step,
+    /// The bodies, 1 to [`MAX_PARTS`], each once; the model's bonds hold them to each other.
+    pub bodies: &'a [Body<'a>],
     /// The caps on unknowns and factor entries.
     pub limits: &'a Limits,
     /// The points the result is read at, at most [`MAX_AT`].
     pub at: &'a [[f64; 3]],
 }
 
-/// A solved step: what the solver gave, the sampled surface and the points read.
+/// A point of [`Problem::at`] read: on the first body whose material holds it, or where none
+/// does, on the first whose cells hold it.
+#[derive(Clone, Copy, Debug)]
+pub struct Point {
+    /// The body (its place among [`Problem::bodies`]).
+    pub body: usize,
+    /// The displacement and the stress there.
+    pub read: ([f64; 3], [f64; 6]),
+    /// The fraction of its cell's volume in material.
+    pub fraction: Option<f64>,
+}
+
+/// A bond that was solved: its name, and the area it joins.
+#[derive(Clone, Debug)]
+pub struct Joint {
+    pub name: String,
+    pub area: f64,
+}
+
+/// A solved step: what the solver gave, the sampled surfaces and the points read.
 pub struct Solved {
-    /// What the solver gave: statistics, strain energy, the reaction of every supported face.
-    pub solution: Solution,
+    /// What the solver gave for each body, in order: statistics, strain energy, the reaction of
+    /// every supported face. Of several bodies, the entries and how the system was solved are
+    /// those of the one system of them all ([`fieldcraft_fcm::Assembly::solutions`]).
+    pub solutions: Vec<Solution>,
+    /// The bonds solved, in the order of their names.
+    pub joints: Vec<Joint>,
     /// The sum of the loads' resultants (a pressure's along its face's area vector, gravity's
     /// by the volume the cells hold), as it is.
     pub applied_total: [f64; 3],
@@ -642,46 +746,228 @@ pub struct Solved {
     /// The sum of the magnitudes of the applied forces and the reactions: the scale their
     /// round-off is measured against.
     pub forces: f64,
-    /// The body's surface refined until its points resolve the cells' polynomials, with the
-    /// displacement and the stress at every point ([`sampled`]).
+    /// The bodies' surfaces, as one triangulation, refined until its points resolve the cells'
+    /// polynomials, with the displacement and the stress at every point ([`sampled`]).
     pub sampled: Sampled<Read>,
-    /// The face (its tag) of every sampled point.
+    /// The face of every sampled point: its place in [`Solved::faces`].
     pub point_faces: Vec<Option<u32>>,
+    /// The faces of all the bodies, in order: each body and the tag of its face.
+    pub faces: Vec<(usize, u32)>,
     /// The largest von Mises stress and displacement over the sampled points.
     pub max_von_mises: Option<Peak>,
     pub max_displacement: Option<Peak>,
-    /// Per point of [`Problem::at`]: its read, and the fraction of its cell's volume in material.
-    pub points: Vec<(Read, Option<f64>)>,
+    /// Per point of [`Problem::at`]: its read ([`Point`]), where a body's cells hold it.
+    pub points: Vec<Option<Point>>,
     /// The step's and the solver's warnings, in order, after those the caller gave.
     pub warnings: Vec<String>,
 }
 
-/// Solves `problem`; `warnings` are what the caller said already (the material's). The caller
+/// The solver's error with what it numbers named: it numbers the bodies in the order of
+/// `parts` and the bonds in the order of `bonds`. Each body and bond the message names by its
+/// number is named, however many there are; a message that names none is followed by the
+/// first few of each.
+fn numbered(e: fieldcraft_fcm::Error, parts: &[&Part], bonds: &[&str]) -> fieldcraft_fcm::Error {
+    use fieldcraft_fcm::Error as G;
+    let parts: Vec<&str> = parts.iter().map(|part| part.name()).collect();
+    let note = |m: &str| {
+        let said: Vec<String> = [("body", &parts), ("bond", &bonds.to_vec())]
+            .into_iter()
+            .flat_map(|(word, names)| {
+                numbers_after(m, word).into_iter().filter_map(move |i| names.get(i).map(|name| format!("{word} {i} is `{}`", short(name))))
+            })
+            .collect();
+        if !said.is_empty() {
+            return said.join(", ");
+        }
+        let mut note = first_few(parts.iter().enumerate().map(|(i, name)| format!("body {i} is `{}`", short(name))));
+        if !bonds.is_empty() {
+            note = format!("{note}; {}", first_few(bonds.iter().enumerate().map(|(i, name)| format!("bond {i} is `{}`", short(name)))));
+        }
+        note
+    };
+    let with = |m: String| {
+        let note = note(&m);
+        format!("{m} ({note})")
+    };
+    match e {
+        G::Invalid(m) => G::Invalid(with(m)),
+        G::Limit(m) => G::Limit(with(m)),
+        G::Singular(m) => G::Singular(with(m)),
+        G::Internal(m) => G::Internal(with(m)),
+        other => other,
+    }
+}
+
+/// The numbers that follow `word` and a space in `message` ("body 3"), in order, each once.
+fn numbers_after(message: &str, word: &str) -> BTreeSet<usize> {
+    let lead = format!("{word} ");
+    message
+        .match_indices(lead.as_str())
+        .filter_map(|(at, _)| {
+            let rest = message.get(at + lead.len()..)?;
+            let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            rest.get(..end)?.parse().ok()
+        })
+        .collect()
+}
+
+/// The model's bonds as the solver's, in the order of their names, with their names: each
+/// side a set of faces of one of `bodies`, the two of different bodies. A bond's tolerance
+/// defaults to [`bond_tolerance`] of the chordal tolerances of the two bodies. A bond whose sets
+/// name no body of `bodies` is left out, with a warning; one that names a body of `bodies` and
+/// another body is refused.
+fn bonds<'m>(model: &'m Model, bodies: &[Body], warnings: &mut Vec<String>) -> Result<Vec<(&'m str, fieldcraft_fcm::Bond)>> {
+    let parts: Vec<&Part> = bodies.iter().map(|body| body.part).collect();
+    let mut out = Vec::new();
+    for (name, bond) in model.bonds() {
+        let what = format!("bond `{}`", short(name));
+        // A set the model does not have is refused by `faces_of`.
+        let solved = |set: &str| model.set(set).is_none_or(|d| d.geometry.iter().any(|g| parts.iter().any(|part| part.name() == g.body)));
+        if !solved(&bond.first) && !solved(&bond.second) {
+            warnings.push(format!("{what} joins bodies that are not solved here"));
+            continue;
+        }
+        let side = |set: &str| -> Result<(usize, Vec<u32>)> {
+            let mut on = faces_of(model, &parts, set, &what)?.into_iter().enumerate().filter(|(_, faces)| !faces.is_empty());
+            match (on.next(), on.next()) {
+                (Some(one), None) => Ok(one),
+                _ => Err(Error::Params(format!(
+                    "{what}: set `{}` names faces of several bodies; each side of a bond is faces of one body",
+                    short(set)
+                ))),
+            }
+        };
+        let (first, second) = (side(&bond.first)?, side(&bond.second)?);
+        if first.0 == second.0 {
+            let body = parts.get(first.0).map_or("", |part| part.name());
+            return Err(Error::Params(format!("{what} joins body `{}` to itself", short(body))));
+        }
+        let chordal = |i: usize| bodies.get(i).map_or(0.0, |body| body.tolerance);
+        let tolerance = bond.tolerance.unwrap_or(bond_tolerance(chordal(first.0), chordal(second.0)));
+        let grip = match bond.grip {
+            fieldcraft_model::Grip::Bonded => fieldcraft_fcm::Grip::Bonded,
+            fieldcraft_model::Grip::Sliding => fieldcraft_fcm::Grip::Sliding,
+        };
+        out.push((name.as_str(), fieldcraft_fcm::Bond { first, second, tolerance, grip }));
+    }
+    Ok(out)
+}
+
+/// The surfaces of `parts` as one triangulation, none sharing a point with another: its
+/// points, its triangles and the face of each, a face numbered by its place among the faces of
+/// all the bodies, and those faces as each body and tag. A body's faces are its named ones and
+/// the tags its triangles carry, in the order of the tags: a tag far past the others numbers no
+/// face between.
+struct Joined {
+    points: Vec<[f64; 3]>,
+    triangles: Vec<[u32; 3]>,
+    tri_face: Vec<u32>,
+    faces: Vec<(usize, u32)>,
+}
+
+fn joined(parts: &[&Part]) -> Result<Joined> {
+    let too_many = || Error::Params("the surfaces of the bodies have too many points or faces".into());
+    let mut out = Joined { points: Vec::new(), triangles: Vec::new(), tri_face: Vec::new(), faces: Vec::new() };
+    for (body, part) in parts.iter().enumerate() {
+        let surface = part.surface();
+        let offset = u32::try_from(out.points.len()).map_err(|_| too_many())?;
+        // Every point's number fits once the last does.
+        u32::try_from(out.points.len() + surface.points().len()).map_err(|_| too_many())?;
+        let named = u32::try_from(part.faces.len()).map_err(|_| too_many())?;
+        let tags: BTreeSet<u32> = (0..named).chain(surface.tri_face().iter().copied()).collect();
+        let mut number = BTreeMap::new();
+        for tag in tags {
+            number.insert(tag, u32::try_from(out.faces.len()).map_err(|_| too_many())?);
+            out.faces.push((body, tag));
+        }
+        for tag in surface.tri_face() {
+            out.tri_face.push(number.get(tag).copied().ok_or_else(too_many)?);
+        }
+        out.points.extend_from_slice(surface.points());
+        out.triangles.extend(surface.triangles().iter().map(|t| t.map(|i| i.saturating_add(offset))));
+    }
+    Ok(out)
+}
+
+/// Solves `problem`; `warnings` are what the caller said already (the materials'). The caller
 /// sets the thread pool (`fieldcraft_parallel::with_threads`); the result does not depend on it.
 pub fn solve(problem: &Problem, mut warnings: Vec<String>) -> Result<Solved> {
     if problem.at.len() > MAX_AT {
         return Err(Error::Params(format!("{} points to read the result at: at most {MAX_AT}", problem.at.len())));
     }
-    let (model, step, part, material, options) = (problem.model, problem.step, problem.part, problem.material, problem.options);
-    let supports = supports(model, part, step, &mut warnings)?;
-    let loads = loads(model, part, step, material.density, problem.material_name)?;
-    if loads.is_empty() && supports.iter().all(|support| support.value == [0.0; 3]) {
-        warnings.push(format!("step `{}` neither loads body `{}` nor moves a support: nothing deforms it", short(&step.name), short(part.name())));
+    let (model, step, bodies) = (problem.model, problem.step, problem.bodies);
+    if bodies.is_empty() || bodies.len() > MAX_PARTS {
+        return Err(Error::Params(format!("{} bodies to solve: 1 to {MAX_PARTS}", bodies.len())));
     }
+    let parts: Vec<&Part> = bodies.iter().map(|body| body.part).collect();
+    // Sets name bodies by name: a second body of one name would be given nothing.
+    for (index, part) in parts.iter().enumerate() {
+        if parts.iter().take(index).any(|other| other.name() == part.name()) {
+            return Err(Error::Params(format!("body `{}` is given twice: each body is solved once", short(part.name()))));
+        }
+    }
+    let supports = supports(model, &parts, step, &mut warnings)?;
+    let loads = loads(model, bodies, step, &mut warnings)?;
+    if loads.iter().all(Vec::is_empty) && supports.iter().flatten().all(|support| support.value == [0.0; 3]) {
+        warnings.push(format!(
+            "step `{}` neither loads {} nor moves a support: nothing deforms it",
+            short(&step.name),
+            bodies_named(parts.iter().map(|part| part.name()))
+        ));
+    }
+    let joints = bonds(model, bodies, &mut warnings)?;
+    let several = bodies.len() > 1;
 
-    let solution = fieldcraft_fcm::solve(part.surface(), material, &supports, &loads, options, problem.limits)?;
-    let stats = &solution.stats;
-    let applied: Vec<[f64; 3]> = loads.iter().map(|load| resultant(load, part, material.density, stats.volume)).collect();
-    let reactions: Vec<[f64; 3]> = solution.reactions.iter().map(|r| r.force).collect();
+    let (solutions, areas) = match (bodies, supports.as_slice(), loads.as_slice()) {
+        ([body], [supports], [loads]) if joints.is_empty() => {
+            (vec![fieldcraft_fcm::solve(body.part.surface(), body.material, supports, loads, body.options, problem.limits)?], Vec::new())
+        }
+        _ => {
+            let assembled: Vec<fieldcraft_fcm::Part> = bodies
+                .iter()
+                .zip(supports.iter().zip(&loads))
+                .map(|(body, (supports, loads))| fieldcraft_fcm::Part {
+                    surface: body.part.surface(),
+                    material: *body.material,
+                    supports,
+                    loads,
+                    options: *body.options,
+                    curved: &[],
+                })
+                .collect();
+            let tied: Vec<fieldcraft_fcm::Bond> = joints.iter().map(|(_, bond)| bond.clone()).collect();
+            let names: Vec<&str> = joints.iter().map(|(name, _)| *name).collect();
+            let assembly = fieldcraft_fcm::solve_assembly(&assembled, &tied, problem.limits).map_err(|e| numbered(e, &parts, &names))?;
+            (assembly.solutions, assembly.areas)
+        }
+    };
+    let mut applied: Vec<[f64; 3]> = Vec::new();
+    for ((body, loads), solution) in bodies.iter().zip(&loads).zip(&solutions) {
+        applied.extend(loads.iter().map(|load| resultant(load, body.part, body.material.density, solution.stats.volume)));
+    }
+    let reactions: Vec<[f64; 3]> = solutions.iter().flat_map(|solution| solution.reactions.iter().map(|r| r.force)).collect();
     let forces: f64 = applied.iter().chain(&reactions).map(|force| frame::norm(*force)).filter(|size| size.is_finite()).sum();
 
-    let surface = part.surface();
-    let floor = sampled::resolution(surface.points());
-    let read = |x| sampled::read(&solution, options.degree, floor, x);
-    let sampled = sampled::refine(surface.points(), surface.triangles(), surface.tri_face(), read)?;
+    // The bodies' surfaces as one, each point read on the solution of its own body.
+    let surfaces = joined(&parts)?;
+    // The shortest side each body's points can be split to, by how far that body is from the
+    // origin: a small body is not held to the rounding of a large one far away.
+    let floors: Vec<f64> = parts.iter().map(|part| sampled::resolution(part.surface().points())).collect();
+    let read = |x: [f64; 3], face: Option<u32>| {
+        let body = face.and_then(|face| surfaces.faces.get(face as usize)).map(|(body, _)| *body);
+        match (body.and_then(|b| solutions.get(b)), body.and_then(|b| bodies.get(b)), body.and_then(|b| floors.get(b))) {
+            (Some(solution), Some(body), Some(floor)) => sampled::read(solution, body.options.degree, *floor, x),
+            _ => (f64::INFINITY, None),
+        }
+    };
+    let sampled = sampled::refine(&surfaces.points, &surfaces.triangles, &surfaces.tri_face, read)?;
+    // A point of `at` is read on the first body whose material holds it: a cut cell of another
+    // body may hold it too, where that body's polynomial is continued past its material. Where
+    // no body's does (a point on a surface), it is read on the first whose cells hold it.
     let read_at = sampled::each(problem.at, |x| {
-        let read = solution.at(x);
-        (read, read.and_then(|_| solution.material_fraction(x)))
+        let read = |(body, solution): (usize, &Solution)| solution.at(x).map(|read| Point { body, read, fraction: solution.material_fraction(x) });
+        let first = |inside: bool| solutions.iter().enumerate().filter(|(_, s)| !inside || s.holds(x)).find_map(read);
+        if several { first(true).or_else(|| first(false)) } else { first(false) }
     })?;
     if let Some(stopped) = sampled.stopped {
         let why = match stopped {
@@ -689,29 +975,64 @@ pub fn solve(problem: &Problem, mut warnings: Vec<String>) -> Result<Solved> {
             sampled::Stopped::Rounds => format!("its sides were halved in {} rounds, the most it runs", sampled::MOST_ROUNDS),
         };
         warnings.push(format!(
-            "the result is sampled at {} points and {why}: on some sides of the body's triangulation its points are further apart than the cell's size over the degree, and a peak between them can be missed",
-            sampled.points.len()
+            "the result is sampled at {} points and {why}: on some sides of the {}'s triangulation its points are further apart than the cell's size over the degree, and a peak between them can be missed",
+            sampled.points.len(),
+            if several { "bodies" } else { "body" }
         ));
     }
     let point_faces = sampled.point_faces();
-    let (stress, travel, outside) = peaks(&sampled, &point_faces);
+    let (stress, travel, outside) = peaks(&sampled, &point_faces, &surfaces.faces);
     if outside > 0 {
         warnings.push(format!(
             "{outside} of the {} points the result is sampled at are in no cell that holds material and have no value",
             sampled.points.len()
         ));
     }
-    fallbacks(stats, options, &mut warnings);
+    for (body, solution) in bodies.iter().zip(&solutions) {
+        let mut said = Vec::new();
+        fallbacks(&solution.stats, body.options, &mut said);
+        warnings.extend(said.into_iter().map(|w| if several { format!("body `{}`: {w}", short(body.part.name())) } else { w }));
+    }
     Ok(Solved {
-        solution,
+        joints: joints.iter().zip(&areas).map(|((name, _), area)| Joint { name: name.to_string(), area: *area }).collect(),
+        solutions,
         applied_total: sum(&applied),
         reaction_total: sum(&reactions),
         forces,
         sampled,
         point_faces,
+        faces: surfaces.faces,
         max_von_mises: stress,
         max_displacement: travel,
         points: read_at,
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The numbers after a word are read, each once.
+    #[test]
+    fn numbers_after_a_word_are_read() {
+        assert_eq!(numbers_after("body 12 and body 3, bond 4; body 12.", "body"), BTreeSet::from([3, 12]));
+        assert!(numbers_after("bodies 3 and body x", "body").is_empty());
+    }
+
+    /// A solver's error names each body it numbers, past the first few too.
+    #[test]
+    fn a_solver_error_names_the_bodies_it_numbers() {
+        let points: Vec<[f64; 3]> = (0..8).map(|i| [(i & 1) as f64, ((i >> 1) & 1) as f64, ((i >> 2) & 1) as f64]).collect();
+        let triangles =
+            [[0, 2, 3], [0, 3, 1], [4, 5, 7], [4, 7, 6], [0, 1, 5], [0, 5, 4], [2, 6, 7], [2, 7, 3], [0, 4, 6], [0, 6, 2], [1, 3, 7], [1, 7, 5]];
+        let parts: Vec<Part> =
+            (0..10).map(|i| Part::new(format!("B{i}"), surface("B", &points, &triangles, &[0; 12], 1e-9).unwrap(), Vec::new())).collect();
+        let parts: Vec<&Part> = parts.iter().collect();
+        let e = numbered(fieldcraft_fcm::Error::Invalid("nothing holds body 9".into()), &parts, &["Glue"]).to_string();
+        assert!(e.ends_with("(body 9 is `B9`)"), "{e}");
+        // A message that numbers nothing is followed by the first few of each.
+        let e = numbered(fieldcraft_fcm::Error::Limit("too large".into()), &parts, &["Glue"]).to_string();
+        assert!(e.contains("(body 0 is `B0`, ") && e.contains("; bond 0 is `Glue`)"), "{e}");
+    }
 }

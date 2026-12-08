@@ -2,7 +2,7 @@
 //! closed-form solution, the same bits on any thread count, and what it refuses.
 
 use fieldcraft_fcm::{Material, Options};
-use fieldcraft_fcm_step::{Error, Face, MAX_AT, Part, Problem, Solved, fallbacks, material, solve, step, surface, tolerance};
+use fieldcraft_fcm_step::{Body, Error, Face, MAX_AT, Part, Problem, Solved, fallbacks, material, solve, step, surface, tolerance};
 use fieldcraft_model::units::{geometry_length, geometry_point};
 use fieldcraft_model::{
     BoundaryCondition, Elastic, GeometryRef, Load, Material as ModelMaterial, Model, Procedure, Section, SectionKind, Set, Step, Target,
@@ -76,8 +76,34 @@ fn solve_at(model: &Model, at: &[[f64; 3]]) -> Result<Solved, Error> {
     let (material, material_name) = material(model, "Cube", &mut warnings)?;
     let options = Options { degree: 2, ..Options::new(geometry_length(EDGE_MM / 2.0)) };
     let limits = fieldcraft_solver::Limits::default();
-    let problem = Problem { model, step, part: &part, material: &material as &Material, material_name, options: &options, limits: &limits, at };
+    let bodies = [Body { part: &part, material: &material as &Material, material_name, options: &options, tolerance: 0.0 }];
+    let problem = Problem { model, step, bodies: &bodies, limits: &limits, at };
     solve(&problem, warnings)
+}
+
+/// A face whose tag is far past the others is one face, and no faces between are made.
+#[test]
+fn a_face_tag_far_past_the_others_makes_one_face() {
+    let model = model();
+    let (points, triangles, mut tags) = cube();
+    // The last face (x = edge) carries a tag far past the six named.
+    let far = 1_000_000_000;
+    for tag in tags.iter_mut().skip(10) {
+        *tag = far;
+    }
+    let surface = surface("Cube", &points, &triangles, &tags, geometry_length(WELD_MM)).unwrap();
+    let faces = (0..6).map(|k| Face { name: format!("f{k}"), plane_normal: None }).collect();
+    let part = Part::new("Cube", surface, faces);
+    let step = step(&model, None).unwrap();
+    let mut warnings = Vec::new();
+    let (material, material_name) = material(&model, "Cube", &mut warnings).unwrap();
+    let options = Options { degree: 2, ..Options::new(geometry_length(EDGE_MM / 2.0)) };
+    let limits = fieldcraft_solver::Limits::default();
+    let bodies = [Body { part: &part, material: &material as &Material, material_name, options: &options, tolerance: 0.0 }];
+    let s = fieldcraft_fcm_step::solve(&Problem { model: &model, step, bodies: &bodies, limits: &limits, at: &[] }, warnings).unwrap();
+    // The six named faces and the far one, each sampled point on one of them.
+    assert_eq!(s.faces, [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, far)]);
+    assert!(s.point_faces.iter().all(|face| face.is_some_and(|f| f < 7)));
 }
 
 /// The cube's problem, read at its centre.
@@ -85,10 +111,10 @@ fn solved(model: &Model) -> Solved {
     solve_at(model, &[geometry_point([EDGE_MM / 2.0; 3])]).unwrap()
 }
 
-/// A clamped cube under uniform pressure is in uniaxial compression: sigma_zz = -p, the rest is 0,
-/// and u_z = -p z / E (nu = 0), so the stress, the travel and the reactions have exact values.
+/// A clamped cube under uniform pressure has the exact uniaxial stress, travel and reactions.
 #[test]
 fn a_clamped_cube_under_pressure_has_the_uniform_stress() {
+    // sigma_zz = -p, the rest is 0, and u_z = -p z / E (nu = 0).
     let model = model();
     let s = solved(&model);
     let von_mises = s.max_von_mises.expect("a peak").value;
@@ -96,8 +122,7 @@ fn a_clamped_cube_under_pressure_has_the_uniform_stress() {
     let travel = s.max_displacement.expect("a peak").value;
     let exact = PRESSURE * geometry_length(EDGE_MM) / YOUNG;
     assert!((travel - exact).abs() <= TRAVEL * exact, "{travel} {exact}");
-    let (read, _) = s.points[0];
-    let (_, stress) = read.expect("the centre is in material");
+    let (_, stress) = s.points[0].expect("the centre is in material").read;
     assert!((stress[2] + PRESSURE).abs() <= STRESS * PRESSURE, "{stress:?}");
     let area = geometry_length(EDGE_MM) * geometry_length(EDGE_MM);
     let applied = s.applied_total;
@@ -112,7 +137,7 @@ fn a_clamped_cube_under_pressure_has_the_uniform_stress() {
 fn the_threads_do_not_change_the_bits() {
     let model = model();
     let bits = |s: &Solved| -> Vec<u64> {
-        let mut out = vec![s.solution.strain_energy.to_bits()];
+        let mut out = vec![s.solutions[0].strain_energy.to_bits()];
         for read in &s.sampled.values {
             match read {
                 Some((u, stress)) => out.extend(u.iter().chain(stress).map(|c| c.to_bits())),
@@ -154,6 +179,16 @@ fn what_the_grid_cannot_solve_is_refused() {
     }
     let many = vec![[0.0; 3]; MAX_AT + 1];
     assert!(matches!(solve_at(&model(), &many), Err(Error::Params(m)) if m.contains("at most")));
+
+    // The same body twice: the second would be given none of its supports and loads.
+    let (model, part) = (model(), part());
+    let step = fieldcraft_fcm_step::step(&model, None).unwrap();
+    let (material, material_name) = material(&model, "Cube", &mut Vec::new()).unwrap();
+    let options = Options::new(geometry_length(EDGE_MM / 2.0));
+    let body = || Body { part: &part, material: &material as &Material, material_name, options: &options, tolerance: 0.0 };
+    let limits = fieldcraft_solver::Limits::default();
+    let twice = Problem { model: &model, step, bodies: &[body(), body()], limits: &limits, at: &[] };
+    assert!(matches!(solve(&twice, Vec::new()), Err(Error::Params(m)) if m.contains("given twice")));
 }
 
 /// A fallback of the solver is said in words; a solve that fell back on nothing says nothing.
@@ -162,9 +197,9 @@ fn a_fallback_has_its_sentence() {
     let s = solved(&model());
     let asked = Options { degree: 2, ..Options::new(geometry_length(EDGE_MM / 2.0)) };
     let mut said = Vec::new();
-    fallbacks(&s.solution.stats, &asked, &mut said);
+    fallbacks(&s.solutions[0].stats, &asked, &mut said);
     assert!(said.is_empty(), "{said:?}");
-    let mut stats = s.solution.stats;
+    let mut stats = s.solutions[0].stats;
     stats.turning_cells = 7;
     fallbacks(&stats, &asked, &mut said);
     assert!(said.len() == 1 && said[0].contains("7 cells hold surface that is curved more tightly"), "{said:?}");

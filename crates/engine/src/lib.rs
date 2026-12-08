@@ -256,7 +256,7 @@ pub fn commands() -> &'static [CommandSpec] {
 impl CommandSpec {
     /// Keep a detailed report visible after this command changes the model.
     pub fn shows_change_report(&self) -> bool {
-        self.id == cmd::deck::READ.id || self.id == cmd::replace::CLEAR.id
+        self.id == cmd::deck::READ.id || self.id == cmd::replace::CLEAR.id || self.id == cmd::bond_find::FIND.id
     }
 
     /// The command as JSON for listings (`fieldcraft-cli commands --json`, the control channel's

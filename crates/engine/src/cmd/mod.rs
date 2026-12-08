@@ -1,7 +1,7 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
 mod block;
-mod bond_find;
+pub(crate) mod bond_find;
 mod cells;
 mod contact;
 pub(crate) mod datum;
