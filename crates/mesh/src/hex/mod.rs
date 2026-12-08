@@ -48,6 +48,8 @@
 mod arrangement;
 mod brep;
 mod cells;
+mod decompose_3d;
+mod decompose_common;
 mod extrude_to;
 pub(crate) mod geom;
 mod interval;
@@ -140,6 +142,8 @@ pub enum HexMethod {
     Sweep,
     Revolve,
     Mapped,
+    /// Automatic 3D multi-block decomposition for recognised crossing and boolean bodies.
+    Decompose,
 }
 
 impl HexMethod {
@@ -151,11 +155,12 @@ impl HexMethod {
             HexMethod::Sweep => "sweep",
             HexMethod::Revolve => "revolve",
             HexMethod::Mapped => "mapped",
+            HexMethod::Decompose => "decompose",
         }
     }
 
     pub fn from_name(name: &str) -> Option<HexMethod> {
-        [HexMethod::Auto, HexMethod::Swept, HexMethod::Extrude, HexMethod::Sweep, HexMethod::Revolve, HexMethod::Mapped]
+        [HexMethod::Auto, HexMethod::Swept, HexMethod::Extrude, HexMethod::Sweep, HexMethod::Revolve, HexMethod::Mapped, HexMethod::Decompose]
             .into_iter()
             .find(|m| m.name() == name)
     }
@@ -682,6 +687,7 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
         HexMethod::Sweep => &[HexMethod::Sweep],
         HexMethod::Revolve => &[HexMethod::Revolve],
         HexMethod::Mapped => &[HexMethod::Mapped],
+        HexMethod::Decompose => &[HexMethod::Decompose],
     };
     // Why each method tried does not fit.
     let mut reasons: Vec<(HexMethod, Message)> = Vec::new();
@@ -689,7 +695,7 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
     for &method in methods {
         fieldcraft_model::progress::check()?;
         // Only a sweep starts from a source face and ends on a target face.
-        if faces_held && matches!(method, HexMethod::Revolve | HexMethod::Mapped) {
+        if faces_held && matches!(method, HexMethod::Revolve | HexMethod::Mapped | HexMethod::Decompose) {
             reasons.push((method, message!["it takes no source or target face"]));
             continue;
         }
@@ -741,6 +747,18 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                     Err(e) => last = Some(e),
                 }
             }
+            HexMethod::Decompose => match decompose_3d::mesh(&ctx).and_then(|raw| finish(&Cells::one(&ctx), raw, method)) {
+                Ok(mesh) if mesh.report.min_scaled_jacobian >= crate::project::DEFAULT_MIN_QUALITY => return Ok(mesh),
+                Ok(mesh) => {
+                    last = Some(Error::Unsupported(format!(
+                        "final mesh minimum scaled Jacobian {:.3} is below {:.1}",
+                        mesh.report.min_scaled_jacobian,
+                        crate::project::DEFAULT_MIN_QUALITY
+                    )));
+                }
+                Err(e) if stops_dispatch(&e) => return Err(e),
+                Err(e) => last = Some(e),
+            },
             _ => match (if sphere::recognizes(&ctx) { sphere::mesh(&ctx) } else { mapped::mesh(&ctx) })
                 .and_then(|raw| finish(&Cells::one(&ctx), raw, method))
             {

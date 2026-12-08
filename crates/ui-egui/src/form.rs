@@ -3123,7 +3123,7 @@ pub(crate) mod tests {
         let hex = fieldcraft_engine::find_command("mesh.hex.generate").and_then(|c| c.form).and_then(|f| f.iter().find(|f| f.key == "method"));
         let Some(Kind::Choice(options)) = hex.map(|f| f.kind) else { panic!("the hex method") };
         let (_, rows) = choice_rows(hex.unwrap(), options, None);
-        assert_eq!(rows, ["Automatic", "Extrude", "Sweep", "Revolve", "Mapped"]);
+        assert_eq!(rows, ["Automatic", "Extrude", "Sweep", "Revolve", "Mapped", "Decompose"]);
     }
 
     /// An exactly-one-of group is one row of options, then the chosen field alone; choosing

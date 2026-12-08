@@ -451,7 +451,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Hex Mesh",
         Mesh,
         "Volume",
-        "Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down)",
+        "Structured hex mesh of a body: automatic, or extruded, swept, revolved, mapped or decomposed (the Method drop-down)",
         &["mesh.hex.mapped", "mesh.hex.detect", "mesh.hex.extrude", "mesh.hex.sweep"],
     ).short("Hex"),
     ready(

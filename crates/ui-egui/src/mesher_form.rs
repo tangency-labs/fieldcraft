@@ -349,6 +349,7 @@ fn label(method: &str) -> &str {
         "sweep" => "Sweep",
         "revolve" => "Revolve",
         "mapped" => "Mapped",
+        "decompose" => "Decompose",
         other => other,
     }
 }
@@ -849,6 +850,19 @@ pub(crate) fn hex_card(
             }
             card.waits = (!fits("mapped")).then_some("Choose another method.");
         }
+        "decompose" => {
+            card.boxes.push(HexBox {
+                title: "Method",
+                lit: Lit::Dim,
+                value: "Automatic 3D decomposition".into(),
+                note: Some("Recognised crossing and boolean bodies; refuses with a reason if no template fits.".into()),
+                hint: None,
+                picked: false,
+                raw: None,
+                slot: None,
+                extra: Extra::None,
+            });
+        }
         // Automatic, or a script's Any sweep: one line per body when there are several.
         _ if all.len() > 1 => {
             listed = true;
@@ -991,6 +1005,7 @@ fn refusal(method: &str, params: &Map<String, Value>, faces: usize, word: &dyn F
             6 => "Mapped: needs six four-sided faces; not every face of this part has four sides.".into(),
             n => format!("Mapped: needs six four-sided faces; this part has {}.", count(n, "face")),
         },
+        "decompose" => "Decompose: no automatic 3D decomposition fits this part.".into(),
         other => format!("{other} is not a hex method"),
     }
 }
