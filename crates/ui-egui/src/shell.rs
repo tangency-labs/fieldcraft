@@ -36,6 +36,8 @@ pub struct State {
     pub top_dock_bottom: Option<f32>,
     /// Topmost edge of docked `Zone::Bottom` panels, if any.
     pub bottom_dock_top: Option<f32>,
+    /// Folded side cards (header strip only): they cover their strip, not their column.
+    pub folded: Vec<Rect>,
     /// Docked persistent panels drawn inside the main window this frame.
     pub docked: Vec<Rect>,
     /// Floating persistent panels drawn inside the main window this frame.
@@ -50,9 +52,15 @@ impl State {
         *self = State { history_dock: dock, ..State::default() };
     }
 
-    /// Record one persistent panel rectangle returned by `PanelHost` in the given zone.
-    pub fn set_panel_geometry(&mut self, zone: Zone, rect: Rect) {
+    /// Record one persistent panel rectangle returned by `PanelHost` in the given zone. A `folded`
+    /// side card reserves only its header strip, not its column.
+    pub fn set_panel_geometry(&mut self, zone: Zone, rect: Rect, folded: bool) {
         if !rect.is_finite() || !rect.is_positive() {
+            return;
+        }
+        if folded && matches!(zone, Zone::Left | Zone::Right) {
+            self.folded.push(rect);
+            self.docked.push(rect);
             return;
         }
         match zone {
@@ -110,6 +118,12 @@ impl State {
         available
     }
 
+    /// The top of `top`.. below the folded side cards' header strips that stand over `column`: the
+    /// lowest strip bottom plus `gap`, or `top` when none does.
+    pub fn below_folded(&self, column: Rect, top: f32, gap: f32) -> f32 {
+        self.folded.iter().filter(|f| f.intersects(column)).map(|f| f.bottom() + gap).fold(top, f32::max)
+    }
+
     /// The horizontal room `(left_edge, right_edge)` left between left and right docked panels in `available`.
     pub fn side_bounds(&self, available: Rect) -> (f32, f32) {
         let left = self.left_dock_right.map_or(available.left(), |v| kit::within(v, available.left(), available.right()));
@@ -163,7 +177,7 @@ mod tests {
         let mut s = State::default();
         assert_eq!(s.panel_space(full), full);
         s.cards = vec![Rect::from_min_size(pos2(7.0, 47.0), vec2(90.0, 110.0)), Rect::from_min_size(pos2(104.0, 47.0), vec2(1289.0, 110.0))];
-        s.set_panel_geometry(Zone::Bottom, Rect::from_min_max(pos2(7.0, 853.0), pos2(1393.0, 893.0)));
+        s.set_panel_geometry(Zone::Bottom, Rect::from_min_max(pos2(7.0, 853.0), pos2(1393.0, 893.0)), false);
         let space = s.panel_space(full);
         assert_eq!((space.top(), space.bottom()), (157.0, 853.0));
         assert_eq!(s.covered().count(), 3);
