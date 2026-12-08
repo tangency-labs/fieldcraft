@@ -295,7 +295,7 @@ jobs:
     # The secrets' environment: `release` on main and for a nightly only (the version job).
     environment: ${{ needs.version.outputs.environment }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       FIELDCRAFT_VERSION: ${{ needs.version.outputs.version }}
       # The .deb and .rpm builders (both MIT), pinned.
