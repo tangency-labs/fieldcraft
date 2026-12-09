@@ -259,6 +259,18 @@ pub(crate) fn mark_selected(app: &mut ModelApp, selected: Option<(Def, String)>)
     app.selected = selected;
 }
 
+/// The form's primary button, named after the action: Create for `*.create`, Apply when editing a
+/// step or running `*.edit`, Run otherwise.
+fn action_label(command: &str, editing: bool) -> &'static str {
+    if editing || command.ends_with(".edit") {
+        "Apply"
+    } else if command.ends_with(".create") {
+        "Create"
+    } else {
+        "Run"
+    }
+}
+
 /// The column the transient cards cover: [`WIDTH`] wide, starting at the cards' left edge `left`.
 fn form_column(left: f32, space: Rect) -> Rect {
     Rect::from_min_max(pos2(left, space.top()), pos2(left + WIDTH, space.bottom()))
@@ -464,7 +476,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         Some(index) => format!("Edit {} (Step {})", spec.label, index + 1),
         None => spec.label.to_string(),
     };
-    let card = kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame).width(WIDTH);
+    let card =
+        kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame).width(WIDTH).actions(action_label(spec.id, editing), "Cancel");
     let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
     let mut out = (false, kit::Action::None);
     let mut attempted = false;
@@ -1024,6 +1037,15 @@ mod tests {
             + solidcraft_theme::Tokens::get().space_12;
         let step_indent = solidcraft_ui_registry::rect_of("dialog:label:Step").expect("the Results card's Step row").left() - results.left();
         assert!((step_indent - form_indent).abs() < 0.5, "{step_indent} vs {form_indent}");
+    }
+
+    /// A form's primary button is Create, Apply or Run after its command.
+    #[test]
+    fn a_forms_action_is_named_after_it() {
+        assert_eq!(action_label("model.material.create", false), "Create");
+        assert_eq!(action_label("model.material.create", true), "Apply");
+        assert_eq!(action_label("model.material.edit", false), "Apply");
+        assert_eq!(action_label("solve.static", false), "Run");
     }
 
     /// The right cards' regions as `ui.inspect` names them, top down.
