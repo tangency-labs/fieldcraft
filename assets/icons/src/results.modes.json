@@ -1,1 +1,0 @@
-{"shapes": [{"d": "M3 12 L21 12", "stroke": "line", "width": 1, "dash": [1.5, 1.5]}, {"d": "M3 12 C6 4 9 4 12 12 C15 20 18 20 21 12", "stroke": "accent", "width": 1.75}, {"d": "M3 12 C7 6 17 6 21 12", "stroke": "line", "width": 1.25}, {"circle": [3, 12, 1.6], "fill": "line", "stroke": null}, {"circle": [21, 12, 1.6], "fill": "line", "stroke": null}]}

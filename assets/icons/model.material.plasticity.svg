@@ -1,9 +1,12 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.material.plasticity</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M4 3 L4 20 L21 20" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M4 20 L9 8 C11 5 14 5 21 4.5" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M9 8 L14 20" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="1.5 2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M27.705 9.882 L46.755 20.882 M46.755 20.882 L27.705 31.882 M27.705 31.882 L8.655 20.882 M8.655 20.882 L27.705 9.882 M46.755 20.882 L46.755 42.882 M27.705 31.882 L27.705 53.882 M8.655 20.882 L8.655 42.882 M46.755 42.882 L27.705 53.882 M27.705 53.882 L8.655 42.882" fill="none" stroke="#6f879c" stroke-width="2" stroke-dasharray="3 4"/>
+      <path d="M36.275 14.832 L55.335 25.832 L36.275 36.832 L17.225 25.832 Z" fill="#b9ddf8"/>
+      <path d="M17.225 25.832 L36.275 36.832 L27.705 53.882 L8.655 42.882 Z" fill="#328bd3"/>
+      <path d="M55.335 25.832 L36.275 36.832 L27.705 53.882 L46.755 42.882 Z" fill="#236ead"/>
+      <path d="M36.275 36.832 L17.225 25.832 M36.275 36.832 L55.335 25.832 M36.275 36.832 L27.705 53.882" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M36.275 14.832 L55.335 25.832 L46.755 42.882 L27.705 53.882 L8.655 42.882 L17.225 25.832 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

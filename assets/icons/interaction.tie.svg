@@ -1,11 +1,17 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>interaction.tie</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 4 L12 4 L12 20 L3 20 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M7.5 4 L7.5 20 M3 12 L12 12" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M12 4 L21 4 L21 20 L12 20 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M15 4 L15 20 M12 9.33 L21 9.33 M18 4 L18 20 M12 14.67 L21 14.67" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M12 4 L12 20" fill="none" stroke="#4f9ce8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 16.982 L56.255 30.982 L32.005 44.982 L7.755 30.982 Z" fill="#e2e8ef"/>
+      <path d="M7.755 30.982 L32.005 44.982 L32.005 53.982 L7.755 39.982 Z" fill="#b8c3cf"/>
+      <path d="M56.255 30.982 L32.005 44.982 L32.005 53.982 L56.255 39.982 Z" fill="#8e9faf"/>
+      <path d="M32.005 44.982 L7.755 30.982 M32.005 44.982 L56.255 30.982 M32.005 44.982 L32.005 53.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 16.982 L56.255 30.982 L56.255 39.982 L32.005 53.982 L7.755 39.982 L7.755 30.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 9.982 L45.865 17.982 L32.005 25.982 L18.145 17.982 Z" fill="#e2e8ef"/>
+      <path d="M18.145 17.982 L32.005 25.982 L32.005 38.982 L18.145 30.982 Z" fill="#b8c3cf"/>
+      <path d="M45.865 17.982 L32.005 25.982 L32.005 38.982 L45.865 30.982 Z" fill="#8e9faf"/>
+      <path d="M32.005 25.982 L18.145 17.982 M32.005 25.982 L45.865 17.982 M32.005 25.982 L32.005 38.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 9.982 L45.865 17.982 L45.865 30.982 L32.005 38.982 L18.145 30.982 L18.145 17.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 22.982 L45.865 30.982 L32.005 38.982 L18.145 30.982 Z" fill="none" stroke="#236ead" stroke-width="3"/>
+    </g>
   </g>
 </svg>

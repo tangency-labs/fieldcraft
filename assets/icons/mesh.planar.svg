@@ -1,8 +1,9 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.planar</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 5 L21 5 L21 19 L3 19 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M9 5 L9 19 M15 5 L15 19 M3 12 L21 12" fill="none" stroke="#4f9ce8" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 15.182 L61.105 31.982 L32.005 48.782 L2.905 31.982 Z" fill="#e2e8ef"/>
+      <path d="M39.275 19.382 L10.185 36.182 M24.735 19.382 L53.825 36.182 M46.555 23.582 L17.455 40.382 M17.455 23.582 L46.555 40.382 M53.825 27.782 L24.735 44.582 M10.185 27.782 L39.275 44.582" fill="none" stroke="#236ead" stroke-width="2.2"/>
+      <path d="M32.005 15.182 L61.105 31.982 L32.005 48.782 L2.905 31.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

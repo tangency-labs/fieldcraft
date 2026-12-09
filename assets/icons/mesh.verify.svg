@@ -1,9 +1,14 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.verify</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 3 L15 3 L15 15 L3 15 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M9 3 L9 15 M3 9 L15 9 M3 9 L9 3 M3 15 L9 9 M9 9 L15 3 M9 15 L15 9" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M13.5 17 L16 19.5 L21 14" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M30.205 7.032 L53.585 20.532 L30.205 34.032 L6.825 20.532 Z" fill="#b9ddf8"/>
+      <path d="M6.825 20.532 L30.205 34.032 L30.205 61.032 L6.825 47.532 Z" fill="#b8c3cf"/>
+      <path d="M53.585 20.532 L30.205 34.032 L30.205 61.032 L53.585 47.532 Z" fill="#8e9faf"/>
+      <path d="M30.205 34.032 L6.825 20.532 M30.205 34.032 L53.585 20.532 M30.205 34.032 L30.205 61.032" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M30.205 7.032 L53.585 20.532 L53.585 47.532 L30.205 61.032 L6.825 47.532 L6.825 20.532 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M30.205 2.532 L53.585 16.032 L30.205 29.532 L6.825 16.032 Z" fill="none" stroke="#236ead" stroke-width="2.2" stroke-dasharray="4 3.5"/>
+      <circle cx="47.205" cy="51.032" r="10" fill="#ffffff" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M42.205 51.032 L45.705 54.832 L52.205 47.032" fill="none" stroke="#236ead" stroke-width="3.2"/>
+    </g>
   </g>
 </svg>

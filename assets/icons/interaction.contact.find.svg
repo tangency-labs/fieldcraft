@@ -1,10 +1,18 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>interaction.contact.find</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 8 C3 5.239 5.239 3 8 3 C10.761 3 13 5.239 13 8 C13 10.761 10.761 13 8 13 C5.239 13 3 10.761 3 8 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 13 L13 13 L13 21 L3 21 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M12 15 C12 12.791 13.791 11 16 11 C18.209 11 20 12.791 20 15 C20 17.209 18.209 19 16 19 C13.791 19 12 17.209 12 15 Z" fill="none" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M18.83 17.83 L21.83 20.83" fill="none" stroke="#4f9ce8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M29.205 17.982 L53.455 31.982 L29.205 45.982 L4.955 31.982 Z" fill="#e2e8ef"/>
+      <path d="M4.955 31.982 L29.205 45.982 L29.205 53.982 L4.955 39.982 Z" fill="#b8c3cf"/>
+      <path d="M53.455 31.982 L29.205 45.982 L29.205 53.982 L53.455 39.982 Z" fill="#8e9faf"/>
+      <path d="M29.205 45.982 L4.955 31.982 M29.205 45.982 L53.455 31.982 M29.205 45.982 L29.205 53.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M29.205 17.982 L53.455 31.982 L53.455 39.982 L29.205 53.982 L4.955 39.982 L4.955 31.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M29.205 9.982 L43.065 17.982 L29.205 25.982 L15.345 17.982 Z" fill="#e2e8ef"/>
+      <path d="M15.345 17.982 L29.205 25.982 L29.205 37.982 L15.345 29.982 Z" fill="#b8c3cf"/>
+      <path d="M43.065 17.982 L29.205 25.982 L29.205 37.982 L43.065 29.982 Z" fill="#8e9faf"/>
+      <path d="M29.205 25.982 L15.345 17.982 M29.205 25.982 L43.065 17.982 M29.205 25.982 L29.205 37.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M29.205 9.982 L43.065 17.982 L43.065 29.982 L29.205 37.982 L15.345 29.982 L15.345 17.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <circle cx="45.205" cy="37.982" r="9" fill="#ffffff" stroke="#236ead" stroke-width="3.65"/>
+      <path d="M51.205 43.982 L58.205 50.982" fill="none" stroke="#236ead" stroke-width="4.25"/>
+    </g>
   </g>
 </svg>

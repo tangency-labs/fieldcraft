@@ -1,8 +1,14 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.quad.faces</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M4 4 L20 4 L20 20 L4 20 Z" fill="#2d4e70" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M9.33 4 L9.33 20 M4 9.33 L20 9.33 M14.67 4 L14.67 20 M4 14.67 L20 14.67" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 4.982 L55.385 18.482 L32.005 31.982 L8.625 18.482 Z" fill="#b9ddf8"/>
+      <path d="M8.625 18.482 L32.005 31.982 L32.005 58.982 L8.625 45.482 Z" fill="#b8c3cf"/>
+      <path d="M55.385 18.482 L32.005 31.982 L32.005 58.982 L55.385 45.482 Z" fill="#b9ddf8"/>
+      <path d="M32.005 31.982 L8.625 18.482 M32.005 31.982 L55.385 18.482 M32.005 31.982 L32.005 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 4.982 L55.385 18.482 L55.385 45.482 L32.005 58.982 L8.625 45.482 L8.625 18.482 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M39.795 9.482 L16.415 22.982 M24.215 9.482 L47.595 22.982 M47.595 22.982 L47.595 49.982 M55.385 36.482 L32.005 49.982 M47.595 13.982 L24.215 27.482 M16.415 13.982 L39.795 27.482 M39.795 27.482 L39.795 54.482 M55.385 27.482 L32.005 40.982" fill="none" stroke="#236ead" stroke-width="1.5"/>
+      <path d="M32.005 31.982 L8.625 18.482 M32.005 31.982 L55.385 18.482 M32.005 31.982 L32.005 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 4.982 L55.385 18.482 L55.385 45.482 L32.005 58.982 L8.625 45.482 L8.625 18.482 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

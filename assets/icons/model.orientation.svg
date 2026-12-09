@@ -1,10 +1,17 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.orientation</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M8 16 L20 16 M17.19 17.53 L20 16 L17.19 14.47" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M8 16 L8 3 M9.53 5.81 L8 3 L6.47 5.81" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M8 16 L3 21 M3.9 17.93 L3 21 L6.07 20.1" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M6.5 16 C6.5 15.172 7.172 14.5 8 14.5 C8.828 14.5 9.5 15.172 9.5 16 C9.5 16.828 8.828 17.5 8 17.5 C7.172 17.5 6.5 16.828 6.5 16 Z" fill="#dde2ea"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 10.382 L50.715 21.182 L32.005 31.982 L13.295 21.182 Z" fill="#e2e8ef"/>
+      <path d="M13.295 21.182 L32.005 31.982 L32.005 53.582 L13.295 42.782 Z" fill="#b8c3cf"/>
+      <path d="M50.715 21.182 L32.005 31.982 L32.005 53.582 L50.715 42.782 Z" fill="#8e9faf"/>
+      <path d="M32.005 31.982 L13.295 21.182 M32.005 31.982 L50.715 21.182 M32.005 31.982 L32.005 53.582" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 10.382 L50.715 21.182 L50.715 42.782 L32.005 53.582 L13.295 42.782 L13.295 21.182 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M33.005 52.682 L54.805 40.382" fill="none" stroke="#826700" stroke-width="3"/>
+      <path d="M60.535 37.122 L57.175 43.332 L53.475 36.872 Z" fill="#826700" stroke="#826700" stroke-width="1.4"/>
+      <path d="M31.745 20.532 L35.465 26.532 L28.025 26.532 Z" fill="#236ead" stroke="#236ead" stroke-width="1.4"/>
+      <path d="M31.709 53.37 L9.455 41.046" fill="#c06f00" stroke="#c06f00" stroke-width="3"/>
+      <path d="M4.227 38.248 L11.283 37.982 L7.603 44.454 Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.4"/>
+      <path d="M31.745 53.37 L31.745 26.442" fill="none" stroke="#236ead" stroke-width="3"/>
+    </g>
   </g>
 </svg>

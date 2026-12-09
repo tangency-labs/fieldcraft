@@ -1,9 +1,19 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.tag</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 3 L12 3 L21 12 L12 21 L3 12 Z" fill="#2d4e70" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M5.9 7.5 C5.9 6.616 6.616 5.9 7.5 5.9 C8.384 5.9 9.1 6.616 9.1 7.5 C9.1 8.384 8.384 9.1 7.5 9.1 C6.616 9.1 5.9 8.384 5.9 7.5 Z" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M10 12 L14 16 M12 10 L16 14" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M26.905 10.982 L47.685 22.982 L26.905 34.982 L6.125 22.982 Z" fill="#e2e8ef"/>
+      <path d="M6.125 22.982 L26.905 34.982 L26.905 58.982 L6.125 46.982 Z" fill="#b8c3cf"/>
+      <path d="M47.685 22.982 L26.905 34.982 L26.905 58.982 L47.685 46.982 Z" fill="#8e9faf"/>
+      <path d="M26.905 34.982 L6.125 22.982 M26.905 34.982 L47.685 22.982 M26.905 34.982 L26.905 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M26.905 10.982 L47.685 22.982 L47.685 46.982 L26.905 58.982 L6.125 46.982 L6.125 22.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M37.295 16.982 L16.515 28.982 M16.515 16.982 L37.295 28.982 M16.515 28.982 L16.515 52.982 M6.125 34.982 L26.905 46.982 M37.295 28.982 L37.295 52.982 M47.685 34.982 L26.905 46.982" fill="none" stroke="#236ead" stroke-width="1.5"/>
+      <path d="M26.905 34.982 L6.125 22.982 M26.905 34.982 L47.685 22.982 M26.905 34.982 L26.905 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M26.905 10.982 L47.685 22.982 L47.685 46.982 L26.905 58.982 L6.125 46.982 L6.125 22.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M37.295 22.982 L40.905 12.982" fill="none" stroke="#236ead" stroke-width="2.4"/>
+      <path d="M43.905 4.982 L57.905 4.982 L57.905 20.982 L43.905 20.982 L37.905 12.982 Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M45.605 12.982 C45.605 13.565 45.373 14.125 44.96 14.538 C44.548 14.95 43.988 15.182 43.405 15.182 C42.821 15.182 42.262 14.95 41.849 14.538 C41.436 14.125 41.205 13.565 41.205 12.982 C41.205 11.767 42.19 10.782 43.405 10.782 C44.62 10.782 45.605 11.767 45.605 12.982 Z" fill="#ffffff" stroke="#34465b" stroke-width="1.4"/>
+      <path d="M47.905 9.982 L54.905 9.982 M47.905 14.982 L52.905 14.982" fill="none" stroke="#ffffff" stroke-width="2.2"/>
+      <circle cx="37.295" cy="22.982" r="3" fill="#236ead" stroke="#34465b" stroke-width="1.6"/>
+    </g>
   </g>
 </svg>

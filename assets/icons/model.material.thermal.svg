@@ -1,10 +1,14 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.material.thermal</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M10 15 L10 5 C10 3.895 10.895 3 12 3 C13.105 3 14 3.895 14 5 L14 15" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M8.5 17.5 C8.5 15.567 10.067 14 12 14 C13.933 14 15.5 15.567 15.5 17.5 C15.5 19.433 13.933 21 12 21 C10.067 21 8.5 19.433 8.5 17.5 Z" fill="#f0b44a" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M12 9 L12 15" fill="none" stroke="#f0b44a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M16 6 L18 6 M16 9 L18 9 M16 12 L18 12" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 18.232 L51.755 29.632 L32.005 41.032 L12.255 29.632 Z" fill="#e2e8ef"/>
+      <path d="M12.255 29.632 L32.005 41.032 L32.005 60.032 L12.255 48.632 Z" fill="#b8c3cf"/>
+      <path d="M51.755 29.632 L32.005 41.032 L32.005 60.032 L51.755 48.632 Z" fill="#8e9faf"/>
+      <path d="M32.005 41.032 L12.255 29.632 M32.005 41.032 L51.755 29.632 M32.005 41.032 L32.005 60.032" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 18.232 L51.755 29.632 L51.755 48.632 L32.005 60.032 L12.255 48.632 L12.255 29.632 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M25.425 22.032 C22.425 19.032 28.425 16.032 25.425 13.032 C22.425 10.032 28.425 7.032 25.425 4.032" fill="none" stroke="#c06f00" stroke-width="2.6"/>
+      <path d="M32.005 25.832 C29.005 22.832 35.005 19.832 32.005 16.832 C29.005 13.832 35.005 10.832 32.005 7.832" fill="none" stroke="#c06f00" stroke-width="2.6"/>
+      <path d="M38.585 29.632 C35.585 26.632 41.585 23.632 38.585 20.632 C35.585 17.632 41.585 14.632 38.585 11.632" fill="none" stroke="#c06f00" stroke-width="2.6"/>
+    </g>
   </g>
 </svg>

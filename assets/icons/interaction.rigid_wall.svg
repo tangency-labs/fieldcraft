@@ -1,11 +1,12 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>interaction.rigid_wall</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M18 3 L18 21" fill="none" stroke="#dde2ea" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M18 4 L21 6.5 M18 8 L21 10.5 M18 12 L21 14.5 M18 16 L21 18.5" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 12 C3 9.791 4.791 8 7 8 C9.209 8 11 9.791 11 12 C11 14.209 9.209 16 7 16 C4.791 16 3 14.209 3 12 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M11.5 12 L15.5 12 M13.22 13.25 L15.5 12 L13.22 10.75" fill="none" stroke="#f0b44a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M2 9 L4 9 M1.5 15 L3.5 15" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M36.235 6.432 L8.525 22.432 L8.525 50.432 L36.235 34.432 Z" fill="#b9ddf8" stroke="#236ead" stroke-width="2.2"/>
+      <path d="M43.165 26.432 L55.285 33.432 L37.965 43.432 L25.845 36.432 Z" fill="#e2e8ef"/>
+      <path d="M25.845 36.432 L37.965 43.432 L37.965 57.432 L25.845 50.432 Z" fill="#b8c3cf"/>
+      <path d="M55.285 33.432 L37.965 43.432 L37.965 57.432 L55.285 47.432 Z" fill="#8e9faf"/>
+      <path d="M37.965 43.432 L25.845 36.432 M37.965 43.432 L55.285 33.432 M37.965 43.432 L37.965 57.432" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M43.165 26.432 L55.285 33.432 L55.285 47.432 L37.965 57.432 L25.845 50.432 L25.845 36.432 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

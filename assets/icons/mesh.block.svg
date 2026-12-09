@@ -1,8 +1,19 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.block</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M4 6 L16 3 L20 15 L8 19 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M8 5 L12.33 16.33 M12 4 L16.67 17.67 M5.33 10.33 L17.33 7 M6.67 14.67 L18.67 11" fill="none" stroke="#4f9ce8" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 4.982 L55.385 18.482 L32.005 31.982 L8.625 18.482 Z" fill="#e2e8ef"/>
+      <path d="M8.625 18.482 L32.005 31.982 L32.005 58.982 L8.625 45.482 Z" fill="#b8c3cf"/>
+      <path d="M55.385 18.482 L32.005 31.982 L32.005 58.982 L55.385 45.482 Z" fill="#8e9faf"/>
+      <path d="M32.005 31.982 L8.625 18.482 M32.005 31.982 L55.385 18.482 M32.005 31.982 L32.005 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 4.982 L55.385 18.482 L55.385 45.482 L32.005 58.982 L8.625 45.482 L8.625 18.482 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M43.695 11.732 L20.315 25.232 M20.315 11.732 L43.695 25.232 M20.315 25.232 L20.315 52.232 M8.625 31.982 L32.005 45.482 M43.695 25.232 L43.695 52.232 M55.385 31.982 L32.005 45.482" fill="none" stroke="#236ead" stroke-width="1.5"/>
+      <path d="M32.005 31.982 L8.625 18.482 M32.005 31.982 L55.385 18.482 M32.005 31.982 L32.005 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 4.982 L55.385 18.482 L55.385 45.482 L32.005 58.982 L8.625 45.482 L8.625 18.482 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 18.482 L43.695 25.232 L32.005 31.982 L20.315 25.232 Z" fill="#b9ddf8"/>
+      <path d="M20.315 25.232 L32.005 31.982 L32.005 45.482 L20.315 38.732 Z" fill="#328bd3"/>
+      <path d="M43.695 25.232 L32.005 31.982 L32.005 45.482 L43.695 38.732 Z" fill="#236ead"/>
+      <path d="M32.005 31.982 L20.315 25.232 M32.005 31.982 L43.695 25.232 M32.005 31.982 L32.005 45.482" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 18.482 L43.695 25.232 L43.695 38.732 L32.005 45.482 L20.315 38.732 L20.315 25.232 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

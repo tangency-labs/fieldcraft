@@ -5,11 +5,11 @@
 //! controls, help, the kit's own close and chevrons, the CAD operations FieldCraft shares:
 //! materials, sections, datums, mirror, bodies, components, and what the two apps both do with
 //! files, contacts, fasteners, joints, probes and playback): FieldCraft's ids for them are aliases of SolidCraft's
-//! masters ([`ALIASES`]). FieldCraft's own artwork (`assets/icons`, original, drawn with
-//! VectorCraft by `cargo xtask icons`) draws the CAE concepts SolidCraft has no icon for: meshing,
-//! elements, loads and boundary conditions, steps, solving and results. `build.rs` embeds those
-//! masters in the set's colour roles and on its 64-unit square ([`MASTERS`]); a master of ours wins
-//! a name both sets have.
+//! masters ([`ALIASES`]). FieldCraft's own artwork (`assets/icons`, original: the VectorCraft icon
+//! library's artboards converted by `cargo xtask icons --from`) draws the CAE concepts SolidCraft has
+//! no icon for: meshing, elements, loads and boundary conditions, steps, solving and results, in
+//! the set's colour roles and on its 64-unit square. `build.rs` embeds them ([`MASTERS`]); a
+//! master of ours wins a name both sets have.
 //!
 //! Icons are drawn in the theme's colours; the accent roles take FieldCraft's teal
 //! ([`crate::theme`]). Icons named `ui.*` belong to the window itself (navigation bar, title bar),
@@ -76,19 +76,19 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("results.fluid.forces", "graph", ""),
     ("solve.probe", "measure", ""),
     ("model.section.compute", "measure", ""),
-    // Time stepping, until an implicit dynamic icon of FieldCraft's own is drawn (`cargo xtask icons`).
+    // Time stepping, until an implicit dynamic icon of FieldCraft's own is drawn in the icon library.
     ("model.step.implicit_dynamic", "timeline_play", ""),
     ("solve.implicit_dynamic", "timeline_play", ""),
     ("solve.psd", "measure", ""),
     // A closed box, until icons of FieldCraft's own for the electromagnetic steps are drawn
-    // (`cargo xtask icons`).
+    // in the icon library.
     ("solve.cavity", "box", ""),
     ("solve.driven", "box", ""),
     ("solve.magnetostatic", "box", ""),
     ("model.step.cavity", "box", ""),
     ("model.step.magnetostatic", "box", ""),
     ("model.material.electromagnetic", "box", ""),
-    // A curve, until a harmonic step icon of FieldCraft's own is drawn (`cargo xtask icons`).
+    // A curve, until a harmonic step icon of FieldCraft's own is drawn in the icon library.
     ("model.step.harmonic", "graph", ""),
 ];
 
@@ -180,11 +180,30 @@ mod tests {
         }
     }
 
-    /// Every colour in our masters is one of SolidCraft's roles (`build.rs` mapped them all): a
-    /// colour the mapping missed would draw the same in every theme.
+    /// Every colour in our masters is one of SolidCraft's role colours (palette.toml's sources, or
+    /// `currentColor` for line art on the background): a colour outside them would draw the same
+    /// in every theme.
     #[test]
     fn our_masters_paint_only_in_solidcrafts_roles() {
-        const ROLES: [&str; 5] = ["currentColor", "#236ead", "#e2e8ef", "#c06f00", "none"];
+        const ROLES: [&str; 17] = [
+            "none",
+            "currentColor",
+            "#34465b",
+            "#e2e8ef",
+            "#b8c3cf",
+            "#8e9faf",
+            "#ffffff",
+            "#6f879c",
+            "#b9ddf8",
+            "#328bd3",
+            "#236ead",
+            "#f1d2af",
+            "#c06f00",
+            "#a45000",
+            "#e5d99b",
+            "#a28200",
+            "#826700",
+        ];
         for (id, _, svg) in MASTERS {
             for attr in ["fill=\"", "stroke=\""] {
                 for value in svg.split(attr).skip(1).filter_map(|rest| rest.split('"').next()) {
@@ -203,8 +222,7 @@ mod tests {
         }
     }
 
-    /// Our masters are scaled from the artwork's 24 units to the kit's 64, so they fill their
-    /// square as SolidCraft's do.
+    /// Our masters are drawn on the kit's 64-unit square, so they fill it as SolidCraft's do.
     #[test]
     fn our_masters_draw_at_full_size() {
         let look = kit_icons::Look::themed(true, None, solidcraft_theme::ColorVision::Off);
