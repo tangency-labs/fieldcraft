@@ -748,7 +748,7 @@ mod tests {
     fn a_fluid_solve_brings_up_the_results_tab() {
         let (mut app, ctx) = running_fluid_solve();
         app.logic(&ctx);
-        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::View);
         app.cancel_loading();
     }
 

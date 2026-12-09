@@ -206,7 +206,7 @@ pub fn popup(app: &mut ModelApp, ctx: &egui::Context) {
                     let mut row = kit::MenuItem::new(h.id, h.label, h.icon);
                     row.enabled = enabled;
                     row.highlighted = !typed && first == Some(i);
-                    let tip = fieldcraft_engine::requirement::Unavailable::tip(h.id, missing.as_ref());
+                    let tip = fieldcraft_engine::requirement::Unavailable::tip(h.label, missing.as_ref());
                     if row.search_row(ui, &query, &path, None).backing_on_hover_text(tip).clicked() {
                         picked = Some(h.id);
                     }

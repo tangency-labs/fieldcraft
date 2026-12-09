@@ -2943,7 +2943,7 @@ pub(crate) mod tests {
             output.textures_delta.clear();
         }
         assert!(!app.start_shown());
-        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::View);
         assert!(app.layout.contains_key("context:results"));
         assert!(app.session.model.elements().is_empty());
         assert!(app.has_unsaved_work());
@@ -3308,7 +3308,7 @@ pub(crate) mod tests {
         app.start_job("geometry.open", serde_json::json!({"path": path, "model": "new"})).unwrap();
         app.wait_loaded();
         assert!(app.session.design.is_some() && app.session.model.elements().is_empty());
-        assert_eq!(app.ui.workspace, Workspace::Prepare);
+        assert_eq!(app.ui.workspace, Workspace::Mesh);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3484,7 +3484,7 @@ pub(crate) mod tests {
         app.wait_loaded();
         assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Solved 2 steps in ")), "{:?}", app.status);
         app.logic(&egui::Context::default());
-        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::View);
         assert!(app.plot().is_some());
         // Over unsaved changes, opening a sample asks first.
         app.run("mesh.node.add", serde_json::json!({"label": 900000, "xyz": [0, 0, 0]})).unwrap();

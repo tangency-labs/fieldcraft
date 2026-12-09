@@ -39,14 +39,27 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("diagnostics.bug_report", "bug_report", ""),
     ("model.material.create", "material", ""),
     ("results.cut", "section", ""),
-    ("view.section", "section", ""),
+    // Stand-ins for working commands whose own icon is not drawn yet.
+    ("model.material.library.add", "library", ""),
+    ("solve.history", "timeline_1d", ""),
+    ("mesh.seed.face", "surface", ""),
+    ("mesh.size.growth", "measure", ""),
+    ("mesh.check.duplicates", "interference", ""),
+    ("model.boundary_condition.symmetry", "c_symmetry", ""),
+    ("model.boundary_condition.remote", "reach", ""),
+    ("results.slice", "section", ""),
+    ("results.surface", "iso_analysis", ""),
+    ("results.export.csv", "list", ""),
+    ("view.image.save", "capture", ""),
+    ("results.export.animation", "ws_animate", ""),
+    ("view.section", "fit_section", ""),
     ("geometry.datum", "plane", ""),
     ("geometry.datum.axis", "axis", ""),
     ("geometry.datum.point", "point", ""),
     ("geometry.partition", "split_body", ""),
     ("geometry.stitch", "stitch", ""),
     ("mesh.mirror", "mirror", ""),
-    ("mesh.shell", "surface", ""),
+    ("mesh.shell", "shell", ""),
     ("mesh.node.move", "move", ""),
     ("ui.search", "zoom", ""),
     ("view.show_all", "eye", ""),
@@ -57,7 +70,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("geometry.bodies", "body", ""),
     ("geometry.face.split", "split_face", ""),
     ("assembly.instance", "component", ""),
-    ("assembly.instance.set", "component", ""),
+    ("assembly.instance.set", "select_components", ""),
     ("assembly.instance.move", "move", ""),
     ("assembly.instance.pattern", "pattern", ""),
     ("interaction.contact.general", "contact_all", ""),
@@ -66,21 +79,21 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("interaction.bond", "rigid_group", ""),
     ("interaction.bond.find", "contact_sets", ""),
     ("model.connector.create", "joint", ""),
-    ("deck.read", "import", ""),
-    ("deck.write.abaqus", "export", ""),
-    ("deck.write.nastran", "export", ""),
-    ("deck.write.lsdyna", "export", ""),
-    ("deck.openfoam", "export", ""),
-    ("mesh.export.stl", "export", ""),
-    ("mesh.export.vol", "export", ""),
+    ("deck.read", "document_browser", ""),
+    ("deck.write.abaqus", "send", ""),
+    ("deck.write.nastran", "drawing_print", ""),
+    ("deck.write.lsdyna", "dxf", ""),
+    ("deck.openfoam", "web", ""),
+    ("mesh.export.stl", "print_face", ""),
+    ("mesh.export.vol", "folder", ""),
     ("results.read", "import", ""),
-    ("results.openfoam", "import", ""),
-    ("results.import.vtu", "import", ""),
-    ("results.export.vtu", "export", ""),
+    ("results.openfoam", "import_tray", ""),
+    ("results.import.vtu", "insert_mesh", ""),
+    ("results.export.vtu", "export_tray", ""),
     ("results.animate", "play", ""),
-    ("results.fluid.forces", "graph", ""),
-    ("solve.probe", "measure", ""),
-    ("model.section.compute", "measure", ""),
+    ("results.fluid.forces", "airfoil", ""),
+    ("solve.probe", "inspect", ""),
+    ("model.section.compute", "compute", ""),
     // Time stepping, until an implicit dynamic icon of FieldCraft's own is drawn in the icon library.
     ("model.step.implicit_dynamic", "timeline_play", ""),
     ("solve.implicit_dynamic", "timeline_play", ""),
@@ -90,8 +103,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("solve.cavity", "box", ""),
     ("solve.driven", "box", ""),
     ("solve.magnetostatic", "box", ""),
-    ("model.step.cavity", "box", ""),
-    ("model.step.magnetostatic", "box", ""),
+    ("model.step.cavity", "environment_map", ""),
+    ("model.step.magnetostatic", "coil", ""),
     ("model.material.electromagnetic", "box", ""),
     // A curve, until a harmonic step icon of FieldCraft's own is drawn in the icon library.
     ("model.step.harmonic", "graph", ""),
@@ -145,8 +158,8 @@ mod tests {
     use super::*;
     use fieldcraft_engine::catalogue::CATALOGUE;
 
-    /// Every catalogue entry and window icon has artwork (ours or SolidCraft's), none falls back
-    /// to the placeholder, and every master of ours belongs to an entry, a command an entry lists or
+    /// Every ready catalogue entry and window icon has artwork (ours or SolidCraft's), none falls
+    /// back to the placeholder (a coming-soon entry may: the ribbon draws `ui.blank` for it), and every master of ours belongs to an entry, a command an entry lists or
     /// the window.
     #[test]
     fn every_entry_draws_and_every_master_has_an_entry() {
@@ -165,7 +178,7 @@ mod tests {
             "ui.moon",
             "ui.help",
         ];
-        for id in CATALOGUE.iter().map(|c| c.id).chain(window) {
+        for id in CATALOGUE.iter().filter(|c| c.milestone().is_none()).map(|c| c.id).chain(window) {
             let r = SET.resolve(id);
             assert!(!r.placeholder, "{id} has no icon");
         }
@@ -173,6 +186,19 @@ mod tests {
             let listed = CATALOGUE.iter().any(|c| c.id == *id || c.more.contains(id) || c.covers.contains(id));
             assert!(id.starts_with("ui.") || listed, "assets/icons/{id}.svg belongs to no catalogue entry or command an entry lists");
             assert!(!ALIASES.iter().any(|(a, ..)| a == id), "{id} is both an alias and a master");
+        }
+    }
+
+    /// No two ready entries draw the same icon.
+    #[test]
+    fn no_two_entries_share_an_icon() {
+        let mut seen: Vec<(&str, &str)> = Vec::new();
+        for c in CATALOGUE.iter().filter(|c| c.milestone().is_none()) {
+            let master = SET.resolve(c.id).master;
+            if let Some((other, _)) = seen.iter().find(|(_, m)| *m == master) {
+                panic!("{} draws the icon of {other} ({master})", c.id);
+            }
+            seen.push((c.id, master));
         }
     }
 
