@@ -495,6 +495,18 @@ impl BoundarySurface {
         if self.points.is_empty() { 0.0 } else { norm(sub(hi, lo)) }
     }
 
+    /// The surface with its per-triangle face tags replaced by `tri_face` without re-welding or
+    /// recomputing topology. Used by internal projection adapters to map sparse B-rep tags onto
+    /// dense local indices `0..face_count` while keeping the original tags on the caller's surface.
+    pub(crate) fn with_remapped_tri_face(&self, tri_face: Vec<u32>) -> Result<Self> {
+        if tri_face.len() != self.triangles.len() {
+            return Err(Error::Invalid(format!("{} face tags for {} triangles", tri_face.len(), self.triangles.len())));
+        }
+        let mut out = self.clone();
+        out.tri_face = tri_face;
+        Ok(out)
+    }
+
     /// Welded vertex positions.
     pub fn points(&self) -> &[[f64; 3]] {
         &self.points
