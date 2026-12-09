@@ -186,8 +186,13 @@ pub(crate) fn beside_card(app: &ModelApp, rect: Rect) -> Rect {
     if let Some(right) = app.shell.right_dock_left {
         content.max.x = kit::within(right - gap, content.left(), content.right());
     }
-    if let Some(left) = app.shell.transient.iter().filter(|c| c.intersects(rect)).map(|c| c.left()).reduce(f32::min) {
-        content.max.x = kit::within(left - gap, content.left(), content.right());
+    // A transient card (a command's form beside the browser, a refusal) takes the side it sits on.
+    for card in app.shell.transient.iter().filter(|c| c.intersects(rect)) {
+        if card.center().x < rect.center().x {
+            content.min.x = kit::within(card.right() + gap, content.left(), content.right());
+        } else {
+            content.max.x = kit::within(card.left() - gap, content.left(), content.right());
+        }
     }
     content
 }
