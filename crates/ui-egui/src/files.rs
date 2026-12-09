@@ -414,6 +414,9 @@ pub struct Prefs {
     /// Where the results legend sits.
     #[serde(deserialize_with = "known_or_default")]
     pub legend_anchor: crate::shell::LegendAnchor,
+    /// The workspace mode; `None` until the first start asks.
+    #[serde(deserialize_with = "known_or_default")]
+    pub workspace_mode: Option<crate::shell::WorkspaceMode>,
     /// The title bar shows the Donate and the Discord pills ([`crate::links`]).
     pub show_donate_button: bool,
     pub show_discord_button: bool,
@@ -568,6 +571,7 @@ impl Default for Prefs {
             status_bar: false,
             history_dock: crate::shell::HistoryDock::default(),
             legend_anchor: crate::shell::LegendAnchor::default(),
+            workspace_mode: None,
             show_donate_button: true,
             show_discord_button: true,
             color_vision: appearance.color_vision,
