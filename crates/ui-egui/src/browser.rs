@@ -1,5 +1,6 @@
-//! The browser (left): the model as a tree. Geometry (the design's bodies, datums and
-//! partitions) and Mesh with eye toggles, then the model's
+//! The browser (left): the model as a tree, with no row of its own (the document tab names it).
+//! Geometry (the parts and assemblies of [`crate::parts`], their bodies, datums and partitions)
+//! and Mesh (one row per part when there are several) with eye toggles, then the model's
 //! definitions (sets, materials, sections, steps, loads and boundary conditions, interactions)
 //! with counts (Loads & BCs and Interactions with eye toggles for their viewport symbols), and
 //! the solved steps' results. Clicking a definition, datum or partition selects it (its
@@ -29,11 +30,12 @@ use fieldcraft_engine::schema::Collection;
 use fieldcraft_model::{ElementKind, Model};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::ModelApp;
 use crate::menu::{self, Action, Target};
+use crate::parts::{self, Kind, PartMesh, Parts};
 use crate::theme::Tokens;
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
@@ -1116,6 +1118,12 @@ enum Act {
     Start(&'static str),
     /// An item menu's entry, or an item's eye.
     Menu(Target, Action),
+    /// Select these whole bodies in the view (a part, instance or assembly row).
+    SelectBodies(Vec<String>),
+    /// Run a command (a part's eye: `view.hide` or `view.show` of its bodies).
+    Run(&'static str, Value),
+    /// Open a command's form with these parameters (a part's "Mesh this part").
+    Form(&'static str, Value),
 }
 
 /// A definition's icon in the tree, by what it is: thermal boundary conditions and loads carry
@@ -1171,6 +1179,9 @@ pub(crate) fn width(remembered: f32) -> f32 {
 pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
     let mut tree = Tree::default();
     let k = solidcraft_theme::Tokens::get();
+    // The card takes drags over all of its body (rows and the space below them), so none reaches
+    // the view; registered first, the scroll area and the rows still take theirs.
+    ui.interact(ui.max_rect(), egui::Id::unique("fc_browser_body"), Sense::drag());
     egui::ScrollArea::vertical()
         .id_salt("fc_browser_scroll")
         // The rows fill the card's column whatever their count, so nodes appearing as the
@@ -1206,6 +1217,10 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
             Act::Focus(target) => match target {
                 Target::Def(kind, name) => app.select_definition(Some((kind, name))),
                 Target::Seed(edge) => app.select_seed(edge),
+                Target::Part { bodies, .. } => {
+                    app.select_definition(None);
+                    menu::select_bodies(app, bodies);
+                }
                 _ => app.select_definition(None),
             },
             Act::Menu(target, action) => menu::apply(app, target, action),
@@ -1218,6 +1233,12 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
                 // A command that cannot run yet says why in the status bar.
                 let _ = app.start(command);
             }
+            Act::SelectBodies(bodies) => menu::select_bodies(app, bodies),
+            Act::Run(command, params) => {
+                // Errors show in the status bar.
+                let _ = app.run(command, params);
+            }
+            Act::Form(command, params) => app.open_form(command, params),
         }
     }
 }
@@ -1451,11 +1472,163 @@ fn saved_items(app: &ModelApp) -> Vec<Item> {
     views.chain(renders).collect()
 }
 
+/// Each body's elements, and the elements on no body.
+fn body_meshes(rows: &[MeshRow]) -> (BTreeMap<String, PartMesh>, Option<PartMesh>) {
+    let mut bodies = BTreeMap::new();
+    let mut loose = None;
+    for r in rows {
+        let m = PartMesh { count: r.count, kind: r.kind };
+        match &r.body {
+            Some(b) => {
+                bodies.insert(b.clone(), m);
+            }
+            None => loose = Some(PartMesh::join(loose, m)),
+        }
+    }
+    (bodies, loose)
+}
+
+/// The document's name for a part that is a mesh read without a design: its file's stem, else the
+/// sample it was opened as.
+fn document_name(session: &fieldcraft_engine::Session) -> String {
+    let stem = session.path.as_deref().and_then(|p| std::path::Path::new(p).file_stem()).and_then(|s| s.to_str());
+    stem.or(session.sample).unwrap_or("Untitled").to_string()
+}
+
+/// The mesh rows of the model as it is, kept until the model changes.
+fn fresh_mesh_rows(app: &mut ModelApp) -> Arc<[MeshRow]> {
+    let revision = app.session.revision();
+    if app.mesh_rows.0 != Some(revision) {
+        app.mesh_rows = (Some(revision), mesh_rows(&app.session.model).into());
+    }
+    Arc::clone(&app.mesh_rows.1)
+}
+
+/// The parts and assemblies Geometry lists, from the kept mesh rows when they are the model's.
+pub(crate) fn parts_of(app: &ModelApp) -> Parts {
+    let rows: Arc<[MeshRow]> =
+        if app.mesh_rows.0 == Some(app.session.revision()) { Arc::clone(&app.mesh_rows.1) } else { mesh_rows(&app.session.model).into() };
+    let (meshes, loose) = body_meshes(&rows);
+    let session = &app.session;
+    let design = session.design.as_deref();
+    let bodies: Vec<String> = design.map(|d| d.bodies.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
+    let name = design.map_or_else(|| document_name(session), |d| d.name.clone());
+    Parts::build(&parts::Source { name: &name, bodies: &bodies, instances: session.model.instances(), meshes: &meshes, loose })
+}
+
+/// The whole bodies in the view's selection.
+pub(crate) fn selected_bodies(app: &ModelApp) -> BTreeSet<&str> {
+    app.pick
+        .selection
+        .items()
+        .iter()
+        .filter_map(|i| match i {
+            crate::selection::Item::Geometry(g) if g.entity == fieldcraft_model::Entity::Body => Some(g.body.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn eye_flag<'u>(state: &'u mut crate::UiState, group: &str) -> Option<&'u mut bool> {
     match group {
         "loads" => Some(&mut state.show_loads),
         "interactions" => Some(&mut state.show_interactions),
         _ => None,
+    }
+}
+
+/// The `view.hide`/`view.show` items of whole bodies.
+fn body_items(bodies: &[String]) -> Value {
+    json!({"items": bodies.iter().map(|b| json!({"kind": "body", "name": b})).collect::<Vec<_>>()})
+}
+
+/// Geometry's parts and assemblies: each row folds (assemblies start open, parts closed), its eye
+/// hides its bodies, and a click selects them; body rows are the bodies' own item rows.
+fn part_rows(app: &mut ModelApp, ui: &mut egui::Ui, parts: &Parts, tree: &mut Tree) {
+    let selected: BTreeSet<String> = selected_bodies(app).into_iter().map(str::to_string).collect();
+    let selected: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+    // Rows below a closed row are skipped down to its depth.
+    let mut closed: Option<usize> = None;
+    for n in &parts.nodes {
+        if closed.is_some_and(|d| n.depth > d) {
+            continue;
+        }
+        closed = None;
+        let depth = 2 + n.depth;
+        if n.kind == Kind::Body {
+            let row = Row { depth, icon: Some("geometry.bodies"), label: &n.label, dim: n.dim, ..Default::default() };
+            item_row(app, ui, egui::Id::unique(("fc_row_body", &n.key)), row, Target::Body(n.label.clone()), tree);
+            continue;
+        }
+        let open = n.folds && (n.open_default != app.tree_open.contains(&n.key));
+        if n.folds && !open {
+            closed = Some(n.depth);
+        }
+        let shown = n.bodies.iter().any(|b| app.session.shows(fieldcraft_engine::ItemKind::Body, b));
+        let row = Row {
+            depth,
+            fold: n.folds.then_some(open),
+            eye: (!n.bodies.is_empty()).then_some(shown),
+            icon: Some("assembly.instance"),
+            label: &n.label,
+            name: true,
+            note: Some(n.note.clone()),
+            selected: parts::covers(n, &selected),
+            dim: n.dim,
+            ..Default::default()
+        };
+        let r = draw_row(app, ui, egui::Id::unique(("fc_row_part", &n.key)), &row, tree);
+        let target = Target::Part { label: n.label.clone(), bodies: n.bodies.clone(), component: n.component.clone() };
+        // A right click selects the part its menu acts on.
+        if r.response.as_ref().is_some_and(egui::Response::secondary_clicked) {
+            tree.actions.push(Act::Focus(target.clone()));
+        }
+        if let Some(resp) = &r.response
+            && kit::Menu::context_active(resp)
+            && let Some(a) = kit::Menu::context_items(resp, &menu::items(app, &target)).as_ref().and_then(menu::picked)
+        {
+            tree.actions.push(Act::Menu(target, a));
+        }
+        if r.eye {
+            tree.actions.push(Act::Run(if shown { "view.hide" } else { "view.show" }, body_items(&n.bodies)));
+        } else if r.fold {
+            tree.actions.push(Act::Fold(n.key.clone()));
+        } else if r.clicked && !n.bodies.is_empty() {
+            tree.actions.push(Act::SelectBodies(n.bodies.clone()));
+        }
+    }
+}
+
+/// A part's row under Mesh: its elements, or "Mesh this part", which opens the mesher's form on
+/// the part's body.
+fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, tree: &mut Tree) {
+    let t = Tokens::get(app.ui.dark);
+    let mesh = part
+        .bodies
+        .iter()
+        .filter_map(|b| app.mesh_rows.1.iter().find(|m| m.body.as_ref() == Some(b)))
+        .fold(None, |acc, m| Some(PartMesh::join(acc, PartMesh { count: m.count, kind: m.kind })));
+    let row = Row {
+        depth: 2,
+        label: &part.label,
+        name: true,
+        swatch: mesh.and_then(|m| m.kind).map(|kind| t.element(kind)),
+        icon: mesh.is_none_or(|m| m.kind.is_none()).then_some("mesh.tet.generate"),
+        note: Some(mesh.map_or_else(|| "＋ Mesh this part".to_string(), PartMesh::note)),
+        dim: part.dim,
+        ..Default::default()
+    };
+    let id = egui::Id::unique(("fc_row_part_mesh", &part.key));
+    match (part.bodies.as_slice(), mesh) {
+        ([body], Some(_)) => item_row(app, ui, id, row, Target::Mesh(body.clone()), tree),
+        ([body], None) => {
+            if draw_row(app, ui, id, &row, tree).clicked {
+                tree.actions.push(Act::Form("mesh.tet.generate", json!({"body": body})));
+            }
+        }
+        _ => {
+            draw_row(app, ui, id, &row, tree);
+        }
     }
 }
 
@@ -1474,20 +1647,16 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     let stages = reached(app, &checklist);
     let state = |node: &str| mark(&checklist, &stages, node).map_or((None, None), |(st, tip)| (Some(st), Some(tip)));
     let open = |app: &ModelApp, key: &str| app.tree_open.contains(key);
-    let name = app.model_name();
-    let dirty = app.session.is_dirty();
-    draw_row(
-        app,
-        ui,
-        egui::Id::unique("fc_row_root"),
-        &Row { icon: Some("ui.views"), label: &name, note: dirty.then(|| "unsaved".into()), ..Default::default() },
-        tree,
-    );
+    fresh_mesh_rows(app);
+    let parts = parts_of(app);
     // Geometry.
     if shown(app, &stages, "geometry") {
-        let design = app.session.design.clone();
         let surfaces: Vec<String> = app.session.surfaces.iter().map(|s| s.name.clone()).collect();
-        let bodies = design.as_ref().map_or(0, |d| d.bodies.len());
+        let note = match (parts.note(), surfaces.len()) {
+            (p, 0) => p,
+            (p, n) if p.is_empty() => crate::feature_graph::plural(n, "surface", "surfaces"),
+            (p, n) => format!("{p} · {}", crate::feature_graph::plural(n, "surface", "surfaces")),
+        };
         let (mark, tip) = state("geometry");
         let r = draw_row(
             app,
@@ -1500,7 +1669,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 icon: Some("geometry.open"),
                 label: "Geometry",
                 node: Some("geometry"),
-                note: Some(format!("{}", bodies + surfaces.len())),
+                note: (!note.is_empty()).then_some(note),
                 mark,
                 tip,
                 ..Default::default()
@@ -1513,20 +1682,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
             tree.actions.push(Act::Fold("geometry".into()));
         }
         if open(app, "geometry") {
-            if let Some(d) = &design {
-                let label = d.name.clone();
-                draw_row(
-                    app,
-                    ui,
-                    egui::Id::unique("fc_row_design"),
-                    &Row { depth: 2, icon: Some("geometry.open"), label: &label, note: Some(format!("{bodies} bodies")), ..Default::default() },
-                    tree,
-                );
-                for (i, b) in d.bodies.iter().enumerate() {
-                    let row = Row { depth: 3, icon: Some("geometry.bodies"), label: &b.name, ..Default::default() };
-                    item_row(app, ui, egui::Id::unique(("fc_row_body", i)), row, Target::Body(b.name.clone()), tree);
-                }
-            }
+            part_rows(app, ui, &parts, tree);
             for (i, s) in surfaces.iter().enumerate() {
                 let row = Row { depth: 2, icon: Some("geometry.import.mesh"), label: s, ..Default::default() };
                 item_row(app, ui, egui::Id::unique(("fc_row_surface", i)), row, Target::Surface(s.clone()), tree);
@@ -1552,7 +1708,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 icon: Some("mesh.tet.generate"),
                 label: "Mesh",
                 node: Some("mesh"),
-                note: Some(format!("{elements}")),
+                note: Some(parts.mesh_note().unwrap_or_else(|| elements.to_string())),
                 mark,
                 tip,
                 ..Default::default()
@@ -1592,11 +1748,16 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
             if r.eye {
                 app.ui.show_nodes = !app.ui.show_nodes;
             }
-            let revision = app.session.revision();
-            if app.mesh_rows.0 != Some(revision) {
-                app.mesh_rows = (Some(revision), mesh_rows(&app.session.model).into());
+            // Several parts: one row per part, a part without a mesh offering to mesh it; the
+            // bodies they cover are not listed again.
+            let mut covered = BTreeSet::new();
+            if parts.parts > 1 {
+                for part in parts.part_rows() {
+                    covered.extend(part.bodies.iter().cloned());
+                    part_mesh_row(app, ui, part, tree);
+                }
             }
-            for mesh in Arc::clone(&app.mesh_rows.1).iter() {
+            for mesh in Arc::clone(&app.mesh_rows.1).iter().filter(|m| m.body.as_ref().is_none_or(|b| !covered.contains(b))) {
                 let row = Row {
                     depth: 2,
                     label: &mesh.label,
@@ -2253,20 +2414,17 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let size = vec2(1400.0, 900.0);
         settle(&mut app, &ctx, size);
-        let root = egui::Id::unique("fc_row_root");
         let geometry = egui::Id::unique("fc_row_geometry");
         let add_geometry = egui::Id::unique(("fc_row_add", ghost_region(Stage::Geometry)));
         let focused = || ctx.memory(|m| m.focused());
-        let at = solidcraft_ui_registry::handle_at(&format!("row:{}", app.model_name())).unwrap();
+        let at = solidcraft_ui_registry::handle_at("row:Geometry").unwrap();
         click(&mut app, &ctx, size, at);
-        assert_eq!(focused(), Some(root));
-        assert!(has_keyboard_focus(&ctx, root));
+        assert_eq!(focused(), Some(geometry));
+        assert!(has_keyboard_focus(&ctx, geometry));
 
         let tree_open = app.tree_open.clone();
         let press = |app: &mut ModelApp, key_code| draw(app, &ctx, size, vec![key(key_code)]);
         press(&mut app, egui::Key::ArrowUp);
-        assert_eq!(focused(), Some(root));
-        press(&mut app, egui::Key::ArrowDown);
         assert_eq!(focused(), Some(geometry));
         press(&mut app, egui::Key::ArrowDown);
         assert_eq!(focused(), Some(add_geometry));
@@ -2282,6 +2440,57 @@ pub(crate) mod tests {
         let mut out = ctx.run_ui(raw, |ui| app.shortcuts(ui.ctx()));
         out.textures_delta.clear();
         assert!(app.ui.palette);
+    }
+
+    /// The browser has no model-name row: the document tab carries the name.
+    #[test]
+    fn no_row_names_the_model() {
+        let mut app = ModelApp::new(Session::default());
+        let ctx = egui::Context::default();
+        settle(&mut app, &ctx, vec2(1400.0, 900.0));
+        assert!(solidcraft_ui_registry::handle_at(&format!("row:{}", app.model_name())).is_none());
+        assert!(solidcraft_ui_registry::handle_at("row:Geometry").is_some());
+    }
+
+    /// The cantilever sample (a mesh without a design) is one meshed part named after it.
+    #[test]
+    fn the_cantilever_sample_is_one_meshed_part() {
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        let parts = parts_of(&app);
+        assert_eq!(parts.note(), "1 part");
+        let first = parts.nodes.first().map(|n| (n.label.as_str(), n.note.as_str()));
+        assert_eq!(first, Some(("Cantilever", "part · meshed")));
+        app.tree_open.insert("geometry".into());
+        settle(&mut app, &ctx, size);
+        assert!(solidcraft_ui_registry::handle_at("row:Cantilever").is_some());
+    }
+
+    /// Clicking the part row selects the part's bodies in the view, and the row shows selected.
+    #[test]
+    fn clicking_a_part_row_selects_its_bodies() {
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        let mut app = ModelApp::new(Session::default());
+        open_plate(&mut app, "part-row");
+        app.tree_open.insert("geometry".into());
+        settle(&mut app, &ctx, size);
+        let design = app.session.design.clone().unwrap();
+        let at = solidcraft_ui_registry::handle_at(&format!("row:{}", design.name)).unwrap();
+        click(&mut app, &ctx, size, at);
+        let picked: Vec<crate::selection::Item> = app.pick.selection.items().iter().cloned().collect();
+        let bodies: Vec<crate::selection::Item> = design
+            .bodies
+            .iter()
+            .map(|b| crate::selection::Item::Geometry(fieldcraft_model::GeometryRef { body: b.name.clone(), entity: fieldcraft_model::Entity::Body }))
+            .collect();
+        assert!(!bodies.is_empty());
+        assert_eq!(picked, bodies);
+        let parts = parts_of(&app);
+        assert!(parts.nodes.first().is_some_and(|n| parts::covers(n, &selected_bodies(&app))));
     }
 
     #[test]
