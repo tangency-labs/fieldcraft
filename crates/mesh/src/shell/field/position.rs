@@ -37,7 +37,7 @@
 //!   its points move by less than [`FieldOptions::tolerance`] of the spacing in a sweep (root mean
 //!   square, a move by whole lattice steps counting as none).
 
-use super::{CrossField, FieldInput, FieldOptions, ISOLATED, Level, Pin, X, any_tangent, carry, compat, orient, prepare, sweeps, tangent, turn};
+use super::{CrossField, FieldInput, FieldOptions, ISOLATED, Level, Pin, X, any_tangent, carry, compat, device, orient, prepare, tangent, turn};
 use crate::vec3::{add, dot, scale, sub};
 use crate::{Error, Result};
 
@@ -53,6 +53,8 @@ pub struct PositionReport {
     /// The points' move in the last sweep on the mesh's own level, in lattice steps (root mean
     /// square, whole steps left out).
     pub change: f64,
+    /// The levels the field device swept ([`super::FieldBackend::Device`]).
+    pub device_levels: usize,
 }
 
 /// A position field: per vertex, one point of its lattice, in its tangent plane, the lattice
@@ -75,6 +77,17 @@ pub struct Fields {
 /// The cross field of `input` ([`super::cross_field`], the same bit for bit) and its position
 /// field for a lattice of spacing `size`.
 pub fn fields(input: &FieldInput, options: &FieldOptions, size: f64) -> Result<Fields> {
+    fields_on(input, options, size, || device::open(options.backend))
+}
+
+/// [`fields`] on the device `open` gives (none: the CPU), opened once the input is checked; both
+/// fields sweep on it.
+pub(crate) fn fields_on(
+    input: &FieldInput,
+    options: &FieldOptions,
+    size: f64,
+    open: impl FnOnce() -> Result<Option<Box<dyn device::FieldDevice>>>,
+) -> Result<Fields> {
     if !(size > 0.0 && size.is_finite() && size <= fieldcraft_model::MAX_COORD) {
         return Err(Error::invalid(crate::message!["the lattice spacing must be a positive length, got ", crate::message::length(size)]));
     }
@@ -89,7 +102,9 @@ pub fn fields(input: &FieldInput, options: &FieldOptions, size: f64) -> Result<F
             format!(" takes more steps across a piece of the mesh than the {} elements allowed", options.max_elements)
         ]));
     }
-    let cross = orient(&prepared, options)?;
+    fieldcraft_model::progress::check()?;
+    let mut dev = open()?;
+    let cross = orient(&prepared, options, &mut dev)?;
     fieldcraft_model::progress::stage("position field", None, "");
     let levels = &prepared.levels;
 
@@ -121,17 +136,21 @@ pub fn fields(input: &FieldInput, options: &FieldOptions, size: f64) -> Result<F
             })
             .collect();
         let phases = level.phases_of(|v| !matches!(level.pin(v as u32), Pin::Point(_)));
-        let (count, settled, change) = sweeps(&phases, &mut pos, options.max_sweeps, tolerance, |v, read| {
-            let p = update(level, v, axes, read, size);
-            let (o, o1) = axes.of(v);
-            (p, moved(read.get(v as usize).copied().unwrap_or(p), p, o, o1, size))
-        })?;
-        report.sweeps += count;
-        if !settled {
-            report.stopped += 1;
-        }
+        let view = device::DeviceLevel::position(level, &phases, axes, size);
+        let swept = device::smooth(dev.as_mut(), options.device_min_vertices, &view, &mut pos, options.max_sweeps, tolerance)?;
+        report.sweeps += swept.sweeps;
+        report.device_levels += usize::from(swept.on_device);
+        report.stopped += usize::from(!swept.settled);
         if k == 0 {
-            report.change = change.sqrt();
+            report.change = swept.change.sqrt();
+            // A device's lattice points back on their curves and corners exactly, in double
+            // precision: curves are hard isolines on every backend. (A coarser level's points are
+            // pinned again where they start the next level.)
+            if swept.on_device {
+                for (v, p) in pos.iter_mut().enumerate() {
+                    *p = pin(level, v as u32, *p);
+                }
+            }
         }
     }
     Ok(Fields { cross, position: PositionField { size, positions: pos, report } })
@@ -217,13 +236,13 @@ fn cell(p: P, o: P, o1: P, q: P, h: f64) -> P {
 
 /// A level's lattice axes: per vertex its direction `o` and `o1 = n × o`.
 #[derive(Clone, Copy)]
-struct Axes<'a> {
+pub(super) struct Axes<'a> {
     o: &'a [P],
     o1: &'a [P],
 }
 
 impl Axes<'_> {
-    fn of(&self, v: u32) -> (P, P) {
+    pub(super) fn of(&self, v: u32) -> (P, P) {
         (self.o.get(v as usize).copied().unwrap_or(X), self.o1.get(v as usize).copied().unwrap_or(X))
     }
 }
@@ -278,14 +297,19 @@ fn settle(level: &Level, v: u32, axes: Axes, h: f64, q: P) -> P {
     let (pv, n) = (level.point(v), level.normal(v));
     let (o, o1) = axes.of(v);
     let q = sub(q, scale(n, dot(n, sub(q, pv))));
-    let q = nearest_to(q, pv, o, o1, h);
+    pin(level, v, nearest_to(q, pv, o, o1, h))
+}
+
+/// The point `q` of vertex `v`'s lattice put on its pin: on the line along a curve, at a corner
+/// (a free vertex keeps it).
+pub(super) fn pin(level: &Level, v: u32, q: P) -> P {
     match level.pin(v) {
         Pin::Free => q,
         Pin::Point(c) => c,
         // The direction there is the line's, so the steps along it are already whole: only the
         // offset across it goes.
         Pin::Line(c, t) => {
-            let across = turn(t, n);
+            let across = turn(t, level.normal(v));
             sub(q, scale(across, dot(across, sub(q, c))))
         }
     }
@@ -293,7 +317,7 @@ fn settle(level: &Level, v: u32, axes: Axes, h: f64, q: P) -> P {
 
 /// Vertex `v`'s new point: its neighbours' matching lattice points averaged, each matched against
 /// the average so far (the first against `v`'s own point), then [`settle`]d.
-fn update(level: &Level, v: u32, axes: Axes, pos: &[P], h: f64) -> P {
+pub(super) fn update(level: &Level, v: u32, axes: Axes, pos: &[P], h: f64) -> P {
     let (pv, n) = (level.point(v), level.normal(v));
     let (o, o1) = axes.of(v);
     let (mut q, mut sum) = (pos.get(v as usize).copied().unwrap_or(pv), 0.0);
@@ -311,7 +335,7 @@ fn update(level: &Level, v: u32, axes: Axes, pos: &[P], h: f64) -> P {
 }
 
 /// How far a point moved, in lattice steps squared, whole steps left out.
-fn moved(old: P, new: P, o: P, o1: P, h: f64) -> f64 {
+pub(super) fn moved(old: P, new: P, o: P, o1: P, h: f64) -> f64 {
     let d = sub(new, old);
     let (x, y) = (dot(d, o) / h, dot(d, o1) / h);
     let (x, y) = (x - x.round(), y - y.round());
