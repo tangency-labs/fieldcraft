@@ -16,6 +16,11 @@ pipeline that already produces solvable, verified models. Then hex: structured (
 with partitions proposed automatically) before octree all-hex, because that is how analysts get
 hex meshes today and it gives the best elements where stresses are read.
 
+Revised 2026-12-09: a second product line, the **optimization workbench** (M28–M35, section below), turns FieldCraft
+from an analysis tool into a design tool: variables from the CAD model or a design space, several physics
+linked into one system, an objective and constraints stated visually. It runs in parallel with the solver
+milestones: M28–M31 need nothing new from the solvers; M32–M34 take what M15, M12 and M26 give.
+
 Revised 2026-10-14 after a gap review (below): the implicit side is linear today, and nearly
 everything analysts ask for next — contact and friction, elastomers, viscoelasticity, creep,
 adhesion, composite failure, tissues — needs a nonlinear implicit solver first. The nonlinear
@@ -48,15 +53,196 @@ pressure) is a degree of freedom of the existing DOF framework, not a separate s
 | M19 Coupled fields | On the DOF framework, each a degree of freedom beside the displacements: piezoelectricity (electric potential, d/e coupling and permittivity matrices, voltage and charge conditions, resonance and impedance through M16 harmonic steps); poroelasticity (Biot, u–p, Darcy flow, consolidation; Terzaghi and Mandel verification; soils and biphasic tissue); electro-thermal (Joule heating) and thermo-electro-mechanical coupling; acoustics (Helmholtz elements, structure–acoustic coupling, absorbing boundaries); low-frequency electromagnetics (RFC 0004: 2D linear magnetostatics \(A_z\), current density, magnetization, Maxwell-stress force/torque for machines; nonlinear \(B\)–\(H\), rotation and 3D later) | started |
 | M20 Damage, fracture, fatigue and adhesion | Continuum damage beyond Johnson–Cook (Lemaitre, ductile and shear criteria) for implicit and explicit; fracture mechanics (J-integral and stress intensity factors, crack-front meshes from the hex mesher; crack propagation by remeshing (#1279): direction by the maximum tangential stress or energy release rate, advance by a fixed increment or by Paris's law per cycle block, the front remeshed with our own meshers and the state mapped onto the new mesh, after Bittencourt et al. 1996; phase-field brittle fracture (Bourdin, Francfort & Marigo 2000; Miehe et al. 2010) for paths not known in advance; XFEM later); fatigue (S–N and ε–N with mean-stress corrections (modified Goodman, Gerber, Soderberg), fatigue contours from static and alternating load cases, rainflow counting, Paris crack growth); adhesion and debonding by cohesive zones (bilinear and exponential traction–separation, mixed mode with Benzeggagh–Kenane) as cohesive elements and cohesive contact; adhesive joints. Verified by DCB, ENF and MMB delamination tests and published fatigue data | planned |
 | M21 Biomechanics and biomaterials | Soft tissue: Holzapfel–Gasser–Ogden fibre-reinforced hyperelasticity with dispersion, Fung, transversely isotropic models; biphasic and poro-hyperelastic cartilage (M19); active muscle (Hill-type); hydrogel swelling. Bone: density-dependent moduli from CT data, strain-energy-density remodelling (Huiskes, Beaupré). Growth and remodelling by kinematic growth (F = Fe·Fg). Implants and biomaterials (titanium, PEEK, UHMWPE) from the M17 library. Verified against published experiments with their tolerances | planned |
-| M22 Design studies | Parameters of the SolidCraft design driven from FieldCraft: parametric sweeps, design of experiments, response surfaces and sensitivities; topology optimisation (SIMP with filters, manufacturing constraints); size and shape optimisation; submodelling (driven boundaries from a global model); uncertainty quantification; first slice: `study.update` and `study.sweep` on the design's parameters, remeshing and solving each value and tabulating chosen outputs (#984) | planned |
+| M22 Design studies | Superseded by the optimization workbench (M28–M35, [below](#optimization-workbench-m28m35)): parametric studies, design of experiments, response surfaces, sensitivities, size, shape and topology optimisation, uncertainty. Still here: submodelling (driven boundaries from a global model), moved to M35 | superseded |
 | M23 Wave propagation and ultrasound | Elastic, acoustic and coupled waves from the explicit solver's 1D bar today to guided and ultrasonic waves, by two methods. Finite differences first, for fast 2D (then 3D) ultrasound on regular grids: staggered-grid velocity–stress FDTD (Virieux) and the elastodynamic finite integration technique for solids, the rotated staggered grid for anisotropic media, a k-space pseudospectral scheme for weakly heterogeneous tissue and water, all on grids voxelised from the face-tagged geometry by the LBM's exact voxeliser, with heterogeneous, layered and fluid–solid media, CPML boundaries, threads and the GPU backend; staircased curved boundaries scatter spuriously, so the FD grid is checked against the finite elements on curved parts. Finite elements for curved geometry and coupling with structures: spectral elements (high-order Gauss–Lobatto–Legendre hexes with diagonal mass) on the hex meshes, and a mesh check in elements per wavelength with the dispersion error it implies; absorbing boundaries (convolutional PML, absorbing layers with increasing damping) and infinite media; tone-burst sources (Hann-windowed cycles), point, line and surface excitation, and piezoelectric transducers (M19); anisotropic media (composites, crystals) and viscoelastic, power-law-in-frequency attenuation; fluid–solid interfaces and fluid-loaded plates; ultrasound in water and tissue, nonlinear acoustics (Westervelt, KZK) for focused ultrasound. Guided waves: dispersion curves by semi-analytical finite elements (SAFE) for plates, pipes, rails and layered and anisotropic laminates — Lamb, Rayleigh, Love and SH modes — with phase and group velocities and mode shapes; mode-selective excitation. Output: A-scans and B-scans at sensors, wavefield snapshots, 2D FFT (frequency–wavenumber) for mode identification, and time–frequency diagrams of any signal — short-time Fourier spectrograms, continuous wavelet transforms (Morlet), reassigned spectrograms and smoothed pseudo Wigner–Ville — with the SAFE or Rayleigh–Lamb group-velocity curves overlaid as arrival times, and group velocities extracted from the ridges. GPU paths (M12's backend) for long runs. Verified by Lamb's problem (point load on a half-space), Rayleigh-wave speed, Rayleigh–Lamb dispersion, Love waves in a layer over a half-space, reflection and transmission at interfaces, and published guided-wave measurements | planned |
 | M24 Polymer melt and creeping flows | Flows too viscous for the explicit lattice (a polymer melt in a 3D-printer nozzle, extrusion dies, injection moulding: Re ≈ 1e-7, where the lattice step falls near 1e-9 s and heat needs ~1e9 steps to settle, #1061). A steady implicit solver for incompressible generalised-Newtonian flow with heat: stable mixed elements (Taylor–Hood P2–P1), Picard then Newton on the shear-thinning viscosity (Carreau–Yasuda, Cross, power law), temperature-dependent viscosity (WLF and Arrhenius shifts), convected heat with SUPG stabilisation (Brooks & Hughes 1982), viscous heating, conducting solids (nozzle, heater block) and latent heat, on the existing material and fluid definitions. Viscoelastic fluids: Oldroyd-B, Giesekus and Phan-Thien–Tanner in the log-conformation form (Fattal & Kupferman 2004) with DEVSS/SUPG stabilisation. Free surfaces in 3D on the same solver (level set or volume of fluid): the extruded strand and die swell, and injection-moulding filling and packing directly in 3D (no Hele-Shaw midplane model): the melt front through the cavity, frozen skins at the cold mould walls, compressible packing with the existing Tait PVT behaviour, weld lines and short shots; then solidification as the part or strand cools (candidate: the reference-map Eulerian solid of #594 for the solidified part). Verified by Poiseuille flow of a Carreau–Yasuda fluid (closed form), Graetz–Nusselt heat transfer, the Oldroyd-B flow past a confined cylinder (Hulsen, Fattal & Kupferman 2005), the 4:1 planar contraction, the filling of a centre-gated disc against its closed-form front and gate pressure, and Newtonian die swell at Re → 0 (Nickell, Tanner & Caswell 1974), then published viscoelastic swell ratios | planned |
 | M25 Plasma physics | Requested by users (open-source, GPU-accelerated, agent-driven plasma simulation on B-rep geometry). Builds on M12 (lattice and grid infrastructure, GPU backends), RFC 0001's electromagnetics (Nédélec edge elements, ports) and M19 (coupled fields). Resistive and ideal magnetohydrodynamics (MHD) on finite volumes with divergence cleaning or constrained transport (Goedbloed & Poedts, *Principles of Magnetohydrodynamics*, 2004; Powell et al. 1999; Evans & Hawley 1988); electrostatic then electromagnetic particle-in-cell (PIC) with Boris push, charge-conserving current deposition and Yee-grid or finite-element field solves, particles absorbed or emitted at the design's B-rep walls (Birdsall & Langdon, *Plasma Physics via Computer Simulation*, 1991; Boris 1970; Esirkepov 2001); Vlasov solvers by semi-Lagrangian splitting (Cheng & Knorr 1976; Sonnendrücker et al. 1999); hybrid fluid-kinetic models (kinetic ions, fluid electrons: Winske et al. 2003). Verified by closed forms and standard problems: Langmuir oscillations, Landau damping, two-stream instability, Brio–Wu and Orszag–Tang MHD problems, Hartmann flow. CPU first, deterministic; GPU backends checked against the CPU as for M12 | planned |
 | M26 CFD: finite volume | The second fluid solver, for what the lattice does poorly (docs/solvers/literature.md E1): steady internal flows at high Re with pressure drop (pipes, manifolds, valves), steady RANS, compressible high-Mach flow. Cell-centred finite volumes on the polyhedral and hex-dominant meshes from our own meshers (M2, M5, M6), with boundary layers; pressure-based incompressible solver, SIMPLE for steady and PISO for transient (Patankar & Spalding 1972; Issa 1986), collocated with Rhie–Chow interpolation (Rhie & Chow 1983), bounded second-order convection, non-orthogonal correction (Ferziger, Perić & Street 2020); algebraic multigrid for the pressure equation in pure Rust; RANS (Spalart–Allmaras sharing `fieldcraft_lbm::sa`'s constants, then k-ω SST) with wall functions; energy and conjugate heat transfer with the structure's thermal solver; density-based compressible flow (approximate Riemann solvers, MUSCL with limiters), shared later with M25's MHD; porous zones and fans from the M12 model; the same fluid domains, materials, steps and results as M12, so a step picks its solver. Hybrid LBM/FV (today only for scalars: conduction in conducting solids is cell-centred finite volume coupled to the D3Q7 temperature lattice, and Spalart–Allmaras ν̃ moves by an explicit upwind/central scheme on the lattice cells): a zonal hybrid for wall-bounded flow, a thin body-fitted finite-volume zone of hexahedra and wedges at the wall coupled by overlap to the lattice in the bulk and the wake. The zone solves the lattice's own equations (isothermal, weakly compressible, p = c_s²ρ) with a pressure-based, collocated, kinetic-energy-conserving central scheme and a second-order fractional step at the lattice's time step that reads no data between steps (Crank–Nicolson pressure, a trapezoidal convective corrector), its pressure Helmholtz equation solved by line-preconditioned Chebyshev iteration with a fixed count; ρ, u and ∇u pass both ways by interpolation exact for quadratics with no interpolation in time, the lattice's fringe populations rebuilt by its regularised collision (Suss, Mary, Le Garrec & Marié 2023). Steps: S1 the finite-volume solver alone with its acoustic gate (#1325, done) and its GPU step (#1341, done: the device registry, the lines, the CPU line solve, the device step with its benchmark; inflow on the device since #1376, receiver ports not yet), the analysis in the app (#1376, done: fluid regions on the model's mesh with their boundaries and check, the finite-volume step solved on the GPU or the CPU with a live solve monitor, fields, forces and the Strouhal number, histories, probes, exports, and the cylinder-wake sample), S2 the exchange, S3–S4 laminar cylinders in 2D and 3D, S5 the Re 3900 cylinder LES, S6 attached turbulent layers, S7 the inflation mesher; sources in docs/solvers/literature.md, Part U. Verified by the lid-driven cavity, backward-facing step, turbulent pipe pressure drop against published friction data, a flat-plate boundary layer, shock tubes (Sod) and the M12 cases run on both solvers | started |
 | M27 Frames and 1D modelling | Beam and truss models taken from any start and treated alike once meshed (#1306): line elements meshed on the edges and wires of a design, 2D and 3D sketch curves and SolidCraft's frame members (`mesh.line.generate`, attributes bound to geometry so a design edit re-meshes the members); members drawn and edited directly (`mesh.member.*`: draw, extrude, copy and array, subdivide, intersect, merge); sections from the parametric shapes, SolidCraft's profile tables and custom outlines through the section solver (M4); per-element orientation, offsets and end releases in the kernels and the decks (with the nonlinear refusals of #1308 and the connector overlap of #1254 settled first); profiles drawn extruded with their axes and offsets; axial, shear, torque and moment diagrams along members and section stresses including torsion | planned |
+| M28 Parametric core | Design parameters from SolidCraft, a study document, a uniform response interface, `opt.evaluate` with a cache and recorded failures, the mesh-noise report: [Optimization workbench](#optimization-workbench-m28m35) | planned |
+| M29 Studies and design of experiments | `study.sweep`, factorial, Latin hypercube and Sobol designs, parallel deterministic evaluation, response surfaces and Sobol indices | planned |
+| M30 Optimize workspace, first slice | The Optimize workspace (Variables, Scenarios, Goals, Method, Run, Results) over M28–M29: sweeps and DOE from the window | planned |
+| M31 Gradient-free optimisation | Nelder–Mead, CMA-ES, surrogate-based global optimisation, constraints, multi-objective and Pareto, for any scenario including flow | planned |
+| M32 Sensitivities, size and shape optimisation | Direct and adjoint sensitivities for static, modal and heat; mesh-morph design velocities; OC, MMA and SQP | planned |
+| M33 Topology optimisation | SIMP with filters and projection on hex meshes and the finite cell grid; design space, non-design regions and keep-outs picked in the window; manufacturing constraints; result back to a part | planned |
+| M34 Multi-physics systems | Scenarios linked by conservative field transfer (flow, heat, structure); goals across scenarios; staged and weakly coupled systems | planned |
+| M35 Robustness, reliability and production use | Uncertainty, tolerances, reliability, load cases, headless and distributed studies, submodelling, reports and templates | planned |
 | Continuous: verification and validation | Every capability checked against theory (closed forms), experiments (published measurements) and published benchmarks (NAFEMS, vendor benchmark and verification manuals such as Abaqus's), each case our own model in `tests/oracle/` with its cited reference and tolerance; `cargo xtask oracle` runs them and writes docs/oracle.md; once a case matches, our result is frozen as a fixture so fidelity cannot regress (docs/verification.md). Runner, fixtures and CI job: done; 95 theory cases (patch tests of every solid element, cantilevers, Lamé in 3D, plane strain and axisymmetric, Kirsch in 3D and plane stress, rotating disc and cylinder, beam frequencies, couplings, explicit waves, impact and J2 plasticity, CDT invariants, among others), 25 published benchmarks (the MacNeal–Harder solid tests and twisted beam, the Scordelis–Lo roof with solids and with shells, the pinched cylinder and hemisphere, NAFEMS LE1 in 3D and 2D, LE2, LE3, LE5, LE6, LE7, LE10, FV2, FV32, de Vahl Davis's heated cavity at four Rayleigh numbers, a conjugate cavity, Cook's membrane at finite strain), 1 experiment (the Martin–Moyce dam break) and 6 pending cases with citations (NAFEMS LE11, the 2D-1 cylinder channel, the lid-driven cavity at Re 100, the heated square cylinder, explicit Hertz contact, the Taylor bar), as counted in docs/oracle.md; `mesh.block` mapped blocks and 2D patches build their meshes, curved shell patches are written node by node | started |
 | Continuous: performance | CPU first, deterministic: results never depend on the thread count (fixed partitions, sums in a fixed order; checked by hashing results on 1, 2 and 7 threads). Supernodal left-looking Cholesky (11–15× faster than the column solver on one thread), parallel element matrices, stresses and Lanczos products, explicit element updates and LBM cell blocks on rayon threads (done — `fieldcraft-parallel`, `threads` on the solve commands, `FIELDCRAFT_THREADS`); projection blocking's certified quality, scans and coloured smoothing on threads, its coloured sweeps on the GPU (`fieldcraft-mesh-gpu`, `mesh.hex.project` with `backend: "gpu"`, #409: started); parallel forward/back substitution and explicit tet4 assembly; more GPU paths later, within a stated tolerance of the CPU | started |
 | Continuous: desktop and agents | Desktop app (viewport, model tree, commands, control channel, the open design drawn, `ui.capture` of the whole window offscreen: done; toolbar of every capability from the catalogue, ready or coming soon with its milestone, icons from SolidCraft's set where it has one and drawn with VectorCraft for the CAE concepts it has none for, docs/features.md: done; the Craft-family shell — title bar, workspaces and ribbon drop-downs, browser, context panel, command search, journal timeline, light and dark themes — native file pickers with background opening, drag and drop and recent files, samples and one-click Solve, and an examples gallery of ready-to-solve samples, each checked by a test (docs/examples.md): done; MCP server over stdio, headless or bridged to the app, with read and write roots, docs/mcp.md: done; SolidCraft's UI kit and look (its windows, menus, fields, ribbon, browser rows, History bar, view compass, command search, status bar, tooltips, themes and IBM Plex fonts, under the maintainer's permission in docs/adr/0001) with FieldCraft's teal accent: done; the README's analysis video recorded through MCP by `tools/demo-video`: done; support, load, reference-point and coupling symbols in the viewport and headless renders, with their browser toggles: done; symbols as wireframes, one mark per constrained degree of freedom, a constant size on screen with a size setting, highlighted with their selected definition, concentrated loads drawn over the part: done; selection by picking in the viewport — geometry faces, edges, vertices and bodies, mesh nodes, element faces and elements, box selection, hover, a Target row in command forms, `ui.select`/`ui.selection` and MCP `select`: done; a camera parameter for screenshots, a ribbon that follows the command being run: in progress; the browser build — the same app in a web page with browser file pickers, downloads, drops and autosave to browser storage, deployed to GitHub Pages from each release, docs/web.md: done; in-app updates — a daily check of GitHub Releases, Help › Check for Updates and Reinstall, downloads verified against the release key's signature of SHA256SUMS.txt and swapped in after closing, `app.update.check`, `fieldcraft-cli update`, Reload to update in the browser, docs/updates.md: done), command schema as the public API | started |
+
+## Optimization workbench (M28–M35)
+
+*Added 2026-12-09. Replaces the one-line "Design studies" plan (M22).*
+
+**The goal.** A new **Optimize** workspace in the desktop app where an engineer, without writing a
+script, states a system-level design problem and lets FieldCraft solve it:
+
+> *Minimise* the mass of this housing, *subject to* the peak von Mises stress under the pressure
+> load ≤ 250 MPa, the first natural frequency ≥ 400 Hz, the coolant pressure drop ≤ 5 kPa and the
+> hottest wall temperature ≤ 90 °C, *by varying* the wall thickness, the fillet radius and the
+> rib pitch of the SolidCraft design (or, for the structure, *where material goes* inside a design
+> space).
+
+One study can hold several **scenarios**, each its own physics (structural static, structural modal,
+heat transfer, fluid flow), linked by the fields they hand to each other. A **design** is a
+set of values of the **variables**; evaluating it rebuilds the geometry, meshes it, solves every
+scenario and reads the **responses**; an **objective** and **constraints** are functions of the
+responses; a **method** proposes the next design. The user sees and edits all of it visually, and
+every step is also a command, so the CLI, scripts and AI agents (MCP) drive exactly what the
+window drives.
+
+### Why FieldCraft is placed to do this
+
+- **Names that survive a design change.** Sets, loads and supports are bound to SolidCraft's
+  persistent face and edge names (M1, M3), so a re-meshed variant of the part keeps its model.
+  This is the hard part of every parametric study, and it is done.
+- **Hex meshes are smooth in the design.** A swept or mapped hex mesh (M5) keeps its topology as a
+  dimension changes, so the responses vary smoothly and finite differences and surrogate fits
+  behave. Free tet remeshing makes responses noisy at the 0.1–1 % level; the workbench therefore
+  prefers mapped and swept meshes and reports the noise it measures (M28).
+- **Deterministic, hashable results.** Results never depend on the thread count, so an evaluation is
+  a pure function of (design file, parameters, settings): it can be cached by content hash,
+  resumed after a crash and compared bit for bit.
+- **Solvers for every domain already exist or are on the roadmap:** linear static, frequency,
+  nonlinear static, steady and transient heat and coupled thermal stress (done); lattice Boltzmann
+  and finite-volume flow (done, M26 in progress); the finite cell solver on a Cartesian grid with no
+  body-fitted mesh (`fcm`, done), which is also the natural engine for topology optimisation.
+- **Everything is a command**, so the workbench is a thin layer of commands (`study.*`, `opt.*`)
+  over a document, and the UI, CLI, control channel and MCP come for free.
+
+### What is missing today (audit of the repository, 2026-12-09)
+
+| Need | Today |
+|---|---|
+| Read and change a design's parameters from FieldCraft | Not exposed. `fieldcraft-geometry` rebuilds a design from its timeline (and tests that face names survive a parameter change) but offers no list, get or set of parameters, with units and ranges. A first step in `fieldcraft-geometry`, and possibly in SolidCraft, which is another repository with its own pin (docs/releasing.md, "Repinning SolidCraft"). |
+| Run a model many times and keep the answers | No study object. The first slice planned in M22 (`study.update`, `study.sweep`, #984) was never built. |
+| Named scalar **responses** from any solve | Monitors exist for flow (`FlowMonitor`), probes and reaction sums for structures; there is no uniform "response" (mass, volume, max stress in a set, mode frequency, pressure drop, mean temperature, drag) that a study can name and read. |
+| Passing a field from one physics to the next | Thermal-to-structure strain exists inside one model; flow forces on a part's faces exist; there is no general, mesh-to-mesh, conservative transfer between scenarios (pressure and heat-transfer coefficient from flow to structure, temperature to structure). |
+| Design sensitivities | None. No adjoint or direct sensitivities in `solver`, `fem`, `fcm` or the flow solvers. |
+| Optimisers | None. |
+| A workspace for it | `Workspace` has four values: Prepare, Model, Analysis, Results (`crates/engine/src/catalogue.rs`). |
+
+### Principles for this track
+
+1. **Engine first, window second.** Each milestone lands as commands with tests and oracle cases;
+   the UI of a milestone uses only those commands. Nothing in the Optimize workspace is possible
+   only from the window.
+2. **A study is part of the document.** Variables, scenarios, couplings, responses, goals, method
+   and the run history are saved in the text-diffable `.fieldcraft` file, so a study can be
+   reviewed in a pull request, resumed and reproduced.
+3. **Every evaluation is recorded and reproducible:** inputs, content hashes, solver settings,
+   responses, wall time and, for a failure (the design rebuilt invalid, the mesh failed, the solve
+   diverged), the reason. A failed design is data, not a crash; the study goes on and the method
+   treats it as infeasible.
+4. **Honest about cost.** Before a run the workbench shows the number of evaluations, the time one
+   takes (measured on the baseline) and a total; every run has an explicit budget, and it stops and
+   says why.
+5. **Verify against optima we can prove.** Each optimiser and each sensitivity has oracle cases
+   with a closed-form or published optimum (below), frozen as fixtures like every other capability
+   (docs/verification.md). A sensitivity is also checked against a central finite difference.
+6. **Clean-room as always.** Methods come from the cited papers and textbooks; the optimiser
+   libraries of other products and codes are not read, and where a published reference
+   implementation has a non-permissive licence (Svanberg's MMA code, for one) FieldCraft's version
+   is written from the paper alone. Each algorithm is listed in a new `docs/optimization/literature.md`.
+7. **Never crash, bounded loops, deterministic, SI inside, wasm-clean:** the repository's rules
+   apply unchanged. Optimisers are pure Rust crates over closures, with iteration and
+   evaluation caps, a seeded random generator and fixed reduction order, so a study's history is
+   the same on every platform.
+
+### Architecture
+
+```
+L0  fieldcraft-model     + study document: variables, scenarios, links, responses, goals, run log
+L1  fieldcraft-geometry  + design parameters: list / get / set with units and bounds, rebuild, validity
+L1  fieldcraft-opt (new) pure algorithms on closures, no I/O: sampling (LHS, Sobol), Nelder–Mead, CMA-ES,
+                         Gaussian-process surrogate and expected improvement, NSGA-II, an augmented Lagrangian,
+                         MMA and the optimality-criteria update; filters and projection for topology
+L2  solver, fem, fcm,    + design sensitivities (direct and adjoint) for static, modal and steady heat;
+    fv, lbm              + response extraction behind one interface
+L3  fieldcraft-link (new) field transfer between scenarios (mesh-to-mesh, grid-to-surface, conservative)
+L6  fieldcraft-engine    + `study.*` and `opt.*` commands: evaluate a design, run a study, cache, resume, cancel;
+                         the scheduler that runs evaluations in parallel without changing any result
+L7  fieldcraft-ui-egui   + Workspace::Optimize (below); `fieldcraft-mcp` exposes the commands as tools
+```
+
+`xtask layers` gets the two new crates; `fieldcraft-opt` depends on nothing but the standard library
+and `fieldcraft-parallel`.
+
+### The Optimize workspace (what the engineer sees)
+
+The workspace is a left-to-right flow of six tabs; each tab shows the model in the viewport and a
+side panel, and each one says what is still missing before **Run** can be pressed (the same
+checklist idea as the Model workspace's).
+
+1. **Variables.** Click a dimension on the part, or a parameter in the feature tree, and it becomes
+   a variable: a slider with its baseline, lower and upper bound, a unit and a step. Handles and
+   dimension labels are drawn on the model. The tab previews the two extremes and warns, before any
+   solve, if the design does not rebuild or the mesh fails at a corner. For topology optimisation,
+   the user picks the **design space** (a body or a box), the **non-design regions** that must
+   stay (bolt bosses, load pads) and the **keep-outs** that must stay empty; all three are drawn in
+   colour, bound to geometry names like every other set.
+2. **Scenarios.** One card per physics, each with its own loads, supports, mesh settings and
+   solver, built from the existing Model workspace and shown as a small diagram: "Static pressure",
+   "Modes", "Coolant flow", "Wall heating". Arrows between cards are the links: *temperature →
+   thermal strain*, *flow pressure and heat-transfer coefficient → structural load and thermal
+   boundary*. A scenario can be solved alone with one click, so the user sees it work before it
+   enters the loop.
+3. **Goals.** A sentence builder: *Minimise* [mass] *subject to* [max von Mises of *Static pressure*
+   on *Housing*] ≤ [250 MPa] …. Each response shows its **baseline value** and a green, amber or
+   red mark against its limit before anything runs, so an infeasible or already-satisfied
+   problem is obvious at once. Multi-objective goals (mass and stiffness) are allowed and give a
+   Pareto front.
+4. **Method.** The workbench *recommends* a method from what is defined (variables count and kind,
+   gradients available, noise measured, cost per evaluation) and says why in one sentence; the user
+   can override it. Advanced settings (population, tolerances, filter radius, budget) are folded away.
+5. **Run.** Live convergence of the objective and the constraints, every design as a point and
+   a thumbnail of the current best, a parallel-coordinates plot of variables against responses,
+   pause, resume, stop, and "use this design" at any point. For topology optimisation, the density
+   field updates in the viewport as it converges.
+6. **Results.** Compare designs side by side (the contour plots of the Results workspace for any
+   two designs), the Pareto front, the sensitivities ("which variable matters"), the trade-offs
+   at the active constraints, and one-click **apply**: write the chosen values back to the
+   SolidCraft design, or export the topology result (below). A report (HTML and PDF) lists the
+   problem, the method, the history and the verification checks that the baseline passed.
+
+### Milestones
+
+| Milestone | Scope | Status |
+|---|---|---|
+| M28 Parametric core | The foundation everything else stands on. `fieldcraft-geometry`: list, read and set a design's parameters with units, bounds and the expressions that depend on them; rebuild; report an invalid design as an error that names the parameter. The study document in `fieldcraft-model` (variables, one scenario, responses, run log) saved in the `.fieldcraft` file. A uniform **response** interface: mass, volume, centre of mass, set-wise maximum, mean and integral of any result field, reaction sums, mode frequencies and effective modal mass, probe values, and the flow monitors; each with its unit. `opt.evaluate`: take a design, rebuild, mesh, solve and return the responses, with a cache keyed by content hash, a recorded wall time and a recorded failure reason. Mesh-noise report: the response's scatter over small parameter steps for the tet and the hex meshers. Verification: a cantilever's tip deflection and first frequency against closed forms as its length and thickness change, a plate with a hole's stress concentration against Peterson's chart values as the radius ratio changes. Needs SolidCraft's parameter access; if it lacks one, a pull request there is the first task, and the pin is bumped as the docs describe | planned |
+| M29 Studies and design of experiments | `study.sweep` (one or two variables), full factorial, Latin hypercube (McKay, Beckman & Conover 1979), Sobol low-discrepancy sequences, and one-at-a-time screening; parallel evaluation that gives the same table at any thread count; failed designs kept as rows with their reason; cancel and resume; budget caps; table, CSV and the sensitivities of a linear fit and of Sobol indices (Sobol 1993; Saltelli 2002). Surrogates: polynomial response surfaces, radial basis functions and kriging, with leave-one-out error shown, so a study can be explored without solving again. The first slice of the old M22 (#984) | planned |
+| M30 Optimize workspace, first slice | `Workspace::Optimize` with the six tabs above on top of M28–M29: pick parameters from the viewport and the feature tree, bounds and previews of the extremes, the goal sentence builder with live baselines, a **sweep and DOE run** with the live table, parallel-coordinates and scatter plots, "apply this design". No optimiser yet: the user can already see which variable matters and read an optimum off the table. The checklist, undo and redo, the journal and the control channel work as everywhere else; the workspace is also driven by the same commands in MCP | planned |
+| M31 Gradient-free optimisation | For parameters of a CAD model, a few to a few dozen of them, and for any scenario including flow. Nelder–Mead (Nelder & Mead 1965) for a handful of variables; CMA-ES (Hansen & Ostermeier 2001) for noisy and multimodal problems; efficient global optimisation with a Gaussian process and expected improvement (Jones, Schonlau & Welch 1998) when one evaluation costs minutes; constraints by the augmented Lagrangian (Conn, Gould & Toint 1991) and by the probability of feasibility; multi-objective NSGA-II (Deb et al. 2002) and the Pareto view; mixed continuous and discrete variables (standard sections and plate thicknesses from a table); restarts; recommended-method logic. Verified on analytic test problems (Rosenbrock, Rastrigin, Branin) and on physical problems with a known optimum: the lightest tube of a given stiffness, the cantilever of minimum mass for a deflection limit (Euler–Bernoulli closed form), the cooling fin of maximum heat flow for a given volume | planned |
+| M32 Sensitivities and gradient-based size and shape optimisation | Direct and adjoint design sensitivities on the existing solvers, for the responses engineers constrain: compliance and displacement, a p-norm of von Mises stress (Yang & Chen 1996; Duysinx & Bendsøe 1998), eigenvalue and eigenvector sensitivities of the frequency step with repeated eigenvalues handled (Nelson 1976; Lee et al. 1999), steady heat transfer, and mass; each checked against a central finite difference to a stated tolerance. Design velocity fields from the mesh: the parametric map of a hex sweep or mapped mesh moves its nodes with the dimension, so shape sensitivities need no remeshing; where a mesh cannot be morphed, the study falls back to M31's methods and says so. Size variables (thicknesses, beam sections, shell and ply properties, spring rates) on the element level. Optimisers: the optimality-criteria update for one constraint, the method of moving asymptotes (Svanberg 1987, written from the paper), and sequential quadratic programming. Verified by the three-bar truss (Schmit 1960), the ten-bar truss, Prager's and Michell's beams, and the shape optimisation of a plate with a hole (the optimum is a circle-to-ellipse that equalises the boundary stress) | planned |
+| M33 Topology optimisation | Density-based (SIMP, Bendsøe 1989; Zhou & Rozvany 1991) on a body-fitted hex mesh or, for large problems, on the finite cell solver's Cartesian grid, with design space, non-design regions and keep-outs picked in the window. Density filter (Bruns & Tortorelli 2001) and sensitivity filter, Heaviside projection (Guest, Prévost & Belytschko 2004; Wang, Lazarov & Sigmund 2011), continuation of the penalty, volume constraint; compliance for several load cases (weighted and worst case), frequency maximisation and a prescribed frequency, thermal compliance and steady heat, a mass-minimising form with a stress p-norm constraint. Manufacturing: symmetry and cyclic symmetry, minimum member size by the filter radius, draw direction for casting and moulding, extrusion, and an overhang limit for additive manufacturing (Langelaar 2016). Scale: matrix-free or multigrid-preconditioned solves, the optimiser's loop on the GPU where `fieldcraft-gpu` already runs. **Result to part:** the density field thresholded and smoothed to a surface (watertight, with a feature-size check), exported as 3MF and STEP-capable mesh, and re-imported as a body so the user can check it with the Analysis workspace; a SolidCraft-body reconstruction from the density (smooth iso-surface into a B-rep) as a later step. Verified on the published benchmarks: the MBB beam and cantilever compliances after Sigmund (2001) and Andreassen et al. (2011), Michell's cantilever volume, the frequency problems of Díaz & Kikuchi (1992) | planned |
+| M34 Multi-physics systems | Scenarios linked into one **system**. `fieldcraft-link`: conservative and consistent transfer of a field between meshes and grids (flow pressure and wall shear from the lattice or finite-volume solver onto the structure's surface; heat-transfer coefficient and fluid temperature onto thermal boundaries; temperature onto the structure as thermal strain; structural displacement back onto flow geometry for a re-solve), with a check on the transferred totals (force, heat flow) printed for each link. One-way and staged chains first (thermal → structural, flow → structural, flow → thermal → structural), then fixed-point loops with Aitken relaxation for weak two-way couplings (the M13 interface where the structure moves the flow). Goals spanning scenarios (mass, stress, frequency, pressure drop and wall temperature in one problem), with sensitivities chained through the staged system where every stage has them and finite differences or surrogates where one does not. Flow-domain optimisation: CAD-parameter shape optimisation with the gradient-free methods first; Stokes and low-Re topology optimisation after Borrvall & Petersson (2003) and thermal–fluid topology as research items. Verified by a coolant channel with a thin heated wall (pressure drop by Darcy–Weisbach and Gnielinski, wall stress by closed form) and a heated, loaded bracket whose optimum is known in closed form | planned |
+| M35 Robustness, reliability and production use | Uncertainty and tolerances: inputs as distributions, propagation by sampling and polynomial chaos (Xiu & Karniadakis 2002), robust objectives (mean plus k standard deviations), reliability for a constraint (first-order reliability, Hasofer & Lind 1974), global sensitivity. Several load cases and load envelopes in one study. Batch and cluster use: `fieldcraft-cli` runs a saved study headless with the same results, resumes after a crash, and distributes evaluations over machines by files in a shared folder (no server). Submodelling (driven boundaries from a global model, moved here from M22). Study reports, saved templates ("size a bracket", "lightweight a plate for a frequency") and samples in the examples gallery, each with a verified answer | planned |
+
+### Order of work
+
+M28 → M29 → M30 is the critical path: after it an engineer sweeps a CAD dimension, reads
+responses and applies a design from the window. M31 (gradient-free) follows at once, because it is
+what a flow, thermal or coupled problem needs and it needs nothing new from the solvers. M32 and M33
+are independent of each other and of M34 once M28 is in: they can run in parallel, M33 first if the
+priority is the topology-optimisation feature, M32 first if it is trustworthy size and shape
+optimisation of CAD models. M34 depends on M28 and, for its fluid half, on M26 and M13. M35 lands
+last, and its submodelling and tolerance work can be picked up early by a contributor.
+
+### Open questions for the maintainers
+
+1. **SolidCraft's parameter API.** Does the pinned `solidcraft-doc` expose reading and setting
+   parameters, and with what units and bounds? If not, that change is made in SolidCraft and pinned
+   here (docs/architecture.md, "SolidCraft pin").
+2. **Topology to CAD.** How faithful must the result be: a clean mesh for 3D printing, or a
+   parametric B-rep the user keeps editing? The first needs M33 only; the second is a research task.
+3. **Target size.** What is the largest problem a study must handle on a laptop (cells in a topology
+   problem, minutes per evaluation in a CAD study)? It decides how early the matrix-free and GPU
+   work comes.
+4. **Where the optimisers live.** A new `fieldcraft-opt` crate (proposed) or inside the engine.
+   The pure crate keeps the algorithms testable and wasm-clean.
+5. **RFC.** This section is the plan; the design of the study document, the response interface and
+   the link crate each want an RFC in `docs/rfc/` (numbering after 0004) before M28 starts.
 
 ## 0.6.0: the UI/UX release
 
@@ -151,6 +337,8 @@ In progress, in this order of landing:
     `crates/fcm`): its result kept as the step's and drawn on the body's surface (done); then
     several bodies in one solve, with bonded and sliding connections proposed where they touch;
     then the form's summary of the reply.
+11. Optimization workbench (M28–M35): design parameters from SolidCraft and the study document (M28)
+    first, then sweeps and design of experiments (M29) and the Optimize workspace (M30).
 
 ## Gap review (2026-10-14)
 
@@ -168,7 +356,7 @@ What exists and what is missing, by area; each gap is in a milestone above.
 | Fluid dynamics | LBM D3Q19 TRT, walls, inlets/outlets, obstacle forces, shear-dependent viscosity (CPU) | Turbulence with wall models, thermal and conjugate heat transfer, yield-stress fluids and shear-dependent viscosity on the GPU, porous media, multiphase, GPU (M12, M13) |
 | Wave propagation | One-dimensional elastic waves and impact in the explicit solver (bar cases in the oracle) | A 2D/3D finite-difference ultrasound solver (velocity–stress FDTD, EFIT, k-space pseudospectral) on voxelised geometry, time–frequency diagrams (spectrogram, wavelet, Wigner–Ville) with dispersion overlays, spectral elements, absorbing boundaries, tone-burst and transducer sources, attenuation, Lamb/Rayleigh/Love guided waves and SAFE dispersion curves, ultrasound in fluids and tissue, nonlinear acoustics, A/B-scans and frequency–wavenumber analysis (M23) |
 | Supports and loads | Fixed, displacement and symmetry; frictionless and cylindrical supports; remote displacements; springs; couplings to reference points; force, moment, traction, pressure, gravity, body force, centrifugal, thermal; hydrostatic pressure, bearing load, remote force and moment; mapped initial fields | Local frames, spatially varying pressure (M7) |
-| Design | — | Parametric studies on SolidCraft parameters, optimisation, submodelling (M22) |
+| Design | — | Parametric studies on SolidCraft parameters, sensitivities, size, shape and topology optimisation, multi-physics systems and the Optimize workspace (M28–M35); submodelling (M35) |
 
 ### Heated flow results (#157)
 
