@@ -16,8 +16,8 @@ use std::rc::Rc;
 use egui::{Rect, pos2, vec2};
 use serde_json::{Value, json};
 use solidcraft_panel_layout::{
-    Column, ColumnId, Direction, DocumentId, EdgeRule, HeaderActionSpec, HostCapabilities, HostId, InstanceId, Layout, LayoutAction, LayoutService,
-    LogicalRect, MAX_LOGICAL, MAX_SECTIONS, Mutation, PanelFeatures, PanelInstance, PanelKind, PanelRegistry, PanelResult, PanelSpec, PanelSurface,
+    Column, ColumnId, Direction, DocumentId, EdgeRule, HostCapabilities, HostId, InstanceId, Layout, LayoutAction, LayoutService, LogicalRect,
+    MAX_LOGICAL, MAX_SECTIONS, Mutation, PanelFeatures, PanelInstance, PanelKind, PanelRegistry, PanelResult, PanelSpec, PanelSurface,
     PlacementMemory, Point, Rule, Section, SectionId, SectionLocation, SideHeightPolicy, Size, ViewportId, WorkspaceId, Zone, column_bounds, error,
     normalize_column_widths, tab_bounds, validate,
 };
@@ -106,36 +106,28 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
     })?;
     registry.set_side_widths(&browser_kind, vec![(crate::browser::MIN_WIDTH, crate::browser::MAX_WIDTH)])?;
 
-    let history_actions = [
-        ("first", "ui.history_first", "timeline_first"),
-        ("back", "ui.history_back", "timeline_back"),
-        ("forward", "ui.history_forward", "timeline_forward"),
-        ("last", "ui.history_last", "timeline_last"),
-    ]
-    .into_iter()
-    .map(|(id, label_key, icon)| {
-        Ok(HeaderActionSpec { id: solidcraft_panel_layout::ControlId::new(id)?, label_key: label_key.into(), icon: icon.into() })
-    })
-    .collect::<PanelResult<Vec<_>>>()?;
-
     registry.register(PanelSpec {
         kind: PanelKind::new(KIND_HISTORY)?,
         title_key: "panel.history".into(),
         icon: "ui.views".into(),
         allowed_zones: history_zones,
         default_zone: Zone::Bottom,
-        min_size: Size { width: 240.0, height: crate::timeline::HEIGHT },
-        default_size: Size { width: DEFAULT_HISTORY_WIDTH, height: crate::timeline::HEIGHT },
+        min_size: Size { width: 240.0, height: crate::dock::LANE },
+        default_size: Size { width: DEFAULT_HISTORY_WIDTH, height: crate::dock::LANE },
         max_size: Size { width: MAX_LOGICAL, height: MAX_LOGICAL },
         edge_rule: EdgeRule::None,
         surface: PanelSurface::Opaque,
         features: PanelFeatures { collapsible: true, closable: true, hot_closable: false, popout: true, tabbable: false, ..Default::default() },
         side_height_policy: SideHeightPolicy::Content,
-        fixed_bottom_height: Some(crate::timeline::HEIGHT),
-        bottom_always_open: false,
-        header_actions: history_actions,
+        fixed_bottom_height: None,
+        // The dock's own pill and chevron raise and lower it between its two heights.
+        bottom_always_open: true,
+        // The History lane carries its controls.
+        header_actions: Vec::new(),
         text_heavy: false,
     })?;
+    let lanes = [crate::dock::height(false), crate::dock::height(true)];
+    registry.set_bottom_heights(&PanelKind::new(KIND_HISTORY)?, lanes.map(|h| (h, h)).to_vec())?;
 
     registry.register(PanelSpec {
         kind: PanelKind::new(KIND_INSPECTOR)?,
@@ -235,7 +227,7 @@ pub(crate) fn seeded_default_layout(registry: &PanelRegistry, prefs: &Prefs) -> 
             section: "sec-history",
             zone: Zone::Bottom,
             column: None,
-            size: Size { width: DEFAULT_HISTORY_WIDTH, height: crate::timeline::HEIGHT },
+            size: Size { width: DEFAULT_HISTORY_WIDTH, height: crate::dock::LANE },
             collapsed: false,
             weight: 1.0,
         },
@@ -435,6 +427,8 @@ impl PanelHost {
         options.geometry.default_opaque = false;
         options.metrics.footer_height = 0.0;
         options.metrics.gap = kit::SHELL_GAP;
+        // A one-row card's title is the dock's grip alone: its lanes carry their own headings.
+        options.metrics.inline_title_width = crate::dock::grip_width();
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_header_content(InstanceId::new(PANEL_BROWSER)?, Some(80.0));
         host.note_native_capabilities(native.capabilities());
@@ -564,6 +558,12 @@ impl PanelHost {
         if !self.omitted_native.contains(PANEL_HISTORY) {
             let _ = self.ensure_open(PANEL_HISTORY, show_timeline, true);
         }
+        // The top dock draws its own card; the bottom one is the History section.
+        if self.history_dock == HistoryDock::Bottom
+            && let Err(err) = self.fit_dock(app.ui.history_open)
+        {
+            log::warn!("dock height failed: {err}");
+        }
         if !self.omitted_native.contains(PANEL_RESULTS) && results_active && !self.is_open(PANEL_RESULTS) {
             let _ = self.ensure_open(PANEL_RESULTS, true, false);
         }
@@ -583,7 +583,7 @@ impl PanelHost {
 
         let top_rect = if top_strip {
             let cards = app.shell.cards.clone();
-            let rect = crate::timeline::top_strip_rect(render_domain, &cards);
+            let rect = crate::dock::top_rect(render_domain, &cards, app.ui.history_open);
             if let Some(r) = rect {
                 app.shell.record_top_dock(r);
             }
@@ -652,7 +652,7 @@ impl PanelHost {
         let top_strip = app.ui.show_timeline && self.history_dock == HistoryDock::Top && self.history_in_bottom_zone();
         if top_strip {
             let cards = app.shell.cards.clone();
-            crate::timeline::top_strip_contents(app, ui, render_domain, &cards);
+            crate::dock::top_contents(app, ui, render_domain, &cards);
         }
 
         {
@@ -701,11 +701,9 @@ impl PanelHost {
                     }
                     PANEL_HISTORY => {
                         app.place("timeline", outer);
+                        app.place("dock", outer);
                         if let Some(title) = section.title {
-                            solidcraft_ui_registry::publish_handle("timeline:grip", to_egui_rect(title).center());
-                        }
-                        for (action_id, rect) in &section.actions {
-                            solidcraft_ui_registry::publish_handle(&format!("timeline:{}", action_id.0), to_egui_rect(*rect).center());
+                            solidcraft_ui_registry::publish_handle(crate::dock::GRIP, to_egui_rect(title).center());
                         }
                     }
                     PANEL_RESULTS => {
@@ -1041,6 +1039,18 @@ impl PanelHost {
         Ok(())
     }
 
+    /// Give the bottom-docked History section the dock's height for `open` (one lane or two); its
+    /// width stays the row's.
+    fn fit_dock(&mut self, open: bool) -> PanelResult<()> {
+        let inst = InstanceId::new(PANEL_HISTORY)?;
+        let height = crate::dock::height(open);
+        let Ok(sec) = self.runtime.layout().layout().containing(&inst) else { return Ok(()) };
+        if sec.location.zone() != Zone::Bottom || sec.size.height == height {
+            return Ok(());
+        }
+        self.apply_mutations(vec![Mutation::SetBottomHeight { section: sec.id.clone(), height }], true)
+    }
+
     pub(crate) fn set_history_dock(&mut self, dock: HistoryDock) -> PanelResult<()> {
         self.history_dock = dock;
         let inst = InstanceId::new(PANEL_HISTORY)?;
@@ -1048,7 +1058,7 @@ impl PanelHost {
         if let Ok(sec) = layout.containing(&inst) {
             if sec.location.zone() != Zone::Bottom {
                 let section_id = SectionId::new("sec-history")?;
-                let size = Size { width: DEFAULT_HISTORY_WIDTH, height: crate::timeline::HEIGHT };
+                let size = Size { width: DEFAULT_HISTORY_WIDTH, height: crate::dock::LANE };
                 self.apply_mutations(
                     vec![Mutation::Move {
                         instance: inst,
@@ -1064,7 +1074,7 @@ impl PanelHost {
             }
         } else if layout.instance(&inst).is_ok_and(|i| i.memory.location.zone() != Zone::Bottom) {
             let section_id = SectionId::new("sec-history")?;
-            let size = Size { width: DEFAULT_HISTORY_WIDTH, height: crate::timeline::HEIGHT };
+            let size = Size { width: DEFAULT_HISTORY_WIDTH, height: crate::dock::LANE };
             let mut updated = layout;
             if let Some(entry) = updated.instances.iter_mut().find(|i| i.id == inst) {
                 entry.memory.section = section_id;
