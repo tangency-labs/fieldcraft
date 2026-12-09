@@ -29,6 +29,7 @@
 pub mod appbar;
 pub mod browser;
 pub mod capture;
+pub mod components;
 pub mod context;
 pub mod control;
 pub mod describe;
