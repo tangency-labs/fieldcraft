@@ -392,7 +392,8 @@ pub static CATALOGUE: &[Capability] = &[
         &["geometry.stitch.delete"],
     ),
     soon("geometry.midsurface", "Midsurface", Geometry, "Clean up", "M8", "Extract midsurfaces of thin parts for shell meshes"),
-    ready("assembly.instance", "Instances", Geometry, "Parts", "Part instances placed from SolidCraft occurrences").short("Instance"),
+    covering("assembly.instance", "Instances", Geometry, "Parts", "Part instances placed from SolidCraft occurrences", &["assembly.instance.rename"])
+        .short("Instance"),
     ready(
         "assembly.instance.set",
         "Set from Instance",

@@ -186,6 +186,7 @@ pub static ALL: &[CommandSpec] = &[
     define::SET_DELETE,
     instances::LIST,
     instances::SET,
+    instances::RENAME,
     define::MATERIAL_CREATE,
     define::MATERIAL_EDIT,
     define::MATERIAL_DELETE,
