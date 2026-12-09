@@ -1086,7 +1086,7 @@ impl ModelApp {
         };
         let spec = fieldcraft_engine::find_command(command).ok_or_else(|| format!("unknown command `{command}`"))?;
         // A command missing what it needs opens no form: the status names what is missing.
-        if let Err(u) = self.session.availability(spec) {
+        if let Err(u) = self.availability(spec) {
             self.record_ui(fieldcraft_engine::usage::Event::UnavailableClicked {
                 command: u.command,
                 missing: u.missing.iter().map(|m| m.0).collect(),
@@ -1113,7 +1113,23 @@ impl ModelApp {
             // tab comes up with it, as the command's run would bring it (a ribbon click is on it).
             self.follow_stage(spec.id);
             self.open_form(spec.id, preset);
+            self.target_selection(spec.id);
             Ok(())
+        }
+    }
+
+    /// A load, boundary condition or coupling form opened from the ribbon, a menu or the palette
+    /// with faces, curves or nodes selected targets them at once, as the viewport's right-click
+    /// does: the set of the selection is named in the form and made on OK (#1459). A section is
+    /// left alone (it is assigned to bodies and elements, never to a picked face).
+    fn target_selection(&mut self, command: &str) {
+        if !self.selection_targets(command) || self.dialog.as_ref().is_none_or(|d| d.command != command) {
+            return;
+        }
+        if let Err(e) = self.use_selection_in_dialog()
+            && let Some(d) = self.dialog.as_mut()
+        {
+            d.error = Some(e);
         }
     }
 
@@ -3416,7 +3432,32 @@ impl ModelApp {
     pub fn unavailable(&self, id: &str) -> Option<fieldcraft_engine::requirement::Unavailable> {
         let command = catalogue::find(id).map_or(Some(id), |c| c.command())?;
         let spec = fieldcraft_engine::find_command(command)?;
-        self.session.availability(spec).err()
+        self.availability(spec).err()
+    }
+
+    /// Whether `spec` can start now ([`fieldcraft_engine::Session::availability`]), where a
+    /// selection stands in for the set a load, boundary condition or coupling needs: its form
+    /// takes the picked faces, curves or nodes as a set made on OK ([`Self::target_selection`],
+    /// #1459), so no set has to exist first.
+    pub fn availability(&self, spec: &fieldcraft_engine::CommandSpec) -> Result<(), fieldcraft_engine::requirement::Unavailable> {
+        use fieldcraft_engine::requirement::{Missing, Requirement};
+        let Err(mut u) = self.session.availability(spec) else { return Ok(()) };
+        if self.selection_targets(spec.id) {
+            u.missing.retain(|m| !matches!(m, Missing(Requirement::Set | Requirement::Target)));
+            if u.missing.is_empty() {
+                return Ok(());
+            }
+        }
+        Err(u)
+    }
+
+    /// Whether command `id`'s form takes the current selection as a set made from it: a new load,
+    /// boundary condition, coupling or rigid wall with something picked. A section never does (it
+    /// is assigned to bodies and elements, never to a picked face), and an edit keeps the region
+    /// it has.
+    fn selection_targets(&self, id: &str) -> bool {
+        matches!(id, "model.load.create" | "model.boundary_condition.create" | "model.coupling.create" | "interaction.rigid_wall")
+            && !self.pick.selection.is_empty()
     }
 }
 
@@ -3902,6 +3943,56 @@ mod tests {
         assert!(app.relax_by_faces() && app.relax_preview().is_some());
         app.dialog = None;
         app.run("mesh.node.relax", params).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pick a face or a curve, click Boundary Condition on the ribbon: the form already targets
+    /// a set of the pick, which OK makes as an ordinary set (#1459). Cancel leaves no set.
+    #[test]
+    fn a_ribbon_form_targets_the_picked_face_or_curve() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-ribbon-pick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.run("mesh.tet.generate", json!({"size": 4.0})).unwrap();
+        let body = app.session.design.as_ref().unwrap().bodies[0].clone();
+        let face = fieldcraft_model::geometry::GeometryRef::face(body.name.clone(), body.faces()[0].name.clone()).unwrap();
+        let edge = fieldcraft_model::geometry::GeometryRef::new(
+            body.name.clone(),
+            fieldcraft_model::geometry::Entity::Edge(body.edges().unwrap()[0].name.clone()),
+        )
+        .unwrap();
+        // No set yet: the ribbon entry needs one, or a pick to make one of.
+        assert!(app.session.model.sets().is_empty());
+        assert!(app.unavailable("model.boundary_condition.create").is_some());
+        for (n, picked) in [face, edge].into_iter().enumerate() {
+            let sets = app.session.model.sets().len();
+            app.select([selection::Item::Geometry(picked.clone())], selection::Mode::Replace);
+            assert!(app.unavailable("model.boundary_condition.create").is_none());
+            // Cancel: the set named in the form is never made.
+            app.start("model.boundary_condition.create").unwrap();
+            assert!(app.dialog.as_ref().unwrap().pending_set.is_some());
+            app.close_dialog();
+            assert_eq!(app.session.model.sets().len(), sets);
+            // OK: the condition holds a new, ordinary set of exactly the pick.
+            app.start("model.boundary_condition.create").unwrap();
+            let d = app.dialog.as_mut().unwrap();
+            let mut params: Value = serde_json::from_str(&d.text).unwrap();
+            let target = params["target"]["set"].as_str().unwrap_or_else(|| panic!("no target set: {params}")).to_string();
+            params["name"] = json!(format!("Hold{n}"));
+            params["type"] = json!("fixed");
+            d.text = params.to_string();
+            app.run_dialog().unwrap();
+            assert_eq!(app.session.model.sets().len(), sets + 1);
+            let set = app.session.model.set(&target).unwrap();
+            assert_eq!(set.geometry, vec![picked], "{target}");
+        }
+        // An edit keeps the region it has, whatever is picked.
+        for edit in ["model.boundary_condition.edit", "model.load.edit", "model.section.edit"] {
+            assert!(!app.selection_targets(edit), "{edit}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -889,7 +889,7 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
         }
         "model.load.create" | "model.load.edit" => {
             let kind = params.get("type").and_then(Value::as_str);
-            Some(if matches!(kind, None | Some("force" | "moment")) { Target::TargetSet } else { Target::Set })
+            Some(if matches!(kind, None | Some("force" | "moment" | "temperature")) { Target::TargetSet } else { Target::Set })
         }
         _ => None,
     }
@@ -1025,6 +1025,47 @@ pub fn with_set(params: &Value, target: Target, set: &str) -> Value {
     Value::Object(out)
 }
 
+/// The set command `id`'s parameters `params` are applied to, as [`with_set`] puts it: the
+/// target's set or the `set` field, by the command's [`target`].
+fn region<'a>(id: &str, params: &'a Value) -> Option<&'a str> {
+    let set = match target(id, params)? {
+        Target::TargetSet => params.pointer("/target/set"),
+        Target::Set => params.get("set"),
+        _ => None,
+    };
+    set.and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// `new` with the region of `old` carried over when an edit moved where command `id` takes its
+/// set (a load switched from a force, whose target holds the set, to a pressure or gravity, which
+/// have a `set` field, or back), `new` names none and its form has the field to hold one (a dipole
+/// or a plane wave has no region).
+pub fn carry_region(id: &str, old: &Value, new: &Value) -> Value {
+    match (target(id, old), target(id, new), region(id, old)) {
+        (Some(was), Some(now), Some(set))
+            if was != now && region(id, new).is_none() && takes(id, new, if now == Target::TargetSet { "target" } else { "set" }) =>
+        {
+            with_set(new, now, set)
+        }
+        _ => new.clone(),
+    }
+}
+
+/// Whether command `id`'s form, for the variant `params` names, has field `key`.
+fn takes(id: &str, params: &Value, key: &str) -> bool {
+    use fieldcraft_engine::schema::Kind;
+    let Some(fields) = fieldcraft_engine::find_command(id).and_then(|c| c.form) else { return false };
+    fields.iter().any(|f| {
+        f.key == key
+            || match f.kind {
+                Kind::Variants { tag, .. } if f.key.is_empty() => {
+                    params.get(tag).and_then(Value::as_str).and_then(|t| f.kind.variant(t)).is_some_and(|v| v.fields.iter().any(|g| g.key == key))
+                }
+                _ => false,
+            }
+    })
+}
+
 /// The set of `model` whose members are exactly those of `set` (`model.set.create`'s
 /// parameters), if any.
 pub fn same_set(model: &Model, set: &Value) -> Option<String> {
@@ -1080,6 +1121,28 @@ pub fn fresh_set_name(model: &Model, base: &str) -> String {
 mod tests {
     use fieldcraft_model::ElementKind;
     use fieldcraft_render::{Camera, StandardView};
+
+    /// A load switched between a type whose target holds the set and one with a `set` field keeps
+    /// its region; a region the new type already names, or a whole-model load, stays as it is.
+    #[test]
+    fn a_load_keeps_its_region_when_its_type_changes() {
+        let id = "model.load.create";
+        let force = json!({"name": "L", "type": "force", "target": {"set": "A"}, "vector": [0, 0, -1]});
+        let gravity = json!({"name": "L", "type": "gravity", "acceleration": [0, 0, -9.81]});
+        assert_eq!(carry_region(id, &force, &gravity).get("set"), Some(&json!("A")));
+        let named = json!({"name": "L", "type": "gravity", "acceleration": [0, 0, -9.81], "set": "B"});
+        assert_eq!(carry_region(id, &force, &named), named);
+        let back = json!({"name": "L", "type": "force", "vector": [0, 0, -1]});
+        assert_eq!(
+            carry_region(id, &json!({"name": "L", "type": "pressure", "set": "A", "magnitude": 1}), &back).pointer("/target/set"),
+            Some(&json!("A"))
+        );
+        let temperature = json!({"name": "L", "type": "temperature", "value": 20});
+        assert_eq!(carry_region(id, &force, &temperature), temperature, "both take the set in their target");
+        assert_eq!(carry_region(id, &gravity, &back), back, "a whole-model gravity names no set to carry");
+        let dipole = json!({"name": "L", "type": "dipole", "point": [0, 0, 0], "moment": [0, 0, 1]});
+        assert_eq!(carry_region(id, &force, &dipole), dipole, "a dipole has no region to take one");
+    }
 
     use super::*;
 

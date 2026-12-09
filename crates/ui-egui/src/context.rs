@@ -559,7 +559,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     browse = true;
                 }
                 if out.changed {
-                    d.text = Value::Object(obj).to_string();
+                    // A load's region stays when its type moves the set between target and `set`.
+                    let old = serde_json::from_str(&d.text).unwrap_or(Value::Null);
+                    d.text = crate::selection::carry_region(d.command, &old, &Value::Object(obj)).to_string();
                     d.error = None;
                     d.refused = None;
                 }

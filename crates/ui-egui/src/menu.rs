@@ -264,7 +264,7 @@ fn target_name(target: &Target) -> Option<&str> {
 
 /// Whether command `id` can run in the session: an entry that opens its form is offered only then.
 fn runnable(app: &ModelApp, id: &str) -> bool {
-    fieldcraft_engine::find_command(id).is_some_and(|spec| app.session.availability(spec).is_ok())
+    fieldcraft_engine::find_command(id).is_some_and(|spec| app.availability(spec).is_ok())
 }
 
 /// Whether the model has a material for a section to name: the set a section covers is made by
