@@ -606,6 +606,7 @@ fn will_use(method: &str, v: &Value, units: &DisplaySystem, word: &dyn Fn(&str) 
             (format!("Sweep from {} to {}", faces("source"), faces("target")), count(linking, "linking face"))
         }
         "revolve" => (format!("Revolve about {}", axis_line(v, units)), levels.unwrap_or_default()),
+        "decompose" => ("Automatic 3D decomposition".into(), "recognised fillets-and-rounds topology".into()),
         _ if v.get("sphere").and_then(Value::as_bool).unwrap_or(false) => ("Mapped sphere".into(), "one spherical face".into()),
         _ => ("Mapped block".into(), "6 sides, 4 edges each".into()),
     }
@@ -855,7 +856,7 @@ pub(crate) fn hex_card(
                 title: "Method",
                 lit: Lit::Dim,
                 value: "Automatic 3D decomposition".into(),
-                note: Some("Recognised crossing and boolean bodies; refuses with a reason if no template fits.".into()),
+                note: Some("Recognised crossing, boolean, and filleted bodies; refuses with a reason if no template fits.".into()),
                 hint: None,
                 picked: false,
                 raw: None,
@@ -976,6 +977,7 @@ fn body_line(method: &str, v: &Value, size: Option<&str>) -> String {
         "extrude" => (format!("Extrude along {}", vector(v.get("direction")).map_or("—".into(), direction_text)), levels),
         "revolve" => (format!("Revolve about {}", vector(v.pointer("/axis/direction")).map_or("—".into(), direction_text)), levels),
         "sweep" => ("Sweep".to_string(), size.map(str::to_string)),
+        "decompose" => ("Decompose".to_string(), size.map(str::to_string)),
         _ if v.get("sphere").and_then(Value::as_bool).unwrap_or(false) => ("Mapped sphere".to_string(), size.map(str::to_string)),
         _ => ("Mapped block".to_string(), size.map(str::to_string)),
     };

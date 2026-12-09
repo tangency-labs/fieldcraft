@@ -1,5 +1,5 @@
 //! Shared B-rep geometry adapter, exact block-orientation predicates, and geometric helpers
-//! for automatic 3D multi-block decomposition ([`super::decompose_3d`]).
+//! for automatic 3D multi-block decomposition ([`super::decompose_3d`], [`super::decompose_fillets`]).
 //!
 //! Block corner orientation uses Shewchuk's adaptive-precision [`orient3d`] predicate
 //! (J. R. Shewchuk, *Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric
