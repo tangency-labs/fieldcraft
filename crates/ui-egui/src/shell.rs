@@ -20,6 +20,49 @@ pub enum HistoryDock {
     Bottom,
 }
 
+/// How much of the window is icons and how much is the agent (Settings › General › Workspace,
+/// asked once on the first start). Every mode runs the same commands; only the chrome changes:
+/// Icons shows the ribbon with labels, Mixed a slim icon ribbon, Agentic no ribbon (the command
+/// search stays) and no browser until asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    Icons,
+    #[default]
+    Mixed,
+    Agentic,
+}
+
+impl WorkspaceMode {
+    pub const ALL: [WorkspaceMode; 3] = [WorkspaceMode::Icons, WorkspaceMode::Mixed, WorkspaceMode::Agentic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            WorkspaceMode::Icons => "Icons",
+            WorkspaceMode::Mixed => "Mixed",
+            WorkspaceMode::Agentic => "Agentic",
+        }
+    }
+
+    /// What it shows, in one sentence.
+    pub fn about(self) -> &'static str {
+        match self {
+            WorkspaceMode::Icons => "The full ribbon with labels, the browser and the forms. Work the way classic pre-processors do.",
+            WorkspaceMode::Mixed => "A slim icon ribbon and the browser, with the agent beside the model. Click or ask.",
+            WorkspaceMode::Agentic => "No ribbon. Describe what you want; the agent runs the commands and shows each step and check.",
+        }
+    }
+
+    /// Whether the ribbon is drawn, and with its buttons' labels.
+    pub fn ribbon(self) -> Option<bool> {
+        match self {
+            WorkspaceMode::Icons => Some(true),
+            WorkspaceMode::Mixed => Some(false),
+            WorkspaceMode::Agentic => None,
+        }
+    }
+}
+
 /// The viewport corner a [`LegendAnchor`] measures from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

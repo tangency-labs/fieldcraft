@@ -443,6 +443,8 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16) -> eframe::Ap
         // Ordinary solver failures are recorded beside the crash reports (docs/crash-reports.md).
         session.solver_diagnostics = crash::enabled().then(crash::default_dir).flatten();
         let mut app = ModelApp::new(session).with_services(services(cc));
+        // The workspace mode is asked once on a person's first start, never under automation.
+        app.ask_workspace_mode = args.control.is_none();
         // Anonymous usage: asked once, recorded only when the user agreed (docs/privacy.md).
         let usage = match usage::host(args.control.is_some()) {
             Some(host) => {

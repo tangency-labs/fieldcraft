@@ -80,6 +80,7 @@ pub mod toolbar;
 pub mod updates;
 pub mod viewport;
 
+pub mod workspace_mode;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -154,6 +155,8 @@ pub struct UiState {
     /// Where the results legend sits (the nearest corner and its distance; dragging the legend
     /// sets it; remembered per user).
     pub legend_anchor: shell::LegendAnchor,
+    /// How much of the window is icons and how much is the agent.
+    pub workspace_mode: shell::WorkspaceMode,
     /// The status bar along the window's bottom edge (Settings › General › Window; off by default,
     /// remembered per user).
     pub status_bar: bool,
@@ -197,6 +200,7 @@ impl Default for UiState {
             show_timeline: true,
             history_dock: shell::HistoryDock::default(),
             legend_anchor: shell::LegendAnchor::default(),
+            workspace_mode: shell::WorkspaceMode::default(),
             status_bar: false,
             nav_preset: navigation::DEFAULT_PRESET.into(),
             reverse_zoom: false,
@@ -611,6 +615,9 @@ pub struct ModelApp {
     usage: Option<privacy::UsageHost>,
     /// The consent question was asked in this run.
     consent_asked: bool,
+    /// The host asks the first start's workspace mode question (the desktop app; never tests or
+    /// scripts).
+    pub ask_workspace_mode: bool,
     /// Settings (the kit's Preferences window, [`settings`]): open, the page shown, its search and
     /// the snapshot Cancel puts back.
     pub(crate) settings: solidcraft_ui_kit::prefs_window::State<settings::Snapshot>,
@@ -795,6 +802,7 @@ impl ModelApp {
             prefs_retry: None,
             usage: None,
             consent_asked: false,
+            ask_workspace_mode: false,
             settings: Default::default(),
             settings_edited: Default::default(),
             updates: None,
@@ -859,6 +867,7 @@ impl ModelApp {
         self.ui.status_bar = self.prefs.status_bar;
         self.ui.history_dock = self.prefs.history_dock;
         self.ui.legend_anchor = self.prefs.legend_anchor;
+        self.ui.workspace_mode = self.prefs.workspace_mode.unwrap_or_default();
         // The theme the window opens in; one that follows the system is corrected at the first
         // frame, once the window says how the system is.
         self.appearance = self.prefs.appearance();
@@ -2966,6 +2975,7 @@ impl ModelApp {
             self.shell(ui);
         }
         palette::popup(self, ui.ctx());
+        workspace_mode::first_start(self, ui.ctx());
         files::show(self, ui.ctx());
         report::show(self, ui.ctx());
         self.ask_consent();
@@ -3069,7 +3079,9 @@ impl ModelApp {
     fn shell(&mut self, ui: &mut egui::Ui) {
         context::clear_stale_hover(self);
         self.shell.clear(self.ui.history_dock);
-        toolbar::toolbar(self, ui);
+        if self.ui.workspace_mode.ribbon().is_some() {
+            toolbar::toolbar(self, ui);
+        }
         let rest = ui.available_rect_before_wrap();
         let prepared = self.with_panels(|app, panels| panels.prepare(app, ui, rest)).unwrap_or(false);
         let mut over = ui.new_child(egui::UiBuilder::new().id_salt("fc_shell_cards").max_rect(rest));
@@ -3207,6 +3219,7 @@ impl ModelApp {
             || u.status_bar != p.status_bar
             || u.history_dock != p.history_dock
             || u.legend_anchor != p.legend_anchor
+            || p.workspace_mode.is_some_and(|m| m != u.workspace_mode)
             || (!self.pointer_held && self.appearance != p.appearance());
         if !panel_dirty && !ui_changed {
             self.prefs_retry = None;
@@ -3226,6 +3239,7 @@ impl ModelApp {
         next.status_bar = self.ui.status_bar;
         next.history_dock = self.ui.history_dock;
         next.legend_anchor = self.ui.legend_anchor;
+        next.workspace_mode = self.prefs.workspace_mode.map(|_| self.ui.workspace_mode);
         if !self.pointer_held {
             next.set_appearance(self.appearance.clone());
         }
@@ -5152,7 +5166,11 @@ mod tests {
         let (bar, ribbon, browser, view) = (region(&app, "app_bar"), region(&app, "ribbon"), region(&app, "browser"), region(&app, "viewport"));
         let timeline = region(&app, "timeline");
         assert_eq!((bar.top(), bar.height()), (0.0, appbar::HEIGHT));
-        assert!((ribbon.top() - bar.bottom()).abs() < 1.0 && (ribbon.height() - toolbar::HEIGHT).abs() < 1.0, "{ribbon:?}");
+        assert!(
+            (ribbon.top() - bar.bottom()).abs() < 1.0
+                && (ribbon.height() - toolbar::height(app.ui.workspace_mode.ribbon().unwrap_or(true))).abs() < 1.0,
+            "{ribbon:?}"
+        );
         // The browser is a card over the viewport's top left; the viewport fills the window below
         // the app bar (the status bar is off), under the ribbon's cards and History too.
         assert!(browser.left() < 8.0 && (browser.width() - browser::WIDTH).abs() < 0.5, "{browser:?}");
