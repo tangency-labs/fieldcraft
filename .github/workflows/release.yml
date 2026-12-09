@@ -192,7 +192,8 @@ jobs:
     # A nightly reuses CI's nightly run of the same commit (packaging/nightly.sh).
     if: github.event_name != 'workflow_run'
     runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 60
+    # A cold build takes about 12 minutes; the heavy tests themselves ran past 45 by v0.10.1.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@1.99.1  # the version in rust-toolchain.toml
@@ -220,7 +221,9 @@ jobs:
           - os: macos-15
             cache: oracle-macos
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # Caches are saved on main only, so a dry run from another branch builds cold: about
+    # 110 minutes of compiling on macos-15 before the cases run (v0.10.1 dry run).
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@1.99.1  # the version in rust-toolchain.toml
@@ -239,8 +242,9 @@ jobs:
     # The secrets' environment: `release` on main and for a nightly only (the version job).
     environment: ${{ needs.version.outputs.environment }}
     runs-on: macos-15
-    # A cold release build with thin LTO takes about an hour; a warm one far less.
-    timeout-minutes: 120
+    # A cold release build with thin LTO (every dry run from a branch other than main) ran past
+    # two hours in the v0.10.1 dry run; a warm one takes about 90 minutes.
+    timeout-minutes: 180
     outputs:
       signing: ${{ steps.package.outputs.signing }}
     env:

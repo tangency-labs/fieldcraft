@@ -25,7 +25,8 @@ jobs:
   heavy:
     name: cargo xtask test --heavy
     runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 60
+    # The same suite as release.yml's verify-heavy, with the same limit.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@1.99.1  # the version in rust-toolchain.toml
