@@ -84,6 +84,33 @@ pub fn by_id(id: &str) -> Option<&'static Link> {
 }
 
 /// The pills the preferences leave on, left to right; `wide` gives the named ones their label.
+/// How much of a service's colour tints its pill over the title bar (the owner's "about 15 %"):
+/// the pills stay legible as that service's without outshining the bar's own controls.
+const PILL_TINT: f32 = 0.15;
+
+/// A service's colour laid at [`PILL_TINT`] over the title bar.
+pub(crate) fn tinted(colour: egui::Color32) -> egui::Color32 {
+    solidcraft_theme::Tokens::get().app_bar.lerp_to_gamma(colour, PILL_TINT)
+}
+
+/// The width of a pill's border, in points.
+const PILL_BORDER: f32 = 1.0;
+
+/// Draws each shown pill's border in the service's own colour round the whole pill, its × included:
+/// the kit publishes the pill's main part and its ×, and the pill ends the kit's content padding
+/// right of the ×.
+pub fn paint_borders(ui: &egui::Ui, prefs: &Prefs) {
+    for link in LINKS.iter().filter(|l| (l.shown)(prefs)) {
+        let (Some(main), Some(hide)) = (solidcraft_ui_registry::rect_of(link.region), solidcraft_ui_registry::rect_of(link.hide_region)) else {
+            continue;
+        };
+        let right = hide.right() + solidcraft_ui_kit::app_bar_layout::application::CONTENT_PADDING;
+        let pill = egui::Rect::from_min_max(main.min, egui::pos2(right, main.bottom()));
+        let capsule = egui::CornerRadius::same(app_bar::ITEM_PILL_RADIUS);
+        ui.painter().rect_stroke(pill, capsule, egui::Stroke::new(PILL_BORDER, link.fill), egui::StrokeKind::Inside);
+    }
+}
+
 pub fn pills(prefs: &Prefs, wide: bool) -> Vec<app_bar::Pill<'static>> {
     LINKS
         .iter()
@@ -97,8 +124,8 @@ pub fn pills(prefs: &Prefs, wide: bool) -> Vec<app_bar::Pill<'static>> {
             hide_tip: solidcraft_ui_text::tr(l.hide_tip),
             name: solidcraft_ui_text::tr(l.name),
             hide_name: solidcraft_ui_text::tr(l.hide_name),
-            fill: l.fill,
-            ink: egui::Color32::WHITE,
+            fill: tinted(l.fill),
+            ink: solidcraft_theme::Tokens::get().app_bar_text,
         })
         .collect()
 }
