@@ -380,7 +380,7 @@ mod tests {
         app.run("file.new", json!({})).unwrap();
         assert!(app.session.results_view.is_none());
         assert_fresh(&app, "file.new");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Geometry), "an empty model starts at its geometry");
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Geometry), "an empty model starts at its geometry");
     }
 
     /// File › New on unsaved work asks first and resets nothing until it is answered; once the
@@ -410,6 +410,6 @@ mod tests {
         let mut app = worked_on();
         app.run("file.sample", json!({"name": "impact"})).unwrap();
         assert_fresh(&app, "file.sample");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Analysis, Tab::Solve), "a sample ready to solve opens at Solve");
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Steps), "a sample ready to solve opens at its steps");
     }
 }

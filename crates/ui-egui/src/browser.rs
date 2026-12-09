@@ -2380,7 +2380,7 @@ pub(crate) mod tests {
         click(&mut reopened, &ctx, size, row.center());
         let (_, view) = fieldcraft_engine::external_view::visible(&reopened.session).unwrap();
         assert_eq!(view.frame, 1);
-        assert_eq!(reopened.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(reopened.ui.tab, fieldcraft_engine::catalogue::Tab::Export);
         assert!(reopened.dialog.is_none());
     }
 

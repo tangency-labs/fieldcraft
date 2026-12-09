@@ -257,6 +257,9 @@ pub enum NavMode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamsDialog {
     pub command: &'static str,
+    /// The ribbon entry that opened it (a variant's own id, not its command's): the one button
+    /// the ribbon highlights; `None` when opened otherwise, the command's own entry then.
+    pub entry: Option<&'static str>,
     /// The parameters (a JSON object the form's fields edit; never shown as text).
     pub text: String,
     pub error: Option<String>,
@@ -1113,7 +1116,7 @@ impl ModelApp {
         }
         if interactive && spec.id == "results.external.view" {
             self.dialog = None;
-            self.ui.select_tab(Tab::Results);
+            self.ui.select_tab(Tab::View);
             return self.run(spec.id, json!({"show":true})).map(|_| ());
         }
         if self.file_action(spec.id, &preset, interactive) {
@@ -1129,6 +1132,9 @@ impl ModelApp {
             // tab comes up with it, as the command's run would bring it (a ribbon click is on it).
             self.follow_stage(spec.id);
             self.open_form(spec.id, preset);
+            if let Some(d) = self.dialog.as_mut() {
+                d.entry = catalogue::find(id).map(|c| c.id);
+            }
             self.target_selection(spec.id);
             Ok(())
         }
@@ -1218,6 +1224,7 @@ impl ModelApp {
             crate::context::opened(self, crate::context::Opened::Form);
             self.dialog = Some(ParamsDialog {
                 command: spec.id,
+                entry: None,
                 text: params.to_string(),
                 error: None,
                 refused: None,
@@ -1255,6 +1262,7 @@ impl ModelApp {
         crate::context::opened(self, crate::context::Opened::Form);
         self.dialog = Some(ParamsDialog {
             command: spec.id,
+            entry: None,
             text: filled.to_string(),
             error: None,
             refused: None,
@@ -2761,13 +2769,13 @@ impl ModelApp {
             };
             self.reframe = framing::Reframe::merge(self.reframe, fit);
             if fit == framing::Reframe::Fit {
-                self.ui.select_tab(Tab::Results);
+                self.ui.select_tab(Tab::View);
             }
         }
         self.external_fit = external;
         let shown = self.session.results_view.is_some() || self.external_fit.is_some();
         if shown && !self.results_shown {
-            self.ui.select_tab(Tab::Results);
+            self.ui.select_tab(Tab::View);
             self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::IfOffscreen);
         }
         // A one-cell-deep finite-volume result opens looking along its normal, its edges off.
@@ -2781,7 +2789,7 @@ impl ModelApp {
         self.results_shown = shown;
         let monitoring = monitor::active(self);
         if monitoring && !self.monitor_shown {
-            self.ui.select_tab(Tab::Results);
+            self.ui.select_tab(Tab::View);
             if let Some((view, style)) = framing::opening_view(monitor::normal(self)) {
                 self.ui.style = style;
                 self.set_view(view);
@@ -3774,9 +3782,9 @@ mod tests {
     #[test]
     fn the_ribbon_follows_commands_to_their_stage() {
         let mut app = ModelApp::new(Session::default());
-        app.ui.select_tab(Tab::Results);
+        app.ui.select_tab(Tab::View);
         app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Mesh));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Mesh));
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
         assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Materials));
         // A query and a failed command leave it; so does undo (Tools).
@@ -4271,7 +4279,7 @@ mod tests {
         app.run("file.sample", json!({"name": "cantilever"})).unwrap();
         assert_eq!(entry(&app, "model.material.plasticity")["enabled"], true);
         assert!(app.unavailable("solve.run").is_none());
-        assert_eq!(entry(&app, "results.contour")["unavailable"]["reason"], "Needs a solved step — Solve › Solve");
+        assert_eq!(entry(&app, "results.contour")["unavailable"]["reason"], "Needs a solved step — Steps › Solve");
     }
 
     #[test]
@@ -4457,7 +4465,7 @@ mod tests {
         // A static step first shows its contours on the undeformed shape (#77).
         assert_eq!((view.step.as_str(), view.contour, view.deformed), ("Load", Some(fieldcraft_engine::results::Field::VonMises), false));
         app.logic(&egui::Context::default());
-        assert_eq!(app.ui.tab, Tab::Results);
+        assert_eq!(app.ui.tab, Tab::View);
         app.run("solve.frequency", json!({})).unwrap();
         app.run("results.deformed", json!({"step": "Modes"})).unwrap();
         let view = app.session.results_view.clone().unwrap();
@@ -5208,7 +5216,7 @@ mod tests {
         app.ui.select_tab(Tab::Mesh);
         frame(&mut app);
         assert!(app.layout.contains_key("palette") && app.layout.contains_key("toolbar_dropdown"), "{:?}", app.layout.keys());
-        assert_eq!(app.ui.workspace, Workspace::Prepare);
+        assert_eq!(app.ui.workspace, Workspace::Mesh);
     }
 
     /// A click on the ribbon's closed search field opens the search from the next frame, so the
