@@ -1,4 +1,4 @@
-//! The timeline (bottom): the command journal in order, as SolidCraft shows its features. Runs of
+//! The History lane of the dock ([`crate::dock`]): the command journal in order, as SolidCraft shows its features. Runs of
 //! the same command fold into one chip with their count, which a click opens to show each command
 //! (as SolidCraft folds a long run of one component's features); the marker stands after the
 //! current state, and undone commands follow it greyed, ready to redo. A run the marker stands
@@ -7,8 +7,8 @@
 //! marker does; commands older than the undo history cannot be reached and say so.
 //!
 //! The strip is the kit's History strip (`solidcraft_ui_kit::history_bar`) and its run chip the
-//! kit's `HistoryGroupChip`, as SolidCraft draws its own; FieldCraft keeps its journal and undo
-//! behind them. Its header is a row of the kit's panel header parts ([`header`]).
+//! kit's `HistoryGroupChip`, icons only, as SolidCraft draws its own; FieldCraft keeps its journal
+//! and undo behind them.
 
 use std::collections::BTreeSet;
 
@@ -17,11 +17,7 @@ use serde_json::{Value, json};
 use solidcraft_ui_kit::{self as kit, BackingTooltipExt as _, history_bar};
 
 use crate::ModelApp;
-use crate::shell::HistoryDock;
 use crate::theme::Tokens;
-
-/// The timeline's height.
-pub const HEIGHT: f32 = 40.0;
 
 /// A run of the same command in the journal (`start..end`), or among the undone commands
 /// (positions past the journal's end).
@@ -217,48 +213,10 @@ fn tip(item: &Item, reachable: bool, active: bool) -> kit::StatusTip {
 
 /// Where the History strip publishes its marker and steps.
 const HANDLES: history_bar::Handles<'static> = history_bar::Handles { marker: "timeline:marker", step: "timeline:step:" };
-/// Where the header publishes its grip.
-const GRIP: &str = "timeline:grip";
-/// Where the header publishes each History control (this followed by the control's id).
+/// Where the lane publishes each History control (this followed by the control's id).
 const CONTROLS: &str = "timeline:";
-
-/// The header drawn: where the strip may start, the grip's response, the History control clicked.
-struct Header {
-    x: f32,
-    grip: egui::Response,
-    clicked: Option<kit::HistoryTransport>,
-}
-
-/// The header along the left of `rect`, made of the kit's panel header parts: its grip
-/// (`panel_grip`), the strip heading when it leaves room for the controls, and the four History
-/// controls (no Play: the journal is not played back). The grip and the heading together are the
-/// handle that drags the card to the other dock ([`follow_grip`]).
-fn header(ui: &mut egui::Ui, rect: Rect) -> Header {
-    let t = solidcraft_theme::Tokens::get();
-    let inner = Rect::from_min_max(pos2(rect.left() + t.space_10, rect.top()), rect.right_bottom());
-    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    row.spacing_mut().item_spacing.x = 0.0;
-    let mut handle = kit::panel_grip(&mut row).rect;
-    row.add_space(t.space_8);
-    let heading = kit::StripHeading::new(row.painter(), "History");
-    if heading.width() + kit::history_transport_width() <= row.available_width() {
-        handle = handle.union(heading.show(&mut row).rect);
-    }
-    let grip = ui.interact(handle, ui.scope_id().with(GRIP), egui::Sense::drag());
-    solidcraft_ui_registry::publish_handle(GRIP, handle.center());
-    let mut clicked = None;
-    for (k, control) in kit::HistoryTransport::ALL.into_iter().enumerate() {
-        if k > 0 {
-            row.add_space(t.space_2);
-        }
-        let (_, bounds) = row.allocate_space(vec2(t.space_24, t.space_24));
-        // Play's labels go unused: it is not among the four.
-        if control.show_as(&mut row, bounds, false, CONTROLS, kit::PlayLabels { play: "", stop: "" }).clicked() {
-            clicked = Some(control);
-        }
-    }
-    Header { x: row.min_rect().right() + t.space_16, grip, clicked }
-}
+/// Where the lane publishes its fold chevron.
+const FOLD: &str = "dock:history_fold";
 
 /// What the strip shows, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,7 +296,7 @@ impl Steps<'_> {
         }
     }
 
-    /// A run's chip: the kit's group chip (its icon, name and count); a click opens or folds it,
+    /// A run's chip: the kit's group chip (its icon and count); a click opens or folds it,
     /// unless the marker stands inside it, which keeps it open.
     fn run(&mut self, strip: &mut history_bar::Strip<'_, '_>, item: &Item, open: bool) {
         let (done, oldest, t, accent) = (self.done, self.oldest, self.t, self.accent);
@@ -347,7 +305,8 @@ impl Steps<'_> {
         strip.chip(item.start, item.end, open, 0, |ui, p, at| {
             let chip = kit::HistoryGroupChip {
                 icon: icon(item),
-                name: crate::command_label(&item.command),
+                // Icons only: the tooltip names the command.
+                name: "",
                 count: item.count(),
                 open,
                 selected: false,
@@ -412,220 +371,87 @@ fn icon(item: &Item) -> &'static str {
     fieldcraft_engine::catalogue::entry_of(&item.command).map_or("ui.views", |c| c.id)
 }
 
-/// Execute one of the History panel's transport buttons (`first`, `back`, `forward`, `last`).
-pub(crate) fn run_transport(app: &mut ModelApp, control: kit::HistoryTransport) {
-    let roll = match control {
-        // First and Last go as far as the history holds.
-        kit::HistoryTransport::First => Some(Roll::Undo(usize::MAX)),
-        kit::HistoryTransport::Back => Some(Roll::Undo(1)),
-        kit::HistoryTransport::Forward => Some(Roll::Redo(1)),
-        kit::HistoryTransport::Last => Some(Roll::Redo(usize::MAX)),
-        // Not shown: the journal is not played back.
-        kit::HistoryTransport::Play => None,
-    };
-    if let Some(roll) = roll {
-        app.roll(roll);
-    }
-}
-
-/// History panel body rendered inside the shared `panel_runtime` host (`Zone::Bottom` or `Zone::Floating`):
-/// renders the timeline strip without duplicating the outer chrome or header transport actions.
-pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui, floating: bool) {
+/// The History lane in `lane`: its heading, the four History controls (no Play: the journal is
+/// not played back), the kit's strip (a chip per command or run, the marker after the current
+/// state), how many commands there are and how many are undone, and the chevron that folds the
+/// lane. The controls, a click on a command and the dragged marker roll the model through
+/// [`ModelApp::roll`]; the journal cannot be reordered. Returns whether the chevron was clicked.
+pub(crate) fn lane(app: &mut ModelApp, ui: &mut egui::Ui, lane: Rect, floating: bool) -> bool {
     let t = Tokens::get(app.ui.dark);
-    let r = ui.max_rect();
-    let (actions, toggle) = strip_only(app, ui, &t, r, floating);
-    if let Some(start) = toggle
-        && !app.timeline_open.remove(&start)
-    {
-        app.timeline_open.insert(start);
-    }
-    handle_strip_actions(app, None, actions);
-    show_step_menu(app, ui);
-}
-
-/// Rectangle where the top-docked History strip sits when `history_dock == HistoryDock::Top`.
-pub(crate) fn top_strip_rect(available: Rect, cards: &[Rect]) -> Option<Rect> {
-    let bottom = floating_rect(available);
-    if !bottom.is_finite() || bottom.width() < 1.0 || bottom.height() < HEIGHT - 1.0 {
-        return None;
-    }
-    Some(top_dock(bottom, cards, available))
-}
-
-/// Top-docked History strip contents (grip, title, four transport controls, and strip) used when
-/// `history_dock == HistoryDock::Top` while `history` is in `Zone::Bottom`.
-pub(crate) fn top_strip_contents(app: &mut ModelApp, ui: &mut egui::Ui, available: Rect, cards: &[Rect]) {
-    let t = Tokens::get(app.ui.dark);
-    let bottom = floating_rect(available);
-    let Some(top) = top_strip_rect(available, cards) else {
-        return;
-    };
-    app.shell.record_top_dock(top);
-    app.place("timeline", top);
-    let container = kit::Container::new(ui.ctx(), kit::Surface::Panel);
-    let frame = container.frame(ui.ctx(), t.timeline, kit::frame::Side::Left);
-    let (header_roll, actions, toggle, dock) = container
-        .area(egui::Id::unique("fc_timeline_top_card"))
-        .fixed_pos(top.min)
-        .show(ui.ctx(), |ui| {
-            let (card, _) = ui.allocate_exact_size(top.size(), egui::Sense::hover());
-            kit::Container::paint_panel_frame(ui.painter(), frame, card);
-            let mut child = ui.new_child(egui::UiBuilder::new().id_salt("fc_timeline_top").max_rect(card));
-            child.set_clip_rect(card);
-            let (header_roll, actions, toggle, grip) = contents(app, &mut child, &t, true);
-            (header_roll, actions, toggle, follow_grip(ui, &grip, top, top, bottom))
-        })
-        .inner;
-    if let Some(dock) = dock
-        && dock != app.ui.history_dock
-    {
-        app.set_history_dock(dock);
-    }
-    if let Some(start) = toggle
-        && !app.timeline_open.remove(&start)
-    {
-        app.timeline_open.insert(start);
-    }
-    handle_strip_actions(app, header_roll, actions);
-    show_step_menu(app, ui);
-}
-
-/// Strip-only rendering for `panel_runtime` where `WorkspacePanelHost` draws the grip, title, and transport controls.
-fn strip_only(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, r: Rect, floating: bool) -> (Vec<history_bar::Action>, Option<usize>) {
-    let mut toggle: Option<usize> = None;
-    let (undo, _) = app.session.undo_depth();
-    let (list, done) = cached_items(app);
-    let oldest = done.saturating_sub(undo);
-    let accent = solidcraft_theme::TabAccent::current(ui.ctx());
-    let bar = history_bar::Bar {
-        marker_tip: "The model is here: drag to roll it back or forward",
-        accent,
-        drag_accent: accent,
-        marker: done,
-        steps: list.last().map_or(0, |i| i.end),
-        floating,
-        reorder: false,
-        handles: HANDLES,
-    };
-    let mut actions = Vec::new();
-    if list.is_empty() {
-        let k = solidcraft_theme::Tokens::get();
-        ui.painter().text(
-            pos2(r.left() + k.space_6, r.center().y),
-            Align2::LEFT_CENTER,
-            "Every command that changes the model appears here",
-            FontId::proportional(k.font_label),
-            k.text_dim,
-        );
-    } else {
-        app.timeline_open.retain(|start| list.iter().any(|i| i.start == *start && i.count() > 1));
-        let open: BTreeSet<usize> = app.timeline_open.iter().copied().chain(list.iter().filter(|i| i.holds_marker(done)).map(|i| i.start)).collect();
-        let shown = entries(&list, &open);
-        let mut steps = Steps { list: &list, entries: &shown, done, oldest, t, accent, toggle: None };
-        actions.extend(history_bar::strip(ui, &bar, r, r, "fc_timeline_strip", &mut steps).actions);
-        toggle = steps.toggle;
-    }
-    (actions, toggle)
-}
-
-/// Where the floating History card goes in `available` (the viewport below the application
-/// bar): the kit's shared bottom strip, a shell gap from the edges.
-pub(crate) fn floating_rect(available: Rect) -> Rect {
-    kit::Container::floating_card(kit::Surface::Panel).bottom_strip_rect(available, HEIGHT)
-}
-
-/// The top dock: the card at the `bottom` dock moved up to a shell gap under the top `cards` (the
-/// top of `available` without any), never below the bottom dock in a short window.
-fn top_dock(bottom: Rect, cards: &[Rect], available: Rect) -> Rect {
-    let under_cards = cards.iter().fold(available.top(), |top, card| top.max(card.bottom())) + kit::SHELL_GAP;
-    Rect::from_min_size(pos2(bottom.left(), under_cards.min(bottom.top())), bottom.size())
-}
-
-/// The grip's drag between the docks `top` and `bottom` of the card drawn `at` one of them: while
-/// dragged, the card's graphics follow the pointer up and down between the docks (egui's
-/// drag-and-drop preview, `transform_layer_shapes`: nothing is remembered); released, the dock
-/// nearer the pointer is returned. Called once the card is drawn.
-fn follow_grip(ui: &egui::Ui, grip: &egui::Response, at: Rect, top: Rect, bottom: Rect) -> Option<HistoryDock> {
-    if !(grip.dragged() || grip.drag_stopped()) {
-        if grip.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    let k = solidcraft_theme::Tokens::get();
+    let y = lane.center().y;
+    let p = ui.painter_at(lane);
+    let control = |x: f32| Rect::from_min_size(pos2(x, y - crate::dock::CONTROL / 2.0), egui::Vec2::splat(crate::dock::CONTROL));
+    // The right end first: the chevron, then the counts; the strip takes what is left.
+    let fold_at = control(lane.right() - k.space_12 - crate::dock::CONTROL);
+    let fold = crate::dock::chevron(ui, fold_at, FOLD, false, "Fold History").clicked();
+    let (undo, redo) = app.session.undo_depth();
+    let summary = format!("{} commands · {redo} undone", app.session.journal.len() + redo);
+    let strip_end =
+        p.text(pos2(fold_at.left() - k.space_10, y), Align2::RIGHT_CENTER, summary, FontId::proportional(k.font_small), t.text_dim).left()
+            - k.space_10;
+    let mut x = crate::dock::heading(&p, lane.left(), y, "History", &t) + k.space_10;
+    let mut roll = None;
+    for control_kind in kit::HistoryTransport::ALL {
+        let at = control(x);
+        // Play's labels go unused: it is not among the four.
+        if control_kind.show_as(ui, at, false, CONTROLS, kit::PlayLabels { play: "", stop: "" }).clicked() {
+            roll = match control_kind {
+                // First and Last go as far as the history holds.
+                kit::HistoryTransport::First => Some(Roll::Undo(usize::MAX)),
+                kit::HistoryTransport::Back => Some(Roll::Undo(1)),
+                kit::HistoryTransport::Forward => Some(Roll::Redo(1)),
+                kit::HistoryTransport::Last => Some(Roll::Redo(usize::MAX)),
+                kit::HistoryTransport::Play => None,
+            };
         }
-        return None;
+        x = at.right() + k.space_2;
     }
-    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    // The grip sits on the card's middle line, so the pointer's height is the card's middle.
-    let y = ui.input(|i| i.pointer.latest_pos()).map_or(at.center().y, |p| p.y);
-    if grip.drag_stopped() {
-        let nearer_top = (y - top.center().y).abs() < (y - bottom.center().y).abs();
-        return Some(if nearer_top { HistoryDock::Top } else { HistoryDock::Bottom });
-    }
-    let dy = kit::within(y - at.center().y, top.top() - at.top(), bottom.top() - at.top());
-    ui.ctx().transform_layer_shapes(ui.layer_id(), egui::emath::TSTransform::from_translation(vec2(0.0, dy)));
-    None
-}
-
-/// The [`header`] (grip, title and the History controls) and the kit's strip (a chip per command
-/// or run, the marker after the current state) in `ui`'s rect. Returns where to roll the model and
-/// the run to open or fold, and the grip's response (the grip and the title). Its controls, a click
-/// on a command and a dragged marker undo or redo through [`ModelApp::roll`]; the journal cannot be
-/// reordered.
-fn contents(
-    app: &mut ModelApp,
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    floating: bool,
-) -> (Option<Roll>, Vec<history_bar::Action>, Option<usize>, egui::Response) {
-    let mut toggle: Option<usize> = None;
-    let r = ui.max_rect();
-    let (undo, _) = app.session.undo_depth();
+    let strip = Rect::from_min_max(pos2(x - k.space_2 + k.space_10, lane.top()), pos2(strip_end, lane.bottom()));
     let (list, done) = cached_items(app);
-    let oldest = done.saturating_sub(undo);
-    let accent = solidcraft_theme::TabAccent::current(ui.ctx());
-    let bar = history_bar::Bar {
-        marker_tip: "The model is here: drag to roll it back or forward",
-        accent,
-        drag_accent: accent,
-        // Slots are journal positions: the marker stands after the commands done.
-        marker: done,
-        steps: list.last().map_or(0, |i| i.end),
-        floating,
-        // The journal is a record of what was done, in order: its steps never move.
-        reorder: false,
-        handles: HANDLES,
-    };
-    let head = header(ui, r);
-    let header_roll = head.clicked.and_then(|control| match control {
-        // First and Last go as far as the history holds.
-        kit::HistoryTransport::First => Some(Roll::Undo(usize::MAX)),
-        kit::HistoryTransport::Back => Some(Roll::Undo(1)),
-        kit::HistoryTransport::Forward => Some(Roll::Redo(1)),
-        kit::HistoryTransport::Last => Some(Roll::Redo(usize::MAX)),
-        // Not shown: the journal is not played back.
-        kit::HistoryTransport::Play => None,
-    });
     let mut actions = Vec::new();
+    let mut toggle = None;
     if list.is_empty() {
-        let k = solidcraft_theme::Tokens::get();
-        ui.painter().text(
-            pos2(head.x, r.center().y),
+        p.text(
+            pos2(strip.left(), y),
             Align2::LEFT_CENTER,
             "Every command that changes the model appears here",
             FontId::proportional(k.font_label),
-            k.text_dim,
+            t.text_dim,
         );
-    } else {
-        let strip = Rect::from_min_max(pos2(head.x, r.top()), r.right_bottom());
+    } else if strip.width() > 0.0 {
+        let accent = solidcraft_theme::TabAccent::current(ui.ctx());
+        let bar = history_bar::Bar {
+            marker_tip: "The model is here: drag to roll it back or forward",
+            accent,
+            drag_accent: accent,
+            // Slots are journal positions: the marker stands after the commands done.
+            marker: done,
+            steps: list.last().map_or(0, |i| i.end),
+            floating,
+            // The journal is a record of what was done, in order: its steps never move.
+            reorder: false,
+            handles: HANDLES,
+        };
         // A run that is no longer one (undone, another model) forgets it was open.
         app.timeline_open.retain(|start| list.iter().any(|i| i.start == *start && i.count() > 1));
         // A run the marker stands inside is drawn open, so the marker shows between its commands
         // and its undone ones dimmed; it is not remembered as opened.
         let open: BTreeSet<usize> = app.timeline_open.iter().copied().chain(list.iter().filter(|i| i.holds_marker(done)).map(|i| i.start)).collect();
         let shown = entries(&list, &open);
-        let mut steps = Steps { list: &list, entries: &shown, done, oldest, t, accent, toggle: None };
-        actions.extend(history_bar::strip(ui, &bar, r, strip, "fc_timeline_strip", &mut steps).actions);
+        let oldest = done.saturating_sub(undo);
+        let mut steps = Steps { list: &list, entries: &shown, done, oldest, t: &t, accent, toggle: None };
+        actions.extend(history_bar::strip(ui, &bar, lane, strip, "fc_timeline_strip", &mut steps).actions);
         toggle = steps.toggle;
     }
-    (header_roll, actions, toggle, head.grip)
+    if let Some(start) = toggle
+        && !app.timeline_open.remove(&start)
+    {
+        app.timeline_open.insert(start);
+    }
+    handle_strip_actions(app, roll, actions);
+    show_step_menu(app, ui);
+    fold
 }
 
 /// Apply actions emitted by `history_bar::strip` (double-click Edit, right-click Menu, or Roll).
@@ -734,6 +560,8 @@ fn show_step_menu(app: &mut ModelApp, ui: &egui::Ui) {
 mod tests {
     use fieldcraft_engine::Session;
 
+    use crate::shell::HistoryDock;
+
     use super::*;
 
     #[test]
@@ -819,6 +647,7 @@ mod tests {
     #[test]
     fn a_click_on_a_run_opens_and_folds_it() {
         let mut app = ModelApp::new(Session::default());
+        app.ui.history_open = true;
         for l in 1..=3 {
             app.run("mesh.node.add", json!({"label": l, "xyz": [l, 0, 0]})).unwrap();
         }
@@ -875,6 +704,7 @@ mod tests {
     #[test]
     fn rolling_within_an_open_run_keeps_each_command_clickable() {
         let mut app = ModelApp::new(Session::default());
+        app.ui.history_open = true;
         for k in 0..4 {
             app.run("model.reference_point.create", json!({"name": format!("RP{k}"), "xyz": [0, 0, k]})).unwrap();
         }
@@ -902,6 +732,7 @@ mod tests {
     #[test]
     fn clicks_beyond_the_undo_history_roll_nothing_and_say_why() {
         let mut app = ModelApp::new(Session::default());
+        app.ui.history_open = true;
         app.run("file.sample", json!({"name": "cantilever"})).unwrap();
         let done = app.session.journal.len();
         assert!(done > 1, "the sample has a journal");
@@ -992,6 +823,7 @@ mod tests {
     #[test]
     fn a_folded_run_holding_the_marker_is_drawn_open() {
         let mut app = ModelApp::new(Session::default());
+        app.ui.history_open = true;
         for k in 0..4 {
             app.run("model.reference_point.create", json!({"name": format!("RP{k}"), "xyz": [0, 0, k]})).unwrap();
         }
@@ -1028,7 +860,7 @@ mod tests {
 
     /// Drags the grip by `dy` points, a frame per step, and releases it.
     fn drag_grip(ctx: &egui::Context, app: &mut ModelApp, size: egui::Vec2, dy: f32) {
-        let grip = solidcraft_ui_registry::handle_at(GRIP).expect("the grip");
+        let grip = solidcraft_ui_registry::handle_at(crate::dock::GRIP).expect("the grip");
         let to = grip + vec2(0.0, dy);
         frame(ctx, app, size, vec![egui::Event::PointerMoved(grip)]);
         frame(ctx, app, size, vec![press(grip, true)]);
@@ -1062,7 +894,7 @@ mod tests {
         let top = app.layout.get("timeline").copied().expect("the top History card");
         let below = app.shell.cards.iter().map(|c| c.bottom()).fold(f32::NEG_INFINITY, f32::max) + kit::SHELL_GAP;
         assert!((top.top() - below).abs() < 0.5, "under the top cards: {top:?} {:?}", app.shell.cards);
-        assert_eq!((top.left(), top.size().y), (bottom.left(), HEIGHT));
+        assert_eq!((top.left(), top.size().y), (bottom.left(), crate::dock::height(false)));
         assert_eq!(app.session.journal.len(), 1, "moving the card rolls nothing");
         // A new context (ui.capture's) draws it at the top as well.
         let fresh = egui::Context::default();
@@ -1102,7 +934,7 @@ mod tests {
         }
         let card = app.layout.get("timeline").copied().expect("the History card");
         let gap = kit::SHELL_GAP;
-        assert!((card.height() - HEIGHT).abs() < 1.0, "{card:?}");
+        assert!((card.height() - crate::dock::height(false)).abs() < 1.0, "{card:?}");
         assert!((card.left() - gap).abs() < 0.5 && (card.right() - (size.x - gap)).abs() < 0.5, "{card:?}");
         let view = app.layout.get("viewport").copied().unwrap_or(Rect::NOTHING);
         assert!(view.contains_rect(card), "the view runs under the card: {view:?} {card:?}");
@@ -1142,6 +974,7 @@ mod tests {
     #[test]
     fn double_click_on_active_step_restores_roll_and_opens_edit_form() {
         let mut app = ModelApp::new(Session::default());
+        app.ui.history_open = true;
         app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [1, 0, 0]})).unwrap();
         app.run("model.reference_point.create", json!({"name": "RP1", "xyz": [2, 0, 0]})).unwrap();
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
@@ -1168,6 +1001,7 @@ mod tests {
     #[test]
     fn double_click_on_undone_step_does_not_open_edit_form() {
         let mut app = ModelApp::new(Session::default());
+        app.ui.history_open = true;
         app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [0, 0, 0]})).unwrap();
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
         app.roll_to(1);
@@ -1184,6 +1018,7 @@ mod tests {
     #[test]
     fn right_click_menu_opens_edit_form_without_rolling() {
         let mut app = ModelApp::new(Session::default());
+        app.ui.history_open = true;
         app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [0, 0, 0]})).unwrap();
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
         let ctx = egui::Context::default();
@@ -1284,6 +1119,7 @@ mod tests {
         reopened.execute("file.open", &json!({"path": file_path.to_str().unwrap()})).unwrap();
         assert_eq!(reopened.undo_depth(), (0, 0));
         let mut app = ModelApp::new(reopened);
+        app.ui.history_open = true;
 
         let ctx = egui::Context::default();
         let size = vec2(1400.0, 900.0);
@@ -1439,6 +1275,7 @@ mod tests {
     #[test]
     fn single_click_roll_then_right_click_edit_preserves_downstream_steps() {
         let mut app = ModelApp::new(Session::default());
+        app.ui.history_open = true;
         app.run("model.reference_point.create", json!({"name": "RP0", "xyz": [0, 0, 0]})).unwrap();
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
         app.run("mesh.node.add", json!({"label": 1, "xyz": [1, 0, 0]})).unwrap();
@@ -1540,6 +1377,7 @@ mod tests {
     #[test]
     fn stale_step_menu_closes_when_revision_changes() {
         let mut app = ModelApp::new(Session::default());
+        app.ui.history_open = true;
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 200_000, "poisson": 0.3}})).unwrap();
         let ctx = egui::Context::default();
         let size = vec2(1400.0, 900.0);

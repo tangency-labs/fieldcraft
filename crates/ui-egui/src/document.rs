@@ -235,6 +235,7 @@ impl UiState {
             browser_eye_left: _,
             show_timeline: _,
             history_dock: _,
+            history_open: _,
             legend_anchor: _,
             workspace_mode: _,
             status_bar: _,

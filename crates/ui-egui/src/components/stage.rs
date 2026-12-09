@@ -27,7 +27,7 @@ const CHIP_ICON: f32 = 20.0;
 const TODO_OPACITY: f32 = 0.55;
 /// The next chip's border width (the design's next chip).
 const NEXT_BORDER: f32 = 2.0;
-/// The badge centre's offset from the chip's top-left (the design's 13 pt badge at x 19, y −4).
+/// The out-of-date badge centre's offset from the chip's top-left (the design's 13 pt badge at x 19, y −4).
 const BADGE_OFFSET: Vec2 = Vec2::new(25.5, 2.5);
 
 /// A stage's status mark centred on `centre`: a tick in a green disc (done), an accent ring (next),
@@ -55,8 +55,9 @@ pub fn status_mark(p: &Painter, centre: Pos2, status: Status, t: &Tokens) {
     }
 }
 
-/// A stage's chip: its icon in a square that clicks, bordered by its status; done and outdated
-/// carry a badge, todo, blocked and optional are faded.
+/// A stage's chip: its icon in a square that clicks, bordered by its status: done in full colour,
+/// next outlined in the accent, todo, blocked and optional faded; a stage out of date carries a
+/// warning badge.
 pub fn stage_chip(ui: &mut Ui, icon: &str, status: Status, tip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(STAGE_CHIP), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
@@ -75,7 +76,8 @@ pub fn stage_chip(ui: &mut Ui, icon: &str, status: Status, tip: &str) -> Respons
     } else {
         crate::icons::paint(ui, icon, icon_rect, crate::icons::Look::Normal);
     }
-    if matches!(status, Status::Done | Status::Outdated) {
+    // Done is shown by the chip in full colour; only a stage out of date carries a badge.
+    if status == Status::Outdated {
         status_mark(ui.painter(), rect.min + BADGE_OFFSET, status, &t);
     }
     response.backing_on_hover_text(tip)
@@ -84,23 +86,8 @@ pub fn stage_chip(ui: &mut Ui, icon: &str, status: Status, tip: &str) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::test_support::{click, frame};
+    use crate::components::test_support::{click, flat, frame};
     use egui::Context;
-
-    fn flat(shapes: &[Shape], out: &mut Vec<Shape>) {
-        for s in shapes {
-            match s {
-                Shape::Vec(v) => flat(v, out),
-                other => out.push(other.clone()),
-            }
-        }
-    }
-
-    fn flattened(shapes: &[Shape]) -> Vec<Shape> {
-        let mut out = Vec::new();
-        flat(shapes, &mut out);
-        out
-    }
 
     fn mark_shapes(status: Status) -> Vec<Shape> {
         let ctx = Context::default();
@@ -109,7 +96,7 @@ mod tests {
             let p = ui.painter().clone();
             status_mark(&p, Pos2::new(50.0, 50.0), status, &t);
         });
-        flattened(&shapes)
+        flat(&shapes)
     }
 
     fn chip_fill(status: Status) -> egui::Color32 {
@@ -117,7 +104,7 @@ mod tests {
         let shapes = frame(&ctx, 200.0, vec![], |ui| {
             stage_chip(ui, "mesh.hex.generate", status, "Mesh");
         });
-        flattened(&shapes).into_iter().find_map(|s| if let Shape::Rect(r) = s { Some(r.fill) } else { None }).unwrap_or(egui::Color32::TRANSPARENT)
+        flat(&shapes).into_iter().find_map(|s| if let Shape::Rect(r) = s { Some(r.fill) } else { None }).unwrap_or(egui::Color32::TRANSPARENT)
     }
 
     /// A stage chip is the design's 30 pt square and reports a click.
@@ -145,6 +132,22 @@ mod tests {
         let next = mark_shapes(Status::Next);
         assert!(next.iter().any(|s| matches!(s, Shape::Circle(c) if c.stroke.color == t.accent && c.fill == egui::Color32::TRANSPARENT)));
         assert!(mark_shapes(Status::Optional).is_empty());
+    }
+
+    /// A done chip carries no badge (no disc in the ok colour); an out-of-date one carries the warning badge.
+    #[test]
+    fn only_an_outdated_chip_has_a_badge() {
+        let discs = |status: Status, colour: fn(&Tokens) -> egui::Color32| {
+            let ctx = Context::default();
+            let t = Tokens::get(ctx.global_style().visuals.dark_mode);
+            let colour = colour(&t);
+            let shapes = frame(&ctx, 200.0, vec![], |ui| {
+                stage_chip(ui, "mesh.hex.generate", status, "Mesh");
+            });
+            flat(&shapes).iter().filter(|s| matches!(s, Shape::Circle(c) if c.fill == colour)).count()
+        };
+        assert_eq!(discs(Status::Done, |t| t.ok), 0);
+        assert_eq!(discs(Status::Outdated, |t| t.warm), 1);
     }
 
     /// A todo chip is drawn faded against a next chip.

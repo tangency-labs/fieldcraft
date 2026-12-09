@@ -6,10 +6,9 @@ use std::rc::Rc;
 
 use serde_json::Value;
 use solidcraft_panel_layout::{Availability, ControlId, InstanceId, PanelResult, Point, Rule, error, valid_id};
-use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::panel_runtime::{
     ContentCommandSink, ContentOwner, ContentServices, ContentSlot, FramePanelContent, LifecycleEvent, LocalRequest, LocalScope, PanelContext,
-    PanelController, PanelLocalServices, PanelModels, PanelPresentation, RuntimeAction,
+    PanelController, PanelLocalServices, PanelModels, PanelPresentation,
 };
 use solidcraft_ui_text::tr;
 
@@ -27,7 +26,6 @@ pub(crate) enum PanelCommand {
     SetShowTimeline(bool),
     ClearResults,
     ClearInspectorTop,
-    HistoryTransport(kit::HistoryTransport),
 }
 
 impl std::fmt::Debug for PanelCommand {
@@ -37,7 +35,6 @@ impl std::fmt::Debug for PanelCommand {
             Self::SetShowTimeline(v) => f.debug_tuple("SetShowTimeline").field(v).finish(),
             Self::ClearResults => f.write_str("ClearResults"),
             Self::ClearInspectorTop => f.write_str("ClearInspectorTop"),
-            Self::HistoryTransport(_) => f.write_str("HistoryTransport(..)"),
         }
     }
 }
@@ -77,9 +74,9 @@ impl FieldCraftPanelController {
     }
 }
 
-/// A panel's heading: no status, no attention mark, its actions in the ⋯ menu with no heading.
-fn presentation(title: String, icon: String, actions: Vec<RuntimeAction>) -> PanelPresentation {
-    PanelPresentation { title, icon, status: None, attention: false, actions, menu_heading: None }
+/// A panel's heading: no status, no attention mark, no actions.
+fn presentation(title: String, icon: String) -> PanelPresentation {
+    PanelPresentation { title, icon, status: None, attention: false, actions: Vec::new(), menu_heading: None }
 }
 
 impl PanelController for FieldCraftPanelController {
@@ -101,28 +98,15 @@ impl PanelController for FieldCraftPanelController {
 
     fn presentation(&self) -> PanelPresentation {
         match self.id {
-            PANEL_BROWSER => presentation(tr("panel.browser").into(), "list".into(), Vec::new()),
-            PANEL_HISTORY => {
-                let actions = [
-                    ("first", tr("ui.history_first")),
-                    ("back", tr("ui.history_back")),
-                    ("forward", tr("ui.history_forward")),
-                    ("last", tr("ui.history_last")),
-                ]
-                .into_iter()
-                .filter_map(|(id, label)| {
-                    Some(RuntimeAction { id: ControlId::new(id).ok()?, label: label.into(), enabled: true, disabled_reason: None, pressed: None })
-                })
-                .collect();
-                presentation(tr("panel.history").into(), "ui.views".into(), actions)
-            }
-            PANEL_RESULTS => presentation(tr("panel.results").into(), "results.deformed".into(), Vec::new()),
+            PANEL_BROWSER => presentation(tr("panel.browser").into(), "list".into()),
+            PANEL_HISTORY => presentation(tr("panel.history").into(), "ui.views".into()),
+            PANEL_RESULTS => presentation(tr("panel.results").into(), "results.deformed".into()),
             PANEL_INSPECTOR => {
                 let shared = self.shared.borrow();
                 let (icon, title) = shared.inspector_heading.clone().unwrap_or_else(|| ("list".into(), tr("panel.inspector").into()));
-                presentation(title, icon, Vec::new())
+                presentation(title, icon)
             }
-            _ => presentation(self.id.into(), "list".into(), Vec::new()),
+            _ => presentation(self.id.into(), "list".into()),
         }
     }
 
@@ -149,18 +133,8 @@ impl PanelController for FieldCraftPanelController {
         Err(error(Rule::Lifecycle, "FieldCraft panel bodies render through FieldCraftFrameContent"))
     }
 
-    fn action(&mut self, _owner: &ContentOwner, action: &ControlId, _services: &mut ContentServices<'_>) -> PanelResult<()> {
-        if self.id == PANEL_HISTORY {
-            let transport = match action.0.as_str() {
-                "first" => kit::HistoryTransport::First,
-                "back" => kit::HistoryTransport::Back,
-                "forward" => kit::HistoryTransport::Forward,
-                "last" => kit::HistoryTransport::Last,
-                _ => return Err(error(Rule::Capability, "unknown history header action")),
-            };
-            self.shared.borrow_mut().push_command(PanelCommand::HistoryTransport(transport));
-        }
-        Ok(())
+    fn action(&mut self, _owner: &ContentOwner, _action: &ControlId, _services: &mut ContentServices<'_>) -> PanelResult<()> {
+        Err(error(Rule::Capability, "FieldCraft panels declare no header actions"))
     }
 }
 
@@ -209,10 +183,12 @@ impl FramePanelContent for FieldCraftFrameContent<'_> {
             PANEL_HISTORY => {
                 if !context.preview_geometry && context.native_host.is_none() {
                     self.app.place("timeline", outer);
+                    self.app.place("dock", outer);
                 }
                 let floating = slot != ContentSlot::Inline;
                 ui.push_id("fc_panel_history", |ui| {
-                    crate::timeline::body(self.app, ui, floating);
+                    let lanes = ui.max_rect();
+                    crate::dock::contents(self.app, ui, outer, lanes, floating);
                 });
             }
             PANEL_RESULTS => {
@@ -260,9 +236,6 @@ pub(crate) fn execute_commands(app: &mut ModelApp, commands: Vec<PanelCommand>) 
             }
             PanelCommand::ClearInspectorTop => {
                 crate::context::clear_inspector_top(app);
-            }
-            PanelCommand::HistoryTransport(control) => {
-                crate::timeline::run_transport(app, control);
             }
         }
     }

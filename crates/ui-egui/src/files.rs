@@ -411,6 +411,8 @@ pub struct Prefs {
     /// Where History docks.
     #[serde(deserialize_with = "known_or_default")]
     pub history_dock: crate::shell::HistoryDock,
+    /// History open as the dock's second lane.
+    pub history_open: bool,
     /// Where the results legend sits.
     #[serde(deserialize_with = "known_or_default")]
     pub legend_anchor: crate::shell::LegendAnchor,
@@ -570,6 +572,7 @@ impl Default for Prefs {
             browser_eye_left: false,
             status_bar: false,
             history_dock: crate::shell::HistoryDock::default(),
+            history_open: false,
             legend_anchor: crate::shell::LegendAnchor::default(),
             workspace_mode: None,
             show_donate_button: true,

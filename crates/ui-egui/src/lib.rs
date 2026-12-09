@@ -33,6 +33,7 @@ pub mod components;
 pub mod context;
 pub mod control;
 pub mod describe;
+pub mod dock;
 mod document;
 pub mod elide;
 mod external_results;
@@ -79,8 +80,8 @@ pub mod titlebar;
 pub mod toolbar;
 pub mod updates;
 pub mod viewport;
-
 pub mod workspace_mode;
+
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -152,6 +153,9 @@ pub struct UiState {
     pub show_timeline: bool,
     /// Where History docks, top or bottom (its grip moves it; remembered per user).
     pub history_dock: shell::HistoryDock,
+    /// History open as the dock's second lane; folded, it is a pill on the Stages lane
+    /// ([`dock`]; folded by default, remembered per user).
+    pub history_open: bool,
     /// Where the results legend sits (the nearest corner and its distance; dragging the legend
     /// sets it; remembered per user).
     pub legend_anchor: shell::LegendAnchor,
@@ -199,6 +203,7 @@ impl Default for UiState {
             browser_eye_left: false,
             show_timeline: true,
             history_dock: shell::HistoryDock::default(),
+            history_open: false,
             legend_anchor: shell::LegendAnchor::default(),
             workspace_mode: shell::WorkspaceMode::default(),
             status_bar: false,
@@ -866,6 +871,7 @@ impl ModelApp {
         self.ui.browser_eye_left = self.prefs.browser_eye_left;
         self.ui.status_bar = self.prefs.status_bar;
         self.ui.history_dock = self.prefs.history_dock;
+        self.ui.history_open = self.prefs.history_open;
         self.ui.legend_anchor = self.prefs.legend_anchor;
         self.ui.workspace_mode = self.prefs.workspace_mode.unwrap_or_default();
         // The theme the window opens in; one that follows the system is corrected at the first
@@ -3046,6 +3052,7 @@ impl ModelApp {
             return Err(err);
         }
         self.ui.history_dock = shell::HistoryDock::Bottom;
+        self.ui.history_open = false;
         self.ui.legend_anchor = shell::LegendAnchor::default();
         self.ui.browser_float = false;
         self.ui.show_tree = true;
@@ -3218,6 +3225,7 @@ impl ModelApp {
             || u.browser_eye_left != p.browser_eye_left
             || u.status_bar != p.status_bar
             || u.history_dock != p.history_dock
+            || u.history_open != p.history_open
             || u.legend_anchor != p.legend_anchor
             || p.workspace_mode.is_some_and(|m| m != u.workspace_mode)
             || (!self.pointer_held && self.appearance != p.appearance());
@@ -3238,6 +3246,7 @@ impl ModelApp {
         next.browser_eye_left = self.ui.browser_eye_left;
         next.status_bar = self.ui.status_bar;
         next.history_dock = self.ui.history_dock;
+        next.history_open = self.ui.history_open;
         next.legend_anchor = self.ui.legend_anchor;
         next.workspace_mode = self.prefs.workspace_mode.map(|_| self.ui.workspace_mode);
         if !self.pointer_held {
