@@ -8,7 +8,7 @@ use solidcraft_panel_layout::{
 };
 use solidcraft_ui_kit::panel_runtime::{PanelLayoutStore, standalone_header_action};
 
-use super::{ALL_PANEL_IDS, panel_kind, seeded_default_layout};
+use super::{ALL_PANEL_IDS, KIND_STUDY, PANEL_HISTORY, PANEL_STUDY, panel_kind, seeded_default_layout};
 use crate::files::{MAX_PREFS_BYTES, Prefs, RawJson};
 
 /// Clamp origin coordinates when projecting a saved `Zone::Window` panel to an in-window
@@ -234,12 +234,70 @@ fn try_decode_validated(raw_value: &RawJson, registry: &PanelRegistry, fallback:
     if bytes.len() > cap {
         return Err(error(Rule::CollectionLimit, "panel_layout exceeds byte cap"));
     }
-    let outcome = decode(bytes, registry, fallback)?;
+    let migrated = migrate(bytes);
+    let outcome = decode(migrated.as_deref().unwrap_or(bytes), registry, fallback)?;
     if let Some(notice) = outcome.notice {
         return Err(notice);
     }
     validate_loaded_envelope(&outcome.envelope, registry)?;
     Ok(outcome.envelope)
+}
+
+/// The Results panel's id and kind in layouts saved before the results became Study's tab.
+const LEGACY_RESULTS: (&str, &str) = ("results", "fieldcraft.results");
+
+/// Migrates a layout saved before the dock and Study: the History section takes the folded dock's
+/// height when it holds the old fixed strip height, and Results becomes Study in its place (its
+/// section, size and column); `None` when neither applies.
+fn migrate(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut raw: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let layout = raw.get_mut("layout")?;
+    let folded = f64::from(crate::dock::height(false));
+    let dock_heights = [folded, f64::from(crate::dock::height(true))];
+    let mut old_strip = false;
+    for section in layout.get_mut("sections")?.as_array_mut()?.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+        let holds_history = section.get("tabs").and_then(serde_json::Value::as_array).is_some_and(|t| t.iter().any(|t| *t == PANEL_HISTORY));
+        let height = section.get("size").and_then(|s| s.get("height")).and_then(serde_json::Value::as_f64);
+        // The dock's heights are whole points, saved exactly.
+        let outside = height.is_some_and(|h| !dock_heights.contains(&h));
+        if let (true, true, Some(size)) = (holds_history, outside, section.get_mut("size").and_then(serde_json::Value::as_object_mut)) {
+            size.insert("height".into(), folded.into());
+            old_strip = true;
+        }
+    }
+    let instances = layout.get_mut("instances")?.as_array_mut()?;
+    let history_size = instances
+        .iter_mut()
+        .find(|i| i["id"] == PANEL_HISTORY)
+        .and_then(|i| i.get_mut("memory")?.get_mut("size")?.as_object_mut())
+        .filter(|_| old_strip);
+    if let Some(size) = history_size {
+        size.insert("height".into(), folded.into());
+    }
+    let mut changed = old_strip;
+    let has_study = instances.iter().any(|i| i["id"] == PANEL_STUDY);
+    let results = if has_study {
+        None
+    } else {
+        instances.iter_mut().find(|i| i["id"] == LEGACY_RESULTS.0 && i["kind"] == LEGACY_RESULTS.1).and_then(serde_json::Value::as_object_mut)
+    };
+    if let Some(results) = results {
+        results.insert("id".into(), PANEL_STUDY.into());
+        results.insert("kind".into(), KIND_STUDY.into());
+        for section in layout.get_mut("sections")?.as_array_mut()?.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            if let Some(tabs) = section.get_mut("tabs").and_then(serde_json::Value::as_array_mut) {
+                tabs.iter_mut().filter(|t| **t == LEGACY_RESULTS.0).for_each(|t| *t = PANEL_STUDY.into());
+            }
+            if section.get("active").is_some_and(|a| *a == LEGACY_RESULTS.0) {
+                section.insert("active".into(), PANEL_STUDY.into());
+            }
+        }
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    serde_json::to_vec(&raw).ok()
 }
 
 fn validate_loaded_envelope(envelope: &LayoutEnvelope, registry: &PanelRegistry) -> PanelResult<()> {
@@ -370,7 +428,7 @@ fn project_window_to_floating(layout: &mut Layout, registry: &PanelRegistry) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::panels::{PANEL_BROWSER, PANEL_HISTORY, PANEL_INSPECTOR, PANEL_RESULTS, build_registry};
+    use crate::panels::{PANEL_BROWSER, PANEL_HISTORY, PANEL_INSPECTOR, build_registry};
     use crate::shell::HistoryDock;
     use serde_json::json;
     use solidcraft_panel_layout::{
@@ -383,16 +441,49 @@ mod tests {
         let prefs = Prefs::default();
         let (layout, store) = FieldCraftLayoutStore::load_from_prefs(&prefs, &reg, false).unwrap();
         assert!(!store.is_dirty());
-        assert_eq!(layout.instances.len(), 4);
+        assert_eq!(layout.instances.len(), ALL_PANEL_IDS.len());
         assert_eq!(layout.containing(&InstanceId::new(PANEL_BROWSER).unwrap()).unwrap().location.zone(), Zone::Left);
         assert_eq!(layout.containing(&InstanceId::new(PANEL_HISTORY).unwrap()).unwrap().location.zone(), Zone::Bottom);
         let insp = layout.containing(&InstanceId::new(PANEL_INSPECTOR).unwrap()).unwrap();
-        let res = layout.containing(&InstanceId::new(PANEL_RESULTS).unwrap()).unwrap();
+        let study = layout.containing(&InstanceId::new(PANEL_STUDY).unwrap()).unwrap();
         assert_eq!(insp.location.zone(), Zone::Right);
-        assert_eq!(res.location.zone(), Zone::Right);
-        assert_eq!(insp.column, res.column);
-        assert!((insp.weight - 0.45).abs() < 1e-6);
-        assert!((res.weight - 0.55).abs() < 1e-6);
+        assert_eq!(study.location.zone(), Zone::Right);
+        assert_eq!(insp.column, study.column);
+        assert!((insp.weight - crate::panels::RIGHT_INSPECTOR_WEIGHT).abs() < 1e-6);
+        assert!((study.weight - crate::panels::RIGHT_STUDY_WEIGHT).abs() < 1e-6);
+    }
+
+    /// A layout saved with the Results panel loads with Study in its place, the rest kept.
+    #[test]
+    fn a_layout_saved_with_results_gains_study_in_its_place() {
+        let reg = build_registry().unwrap();
+        let prefs = Prefs { browser_width: 333.0, ..Prefs::default() };
+        let (layout, _) = FieldCraftLayoutStore::load_from_prefs(&prefs, &reg, false).unwrap();
+        let saved = serde_json::to_string(&LayoutEnvelope::new(layout)).unwrap();
+        let old = saved.replace(&format!("\"{PANEL_STUDY}\""), "\"results\"").replace(KIND_STUDY, "fieldcraft.results");
+        assert!(old.contains("\"results\"") && !old.contains(&format!("\"{PANEL_STUDY}\"")), "{old}");
+        let raw = RawJson::from_json_string(old).unwrap();
+        let (loaded, _) = FieldCraftLayoutStore::load_from_prefs(&Prefs { panel_layout: Some(raw), ..Prefs::default() }, &reg, false).unwrap();
+        let study = loaded.containing(&InstanceId::new(PANEL_STUDY).unwrap()).unwrap();
+        let inspector = loaded.containing(&InstanceId::new(PANEL_INSPECTOR).unwrap()).unwrap();
+        assert_eq!((study.location.zone(), study.column.clone()), (Zone::Right, inspector.column.clone()));
+        let browser = loaded.containing(&InstanceId::new(PANEL_BROWSER).unwrap()).unwrap();
+        assert!((browser.size.width - 333.0).abs() < 1e-6, "the saved layout is kept, not reset");
+    }
+
+    /// A layout v0.10.1 saved (its fixed 40 pt history strip, the Results panel) loads kept, not reset.
+    #[test]
+    fn a_v0_10_1_layout_carries_over() {
+        let reg = build_registry().unwrap();
+        let raw = RawJson::from_json_string(include_str!("testdata/layout-v0.10.1.json").to_owned()).unwrap();
+        let (loaded, _) = FieldCraftLayoutStore::load_from_prefs(&Prefs { panel_layout: Some(raw), ..Prefs::default() }, &reg, false).unwrap();
+        let browser = loaded.containing(&InstanceId::new(PANEL_BROWSER).unwrap()).unwrap();
+        assert!((browser.size.width - 333.0).abs() < 1e-6, "the saved layout is kept, not reset");
+        let study = loaded.containing(&InstanceId::new(PANEL_STUDY).unwrap()).unwrap();
+        let inspector = loaded.containing(&InstanceId::new(PANEL_INSPECTOR).unwrap()).unwrap();
+        assert_eq!((study.location.zone(), study.column.clone()), (Zone::Right, inspector.column.clone()));
+        let history = loaded.containing(&InstanceId::new(PANEL_HISTORY).unwrap()).unwrap();
+        assert!((history.size.height - crate::dock::height(false)).abs() < 1e-6);
     }
 
     #[test]
@@ -438,10 +529,10 @@ mod tests {
         let mut unknown_id = valid_value.clone();
         unknown_id["layout"]["instances"][0]["id"] = json!("mystery");
 
-        // 4. Swapped kind between `results` and `inspector`.
+        // 4. Swapped kind between `study` and `inspector`.
         let mut swapped_kinds = valid_value.clone();
         let instances = swapped_kinds["layout"]["instances"].as_array_mut().unwrap();
-        let res_idx = instances.iter().position(|i| i["id"] == PANEL_RESULTS).unwrap();
+        let res_idx = instances.iter().position(|i| i["id"] == PANEL_STUDY).unwrap();
         let insp_idx = instances.iter().position(|i| i["id"] == PANEL_INSPECTOR).unwrap();
         let res_kind = instances[res_idx]["kind"].clone();
         instances[res_idx]["kind"] = instances[insp_idx]["kind"].clone();
