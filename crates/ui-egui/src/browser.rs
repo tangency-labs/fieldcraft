@@ -10,19 +10,16 @@
 //! opens its menu ([`crate::menu`]: edit, hide, isolate, active in step, delete).
 //! Up and Down move keyboard focus through the expanded tree and scroll the focused row into view.
 //!
-//! The tree also shows where the model is in the analysis workflow
-//! ([`fieldcraft_engine::progress`]), as far as it has been reached: a node shows once it holds
-//! items or the workflow reaches its stage (every stage before it, in the checklist's order, done),
-//! so an empty model shows Geometry alone and the setup grows as it is made ([`reached`],
-//! [`shown`]). Each shown node that is a setup stage carries a mark in one column at the tree's
-//! left edge (✓ done, → the next stage, ⚠ when its command cannot run yet), with the reason and
-//! the place in its hover, and a node that still lacks what its stage needs shows a ghost row
-//! ("＋ Add material…") that starts the providing command. Optional stages (seeds and partitions)
-//! carry no mark. Hidden nodes' commands stay on the ribbon and in the command search.
+//! The tree lists only what the model has: a node shows once it holds an item ([`holds`]), so an
+//! empty model shows none; the next step to take is the Stages dock's and the Study card's. Each
+//! shown node that is a setup stage carries a mark in one column at the tree's left edge (✓ done,
+//! → the next stage, ⚠ when its command cannot run yet) from the analysis workflow
+//! ([`fieldcraft_engine::progress`], [`reached`]), with the reason and the place in its hover.
+//! Optional stages (seeds and partitions) carry no mark.
 //!
 //! Rows are the kit's tree rows (`solidcraft_ui_kit::tree_row`), as SolidCraft's browser draws
-//! them; the setup marks' column at their left, the motion arrow on a moving boundary condition's
-//! icon and the ghost rows are FieldCraft's own (the kit's rows have no workflow stages).
+//! them; the setup marks' column at their left and the motion arrow on a moving boundary
+//! condition's icon are FieldCraft's own (the kit's rows have no workflow stages).
 
 use egui::{Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use fieldcraft_engine::progress::{Stage, StageState, Status};
@@ -38,10 +35,7 @@ use crate::menu::{self, Action, Target};
 use crate::parts::{self, Kind, PartMesh, Parts};
 use crate::theme::Tokens;
 use solidcraft_ui_kit as kit;
-use solidcraft_ui_kit::BackingTooltipExt as _;
 
-/// The kit's indent per tree level.
-const INDENT: f32 = 14.0;
 /// The state marks' column at the tree's left edge (every row keeps it, so the tree lines up):
 /// the design's 13 pt mark, centred with a 4.5 pt margin each side.
 const MARK_W: f32 = 22.0;
@@ -88,46 +82,11 @@ fn node_state(stages: &[StageState], node: &str) -> Option<(Status, String)> {
     Some((status, tip))
 }
 
-/// A ghost row's text: what its stage's command adds.
-fn ghost_label(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Geometry => "Open design…",
-        Stage::Prepare => "Seed edges…",
-        Stage::Mesh => "Generate mesh…",
-        Stage::Material => "Add material…",
-        Stage::Section => "Add section…",
-        Stage::Sets => "Add set…",
-        Stage::BoundaryConditions => "Add boundary condition…",
-        Stage::Loads => "Add load…",
-        Stage::Step => "Add step…",
-        Stage::Solve => "Solve…",
-        Stage::Results => "Show results…",
-    }
-}
-
-/// Where a stage's ghost row was drawn (`ui.inspect`'s `layout`).
-pub fn ghost_region(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Geometry => "browser/add/geometry",
-        Stage::Prepare => "browser/add/prepare",
-        Stage::Mesh => "browser/add/mesh",
-        Stage::Material => "browser/add/material",
-        Stage::Section => "browser/add/section",
-        Stage::Sets => "browser/add/sets",
-        Stage::BoundaryConditions => "browser/add/boundary_conditions",
-        Stage::Loads => "browser/add/loads",
-        Stage::Step => "browser/add/step",
-        Stage::Solve => "browser/add/solve",
-        Stage::Results => "browser/add/results",
-    }
-}
-
-/// The stages the tree shows, in the checklist's order: those the workflow has reached (each
+/// The stages the marks read, in the checklist's order: those the workflow has reached (each
 /// whose earlier stages are done, out of date or optional, up to and including the first one
 /// still to do) and those that already have content ([`has_content`]: done out of order, as a
 /// script may define things in any order, or results kept after an earlier stage was undone). A
-/// stage behind one still to do, with nothing of its own, is ahead of time: it has no mark and no
-/// ghost row.
+/// stage behind one still to do, with nothing of its own, is ahead of time: it has no mark.
 fn reached(app: &ModelApp, stages: &[StageState]) -> Vec<StageState> {
     let mut open = true;
     stages
@@ -161,11 +120,13 @@ fn has_content(app: &ModelApp, stage: Stage) -> bool {
     }
 }
 
-/// Whether `node` holds anything the tree lists under it.
+/// Whether `node` holds anything the tree lists under it: the tree draws only such nodes.
 fn holds(app: &ModelApp, node: &str) -> bool {
     let m = &app.session.model;
     match node {
-        "geometry" => app.session.design.is_some() || !app.session.surfaces.is_empty() || !geometry_items(m).is_empty(),
+        "geometry" => {
+            app.session.design.is_some() || !app.session.surfaces.is_empty() || !geometry_items(m).is_empty() || !parts_of(app).nodes.is_empty()
+        }
         "mesh" => !m.nodes().is_empty() || !m.seeds().is_empty() || !mesh_items(m).is_empty(),
         "results" => app.session.external_results().is_some() || has_native_results(app),
         key => GROUPS.iter().find(|(k, ..)| *k == key).is_some_and(|(_, _, kinds)| !group_items(m, key, kinds).is_empty()),
@@ -174,19 +135,6 @@ fn holds(app: &ModelApp, node: &str) -> bool {
 
 fn has_native_results(app: &ModelApp) -> bool {
     app.session.result_steps().next().is_some() || !app.session.view.views.is_empty() || !app.session.view.renders.is_empty()
-}
-
-/// Whether the tree draws `node`: once it holds items, or once the workflow reaches one of its
-/// stages that the model needs (`reached` from [`reached`]); Interactions and Fluid Domains,
-/// which no model needs, once a step exists.
-fn shown(app: &ModelApp, reached: &[StageState], node: &str) -> bool {
-    let own = node_stages(node);
-    holds(app, node)
-        || if own.is_empty() {
-            !app.session.model.steps().is_empty()
-        } else {
-            reached.iter().any(|s| own.contains(&s.stage) && s.status != Status::Optional)
-        }
 }
 
 /// A shown node's mark and hover, from all of its stages (`stages` the whole checklist, `reached`
@@ -200,26 +148,9 @@ fn mark(stages: &[StageState], reached: &[StageState], node: &str) -> Option<(St
     (!(ahead && matches!(state.0, Status::Done | Status::Optional))).then_some(state)
 }
 
-/// The stages of `node` still to do: each shows a ghost row, except a blocked one behind an
-/// earlier stage of the same node still to do (Results offers Solve, not Show results, until a
-/// solve).
-fn ghosts<'s>(stages: &'s [StageState], node: &str) -> Vec<&'s StageState> {
-    let mut pending = false;
-    let mut out = Vec::new();
-    for s in stages.iter().filter(|s| node_stages(node).contains(&s.stage)) {
-        let todo = matches!(s.status, Status::Next | Status::Todo | Status::Blocked);
-        if todo && !(pending && s.status == Status::Blocked) {
-            out.push(s);
-        }
-        pending |= todo;
-    }
-    out
-}
-
-/// Each top-level node as the tree draws it, for `ui.inspect`: `[{node, shown, state, tip, add:
-/// [{stage, label, command, status}]}]`. `shown` is whether the tree draws the node ([`shown`]);
-/// `state` and `tip` are its drawn mark and hover ([`mark`]: null without a mark, for a node
-/// that is no setup stage or not drawn), and `add` its drawn ghost rows (none when not drawn).
+/// Each top-level node as the tree draws it, for `ui.inspect`: `[{node, shown, state, tip}]`.
+/// `shown` is whether the tree draws the node ([`holds`]); `state` and `tip` are its drawn mark
+/// and hover ([`mark`]: null without a mark, for a node that is no setup stage or not drawn).
 pub fn describe(app: &mut ModelApp) -> Value {
     let stages = app.setup_stages();
     let reached = reached(app, &stages);
@@ -227,19 +158,13 @@ pub fn describe(app: &mut ModelApp) -> Value {
         NODES
             .iter()
             .map(|(node, _)| {
-                let shown = shown(app, &reached, node);
+                let shown = holds(app, node);
                 let state = if shown { mark(&stages, &reached, node) } else { None };
-                let drawn = if shown { ghosts(&reached, node) } else { Vec::new() };
-                let add: Vec<Value> = drawn
-                    .into_iter()
-                    .map(|s| json!({"stage": s.stage, "label": ghost_label(s.stage), "command": s.command, "status": s.status}))
-                    .collect();
                 json!({
                     "node": node,
                     "shown": shown,
                     "state": state.as_ref().map(|(st, _)| st),
                     "tip": state.map(|(_, tip)| tip),
-                    "add": add,
                 })
             })
             .collect(),
@@ -1069,42 +994,6 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
     }
 }
 
-/// A ghost row under a node that lacks what its stage needs: "＋ Add material…", muted, the next
-/// stage's in the accent colour. Clicking it (or Enter/Space when it has the keyboard focus)
-/// starts the stage's command; true when activated.
-fn draw_ghost(app: &mut ModelApp, ui: &mut egui::Ui, s: &StageState, tree: &mut Tree) -> bool {
-    let t = Tokens::get(app.ui.dark);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), kit::TREE_ROW_HEIGHT), Sense::hover());
-    let id = egui::Id::unique(("fc_row_add", ghost_region(s.stage)));
-    let clipped = !ui.is_rect_visible(r);
-    tree.record_row(ui, id, r, clipped);
-    app.place(ghost_region(s.stage), r);
-    if clipped {
-        return false;
-    }
-    let resp = ui.interact(r, id, Sense::click());
-    if resp.clicked_by(egui::PointerButton::Primary) {
-        resp.request_focus();
-    }
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 3.0, t.hover);
-    }
-    let col = if s.status == Status::Next { t.accent_ink } else { t.text_dim };
-    // Aligned with the node's children: past the fold arrow and the eye's gap (as the kit's rows
-    // place their icons), the plus in the icon's place.
-    let x = r.left() + MARK_W + 2.0 + 2.0 * INDENT + 14.0 + solidcraft_theme::Tokens::get().space_10;
-    let c = pos2(x + 8.0, r.center().y);
-    let plus = Stroke::new(1.3, col);
-    ui.painter().line_segment([c - vec2(4.0, 0.0), c + vec2(4.0, 0.0)], plus);
-    ui.painter().line_segment([c - vec2(0.0, 4.0), c + vec2(0.0, 4.0)], plus);
-    let label = ghost_label(s.stage);
-    let font = FontId::proportional(solidcraft_theme::Tokens::get().font_label);
-    ui.painter().with_clip_rect(r).text(pos2(x + 21.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, col);
-    let resp = resp.backing_on_hover_text(stage_tip(s).unwrap_or_default());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    resp.clicked()
-}
-
 /// What the browser asks for after drawing (it cannot run commands while it borrows the model).
 enum Act {
     Fold(String),
@@ -1122,8 +1011,6 @@ enum Act {
     SelectBodies(Vec<String>),
     /// Run a command (a part's eye: `view.hide` or `view.show` of its bodies).
     Run(&'static str, Value),
-    /// Open a command's form with these parameters (a part's "Mesh this part").
-    Form(&'static str, Value),
 }
 
 /// A definition's icon in the tree, by what it is: thermal boundary conditions and loads carry
@@ -1238,7 +1125,6 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
                 // Errors show in the status bar.
                 let _ = app.run(command, params);
             }
-            Act::Form(command, params) => app.open_form(command, params),
         }
     }
 }
@@ -1599,44 +1485,24 @@ fn part_rows(app: &mut ModelApp, ui: &mut egui::Ui, parts: &Parts, tree: &mut Tr
     }
 }
 
-/// A part's row under Mesh: its elements, or "Mesh this part", which opens the mesher's form on
-/// the part's body.
-fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, tree: &mut Tree) {
+/// A meshed part's row under Mesh: its elements; a one-body part's row is its body mesh's item.
+fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, mesh: PartMesh, tree: &mut Tree) {
     let t = Tokens::get(app.ui.dark);
-    let mesh = part
-        .bodies
-        .iter()
-        .filter_map(|b| app.mesh_rows.1.iter().find(|m| m.body.as_ref() == Some(b)))
-        .fold(None, |acc, m| Some(PartMesh::join(acc, PartMesh { count: m.count, kind: m.kind })));
     let row = Row {
         depth: 2,
         label: &part.label,
         name: true,
-        swatch: mesh.and_then(|m| m.kind).map(|kind| t.element(kind)),
-        icon: mesh.is_none_or(|m| m.kind.is_none()).then_some("mesh.tet.generate"),
-        note: Some(mesh.map_or_else(|| "＋ Mesh this part".to_string(), PartMesh::note)),
+        swatch: mesh.kind.map(|kind| t.element(kind)),
+        icon: mesh.kind.is_none().then_some("mesh.tet.generate"),
+        note: Some(mesh.note()),
         dim: part.dim,
         ..Default::default()
     };
     let id = egui::Id::unique(("fc_row_part_mesh", &part.key));
-    match (part.bodies.as_slice(), mesh) {
-        ([body], Some(_)) => item_row(app, ui, id, row, Target::Mesh(body.clone()), tree),
-        ([body], None) => {
-            if draw_row(app, ui, id, &row, tree).clicked {
-                tree.actions.push(Act::Form("mesh.tet.generate", json!({"body": body})));
-            }
-        }
+    match part.bodies.as_slice() {
+        [body] => item_row(app, ui, id, row, Target::Mesh(body.clone()), tree),
         _ => {
             draw_row(app, ui, id, &row, tree);
-        }
-    }
-}
-
-/// The ghost rows of `node`'s stages still to do.
-fn ghost_rows(app: &mut ModelApp, ui: &mut egui::Ui, stages: &[StageState], node: &str, tree: &mut Tree) {
-    for s in ghosts(stages, node) {
-        if draw_ghost(app, ui, s, tree) {
-            tree.actions.push(Act::Start(s.command));
         }
     }
 }
@@ -1650,7 +1516,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     fresh_mesh_rows(app);
     let parts = parts_of(app);
     // Geometry.
-    if shown(app, &stages, "geometry") {
+    if holds(app, "geometry") {
         let surfaces: Vec<String> = app.session.surfaces.iter().map(|s| s.name.clone()).collect();
         let note = match (parts.note(), surfaces.len()) {
             (p, 0) => p,
@@ -1691,10 +1557,9 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, "geometry", tree);
     }
     // Mesh.
-    if shown(app, &stages, "mesh") {
+    if holds(app, "mesh") {
         let (nodes, elements) = (app.session.model.nodes().len(), app.session.model.elements().len());
         let (mark, tip) = state("mesh");
         let r = draw_row(
@@ -1748,13 +1613,14 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
             if r.eye {
                 app.ui.show_nodes = !app.ui.show_nodes;
             }
-            // Several parts: one row per part, a part without a mesh offering to mesh it; the
-            // bodies they cover are not listed again.
+            // Several parts: one row per meshed part; the bodies they cover are not listed again.
             let mut covered = BTreeSet::new();
             if parts.parts > 1 {
                 for part in parts.part_rows() {
-                    covered.extend(part.bodies.iter().cloned());
-                    part_mesh_row(app, ui, part, tree);
+                    if let Some(mesh) = part.mesh {
+                        covered.extend(part.bodies.iter().cloned());
+                        part_mesh_row(app, ui, part, mesh, tree);
+                    }
                 }
             }
             for mesh in Arc::clone(&app.mesh_rows.1).iter().filter(|m| m.body.as_ref().is_none_or(|b| !covered.contains(b))) {
@@ -1806,11 +1672,10 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, "mesh", tree);
     }
     // Definitions.
     for (key, label, kinds) in GROUPS {
-        if !shown(app, &stages, key) {
+        if !holds(app, key) {
             continue;
         }
         let items = group_items(&app.session.model, key, kinds);
@@ -1848,10 +1713,9 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, key, tree);
     }
     // Results.
-    if shown(app, &stages, "results") {
+    if holds(app, "results") {
         let steps: Vec<(String, bool)> = app.session.result_steps().map(|(n, c)| (n.to_string(), c)).collect();
         let imported = app.session.external_results().map(|s| s.frames.len());
         let count = steps.len() + usize::from(imported.is_some());
@@ -1916,7 +1780,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 item.draw(app, ui, 2, tree);
             }
         }
-        ghost_rows(app, ui, &stages, "results", tree);
     }
 }
 
@@ -2110,35 +1973,32 @@ pub(crate) mod tests {
         assert_eq!(definition(m, Def::Defeature, "Small").unwrap(), json!({"name": "Small", "features": [3, 7]}));
     }
 
-    /// Each top-level node's state, and the commands of its ghost rows.
-    fn marks(app: &mut ModelApp) -> Vec<(&'static str, Option<Status>, Vec<&'static str>)> {
+    /// Each top-level node's state.
+    fn marks(app: &mut ModelApp) -> Vec<(&'static str, Option<Status>)> {
         let stages = app.setup_stages();
-        NODES
-            .iter()
-            .map(|(n, _)| (*n, node_state(&stages, n).map(|(st, _)| st), ghosts(&stages, n).into_iter().map(|s| s.command).collect()))
-            .collect()
+        NODES.iter().map(|(n, _)| (*n, node_state(&stages, n).map(|(st, _)| st))).collect()
     }
 
     fn mark(app: &mut ModelApp, node: &str) -> Option<Status> {
-        marks(app).into_iter().find(|(n, ..)| *n == node).and_then(|(_, st, _)| st)
+        marks(app).into_iter().find(|(n, _)| *n == node).and_then(|(_, st)| st)
     }
 
     /// The setup's progress on the tree from an empty model to a solved one: one next stage at a
-    /// time, a warning where a command cannot run yet, ghost rows on nodes still lacking theirs,
-    /// and no mark on nodes that are no setup stage.
+    /// time, a warning where a command cannot run yet, and no mark on nodes that are no setup
+    /// stage.
     #[test]
     fn nodes_mark_the_setup_progress() {
         let mut app = ModelApp::new(Session::default());
         let m = marks(&mut app);
-        assert_eq!(m[0], ("geometry", Some(Next), vec!["geometry.open"]));
-        assert_eq!(m[1], ("mesh", Some(Blocked), vec!["mesh.tet.generate"]));
+        assert_eq!(m[0], ("geometry", Some(Next)));
+        assert_eq!(m[1], ("mesh", Some(Blocked)));
         assert_eq!(mark(&mut app, "materials"), Some(Todo));
         assert_eq!(mark(&mut app, "results"), Some(Blocked));
         assert_eq!(mark(&mut app, "interactions"), None);
         assert_eq!(mark(&mut app, "fluids"), None);
         let tip = node_state(&app.setup_stages(), "mesh").map(|(_, tip)| tip).unwrap_or_default();
         assert!(tip.starts_with("Needs an open design") && tip.ends_with("— Geometry › Open Design"), "{tip}");
-        let next = |app: &mut ModelApp| marks(app).into_iter().filter(|(_, st, _)| *st == Some(Next)).map(|(n, ..)| n).collect::<Vec<_>>();
+        let next = |app: &mut ModelApp| marks(app).into_iter().filter(|(_, st)| *st == Some(Next)).map(|(n, _)| n).collect::<Vec<_>>();
         assert_eq!(next(&mut app), ["geometry"]);
 
         // A design: meshing is next.
@@ -2147,7 +2007,7 @@ pub(crate) mod tests {
         let design = dir.join("plate.solidcraft");
         std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
         app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
-        assert_eq!(marks(&mut app)[0], ("geometry", Some(Done), vec![]));
+        assert_eq!(marks(&mut app)[0], ("geometry", Some(Done)));
         assert_eq!(next(&mut app), ["mesh"]);
 
         // Meshed: the material is next; the section waits for it.
@@ -2161,33 +2021,24 @@ pub(crate) mod tests {
         // Completely defined: solving is next, under Results.
         let mut app = ModelApp::new(Session::default());
         app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
-        for (node, st, add) in marks(&mut app) {
+        for (node, st) in marks(&mut app) {
             match node {
-                "results" => assert_eq!((st, add), (Some(Next), vec!["solve.run"])),
+                "results" => assert_eq!(st, Some(Next)),
                 "interactions" | "fluids" => assert_eq!(st, None),
-                _ => assert_eq!((node, st, add), (node, Some(Done), vec![])),
+                _ => assert_eq!((node, st), (node, Some(Done))),
             }
         }
-        // Solved: every stage done, no ghost rows left.
+        // Solved: every stage done.
         app.run("solve.run", json!({})).unwrap();
-        assert!(marks(&mut app).iter().all(|(_, st, add)| matches!(st, None | Some(Done)) && add.is_empty()), "{:?}", marks(&mut app));
+        assert!(marks(&mut app).iter().all(|(_, st)| matches!(st, None | Some(Done))), "{:?}", marks(&mut app));
         let v = describe(&mut app);
-        assert_eq!(v[2], json!({"node": "sets", "shown": true, "state": "done", "tip": "Done", "add": []}));
+        assert_eq!(v[2], json!({"node": "sets", "shown": true, "state": "done", "tip": "Done"}));
     }
 
     /// The nodes `ui.inspect` reports as drawn.
     fn shown_nodes(app: &mut ModelApp) -> Vec<String> {
         let v = describe(app);
         v.as_array().into_iter().flatten().filter(|n| n["shown"] == json!(true)).filter_map(|n| n["node"].as_str().map(str::to_string)).collect()
-    }
-
-    /// The ghost rows a drawn frame placed (`browser/add/<stage>`).
-    fn drawn_ghosts(app: &mut ModelApp) -> Vec<&'static str> {
-        let ctx = egui::Context::default();
-        settle(app, &ctx, vec2(1400.0, 1400.0));
-        let mut out: Vec<&'static str> = app.layout.keys().copied().filter(|k| k.starts_with("browser/add/")).collect();
-        out.sort_unstable();
-        out
     }
 
     /// Open the plate design, written to `test`'s own scratch folder (removed once read), so tests
@@ -2225,68 +2076,65 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// `ui.inspect`'s `browser` reports the tree as the last frame drew it: the nodes drawn, the
-    /// mark beside each, and as `add` exactly the ghost rows drawn (each at its
-    /// `browser/add/<stage>` region); a node not drawn reports no state and no ghost rows.
+    /// `ui.inspect`'s `browser` reports the tree as the last frame drew it: the nodes drawn and
+    /// the mark beside each; a node not drawn reports no state.
     fn inspect_matches_frame(app: &mut ModelApp) {
         let drawn = drawn_marks(app);
-        let mut ghosts: Vec<String> = app.layout.keys().filter(|k| k.starts_with("browser/add/")).map(|k| k.to_string()).collect();
-        ghosts.sort_unstable();
         let v = describe(app);
-        let mut adds: Vec<String> = Vec::new();
         for n in v.as_array().into_iter().flatten() {
             let node = n["node"].as_str().unwrap_or_default();
             let mark = drawn.iter().find(|(d, _)| d == node).map(|(_, m)| m.clone());
             assert_eq!(n["shown"].as_bool(), Some(mark.is_some()), "{node} drawn: {drawn:?} {n}");
             assert_eq!(n["state"].as_str().map(str::to_string), mark.flatten(), "{node}'s mark: {drawn:?} {n}");
-            for a in n["add"].as_array().into_iter().flatten() {
-                adds.push(format!("browser/add/{}", a["stage"].as_str().unwrap_or_default()));
-            }
         }
-        adds.sort_unstable();
-        assert_eq!(adds, ghosts, "ui.inspect's ghost rows are the drawn ones: {v}");
     }
 
-    /// The tree shows the setup as it is reached (owner, 2026-11-15: "They should appear as we
-    /// set them"): an empty model shows Geometry and its ghost row only, without a row of
-    /// warnings; opening a design brings Mesh, meshing brings the material; an opened sample
-    /// shows every node it holds. `ui.inspect` reports each state as drawn.
+    /// Every row's text drawn last frame (the kit's `row:<label>` handles).
+    fn row_texts() -> Vec<String> {
+        solidcraft_ui_registry::handles("row:").into_iter().map(|(h, _)| h.trim_start_matches("row:").to_string()).collect()
+    }
+
+    /// The browser lists only what the model has (owner: "whatever we add, not things we don't
+    /// have and are empty"): an empty model shows no node, a design Geometry alone, a mesh brings
+    /// Mesh, a material Materials; no row offers to add anything.
     #[test]
-    fn nodes_appear_as_the_setup_reaches_them() {
+    fn nodes_appear_as_the_model_gets_them() {
         let mut app = ModelApp::new(Session::default());
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/geometry"]);
-        assert_eq!(shown_nodes(&mut app), ["geometry"]);
-        assert_eq!(drawn_marks(&mut app), [("geometry".to_string(), Some("next".to_string()))]);
+        assert!(shown_nodes(&mut app).is_empty());
+        assert!(drawn_marks(&mut app).is_empty());
         inspect_matches_frame(&mut app);
 
-        open_plate(&mut app, "nodes_appear_as_the_setup_reaches_them");
-        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh"]);
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/mesh"]);
+        open_plate(&mut app, "nodes_appear_as_the_model_gets_them");
+        assert_eq!(shown_nodes(&mut app), ["geometry"]);
         inspect_matches_frame(&mut app);
 
         mesh_plate(&mut app);
-        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "materials"]);
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/material"]);
-        let marks = drawn_marks(&mut app);
-        assert!(marks.iter().all(|(_, st)| st.as_deref() != Some("blocked")), "{marks:?}");
+        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh"]);
         inspect_matches_frame(&mut app);
 
-        // With a material, Sets is next (a section needs one): it shows with its ghost row.
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
-        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "sets", "materials"]);
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/sets"]);
+        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "materials"]);
         inspect_matches_frame(&mut app);
+        assert!(row_texts().iter().all(|t| !t.starts_with(['+', '＋'])), "{:?}", row_texts());
+    }
 
+    /// A fresh sample shows only the nodes it fills: the cantilever has no interactions, fluid
+    /// domains or results, and no row offers to add anything.
+    #[test]
+    fn a_sample_shows_only_its_non_empty_nodes() {
         let mut app = ModelApp::new(Session::default());
         app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
-        assert_eq!(shown_nodes(&mut app), NODES.map(|(n, _)| n));
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/solve"]);
+        assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "sets", "materials", "sections", "steps", "loads"]);
         inspect_matches_frame(&mut app);
+        let rows = row_texts();
+        assert!(!rows.is_empty() && rows.iter().all(|t| !t.starts_with(['+', '＋'])), "{rows:?}");
+        app.run("solve.run", json!({})).unwrap();
+        assert!(shown_nodes(&mut app).contains(&"results".to_string()));
     }
 
     /// A stage with content is reached whatever comes before it (review of B1): a solved
     /// cantilever whose section was deleted after the solve keeps its results, so Results shows
-    /// its "Show results…" row beside the section still to add.
+    /// with its mark while Sections, now empty, is gone.
     #[test]
     fn a_stage_with_content_is_reached() {
         let mut app = ModelApp::new(Session::default());
@@ -2295,17 +2143,15 @@ pub(crate) mod tests {
         app.run("results.clear", json!({})).unwrap();
         app.run("model.section.delete", json!({"name": "Beam"})).unwrap();
         assert!(app.session.result_steps().next().is_some(), "the solve's results stay");
-        assert_eq!(drawn_ghosts(&mut app), ["browser/add/results", "browser/add/section"]);
-        let v = describe(&mut app);
-        let results = v.as_array().into_iter().flatten().find(|n| n["node"] == "results").cloned().unwrap_or_default();
-        assert_eq!(results["add"][0]["label"], "Show results…", "{results}");
+        let shown = shown_nodes(&mut app);
+        assert!(shown.contains(&"results".to_string()) && !shown.contains(&"sections".to_string()), "{shown:?}");
         inspect_matches_frame(&mut app);
     }
 
     /// A node is ✓ only when each of its stages is done (review of B1): the cantilever with its
     /// load in a step but no material, section or boundary condition holds a load, so Loads & BCs
-    /// shows, but its boundary condition is still ahead of the material: no mark, no ghost row,
-    /// and `ui.inspect` says the same.
+    /// shows, but its boundary condition is still ahead of the material: no mark, and
+    /// `ui.inspect` says the same; Materials, empty, is not drawn.
     #[test]
     fn a_node_is_done_only_when_all_its_stages_are() {
         let skip = ["model.material.create", "model.section.create", "model.boundary_condition.create", "model.step.create"];
@@ -2323,10 +2169,10 @@ pub(crate) mod tests {
         assert_eq!((stage(&app, Stage::BoundaryConditions), stage(&app, Stage::Loads)), (Some(Todo), Some(Done)));
         let v = describe(&mut app);
         let loads = v.as_array().into_iter().flatten().find(|n| n["node"] == "loads").cloned().unwrap_or_default();
-        assert_eq!((&loads["shown"], &loads["state"], &loads["add"]), (&json!(true), &Value::Null, &json!([])), "{loads}");
+        assert_eq!((&loads["shown"], &loads["state"]), (&json!(true), &Value::Null), "{loads}");
         let marks = drawn_marks(&mut app);
         assert_eq!(marks.iter().find(|(n, _)| n == "loads"), Some(&("loads".to_string(), None)), "{marks:?}");
-        assert_eq!(marks.iter().find(|(n, _)| n == "materials"), Some(&("materials".to_string(), Some("next".to_string()))), "{marks:?}");
+        assert!(!marks.iter().any(|(n, _)| n == "materials"), "{marks:?}");
         inspect_matches_frame(&mut app);
     }
 
@@ -2411,25 +2257,27 @@ pub(crate) mod tests {
     #[test]
     fn arrows_move_browser_focus_without_activating_rows() {
         let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
         let ctx = egui::Context::default();
         let size = vec2(1400.0, 900.0);
         settle(&mut app, &ctx, size);
         let geometry = egui::Id::unique("fc_row_geometry");
-        let add_geometry = egui::Id::unique(("fc_row_add", ghost_region(Stage::Geometry)));
+        let mesh = egui::Id::unique("fc_row_mesh");
         let focused = || ctx.memory(|m| m.focused());
         let at = solidcraft_ui_registry::handle_at("row:Geometry").unwrap();
         click(&mut app, &ctx, size, at);
         assert_eq!(focused(), Some(geometry));
         assert!(has_keyboard_focus(&ctx, geometry));
+        // The click folded Geometry open; closed, Mesh is the next row.
+        app.tree_open.remove("geometry");
+        settle(&mut app, &ctx, size);
 
         let tree_open = app.tree_open.clone();
         let press = |app: &mut ModelApp, key_code| draw(app, &ctx, size, vec![key(key_code)]);
         press(&mut app, egui::Key::ArrowUp);
         assert_eq!(focused(), Some(geometry));
         press(&mut app, egui::Key::ArrowDown);
-        assert_eq!(focused(), Some(add_geometry));
-        press(&mut app, egui::Key::ArrowDown);
-        assert_eq!(focused(), Some(add_geometry));
+        assert_eq!(focused(), Some(mesh));
         press(&mut app, egui::Key::ArrowUp);
         assert_eq!(focused(), Some(geometry));
         assert_eq!(app.tree_open, tree_open);
@@ -2446,6 +2294,8 @@ pub(crate) mod tests {
     #[test]
     fn no_row_names_the_model() {
         let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
         let ctx = egui::Context::default();
         settle(&mut app, &ctx, vec2(1400.0, 900.0));
         assert!(solidcraft_ui_registry::handle_at(&format!("row:{}", app.model_name())).is_none());
@@ -2542,6 +2392,7 @@ pub(crate) mod tests {
     fn arrow_navigation_scrolls_and_skips_collapsed_children() {
         let mut app = ModelApp::new(Session::default());
         open_plate(&mut app, "arrow_navigation");
+        mesh_plate(&mut app);
         for i in 0..24 {
             app.run("geometry.datum", json!({"name": format!("Plane_{i:02}"), "by": {"type": "offset", "plane": "yz", "offset": i}})).unwrap();
         }
@@ -2580,7 +2431,7 @@ pub(crate) mod tests {
         let mut reopened = ModelApp::new(Session::default());
         reopened.run("file.open", json!({"path":project})).unwrap();
         let _ = std::fs::remove_file(project);
-        assert_eq!(shown_nodes(&mut reopened), ["geometry", "results"]);
+        assert_eq!(shown_nodes(&mut reopened), ["results"]);
         assert!(reopened.session.model.steps().is_empty());
         let size = vec2(1400., 1000.);
         let ctx = egui::Context::default();
