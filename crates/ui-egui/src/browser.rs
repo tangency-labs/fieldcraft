@@ -23,7 +23,7 @@
 //! them; the setup marks' column at their left, the motion arrow on a moving boundary condition's
 //! icon and the ghost rows are FieldCraft's own (the kit's rows have no workflow stages).
 
-use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use fieldcraft_engine::progress::{Stage, StageState, Status};
 use fieldcraft_engine::schema::Collection;
 use fieldcraft_model::{ElementKind, Model};
@@ -40,8 +40,9 @@ use solidcraft_ui_kit::BackingTooltipExt as _;
 
 /// The kit's indent per tree level.
 const INDENT: f32 = 14.0;
-/// The state marks' column at the tree's left edge (every row keeps it, so the tree lines up).
-const MARK_W: f32 = 14.0;
+/// The state marks' column at the tree's left edge (every row keeps it, so the tree lines up):
+/// the design's 13 pt mark, centred with a 4.5 pt margin each side.
+const MARK_W: f32 = 22.0;
 
 /// The browser's top-level nodes below the model, in order, with the setup stages each shows
 /// (`ui.inspect`'s `browser`). Seeds and partitions ([`Stage::Prepare`]) are optional and sit
@@ -974,10 +975,15 @@ fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let (column, _) = ui.allocate_exact_size(vec2(MARK_W, kit::tree_row_rect(ui, &kit_row).height()), Sense::hover());
+            if row.mark == Some(Status::Next) && ui.is_rect_visible(column) {
+                // The next stage's row stands out on the accent's wash, the mark's column included.
+                let whole = Rect::from_min_max(column.min, pos2(ui.max_rect().right(), column.max.y));
+                ui.painter().rect_filled(whole, 0.0, t.accent_soft);
+            }
             if let Some(status) = row.mark
                 && ui.is_rect_visible(column)
             {
-                paint_mark(ui.painter(), Rect::from_center_size(column.center() + vec2(1.0, 0.0), Vec2::splat(9.0)), status, &t);
+                crate::components::status_mark(ui.painter(), column.center(), status, &t);
                 if let Some(node) = row.node {
                     solidcraft_ui_registry::publish_handle(&format!("browser:mark:{node}:{}", json_name(&status)), column.center());
                 }
@@ -1058,37 +1064,6 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
             Target::Seed(edge) => tree.actions.push(Act::SelectSeed(edge)),
             _ => {}
         }
-    }
-}
-
-/// ✓ done (success), → next (accent), ⚠ blocked (muted), ⚠ out of date (warm); nothing for the rest.
-fn paint_mark(p: &egui::Painter, r: Rect, status: Status, t: &Tokens) {
-    let at = |x: f32, y: f32| Pos2::new(r.left() + x * r.width(), r.top() + y * r.height());
-    match status {
-        Status::Done => {
-            let s = Stroke::new(1.6, t.ok);
-            p.line_segment([at(0.05, 0.55), at(0.4, 0.88)], s);
-            p.line_segment([at(0.4, 0.88), at(0.95, 0.15)], s);
-        }
-        Status::Next => {
-            let s = Stroke::new(1.6, t.accent);
-            p.line_segment([at(0.0, 0.5), at(0.95, 0.5)], s);
-            p.line_segment([at(0.55, 0.15), at(0.95, 0.5)], s);
-            p.line_segment([at(0.55, 0.85), at(0.95, 0.5)], s);
-        }
-        Status::Blocked => {
-            let s = Stroke::new(1.2, t.text_dim);
-            p.add(egui::Shape::closed_line(vec![at(0.5, 0.0), at(1.05, 1.0), at(-0.05, 1.0)], s));
-            p.line_segment([at(0.5, 0.35), at(0.5, 0.65)], s);
-            p.circle_filled(at(0.5, 0.84), 0.7, t.text_dim);
-        }
-        Status::Outdated => {
-            let s = Stroke::new(1.3, t.warm);
-            p.add(egui::Shape::closed_line(vec![at(0.5, 0.0), at(1.05, 1.0), at(-0.05, 1.0)], s));
-            p.line_segment([at(0.5, 0.35), at(0.5, 0.65)], s);
-            p.circle_filled(at(0.5, 0.84), 0.8, t.warm);
-        }
-        Status::Todo | Status::Optional => {}
     }
 }
 
@@ -1430,6 +1405,11 @@ const GROUPS: [(&str, &str, &[Def]); 7] = [
     ("interactions", "Interactions", &[Def::ReferencePoint, Def::Coupling, Def::Contact, Def::Tie, Def::Spring, Def::Connector, Def::Mass]),
     ("fluids", "Fluid Domains", &[Def::FluidDomain, Def::FluidRegion]),
 ];
+
+/// How many items the browser lists under the group `key` (`loads`, `interactions`…).
+pub(crate) fn group_len(m: &Model, key: &str) -> usize {
+    GROUPS.iter().find(|(k, ..)| *k == key).map_or(0, |(k, _, kinds)| group_items(m, k, kinds).len())
+}
 
 /// What a definition group lists: its kinds' definitions, and under Interactions the rigid
 /// walls of the explicit steps (`Rigid wall on front (Impact)`), each its own item.
@@ -1792,6 +1772,7 @@ fn show_result(session: &fieldcraft_engine::Session, step: &str) -> (&'static st
 }
 #[cfg(test)]
 pub(crate) mod tests {
+    use egui::Pos2;
     use fieldcraft_engine::Session;
 
     use super::*;
