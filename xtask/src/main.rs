@@ -27,9 +27,10 @@ usage: cargo xtask <command>
 commands:
   layers          enforce the crate dependency layering (docs/architecture.md)
   assets          check that every non-code asset file is attributed in ATTRIBUTION.md
-  icons [ID…]     draw the toolbar icons from their recipes (assets/icons/src/*.json) with
-                  VectorCraft (VECTORCRAFT_CLI, else vectorcraft-cli on the PATH): writes each
-                  icon's .vectorcraft source and .svg export
+  icons --from DIR [ID…]
+                  write the icon masters (assets/icons/<id>.svg) from the icon library's
+                  artboards exported as DIR/<id>.svg (vectorcraft-cli convert … --artboard I),
+                  snapping every colour to a SolidCraft icon role; prints the snap table
   app-icon        draw the application icon family (assets/app-icon) with VectorCraft, then
                   write the iconset, icns, ico and Icon Composer document (macOS: sips,
                   iconutil, magick; actool for Assets.car when available)
