@@ -1450,7 +1450,7 @@ fn part_rows(app: &mut ModelApp, ui: &mut egui::Ui, parts: &Parts, tree: &mut Tr
         if n.folds && !open {
             closed = Some(n.depth);
         }
-        let shown = n.bodies.iter().any(|b| app.session.shows(fieldcraft_engine::ItemKind::Body, b));
+        let shown = menu::part_shown(app, &n.bodies);
         let row = Row {
             depth,
             fold: n.folds.then_some(open),
@@ -1463,8 +1463,29 @@ fn part_rows(app: &mut ModelApp, ui: &mut egui::Ui, parts: &Parts, tree: &mut Tr
             dim: n.dim,
             ..Default::default()
         };
-        let r = draw_row(app, ui, egui::Id::unique(("fc_row_part", &n.key)), &row, tree);
-        let target = Target::Part { label: n.label.clone(), bodies: n.bodies.clone(), component: n.component.clone() };
+        let id = egui::Id::unique(("fc_row_part", &n.key));
+        let r = draw_row(app, ui, id, &row, tree);
+        let instance = if n.kind == Kind::Instance { n.instance.clone() } else { None };
+        let target = Target::Part { label: n.label.clone(), bodies: n.bodies.clone(), component: n.component.clone(), instance };
+        // The keys its menu shows act on the focused row.
+        if ui.memory(|m| m.has_focus(id)) {
+            let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+            let has_bodies = !n.bodies.is_empty();
+            let action = if has_bodies && key(egui::Key::H) {
+                Some(if shown { Action::Hide } else { Action::Show })
+            } else if has_bodies && key(egui::Key::I) {
+                Some(Action::Isolate)
+            } else if has_bodies && key(egui::Key::F) {
+                Some(Action::FitPart)
+            } else if n.component.is_some() && key(egui::Key::F2) {
+                Some(Action::Rename)
+            } else {
+                None
+            };
+            if let Some(a) = action {
+                tree.actions.push(Act::Menu(target.clone(), a));
+            }
+        }
         // A right click selects the part its menu acts on.
         if r.response.as_ref().is_some_and(egui::Response::secondary_clicked) {
             tree.actions.push(Act::Focus(target.clone()));
@@ -2300,6 +2321,41 @@ pub(crate) mod tests {
         settle(&mut app, &ctx, vec2(1400.0, 900.0));
         assert!(solidcraft_ui_registry::handle_at(&format!("row:{}", app.model_name())).is_none());
         assert!(solidcraft_ui_registry::handle_at("row:Geometry").is_some());
+    }
+
+    /// F2 on a focused instance row opens its rename form, as its menu's Rename (F2) says.
+    #[test]
+    fn f2_on_an_instance_row_renames_it() {
+        let place = |id: &str, name: &str, component: &str, parent: Option<&str>, body: &str| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: Vec::new(),
+            name: name.into(),
+            path: String::new(),
+            component: component.into(),
+            parent: parent.map(str::to_string),
+            transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            bodies: if body.is_empty() { Vec::new() } else { vec![body.to_string()] },
+            visible: true,
+            suppressed: false,
+        };
+        let mut app = ModelApp::new(Session::default());
+        let jaws = vec![
+            place("1", "Clamp:1", "Clamp", None, ""),
+            place("1/2", "Jaw:1", "Jaw", Some("1"), "J1"),
+            place("1/3", "Jaw:2", "Jaw", Some("1"), "J2"),
+        ];
+        app.session.model.set_instances(jaws).unwrap();
+        app.tree_open.insert("geometry".into());
+        app.tree_open.insert("part:1/Jaw".into());
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 900.0);
+        settle(&mut app, &ctx, size);
+        assert!(solidcraft_ui_registry::handle_at("row:Jaw:2").is_some());
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("fc_row_part", "inst:1/3"))));
+        draw(&mut app, &ctx, size, vec![key(egui::Key::F2)]);
+        settle(&mut app, &ctx, size);
+        let form = app.dialog.as_ref().map(|d| (d.command, serde_json::from_str::<Value>(&d.text).unwrap_or_default()));
+        assert_eq!(form.as_ref().map(|(c, p)| (*c, p["instance"].clone())), Some(("assembly.instance.rename", json!("1/3"))), "{form:?}");
     }
 
     /// The cantilever sample (a mesh without a design) is one meshed part named after it.
