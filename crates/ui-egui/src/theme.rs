@@ -33,7 +33,7 @@ const DARK_ACCENT: Color32 = Color32::from_rgb(0x0e, 0x83, 0x7a);
 /// Text in the accent on dark grounds: a light teal, #5CD6CB, at least 7:1 on every dark ground.
 const DARK_ACCENT_INK: Color32 = Color32::from_rgb(0x5c, 0xd6, 0xcb);
 /// How far a hovered accent fill moves toward black: darker keeps white on it legible.
-const ACCENT_HOVER: f32 = 0.12;
+pub(crate) const ACCENT_HOVER: f32 = 0.12;
 /// How far the selected document tab moves from the title bar toward white: the dark theme's
 /// step, (53 − 28) / (255 − 28). The bar is dark in both themes, and the light theme's own tab
 /// colour is almost the bar's.
@@ -48,9 +48,13 @@ const RAIL_DEPTH: f32 = 0.5;
 /// them by lightness, which every dichromacy keeps (the colour tests check the status floor).
 const AGENT_BUSY_LIFT: f32 = 0.5;
 
+/// How far the warning wash moves from the panel toward the warning: the kit's own warning wash
+/// (`AssistantTone::Warning`, the warning at 12 % over its ground).
+const WARNING_WASH: f32 = 0.12;
+
 /// `a` moved the fraction `t` of the way to `b`, channel by channel: `Color32::lerp_to_gamma` for
 /// opaque colours, as a `const fn` so the themes stay constants.
-const fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(crate) const fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     const fn channel(a: u8, b: u8, t: f32) -> u8 {
         let v = a as f32 + (b as f32 - a as f32) * t;
         // In range for t in 0..=1; `as` saturates otherwise.
@@ -200,6 +204,11 @@ pub struct Tokens {
     pub ok: Color32,
     /// Warnings, loads and heat in icons.
     pub warm: Color32,
+    /// Washes of the status colours behind their marks and rows (the Study feed's badges and
+    /// check rows): the kit's success and error fills, and the warning laid faintly over the panel.
+    pub ok_soft: Color32,
+    pub warm_soft: Color32,
+    pub error_soft: Color32,
     /// Icon line work.
     pub icon: Color32,
     /// The journal timeline: its strip, its items and the current-position marker.
@@ -330,6 +339,9 @@ impl Tokens {
         self.text_dim = k.text_dim;
         self.error = k.error;
         self.warm = k.warning;
+        self.ok_soft = k.form_success_fill;
+        self.warm_soft = mix(k.panel, k.warning, WARNING_WASH);
+        self.error_soft = k.form_error_fill;
         self.icon = k.icon;
         self.timeline = k.timeline;
         self.timeline_item = k.timeline_item;
@@ -368,6 +380,9 @@ impl Tokens {
             // vision (ΔE00 13 rather than 5).
             ok: Color32::from_rgb(0x23, 0x5f, 0x2e),
             warm: chrome,
+            ok_soft: chrome,
+            warm_soft: chrome,
+            error_soft: chrome,
             icon: chrome,
             timeline: chrome,
             timeline_item: chrome,
@@ -457,6 +472,13 @@ impl Tokens {
         t.pick_hover = Color32::from_rgb(0xff, 0xa6, 0xdc);
         t
     }
+    /// Text for a fill of any colour (a button in a status tone): the theme's text or the ink
+    /// drawn on the accent, whichever has the higher WCAG 2.x contrast with `fill`.
+    pub fn ink_on(&self, fill: Color32) -> Color32 {
+        let contrast = |ink| solidcraft_theme::contrast_ratio(ink, fill);
+        if contrast(self.text) >= contrast(self.on_accent) { self.text } else { self.on_accent }
+    }
+
     /// The contour colour scale for the renderer, low to high.
     pub fn contour_stops(&self) -> [Rgb; 5] {
         self.contour.map(rgb)
