@@ -1,6 +1,6 @@
 [package]
 name = "fieldcraft-mesh-gpu"
-description = "FieldCraft's projection smoothing on the GPU: the coloured Winslow sweeps' free nodes as wgpu compute shaders, driven through fieldcraft-mesh's sweep device and checked against the CPU's coloured sweeps"
+description = "FieldCraft's meshing on the GPU: projection smoothing's coloured Winslow sweeps and the shell fields' colour phases as wgpu compute shaders, driven through fieldcraft-mesh's device seams and checked against the CPU"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
