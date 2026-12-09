@@ -55,6 +55,9 @@
 //! **Blocks.** [`blocks`] gives a planar face's block cuts (a window and a bore apart, a frame round
 //! a round hole, an O-grid's cuts, a right-angled face's lattice): `mesh.shell` splits the B-rep's
 //! faces with the first two, a swept section lays them into its arrangement as curves.
+//! With [`QuadMethod::Field`] ([`lattice`]) a quad-dominant mesh is made another way: the
+//! triangles at the size carry Instant Meshes' orientation and position fields, whose lattice
+//! points each face is triangulated on and paired, so its rows run along the curves.
 //!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
@@ -72,6 +75,7 @@ pub mod blocks;
 mod exact;
 pub mod field;
 mod imprint;
+mod lattice;
 mod mapped;
 mod measure;
 pub mod overlap;
@@ -81,6 +85,7 @@ mod segments;
 mod tests;
 
 pub use imprint::Imprinted;
+pub use lattice::LatticeReport;
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
 
 use segments::Segments;
@@ -156,6 +161,9 @@ pub struct ShellOptions {
     /// recombined in pairs and split), or quadrilaterals with triangles where no pair makes a good
     /// one (recombined at the size, not split).
     pub kind: ShellKind,
+    /// How a quad-dominant mesh is made ([`ShellKind::QuadDominant`]; the other kinds take only
+    /// [`QuadMethod::Fast`]).
+    pub method: QuadMethod,
     /// Curves kept as they are ([`HeldCurve`]), so a mesh keeps the nodes a caller placed on a
     /// curve (a swept section's boundary, divided as its neighbours need). An edge between two
     /// consecutive nodes that is not one of the surface's curve edges is refused.
@@ -201,6 +209,18 @@ pub enum ShellKind {
     QuadDominant,
 }
 
+/// How a quad-dominant shell mesh is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuadMethod {
+    /// The triangles recombined by Blossom-Quad's matching, with mapped, submapped and O-grid
+    /// faces ([`quad`]); every kind.
+    #[default]
+    Fast,
+    /// Option D of #1353: lattice points of Instant Meshes' fields, triangulated per face and
+    /// paired ([`lattice`]): quad-dominant only, rows along the curves and across blends.
+    Field,
+}
+
 impl Default for ShellOptions {
     fn default() -> Self {
         ShellOptions {
@@ -211,6 +231,21 @@ impl Default for ShellOptions {
             growth: fieldcraft_model::sizes::DEFAULT_GROWTH,
             kind: ShellKind::Tri3,
             held: Vec::new(),
+            method: QuadMethod::Fast,
+        }
+    }
+}
+
+impl ShellOptions {
+    /// Whether the kind and the method go together. [`shell_mesh`] checks it too; a caller with
+    /// costly geometry to prepare asks first.
+    pub fn check_method(&self) -> Result<()> {
+        match (self.method, self.kind) {
+            (QuadMethod::Fast, _) | (QuadMethod::Field, ShellKind::QuadDominant) => Ok(()),
+            (QuadMethod::Field, ShellKind::Tri3) => Err(Error::Invalid("the field method makes quadrilaterals: mesh with a quadrilateral kind".into())),
+            (QuadMethod::Field, ShellKind::Quad4) => Err(Error::Unsupported(
+                "not supported yet: an all-quadrilateral mesh by the field method (#1353); allow triangles for a quad-dominant mesh, or use the fast method for all quadrilaterals".into(),
+            )),
         }
     }
 }
@@ -281,6 +316,8 @@ pub struct ShellReport {
     /// Quadrilateral meshes: the faces planned as O-grids, bands or butterflies and left to the
     /// free method, each with why ([`mapped`]).
     pub left_out: Vec<(u32, String)>,
+    /// What the field method did ([`QuadMethod::Field`]).
+    pub lattice: Option<LatticeReport>,
 }
 
 /// Which sub-pass caps [`shell_mesh`] reached, each in the
@@ -310,7 +347,8 @@ impl Stopped {
     }
 }
 
-/// A shell mesh of triangles (tri3) or quadrilaterals (quad4): one list is empty.
+/// A shell mesh of triangles (tri3), quadrilaterals (quad4), or both (quad-dominant, the field
+/// method).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShellMesh {
     pub points: Vec<P>,
@@ -322,7 +360,7 @@ pub struct ShellMesh {
     pub quad_face: Vec<u32>,
     pub curves: Vec<Curve>,
     /// The element edges on curves: (element, edge number from 1 (edge k joins corners k and
-    /// k + 1), curve).
+    /// k + 1), curve). Elements count the quadrilaterals first, then the triangles.
     pub curve_edges: Vec<(u32, u8, u32)>,
     pub report: ShellReport,
 }
@@ -546,6 +584,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
         ShellKind::Tri3 | ShellKind::QuadDominant => size,
         ShellKind::Quad4 => 2.0 * size,
     };
+    options.check_method()?;
     if !(size > 0.0 && size.is_finite() && size <= fieldcraft_model::MAX_COORD) {
         return Err(Error::invalid(crate::message!["the element size must be a positive length, got ", crate::message::length(size)]));
     }
@@ -680,9 +719,12 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     w.flip(true);
     w.smooth();
     w.flip(true);
-    match options.kind {
-        ShellKind::Tri3 => w.finish(),
-        ShellKind::Quad4 | ShellKind::QuadDominant => w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle),
+    match (options.kind, options.method) {
+        (ShellKind::Tri3, _) => w.finish(),
+        (ShellKind::QuadDominant, QuadMethod::Field) => w.lattice_quads(),
+        (ShellKind::Quad4 | ShellKind::QuadDominant, _) => {
+            w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle)
+        }
     }
 }
 
@@ -1667,7 +1709,7 @@ impl Work<'_> {
     fn check_facing(&self) -> Result<()> {
         let this = self;
         // Per triangle, what is wrong with it (`None`: no normal) and where.
-        let wrong = fieldcraft_parallel::map_grained(self.tris.len(), GRAIN, |t| {
+        let check = |t: usize| {
             let Some(tri) = this.tris.get(t) else { return Some((None, [0.0; 3])) };
             let x = tri.map(|v| this.pt(v));
             let c = exact::centroid(x);
@@ -1675,19 +1717,28 @@ impl Work<'_> {
             let Some(n) = this.target.face_normal(f, c) else { return Some((None, c)) };
             let sign = exact::facing(x, add(c, scale(n, this.size)));
             (sign != Sign::Positive).then_some((Some(sign), c))
-        });
-        match wrong.into_iter().flatten().next() {
-            None => Ok(()),
-            Some((sign, at)) => Err(Error::failed(crate::message![
-                match sign {
-                    None => "a shell element whose face has no normal there to check it against",
-                    Some(Sign::Zero) => "a shell element with no area",
-                    Some(_) => "a shell element turned over against its face",
-                },
-                " at ",
-                crate::message::point(at),
-                ": the remeshing went wrong there; mesh with another size or tolerance"
-            ])),
+        };
+        // In blocks of many tasks, cancellable between them; the first one wrong is the same.
+        let block = 64 * GRAIN;
+        for start in (0..self.tris.len()).step_by(block) {
+            fieldcraft_model::progress::check()?;
+            let count = block.min(self.tris.len() - start);
+            let wrong = fieldcraft_parallel::map_grained(count, GRAIN, |t| check(start + t));
+            if let Some((sign, at)) = wrong.into_iter().flatten().next() {
+                return Err(Error::failed(crate::message![
+                    match sign {
+                        None => "a shell element whose face has no normal there to check it against",
+                        Some(Sign::Zero) => "a shell element with no area",
+                        Some(_) => "a shell element turned over against its face",
+                    },
+                    " at ",
+                    crate::message::point(at),
+                    ": the remeshing went wrong there; mesh with another size or tolerance"
+                ]));
+            }
         }
+        // A cancel during the last block still stops the mesh.
+        fieldcraft_model::progress::check()?;
+        Ok(())
     }
 }
