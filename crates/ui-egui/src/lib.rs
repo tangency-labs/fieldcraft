@@ -5203,11 +5203,11 @@ mod tests {
             assert!(r.is_positive(), "{chrome}");
         }
         assert!(view.contains_rect(region(&app, "nav_bar")) && view.contains_rect(region(&app, "axis_view")));
-        // A form brings its card, floating over the viewport's right; the viewport keeps the width.
+        // A form brings its card, floating beside the browser; the viewport keeps the width.
         app.start("model.material.create").unwrap();
         frame(&mut app);
         let context = region(&app, "context:form");
-        assert!(context.right() > 1380.0 && context.width() > 280.0 && view.contains_rect(context), "{context:?}");
+        assert!(context.left() > region(&app, "browser").right() && context.width() > 280.0 && view.contains_rect(context), "{context:?}");
         assert!((region(&app, "viewport").right() - 1400.0).abs() < 1.0);
         // The search and a drop-down are drawn when their state says so.
         app.dialog = None;
