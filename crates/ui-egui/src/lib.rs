@@ -2636,6 +2636,16 @@ impl ModelApp {
         self.cam.fit_in(&b, aspect, free);
     }
 
+    /// Frame the bounding box of the design bodies `bodies`, keeping the direction of view (the
+    /// browser's Zoom to part); an unknown body is an error and leaves the camera.
+    pub fn fit_bodies(&mut self, bodies: &[String]) -> Result<(), String> {
+        let mut aim = fieldcraft_engine::view::aim_of(&self.cam, &self.session);
+        aim.at.distance = None;
+        aim.fit = true;
+        aim.target = Some(fieldcraft_engine::view::Target::Bbox(Some(bodies.to_vec())));
+        self.aim_camera(&aim)
+    }
+
     /// Select elements `labels` in the viewport and frame them.
     pub fn show_elements(&mut self, labels: &[u32]) {
         self.select(labels.iter().map(|l| selection::Item::Element(*l)), selection::Mode::Replace);
@@ -4393,6 +4403,32 @@ mod tests {
         assert_eq!(s.tris.len(), d.surface_tris.len());
         assert!(s.tris.iter().all(|tri| tri.color == theme::rgb(t.geometry)));
         assert!(!d.bounds.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Zoom to part moves the camera to the named body and refuses an unknown one.
+    #[test]
+    fn fit_bodies() {
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [
+                {"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "A"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 60, "body_name": "B", "operation": "new"}},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("fieldcraft-ui-fit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.solidcraft");
+        std::fs::write(&path, bytes).unwrap();
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": path.to_string_lossy()})).unwrap();
+        app.fit_view();
+        let whole = app.cam;
+        assert!(app.fit_bodies(&["Nope".to_string()]).is_err());
+        assert_eq!(app.cam.target, whole.target);
+        app.fit_bodies(&["B".to_string()]).unwrap();
+        assert!(app.cam.target.dist(whole.target) > 1e-4, "{:?}", app.cam);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

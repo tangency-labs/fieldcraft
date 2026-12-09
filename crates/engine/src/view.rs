@@ -855,13 +855,16 @@ impl Aim {
 
 /// A camera from JSON: [`orientation`]'s `{yaw, pitch, distance?}` and `target`: `[x, y, z]` or
 /// `{"center_of": "mass" | "bbox", "bodies"?: [names]}`; `fit` (the target's bodies fill the
-/// frame; not with a distance), `fov` (vertical, degrees, 0 orthographic) and `roll` (about the
+/// frame; not with a distance; with `bodies: [names]` it fits those bodies' box), `fov` (vertical, degrees, 0 orthographic) and `roll` (about the
 /// line of sight, degrees, wrapped to (−180, 180]). Hostile input is refused or clamped.
 pub fn camera(p: &Value) -> Result<Aim> {
     let bad = |m: &str| EngineError::Params(format!("camera: {m}"));
     let o = p.as_object().ok_or_else(|| bad("an object {yaw, pitch, distance?, target?, fit?, box?, fov?, roll?}"))?;
-    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "yaw" | "pitch" | "distance" | "target" | "fit" | "box" | "fov" | "roll")) {
-        return Err(bad(&format!("unknown field `{}` (yaw, pitch, distance, target, fit, box, fov, roll)", k.chars().take(40).collect::<String>())));
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "yaw" | "pitch" | "distance" | "target" | "fit" | "bodies" | "box" | "fov" | "roll")) {
+        return Err(bad(&format!(
+            "unknown field `{}` (yaw, pitch, distance, target, fit, bodies, box, fov, roll)",
+            k.chars().take(40).collect::<String>()
+        )));
     }
     let given = |k: &str| o.get(k).filter(|v| !v.is_null());
     let mut core = serde_json::Map::new();
@@ -871,13 +874,22 @@ pub fn camera(p: &Value) -> Result<Aim> {
         }
     }
     let at = orientation(&Value::Object(core))?;
-    let target = given("target").map(target).transpose()?;
+    let mut target = given("target").map(target).transpose()?;
     let fit = match given("fit") {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("`fit` must be true or false"))?,
     };
     if fit && at.distance.is_some() {
         return Err(bad("give `distance` or `fit`, not both"));
+    }
+    if let Some(b) = given("bodies") {
+        if !fit {
+            return Err(bad("`bodies` needs `fit: true`"));
+        }
+        if target.is_some() {
+            return Err(bad("give `bodies` or `target`, not both"));
+        }
+        target = Some(Target::Bbox(Some(body_names(b).map_err(|m| bad(&m))?)));
     }
     let fit_box = given("box").map(box_of).transpose()?;
     if fit_box.is_some() && (at.distance.is_some() || target.is_some() || fit) {
@@ -923,6 +935,15 @@ fn box_of(v: &Value) -> Result<Aabb3> {
     Ok(Aabb3 { min, max })
 }
 
+/// A list of 1 to [`Aim::MAX_BODIES`] body names.
+fn body_names(v: &Value) -> std::result::Result<Vec<String>, String> {
+    let a = v
+        .as_array()
+        .filter(|a| !a.is_empty() && a.len() <= Aim::MAX_BODIES)
+        .ok_or_else(|| format!("bodies must be a list of 1 to {} names", Aim::MAX_BODIES))?;
+    a.iter().map(|n| n.as_str().map(str::to_string).ok_or_else(|| "bodies must be names".to_string())).collect()
+}
+
 fn target(v: &Value) -> Result<Target> {
     let bad = |m: &str| EngineError::Params(format!("camera: target {m}"));
     if let Some(a) = v.as_array() {
@@ -938,13 +959,7 @@ fn target(v: &Value) -> Result<Target> {
     }
     let bodies = match o.get("bodies").filter(|v| !v.is_null()) {
         None => None,
-        Some(b) => {
-            let a = b
-                .as_array()
-                .filter(|a| !a.is_empty() && a.len() <= Aim::MAX_BODIES)
-                .ok_or_else(|| bad(&format!("bodies must be a list of 1 to {} names", Aim::MAX_BODIES)))?;
-            Some(a.iter().map(|n| n.as_str().map(str::to_string).ok_or_else(|| bad("bodies must be names"))).collect::<Result<Vec<_>>>()?)
-        }
+        Some(b) => Some(body_names(b).map_err(|m| bad(&m))?),
     };
     match o.get("center_of").and_then(Value::as_str).unwrap_or("mass") {
         "mass" => Ok(Target::Mass(bodies)),
@@ -1441,6 +1456,42 @@ mod tests {
         let back = aim(&s, &camera(&saved.json()).unwrap(), Camera::default(), 1.5).unwrap();
         assert!((back.roll - 0.5).abs() < 1e-12 && back.target.dist(rolled.target) < 1e-12, "{back:?}");
         assert_eq!(aim(&s, &camera(&json!({"yaw": 0, "pitch": 0})).unwrap(), rolled, 1.5).unwrap().roll, 0.0);
+    }
+
+    /// `fit` with `bodies` frames those bodies' box alone; unknown, orphan and oversize lists are refused.
+    #[test]
+    fn camera_fits_named_bodies() {
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [
+                {"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "A"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 60, "body_name": "B", "operation": "new"}},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        let pic = picture(&s, &Palette::LIGHT, None, Vec3::Z);
+        assert_eq!(pic.bodies, ["A", "B"]);
+        let cam = Camera::default();
+        let one = aim(&s, &camera(&json!({"yaw": 0, "pitch": 0, "fit": true, "bodies": ["B"]})).unwrap(), cam, 1.5).unwrap();
+        let all = aim(&s, &camera(&json!({"yaw": 0, "pitch": 0, "fit": true})).unwrap(), cam, 1.5).unwrap();
+        let (centre, b) = pic.aim_point(&Target::Bbox(Some(vec!["B".into()]))).unwrap();
+        assert!(one.target.dist(centre) < 1e-12 && centre.dist(b.center()) < 1e-12, "{:?}", one.target);
+        assert!((b.max.z - b.min.z - 0.06).abs() < 1e-9, "{b:?}");
+        assert!(one.target.dist(all.target) > 1e-4 && one.distance != all.distance);
+        for bad in [
+            json!({"yaw": 0, "pitch": 0, "fit": true, "bodies": ["Nope"]}),
+            json!({"yaw": 0, "pitch": 0, "fit": true, "bodies": []}),
+            json!({"yaw": 0, "pitch": 0, "fit": true, "bodies": [1]}),
+            json!({"yaw": 0, "pitch": 0, "bodies": ["A"]}),
+            json!({"yaw": 0, "pitch": 0, "fit": true, "bodies": ["A"], "target": [0, 0, 0]}),
+            json!({"yaw": 0, "pitch": 0, "fit": true, "bodies": vec!["A"; Aim::MAX_BODIES + 1]}),
+        ] {
+            let r = camera(&bad).and_then(|a| aim(&s, &a, cam, 1.5));
+            assert!(r.is_err(), "{bad}");
+        }
     }
 
     #[test]
