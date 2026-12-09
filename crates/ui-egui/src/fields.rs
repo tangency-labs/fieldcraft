@@ -17,8 +17,6 @@ use solidcraft_ui_kit::BackingTooltipExt as _;
 pub struct Style {
     /// The label column.
     pub label_width: f32,
-    /// The room every row keeps after its field for a unit.
-    pub unit_gutter: f32,
     pub dim: Color32,
     pub error: Color32,
     /// The mark of a required field.
@@ -93,11 +91,6 @@ pub fn row<R>(ui: &mut Ui, s: &Style, label: &str, required: bool, help: &str, a
     .inner
 }
 
-/// The width of `unit` after a field ([`unit`]), with the space before it; 0 without one.
-pub fn unit_width(ui: &Ui, unit: Option<&str>) -> f32 {
-    unit.map_or(0.0, |u| crate::elide::width(ui, u, &egui::TextStyle::Small.resolve(ui.style())).ceil() + ui.spacing().item_spacing.x)
-}
-
 /// A message under a field, aligned with the fields, at the kit's caption size.
 pub fn note(ui: &mut Ui, s: &Style, text: &str, color: Color32) {
     let size = solidcraft_theme::Tokens::get().font_caption;
@@ -130,7 +123,7 @@ struct Draft {
 /// value only when the text is a finite number (or empty). `integer` refuses fractions. `id` is the
 /// field's own (unique in the form, and differing between forms): it keys both the typed text and
 /// the widget, so focus and typing never move to another form's field at the same place.
-pub fn number(ui: &mut Ui, id: Id, value: Option<f64>, hint: &str, integer: bool, width: f32) -> NumberEdit {
+pub fn number(ui: &mut Ui, id: Id, value: Option<f64>, hint: &str, integer: bool, width: f32, unit: Option<&str>) -> NumberEdit {
     let shown = |v: Option<f64>| v.map(format_number).unwrap_or_default();
     let mut draft = ui.data(|d| d.get_temp::<Draft>(id)).filter(|d| d.over == value).unwrap_or_else(|| Draft { text: shown(value), over: value });
     let parse = |t: &str| -> Option<Option<f64>> {
@@ -143,7 +136,10 @@ pub fn number(ui: &mut Ui, id: Id, value: Option<f64>, hint: &str, integer: bool
     };
     let bad = parse(&draft.text).is_none();
     // The kit's editor, keyed by `id`, in the error colours while the text is not a number.
-    let r = editor(ui, id, &mut draft.text, hint, bad, width);
+    let r = match unit {
+        Some(unit) => unit_editor(ui, id, &mut draft.text, hint, bad, width, unit),
+        None => editor(ui, id, &mut draft.text, hint, bad, width),
+    };
     let out = if r.changed() {
         match parse(&draft.text) {
             Some(v) => {
@@ -202,6 +198,41 @@ fn editor(ui: &mut Ui, id: Id, value: &mut String, hint: &str, bad: bool, width:
     let room = width - 2.0 * (t.form_inset + t.space_4);
     let fits = crate::elide::width(ui, hint, &egui::FontId::monospace(t.font_label)) <= room;
     let r = sized(ui, width, |ui| kit::cell_editor(ui, id, value, if fits { hint } else { "" }, bad));
+    if fits || hint.is_empty() { r } else { r.backing_on_hover_text(hint) }
+}
+
+/// A number cell with `unit` inside its right end, in the muted colour; the typed text keeps
+/// clear of the unit. The look is the kit's cell tokens (fill, border, focus, error, radius, inset).
+fn unit_editor(ui: &mut Ui, id: Id, value: &mut String, hint: &str, bad: bool, width: f32, unit: &str) -> egui::Response {
+    let t = solidcraft_theme::Tokens::get();
+    let inset = t.form_inset + t.space_4;
+    let unit_font = egui::FontId::proportional(t.font_label);
+    let unit_w = crate::elide::width(ui, unit, &unit_font).ceil();
+    let reserve = unit_w + t.space_4;
+    let room = width - 2.0 * inset - reserve;
+    let fits = crate::elide::width(ui, hint, &egui::FontId::monospace(t.font_label)) <= room;
+    let (fill, ink) = if bad { (t.form_error_fill, t.form_error) } else { (t.input_fill(), t.form_ink) };
+    let margin = egui::Margin { left: inset as i8, right: (inset + reserve).round().min(127.0) as i8, top: 0, bottom: 0 };
+    let r = sized(ui, width, |ui| {
+        let edit = egui::TextEdit::singleline(value)
+            .id(id)
+            .font(egui::FontId::monospace(t.font_label))
+            .hint_text(if fits { hint } else { "" })
+            .text_color(ink)
+            .clip_text(true)
+            .frame(egui::Frame::NONE.inner_margin(margin).fill(fill).corner_radius(t.control_radius));
+        ui.add_sized(vec2(ui.available_width(), kit::row_height()), edit)
+    });
+    let stroke = if bad {
+        egui::Stroke::new(1.0, t.form_error)
+    } else if r.has_focus() {
+        egui::Stroke::new(1.5, solidcraft_theme::TabAccent::number_focus_color(ui))
+    } else {
+        egui::Stroke::new(1.0, if r.hovered() { t.control_border.lerp_to_gamma(t.form_dim, 0.35) } else { t.control_border })
+    };
+    ui.painter().rect_stroke(r.rect, t.control_radius, stroke, egui::StrokeKind::Inside);
+    let at = egui::pos2(r.rect.right() - inset, r.rect.center().y);
+    ui.painter().text(at, egui::Align2::RIGHT_CENTER, unit, unit_font, t.text_dim);
     if fits || hint.is_empty() { r } else { r.backing_on_hover_text(hint) }
 }
 
@@ -296,16 +327,32 @@ pub fn caption(ui: &mut Ui, s: &Style, text: &str) {
     ui.add_sized(vec2(width, kit::row_height()), egui::Label::new(RichText::new(text).font(font).color(s.dim)));
 }
 
-/// A unit after a field.
-pub fn unit(ui: &mut Ui, s: &Style, unit: Option<&str>) {
-    if let Some(u) = unit {
-        ui.label(RichText::new(u).small().color(s.dim));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A number field draws its unit inside its own rect, right of the typed value.
+    #[test]
+    fn a_number_field_holds_its_unit() {
+        crate::theme::install_look();
+        let ctx = egui::Context::default();
+        let mut field = egui::Rect::NOTHING;
+        let shapes = crate::components::test_support::frame(&ctx, 400.0, Vec::new(), |ui| {
+            let id = Id::unique("field");
+            number(ui, id, Some(12.0), "", false, 160.0, Some("mm"));
+            field = ui.min_rect();
+        });
+        let text = |s: &str| {
+            crate::components::test_support::flat(&shapes).into_iter().find_map(|sh| match sh {
+                egui::Shape::Text(t) if t.galley.text() == s => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            })
+        };
+        let (unit, value) = (text("mm"), text("12"));
+        let (Some(unit), Some(value)) = (unit, value) else { panic!("unit {unit:?} value {value:?}") };
+        assert!(field.contains_rect(unit), "{unit:?} in {field:?}");
+        assert!(value.right() <= unit.left(), "{value:?} left of {unit:?}");
+    }
 
     #[test]
     fn labels_print_and_parse_as_ranges() {
@@ -336,7 +383,7 @@ mod tests {
     #[test]
     fn notes_read_at_caption_size() {
         let ctx = egui::Context::default();
-        let s = Style { label_width: 100.0, unit_gutter: 0.0, dim: Color32::GRAY, error: Color32::RED, required: Color32::BLUE };
+        let s = Style { label_width: 100.0, dim: Color32::GRAY, error: Color32::RED, required: Color32::BLUE };
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| note(ui, &s, "walls by default", s.dim));
         out.textures_delta.clear();
         let sizes: Vec<f32> = out
