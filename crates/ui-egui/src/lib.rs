@@ -174,7 +174,7 @@ pub struct UiState {
     /// The command search (S, Cmd/Ctrl+K).
     pub palette: bool,
     /// The open menu: `file`, `help`, `workspace`, `view`, or a toolbar panel's drop-down as
-    /// `<tab>/<panel>` (`mesh/Tet`).
+    /// `<tab>/<panel>` (`mesh/Mesh`).
     pub menu: Option<String>,
 }
 
@@ -3769,20 +3769,20 @@ mod tests {
         app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
         assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Mesh));
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Properties));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Materials));
         // A query and a failed command leave it; so does undo (Tools).
         app.run("mesh.quality", json!({})).ok();
         let _ = app.run("model.load.create", json!({"name": "bad"}));
         app.run("edit.undo", json!({})).unwrap();
-        assert_eq!(app.ui.tab, Tab::Properties);
+        assert_eq!(app.ui.tab, Tab::Materials);
         // A script follows its last command with a stage.
         app.run_script(&json!([{"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}}, {"command": "model.info", "params": {}}]))
             .unwrap();
         assert_eq!(app.ui.tab, Tab::Mesh);
         // The ribbon's own entries never move it.
-        app.ui.select_tab(Tab::Properties);
+        app.ui.select_tab(Tab::Materials);
         app.start("model.units").unwrap();
-        assert_eq!(app.ui.tab, Tab::Properties);
+        assert_eq!(app.ui.tab, Tab::Materials);
     }
 
     /// Two blocks meshed apart: the Merge Nodes form shows the nodes it would merge before OK,
@@ -4252,7 +4252,7 @@ mod tests {
             |app: &ModelApp, id: &str| crate::toolbar::describe(app)["entries"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap().clone();
         let plasticity = entry(&app, "model.material.plasticity");
         assert_eq!(plasticity["enabled"], false);
-        assert_eq!(plasticity["unavailable"]["reason"], "Needs a material — Properties › Material");
+        assert_eq!(plasticity["unavailable"]["reason"], "Needs a material — Materials › Material");
         assert_eq!(plasticity["unavailable"]["missing"][0]["provider"], "model.material.create");
         assert_eq!(entry(&app, "model.material.create")["enabled"], true);
         assert_eq!(entry(&app, "mesh.order.quadratic")["enabled"], false, "coming soon");
@@ -5195,7 +5195,7 @@ mod tests {
         // The search and a drop-down are drawn when their state says so.
         app.dialog = None;
         app.ui.palette = true;
-        app.ui.menu = Some("mesh/Tet".into());
+        app.ui.menu = Some("mesh/Mesh".into());
         app.ui.select_tab(Tab::Mesh);
         frame(&mut app);
         assert!(app.layout.contains_key("palette") && app.layout.contains_key("toolbar_dropdown"), "{:?}", app.layout.keys());

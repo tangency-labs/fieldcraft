@@ -57,6 +57,9 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("geometry.bodies", "body", ""),
     ("geometry.face.split", "split_face", ""),
     ("assembly.instance", "component", ""),
+    ("assembly.instance.set", "component", ""),
+    ("assembly.instance.move", "move", ""),
+    ("assembly.instance.pattern", "pattern", ""),
     ("interaction.contact.general", "contact_all", ""),
     ("interaction.contact.pair", "contact_new", ""),
     ("interaction.bolt", "fastener", ""),
@@ -141,7 +144,8 @@ mod tests {
     use fieldcraft_engine::catalogue::CATALOGUE;
 
     /// Every catalogue entry and window icon has artwork (ours or SolidCraft's), none falls back
-    /// to the placeholder, and every master of ours belongs to an entry or the window.
+    /// to the placeholder, and every master of ours belongs to an entry, a command an entry lists or
+    /// the window.
     #[test]
     fn every_entry_draws_and_every_master_has_an_entry() {
         let window = [
@@ -164,7 +168,8 @@ mod tests {
             assert!(!r.placeholder, "{id} has no icon");
         }
         for (id, _, _) in MASTERS {
-            assert!(id.starts_with("ui.") || CATALOGUE.iter().any(|c| c.id == *id), "assets/icons/{id}.svg belongs to no catalogue entry");
+            let listed = CATALOGUE.iter().any(|c| c.id == *id || c.more.contains(id) || c.covers.contains(id));
+            assert!(id.starts_with("ui.") || listed, "assets/icons/{id}.svg belongs to no catalogue entry or command an entry lists");
             assert!(!ALIASES.iter().any(|(a, ..)| a == id), "{id} is both an alias and a master");
         }
     }

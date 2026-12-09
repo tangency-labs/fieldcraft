@@ -238,7 +238,7 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                 // A group is as wide as its buttons; its label (and its arrow) must fit under them,
                 // so a short group's buttons widen to its label ("Boundary Conditions" over one
                 // button would run into the next group's label).
-                let widths: Vec<f32> = shown.iter().map(|c| button_width(&painter, c.label)).collect();
+                let widths: Vec<f32> = shown.iter().map(|c| button_width(&painter, c.button_label())).collect();
                 let k = solidcraft_theme::Tokens::get();
                 let label = painter.layout_no_wrap(panel.to_string(), kit::type_face::semibold(k.font_caption), k.text_dim).size().x;
                 let need = label + LABEL_ROOM;
@@ -255,7 +255,7 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                         .map(|(c, width)| ribbon::Button {
                             id: c.id,
                             run: c.id,
-                            label: c.label,
+                            label: c.button_label(),
                             name: c.label,
                             icon: c.id,
                             size: ribbon::ButtonSize { width: width + extra, min_width: ribbon::BUTTON_MIN_WIDTH + extra },
@@ -283,16 +283,8 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                 }
             })
             .collect();
-        let row = ribbon::Row {
-            groups,
-            labels,
-            small_icons: false,
-            accent,
-            exit: false,
-            reveal: None,
-            more_tip: "More toolbar panels",
-            handles: HANDLES,
-        };
+        let row =
+            ribbon::Row { groups, labels, small_icons: false, accent, exit: false, reveal: None, more_tip: "More toolbar panels", handles: HANDLES };
         let out = ribbon::show(ui, &row, Rect::from_min_max(pos2(r.left(), top), r.max), &mut |_| None);
         // FieldCraft's part of each button: its hover text and milestone badge.
         for d in &out.buttons {
@@ -624,8 +616,8 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
             for c in catalogue::CATALOGUE.iter() {
-                if !label_whole(painter, c.label, button_width(painter, c.label)) {
-                    cut.push(c.label);
+                if !label_whole(painter, c.button_label(), button_width(painter, c.button_label())) {
+                    cut.push(c.button_label());
                 }
             }
             assert!(!label_whole(painter, "Fluid Measurements", ribbon::BUTTON_MAX_WIDTH), "the kit's widest cuts it");
@@ -640,7 +632,7 @@ mod tests {
     fn a_drop_down_is_the_kits_menu_under_its_panel_label() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         app.ui.select_tab(Tab::Mesh);
-        let key = panel_key(Tab::Mesh, "Tet");
+        let key = panel_key(Tab::Mesh, "Mesh");
         app.ui.menu = Some(key.clone());
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, true);
@@ -653,10 +645,10 @@ mod tests {
         run(&mut app, Vec::new());
         run(&mut app, Vec::new());
         let menu = app.layout.get("toolbar_dropdown").copied().unwrap_or_else(|| panic!("drop-down not drawn"));
-        let label = app.panel_rects.iter().find(|(k, _)| *k == key).map(|(_, r)| *r).unwrap_or_else(|| panic!("no Tet label"));
+        let label = app.panel_rects.iter().find(|(k, _)| *k == key).map(|(_, r)| *r).unwrap_or_else(|| panic!("no Mesh label"));
         // Within the pixel the area is rounded to.
         assert!((menu.left_top() - label.left_bottom()).length() < 0.5, "menu {menu:?}, label {label:?}");
-        let entries = catalogue::panels(Tab::Mesh).find(|p| p.first().is_some_and(|c| c.panel == "Tet")).unwrap_or_default();
+        let entries = catalogue::panels(Tab::Mesh).find(|p| p.first().is_some_and(|c| c.panel == "Mesh")).unwrap_or_default();
         let rows = rows(&app, entries);
         for c in entries.iter() {
             let row = app.toolbar_rects.iter().rev().find(|(id, _, f)| *id == c.id && *f == Fit::Menu).map(|(_, r, _)| *r);

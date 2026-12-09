@@ -200,7 +200,7 @@
   "workspace.prepare.about": "פתיחת גאומטריה ורישות שלה",
   "workspace.prepare.tabs": "גאומטריה · רשת · כלים",
   "workspace.model.about": "חומרים, חתכים, שלבים, עומסים ותנאי שפה",
-  "workspace.model.tabs": "תכונות · הרכבה · שלבים · עומסים · אינטראקציות · כלים",
+  "workspace.model.tabs": "חומרים · עומסים · אינטראקציות · שלבים · כלים",
   "workspace.analysis.about": "בדיקת המודל, כתיבת קובצי קלט ופתרון",
   "workspace.analysis.tabs": "פתרון · כלים",
   "workspace.results.about": "צורות מעוותות, קווי מתאר, אופנים ובדיקות נקודתיות",

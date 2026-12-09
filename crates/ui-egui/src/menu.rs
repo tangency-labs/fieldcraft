@@ -1174,7 +1174,7 @@ mod tests {
             "Rename this boundary condition: every definition that refers to it follows",
             "Write the series to a CSV file",
             "Streamlines from the inlet",
-            "New Material: Properties › Material",
+            "New Material: Materials › Material",
             "Numbers are shown and typed in these units",
             "Count the commands that scripts, the control channel and AI agents run",
             "At start-up, at most once a day",

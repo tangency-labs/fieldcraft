@@ -294,7 +294,7 @@
   "workspace.prepare.about": "Ouvrir la géométrie et la mailler",
   "workspace.prepare.tabs": "Géométrie · Maillage · Outils",
   "workspace.model.about": "Matériaux, sections, étapes, charges et conditions aux limites",
-  "workspace.model.tabs": "Propriétés · Assemblage · Étapes · Charges et CL · Interactions · Outils",
+  "workspace.model.tabs": "Matériaux · Charges · Interactions · Étapes · Outils",
   "workspace.analysis.about": "Vérifier le modèle, écrire les fichiers d'entrée et résoudre",
   "workspace.analysis.tabs": "Résolution · Outils",
   "workspace.results.about": "Déformées, isovaleurs, modes et sondes",

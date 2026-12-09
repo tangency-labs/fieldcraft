@@ -294,7 +294,7 @@
   "workspace.prepare.about": "형상을 열고 메시를 만듭니다",
   "workspace.prepare.tabs": "형상 · 메시 · 도구",
   "workspace.model.about": "재료, 단면, 스텝, 하중, 경계조건을 정합니다",
-  "workspace.model.tabs": "속성 · 어셈블리 · 스텝 · 하중과 경계조건 · 상호작용 · 도구",
+  "workspace.model.tabs": "재료 · 하중 · 상호작용 · 스텝 · 도구",
   "workspace.analysis.about": "모델을 검사하고, 덱을 쓰고, 풉니다",
   "workspace.analysis.tabs": "풀이 · 도구",
   "workspace.results.about": "변형 형상, 등고선도, 모드, 프로브를 봅니다",
