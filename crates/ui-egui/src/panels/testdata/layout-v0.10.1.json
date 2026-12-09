@@ -1,0 +1,197 @@
+{
+  "format": "solidcraft.panel-layout",
+  "version": 2,
+  "layout": {
+    "version": 2,
+    "workspace": "fieldcraft.main",
+    "instances": [
+      {
+        "id": "browser",
+        "kind": "fieldcraft.browser",
+        "requested_open": true,
+        "memory": {
+          "section": "sec-browser",
+          "location": {
+            "type": "dock",
+            "zone": "left"
+          },
+          "section_index": 0,
+          "tab_index": 0,
+          "size": {
+            "width": 333.0,
+            "height": 520.0
+          },
+          "collapsed": false,
+          "column": "col-left",
+          "column_index": 0,
+          "column_width": 333.0,
+          "weight": 1.0
+        }
+      },
+      {
+        "id": "inspector",
+        "kind": "fieldcraft.inspector",
+        "requested_open": true,
+        "memory": {
+          "section": "sec-inspector",
+          "location": {
+            "type": "dock",
+            "zone": "right"
+          },
+          "section_index": 1,
+          "tab_index": 0,
+          "size": {
+            "width": 310.0,
+            "height": 360.0
+          },
+          "collapsed": false,
+          "column": "col-right",
+          "column_index": 0,
+          "column_width": 310.0,
+          "weight": 0.45
+        }
+      },
+      {
+        "id": "results",
+        "kind": "fieldcraft.results",
+        "requested_open": true,
+        "memory": {
+          "section": "sec-results",
+          "location": {
+            "type": "dock",
+            "zone": "right"
+          },
+          "section_index": 2,
+          "tab_index": 0,
+          "size": {
+            "width": 310.0,
+            "height": 420.0
+          },
+          "collapsed": false,
+          "column": "col-right",
+          "column_index": 0,
+          "column_width": 310.0,
+          "weight": 0.55
+        }
+      },
+      {
+        "id": "history",
+        "kind": "fieldcraft.history",
+        "requested_open": true,
+        "memory": {
+          "section": "sec-history",
+          "location": {
+            "type": "dock",
+            "zone": "bottom"
+          },
+          "section_index": 3,
+          "tab_index": 0,
+          "size": {
+            "width": 640.0,
+            "height": 40.0
+          },
+          "collapsed": false,
+          "column": null,
+          "column_index": 0,
+          "column_width": null,
+          "weight": 1.0
+        }
+      }
+    ],
+    "sections": [
+      {
+        "id": "sec-browser",
+        "location": {
+          "type": "dock",
+          "zone": "left"
+        },
+        "tabs": [
+          "browser"
+        ],
+        "active": "browser",
+        "size": {
+          "width": 333.0,
+          "height": 520.0
+        },
+        "collapsed": false,
+        "column": "col-left",
+        "weight": 1.0
+      },
+      {
+        "id": "sec-inspector",
+        "location": {
+          "type": "dock",
+          "zone": "right"
+        },
+        "tabs": [
+          "inspector"
+        ],
+        "active": "inspector",
+        "size": {
+          "width": 310.0,
+          "height": 360.0
+        },
+        "collapsed": false,
+        "column": "col-right",
+        "weight": 0.45
+      },
+      {
+        "id": "sec-results",
+        "location": {
+          "type": "dock",
+          "zone": "right"
+        },
+        "tabs": [
+          "results"
+        ],
+        "active": "results",
+        "size": {
+          "width": 310.0,
+          "height": 420.0
+        },
+        "collapsed": false,
+        "column": "col-right",
+        "weight": 0.55
+      },
+      {
+        "id": "sec-history",
+        "location": {
+          "type": "dock",
+          "zone": "bottom"
+        },
+        "tabs": [
+          "history"
+        ],
+        "active": "history",
+        "size": {
+          "width": 640.0,
+          "height": 40.0
+        },
+        "collapsed": false,
+        "column": null,
+        "weight": 1.0
+      }
+    ],
+    "columns": [
+      {
+        "id": "col-left",
+        "zone": "left",
+        "width": 333.0
+      },
+      {
+        "id": "col-right",
+        "zone": "right",
+        "width": 310.0
+      }
+    ]
+  },
+  "quarantine": [],
+  "section_snapshots": {},
+  "section_order": [
+    "sec-browser",
+    "sec-inspector",
+    "sec-results",
+    "sec-history"
+  ],
+  "retained_data": {}
+}

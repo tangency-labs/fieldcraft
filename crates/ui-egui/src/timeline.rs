@@ -51,7 +51,7 @@ impl Item {
 
 /// The journal and the undone commands as runs of the same command, rebuilt only when the journal
 /// or the undo history changed.
-fn cached_items(app: &mut ModelApp) -> (std::sync::Arc<Vec<Item>>, usize) {
+pub(crate) fn cached_items(app: &mut ModelApp) -> (std::sync::Arc<Vec<Item>>, usize) {
     let key = (app.session.revision(), app.session.journal.len(), app.session.undo_depth());
     match &app.timeline {
         Some((k, list)) if *k == key => (list.clone(), key.1),
@@ -367,7 +367,7 @@ impl history_bar::Contents for Steps<'_> {
 }
 
 /// An item's icon: its command's catalogue entry's.
-fn icon(item: &Item) -> &'static str {
+pub(crate) fn icon(item: &Item) -> &'static str {
     fieldcraft_engine::catalogue::entry_of(&item.command).map_or("ui.views", |c| c.id)
 }
 
