@@ -989,25 +989,21 @@ mod tests {
         }
     }
 
-    /// A meshed model's Materials node shows a highlighted ghost row; a click on it opens the
-    /// material form, and `ui.inspect` reports each node's state.
+    /// `ui.inspect` reports the browser as drawn: a meshed model shows Mesh with its mark and no
+    /// Materials node (the browser lists only what the model has).
     #[test]
-    fn a_ghost_row_click_starts_its_command() {
+    fn ui_inspect_reports_only_the_nodes_the_model_fills() {
         let mut app = ModelApp::new(Session::default());
         let ctx = egui::Context::default();
         let cube = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
         app.run("mesh.block", json!({"body": "B", "kind": "hex8", "corners": cube, "divisions": [1, 1, 1]})).unwrap();
         frame(&mut app, &ctx);
         let browser = call_in(&mut app, &ctx, "ui.inspect", json!({}))["result"]["browser"].clone();
-        let materials = browser.as_array().and_then(|b| b.iter().find(|n| n["node"] == "materials")).cloned().unwrap_or_default();
-        assert_eq!(materials["state"], "next", "{browser}");
-        assert_eq!(materials["add"][0]["command"], "model.material.create");
-        let at = app.layout[crate::browser::ghost_region(fieldcraft_engine::progress::Stage::Material)].center();
-        call_in(&mut app, &ctx, "ui.click", json!({"x": at.x, "y": at.y}));
-        for _ in 0..4 {
-            frame(&mut app, &ctx);
-        }
-        assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("model.material.create"));
+        let node = |name: &str| browser.as_array().and_then(|b| b.iter().find(|n| n["node"] == name)).cloned().unwrap_or_default();
+        assert_eq!(node("mesh")["shown"], true, "{browser}");
+        assert_eq!(node("materials")["shown"], false, "{browser}");
+        assert_eq!(node("materials")["state"], Value::Null, "{browser}");
+        assert!(app.layout.keys().all(|k| !k.starts_with("browser/add/")));
     }
 
     /// The cantilever's free end (x = 100), looked at from +x: picked by a simulated click and
