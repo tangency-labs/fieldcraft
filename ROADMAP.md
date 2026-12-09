@@ -231,9 +231,9 @@ last, and its submodelling and tolerance work can be picked up early by a contri
 
 ### Open questions for the maintainers
 
-1. **SolidCraft's parameter API.** Does the pinned `solidcraft-doc` expose reading and setting
-   parameters, and with what units and bounds? If not, that change is made in SolidCraft and pinned
-   here (docs/architecture.md, "SolidCraft pin").
+1. **SolidCraft's parameter API.** Answered (RFC 0005, section 1): the pinned `solidcraft-doc` already
+   lists, reads and atomically sets parameters and applies a design's range rules; `fieldcraft-geometry`
+   only has to keep the document and wrap it. No SolidCraft change is needed for M28.
 2. **Topology to CAD.** How faithful must the result be: a clean mesh for 3D printing, or a
    parametric B-rep the user keeps editing? The first needs M33 only; the second is a research task.
 3. **Target size.** What is the largest problem a study must handle on a laptop (cells in a topology
@@ -241,8 +241,9 @@ last, and its submodelling and tolerance work can be picked up early by a contri
    work comes.
 4. **Where the optimisers live.** A new `fieldcraft-opt` crate (proposed) or inside the engine.
    The pure crate keeps the algorithms testable and wasm-clean.
-5. **RFC.** This section is the plan; the design of the study document, the response interface and
-   the link crate each want an RFC in `docs/rfc/` (numbering after 0004) before M28 starts.
+5. **RFC.** This section is the plan. [RFC 0005](docs/rfc/0005-optimization-workbench-core.md) covers
+   M28 (design parameters, the study document, responses, `opt.evaluate`); the optimisers, the
+   link crate and the Optimize workspace's screens each want their own before their milestones start.
 
 ## 0.6.0: the UI/UX release
 
