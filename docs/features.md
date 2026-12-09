@@ -28,7 +28,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Clean up | Defeature — Take small holes, fillets, chamfers and bosses out for meshing, from a proposal list with each one on or off | ready | `geometry.defeature`, `geometry.defeature.propose`, (`geometry.defeature.delete`) |
 | Clean up | Stitch — Close an imported surface's gaps under a tolerance: open points welded, T-junctions split | ready | `geometry.stitch`, (`geometry.stitch.delete`) |
 | Clean up | Midsurface — Extract midsurfaces of thin parts for shell meshes | coming soon (M8) |  |
-| Parts | Instances — Part instances placed from SolidCraft occurrences | ready | `assembly.instance` |
+| Parts | Instances — Part instances placed from SolidCraft occurrences | ready | `assembly.instance`, (`assembly.instance.rename`) |
 | Parts | Set from Instance — A named geometry set holding the bodies of one part instance, or of every instance of a component | ready | `assembly.instance.set` |
 | Parts | Position — Move or rotate a part instance | coming soon (M7) |  |
 | Parts | Pattern — Linear or circular copies of a part instance | coming soon (M7) |  |

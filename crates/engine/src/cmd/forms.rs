@@ -3394,6 +3394,15 @@ pub const ASSEMBLY_INSTANCE: &[Field] = &[
     flag("visible_only", "Visible only").help("Leave out instances marked hidden in the design.").def("false"),
     flag("include_suppressed", "Include suppressed").help("Include suppressed pattern copies and suppressed parts.").def("true"),
 ];
+pub const ASSEMBLY_INSTANCE_RENAME: &[Field] = &[
+    reference("instance", "Instance", C::Instance)
+        .help("The instance to rename, by id, hierarchical path or unique display name.")
+        .hint("or give Component below"),
+    text("component", "Component")
+        .help("Rename this component on every instance placed from it instead of one instance.")
+        .hint("optional when Instance is set"),
+    text("to", "New name").help("The new name; another instance (or component) must not already have it.").req(),
+];
 pub const ASSEMBLY_INSTANCE_SET: &[Field] = &[
     NAME,
     reference("instance", "Instance", C::Instance)

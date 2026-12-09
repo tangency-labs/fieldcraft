@@ -342,6 +342,57 @@ impl Model {
         Ok(())
     }
 
+    /// Rename the display name of instance `key` (id, path or unique name) to `to`, and the
+    /// hierarchical `path` of it and its descendants. The id never changes. Refuses a name
+    /// another instance already has; the model is unchanged on error.
+    pub fn rename_instance(&mut self, key: &str, to: &str) -> Result<()> {
+        check_text("instance name", to, false)?;
+        if to.contains('/') {
+            return Err(Error::Invalid("an instance name cannot contain `/`".into()));
+        }
+        let target = self.instance(key).ok_or_else(|| Error::NotFound(format!("instance `{key}`")))?;
+        let (id, old_name, old_path) = (target.id.clone(), target.name.clone(), target.path.clone());
+        if self.instances.iter().any(|i| i.id != id && i.name == to) {
+            return Err(Error::Invalid(format!("an instance named `{to}` already exists")));
+        }
+        let new_path = old_path.strip_suffix(old_name.as_str()).map(|prefix| format!("{prefix}{to}"));
+        let mut next = self.instances.clone();
+        for inst in &mut next {
+            if inst.id == id {
+                inst.name = to.to_string();
+            }
+            let Some(new_path) = &new_path else { continue };
+            if inst.path == old_path {
+                inst.path = new_path.clone();
+            } else if let Some(rest) = inst.path.strip_prefix(old_path.as_str()).and_then(|r| r.strip_prefix('/')) {
+                inst.path = format!("{new_path}/{rest}");
+            }
+        }
+        for inst in &next {
+            inst.check()?;
+        }
+        self.instances = next;
+        Ok(())
+    }
+
+    /// Rename component `from` to `to` on every instance placed from it. Refuses a component
+    /// name other instances already use; the model is unchanged on error.
+    pub fn rename_component(&mut self, from: &str, to: &str) -> Result<()> {
+        check_text("component name", to, false)?;
+        if !self.instances.iter().any(|i| i.component == from) {
+            return Err(Error::NotFound(format!("component `{from}`")));
+        }
+        if from != to && self.instances.iter().any(|i| i.component == to) {
+            return Err(Error::Invalid(format!("a component named `{to}` already exists")));
+        }
+        for inst in &mut self.instances {
+            if inst.component == from {
+                inst.component = to.to_string();
+            }
+        }
+        Ok(())
+    }
+
     /// Build a geometry [`Set`] selecting the active bodies of instance `key` (and its descendants
     /// when `include_children` is true). Returns `(matched_instance_ids, body_names, set)`.
     pub fn body_set_for_instance(&self, key: &str, include_children: bool, include_hidden: bool) -> Result<(Vec<String>, Vec<String>, Set)> {
