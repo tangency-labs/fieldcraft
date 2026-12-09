@@ -1180,7 +1180,7 @@ mod tests {
     fn a_form_started_elsewhere_shows_its_tab() {
         use fieldcraft_engine::catalogue::{Tab, Workspace};
         let mut app = ModelApp::new(Session::default());
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Geometry));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Geometry));
         assert_eq!(call(&mut app, "ui.start", json!({"command": "model.material.create"}))["result"]["dialog"], "model.material.create");
         assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Materials));
     }
@@ -1396,8 +1396,8 @@ mod tests {
         // A workspace brings its first tab; a tab brings its workspace.
         let r = call(&mut app, "ui.set", json!({"workspace": "model"}));
         assert_eq!((r["result"]["workspace"].as_str(), r["result"]["tab"].as_str()), (Some("model"), Some("materials")));
-        let r = call(&mut app, "ui.set", json!({"tab": "solve"}));
-        assert_eq!(r["result"]["workspace"], "analysis");
+        let r = call(&mut app, "ui.set", json!({"tab": "view"}));
+        assert_eq!(r["result"]["workspace"], "results");
         let r = call(&mut app, "ui.start", json!({"command": "mesh.order.quadratic"}));
         assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("Quadratic is coming soon (M2)")));
     }
