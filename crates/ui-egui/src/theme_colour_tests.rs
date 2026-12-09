@@ -169,6 +169,22 @@ fn accent_text_reads_on_panels() {
     }
 }
 
+/// On the status washes (the Study feed's badges and check rows) body text reads at 4.5:1 and the
+/// ok and error marks at 3:1 (WCAG 1.4.11); the warning wash carries no warning-coloured mark.
+#[test]
+fn text_reads_on_the_status_washes() {
+    for (name, t) in themes() {
+        for (wash, mark) in [(t.ok_soft, Some(t.ok)), (t.warm_soft, None), (t.error_soft, Some(t.error))] {
+            let ratio = contrast(t.text, wash);
+            assert!(ratio >= 4.5, "{name}: text on {wash:?} is {ratio:.2}:1");
+            if let Some(mark) = mark {
+                let ratio = contrast(mark, wash);
+                assert!(ratio >= 3.0, "{name}: {mark:?} on {wash:?} is {ratio:.2}:1 (WCAG 1.4.11 non-text)");
+            }
+        }
+    }
+}
+
 /// Selected labels and buttons, whose text egui draws in the selection stroke's colour on the
 /// selection fill, read at 4.5:1.
 #[test]
