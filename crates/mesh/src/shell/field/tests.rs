@@ -3,7 +3,7 @@ use super::*;
 /// A grid of `n` × `m` cells of two triangles each over `(i, j) ↦ at(i, j)`, counter-clockwise
 /// when `at` runs along `i` then `j` counter-clockwise about the normal; `wrap` joins column `n`
 /// to column 0. Returns the points and triangles, vertex `(i, j)` numbered `j·cols + i`.
-fn grid(n: usize, m: usize, wrap: bool, at: impl Fn(usize, usize) -> P) -> (Vec<P>, Vec<[u32; 3]>) {
+pub(super) fn grid(n: usize, m: usize, wrap: bool, at: impl Fn(usize, usize) -> P) -> (Vec<P>, Vec<[u32; 3]>) {
     let cols = if wrap { n } else { n + 1 };
     let mut points = Vec::new();
     for j in 0..=m {
@@ -31,7 +31,7 @@ fn field(points: &[P], triangles: &[[u32; 3]], curve_edges: &[(u32, u32, u32)]) 
 }
 
 /// The unit square in 12 × 12 cells, its four sides curves 0 to 3.
-fn square() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
+pub(super) fn square() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
     let n = 12;
     let (points, tris) = grid(n, n, false, |i, j| [i as f64 / n as f64, j as f64 / n as f64, 0.0]);
     let id = |i: usize, j: usize| (j * (n + 1) + i) as u32;
@@ -47,7 +47,7 @@ fn square() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
 
 /// An open cylinder of radius 1 about z from z = 0 to 2, normals outwards, its end circles curves
 /// 0 and 1.
-fn cylinder() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
+pub(super) fn cylinder() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
     let (n, m) = (32, 12);
     let (points, tris) = grid(n, m, true, |i, j| {
         let a = std::f64::consts::TAU * i as f64 / n as f64;
@@ -64,7 +64,7 @@ fn cylinder() -> (Vec<P>, Vec<[u32; 3]>, Vec<(u32, u32, u32)>) {
 
 /// The unit sphere: an icosahedron with each triangle split in four `levels` times, the new points
 /// put on the sphere; normals outwards.
-fn sphere(levels: usize) -> (Vec<P>, Vec<[u32; 3]>) {
+pub(super) fn sphere(levels: usize) -> (Vec<P>, Vec<[u32; 3]>) {
     let g = (1.0 + 5f64.sqrt()) / 2.0;
     let mut points: Vec<P> = [
         [-1.0, g, 0.0],
