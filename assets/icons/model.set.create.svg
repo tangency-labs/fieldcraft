@@ -1,11 +1,23 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.set.create</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M5 7 C8 2 18 3 20 8 C22 13 19 21 12 20 C5 19 2 12 5 7 Z" fill="#2d4e70" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2.2 2"/>
-    <path d="M7.4 9 C7.4 8.116 8.116 7.4 9 7.4 C9.884 7.4 10.6 8.116 10.6 9 C10.6 9.884 9.884 10.6 9 10.6 C8.116 10.6 7.4 9.884 7.4 9 Z" fill="#dde2ea"/>
-    <path d="M13.4 8 C13.4 7.116 14.116 6.4 15 6.4 C15.884 6.4 16.6 7.116 16.6 8 C16.6 8.884 15.884 9.6 15 9.6 C14.116 9.6 13.4 8.884 13.4 8 Z" fill="#dde2ea"/>
-    <path d="M11.4 14 C11.4 13.116 12.116 12.4 13 12.4 C13.884 12.4 14.6 13.116 14.6 14 C14.6 14.884 13.884 15.6 13 15.6 C12.116 15.6 11.4 14.884 11.4 14 Z" fill="#dde2ea"/>
-    <path d="M6.4 15 C6.4 14.116 7.116 13.4 8 13.4 C8.884 13.4 9.6 14.116 9.6 15 C9.6 15.884 8.884 16.6 8 16.6 C7.116 16.6 6.4 15.884 6.4 15 Z" fill="#dde2ea"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M0 0 L64 0 L64 64 L0 64 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M32 5 L55.38 18.5 L32 32 L8.62 18.5 Z" fill="#e2e8ef"/>
+      <path d="M8.62 18.5 L32 32 L32 59 L8.62 45.5 Z" fill="#b8c3cf"/>
+      <path d="M55.38 18.5 L32 32 L32 59 L55.38 45.5 Z" fill="#826700"/>
+      <path d="M31.475 23.175 L39.275 27.675 L31.475 32.175 L23.685 27.675 Z" fill="#8e9faf"/>
+      <path d="M23.27 44.491 L31.06 48.991 L31.06 57.991 L23.27 53.491 Z" fill="#8e9faf"/>
+      <path d="M23.805 36.182 L31.595 40.682 L31.595 49.682 L23.805 45.182 Z" fill="#8e9faf"/>
+      <path d="M24.465 27.5 L32.255 32 L32.255 41 L24.465 36.5 Z" fill="#8e9faf"/>
+      <path d="M40.22 18.241 L48.02 22.741 L40.22 27.241 L32.43 22.741 Z" fill="#8e9faf"/>
+      <path d="M48.26 13.691 L56.06 18.191 L48.26 22.691 L40.47 18.191 Z" fill="#8e9faf"/>
+      <path d="M39.79 9.5 L16.41 23 M24.21 9.5 L47.59 23 M16.41 23 L16.41 50 M47.59 23 L47.59 50 M47.59 14 L24.21 27.5 M16.41 14 L39.79 27.5 M24.21 27.5 L24.21 54.5 M39.79 27.5 L39.79 54.5 M8.62 36.5 L32 50 M55.38 36.5 L32 50 M8.62 27.5 L32 41 M55.38 27.5 L32 41" fill="none" stroke="#236ead" stroke-width="1.5"/>
+      <path d="M32 32 L8.62 18.5 M32 32 L55.38 18.5 M32 32 L32 59" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32 5 L55.38 18.5 L55.38 45.5 L32 59 L8.62 45.5 L8.62 18.5 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

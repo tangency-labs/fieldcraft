@@ -1,9 +1,12 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>geometry.tessellate</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 12 C3 7.029 7.029 3 12 3 C16.971 3 21 7.029 21 12 C21 16.971 16.971 21 12 21 C7.029 21 3 16.971 3 12 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M12 12 L19.79 16.5 M12 12 L12 21 M12 12 L4.21 16.5 M12 12 L4.21 7.5 M12 12 L12 3 M12 12 L19.79 7.5" fill="none" stroke="#4f9ce8" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M19.79 16.5 L12 21 L4.21 16.5 L4.21 7.5 L12 3 L19.79 7.5 Z" fill="none" stroke="#4f9ce8" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 4.982 L55.385 18.482 L32.005 31.982 L8.625 18.482 Z" fill="#e2e8ef"/>
+      <path d="M8.625 18.482 L32.005 31.982 L32.005 58.982 L8.625 45.482 Z" fill="#b8c3cf"/>
+      <path d="M55.385 18.482 L32.005 31.982 L32.005 58.982 L55.385 45.482 Z" fill="#8e9faf"/>
+      <path d="M32.005 31.982 L8.625 18.482 M32.005 31.982 L55.385 18.482 M32.005 31.982 L32.005 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 4.982 L55.385 18.482 L55.385 45.482 L32.005 58.982 L8.625 45.482 L8.625 18.482 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M43.695 11.732 L20.315 25.232 M20.315 11.732 L43.695 25.232 M32.005 4.982 L32.005 18.482 M20.315 11.732 L20.315 25.232 M43.695 11.732 L43.695 25.232 M32.005 18.482 L32.005 31.982" fill="none" stroke="#236ead" stroke-width="1.5"/>
+    </g>
   </g>
 </svg>

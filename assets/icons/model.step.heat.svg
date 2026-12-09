@@ -1,7 +1,14 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.step.heat</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M12 3 C15 7 19 10 18 15 C17 19 14 21 12 21 C9 21 6 19 6 15 C6 12 8 11 9 8 C10 10 11 11 12 11 C12 8 11 6 12 3 Z" fill="#f0b44a" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M0 -1.9 L64 -1.9 L64 62.1 L0 62.1 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M21.328 39.065 C16.675 34.412 25.981 29.759 21.328 25.106 C16.675 20.453 25.981 15.8 21.328 11.147" fill="none" stroke="#c06f00" stroke-width="2.6"/>
+      <path d="M31.533 44.959 C26.88 40.306 36.186 35.653 31.533 31 C26.88 26.347 36.186 21.694 31.533 17.041" fill="none" stroke="#c06f00" stroke-width="2.6"/>
+      <path d="M41.739 50.853 C37.086 46.2 46.392 41.547 41.739 36.894 C37.086 32.241 46.392 27.588 41.739 22.935" fill="none" stroke="#c06f00" stroke-width="2.6"/>
+    </g>
   </g>
 </svg>

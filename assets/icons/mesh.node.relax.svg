@@ -1,10 +1,17 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.node.relax</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 12 C3 7.029 7.029 3 12 3 C16.971 3 21 7.029 21 12 C21 16.971 16.971 21 12 21 C7.029 21 3 16.971 3 12 Z" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2 2"/>
-    <path d="M5 12 L19 12 M12 5 L12 19" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M7.5 8 L16.5 8 M7.5 16 L16.5 16 M8 7.5 L8 16.5 M16 7.5 L16 16.5" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M9.6 12 C9.6 10.675 10.675 9.6 12 9.6 C13.325 9.6 14.4 10.675 14.4 12 C14.4 13.325 13.325 14.4 12 14.4 C10.675 14.4 9.6 13.325 9.6 12 Z" fill="#4f9ce8" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 12.182 L61.105 28.982 L32.005 45.782 L2.905 28.982 Z" fill="#e2e8ef"/>
+      <path d="M2.905 28.982 L32.005 45.782 L32.005 51.782 L2.905 34.982 Z" fill="#b8c3cf"/>
+      <path d="M61.105 28.982 L32.005 45.782 L32.005 51.782 L61.105 34.982 Z" fill="#8e9faf"/>
+      <path d="M32.005 45.782 L2.905 28.982 M32.005 45.782 L61.105 28.982 M32.005 45.782 L32.005 51.782" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 12.182 L61.105 28.982 L61.105 34.982 L32.005 51.782 L2.905 34.982 L2.905 28.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 12.182 L22.345 17.762 L12.575 23.402 L2.905 28.982 M32.005 12.182 L41.665 17.762 L51.435 23.402 L61.105 28.982 M41.665 17.762 L36.885 22.545 L22.235 28.982 L12.575 34.562 M22.345 17.762 L36.305 21.782 L41.775 28.982 L51.435 34.562 M51.435 23.402 L41.775 28.982 L32.005 34.622 L22.345 40.202 M12.575 23.402 L22.235 28.982 L32.005 34.622 L41.665 40.202 M61.105 28.982 L51.435 34.562 L41.665 40.202 L32.005 45.782 M2.905 28.982 L12.575 34.562 L22.345 40.202 L32.005 45.782" fill="none" stroke="#236ead" stroke-width="2.2"/>
+      <path d="M32.005 45.782 L2.905 28.982 M32.005 45.782 L61.105 28.982 M32.005 45.782 L32.005 51.782" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 12.182 L61.105 28.982 L61.105 34.982 L32.005 51.782 L2.905 34.982 L2.905 28.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M34.005 29.672 L36.885 22.545" fill="none" stroke="#c06f00" stroke-width="1.6"/>
+      <path d="M35.904 21.782 A1.046 0.956 0 1 0 37.996 21.782 A1.046 0.956 0 1 0 35.904 21.782 Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.6"/>
+    </g>
+    <path d="M33.952 30.154 L33.198 26.483 L36.905 27.847 Z" fill="#c06f00" stroke="#c06f00" stroke-width="1.4"/>
   </g>
 </svg>

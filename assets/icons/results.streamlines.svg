@@ -1,11 +1,17 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>results.streamlines</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 7 C9 7 9 4 13 4 C17 4 17 7 21 7" fill="none" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 12 C9 12 9 9 13 9 C17 9 17 12 21 12" fill="none" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 17 C9 17 9 14 13 14 C17 14 17 17 21 17" fill="none" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M18.72 18.25 L21 17 L18.72 15.75" fill="none" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 21 L21 21" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M0 0 L64 0 L64 64 L0 64 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M4 10 C20 10 24 5.2 32 5.2 C40 5.2 44 10 60 10" fill="none" stroke="#b8c3cf" stroke-width="3.2"/>
+      <path d="M4 20 C20 20 24 8.8 32 8.8 C40 8.8 44 20 60 20" fill="none" stroke="#8e9faf" stroke-width="3.2"/>
+      <path d="M4 44 C20 44 24 55.2 32 55.2 C40 55.2 44 44 60 44" fill="none" stroke="#8e9faf" stroke-width="3.2"/>
+      <path d="M4 54 C20 54 24 58.8 32 58.8 C40 58.8 44 54 60 54" fill="none" stroke="#b8c3cf" stroke-width="3.2"/>
+      <path d="M4 32 L18 32 M46 32 L60 32" fill="none" stroke="#236ead" stroke-width="3.2"/>
+      <circle cx="32" cy="32" r="11" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

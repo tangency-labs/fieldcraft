@@ -1,10 +1,16 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.fluid_domain.boundary</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 5 L21 5 M3 19 L21 19" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 9.5 L9 9.5 M6.19 11.03 L9 9.5 L6.19 7.97" fill="none" stroke="#f0b44a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 14.5 L9 14.5 M6.19 16.03 L9 14.5 L6.19 12.97" fill="none" stroke="#f0b44a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M15 12 L21 12 M18.19 13.53 L21 12 L18.19 10.47" fill="none" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M0 0 L64 0 L64 64 L0 64 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M32 8 L52.78 20 L32 32 L11.22 20 Z" fill="#e2e8ef" opacity="0.35"/>
+      <path d="M11.22 27 C18.14 25 25.07 41 32 39 L32 56 L11.22 44 Z" fill="#c06f00" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M52.78 27 L32 39 L32 56 L52.78 44 Z" fill="#236ead" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32 15 C38.93 13 45.86 29 52.78 27 L32 39 C25.07 41 18.14 25 11.22 27 Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M11.22 27 L11.22 20 M32 56 L32 32 M52.78 44 L52.78 20 M32 8 L52.78 20 M52.78 20 L32 32 M32 32 L11.22 20 M11.22 20 L32 8" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.5"/>
+    </g>
   </g>
 </svg>

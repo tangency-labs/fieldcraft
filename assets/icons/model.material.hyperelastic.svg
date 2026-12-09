@@ -1,8 +1,16 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.material.hyperelastic</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M4 3 L4 20 L21 20" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M4 20 C8 14 11 13 14 12 C17 11 19 7 20.5 3" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 15.232 L46.555 23.632 M46.555 23.632 L32.005 32.032 M32.005 32.032 L17.455 23.632 M17.455 23.632 L32.005 15.232 M46.555 23.632 L46.555 40.432 M32.005 32.032 L32.005 48.832 M17.455 23.632 L17.455 40.432 M46.555 40.432 L32.005 48.832 M32.005 48.832 L17.455 40.432" fill="none" stroke="#6f879c" stroke-width="2" stroke-dasharray="3 4"/>
+      <path d="M26.545 17.332 L48.375 29.932 L37.465 36.232 L15.635 23.632 Z" fill="#b9ddf8"/>
+      <path d="M15.635 23.632 L37.465 36.232 L37.465 46.732 L15.635 34.132 Z" fill="#328bd3"/>
+      <path d="M48.375 29.932 L37.465 36.232 L37.465 46.732 L48.375 40.432 Z" fill="#236ead"/>
+      <path d="M37.465 36.232 L15.635 23.632 M37.465 36.232 L48.375 29.932 M37.465 36.232 L37.465 46.732" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M26.545 17.332 L48.375 29.932 L48.375 40.432 L37.465 46.732 L15.635 34.132 L15.635 23.632 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M19.185 24.712 L13.895 21.532" fill="none" stroke="#236ead" stroke-width="3.4"/>
+      <path d="M9.185 18.712 L17.415 18.582 L12.955 26.032 Z" fill="#236ead" stroke="#236ead" stroke-width="1.4"/>
+      <path d="M44.825 39.362 L50.115 42.532" fill="none" stroke="#236ead" stroke-width="3.4"/>
+      <path d="M54.825 45.362 L46.595 45.482 L51.055 38.032 Z" fill="#236ead" stroke="#236ead" stroke-width="1.4"/>
+    </g>
   </g>
 </svg>

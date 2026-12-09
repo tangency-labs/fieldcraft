@@ -1,8 +1,25 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>results.display_group</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M2.5 12 C6 5.5 18 5.5 21.5 12 C18 18.5 6 18.5 2.5 12 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M8.5 12 C8.5 10.067 10.067 8.5 12 8.5 C13.933 8.5 15.5 10.067 15.5 12 C15.5 13.933 13.933 15.5 12 15.5 C10.067 15.5 8.5 13.933 8.5 12 Z" fill="#4f9ce8" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M-0.25 1 L63.75 1 L63.75 65 L-0.25 65 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M18.66 15.8 L32.52 23.8 L18.66 31.8 L4.81 23.8 Z" fill="#e2e8ef" opacity="0.55"/>
+      <path d="M18.66 15.8 L32.52 23.8 L18.66 31.8 L4.81 23.8 Z" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.45"/>
+      <path d="M4.81 23.8 L18.66 31.8 L18.66 46.2 L4.81 38.2 Z" fill="#b8c3cf" opacity="0.55"/>
+      <path d="M4.81 23.8 L18.66 31.8 L18.66 46.2 L4.81 38.2 Z" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.45"/>
+      <path d="M32.52 23.8 L18.66 31.8 L18.66 46.2 L32.52 38.2 Z" fill="#8e9faf" opacity="0.55"/>
+      <path d="M32.52 23.8 L18.66 31.8 L18.66 46.2 L32.52 38.2 Z" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.45"/>
+      <path d="M40.84 28.6 L54.69 36.6 L40.84 44.6 L26.98 36.6 Z" fill="#e2e8ef"/>
+      <path d="M26.98 36.6 L40.84 44.6 L40.84 59 L26.98 51 Z" fill="#b8c3cf"/>
+      <path d="M54.69 36.6 L40.84 44.6 L40.84 59 L54.69 51 Z" fill="#8e9faf"/>
+      <path d="M40.84 44.6 L26.98 36.6 M40.84 44.6 L54.69 36.6 M40.84 44.6 L40.84 59" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M40.84 28.6 L54.69 36.6 L54.69 51 L40.84 59 L26.98 51 L26.98 36.6 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <circle cx="47.75" cy="16" r="11" fill="#ffffff" stroke="#34465b" stroke-width="2.6"/>
+      <path d="M40.75 16 C45.417 11.333 50.083 11.333 54.75 16 C50.083 20.667 45.417 20.667 40.75 16 Z" fill="#ffffff" stroke="#236ead" stroke-width="2.2"/>
+      <circle cx="47.75" cy="16" r="2.6" fill="#236ead"/>
+    </g>
   </g>
 </svg>
