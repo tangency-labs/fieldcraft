@@ -1364,6 +1364,15 @@ faces and bodies share an edge.
   to replace it), and the exact corner check. The later upgrade with fewer singularities,
   J. Huang, Y. Zhou, M. Nießner, J. R. Shewchuk, L. J. Guibas, *QuadriFlow*, CGF 37(5):147–160,
   2018, DOI [10.1111/cgf.13498](https://doi.org/10.1111/cgf.13498), is not in it.
+  **On a GPU** (#1463, `fieldcraft-mesh-gpu`, `mesh.shell` with `backend: "gpu"`): both fields'
+  colour phases as compute dispatches, from §3.4 of Jakob et al. (the phases of a colouring run
+  in parallel because no two of their vertices are neighbours) and QuadriFlow's account of
+  running the same field steps on a GPU (cited for the approach only; none of its code is
+  used). Our own: single precision with each lattice point and each link relative to its vertex,
+  so the precision follows the element and not the model; 1 − cos of a turn computed as
+  |r × q|²/(1 + cos), which single precision does not round away for small turns; the
+  hierarchy, the starts, the caps and the small levels kept on the CPU; the field checked
+  against the CPU's within stated tolerances, and the mesh built and certified on the CPU.
 
 ## Part C: Datasets and benchmarks
 
