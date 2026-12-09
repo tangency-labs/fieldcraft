@@ -66,7 +66,17 @@ pub(crate) struct Cdt {
     mark: Vec<u32>,
     epoch: u32,
     max_tris: usize,
+    /// The super-triangle's corners, counterclockwise.
+    outer: [u32; 3],
+    /// Triangles inside the region (counted once `build` has marked them), and the most allowed
+    /// ([`Cdt::limit_inside`]).
+    inside: usize,
+    max_inside: usize,
 }
+
+/// Boundary points, boundary edges, flips and triangles marked between looks at whether the
+/// command was cancelled.
+const POLL: usize = 1024;
 
 /// Steiner points keep this fraction of the local size from vertices (and, through the
 /// caller's guard, from the boundary).
@@ -140,6 +150,9 @@ impl Cdt {
             mark: vec![0],
             epoch: 0,
             max_tris,
+            outer: [s, s + 1, s + 2],
+            inside: 0,
+            max_inside: usize::MAX,
         };
         for v in [s, s + 1, s + 2] {
             if let Some(x) = cdt.vt.get_mut(v as usize) {
@@ -161,20 +174,28 @@ impl Cdt {
         };
         let mut order: Vec<(u64, u32)> = region.pts.iter().enumerate().map(|(i, p)| (key(p), i as u32)).collect();
         order.sort_unstable();
-        for (_, v) in order {
+        for (i, (_, v)) in order.into_iter().enumerate() {
+            if i.is_multiple_of(POLL) {
+                fieldcraft_model::progress::check()?;
+            }
             if !cdt.insert(v, None)? {
                 return Err(err("a boundary point could not be inserted"));
             }
         }
         for l in &region.loops {
             for (i, &a) in l.iter().enumerate() {
+                if i.is_multiple_of(POLL) {
+                    fieldcraft_model::progress::check()?;
+                }
                 let b = l.get((i + 1) % l.len()).copied().ok_or_else(|| err("loop"))?;
                 cdt.recover(a, b)?;
             }
         }
         cdt.classify()?;
+        cdt.inside = cdt.tris.iter().filter(|t| t.alive && t.inside).count();
         #[cfg(test)]
         assert_eq!(cdt.verify(), Ok(()), "after build");
+        fieldcraft_model::progress::check()?;
         Ok(cdt)
     }
 
@@ -270,7 +291,22 @@ impl Cdt {
                 }
             }
             if bad.is_empty() && edges.len() == cavity.len() + 2 {
+                // Room for the two triangles more than the cavity gives back, checked before
+                // anything changes.
+                if self.free.len().saturating_add(self.max_tris.saturating_sub(self.tris.len())) < 2 {
+                    return Err(Error::Limit(format!("the triangulation exceeds {} triangles", self.max_tris)));
+                }
+                let mut inside = self.inside;
+                if steiner.is_some() {
+                    // A Steiner point goes in inside the region only, its cavity never crosses the
+                    // boundary, and it makes two triangles more than it removes.
+                    inside = inside.saturating_add(2);
+                    if inside > self.max_inside {
+                        return Err(Error::Limit(format!("the triangulation exceeds {} triangles inside its region", self.max_inside)));
+                    }
+                }
                 self.retriangulate(v, &cavity, &edges, tri0.inside)?;
+                self.inside = inside;
                 return Ok(true);
             }
             if bad.contains(&t0) || bad.is_empty() {
@@ -463,6 +499,9 @@ impl Cdt {
             let mut steps = 0usize;
             while let Some((u, w)) = queue.pop_front() {
                 steps += 1;
+                if steps.is_multiple_of(POLL) {
+                    fieldcraft_model::progress::check()?;
+                }
                 if steps > cap {
                     return Err(Error::Limit(format!("boundary edge recovery did not finish in {cap} flips")));
                 }
@@ -577,6 +616,9 @@ impl Cdt {
             let mut next = Vec::new();
             let mut k = 0;
             while let Some(&t) = current.get(k) {
+                if k.is_multiple_of(POLL) {
+                    fieldcraft_model::progress::check()?;
+                }
                 k += 1;
                 let tri = *self.t(t)?;
                 for i in 0..3 {
@@ -615,20 +657,43 @@ impl Cdt {
     }
 
     /// Try to insert Steiner point `p` (located from `hint`), at least `min_distance` from the
-    /// vertices of its cavity.
+    /// vertices of its cavity. A point outside the super-triangle (the circumcentre of a flat
+    /// triangle) is in no triangle: refused like any other outside the region.
     fn try_steiner(&mut self, p: Point2, hint: u32, min_distance: f64) -> Result<bool> {
+        let [a, b, c] = self.outer;
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            if orient2d(self.p(u)?, self.p(v)?, &p) != Sign::Positive {
+                return Ok(false);
+            }
+        }
         let v = self.pts.len() as u32;
         self.pts.push(p.coords());
         self.p2.push(p);
         self.vt.push(NONE);
         self.last = hint;
-        let ok = self.insert(v, Some(min_distance))?;
-        if !ok {
+        let out = self.insert(v, Some(min_distance));
+        if !matches!(out, Ok(true)) {
             self.pts.pop();
             self.p2.pop();
             self.vt.pop();
         }
-        Ok(ok)
+        out
+    }
+
+    /// Allow at most `max` triangles inside the region from here on: a Steiner point that would
+    /// make more is an [`Error::Limit`] and leaves the triangulation as it was. `build`'s cap
+    /// counts storage, the triangles outside the region included.
+    pub fn limit_inside(&mut self, max: usize) {
+        self.max_inside = max;
+    }
+
+    /// Insert the point `c` as a Steiner point: refused, leaving the triangulation as it was, when
+    /// it lies outside the region or the model's range, on a vertex, or within `min_distance` of
+    /// a vertex of its cavity. Whether it went in.
+    pub fn insert_point(&mut self, c: [f64; 2], min_distance: f64) -> Result<bool> {
+        let Some(p) = steiner_point(c) else { return Ok(false) };
+        let hint = self.last;
+        self.try_steiner(p, hint, min_distance)
     }
 
     /// Delaunay refinement of the inside triangles to `scale × size field`. A Steiner point `p`
