@@ -719,6 +719,16 @@ fn the_field_method_is_refused_where_it_does_not_apply() {
     let fast = ShellOptions { size: 0.1, kind: ShellKind::Quad4, allow_triangles: true, ..ShellOptions::default() };
     let m = s.mesh_with(&[None], &fast).unwrap();
     assert!(m.triangles.is_empty() && m.report.lattice.is_none());
+    // The GPU backend smooths the field method's fields only, and needs a registered device (the
+    // mesh crate's tests register none): both refused before the remesh.
+    let gpu = field::FieldBackend::Device;
+    assert!(matches!(s.mesh_with(&[None], &ShellOptions { backend: gpu, ..fast }), Err(Error::Invalid(_))));
+    let out = s.mesh_with(&[None], &ShellOptions { backend: gpu, ..field_method(0.1) });
+    assert!(matches!(&out, Err(Error::Unsupported(m)) if m.contains("no field device")), "{out:?}");
+    // On the CPU the report names no device.
+    let m = s.mesh_with(&[None], &field_method(0.1)).unwrap();
+    let l = m.report.lattice.unwrap();
+    assert_eq!((l.device, l.device_levels), (None, 0));
 }
 
 #[test]

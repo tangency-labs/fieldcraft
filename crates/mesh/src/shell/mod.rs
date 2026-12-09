@@ -126,6 +126,9 @@ pub struct ShellOptions {
     /// Whether a quadrilateral mesh may keep triangles (quad-dominant): the field method needs
     /// it for now; the fast method splits every element into quadrilaterals and ignores it.
     pub allow_triangles: bool,
+    /// Where the field method's fields are smoothed ([`field::FieldBackend`]): the CPU, or the
+    /// registered field device (a GPU). The mesh is made and checked on the CPU either way.
+    pub backend: field::FieldBackend,
 }
 
 /// The elements of a shell mesh.
@@ -157,15 +160,19 @@ impl Default for ShellOptions {
             kind: ShellKind::Tri3,
             method: QuadMethod::Fast,
             allow_triangles: false,
+            backend: field::FieldBackend::Cpu,
         }
     }
 }
 
 impl ShellOptions {
-    /// Whether the kind, the method and the triangles allowed go together. [`shell_mesh`] checks
-    /// it too; a caller with costly geometry to prepare asks first.
+    /// Whether the kind, the method, the triangles allowed and the backend go together.
+    /// [`shell_mesh`] checks it too; a caller with costly geometry to prepare asks first.
     pub fn check_method(&self) -> Result<()> {
         if self.method != QuadMethod::Field {
+            if self.backend == field::FieldBackend::Device {
+                return Err(Error::Invalid("the GPU backend smooths the field method's fields: mesh with the field method, or on the CPU".into()));
+            }
             return Ok(());
         }
         if self.kind != ShellKind::Quad4 {
@@ -504,6 +511,9 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
             format!(" cover the surface, more than the {} elements allowed: mesh coarser or allow more", options.max_elements)
         ]));
     }
+    // The field device, if asked for, opened before the remesh: a build or a machine without one
+    // is refused before the work, not after it.
+    let device = field::device::open(options.backend)?;
     let target = Tessellation::of_faces(points.clone(), tris.clone(), tface.clone(), input.analytic.to_vec());
     let mut w = Work {
         points,
@@ -537,7 +547,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     match (options.kind, options.method) {
         (ShellKind::Tri3, _) => w.finish(),
         (ShellKind::Quad4, QuadMethod::Fast) => w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps),
-        (ShellKind::Quad4, QuadMethod::Field) => w.lattice_quads(),
+        (ShellKind::Quad4, QuadMethod::Field) => w.lattice_quads(device),
     }
 }
 
