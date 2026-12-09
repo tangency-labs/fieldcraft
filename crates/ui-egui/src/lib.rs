@@ -57,6 +57,7 @@ pub mod node_move;
 pub mod orbit;
 pub mod palette;
 pub mod panels;
+mod parts;
 pub mod path_panel;
 pub mod privacy;
 pub mod reply;
