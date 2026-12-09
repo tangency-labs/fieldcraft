@@ -11,10 +11,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Icons derived from SolidCraft brand-licensed masters: not converted until ADR 0001 records a
-/// basis for them.
-const HELD: [&str; 3] = ["mesh.hex.loft", "mesh.hex.revolve", "mesh.hex.sweep"];
-
 /// Largest input accepted (bytes) and most elements read.
 const MAX_BYTES: usize = 1 << 20;
 const MAX_ELEMENTS: usize = 4096;
@@ -52,7 +48,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", from.display()))?
         .flatten()
         .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".svg")).map(str::to_string))
-        .filter(|id| !HELD.contains(&id.as_str()) && (only.is_empty() || only.contains(&id.as_str())))
+        .filter(|id| only.is_empty() || only.contains(&id.as_str()))
         .collect();
     picked.sort();
     if picked.is_empty() {
@@ -60,9 +56,15 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     }
     // (from colour, role) -> (role colour, distance, icons)
     let mut table: BTreeMap<(String, &str), (&str, f64, Vec<String>)> = BTreeMap::new();
+    let (mut written, mut placeholders) = (0usize, 0usize);
     for id in &picked {
         let svg_path = from.join(format!("{id}.svg"));
         let svg = std::fs::read_to_string(&svg_path).map_err(|e| format!("{}: {e}", svg_path.display()))?;
+        if is_placeholder(&svg).map_err(|e| format!("{id}: {e}"))? {
+            placeholders += 1;
+            continue;
+        }
+        written += 1;
         let master = master(&svg).map_err(|e| format!("{id}: {e}"))?;
         let out = root.join(format!("assets/icons/{id}.svg"));
         std::fs::write(&out, master.svg).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -73,7 +75,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             }
         }
     }
-    println!("icons: wrote {} masters", picked.len());
+    println!("icons: wrote {written} masters, skipped {placeholders} placeholders");
     for ((from, role), (to, distance, ids)) in &table {
         println!("  {from} -> {role} {to}  ΔE {distance:.3}  {}", ids.join(", "));
     }
@@ -167,14 +169,12 @@ struct Converter {
     mask: usize,
 }
 
-fn master(svg: &str) -> Result<Master, String> {
-    if svg.len() > MAX_BYTES {
-        return Err(format!("input is over {MAX_BYTES} bytes"));
-    }
-    let mut c = Converter { out: Vec::new(), snaps: Vec::new(), stack: Vec::new(), clip: 0, mask: 0 };
+/// The SVG's tags in order, without the declaration, comments and the title with its text; at
+/// most [`MAX_ELEMENTS`] opening tags.
+fn tags(svg: &str) -> Result<Vec<Tag>, String> {
+    let mut out = Vec::new();
     let mut rest = svg;
     let mut elements = 0usize;
-    let mut root_seen = false;
     while let Some(lt) = rest.find('<') {
         rest = &rest[lt..];
         if let Some(r) = rest.strip_prefix("<?") {
@@ -194,13 +194,40 @@ fn master(svg: &str) -> Result<Master, String> {
             }
             continue;
         }
+        if !tag.closing {
+            elements += 1;
+            if elements > MAX_ELEMENTS {
+                return Err(format!("more than {MAX_ELEMENTS} elements"));
+            }
+        }
+        out.push(tag);
+    }
+    Ok(out)
+}
+
+/// The library marks an icon still to draw with one shape named `placeholder` (a dashed frame):
+/// an artboard whose every shape bears that name is no master.
+const PLACEHOLDER: &str = "placeholder";
+
+/// Whether the artboard holds only placeholder shapes (and at least one).
+fn is_placeholder(svg: &str) -> Result<bool, String> {
+    let shapes: Vec<Tag> = tags(svg)?
+        .into_iter()
+        .filter(|t| !t.closing && matches!(t.name.as_str(), "path" | "circle" | "ellipse" | "rect" | "line" | "polyline" | "polygon"))
+        .collect();
+    Ok(!shapes.is_empty() && shapes.iter().all(|t| t.get("id") == Some(PLACEHOLDER)))
+}
+
+fn master(svg: &str) -> Result<Master, String> {
+    if svg.len() > MAX_BYTES {
+        return Err(format!("input is over {MAX_BYTES} bytes"));
+    }
+    let mut c = Converter { out: Vec::new(), snaps: Vec::new(), stack: Vec::new(), clip: 0, mask: 0 };
+    let mut root_seen = false;
+    for tag in tags(svg)? {
         if tag.closing {
             c.close(&tag.name)?;
             continue;
-        }
-        elements += 1;
-        if elements > MAX_ELEMENTS {
-            return Err(format!("more than {MAX_ELEMENTS} elements"));
         }
         if tag.name == "svg" {
             if root_seen || !c.stack.is_empty() {
@@ -463,6 +490,16 @@ mod tests {
 
     fn ok(body: &str) -> Master {
         master(&wrap(body)).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// An artboard holding only its placeholder frame is skipped; one with drawn art beside it is not.
+    #[test]
+    fn placeholders_are_not_masters() {
+        let frame = r##"<path id="placeholder" d="M12 6 L52 6 Z" fill="none" stroke="#9aa2ae" stroke-dasharray="4 3"/>"##;
+        assert!(is_placeholder(&wrap(frame)).unwrap());
+        assert!(!is_placeholder(&wrap(&format!(r##"{frame}<circle cx="32" cy="32" r="4" fill="#236ead"/>"##))).unwrap());
+        assert!(!is_placeholder(&wrap(r##"<circle cx="32" cy="32" r="4" fill="#236ead"/>"##)).unwrap());
+        assert!(!is_placeholder(&wrap("")).unwrap(), "an empty artboard is no placeholder");
     }
 
     #[test]
