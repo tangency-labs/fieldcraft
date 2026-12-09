@@ -301,8 +301,50 @@ impl Form<'_> {
                 }
                 continue;
             }
+            if addable(f) && !present(obj, f) {
+                continue;
+            }
             self.field(ui, f, obj, prefix, depth);
         }
+        self.add_links(ui, fields, obj, prefix);
+    }
+
+    /// One "+ Add <word>" link per word of `fields`' absent [`addable`] groups, in schema order:
+    /// its kit menu lists them, and the one picked is added prefilled.
+    fn add_links(&mut self, ui: &mut Ui, fields: &'static [Field], obj: &mut Map<String, Value>, prefix: &str) {
+        let absent: Vec<&'static Field> = fields.iter().filter(|f| addable(f) && !present(obj, f)).collect();
+        let mut words: Vec<&'static str> = Vec::new();
+        for f in &absent {
+            if !words.contains(&f.adds) {
+                words.push(f.adds);
+            }
+        }
+        for word in words {
+            let id = self.id(prefix).with(("adds", word));
+            let link = kit::button(ui, format!("+ Add {word}"), kit::Button::Ghost);
+            let opened = link.clicked();
+            if !opened && !ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+                continue;
+            }
+            let items: Vec<kit::Item> = absent
+                .iter()
+                .filter(|f| f.adds == word)
+                .map(|f| kit::Item { tip: (!f.help.is_empty()).then(|| f.help.to_string()), ..kit::Item::action(f.key, f.label, "") })
+                .collect();
+            let out = kit::Menu::popup(ui.ctx(), id, kit::MenuAnchor::Rect(link.rect), &items, opened);
+            ui.data_mut(|d| d.insert_temp(id, !(out.close || out.picked.is_some())));
+            if let Some(f) = out.picked.and_then(|item| absent.iter().find(|f| f.key == item.id)) {
+                self.add(f, obj, &join(prefix, f.key));
+            }
+        }
+    }
+
+    /// Optional group `f` added to `obj`, prefilled.
+    fn add(&mut self, f: &Field, obj: &mut Map<String, Value>, path: &str) {
+        let filled = schema::prefill(&[Field { required: true, ..*f }], &json!({}));
+        let start = filled.get(f.key).cloned().unwrap_or_else(|| if matches!(f.kind, Kind::Rows { .. }) { json!([]) } else { json!({}) });
+        obj.insert(f.key.into(), start);
+        self.touch(path);
     }
 
     /// A Type row: the variant's drop-down. Returns the tag picked.
@@ -1268,15 +1310,30 @@ impl Form<'_> {
         out
     }
 
-    /// A group, a keyed variant or a list of rows: a sub-heading (with a checkbox when optional),
-    /// then its fields, indented.
+    /// A group, a keyed variant or a list of rows: a sub-heading (a checkbox when optional, a
+    /// remove control when [`addable`]), then its fields, indented.
     fn section(&mut self, ui: &mut Ui, f: &Field, obj: &mut Map<String, Value>, path: &str, depth: usize) {
-        let present = obj.get(f.key).is_some_and(|v| !v.is_null());
+        let present = present(obj, f);
         let mut on = present;
         ui.add_space(2.0);
         let help = f.help_text(self.cx.units);
+        let title =
+            |ui: &mut Ui| ui.label(RichText::new(f.label).font(crate::theme::label_font(ui.ctx(), solidcraft_theme::Tokens::get().font_label)));
         let heading = if f.required {
-            ui.label(RichText::new(f.label).font(crate::theme::label_font(ui.ctx(), solidcraft_theme::Tokens::get().font_label)))
+            title(ui)
+        } else if addable(f) {
+            ui.horizontal(|ui| {
+                let heading = title(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(kit::row_height()), egui::Sense::hover());
+                    solidcraft_ui_registry::publish_handle(&format!("dialog:section:{path}:remove"), rect.center());
+                    if ui.push_id(path, |ui| kit::icon_button_at(ui, rect, "close", "Remove")).inner.clicked() {
+                        on = false;
+                    }
+                });
+                heading
+            })
+            .inner
         } else {
             kit::checkbox(ui, f.label, &mut on)
         };
@@ -1288,13 +1345,11 @@ impl Form<'_> {
         }
         if on != present {
             if on {
-                let filled = schema::prefill(&[Field { required: true, ..*f }], &json!({}));
-                let start = filled.get(f.key).cloned().unwrap_or_else(|| if matches!(f.kind, Kind::Rows { .. }) { json!([]) } else { json!({}) });
-                obj.insert(f.key.into(), start);
+                self.add(f, obj, path);
             } else {
                 obj.remove(f.key);
+                self.touch(path);
             }
-            self.touch(path);
         }
         if !on {
             return;
@@ -1367,6 +1422,17 @@ impl Form<'_> {
             self.touch(path);
         }
     }
+}
+
+/// An optional group a form adds through its "+ Add <word>" link ([`Field::adds`]) rather than a
+/// checkbox.
+fn addable(f: &Field) -> bool {
+    !f.required && !f.adds.is_empty() && !f.key.is_empty() && matches!(f.kind, Kind::Group(_) | Kind::Variants { .. } | Kind::Rows { .. })
+}
+
+/// Whether `obj` holds `f`'s value.
+fn present(obj: &Map<String, Value>, f: &Field) -> bool {
+    obj.get(f.key).is_some_and(|v| !v.is_null())
 }
 
 /// What Pick takes for a topology name: the body and name of the one `entity` selected, of
@@ -2566,5 +2632,118 @@ pub(crate) mod tests {
         };
         assert!(draw(true).contains("Create set"));
         assert!(!draw(false).contains("Create set"));
+    }
+
+    /// `fields` drawn from `params` frame after frame at the context panel's width, clicking each
+    /// of `clicks` in turn: a drawn text, or a kit registry handle (`dialog:…`). Returns the
+    /// parameters after and the texts of the last frame.
+    fn drive(fields: &'static [Field], params: Value, clicks: &[&str]) -> (Value, Vec<String>) {
+        const FRAMES_TO_FIND: usize = 4;
+        let ctx = egui::Context::default();
+        let mut params = params.as_object().cloned().unwrap_or_default();
+        let names = |_: Collection| Vec::new();
+        let touched = BTreeSet::new();
+        let pointer = |p: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                solidcraft_ui_registry::clear_handles();
+                let cx = Context {
+                    units: &mm(),
+                    names: &names,
+                    salt: Id::unique("t"),
+                    touched: &touched,
+                    attempted: false,
+                    refused: None,
+                    problems: &[],
+                    picked: Picked::default(),
+                    selection: None,
+                    browse_path: None,
+                    allow_create: true,
+                };
+                ui.vertical(|ui| {
+                    ui.set_max_width(crate::context::inner_width());
+                    show(ui, &Tokens::get(false), &cx, fields, &mut params);
+                });
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|c| {
+                    if let egui::Shape::Text(t) = &c.shape {
+                        Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()).center()))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut texts = frame(Vec::new());
+        for click in clicks {
+            let mut at = None;
+            for _ in 0..FRAMES_TO_FIND {
+                at = solidcraft_ui_registry::handle_at(click).or_else(|| texts.iter().find(|(t, _)| t == click).map(|(_, p)| *p));
+                if at.is_some() {
+                    break;
+                }
+                texts = frame(Vec::new());
+            }
+            let Some(p) = at else { panic!("no `{click}` to click in {texts:?}") };
+            frame(vec![egui::Event::PointerMoved(p), pointer(p, true)]);
+            frame(vec![pointer(p, false)]);
+            texts = frame(Vec::new());
+        }
+        (Value::Object(params), texts.into_iter().map(|(t, _)| t).collect())
+    }
+
+    /// The material form is short: the elastic fields and "+ Add behaviour", no checkbox per
+    /// behaviour; picking one adds its section prefilled, its × removes it.
+    #[test]
+    fn behaviours_are_added_one_at_a_time() {
+        let form = fieldcraft_engine::find_command("model.material.create").and_then(|c| c.form).unwrap();
+        let start = json!({"name": "Steel", "elastic": {"type": "isotropic"}});
+        let (_, texts) = drive(form, start.clone(), &[]);
+        let behaviours: Vec<&str> = form.iter().filter(|f| !f.adds.is_empty()).map(|f| f.label).collect();
+        assert!(behaviours.contains(&"Plasticity") && behaviours.len() > 1, "{behaviours:?}");
+        for shown in ["Young's modulus", "Poisson's ratio", "Density", "+ Add behaviour"] {
+            assert!(texts.iter().any(|t| t == shown), "{shown} missing from {texts:?}");
+        }
+        let boxes = solidcraft_ui_registry::rects("dialog:checkbox:");
+        for label in &behaviours {
+            assert!(!texts.iter().any(|t| t == label), "{label} drawn before it is added: {texts:?}");
+            assert!(!boxes.iter().any(|(n, _)| n == &format!("dialog:checkbox:{label}")), "{label} is a checkbox");
+        }
+
+        let (added, texts) = drive(form, start.clone(), &["+ Add behaviour", "Plasticity"]);
+        let plastic = form.iter().find(|f| f.key == "plastic").unwrap();
+        let prefilled = schema::prefill(&[Field { required: true, ..*plastic }], &json!({}));
+        assert_eq!(added.get("plastic"), prefilled.get("plastic"), "{added}");
+        assert!(prefilled.get("plastic").is_some_and(|p| p.get("type").is_some()), "{prefilled}");
+        assert!(texts.iter().any(|t| t == "Plasticity") && texts.iter().any(|t| t == "Yield stress"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "+ Add behaviour"), "the other behaviours stay on the link: {texts:?}");
+
+        let (removed, texts) = drive(form, added, &["dialog:section:plastic:remove"]);
+        assert!(removed.get("plastic").is_none(), "{removed}");
+        assert!(!texts.iter().any(|t| t == "Plasticity"), "{texts:?}");
+    }
+
+    /// An optional group without a word keeps its checkbox heading.
+    #[test]
+    fn groups_without_a_word_keep_their_checkbox() {
+        const INNER: &[Field] = &[schema::num("x", "X", schema::Dim::None)];
+        const OPTIONAL: &[Field] = &[schema::group("extra", "Extra", INNER)];
+        let (_, texts) = drive(OPTIONAL, json!({}), &[]);
+        assert!(texts.iter().any(|t| t == "Extra") && !texts.iter().any(|t| t.starts_with("+ Add")), "{texts:?}");
+        let (after, _) = drive(OPTIONAL, json!({}), &["Extra"]);
+        assert_eq!(after, json!({"extra": {}}));
     }
 }

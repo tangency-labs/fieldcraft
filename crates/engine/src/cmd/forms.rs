@@ -284,19 +284,22 @@ const PHASE_CHANGE: Field = group(
 )
 .help("Melting and freezing: the latent heat released between the liquidus and the solidus. Needs a specific heat.");
 
+/// What a material's optional groups are called in its form.
+const BEHAVIOUR: &str = "behaviour";
+
 pub const MATERIAL: &[Field] = &[
     NAME,
     ELASTIC,
     positive("density", "Density", D::Density)
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³."),
-    PLASTIC,
-    HYPERELASTIC,
-    DAMAGE,
-    EROSION,
-    THERMAL,
-    ELECTROMAGNETIC,
-    PVT,
-    PHASE_CHANGE,
+    PLASTIC.adds(BEHAVIOUR),
+    HYPERELASTIC.adds(BEHAVIOUR),
+    DAMAGE.adds(BEHAVIOUR),
+    EROSION.adds(BEHAVIOUR),
+    THERMAL.adds(BEHAVIOUR),
+    ELECTROMAGNETIC.adds(BEHAVIOUR),
+    PVT.adds(BEHAVIOUR),
+    PHASE_CHANGE.adds(BEHAVIOUR),
     variants(
         "fluid",
         "Fluid",
@@ -356,7 +359,8 @@ pub const MATERIAL: &[Field] = &[
         ],
     )
     .help("Makes the material a fluid for a lattice Boltzmann flow analysis: a constant viscosity, or one that depends on the shear rate (and for Cross-WLF on the temperature, which needs heat in the fluid).")
-    .hint("a fluid needs a density"),
+    .hint("a fluid needs a density")
+    .adds(BEHAVIOUR),
 ];
 
 pub const MATERIAL_PLASTICITY: &[Field] =

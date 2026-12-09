@@ -46,6 +46,9 @@ pub struct Field {
     /// pattern relative to the value: what they measure, converted like any other number of the
     /// form ([`crate::units`]).
     pub numbers: Numbers,
+    /// What adding this optional group is called ("behaviour"): a form lists the absent groups
+    /// with a word under one "+ Add <word>" link instead of a checkbox each. Form-only.
+    pub adds: &'static str,
 }
 
 /// Numbers inside a JSON value: (JSON pointer pattern, dimension). A `*` segment matches any key
@@ -595,7 +598,7 @@ impl Dim {
 // ---- Building fields (const, so schemas are static tables) ----
 
 const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
-    Field { key, label, kind, required: false, clearable: false, default: None, hint: "", help: "", notes: &[], numbers: &[] }
+    Field { key, label, kind, required: false, clearable: false, default: None, hint: "", help: "", notes: &[], numbers: &[], adds: "" }
 }
 
 impl Field {
@@ -627,6 +630,10 @@ impl Field {
     /// The numbers inside its JSON value ([`Field::numbers`]).
     pub const fn numbers(self, numbers: Numbers) -> Field {
         Field { numbers, ..self }
+    }
+    /// What adding it is called, for an optional group ([`Field::adds`]).
+    pub const fn adds(self, adds: &'static str) -> Field {
+        Field { adds, ..self }
     }
     /// The note for this option value (the default when `None`).
     pub fn note(&self, value: Option<&str>) -> Option<&'static str> {
