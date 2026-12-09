@@ -376,11 +376,14 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                         return err(e);
                     }
                     // The workspace and its tab stay together: a tab brings its workspace, a
-                    // workspace alone its first tab.
+                    // workspace alone its first tab. Both move from the shown workspace, so
+                    // entering one reacts as a click there does.
+                    let asked = u.workspace;
+                    u.workspace = app.ui.workspace;
                     if p.get("tab").is_some() {
                         u.select_tab(u.tab);
                     } else if p.get("workspace").is_some() {
-                        u.select_workspace(u.workspace);
+                        u.select_workspace(asked);
                     }
                     let prev_ui = app.ui.clone();
                     let sync_show_tree = p.get("show_tree").is_some();
@@ -1426,7 +1429,7 @@ mod tests {
         assert_eq!(r["ok"], true, "{r}");
         let panels = r["result"]["panels"].as_array().expect("ui.inspect.panels array");
         let ids: Vec<&str> = panels.iter().filter_map(|p| p["id"].as_str()).collect();
-        assert_eq!(ids, vec!["browser", "history", "inspector", "results"]);
+        assert_eq!(ids, vec!["browser", "history", "inspector", "study"]);
         for panel in panels {
             for key in ["id", "visible", "has_content", "host", "zone", "rect", "active_title", "native_supported"] {
                 assert!(panel.get(key).is_some(), "missing {key} in {panel}");

@@ -1594,6 +1594,7 @@ impl ModelApp {
         } else {
             self.set_status(format!("{done} — {}", warnings.join("; ")), true);
         }
+        self.record(o.command, crate::command_label(o.command), true);
     }
 
     /// Answer [`Prompt::Design`]: a new model with the design (opened again, in the background),
@@ -1912,7 +1913,8 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
     let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
     // A fluid run is never the centred toast: its summary strip shows while the Results card does not show its monitor.
     let monitored = crate::monitor::active(app);
-    let card_open = app.panels.as_ref().is_some_and(|p| p.is_open(crate::panels::PANEL_RESULTS));
+    let card_open =
+        app.panels.as_ref().is_some_and(|p| p.is_open(crate::panels::PANEL_STUDY)) && crate::study::shown_tab(app) == crate::study::Tab::Results;
     let summary = crate::monitor::strip_shown(monitored, card_open).then(|| fluid_summary(app)).flatten();
     if let Some(line) = &summary {
         let k = solidcraft_theme::Tokens::get();

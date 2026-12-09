@@ -40,6 +40,9 @@ impl ModelApp {
             cam: _,
             // The status line says what replaced the document.
             status: _,
+            // The Study feed and checks are the document's.
+            feed,
+            study_checks,
             dialog,
             preview,
             merge_preview,
@@ -164,6 +167,8 @@ impl ModelApp {
         } = self;
         ui.document_replaced(tab);
         *dialog = None;
+        *feed = Default::default();
+        *study_checks = Default::default();
         *preview = Default::default();
         *merge_preview = Default::default();
         *relax_preview = Default::default();
@@ -246,6 +251,8 @@ impl UiState {
             tab: _,
             // The command search is the window's.
             palette: _,
+            // Study's tab is the window's.
+            study_tab: _,
             menu,
         } = self;
         *menu = None;

@@ -911,7 +911,7 @@ mod tests {
         let (axis, results) = (app.layout["axis_view"], app.layout["context:results"]);
         assert!(axis.right() <= results.left(), "open: compass {axis:?} beside {results:?}");
         let bar_open = app.layout.get("selection_bar").copied().expect("the selection bar is drawn");
-        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_RESULTS, true)).expect("panels").expect("fold");
+        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_STUDY, true)).expect("panels").expect("fold");
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
         assert_eq!(app.layout["selection_bar"].top(), bar_open.top(), "folding Results does not move the selection bar");
         let (axis, strip, view) = (app.layout["axis_view"], app.layout["context:results"], app.layout["viewport"]);
@@ -954,7 +954,7 @@ mod tests {
     fn a_form_stays_below_a_folded_results_strip() {
         let ctx = egui::Context::default();
         let mut app = with_results();
-        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_RESULTS, true)).expect("panels").expect("fold");
+        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_STUDY, true)).expect("panels").expect("fold");
         app.start("model.material.create").unwrap();
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
         let (form, strip) = (app.layout["context:form"], app.layout["context:results"]);

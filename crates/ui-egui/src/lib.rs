@@ -74,6 +74,7 @@ pub mod spacemouse;
 pub mod spacemouse_settings;
 pub mod start;
 pub mod status_bar;
+pub mod study;
 pub mod theme;
 pub mod timeline;
 pub mod titlebar;
@@ -177,6 +178,8 @@ pub struct UiState {
     pub tab: Tab,
     /// The command search (S, Cmd/Ctrl+K).
     pub palette: bool,
+    /// The Study panel's chosen tab ([`study::shown_tab`] is the one shown).
+    pub study_tab: study::Tab,
     /// The open menu: `file`, `help`, `workspace`, `view`, or a toolbar panel's drop-down as
     /// `<tab>/<panel>` (`mesh/Mesh`).
     pub menu: Option<String>,
@@ -213,6 +216,7 @@ impl Default for UiState {
             workspace: Workspace::default(),
             tab: Tab::default(),
             palette: false,
+            study_tab: study::Tab::default(),
             menu: None,
         }
     }
@@ -222,13 +226,22 @@ impl UiState {
     /// Show `tab`, on the current workspace when it has it, else on the first that does.
     pub fn select_tab(&mut self, tab: Tab) {
         self.tab = tab;
-        self.workspace = Workspace::showing(tab, self.workspace);
+        self.enter(Workspace::showing(tab, self.workspace));
     }
 
     /// Show workspace `w` on its first tab.
     pub fn select_workspace(&mut self, w: Workspace) {
-        self.workspace = w;
+        self.enter(w);
         self.tab = w.tabs().first().copied().unwrap_or(Tab::Tools);
+    }
+
+    /// Show workspace `w`; entering Results turns Study to its Results tab, staying there keeps
+    /// the tab chosen.
+    fn enter(&mut self, w: Workspace) {
+        if w == Workspace::Results && self.workspace != w {
+            self.study_tab = study::Tab::Results;
+        }
+        self.workspace = w;
     }
 
     /// What the viewport shows.
@@ -498,6 +511,10 @@ pub struct ModelApp {
     pub ui: UiState,
     pub cam: Camera,
     pub status: Option<Status>,
+    /// The commands run, for the Study panel's Activity.
+    pub feed: study::Feed,
+    /// The model check's findings for the Study panel's Checks, with the model revision they are of.
+    study_checks: (Option<u64>, Arc<Vec<fieldcraft_model::Diagnostic>>),
     pub dialog: Option<ParamsDialog>,
     /// The datum the open form defines, and the revision, command and form text it is for.
     preview: std::cell::RefCell<DatumPreview>,
@@ -744,6 +761,8 @@ impl ModelApp {
             ui: UiState::default(),
             cam: Camera::default(),
             status: None,
+            feed: study::Feed::default(),
+            study_checks: (None, Arc::default()),
             dialog: None,
             preview: Default::default(),
             merge_preview: Default::default(),
@@ -1031,7 +1050,14 @@ impl ModelApp {
             }
             Err(e) => self.set_status(format!("{label}: {}", e.message), true),
         }
+        self.record(id, label, r.is_ok());
         r
+    }
+
+    /// Keep the command that just finished, with the status line it left, in the Study feed.
+    pub(crate) fn record(&mut self, command: &str, label: &str, ok: bool) {
+        let line = self.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        self.feed.push(study::Entry { command: command.into(), label: label.into(), line, ok, at: web_time::Instant::now() });
     }
 
     /// Run a script (a JSON array of `{command, params}`), stopping at the first error. The

@@ -12,7 +12,7 @@ use solidcraft_ui_kit::panel_runtime::{
 };
 use solidcraft_ui_text::tr;
 
-use super::{PANEL_BROWSER, PANEL_HISTORY, PANEL_INSPECTOR, PANEL_RESULTS};
+use super::{PANEL_BROWSER, PANEL_HISTORY, PANEL_INSPECTOR, PANEL_STUDY};
 use crate::ModelApp;
 use crate::theme::Tokens;
 
@@ -24,7 +24,6 @@ const MAX_DEFERRED_COMMANDS: usize = 64;
 pub(crate) enum PanelCommand {
     SetShowTree(bool),
     SetShowTimeline(bool),
-    ClearResults,
     ClearInspectorTop,
 }
 
@@ -33,7 +32,6 @@ impl std::fmt::Debug for PanelCommand {
         match self {
             Self::SetShowTree(v) => f.debug_tuple("SetShowTree").field(v).finish(),
             Self::SetShowTimeline(v) => f.debug_tuple("SetShowTimeline").field(v).finish(),
-            Self::ClearResults => f.write_str("ClearResults"),
             Self::ClearInspectorTop => f.write_str("ClearInspectorTop"),
         }
     }
@@ -43,7 +41,6 @@ impl std::fmt::Debug for PanelCommand {
 #[derive(Debug, Default)]
 pub(crate) struct PanelSharedState {
     pub(crate) history_available: bool,
-    pub(crate) results_available: bool,
     pub(crate) inspector_available: bool,
     pub(crate) inspector_heading: Option<(String, String)>,
     pub(crate) commands: VecDeque<PanelCommand>,
@@ -83,9 +80,8 @@ impl PanelController for FieldCraftPanelController {
     fn availability(&self, _owner: &ContentOwner, _models: &dyn PanelModels) -> Availability {
         let shared = self.shared.borrow();
         let available = match self.id {
-            PANEL_BROWSER => true,
+            PANEL_BROWSER | PANEL_STUDY => true,
             PANEL_HISTORY => shared.history_available,
-            PANEL_RESULTS => shared.results_available,
             PANEL_INSPECTOR => shared.inspector_available,
             _ => false,
         };
@@ -100,7 +96,7 @@ impl PanelController for FieldCraftPanelController {
         match self.id {
             PANEL_BROWSER => presentation(tr("panel.browser").into(), "list".into()),
             PANEL_HISTORY => presentation(tr("panel.history").into(), "ui.views".into()),
-            PANEL_RESULTS => presentation(tr("panel.results").into(), "results.deformed".into()),
+            PANEL_STUDY => presentation(tr("panel.study").into(), "model.activity".into()),
             PANEL_INSPECTOR => {
                 let shared = self.shared.borrow();
                 let (icon, title) = shared.inspector_heading.clone().unwrap_or_else(|| ("list".into(), tr("panel.inspector").into()));
@@ -118,7 +114,6 @@ impl PanelController for FieldCraftPanelController {
         let cmd = match (event, self.id) {
             (LifecycleEvent::Close, PANEL_BROWSER) => Some(PanelCommand::SetShowTree(false)),
             (LifecycleEvent::Close, PANEL_HISTORY) => Some(PanelCommand::SetShowTimeline(false)),
-            (LifecycleEvent::Close, PANEL_RESULTS) => Some(PanelCommand::ClearResults),
             (LifecycleEvent::Close, PANEL_INSPECTOR) => Some(PanelCommand::ClearInspectorTop),
             (LifecycleEvent::Reopen, PANEL_BROWSER) => Some(PanelCommand::SetShowTree(true)),
             (LifecycleEvent::Reopen, PANEL_HISTORY) => Some(PanelCommand::SetShowTimeline(true)),
@@ -153,10 +148,10 @@ impl FramePanelContent for FieldCraftFrameContent<'_> {
         _services: &mut ContentServices<'_>,
     ) -> PanelResult<()> {
         if slot == ContentSlot::Title {
-            if context.instance.0 == PANEL_BROWSER {
-                ui.push_id("fc_panel_browser_title", |ui| {
-                    crate::browser::header_title(self.app, ui);
-                });
+            match context.instance.0.as_str() {
+                PANEL_BROWSER => ui.push_id("fc_panel_browser_title", |ui| crate::browser::header_title(self.app, ui)).inner,
+                PANEL_STUDY => ui.push_id("fc_panel_study_title", |ui| crate::study::header_title(self.app, ui)).inner,
+                _ => {}
             }
             return Ok(());
         }
@@ -191,12 +186,15 @@ impl FramePanelContent for FieldCraftFrameContent<'_> {
                     crate::dock::contents(self.app, ui, outer, lanes, floating);
                 });
             }
-            PANEL_RESULTS => {
+            PANEL_STUDY => {
                 if !context.preview_geometry && context.native_host.is_none() {
-                    self.app.place("context:results", outer);
+                    self.app.place("study", outer);
+                    if crate::study::shown_tab(self.app) == crate::study::Tab::Results {
+                        self.app.place("context:results", outer);
+                    }
                 }
-                ui.push_id("fc_panel_results", |ui| {
-                    crate::results_panel::body(self.app, ui, &t);
+                ui.push_id("fc_panel_study", |ui| {
+                    crate::study::body(self.app, ui);
                 });
             }
             PANEL_INSPECTOR => {
@@ -228,11 +226,6 @@ pub(crate) fn execute_commands(app: &mut ModelApp, commands: Vec<PanelCommand>) 
             }
             PanelCommand::SetShowTimeline(open) => {
                 app.ui.show_timeline = open;
-            }
-            PanelCommand::ClearResults => {
-                let command = if app.plot().is_some() { "results.clear" } else { "results.external.view" };
-                let params = if app.plot().is_some() { serde_json::json!({}) } else { serde_json::json!({"show": false}) };
-                let _ = app.run(command, params);
             }
             PanelCommand::ClearInspectorTop => {
                 crate::context::clear_inspector_top(app);
