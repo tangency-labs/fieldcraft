@@ -126,6 +126,11 @@ impl<'a> Chart<'a> {
         Ok(self.0.boundary(&[points.to_vec()])?.concat().iter().map(|b| b.uv).collect())
     }
 
+    /// The place in the plane of the face's tessellation point `v`.
+    pub(crate) fn vertex(&self, v: u32) -> Option<[f64; 2]> {
+        self.0.uv.get(v as usize).copied()
+    }
+
     /// The point of the face's tessellation at `q`, and the map's scale there (plane length over
     /// face length).
     pub(crate) fn to_face(&self, q: [f64; 2]) -> Result<(P, f64)> {

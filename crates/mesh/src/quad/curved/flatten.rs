@@ -183,6 +183,10 @@ pub(crate) fn lscm(points: &[P], triangles: &[[u32; 3]], used: &[bool], pins: [u
             return Err(Error::Limit(format!("flattening the face did not converge in {cap} iterations")));
         }
         iterations += 1;
+        // A large face can take many steps: a cancel stops them.
+        if iterations.is_multiple_of(64) {
+            fieldcraft_model::progress::check()?;
+        }
         rows.times(&p, &mut q);
         let qq = dot_n(&q, &q);
         if !(qq > 0.0) {
