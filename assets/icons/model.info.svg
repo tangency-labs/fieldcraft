@@ -1,9 +1,5 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.info</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 12 C3 7.029 7.029 3 12 3 C16.971 3 21 7.029 21 12 C21 16.971 16.971 21 12 21 C7.029 21 3 16.971 3 12 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M10.5 7.5 C10.5 6.672 11.172 6 12 6 C12.828 6 13.5 6.672 13.5 7.5 C13.5 8.328 12.828 9 12 9 C11.172 9 10.5 8.328 10.5 7.5 Z" fill="#4f9ce8"/>
-    <path d="M12 11 L12 17" fill="none" stroke="#4f9ce8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M8 32 C8 18.744 18.744 8 32 8 C45.256 8 56 18.744 56 32 C56 45.256 45.256 56 32 56 C18.744 56 8 45.256 8 32 Z" fill="#e2e8ef" stroke="currentColor" stroke-width="4"/>
+  <path d="M28 20 C28 17.792 29.792 16 32 16 C34.208 16 36 17.792 36 20 C36 22.208 34.208 24 32 24 C29.792 24 28 22.208 28 20 Z" fill="#236ead"/>
+  <path d="M32 29.333 L32 45.333" fill="none" stroke="#236ead" stroke-width="5.333"/>
 </svg>

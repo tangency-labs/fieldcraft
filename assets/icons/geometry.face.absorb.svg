@@ -1,10 +1,18 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>geometry.face.absorb</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 8 L12 4 L21 8 L12 12 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 8 L3 16 L12 20 L12 12 M12 20 L21 16 L21 8" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M14.5 5.1 L17 6.2 L8 10.3 L5.5 9.2 Z" fill="#f0b44a" stroke="#f0b44a" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 8 L12 4 L21 8 L12 12 Z" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M0 -2 L64 -2 L64 62 L0 62 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M32 9 L52.78 21 L32 33 L11.22 21 Z" fill="#e2e8ef"/>
+      <path d="M11.22 21 L32 33 L32 55 L11.22 43 Z" fill="#b8c3cf"/>
+      <path d="M52.78 21 L32 33 L32 55 L52.78 43 Z" fill="#8e9faf"/>
+      <path d="M32 9 L52.78 21 L32 33 L11.22 21 Z" fill="#b9ddf8"/>
+      <path d="M52.78 21 L32 33 L27.67 30.5 L48.45 18.5 Z" fill="#c06f00"/>
+      <path d="M32 33 L11.22 21 M32 33 L52.78 21 M32 33 L32 55" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32 9 L52.78 21 L52.78 43 L32 55 L11.22 43 L11.22 21 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

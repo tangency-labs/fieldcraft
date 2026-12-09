@@ -1,10 +1,22 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>geometry.defeature</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 8 L12 4 L21 8 L12 12 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 8 L3 16 L12 20 L12 12 M12 20 L21 16 L21 8" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M9 8 C9 8.828 10.343 9.5 12 9.5 C13.657 9.5 15 8.828 15 8 C15 7.172 13.657 6.5 12 6.5 C10.343 6.5 9 7.172 9 8 Z" fill="#f0b44a" stroke="#f0b44a" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M7.5 11 L16.5 5" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M0 -6 L64 -6 L64 58 L0 58 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M32 11 L52.78 23 L32 35 L11.22 23 Z" fill="#e2e8ef"/>
+      <path d="M11.22 23 L32 35 L32 53 L11.22 41 Z" fill="#b8c3cf"/>
+      <path d="M52.78 23 L32 35 L32 53 L52.78 41 Z" fill="#8e9faf"/>
+      <path d="M32 35 L11.22 23 M32 35 L52.78 23 M32 35 L32 53" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32 11 L52.78 23 L52.78 41 L32 53 L11.22 41 L11.22 23 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M27.805 13 L36.465 18 L27.805 23 L19.145 18 Z" fill="#e2e8ef" opacity="0.55"/>
+      <path d="M27.805 13 L36.465 18 L27.805 23 L19.145 18 Z" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.45"/>
+      <path d="M19.145 18 L27.805 23 L27.805 33 L19.145 28 Z" fill="#b8c3cf" opacity="0.55"/>
+      <path d="M19.145 18 L27.805 23 L27.805 33 L19.145 28 Z" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.45"/>
+      <path d="M36.465 18 L27.805 23 L27.805 33 L36.465 28 Z" fill="#8e9faf" opacity="0.55"/>
+      <path d="M36.465 18 L27.805 23 L27.805 33 L36.465 28 Z" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.45"/>
+    </g>
   </g>
 </svg>

@@ -1,12 +1,20 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>results.convergence</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M4 3 L4 20 L21 20" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M4 7 L21 7" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="1.5 1.5"/>
-    <path d="M5 19 C8 10 12 8 21 7.5" fill="none" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M4.6 15.6 C4.6 14.827 5.227 14.2 6 14.2 C6.773 14.2 7.4 14.827 7.4 15.6 C7.4 16.373 6.773 17 6 17 C5.227 17 4.6 16.373 4.6 15.6 Z" fill="#4f9ce8"/>
-    <path d="M7.6 11.4 C7.6 10.627 8.227 10 9 10 C9.773 10 10.4 10.627 10.4 11.4 C10.4 12.173 9.773 12.8 9 12.8 C8.227 12.8 7.6 12.173 7.6 11.4 Z" fill="#4f9ce8"/>
-    <path d="M12.6 8.6 C12.6 7.827 13.227 7.2 14 7.2 C14.773 7.2 15.4 7.827 15.4 8.6 C15.4 9.373 14.773 10 14 10 C13.227 10 12.6 9.373 12.6 8.6 Z" fill="#4f9ce8"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M0 0 L64 0 L64 64 L0 64 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M8 8 L8 54 L58 54" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M5 12 L8 7 L11 12 M54 51 L59 54 L54 57" fill="none" stroke="#34465b" stroke-width="2.2"/>
+      <path d="M10 26 L58 26" fill="none" stroke="#236ead" stroke-width="2" opacity="0.45"/>
+      <path d="M14 46 L24 14 L34 33 L44 22 L54 27" fill="none" stroke="#6f879c" stroke-width="1.8"/>
+      <circle cx="14" cy="46" r="3.6" fill="#236ead" stroke="#ffffff" stroke-width="1.4"/>
+      <circle cx="24" cy="14" r="3.6" fill="#236ead" stroke="#ffffff" stroke-width="1.4"/>
+      <circle cx="34" cy="33" r="3.6" fill="#236ead" stroke="#ffffff" stroke-width="1.4"/>
+      <circle cx="44" cy="22" r="3.6" fill="#236ead" stroke="#ffffff" stroke-width="1.4"/>
+      <circle cx="54" cy="27" r="3.6" fill="#236ead" stroke="#ffffff" stroke-width="1.4"/>
+    </g>
   </g>
 </svg>
