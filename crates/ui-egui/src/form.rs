@@ -109,10 +109,9 @@ enum Body {
     Named(String),
 }
 
-/// The form's look; `label_width` is the label column ([`label_column`]), `unit_gutter` the room
-/// every row keeps after its field for a unit ([`unit_gutter`]).
-pub fn style(t: &Tokens, label_width: f32, unit_gutter: f32) -> Style {
-    Style { label_width, unit_gutter, dim: t.text_dim, error: t.error, required: t.accent_ink }
+/// The form's look; `label_width` is the label column ([`label_column`]).
+pub fn style(t: &Tokens, label_width: f32) -> Style {
+    Style { label_width, dim: t.text_dim, error: t.error, required: t.accent_ink }
 }
 
 /// The label column of `fields` in a form `width` wide: [`LABEL_SHARE`] of the width (at least
@@ -157,30 +156,9 @@ fn is_name(f: &Field) -> bool {
     matches!(f.kind, Kind::Text) && matches!(f.key, "name" | "new_name")
 }
 
-/// A field's width: the rest of its row but the unit gutter, so every field of a form ends at
-/// one edge whether a unit follows it or not.
-fn fill(ui: &Ui, s: &Style) -> f32 {
-    (ui.available_width() - s.unit_gutter).max(FIELD_MIN)
-}
-
-/// The room a unit after a field takes in `fields` (nested too): the widest of their units with
-/// the space before it; 0 when none has a unit.
-fn unit_gutter(ui: &Ui, fields: &[Field], units: &DisplaySystem, depth: usize) -> f32 {
-    if depth > MAX_DEPTH {
-        return 0.0;
-    }
-    fields.iter().fold(0.0, |widest, f| {
-        let inner = match f.kind {
-            Kind::Variants { variants, .. } => variants.iter().fold(0.0, |w, v| unit_gutter(ui, v.fields, units, depth + 1).max(w)),
-            Kind::Group(inner) | Kind::Rows { fields: inner, .. } | Kind::NameOr { fields: inner, .. } => unit_gutter(ui, inner, units, depth + 1),
-            Kind::Either(options) => unit_gutter(ui, options, units, depth + 1),
-            Kind::List { item, .. } => unit_gutter(ui, std::slice::from_ref(item), units, depth + 1),
-            Kind::Seq(items) => unit_gutter(ui, items, units, depth + 1),
-            Kind::NameOrValue { name, value } => unit_gutter(ui, &[*name, *value], units, depth + 1),
-            _ => fields::unit_width(ui, f.unit_label(units).as_deref()),
-        };
-        widest.max(inner)
-    })
+/// A field's width: the rest of its row, so every field of a form ends at one edge.
+fn fill(ui: &Ui) -> f32 {
+    ui.available_width().max(FIELD_MIN)
 }
 
 /// Each row label of `fields` (nested too): its text, whether it is required and has help.
@@ -224,16 +202,8 @@ fn each_label(fields: &[Field], units: &DisplaySystem, depth: usize, out: &mut d
 pub fn show(ui: &mut Ui, t: &Tokens, cx: &Context, fields: &'static [Field], params: &mut Map<String, Value>) -> Outcome {
     let problems = cx.problems.iter().cloned().collect();
     let label_width = label_column(ui, fields, cx.units, ui.available_width());
-    let gutter = unit_gutter(ui, fields, cx.units, 0);
-    let mut f = Form {
-        cx,
-        style: style(t, label_width, gutter),
-        problems,
-        names: BTreeMap::new(),
-        scopes: Vec::new(),
-        picked_body: None,
-        out: Outcome::default(),
-    };
+    let mut f =
+        Form { cx, style: style(t, label_width), problems, names: BTreeMap::new(), scopes: Vec::new(), picked_body: None, out: Outcome::default() };
     ui.spacing_mut().item_spacing.y = 3.0;
     f.fields(ui, fields, fields, params, "", 0);
     f.out
@@ -341,7 +311,7 @@ impl Form<'_> {
         let labels: Vec<&str> = variants.iter().map(|v| v.label).collect();
         let id = self.id(path);
         let help = f.help_text(self.cx.units);
-        let picked = fields::row(ui, &self.style, f.label, f.required, &help, |ui| fields::combo(ui, id, selected, &labels, fill(ui, &self.style)));
+        let picked = fields::row(ui, &self.style, f.label, f.required, &help, |ui| fields::combo(ui, id, selected, &labels, fill(ui)));
         picked.and_then(|i| variants.get(i)).map(|v| v.tag.to_string()).filter(|t| Some(t.as_str()) != current)
     }
 
@@ -383,15 +353,12 @@ impl Form<'_> {
     /// A one-row field; returns its new value (`Null` removes it).
     fn scalar(&mut self, ui: &mut Ui, f: &Field, value: Option<&Value>, path: &str) -> Option<Value> {
         let id = self.id(path);
-        let s = self.style;
         match f.kind {
             Kind::Number { .. } => {
                 let unit = f.unit_label(self.cx.units);
-                let out = self.number(ui, id, value, f.hint, false, fill(ui, &s));
-                fields::unit(ui, &s, unit.as_deref());
-                out
+                self.number(ui, id, value, f.hint, false, fill(ui), unit.as_deref())
             }
-            Kind::Integer { .. } => self.number(ui, id, value, f.hint, true, fill(ui, &s)),
+            Kind::Integer { .. } => self.number(ui, id, value, f.hint, true, fill(ui), None),
             Kind::Text | Kind::Path { .. } | Kind::Topology { .. } => {
                 let mut text = value.and_then(Value::as_str).unwrap_or_default().to_string();
                 let clear = f.clearable && kit::button(ui, "Clear", kit::Button::Small).clicked();
@@ -401,9 +368,9 @@ impl Form<'_> {
                     Some(_) => {
                         let stroke = ui.style().visuals.widgets.inactive.bg_stroke.width.max(1.0);
                         let button = kit::ContentWidth::button(ui, "Browse…") + 2.0 * stroke + ui.spacing().item_spacing.x;
-                        (fill(ui, &s) - button).max(FIELD_MIN)
+                        (fill(ui) - button).max(FIELD_MIN)
                     }
-                    None => fill(ui, &s),
+                    None => fill(ui),
                 };
                 let changed = fields::text(ui, id, &mut text, hint, width);
                 if let Some(enabled) = browse_enabled
@@ -454,7 +421,7 @@ impl Form<'_> {
                 if optional {
                     labels.push("(default)");
                 }
-                fields::combo(ui, id, selected, &labels, fill(ui, &s)).map(|i| options.get(i).map_or(Value::Null, |(v, _)| json!(v)))
+                fields::combo(ui, id, selected, &labels, fill(ui)).map(|i| options.get(i).map_or(Value::Null, |(v, _)| json!(v)))
             }
             Kind::Vector { labels, nullable, .. } => self.vector(ui, id, value, f, labels, nullable, None),
             Kind::Tuple { labels, whole, .. } => self.tuple(ui, id, value, labels, whole),
@@ -473,7 +440,7 @@ impl Form<'_> {
                 if !f.required {
                     labels.push("(none)");
                 }
-                fields::combo(ui, id, selected, &labels, fill(ui, &s)).and_then(|i| match options.get(i) {
+                fields::combo(ui, id, selected, &labels, fill(ui)).and_then(|i| match options.get(i) {
                     Some(o) if Some(o.key) == key => None,
                     Some(o) if matches!(o.kind, Kind::Unit) => Some(json!(o.key)),
                     Some(o) => Some(json!({o.key: schema::prefill(&[*o], &json!({})).get(o.key).cloned().unwrap_or(Value::Null)})),
@@ -510,12 +477,12 @@ impl Form<'_> {
         }
     }
 
-    fn number(&mut self, ui: &mut Ui, id: Id, value: Option<&Value>, hint: &str, integer: bool, width: f32) -> Option<Value> {
+    fn number(&mut self, ui: &mut Ui, id: Id, value: Option<&Value>, hint: &str, integer: bool, width: f32, unit: Option<&str>) -> Option<Value> {
         let current = value.and_then(Value::as_f64);
         if let Some(v) = value.filter(|v| !v.is_null() && current.is_none()) {
             return self.unshown(ui, v);
         }
-        match fields::number(ui, id, current, hint, integer, width) {
+        match fields::number(ui, id, current, hint, integer, width, unit) {
             NumberEdit::Set(Some(x)) if integer => Some(json!(x as i64)),
             NumberEdit::Set(Some(x)) => Some(json!(x)),
             NumberEdit::Set(None) => Some(Value::Null),
@@ -555,7 +522,7 @@ impl Form<'_> {
         let gap = 3.0;
         let font = fields::label_font(ui);
         let caption_w = labels.iter().map(|l| crate::elide::width(ui, &caption(l), &font)).fold(0.0, f32::max) + 2.0 * gap;
-        let room = fill(ui, &self.style);
+        let room = fill(ui);
         let three = labels.len().clamp(1, 3);
         let (per_line, width) = match cells {
             Some(w) => (labels.len().max(1), w),
@@ -576,15 +543,12 @@ impl Form<'_> {
                         }
                         let slot = current.get(i).cloned().unwrap_or(Value::Null);
                         let shown = (!slot.is_null()).then_some(&slot);
-                        if let Some(v) = self.number(ui, id.with(i), shown, "", false, width) {
+                        if let Some(v) = self.number(ui, id.with(i), shown, "", false, width, unit.as_deref()) {
                             if let Some(n) = next.get_mut(i) {
                                 *n = v;
                             }
                             changed = true;
                         }
-                    }
-                    if chunk.first() == Some(&0) || per_line == 1 {
-                        fields::unit(ui, &self.style, unit.as_deref());
                     }
                 });
             }
@@ -607,7 +571,7 @@ impl Form<'_> {
         let font = fields::label_font(ui);
         let caption_w = labels.iter().map(|l| crate::elide::width(ui, &caption(l), &font)).fold(0.0, f32::max) + 2.0 * gap;
         // All on one line when each still shows a value whole; otherwise one per line.
-        let room = fill(ui, &self.style);
+        let room = fill(ui);
         let n = labels.len().max(1);
         let per_line = if (room - gap * (n as f32 - 1.0)) / n as f32 - caption_w >= VECTOR_MIN { n } else { 1 };
         let width = ((room - gap * (per_line as f32 - 1.0)) / per_line as f32 - caption_w - 1.0).max(1.0);
@@ -621,7 +585,7 @@ impl Form<'_> {
                 fields::caption(ui, &self.style, &caption(label));
                 let slot = slots.get(i).cloned().unwrap_or(Value::Null);
                 let shown = (!slot.is_null()).then_some(&slot);
-                if let Some(v) = self.number(ui, id.with(i), shown, "", whole, width) {
+                if let Some(v) = self.number(ui, id.with(i), shown, "", whole, width, None) {
                     if let Some(s) = slots.get_mut(i) {
                         *s = v;
                     }
@@ -647,7 +611,7 @@ impl Form<'_> {
         if names.is_empty() {
             ui.vertical(|ui| {
                 let none = format!("No {} yet", plural(c.label()));
-                ui.add_enabled_ui(false, |ui| fields::combo(ui, id, current.as_deref().unwrap_or(&none), &[], fill(ui, &self.style)));
+                ui.add_enabled_ui(false, |ui| fields::combo(ui, id, current.as_deref().unwrap_or(&none), &[], fill(ui)));
                 self.create_button(ui, c, path);
             });
             return None;
@@ -658,7 +622,7 @@ impl Form<'_> {
         if !required {
             labels.push("(default)");
         }
-        fields::combo(ui, id, &selected, &labels, fill(ui, &self.style)).map(|i| names.get(i).map_or(Value::Null, |n| json!(n)))
+        fields::combo(ui, id, &selected, &labels, fill(ui)).map(|i| names.get(i).map_or(Value::Null, |n| json!(n)))
     }
 
     fn reference_list(&mut self, ui: &mut Ui, path: &str, value: Option<&Value>, c: Collection) -> Option<Value> {
@@ -721,7 +685,7 @@ impl Form<'_> {
                 let row = ui.horizontal(|ui| {
                     let width = (ui.available_width() * 0.5).max(FIELD_MIN);
                     ui.add_sized([width, ui.spacing().interact_size.y], egui::Label::new(n.as_str()).truncate());
-                    fields::combo(ui, id.with(i), selected, &labels, fill(ui, &self.style))
+                    fields::combo(ui, id.with(i), selected, &labels, fill(ui))
                 });
                 if row.response.contains_pointer() && c == Collection::Body {
                     self.out.hover_body = Some(n.clone());
@@ -753,7 +717,7 @@ impl Form<'_> {
                 let row = ui.horizontal(|ui| {
                     let width = (ui.available_width() * 0.5).max(FIELD_MIN);
                     ui.add_sized([width, ui.spacing().interact_size.y], egui::Label::new(n.as_str()).truncate());
-                    fields::text(ui, id.with(i), &mut text, hint, fill(ui, &self.style))
+                    fields::text(ui, id.with(i), &mut text, hint, fill(ui))
                 });
                 if row.response.contains_pointer() && c == Collection::Body {
                     self.out.hover_body = Some(n.clone());
@@ -792,8 +756,7 @@ impl Form<'_> {
         let style = self.style;
         let labels = [name.label, object];
         let selected = if is_object { object } else { name.label };
-        if let Some(i) =
-            fields::row(ui, &style, f.label, f.required, &help, |ui| fields::combo(ui, id.with("form"), selected, &labels, fill(ui, &self.style)))
+        if let Some(i) = fields::row(ui, &style, f.label, f.required, &help, |ui| fields::combo(ui, id.with("form"), selected, &labels, fill(ui)))
             && (i == 1) != is_object
         {
             if i == 1 {
@@ -954,8 +917,7 @@ impl Form<'_> {
         let help = f.help_text(self.cx.units);
         let labels = [name.label, value.label];
         let selected = if on_value { value.label } else { name.label };
-        if let Some(i) =
-            fields::row(ui, &style, f.label, f.required, &help, |ui| fields::combo(ui, id.with("side"), selected, &labels, fill(ui, &style)))
+        if let Some(i) = fields::row(ui, &style, f.label, f.required, &help, |ui| fields::combo(ui, id.with("side"), selected, &labels, fill(ui)))
             && (i == 1) != on_value
         {
             ui.data_mut(|d| d.insert_temp(id.with("value"), i == 1));
@@ -1007,7 +969,7 @@ impl Form<'_> {
         let (typed, pick) = fields::row(ui, &style, f.label, f.required, &help, |ui| {
             let font = egui::TextStyle::Button.resolve(ui.style());
             let button = crate::elide::width(ui, "Pick", &font) + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
-            let typed = fields::text(ui, id, &mut text, f.hint, (fill(ui, &style) - button).max(FIELD_MIN));
+            let typed = fields::text(ui, id, &mut text, f.hint, (fill(ui) - button).max(FIELD_MIN));
             let pick = kit::button(ui, "Pick", kit::Button::Enabled(found.is_ok()))
                 .backing_on_hover_text(&tip)
                 .backing_on_disabled_hover_text(&refused)
@@ -1074,7 +1036,7 @@ impl Form<'_> {
         let typed_at = choices.len() - 1;
         let mode = remembered.unwrap_or(if current.is_empty() && empty.is_some() { 0 } else { typed_at });
         let mut out = None;
-        let width = fill(ui, &self.style);
+        let width = fill(ui);
         if let Some(m) = fields::combo(ui, id.with("choice"), choices.get(mode).copied().unwrap_or(TYPED), &choices, width).filter(|&m| m != mode) {
             ui.data_mut(|d| d.insert_temp(id.with("mode"), m));
             match choices.get(m).copied() {
@@ -1108,7 +1070,7 @@ impl Form<'_> {
             if bad {
                 self.out.invalid += 1;
             }
-            if fields::checked_text(ui, id, &mut text, hint, bad, fill(ui, &self.style)).changed()
+            if fields::checked_text(ui, id, &mut text, hint, bad, fill(ui)).changed()
                 && let Some(l) = fields::parse_labels(&text, schema::MAX_LABELS)
             {
                 out = Some(if l.is_empty() { Value::Null } else { json!(l) });
@@ -1151,7 +1113,7 @@ impl Form<'_> {
             if bad {
                 self.out.invalid += 1;
             }
-            if fields::checked_text(ui, id, &mut text, hint, bad, fill(ui, &self.style)).changed()
+            if fields::checked_text(ui, id, &mut text, hint, bad, fill(ui)).changed()
                 && let Some(l) = fields::parse_sides(&text, schema::MAX_LABELS)
             {
                 over = fields::format_sides(&l);
@@ -1189,7 +1151,7 @@ impl Form<'_> {
         // left by the remove button and the unit.
         let gap = 3.0;
         let remove_w = ui.spacing().interact_size.y + gap;
-        let room = fill(ui, &self.style) - remove_w;
+        let room = fill(ui) - remove_w;
         let n = columns.len().max(1) as f32;
         let cell = ((room - gap * (n - 1.0)) / n - 1.0).max(34.0);
         ui.vertical(|ui| {
@@ -1265,11 +1227,10 @@ impl Form<'_> {
             }
             if !auto {
                 let unit = f.unit_label(self.cx.units);
-                let width = fill(ui, &self.style);
-                if let Some(v) = self.number(ui, id, value, f.hint, false, width) {
+                let width = fill(ui);
+                if let Some(v) = self.number(ui, id, value, f.hint, false, width, unit.as_deref()) {
                     out = Some(v);
                 }
-                fields::unit(ui, &self.style, unit.as_deref());
             }
         });
         out
@@ -1297,11 +1258,10 @@ impl Form<'_> {
             } else {
                 ui.horizontal(|ui| {
                     let unit = f.unit_label(self.cx.units);
-                    let width = fill(ui, &self.style);
-                    if let Some(v) = self.number(ui, id, value, f.hint, false, width) {
+                    let width = fill(ui);
+                    if let Some(v) = self.number(ui, id, value, f.hint, false, width, unit.as_deref()) {
                         out = Some(v);
                     }
-                    fields::unit(ui, &self.style, unit.as_deref());
                 });
             }
         });
