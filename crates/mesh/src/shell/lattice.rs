@@ -40,12 +40,15 @@
 //!
 //! The boundary nodes of every face are the curve nodes of step 1 and the triangulation never
 //! splits a boundary segment, so faces and bodies sharing an edge share its nodes. Every step
-//! runs in a fixed order (faces ascending) with no hashing, and the fields are deterministic, so
-//! the mesh is the same on every run, thread count and platform.
+//! runs in a fixed order (faces ascending) with no hashing, and the CPU's fields are
+//! deterministic, so the mesh is the same on every run, thread count and platform. On fields
+//! smoothed by a device ([`super::field::FieldBackend::Device`], a GPU in single precision) it is
+//! the same on every run of that device, and can differ from one device to another.
 
 use std::collections::BTreeMap;
 
-use super::field::position::{Fields, fields};
+use super::field::device::FieldDevice;
+use super::field::position::{Fields, fields_on};
 use super::field::{FieldInput, FieldOptions};
 use super::quad::CurveOf;
 use super::{Place, ShellMesh, Work, edge_groups, edge_list, exact, index};
@@ -101,6 +104,11 @@ pub struct LatticeReport {
     /// (orientation and position together).
     pub sweeps: usize,
     pub stopped: usize,
+    /// The field device that ran sweeps (`backend: "gpu"`), by its name, and the levels it swept
+    /// (orientation and position together). Smaller levels stay on the CPU; when all did, no
+    /// device is named.
+    pub device: Option<String>,
+    pub device_levels: usize,
 }
 
 /// One face's lattice triangulation: its new nodes (on the face) and its triangles, whose
@@ -114,7 +122,7 @@ struct FaceMesh {
 impl Work<'_> {
     /// Fields, lattice points, a triangulation per face, pairing and checks: the quad-dominant,
     /// field-aligned mesh.
-    pub(super) fn lattice_quads(mut self) -> Result<ShellMesh> {
+    pub(super) fn lattice_quads(mut self, device: Option<Box<dyn FieldDevice>>) -> Result<ShellMesh> {
         fieldcraft_model::progress::stage("shell: field-aligned quadrilaterals", None, "");
         fieldcraft_model::progress::check()?;
         self.compact()?;
@@ -133,7 +141,7 @@ impl Work<'_> {
         // already, so its own vertex count is allowed too.
         let options = FieldOptions { max_elements: self.max_elements.max(self.points.len()), ..FieldOptions::default() };
         let input = FieldInput { points: &self.points, triangles: &self.tris, curve_edges: &field_curves, corners: &corners, nodes: &nodes };
-        let f = fields(&input, &options, h)?;
+        let f = fields_on(&input, &options, h, || Ok(device))?;
         let mut singular: Vec<bool> = Vec::with_capacity(self.tris.len());
         for (i, &t) in self.tris.iter().enumerate() {
             if i.is_multiple_of(super::GRAIN) {
@@ -141,10 +149,13 @@ impl Work<'_> {
             }
             singular.push(f.cross.quarter_turns(t) != 0);
         }
+        let device_levels = f.cross.report.device_levels + f.position.report.device_levels;
         let mut report = LatticeReport {
             singular_triangles: singular.iter().filter(|s| **s).count(),
             sweeps: f.cross.report.sweeps + f.position.report.sweeps,
             stopped: f.cross.report.stopped + f.position.report.stopped,
+            device: f.cross.report.device.clone().filter(|_| device_levels > 0),
+            device_levels,
             ..LatticeReport::default()
         };
 
