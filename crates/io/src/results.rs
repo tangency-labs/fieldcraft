@@ -5,7 +5,7 @@
 //! Little-endian:
 //!
 //! ```text
-//! "MCRSLT15"                     magic, 8 bytes (the results encoding's version is 15)
+//! "MCRSLT16"                     magic, 8 bytes (the results encoding's version is 16)
 //! u32 steps
 //! steps × { u64 length, step name (UTF-8),
 //!           32 bytes: SHA-256 of the definition it was solved from ([`definition_hash`]),
@@ -14,15 +14,18 @@
 //!           u64 length, the result in the [`crate::codec`] encoding }   names ascending
 //! ```
 //!
-//! **Version 15** adds kind 8, a finite-volume fluid step's frames, force and probe histories,
-//! reference, statistics, monitors and stop reason. Kinds 0 to 7 are encoded as in version 14, so a
-//! part of version 14 ([`READ_AS_IS`]) is read as it is; a version 14 reader opens a version 15 file
-//! without its results, as it does any other encoding.
-//! Version 14 added a nonlinear static step's end state (the state a continuing step starts
-//! from) to its history, which changed the bytes of kind 0 with nonlinear increments. Version 13
-//! added the 6-DOF modal fields to kind 1, version 12 the pyramid13 element kind, version 11 kind 7
-//! (a magnetostatic step's nodal potential and field), version 10 kind 6 (a harmonic step's
-//! frames). Version 13 and before open without their results.
+//! **Version 16** persists explicit rotational and shell result fields in kind 3 (`rotation`,
+//! `angular_velocity`, `shells` per frame; `constraint_moment`, `rotation`, `angular_velocity` in
+//! history). Kinds 0 to 2 and 4 to 8 are unchanged from version 15 (`MCRSLT15`, and 0 to 7 from
+//! version 14 `MCRSLT14`), and version 14/15 kind 3 payloads are decoded transparently with
+//! empty rotational/shell vectors so parts of versions 14 and 15 ([`PREVIOUS`]) open with all
+//! their results intact. **Version 15** added kind 8, a finite-volume fluid step's frames, force
+//! and probe histories, reference, statistics, monitors and stop reason. Version 14 added a
+//! nonlinear static step's end state (the state a continuing step starts from) to its history,
+//! which changed the bytes of kind 0 with nonlinear increments. Version 13 added the 6-DOF modal
+//! fields to kind 1, version 12 the pyramid13 element kind, version 11 kind 7 (a magnetostatic
+//! step's nodal potential and field), version 10 kind 6 (a harmonic step's frames). Version 13 and
+//! before open without their results.
 //!
 //! **Kind 1** holds the modes of a frequency step or of a buckling step, in the layout this
 //! encoding always gave a frequency result (`Modal`): its last field is `None` for a frequency
@@ -53,7 +56,7 @@
 //! over, and every result is checked ([`check`]) before it is used: names, ascending labels, and
 //! per node, element and cell arrays the lengths of what they follow.
 
-use fieldcraft_explicit::ExplicitResult;
+use fieldcraft_explicit::{ContactSummary, ControllingElement, Energies, ErodedElement, ExplicitResult, Frame, History, MassScalingSummary};
 use fieldcraft_lbm::FluidResult;
 use fieldcraft_model::Model;
 use fieldcraft_solver::{Buckling, BucklingResult, FrequencyResult, Mode, Stats, StepResult};
@@ -61,11 +64,16 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Geometry, MAX_FILE_BYTES, Result, codec, invalid};
 
-/// The magic bytes the part starts with (the `15` is the results encoding's version).
-pub const MAGIC: &[u8; 8] = b"MCRSLT15";
+/// The magic bytes the part starts with (the `16` is the results encoding's version).
+pub const MAGIC: &[u8; 8] = b"MCRSLT16";
 
-/// The earlier encodings, whose bytes for every kind they have are this one's: read as it is.
-pub const READ_AS_IS: &[&[u8; 8]] = &[b"MCRSLT14"];
+/// The encoding directly before [`MAGIC`]: kinds 0–2 and 4–8 are identical and kind 3
+/// (`ExplicitResult`) is decoded via [`ExplicitV14`] with empty rotational/shell fields.
+pub const PREVIOUS: &[u8; 8] = b"MCRSLT15";
+
+/// Earlier encodings (`MCRSLT14`, `MCRSLT15`) whose non-explicit kinds match this encoding and whose
+/// kind 3 (`ExplicitResult`) decodes via [`ExplicitV14`] with empty rotational/shell fields.
+pub const LEGACY_EXPLICIT: &[&[u8; 8]] = &[b"MCRSLT14", b"MCRSLT15"];
 
 /// The kind code of a finite-volume fluid result.
 const FLUID_FV_KIND: u8 = 8;
@@ -258,6 +266,112 @@ impl<'a> ModalRef<'a> {
     }
 }
 
+/// Kind 3 (`ExplicitResult`) in the `MCRSLT14`/`MCRSLT15` encoding, before explicit rotational and
+/// shell fields were persisted.
+#[derive(serde::Deserialize)]
+struct FrameV14 {
+    time: f64,
+    displacement: Vec<[f64; 3]>,
+    velocity: Vec<[f64; 3]>,
+    stress: Vec<[f64; 6]>,
+    strain: Vec<[f64; 6]>,
+    plastic_strain: Vec<f64>,
+    damage: Vec<f64>,
+    temperature: Vec<f64>,
+    failed: Vec<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct HistoryV14 {
+    time: Vec<f64>,
+    increment: Vec<f64>,
+    energies: Vec<Energies>,
+    momentum: Vec<[f64; 3]>,
+    constraint_force: Vec<[f64; 3]>,
+    contact_force: Vec<Vec<f64>>,
+    nodes: Vec<u32>,
+    displacement: Vec<Vec<[f64; 3]>>,
+    velocity: Vec<Vec<[f64; 3]>>,
+}
+
+#[derive(serde::Deserialize)]
+struct ExplicitV14 {
+    step: String,
+    nodes: Vec<u32>,
+    elements: Vec<u32>,
+    frames: Vec<FrameV14>,
+    history: HistoryV14,
+    controlling: Vec<ControllingElement>,
+    initial_increment: f64,
+    increments: u64,
+    time: f64,
+    completed: bool,
+    total_mass: f64,
+    energy: Energies,
+    initial_kinetic: f64,
+    eroded: Vec<ErodedElement>,
+    contacts: Vec<ContactSummary>,
+    mass_scaling: Option<MassScalingSummary>,
+    warnings: Vec<String>,
+}
+
+impl ExplicitV14 {
+    fn into_result(self) -> ExplicitResult {
+        let frames = self
+            .frames
+            .into_iter()
+            .map(|f| Frame {
+                time: f.time,
+                displacement: f.displacement,
+                velocity: f.velocity,
+                stress: f.stress,
+                strain: f.strain,
+                plastic_strain: f.plastic_strain,
+                damage: f.damage,
+                temperature: f.temperature,
+                failed: f.failed,
+                rotation: Vec::new(),
+                angular_velocity: Vec::new(),
+                shells: Vec::new(),
+            })
+            .collect();
+        let h = self.history;
+        let history = History {
+            time: h.time,
+            increment: h.increment,
+            energies: h.energies,
+            momentum: h.momentum,
+            constraint_force: h.constraint_force,
+            contact_force: h.contact_force,
+            nodes: h.nodes,
+            displacement: h.displacement,
+            velocity: h.velocity,
+            constraint_moment: Vec::new(),
+            rotation: Vec::new(),
+            angular_velocity: Vec::new(),
+        };
+        ExplicitResult {
+            step: self.step,
+            nodes: self.nodes,
+            elements: self.elements,
+            frames,
+            history,
+            controlling: self.controlling,
+            initial_increment: self.initial_increment,
+            increments: self.increments,
+            time: self.time,
+            completed: self.completed,
+            total_mass: self.total_mass,
+            energy: self.energy,
+            initial_kinetic: self.initial_kinetic,
+            eroded: self.eroded,
+            contacts: self.contacts,
+            mass_scaling: self.mass_scaling,
+            warnings: self.warnings,
+        }
+    }
+}
+
 /// A step's result as a file holds it: the definition it was solved from, by its hash.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stored {
@@ -378,7 +492,8 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
     }
     let mut r = Reader { bytes };
     let magic: [u8; 8] = r.array("the magic")?;
-    if &magic != MAGIC && !READ_AS_IS.contains(&&magic) {
+    let is_legacy_explicit = LEGACY_EXPLICIT.contains(&&magic);
+    if &magic != MAGIC && !is_legacy_explicit {
         if magic.starts_with(b"MCRSLT") {
             return Ok(Decoded::OtherVersion(magic.iter().map(|b| if b.is_ascii_graphic() { *b as char } else { '?' }).collect()));
         }
@@ -407,6 +522,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
             0 => Solved::Implicit(fieldcraft_solver::StepResult::Static(codec::decode(payload).map_err(damaged)?)),
             1 => Solved::Implicit(codec::decode::<Modal>(payload).map_err(damaged)?.into_result()),
             2 => Solved::Implicit(fieldcraft_solver::StepResult::Heat(codec::decode(payload).map_err(damaged)?)),
+            3 if is_legacy_explicit => Solved::Explicit(codec::decode::<ExplicitV14>(payload).map_err(damaged)?.into_result()),
             3 => Solved::Explicit(codec::decode(payload).map_err(damaged)?),
             4 => Solved::Fluid(Box::new(codec::decode(payload).map_err(damaged)?)),
             5 => Solved::Implicit(fieldcraft_solver::StepResult::Cavity(codec::decode(payload).map_err(damaged)?)),
@@ -598,7 +714,15 @@ fn check_ref(r: SolvedRef<'_>) -> std::result::Result<(), String> {
                 return Err("its node or element labels do not ascend".into());
             }
             for f in &e.frames {
-                lengths(e.nodes.len(), &[("a frame's displacement", f.displacement.len(), true), ("a frame's velocity", f.velocity.len(), true)])?;
+                lengths(
+                    e.nodes.len(),
+                    &[
+                        ("a frame's displacement", f.displacement.len(), true),
+                        ("a frame's velocity", f.velocity.len(), true),
+                        ("a frame's rotation", f.rotation.len(), true),
+                        ("a frame's angular velocity", f.angular_velocity.len(), true),
+                    ],
+                )?;
                 lengths(
                     e.elements.len(),
                     &[
@@ -610,6 +734,39 @@ fn check_ref(r: SolvedRef<'_>) -> std::result::Result<(), String> {
                         ("a frame's erosion", f.failed.len(), true),
                     ],
                 )?;
+                if !f.shells.windows(2).all(|w| matches!(w, [a, b] if a.label < b.label)) {
+                    return Err("a frame's shell labels do not ascend".into());
+                }
+                for sh in &f.shells {
+                    if e.elements.binary_search(&sh.label).is_err() {
+                        return Err(format!("a frame's shell element {} is not in the result's elements", sh.label));
+                    }
+                    let corners = sh.stress.forces.len();
+                    lengths(
+                        corners,
+                        &[
+                            ("a shell's bottom stress", sh.stress.bottom.len(), false),
+                            ("a shell's middle stress", sh.stress.middle.len(), false),
+                            ("a shell's top stress", sh.stress.top.len(), false),
+                        ],
+                    )?;
+                }
+            }
+            let samples = e.history.time.len();
+            lengths(
+                samples,
+                &[
+                    ("the constraint moment history", e.history.constraint_moment.len(), true),
+                    ("the rotation history", e.history.rotation.len(), true),
+                    ("the angular velocity history", e.history.angular_velocity.len(), true),
+                ],
+            )?;
+            let hnodes = e.history.nodes.len();
+            for row in &e.history.rotation {
+                lengths(hnodes, &[("a rotation history sample", row.len(), false)])?;
+            }
+            for row in &e.history.angular_velocity {
+                lengths(hnodes, &[("an angular velocity history sample", row.len(), false)])?;
             }
             Ok(())
         }
