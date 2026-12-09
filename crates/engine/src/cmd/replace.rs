@@ -144,11 +144,11 @@ pub type Targets = fn(&Session, &Value) -> Result<Vec<String>>;
 
 /// Every command that fills bodies with a mesh and replaces theirs, with the bodies it fills.
 pub static MESHERS: &[(&str, Targets)] = &[
-    ("mesh.tet.generate", body_or_all),
-    ("mesh.hex.generate", body_or_all),
-    ("mesh.hex.sweep", body_or_all),
-    ("mesh.hex.mapped", body_or_all),
-    ("mesh.hex.octree", body_or_all),
+    ("mesh.tet.generate", super::hex::targets),
+    ("mesh.hex.generate", super::hex::targets),
+    ("mesh.hex.sweep", super::hex::targets),
+    ("mesh.hex.mapped", super::hex::targets),
+    ("mesh.hex.octree", super::hex::targets),
     ("mesh.hex.blocks", listed_or_all),
     ("mesh.hex.project", body_or_all),
     ("mesh.cells", listed_or_all),
