@@ -693,7 +693,7 @@ mod tests {
     fn running_fluid_solve() -> (crate::ModelApp, egui::Context) {
         let mut app = crate::ModelApp::new(fieldcraft_engine::Session::default());
         app.run("file.sample", serde_json::json!({"name": "cylinder-wake"})).unwrap();
-        app.ui.select_tab(fieldcraft_engine::catalogue::Tab::Properties);
+        app.ui.select_tab(fieldcraft_engine::catalogue::Tab::Materials);
         let ctx = egui::Context::default();
         app.start_job("solve.fluid", serde_json::json!({"step": "Flow", "backend": "cpu"})).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);

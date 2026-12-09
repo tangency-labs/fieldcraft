@@ -49,6 +49,14 @@ global allow list; any other crate under that licence needs its own recorded per
 FieldCraft depends on it. FieldCraft does not use `solidcraft-look` yet: whether it draws
 SolidCraft's icons and themes or its own is still the owner's decision.
 
+*Three icon masters derived from SolidCraft's brand artwork (2026-12-09).* FieldCraft's
+`assets/icons/mesh.hex.sweep.svg`, `mesh.hex.revolve.svg` and `mesh.hex.loft.svg` are SolidCraft's
+`sweep`, `revolve` and `loft` masters (`solidcraft-look`, SolidCraft Brand and Interface Licence) with a
+hex mesh drawn over their faces, made for FieldCraft's icon library at the owner's direction. The #872
+permission covers SolidCraft's masters as they are shipped in `solidcraft-look`; it does not name
+modified copies. FieldCraft's owner decided on 2026-12-09 to ship these three under the #872
+permission; their ATTRIBUTION rows name the SolidCraft masters they come from and that licence.
+
 **3D mouse input: SolidCraft's shared 3D mouse crate, through the UI kit — accepted.** *Status:
 proposed 2026-11-26; decided by the FieldCraft maintainer (jyviko) on
 https://github.com/tangency-labs/fieldcraft/issues/1143: FieldCraft takes SolidCraft's device code
