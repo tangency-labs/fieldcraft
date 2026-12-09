@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use fieldcraft_gpu::compute::{self, ComputeDevice, Request};
-use fieldcraft_gpu::select::{self, Policy};
+use fieldcraft_gpu::compute::{self, ComputeDevice};
+use fieldcraft_gpu::select::Policy;
 use fieldcraft_mesh::project::device::{Move, Rule, SweepDevice, SweepMesh, register_sweep_device};
 use fieldcraft_mesh::{Error, Result};
 use wgpu::util::DeviceExt;
@@ -22,8 +22,7 @@ const MAX_GROUPS: u32 = 65_535;
 /// Storage bindings of `sweep.wgsl`'s busiest stage (every `var<storage>` in it; see its unit test).
 const STORAGE_BUFFERS: u32 = 8;
 
-/// How long one wait for the device may take before smoothing gives up on it.
-const DEVICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+use crate::adapter::DEVICE_TIMEOUT;
 
 fn gpu_error(e: impl std::fmt::Display) -> Error {
     Error::Failed(format!("GPU smoothing: {e}"))
@@ -81,15 +80,8 @@ impl GpuSweep {
 
     /// The sweeps of `mesh` on the device `policy` picks.
     pub fn new(mesh: &SweepMesh, policy: Policy) -> Result<GpuSweep> {
-        let Some((adapter, tier)) = select::adapter(policy).map_err(gpu_error)? else {
-            let why = if policy == Policy::Cpu { format!("{}=cpu", select::ENV) } else { format!("no adapter matches {}={policy:?}", select::ENV) };
-            return Err(Error::Invalid(format!("{why}: no GPU device; smooth with the `cpu` or `coloured` backend")));
-        };
-        let info = adapter.get_info();
-        let (compute, _) =
-            compute::open(&adapter, Request { features: wgpu::Features::empty(), storage_buffers: STORAGE_BUFFERS }).map_err(gpu_error)?;
+        let (compute, adapter_name) = crate::adapter::open(policy, STORAGE_BUFFERS, "smooth with the `cpu` or `coloured` backend", gpu_error)?;
         let device = compute.device();
-        let adapter_name = format!("{}{}", info.name, if tier == select::Tier::Software { " (software)" } else { "" });
 
         // Positions relative to the centre of the nodes' box, where single precision is finest.
         let n = mesh.nodes.len();
