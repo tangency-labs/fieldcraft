@@ -43,7 +43,7 @@ impl FieldDevice for Reference {
 }
 
 fn input<'a>(points: &'a [P], triangles: &'a [[u32; 3]], curve_edges: &'a [(u32, u32, u32)]) -> FieldInput<'a> {
-    FieldInput { points, triangles, curve_edges, corners: &[] }
+    FieldInput { points, triangles, curve_edges, corners: &[], nodes: &[] }
 }
 
 /// Every level on the device.

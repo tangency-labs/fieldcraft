@@ -169,6 +169,9 @@ pub struct ShellOptions {
     /// curve (a swept section's boundary, divided as its neighbours need). An edge between two
     /// consecutive nodes that is not one of the surface's curve edges is refused.
     pub held: Vec<HeldCurve>,
+    /// Where the field method's fields are smoothed ([`field::FieldBackend`]): the CPU, or the
+    /// registered field device (a GPU). The mesh is made and checked on the CPU either way.
+    pub backend: field::FieldBackend,
 }
 
 /// A curve [`shell_mesh`] keeps as given ([`ShellOptions::held`]).
@@ -233,14 +236,18 @@ impl Default for ShellOptions {
             kind: ShellKind::Tri3,
             held: Vec::new(),
             method: QuadMethod::Fast,
+            backend: field::FieldBackend::Cpu,
         }
     }
 }
 
 impl ShellOptions {
-    /// Whether the kind and the method go together. [`shell_mesh`] checks it too; a caller with
-    /// costly geometry to prepare asks first.
+    /// Whether the kind, the method and the backend go together. [`shell_mesh`] checks it too; a
+    /// caller with costly geometry to prepare asks first.
     pub fn check_method(&self) -> Result<()> {
+        if self.method != QuadMethod::Field && self.backend == field::FieldBackend::Device {
+            return Err(Error::Invalid("the GPU backend smooths the field method's fields: mesh with the field method, or on the CPU".into()));
+        }
         match (self.method, self.kind) {
             (QuadMethod::Fast, _) | (QuadMethod::Field, ShellKind::QuadDominant) => Ok(()),
             (QuadMethod::Field, ShellKind::Tri3) => Err(Error::Invalid("the field method makes quadrilaterals: mesh with a quadrilateral kind".into())),
@@ -686,6 +693,9 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     }
     let Held { edges: held, chains: held_chains, chain_of: held_chain } = held_curves(&options.held, &points, &tris, &tface)?;
     let fixed = held_chains.iter().flat_map(|c| c.nodes.iter().copied()).collect();
+    // The field device, if asked for, opened before the remesh: a build or a machine without one
+    // is refused before the work, not after it.
+    let device = field::device::open(options.backend)?;
     let target = Tessellation::of_faces(points.clone(), tris.clone(), tface.clone(), input.analytic.to_vec());
     // Each held edge shorter than the remesh length, at its ends and middle.
     let held_lengths: Vec<(P, f64)> = held
@@ -738,7 +748,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     w.flip(true);
     match (options.kind, options.method) {
         (ShellKind::Tri3, _) => w.finish(),
-        (ShellKind::QuadDominant, QuadMethod::Field) => w.lattice_quads(),
+        (ShellKind::QuadDominant, QuadMethod::Field) => w.lattice_quads(device),
         (ShellKind::Quad4 | ShellKind::QuadDominant, _) => {
             w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps, options.corner_angle)
         }
