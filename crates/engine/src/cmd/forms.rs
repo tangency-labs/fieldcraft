@@ -2142,6 +2142,9 @@ pub const CONTACT_FIND: &[Field] = &[
 
 const BODY: Field =
     reference("body", "Body", C::Body).help("The body to mesh; every body of the design when empty.").hint("every body of the design");
+const BODIES: Field = references("bodies", "Bodies", C::Body)
+    .help("Several bodies to mesh, each as if named alone, in one step; instead of Body.")
+    .hint("instead of Body");
 const SURFACE: Field =
     int("surface", "Imported surface", 0, 1_000_000).help("An imported surface mesh to mesh instead of a design body.").hint("instead of a body");
 const TOLERANCE: Field = positive("tolerance", "Chordal tolerance", D::Length)
@@ -2159,6 +2162,7 @@ const FEATURE_ANGLE: Field = range("feature_angle", "Feature angle", D::Degree, 
 
 pub const TET: &[Field] = &[
     BODY,
+    BODIES,
     positive("size", "Element size", D::Length)
         .help("Target element edge length. Several elements through the thinnest wall are needed for accurate stresses.")
         .hint("1/20 of the diagonal"),
@@ -2191,6 +2195,7 @@ const SPHERE_CUBE_RATIO: Field = positive("sphere_cube_ratio", "Sphere cube rati
 
 pub const HEX_GENERATE: &[Field] = &[
     BODY,
+    BODIES,
     HEX_SIZE,
     HEX_ORDER,
     choice(
@@ -2223,6 +2228,7 @@ const HEX_METHOD_NOTES: &[(&str, &str)] = &[
 
 pub const HEX_SWEEP: &[Field] = &[
     BODY,
+    BODIES,
     HEX_SIZE,
     HEX_ORDER,
     choice("method", "Method", &[("swept", "Any sweep"), ("extrude", "Extrude"), ("sweep", "Sweep"), ("revolve", "Revolve")])
@@ -2235,7 +2241,7 @@ pub const HEX_SWEEP: &[Field] = &[
     FEATURE_ANGLE,
 ];
 
-pub const HEX_MAPPED: &[Field] = &[BODY, HEX_SIZE, HEX_ORDER, SPHERE_CUBE_RATIO, TOLERANCE, WELD, WELD_DISTANCE, FEATURE_ANGLE];
+pub const HEX_MAPPED: &[Field] = &[BODY, BODIES, HEX_SIZE, HEX_ORDER, SPHERE_CUBE_RATIO, TOLERANCE, WELD, WELD_DISTANCE, FEATURE_ANGLE];
 
 pub const HEX_BLOCKS: &[Field] = &[
     references("bodies", "Cells", C::Body)
@@ -2478,6 +2484,7 @@ pub const SYMMETRY: &[Field] = &[
 
 pub const HEX_OCTREE: &[Field] = &[
     BODY,
+    BODIES,
     HEX_SIZE,
     TOLERANCE,
     int("max_depth", "Refinement levels", 0, 5)
