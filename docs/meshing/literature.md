@@ -1324,8 +1324,11 @@ faces and bodies share an edge.
   topology, B7.2). All-quad whatever the recombination found, and conforming wherever the
   triangles were (each midpoint belongs to its edge, and goes onto its curve or face). Then
   constrained Laplacian smoothing kept only where no corner turns over and the worst scaled
-  Jacobian around the node does not drop (Freitag 1997, B7.4), and the exact corner test about the
-  face normal. The cross-field point placement of the shell survey (P3.4) can replace the
+  Jacobian around the node does not drop (Freitag 1997, B7.4), then, for the nodes still next to a
+  corner outside 30°–150°, a bounded compass search on the surface for the place where their
+  smallest corner scaled Jacobian is largest, untangling first by the smallest corner area (#1405:
+  the max–min objective of Freitag 1997 and Freitag and Plassmann 2000, B7.4, as the planar mesher
+  does in the plane), and the exact corner test about the face normal. The cross-field point placement of the shell survey (P3.4) can replace the
   recombination later without changing the rest.
 - **Orientation (cross) field over the shell** (`shell::field`, #1400; the aligned quad
   meshers of #1353 place points along it). Extrinsic 4-RoSy smoothing: neighbouring crosses

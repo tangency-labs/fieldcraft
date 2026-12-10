@@ -14,15 +14,37 @@
 //! moves a face node to the mean of its neighbours and a curve node to the mean of its neighbours
 //! along the curve, back on the geometry, and keeps a move only when no corner around the node
 //! turns over and the smallest scaled Jacobian around it does not drop (Freitag, *On combining
-//! Laplacian and optimization-based mesh smoothing techniques*, AMD 220, ASME 1997). Every corner
-//! of the result is checked to turn left about its face's normal, exactly.
+//! Laplacian and optimization-based mesh smoothing techniques*, AMD 220, ASME 1997). The mean of
+//! the neighbours does not aim at the worst corner, so every node still next to a corner outside
+//! 30°–150° is then moved, on its face or along its curve, to where the smallest corner scaled
+//! Jacobian around it is largest (the max–min objective of Freitag 1997; a patch with a corner
+//! turned over is untangled first by its smallest corner area, Freitag and Plassmann, *Local
+//! optimization-based simplicial mesh untangling and improvement*, IJNME 49:109–125, 2000). Every
+//! corner of the result is checked to turn left about its face's normal, exactly.
 
 use super::{Place, Rows, ShellMesh, Work, edge_groups, edge_list, index};
 use crate::predicates::{Sign, corner_turn_sign};
-use crate::vec3::{add, cross, dot, norm, scale, sub};
+use crate::vec3::{add, cross, dot, norm, scale, sub, unit};
 use crate::{Error, Result};
 
 type P = [f64; 3];
+
+/// A quadrilateral whose smallest corner scaled Jacobian is below this is poor, and the nodes
+/// around it are optimized: `sin 30° = 1/2`, on a flat quadrilateral a corner outside 30°–150° (one
+/// tilted against its face's normal scores a little lower), the floor proposed on
+/// #1353 (question 2) for a quadrilateral worth keeping.
+const POOR_QUAD: f64 = 0.5;
+/// Compass-search steps per node (the planar mesher's).
+const SEARCH_STEPS: usize = 48;
+
+/// The state of the quadrilaterals around a node ([`Work::patch`]): whether they are all valid,
+/// and their worst score (a scaled Jacobian when they are, a corner area when not).
+type Patch = (bool, f64);
+
+/// Whether patch `a` is better than `b`: valid beats invalid, then the higher worst score.
+fn better(a: Patch, b: Patch) -> bool {
+    (a.0 && !b.0) || (a.0 == b.0 && a.1 > b.1)
+}
 
 /// One element before the split: its corners (counterclockwise seen from its face's side) and
 /// its face.
@@ -289,37 +311,155 @@ impl Work<'_> {
                 }
                 let avg = scale(list.iter().fold([0.0; 3], |s, &u| add(s, self.pt(u))), 1.0 / list.len() as f64);
                 let target = self.on_geometry(place, avg);
-                // The worst corner of the quadrilaterals around `v`, each against its face's
-                // normal at that corner where it is now (a curved face's normal moves with it);
-                // `None` when one has no normal or a corner turns over.
-                let incident: Vec<usize> = around.of(v).iter().map(|&e| e as usize).collect();
-                let worst = |w: &Work| -> Result<Option<f64>> {
-                    let mut least = f64::INFINITY;
-                    for &e in &incident {
-                        let (Some(&q), Some(&f)) = (quads.get(e), quad_face.get(e)) else { return Ok(None) };
-                        let Some(nrm) = w.quad_normal(q, f) else { return Ok(None) };
-                        if !w.quad_valid(q, nrm)? {
-                            return Ok(None);
-                        }
-                        least = least.min(w.quad_quality(q, nrm));
-                    }
-                    Ok(Some(least))
-                };
-                let before = worst(self)?;
+                let incident = around.of(v);
+                let before = self.patch(quads, quad_face, incident)?;
                 let old = self.pt(v);
                 if let Some(x) = self.points.get_mut(v as usize) {
                     *x = target;
                 }
-                let keep = match (before, worst(self)?) {
-                    (Some(b), Some(a)) => a >= b,
-                    (None, Some(_)) => true,
-                    (_, None) => false,
+                let keep = match (before, self.patch(quads, quad_face, incident)?) {
+                    (Some((true, b)), Some((true, a))) => a >= b,
+                    (_, Some((true, _))) => true,
+                    _ => false,
                 };
                 if !keep && let Some(x) = self.points.get_mut(v as usize) {
                     *x = old;
                 }
             }
         }
+        self.improve_worst(quads, quad_face, &nbr, &along, &around, sweeps, POOR_QUAD)
+    }
+
+    /// The quadrilaterals `incident` to a node, each corner against its face's normal there, where
+    /// it is now (a curved face's normal moves with it): whether every corner turns left, exactly,
+    /// and then their smallest corner scaled Jacobian, else their smallest corner area (the cross
+    /// product about that normal). `None` when a corner has no normal.
+    fn patch(&self, quads: &[[u32; 4]], quad_face: &[u32], incident: &[u32]) -> Result<Option<Patch>> {
+        let (mut valid, mut scaled, mut area) = (true, f64::INFINITY, f64::INFINITY);
+        for &e in incident {
+            let (Some(&q), Some(&f)) = (quads.get(e as usize), quad_face.get(e as usize)) else { return Ok(None) };
+            let Some(n) = self.quad_normal(q, f) else { return Ok(None) };
+            valid = valid && self.quad_valid(q, n)?;
+            scaled = scaled.min(self.quad_quality(q, n));
+            let c = q.map(|v| self.pt(v));
+            for i in 0..4 {
+                area = area.min(dot(cross(sub(c[(i + 1) % 4], c[i]), sub(c[(i + 3) % 4], c[i])), n[i]));
+            }
+        }
+        Ok(Some((valid, if valid { scaled } else { area })))
+    }
+
+    /// Optimization-based smoothing of the nodes whose worst corner scores below `floor`, at most
+    /// `sweeps` sweeps in node order: each by [`Work::best_place`]. The report counts the moves
+    /// and says when the cap came before a sweep with none.
+    pub(super) fn improve_worst(
+        &mut self,
+        quads: &[[u32; 4]],
+        quad_face: &[u32],
+        nbr: &Rows,
+        along: &Rows,
+        around: &Rows,
+        sweeps: usize,
+        floor: f64,
+    ) -> Result<()> {
+        let n = index(self.points.len())?;
+        self.report.stopped.quality = false;
+        for _ in 0..sweeps {
+            let mut moves = 0;
+            for v in 0..n {
+                if (v as usize).is_multiple_of(super::GRAIN) {
+                    fieldcraft_model::progress::check()?;
+                }
+                if let Some(p) = self.best_place(v, quads, quad_face, nbr.of(v), along.of(v), around.of(v), floor)?
+                    && let Some(x) = self.points.get_mut(v as usize)
+                {
+                    *x = p;
+                    moves += 1;
+                }
+            }
+            self.report.optimized += moves;
+            self.report.stopped.quality = moves > 0;
+            if moves == 0 {
+                break;
+            }
+        }
         Ok(())
+    }
+
+    /// Where node `v` makes the worst corner around it best, by the compass search of the planar
+    /// mesher ([`crate::quad`]'s smoothing) on the surface: eight directions in the face's tangent
+    /// plane at the node, or the two along its curve, each trial put back on the geometry; the
+    /// step halves where none is better. A patch with a corner turned over is untangled first
+    /// (its smallest corner area grows until it is valid); a valid one stays so. `None` when the
+    /// node may not move, already scores `floor`, or no trial is better. The node is left where it
+    /// was.
+    fn best_place(
+        &mut self,
+        v: u32,
+        quads: &[[u32; 4]],
+        quad_face: &[u32],
+        nbr: &[u32],
+        along: &[u32],
+        incident: &[u32],
+        floor: f64,
+    ) -> Result<Option<P>> {
+        let place = self.place_of(v);
+        if place == Place::Corner || incident.is_empty() {
+            return Ok(None);
+        }
+        let Some(start) = self.patch(quads, quad_face, incident)? else { return Ok(None) };
+        if start.0 && start.1 >= floor {
+            return Ok(None);
+        }
+        let old = self.pt(v);
+        let directions: Vec<P> = match place {
+            Place::Corner => Vec::new(),
+            Place::Curve(_) => along.iter().filter_map(|&u| unit(sub(self.pt(u), old))).collect(),
+            Place::Face(f) => {
+                let Some(n) = self.face_normal_at(f, old) else { return Ok(None) };
+                // Two unit tangents: the axis furthest from the normal, across it, and the third.
+                let k = (0..3).fold(0, |k, i| if n[i].abs() < n[k].abs() { i } else { k });
+                let mut axis = [0.0; 3];
+                axis[k] = 1.0;
+                let Some(s) = unit(cross(n, axis)) else { return Ok(None) };
+                let t = cross(n, s);
+                const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
+                [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [D, D], [-D, D], [-D, -D], [D, -D]]
+                    .map(|[a, b]| add(scale(s, a), scale(t, b)))
+                    .to_vec()
+            }
+        };
+        let reach = nbr.iter().map(|&u| norm(sub(self.pt(u), old))).fold(0.0, f64::max);
+        let (mut at, mut best) = (old, start);
+        let mut step = 0.25 * reach;
+        let least = 1e-4 * step;
+        for _ in 0..SEARCH_STEPS {
+            if !(step > least) {
+                break;
+            }
+            let mut moved = false;
+            for d in &directions {
+                let trial = self.on_geometry(place, add(at, scale(*d, step)));
+                if !trial.iter().all(|x| x.is_finite()) {
+                    continue;
+                }
+                if let Some(x) = self.points.get_mut(v as usize) {
+                    *x = trial;
+                }
+                let Some(here) = self.patch(quads, quad_face, incident)? else { continue };
+                if better(here, best) {
+                    (at, best) = (trial, here);
+                    moved = true;
+                    break;
+                }
+            }
+            if !moved {
+                step *= 0.5;
+            }
+        }
+        if let Some(x) = self.points.get_mut(v as usize) {
+            *x = old;
+        }
+        Ok(better(best, start).then_some(at))
     }
 }
