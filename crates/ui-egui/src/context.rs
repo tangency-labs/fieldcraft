@@ -148,8 +148,11 @@ pub(crate) fn panel_body_margin(k: &solidcraft_theme::Tokens) -> egui::Margin {
 
 /// Render the active `inspector` panel body inside `panel_runtime`, stacking a secondary
 /// selection card beneath an active report when Results is not open.
-pub(crate) fn inspector_body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, outer: Rect, preview_geometry: bool) {
-    let Some(item) = inspector_top(app) else { return };
+/// The Inspector card's body: one item, or the top item over a second one. Returns the height one
+/// item's content took, which the card follows; `None` for two items, which share the card's
+/// registered height.
+pub(crate) fn inspector_body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, outer: Rect, preview_geometry: bool) -> Option<f32> {
+    let item = inspector_top(app)?;
     let k = solidcraft_theme::Tokens::get();
     let margin = panel_body_margin(&k);
     let secondary = inspector_secondary(app);
@@ -192,18 +195,19 @@ pub(crate) fn inspector_body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, 
             app.place(item.key(), top_outer);
             app.place(second.key(), bottom_outer);
         }
-        return;
+        return None;
     }
     if !preview_geometry {
         app.place(item.key(), outer);
     }
     let salt = item.key();
-    egui::ScrollArea::vertical().id_salt(salt).min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
+    let shown = egui::ScrollArea::vertical().id_salt(salt).min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = k.form_gap_y;
             body(app, ui, t, &item);
         });
     });
+    Some(shown.content_size.y)
 }
 
 /// Whether there is a transient card (`dialog` or `refused`) or persistent inspector item active.
