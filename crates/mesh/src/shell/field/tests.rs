@@ -505,6 +505,19 @@ fn a_normal_along_the_chord_is_kept_square_to_it() {
 }
 
 #[test]
+fn a_tiny_triangle_keeps_its_own_normal() {
+    // A triangle in the YZ plane whose normal's length squared underflows: its normal is still
+    // ±X and its directions lie in its plane, at any size.
+    for l in [1.0, 1e-70, 1e-80, 1e-90] {
+        let f = field(&[[0.0; 3], [0.0, l, 0.0], [0.0, 0.0, l]], &[[0, 1, 2]], &[]);
+        for (n, d) in f.normals.iter().zip(&f.directions) {
+            assert!((n[0] - 1.0).abs() < 1e-12 && n[1] == 0.0 && n[2] == 0.0, "side {l:e}: normal {n:?}");
+            assert!(d[0].abs() < 1e-12 && (norm(*d) - 1.0).abs() < 1e-12, "side {l:e}: direction {d:?}");
+        }
+    }
+}
+
+#[test]
 fn energy_leaves_out_triangles_the_field_does_not_have() {
     let (points, tris, curves) = square();
     let f = field(&points, &tris, &curves);
