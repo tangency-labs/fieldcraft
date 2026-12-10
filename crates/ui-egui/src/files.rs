@@ -1560,6 +1560,7 @@ impl ModelApp {
         // The window's preferences outlive a background job that started before a change.
         session.default_units = self.session.default_units.clone();
         session.spacemouse = self.session.spacemouse;
+        let result = self.result_on_show();
         let old = std::mem::replace(&mut self.session, session);
         off_thread("fieldcraft drop".into(), move || drop(old));
         self.model_changed();
@@ -1594,6 +1595,7 @@ impl ModelApp {
         } else {
             self.set_status(format!("{done} — {}", warnings.join("; ")), true);
         }
+        self.open_solved(o.command, result);
         self.record(o.command, crate::command_label(o.command), true);
     }
 
@@ -3312,6 +3314,18 @@ pub(crate) mod tests {
         assert!(app.session.design.is_some() && app.session.model.elements().is_empty());
         assert_eq!(app.ui.workspace, Workspace::Mesh);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A solve run as a background job from the Model workspace opens Results, Study on its Results tab.
+    #[test]
+    fn a_background_solve_opens_results() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        app.ui.select_workspace(Workspace::Model);
+        app.start_job("solve.run", serde_json::json!({})).unwrap();
+        app.wait_loaded();
+        assert_eq!((app.ui.workspace, crate::study::shown_tab(&app)), (Workspace::Results, crate::study::Tab::Results));
     }
 
     #[test]

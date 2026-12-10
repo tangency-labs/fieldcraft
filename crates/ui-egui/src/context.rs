@@ -992,7 +992,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = with_results();
         app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_STUDY, true)).expect("panels").expect("fold");
-        app.start("model.material.create").unwrap();
+        app.start(RESULTS_FORM).unwrap();
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
         let (form, strip) = (app.layout["context:form"], app.layout["context:results"]);
         assert!(!form.intersects(strip), "form {form:?} over folded strip {strip:?}");
@@ -1040,7 +1040,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = ModelApp::new(crate::results::tests::solved_cantilever());
         app.run("results.deformed", json!({"step": "Load"})).unwrap();
-        app.start("model.material.create").unwrap();
+        app.start(RESULTS_FORM).unwrap();
         for _ in 0..3 {
             frame(&mut app, &ctx, vec![]);
         }
@@ -1115,7 +1115,7 @@ mod tests {
         for height in [800.0, 420.0] {
             let ctx = egui::Context::default();
             let mut app = everything();
-            app.start("model.load.create").expect("New Load");
+            app.start(RESULTS_FORM).expect("Save Render");
             frames_at(&mut app, &ctx, vec2(1280.0, height), 3);
             let form = app.layout["context:form"];
             in_the_room(&app, &[("context:form", form)]);
@@ -1185,7 +1185,7 @@ mod tests {
         app.run("results.deformed", json!({"step": "Load"})).expect("results");
         frames_at(&mut app, &ctx, vec2(1280.0, 420.0), 3);
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
-        app.start("model.load.create").expect("New Load");
+        app.start(RESULTS_FORM).expect("Save Render");
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
         let results = app.layout["context:results"];
         let step = solidcraft_ui_registry::rect_of("dialog:row:Step").expect("the Results card's Step row");
@@ -1213,6 +1213,10 @@ mod tests {
         frames_at(app, ctx, vec2(1280.0, 800.0), 3);
         drawn(app).iter().map(|c| c.0).collect()
     }
+
+    /// A form of the Results workspace (Save Render, with a Name field): opened over results,
+    /// they stay drawn beside it.
+    const RESULTS_FORM: &str = "results.render.save";
 
     /// The solved cantilever with its results up.
     fn with_results() -> ModelApp {
@@ -1244,7 +1248,7 @@ mod tests {
     fn a_selection_leaves_an_open_form() {
         let ctx = egui::Context::default();
         let mut app = with_results();
-        app.start("model.load.create").expect("New Load");
+        app.start(RESULTS_FORM).expect("Save Render");
         assert_eq!(shown(&mut app, &ctx), ["context:form", "context:results"]);
         app.select_definition(steel());
         assert_eq!(shown(&mut app, &ctx), ["context:form", "context:properties", "context:results"]);
@@ -1259,7 +1263,7 @@ mod tests {
         let mut app = with_results();
         app.select_definition(steel());
         assert_eq!(shown(&mut app, &ctx), ["context:properties", "context:results"]);
-        app.start("model.load.create").expect("New Load");
+        app.start(RESULTS_FORM).expect("Save Render");
         assert_eq!(shown(&mut app, &ctx), ["context:form", "context:properties", "context:results"]);
         assert_eq!(app.selected, steel(), "the definition stays selected");
     }
@@ -1279,10 +1283,10 @@ mod tests {
     fn a_reply_leaves_an_open_form_and_what_was_typed_in_it() {
         let ctx = egui::Context::default();
         let mut app = with_results();
-        app.start("model.load.create").expect("New Load");
+        app.start(RESULTS_FORM).expect("Save Render");
         assert_eq!(shown(&mut app, &ctx), ["context:form", "context:results"]);
         let opening = app.dialog.as_ref().map(|d| d.opening).expect("the form");
-        let name = egui::Id::unique(("fc_form", egui::Id::unique(("fc_form", "model.load.create", opening)), "name"));
+        let name = egui::Id::unique(("fc_form", egui::Id::unique(("fc_form", RESULTS_FORM, opening)), "name"));
         ctx.memory_mut(|m| m.request_focus(name));
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![egui::Event::Text("Push".into())]);
@@ -1451,7 +1455,7 @@ mod tests {
     fn wide_window_places_transient_form_side_by_side_with_left_dock() {
         let ctx = egui::Context::default();
         let mut app = with_results();
-        app.start("model.material.create").unwrap();
+        app.start(RESULTS_FORM).unwrap();
         frames_at(&mut app, &ctx, vec2(1440.0, 900.0), 3);
         let form = app.layout["context:form"];
         let results = app.layout["context:results"];

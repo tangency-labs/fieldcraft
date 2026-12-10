@@ -206,9 +206,10 @@ pub fn shown(session: &Session) -> Option<(&ResultsView, &Arc<StepResult>, bool)
     Some((view, result, current))
 }
 
-/// Whether the Results panel has content: a native plot, a visible imported result or a running fluid solve's monitor.
+/// Whether the Results panel has content: in the Results workspace ([`crate::ModelApp::results_drawn`]), a native plot,
+/// a visible imported result or a running fluid solve's monitor.
 pub fn panel_active(app: &crate::ModelApp) -> bool {
-    shown(&app.session).is_some() || fieldcraft_engine::external_view::visible(&app.session).is_some() || crate::monitor::active(app)
+    app.results_drawn() && (shown(&app.session).is_some() || app.external_drawn().is_some() || crate::monitor::active(app))
 }
 
 /// The animation frame shown at time `now` (seconds), when something in the plot animates.

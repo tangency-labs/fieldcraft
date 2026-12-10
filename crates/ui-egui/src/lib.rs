@@ -952,7 +952,7 @@ impl ModelApp {
     #[allow(clippy::disallowed_methods, reason = "the window's quick commands; long ones (`files::is_long`) start as jobs")]
     fn run_command(&mut self, id: &str, params: Value, invocation: Invocation) -> Result<Value, Failure> {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
-        let (revision, view) = (self.session.revision(), self.session.view.clone());
+        let (revision, view, result) = (self.session.revision(), self.session.view.clone(), self.result_on_show());
         let spec = fieldcraft_engine::find_command(id);
         let label = spec.map_or(id, |c| c.label);
         let r = self.session.execute(id, &params).map_err(|e| match e {
@@ -1029,6 +1029,7 @@ impl ModelApp {
         if r.is_ok() && (changed || display) {
             self.follow_stage(id);
         }
+        self.open_solved(id, result);
         match &r {
             Ok(v) if v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display => {
                 self.set_status(reply::done(id, label, &params, v), false)
@@ -1657,7 +1658,8 @@ impl ModelApp {
         (self.revision, self.ui.style, self.ui.show(), self.ui.dark, theme::revision(), plot, self.selected_datum(), marks, monitor::revision(self))
             .hash(&mut h);
         self.session.section.map(|p| [p.origin.x, p.origin.y, p.origin.z, p.normal.x, p.normal.y, p.normal.z].map(f64::to_bits)).hash(&mut h);
-        if let Some((_, view)) = fieldcraft_engine::external_view::visible(&self.session) {
+        self.results_drawn().hash(&mut h);
+        if let Some((_, view)) = self.external_drawn() {
             (self.session.external_generation(), view.frame, view.association, &view.field, view.component, &view.displacement, view.scale.to_bits())
                 .hash(&mut h);
         }
@@ -1665,10 +1667,35 @@ impl ModelApp {
         h.finish()
     }
 
+    /// Whether the view draws results (a plot, an imported result, a running solve's preview,
+    /// their legend and extremes) and Study has its Results tab: in the Results workspace only.
+    pub(crate) fn results_drawn(&self) -> bool {
+        self.ui.workspace == Workspace::Results
+    }
+
+    /// The imported result the view draws: a visible one, in the Results workspace.
+    pub(crate) fn external_drawn(&self) -> Option<(&fieldcraft_engine::external_view::Frame, &fieldcraft_engine::external_view::ExternalView)> {
+        fieldcraft_engine::external_view::visible(&self.session).filter(|_| self.results_drawn())
+    }
+
+    /// The result the session's view shows, as an identity: a solve that changes it has a new
+    /// result to show.
+    pub(crate) fn result_on_show(&self) -> Option<usize> {
+        results::shown(&self.session).map(|(_, result, _)| Arc::as_ptr(result) as usize)
+    }
+
+    /// A solve that put a new result on show opens the Results workspace, Study on its Results tab.
+    pub(crate) fn open_solved(&mut self, command: &str, before: Option<usize>) {
+        let after = self.result_on_show();
+        if command.starts_with("solve.") && after.is_some() && after != before {
+            self.ui.select_workspace(Workspace::Results);
+        }
+    }
+
     /// What the results plot is built for: the model, the result, its view and the animation
-    /// frame; `None` when no results are shown.
+    /// frame; `None` when no results are drawn ([`Self::results_drawn`]).
     fn plot_key(&self) -> Option<PlotKey> {
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if !self.results_drawn() || self.external_drawn().is_some() {
             return None;
         }
         let (view, result, current) = results::shown(&self.session)?;
@@ -1711,7 +1738,7 @@ impl ModelApp {
         self.plot();
         let key = self.scene_key();
         if self.scene.0 != Some(key)
-            && let Some((frame, view)) = fieldcraft_engine::external_view::visible(&self.session)
+            && let Some((frame, view)) = self.external_drawn()
         {
             let colors = theme::Tokens::get(self.ui.dark).palette();
             let bands = self.session.external_bands();
@@ -2022,7 +2049,7 @@ impl ModelApp {
         self.plot();
         let unit = glyphs::unit_for(&self.cam, height, self.ui.symbol_size, pixels_per_point).and_then(glyphs::quantise_unit);
         let mut h = std::hash::DefaultHasher::new();
-        let external = fieldcraft_engine::external_view::visible(&self.session).is_some();
+        let external = self.external_drawn().is_some();
         external.hash(&mut h);
         let plot = self.plot.1.as_ref().map(|p| Arc::as_ptr(p) as usize);
         let show = self.ui.show();
@@ -2067,7 +2094,7 @@ impl ModelApp {
     /// (deformed) shape and the reference points. Datums are never framed (#295): they are drawn
     /// at the model's extent, so framing them would only shrink the part.
     fn drawn_bounds(&self) -> Aabb3 {
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if self.external_drawn().is_some() {
             return self.external_bounds;
         }
         let mut bounds = self.display.1.bounds;
@@ -2145,7 +2172,7 @@ impl ModelApp {
     pub fn with_picker<R>(&mut self, f: impl FnOnce(&selection::Picker) -> R) -> R {
         // An imported grid owns its point and cell numbers. They never address the model's
         // nodes, faces or geometry, including in programmatic viewport selections.
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if self.external_drawn().is_some() {
             return f(&selection::Picker {
                 display: &DisplayMesh::default(),
                 names: &[],
@@ -2183,7 +2210,7 @@ impl ModelApp {
     /// The nearest drawn point under window point `at`: the pick ray's first hit on the results
     /// plot when one shows, else on the shown elements' faces or the design's surfaces.
     pub fn surface_point(&mut self, at: egui::Pos2) -> Option<Vec3> {
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if self.external_drawn().is_some() {
             return None;
         }
         let rect = self.viewport.rect.filter(|r| r.contains(at))?;
@@ -2329,7 +2356,7 @@ impl ModelApp {
             h.finish()
         };
         let scene = self.scene_key();
-        if fieldcraft_engine::external_view::visible(&self.session).is_some() {
+        if self.external_drawn().is_some() {
             if self.pick.overlay.0 != Some(scene) {
                 self.pick.overlay = (Some(scene), Arc::new(Scene::default()));
             }
@@ -2766,7 +2793,7 @@ impl ModelApp {
     /// viewport calls it when it knows its size and its overlays, before drawing.
     pub(crate) fn apply_reframe(&mut self) {
         let Some(r) = self.reframe else { return };
-        if fieldcraft_engine::external_view::visible(&self.session).is_none() && self.display().bounds.is_empty() {
+        if self.external_drawn().is_none() && self.display().bounds.is_empty() {
             return;
         }
         self.reframe = None;
@@ -5017,6 +5044,41 @@ mod tests {
         assert_ne!(initial.contour.as_ref().unwrap().values, final_frame.contour.as_ref().unwrap().values);
     }
 
+    /// A solve run from the Model workspace opens Results with Study on its Results tab, the
+    /// first solve and a solve again over results already shown.
+    #[test]
+    fn a_finished_solve_opens_results() {
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        for _ in 0..2 {
+            app.ui.select_workspace(Workspace::Model);
+            app.ui.study_tab = study::Tab::Activity;
+            app.run("solve.run", json!({})).unwrap();
+            assert_eq!((app.ui.workspace, study::shown_tab(&app)), (Workspace::Results, study::Tab::Results));
+            assert!(app.plot().is_some());
+        }
+    }
+
+    /// With results on show, the Model workspace draws the model alone: no contour, legend or
+    /// Max/Min labels, and Study has no Results tab; Results draws them again.
+    #[test]
+    fn results_are_drawn_in_the_results_workspace_only() {
+        let mut app = solved_app();
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
+        let ctx = egui::Context::default();
+        // The window's first frames have seen the results come up (they bring Results once).
+        draw(&mut app, &ctx, 1400.0, 900.0);
+        for (workspace, drawn) in [(Workspace::Model, false), (Workspace::Results, true)] {
+            app.ui.select_workspace(workspace);
+            for _ in 0..3 {
+                draw(&mut app, &ctx, 1400.0, 900.0);
+            }
+            assert_eq!(app.plot().is_some(), drawn, "{workspace:?}: the contour plot");
+            assert_eq!(app.layout.contains_key("legend"), drawn, "{workspace:?}: the legend");
+            assert_eq!(study::tabs(&app).contains(&study::Tab::Results), drawn, "{workspace:?}: Study's Results tab");
+        }
+    }
+
     #[test]
     fn probing_a_node_reads_its_values_and_stale_results_say_so() {
         let mut app = solved_app();
@@ -5049,6 +5111,8 @@ mod tests {
             json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 70000, "poisson": 0.33}, "density": 2.7e-9}),
         )
         .unwrap();
+        // The edit turned to Model; back in Results the plot shows, stale.
+        app.ui.select_workspace(Workspace::Results);
         assert!(app.plot().is_some_and(|p| p.stale));
         let e = app.probe_node(tip).unwrap_err();
         assert!(e.contains("stale") && app.probe.is_none(), "{e}");

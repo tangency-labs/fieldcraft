@@ -582,7 +582,7 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
         return;
     }
     let plot = app.plot();
-    if plot.is_none() && fieldcraft_engine::external_view::visible(&app.session).is_none() {
+    if plot.is_none() && app.external_drawn().is_none() {
         return;
     }
     // A finished fluid solve says how it stopped above its results.
@@ -682,12 +682,19 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
     } else if shows_deformation(plot) {
         deformation_rows(plot, ui, &mut run);
     }
-    kit::row(ui, "Show", |ui| {
-        if plot.contour.is_some() {
-            kit::checkbox(ui, "Max/Min", &mut app.ui.result_extremes).backing_on_hover_text("Mark the nodes of the largest and smallest value");
-        }
-        kit::checkbox(ui, "Loads & BCs", &mut app.ui.result_symbols).backing_on_hover_text("The symbols of the step's boundary conditions and loads");
-    });
+    // Each switch only while the plot has what it marks.
+    let loads = crate::browser::group_len(&app.session.model, "loads") > 0;
+    if plot.contour.is_some() || loads {
+        kit::row(ui, "Show", |ui| {
+            if plot.contour.is_some() {
+                kit::checkbox(ui, "Max/Min", &mut app.ui.result_extremes).backing_on_hover_text("Mark the nodes of the largest and smallest value");
+            }
+            if loads {
+                kit::checkbox(ui, "Loads & BCs", &mut app.ui.result_symbols)
+                    .backing_on_hover_text("The symbols of the step's boundary conditions and loads");
+            }
+        });
+    }
     if let Kind::Explicit(e) = plot.result.kind() {
         kit::divider(ui, "fc_results_explicit");
         explicit(ui, e, plot, t, &mut run);
@@ -1943,6 +1950,45 @@ mod tests {
             assert!((edge - step).abs() <= 1.0, "{row} ends at {edge}, the Step drop-down at {step}");
         }
         assert!(right("Deformed").is_some(), "the deformed shape has its own toggle");
+    }
+
+    /// The Loads & BCs switch shows only while the model has loads or boundary conditions to mark:
+    /// a free-free modal solve has none.
+    #[test]
+    fn the_loads_switch_needs_loads() {
+        let texts = |app: &mut ModelApp| {
+            let plot = app.plot().unwrap();
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, true);
+            let t = Tokens::get(true);
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    ui.allocate_ui(vec2(320.0, 2000.0), |ui| controls(app, &plot, ui, &t));
+                });
+                out.textures_delta.clear();
+                seen = crate::components::test_support::texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>());
+            }
+            seen
+        };
+        let mut loaded = ModelApp::new(fieldcraft_engine::Session::default());
+        loaded.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        loaded.run("solve.run", json!({})).unwrap();
+        assert!(texts(&mut loaded).iter().any(|t| t == "Loads & BCs"), "a model with loads offers the switch");
+        let mut free = ModelApp::new(fieldcraft_engine::Session::default());
+        free.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        for (command, name) in [
+            ("model.step.delete", "Load"),
+            ("model.step.delete", "Modes"),
+            ("model.load.delete", "Push"),
+            ("model.boundary_condition.delete", "Clamp"),
+        ] {
+            free.run(command, json!({"name": name})).unwrap();
+        }
+        free.run("model.step.create", json!({"name": "Free", "procedure": {"type": "frequency", "modes": 6}})).unwrap();
+        free.run("solve.frequency", json!({})).unwrap();
+        assert_eq!(crate::browser::group_len(&free.session.model, "loads"), 0);
+        assert!(!texts(&mut free).iter().any(|t| t == "Loads & BCs"), "nothing to mark, no switch");
     }
 
     /// The Results rows fill the body the card gives them, on both sides: the card's body margin

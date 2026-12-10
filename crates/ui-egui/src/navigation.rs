@@ -203,29 +203,45 @@ fn style_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
 }
 
 /// The display menu (SolidCraft's View menu at the bar's end), drawn as the design's Display
-/// card: what the view shows, each with its count and a switch, the mesh's visual style and Reset
-/// on top; then the symbols' size, the projection, the panels, and the mouse preset.
+/// card: a switch with its count for each thing the model has (a row only once it has one), the
+/// visual style and Reset on top; then the symbols' size while there are symbols, the projection,
+/// the panels, and the mouse preset.
 fn display_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
     display_head(app, ui);
     let model = &app.session.model;
     let (elements, nodes) = (model.elements().len(), model.nodes().len());
     let bodies = app.session.design.as_ref().map_or(0, |d| d.bodies.len()) + app.session.surfaces.len();
     let (loads, interactions) = (crate::browser::group_len(model, "loads"), crate::browser::group_len(model, "interactions"));
-    let first = show_row(ui, "Mesh", &count_note(elements, "element", "elements", "none yet"), &mut app.ui.show_mesh);
-    app.place("view_menu:show", first.rect);
+    let mut rows = Vec::new();
+    if elements > 0 {
+        rows.push(show_row(ui, "Mesh", &count_note(elements, "element", "elements"), &mut app.ui.show_mesh).rect);
+    }
     style_segments(app, ui);
     crate::frame::menu_separator(ui);
-    show_row(ui, "Geometry", &count_note(bodies, "body", "bodies", "none here"), &mut app.ui.show_geometry);
-    show_row(ui, "Nodes", &count_note(nodes, "node", "nodes", "none yet"), &mut app.ui.show_nodes);
-    show_row(ui, "Loads & BCs", &count_note(loads, "symbol", "symbols", "none yet"), &mut app.ui.show_loads);
-    show_row(ui, "Interactions", &count_note(interactions, "symbol", "symbols", "none yet"), &mut app.ui.show_interactions);
-    kit::scope(ui, |ui| {
-        let (lo, hi) = fieldcraft_render::glyphs::SIZE_RANGE;
-        kit::row(ui, "Symbol size", |ui| {
-            kit::slider(ui, &mut app.ui.symbol_size, lo..=hi, kit::Slider { step: Some(1.0), format: |v| format!("{v:.0} pt"), ..Default::default() })
-        })
-        .backing_on_hover_text("The size of boundary condition, load and interaction symbols on screen, at any zoom");
-    });
+    if bodies > 0 {
+        rows.push(show_row(ui, "Geometry", &count_note(bodies, "body", "bodies"), &mut app.ui.show_geometry).rect);
+    }
+    if nodes > 0 {
+        rows.push(show_row(ui, "Nodes", &count_note(nodes, "node", "nodes"), &mut app.ui.show_nodes).rect);
+    }
+    if loads > 0 {
+        rows.push(show_row(ui, "Loads & BCs", &count_note(loads, "symbol", "symbols"), &mut app.ui.show_loads).rect);
+    }
+    if interactions > 0 {
+        rows.push(show_row(ui, "Interactions", &count_note(interactions, "symbol", "symbols"), &mut app.ui.show_interactions).rect);
+    }
+    if let Some(first) = rows.first() {
+        app.place("view_menu:show", *first);
+    }
+    if loads + interactions > 0 {
+        kit::scope(ui, |ui| {
+            let (lo, hi) = fieldcraft_render::glyphs::SIZE_RANGE;
+            kit::row(ui, "Symbol size", |ui| {
+                kit::slider(ui, &mut app.ui.symbol_size, lo..=hi, kit::Slider { step: Some(1.0), format: |v| format!("{v:.0} pt"), ..Default::default() })
+            })
+            .backing_on_hover_text("The size of boundary condition, load and interaction symbols on screen, at any zoom");
+        });
+    }
     crate::frame::menu_separator(ui);
     crate::frame::menu_heading(ui, "Projection");
     for (perspective, label) in [(false, "Orthographic"), (true, "Perspective")] {
@@ -272,13 +288,9 @@ fn display_head(app: &mut ModelApp, ui: &mut egui::Ui) {
     });
 }
 
-/// "1 node", "3 nodes", or `none` for zero.
-fn count_note(n: usize, one: &str, many: &str, none: &str) -> String {
-    match n {
-        0 => none.to_string(),
-        1 => format!("1 {one}"),
-        n => format!("{} {many}", fieldcraft_engine::thousands(n)),
-    }
+/// "1 node", "3 nodes".
+fn count_note(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{} {many}", fieldcraft_engine::thousands(n)) }
 }
 
 /// A Display card row: the label, its count dim beside it, and a switch at the right that turns
@@ -1052,10 +1064,42 @@ mod tests {
             assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
         }
         assert!(texts.iter().any(|t| t.ends_with(" elements")), "the mesh's count: {texts:?}");
-        assert_eq!(
-            (count_note(0, "body", "bodies", "none here"), count_note(3, "body", "bodies", "x"), count_note(1, "node", "nodes", "x")),
-            ("none here".into(), "3 bodies".into(), "1 node".into())
-        );
+        assert_eq!((count_note(3, "body", "bodies"), count_note(1, "node", "nodes")), ("3 bodies".into(), "1 node".into()));
+    }
+
+    /// The Display card has a row only for what the model has: none on an empty model, Nodes
+    /// once there is a node, Loads & BCs and the symbol size once there is a load.
+    #[test]
+    fn the_display_card_lists_only_what_the_model_has() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let card = |app: &mut ModelApp| {
+            app.ui.menu = Some("view".into());
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))), ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+                out.textures_delta.clear();
+                texts = crate::components::test_support::texts(&out.shapes.iter().map(|c| c.shape.clone()).collect::<Vec<_>>());
+            }
+            texts
+        };
+        // A row shows its count beside its name; the ribbon carries no counts.
+        let counted = |texts: &[String], many: &str, one: &str| texts.iter().any(|t| t.ends_with(&format!(" {many}")) || t == &format!("1 {one}"));
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let empty = card(&mut app);
+        assert!(empty.iter().any(|t| t == "Display"), "the card is drawn: {empty:?}");
+        for (many, one) in [("elements", "element"), ("bodies", "body"), ("nodes", "node"), ("symbols", "symbol")] {
+            assert!(!counted(&empty, many, one), "no {many} row: {empty:?}");
+        }
+        assert!(!empty.iter().any(|t| t == "Symbol size") && !app.layout.contains_key("view_menu:show"), "{empty:?}");
+        app.run("mesh.node.add", serde_json::json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
+        let nodes = card(&mut app);
+        assert!(counted(&nodes, "nodes", "node") && !counted(&nodes, "symbols", "symbol") && !nodes.iter().any(|t| t == "Symbol size"), "{nodes:?}");
+        let mut loaded = ModelApp::new(fieldcraft_engine::Session::default());
+        loaded.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        let loads = card(&mut loaded);
+        assert!(loads.iter().any(|t| t == "Loads & BCs") && counted(&loads, "symbols", "symbol") && loads.iter().any(|t| t == "Symbol size"), "{loads:?}");
     }
 
     /// ux1 N1: the bar sits bottom centre of the viewport the cards float over, as SolidCraft's
