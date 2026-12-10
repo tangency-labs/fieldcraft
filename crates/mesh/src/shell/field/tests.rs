@@ -518,6 +518,19 @@ fn a_tiny_triangle_keeps_its_own_normal() {
 }
 
 #[test]
+fn a_tiny_curve_is_still_followed() {
+    // Two edges of one curve whose chord's length squared underflows: the vertex between them
+    // is inside the curve, not a corner.
+    for l in [1.0, 1e-80, 1e-170] {
+        let points = [[0.0; 3], [l, 0.0, 0.0], [2.0 * l, 0.0, 0.0], [l, l, 0.0]];
+        let f = field(&points, &[[0, 1, 3], [1, 2, 3]], &[(0, 1, 0), (1, 2, 0)]);
+        assert!(f.constrained[1], "edges {l:e} long");
+        assert!(norm(sub(f.directions[1], [1.0, 0.0, 0.0])) < 1e-12, "edges {l:e} long: {:?}", f.directions[1]);
+        assert_eq!(f.report.corners, 2, "edges {l:e} long");
+    }
+}
+
+#[test]
 fn energy_leaves_out_triangles_the_field_does_not_have() {
     let (points, tris, curves) = square();
     let f = field(&points, &tris, &curves);

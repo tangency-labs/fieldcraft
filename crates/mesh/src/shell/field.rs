@@ -109,8 +109,8 @@ pub struct FieldOptions {
     /// Most Gauss–Seidel sweeps on each level (0 keeps the start: the coarse level's field carried
     /// down, unsmoothed, and every level with a free vertex counts as stopped).
     pub max_sweeps: usize,
-    /// A level has settled when its directions turn by less than this in a sweep (radians, root
-    /// mean square).
+    /// A level has settled when its directions turn by at most this in a sweep: the root mean
+    /// square of the chords 2 sin(θ/2) of the turns θ, which for small turns is θ in radians.
     pub tolerance: f64,
     /// Most triangles, and most vertices.
     pub max_elements: usize,
@@ -191,7 +191,9 @@ pub struct FieldReport {
     /// every level with a free vertex): the field is valid, but smoother with more sweeps. A closed surface no curve pins (a whole sphere) may
     /// stop so: turning its whole field barely changes the energy, and the sweeps creep.
     pub stopped: usize,
-    /// The directions' turn (radians, root mean square) in the last sweep on the mesh's own level.
+    /// The directions' turn in the last sweep on the mesh's own level, as
+    /// [`FieldOptions::tolerance`] measures it: the root mean square of the chords 2 sin(θ/2) of
+    /// the turns θ (θ in radians for small turns; 0.765 for 45°, the most a cross can turn).
     pub change: f64,
 }
 
@@ -341,9 +343,9 @@ fn any_tangent(n: P) -> P {
 const X: P = [1.0, 0.0, 0.0];
 const Z: P = [0.0, 0.0, 1.0];
 
-/// The direction of a surface normal, however short: one whose length squared would underflow (a
-/// triangle with sides near 1e-80) is scaled by its largest component first. Any other is
-/// [`unit`]'s, bit for bit.
+/// The direction of a surface normal or a curve's chord, however short: one whose length squared
+/// would underflow (a triangle with sides near 1e-80) is scaled by its largest component first.
+/// Any other is [`unit`]'s, bit for bit.
 fn direction(v: P) -> Option<P> {
     let m = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
     if m > 0.0 && m * m < f64::MIN_POSITIVE / f64::EPSILON { unit(v.map(|x| x / m)) } else { unit(v) }
@@ -670,9 +672,12 @@ pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossFi
     let mut corners = 0;
     for group in ends.chunk_by(|x, y| x.0 == y.0) {
         let v = group[0].0 as usize;
-        match group {
-            [(_, p, c), (_, q, d)] if c == d && input.corners.binary_search(&(v as u32)).is_err() && unit(sub(pt(*q), pt(*p))).is_some() => {
-                let t = unit(sub(pt(*q), pt(*p))).unwrap_or(X);
+        let chord = match group {
+            [(_, p, c), (_, q, d)] if c == d && input.corners.binary_search(&(v as u32)).is_err() => direction(sub(pt(*q), pt(*p))),
+            _ => None,
+        };
+        match chord {
+            Some(t) => {
                 // The normal turned square to the tangent; the tangent kept exactly. A normal along
                 // the chord leaves only rounding once flattened (relative to its length, below the
                 // √ε that [`transport`] trusts too), whose direction is noise: any tangent then.
@@ -680,7 +685,7 @@ pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossFi
                 normals[v] = if norm(f) > f64::EPSILON.sqrt() * norm(normals[v]) { unit(f) } else { None }.unwrap_or_else(|| any_tangent(t));
                 fixed[v] = Some(t);
             }
-            _ => corners += 1,
+            None => corners += 1,
         }
     }
 
@@ -730,7 +735,7 @@ pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossFi
             report.stopped += 1;
         }
         if k == 0 {
-            // Back from the mean of 1 − cos θ to the root-mean-square turn the same way.
+            // The mean of 1 − cos θ = 2 sin²(θ/2) back to the root mean square of 2 sin(θ/2).
             report.change = 2.0 * (0.5 * change).sqrt();
             report.colours = phases.len();
         }
