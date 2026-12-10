@@ -695,7 +695,8 @@ struct Row<'a> {
     label: &'a str,
     /// The label is a name someone gave (shown as typed, never translated).
     name: bool,
-    /// Dim text after the label (a count).
+    /// Dim text after the label (a count). A row with an eye shows none; on the other rows the
+    /// number sits centred under the eyes' column (`centred_number`).
     note: Option<String>,
     selected: bool,
     dim: bool,
@@ -719,6 +720,8 @@ struct RowResp {
 struct Tree {
     rows: Vec<(egui::Id, Rect)>,
     actions: Vec<Act>,
+    /// The centre of the eyes' column, from the first row drawn with an eye.
+    eye_column: Option<f32>,
 }
 
 /// The keyboard-focused browser row in this egui context, used by workspace shortcuts.
@@ -779,9 +782,35 @@ impl Tree {
     }
 }
 
+/// Where the kit drew a row's label last frame, which decides whether its number fits under the
+/// eyes' column (the label's start depends only on the row's depth and controls).
+fn label_left_id(id: egui::Id) -> egui::Id {
+    id.with("fc_label_left")
+}
+
+/// A row's number laid out to sit centred under the eyes' column, when the row has no eye and its
+/// whole label clears the number. Otherwise the kit puts the number at the row's end, where it
+/// cuts a long label short.
+fn centred_number(ui: &egui::Ui, id: egui::Id, row: &Row, column: Option<f32>) -> Option<(f32, std::sync::Arc<egui::Galley>)> {
+    let number = row.note.as_deref().filter(|n| row.eye.is_none() && !n.is_empty())?;
+    let column = column?;
+    let Some(left) = ui.data(|d| d.get_temp::<f32>(label_left_id(id))) else {
+        // The label's start is known after this frame.
+        ui.ctx().request_repaint();
+        return None;
+    };
+    let k = solidcraft_theme::Tokens::get();
+    let galley = ui.painter().layout_no_wrap(number.to_string(), FontId::proportional(k.font_small), k.text_dim);
+    let text = if row.name { solidcraft_ui_text::bidi::visual(row.label).into_owned() } else { solidcraft_ui_text::tr_label(row.label).to_string() };
+    let font = if row.selected { kit::type_face::semibold(k.font_label) } else { FontId::proportional(k.font_label) };
+    let label = ui.painter().layout_no_wrap(text, font, k.text).size().x;
+    (left + label + k.space_6 <= column - galley.size().x / 2.0).then_some((column, galley))
+}
+
 /// The kit's tree row.
 fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree: &mut Tree) -> RowResp {
     let t = Tokens::get(app.ui.dark);
+    let centred = centred_number(ui, id, row, tree.eye_column);
     let kit_row = kit::Row {
         depth: row.depth,
         fold: row.fold,
@@ -793,10 +822,22 @@ fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree
         selected: row.selected,
         dim: row.dim,
         swatch: if row.icon.is_none() { row.swatch } else { None },
-        count: row.note.as_deref().unwrap_or(""),
+        count: if row.eye.is_some() || centred.is_some() { "" } else { row.note.as_deref().unwrap_or("") },
         ..Default::default()
     };
     let r = kit::tree_row(ui, id, &kit_row);
+    if let Some(left) = r.label_left {
+        ui.data_mut(|d| d.insert_temp(label_left_id(id), left));
+    }
+    if let Some(eye) = r.eye_at {
+        tree.eye_column.get_or_insert(eye.x);
+    }
+    if let (Some((column, galley)), Some(rect)) = (centred, r.rect)
+        && ui.is_rect_visible(rect)
+    {
+        let at = pos2(column - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).galley(at, galley, solidcraft_theme::Tokens::get().text_dim);
+    }
     if let Some(rect) = r.rect {
         tree.record_row(ui, id, rect, r.resp.is_none());
         if let Some(node) = row.node {
@@ -1011,25 +1052,9 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) -> f32 {
     tree.rows.first().zip(tree.rows.last()).map_or(0.0, |((_, first), (_, last))| last.bottom() - first.top())
 }
 
-/// What the header counts: the parts the view shows, as SolidCraft's header counts the bodies it
-/// places. The design's bodies and imported surfaces when the model has geometry, else the mesh's
-/// elements (a deck or a mesh read on its own); nothing for an empty model.
-pub(crate) fn header_count(app: &ModelApp) -> String {
-    use crate::feature_graph::plural;
-    let bodies = app.session.design.as_ref().map_or(0, |d| d.bodies.len()) + app.session.surfaces.len();
-    let elements = app.session.model.elements().len();
-    if bodies > 0 {
-        plural(bodies, "body", "bodies")
-    } else if elements > 0 {
-        plural(elements, "element", "elements")
-    } else {
-        String::new()
-    }
-}
-
-/// The Browser panel's `ContentSlot::Title` inside `panel_runtime`: the title on the left and the
-/// live body/element count (`header_count`) right-aligned when it fits.
-pub(crate) fn header_title(app: &ModelApp, ui: &mut egui::Ui) {
+/// The Browser panel's `ContentSlot::Title` inside `panel_runtime`: the title alone; the tree's
+/// rows carry the counts.
+pub(crate) fn header_title(ui: &mut egui::Ui) {
     let k = solidcraft_theme::Tokens::get();
     let rect = ui.max_rect();
     if !rect.is_positive() {
@@ -1037,16 +1062,7 @@ pub(crate) fn header_title(app: &ModelApp, ui: &mut egui::Ui) {
     }
     let painter = ui.painter();
     let title = painter.layout_no_wrap(solidcraft_ui_text::tr("panel.browser").into(), kit::type_face::semibold(k.font_heading), k.form_ink);
-    let title_right = rect.left() + title.size().x;
     painter.galley(pos2(rect.left(), rect.center().y - title.size().y / 2.0), title, k.form_ink);
-    let count_text = header_count(app);
-    if !count_text.is_empty() {
-        // Secondary text beside the title, as the design's header.
-        let count = painter.layout_no_wrap(count_text, FontId::proportional(k.font_small), k.text_dim);
-        if title_right + k.space_4 + count.size().x <= rect.right() {
-            painter.galley(pos2(rect.right() - count.size().x, rect.center().y - count.size().y / 2.0), count, k.text_dim);
-        }
-    }
 }
 
 /// One item row of the tree: what it is (its menu's target) and how it reads.
@@ -1345,7 +1361,6 @@ fn part_rows(app: &mut ModelApp, ui: &mut egui::Ui, parts: &Parts, tree: &mut Tr
             icon: Some("assembly.instance"),
             label: &n.label,
             name: true,
-            note: Some(n.note.clone()),
             selected: parts::covers(n, &selected),
             dim: n.dim,
             ..Default::default()
@@ -1402,7 +1417,7 @@ fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, mesh
         name: true,
         swatch: mesh.kind.map(|kind| t.element(kind)),
         icon: mesh.kind.is_none().then_some("mesh.tet.generate"),
-        note: Some(mesh.note()),
+        note: Some(fieldcraft_engine::thousands(mesh.count)),
         dim: part.dim,
         ..Default::default()
     };
@@ -1423,11 +1438,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     // Geometry.
     if holds(app, "geometry") {
         let surfaces: Vec<String> = app.session.surfaces.iter().map(|s| s.name.clone()).collect();
-        let note = match (parts.note(), surfaces.len()) {
-            (p, 0) => p,
-            (p, n) if p.is_empty() => crate::feature_graph::plural(n, "surface", "surfaces"),
-            (p, n) => format!("{p} · {}", crate::feature_graph::plural(n, "surface", "surfaces")),
-        };
         let r = draw_row(
             app,
             ui,
@@ -1439,7 +1449,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 icon: Some("geometry.open"),
                 label: "Geometry",
                 node: Some("geometry"),
-                note: (!note.is_empty()).then_some(note),
                 ..Default::default()
             },
             tree,
@@ -1462,7 +1471,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     }
     // Mesh.
     if holds(app, "mesh") {
-        let (nodes, elements) = (app.session.model.nodes().len(), app.session.model.elements().len());
         let r = draw_row(
             app,
             ui,
@@ -1474,7 +1482,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 icon: Some("mesh.tet.generate"),
                 label: "Mesh",
                 node: Some("mesh"),
-                note: Some(parts.mesh_note().unwrap_or_else(|| elements.to_string())),
                 ..Default::default()
             },
             tree,
@@ -1499,14 +1506,7 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 app,
                 ui,
                 egui::Id::unique("fc_row_nodes"),
-                &Row {
-                    depth: 2,
-                    eye: Some(app.ui.show_nodes),
-                    icon: Some("mesh.node.add"),
-                    label: "Nodes",
-                    note: Some(format!("{nodes}")),
-                    ..Default::default()
-                },
+                &Row { depth: 2, eye: Some(app.ui.show_nodes), icon: Some("mesh.node.add"), label: "Nodes", ..Default::default() },
                 tree,
             );
             if r.eye {
@@ -2238,7 +2238,7 @@ pub(crate) mod tests {
         app.open_sample("cantilever");
         app.wait_loaded();
         let parts = parts_of(&app);
-        assert_eq!(parts.note(), "1 part");
+        assert_eq!(parts.parts, 1);
         let first = parts.nodes.first().map(|n| (n.label.as_str(), n.note.as_str()));
         assert_eq!(first, Some(("Cantilever", "part · meshed")));
         app.tree_open.insert("geometry".into());
@@ -2448,47 +2448,6 @@ pub(crate) mod tests {
             assert!(drag(&mut app, gap), "a drag from the gap at {gap:?} turns the view");
         }
         assert!(!drag(&mut app, card.center()), "a drag on the browser card leaves the view");
-    }
-
-    /// The header counts the bodies of a model with geometry, else its elements, and paints that
-    /// count in the shipped Browser header.
-    #[test]
-    fn the_header_counts_bodies_else_elements() {
-        let mut app = ModelApp::new(Session::default());
-        assert_eq!(header_count(&app), "");
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
-        assert_eq!(header_count(&app), "160 elements");
-
-        let ctx = egui::Context::default();
-        let size = vec2(1280.0, 800.0);
-        settle(&mut app, &ctx, size);
-        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
-        let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
-        out.textures_delta.clear();
-        let header = region(&app, "browser:header");
-        let mut painted_in_header = false;
-        fn scan(shapes: &[egui::epaint::ClippedShape], header: Rect, found: &mut bool) {
-            for clipped in shapes {
-                match &clipped.shape {
-                    egui::epaint::Shape::Text(text) if text.galley.text() == "160 elements" && header.contains(text.pos) => {
-                        *found = true;
-                    }
-                    egui::epaint::Shape::Vec(nested) => {
-                        for s in nested {
-                            if let egui::epaint::Shape::Text(text) = s
-                                && text.galley.text() == "160 elements"
-                                && header.contains(text.pos)
-                            {
-                                *found = true;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        scan(&out.shapes, header, &mut painted_in_header);
-        assert!(painted_in_header, "expected `160 elements` painted in browser:header {header:?}");
     }
 
     /// A sample opened in the window is framed in the view the cards leave free.
