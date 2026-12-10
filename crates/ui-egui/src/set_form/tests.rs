@@ -1,0 +1,201 @@
+//! Tests of the set form and the pick state it shares with the Select bar.
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::selection::tests::bar;
+
+fn app_with_bar() -> ModelApp {
+    let mut session = fieldcraft_engine::Session::default();
+    session.model = bar(4, 2, 2);
+    ModelApp::new(session)
+}
+
+/// The window the tests draw: wide enough that the Select bar clears the form card.
+const WINDOW: egui::Vec2 = egui::vec2(1920.0, 1080.0);
+
+fn run(app: &mut ModelApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW)), events, ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+    out.textures_delta.clear();
+    out.shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn click(app: &mut ModelApp, ctx: &egui::Context, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    run(app, ctx, vec![egui::Event::PointerMoved(at)]);
+    run(app, ctx, vec![button(true)]);
+    run(app, ctx, vec![button(false)]);
+    run(app, ctx, vec![]);
+}
+
+fn click_target(app: &mut ModelApp, ctx: &egui::Context, name: &str) {
+    run(app, ctx, vec![]);
+    let at = solidcraft_ui_registry::rect_of(name).unwrap_or_else(|| panic!("`{name}` is drawn")).center();
+    click(app, ctx, at);
+}
+
+fn params(app: &ModelApp) -> Value {
+    serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap()
+}
+
+fn set_name(app: &mut ModelApp, name: &str) {
+    let mut p = params(app);
+    p["name"] = json!(name);
+    app.dialog.as_mut().unwrap().text = p.to_string();
+}
+
+/// The form draws the selector, method, filters, picked box and name; the generic schema's
+/// controls (body drop-down, Open Design, per-row Face/Edge/Vertex fields, Nodes/Elements
+/// drop-downs, Use selection) are gone.
+#[test]
+fn the_set_form_has_the_selector_and_not_the_schema_rows() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_bar();
+    app.start("model.set.create").unwrap();
+    run(&mut app, &ctx, vec![]);
+    let texts: Vec<String> = run(&mut app, &ctx, vec![]).into_iter().map(|t| t.0).collect();
+    for shown in
+        ["PICK", "Geometry", "Mesh", "By", "FILTER", "Bodies", "El. edges", "Click", "Ids", "Visible only", "All parts", "Pick in the view", "Name"]
+    {
+        assert!(texts.iter().any(|t| t == shown), "`{shown}` is drawn: {texts:?}");
+    }
+    assert!(texts.iter().any(|t| t.starts_with("Lasso") && t.contains(PLANNED)), "Lasso is greyed with its milestone: {texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("Facing") && t.contains(PLANNED)), "Facing is greyed with its milestone: {texts:?}");
+    for gone in
+        ["Use selection", "Open Design", "Open Design…", "Body", "Face", "Edge", "Vertex", "Element faces", "Element edges", "Parameters", "Target"]
+    {
+        assert!(!texts.iter().any(|t| t == gone), "`{gone}` is gone: {texts:?}");
+    }
+}
+
+/// Create waits for a pick and a name; once both are there it makes the set of exactly the pick.
+#[test]
+fn create_waits_until_named_and_picked() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_bar();
+    app.start("model.set.create").unwrap();
+    set_name(&mut app, "");
+    run(&mut app, &ctx, vec![]);
+    assert_eq!(waits(&app), Some("Pick what the set holds"));
+    set_name(&mut app, "Root");
+    run(&mut app, &ctx, vec![]);
+    assert_eq!(waits(&app), Some("Pick what the set holds"));
+    click_target(&mut app, &ctx, "dialog:ok");
+    assert!(app.session.model.sets().is_empty(), "nothing picked: no set");
+    app.select([Item::Node(1), Item::Node(2)], Mode::Replace);
+    set_name(&mut app, " ");
+    run(&mut app, &ctx, vec![]);
+    assert_eq!(waits(&app), Some("Name the set"));
+    click_target(&mut app, &ctx, "dialog:ok");
+    assert!(app.session.model.sets().is_empty(), "no name: no set");
+    set_name(&mut app, "Root");
+    run(&mut app, &ctx, vec![]);
+    assert_eq!(waits(&app), None);
+    assert_eq!(params(&app)["nodes"], json!([1, 2]), "the form's members are the selection");
+    click_target(&mut app, &ctx, "dialog:ok");
+    assert_eq!(app.session.model.set("Root").map(|s| s.nodes.clone()), Some(vec![1, 2]));
+}
+
+/// An edited set's members become the selection once; after that the selection is the members.
+#[test]
+fn an_edited_set_loads_its_members_once() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_bar();
+    app.run("model.set.create", json!({"name": "Tip", "elements": [4, 8]})).unwrap();
+    app.open_form("model.set.edit", json!({"name": "Tip", "elements": [4, 8]}));
+    run(&mut app, &ctx, vec![]);
+    assert_eq!(app.pick.selection.items().iter().cloned().collect::<Vec<_>>(), vec![Item::Element(4), Item::Element(8)]);
+    app.clear_selection();
+    run(&mut app, &ctx, vec![]);
+    assert!(app.pick.selection.is_empty(), "not loaded again");
+    assert_eq!(params(&app).get("elements"), None);
+}
+
+/// Ids pick the typed labels in the mesh and list the others; Ids is not offered for geometry.
+#[test]
+fn ids_pick_the_labels_in_the_mesh() {
+    let mut app = app_with_bar();
+    app.pick.filter = Filter::Elements;
+    app.pick.tool.by = By::Ids;
+    set_ids(&mut app, "1-3, 15-18");
+    assert_eq!(app.pick.selection.len(), 5);
+    assert_eq!(missing_line(&app.pick.tool.ids_missing), "2 ids not in the mesh: 17, 18");
+    set_ids(&mut app, "1-");
+    assert!(app.pick.tool.ids_error.is_some());
+    assert_eq!(app.pick.selection.len(), 5, "a half-typed range keeps the pick");
+    set_filter(&mut app, Filter::Nodes);
+    assert_eq!(app.pick.tool.by, By::Ids);
+    set_filter(&mut app, Filter::Faces);
+    assert_eq!(app.pick.tool.by, By::Click, "Ids leaves for Click on a geometry kind");
+    assert!(By::Ids.unavailable(Filter::Faces).is_some());
+    let many: Vec<String> = (1..=10).map(|i| i.to_string()).collect();
+    assert_eq!(missing_line(&many), "10 ids not in the mesh: 1, 2, 3, 4, 5, 6, 7, 8, …");
+}
+
+/// The form's selector and the Select bar are one state: the bar draws the shared method and
+/// filter controls, a method chosen with the bar's shows in the form's, and a filter chip set in
+/// the form names itself on the bar's Filter button.
+#[test]
+fn the_selector_and_the_select_bar_stay_in_sync() {
+    let ctx = egui::Context::default();
+    let mut app = app_with_bar();
+    app.start("model.set.create").unwrap();
+    run(&mut app, &ctx, vec![]);
+    let texts: Vec<String> = run(&mut app, &ctx, vec![]).into_iter().map(|t| t.0).collect();
+    assert_eq!(texts.iter().filter(|t| t.starts_with("Lasso")).count(), 2, "the form and the bar both draw the method: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("widget ID")), "every widget has its own id: {texts:?}");
+    click_target(&mut app, &ctx, "set_form:pick:nodes");
+    assert_eq!(app.pick.filter, Filter::Nodes);
+    let texts: Vec<String> = run(&mut app, &ctx, vec![]).into_iter().map(|t| t.0).collect();
+    assert_eq!(texts.iter().filter(|t| *t == "Nodes").count(), 3, "browser row, form segment and the bar's kind: {texts:?}");
+    // The two controls side by side, as the bar and the form draw them.
+    let controls = |app: &mut ModelApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW)), events, ..Default::default() };
+        let out = ctx.run_ui(raw, |ui| {
+            solidcraft_ui_registry::clear_handles();
+            by_segment(app, ui, false);
+            filter_button(app, ui);
+            by_segment(app, ui, true);
+        });
+        drop(out);
+    };
+    let press = |app: &mut ModelApp, name: &str| {
+        controls(app, vec![]);
+        let at = solidcraft_ui_registry::rect_of(name).unwrap_or_else(|| panic!("`{name}` is drawn")).center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        controls(app, vec![egui::Event::PointerMoved(at)]);
+        controls(app, vec![button(true)]);
+        controls(app, vec![button(false)]);
+    };
+    press(&mut app, "selection_bar:by:box");
+    assert_eq!(app.pick.tool.by, By::Box);
+    press(&mut app, "set_form:by:ids");
+    assert_eq!(app.pick.tool.by, By::Ids);
+    press(&mut app, "set_form:by:click");
+    assert_eq!(app.pick.tool.by, By::Click);
+    click_target(&mut app, &ctx, "dialog:list:set_form:visible");
+    assert!(app.pick.tool.through);
+    assert_eq!(app.pick.tool.summary(app.pick.filter), "Through");
+    let texts: Vec<String> = run(&mut app, &ctx, vec![]).into_iter().map(|t| t.0).collect();
+    assert!(texts.iter().any(|t| t == "Through"), "the form's chip: {texts:?}");
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW)), ..Default::default() };
+    let out = ctx.run_ui(raw, |ui| {
+        filter_button(&mut app, ui);
+    });
+    let button: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(button, ["Through"], "the bar's Filter button");
+}

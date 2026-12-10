@@ -102,7 +102,7 @@ pub fn selection_json(app: &ModelApp) -> Value {
     let s = &app.pick.selection;
     json!({
         "filter": app.pick.filter,
-        "box_mode": app.pick.box_mode,
+        "box_mode": app.pick.tool.by == crate::selection::tools::By::Box,
         "count": s.len(),
         "capped": s.capped(),
         "summary": s.summary(),
@@ -136,7 +136,8 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
             .map_err(|_| format!("`filter` must be one of {}", Filter::ALL.map(|f| json!(f).as_str().unwrap_or_default().to_string()).join(", ")))?;
     }
     if let Some(on) = p.get("box_mode") {
-        app.pick.box_mode = on.as_bool().ok_or("`box_mode` must be true or false")?;
+        let on = on.as_bool().ok_or("`box_mode` must be true or false")?;
+        app.pick.tool.by = if on { crate::selection::tools::By::Box } else { crate::selection::tools::By::Click };
     }
     let mode = match p.get("mode") {
         None => Mode::Replace,
@@ -144,9 +145,6 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     };
     let at = p.get("at").map(|v| points::<2>(v, "at", "a point [x, y]")).transpose()?;
     let corners = p.get("box").map(|v| points::<4>(v, "box", "[x0, y0, x1, y1]")).transpose()?;
-    if corners.is_some() && !app.pick.filter.boxes() {
-        return Err(format!("box selection picks nodes, element faces or elements, not {}", app.pick.filter.label().to_lowercase()));
-    }
     if (at.is_some() || corners.is_some()) && app.viewport.rect.is_none() {
         return Err("the viewport has not been drawn yet".into());
     }
@@ -1135,7 +1133,6 @@ mod tests {
             json!({"at": [1, 2, 3]}),
             json!({"box": [0, 0, 1]}),
             json!({"box": [0, f64::MAX, 1, 1]}),
-            json!({"filter": "faces", "box": [0, 0, 100, 100]}),
             json!({"nodes": [0]}),
             json!({"faces": [{"element": 1}]}),
             json!({"geometry": [{"body": "B", "face": ""}]}),

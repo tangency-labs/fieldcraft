@@ -27,6 +27,8 @@ use fieldcraft_render::{DisplayMesh, Rgb, Scene, SceneLine, ScenePoint, SceneTri
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod tools;
+
 /// Most items a selection holds; a box or a list beyond it is cut there (and says so).
 pub const MAX_SELECTION: usize = 100_000;
 /// How far (pixels) from a node or vertex, and from an edge, a click still picks it.
@@ -58,11 +60,15 @@ pub enum Filter {
     Nodes,
     ElementFaces,
     Elements,
+    ElementEdges,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 7] =
-        [Filter::Faces, Filter::Edges, Filter::Vertices, Filter::Bodies, Filter::Nodes, Filter::ElementFaces, Filter::Elements];
+    /// The geometry kinds, then the mesh kinds, in the order the pickers list them.
+    pub const GEOMETRY: [Filter; 4] = [Filter::Bodies, Filter::Faces, Filter::Edges, Filter::Vertices];
+    pub const MESH: [Filter; 4] = [Filter::Nodes, Filter::Elements, Filter::ElementFaces, Filter::ElementEdges];
+    pub const ALL: [Filter; 8] =
+        [Filter::Bodies, Filter::Faces, Filter::Edges, Filter::Vertices, Filter::Nodes, Filter::Elements, Filter::ElementFaces, Filter::ElementEdges];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -73,6 +79,16 @@ impl Filter {
             Filter::Nodes => "Nodes",
             Filter::ElementFaces => "Element faces",
             Filter::Elements => "Elements",
+            Filter::ElementEdges => "Element edges",
+        }
+    }
+
+    /// The label on a selector segment.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Filter::ElementFaces => "El. faces",
+            Filter::ElementEdges => "El. edges",
+            f => f.label(),
         }
     }
 
@@ -88,17 +104,13 @@ impl Filter {
             Item::Node(_) => Filter::Nodes,
             Item::Element(_) => Filter::Elements,
             Item::Face(_) => Filter::ElementFaces,
+            Item::Edge(_) => Filter::ElementEdges,
         }
     }
 
     /// Geometry (named) rather than mesh (labelled) entities.
     pub fn geometry(self) -> bool {
         matches!(self, Filter::Faces | Filter::Edges | Filter::Vertices | Filter::Bodies)
-    }
-
-    /// Whether a box drag selects with this filter.
-    pub fn boxes(self) -> bool {
-        matches!(self, Filter::Nodes | Filter::ElementFaces | Filter::Elements)
     }
 }
 
@@ -109,6 +121,7 @@ pub enum Item {
     Node(u32),
     Element(u32),
     Face(ElementFace),
+    Edge(ElementEdge),
 }
 
 impl Item {
@@ -119,6 +132,7 @@ impl Item {
             Item::Node(n) => format!("node {n}"),
             Item::Element(e) => format!("element {e}"),
             Item::Face(f) => format!("element {} face {}", f.element, f.face),
+            Item::Edge(e) => format!("element {} edge {}", e.element, e.edge),
         }
     }
 
@@ -130,6 +144,7 @@ impl Item {
             Item::Node(n) => json!({"node": n}),
             Item::Element(e) => json!({"element": e}),
             Item::Face(f) => json!(f),
+            Item::Edge(e) => json!(e),
         }
     }
 }
@@ -224,6 +239,7 @@ impl Selection {
                 Item::Node(n) => set.nodes.push(*n),
                 Item::Element(e) => set.elements.push(*e),
                 Item::Face(f) => set.faces.push(*f),
+                Item::Edge(e) => set.edges.push(*e),
             }
         }
         // A set's JSON form leaves out its empty lists.
@@ -239,6 +255,7 @@ impl Selection {
                 Item::Node(_) => "node",
                 Item::Element(_) => "element",
                 Item::Face(_) => "element face",
+                Item::Edge(_) => "element edge",
             };
             *counts.entry(kind).or_default() += 1;
         }
@@ -255,11 +272,10 @@ impl Selection {
     }
 }
 
-/// The members a selection is made of: a set definition's (`geometry`, `nodes`, `elements`,
-/// `faces`; element edges cannot be picked yet).
-const MEMBERS: [&str; 4] = ["geometry", "nodes", "elements", "faces"];
+/// The members a selection is made of: a set definition's.
+const MEMBERS: [&str; 5] = ["geometry", "nodes", "elements", "faces", "edges"];
 
-/// Read set members (`geometry`, `nodes`, `elements`, `faces`, as [`Selection::params`] writes
+/// Read set members (`geometry`, `nodes`, `elements`, `faces`, `edges`, as [`Selection::params`] writes
 /// them) as items, checked as `model.set.create` checks a set. Each list holds at most
 /// [`MAX_SELECTION`] entries.
 pub fn items_from_params(p: &Value) -> Result<Vec<Item>, String> {
@@ -286,6 +302,7 @@ pub fn items_from_params(p: &Value) -> Result<Vec<Item>, String> {
     items.extend(set.nodes.into_iter().map(Item::Node));
     items.extend(set.elements.into_iter().map(Item::Element));
     items.extend(set.faces.into_iter().map(Item::Face));
+    items.extend(set.edges.into_iter().map(Item::Edge));
     Ok(items)
 }
 
@@ -344,6 +361,25 @@ pub struct Index {
 /// An edge's key, whichever way round its corner nodes come.
 fn edge_key(a: u32, b: u32) -> (u32, u32) {
     (a.min(b), a.max(b))
+}
+
+/// For each corner-node key, the element edge with those corners of the lowest element label.
+fn element_edges(model: &Model, keys: &BTreeSet<(u32, u32)>) -> BTreeMap<(u32, u32), ElementEdge> {
+    let mut out = BTreeMap::new();
+    if keys.is_empty() {
+        return out;
+    }
+    for (&element, e) in model.elements() {
+        for (i, local) in e.kind.edges().iter().enumerate() {
+            let corner = |k: usize| local.get(k).and_then(|&n| e.nodes.get(n)).copied();
+            let (Some(a), Some(b), Ok(edge)) = (corner(0), corner(1), u8::try_from(i + 1)) else { continue };
+            let key = edge_key(a, b);
+            if keys.contains(&key) {
+                out.entry(key).or_insert(ElementEdge { element, edge });
+            }
+        }
+    }
+    out
 }
 
 impl Index {
@@ -535,6 +571,16 @@ impl Picker<'_> {
                     Surface::Geometry(..) => None,
                 }
             }
+            Filter::ElementEdges => {
+                let near = self.display.edges.iter().enumerate().filter_map(|(i, e)| {
+                    let (sa, sb) = (proj.screen(e.p[0])?, proj.screen(e.p[1])?);
+                    let (distance, k) = segment_distance(at, [sa[0], sa[1]], [sb[0], sb[1]]);
+                    Some((i, distance, e.p[0] + (e.p[1] - e.p[0]) * k))
+                });
+                let e = self.display.edges.get(self.nearest_visible(proj, near.collect(), EDGE_RADIUS)?)?;
+                let key = edge_key(e.corners[0], e.corners[1]);
+                element_edges(self.model, &BTreeSet::from([key])).get(&key).copied().map(Item::Edge)
+            }
             Filter::Nodes => {
                 let near = self.display.nodes.iter().enumerate().filter_map(|(i, n)| Some((i, screen(n.p)?, n.p))).collect();
                 self.nearest_visible(proj, near, POINT_RADIUS).and_then(|i| self.display.nodes.get(i)).map(|n| Item::Node(n.label))
@@ -582,50 +628,111 @@ impl Picker<'_> {
         }
     }
 
-    /// The visible nodes, element faces or elements (with `filter`) inside the screen box
-    /// `rect` ([x0, y0, x1, y1], any two opposite corners), sorted; other filters select
-    /// nothing. ([`Selection::apply`] keeps at most [`MAX_SELECTION`].)
-    pub fn pick_box(&self, proj: &Projector, rect: [f64; 4], filter: Filter) -> Vec<Item> {
-        if !filter.boxes() || !rect.iter().all(|v| v.is_finite()) {
+    /// What `filter` picks inside the screen box `rect` ([x0, y0, x1, y1], any two opposite
+    /// corners), sorted: a node or vertex whose point is inside; an element face, element or
+    /// element edge whose drawn pieces are all inside; a geometry face, body or edge whose every
+    /// drawn piece is inside. Unless `through`, only what is visible counts (a point, or a piece's
+    /// centre, in front of every drawn face). ([`Selection::apply`] keeps at most
+    /// [`MAX_SELECTION`].)
+    pub fn pick_box(&self, proj: &Projector, rect: [f64; 4], filter: Filter, through: bool) -> Vec<Item> {
+        if !rect.iter().all(|v| v.is_finite()) {
             return Vec::new();
         }
         let (x0, x1, y0, y1) = (rect[0].min(rect[2]), rect[0].max(rect[2]), rect[1].min(rect[3]), rect[1].max(rect[3]));
         let inside = |p: Vec3| proj.screen(p).is_some_and(|s| (x0..=x1).contains(&s[0]) && (y0..=y1).contains(&s[1]));
-        let Some(depth) = DepthMap::new(proj, self.drawn()) else { return Vec::new() };
-        let mut out = BTreeSet::new();
-        let mut add = |item: Item| {
-            out.insert(item);
+        let depth = if through { None } else { DepthMap::new(proj, self.drawn()) };
+        if !through && depth.is_none() {
+            return Vec::new();
+        }
+        let seen = |p: Vec3| depth.as_ref().is_none_or(|d| d.visible(p));
+        // Per item: every drawn piece inside, and some piece seen.
+        let mut found: BTreeMap<Item, (bool, bool)> = BTreeMap::new();
+        let mut piece = |item: Item, points: &[Vec3], centre: Vec3| {
+            let e = found.entry(item).or_insert((true, false));
+            e.0 &= points.iter().all(|p| inside(*p));
+            e.1 |= seen(centre);
         };
+        let tri_centre = |p: &[Vec3; 3]| (p[0] + p[1] + p[2]) * (1.0 / 3.0);
+        let elements = self.display.tris.iter().enumerate().filter(|_| self.elements);
         match filter {
             Filter::Nodes => {
-                for n in self.display.nodes.iter().filter(|n| inside(n.p) && depth.visible(n.p)) {
-                    add(Item::Node(n.label));
+                for n in &self.display.nodes {
+                    piece(Item::Node(n.label), &[n.p], n.p);
                 }
             }
             Filter::ElementFaces | Filter::Elements => {
                 let faces = filter == Filter::ElementFaces;
-                for t in self.display.tris.iter().filter(|_| self.elements) {
-                    let centre = (t.p[0] + t.p[1] + t.p[2]) * (1.0 / 3.0);
-                    if t.p.iter().all(|p| inside(*p)) && depth.visible(centre) {
-                        add(if faces {
-                            let dir = proj.screen(centre).map_or(Vec3::ZERO, |s| proj.ray(s[0], s[1]).1);
-                            Item::Face(ElementFace { element: t.element, face: t.seen_face(dir) })
-                        } else {
-                            Item::Element(t.element)
-                        });
-                    }
+                for (_, t) in elements {
+                    let centre = tri_centre(&t.p);
+                    let item = if faces {
+                        let dir = proj.screen(centre).map_or(Vec3::ZERO, |s| proj.ray(s[0], s[1]).1);
+                        Item::Face(ElementFace { element: t.element, face: t.seen_face(dir) })
+                    } else {
+                        Item::Element(t.element)
+                    };
+                    piece(item, &t.p, centre);
                 }
                 if !faces {
                     for l in &self.display.lines {
-                        if inside(l.a) && inside(l.b) && depth.visible((l.a + l.b) * 0.5) {
-                            add(Item::Element(l.element));
-                        }
+                        piece(Item::Element(l.element), &[l.a, l.b], (l.a + l.b) * 0.5);
                     }
                 }
             }
-            _ => {}
+            Filter::ElementEdges => {
+                let keys: BTreeSet<(u32, u32)> = self.display.edges.iter().map(|e| edge_key(e.corners[0], e.corners[1])).collect();
+                let named = element_edges(self.model, &keys);
+                for e in &self.display.edges {
+                    if let Some(edge) = named.get(&edge_key(e.corners[0], e.corners[1])) {
+                        piece(Item::Edge(*edge), &e.p, (e.p[0] + e.p[1]) * 0.5);
+                    }
+                }
+            }
+            Filter::Faces | Filter::Bodies => {
+                let item = |s: Surface| if filter == Filter::Faces { self.geometry_face(s) } else { self.body(s) };
+                for (i, t) in elements {
+                    if let Some(g) = item(Surface::Element(i, 0.0)) {
+                        piece(Item::Geometry(g), &t.p, tri_centre(&t.p));
+                    }
+                }
+                for (i, t) in self.display.surface_tris.iter().enumerate().filter(|_| self.geometry) {
+                    if let Some(g) = item(Surface::Geometry(i, 0.0)) {
+                        piece(Item::Geometry(g), &t.p, tri_centre(&t.p));
+                    }
+                }
+            }
+            Filter::Edges => {
+                for c in self.display.curves.iter().filter(|_| self.curves) {
+                    if let Some(g) = self.names.get(c.body as usize).and_then(|b| b.edge(c.edge)) {
+                        piece(Item::Geometry(g), &[c.a, c.b], (c.a + c.b) * 0.5);
+                    }
+                }
+                for e in &self.display.edges {
+                    if let Some(g) = self.index.edge_tag.get(&edge_key(e.corners[0], e.corners[1])).and_then(|t| self.entity(*t)) {
+                        piece(Item::Geometry(g.clone()), &e.p, (e.p[0] + e.p[1]) * 0.5);
+                    }
+                }
+                for (l, t) in self.display.lines.iter().zip(&self.index.line_tag) {
+                    if let Some(g) = t.and_then(|t| self.entity(t)) {
+                        piece(Item::Geometry(g.clone()), &[l.a, l.b], (l.a + l.b) * 0.5);
+                    }
+                }
+            }
+            Filter::Vertices => {
+                for body in self.names.iter().filter(|_| self.curves) {
+                    for (name, p) in &body.vertices {
+                        if let Some(g) = body.vertex(name) {
+                            piece(Item::Geometry(g), &[*p], *p);
+                        }
+                    }
+                }
+                for (n, t) in &self.index.vertices {
+                    if let (Some(p), Some(g)) = (self.display.node_position(*n), self.entity(*t)) {
+                        piece(Item::Geometry(g.clone()), &[p], p);
+                    }
+                }
+            }
         }
-        out.into_iter().collect()
+        found.into_iter().filter(|(_, (all, any))| *all && *any).map(|(item, _)| item).collect()
     }
 
     /// The selection and the hovered item drawn over the scene: their faces in `selected` (or
@@ -733,9 +840,10 @@ impl Picker<'_> {
                 }
             }
         }
-        if m.edges {
+        if m.edges || !m.element_edges.is_empty() {
             for e in &self.display.edges {
-                if on(self.index.edge_tag.get(&edge_key(e.corners[0], e.corners[1])).copied()) {
+                let key = edge_key(e.corners[0], e.corners[1]);
+                if m.element_edges.contains(&key) || (m.edges && on(self.index.edge_tag.get(&key).copied())) {
                     s.lines.push(SceneLine { a: e.p[0], b: e.p[1], color, width: EDGE_WIDTH });
                 }
             }
@@ -794,6 +902,8 @@ struct Marks {
     nodes: BTreeSet<u32>,
     elements: BTreeSet<u32>,
     faces: BTreeSet<ElementFace>,
+    /// Element edges, by their corner nodes ([`edge_key`]).
+    element_edges: BTreeSet<(u32, u32)>,
 }
 
 impl Marks {
@@ -828,6 +938,13 @@ impl Marks {
                 Item::Face(f) => {
                     m.faces.insert(*f);
                 }
+                Item::Edge(e) => {
+                    if let Some(n) = p.model.edge_nodes(*e)
+                        && let (Some(&a), Some(&b)) = (n.first(), n.get(1))
+                    {
+                        m.element_edges.insert(edge_key(a, b));
+                    }
+                }
             }
         }
         if !m.bodies.is_empty() {
@@ -839,7 +956,7 @@ impl Marks {
     }
 
     fn is_empty(&self) -> bool {
-        self.refs.is_empty() && self.nodes.is_empty() && self.elements.is_empty() && self.faces.is_empty()
+        self.refs.is_empty() && self.nodes.is_empty() && self.elements.is_empty() && self.faces.is_empty() && self.element_edges.is_empty()
     }
 }
 
@@ -1118,7 +1235,7 @@ pub fn fresh_set_name(model: &Model, base: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use fieldcraft_model::ElementKind;
     use fieldcraft_render::{Camera, StandardView};
 
@@ -1163,7 +1280,7 @@ mod tests {
     /// `nx × ny × nz` unit hex8 cells, the faces at x = nx tagged as face `end` of body `Bar`, the
     /// solids as the body, the edge along x = nx, z = nz as edge `top` and the corner node at
     /// (nx, 0, 0) as vertex `v`.
-    fn bar(nx: u32, ny: u32, nz: u32) -> Model {
+    pub(crate) fn bar(nx: u32, ny: u32, nz: u32) -> Model {
         let mut m = Model::default();
         let id = |i: u32, j: u32, k: u32| 1 + i + j * (nx + 1) + k * (nx + 1) * (ny + 1);
         for k in 0..=nz {
@@ -1209,32 +1326,32 @@ mod tests {
         m
     }
 
-    struct Scene3 {
-        model: Model,
-        display: DisplayMesh,
-        index: Index,
+    pub(in crate::selection) struct Scene3 {
+        pub(in crate::selection) model: Model,
+        pub(in crate::selection) display: DisplayMesh,
+        pub(in crate::selection) index: Index,
     }
 
     impl Scene3 {
-        fn new(model: Model) -> Scene3 {
+        pub(in crate::selection) fn new(model: Model) -> Scene3 {
             let display = DisplayMesh::from_model(&model);
             let index = Index::new(&model, &display);
             Scene3 { model, display, index }
         }
-        fn picker(&self) -> Picker<'_> {
+        pub(in crate::selection) fn picker(&self) -> Picker<'_> {
             Picker { display: &self.display, names: &[], model: &self.model, index: &self.index, elements: true, geometry: false, curves: false }
         }
     }
 
     /// A front-on view of the bar's end (looking along −x from +x), 400 × 300 pixels.
-    fn end_view(d: &DisplayMesh) -> Projector {
+    pub(in crate::selection) fn end_view(d: &DisplayMesh) -> Projector {
         let mut cam = Camera::default();
         cam.set_view(StandardView::Right);
         cam.fit(&d.bounds);
         Projector::new(&cam, 400.0, 300.0, d.bounds.diagonal())
     }
 
-    fn pixel(p: &Projector, at: Vec3) -> [f64; 2] {
+    pub(in crate::selection) fn pixel(p: &Projector, at: Vec3) -> [f64; 2] {
         let s = p.screen(at).unwrap();
         [s[0], s[1]]
     }
@@ -1282,19 +1399,19 @@ mod tests {
         let at = pixel(&proj, Vec3::new(4.0, 1.0, 1.0));
         let front = 1 + 4 + 5 + 15;
         assert_eq!(p.pick(&proj, at, Filter::Nodes), Some(Item::Node(front)));
-        let items = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Nodes);
+        let items = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Nodes, false);
         assert_eq!(items.len(), 3 * 3, "the end's nodes only: {items:?}");
         assert!(items.contains(&Item::Node(front)));
         // Element faces and elements in the box: the end's eight cells.
-        let faces = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::ElementFaces);
+        let faces = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::ElementFaces, false);
         assert_eq!(faces.len(), 4);
         assert!(faces.iter().all(|f| matches!(f, Item::Face(ElementFace { face: 4, .. }))));
-        let elements = p.pick_box(&proj, [400.0, 300.0, 0.0, 0.0], Filter::Elements);
+        let elements = p.pick_box(&proj, [400.0, 300.0, 0.0, 0.0], Filter::Elements, false);
         assert_eq!(elements, vec![Item::Element(4), Item::Element(8), Item::Element(12), Item::Element(16)]);
-        // Filters without boxes, empty and hostile boxes.
-        assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Faces), vec![]);
-        assert_eq!(p.pick_box(&proj, [5.0, 5.0, 6.0, 6.0], Filter::Nodes), vec![]);
-        assert_eq!(p.pick_box(&proj, [f64::NAN, 0.0, 1.0, 1.0], Filter::Nodes), vec![]);
+        // Geometry in the box: the end face, whole; empty and hostile boxes.
+        assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::Faces, false), vec![Item::Geometry(GeometryRef::face("Bar", "end").unwrap())]);
+        assert_eq!(p.pick_box(&proj, [5.0, 5.0, 6.0, 6.0], Filter::Nodes, false), vec![]);
+        assert_eq!(p.pick_box(&proj, [f64::NAN, 0.0, 1.0, 1.0], Filter::Nodes, false), vec![]);
     }
 
     #[test]
@@ -1304,7 +1421,8 @@ mod tests {
         let proj = Projector::new(&Camera::default(), 400.0, 300.0, 1.0);
         for f in Filter::ALL {
             assert_eq!(p.pick(&proj, [200.0, 150.0], f), None);
-            assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], f), vec![]);
+            assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], f, false), vec![]);
+            assert_eq!(p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], f, true), vec![]);
         }
         assert!(p.overlay(&Selection::default(), None, Rgb(1, 2, 3), Rgb(4, 5, 6)).tris.is_empty());
     }

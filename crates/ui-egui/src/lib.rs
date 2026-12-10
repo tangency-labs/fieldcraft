@@ -67,6 +67,7 @@ pub mod results_panel;
 pub mod samples;
 pub mod scene;
 pub mod selection;
+mod set_form;
 pub mod settings;
 mod settings_navigation;
 pub mod shell;
@@ -344,8 +345,8 @@ pub struct PickState {
     pub hover: Option<selection::Item>,
     /// The faces of the feature whose row in the Feature Graph is under the pointer.
     feature_hover: Vec<selection::Item>,
-    /// A left drag draws a selection box (nodes, element faces, elements) instead of orbiting.
-    pub box_mode: bool,
+    /// How picks are made and what narrows them (the set form's selector and the Select bar).
+    pub tool: selection::tools::Tool,
     /// The box being dragged (window points).
     pub dragging: Option<(egui::Pos2, egui::Pos2)>,
     /// Where the pointer was when the hover was worked out (window points).
@@ -2274,7 +2275,11 @@ impl ModelApp {
             self.pick.hover_key.as_ref().is_some_and(|k| k.0 == Some(at) && k.1 == self.cam && k.2 == self.scene_key() && k.3 == self.pick.filter);
         let item = if current { self.pick.hover.clone() } else { self.pick_at(at) };
         match &item {
-            Some(i) => self.select([i.clone()], mode),
+            Some(i) => {
+                let (tool, filter) = (self.pick.tool.clone(), self.pick.filter);
+                let items = self.with_picker(|p| tool.refine(p, filter, vec![i.clone()]));
+                self.select(items, mode);
+            }
             None if mode == selection::Mode::Replace => self.clear_selection(),
             None => {}
         }
@@ -2287,7 +2292,8 @@ impl ModelApp {
         let (Some(rect), Some(proj)) = (self.viewport.rect, self.projector()) else { return 0 };
         let filter = self.pick.filter;
         let r = [a.x - rect.left(), a.y - rect.top(), b.x - rect.left(), b.y - rect.top()].map(f64::from);
-        let items = self.with_picker(|p| p.pick_box(&proj, r, filter));
+        let tool = self.pick.tool.clone();
+        let items = self.with_picker(|p| tool.refine(p, filter, p.pick_box(&proj, r, filter, tool.through)));
         let n = items.len();
         self.select(items, mode);
         n
@@ -2533,6 +2539,7 @@ impl ModelApp {
             selection::Item::Node(n) => model.node(*n).is_some(),
             selection::Item::Element(e) => model.element(*e).is_some(),
             selection::Item::Face(f) => model.face_nodes(*f).is_some(),
+            selection::Item::Edge(e) => model.edge_nodes(*e).is_some(),
         });
         if self.pick.selection.len() != before {
             self.pick.generation = self.pick.generation.wrapping_add(1);

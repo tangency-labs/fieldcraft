@@ -23,7 +23,7 @@ pub const WIDTH: f32 = 310.0;
 const MIN_VIEWPORT_WIDTH: f32 = 320.0;
 
 /// The form card's region in `ui.inspect`'s layout.
-const FORM: &str = "context:form";
+pub(crate) const FORM: &str = "context:form";
 
 /// Clear stale form and feature-graph hover highlights before panels draw (Step 1 of `ModelApp::shell`).
 pub(crate) fn clear_stale_hover(app: &mut ModelApp) {
@@ -278,7 +278,7 @@ pub(crate) fn mark_selected(app: &mut ModelApp, selected: Option<(Def, String)>)
 
 /// The form's primary button, named after the action: Create for `*.create`, Apply when editing a
 /// step or running `*.edit`, Run otherwise.
-fn action_label(command: &str, editing: bool) -> &'static str {
+pub(crate) fn action_label(command: &str, editing: bool) -> &'static str {
     if editing || command.ends_with(".edit") {
         "Apply"
     } else if command.ends_with(".create") {
@@ -348,7 +348,6 @@ pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
 
 /// The width inside a card's body margins, where a form's fields are laid out (the tests draw
 /// fields at it).
-#[cfg(test)]
 pub(crate) fn inner_width() -> f32 {
     WIDTH - 2.0 * solidcraft_theme::Tokens::get().space_12
 }
@@ -442,6 +441,9 @@ fn refused(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
 /// A command that applies to part of the model (a set, a boundary condition, a load, a section, a
 /// coupling) has a Target row that takes the viewport's selection. Returns where it was drawn.
 fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor: egui::Pos2) -> Option<Rect> {
+    if app.dialog.as_ref().is_some_and(|d| crate::set_form::is_set_form(d.command)) {
+        return crate::set_form::show(app, ui, t, bounds, anchor);
+    }
     let selected = (!app.pick.selection.is_empty()).then(|| app.pick.selection.summary());
     let running = app.busy().map(str::to_string);
     let relax_note = app.relax_note().or_else(|| app.node_move_note());
@@ -1536,7 +1538,7 @@ mod tests {
     fn the_target_note_is_under_its_button() {
         let ctx = egui::Context::default();
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-        app.start("model.set.create").unwrap();
+        app.start("model.reference_point.create").unwrap();
         frame(&mut app, &ctx, vec![]);
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
         let mut out = ctx.run_ui(raw, |ui| app.ui(ui));

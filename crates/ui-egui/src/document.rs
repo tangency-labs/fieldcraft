@@ -307,7 +307,7 @@ impl PickState {
             selection,
             hover,
             feature_hover,
-            box_mode: _,
+            tool: _,
             dragging,
             hover_at: _,
             form_hover,
