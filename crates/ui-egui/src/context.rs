@@ -1540,7 +1540,7 @@ mod tests {
     fn a_form_opens_in_the_browsers_place() {
         let ctx = egui::Context::default();
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-        let _ = app.run_script(&fieldcraft_engine::sample::cantilever());
+        let _ = app.run_script(&fieldcraft_engine::sample::cantilever_mesh());
         // The size `click` draws at.
         let size = vec2(1280.0, 800.0);
         frames_at(&mut app, &ctx, size, 2);
@@ -1710,7 +1710,7 @@ mod tests {
     /// shown as JSON text (owner, 2026-11-15).
     fn json_or_ids_shown(forms: impl IntoIterator<Item = (&'static fieldcraft_engine::CommandSpec, serde_json::Map<String, Value>)>) -> Vec<String> {
         let mut session = fieldcraft_engine::Session::default();
-        session.run_script(&fieldcraft_engine::sample::cantilever()).expect("the cantilever sample");
+        session.run_script(&fieldcraft_engine::sample::cantilever_mesh()).expect("the cantilever sample");
         let ids: Vec<&str> = fieldcraft_engine::commands().iter().map(|c| c.id).collect();
         let mut seen = Vec::new();
         let ctx = egui::Context::default();
@@ -1801,7 +1801,7 @@ mod tests {
     fn contact_dialog_offers_one_click_switch_to_nonlinear_static() {
         let ctx = egui::Context::default();
         let mut s = fieldcraft_engine::Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let mut app = ModelApp::new(s);
         app.start("interaction.contact.pair").unwrap();
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
@@ -1828,7 +1828,7 @@ mod tests {
     fn model_check_offers_one_click_switch_to_nonlinear_static() {
         let ctx = egui::Context::default();
         let mut s = fieldcraft_engine::Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let mut app = ModelApp::new(s);
         app.run("interaction.contact.general", json!({"name": "all"})).unwrap();
         app.run("model.check", json!({})).unwrap();

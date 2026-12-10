@@ -1178,7 +1178,7 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         app.viewport.rect = Some(rect);
         app.fit_view();
-        app.pick.filter = crate::selection::Filter::Elements; // the sample has no geometry faces
+        app.pick.filter = crate::selection::Filter::Elements; // the test beam has no geometry faces
         assert!(app.plot().is_some());
         click(&mut app, rect.center(), rect, Mode::Replace);
         assert!(app.probe.is_some(), "probed");

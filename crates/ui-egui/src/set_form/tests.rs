@@ -214,13 +214,13 @@ fn the_selector_and_the_select_bar_stay_in_sync() {
     assert_eq!(button, ["Through"], "the bar's Filter button");
 }
 
-/// A mesh made of nodes and elements only (the cantilever sample) has no geometry to pick: the form
+/// A mesh made of nodes and elements only (the test beam) has no geometry to pick: the form
 /// and the Select bar offer the mesh kinds alone, and a geometry kind moves to its mesh counterpart.
 #[test]
 fn a_mesh_only_model_offers_no_geometry_kinds() {
     let ctx = egui::Context::default();
     let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-    app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+    app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
     assert_eq!(kinds_on_offer(&app), (false, true));
     app.pick.filter = Filter::Faces;
     app.start("model.set.create").unwrap();

@@ -303,10 +303,10 @@ pub(crate) fn prepare_from_start_session(s: &Session, undo_budget: Option<usize>
         && s.sources.design.is_none()
         && s.design.is_some()
         && !s.journal.iter().any(|(c, _)| c == "geometry.open")
-        && let Some(recipe) = crate::sample::SAMPLES.iter().find(|x| x.label == label).and_then(|x| x.design)
+        && let Some(sample) = crate::sample::SAMPLES.iter().find(|x| x.label == label)
+        && let Some(design) = sample.open_design()?
     {
-        let bytes = fieldcraft_geometry::script_design(recipe)?;
-        work.design = Some(Arc::new(fieldcraft_geometry::open_design(&bytes)?));
+        work.design = Some(Arc::new(design));
     }
     Ok(work)
 }

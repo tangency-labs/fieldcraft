@@ -6,9 +6,11 @@
 //! 5 mm cell into six tetrahedra around its main diagonal, the Kuhn subdivision, which is
 //! conforming between neighbouring cells). Every element is positively oriented.
 //!
-//! [`cantilever`], a model ready to solve: a steel beam clamped at one end with a load on the
-//! other, a static and a frequency step. [`impact`]: the same beam flying onto a rigid wall, an
-//! explicit dynamic step.
+//! [`cantilever`], a model ready to solve: a steel bar part ([`CANTILEVER_BAR`]) meshed all-hex,
+//! clamped at one end with a load on the other, a static and a frequency step. [`impact`]: the
+//! same bar flying onto a rigid wall, an explicit dynamic step. [`cantilever_mesh`] and
+//! [`impact_mesh`] build the same models as a bare mesh with no part, for tests that only need
+//! the solved beam and no geometry.
 //!
 //! The examples gallery (docs/examples.md), each ready to solve with `solve.run`:
 //! [`ibeam`], [`drop_test`], [`rubber_seal`], [`flow_past`], [`heated_bracket`], [`bracket_hex`] and [`crank_arm`], and the
@@ -41,6 +43,17 @@ pub struct Sample {
     pub script: fn(&[Shape]) -> Result<Value>,
 }
 
+impl Sample {
+    /// The sample's design, built from its recipe and named after the sample (a recipe's design
+    /// is unnamed); `None` for a sample without one.
+    pub(crate) fn open_design(&self) -> Result<Option<fieldcraft_geometry::Design>> {
+        let Some(recipe) = self.design else { return Ok(None) };
+        let mut design = fieldcraft_geometry::open_design(&fieldcraft_geometry::script_design(recipe)?)?;
+        design.name = self.label.to_string();
+        Ok(Some(design))
+    }
+}
+
 /// Every sample, the default first.
 pub const SAMPLES: &[Sample] = &[
     Sample {
@@ -55,7 +68,7 @@ pub const SAMPLES: &[Sample] = &[
         name: "cantilever",
         label: "Cantilever",
         about: "A clamped steel beam with an end load: a static and a frequency step, ready to solve",
-        design: None,
+        design: Some(CANTILEVER_BAR),
         prepare: None,
         script: |_| Ok(cantilever()),
     },
@@ -63,7 +76,7 @@ pub const SAMPLES: &[Sample] = &[
         name: "impact",
         label: "Bar Impact",
         about: "The steel beam flying onto a rigid wall: an explicit dynamic step, ready to solve",
-        design: None,
+        design: Some(CANTILEVER_BAR),
         prepare: None,
         script: |_| Ok(impact()),
     },
@@ -283,10 +296,37 @@ const STEEL_DENSITY: Typed = Typed::new(7850.0, "kg/m^3");
 pub const CANTILEVER_SIZE: [f64; 3] = [100.0, 10.0, 20.0];
 const CANTILEVER_CELLS: [u32; 3] = [20, 2, 4];
 
-/// The beam's mesh in steel ([`STEEL_YOUNG`], [`STEEL_DENSITY`]): nodes,
-/// hex8 elements, sets `beam` (elements), `root` (nodes at x = 0) and `tip` (at x = L), the
-/// material `Steel` and a solid section `Beam` with the given formulation.
-fn beam(formulation: Value) -> Vec<Value> {
+/// The cantilever's bar as a SolidCraft script: its [`CANTILEVER_SIZE`] section sketched on YZ
+/// (sketch x = +Y, y = +Z) from the origin and extruded along +x. Body `Beam`; its end faces are
+/// `F2:start` (x = 0) and `F2:top` (x = L).
+pub const CANTILEVER_BAR: &str = r#"{"commands": [
+    {"command": "sketch.create", "params": {"plane": "YZ", "name": "Section"}},
+    {"command": "sketch.line", "params": {"points": [[0, 0], [10, 0], [10, 20], [0, 20]], "closed": true}},
+    {"command": "sketch.finish", "params": {}},
+    {"command": "solid.extrude", "params": {"distance": 100, "body_name": "Beam"}}
+]}"#;
+
+/// The bar part ([`CANTILEVER_BAR`]) swept all-hex into [`CANTILEVER_CELLS`] cubes, in steel
+/// ([`STEEL_YOUNG`], [`STEEL_DENSITY`]): sets `beam` (the body), `root` (the face at x = 0) and
+/// `tip` (at x = L), the material `Steel` and a solid section `Beam` with the given formulation.
+fn bar(formulation: Value) -> Vec<Value> {
+    let face = |f: &str| json!([{"body": "Beam", "face": f}]);
+    let size = CANTILEVER_SIZE[0] / f64::from(CANTILEVER_CELLS[0]);
+    vec![
+        json!({"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}}),
+        json!({"command": "mesh.hex.sweep", "params": {"body": "Beam", "size": size}}),
+        json!({"command": "model.set.create", "params": {"name": "beam", "geometry": [{"body": "Beam"}]}}),
+        json!({"command": "model.set.create", "params": {"name": "root", "geometry": face("F2:start")}}),
+        json!({"command": "model.set.create", "params": {"name": "tip", "geometry": face("F2:top")}}),
+        steel(),
+        section(formulation),
+    ]
+}
+
+/// The bar of [`bar`] as a bare mesh, with no part: nodes and hex8 elements labelled in x, then
+/// y, then z order, sets `beam` (elements), `root` (nodes at x = 0) and `tip` (at x = L), the
+/// material and the section.
+fn beam_mesh(formulation: Value) -> Vec<Value> {
     let [nx, ny, nz] = CANTILEVER_CELLS;
     let [lx, ly, lz] = CANTILEVER_SIZE;
     let id = |i: u32, j: u32, k: u32| 1 + i + j * (nx + 1) + k * (nx + 1) * (ny + 1);
@@ -323,43 +363,79 @@ fn beam(formulation: Value) -> Vec<Value> {
         json!({"command": "model.set.create", "params": {"name": "beam", "elements": (1..=element).collect::<Vec<_>>()}}),
         json!({"command": "model.set.create", "params": {"name": "root", "nodes": end(0)}}),
         json!({"command": "model.set.create", "params": {"name": "tip", "nodes": end(nx)}}),
-        json!({"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": STEEL_YOUNG, "poisson": 0.3}, "density": STEEL_DENSITY}}),
-        json!({"command": "model.section.create", "params": {"name": "Beam", "set": "beam", "material": "Steel", "kind": {"type": "solid"}, "formulation": formulation}}),
+        steel(),
+        section(formulation),
     ]);
     steps
 }
 
-/// A steel cantilever of hex8 elements with incompatible modes ([`CANTILEVER_SIZE`]), clamped at
-/// x = 0 (set `root`), with a total force of 1000 N down on the free end (set `tip`); step
-/// `Load` (static) and step `Modes` (six modes). Euler–Bernoulli puts the tip
-/// 4 P L³ / (E w h³) = 0.238 mm down.
-pub fn cantilever() -> Value {
-    let mut steps = beam(json!({"incompatible_modes": true}));
-    steps.extend([
+/// The material `Steel`.
+fn steel() -> Value {
+    json!({"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": STEEL_YOUNG, "poisson": 0.3}, "density": STEEL_DENSITY}})
+}
+
+/// The solid section `Beam` on set `beam`, in `Steel`, with the given formulation.
+fn section(formulation: Value) -> Value {
+    json!({"command": "model.section.create", "params": {"name": "Beam", "set": "beam", "material": "Steel", "kind": {"type": "solid"}, "formulation": formulation}})
+}
+
+/// The cantilever's clamp on `root`, its 1000 N down on `tip` and its steps `Load` (static) and
+/// `Modes` (six modes).
+fn cantilever_steps() -> [Value; 4] {
+    [
         json!({"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "root"}}}),
         json!({"command": "model.load.create", "params": {"name": "Push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -1000]}}),
         json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["Clamp"], "loads": ["Push"]}}),
         json!({"command": "model.step.create", "params": {"name": "Modes", "procedure": {"type": "frequency", "modes": 6}, "boundary_conditions": ["Clamp"]}}),
-    ]);
+    ]
+}
+
+/// A steel cantilever of hex8 elements with incompatible modes ([`CANTILEVER_SIZE`]), meshed from
+/// the bar part opened from [`CANTILEVER_BAR`]: clamped at x = 0 (set `root`, the end face), with
+/// a total force of 1000 N down on the free end (set `tip`, spread over the face by area); step
+/// `Load` (static) and step `Modes` (six modes). Euler–Bernoulli puts the tip
+/// 4 P L³ / (E w h³) = 0.238 mm down.
+pub fn cantilever() -> Value {
+    let mut steps = bar(json!({"incompatible_modes": true}));
+    steps.extend(cantilever_steps());
     Value::Array(steps)
 }
 
-/// The same steel beam in one-point hex8 elements, flying at 10 m/s onto a rigid wall at x = 0:
-/// step `Impact` (explicit dynamics, 40 µs, ten field frames, energies and the tip's history).
-/// The compression wave runs the 100 mm bar in about 19 µs (c = √(E/ρ) ≈ 5.2 mm/µs).
-pub fn impact() -> Value {
-    let mut steps = beam(json!({"integration": "reduced"}));
+/// [`cantilever`] as a bare mesh with no part ([`beam_mesh`]; the tip load shared equally by the
+/// end's nodes): the solved beam for tests that need no geometry, run as a plain script.
+pub fn cantilever_mesh() -> Value {
+    let mut steps = beam_mesh(json!({"incompatible_modes": true}));
+    steps.extend(cantilever_steps());
+    Value::Array(steps)
+}
+
+/// The impact step `Impact`: every node of set `all_nodes` at 10 m/s onto a rigid wall at x = 0
+/// under set `root`, explicit dynamics for 40 µs, ten field frames, energies and the tip's
+/// history.
+fn impact_step() -> Value {
     let step = json!({
         "type": "explicit_dynamic", "end_time": 4e-5, "output_interval": 4e-6, "history_interval": 2e-7, "history_nodes": "tip",
         "initial_velocities": [{"set": "all_nodes", "velocity": [-10000, 0, 0]}],
         "rigid_walls": [{"set": "root", "point": [0, 0, 0], "normal": [1, 0, 0]}]
     });
+    json!({"command": "model.step.create", "params": {"name": "Impact", "procedure": step}})
+}
+
+/// The same steel bar part in one-point hex8 elements, flying at 10 m/s (set `all_nodes`, the
+/// body) onto a rigid wall at x = 0 (its end face, set `root`): step `Impact` ([`impact_step`]).
+/// The compression wave runs the 100 mm bar in about 19 µs (c = √(E/ρ) ≈ 5.2 mm/µs).
+pub fn impact() -> Value {
+    let mut steps = bar(json!({"integration": "reduced"}));
+    steps.extend([json!({"command": "model.set.create", "params": {"name": "all_nodes", "geometry": [{"body": "Beam"}]}}), impact_step()]);
+    Value::Array(steps)
+}
+
+/// [`impact`] as a bare mesh with no part ([`beam_mesh`]), for tests that need no geometry.
+pub fn impact_mesh() -> Value {
+    let mut steps = beam_mesh(json!({"integration": "reduced"}));
     let [nx, ny, nz] = CANTILEVER_CELLS;
     let nodes = (nx + 1) * (ny + 1) * (nz + 1);
-    steps.extend([
-        json!({"command": "model.set.create", "params": {"name": "all_nodes", "nodes": (1..=nodes).collect::<Vec<_>>()}}),
-        json!({"command": "model.step.create", "params": {"name": "Impact", "procedure": step}}),
-    ]);
+    steps.extend([json!({"command": "model.set.create", "params": {"name": "all_nodes", "nodes": (1..=nodes).collect::<Vec<_>>()}}), impact_step()]);
     Value::Array(steps)
 }
 
@@ -742,10 +818,19 @@ mod tests {
         assert!((volume - 15.0f64.powi(3)).abs() < 1e-9, "{volume}");
     }
 
+    /// The cantilever's bar part sweeps into the test beam's 20 × 2 × 4 cubes, its end faces 15
+    /// nodes each; solved, its tip sits within shear's share above Euler–Bernoulli.
     #[test]
     fn the_cantilever_solves_close_to_beam_theory() {
         let mut s = Session::default();
-        s.run_script(&cantilever()).unwrap();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        let [nx, ny, nz] = CANTILEVER_CELLS.map(|n| n as usize);
+        assert_eq!(s.model.elements().len(), nx * ny * nz);
+        assert!(s.model.elements().values().all(|e| e.kind == fieldcraft_model::ElementKind::Hex8));
+        assert_eq!(s.model.nodes().len(), (nx + 1) * (ny + 1) * (nz + 1));
+        for end in ["root", "tip"] {
+            assert_eq!(s.model.resolve_set(end).unwrap().nodes.len(), (ny + 1) * (nz + 1), "{end}");
+        }
         let r = s.execute("solve.static", &json!({})).unwrap();
         let [l, w, h] = CANTILEVER_SIZE;
         let beam = 4.0 * 1000.0 * l.powi(3) / (210000.0 * w * h.powi(3));
@@ -775,7 +860,7 @@ mod tests {
     #[test]
     fn the_impact_runs_and_keeps_frames_with_stresses() {
         let mut s = Session::default();
-        s.run_script(&impact()).unwrap();
+        s.execute("file.sample", &json!({"name": "impact"})).unwrap();
         let r = s.execute("solve.explicit", &json!({})).unwrap();
         assert_eq!((r["completed"].as_bool(), r["frames"].as_u64()), (Some(true), Some(11)), "{r}");
         assert!(r["energy_balance"].as_f64().unwrap() < 0.05, "{r}");

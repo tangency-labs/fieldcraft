@@ -72,7 +72,7 @@ mod tests {
     fn saves_a_picture_of_an_unsolved_model() {
         let d = dir("model");
         let mut s = Session::default();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         let before = (s.camera.clone(), s.camera_requests());
         let path = d.join("view.png");
         let r = s.execute("view.image.save", &json!({"path": path, "size": [96, 64]})).unwrap();
@@ -97,7 +97,7 @@ mod tests {
         use fieldcraft_model::units::Quantity;
         let d = dir("units");
         let mut s = Session::default();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         let shown = s.units().symbol(Quantity::Length).to_string();
         let (distance, target) = (400.0, [10.0, 0.0, 5.0]);
         let metres = |x: f64| s.units().to_si(Quantity::Length, x).unwrap();

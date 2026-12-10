@@ -354,7 +354,7 @@ mod tests {
     #[test]
     fn the_panel_shows_the_last_command_and_the_checks() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.run("model.check", json!({})).unwrap();
         let last = app.feed.newest().next().cloned().unwrap();
         assert_eq!((last.command.as_str(), last.ok), ("model.check", true));

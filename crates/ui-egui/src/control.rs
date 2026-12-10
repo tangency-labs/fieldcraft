@@ -940,7 +940,7 @@ mod tests {
     #[test]
     fn path_editor_control_validates_before_mutating_and_guards_pending_jobs() {
         let mut session = Session::default();
-        session.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        session.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         session.execute("solve.static", &json!({"step":"Load"})).unwrap();
         let mut app = ModelApp::new(session);
         for params in [json!([]), json!({"other":1}), json!({"picking":1}), json!({"clear":null}), json!({"at":[1]})] {
@@ -1016,7 +1016,7 @@ mod tests {
         app.fit_view();
         frame(&mut app, &ctx);
         let viewport = app.viewport.rect.unwrap();
-        // A click on the end cell at y ∈ [0, 5], z ∈ [5, 10]: element 1 + 19 + 0·20 + 1·40, face 4.
+        // A click on the end cell at y ∈ [0, 5], z ∈ [5, 10] picks the element face there.
         let at = crate::viewport::to_screen(&app, crate::results::tests::mm([100.0, 2.5, 7.5])).unwrap();
         assert_eq!(call_in(&mut app, &ctx, "ui.select", json!({"filter": "element_faces"}))["result"]["count"], 0);
         call_in(&mut app, &ctx, "ui.click", json!({"x": at.x, "y": at.y}));
@@ -1024,9 +1024,21 @@ mod tests {
             frame(&mut app, &ctx);
         }
         let r = call_in(&mut app, &ctx, "ui.selection", json!({}));
-        assert_eq!(r["result"]["items"], json!([{"element": 60, "face": 4}]), "{r}");
+        let items = r["result"]["items"].as_array().cloned().unwrap_or_default();
+        assert_eq!(items.len(), 1, "{r}");
+        let picked: fieldcraft_model::ElementFace = serde_json::from_value(items[0].clone()).unwrap();
+        let corners: Vec<[f64; 3]> = app
+            .session
+            .model
+            .face_nodes(picked)
+            .unwrap()
+            .iter()
+            .map(|n| fieldcraft_engine::units::to_geometry_point(app.session.model.node(*n).unwrap().xyz))
+            .collect();
+        let near = |v: f64, lo: f64, hi: f64| v > lo - 1e-9 && v < hi + 1e-9;
+        assert!(corners.iter().all(|p| near(p[0], 100.0, 100.0) && near(p[1], 0.0, 5.0) && near(p[2], 5.0, 10.0)), "{corners:?}");
         // What is under the pointer is the hover.
-        assert_eq!(r["result"]["hover"], json!({"element": 60, "face": 4}));
+        assert_eq!(r["result"]["hover"], items[0]);
         // The same pick by `ui.select {at}`, added to with Cmd (toggle) removes it again.
         let r = call_in(&mut app, &ctx, "ui.select", json!({"at": [at.x, at.y], "mode": "toggle"}));
         assert_eq!(r["result"]["count"], 0, "{r}");
@@ -2035,7 +2047,7 @@ mod tests {
     #[test]
     fn inspect_reports_the_animated_frame_drawn() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::impact()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::impact_mesh()).unwrap();
         app.run("solve.explicit", json!({})).unwrap();
         app.run("results.frame", json!({"frame": 3})).unwrap();
         app.run("results.animate", json!({})).unwrap();

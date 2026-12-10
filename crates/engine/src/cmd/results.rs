@@ -1954,7 +1954,7 @@ mod tests {
     #[test]
     fn explicit_frames_drive_the_display() {
         let mut s = Session::default();
-        s.run_script(&crate::sample::impact()).unwrap();
+        s.run_script(&crate::sample::impact_mesh()).unwrap();
         s.execute("solve.explicit", &json!({})).unwrap();
         // The first look: the last frame, true scale, von Mises averaged from the elements.
         let r = s.results_report();

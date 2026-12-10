@@ -1059,7 +1059,7 @@ mod tests {
     #[test]
     fn the_display_menu_is_the_display_card() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, true);
         app.ui.menu = Some("view".into());
@@ -1107,7 +1107,7 @@ mod tests {
         let nodes = card(&mut app);
         assert!(counted(&nodes, "nodes", "node") && !counted(&nodes, "symbols", "symbol") && !nodes.iter().any(|t| t == "Symbol size"), "{nodes:?}");
         let mut loaded = ModelApp::new(fieldcraft_engine::Session::default());
-        loaded.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        loaded.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let loads = card(&mut loaded);
         assert!(
             loads.iter().any(|t| t == "Loads & BCs") && counted(&loads, "symbols", "symbol") && loads.iter().any(|t| t == "Symbol size"),

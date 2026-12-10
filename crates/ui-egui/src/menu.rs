@@ -1583,7 +1583,7 @@ mod tests {
     #[test]
     fn a_load_in_use_is_deactivated_then_deleted() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let (load, step) = ("Push", "Load");
         app.ask_delete(Def::Load, load);
         let Some(crate::files::Prompt::Delete(ask)) = app.prompt.clone() else { panic!("{:?}", app.prompt) };

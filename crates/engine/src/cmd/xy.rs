@@ -608,7 +608,7 @@ mod tests {
 
     fn impact() -> Session {
         let mut s = Session::default();
-        s.run_script(&crate::sample::impact()).unwrap();
+        s.run_script(&crate::sample::impact_mesh()).unwrap();
         s.execute("solve.explicit", &json!({})).unwrap();
         s
     }

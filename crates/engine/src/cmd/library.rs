@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn library_steel_preserves_the_cantilever_solution() {
-        let original = crate::sample::cantilever();
+        let original = crate::sample::cantilever_mesh();
         let mut baseline = Session::default();
         baseline.run_script(&original).unwrap();
         let expected = baseline.execute("solve.static", &json!({})).unwrap();
