@@ -158,8 +158,8 @@ impl LegendAnchor {
     /// `frame` moved clear of every `avoid` rectangle (a `gap` apart). Candidates, in order: the
     /// anchored spot; for each obstacle the spot just below it (above it from a bottom corner)
     /// and the other vertical one, then those beside it; each kept inside `content` sideways
-    /// and not above its top. The first clear one that also ends inside `content` wins, vertical
-    /// before sideways; failing that the first clear one that starts inside `content` and runs past the bottom (the
+    /// and not above its top. The nearest clear one that also ends inside `content` wins, vertical
+    /// before sideways; failing that the nearest clear one that starts inside `content` and runs past the bottom (the
     /// caller's band fitting shrinks it). With none clear the anchored spot stays, shrunk the same way.
     fn clear_of(self, frame: Rect, content: Rect, avoid: impl IntoIterator<Item = Rect>, gap: f32) -> Rect {
         let avoid: Vec<Rect> = avoid.into_iter().collect();
@@ -180,8 +180,12 @@ impl LegendAnchor {
             vertical.extend(if top { [below, above] } else { [above, below] }.map(inside));
             sideways.extend([pos2(r.left() - gap - size.x, frame.top()), pos2(r.right() + gap, frame.top())].map(inside));
         }
+        // Of the clear spots of a kind, the nearest the anchored one (the first of equals).
         let pick = |list: &[Rect], fit: bool| {
-            list.iter().copied().find(|c| clear(c) && (if fit { c.bottom() <= content.bottom() } else { c.top() < content.bottom() }))
+            list.iter()
+                .copied()
+                .filter(|c| clear(c) && (if fit { c.bottom() <= content.bottom() } else { c.top() < content.bottom() }))
+                .min_by(|a, b| a.min.distance(frame.min).total_cmp(&b.min.distance(frame.min)))
         };
         pick(&vertical, true).or_else(|| pick(&sideways, true)).or_else(|| pick(&vertical, false)).unwrap_or(frame)
     }

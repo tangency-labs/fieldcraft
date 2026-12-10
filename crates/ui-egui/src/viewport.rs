@@ -81,7 +81,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     crate::spacemouse::menu(app, ui);
     app.apply_reframe();
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
-    let boxing = !external && app.pick.box_mode && app.pick.filter.boxes();
+    let boxing = !external && app.pick.tool.by == crate::selection::tools::By::Box;
     if !external {
         node_drag(app, ui, &response, boxing);
     }
@@ -421,9 +421,11 @@ fn context_menu(app: &mut ModelApp, response: &egui::Response) {
     items.push(kit::Item { tip: Some(CREATE_SET_TIP.into()), ..kit::Item::action(CREATE_SET, "Create set from selection…", "").on(has) });
     items.push(kit::Item::action(CLEAR_SELECTION, "Clear selection", "").key("Esc").on(has || app.shown_probe().is_some()));
     items.push(kit::Item::sep());
+    let (geometry, mesh) = crate::set_form::kinds_on_offer(app);
     items.extend(
         Filter::ALL
             .into_iter()
+            .filter(|f| if f.geometry() { geometry } else { mesh })
             .map(|f| kit::Item::action(f.label(), &format!("Select {}", f.label().to_lowercase()), "").checked(app.pick.filter == f)),
     );
     let Some(picked) = kit::Menu::context_items(response, &items) else { return };
@@ -469,7 +471,8 @@ pub(crate) fn selection_bar_rect(ctx: &egui::Context) -> Option<Rect> {
     ctx.memory(|m| m.area_rect(egui::Id::unique(SELECTION_BAR)))
 }
 
-/// The selection bar, top centre: what a click picks, box selection, and what is selected.
+/// The selection bar, top centre: what a pick catches, how (click or box), the filters (the set
+/// form's, one state), and what is selected.
 fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
     let k = solidcraft_theme::Tokens::get();
     let card = kit::Container::new(ui.ctx(), kit::Surface::Navigation);
@@ -488,12 +491,18 @@ fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
         card.show_frame(ui, frame, rect, |ui| {
             // Centred on one line: the label sits on the taller drop-down's middle.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // One row high from the first frame: the view is framed beside the bar as it is
+                // first laid out.
+                ui.set_min_height(kit::row_height());
                 let label = kit::text(ui, "Select", kit::Text::Inline).rect;
                 app.place("selection_bar:label", label);
+                crate::set_form::offered_filter(app);
+                let (geometry, mesh) = crate::set_form::kinds_on_offer(app);
+                let kinds: Vec<Filter> = Filter::ALL.into_iter().filter(|f| if f.geometry() { geometry } else { mesh }).collect();
                 let filter = kit::bounded_dropdown_menu(ui, "fc_selection_filter", app.pick.filter.label(), 110.0, |ui| {
-                    for (i, f) in Filter::ALL.into_iter().enumerate() {
+                    for (i, f) in kinds.iter().copied().enumerate() {
                         // Geometry, then the mesh.
-                        if i > 0 && Filter::ALL.get(i - 1).is_some_and(|p| p.geometry() != f.geometry()) {
+                        if i > 0 && kinds.get(i - 1).is_some_and(|p| p.geometry() != f.geometry()) {
                             crate::frame::menu_separator(ui);
                         }
                         let mut row = kit::MenuItem::new(f.label(), f.label(), "");
@@ -504,15 +513,10 @@ fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
                     }
                 });
                 app.place("selection_bar:filter", filter.rect);
-                let boxes = app.pick.filter.boxes();
-                let tip = if boxes {
-                    "Box selection: a left drag selects the visible items inside the box (right or middle drag pans)"
-                } else {
-                    "Box selection picks nodes, element faces and elements"
-                };
-                if kit::compact_button(ui, "Box", tip, boxes, app.pick.box_mode && boxes).clicked() {
-                    app.pick.box_mode = !app.pick.box_mode;
-                }
+                let by = crate::set_form::by_segment(app, ui, false);
+                app.place("selection_bar:by", by.rect);
+                let filters = crate::set_form::filter_button(app, ui);
+                app.place("selection_bar:filters", filters.rect);
                 if !app.pick.selection.is_empty() {
                     let mut text = app.pick.selection.summary();
                     if app.pick.selection.capped() {

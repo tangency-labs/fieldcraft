@@ -68,7 +68,7 @@ impl Target {
             Item::Geometry(g) => Target::SubGeometry(g.clone()),
             // One pass over the elements, once per menu opening.
             Item::Node(n) => Target::MeshEntity(item.clone(), !model.elements().values().any(|e| e.nodes.contains(n))),
-            Item::Element(_) | Item::Face(_) => Target::MeshEntity(item.clone(), true),
+            Item::Element(_) | Item::Face(_) | Item::Edge(_) => Target::MeshEntity(item.clone(), true),
         }
     }
 
@@ -203,6 +203,7 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         Target::SubGeometry(g) => g.entity.kind().to_string(),
         Target::MeshEntity(Item::Node(_), _) => "node".to_string(),
         Target::MeshEntity(Item::Face(_), _) => "element face".to_string(),
+        Target::MeshEntity(Item::Edge(_), _) => "element edge".to_string(),
         Target::MeshEntity(..) => "element".to_string(),
         Target::MultiSelection { .. } => "selection".to_string(),
         Target::ViewportBackground => "viewport".to_string(),
@@ -455,6 +456,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             Target::MeshEntity(Item::Node(n), _) => format!("Delete Node {n}"),
             Target::MeshEntity(Item::Element(e), _) => format!("Delete Element {e}"),
             Target::MeshEntity(Item::Face(f), _) => format!("Delete Element {}", f.element),
+            Target::MeshEntity(Item::Edge(e), _) => format!("Delete Element {}", e.element),
             Target::Seed(_) | Target::RigidWall { .. } => "Delete".to_string(),
             _ => "Delete…".to_string(),
         };
@@ -725,6 +727,7 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             let elements = match &target {
                 Target::MeshEntity(Item::Element(e), _) => vec![json!(e)],
                 Target::MeshEntity(Item::Face(f), _) => vec![json!(f.element)],
+                Target::MeshEntity(Item::Edge(e), _) => vec![json!(e.element)],
                 Target::MultiSelection { .. } => selected_labels(app, "elements"),
                 _ => Vec::new(),
             };
@@ -827,6 +830,7 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             Target::MeshEntity(Item::Node(n), _) => app.run("mesh.node.remove", json!({"label": n})),
             Target::MeshEntity(Item::Element(e), _) => app.run("mesh.element.remove", json!({"label": e})),
             Target::MeshEntity(Item::Face(f), _) => app.run("mesh.element.remove", json!({"label": f.element})),
+            Target::MeshEntity(Item::Edge(e), _) => app.run("mesh.element.remove", json!({"label": e.element})),
             Target::MeshEntity(Item::Geometry(_), _)
             | Target::Body(_)
             | Target::Surface(_)
