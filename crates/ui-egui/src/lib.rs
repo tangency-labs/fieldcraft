@@ -258,14 +258,37 @@ impl UiState {
     }
 }
 
-/// What a left drag in the viewport does (the navigation bar's modes).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+/// A camera move a drag makes (a button's binding, or the navigation bar's camera modes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NavMode {
-    #[default]
     Orbit,
     Pan,
     Zoom,
+}
+
+/// The navigation bar's mode: what a plain left drag in the viewport does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarMode {
+    /// A click picks and a drag draws a selection box; the other buttons move the camera.
+    #[default]
+    Select,
+    Orbit,
+    Pan,
+    Zoom,
+}
+
+impl BarMode {
+    /// The camera move a plain left drag makes in this mode; `None` in Select.
+    pub fn camera(self) -> Option<NavMode> {
+        match self {
+            BarMode::Select => None,
+            BarMode::Orbit => Some(NavMode::Orbit),
+            BarMode::Pan => Some(NavMode::Pan),
+            BarMode::Zoom => Some(NavMode::Zoom),
+        }
+    }
 }
 
 /// The parameter form a command opens when started from the Commands panel.
@@ -711,7 +734,7 @@ pub struct ModelApp {
     /// Set while [`ModelApp::capture_clean`] draws: the viewport and the results legend alone, with no cards, bars or toasts.
     clean: bool,
     /// What a left drag in the viewport does.
-    pub nav: NavMode,
+    pub nav: BarMode,
     /// Where the window's regions were drawn last frame (`ui.inspect`'s `layout`).
     pub layout: std::collections::BTreeMap<&'static str, egui::Rect>,
     /// The toolbar's panel labels drawn last frame, by `<tab>/<panel>`.
@@ -868,7 +891,7 @@ impl ModelApp {
             pick: PickState::default(),
             capturing: false,
             clean: false,
-            nav: NavMode::default(),
+            nav: BarMode::default(),
             layout: std::collections::BTreeMap::new(),
             panel_rects: Vec::new(),
             timeline: None,

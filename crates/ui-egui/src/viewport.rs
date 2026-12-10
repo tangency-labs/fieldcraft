@@ -1,9 +1,10 @@
 //! The 3D viewport: the model drawn on the GPU (or on the CPU without one), camera navigation,
 //! the navigation bar (bottom centre) and the orientation gizmo (top right), as in SolidCraft.
 //!
-//! Navigation ([`crate::navigation`] presets, chosen in the display menu): by default left drag
-//! orbits (or pans or zooms: the navigation bar's modes), right or middle drag (or Shift + left
-//! drag) pans, Ctrl + left drag from empty space orbits. An orbit turns about the model point
+//! Navigation ([`crate::navigation`] presets, chosen in the display menu): by default a left click
+//! picks and a left drag draws a selection box (or orbits, pans or zooms: the navigation bar's
+//! modes), middle drag orbits, right or Shift + middle drag pans, Ctrl + left drag from empty
+//! space orbits. An orbit turns about the model point
 //! under the press (marked while orbiting), or the centre of what is drawn from empty space. The
 //! wheel or a pinch zooms toward the model point under the cursor; a double click or F frames
 //! the model. The gizmo's axis tips turn the view to look along them. The bar and the gizmo
@@ -88,10 +89,12 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     crate::spacemouse::menu(app, ui);
     app.apply_reframe();
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
-    let boxing = !external && app.pick.tool.by == crate::selection::tools::By::Box;
+    let box_tool = !external && app.pick.tool.by == crate::selection::tools::By::Box;
     if !external {
-        node_drag(app, ui, &response, boxing);
+        node_drag(app, ui, &response, box_tool);
     }
+    // The Box tool's drag, or Select's, draws a box; a Move Nodes drag that took the press does not.
+    let boxing = box_tool || (!external && app.nav == crate::BarMode::Select && app.node_drag.is_none());
     navigate(app, ui, &response, rect, boxing);
     if boxing && app.viewport.drag.is_none() {
         box_drag(app, ui, &response);
@@ -778,7 +781,7 @@ fn start_drag(app: &mut ModelApp, preset: &navigation::NavPreset, button: NavBut
         && nav.choice(NavButton::Left).is_none()
         && (follows || navigation::button_mode(nav, preset, button, mods).is_none() && (mods.ctrl || mods.command));
     let on_model = picked && at.and_then(|a| app.surface_point(a)).is_some();
-    let mode = navigation::drag_mode(&app.ui.navigation, preset, button, mods, app.nav, boxing, on_model);
+    let mode = navigation::drag_mode(&app.ui.navigation, preset, button, mods, app.nav.camera(), boxing, on_model);
     if boxing && button == NavButton::Left && mode.is_none() {
         app.viewport.drag = None;
         return;
@@ -824,8 +827,8 @@ fn gesture_orbit(app: &mut ModelApp, at: Option<Pos2>, step: Vec2) {
 /// key never when it is the free-orbit key (SolidCraft's `decide_orbit_flip`, `decide_orbit_roll`).
 fn orbit_keys(app: &ModelApp, preset: &navigation::NavPreset, mods: egui::Modifiers, drag: &mut Drag) {
     let nav = &app.ui.navigation;
-    drag.flip = navigation::spare_key(nav, preset, nav.free_orbit_key, drag.button, mods, app.nav);
-    drag.roll = nav.roll_key != nav.free_orbit_key && navigation::spare_key(nav, preset, nav.roll_key, drag.button, mods, app.nav);
+    drag.flip = navigation::spare_key(nav, preset, nav.free_orbit_key, drag.button, mods, app.nav.camera());
+    drag.roll = nav.roll_key != nav.free_orbit_key && navigation::spare_key(nav, preset, nav.roll_key, drag.button, mods, app.nav.camera());
 }
 
 /// With A drag keeps the navigation it started with off: the keys held now decide what the drag
@@ -834,7 +837,7 @@ fn orbit_keys(app: &ModelApp, preset: &navigation::NavPreset, mods: egui::Modifi
 /// of the drag turns about the point chosen where it started.
 fn follow_keys(app: &mut ModelApp, preset: &navigation::NavPreset, mods: egui::Modifiers) {
     let Some(mut drag) = app.viewport.drag else { return };
-    drag.mode = navigation::drag_mode(&app.ui.navigation, preset, drag.button, mods, app.nav, false, drag.on_model);
+    drag.mode = navigation::drag_mode(&app.ui.navigation, preset, drag.button, mods, app.nav.camera(), false, drag.on_model);
     if drag.mode == Some(NavMode::Orbit) {
         orbit_keys(app, preset, mods, &mut drag);
         drag.pivot = drag.about;
@@ -1197,10 +1200,10 @@ mod tests {
     #[test]
     fn a_left_camera_drag_follows_the_keys_when_asked() {
         use crate::navigation::{self, NavButton};
-        use crate::{Drag, NavMode};
+        use crate::{BarMode, Drag, NavMode};
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         app.ui.navigation.nav_drag_keeps_mode = false;
-        app.nav = NavMode::Orbit;
+        app.nav = BarMode::Orbit;
         let preset = navigation::preset(navigation::DEFAULT_PRESET);
         let p = Some(fieldcraft_render::Vec3::new(1.0, 2.0, 3.0));
         let drag = Drag { button: NavButton::Left, mode: Some(NavMode::Orbit), on_model: true, pivot: p, about: p, flip: false, roll: false };
@@ -1226,7 +1229,7 @@ mod tests {
         app.fit_view();
         assert!(app.surface_point(rect.center()).is_some(), "the block is under the centre");
         app.ui.navigation.nav_drag_keeps_mode = false;
-        app.nav = NavMode::Pan;
+        app.nav = crate::BarMode::Pan;
         let preset = navigation::preset(navigation::DEFAULT_PRESET);
         super::start_drag(&mut app, preset, NavButton::Left, egui::Modifiers::NONE, Some(rect.center()), false);
         assert_eq!(app.viewport.drag.map(|d| (d.mode, d.on_model)), Some((Some(NavMode::Pan), true)));
