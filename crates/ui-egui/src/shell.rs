@@ -191,7 +191,7 @@ impl LegendAnchor {
     }
 
     /// Where a legend of `size` goes in `content` (`view` is the whole viewport): from its corner,
-    /// clear of the `avoid` rectangles (the selection bar, folded cards, the compass) and, from a
+    /// clear of the `avoid` rectangles (the selection bar, short side cards, the compass) and, from a
     /// bottom corner, the navigation bar.
     pub fn frame(self, content: Rect, view: Rect, size: egui::Vec2, avoid: &[Rect], gap: f32) -> Rect {
         let nav = crate::navigation::bar_rect(view, content);
@@ -208,21 +208,29 @@ pub struct State {
     pub cards: Vec<Rect>,
     /// The dock History stands at ([`UiState::history_dock`](crate::UiState::history_dock)).
     pub history_dock: HistoryDock,
-    /// Rightmost edge of docked `Zone::Left` panels, if any.
+    /// Rightmost edge of docked `Zone::Left` panels, or of the form column in the browser's place
+    /// ([`State::record_form_column`]), if any.
     pub left_dock_right: Option<f32>,
+    /// Rightmost edge of the `Zone::Left` panels that run down to [`State::column_foot`]: the
+    /// view's content starts beside it. A left card as tall as its rows leaves the view the rest
+    /// of its column; the right column keeps the compass beside its cards.
+    pub left_column_right: Option<f32>,
     /// Leftmost edge of docked `Zone::Right` panels, if any.
     pub right_dock_left: Option<f32>,
     /// Bottommost edge of top-docked chrome (such as top-docked History), if any.
     pub top_dock_bottom: Option<f32>,
     /// Topmost edge of docked `Zone::Bottom` panels, if any.
     pub bottom_dock_top: Option<f32>,
-    /// Folded side cards (header strip only): they cover their strip, not their column.
-    pub folded: Vec<Rect>,
+    /// Side cards that cover their rect, not their column: folded ones (their header strip) and
+    /// left ones that end above [`State::column_foot`].
+    pub short: Vec<Rect>,
+    /// Where the side columns end this frame (the panel space's bottom), once the panels are placed.
+    pub column_foot: Option<f32>,
     /// Docked persistent panels drawn inside the main window this frame.
     pub docked: Vec<Rect>,
     /// Floating persistent panels drawn inside the main window this frame.
     pub floating: Vec<Rect>,
-    /// Transient right-side cards (`app.dialog`, `app.refused`) drawn this frame.
+    /// Transient cards (`app.dialog`, `app.refused`) drawn this frame, in the left column.
     pub transient: Vec<Rect>,
 }
 
@@ -233,19 +241,25 @@ impl State {
     }
 
     /// Record one persistent panel rectangle returned by `PanelHost` in the given zone. A `folded`
-    /// side card reserves only its header strip, not its column.
+    /// side card reserves only its header strip, not its column; a left card ending more than a
+    /// shell gap above [`State::column_foot`] reserves its rect.
     pub fn set_panel_geometry(&mut self, zone: Zone, rect: Rect, folded: bool) {
         if !rect.is_finite() || !rect.is_positive() {
             return;
         }
         if folded && matches!(zone, Zone::Left | Zone::Right) {
-            self.folded.push(rect);
+            self.short.push(rect);
             self.docked.push(rect);
             return;
         }
         match zone {
             Zone::Left => {
                 self.left_dock_right = Some(self.left_dock_right.map_or(rect.right(), |v| v.max(rect.right())));
+                if self.column_foot.is_some_and(|foot| rect.bottom() + kit::SHELL_GAP < foot) {
+                    self.short.push(rect);
+                } else {
+                    self.left_column_right = Some(self.left_column_right.map_or(rect.right(), |v| v.max(rect.right())));
+                }
                 self.docked.push(rect);
             }
             Zone::Right => {
@@ -270,6 +284,17 @@ impl State {
         }
         self.top_dock_bottom = Some(self.top_dock_bottom.map_or(rect.bottom(), |v| v.max(rect.bottom())));
         self.docked.push(rect);
+    }
+
+    /// Record the left column the transient cards fill in the browser's place: it runs down the
+    /// column like a docked left panel, so the view's content starts beside it.
+    pub fn record_form_column(&mut self, column: Rect) {
+        if !column.is_finite() || !column.is_positive() {
+            return;
+        }
+        let right = column.right();
+        self.left_dock_right = Some(self.left_dock_right.map_or(right, |v| v.max(right)));
+        self.left_column_right = Some(self.left_column_right.map_or(right, |v| v.max(right)));
     }
 
     /// Record a transient card (`app.dialog` or `app.refused`) drawn above the viewport.
@@ -298,10 +323,10 @@ impl State {
         available
     }
 
-    /// The top of `top`.. below the folded side cards' header strips that stand over `column`: the
-    /// lowest strip bottom plus `gap`, or `top` when none does.
-    pub fn below_folded(&self, column: Rect, top: f32, gap: f32) -> f32 {
-        self.folded.iter().filter(|f| f.intersects(column)).map(|f| f.bottom() + gap).fold(top, f32::max)
+    /// The top of `top`.. below the short side cards ([`State::short`]) that stand over `column`:
+    /// the lowest one's bottom plus `gap`, or `top` when none does.
+    pub fn below_short(&self, column: Rect, top: f32, gap: f32) -> f32 {
+        self.short.iter().filter(|f| f.intersects(column)).map(|f| f.bottom() + gap).fold(top, f32::max)
     }
 
     /// The horizontal room `(left_edge, right_edge)` left between left and right docked panels in `available`.

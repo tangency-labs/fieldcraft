@@ -1,7 +1,7 @@
 //! The New Set and Edit Set form: a selector (what a pick catches), the pick method, the filters
-//! and the picked members, then the name. The selector, method and filters are the view's own
-//! pick state ([`crate::PickState`]): the Select bar above the view shows and changes the same
-//! state. The members are the selection; Create runs `model.set.create` (Apply `model.set.edit`)
+//! and the picked members, then the name, each under a small label. The selector, method and
+//! filters are the view's own pick state ([`crate::PickState`]): while the form is open the
+//! Select bar is one line naming them and the count. The members are the selection; Create runs `model.set.create` (Apply `model.set.edit`)
 //! with them as its member lists.
 
 use egui::{Rect, RichText, Vec2};
@@ -222,6 +222,112 @@ pub(crate) fn filter_chips(app: &mut ModelApp, ui: &mut egui::Ui) {
             .inner
             .on_disabled_hover_text(format!("Picking by facing direction is planned ({PLANNED})"));
     });
+    grow_angle_row(app, ui);
+}
+
+/// The form's filter line, as the design draws it: "Visible only · All parts · Grow · In set…",
+/// each a word that toggles or opens its choices; Facing is greyed with its milestone until it is
+/// built. The line wraps within the card at the text's own line height, and a word that starts a
+/// line takes no separator before it.
+fn filter_line(app: &mut ModelApp, ui: &mut egui::Ui) {
+    let k = solidcraft_theme::Tokens::get();
+    let t = Tokens::get(app.ui.dark);
+    let font = egui::FontId::proportional(k.font_label);
+    let through = app.pick.tool.through;
+    let can_grow = grows(app.pick.filter);
+    let sets: Vec<String> = app.session.model.sets().keys().cloned().collect();
+    let words = [
+        if through { "Through".to_string() } else { "Visible only".to_string() },
+        app.pick.tool.part.as_ref().map_or_else(|| "All parts".to_string(), |p| format!("Part: {}", p.label)),
+        if app.pick.tool.grow {
+            format!("Grow ≤ {}°", crate::fields::format_number(app.pick.tool.grow_angle.to_degrees()))
+        } else {
+            "Grow".to_string()
+        },
+        app.pick.tool.in_set.as_ref().map_or_else(|| "In set…".to_string(), |s| format!("In {s}")),
+        format!("Facing… {PLANNED}"),
+    ];
+    let targets = ["set_form:visible", "set_form:part", "set_form:grow", "set_form:in_set", "set_form:facing"];
+    let on = [true, app.pick.tool.part.is_some(), app.pick.tool.grow && can_grow, app.pick.tool.in_set.is_some(), false];
+    let enabled = [true, true, can_grow, !sets.is_empty(), false];
+    let tips = [
+        if through {
+            "A box picks through the model, hidden items too (click: Visible only)".to_string()
+        } else {
+            "A box picks only what is visible (click: Through)".to_string()
+        },
+        "Limit picks to one part".to_string(),
+        if can_grow {
+            "Grow a pick across edges where the surface turns by at most the angle (faces, element faces), or along edges that run on (edges)"
+                .to_string()
+        } else {
+            "Grow widens picks of faces, element faces and edges".to_string()
+        },
+        if sets.is_empty() { "The model has no sets yet".to_string() } else { "Keep only picks that are members of an existing set".to_string() },
+        format!("Picking by facing direction is planned ({PLANNED})"),
+    ];
+    let width = |ui: &egui::Ui, text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.text).size().x;
+    let mut responses: Vec<egui::Response> = Vec::new();
+    ui.horizontal_wrapped(|ui| {
+        let gap = k.space_4;
+        ui.spacing_mut().item_spacing = egui::vec2(gap, 0.0);
+        // A wrapped row is as tall as its text, not the interactive minimum.
+        ui.spacing_mut().interact_size.y = ui.painter().layout_no_wrap("·".to_owned(), font.clone(), t.text).size().y;
+        for (i, word) in words.iter().enumerate() {
+            if i > 0 {
+                // The room left on this row (a wrapping row's `available_width` is the whole row).
+                if ui.available_size_before_wrap().x < width(ui, "·") + gap + width(ui, word) {
+                    ui.end_row();
+                } else {
+                    ui.add(egui::Label::new(RichText::new("·").font(font.clone()).color(t.text_dim)).extend());
+                }
+            }
+            let live = enabled.get(i).copied().unwrap_or(false);
+            let colour = if !live {
+                t.text_dim
+            } else if on.get(i).copied().unwrap_or(false) {
+                t.accent_ink
+            } else {
+                t.text
+            };
+            let sense = if live { egui::Sense::click() } else { egui::Sense::hover() };
+            // Unbroken, so the row's width decides where a word goes and the label never wraps itself
+            // onto a row of its own after a separator.
+            let response = ui.add(egui::Label::new(RichText::new(word.as_str()).font(font.clone()).color(colour)).extend().sense(sense));
+            // Named as the kit names a choice chip, so scripts reach the word the way they reached the chip.
+            if let Some(target) = targets.get(i) {
+                solidcraft_ui_registry::publish_target(&format!("dialog:list:{target}"), response.rect);
+            }
+            let response = response.backing_on_hover_text(tips.get(i).cloned().unwrap_or_default());
+            responses.push(if live { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response });
+        }
+    });
+    if responses.first().is_some_and(egui::Response::clicked) {
+        app.pick.tool.through = !through;
+    }
+    if let Some(part) = responses.get(1) {
+        let parts = part_choices(app);
+        let mut items = vec![kit::Item::action("all", "All parts", "").checked(app.pick.tool.part.is_none())];
+        items.extend(parts.iter().map(|(key, p)| kit::Item::action(key, &p.label, "").checked(app.pick.tool.part.as_ref() == Some(p))));
+        if let Some(picked) = kit::Menu::button_items(part, &items) {
+            app.pick.tool.part = parts.into_iter().find(|(key, _)| *key == picked.id).map(|(_, p)| p);
+        }
+    }
+    if can_grow && responses.get(2).is_some_and(egui::Response::clicked) {
+        app.pick.tool.grow = !app.pick.tool.grow;
+    }
+    if let Some(in_set) = responses.get(3).filter(|_| !sets.is_empty()) {
+        let mut items = vec![kit::Item::action("", "Any set", "").checked(app.pick.tool.in_set.is_none())];
+        items.extend(sets.iter().map(|s| kit::Item::action(s, s, "").checked(app.pick.tool.in_set.as_deref() == Some(s.as_str()))));
+        if let Some(picked) = kit::Menu::button_items(in_set, &items) {
+            app.pick.tool.in_set = sets.into_iter().find(|s| *s == picked.id);
+        }
+    }
+    grow_angle_row(app, ui);
+}
+
+/// The grow angle, while Grow is on for a kind it widens.
+fn grow_angle_row(app: &mut ModelApp, ui: &mut egui::Ui) {
     if app.pick.tool.grow && grows(app.pick.filter) {
         ui.horizontal(|ui| {
             kit::text(ui, "Grow up to", kit::Text::Inline);
@@ -289,31 +395,30 @@ fn picked_note(app: &ModelApp) -> String {
     parts.join(" · ")
 }
 
-/// The hint in the empty picked box, by method and kind.
-fn pick_hint(app: &ModelApp) -> String {
+/// How picks are made, by method and kind: the slim Select bar's tooltip.
+pub(crate) fn pick_hint(app: &ModelApp) -> String {
     let what = app.pick.filter.label().to_lowercase();
     let how = match app.pick.tool.by {
         By::Box => format!("Drag a box around {what}."),
         _ => format!("Click {what}."),
     };
-    format!("{how} Shift adds, Cmd or Ctrl toggles, Esc clears.")
+    format!("{how} Shift adds, Cmd or Ctrl toggles, Esc ends.")
 }
 
-/// The picked box: the count, where and what a remesh does, with Clear; dashed "Pick in the view"
-/// while empty.
+/// The picked box: the count, where and what a remesh does, with Clear. Nothing while no pick is
+/// made: the slim Select bar over the view says what to pick.
 fn picked_box(app: &mut ModelApp, ui: &mut egui::Ui) {
+    if app.pick.selection.is_empty() {
+        return;
+    }
     let k = solidcraft_theme::Tokens::get();
-    let empty = app.pick.selection.is_empty();
-    let (fill, stroke) = if empty { (k.control_fill, k.control_border) } else { (k.selected_bg, k.form_primary) };
-    let frame = egui::Frame::new().fill(fill).corner_radius(k.radius_md).inner_margin(egui::Margin::same(k.space_8 as i8));
-    let frame = if empty { frame } else { frame.stroke(egui::Stroke::new(1.0, stroke)) };
+    let frame = egui::Frame::new()
+        .fill(k.selected_bg)
+        .stroke(egui::Stroke::new(1.0, k.form_primary))
+        .corner_radius(k.radius_md)
+        .inner_margin(egui::Margin::same(k.space_8 as i8));
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if empty {
-            ui.label(RichText::new("Pick in the view").strong().color(k.form_ink));
-            ui.label(RichText::new(pick_hint(app)).size(k.font_small).color(k.text_dim));
-            return;
-        }
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 let mut count = app.pick.selection.summary();
@@ -333,13 +438,8 @@ fn picked_box(app: &mut ModelApp, ui: &mut egui::Ui) {
             });
         });
     });
-    if empty {
-        let rect = shown.response.rect;
-        let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
-        let dash = egui::Stroke::new(1.0, stroke);
-        ui.painter().extend(kit::dashed_line(&corners, rect, dash, k.space_4, k.space_4));
-    }
     solidcraft_ui_registry::publish_target("set_form:picked", shown.response.rect);
+    ui.add_space(k.space_6);
 }
 
 /// `3 ids not in the mesh: 210, 211, 212`, listing at most [`MISSING_SHOWN`].
@@ -352,7 +452,6 @@ pub(crate) fn missing_line(missing: &[String]) -> String {
     format!("{} {ids} not in the mesh: {listed}", missing.len())
 }
 
-/// Draw the form; returns where it was drawn.
 /// Which kinds the model has to pick: geometry (a design's bodies, or a mesh tagged with
 /// geometry) and the mesh. A kind the model lacks is not offered.
 pub(crate) fn kinds_on_offer(app: &ModelApp) -> (bool, bool) {
@@ -370,15 +469,20 @@ pub(crate) fn offered_filter(app: &mut ModelApp) {
     }
 }
 
+/// A row's small label, on its own line above the row.
+fn small_label(ui: &mut egui::Ui, text: &str) {
+    let k = solidcraft_theme::Tokens::get();
+    ui.label(RichText::new(text).size(k.font_small).color(k.text_dim));
+}
+
+/// Draw the form in the left column `bounds`, filling it with its buttons at its foot; returns
+/// where it was drawn.
 pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor: egui::Pos2) -> Option<Rect> {
     sync(app);
     let d = app.dialog.as_ref()?;
     let spec = fieldcraft_engine::find_command(d.command)?;
     let editing = d.edit_index.is_some() || spec.id == "model.set.edit";
-    let title = match d.edit_index {
-        Some(index) => format!("Edit {} (Step {})", spec.label.trim_start_matches("Edit "), index + 1),
-        None => spec.label.to_string(),
-    };
+    let title = crate::context::form_title(d).unwrap_or_default();
     let form_id = egui::Id::unique(("fc_set_form", spec.id, d.opening));
     let mut params: Value = serde_json::from_str(&d.text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
     let error = d.error.clone();
@@ -388,42 +492,42 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
     let ctx = ui.ctx().clone();
     let side = kit::frame::Side::Left;
     let frame = kit::Panel::feature_frame(&ctx, kit::LayoutMode::current(&ctx), side);
+    // The card is as tall as its fields and buttons, held to the column: a longer form scrolls its
+    // body above the buttons.
     let card = kit::Panel::new(&title, egui::Id::unique(crate::context::FORM), anchor, bounds, side, frame)
-        .width(crate::context::WIDTH)
+        .width(crate::context::FORM_WIDTH)
         .actions(crate::context::action_label(spec.id, editing), "Cancel");
     let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
-    let style = crate::form::style(
-        t,
-        ["Geometry", "Mesh", "By", "Ids", "Name"].iter().map(|l| crate::fields::label_width(ui, l, false, false)).fold(0.0, f32::max),
-    );
+    let style = crate::form::style(t, crate::fields::label_width(ui, "Ids", false, false));
     let mut out = (false, kit::Action::None);
     let mut renamed = None;
-    let shown = card.window(&ctx).show(&ctx, |ui| {
+    let shown = crate::context::docked_card(&ctx, &card, egui::Id::unique(crate::context::FORM), bounds, |ui| {
         out = card.feature(ui, heading, false, waits.is_none(), |ui| {
-            kit::section_heading(ui, "Pick");
+            // The rows lay out within the card's width: a wide row wraps or elides, never widens it.
+            ui.set_max_width(crate::context::inner_width());
             offered_filter(app);
             let (geometry, mesh) = kinds_on_offer(app);
             if geometry {
-                crate::fields::row(ui, &style, "Geometry", false, "", |ui| {
-                    kinds_row(
-                        app,
-                        ui,
-                        Filter::GEOMETRY,
-                        &["set_form:pick:bodies", "set_form:pick:faces", "set_form:pick:edges", "set_form:pick:vertices"],
-                    )
-                });
+                small_label(ui, "Geometry");
+                kinds_row(
+                    app,
+                    ui,
+                    Filter::GEOMETRY,
+                    &["set_form:pick:bodies", "set_form:pick:faces", "set_form:pick:edges", "set_form:pick:vertices"],
+                );
             }
             if mesh {
-                crate::fields::row(ui, &style, "Mesh", false, "", |ui| {
-                    kinds_row(
-                        app,
-                        ui,
-                        Filter::MESH,
-                        &["set_form:pick:nodes", "set_form:pick:elements", "set_form:pick:element_faces", "set_form:pick:element_edges"],
-                    )
-                });
+                small_label(ui, "Mesh");
+                kinds_row(
+                    app,
+                    ui,
+                    Filter::MESH,
+                    &["set_form:pick:nodes", "set_form:pick:elements", "set_form:pick:element_faces", "set_form:pick:element_edges"],
+                );
             }
-            crate::fields::row(ui, &style, "By", false, "", |ui| by_segment(app, ui, true));
+            small_label(ui, "By");
+            // The bar places its segment by the response; the form needs no rect of it.
+            let _ = by_segment(app, ui, true);
             if app.pick.tool.by == By::Ids {
                 let mut text = app.pick.tool.ids.clone();
                 let hint = if matches!(app.pick.filter, Filter::ElementFaces | Filter::ElementEdges) { "1-20:3, 25:1" } else { "1-40, 77, 80-96" };
@@ -435,19 +539,17 @@ pub(crate) fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Re
                     crate::fields::note(ui, &style, e, style.error);
                 }
             }
-            kit::section_heading(ui, "Filter");
-            filter_chips(app, ui);
+            small_label(ui, "Filter");
+            filter_line(app, ui);
             ui.add_space(solidcraft_theme::Tokens::get().space_6);
             picked_box(app, ui);
-            ui.add_space(solidcraft_theme::Tokens::get().space_6);
             let mut name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
             let fresh = crate::selection::fresh_set_name(&app.session.model, "Set-1");
-            crate::fields::row(ui, &style, "Name", true, "", |ui| {
-                ui.add_enabled_ui(!editing, |ui| {
-                    if kit::text_field(ui, &mut name, &fresh).1 {
-                        renamed = Some(name.clone());
-                    }
-                });
+            small_label(ui, "Name");
+            ui.add_enabled_ui(!editing, |ui| {
+                if kit::text_field(ui, &mut name, &fresh).1 {
+                    renamed = Some(name.clone());
+                }
             });
             if let Some(e) = &error {
                 kit::status_line(ui, e, kit::StatusTone::Error);

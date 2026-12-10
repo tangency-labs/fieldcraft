@@ -422,6 +422,8 @@ pub struct Viewport {
     /// Frames left in which the model is framed again if part of it is out of the free part
     /// ([`framing::RECHECK_FRAMES`]).
     pub recheck: u8,
+    /// The part of the view clear of the cards last frame ([`viewport::beside_card`]).
+    pub content: Option<egui::Rect>,
     /// The drag moving the camera, chosen when it starts.
     pub drag: Option<Drag>,
     /// The point a trackpad or buttonless orbit turns about, chosen as the gesture begins and kept
@@ -517,6 +519,8 @@ pub struct ModelApp {
     pub feed: study::Feed,
     /// The model check's findings for the Study panel's Checks, with the model revision they are of.
     study_checks: (Option<u64>, Arc<Vec<fieldcraft_model::Diagnostic>>),
+    /// The browser's and Study's heights for what they drew last frame: their cards follow them.
+    panel_extents: panels::content::Extents,
     pub dialog: Option<ParamsDialog>,
     /// The datum the open form defines, and the revision, command and form text it is for.
     preview: std::cell::RefCell<DatumPreview>,
@@ -768,6 +772,7 @@ impl ModelApp {
             status: None,
             feed: study::Feed::default(),
             study_checks: (None, Arc::default()),
+            panel_extents: Default::default(),
             dialog: None,
             preview: Default::default(),
             merge_preview: Default::default(),
@@ -2967,8 +2972,10 @@ impl ModelApp {
             self.node_move_cancel();
         }
         // Escape clears the viewport's selection and probe first (a second one cancels an open
-        // form).
+        // form). A form that picks takes it first: Esc ends its picking (the form closes, the
+        // picks stay selected) and the full Select bar comes back.
         if (!self.pick.selection.is_empty() || self.shown_probe().is_some())
+            && !context::form_picks(self)
             && self.ui.menu.is_none()
             && !self.ui.palette
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -3197,7 +3204,7 @@ impl ModelApp {
         }
     }
 
-    /// The setup progress ([`fieldcraft_engine::progress`]) the browser marks, worked out again
+    /// The setup progress ([`fieldcraft_engine::progress`]) the Stages dock and Study show, worked out again
     /// only when the model or its results change.
     pub fn setup_stages(&mut self) -> std::sync::Arc<Vec<fieldcraft_engine::progress::StageState>> {
         use fieldcraft_engine::requirement::Requirement;
@@ -5358,11 +5365,15 @@ mod tests {
             assert!(r.is_positive(), "{chrome}");
         }
         assert!(view.contains_rect(region(&app, "nav_bar")) && view.contains_rect(region(&app, "axis_view")));
-        // A form brings its card, floating beside the browser; the viewport keeps the width.
+        // A form takes the browser's place in the left column; the viewport keeps the width.
         app.start("model.material.create").unwrap();
         frame(&mut app);
         let context = region(&app, "context:form");
-        assert!(context.left() > region(&app, "browser").right() && context.width() > 280.0 && view.contains_rect(context), "{context:?}");
+        assert!(!app.layout.contains_key("browser"), "the browser gives the form its place");
+        assert!(
+            (context.left() - browser.left()).abs() < 1.0 && (context.width() - context::FORM_WIDTH).abs() < 1.0 && view.contains_rect(context),
+            "{context:?} at {browser:?}"
+        );
         assert!((region(&app, "viewport").right() - 1400.0).abs() < 1.0);
         // The search and a drop-down are drawn when their state says so.
         app.dialog = None;

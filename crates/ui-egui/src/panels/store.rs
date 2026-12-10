@@ -8,7 +8,7 @@ use solidcraft_panel_layout::{
 };
 use solidcraft_ui_kit::panel_runtime::{PanelLayoutStore, standalone_header_action};
 
-use super::{ALL_PANEL_IDS, KIND_STUDY, PANEL_HISTORY, PANEL_STUDY, panel_kind, seeded_default_layout};
+use super::{ALL_PANEL_IDS, KIND_STUDY, PANEL_BROWSER, PANEL_HISTORY, PANEL_STUDY, STUDY_COLUMN, panel_kind, seeded_default_layout};
 use crate::files::{MAX_PREFS_BYTES, Prefs, RawJson};
 
 /// Clamp origin coordinates when projecting a saved `Zone::Window` panel to an in-window
@@ -246,9 +246,13 @@ fn try_decode_validated(raw_value: &RawJson, registry: &PanelRegistry, fallback:
 /// The Results panel's id and kind in layouts saved before the results became Study's tab.
 const LEGACY_RESULTS: (&str, &str) = ("results", "fieldcraft.results");
 
-/// Migrates a layout saved before the dock and Study: the History section takes the folded dock's
-/// height when it holds the old fixed strip height, and Results becomes Study in its place (its
-/// section, size and column); `None` when neither applies.
+/// The right column's id in layouts saved while Study filled it.
+const LEGACY_RIGHT_COLUMN: &str = "col-right";
+
+/// Migrates a layout saved before the dock and the compact Study card: the History section takes
+/// the folded dock's height when it holds the old fixed strip height, Results becomes Study in its
+/// place (its section, size and column), and a Study docked in the old right column gets the
+/// compact card's placement ([`compact_study`]); `None` when none applies.
 fn migrate(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut raw: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let layout = raw.get_mut("layout")?;
@@ -294,10 +298,130 @@ fn migrate(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         changed = true;
     }
+    changed |= compact_study(&mut raw);
+    changed |= compact_browser(&mut raw);
     if !changed {
         return None;
     }
     serde_json::to_vec(&raw).ok()
+}
+
+/// The browser's default width before the compact browser: a saved width of exactly this was
+/// never chosen by the user, so it follows the new default.
+const LEGACY_BROWSER_WIDTH: f64 = 250.0;
+
+/// The left column's name in saved layouts.
+const LEFT_COLUMN: &str = "col-left";
+
+/// Moves a left column still at [`LEGACY_BROWSER_WIDTH`] to [`crate::browser::WIDTH`] (the column,
+/// its sections and the panels' memories of it); a width the user dragged stays.
+fn compact_browser(v: &mut serde_json::Value) -> bool {
+    let new = f64::from(crate::browser::WIDTH);
+    let mut changed = false;
+    let mut retarget = |w: &mut serde_json::Value| {
+        if w.as_f64() == Some(LEGACY_BROWSER_WIDTH) {
+            *w = new.into();
+            changed = true;
+        }
+    };
+    fn walk(v: &mut serde_json::Value, retarget: &mut dyn FnMut(&mut serde_json::Value)) {
+        match v {
+            serde_json::Value::Object(map) => {
+                let in_column = map.get("column").is_some_and(|c| *c == LEFT_COLUMN);
+                let the_column = map.get("id").is_some_and(|c| *c == LEFT_COLUMN) && map.contains_key("zone");
+                if in_column {
+                    if let Some(w) = map.get_mut("column_width") {
+                        retarget(w);
+                    }
+                    if let Some(w) = map.get_mut("size").and_then(|s| s.get_mut("width")) {
+                        retarget(w);
+                    }
+                }
+                if the_column && let Some(w) = map.get_mut("width") {
+                    retarget(w);
+                }
+                map.values_mut().for_each(|v| walk(v, retarget));
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| walk(v, retarget)),
+            _ => {}
+        }
+    }
+    walk(v, &mut retarget);
+    // The browser follows its rows now: a height kept from the column-filling card is dropped.
+    if let Some(layout) = v.get_mut("layout") {
+        for section in layout.get_mut("sections").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+            let holds = section["tabs"].as_array().is_some_and(|t| t.iter().any(|t| *t == PANEL_BROWSER));
+            if holds && let Some(s) = section.as_object_mut().filter(|s| s.get("preferred_extent").is_some_and(|e| !e.is_null())) {
+                s.insert("preferred_extent".into(), serde_json::Value::Null);
+                changed = true;
+            }
+        }
+        for instance in layout.get_mut("instances").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+            if instance["id"] == PANEL_BROWSER
+                && let Some(m) = instance
+                    .get_mut("memory")
+                    .and_then(serde_json::Value::as_object_mut)
+                    .filter(|m| m.get("preferred_extent").is_some_and(|e| !e.is_null()))
+            {
+                m.insert("preferred_extent".into(), serde_json::Value::Null);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Gives a Study docked in the old right column the compact card's placement: the column becomes
+/// [`STUDY_COLUMN`] at [`crate::study::WIDTH`] (every reference to it, dormant ones included), and
+/// Study's section and memory drop a dragged height so the card follows its content. Everything
+/// else (fold, the Inspector, the other panels) stays as saved; the new column id keeps a later
+/// width the user drags. `false` when Study is not in the old column.
+fn compact_study(raw: &mut serde_json::Value) -> bool {
+    let Some(layout) = raw.get_mut("layout") else { return false };
+    let in_old_column = |section: &serde_json::Value| {
+        section["column"] == LEGACY_RIGHT_COLUMN && section["tabs"].as_array().is_some_and(|t| t.iter().any(|t| *t == PANEL_STUDY))
+    };
+    let Some(sections) = layout.get_mut("sections").and_then(serde_json::Value::as_array_mut) else { return false };
+    let Some(study) = sections.iter_mut().find(|s| in_old_column(s)).and_then(serde_json::Value::as_object_mut) else { return false };
+    study.insert("preferred_extent".into(), serde_json::Value::Null);
+    if let Some(memory) = layout
+        .get_mut("instances")
+        .and_then(serde_json::Value::as_array_mut)
+        .and_then(|i| i.iter_mut().find(|i| i["id"] == PANEL_STUDY))
+        .and_then(|i| i.get_mut("memory"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        memory.insert("preferred_extent".into(), serde_json::Value::Null);
+    }
+    rename_column(raw, f64::from(crate::study::WIDTH));
+    true
+}
+
+/// Renames [`LEGACY_RIGHT_COLUMN`] to [`STUDY_COLUMN`] wherever `v` holds it (the columns, the
+/// sections, the panels' memories and dock returns, the snapshots), at `width`.
+fn rename_column(v: &mut serde_json::Value, width: f64) {
+    match v {
+        serde_json::Value::Object(map) => {
+            let column = map.get("column").is_some_and(|c| *c == LEGACY_RIGHT_COLUMN);
+            let listed = map.get("id").is_some_and(|c| *c == LEGACY_RIGHT_COLUMN) && map.contains_key("zone") && map.contains_key("width");
+            if column {
+                map.insert("column".into(), STUDY_COLUMN.into());
+                if map.contains_key("column_width") {
+                    map.insert("column_width".into(), width.into());
+                }
+                if let Some(size) = map.get_mut("size").and_then(serde_json::Value::as_object_mut) {
+                    size.insert("width".into(), width.into());
+                }
+            }
+            if listed {
+                map.insert("id".into(), STUDY_COLUMN.into());
+                map.insert("width".into(), width.into());
+            }
+            map.values_mut().for_each(|v| rename_column(v, width));
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| rename_column(v, width)),
+        _ => {}
+    }
 }
 
 fn validate_loaded_envelope(envelope: &LayoutEnvelope, registry: &PanelRegistry) -> PanelResult<()> {
@@ -484,6 +608,70 @@ mod tests {
         assert_eq!((study.location.zone(), study.column.clone()), (Zone::Right, inspector.column.clone()));
         let history = loaded.containing(&InstanceId::new(PANEL_HISTORY).unwrap()).unwrap();
         assert!((history.size.height - crate::dock::height(false)).abs() < 1e-6);
+        assert_compact_study(&loaded);
+    }
+
+    /// Study's compact placement: docked right in [`STUDY_COLUMN`], the card's width, no dragged height.
+    fn assert_compact_study(layout: &Layout) {
+        let study = layout.containing(&InstanceId::new(PANEL_STUDY).unwrap()).unwrap();
+        assert_eq!((study.location.zone(), study.column.as_ref().map(|c| c.0.as_str())), (Zone::Right, Some(STUDY_COLUMN)));
+        assert_eq!(study.preferred_extent, None);
+        let column = layout.columns.iter().find(|c| c.id.0 == STUDY_COLUMN).unwrap();
+        assert!((column.width - crate::study::WIDTH).abs() < 1e-6, "{column:?}");
+        assert!(!layout.columns.iter().any(|c| c.id.0 == LEGACY_RIGHT_COLUMN));
+    }
+
+    /// A layout saved while Study filled the right column (330 pt browser, Study folded with a
+    /// dragged height) loads with the compact Study card and the user's other choices kept; the
+    /// card's column keeps a width dragged after that.
+    #[test]
+    fn a_full_height_study_layout_gets_the_compact_card() {
+        let reg = build_registry().unwrap();
+        let (layout, _) = FieldCraftLayoutStore::load_from_prefs(&Prefs { browser_width: 330.0, ..Prefs::default() }, &reg, false).unwrap();
+        let mut saved = serde_json::to_value(LayoutEnvelope::new(layout)).unwrap();
+        let text = saved.to_string().replace(&format!("\"{STUDY_COLUMN}\""), &format!("\"{LEGACY_RIGHT_COLUMN}\""));
+        saved = serde_json::from_str(&text).unwrap();
+        for column in saved["layout"]["columns"].as_array_mut().unwrap() {
+            if column["id"] == LEGACY_RIGHT_COLUMN {
+                column["width"] = json!(310.0);
+            }
+        }
+        for section in saved["layout"]["sections"].as_array_mut().unwrap() {
+            if section["active"] == PANEL_STUDY {
+                section["collapsed"] = json!(true);
+                section["preferred_extent"] = json!(480.0);
+            }
+        }
+        let raw = RawJson::from_json_string(saved.to_string()).unwrap();
+        let (loaded, store) = FieldCraftLayoutStore::load_from_prefs(&Prefs { panel_layout: Some(raw), ..Prefs::default() }, &reg, false).unwrap();
+        assert_compact_study(&loaded);
+        let study = loaded.containing(&InstanceId::new(PANEL_STUDY).unwrap()).unwrap();
+        assert!(study.collapsed, "the fold is kept");
+        let inspector = loaded.containing(&InstanceId::new(PANEL_INSPECTOR).unwrap()).unwrap();
+        assert_eq!(inspector.column, study.column);
+        let browser = loaded.containing(&InstanceId::new(PANEL_BROWSER).unwrap()).unwrap();
+        assert!((browser.size.width - 330.0).abs() < 1e-6, "the browser keeps its width");
+        // A width dragged on the compact card survives the next load.
+        let mut wider = loaded.clone();
+        wider.columns.iter_mut().filter(|c| c.id.0 == STUDY_COLUMN).for_each(|c| c.width = 300.0);
+        let raw = store.to_prefs_value(&wider, &reg).unwrap();
+        let (again, _) = FieldCraftLayoutStore::load_from_prefs(&Prefs { panel_layout: Some(raw), ..Prefs::default() }, &reg, false).unwrap();
+        assert_eq!(again.columns.iter().find(|c| c.id.0 == STUDY_COLUMN).map(|c| c.width), Some(300.0));
+    }
+
+    /// A browser saved at the old default width takes the new default; one the user dragged keeps
+    /// its width.
+    #[test]
+    fn a_default_width_browser_takes_the_new_default() {
+        let reg = build_registry().unwrap();
+        let browser_width = |w: f32| {
+            let (layout, _) = FieldCraftLayoutStore::load_from_prefs(&Prefs { browser_width: w, ..Prefs::default() }, &reg, false).unwrap();
+            let raw = RawJson::from_json_string(serde_json::to_string(&LayoutEnvelope::new(layout)).unwrap()).unwrap();
+            let (loaded, _) = FieldCraftLayoutStore::load_from_prefs(&Prefs { panel_layout: Some(raw), ..Prefs::default() }, &reg, false).unwrap();
+            loaded.containing(&InstanceId::new(PANEL_BROWSER).unwrap()).unwrap().size.width
+        };
+        assert!((browser_width(LEGACY_BROWSER_WIDTH as f32) - crate::browser::WIDTH).abs() < 1e-6);
+        assert!((browser_width(310.0) - 310.0).abs() < 1e-6, "a dragged width stays");
     }
 
     #[test]

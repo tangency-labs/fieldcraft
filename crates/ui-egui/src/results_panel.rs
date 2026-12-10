@@ -576,14 +576,14 @@ impl ProbeCard {
 }
 
 /// Results panel body inside the hosted card: vertical scroll area with shared card padding.
-pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
+/// Returns the height its rows need (the card sizes to it; past the room they scroll).
+pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) -> f32 {
     if crate::monitor::active(app) {
-        crate::monitor::body(app, ui, t);
-        return;
+        return crate::monitor::body(app, ui, t);
     }
     let plot = app.plot();
     if plot.is_none() && app.external_drawn().is_none() {
-        return;
+        return 0.0;
     }
     // A finished fluid solve says how it stopped above its results.
     let stopped = plot.as_ref().and_then(|p| match p.result.kind() {
@@ -591,7 +591,7 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
         _ => None,
     });
     let k = solidcraft_theme::Tokens::get();
-    egui::ScrollArea::vertical().id_salt("fc_results_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
+    let scroll = egui::ScrollArea::vertical().id_salt("fc_results_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(crate::context::panel_body_margin(&k)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = k.form_gap_y;
             if let Some((reason, steps)) = &stopped {
@@ -603,6 +603,7 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             }
         });
     });
+    scroll.content_size.y
 }
 
 /// The results controls (the Results card): step, contour field,

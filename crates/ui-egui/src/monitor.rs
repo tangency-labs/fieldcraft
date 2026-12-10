@@ -357,25 +357,28 @@ pub fn active(app: &ModelApp) -> bool {
     app.loading.as_ref().is_some_and(|l| l.progress.with_live(|live| is_fluid_run(l.command, live)))
 }
 
-/// The Results panel's monitor for the running fluid solve: its header and rows.
-pub fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
-    let Some(l) = app.loading.as_ref() else { return };
+/// The Results panel's monitor for the running fluid solve: its header and rows. Returns the
+/// height its rows need (the card sizes to it; past the room they scroll).
+pub fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) -> f32 {
+    let Some(l) = app.loading.as_ref() else { return 0.0 };
     let elapsed = l.started.elapsed().as_secs_f64();
     let units = app.session.units();
     let k = solidcraft_theme::Tokens::get();
     let mut cancel = false;
-    l.progress.with_live(|live| {
-        egui::ScrollArea::vertical().id_salt("fc_monitor_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
+    let needed = l.progress.with_live(|live| {
+        let scroll = egui::ScrollArea::vertical().id_salt("fc_monitor_scroll").min_scrolled_height(0.0).auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::NONE.inner_margin(crate::context::panel_body_margin(&k)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = k.form_gap_y;
                 cancel = header(ui, live, units);
                 draw(ui, live, elapsed, units, t);
             });
         });
+        scroll.content_size.y
     });
     if cancel {
         app.cancel_loading();
     }
+    needed
 }
 
 /// The slab's unit normal of the running fluid solve, when it is two-dimensional (the view opens looking along it).

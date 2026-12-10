@@ -43,6 +43,8 @@ impl ModelApp {
             // The Study feed and checks are the document's.
             feed,
             study_checks,
+            // Window: what the cards drew last frame; they measure the new document's next frame.
+            panel_extents: _,
             dialog,
             preview,
             merge_preview,
@@ -281,6 +283,7 @@ impl Viewport {
             gpu_errors: _,
             overlays: _,
             recheck: _,
+            content: _,
             // A drag in progress keeps its gesture; what it turns about goes.
             drag,
             gesture_pivot,

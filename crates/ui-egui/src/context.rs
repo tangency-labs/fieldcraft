@@ -1,13 +1,13 @@
-//! Transient cards beside the browser (`app.dialog` command forms and `app.refused` "not yet" notices)
-//! plus Inspector content helpers hosted inside `panel_runtime`.
+//! Transient cards in the left column (`app.dialog` command forms and `app.refused` "not yet"
+//! notices) plus Inspector content helpers hosted inside `panel_runtime`.
 //!
 //! Persistent contextual panels (`inspector` showing `reply`, `selected`, `selected_seed`,
 //! `selected_mesh`; `results` showing plot controls) live in `panel_runtime`'s `Zone::Right`
-//! (`panels::PanelHost`). Transient forms and refused notices render above `panel_runtime` at
-//! `left_dock_right + SHELL_GAP` when at least `MIN_VIEWPORT_WIDTH` remains for the 3D viewport,
-//! or overlap the browser at `space.left()` on narrow windows.
+//! (`panels::PanelHost`). While a transient card is open it takes the browser's place: the
+//! browser leaves the left column ([`takes_left_column`]) and the cards fill it, from under the
+//! ribbon to above the bottom dock; the view's content starts beside them.
 
-use egui::{Rect, RichText, Vec2, pos2, vec2};
+use egui::{Rect, RichText, Vec2, pos2};
 use serde_json::Value;
 
 use crate::browser::Def;
@@ -16,11 +16,37 @@ use crate::{ModelApp, selection};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
 
-/// The cards' width.
+/// The Inspector card's width.
 pub const WIDTH: f32 = 310.0;
 
-/// Minimum horizontal 3D viewport clearance preserved before transient cards overlap `Zone::Right`.
-const MIN_VIEWPORT_WIDTH: f32 = 320.0;
+/// The left column's width while a form stands in it (the approved "Where a form opens" screen).
+pub const FORM_WIDTH: f32 = 280.0;
+
+/// A form card docked in the left column at `bounds`: the kit's card frame on an area of exactly
+/// [`FORM_WIDTH`], as tall as its content up to the column's height. An egui window would take its contents' width (a
+/// non-resizable window sizes to them), so a row laid out wide on the first frame kept the card
+/// wide; here the contents get the card's width and wrap or elide inside it.
+pub(crate) fn docked_card<R>(
+    ctx: &egui::Context,
+    card: &kit::Panel<'_>,
+    id: egui::Id,
+    bounds: Rect,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    let frame = card.positioned_frame(ctx);
+    let inner = (Vec2::new(FORM_WIDTH, bounds.height()) - frame.total_margin().sum()).max(Vec2::ZERO);
+    let area = kit::Container::new(ctx, kit::Surface::Panel).area(id).order(egui::Order::Middle).fixed_pos(bounds.min).constrain(false);
+    Some(area.show(ctx, |ui| {
+        frame
+            .show(ui, |ui| {
+                // Its width is the column's; its height its content's, held to the column.
+                ui.set_min_width(inner.x);
+                ui.set_max_size(inner);
+                body(ui)
+            })
+            .inner
+    }))
+}
 
 /// The form card's region in `ui.inspect`'s layout.
 pub(crate) const FORM: &str = "context:form";
@@ -288,14 +314,38 @@ pub(crate) fn action_label(command: &str, editing: bool) -> &'static str {
     }
 }
 
-/// The column the transient cards cover: [`WIDTH`] wide, starting at the cards' left edge `left`.
-fn form_column(left: f32, space: Rect) -> Rect {
-    Rect::from_min_max(pos2(left, space.top()), pos2(left + WIDTH, space.bottom()))
+/// Whether a transient card (a form, a "not yet" notice) is open: it stands in the left column
+/// and the browser gives it its place.
+pub(crate) fn takes_left_column(app: &ModelApp) -> bool {
+    app.dialog.is_some() || app.refused.is_some()
 }
 
-/// Draw transient cards (`app.refused` stacked above `app.dialog`) above `panel_runtime` in Step 4 of
-/// `ModelApp::shell`. Anchors beside the left dock (the browser) when at least `MIN_VIEWPORT_WIDTH`
-/// remains for the 3D viewport, and overlaps it at `space.left()` on narrow windows.
+/// Whether the open form takes the view's selection (a set's members, a Target row): the Select
+/// bar slims to one line while it is open.
+pub(crate) fn form_picks(app: &ModelApp) -> bool {
+    app.dialog.as_ref().is_some_and(|d| selection::target(d.command, &serde_json::from_str(&d.text).unwrap_or(Value::Null)).is_some())
+}
+
+/// The open form's title: its command's label, or `Edit <label> (Step n)` when it edits a History
+/// step.
+pub(crate) fn form_title(d: &crate::ParamsDialog) -> Option<String> {
+    let label = fieldcraft_engine::find_command(d.command)?.label;
+    Some(match d.edit_index {
+        Some(index) => format!("Edit {} (Step {})", label.trim_start_matches("Edit "), index + 1),
+        None => label.to_string(),
+    })
+}
+
+/// The left column the transient cards fill in the panel space `space`: [`FORM_WIDTH`] wide, a
+/// shell `gap` in from its left and top, down to its bottom (the kit's card ends a gap above).
+fn form_column(space: Rect, gap: f32) -> Rect {
+    let min = pos2(space.left() + gap, space.top() + gap).min(space.max);
+    Rect::from_min_max(min, pos2(kit::within(min.x + FORM_WIDTH, min.x, space.right()), space.bottom()))
+}
+
+/// Draw transient cards (`app.refused` stacked above `app.dialog`) in the left column in Step 4 of
+/// `ModelApp::shell`; the browser has left it this frame ([`takes_left_column`]). The form fills
+/// the column with its buttons at its foot, and the view's content starts beside the column.
 pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
     clear_stale_hover(app);
     let mut shown = Vec::new();
@@ -312,25 +362,18 @@ pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
     let space = app.shell.panel_space(ui.available_rect_before_wrap());
-    let area = Rect::from_min_max(space.min + vec2(gap, gap), space.max.max(space.min + vec2(gap, gap)));
-    let (left_dock, right_dock) = app.shell.side_bounds(space);
-    let preferred_left = if right_dock - left_dock >= MIN_VIEWPORT_WIDTH + WIDTH + 2.0 * gap { left_dock + gap } else { space.left() + gap };
-    let left = kit::Panel::new("", egui::Id::NULL, pos2(preferred_left, area.top()), space, kit::frame::Side::Left, egui::Frame::NONE)
-        .width(WIDTH)
-        .bounded_anchor(&ctx)
-        .x;
-    // The cards start below a folded side card's header strip they would stand over.
-    let column = form_column(left, space);
-    let mut area = area;
-    area.min.y = kit::within(app.shell.below_folded(column, area.top(), gap), area.top(), area.bottom());
+    let mut column = form_column(space, gap);
+    // The cards start below a short side card (a folded strip) they would stand over.
+    column.min.y = kit::within(app.shell.below_short(column, column.top(), gap), column.top(), column.bottom());
+    app.shell.record_form_column(Rect::from_min_max(column.min, pos2(column.right(), column.bottom() - gap)));
     let mut drawn: Vec<Rect> = Vec::new();
     for card in &shown {
         let bounds = match drawn.last() {
-            Some(previous) => kit::Panel::stack_next_bounds(area, *previous),
-            None if shown.len() > 1 => kit::Panel::stack_first_bounds(area),
-            None => area,
+            Some(previous) => kit::Panel::stack_next_bounds(column, *previous),
+            None if shown.len() > 1 => kit::Panel::stack_first_bounds(column),
+            None => column,
         };
-        let anchor = pos2(left, bounds.top());
+        let anchor = bounds.left_top();
         let rect = match card {
             Transient::Form => form(app, ui, &t, bounds, anchor),
             Transient::Refused => Some(info_card(app, &ctx, &t, &Info::Refused, bounds, anchor)),
@@ -344,12 +387,17 @@ pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
     if let Some(all) = drawn.into_iter().reduce(|a, b| a.union(b)) {
         app.place("context", all);
     }
+    // A card closed this frame: the browser takes the column back on the next one.
+    if !takes_left_column(app) {
+        ctx.request_repaint();
+    }
 }
 
-/// The width inside a card's body margins, where a form's fields are laid out (the tests draw
-/// fields at it).
+/// The width inside a card's border and body margins, where a form's fields are laid out (the
+/// tests draw fields at it). Fields wider than this would widen the card past [`FORM_WIDTH`].
 pub(crate) fn inner_width() -> f32 {
-    WIDTH - 2.0 * solidcraft_theme::Tokens::get().space_12
+    let t = solidcraft_theme::Tokens::get();
+    FORM_WIDTH - 2.0 * (t.space_12 + t.primary_border(t.dialog_border).width)
 }
 
 /// A transient info card (`app.refused`) on the kit's floating card (`Order::Middle`), its top
@@ -359,7 +407,7 @@ fn info_card(app: &mut ModelApp, ctx: &egui::Context, t: &Tokens, card: &Info, b
     let key = card.key();
     let side = kit::frame::Side::Left;
     let frame = kit::Panel::feature_frame(ctx, kit::LayoutMode::current(ctx), side);
-    let panel = kit::Panel::new(key, egui::Id::unique(("fc_card", key)), anchor, bounds, side, frame).width(WIDTH);
+    let panel = kit::Panel::new(key, egui::Id::unique(("fc_card", key)), anchor, bounds, side, frame).width(FORM_WIDTH);
     let gap = kit::Container::new(ctx, kit::Surface::Feature).gap();
     let room = (bounds.bottom() - gap - panel.bounded_anchor(ctx).y - panel.positioned_frame(ctx).total_margin().sum().y).max(0.0);
     let (icon, title) = card.heading(app);
@@ -496,17 +544,19 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let frame = kit::Panel::feature_frame(&ctx, kit::LayoutMode::current(&ctx), side);
     // The card keeps its id across openings; its fields are keyed by `form_id`.
     let editing = d.edit_index.is_some();
-    let title = match d.edit_index {
-        Some(index) => format!("Edit {} (Step {})", spec.label, index + 1),
-        None => spec.label.to_string(),
-    };
-    let card =
-        kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame).width(WIDTH).actions(action_label(spec.id, editing), "Cancel");
+    let title = form_title(d).unwrap_or_default();
+    // The card is as tall as its fields and buttons, held to the column: a longer form scrolls its
+    // body above the buttons.
+    let card = kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame)
+        .width(FORM_WIDTH)
+        .actions(action_label(spec.id, editing), "Cancel");
     let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
     let mut out = (false, kit::Action::None);
     let mut attempted = false;
-    let shown = card.window(&ctx).show(&ctx, |ui| {
-    out = card.feature(ui, heading, false, missing.is_empty(), |ui| {
+    let shown = docked_card(&ctx, &card, egui::Id::unique(FORM), bounds, |ui| {
+        out = card.feature(ui, heading, false, missing.is_empty(), |ui| {
+        // The rows lay out within the card's width: a wide row wraps or elides, never widens it.
+        ui.set_max_width(inner_width());
         if let Some(target) = selection::target(spec.id, &params) {
             kit::section_heading(ui, "Target");
             ui.vertical(|ui| {
@@ -642,18 +692,18 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
             applying: running.is_some() || invalid > 0,
         }
     });
-    // The greyed OK says why it waits; a click on it shows every problem, beside its field.
-    let ready = invalid == 0 && missing.is_empty() && running.is_none();
-    if !ready && let Some(ok) = solidcraft_ui_registry::rect_of("dialog:ok") {
-        let not_ready = match &running {
-            Some(job) => format!("{job} is running: wait for it or cancel it"),
-            None if invalid > 0 => format!("{missing}\nA field holds something that is not a value").trim().to_string(),
-            None => missing.clone(),
-        };
-        let waits = ui.interact(ok, form_id.with("ok_waits"), egui::Sense::click());
-        attempted = running.is_none() && waits.clicked();
-        waits.backing_on_hover_text(not_ready);
-    }
+        // The greyed OK says why it waits; a click on it shows every problem, beside its field.
+        let ready = invalid == 0 && missing.is_empty() && running.is_none();
+        if !ready && let Some(ok) = solidcraft_ui_registry::rect_of("dialog:ok") {
+            let not_ready = match &running {
+                Some(job) => format!("{job} is running: wait for it or cancel it"),
+                None if invalid > 0 => format!("{missing}\nA field holds something that is not a value").trim().to_string(),
+                None => missing.clone(),
+            };
+            let waits = ui.interact(ok, form_id.with("ok_waits"), egui::Sense::click());
+            attempted = running.is_none() && waits.clicked();
+            waits.backing_on_hover_text(not_ready);
+        }
     });
     let (closed, action) = out;
     let ready = invalid == 0 && missing.is_empty() && running.is_none();
@@ -878,6 +928,7 @@ fn words(v: &Value, depth: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use egui::vec2;
     use serde_json::json;
 
     use super::*;
@@ -976,14 +1027,15 @@ mod tests {
         assert_eq!((after.top(), after.bottom()), (before.top(), before.bottom()));
     }
 
-    /// The cards' column starts at their left edge, so a strip in the dock column beside it is not covered.
+    /// The form column is the panel space's left column, a gap in, [`FORM_WIDTH`] wide and down to
+    /// its bottom; a window narrower than that gives the column what there is, never more.
     #[test]
-    fn the_form_column_starts_at_the_cards_left_edge() {
+    fn the_form_column_is_the_left_column() {
         let space = Rect::from_min_max(pos2(0.0, 100.0), pos2(1280.0, 700.0));
-        let column = form_column(10.0, space);
-        assert_eq!((column.left(), column.right()), (10.0, 10.0 + WIDTH));
-        let strip_beside = Rect::from_min_size(pos2(10.0 + WIDTH + 4.0, 165.0), vec2(WIDTH, 32.0));
-        assert!(!column.intersects(strip_beside));
+        let column = form_column(space, 7.0);
+        assert_eq!((column.left(), column.right(), column.top(), column.bottom()), (7.0, 7.0 + FORM_WIDTH, 107.0, 700.0));
+        let narrow = Rect::from_min_max(pos2(0.0, 100.0), pos2(200.0, 700.0));
+        assert!(narrow.contains_rect(form_column(narrow, 7.0)));
     }
 
     /// A transient form beside a folded Results card starts below its header strip.
@@ -1032,9 +1084,9 @@ mod tests {
         assert_eq!(app.ui.legend_anchor, crate::shell::LegendAnchor::default());
     }
 
-    /// The right side places persistent Results in `Zone::Right` and the transient form side-by-side
-    /// beside it, each inside the viewport between the ribbon and History, while the viewport
-    /// reaches the window's right edge.
+    /// The right side places persistent Results in `Zone::Right` and the form in the left column,
+    /// each inside the viewport between the ribbon and History, while the viewport reaches the
+    /// window's right edge.
     #[test]
     fn the_right_side_is_floating_cards() {
         let ctx = egui::Context::default();
@@ -1056,7 +1108,7 @@ mod tests {
             assert!(c.top() >= ribbon.bottom() + gap - 0.5 && c.bottom() <= history.top() - gap + 0.5, "card {i}: {c:?}, {ribbon:?} {history:?}");
         }
         assert!((results.right() - (view.right() - gap)).abs() < 1.0, "Results docked at right gap: {results:?} {view:?}");
-        assert!(form.right() <= results.left(), "Form beside the browser, left of Results: {form:?} {results:?}");
+        assert!(form.right() <= results.left(), "Form in the left column, left of Results: {form:?} {results:?}");
         let form_indent = solidcraft_ui_registry::rect_of("dialog:body:viewport").expect("the form's body").left() - form.left()
             + solidcraft_theme::Tokens::get().space_12;
         let step_indent = solidcraft_ui_registry::rect_of("dialog:label:Step").expect("the Results card's Step row").left() - results.left();
@@ -1077,10 +1129,17 @@ mod tests {
     /// The cards lie in the room between the ribbon and History, one under the other, each with
     /// its whole header.
     fn in_the_room(app: &ModelApp, cards: &[(&str, Rect)]) {
+        stacked_in_the_room(app, cards);
+        for (key, card) in cards {
+            assert!(card.height() >= kit::header_height(), "{key}'s header is cut: {card:?}");
+        }
+    }
+
+    /// The cards lie in the room between the ribbon and History, one under the other.
+    fn stacked_in_the_room(app: &ModelApp, cards: &[(&str, Rect)]) {
         let (ribbon, history) = (app.layout["ribbon"], app.layout["timeline"]);
         for (key, card) in cards {
             assert!(card.top() >= ribbon.bottom() - 0.5 && card.bottom() <= history.top() + 0.5, "{key} {card:?} between {ribbon:?} and {history:?}");
-            assert!(card.height() >= kit::header_height(), "{key}'s header is cut: {card:?}");
         }
         for pair in cards.windows(2) {
             assert!(pair[1].1.top() >= pair[0].1.bottom(), "they overlap: {cards:?}");
@@ -1109,7 +1168,10 @@ mod tests {
     }
 
     /// Both persistent Zone::Right cards and transient right-side form stay inside the room
-    /// between ribbon and History, without overlapping each other in a standard window.
+    /// between ribbon and History, without overlapping each other. In a standard window both
+    /// cards have their whole headers; in a short one the card picked last (Results) takes its
+    /// height and the other folds to its panel header, as SolidCraft's panel kit gives a shared
+    /// column to the card sized last.
     #[test]
     fn two_cards_at_most_the_active_one_then_results() {
         for height in [800.0, 420.0] {
@@ -1121,13 +1183,19 @@ mod tests {
             in_the_room(&app, &[("context:form", form)]);
             let right_cards: Vec<_> = drawn(&app).into_iter().filter(|(k, _)| *k != "context:form").collect();
             assert!(!right_cards.is_empty(), "at least one Zone::Right panel at {height}");
-            in_the_room(&app, &right_cards);
             for (k, r) in &right_cards {
                 assert!(form.right() <= r.left() + 0.5, "form beside {k} at {height}: {form:?} {r:?}");
             }
+            let keys: Vec<_> = right_cards.iter().map(|(k, _)| *k).collect();
+            assert_eq!(keys, ["context:properties", "context:results"], "at {height}");
             if height >= 800.0 {
-                let keys: Vec<_> = right_cards.iter().map(|(k, _)| *k).collect();
-                assert_eq!(keys, ["context:properties", "context:results"]);
+                in_the_room(&app, &right_cards);
+            } else {
+                stacked_in_the_room(&app, &right_cards);
+                let (properties, results) = (app.layout["context:properties"], app.layout["context:results"]);
+                let folded = kit::panel_runtime::HostMetrics::default().header_height;
+                assert!((properties.height() - folded).abs() < 0.5, "Properties folds to its header: {properties:?}");
+                assert!(results.height() >= kit::header_height(), "Results, picked last, keeps its whole header: {results:?}");
             }
         }
     }
@@ -1449,51 +1517,113 @@ mod tests {
         assert_eq!(drawn(&app), before, "another context draws them in the same place");
     }
 
-    /// On a 1440×900 window a transient form sits a gap right of the left dock, preserving
-    /// >= 320 pt for the 3D viewport before the right dock.
+    /// On a 1440×900 window the form takes the left column in the browser's place, and the view's
+    /// content starts a gap right of it.
     #[test]
-    fn wide_window_places_transient_form_side_by_side_with_left_dock() {
+    fn wide_window_places_the_form_in_the_left_column() {
         let ctx = egui::Context::default();
         let mut app = with_results();
         app.start(RESULTS_FORM).unwrap();
         frames_at(&mut app, &ctx, vec2(1440.0, 900.0), 3);
         let form = app.layout["context:form"];
-        let results = app.layout["context:results"];
-        let left_dock = app.shell.left_dock_right.unwrap_or(0.0);
-        let right_dock = app.shell.right_dock_left.expect("Zone::Right docked");
         let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
-        assert!((form.left() - (left_dock + gap)).abs() < 1.0, "{form:?} beside the browser, results {results:?}");
-        assert!(right_dock - form.right() >= MIN_VIEWPORT_WIDTH - 1.0, "viewport clearance preserved: {form:?} right_dock={right_dock}");
+        assert!(!app.layout.contains_key("browser"), "the browser gives the form its place");
+        assert!(form.left() <= 2.0 * gap && (form.width() - FORM_WIDTH).abs() < 1.0, "{form:?}");
+        assert_eq!(app.shell.left_column_right, Some(form.right()));
+        let content = crate::viewport::beside_card(&app, app.layout["viewport"]);
+        assert!((content.left() - (form.right() + gap)).abs() < 1.0, "{content:?} beside {form:?}");
     }
 
-    /// A command's form opens beside the browser, at the top of the panel space, and the browser stays.
+    /// The left column with a form, `gap` from the window's chrome: from the browser's left edge,
+    /// [`FORM_WIDTH`] wide, from under the ribbon to above History; the view's content beside it.
+    fn in_the_left_column(app: &ModelApp, gap: f32, form: Rect) {
+        let (ribbon, history, view) = (app.layout["ribbon"], app.layout["timeline"], app.layout["viewport"]);
+        assert!(form.left() <= 2.0 * gap && (form.width() - FORM_WIDTH).abs() < 1.0, "{form:?}");
+        assert!((form.top() - (ribbon.bottom() + gap)).abs() <= gap, "under the ribbon: {form:?} {ribbon:?}");
+        assert!((form.bottom() - (history.top() - gap)).abs() < 1.0, "the column's full height: {form:?} above {history:?}");
+        let content = crate::viewport::beside_card(app, view);
+        assert!(!content.intersects(form), "the view's content {content:?} clear of {form:?}");
+        let (ok, cancel) = (solidcraft_ui_registry::rect_of("dialog:ok"), solidcraft_ui_registry::rect_of("dialog:cancel"));
+        for button in [ok, cancel] {
+            let button = button.expect("the form's buttons");
+            assert!(form.contains_rect(button) && form.bottom() - button.bottom() < kit::header_height(), "at its foot: {button:?} in {form:?}");
+        }
+    }
+
+    /// A command's form, and the set form, open in the browser's place: the left column's full
+    /// height with its buttons at its foot, the view's content beside it; the browser comes back
+    /// where it was on Cancel and after Create.
     #[test]
-    fn a_form_opens_beside_the_browser() {
+    fn a_form_opens_in_the_browsers_place() {
         let ctx = egui::Context::default();
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         let _ = app.run_script(&fieldcraft_engine::sample::cantilever());
-        frames_at(&mut app, &ctx, vec2(1400.0, 900.0), 2);
+        // The size `click` draws at.
+        let size = vec2(1280.0, 800.0);
+        frames_at(&mut app, &ctx, size, 2);
         let browser = app.layout["browser"];
-        app.start("model.material.create").unwrap();
-        frames_at(&mut app, &ctx, vec2(1400.0, 900.0), 2);
         let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
-        let form = app.layout["context:form"];
-        assert_eq!(app.layout["browser"], browser, "the browser is still drawn where it was");
-        assert!((form.left() - (browser.right() + gap)).abs() <= gap, "{form:?} beside {browser:?}");
-        assert!((form.top() - browser.top()).abs() <= gap, "{form:?} level with {browser:?}");
+        for command in ["model.material.create", "model.set.create"] {
+            app.start(command).unwrap();
+            frames_at(&mut app, &ctx, size, 3);
+            assert!(!app.layout.contains_key("browser"), "{command}: the browser gives way");
+            let form = app.layout["context:form"];
+            assert!((form.left() - browser.left()).abs() < 1.0 && (form.top() - browser.top()).abs() < 1.0, "{command}: {form:?} at {browser:?}");
+            in_the_left_column(&app, gap, form);
+            let cancel = solidcraft_ui_registry::rect_of("dialog:cancel").expect("Cancel");
+            click(&mut app, &ctx, cancel.center());
+            frames_at(&mut app, &ctx, size, 2);
+            assert!(app.dialog.is_none(), "{command}: Cancel closes it");
+            assert_eq!(app.layout.get("browser"), Some(&browser), "{command}: the browser is back where it was");
+        }
+        app.start("model.set.create").unwrap();
+        app.select([selection::Item::Node(1)], selection::Mode::Replace);
+        let mut params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        params["name"] = json!("Root");
+        app.dialog.as_mut().unwrap().text = params.to_string();
+        frames_at(&mut app, &ctx, size, 2);
+        app.run_dialog().expect("Create");
+        frames_at(&mut app, &ctx, size, 2);
+        assert!(app.dialog.is_none() && app.session.model.set("Root").is_some(), "Create made the set and closed the form");
+        // The new set adds a row: the card is back at its place, taller.
+        let back = app.layout.get("browser").copied().expect("the browser is back after Create");
+        assert_eq!((back.left_top(), back.width()), (browser.left_top(), browser.width()));
     }
 
-    /// On a narrow 960×600 window, a transient form overlaps the browser at the left edge
-    /// rather than squeezing the 3D viewport below 320 pt.
+    /// On a narrow 960×600 window the form still takes the left column, never the view's content.
     #[test]
-    fn narrow_window_overlaps_left_dock_to_preserve_viewport_floor() {
+    fn narrow_window_keeps_the_form_in_the_left_column() {
         let ctx = egui::Context::default();
         let mut app = with_results();
         app.start("model.material.create").unwrap();
         frames_at(&mut app, &ctx, vec2(960.0, 600.0), 3);
         let form = app.layout["context:form"];
-        let left_dock = app.shell.left_dock_right.expect("browser docked");
-        assert!(form.left() < left_dock, "overlaps the browser on 960×600: {form:?} vs {left_dock}");
+        let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
+        in_the_left_column(&app, gap, form);
+    }
+
+    /// At a 1240 pt window with results up and the set form picking, nothing overlaps: the form,
+    /// the slim Select bar, the compass, the Study card and the legend.
+    #[test]
+    fn nothing_overlaps_at_a_1240_window() {
+        let ctx = egui::Context::default();
+        let mut app = with_results();
+        app.start("model.set.create").unwrap();
+        // The set form brings its Geometry tab; back on Results it keeps picking over the plot.
+        app.ui.select_workspace(fieldcraft_engine::catalogue::Workspace::Results);
+        frames_at(&mut app, &ctx, vec2(1240.0, 800.0), 4);
+        assert!(crate::viewport::picking_line(&app).is_some(), "the bar is the slim one");
+        let names = ["context:form", "selection_bar", "axis_view", "study", "legend"];
+        let drawn: Vec<(&str, Rect)> =
+            names.iter().map(|n| (*n, app.layout.get(*n).copied().unwrap_or_else(|| panic!("{n} is drawn: {:?}", app.layout.keys())))).collect();
+        for (i, (a, ra)) in drawn.iter().enumerate() {
+            for (b, rb) in &drawn[i + 1..] {
+                assert!(!ra.intersects(*rb), "{a} {ra:?} over {b} {rb:?}");
+            }
+        }
+        let content = crate::viewport::beside_card(&app, app.layout["viewport"]);
+        let (bar, line) = (app.layout["selection_bar"], app.layout["selection_bar:picking"]);
+        assert!(content.contains_rect(bar) && bar.contains_rect(line), "the slim bar is whole in the view's content: {bar:?} {line:?} {content:?}");
     }
 
     /// When both `app.refused` and `app.dialog` are active, `app.refused` stacks above `app.dialog`
