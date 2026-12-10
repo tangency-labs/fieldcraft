@@ -55,6 +55,7 @@ pub(crate) struct Extent {
 pub(crate) struct Extents {
     pub(crate) browser: Option<Extent>,
     pub(crate) study: Option<Extent>,
+    pub(crate) inspector: Option<Extent>,
 }
 
 /// Frame-synchronized snapshot read by `FieldCraftPanelController`s.
@@ -130,9 +131,9 @@ impl PanelController for FieldCraftPanelController {
         }
     }
 
-    /// The browser and Study measure what they drew: the browser's rows are one line each, so
-    /// their height holds at any width; Study's text wraps, so its height holds at the width it
-    /// was drawn at. Before a card has been drawn it takes its registered height, so its body is
+    /// The browser, Study and a one-item Inspector measure what they drew: the browser's rows are
+    /// one line each, so their height holds at any width; Study's and the Inspector's text wraps,
+    /// so their height holds at the width it was drawn at. Before a card has been drawn it takes its registered height, so its body is
     /// drawn (and measured) from the first frame. The other panels report their registered height,
     /// as the kit's default does.
     fn measure(&self, _owner: &ContentOwner, _models: &dyn PanelModels, spec: &PanelSpec) -> PanelResult<std::sync::Arc<dyn HostContentMetrics>> {
@@ -140,6 +141,7 @@ impl PanelController for FieldCraftPanelController {
         let (drawn, any_width) = match self.id {
             PANEL_BROWSER => (extents.browser, true),
             PANEL_STUDY => (extents.study, false),
+            PANEL_INSPECTOR => (extents.inspector, false),
             _ => (None, false),
         };
         Ok(std::sync::Arc::new(Measured { drawn, any_width, otherwise: spec.default_size.height, policy: spec.side_height_policy }))
@@ -277,9 +279,12 @@ impl FramePanelContent for FieldCraftFrameContent<'_> {
                 }
             }
             PANEL_INSPECTOR => {
-                ui.push_id("fc_panel_inspector", |ui| {
-                    crate::context::inspector_body(self.app, ui, &t, outer, context.preview_geometry || context.native_host.is_some());
-                });
+                let preview = context.preview_geometry || context.native_host.is_some();
+                let content = ui.push_id("fc_panel_inspector", |ui| crate::context::inspector_body(self.app, ui, &t, outer, preview)).inner;
+                if !preview {
+                    let drawn = content.map(|height| Extent { width: outer.width(), height, revision: self.app.session.revision() });
+                    remember(&mut self.app.panel_extents.inspector, drawn, ui.ctx());
+                }
             }
             _ => {}
         }

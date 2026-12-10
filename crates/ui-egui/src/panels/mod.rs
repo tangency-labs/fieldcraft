@@ -145,13 +145,14 @@ pub(crate) fn build_registry() -> PanelResult<PanelRegistry> {
         icon: "list".into(),
         allowed_zones: side_zones.clone(),
         default_zone: Zone::Right,
-        min_size: Size { width: MIN_PANEL_SIZE, height: MIN_PANEL_SIZE },
+        min_size: Size { width: MIN_PANEL_SIZE, height: header_height() },
         default_size: Size { width: crate::context::WIDTH, height: DEFAULT_INSPECTOR_HEIGHT },
         max_size: Size { width: MAX_LOGICAL, height: MAX_LOGICAL },
         edge_rule: EdgeRule::None,
         surface: PanelSurface::Opaque,
         features: PanelFeatures { collapsible: true, closable: true, hot_closable: true, popout: true, tabbable: true, ..Default::default() },
-        side_height_policy: SideHeightPolicy::Fill,
+        // As tall as one item's content (`content::Measured`), as the browser and Study are.
+        side_height_policy: SideHeightPolicy::Content,
         fixed_bottom_height: None,
         bottom_always_open: false,
         header_actions: Vec::new(),
@@ -320,6 +321,9 @@ pub(crate) struct PanelHost {
     history_dock: HistoryDock,
     pending_browser_width: Option<f32>,
     pending_browser_collapsed: Option<bool>,
+    /// What the Browser's, the Inspector's and Study's cards were last sized for (`fit_shared`):
+    /// the content drawn, and whether the card shared its column.
+    fitted: [Option<(Option<content::Extent>, bool)>; 3],
     surface_alpha: kit::blur::State,
     omitted_native: BTreeSet<String>,
 }
@@ -461,6 +465,7 @@ impl PanelHost {
             history_dock,
             pending_browser_width: None,
             pending_browser_collapsed: None,
+            fitted: [None; 3],
             surface_alpha: kit::blur::State::default(),
             omitted_native: BTreeSet::new(),
         };
@@ -590,6 +595,13 @@ impl PanelHost {
         }
         if !self.omitted_native.contains(PANEL_INSPECTOR) && inspector_active && !self.is_open(PANEL_INSPECTOR) {
             let _ = self.ensure_open(PANEL_INSPECTOR, true, false);
+        }
+        let content_sized =
+            [(PANEL_BROWSER, app.panel_extents.browser), (PANEL_INSPECTOR, app.panel_extents.inspector), (PANEL_STUDY, app.panel_extents.study)];
+        for (slot, (id, drawn)) in content_sized.into_iter().enumerate() {
+            if let Err(err) = self.fit_shared(slot, id, drawn) {
+                log::warn!("{id} height failed: {err}");
+            }
         }
 
         let top_strip =
@@ -1067,6 +1079,36 @@ impl PanelHost {
         self.store.replace_live(&updated, self.runtime.layout().registry(), true)?;
         let _ = self.reconcile_runtime();
         Ok(())
+    }
+
+    /// Size a content-sized card (the Browser, the Inspector's one item, Study) to what it drew (`drawn`) when
+    /// it shares a side column with another open card: the kit sizes a card alone in its column to
+    /// its content, but splits a shared column by the cards' sizes. Alone again, the card's size
+    /// is cleared so the kit sizes it to its content. Done when the content or the sharing
+    /// changes, so a height the user drags stays until then. `slot` keeps what each card was last
+    /// sized for.
+    fn fit_shared(&mut self, slot: usize, id: &str, drawn: Option<content::Extent>) -> PanelResult<()> {
+        let inst = InstanceId::new(id)?;
+        let layout = self.runtime.layout().layout();
+        let Ok(sec) = layout.containing(&inst) else { return Ok(()) };
+        let Some(column) = sec.column.clone().filter(|_| sec.location.zone().side() && !sec.collapsed) else { return Ok(()) };
+        let shared = layout.sections.iter().filter(|s| s.column.as_ref() == Some(&column) && layout.instance(&s.active).is_ok_and(|p| p.requested_open)).count() > 1;
+        let Some(fitted) = self.fitted.get_mut(slot) else { return Ok(()) };
+        if *fitted == Some((drawn, shared)) {
+            return Ok(());
+        }
+        *fitted = Some((drawn, shared));
+        let section = sec.id.clone();
+        let mutation = match drawn {
+            Some(drawn) if shared => {
+                let inset = solidcraft_theme::Tokens::get().space_2 * 2.0;
+                let height = (header_height() + inset + drawn.height).clamp(header_height(), MAX_LOGICAL);
+                Mutation::SetSize { section, size: Size { width: layout.column(&column)?.width, height } }
+            }
+            _ if !shared && sec.preferred_extent.is_some() => Mutation::ResetSideHeight { section },
+            _ => return Ok(()),
+        };
+        self.apply_mutations(vec![mutation], true)
     }
 
     /// Give the bottom-docked History section the dock's height for `open` (one lane or two); its
