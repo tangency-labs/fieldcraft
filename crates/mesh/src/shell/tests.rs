@@ -791,6 +791,22 @@ fn a_cancelled_command_stops_the_pairing_and_the_checks() {
 }
 
 #[test]
+fn triangles_wound_alike_along_their_edge_are_not_paired() {
+    let points = vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 2.0, 0.0], [1.0, 0.875, 0.0]];
+    let plate = vec![[-1.0, -1.0, 0.0], [3.0, -1.0, 0.0], [3.0, 3.0, 0.0], [-1.0, 3.0, 0.0]];
+    let target = Tessellation::of_faces(plate, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+    let pairs = |second: [u32; 3]| {
+        let w = work(points.clone(), vec![[0, 1, 2], second], &target, 1.0);
+        let edges = edge_list(&w.tris);
+        w.pair_triangles(&edges, &edge_groups(&edges), |_| true).unwrap().0
+    };
+    // The second runs 1 → 0 along the shared edge: a pair that keeps both windings.
+    assert_eq!(pairs([1, 0, 3]), vec![(0, 1, [0, 3, 1, 2])]);
+    // Both run 0 → 1: the same quadrilateral would turn the second over.
+    assert!(pairs([0, 1, 3]).is_empty());
+}
+
+#[test]
 fn tri3_meshes_do_not_depend_on_the_quad_options() {
     let mut s = Soup::default();
     s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 3, 3, 0);

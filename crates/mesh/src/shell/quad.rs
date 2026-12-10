@@ -113,7 +113,9 @@ impl Work<'_> {
             // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
             let Some(k) = (0..3).find(|&k| (x[k] == *a && x[(k + 1) % 3] == *b) || (x[k] == *b && x[(k + 1) % 3] == *a)) else { continue };
             let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
-            let Some(c2) = y.iter().copied().find(|&w| w != u && w != v) else { continue };
+            // Two triangles wound the same way along the edge are no pair: the quadrilateral would
+            // turn the second over.
+            let Some(c2) = (0..3).find(|&k| y[k] == v && y[(k + 1) % 3] == u).map(|k| y[(k + 2) % 3]) else { continue };
             let quad = [u, c2, v, c1];
             let f = self.face.get(t1 as usize).copied().unwrap_or(0);
             let Some(n) = self.quad_normal(quad, f) else { continue };
