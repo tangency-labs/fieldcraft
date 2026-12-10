@@ -1646,6 +1646,8 @@ mod tests {
         let ctx = egui::Context::default();
         app.open_sample("cantilever");
         app.wait_loaded();
+        // The bar's Orbit: a plain left drag turns the view.
+        app.nav = crate::BarMode::Orbit;
         for _ in 0..4 {
             frame(&mut app, &ctx);
         }

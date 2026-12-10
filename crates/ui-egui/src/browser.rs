@@ -2427,6 +2427,8 @@ pub(crate) mod tests {
         let mut app = ModelApp::new(Session::default());
         app.open_sample("cantilever");
         app.wait_loaded();
+        // A left drag turns the view in Orbit (the bar starts in Select, where it draws a box).
+        app.nav = crate::BarMode::Orbit;
         settle(&mut app, &ctx, size);
         let (ws, ribbon, card) = (region(&app, "workspace_switcher"), region(&app, "ribbon:card"), region(&app, "browser"));
         let drag = |app: &mut ModelApp, from: Pos2| {
