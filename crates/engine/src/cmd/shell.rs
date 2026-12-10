@@ -23,7 +23,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const SHELL: CommandSpec = CommandSpec {
     id: "mesh.shell",
     label: "Shell Mesh",
-    params: r#"{"size": 5.0, "kind"?: "tri3" (default) | "quad4" (quadrilaterals of about `size`, made as `method` says), "method"?: "fast" (default: the triangles remeshed at twice the size, recombined in pairs and split once, so every element is a quadrilateral) | "field" (quad4 only, field-aligned: Instant Meshes' orientation and position fields over the whole shell, every face boundary an isoline, whose lattice points each face is triangulated on exactly and paired into quadrilaterals, so element rows follow the edges and continue across fillets and blends; quad-dominant, so it needs "allow_triangles": true), "allow_triangles"?: false (default: all quadrilaterals; true lets the field method keep the triangles that pair into no good quadrilateral, a corner beyond 30°–150°, and it needs it for now; the fast method always splits into quadrilaterals and ignores it), "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 or quad4 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts (`quads` and `triangles` of each kind), the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), `quality` (the spread {min, mean, p1, p5, p50, p95, p99, max} of every element corner angle in degrees (`corner_angle`) and, over the quadrilaterals, of each one's smallest corner scaled Jacobian, its warp in degrees (the angle between the two triangles on a diagonal, the larger diagonal) and η (1 − its worst corner's distance from 90°, over 90°), null without quadrilaterals; the `interior_vertices` (every element edge at them inside one face), the `regular_vertices` among them (exactly four quadrilaterals around), `d4` their share, and `efficiency` τ: exp of the mean over the `edges` of l − 1 below the size and 1/l − 1 above it, l an edge's length over the size, so 1 when every edge is the size), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish). With "method": "field" the reply has `field`: the `lattice_points` and the `steiner_points` refinement added where the lattice left gaps, the `faces` meshed from the lattice and the `fallback_faces` whose triangles of the size were paired into quadrilaterals instead (a face that cannot be flattened, such as a whole tube between two rims, or whose lattice mesh would go past `max_elements`), the `singular_triangles` of the orientation field, the fields' `sweeps` and `stopped` levels, and the `undivided_curves` (every curve is first divided into the whole number of equal segments nearest the size, so the lattice's rows meet its nodes; this counts those the triangles around them kept from it). A mesh with an element turned over against its face, or with no area, is refused"#,
+    params: r#"{"size": 5.0, "kind"?: "tri3" (default) | "quad4" (quadrilaterals of about `size`, made as `method` says), "method"?: "fast" (default: the triangles remeshed at twice the size, recombined in pairs and split once, so every element is a quadrilateral, unless `allow_triangles` is true) | "field" (quad4 only, field-aligned: Instant Meshes' orientation and position fields over the whole shell, every face boundary an isoline, whose lattice points each face is triangulated on exactly and paired into quadrilaterals, so element rows follow the edges and continue across fillets and blends; quad-dominant, so it needs "allow_triangles": true), "allow_triangles"?: false (default: all quadrilaterals; true makes a quad-dominant mesh, which keeps the triangles that pair into no good quadrilateral, a corner beyond 30°–150°; the field method needs it for now; the fast method then pairs the triangles at `size` without the final split into quadrilaterals, after adding a segment to every face boundary curve with an odd number of them; it fails where that would pass `max_elements`), "body"?: "Body1" (default: every body of the design, meshed together), "tolerance"?: 0.25 (chordal tolerance of the tessellation the mesh follows, at most size/4; default the smaller of size/20 and 1e-3 of each body's diagonal, no finer than 1e-5 of it), "corner_angle"?: 30 (degrees: where a face boundary turns more, a node stays at the turn), "passes"?: 8 (1..=50), "max_elements"?: 1000000 (1..=20000000)} — meshes the faces of the bodies with tri3 or quad4 shell elements of about `size` for shell sections: surface bodies (a midsurface model: surface extrudes, revolves and patches) or the skin of a solid. The bodies are meshed together, so where two of them share an edge (a split face, or bodies stitched edge to edge within twice the tolerance) they share its nodes; where three or more faces meet at an edge (a T-junction) the mesh conforms too. Each element is tagged with its face, and each element edge on a face boundary with the body's B-rep edge, so sets on faces, edges and whole bodies carry sections, loads and boundary conditions. An edge of one body that lies on another body's face (a leg trimmed against a wall the wall is not split for) is imprinted on that face within twice the tolerance, so they meet in a T-junction too. Replaces the bodies' meshes. Replies the element and node counts (`quads` and `triangles` of each kind), the passes, splits, collapses and flips made, the smallest and largest corner angles, the poor elements (an angle below 20°), `quality` (the spread {min, mean, p1, p5, p50, p95, p99, max} of every element corner angle in degrees (`corner_angle`) and, over the quadrilaterals, of each one's smallest corner scaled Jacobian, its warp in degrees (the angle between the two triangles on a diagonal, the larger diagonal) and η (1 − its worst corner's distance from 90°, over 90°), null without quadrilaterals; the `interior_vertices` (every element edge at them inside one face), the `regular_vertices` among them (exactly four quadrilaterals around), `d4` their share, and `efficiency` τ: exp of the mean over the `edges` of l − 1 below the size and 1/l − 1 above it, l an edge's length over the size, so 1 when every edge is the size), the free and junction edges, the edges imprinted (`imprinted`, with the `scanned` searches that compared every triangle of a face's input triangle) and stitched (`stitched`), and `stopped`: which of the remeshing's capped sub-passes (`split`, `collapse`, `flip`, `delaunay`) still had work when their cap was reached in the last pass (the mesh is valid; mesh again with more passes for a finer finish). A quad-dominant mesh by the fast method replies `even_curves`: the curves `split` once more to make their segment count even, and those `left` odd (too short to split, or the sub-pass cap was reached). With "method": "field" the reply has `field`: the `lattice_points` and the `steiner_points` refinement added where the lattice left gaps, the `faces` meshed from the lattice and the `fallback_faces` whose triangles of the size were paired into quadrilaterals instead (a face that cannot be flattened, such as a whole tube between two rims, or whose lattice mesh would go past `max_elements`), the `singular_triangles` of the orientation field, the fields' `sweeps` and `stopped` levels, and the `undivided_curves` (every curve is first divided into the whole number of equal segments nearest the size, so the lattice's rows meet its nodes; this counts those the triangles around them kept from it). A mesh with an element turned over against its face, or with no area, is refused"#,
     form: Some(super::forms::SHELL),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -244,6 +244,9 @@ fn shell(s: &mut Session, p: &Value) -> Result<Value> {
         "stitched": {"merged": stitched.merged, "split": stitched.split, "open_before": stitched.open_before, "open_after": stitched.open_after},
         "stopped": {"split": r.stopped.split, "collapse": r.stopped.collapse, "flip": r.stopped.flip, "delaunay": r.stopped.delaunay},
     });
+    if options.kind == ShellKind::Quad4 && options.method == QuadMethod::Fast && options.allow_triangles {
+        reply["even_curves"] = json!({"split": r.evened, "left": r.odd_curves});
+    }
     if let Some(l) = &r.lattice {
         reply["field"] = json!({
             "lattice_points": l.lattice_points,
@@ -589,7 +592,7 @@ mod tests {
     /// 360 per volume, rigid diaphragms at the curved ends; 0.3024 down at the middle of a free
     /// edge. Here the whole roof is one SolidCraft surface extrude of an arc, meshed by
     /// `mesh.shell`, in consistent units (mm, N, MPa). Returns the deflection and the elements.
-    fn scordelis_lo(kind: &str, size: f64) -> (f64, u64) {
+    fn scordelis_lo(kind: &str, size: f64, allow_triangles: bool) -> (f64, u64) {
         let (s40, c40) = (25.0 * 40f64.to_radians().sin(), 25.0 * 40f64.to_radians().cos());
         let commands = json!([
             {"command": "sketch.create", "params": {"plane": "YZ", "name": "Arc"}},
@@ -601,7 +604,7 @@ mod tests {
         let (_dir, path) = crate::tests::design_file(&bytes);
         let mut s = Session::default();
         s.execute("geometry.open", &json!({"path": path})).unwrap();
-        let r = s.execute("mesh.shell", &json!({"size": size, "kind": kind})).unwrap();
+        let r = s.execute("mesh.shell", &json!({"size": size, "kind": kind, "allow_triangles": allow_triangles})).unwrap();
         assert_eq!(r["kind"], kind, "{r}");
         let nodes: Vec<(u32, [f64; 3])> = s.model.nodes().iter().map(|(k, n)| (*k, n.xyz)).collect();
         let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
@@ -656,8 +659,30 @@ mod tests {
     /// give −0.1 %, −1.0 % and −0.5 %). Tri3 at size 2 is −5.4 % (−1.6 % at 1, −0.7 % at 0.5).
     #[test]
     fn quad_shells_carry_the_scordelis_lo_roof() {
-        let (uz, elements) = scordelis_lo("quad4", 2.0);
+        let (uz, elements) = scordelis_lo("quad4", 2.0, false);
         assert!((uz + 0.3024).abs() < 0.02 * 0.3024, "{uz} on {elements} quadrilaterals");
+    }
+
+    /// The fast method's quad-dominant mesh (MITC4 with the MITC3 triangles left) carries the same
+    /// roof within the same grading at size 1.
+    #[test]
+    fn quad_dominant_shells_carry_the_scordelis_lo_roof() {
+        let (uz, elements) = scordelis_lo("quad4", 1.0, true);
+        assert!((uz + 0.3024).abs() < 0.02 * 0.3024, "{uz} on {elements} elements");
+    }
+
+    /// Option B of #1353: the cup's two bodies paired at the size, conforming at the junction.
+    #[test]
+    fn the_fast_method_makes_a_quad_dominant_mesh_where_triangles_are_allowed() {
+        let (_dir, mut s) = cup();
+        let r = s.execute("mesh.shell", &json!({"size": 20, "kind": "quad4", "allow_triangles": true})).unwrap();
+        let (quads, triangles) = (r["quads"].as_u64().unwrap(), r["triangles"].as_u64().unwrap());
+        assert!(quads > triangles && quads + triangles == r["elements"].as_u64().unwrap(), "{r}");
+        assert_eq!(r["even_curves"]["left"], 0, "{r}");
+        assert!(r["field"].is_null() && r["junction_edges"].as_u64().unwrap() > 0, "{r}");
+        // All quadrilaterals by default, with nothing to even out.
+        let all = s.execute("mesh.shell", &json!({"size": 20, "kind": "quad4"})).unwrap();
+        assert!(all["triangles"] == 0 && all["even_curves"].is_null(), "{all}");
     }
 
     #[test]

@@ -715,10 +715,125 @@ fn the_field_method_is_refused_where_it_does_not_apply() {
     assert!(matches!(s.mesh_with(&[None], &tri3), Err(Error::Invalid(_))));
     let all_quad = ShellOptions { allow_triangles: false, ..field_method(0.1) };
     assert!(matches!(s.mesh_with(&[None], &all_quad), Err(Error::Unsupported(_))));
-    // The fast method's meshes are all quadrilaterals whether triangles are allowed or not.
-    let fast = ShellOptions { size: 0.1, kind: ShellKind::Quad4, allow_triangles: true, ..ShellOptions::default() };
+    // The fast method's meshes are all quadrilaterals unless triangles are allowed.
+    let fast = ShellOptions { allow_triangles: false, ..fast_quad_dominant(0.1) };
     let m = s.mesh_with(&[None], &fast).unwrap();
     assert!(m.triangles.is_empty() && m.report.lattice.is_none());
+}
+
+/// Quad-dominant options of the fast method (option B of #1353).
+fn fast_quad_dominant(size: f64) -> ShellOptions {
+    ShellOptions { size, kind: ShellKind::Quad4, allow_triangles: true, ..ShellOptions::default() }
+}
+
+/// Curve → its number of segments in the mesh (each edge counted once, whatever shares it).
+fn curve_segments(m: &ShellMesh) -> std::collections::BTreeMap<u32, usize> {
+    let mut seen = std::collections::BTreeSet::new();
+    for &(e, k, c) in &m.curve_edges {
+        let (e, k) = (e as usize, k as usize - 1);
+        let corners = if e < m.quads.len() { m.quads[e].to_vec() } else { m.triangles[e - m.quads.len()].to_vec() };
+        let (a, b) = (corners[k], corners[(k + 1) % corners.len()]);
+        seen.insert((c, a.min(b), a.max(b)));
+    }
+    let mut n = std::collections::BTreeMap::new();
+    for (c, _, _) in seen {
+        *n.entry(c).or_insert(0) += 1;
+    }
+    n
+}
+
+#[test]
+fn odd_curves_get_one_more_segment_and_even_ones_none() {
+    // A square of 3 × 4 cells: two sides of three segments, two of four.
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 3, 4, 0);
+    let target = Tessellation::of_faces(s.positions.clone(), s.triangles.clone(), s.tri_face.clone(), vec![None]);
+    let mut w = work(s.positions.clone(), s.triangles.clone(), &target, 0.3);
+    w.classify(DEFAULT_CORNER_ANGLE).unwrap();
+    w.even_curves().unwrap();
+    assert_eq!((w.report.evened, w.report.odd_curves, w.report.splits), (2, 0, 2));
+    assert!(w.check_facing().is_ok());
+    let m = w.finish().unwrap();
+    assert_eq!(curve_segments(&m).into_values().collect::<Vec<_>>(), vec![4; 4]);
+    assert!((area(&m) - 1.0).abs() < 1e-12);
+    // The element cap holds here too.
+    let mut w = work(s.positions.clone(), s.triangles.clone(), &target, 0.3);
+    w.classify(DEFAULT_CORNER_ANGLE).unwrap();
+    w.max_elements = s.triangles.len();
+    assert!(matches!(w.even_curves(), Err(Error::Limit(_))));
+}
+
+#[test]
+fn a_curve_is_told_from_another_along_the_same_line_by_its_faces() {
+    // Two faces along one line from P to Q that share only its ends: face 1 in three segments
+    // (the first curve found), face 0 in one, as near to either curve.
+    let points = vec![[0.0, 0.0, 0.0], [0.3, 0.0, 0.0], [0.7, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0], [0.5, -1.0, 0.0]];
+    let (tris, face) = (vec![[0, 3, 4], [1, 0, 5], [2, 1, 5], [3, 2, 5]], vec![0, 1, 1, 1]);
+    let target = Tessellation::of_faces(points.clone(), tris.clone(), face.clone(), vec![None, None]);
+    let mut w = work(points, tris, &target, 1.0);
+    w.face = face;
+    w.classify(DEFAULT_CORNER_ANGLE).unwrap();
+    w.even_curves().unwrap();
+    // Every one of the six curves was odd.
+    assert_eq!((w.report.curves, w.report.evened, w.report.odd_curves), (6, 6, 0));
+    for f in [0, 1] {
+        assert_eq!(w.face.iter().filter(|g| **g == f).count() % 2, 0, "face {f}");
+    }
+    let n = curve_segments(&w.finish().unwrap());
+    assert!(n.len() == 6 && n.values().all(|n| n % 2 == 0), "{n:?}");
+}
+
+#[test]
+fn a_curve_too_short_to_split_stays_odd_and_is_reported() {
+    // Sides one unit in the last place long: every chord's midpoint rounds onto a corner.
+    let e = 1.0 + f64::EPSILON;
+    let points = vec![[1.0, 1.0, 0.0], [e, 1.0, 0.0], [1.0, e, 0.0]];
+    let target = Tessellation::of_faces(points.clone(), vec![[0, 1, 2]], vec![0], vec![None]);
+    let mut w = work(points, vec![[0, 1, 2]], &target, 1.0);
+    w.classify(DEFAULT_CORNER_ANGLE).unwrap();
+    w.even_curves().unwrap();
+    assert_eq!((w.report.evened, w.report.odd_curves, w.tris.len()), (0, 3, 1));
+}
+
+#[test]
+fn the_fast_method_pairs_without_splitting_where_triangles_are_allowed() {
+    // An L of two faces on a hinge, at sizes that divide its sides into odd and even counts.
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 3, 3, 0);
+    s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 5, 2, 1);
+    for size in [0.08, 0.1, 0.13, 0.21] {
+        let m = s.mesh_with(&[None, None], &fast_quad_dominant(size)).unwrap();
+        assert!(m.report.lattice.is_none() && m.quads.len() > m.triangles.len(), "size {size}: {:?}", m.report);
+        assert_eq!(m.report.recombined, m.quads.len());
+        // Every curve has an even count, so every face had an even number of triangles before the
+        // pairing (Euler), and has an even number of them left.
+        assert_eq!(m.report.odd_curves, 0);
+        assert!(curve_segments(&m).values().all(|n| n % 2 == 0), "size {size}: {:?}", curve_segments(&m));
+        for f in [0, 1] {
+            let left = m.tri_face.iter().filter(|g| **g == f).count();
+            assert_eq!(left % 2, 0, "size {size}: {left} triangles on face {f}");
+        }
+        // No quadrilateral under the quality floor: its corners are within 30°–150°.
+        assert!(quad_angles(&m).iter().all(|a| (29.9..=150.1).contains(a)), "size {size}: {:?}", m.report);
+        // The faces conform along the hinge.
+        let uses = element_edge_uses(&m);
+        let on_hinge = |v: u32| m.points[v as usize][1].abs() < 1e-12 && m.points[v as usize][2].abs() < 1e-12;
+        assert!(uses.iter().filter(|((a, b), _)| on_hinge(*a) && on_hinge(*b)).all(|(_, u)| *u == 2));
+        assert!(uses.values().all(|u| *u <= 2));
+        assert_eq!(uses.values().filter(|u| **u == 1).count(), m.report.free_edges);
+    }
+}
+
+#[test]
+fn the_fast_quad_dominant_mesh_is_the_same_on_any_run_and_thread_count() {
+    let mut s = Soup::default();
+    s.cylinder(1.0, 2.0, 32, 0);
+    s.patch([-1.5, -1.5, 0.0], [3.0, 0.0, 0.0], [0.0, 3.0, 0.0], 3, 3, 1);
+    let run = || s.mesh_with(&[None, None], &fast_quad_dominant(0.05)).unwrap();
+    let one = fieldcraft_parallel::with_threads(1, run);
+    assert!(one.points.len() > 4 * GRAIN, "too small to spread over threads");
+    assert_eq!(one, fieldcraft_parallel::with_threads(1, run));
+    assert_eq!(one, fieldcraft_parallel::with_threads(4, run));
 }
 
 #[test]
@@ -795,6 +910,7 @@ fn a_cancelled_command_stops_the_pairing_and_the_checks() {
         let cancelled = |r: Result<()>| assert!(matches!(r, Err(Error::Model(fieldcraft_model::Error::Cancelled))), "{r:?}");
         cancelled(w.pair_triangles(&edges, &edge_groups(&edges), |_| true).map(|_| ()));
         cancelled(w.check_facing());
+        cancelled(w.even_curves());
         cancelled(w.measure([[0u32, 1, 2].as_slice()].into_iter()));
     });
 }

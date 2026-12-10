@@ -34,6 +34,11 @@
 //! conforming wherever the triangles were. With [`QuadMethod::Field`] ([`lattice`]), the
 //! triangles at the size carry Instant Meshes' orientation and position fields, whose lattice
 //! points each face is triangulated on and paired: quad-dominant, its rows along the curves.
+//! The fast method with [`ShellOptions::allow_triangles`] pairs the triangles at the size and
+//! splits nothing, after a pass that gives every curve an even number of segments: a face's
+//! triangles are then even in number (Euler: `t = 2v − b − 2 + 2h` for `v` vertices, `b` of them
+//! on the boundary, and `h` holes; Remacle et al., *Blossom-Quad*, IJNME 89(9), 2012, §4.2), so
+//! no face keeps one by its count alone.
 //!
 //! **Measures.** [`shell_quality`] gives the element counts, the spreads of corner angle, scaled
 //! Jacobian, warp and η, the share of regular interior vertices (d4) and the size efficiency τ of
@@ -124,7 +129,7 @@ pub struct ShellOptions {
     /// How quadrilaterals are made ([`ShellKind::Quad4`] only).
     pub method: QuadMethod,
     /// Whether a quadrilateral mesh may keep triangles (quad-dominant): the field method needs
-    /// it for now; the fast method splits every element into quadrilaterals and ignores it.
+    /// it for now; the fast method then pairs the triangles at the size and splits nothing.
     pub allow_triangles: bool,
 }
 
@@ -140,6 +145,8 @@ pub enum ShellKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuadMethod {
     /// The triangles at twice the size recombined in pairs and split once ([`quad`]): all-quad.
+    /// With [`ShellOptions::allow_triangles`], the triangles at the size paired and not split,
+    /// every curve in an even number of segments: quad-dominant.
     #[default]
     Fast,
     /// Option D of #1353: lattice points of Instant Meshes' fields, triangulated per face and
@@ -223,11 +230,16 @@ pub struct ShellReport {
     pub max_angle: f64,
     /// Elements with an angle below [`POOR_ANGLE`].
     pub poor: usize,
-    /// Quadrilateral meshes: triangle pairs recombined before the split.
+    /// Quadrilateral meshes: triangle pairs recombined (before the split, where there is one).
     pub recombined: usize,
     /// The field method's meshes: curves not divided into the number of equal segments nearest
     /// the size (the triangles around them were in the way).
     pub undivided_curves: usize,
+    /// The fast method's quad-dominant meshes: curves given one more segment to make their count
+    /// even, and curves left with an odd one (none of their segments splits into triangles with
+    /// area, or the sub-pass cap was reached).
+    pub evened: usize,
+    pub odd_curves: usize,
     /// Edges with one triangle (free edges) and with more than two (junctions).
     pub free_edges: usize,
     pub junction_edges: usize,
@@ -277,6 +289,9 @@ pub struct ShellMesh {
     pub curve_edges: Vec<(u32, u8, u32)>,
     pub report: ShellReport,
 }
+
+/// A segment of a curve: its length, its ends, its triangles.
+type Segment = (f64, u32, u32, Vec<u32>);
 
 /// Where a vertex may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,6 +431,8 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     // method keeps the curve nodes of the size.
     let remesh = match (options.kind, options.method) {
         (ShellKind::Tri3, _) | (ShellKind::Quad4, QuadMethod::Field) => size,
+        // Triangles paired as they are, with no split.
+        (ShellKind::Quad4, QuadMethod::Fast) if options.allow_triangles => size,
         (ShellKind::Quad4, QuadMethod::Fast) => 2.0 * size,
     };
     options.check_method()?;
@@ -530,12 +547,24 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
     if options.kind == ShellKind::Quad4 && options.method == QuadMethod::Field {
         w.divide_curves(crate::quad::QuadOptions::default().smoothing_sweeps)?;
     }
+    if options.kind == ShellKind::Quad4 && options.method == QuadMethod::Fast && options.allow_triangles {
+        w.even_curves()?;
+        fieldcraft_model::progress::check()?;
+        // Spread each added segment along its curve, and the triangles around it.
+        let sweeps = if w.report.evened > 0 { crate::quad::QuadOptions::default().smoothing_sweeps } else { 0 };
+        for _ in 0..sweeps {
+            fieldcraft_model::progress::check()?;
+            w.flip(false);
+            w.smooth();
+        }
+    }
     // Needles left where curves and junctions crowd the mesh go by Delaunay flips.
     w.flip(true);
     w.smooth();
     w.flip(true);
     match (options.kind, options.method) {
         (ShellKind::Tri3, _) => w.finish(),
+        (ShellKind::Quad4, QuadMethod::Fast) if options.allow_triangles => w.pair_at_size(),
         (ShellKind::Quad4, QuadMethod::Fast) => w.quadrangulate(crate::quad::QuadOptions::default().smoothing_sweeps),
         (ShellKind::Quad4, QuadMethod::Field) => w.lattice_quads(),
     }
@@ -710,17 +739,32 @@ impl Work<'_> {
         }
     }
 
-    /// The curve the curve edge `a`–`b` lies on, if it is one.
-    fn edge_curve(&self, a: u32, b: u32) -> Option<u32> {
+    /// The faces of the triangles `tris`, each once, in order.
+    fn faces_of(&self, tris: impl Iterator<Item = u32>) -> Vec<u32> {
+        let mut faces: Vec<u32> = tris.filter_map(|t| self.face.get(t as usize).copied()).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        faces
+    }
+
+    /// The curve the curve edge `a`–`b` of triangles `tris` lies on, if it is one.
+    fn edge_curve(&self, a: u32, b: u32, tris: impl Iterator<Item = u32>) -> Option<u32> {
         match (self.place_of(a), self.place_of(b)) {
             (Place::Curve(c), _) | (_, Place::Curve(c)) => Some(c),
             (Place::Corner, Place::Corner) => {
-                // Both ends are corners: a curve ending at both, the nearest to the midpoint when
-                // several do (two arcs between the same corners).
+                // Both ends are corners: a curve ending at both. When several do, one between the
+                // edge's own faces (two faces may run along one line without sharing it), then
+                // the nearest to the midpoint (two arcs between the same corners).
                 let ca = self.corner_curves.get(&a)?;
                 let cb = self.corner_curves.get(&b)?;
                 let m = mid(self.pt(a), self.pt(b));
-                ca.iter().filter(|c| cb.contains(c)).map(|&c| (dist(self.on_curve(c, m), m), c)).min_by(|x, y| x.0.total_cmp(&y.0)).map(|x| x.1)
+                let faces = self.faces_of(tris);
+                let other_faces = |c: u32| self.curves.get(c as usize).is_none_or(|curve| curve.faces != faces);
+                ca.iter()
+                    .filter(|c| cb.contains(c))
+                    .map(|&c| (other_faces(c), dist(self.on_curve(c, m), m), c))
+                    .min_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)))
+                    .map(|x| x.2)
             }
             _ => None,
         }
@@ -774,41 +818,10 @@ impl Work<'_> {
             let this = &*self;
             let mids = fieldcraft_parallel::map_grained(chosen.len(), GRAIN, |i| {
                 let Some((a, b, tris, curve_edge)) = chosen.get(i) else { return (Place::Corner, [0.0; 3]) };
-                let place = if *curve_edge {
-                    // A curve edge on no known curve: its midpoint stays on the chord.
-                    this.edge_curve(*a, *b).map_or(Place::Corner, Place::Curve)
-                } else {
-                    Place::Face(tris.first().and_then(|&t| this.face.get(t as usize)).copied().unwrap_or(0))
-                };
-                let chord = mid(this.pt(*a), this.pt(*b));
-                let m = this.on_geometry(place, chord);
-                // The halves of every triangle on the edge must keep facing its way with area;
-                // where the projected midpoint would fold one (on a hole's rim it may pass the
-                // opposite vertex), it stays on the chord, which halves them exactly.
-                let keeps = tris.iter().all(|&t| this.tris.get(t as usize).is_none_or(|tri| this.splits_cleanly(tri, *a, *b, m)));
-                (place, if keeps { m } else { chord })
+                this.split_point(*a, *b, tris, *curve_edge)
             });
             for ((a, b, tris, _), (place, m)) in chosen.into_iter().zip(mids) {
-                let mv = index(self.points.len())?;
-                self.points.push(m);
-                self.place.push(place);
-                for t in tris {
-                    let Some(tri) = self.tris.get(t as usize).copied() else { continue };
-                    let Some(k) = (0..3).find(|&k| {
-                        let (u, v) = (tri[k], tri[(k + 1) % 3]);
-                        (u == a && v == b) || (u == b && v == a)
-                    }) else {
-                        continue;
-                    };
-                    let (u, v, x) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
-                    let f = self.face.get(t as usize).copied().unwrap_or(0);
-                    if let Some(slot) = self.tris.get_mut(t as usize) {
-                        *slot = [u, mv, x];
-                    }
-                    self.tris.push([mv, v, x]);
-                    self.face.push(f);
-                }
-                self.report.splits += 1;
+                self.split_edge(a, b, &tris, place, m)?;
             }
         }
         self.report.stopped.split = true;
@@ -819,7 +832,7 @@ impl Work<'_> {
     fn split_point(&self, a: u32, b: u32, tris: &[u32], curve_edge: bool) -> (Place, P) {
         let place = if curve_edge {
             // A curve edge on no known curve: its midpoint stays on the chord.
-            self.edge_curve(a, b).map_or(Place::Corner, Place::Curve)
+            self.edge_curve(a, b, tris.iter().copied()).map_or(Place::Corner, Place::Curve)
         } else {
             Place::Face(tris.first().and_then(|&t| self.face.get(t as usize)).copied().unwrap_or(0))
         };
@@ -857,18 +870,89 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// Give every curve an even number of segments, by splitting the longest segment of each odd
+    /// one (the module docs: every face then has an even number of triangles). Where two curves'
+    /// longest segments share a triangle, the later curve splits its longest segment on no
+    /// triangle already split in the sub-pass, or waits for the next one. A segment too short
+    /// for a midpoint between its ends is passed over, and a curve with no other stays odd.
+    fn even_curves(&mut self) -> Result<()> {
+        for _ in 0..MAX_SUBPASSES {
+            fieldcraft_model::progress::check()?;
+            let edges = edge_list(&self.tris);
+            let mut curves: std::collections::BTreeMap<u32, Vec<Segment>> = Default::default();
+            for (a, b, r) in edge_groups(&edges) {
+                let Some(group) = edges.get(r) else { continue };
+                if self.is_curve_edge(group)
+                    && let Some(c) = self.edge_curve(a, b, group.iter().map(|e| e.2))
+                {
+                    let tris = group.iter().map(|e| e.2).collect();
+                    curves.entry(c).or_default().push((dist(self.pt(a), self.pt(b)), a, b, tris));
+                }
+            }
+            curves.retain(|_, list| list.len() % 2 == 1);
+            let odd = curves.len();
+            self.report.odd_curves = odd;
+            if odd == 0 {
+                return Ok(());
+            }
+            let mut busy = vec![false; self.tris.len()];
+            let mut chosen: Vec<(u32, u32, Vec<u32>, Place, P)> = Vec::new();
+            for mut list in curves.into_values() {
+                list.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
+                let free = |s: &Segment| s.3.iter().all(|&t| busy.get(t as usize) == Some(&false));
+                let split = list.into_iter().filter(free).find_map(|(_, a, b, tris)| {
+                    let (place, m) = self.split_point(a, b, &tris, true);
+                    self.halves_have_area(a, b, &tris, m).then_some((a, b, tris, place, m))
+                });
+                let Some((a, b, tris, place, m)) = split else { continue };
+                for &t in &tris {
+                    if let Some(x) = busy.get_mut(t as usize) {
+                        *x = true;
+                    }
+                }
+                chosen.push((a, b, tris, place, m));
+            }
+            if chosen.is_empty() {
+                return Ok(());
+            }
+            let added: usize = chosen.iter().map(|c| c.2.len()).sum();
+            if self.tris.len() + added > self.max_elements {
+                return Err(Error::Limit(format!("refining reached the {} elements allowed: mesh coarser or allow more", self.max_elements)));
+            }
+            self.report.odd_curves = odd.saturating_sub(chosen.len());
+            for (a, b, tris, place, m) in chosen {
+                self.split_edge(a, b, &tris, place, m)?;
+                self.report.evened += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether splitting the edge `a`–`b` of triangles `tris` at `m` leaves every half facing as
+    /// its triangle does and with area, exactly (a rounded chord midpoint may fall on an end).
+    fn halves_have_area(&self, a: u32, b: u32, tris: &[u32], m: P) -> bool {
+        tris.iter().filter_map(|&t| self.tris.get(t as usize)).all(|tri| {
+            let before = tri.map(|w| self.pt(w));
+            self.halves(tri, a, b, m).is_none_or(|halves| halves.into_iter().all(|after| exact::same_facing(before, after)))
+        })
+    }
+
     /// Whether splitting the edge `a`–`b` of `tri` at `m` leaves two triangles that face as
     /// `tri` does, unfolded and with area.
     fn splits_cleanly(&self, tri: &[u32; 3], a: u32, b: u32, m: P) -> bool {
-        let Some(k) = (0..3).find(|&k| {
+        let before = tri.map(|w| self.pt(w));
+        self.halves(tri, a, b, m).is_none_or(|halves| halves.into_iter().all(|after| self.keeps(before, after)))
+    }
+
+    /// The two triangles that splitting the edge `a`–`b` of `tri` at `m` makes, or `None` when
+    /// `tri` does not have that edge.
+    fn halves(&self, tri: &[u32; 3], a: u32, b: u32, m: P) -> Option<[[P; 3]; 2]> {
+        let k = (0..3).find(|&k| {
             let (u, v) = (tri[k], tri[(k + 1) % 3]);
             (u == a && v == b) || (u == b && v == a)
-        }) else {
-            return true;
-        };
-        let (u, v, x) = (tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]);
-        let before = tri.map(|w| self.pt(w));
-        [[self.pt(u), m, self.pt(x)], [m, self.pt(v), self.pt(x)]].into_iter().all(|after| self.keeps(before, after))
+        })?;
+        let (u, v, x) = (self.pt(tri[k]), self.pt(tri[(k + 1) % 3]), self.pt(tri[(k + 2) % 3]));
+        Some([[u, m, x], [m, v, x]])
     }
 
     /// Whether triangle `after`, replacing `before`, keeps area, turns by at most
@@ -947,7 +1031,7 @@ impl Work<'_> {
             }
             let curve_edge = self.is_curve_edge(group);
             let edge_tris: Vec<u32> = group.iter().map(|e| e.2).collect();
-            let curve = if quota.is_some() && curve_edge { self.edge_curve(a, b) } else { None };
+            let curve = if quota.is_some() && curve_edge { self.edge_curve(a, b, edge_tris.iter().copied()) } else { None };
             if let Some(q) = &quota
                 && curve.and_then(|c| q.get(&c)).is_none_or(|left| *left == 0)
             {
@@ -1052,7 +1136,7 @@ impl Work<'_> {
         for (a, b, r) in edge_groups(edges) {
             let Some(group) = edges.get(r.clone()) else { continue };
             if self.is_curve_edge(group)
-                && let Some(c) = self.edge_curve(a, b)
+                && let Some(c) = self.edge_curve(a, b, group.iter().map(|e| e.2))
             {
                 curves.entry(c).or_default().push((dist(self.pt(a), self.pt(b)), a, b, r));
             }
@@ -1429,7 +1513,7 @@ impl Work<'_> {
             if !self.is_curve_edge(group) {
                 continue;
             }
-            let Some(c) = self.edge_curve(a, b) else { continue };
+            let Some(c) = self.edge_curve(a, b, group.iter().map(|e| e.2)) else { continue };
             for &(_, _, t) in group {
                 let Some(tri) = self.tris.get(t as usize) else { continue };
                 if let Some(k) = (0..3).find(|&k| {

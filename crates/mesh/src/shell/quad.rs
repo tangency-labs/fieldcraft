@@ -16,6 +16,9 @@
 //! turns over and the smallest scaled Jacobian around it does not drop (Freitag, *On combining
 //! Laplacian and optimization-based mesh smoothing techniques*, AMD 220, ASME 1997). Every corner
 //! of the result is checked to turn left about its face's normal, exactly.
+//!
+//! With [`super::ShellOptions::allow_triangles`] nothing is split ([`Work::pair_at_size`]): the
+//! triangles at the size are paired the same way, and those left stay triangles (quad-dominant).
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -82,7 +85,7 @@ impl Work<'_> {
         for (a, b, r) in groups {
             let Some(group) = edges.get(r.clone()) else { continue };
             if self.is_curve_edge(group) {
-                curve_of.insert((*a, *b), self.edge_curve(*a, *b));
+                curve_of.insert((*a, *b), self.edge_curve(*a, *b, group.iter().map(|e| e.2)));
             }
         }
         curve_of
@@ -189,6 +192,20 @@ impl Work<'_> {
         // The last long step of both quad methods: a cancel during it still stops the mesh.
         fieldcraft_model::progress::check()?;
         Ok(())
+    }
+
+    /// The triangles at the size paired into quadrilaterals inside each face and not split: the
+    /// fast method's quad-dominant mesh (option B of #1353). A pair under
+    /// [`super::lattice::MIN_QUAD_QUALITY`] stays two triangles, and every element is checked
+    /// exactly, as for the field method.
+    pub(super) fn pair_at_size(mut self) -> Result<ShellMesh> {
+        fieldcraft_model::progress::stage("shell: quadrilaterals", None, "");
+        fieldcraft_model::progress::check()?;
+        self.compact()?;
+        let edges = edge_list(&self.tris);
+        let groups = edge_groups(&edges);
+        let curve_of = self.curve_of(&edges, &groups);
+        self.pair_and_finish(&edges, &groups, &curve_of, None)
     }
 
     /// Recombine, split, smooth and check: the all-quad shell mesh.

@@ -1327,6 +1327,13 @@ faces and bodies share an edge.
   Jacobian around the node does not drop (Freitag 1997, B7.4), and the exact corner test about the
   face normal. The cross-field point placement of the shell survey (P3.4) can replace the
   recombination later without changing the rest.
+- **Quad-dominant by the fast method** (`"allow_triangles": true`, #1399, option B of #1353): the
+  triangles at the size paired the same way and not split. First the longest segment of every curve
+  with an odd number of them is split, so each face has an even number of triangles (Euler:
+  t = 2v − b − 2 + 2h), which a pairing that leaves none needs: J.-F. Remacle et al.,
+  *Blossom-Quad*, IJNME 89(9):1102–1119, 2012, §4.2, DOI
+  [10.1002/nme.3279](https://doi.org/10.1002/nme.3279) (paper only), applied here to curves so
+  that the faces and bodies on both sides keep sharing their nodes.
 - **Orientation (cross) field over the shell** (`shell::field`, #1400; the aligned quad
   meshers of #1353 place points along it). Extrinsic 4-RoSy smoothing: neighbouring crosses
   compared in 3D by their best-matching representatives, so the field follows sharp features and

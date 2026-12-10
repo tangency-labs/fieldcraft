@@ -44,6 +44,7 @@
 //! the mesh is the same on every run, thread count and platform.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::field::position::{Fields, fields};
 use super::field::{FieldInput, FieldOptions};
@@ -192,7 +193,8 @@ impl Work<'_> {
         }
         self.tris = tris;
         self.face = tri_face;
-        self.pair_and_finish(&curve_of, report)
+        let edges = edge_list(&self.tris);
+        self.pair_and_finish(&edges, &edge_groups(&edges), &curve_of, Some(report))
     }
 
     /// One face's lattice triangulation, or `None` when the face keeps its own triangles (it
@@ -387,11 +389,17 @@ impl Work<'_> {
     }
 
     /// Pair the triangles into quadrilaterals inside each face, check, measure and number the
-    /// mesh: quadrilaterals first, then the triangles left.
-    fn pair_and_finish(mut self, curve_of: &CurveOf, report: LatticeReport) -> Result<ShellMesh> {
+    /// mesh: quadrilaterals first, then the triangles left. `edges` and `groups` are the
+    /// triangles' own, `report` the field method's.
+    pub(super) fn pair_and_finish(
+        mut self,
+        edges: &[(u32, u32, u32)],
+        groups: &[(u32, u32, Range<usize>)],
+        curve_of: &CurveOf,
+        report: Option<LatticeReport>,
+    ) -> Result<ShellMesh> {
         fieldcraft_model::progress::check()?;
-        let edges = edge_list(&self.tris);
-        let (pairs, used) = self.pair_triangles(&edges, &edge_groups(&edges), |q| q >= MIN_QUAD_QUALITY)?;
+        let (pairs, used) = self.pair_triangles(edges, groups, |q| q >= MIN_QUAD_QUALITY)?;
         fieldcraft_model::progress::check()?;
         // Quadrilaterals in the order of their first triangle, then the triangles left in theirs.
         let mut chosen: Vec<(u32, [u32; 4])> = pairs.iter().map(|&(t1, t2, quad)| (t1.min(t2), quad)).collect();
@@ -432,7 +440,7 @@ impl Work<'_> {
         self.measure(elements())?;
         self.tris = tris;
         self.report.recombined = quads.len();
-        self.report.lattice = Some(report);
+        self.report.lattice = report;
 
         // Drop the nodes no element uses (the size's interior nodes of faces the lattice meshed).
         let mut used_node = vec![false; self.points.len()];
