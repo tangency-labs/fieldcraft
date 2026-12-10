@@ -341,6 +341,26 @@ fn any_tangent(n: P) -> P {
 const X: P = [1.0, 0.0, 0.0];
 const Z: P = [0.0, 0.0, 1.0];
 
+/// The direction of a surface normal, however short: one whose length squared would underflow (a
+/// triangle with sides near 1e-80) is scaled by its largest component first. Any other is
+/// [`unit`]'s, bit for bit.
+fn direction(v: P) -> Option<P> {
+    let m = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    if m > 0.0 && m * m < f64::MIN_POSITIVE / f64::EPSILON { unit(v.map(|x| x / m)) } else { unit(v) }
+}
+
+/// The unit normal of the triangle `a`, `b`, `c` from its sides scaled by their largest
+/// component: for sides so short that their cross product itself underflows (near 1e-160), where
+/// [`direction`] of the product has nothing left to scale. None for a degenerate triangle.
+fn scaled_normal(a: P, b: P, c: P) -> Option<P> {
+    let (u, v) = (sub(b, a), sub(c, a));
+    let m = u.iter().chain(&v).fold(0.0f64, |m, x| m.max(x.abs()));
+    if !(m > 0.0 && m.is_finite()) {
+        return None;
+    }
+    unit(cross(u.map(|x| x / m), v.map(|x| x / m)))
+}
+
 /// A vertex's place on the next coarser level when it has none (see [`Level::coarsen`]).
 const ISOLATED: u32 = u32::MAX;
 
@@ -642,14 +662,15 @@ pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossFi
     let mut areas = vec![0.0; n];
     for tri in input.triangles {
         let c = super::normal(pt(tri[0]), pt(tri[1]), pt(tri[2]));
+        let own = direction(c).or_else(|| scaled_normal(pt(tri[0]), pt(tri[1]), pt(tri[2])));
         for &v in tri {
             let v = v as usize;
             sums[v] = add(sums[v], c);
-            first[v] = first[v].or(unit(c));
+            first[v] = first[v].or(own);
             areas[v] += norm(c) / 6.0;
         }
     }
-    let mut normals: Vec<P> = sums.iter().zip(&first).map(|(s, f)| unit(*s).or(*f).unwrap_or(Z)).collect();
+    let mut normals: Vec<P> = sums.iter().zip(&first).map(|(s, f)| direction(*s).or(*f).unwrap_or(Z)).collect();
     let surface_normals = normals.clone();
 
     // Constraints: a vertex with exactly two curve edges, both of one curve, and not a declared
