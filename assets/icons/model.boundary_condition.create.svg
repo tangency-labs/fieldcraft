@@ -1,9 +1,22 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>model.boundary_condition.create</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M12 6 L6 16 L18 16 Z" fill="#2d4e70" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M10.2 6 C10.2 5.006 11.006 4.2 12 4.2 C12.994 4.2 13.8 5.006 13.8 6 C13.8 6.994 12.994 7.8 12 7.8 C11.006 7.8 10.2 6.994 10.2 6 Z" fill="#4f9ce8"/>
-    <path d="M4 19 L20 19 M5 19 L3 21.5 M8 19 L6 21.5 M11 19 L9 21.5 M14 19 L12 21.5 M17 19 L15 21.5 M20 19 L18 21.5" fill="none" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-2">
+      <path d="M0 0 L64 0 L64 64 L0 64 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-3">
+      <path d="M3.13 4.856 L56.999 4.856 L56.999 58.725 L3.13 58.725 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-2)">
+      <g clip-path="url(#clip-path-3)">
+        <path d="M30.146 12.106 L42.917 32.175 L17.376 32.175 Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55"/>
+        <circle cx="21.025" cy="37.648" r="4.561" fill="#b9ddf8" stroke="#34465b" stroke-width="1.6"/>
+        <circle cx="30.146" cy="37.648" r="4.561" fill="#b9ddf8" stroke="#34465b" stroke-width="1.6"/>
+        <circle cx="39.268" cy="37.648" r="4.561" fill="#b9ddf8" stroke="#34465b" stroke-width="1.6"/>
+        <path d="M21.025 43.121 L13.727 52.243 M28.322 43.121 L21.025 52.243 M35.62 43.121 L28.322 52.243 M42.917 43.121 L35.62 52.243" fill="none" stroke="#236ead" stroke-width="1.8"/>
+        <path d="M13.727 43.121 L50.215 43.121" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      </g>
+    </g>
   </g>
 </svg>

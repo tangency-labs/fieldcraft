@@ -102,7 +102,7 @@ pub fn selection_json(app: &ModelApp) -> Value {
     let s = &app.pick.selection;
     json!({
         "filter": app.pick.filter,
-        "box_mode": app.pick.box_mode,
+        "box_mode": app.pick.tool.by == crate::selection::tools::By::Box,
         "count": s.len(),
         "capped": s.capped(),
         "summary": s.summary(),
@@ -136,7 +136,8 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
             .map_err(|_| format!("`filter` must be one of {}", Filter::ALL.map(|f| json!(f).as_str().unwrap_or_default().to_string()).join(", ")))?;
     }
     if let Some(on) = p.get("box_mode") {
-        app.pick.box_mode = on.as_bool().ok_or("`box_mode` must be true or false")?;
+        let on = on.as_bool().ok_or("`box_mode` must be true or false")?;
+        app.pick.tool.by = if on { crate::selection::tools::By::Box } else { crate::selection::tools::By::Click };
     }
     let mode = match p.get("mode") {
         None => Mode::Replace,
@@ -144,9 +145,6 @@ fn select(app: &mut ModelApp, p: &Value) -> Result<Value, String> {
     };
     let at = p.get("at").map(|v| points::<2>(v, "at", "a point [x, y]")).transpose()?;
     let corners = p.get("box").map(|v| points::<4>(v, "box", "[x0, y0, x1, y1]")).transpose()?;
-    if corners.is_some() && !app.pick.filter.boxes() {
-        return Err(format!("box selection picks nodes, element faces or elements, not {}", app.pick.filter.label().to_lowercase()));
-    }
     if (at.is_some() || corners.is_some()) && app.viewport.rect.is_none() {
         return Err("the viewport has not been drawn yet".into());
     }
@@ -376,11 +374,14 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                         return err(e);
                     }
                     // The workspace and its tab stay together: a tab brings its workspace, a
-                    // workspace alone its first tab.
+                    // workspace alone its first tab. Both move from the shown workspace, so
+                    // entering one reacts as a click there does.
+                    let asked = u.workspace;
+                    u.workspace = app.ui.workspace;
                     if p.get("tab").is_some() {
                         u.select_tab(u.tab);
                     } else if p.get("workspace").is_some() {
-                        u.select_workspace(u.workspace);
+                        u.select_workspace(asked);
                     }
                     let prev_ui = app.ui.clone();
                     let sync_show_tree = p.get("show_tree").is_some();
@@ -986,25 +987,21 @@ mod tests {
         }
     }
 
-    /// A meshed model's Materials node shows a highlighted ghost row; a click on it opens the
-    /// material form, and `ui.inspect` reports each node's state.
+    /// `ui.inspect` reports the browser as drawn: a meshed model shows Mesh with its mark and no
+    /// Materials node (the browser lists only what the model has).
     #[test]
-    fn a_ghost_row_click_starts_its_command() {
+    fn ui_inspect_reports_only_the_nodes_the_model_fills() {
         let mut app = ModelApp::new(Session::default());
         let ctx = egui::Context::default();
         let cube = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
         app.run("mesh.block", json!({"body": "B", "kind": "hex8", "corners": cube, "divisions": [1, 1, 1]})).unwrap();
         frame(&mut app, &ctx);
         let browser = call_in(&mut app, &ctx, "ui.inspect", json!({}))["result"]["browser"].clone();
-        let materials = browser.as_array().and_then(|b| b.iter().find(|n| n["node"] == "materials")).cloned().unwrap_or_default();
-        assert_eq!(materials["state"], "next", "{browser}");
-        assert_eq!(materials["add"][0]["command"], "model.material.create");
-        let at = app.layout[crate::browser::ghost_region(fieldcraft_engine::progress::Stage::Material)].center();
-        call_in(&mut app, &ctx, "ui.click", json!({"x": at.x, "y": at.y}));
-        for _ in 0..4 {
-            frame(&mut app, &ctx);
-        }
-        assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("model.material.create"));
+        let node = |name: &str| browser.as_array().and_then(|b| b.iter().find(|n| n["node"] == name)).cloned().unwrap_or_default();
+        assert_eq!(node("mesh")["shown"], true, "{browser}");
+        assert_eq!(node("materials")["shown"], false, "{browser}");
+        assert_eq!(node("materials")["state"], Value::Null, "{browser}");
+        assert!(app.layout.keys().all(|k| !k.starts_with("browser/add/")));
     }
 
     /// The cantilever's free end (x = 100), looked at from +x: picked by a simulated click and
@@ -1136,7 +1133,6 @@ mod tests {
             json!({"at": [1, 2, 3]}),
             json!({"box": [0, 0, 1]}),
             json!({"box": [0, f64::MAX, 1, 1]}),
-            json!({"filter": "faces", "box": [0, 0, 100, 100]}),
             json!({"nodes": [0]}),
             json!({"faces": [{"element": 1}]}),
             json!({"geometry": [{"body": "B", "face": ""}]}),
@@ -1180,9 +1176,9 @@ mod tests {
     fn a_form_started_elsewhere_shows_its_tab() {
         use fieldcraft_engine::catalogue::{Tab, Workspace};
         let mut app = ModelApp::new(Session::default());
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Geometry));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Geometry));
         assert_eq!(call(&mut app, "ui.start", json!({"command": "model.material.create"}))["result"]["dialog"], "model.material.create");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Properties));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Materials));
     }
 
     /// Deleting a definition in use is refused: `ui.prompt` "delete" answers why, deletes nothing
@@ -1395,9 +1391,9 @@ mod tests {
         assert_eq!(call(&mut app, "ui.set", json!({"tab": "nope"}))["ok"], false);
         // A workspace brings its first tab; a tab brings its workspace.
         let r = call(&mut app, "ui.set", json!({"workspace": "model"}));
-        assert_eq!((r["result"]["workspace"].as_str(), r["result"]["tab"].as_str()), (Some("model"), Some("properties")));
-        let r = call(&mut app, "ui.set", json!({"tab": "solve"}));
-        assert_eq!(r["result"]["workspace"], "analysis");
+        assert_eq!((r["result"]["workspace"].as_str(), r["result"]["tab"].as_str()), (Some("model"), Some("materials")));
+        let r = call(&mut app, "ui.set", json!({"tab": "view"}));
+        assert_eq!(r["result"]["workspace"], "results");
         let r = call(&mut app, "ui.start", json!({"command": "mesh.order.quadratic"}));
         assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("Quadratic is coming soon (M2)")));
     }
@@ -1426,7 +1422,7 @@ mod tests {
         assert_eq!(r["ok"], true, "{r}");
         let panels = r["result"]["panels"].as_array().expect("ui.inspect.panels array");
         let ids: Vec<&str> = panels.iter().filter_map(|p| p["id"].as_str()).collect();
-        assert_eq!(ids, vec!["browser", "history", "inspector", "results"]);
+        assert_eq!(ids, vec!["browser", "history", "inspector", "study"]);
         for panel in panels {
             for key in ["id", "visible", "has_content", "host", "zone", "rect", "active_title", "native_supported"] {
                 assert!(panel.get(key).is_some(), "missing {key} in {panel}");

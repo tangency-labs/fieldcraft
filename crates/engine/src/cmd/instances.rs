@@ -28,7 +28,19 @@ pub const SET: CommandSpec = CommandSpec {
     run: create_set,
 };
 
-/// Synchronise [`Model::instances`] from `design`.
+pub const RENAME: CommandSpec = CommandSpec {
+    id: "assembly.instance.rename",
+    label: "Rename Instance",
+    params: r#"{"instance"?: "Jaw:2", "component"?: "Jaw", "to": "Left jaw"} — give exactly one of `instance` (by id, hierarchical path or unique display name) or `component`. An instance's display name (and the hierarchical `path` of it and its descendants) becomes `to`; its id never changes, so sets made from it keep working. A component is renamed on every instance placed from it. `to` is refused when empty, too long, holding a control character (or `/` for an instance), or already used by another instance (or component)"#,
+    form: Some(super::forms::ASSEMBLY_INSTANCE_RENAME),
+    kind: CommandKind::Model,
+    requires: &[],
+    run: rename,
+};
+
+/// Synchronise [`Model::instances`] from `design`. An instance the model already holds (same id)
+/// keeps the model's names (`name`, `path`, `component`): a rename (`assembly.instance.rename`)
+/// outlives reopening the model and re-reading its design.
 ///
 /// When `in_geometry_frame` is true, translations stay in millimetres (the enclosing
 /// `Frame::Geometry` execution converts them back to SI metres); otherwise they are converted
@@ -47,7 +59,15 @@ pub(crate) fn sync_model_instances(model: &mut Model, design: &Design, in_geomet
             inst
         })
         .collect();
-    model.set_instances(converted)?;
+    let stored: std::collections::HashMap<&str, &PartInstance> = model.instances().iter().map(|i| (i.id.as_str(), i)).collect();
+    let merged: Vec<PartInstance> = converted
+        .into_iter()
+        .map(|inst| match stored.get(inst.id.as_str()) {
+            Some(kept) => PartInstance { name: kept.name.clone(), path: kept.path.clone(), component: kept.component.clone(), ..inst },
+            None => inst,
+        })
+        .collect();
+    model.set_instances(merged)?;
     Ok(())
 }
 
@@ -113,6 +133,27 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+fn rename(s: &mut Session, p: &Value) -> Result<Value> {
+    let to = match p.get("to") {
+        Some(Value::String(t)) => t.as_str(),
+        None | Some(Value::Null) => return Err(EngineError::param("to", ProblemKind::Required)),
+        Some(_) => return Err(EngineError::param("to", ProblemKind::NotAName)),
+    };
+    match (opt_non_empty_str(p, "instance")?, opt_non_empty_str(p, "component")?) {
+        (None, None) => Err(EngineError::Params("give one of `instance` or `component`".into())),
+        (Some(_), Some(_)) => Err(EngineError::Params("give either `instance` or `component`, not both".into())),
+        (Some(key), None) => {
+            let id = s.model.instance(key).map(|i| i.id.clone());
+            s.model.rename_instance(key, to)?;
+            Ok(json!({"instance": id, "name": to}))
+        }
+        (None, Some(from)) => {
+            s.model.rename_component(from, to)?;
+            Ok(json!({"component": to}))
+        }
+    }
+}
+
 fn create_set(s: &mut Session, p: &Value) -> Result<Value> {
     let set_name = super::name(p)?.to_string();
     let instance_key = opt_non_empty_str(p, "instance")?;
@@ -151,6 +192,122 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    fn rename_session() -> Session {
+        let script = r#"{"commands": [
+            {"command": "component.create", "params": {"name": "Jaw"}},
+            {"command": "solid.box", "params": {"length": 10, "width": 4, "height": 2, "body_name": "B"}},
+            {"command": "component.activate", "params": {"component": "root"}},
+            {"command": "occurrence.copy", "params": {"component": "Jaw", "translate": [100, 0, 0]}}
+        ]}"#;
+        let bytes = fieldcraft_geometry::script_design(script).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        s
+    }
+
+    #[test]
+    fn rename_instance_keeps_id_and_sets_and_undoes() {
+        let mut s = rename_session();
+        s.execute("assembly.instance.set", &json!({"name": "J2", "instance": "Jaw:2"})).unwrap();
+        let before = s.model.instance("Jaw:2").unwrap().clone();
+        let r = s.execute("assembly.instance.rename", &json!({"instance": "Jaw:2", "to": "Left jaw"})).unwrap();
+        assert_eq!(r["name"], json!("Left jaw"));
+        let after = s.model.instance("Left jaw").unwrap();
+        assert_eq!((after.id.as_str(), after.path.as_str()), (before.id.as_str(), "Left jaw"));
+        assert!(s.model.instance("Jaw:2").is_none());
+        assert!(s.model.set("J2").is_some());
+        assert_eq!(s.model.instance_of_body("B (Jaw:2)").unwrap().id, before.id);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.model.instance("Jaw:2").unwrap().name, "Jaw:2");
+    }
+
+    /// A renamed instance and component keep their names through save and reopen, where the design
+    /// is read again.
+    #[test]
+    fn a_rename_outlives_save_and_reopen() {
+        let script = r#"{"commands": [
+            {"command": "component.create", "params": {"name": "Jaw"}},
+            {"command": "solid.box", "params": {"length": 10, "width": 4, "height": 2, "body_name": "B"}},
+            {"command": "component.activate", "params": {"component": "root"}},
+            {"command": "occurrence.copy", "params": {"component": "Jaw", "translate": [100, 0, 0]}}
+        ]}"#;
+        let bytes = fieldcraft_geometry::script_design(script).unwrap();
+        let (dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        s.execute("assembly.instance.rename", &json!({"instance": "Jaw:2", "to": "Left jaw"})).unwrap();
+        s.execute("assembly.instance.rename", &json!({"component": "Jaw", "to": "Clamp jaw"})).unwrap();
+        let model_path = std::path::Path::new(&path).with_extension("fieldcraft");
+        s.execute("file.save_as", &json!({"path": model_path})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": model_path})).unwrap();
+        assert!(reopened.model.instance("Left jaw").is_some(), "{:?}", reopened.model.instances());
+        assert!(reopened.model.instances().iter().all(|i| i.component == "Clamp jaw"));
+        drop(dir);
+    }
+
+    #[test]
+    fn rename_component_renames_every_instance_and_undoes() {
+        let mut s = rename_session();
+        s.execute("assembly.instance.rename", &json!({"component": "Jaw", "to": "Clamp jaw"})).unwrap();
+        assert!(s.model.instances().iter().all(|i| i.component == "Clamp jaw"));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.model.instances().iter().all(|i| i.component == "Jaw"));
+    }
+
+    #[test]
+    fn rename_refusals_leave_the_model_unchanged() {
+        let mut s = rename_session();
+        let before = s.model.instances().to_vec();
+        let long = "x".repeat(64 * 1024 + 1);
+        let bad = [
+            json!({"to": "A"}),
+            json!({"instance": "Jaw:1", "component": "Jaw", "to": "A"}),
+            json!({"instance": "Nope", "to": "A"}),
+            json!({"component": "Nope", "to": "A"}),
+            json!({"instance": "Jaw:1", "to": ""}),
+            json!({"instance": "Jaw:1", "to": long}),
+            json!({"instance": "Jaw:1", "to": "a\nb"}),
+            json!({"instance": "Jaw:1", "to": "a/b"}),
+            json!({"instance": "Jaw:1", "to": "Jaw:2"}),
+            json!({"instance": "Jaw:1"}),
+            json!({"instance": "Jaw:1", "to": 5}),
+            json!({"component": "Jaw", "to": ""}),
+        ];
+        for params in bad {
+            assert!(s.execute("assembly.instance.rename", &params).is_err(), "{params}");
+            assert_eq!(s.model.instances(), before.as_slice(), "{params}");
+        }
+        // A component name already in use by another component is refused.
+        let mut other = s.model.instances().to_vec();
+        other[0].component = "Other".into();
+        s.model.set_instances(other.clone()).unwrap();
+        assert!(s.execute("assembly.instance.rename", &json!({"component": "Jaw", "to": "Other"})).is_err());
+        assert_eq!(s.model.instances(), other.as_slice());
+    }
+
+    #[test]
+    fn rename_instance_rewrites_descendant_paths() {
+        let make = |id: &str, name: &str, path: &str, parent: Option<&str>| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: vec![1],
+            name: name.into(),
+            path: path.into(),
+            component: "Part".into(),
+            parent: parent.map(str::to_string),
+            transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            bodies: Vec::new(),
+            visible: true,
+            suppressed: false,
+        };
+        let mut s = Session::default();
+        s.model.set_instances(vec![make("1", "Sub:1", "Sub:1", None), make("1/2", "Pin:2", "Sub:1/Pin:2", Some("1"))]).unwrap();
+        s.execute("assembly.instance.rename", &json!({"instance": "1", "to": "Frame"})).unwrap();
+        assert_eq!(s.model.instance("1/2").unwrap().path, "Frame/Pin:2");
+        assert_eq!(s.model.instance("1").unwrap().path, "Frame");
+    }
 
     #[test]
     fn assembly_instance_lists_and_maps_sets_with_display_units() {

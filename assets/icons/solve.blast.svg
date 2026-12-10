@@ -1,8 +1,20 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>solve.blast</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M12 2.5 L14.645 8.359 L21.035 9.064 L16.28 13.391 L17.584 19.686 L12 16.5 L6.416 19.686 L7.72 13.391 L2.965 9.064 L9.355 8.359 Z" fill="#f0b44a" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M10 12 C10 10.895 10.895 10 12 10 C13.105 10 14 10.895 14 12 C14 13.105 13.105 14 12 14 C10.895 14 10 13.105 10 12 Z" fill="#2d4e70"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M-1.15 -3.8 L62.85 -3.8 L62.85 60.2 L-1.15 60.2 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <circle cx="10.85" cy="10.2" r="5" fill="#236ead"/>
+      <path d="M25.79 8.89 C26.176 13.307 24.589 17.668 21.454 20.804 C18.318 23.939 13.957 25.526 9.54 25.14" fill="none" stroke="#236ead" stroke-width="3"/>
+      <path d="M34.76 8.11 C35.378 15.177 32.838 22.156 27.822 27.172 C22.806 32.188 15.827 34.728 8.76 34.11" fill="none" stroke="#236ead" stroke-width="3" opacity="0.7"/>
+      <path d="M43.72 7.32 C44.57 17.037 41.077 26.633 34.18 33.53 C27.283 40.427 17.687 43.92 7.97 43.07" fill="none" stroke="#236ead" stroke-width="3" opacity="0.45"/>
+      <path d="M41.85 28.68 L56.81 37.32 L41.85 45.96 L26.89 37.32 Z" fill="#e2e8ef"/>
+      <path d="M26.89 37.32 L41.85 45.96 L41.85 57.48 L26.89 48.84 Z" fill="#b8c3cf"/>
+      <path d="M56.81 37.32 L41.85 45.96 L41.85 57.48 L56.81 48.84 Z" fill="#8e9faf"/>
+      <path d="M41.85 45.96 L26.89 37.32 M41.85 45.96 L56.81 37.32 M41.85 45.96 L41.85 57.48" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M41.85 28.68 L56.81 37.32 L56.81 48.84 L41.85 57.48 L26.89 48.84 L26.89 37.32 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

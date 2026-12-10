@@ -1,12 +1,14 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.node.merge</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M4 5 L9.5 10.5 M6.43 9.6 L9.5 10.5 L8.6 7.43" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M4 19 L9.5 13.5 M8.6 16.57 L9.5 13.5 L6.43 14.4" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M2.4 5 C2.4 4.116 3.116 3.4 4 3.4 C4.884 3.4 5.6 4.116 5.6 5 C5.6 5.884 4.884 6.6 4 6.6 C3.116 6.6 2.4 5.884 2.4 5 Z" fill="#dde2ea"/>
-    <path d="M2.4 19 C2.4 18.116 3.116 17.4 4 17.4 C4.884 17.4 5.6 18.116 5.6 19 C5.6 19.884 4.884 20.6 4 20.6 C3.116 20.6 2.4 19.884 2.4 19 Z" fill="#dde2ea"/>
-    <path d="M10.4 12 C10.4 10.564 11.564 9.4 13 9.4 C14.436 9.4 15.6 10.564 15.6 12 C15.6 13.436 14.436 14.6 13 14.6 C11.564 14.6 10.4 13.436 10.4 12 Z" fill="#4f9ce8" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M15.6 12 L21 12" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <circle cx="11.955" cy="16.032" r="5.2" fill="#236ead" stroke="#34465b" stroke-width="1.6"/>
+      <circle cx="11.955" cy="48.032" r="5.2" fill="#236ead" stroke="#34465b" stroke-width="1.6"/>
+      <path d="M17.955 19.532 L28.585 24.852" fill="none" stroke="#236ead" stroke-width="3.4"/>
+      <path d="M33.955 27.532 L25.165 28.332 L29.325 20.022 Z" fill="#236ead" stroke="#236ead" stroke-width="1.4"/>
+      <path d="M17.955 44.532 L28.585 39.212" fill="none" stroke="#236ead" stroke-width="3.4"/>
+      <path d="M33.955 36.532 L29.325 44.042 L25.165 35.732 Z" fill="#236ead" stroke="#236ead" stroke-width="1.4"/>
+      <circle cx="46.955" cy="32.032" r="10" fill="#b9ddf8" stroke="#236ead" stroke-width="2"/>
+      <path d="M53.355 32.032 C53.355 33.729 52.68 35.357 51.48 36.557 C50.28 37.758 48.652 38.432 46.955 38.432 C45.257 38.432 43.629 37.758 42.429 36.557 C41.229 35.357 40.555 33.729 40.555 32.032 C40.555 28.497 43.42 25.632 46.955 25.632 C50.489 25.632 53.355 28.497 53.355 32.032 Z" fill="#236ead" stroke="#34465b" stroke-width="1.6"/>
+    </g>
   </g>
 </svg>

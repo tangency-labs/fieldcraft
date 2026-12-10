@@ -1,11 +1,11 @@
-//! Transient right-side cards (`app.dialog` command forms and `app.refused` "not yet" notices)
+//! Transient cards beside the browser (`app.dialog` command forms and `app.refused` "not yet" notices)
 //! plus Inspector content helpers hosted inside `panel_runtime`.
 //!
 //! Persistent contextual panels (`inspector` showing `reply`, `selected`, `selected_seed`,
 //! `selected_mesh`; `results` showing plot controls) live in `panel_runtime`'s `Zone::Right`
 //! (`panels::PanelHost`). Transient forms and refused notices render above `panel_runtime` at
-//! `right_dock_left - SHELL_GAP` when at least `MIN_VIEWPORT_WIDTH` remains for the 3D viewport,
-//! or overlap `Zone::Right` at `space.right()` on narrow windows.
+//! `left_dock_right + SHELL_GAP` when at least `MIN_VIEWPORT_WIDTH` remains for the 3D viewport,
+//! or overlap the browser at `space.left()` on narrow windows.
 
 use egui::{Rect, RichText, Vec2, pos2, vec2};
 use serde_json::Value;
@@ -23,7 +23,7 @@ pub const WIDTH: f32 = 310.0;
 const MIN_VIEWPORT_WIDTH: f32 = 320.0;
 
 /// The form card's region in `ui.inspect`'s layout.
-const FORM: &str = "context:form";
+pub(crate) const FORM: &str = "context:form";
 
 /// Clear stale form and feature-graph hover highlights before panels draw (Step 1 of `ModelApp::shell`).
 pub(crate) fn clear_stale_hover(app: &mut ModelApp) {
@@ -59,6 +59,7 @@ pub(crate) fn clear_inspector_top(app: &mut ModelApp) {
         Some(Info::Properties(..)) => app.select_definition(None),
         Some(Info::Seed(_)) => app.selected_seed = None,
         Some(Info::Mesh) => app.selected_mesh = false,
+        Some(Info::Part(_)) => app.clear_selection(),
         Some(Info::Refused) | None => {}
     }
 }
@@ -84,7 +85,19 @@ fn inspector_selection(app: &ModelApp) -> Option<Info> {
     if app.selected_mesh {
         return Some(Info::Mesh);
     }
-    None
+    part_card(app).map(Info::Part)
+}
+
+/// The Selection card of the part, instance or assembly whose bodies are exactly the view's
+/// selection, if any.
+fn part_card(app: &ModelApp) -> Option<crate::parts::Card> {
+    let selected = crate::browser::selected_bodies(app);
+    if selected.is_empty() {
+        return None;
+    }
+    let parts = crate::browser::parts_of(app);
+    let node = crate::parts::selected_node(&parts, &selected)?;
+    Some(crate::parts::card(node, &app.session.model, app.session.units()))
 }
 
 /// Secondary persistent inspector item shown beneath a report when Results is not open (for
@@ -196,6 +209,8 @@ enum Info {
     Properties(Def, String),
     Seed(fieldcraft_model::GeometryRef),
     Mesh,
+    /// The part whose bodies are the view's selection.
+    Part(crate::parts::Card),
 }
 
 impl Info {
@@ -206,6 +221,7 @@ impl Info {
             Info::Properties(..) => "context:properties",
             Info::Seed(_) => "context:seed",
             Info::Mesh => "context:mesh",
+            Info::Part(_) => "context:part",
         }
     }
 
@@ -219,6 +235,7 @@ impl Info {
             Info::Properties(kind, name) => (kind.icon().to_string(), format!("{}: {name}", kind.label())),
             Info::Seed(_) => ("mesh.seed.edge".into(), "Seed".into()),
             Info::Mesh => ("mesh.tet.generate".into(), "Mesh".into()),
+            Info::Part(card) => ("assembly.instance".into(), card.title.clone()),
         }
     }
 }
@@ -259,14 +276,26 @@ pub(crate) fn mark_selected(app: &mut ModelApp, selected: Option<(Def, String)>)
     app.selected = selected;
 }
 
-/// The column the transient cards cover: [`WIDTH`] wide, ending at the cards' right edge `right`.
-fn form_column(right: f32, space: Rect) -> Rect {
-    Rect::from_min_max(pos2(right - WIDTH, space.top()), pos2(right, space.bottom()))
+/// The form's primary button, named after the action: Create for `*.create`, Apply when editing a
+/// step or running `*.edit`, Run otherwise.
+pub(crate) fn action_label(command: &str, editing: bool) -> &'static str {
+    if editing || command.ends_with(".edit") {
+        "Apply"
+    } else if command.ends_with(".create") {
+        "Create"
+    } else {
+        "Run"
+    }
+}
+
+/// The column the transient cards cover: [`WIDTH`] wide, starting at the cards' left edge `left`.
+fn form_column(left: f32, space: Rect) -> Rect {
+    Rect::from_min_max(pos2(left, space.top()), pos2(left + WIDTH, space.bottom()))
 }
 
 /// Draw transient cards (`app.refused` stacked above `app.dialog`) above `panel_runtime` in Step 4 of
-/// `ModelApp::shell`. Anchors beside `Zone::Right` when at least `MIN_VIEWPORT_WIDTH` remains for
-/// the 3D viewport, and overlaps `Zone::Right` at `space.right()` on narrow windows.
+/// `ModelApp::shell`. Anchors beside the left dock (the browser) when at least `MIN_VIEWPORT_WIDTH`
+/// remains for the 3D viewport, and overlaps it at `space.left()` on narrow windows.
 pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
     clear_stale_hover(app);
     let mut shown = Vec::new();
@@ -285,14 +314,13 @@ pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
     let space = app.shell.panel_space(ui.available_rect_before_wrap());
     let area = Rect::from_min_max(space.min + vec2(gap, gap), space.max.max(space.min + vec2(gap, gap)));
     let (left_dock, right_dock) = app.shell.side_bounds(space);
-    let preferred_right =
-        if right_dock - left_dock >= MIN_VIEWPORT_WIDTH + WIDTH + 2.0 * gap { (right_dock - gap).min(space.right()) } else { space.right() };
-    let right = kit::Panel::new("", egui::Id::NULL, pos2(preferred_right, area.top()), space, kit::frame::Side::Right, egui::Frame::NONE)
+    let preferred_left = if right_dock - left_dock >= MIN_VIEWPORT_WIDTH + WIDTH + 2.0 * gap { left_dock + gap } else { space.left() + gap };
+    let left = kit::Panel::new("", egui::Id::NULL, pos2(preferred_left, area.top()), space, kit::frame::Side::Left, egui::Frame::NONE)
         .width(WIDTH)
         .bounded_anchor(&ctx)
         .x;
     // The cards start below a folded side card's header strip they would stand over.
-    let column = form_column(right, space);
+    let column = form_column(left, space);
     let mut area = area;
     area.min.y = kit::within(app.shell.below_folded(column, area.top(), gap), area.top(), area.bottom());
     let mut drawn: Vec<Rect> = Vec::new();
@@ -302,7 +330,7 @@ pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
             None if shown.len() > 1 => kit::Panel::stack_first_bounds(area),
             None => area,
         };
-        let anchor = pos2(right, bounds.top());
+        let anchor = pos2(left, bounds.top());
         let rect = match card {
             Transient::Form => form(app, ui, &t, bounds, anchor),
             Transient::Refused => Some(info_card(app, &ctx, &t, &Info::Refused, bounds, anchor)),
@@ -320,17 +348,16 @@ pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
 
 /// The width inside a card's body margins, where a form's fields are laid out (the tests draw
 /// fields at it).
-#[cfg(test)]
 pub(crate) fn inner_width() -> f32 {
     WIDTH - 2.0 * solidcraft_theme::Tokens::get().space_12
 }
 
 /// A transient info card (`app.refused`) on the kit's floating card (`Order::Middle`), its top
-/// right corner at `anchor` and held to `bounds`. Returns where it was drawn.
+/// left corner at `anchor` and held to `bounds`. Returns where it was drawn.
 fn info_card(app: &mut ModelApp, ctx: &egui::Context, t: &Tokens, card: &Info, bounds: Rect, anchor: egui::Pos2) -> Rect {
     let k = solidcraft_theme::Tokens::get();
     let key = card.key();
-    let side = kit::frame::Side::Right;
+    let side = kit::frame::Side::Left;
     let frame = kit::Panel::feature_frame(ctx, kit::LayoutMode::current(ctx), side);
     let panel = kit::Panel::new(key, egui::Id::unique(("fc_card", key)), anchor, bounds, side, frame).width(WIDTH);
     let gap = kit::Container::new(ctx, kit::Surface::Feature).gap();
@@ -366,6 +393,10 @@ fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, card: &Info) {
         }
         Info::Seed(edge) => seed_card(app, ui, edge.clone()),
         Info::Mesh => mesh_card(app, ui, t),
+        Info::Part(card) => {
+            let rows: Vec<(String, String)> = card.rows.iter().map(|(name, value)| ((*name).to_string(), value.clone())).collect();
+            property_grid(ui, "fc_part_card", &rows);
+        }
         Info::Reply => crate::reply::show(app, ui, t),
     }
 }
@@ -377,6 +408,7 @@ fn close(app: &mut ModelApp, card: &Info) {
         Info::Properties(..) => app.select_definition(None),
         Info::Seed(_) => app.selected_seed = None,
         Info::Mesh => app.selected_mesh = false,
+        Info::Part(_) => app.clear_selection(),
         Info::Reply => app.reply = None,
     }
 }
@@ -409,6 +441,9 @@ fn refused(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
 /// A command that applies to part of the model (a set, a boundary condition, a load, a section, a
 /// coupling) has a Target row that takes the viewport's selection. Returns where it was drawn.
 fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor: egui::Pos2) -> Option<Rect> {
+    if app.dialog.as_ref().is_some_and(|d| crate::set_form::is_set_form(d.command)) {
+        return crate::set_form::show(app, ui, t, bounds, anchor);
+    }
     let selected = (!app.pick.selection.is_empty()).then(|| app.pick.selection.summary());
     let running = app.busy().map(str::to_string);
     let relax_note = app.relax_note().or_else(|| app.node_move_note());
@@ -457,7 +492,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let missing = problems.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
     let (mut invalid, mut create, mut hover_body, mut use_selection, mut switch_step) = (0, None, None, false, None);
     let ctx = ui.ctx().clone();
-    let side = kit::frame::Side::Right;
+    let side = kit::frame::Side::Left;
     let frame = kit::Panel::feature_frame(&ctx, kit::LayoutMode::current(&ctx), side);
     // The card keeps its id across openings; its fields are keyed by `form_id`.
     let editing = d.edit_index.is_some();
@@ -465,7 +500,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         Some(index) => format!("Edit {} (Step {})", spec.label, index + 1),
         None => spec.label.to_string(),
     };
-    let card = kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame).width(WIDTH);
+    let card =
+        kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame).width(WIDTH).actions(action_label(spec.id, editing), "Cancel");
     let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
     let mut out = (false, kit::Action::None);
     let mut attempted = false;
@@ -912,7 +948,7 @@ mod tests {
         let (axis, results) = (app.layout["axis_view"], app.layout["context:results"]);
         assert!(axis.right() <= results.left(), "open: compass {axis:?} beside {results:?}");
         let bar_open = app.layout.get("selection_bar").copied().expect("the selection bar is drawn");
-        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_RESULTS, true)).expect("panels").expect("fold");
+        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_STUDY, true)).expect("panels").expect("fold");
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
         assert_eq!(app.layout["selection_bar"].top(), bar_open.top(), "folding Results does not move the selection bar");
         let (axis, strip, view) = (app.layout["axis_view"], app.layout["context:results"], app.layout["viewport"]);
@@ -940,13 +976,13 @@ mod tests {
         assert_eq!((after.top(), after.bottom()), (before.top(), before.bottom()));
     }
 
-    /// The cards' column ends at their right edge, so a strip in the dock column beside it is not covered.
+    /// The cards' column starts at their left edge, so a strip in the dock column beside it is not covered.
     #[test]
-    fn the_form_column_ends_at_the_cards_right_edge() {
+    fn the_form_column_starts_at_the_cards_left_edge() {
         let space = Rect::from_min_max(pos2(0.0, 100.0), pos2(1280.0, 700.0));
-        let column = form_column(1270.0, space);
-        assert_eq!((column.left(), column.right()), (1270.0 - WIDTH, 1270.0));
-        let strip_beside = Rect::from_min_size(pos2(1270.0 + 4.0, 165.0), vec2(WIDTH, 32.0));
+        let column = form_column(10.0, space);
+        assert_eq!((column.left(), column.right()), (10.0, 10.0 + WIDTH));
+        let strip_beside = Rect::from_min_size(pos2(10.0 + WIDTH + 4.0, 165.0), vec2(WIDTH, 32.0));
         assert!(!column.intersects(strip_beside));
     }
 
@@ -955,7 +991,7 @@ mod tests {
     fn a_form_stays_below_a_folded_results_strip() {
         let ctx = egui::Context::default();
         let mut app = with_results();
-        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_RESULTS, true)).expect("panels").expect("fold");
+        app.with_panels(|_, panels| panels.set_panel_folded(crate::panels::PANEL_STUDY, true)).expect("panels").expect("fold");
         app.start("model.material.create").unwrap();
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 4);
         let (form, strip) = (app.layout["context:form"], app.layout["context:results"]);
@@ -1020,7 +1056,7 @@ mod tests {
             assert!(c.top() >= ribbon.bottom() + gap - 0.5 && c.bottom() <= history.top() - gap + 0.5, "card {i}: {c:?}, {ribbon:?} {history:?}");
         }
         assert!((results.right() - (view.right() - gap)).abs() < 1.0, "Results docked at right gap: {results:?} {view:?}");
-        assert!((form.right() - (results.left() - gap)).abs() < 1.0, "Form placed side-by-side left of Results: {form:?} {results:?}");
+        assert!(form.right() <= results.left(), "Form beside the browser, left of Results: {form:?} {results:?}");
         let form_indent = solidcraft_ui_registry::rect_of("dialog:body:viewport").expect("the form's body").left() - form.left()
             + solidcraft_theme::Tokens::get().space_12;
         let step_indent = solidcraft_ui_registry::rect_of("dialog:label:Step").expect("the Results card's Step row").left() - results.left();
@@ -1028,8 +1064,8 @@ mod tests {
     }
 
     /// The right cards' regions as `ui.inspect` names them, top down.
-    const CARDS: [&str; 7] =
-        ["context:refused", "context:form", "context:reply", "context:properties", "context:seed", "context:mesh", "context:results"];
+    const CARDS: [&str; 8] =
+        ["context:refused", "context:form", "context:reply", "context:properties", "context:seed", "context:mesh", "context:part", "context:results"];
 
     /// The right cards drawn last frame, top down.
     fn drawn(app: &ModelApp) -> Vec<(&'static str, Rect)> {
@@ -1093,6 +1129,49 @@ mod tests {
                 let keys: Vec<_> = right_cards.iter().map(|(k, _)| *k).collect();
                 assert_eq!(keys, ["context:properties", "context:results"]);
             }
+        }
+    }
+
+    /// A form's primary button is Create, Apply or Run after its command.
+    #[test]
+    fn a_forms_action_is_named_after_it() {
+        assert_eq!(action_label("model.material.create", false), "Create");
+        assert_eq!(action_label("model.material.create", true), "Apply");
+        assert_eq!(action_label("model.material.edit", false), "Apply");
+        assert_eq!(action_label("solve.static", false), "Run");
+    }
+
+    /// Picking a part instance's body shows its Selection card in the Inspector, row by row.
+    #[test]
+    fn a_picked_part_shows_its_card() {
+        let place = |id: &str, name: &str, component: &str, parent: Option<&str>, bodies: &[&str]| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: Vec::new(),
+            name: name.into(),
+            path: String::new(),
+            component: component.into(),
+            parent: parent.map(str::to_string),
+            transform: [1.0, 0.0, 0.0, 0.04, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            bodies: bodies.iter().map(|b| b.to_string()).collect(),
+            visible: true,
+            suppressed: false,
+        };
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let jaws = vec![
+            place("1", "Clamp:1", "Clamp", None, &[]),
+            place("1/2", "Jaw:1", "Jaw", Some("1"), &["J1"]),
+            place("1/3", "Jaw:2", "Jaw", Some("1"), &["J2"]),
+        ];
+        app.session.model.set_instances(jaws).unwrap();
+        assert!(inspector_heading(&app).is_none());
+        let body = fieldcraft_model::GeometryRef::body("J2").unwrap();
+        app.select([selection::Item::Geometry(body)], selection::Mode::Replace);
+        assert_eq!(inspector_heading(&app).map(|(_, title)| title).as_deref(), Some("Jaw:2 · part instance"));
+        let ctx = egui::Context::default();
+        frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+        assert!(app.layout.contains_key("context:part"), "{:?}", app.layout.keys());
+        for row in ["Part", "In", "Position", "Rotation", "Bodies", "Mesh", "Section"] {
+            assert!(solidcraft_ui_registry::rect_of(&format!("dialog:row:{row}")).is_some(), "row {row}");
         }
     }
 
@@ -1366,10 +1445,10 @@ mod tests {
         assert_eq!(drawn(&app), before, "another context draws them in the same place");
     }
 
-    /// On a 1440×900 window with docked Zone::Right panels, a transient form places side-by-side
-    /// at `right_dock_left - SHELL_GAP`, preserving >= 320 pt for the 3D viewport.
+    /// On a 1440×900 window a transient form sits a gap right of the left dock, preserving
+    /// >= 320 pt for the 3D viewport before the right dock.
     #[test]
-    fn wide_window_places_transient_form_side_by_side_with_right_dock() {
+    fn wide_window_places_transient_form_side_by_side_with_left_dock() {
         let ctx = egui::Context::default();
         let mut app = with_results();
         app.start("model.material.create").unwrap();
@@ -1379,21 +1458,38 @@ mod tests {
         let left_dock = app.shell.left_dock_right.unwrap_or(0.0);
         let right_dock = app.shell.right_dock_left.expect("Zone::Right docked");
         let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
-        assert!((form.right() - (right_dock - gap)).abs() < 1.0, "{form:?} beside {results:?}");
-        assert!(form.left() - left_dock >= MIN_VIEWPORT_WIDTH - 1.0, "viewport clearance preserved: {form:?} left_dock={left_dock}");
+        assert!((form.left() - (left_dock + gap)).abs() < 1.0, "{form:?} beside the browser, results {results:?}");
+        assert!(right_dock - form.right() >= MIN_VIEWPORT_WIDTH - 1.0, "viewport clearance preserved: {form:?} right_dock={right_dock}");
     }
 
-    /// On a narrow 960×600 window, a transient form overlaps `Zone::Right` at the right edge
+    /// A command's form opens beside the browser, at the top of the panel space, and the browser stays.
+    #[test]
+    fn a_form_opens_beside_the_browser() {
+        let ctx = egui::Context::default();
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let _ = app.run_script(&fieldcraft_engine::sample::cantilever());
+        frames_at(&mut app, &ctx, vec2(1400.0, 900.0), 2);
+        let browser = app.layout["browser"];
+        app.start("model.material.create").unwrap();
+        frames_at(&mut app, &ctx, vec2(1400.0, 900.0), 2);
+        let gap = kit::Container::new(&ctx, kit::Surface::Panel).gap();
+        let form = app.layout["context:form"];
+        assert_eq!(app.layout["browser"], browser, "the browser is still drawn where it was");
+        assert!((form.left() - (browser.right() + gap)).abs() <= gap, "{form:?} beside {browser:?}");
+        assert!((form.top() - browser.top()).abs() <= gap, "{form:?} level with {browser:?}");
+    }
+
+    /// On a narrow 960×600 window, a transient form overlaps the browser at the left edge
     /// rather than squeezing the 3D viewport below 320 pt.
     #[test]
-    fn narrow_window_overlaps_right_dock_to_preserve_viewport_floor() {
+    fn narrow_window_overlaps_left_dock_to_preserve_viewport_floor() {
         let ctx = egui::Context::default();
         let mut app = with_results();
         app.start("model.material.create").unwrap();
         frames_at(&mut app, &ctx, vec2(960.0, 600.0), 3);
         let form = app.layout["context:form"];
-        let right_dock = app.shell.right_dock_left.expect("Zone::Right docked");
-        assert!(form.right() > right_dock, "overlaps Zone::Right on 960×600: {form:?} vs {right_dock}");
+        let left_dock = app.shell.left_dock_right.expect("browser docked");
+        assert!(form.left() < left_dock, "overlaps the browser on 960×600: {form:?} vs {left_dock}");
     }
 
     /// When both `app.refused` and `app.dialog` are active, `app.refused` stacks above `app.dialog`
@@ -1442,7 +1538,7 @@ mod tests {
     fn the_target_note_is_under_its_button() {
         let ctx = egui::Context::default();
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
-        app.start("model.set.create").unwrap();
+        app.start("model.reference_point.create").unwrap();
         frame(&mut app, &ctx, vec![]);
         let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() };
         let mut out = ctx.run_ui(raw, |ui| app.ui(ui));

@@ -291,7 +291,7 @@ mod tests {
         let mut s = Session::default();
         s.execute("model.step.create", &params).unwrap_or_else(|e| panic!("{params} runs: {e}"));
         assert_eq!(s.model.step("It").map(|st| st.procedure.name()), Some("implicit_dynamic"));
-        let solve = crate::catalogue::find("solve.implicit_dynamic").unwrap();
-        assert_eq!((solve.command(), solve.milestone()), (Some("solve.implicit_dynamic"), None));
+        let solve = crate::catalogue::entry_of("solve.implicit_dynamic").unwrap();
+        assert_eq!((solve.id, solve.milestone()), ("solve.run", None));
     }
 }

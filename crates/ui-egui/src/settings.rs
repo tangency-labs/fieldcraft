@@ -32,7 +32,7 @@ use solidcraft_ui_text::tr;
 
 use crate::ModelApp;
 use crate::files::Prefs;
-use crate::shell::HistoryDock;
+use crate::shell::{HistoryDock, WorkspaceMode};
 
 /// The prefix of every name the window publishes (`prefs:window`, `prefs:page:General`, …): the
 /// kit's settings helpers publish theirs under `prefs:` too.
@@ -224,6 +224,8 @@ pub struct Snapshot {
     units: DisplaySystem,
     language: String,
     history_dock: HistoryDock,
+    #[serde(default)]
+    workspace_mode: WorkspaceMode,
     browser_float: bool,
     browser_eye_left: bool,
     status_bar: bool,
@@ -247,6 +249,7 @@ impl Snapshot {
             units: app.prefs.units.clone(),
             language: app.prefs.language.clone(),
             history_dock: app.ui.history_dock,
+            workspace_mode: app.ui.workspace_mode,
             browser_float: app.ui.browser_float,
             browser_eye_left: app.ui.browser_eye_left,
             status_bar: app.ui.status_bar,
@@ -267,6 +270,9 @@ impl Snapshot {
         }
         if app.prefs.language != self.language {
             app.set_language(self.language.clone());
+        }
+        if app.ui.workspace_mode != self.workspace_mode {
+            app.set_workspace_mode(self.workspace_mode);
         }
         let edited = std::mem::take(&mut app.settings_edited);
         if let Some(base) = edited.history_dock {
@@ -325,6 +331,7 @@ impl Host for ModelApp {
             && self.settings_edited.browser_eye_left.is_none_or(|base| now.browser_eye_left == base)
             && self.settings_edited.status_bar.is_none_or(|base| now.status_bar == base)
             && self.settings_edited.appearance.matches(&now.appearance)
+            && now.workspace_mode == snapshot.workspace_mode
             && now.usage_sharing == snapshot.usage_sharing
             && now.usage_automation == snapshot.usage_automation
             && now.update_check == snapshot.update_check
@@ -696,6 +703,16 @@ fn general(ui: &mut egui::Ui, app: &mut ModelApp) {
                 let _ = app.reset_panel_layout();
             }
         });
+        kit::settings_section(ui, "workspace", tr("settings.workspace"), |ui| {
+            let options: Vec<&str> = WorkspaceMode::ALL.iter().map(|m| m.label()).collect();
+            let mut selected = WorkspaceMode::ALL.iter().position(|m| *m == app.ui.workspace_mode).unwrap_or(0);
+            let label = tr("settings.workspace_mode");
+            let changed = kit::row(ui, label, |ui| kit::settings_segments(ui, label, &mut selected, &options));
+            if changed && let Some(mode) = WorkspaceMode::ALL.get(selected) {
+                app.set_workspace_mode(*mode);
+            }
+            note(ui, "settings.workspace_mode_hint");
+        });
     });
 }
 
@@ -706,6 +723,9 @@ fn general_defaults(app: &mut ModelApp) {
     }
     if app.prefs.language != d.language {
         app.set_language(d.language);
+    }
+    if app.ui.workspace_mode != WorkspaceMode::default() {
+        app.set_workspace_mode(WorkspaceMode::default());
     }
     if app.ui.history_dock != d.history_dock {
         record_history_dock_baseline(app);

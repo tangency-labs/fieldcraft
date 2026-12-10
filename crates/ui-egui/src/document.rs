@@ -40,6 +40,9 @@ impl ModelApp {
             cam: _,
             // The status line says what replaced the document.
             status: _,
+            // The Study feed and checks are the document's.
+            feed,
+            study_checks,
             dialog,
             preview,
             merge_preview,
@@ -116,6 +119,7 @@ impl ModelApp {
             settings: _,
             usage: _,
             consent_asked: _,
+            ask_workspace_mode: _,
             updates: _,
             reload: _,
             setup: _,
@@ -163,6 +167,8 @@ impl ModelApp {
         } = self;
         ui.document_replaced(tab);
         *dialog = None;
+        *feed = Default::default();
+        *study_checks = Default::default();
         *preview = Default::default();
         *merge_preview = Default::default();
         *relax_preview = Default::default();
@@ -234,7 +240,9 @@ impl UiState {
             browser_eye_left: _,
             show_timeline: _,
             history_dock: _,
+            history_open: _,
             legend_anchor: _,
+            workspace_mode: _,
             status_bar: _,
             nav_preset: _,
             reverse_zoom: _,
@@ -243,6 +251,8 @@ impl UiState {
             tab: _,
             // The command search is the window's.
             palette: _,
+            // Study's tab is the window's.
+            study_tab: _,
             menu,
         } = self;
         *menu = None;
@@ -297,7 +307,7 @@ impl PickState {
             selection,
             hover,
             feature_hover,
-            box_mode: _,
+            tool: _,
             dragging,
             hover_at: _,
             form_hover,
@@ -377,7 +387,7 @@ mod tests {
         app.run("file.new", json!({})).unwrap();
         assert!(app.session.results_view.is_none());
         assert_fresh(&app, "file.new");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Geometry), "an empty model starts at its geometry");
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Geometry), "an empty model starts at its geometry");
     }
 
     /// File › New on unsaved work asks first and resets nothing until it is answered; once the
@@ -407,6 +417,6 @@ mod tests {
         let mut app = worked_on();
         app.run("file.sample", json!({"name": "impact"})).unwrap();
         assert_fresh(&app, "file.sample");
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Analysis, Tab::Solve), "a sample ready to solve opens at Solve");
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Steps), "a sample ready to solve opens at its steps");
     }
 }

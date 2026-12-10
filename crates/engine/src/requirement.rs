@@ -337,7 +337,7 @@ impl Requirement {
         }
     }
 
-    /// Where the provider is on the toolbar: "Properties › Material".
+    /// Where the provider is on the toolbar: "Materials › Material".
     pub fn place(self) -> String {
         let id = self.provider();
         match catalogue::entry_of(id) {
@@ -652,7 +652,7 @@ mod tests {
         let e = meshed.execute("solve.run", &json!({})).unwrap_err().to_string();
         assert_eq!(
             e,
-            "solve.run cannot run yet. Needs a material — Properties › Material; Needs a section — Properties › Section; Needs a step — Steps › Step"
+            "solve.run cannot run yet. Needs a material — Materials › Material; Needs a section — Materials › Section; Needs a step — Steps › Step"
         );
 
         // A static step that activates none of the model's boundary conditions and loads is not

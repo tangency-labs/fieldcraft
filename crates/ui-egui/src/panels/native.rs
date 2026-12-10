@@ -965,7 +965,7 @@ pub(crate) fn pop_out_panel(host: &mut crate::panels::PanelHost, panel_id: &str,
 mod tests {
     use super::*;
     use crate::files::Prefs;
-    use crate::panels::{PANEL_BROWSER, PANEL_INSPECTOR, PANEL_RESULTS, PanelHost, panel_kind};
+    use crate::panels::{PANEL_BROWSER, PANEL_INSPECTOR, PANEL_STUDY, PanelHost, panel_kind};
     use egui::{Rect, vec2};
     use fieldcraft_engine::Session;
     use serde_json::json;
@@ -1146,10 +1146,9 @@ mod tests {
         app.select_definition(Some((crate::browser::Def::Material, "Steel".into())));
 
         let mut host = app.panels.take().unwrap();
-        host.shared.borrow_mut().results_available = true;
         host.shared.borrow_mut().inspector_available = true;
         host.reconcile_runtime().unwrap();
-        pop_out(&mut host, PANEL_RESULTS, Point { x: 2000.0, y: 120.0 });
+        pop_out(&mut host, PANEL_STUDY, Point { x: 2000.0, y: 120.0 });
         host.ack_dirty();
 
         let ctx = egui::Context::default();
@@ -1161,8 +1160,8 @@ mod tests {
         host.show_desktop_windows_with(&mut driver, &mut app, &ctx).unwrap();
 
         // Visually redocked immediately to Zone::Right, preserving plot + path_editor + selection.
-        let results_id = InstanceId::new(PANEL_RESULTS).unwrap();
-        assert_eq!(host.runtime.layout().layout().containing(&results_id).unwrap().location.zone(), Zone::Right);
+        let study_id = InstanceId::new(PANEL_STUDY).unwrap();
+        assert_eq!(host.runtime.layout().layout().containing(&study_id).unwrap().location.zone(), Zone::Right);
         assert!(app.plot().is_some() && app.path_editor.is_some());
         assert_eq!(app.selected.as_ref().map(|(_, n)| n.as_str()), Some("Steel"));
         // Prefs persistence deferred by 2 root frames.
@@ -1179,36 +1178,32 @@ mod tests {
     #[test]
     fn conditional_panel_clear_closes_os_window_without_redock_and_keeps_multitab_open() {
         let mut app = desktop_app();
-        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
-        app.run("solve.run", json!({})).unwrap();
-        app.run("results.deformed", json!({"step": "Load", "show": true})).unwrap();
-        app.run("results.deformed", json!({"step": "Load", "show": true})).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210e9, "poisson": 0.3}})).unwrap();
         app.select_definition(Some((crate::browser::Def::Material, "Steel".into())));
 
         let mut host = app.panels.take().unwrap();
-        host.shared.borrow_mut().results_available = crate::results::shown(&app.session).is_some();
         host.shared.borrow_mut().inspector_available = crate::context::inspector_active(&app);
         host.reconcile_runtime().unwrap();
 
-        // Pop out results alone first -> clearing results closes its OS window without redock.
-        pop_out(&mut host, PANEL_RESULTS, Point { x: 2000.0, y: 120.0 });
+        // Pop out the inspector alone first -> clearing the selection closes its OS window without redock.
+        pop_out(&mut host, PANEL_INSPECTOR, Point { x: 2000.0, y: 120.0 });
         let ctx = egui::Context::default();
         let mut driver = MockDriver::default();
         host.show_desktop_windows_with(&mut driver, &mut app, &ctx).unwrap();
         assert_eq!(driver.windows_shown.len(), 1);
 
         driver.windows_shown.clear();
-        app.run("results.clear", json!({})).unwrap();
+        app.select_definition(None);
         host.show_desktop_windows_with(&mut driver, &mut app, &ctx).unwrap();
         assert!(driver.windows_shown.is_empty(), "empty conditional host must not draw OS viewport");
-        let results_id = InstanceId::new(PANEL_RESULTS).unwrap();
-        assert_eq!(host.runtime.layout().layout().containing(&results_id).unwrap().location.zone(), Zone::Window);
+        let inspector_id = InstanceId::new(PANEL_INSPECTOR).unwrap();
+        assert_eq!(host.runtime.layout().layout().containing(&inspector_id).unwrap().location.zone(), Zone::Window);
 
-        // Join inspector as a tab inside the same Window section: clearing results keeps the window open for inspector.
-        let win_sec = host.runtime.layout().layout().containing(&results_id).unwrap().id.clone();
+        // Join Study as a tab inside the same Window section: an empty inspector keeps the window open for Study.
+        let win_sec = host.runtime.layout().layout().containing(&inspector_id).unwrap().id.clone();
         host.apply_mutations(
             vec![Mutation::Move {
-                instance: InstanceId::new(PANEL_INSPECTOR).unwrap(),
+                instance: InstanceId::new(PANEL_STUDY).unwrap(),
                 destination: Destination::JoinTab { section: win_sec, index: 1 },
             }],
             true,
@@ -1216,7 +1211,7 @@ mod tests {
         .unwrap();
         host.show_desktop_windows_with(&mut driver, &mut app, &ctx).unwrap();
         assert_eq!(driver.windows_shown.len(), 1);
-        assert_eq!(driver.windows_shown[0].1.0, PANEL_INSPECTOR);
+        assert_eq!(driver.windows_shown[0].1.0, PANEL_STUDY);
     }
 
     #[test]
@@ -1227,11 +1222,10 @@ mod tests {
         app.run("results.deformed", json!({"step": "Load", "show": true})).unwrap();
 
         let mut host = app.panels.take().unwrap();
-        host.shared.borrow_mut().results_available = crate::results::shown(&app.session).is_some();
         host.shared.borrow_mut().inspector_available = crate::context::inspector_active(&app);
         host.reconcile_runtime().unwrap();
         pop_out(&mut host, PANEL_BROWSER, Point { x: 2000.0, y: 100.0 });
-        pop_out(&mut host, PANEL_RESULTS, Point { x: 2400.0, y: 120.0 });
+        pop_out(&mut host, PANEL_STUDY, Point { x: 2400.0, y: 120.0 });
 
         let ctx = egui::Context::default();
         let mut driver = MockDriver { next_window_result: WindowFrameResult { embedded_fallback: true, ..Default::default() }, ..Default::default() };
@@ -1242,9 +1236,9 @@ mod tests {
         assert!(!host.runtime.layout().capabilities().native_windows);
         assert!(host.coordinator.is_embedded_downgraded());
         let browser_id = InstanceId::new(PANEL_BROWSER).unwrap();
-        let results_id = InstanceId::new(PANEL_RESULTS).unwrap();
+        let study_id = InstanceId::new(PANEL_STUDY).unwrap();
         assert_eq!(host.runtime.layout().layout().containing(&browser_id).unwrap().location.zone(), Zone::Floating);
-        assert_eq!(host.runtime.layout().layout().containing(&results_id).unwrap().location.zone(), Zone::Floating);
+        assert_eq!(host.runtime.layout().layout().containing(&study_id).unwrap().location.zone(), Zone::Floating);
         // Subsequent monitor updates cannot re-enable native_windows in this session.
         assert!(!host.sync_desktop_monitors(&Prefs::default(), || vec![monitor(Some("Main"), 0.0, 0.0, 1920.0, 1080.0, 1.0, true)], true));
         assert!(!host.native_windows);
@@ -1254,7 +1248,6 @@ mod tests {
     fn exit_in_flight_cancels_pending_close_persist_and_cancel_prompt_resets() {
         let mut app = desktop_app();
         let mut host = app.panels.take().unwrap();
-        host.shared.borrow_mut().results_available = crate::results::shown(&app.session).is_some();
         host.shared.borrow_mut().inspector_available = crate::context::inspector_active(&app);
         host.reconcile_runtime().unwrap();
         pop_out(&mut host, PANEL_BROWSER, Point { x: 2000.0, y: 100.0 });
@@ -1302,7 +1295,6 @@ mod tests {
         app.select_definition(Some((crate::browser::Def::Material, "Steel".into())));
 
         let mut host = app.panels.take().unwrap();
-        host.shared.borrow_mut().results_available = crate::results::shown(&app.session).is_some();
         host.shared.borrow_mut().inspector_available = crate::context::inspector_active(&app);
         host.reconcile_runtime().unwrap();
         host.shared.borrow_mut().inspector_available = true;
@@ -1414,7 +1406,6 @@ mod tests {
         // 1. Drag out into monitor space and verify preview paints via MockDriver, then Esc tears down preview.
         drag_to_edge(&ctx, &mut app, header.center(), pos2(-180.0, header.center().y));
         let mut host = app.panels.take().unwrap();
-        host.shared.borrow_mut().results_available = crate::results::shown(&app.session).is_some();
         host.shared.borrow_mut().inspector_available = crate::context::inspector_active(&app);
         host.reconcile_runtime().unwrap();
         assert!(host.host.window_landing_preview().is_some(), "drag past window edge must activate drop preview");
@@ -1445,7 +1436,6 @@ mod tests {
         out.textures_delta.clear();
         app.capturing = false;
         let mut host = app.panels.take().unwrap();
-        host.shared.borrow_mut().results_available = crate::results::shown(&app.session).is_some();
         host.shared.borrow_mut().inspector_available = crate::context::inspector_active(&app);
         host.reconcile_runtime().unwrap();
         let mut driver = MockDriver::default();
@@ -1454,8 +1444,7 @@ mod tests {
 
         // 3. Root losing focus while a popped-out child window IS focused does NOT tear down preview;
         //    root losing focus with no child focused (app-wide focus loss) DOES tear down preview.
-        pop_out(&mut host, PANEL_RESULTS, Point { x: 2000.0, y: 120.0 });
-        host.shared.borrow_mut().results_available = true;
+        pop_out(&mut host, PANEL_STUDY, Point { x: 2000.0, y: 120.0 });
         host.reconcile_runtime().unwrap();
         driver.next_window_result = WindowFrameResult { focused: true, ..Default::default() };
         host.show_desktop_windows_with(&mut driver, &mut app, &ctx).unwrap();
@@ -1466,7 +1455,6 @@ mod tests {
         app.panels = Some(host);
         drag_to_edge(&ctx, &mut app, header.center(), pos2(-180.0, header.center().y));
         let mut host = app.panels.take().unwrap();
-        host.shared.borrow_mut().results_available = crate::results::shown(&app.session).is_some();
         host.shared.borrow_mut().inspector_available = crate::context::inspector_active(&app);
         host.reconcile_runtime().unwrap();
         assert!(host.host.window_landing_preview().is_some(), "drag past window edge must activate drop preview");

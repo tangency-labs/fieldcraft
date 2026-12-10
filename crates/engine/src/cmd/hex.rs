@@ -16,7 +16,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.hex.generate",
     label: "Hex Mesh",
-    params: r#"{"body": "Body1" (default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default 1/25 of the bounding-box diagonal), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal)} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts and quality; a body no structured method fits is an error that says why"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, each meshed as if named alone, all in one step; default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default 1/25 of the bounding-box diagonal), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal)} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts and quality; a body no structured method fits is an error that says why"#,
     form: Some(super::forms::HEX_GENERATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -162,26 +162,64 @@ pub(super) fn refuse_surface(s: &Session, p: &Value) -> EngineError {
     }
 }
 
-pub(super) fn inputs(s: &Session, p: &Value) -> Result<Vec<Input>> {
+/// The bodies `body` or the list `bodies` names (each once, at most the open design's body count),
+/// checked for form only; `None` when neither is given (every body). The volume meshers' retired
+/// `surface` is refused.
+fn named<'p>(s: &Session, p: &'p Value) -> Result<Option<Vec<&'p str>>> {
     if p.get("surface").is_some() {
         return Err(refuse_surface(s, p));
     }
-    let tolerance = number(p, "tolerance")?;
-    match p.get("body") {
-        Some(b) => {
-            let name = b.as_str().ok_or_else(|| EngineError::param("body", ProblemKind::NotAName))?;
-            let shape = s.design.as_deref().and_then(|d| d.body(name)).ok_or_else(|| no_body(s, name))?;
-            Ok(vec![Input { seeds: super::seeds::edge_seeds(s)?, ..shape_input(shape, tolerance)? }])
-        }
-        None => {
-            let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
-            if design.bodies.is_empty() || design.bodies.len() > MAX_BODIES {
-                return Err(EngineError::Params(format!("the design has {} bodies; meshing takes 1 to {MAX_BODIES}", design.bodies.len())));
+    match (p.get("body"), p.get("bodies")) {
+        (Some(_), Some(_)) => Err(EngineError::Params("give either `body` or `bodies`, not both".into())),
+        (Some(b), None) => Ok(Some(vec![b.as_str().ok_or_else(|| EngineError::param("body", ProblemKind::NotAName))?])),
+        (None, Some(v)) => {
+            let names = v.as_array().ok_or_else(|| EngineError::param("bodies", ProblemKind::NotNames))?;
+            let cap = s.design.as_deref().map_or(MAX_BODIES, |d| d.bodies.len().min(MAX_BODIES));
+            if names.is_empty() || names.len() > cap {
+                return Err(EngineError::Params(format!("`bodies` lists {} bodies; give 1 to {cap} of the design's bodies", names.len())));
             }
-            let seeds = super::seeds::edge_seeds(s)?;
-            design.bodies.iter().map(|b| Ok(Input { seeds: seeds.clone(), ..shape_input(b, tolerance)? })).collect()
+            let mut listed = std::collections::BTreeSet::new();
+            names
+                .iter()
+                .map(|n| {
+                    let name = n.as_str().ok_or_else(|| EngineError::param("bodies", ProblemKind::NotNames))?;
+                    if listed.insert(name) { Ok(name) } else { Err(EngineError::Params(format!("body `{name}` is listed twice"))) }
+                })
+                .collect::<Result<_>>()
+                .map(Some)
         }
+        (None, None) => Ok(None),
     }
+}
+
+/// Every body of the open design, when it has 1 to [`MAX_BODIES`].
+fn every_body(s: &Session) -> Result<&[Shape]> {
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    if design.bodies.is_empty() || design.bodies.len() > MAX_BODIES {
+        return Err(EngineError::Params(format!("the design has {} bodies; meshing takes 1 to {MAX_BODIES}", design.bodies.len())));
+    }
+    Ok(&design.bodies)
+}
+
+/// The bodies `mesh.tet.generate` and the hex meshers that take `body` or `bodies` fill, by name
+/// ([`named`], else every body), for [`super::replace::MESHERS`].
+pub(super) fn targets(s: &Session, p: &Value) -> Result<Vec<String>> {
+    match named(s, p)? {
+        Some(names) => Ok(names.into_iter().map(str::to_string).collect()),
+        None => Ok(every_body(s)?.iter().map(|b| b.name.clone()).collect()),
+    }
+}
+
+/// The bodies to mesh ([`named`], each a body of the open design, else every body), tessellated at
+/// `tolerance`, with the design's edge seeds.
+pub(super) fn inputs(s: &Session, p: &Value) -> Result<Vec<Input>> {
+    let shapes: Vec<&Shape> = match named(s, p)? {
+        Some(names) => names.into_iter().map(|n| s.design.as_deref().and_then(|d| d.body(n)).ok_or_else(|| no_body(s, n))).collect::<Result<_>>()?,
+        None => every_body(s)?.iter().collect(),
+    };
+    let tolerance = number(p, "tolerance")?;
+    let seeds = super::seeds::edge_seeds(s)?;
+    shapes.into_iter().map(|b| Ok(Input { seeds: seeds.clone(), ..shape_input(b, tolerance)? })).collect()
 }
 
 pub const HEX_SWEEP: CommandSpec = CommandSpec {
@@ -478,7 +516,7 @@ pub(super) fn tag_faces(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::cmd) mod tests {
     use super::*;
     use fieldcraft_geometry::sample::Plate;
 
@@ -554,7 +592,7 @@ mod tests {
     /// A 20 × 10 × 10 box split by SolidCraft into four cells (x = 10, then y = 5 on each half),
     /// opened as a design; with `t_junction` the second half is not split, so the first half's
     /// two cells meet it on one face.
-    fn split_box(t_junction: bool) -> (crate::tests::TempDir, Session) {
+    pub(in crate::cmd) fn split_box(t_junction: bool) -> (crate::tests::TempDir, Session) {
         let mut commands = vec![
             json!({"command": "solid.box", "params": {"length": 20, "width": 10, "height": 10, "body_name": "Box"}}),
             json!({"command": "solid.split_body", "params": {"body": "Box", "plane": {"origin": [10, 0, 0], "normal": [1, 0, 0]}}}),
@@ -568,6 +606,60 @@ mod tests {
         let mut s = Session::default();
         s.execute("geometry.open", &json!({"path": path})).unwrap();
         (dir, s)
+    }
+
+    /// The bodies of the open design, in its order.
+    pub(in crate::cmd) fn body_names(s: &mut Session) -> Vec<String> {
+        let bodies = s.execute("geometry.bodies", &json!({})).unwrap();
+        bodies.as_array().unwrap().iter().map(|b| b["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// `bodies` meshes two cells of a three-cell box in one undo step; the third keeps no mesh.
+    #[test]
+    fn hex_generate_meshes_listed_bodies_in_one_step() {
+        let (_dir, mut s) = split_box(true);
+        let names = body_names(&mut s);
+        assert_eq!(names.len(), 3, "{names:?}");
+        let listed = [names[2].clone(), names[0].clone()];
+        let journal = s.journal.len();
+        let r = s.execute("mesh.hex.generate", &json!({"bodies": listed, "size": 2.5})).unwrap();
+        let meshed: Vec<&str> = r["bodies"].as_array().unwrap().iter().map(|b| b["body"].as_str().unwrap()).collect();
+        assert_eq!(meshed, [listed[0].as_str(), listed[1].as_str()], "{r}");
+        for b in &listed {
+            assert!(!s.model.body_elements(b).is_empty(), "{b}");
+        }
+        assert!(s.model.body_elements(&names[1]).is_empty());
+        assert_eq!(s.journal.len(), journal + 1, "one step");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.model.elements().is_empty());
+    }
+
+    /// `body` with `bodies`, an empty list, an unknown or repeated name and a list longer than
+    /// the design's bodies are refused by every mesher taking them, leaving a meshed model as it was.
+    #[test]
+    fn bad_body_lists_change_nothing() {
+        let (_dir, mut s) = split_box(true);
+        let names = body_names(&mut s);
+        let (a, b) = (names[0].as_str(), names[1].as_str());
+        s.execute("mesh.hex.generate", &json!({"body": a, "size": 2.5})).unwrap();
+        let (model, journal) = (s.model.clone(), s.journal.len());
+        let mut too_many = names.clone();
+        too_many.push("Extra".into());
+        for p in [
+            json!({"body": a, "bodies": [b]}),
+            json!({"bodies": []}),
+            json!({"bodies": [b, "Nope"]}),
+            json!({"bodies": [b, b]}),
+            json!({"bodies": too_many}),
+            json!({"bodies": b}),
+            json!({"bodies": [7]}),
+            json!({"bodies": [b], "surface": 0}),
+        ] {
+            for command in ["mesh.tet.generate", "mesh.hex.generate", "mesh.hex.sweep", "mesh.hex.mapped"] {
+                assert!(s.execute(command, &p).is_err(), "{command} {p}");
+                assert_eq!((&s.model, s.journal.len()), (&model, journal), "{command} {p}");
+            }
+        }
     }
 
     #[test]

@@ -411,9 +411,14 @@ pub struct Prefs {
     /// Where History docks.
     #[serde(deserialize_with = "known_or_default")]
     pub history_dock: crate::shell::HistoryDock,
+    /// History open as the dock's second lane.
+    pub history_open: bool,
     /// Where the results legend sits.
     #[serde(deserialize_with = "known_or_default")]
     pub legend_anchor: crate::shell::LegendAnchor,
+    /// The workspace mode; `None` until the first start asks.
+    #[serde(deserialize_with = "known_or_default")]
+    pub workspace_mode: Option<crate::shell::WorkspaceMode>,
     /// The title bar shows the Donate and the Discord pills ([`crate::links`]).
     pub show_donate_button: bool,
     pub show_discord_button: bool,
@@ -567,7 +572,9 @@ impl Default for Prefs {
             browser_eye_left: false,
             status_bar: false,
             history_dock: crate::shell::HistoryDock::default(),
+            history_open: false,
             legend_anchor: crate::shell::LegendAnchor::default(),
+            workspace_mode: None,
             show_donate_button: true,
             show_discord_button: true,
             color_vision: appearance.color_vision,
@@ -1587,6 +1594,7 @@ impl ModelApp {
         } else {
             self.set_status(format!("{done} — {}", warnings.join("; ")), true);
         }
+        self.record(o.command, crate::command_label(o.command), true);
     }
 
     /// Answer [`Prompt::Design`]: a new model with the design (opened again, in the background),
@@ -1905,7 +1913,8 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
     let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
     // A fluid run is never the centred toast: its summary strip shows while the Results card does not show its monitor.
     let monitored = crate::monitor::active(app);
-    let card_open = app.panels.as_ref().is_some_and(|p| p.is_open(crate::panels::PANEL_RESULTS));
+    let card_open =
+        app.panels.as_ref().is_some_and(|p| p.is_open(crate::panels::PANEL_STUDY)) && crate::study::shown_tab(app) == crate::study::Tab::Results;
     let summary = crate::monitor::strip_shown(monitored, card_open).then(|| fluid_summary(app)).flatten();
     if let Some(line) = &summary {
         let k = solidcraft_theme::Tokens::get();
@@ -2936,7 +2945,7 @@ pub(crate) mod tests {
             output.textures_delta.clear();
         }
         assert!(!app.start_shown());
-        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::View);
         assert!(app.layout.contains_key("context:results"));
         assert!(app.session.model.elements().is_empty());
         assert!(app.has_unsaved_work());
@@ -3301,7 +3310,7 @@ pub(crate) mod tests {
         app.start_job("geometry.open", serde_json::json!({"path": path, "model": "new"})).unwrap();
         app.wait_loaded();
         assert!(app.session.design.is_some() && app.session.model.elements().is_empty());
-        assert_eq!(app.ui.workspace, Workspace::Prepare);
+        assert_eq!(app.ui.workspace, Workspace::Mesh);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3477,7 +3486,7 @@ pub(crate) mod tests {
         app.wait_loaded();
         assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Solved 2 steps in ")), "{:?}", app.status);
         app.logic(&egui::Context::default());
-        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::Results);
+        assert_eq!(app.ui.tab, fieldcraft_engine::catalogue::Tab::View);
         assert!(app.plot().is_some());
         // Over unsaved changes, opening a sample asks first.
         app.run("mesh.node.add", serde_json::json!({"label": 900000, "xyz": [0, 0, 0]})).unwrap();

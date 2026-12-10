@@ -183,7 +183,7 @@ mod tests {
         assert_eq!(solidcraft_ui_text::language(), "fr");
         assert_eq!(solidcraft_ui_text::tr("settings.title"), "Paramètres");
         assert_eq!(solidcraft_ui_text::tr("settings.language"), "Langue");
-        assert_eq!(solidcraft_ui_text::tr("workspace.prepare.about"), "Ouvrir la géométrie et la mailler");
+        assert_eq!(solidcraft_ui_text::tr("workspace.mesh.about"), "Ouvrir la géométrie et la mailler");
         let formatted = solidcraft_ui_text::format("search.no_match", &[("query", "maillage")]);
         assert_eq!(formatted, "Aucune commande ne correspond à «\u{a0}maillage\u{a0}»");
     }
@@ -199,7 +199,7 @@ mod tests {
         let _guard = scope("ko");
         assert_eq!(solidcraft_ui_text::language(), "ko");
         assert_eq!(solidcraft_ui_text::tr("settings.title"), "설정");
-        assert_eq!(solidcraft_ui_text::tr("workspace.prepare.about"), "형상을 열고 메시를 만듭니다");
+        assert_eq!(solidcraft_ui_text::tr("workspace.mesh.about"), "형상을 열고 메시를 만듭니다");
         assert_eq!(solidcraft_ui_text::format("ui.details_show_all", &[("count", "7")]), "7개 모두 표시");
     }
 
@@ -225,7 +225,7 @@ mod tests {
             assert_eq!(solidcraft_ui_text::language(), "he");
             assert_ne!(solidcraft_ui_text::tr("settings.title"), "Settings");
             assert_ne!(solidcraft_ui_text::tr("settings.language"), "Language");
-            assert_ne!(solidcraft_ui_text::tr("workspace.prepare.about"), "Open geometry and mesh it");
+            assert_ne!(solidcraft_ui_text::tr("workspace.mesh.about"), "Open geometry and mesh it");
             let formatted = solidcraft_ui_text::format("settings.updates_skipped_version", &[("version", "0.8.1")]);
             assert!(formatted.contains("0.8.1") && formatted.contains("FieldCraft"), "got {formatted:?}");
             let labels: Vec<(&str, String)> = selectable_languages().into_iter().map(|c| (c.pref, c.label)).collect();

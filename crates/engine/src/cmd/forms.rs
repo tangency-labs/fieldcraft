@@ -284,19 +284,22 @@ const PHASE_CHANGE: Field = group(
 )
 .help("Melting and freezing: the latent heat released between the liquidus and the solidus. Needs a specific heat.");
 
+/// What a material's optional groups are called in its form.
+const BEHAVIOUR: &str = "behaviour";
+
 pub const MATERIAL: &[Field] = &[
     NAME,
     ELASTIC,
     positive("density", "Density", D::Density)
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³."),
-    PLASTIC,
-    HYPERELASTIC,
-    DAMAGE,
-    EROSION,
-    THERMAL,
-    ELECTROMAGNETIC,
-    PVT,
-    PHASE_CHANGE,
+    PLASTIC.adds(BEHAVIOUR),
+    HYPERELASTIC.adds(BEHAVIOUR),
+    DAMAGE.adds(BEHAVIOUR),
+    EROSION.adds(BEHAVIOUR),
+    THERMAL.adds(BEHAVIOUR),
+    ELECTROMAGNETIC.adds(BEHAVIOUR),
+    PVT.adds(BEHAVIOUR),
+    PHASE_CHANGE.adds(BEHAVIOUR),
     variants(
         "fluid",
         "Fluid",
@@ -356,7 +359,8 @@ pub const MATERIAL: &[Field] = &[
         ],
     )
     .help("Makes the material a fluid for a lattice Boltzmann flow analysis: a constant viscosity, or one that depends on the shear rate (and for Cross-WLF on the temperature, which needs heat in the fluid).")
-    .hint("a fluid needs a density"),
+    .hint("a fluid needs a density")
+    .adds(BEHAVIOUR),
 ];
 
 pub const MATERIAL_PLASTICITY: &[Field] =
@@ -2142,6 +2146,9 @@ pub const CONTACT_FIND: &[Field] = &[
 
 const BODY: Field =
     reference("body", "Body", C::Body).help("The body to mesh; every body of the design when empty.").hint("every body of the design");
+const BODIES: Field = references("bodies", "Bodies", C::Body)
+    .help("Several bodies to mesh, each as if named alone, in one step; instead of Body.")
+    .hint("instead of Body");
 const SURFACE: Field =
     int("surface", "Imported surface", 0, 1_000_000).help("An imported surface mesh to mesh instead of a design body.").hint("instead of a body");
 const TOLERANCE: Field = positive("tolerance", "Chordal tolerance", D::Length)
@@ -2159,6 +2166,7 @@ const FEATURE_ANGLE: Field = range("feature_angle", "Feature angle", D::Degree, 
 
 pub const TET: &[Field] = &[
     BODY,
+    BODIES,
     positive("size", "Element size", D::Length)
         .help("Target element edge length. Several elements through the thinnest wall are needed for accurate stresses.")
         .hint("1/20 of the diagonal"),
@@ -2191,6 +2199,7 @@ const SPHERE_CUBE_RATIO: Field = positive("sphere_cube_ratio", "Sphere cube rati
 
 pub const HEX_GENERATE: &[Field] = &[
     BODY,
+    BODIES,
     HEX_SIZE,
     HEX_ORDER,
     choice(
@@ -2223,6 +2232,7 @@ const HEX_METHOD_NOTES: &[(&str, &str)] = &[
 
 pub const HEX_SWEEP: &[Field] = &[
     BODY,
+    BODIES,
     HEX_SIZE,
     HEX_ORDER,
     choice("method", "Method", &[("swept", "Any sweep"), ("extrude", "Extrude"), ("sweep", "Sweep"), ("revolve", "Revolve")])
@@ -2235,7 +2245,7 @@ pub const HEX_SWEEP: &[Field] = &[
     FEATURE_ANGLE,
 ];
 
-pub const HEX_MAPPED: &[Field] = &[BODY, HEX_SIZE, HEX_ORDER, SPHERE_CUBE_RATIO, TOLERANCE, WELD, WELD_DISTANCE, FEATURE_ANGLE];
+pub const HEX_MAPPED: &[Field] = &[BODY, BODIES, HEX_SIZE, HEX_ORDER, SPHERE_CUBE_RATIO, TOLERANCE, WELD, WELD_DISTANCE, FEATURE_ANGLE];
 
 pub const HEX_BLOCKS: &[Field] = &[
     references("bodies", "Cells", C::Body)
@@ -2478,6 +2488,7 @@ pub const SYMMETRY: &[Field] = &[
 
 pub const HEX_OCTREE: &[Field] = &[
     BODY,
+    BODIES,
     HEX_SIZE,
     TOLERANCE,
     int("max_depth", "Refinement levels", 0, 5)
@@ -3382,6 +3393,15 @@ pub const ASSEMBLY_INSTANCE: &[Field] = &[
     text("component", "Component").help("Only instances of this component or source part.").hint("every component"),
     flag("visible_only", "Visible only").help("Leave out instances marked hidden in the design.").def("false"),
     flag("include_suppressed", "Include suppressed").help("Include suppressed pattern copies and suppressed parts.").def("true"),
+];
+pub const ASSEMBLY_INSTANCE_RENAME: &[Field] = &[
+    reference("instance", "Instance", C::Instance)
+        .help("The instance to rename, by id, hierarchical path or unique display name.")
+        .hint("or give Component below"),
+    text("component", "Component")
+        .help("Rename this component on every instance placed from it instead of one instance.")
+        .hint("optional when Instance is set"),
+    text("to", "New name").help("The new name; another instance (or component) must not already have it.").req(),
 ];
 pub const ASSEMBLY_INSTANCE_SET: &[Field] = &[
     NAME,

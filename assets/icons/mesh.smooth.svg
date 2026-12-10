@@ -1,8 +1,14 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.smooth</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 9 L6 5 L8 11 L11 6 L13 10 L16 4 L21 8" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 17 C8 12 16 22 21 16" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 12.182 L61.105 28.982 L32.005 45.782 L2.905 28.982 Z" fill="#e2e8ef"/>
+      <path d="M2.905 28.982 L32.005 45.782 L32.005 51.782 L2.905 34.982 Z" fill="#b8c3cf"/>
+      <path d="M61.105 28.982 L32.005 45.782 L32.005 51.782 L61.105 34.982 Z" fill="#8e9faf"/>
+      <path d="M32.005 45.782 L2.905 28.982 M32.005 45.782 L61.105 28.982 M32.005 45.782 L32.005 51.782" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 12.182 L61.105 28.982 L61.105 34.982 L32.005 51.782 L2.905 34.982 L2.905 28.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M41.355 17.582 C28.888 21.582 19.188 27.182 12.255 34.382 M22.655 17.582 C35.121 21.582 44.821 27.182 51.755 34.382 M51.755 23.582 C44.821 30.782 35.121 36.382 22.655 40.382 M12.255 23.582 C19.188 30.782 28.888 36.382 41.355 40.382" fill="none" stroke="#236ead" stroke-width="2.2"/>
+      <path d="M32.005 45.782 L2.905 28.982 M32.005 45.782 L61.105 28.982 M32.005 45.782 L32.005 51.782" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 12.182 L61.105 28.982 L61.105 34.982 L32.005 51.782 L2.905 34.982 L2.905 28.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

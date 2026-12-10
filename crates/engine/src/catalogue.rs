@@ -21,32 +21,45 @@ pub enum Tab {
     #[default]
     Geometry,
     Mesh,
-    Properties,
-    Assembly,
-    Steps,
-    Loads,
+    Materials,
     Interactions,
-    Solve,
-    Results,
+    Loads,
+    Steps,
+    View,
+    Graphs,
+    Evaluate,
+    Export,
     Tools,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 10] =
-        [Tab::Geometry, Tab::Mesh, Tab::Properties, Tab::Assembly, Tab::Steps, Tab::Loads, Tab::Interactions, Tab::Solve, Tab::Results, Tab::Tools];
+    pub const ALL: [Tab; 11] = [
+        Tab::Geometry,
+        Tab::Mesh,
+        Tab::Materials,
+        Tab::Interactions,
+        Tab::Loads,
+        Tab::Steps,
+        Tab::View,
+        Tab::Graphs,
+        Tab::Evaluate,
+        Tab::Export,
+        Tab::Tools,
+    ];
 
     /// Its id in JSON (`loads`).
     pub fn id(self) -> &'static str {
         match self {
             Tab::Geometry => "geometry",
             Tab::Mesh => "mesh",
-            Tab::Properties => "properties",
-            Tab::Assembly => "assembly",
-            Tab::Steps => "steps",
-            Tab::Loads => "loads",
+            Tab::Materials => "materials",
             Tab::Interactions => "interactions",
-            Tab::Solve => "solve",
-            Tab::Results => "results",
+            Tab::Loads => "loads",
+            Tab::Steps => "steps",
+            Tab::View => "view",
+            Tab::Graphs => "graphs",
+            Tab::Evaluate => "evaluate",
+            Tab::Export => "export",
             Tab::Tools => "tools",
         }
     }
@@ -55,13 +68,14 @@ impl Tab {
         match self {
             Tab::Geometry => "Geometry",
             Tab::Mesh => "Mesh",
-            Tab::Properties => "Properties",
-            Tab::Assembly => "Assembly",
-            Tab::Steps => "Steps",
-            Tab::Loads => "Loads & BCs",
+            Tab::Materials => "Materials",
             Tab::Interactions => "Interactions",
-            Tab::Solve => "Solve",
-            Tab::Results => "Results",
+            Tab::Loads => "Loads & BCs",
+            Tab::Steps => "Steps",
+            Tab::View => "View",
+            Tab::Graphs => "Graphs",
+            Tab::Evaluate => "Evaluate",
+            Tab::Export => "Export",
             Tab::Tools => "Tools",
         }
     }
@@ -74,23 +88,20 @@ impl Tab {
 pub enum Workspace {
     /// Geometry and meshing.
     #[default]
-    Prepare,
-    /// Materials, sections, sets, steps, loads, boundary conditions and interactions.
+    Mesh,
+    /// Materials, interactions, loads, boundary conditions and steps.
     Model,
-    /// Checking, writing decks and solving.
-    Analysis,
-    /// Looking at results.
+    /// Looking at, measuring and exporting results.
     Results,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 4] = [Workspace::Prepare, Workspace::Model, Workspace::Analysis, Workspace::Results];
+    pub const ALL: [Workspace; 3] = [Workspace::Mesh, Workspace::Model, Workspace::Results];
 
     pub fn label(self) -> &'static str {
         match self {
-            Workspace::Prepare => "Prepare",
+            Workspace::Mesh => "Mesh",
             Workspace::Model => "Model",
-            Workspace::Analysis => "Analysis",
             Workspace::Results => "Results",
         }
     }
@@ -98,20 +109,18 @@ impl Workspace {
     /// One line: what it is for.
     pub fn about(self) -> &'static str {
         match self {
-            Workspace::Prepare => "Open geometry and mesh it",
-            Workspace::Model => "Materials, sections, steps, loads and boundary conditions",
-            Workspace::Analysis => "Check the model, write decks and solve",
-            Workspace::Results => "Deformed shapes, contours, modes and probes",
+            Workspace::Mesh => "Open geometry and mesh it",
+            Workspace::Model => "Materials, interactions, loads, boundary conditions and steps",
+            Workspace::Results => "Shapes, contours, graphs, measurements and exports",
         }
     }
 
     /// Its tabs, in order.
     pub fn tabs(self) -> &'static [Tab] {
         match self {
-            Workspace::Prepare => &[Tab::Geometry, Tab::Mesh, Tab::Tools],
-            Workspace::Model => &[Tab::Properties, Tab::Assembly, Tab::Steps, Tab::Loads, Tab::Interactions, Tab::Tools],
-            Workspace::Analysis => &[Tab::Solve, Tab::Tools],
-            Workspace::Results => &[Tab::Results, Tab::Tools],
+            Workspace::Mesh => &[Tab::Geometry, Tab::Mesh, Tab::Tools],
+            Workspace::Model => &[Tab::Materials, Tab::Interactions, Tab::Loads, Tab::Steps, Tab::Tools],
+            Workspace::Results => &[Tab::View, Tab::Graphs, Tab::Evaluate, Tab::Export, Tab::Tools],
         }
     }
 
@@ -123,9 +132,8 @@ impl Workspace {
     /// The catalogue entry whose icon stands for the workspace.
     pub fn icon(self) -> &'static str {
         match self {
-            Workspace::Prepare => "mesh.tet.generate",
-            Workspace::Model => "model.material.create",
-            Workspace::Analysis => "solve.run",
+            Workspace::Mesh => "mesh.hex.generate",
+            Workspace::Model => "model.material.plasticity",
             Workspace::Results => "results.contour",
         }
     }
@@ -151,6 +159,8 @@ pub struct Capability {
     /// Our own dotted id; also the icon's file name.
     pub id: &'static str,
     pub label: &'static str,
+    /// The button's label; empty means `label`.
+    pub short: &'static str,
     pub tab: Tab,
     pub panel: &'static str,
     /// One line: what it does.
@@ -162,9 +172,27 @@ pub struct Capability {
     /// it makes from the browser's item menu (edit, delete): claimed by the entry for the command
     /// search and the ribbon's stage, but not listed in the ribbon.
     pub covers: &'static [&'static str],
+    /// A row of its group's drop-down only, never a button (a planned option of the group's
+    /// main command).
+    pub row_only: bool,
 }
 
 impl Capability {
+    /// The same entry with a short button label (the tooltip and the search keep the full one).
+    pub const fn short(self, short: &'static str) -> Capability {
+        Capability { short, ..self }
+    }
+
+    /// The same entry as a drop-down row only ([`Capability::row_only`]).
+    pub const fn row_only(self) -> Capability {
+        Capability { row_only: true, ..self }
+    }
+
+    /// The label on the ribbon's button.
+    pub fn button_label(&self) -> &'static str {
+        if self.short.is_empty() { self.label } else { self.short }
+    }
+
     /// The command it runs; `None` while it is coming soon.
     pub fn command(&self) -> Option<&'static str> {
         match self.status {
@@ -205,7 +233,7 @@ impl Capability {
 }
 
 const fn ready(id: &'static str, label: &'static str, tab: Tab, panel: &'static str, tip: &'static str) -> Capability {
-    Capability { id, label, tab, panel, tip, status: Status::Ready, more: &[], covers: &[] }
+    Capability { id, label, short: "", tab, panel, tip, status: Status::Ready, more: &[], covers: &[], row_only: false }
 }
 
 const fn ready_more(
@@ -231,7 +259,7 @@ const fn covering(
 }
 
 const fn soon(id: &'static str, label: &'static str, tab: Tab, panel: &'static str, milestone: &'static str, tip: &'static str) -> Capability {
-    Capability { id, label, tab, panel, tip, status: Status::Planned { milestone }, more: &[], covers: &[] }
+    Capability { id, label, short: "", tab, panel, tip, status: Status::Planned { milestone }, more: &[], covers: &[], row_only: false }
 }
 
 /// An entry running another entry's `command`, its form preset to one variant (`preset`, a JSON
@@ -245,27 +273,25 @@ const fn variant(
     command: &'static str,
     preset: &'static str,
 ) -> Capability {
-    Capability { id, label, tab, panel, tip, status: Status::Variant { command, preset }, more: &[], covers: &[] }
+    Capability { id, label, short: "", tab, panel, tip, status: Status::Variant { command, preset }, more: &[], covers: &[], row_only: false }
 }
 
-const fn deck(id: &'static str, label: &'static str, format: &'static str, tip: &'static str) -> Capability {
-    Capability { id, label, tab: Tab::Solve, panel: "Decks", tip, status: Status::Deck { format, milestone: "M3" }, more: &[], covers: &[] }
+const fn deck(id: &'static str, label: &'static str, tab: Tab, panel: &'static str, format: &'static str, tip: &'static str) -> Capability {
+    Capability { id, label, short: "", tab, panel, tip, status: Status::Deck { format, milestone: "M3" }, more: &[], covers: &[], row_only: false }
 }
 
 use Tab::*;
 
 /// Every capability in toolbar order: grouped by tab (in [`Tab::ALL`] order), then by panel.
 pub static CATALOGUE: &[Capability] = &[
-    // ---- Geometry ----
     ready(
         "geometry.open",
         "Open Design",
         Geometry,
         "Import",
         "Open a SolidCraft design or CAD file (STEP, IGES, FreeCAD, Rhino) with named faces and placed bodies",
-    ),
-    ready("geometry.import.mesh", "Triangle Mesh", Geometry, "Import", "Read a triangle surface (3MF, STL, OBJ, PLY, glTF)"),
-    ready("geometry.export.step", "Export Named STEP", Geometry, "Export", "Write placed CAD bodies and named geometry sets to a flat STEP file"),
+    ).short("Open"),
+    ready("geometry.import.mesh", "Triangle Mesh", Geometry, "Import", "Read a triangle surface (3MF, STL, OBJ, PLY, glTF)").short("Import Mesh"),
     ready_more(
         "geometry.bodies",
         "Bodies",
@@ -274,51 +300,51 @@ pub static CATALOGUE: &[Capability] = &[
         "List the open design's bodies, volumes and named faces, edges and vertices",
         &["geometry.centre", "geometry.features"],
     ),
-    ready("geometry.tessellate", "Tessellate", Geometry, "Inspect", "Tessellate a body into a face-tagged boundary surface"),
     ready(
         "geometry.check",
         "Check Geometry",
         Geometry,
         "Inspect",
         "Short edges, small and sliver faces and near faces against the element size, located",
-    ),
+    ).short("Check"),
     ready(
         "mesh.surface.check",
         "Check Surface",
         Geometry,
         "Inspect",
         "Weld, closed, manifold, orientation and self-intersection checks; feature edges",
-    ),
+    ).short("Surface Check"),
+    ready("geometry.tessellate", "Tessellate", Geometry, "Inspect", "Tessellate a body into a face-tagged boundary surface"),
     // Edit and delete of datums and partitions are on the browser's item menu, not the ribbon.
     covering(
         "geometry.datum",
         "Datum Plane",
         Geometry,
-        "Prepare",
+        "Reference",
         "A datum plane: principal plane and offset, three points or datum points, point and normal, normal to an axis",
         &["geometry.datum.edit", "geometry.datum.delete", "geometry.datum.suppress"],
-    ),
+    ).short("Plane"),
     covering(
         "geometry.datum.axis",
         "Datum Axis",
         Geometry,
-        "Prepare",
+        "Reference",
         "A datum axis: principal axis, two points or datum points, point and direction",
         &["geometry.datum.axis.edit"],
-    ),
+    ).short("Axis"),
     covering(
         "geometry.datum.point",
         "Datum Point",
         Geometry,
-        "Prepare",
+        "Reference",
         "A datum point: coordinates, a mesh vertex, along an edge, a face's centre, an axis through a plane",
         &["geometry.datum.point.edit"],
-    ),
+    ).short("Point"),
     covering(
         "geometry.partition",
         "Partition",
         Geometry,
-        "Prepare",
+        "Reference",
         "Cut bodies into cells by a datum plane; the two faces of each cut are paired by name",
         &["geometry.partition.delete", "geometry.partition.suppress"],
     ),
@@ -326,7 +352,7 @@ pub static CATALOGUE: &[Capability] = &[
         "geometry.faces.merge",
         "Merge Faces",
         Geometry,
-        "Prepare",
+        "Clean up",
         "Mesh adjacent faces as one (virtual topology): a fillet in pieces, a face split by an imprint; the B-rep is unchanged",
         &["geometry.faces.merge.delete"],
     ),
@@ -334,14 +360,14 @@ pub static CATALOGUE: &[Capability] = &[
         "geometry.face.absorb",
         "Absorb Faces",
         Geometry,
-        "Prepare",
+        "Clean up",
         "Absorb tiny and sliver faces into a neighbour for meshing, one picked or every one Check Geometry found",
-    ),
+    ).short("Absorb"),
     covering(
         "geometry.face.split",
         "Split Face",
         Geometry,
-        "Prepare",
+        "Clean up",
         "Split a face along a datum plane for meshing only: two faces on its surface, the cut an edge between them",
         &["geometry.face.split.delete"],
     ),
@@ -352,7 +378,7 @@ pub static CATALOGUE: &[Capability] = &[
             "geometry.defeature",
             "Defeature",
             Geometry,
-            "Prepare",
+            "Clean up",
             "Take small holes, fillets, chamfers and bosses out for meshing, from a proposal list with each one on or off",
             &["geometry.defeature.delete"],
         )
@@ -361,82 +387,141 @@ pub static CATALOGUE: &[Capability] = &[
         "geometry.stitch",
         "Stitch",
         Geometry,
-        "Prepare",
+        "Clean up",
         "Close an imported surface's gaps under a tolerance: open points welded, T-junctions split",
         &["geometry.stitch.delete"],
     ),
-    soon("geometry.midsurface", "Midsurface", Geometry, "Prepare", "M8", "Extract midsurfaces of thin parts for shell meshes"),
-    // ---- Mesh ----
-    soon("mesh.size.global", "Global Size", Mesh, "Size", "M2", "One element size for the whole part"),
+    soon("geometry.midsurface", "Midsurface", Geometry, "Clean up", "M8", "Extract midsurfaces of thin parts for shell meshes"),
+    covering("assembly.instance", "Instances", Geometry, "Parts", "Part instances placed from SolidCraft occurrences", &["assembly.instance.rename"])
+        .short("Instance"),
+    ready(
+        "assembly.instance.set",
+        "Set from Instance",
+        Geometry,
+        "Parts",
+        "A named geometry set holding the bodies of one part instance, or of every instance of a component",
+    ).short("Instance Set"),
+    soon("assembly.instance.move", "Position", Geometry, "Parts", "M7", "Move or rotate a part instance"),
+    soon("assembly.instance.pattern", "Pattern", Geometry, "Parts", "M7", "Linear or circular copies of a part instance"),
+    ready_more(
+        "model.set.create",
+        "Set",
+        Geometry,
+        "Regions",
+        "A set of nodes, elements and faces, or of named geometry that survives remeshing",
+        &["model.set.edit", "model.set.delete", "model.set.resolve"],
+    ),
+    ready_more(
+        "model.reference_point.create",
+        "Reference Point",
+        Geometry,
+        "Regions",
+        "A reference point for couplings, loads and boundary conditions",
+        &["model.reference_point.edit", "model.reference_point.delete"],
+    ).short("Ref. Point"),
+    ready_more(
+        "model.fluid_domain.create",
+        "Fluid Domain",
+        Geometry,
+        "Regions",
+        "The box of fluid cells, its fluid, and the obstacle bodies voxelised from their face-tagged surfaces",
+        &[
+            "model.fluid_domain.edit",
+            "model.fluid_domain.delete",
+            "model.fluid_domain.refine",
+            "model.fluid_region.create",
+            "model.fluid_region.edit",
+            "model.fluid_region.delete",
+        ],
+    ),
+    ready("geometry.export.step", "Export Named STEP", Geometry, "Export", "Write placed CAD bodies and named geometry sets to a flat STEP file").short("STEP"),
     ready_more(
         "mesh.seed.edge",
         "Seed Edges",
         Mesh,
         "Size",
         "Element counts or sizes per design edge, or on every edge of a face, with bias and an exact, minimum or free constraint; the meshers honour them",
-        &["mesh.seed.face", "mesh.seed.clear", "mesh.seed.list"],
-    ),
+        &["mesh.seed.clear", "mesh.seed.list"],
+    ).short("Edge Seeds"),
     ready_more(
         "mesh.size.set",
         "Local Size",
         Mesh,
         "Size",
         "Element size on faces or bodies, in a box or in a sphere, growing away at a set rate; every mesher honours it",
-        &["mesh.size.growth", "mesh.size.clear", "mesh.size.list"],
+        &["mesh.size.clear", "mesh.size.list"],
     ),
-    soon("mesh.size.adapt", "Curvature", Mesh, "Size", "M2", "Refine by curvature and proximity"),
-    ready(
-        "mesh.tet.generate",
-        "Tet Mesh",
-        Mesh,
-        "Tet",
-        "Quality tet4 or tet10 mesh of a body to a size: refined, smoothed and improved, boundary on the B-rep faces, faces tagged",
-    ),
-    soon("mesh.order.quadratic", "Quadratic", Mesh, "Tet", "M2", "Second-order elements with mid-side nodes on the geometry"),
-    ready("mesh.delaunay.points", "Delaunay Points", Mesh, "Tet", "Delaunay tetrahedralization of a point list (debugging aid)"),
-    ready(
-        "mesh.planar",
-        "2D Mesh",
-        Mesh,
-        "2D",
-        "Quad or triangle mesh of a planar face or polygon in the XY plane for plane stress, plane strain and axisymmetric models; edges tagged",
-    ),
-    ready(
-        "mesh.shell",
-        "Shell Mesh",
-        Mesh,
-        "2D",
-        "Triangle shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged",
-    ),
-    soon("mesh.quad.faces", "Quad Faces", Mesh, "Structured Hex", "M5", "All-quad meshes of faces on shared edge nodes"),
+    soon("mesh.size.global", "Global Size", Mesh, "Size", "M2", "One element size for the whole part").short("Global"),
+    soon("mesh.size.adapt", "Curvature", Mesh, "Size", "M2", "Refine by curvature and proximity").short("Adapt"),
+    ready("mesh.seed.face", "Seed Faces", Mesh, "Size", "Seed every edge of design faces to a count or size, with bias"),
+    ready("mesh.size.growth", "Size Growth", Mesh, "Size", "The size field's growth rate away from a size control or an edge seed"),
     covering(
         "mesh.hex.generate",
         "Hex Mesh",
         Mesh,
-        "Structured Hex",
+        "Mesh",
         "Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down)",
-        &["mesh.hex.sweep", "mesh.hex.mapped"],
-    ),
+        &["mesh.hex.mapped"],
+    ).short("Hex"),
+    ready(
+        "mesh.tet.generate",
+        "Tet Mesh",
+        Mesh,
+        "Mesh",
+        "Quality tet4 or tet10 mesh of a body to a size: refined, smoothed and improved, boundary on the B-rep faces, faces tagged",
+    ).short("Tet"),
+    ready(
+        "mesh.shell",
+        "Shell Mesh",
+        Mesh,
+        "Mesh",
+        "Triangle shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged",
+    ).short("Shell"),
+    ready(
+        "mesh.hex.octree",
+        "Octree Hex",
+        Mesh,
+        "Mesh",
+        "Unstructured all-hex mesh of any part: adaptive grid, boundary layers on every sharp edge, untangled and proven valid",
+    ).short("Octree"),
+    ready(
+        "mesh.planar",
+        "2D Mesh",
+        Mesh,
+        "Mesh",
+        "Quad or triangle mesh of a planar face or polygon in the XY plane for plane stress, plane strain and axisymmetric models; edges tagged",
+    ).short("2D"),
+    ready("mesh.hex.sweep", "Sweep Hex Mesh", Mesh, "Mesh", "Hex mesh limited to the sweeping methods: extrude, sweep or revolve"),
+    variant(
+        "mesh.hex.revolve",
+        "Revolve Hex",
+        Mesh,
+        "Mesh",
+        "Structured hex mesh of a body revolved about an axis: Hex Mesh with the Revolve method",
+        "mesh.hex.generate",
+        r#"{"method": "revolve"}"#,
+    ).short("Revolve"),
+    soon("mesh.hex.loft", "Loft Hex", Mesh, "Mesh", "M5", "Structured hex mesh of a body lofted between unlike cross-sections").short("Loft"),
     covering(
         "mesh.cells",
         "Partitioned Mesh",
         Mesh,
-        "Structured Hex",
+        "Mesh",
         "One mesh of a partitioned part, a method per cell (hex, tet, or all hex as conforming blocks); cells joined across partitions, tet cells to hex cells through conforming pyramids",
         &["mesh.hex.blocks"],
-    ),
+    ).short("Partitioned"),
     ready(
         "mesh.hex.extrude",
         "Extrude to Surface",
         Mesh,
-        "Structured Hex",
+        "Mesh",
         "Hex layers from a meshed, planar or curved section up to a curved target surface, following the side faces",
     ),
     ready_more(
         "mesh.plan",
         "Mesh Plan",
         Mesh,
-        "Structured Hex",
+        "Mesh",
         "A hex-meshing plan from the features that built a body (sweeps, blocks, O-grids, layers, imprints, copies); saved, editable, applied with the structured meshers",
         &["mesh.plan.apply", "mesh.plan.delete"],
     ),
@@ -444,30 +529,23 @@ pub static CATALOGUE: &[Capability] = &[
         "mesh.block",
         "Mesh Block",
         Mesh,
-        "Structured Hex",
+        "Mesh",
         "A mapped block of hex, wedge or quad elements between corner points; projection blocking (a block topology projected onto the part)",
         &["mesh.hex.project"],
     ),
+    ready("mesh.delaunay.points", "Delaunay Points", Mesh, "Mesh", "Delaunay tetrahedralization of a point list (debugging aid)"),
+    soon("mesh.quad.faces", "Quad Faces", Mesh, "Mesh", "M5", "All-quad meshes of faces on shared edge nodes"),
     soon(
         "mesh.hex.decompose",
         "Decompose",
         Mesh,
-        "Structured Hex",
+        "Mesh",
         "M5",
         "Find sweepable and mappable regions of 3D parts (extruded cross-sections are already cut into blocks by Hex Mesh)",
     ),
-    ready(
-        "mesh.hex.octree",
-        "Octree Hex",
-        Mesh,
-        "Automatic Hex",
-        "Unstructured all-hex mesh of any part: adaptive grid, boundary layers on every sharp edge, untangled and proven valid",
-    ),
-    soon("mesh.hex.dominant", "Hex-Dominant", Mesh, "Automatic Hex", "M6", "Hex-dominant mesh by recombining tets"),
-    soon("mesh.hex.polycube", "Polycube", Mesh, "Automatic Hex", "M6", "Polycube hex mesh of blocky parts"),
-    soon("mesh.smooth", "Smooth", Mesh, "Improve", "M6", "Smooth node positions, keeping every element valid"),
-    soon("mesh.untangle", "Untangle", Mesh, "Improve", "M6", "Repair inverted elements"),
-    soon("mesh.layers", "Layers", Mesh, "Improve", "M6", "Boundary padding and layers through thin walls"),
+    soon("mesh.hex.dominant", "Hex-Dominant", Mesh, "Mesh", "M6", "Hex-dominant mesh by recombining tets"),
+    soon("mesh.hex.polycube", "Polycube", Mesh, "Mesh", "M6", "Polycube hex mesh of blocky parts"),
+    soon("mesh.order.quadratic", "Quadratic", Mesh, "Mesh", "M2", "Second-order elements with mid-side nodes on the geometry"),
     ready_more(
         "mesh.node.relax",
         "Relax Nodes",
@@ -475,44 +553,45 @@ pub static CATALOGUE: &[Capability] = &[
         "Improve",
         "Relax the nodes inside a sphere to fix spikes and slivers; surface nodes slide on the geometry; kept as a field to apply again after a remesh",
         &["mesh.node.relax.apply", "mesh.node.relax.delete"],
-    ),
+    ).short("Relax"),
     ready(
         "mesh.node.move",
         "Move Nodes",
         Mesh,
         "Improve",
         "Drag nodes of the mesh, the nodes round them following by a falloff or harmonically, on the geometry; the original drawn as a ghost and the elements coloured by how their quality changes",
-    ),
-    ready_more("mesh.node.add", "Node", Mesh, "Edit", "Add a node", &["mesh.node.remove"]),
-    ready_more("mesh.element.add", "Element", Mesh, "Edit", "Add an element on existing nodes", &["mesh.element.remove", "mesh.clear"]),
-    ready("mesh.mirror", "Mirror Mesh", Mesh, "Edit", "Mirror a body's mesh across a plane, joined on the plane (mesh half a symmetric part)"),
+    ).short("Move"),
+    soon("mesh.smooth", "Smooth", Mesh, "Improve", "M6", "Smooth node positions, keeping every element valid"),
+    soon("mesh.untangle", "Untangle", Mesh, "Improve", "M6", "Repair inverted elements"),
+    soon("mesh.layers", "Layers", Mesh, "Improve", "M6", "Boundary padding and layers through thin walls"),
+    ready_more("mesh.node.add", "Node", Mesh, "Edit", "Add a node", &["mesh.node.remove"]).short("Add Node"),
+    ready_more("mesh.element.add", "Element", Mesh, "Edit", "Add an element on existing nodes", &["mesh.element.remove", "mesh.clear"]).short("Add Element"),
+    ready("mesh.mirror", "Mirror Mesh", Mesh, "Edit", "Mirror a body's mesh across a plane, joined on the plane (mesh half a symmetric part)").short("Mirror"),
     ready_more(
         "mesh.node.merge",
         "Merge Nodes",
         Mesh,
         "Edit",
         "Merge coincident nodes, keeping sets, loads and boundary conditions on the survivors; check for duplicates and cracks, renumber",
-        &["mesh.check.duplicates", "mesh.renumber"],
-    ),
-    soon("mesh.region.remesh", "Remesh Region", Mesh, "Edit", "M6", "Remesh a region in place; split and collapse elements"),
+        &["mesh.renumber"],
+    ).short("Merge"),
+    soon("mesh.region.remesh", "Remesh Region", Mesh, "Edit", "M6", "Remesh a region in place; split and collapse elements").short("Remesh"),
+    ready_more("mesh.tag", "Tag Geometry", Mesh, "Edit", "Tag elements, faces, edges and nodes with the geometry they mesh", &["mesh.tag.clear"]).short("Tag"),
     ready("mesh.import.orphan", "Orphan Mesh", Mesh, "Edit", "Import a mesh without geometry (Gmsh MSH 4.1)"),
-    ready("mesh.quality", "Quality", Mesh, "Verify", "Quality metrics and the certified validity check, failing elements listed"),
+    ready("mesh.quality", "Quality", Mesh, "Check", "Quality metrics and the certified validity check, failing elements listed"),
     ready(
         "mesh.quality.mark",
         "Mark Bad Elements",
         Mesh,
-        "Verify",
+        "Check",
         "Mark the elements below quality limits as a set, located and drawn in the marker colour",
-    ),
-    ready("mesh.verify", "Verify Set", Mesh, "Verify", "Quality metrics and the certified validity check of one set's elements, the worst listed"),
-    ready_more("mesh.tag", "Tag Geometry", Mesh, "Verify", "Tag elements, faces, edges and nodes with the geometry they mesh", &["mesh.tag.clear"]),
-    ready("mesh.export.stl", "Export STL", Mesh, "Export", "Write the mesh's outer surface (or a set's faces) as binary STL"),
-    ready("mesh.export.vol", "Export Netgen Mesh", Mesh, "Export", "Write a linear 2D or 3D mesh with named regions and boundaries as Netgen VOL"),
-    // ---- Properties ----
+    ).short("Bad Elements"),
+    ready("mesh.verify", "Verify Set", Mesh, "Check", "Quality metrics and the certified validity check of one set's elements, the worst listed").short("Verify"),
+    ready("mesh.check.duplicates", "Check Duplicates", Mesh, "Check", "Check the mesh for coincident nodes and cracks, changing nothing"),
     ready_more(
         "model.material.create",
         "Material",
-        Properties,
+        Materials,
         "Materials",
         "Elastic (isotropic, orthotropic) material with density; neo-Hookean hyperelasticity for nonlinear steps; Tait PVT behaviour; latent heat for a fluid that melts and freezes",
         &[
@@ -521,84 +600,180 @@ pub static CATALOGUE: &[Capability] = &[
             "model.material.pvt",
             "model.material.specific_volume",
             "model.material.phase_change",
-            "model.material.library.add",
-            "model.material.library.list",
         ],
     ),
-    ready("model.material.plasticity", "Plasticity", Properties, "Materials", "Von Mises plasticity: bilinear, hardening table or Johnson–Cook"),
+    ready("model.material.plasticity", "Plasticity", Materials, "Materials", "Von Mises plasticity: bilinear, hardening table or Johnson–Cook"),
     variant(
         "model.material.hyperelastic",
         "Hyperelastic",
-        Properties,
+        Materials,
         "Materials",
         "A rubber-like material for nonlinear steps: neo-Hookean, Mooney–Rivlin or Yeoh on the isotropic constants",
         "model.material.create",
         r#"{"hyperelastic": {"type": "neo_hookean"}}"#,
     ),
-    ready("model.material.damage", "Damage", Properties, "Materials", "Johnson–Cook damage and element erosion"),
+    ready("model.material.damage", "Damage", Materials, "Materials", "Johnson–Cook damage and element erosion"),
     variant(
         "model.material.thermal",
         "Thermal",
-        Properties,
+        Materials,
         "Materials",
         "A material with conductivity, specific heat and expansion, for heat transfer and thermal stress",
         "model.material.create",
         r#"{"thermal": {}}"#,
     ),
+    soon(
+        "model.material.eos",
+        "Equation of State",
+        Materials,
+        "Materials",
+        "M11",
+        "Polynomial, ideal gas, Mie–Grüneisen, JWL and tabulated equations of state",
+    ).short("EOS"),
     variant(
         "model.material.electromagnetic",
         "Electromagnetic",
-        Properties,
+        Materials,
         "Materials",
         "A material's relative permittivity, permeability and in-plane magnetization, for cavity and magnetostatic steps",
         "model.material.create",
         // No elastic constants: a cavity's materials need none.
         r#"{"elastic": null, "electromagnetic": {}}"#,
     ),
-    soon(
-        "model.material.eos",
-        "Equation of State",
-        Properties,
+    ready_more(
+        "model.material.library.add",
+        "Add Library Material",
+        Materials,
         "Materials",
-        "M11",
-        "Polynomial, ideal gas, Mie–Grüneisen, JWL and tabulated equations of state",
+        "Add a material from the built-in library of standard steels and alloys",
+        &["model.material.library.list"],
     ),
+    soon("model.material.calibrate", "Calibrate", Materials, "Materials", "M17", "Fit material constants to test data"),
     ready_more(
         "model.section.create",
         "Section",
-        Properties,
+        Materials,
         "Sections",
         "Solid, shell, beam, rod, 2D (plane stress, plane strain, axisymmetric) or axisymmetric shell section assigned to a set, with its element formulation",
         &["model.section.edit", "model.section.delete"],
     ),
+    soon("model.section.composite", "Composite", Materials, "Sections", "M8", "Composite layups and continuum shells"),
     ready(
         "model.section.compute",
         "Section Properties",
-        Properties,
+        Materials,
         "Sections",
         "A beam section's area, second moments, principal axes, torsion constant, shear centre and warping constant, computed from its outline",
-    ),
-    soon("model.section.composite", "Composite", Properties, "Sections", "M8", "Composite layups and continuum shells"),
-    soon("model.orientation", "Orientation", Properties, "Sections", "M8", "Material orientations"),
+    ).short("Compute"),
+    soon("model.orientation", "Orientation", Materials, "Sections", "M8", "Material orientations"),
     ready_more(
-        "model.set.create",
-        "Set",
-        Properties,
-        "Sets",
-        "A set of nodes, elements and faces, or of named geometry that survives remeshing",
-        &["model.set.edit", "model.set.delete", "model.set.resolve"],
-    ),
-    ready("model.units", "Units", Properties, "Model", "The units the model is shown and typed in"),
-    // ---- Assembly ----
+        "interaction.contact.general",
+        "General Contact",
+        Interactions,
+        "Contact",
+        "Contact between everything that may touch, or self contact of a surface, with friction (explicit dynamics and nonlinear static steps)",
+        &["interaction.contact.edit", "interaction.contact.delete"],
+    ).short("General"),
+    // Its edit and delete rows are General Contact's: they act on contacts of either kind.
+    ready(
+        "interaction.contact.pair",
+        "Contact Pair",
+        Interactions,
+        "Contact",
+        "Contact between two surfaces: with friction in explicit dynamics, mortar contact with friction in nonlinear static steps",
+    ).short("Pair"),
+    ready(
+        "interaction.contact.find",
+        "Find Contacts",
+        Interactions,
+        "Contact",
+        "Find the parts of the mesh that touch, and make contact pairs of them",
+    ).short("Find"),
     ready_more(
-        "assembly.instance",
-        "Instances",
-        Assembly,
-        "Instances",
-        "Part instances placed from SolidCraft occurrences",
-        &["assembly.instance.set"],
+        "interaction.tie",
+        "Tie",
+        Interactions,
+        "Constraints",
+        "Tie non-matching meshes together (dual mortar constraints)",
+        &["interaction.tie.edit", "interaction.tie.delete"],
     ),
-    // ---- Steps ----
+    ready_more(
+        "model.coupling.create",
+        "Coupling",
+        Interactions,
+        "Constraints",
+        "Kinematic or distributing coupling of a set to a reference point",
+        &["model.coupling.edit", "model.coupling.delete"],
+    ),
+    ready_more(
+        "interaction.rigid_wall",
+        "Rigid Wall",
+        Interactions,
+        "Constraints",
+        "A fixed rigid plane a set's nodes cannot pass, with friction, in an explicit dynamics step",
+        &["interaction.rigid_wall.edit", "interaction.rigid_wall.delete"],
+    ),
+    ready_more(
+        "model.spring.create",
+        "Spring",
+        Interactions,
+        "Connectors",
+        "Spring or dashpot to the ground or between two points, along a direction or their line",
+        &["model.spring.edit", "model.spring.delete"],
+    ),
+    ready_more(
+        "model.mass.create",
+        "Point Mass",
+        Interactions,
+        "Connectors",
+        "Point mass and rotary inertia at nodes or a reference point",
+        &["model.mass.edit", "model.mass.delete"],
+    ).short("Mass"),
+    ready_more(
+        "model.connector.create",
+        "Connector",
+        Interactions,
+        "Connectors",
+        "Mechanical joint, rigid link or 6-DOF bushing between points or to the ground",
+        &["model.connector.edit", "model.connector.delete"],
+    ),
+    soon("interaction.bolt", "Bolt Load", Interactions, "Connectors", "M7", "Bolt pretension").short("Bolt"),
+    soon("interaction.bolt.pretension", "Bolt Pretension", Interactions, "Connectors", "M7", "Pretension a bolt"),
+    soon("interaction.weld", "Weld", Interactions, "Connectors", "M7", "Weld connections"),
+    soon("interaction.fsi", "FSI Interface", Interactions, "Coupled", "M13", "The fluid–structure interface").short("Fluid–Structure"),
+    ready_more(
+        "model.boundary_condition.create",
+        "Boundary Condition",
+        Loads,
+        "Supports",
+        "Fixed, displacement, symmetry, frictionless or cylindrical support on a set or reference point, or a remote displacement",
+        &["model.boundary_condition.edit", "model.boundary_condition.delete"],
+    ).short("Support"),
+    ready("model.boundary_condition.symmetry", "Symmetry Plane", Loads, "Supports", "A symmetry condition on the faces of a datum plane"),
+    ready("model.boundary_condition.remote", "Remote Displacement", Loads, "Supports", "A point's translations and rotations imposed on a region"),
+    ready_more(
+        "model.load.create",
+        "Load",
+        Loads,
+        "Loads",
+        "Force, moment, pressure, traction, gravity or body force; hydrostatic pressure, bearing and remote loads; initial temperature and residual stress mapped from another analysis",
+        &["model.load.edit", "model.load.delete", "model.initial_field.map", "model.initial_field.delete"],
+    ),
+    ready_more(
+        "model.fluid_domain.boundary",
+        "Inlet & Outlet",
+        Loads,
+        "Flow",
+        "Velocity inlets, pressure outlets, walls, moving and slip walls, symmetry planes, periodic faces; held temperatures, heat fluxes and adiabatic faces; conducting solids' temperature limits",
+        &[
+            "model.fluid_domain.thermal_boundary",
+            "model.fluid_domain.limit",
+            "model.fluid_domain.absorbing_layer",
+            "model.fluid_domain.actuator_disk",
+            "model.fluid_region.boundary",
+            "model.fluid_region.check",
+        ],
+    ).short("Inlet / Outlet"),
     ready_more(
         "model.step.create",
         "Step",
@@ -608,21 +783,7 @@ pub static CATALOGUE: &[Capability] = &[
         &["model.step.edit", "model.step.delete"],
     ),
     ready("model.step.activate", "Activate", Steps, "Steps", "Choose which loads and boundary conditions act in a step"),
-    ready("model.activity", "Step Table", Steps, "Steps", "The step by load and boundary condition table"),
-    // An entry of its own (its icon's id) running the create command, its form opening on the
-    // tabular kind.
-    Capability {
-        more: &["model.amplitude.edit", "model.amplitude.delete"],
-        ..variant(
-            "model.amplitude",
-            "Amplitude",
-            Steps,
-            "Procedures",
-            "A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps",
-            "model.amplitude.create",
-            r#"{"type": "tabular"}"#,
-        )
-    },
+    ready("model.activity", "Step Table", Steps, "Steps", "The step by load and boundary condition table").short("Table"),
     variant(
         "model.step.nonlinear",
         "Nonlinear",
@@ -642,6 +803,15 @@ pub static CATALOGUE: &[Capability] = &[
         r#"{"procedure": {"type": "explicit_dynamic"}}"#,
     ),
     variant(
+        "model.step.heat",
+        "Heat Transfer",
+        Steps,
+        "Procedures",
+        "A steady or transient heat transfer step",
+        "model.step.create",
+        r#"{"procedure": {"type": "heat_transfer"}}"#,
+    ).short("Heat"),
+    variant(
         "model.step.implicit_dynamic",
         "Implicit Dynamic",
         Steps,
@@ -649,15 +819,6 @@ pub static CATALOGUE: &[Capability] = &[
         "A linear implicit dynamic step: the transient response to step loads by Newmark's average acceleration or HHT-α, with Rayleigh and dashpot damping",
         "model.step.create",
         r#"{"procedure": {"type": "implicit_dynamic"}}"#,
-    ),
-    variant(
-        "model.step.cavity",
-        "Cavity",
-        Steps,
-        "Procedures",
-        "The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity",
-        "model.step.create",
-        r#"{"procedure": {"type": "cavity"}}"#,
     ),
     variant(
         "model.step.harmonic",
@@ -669,13 +830,13 @@ pub static CATALOGUE: &[Capability] = &[
         r#"{"procedure": {"type": "harmonic"}}"#,
     ),
     variant(
-        "model.step.heat",
-        "Heat Transfer",
+        "model.step.cavity",
+        "Cavity",
         Steps,
         "Procedures",
-        "A steady or transient heat transfer step",
+        "The resonant modes of an electromagnetic cavity inside its conductors, with each mode's quality factor when a conductor has finite conductivity",
         "model.step.create",
-        r#"{"procedure": {"type": "heat_transfer"}}"#,
+        r#"{"procedure": {"type": "cavity"}}"#,
     ),
     variant(
         "model.step.magnetostatic",
@@ -686,292 +847,160 @@ pub static CATALOGUE: &[Capability] = &[
         "model.step.create",
         r#"{"procedure": {"type": "magnetostatic"}}"#,
     ),
-    // ---- Loads & BCs ----
+    // An entry of its own (its icon's id) running the create command, its form opening on the
+    // tabular kind.
+    Capability {
+        more: &["model.amplitude.edit", "model.amplitude.delete"],
+        ..variant(
+            "model.amplitude",
+            "Amplitude",
+            Steps,
+            "Time",
+            "A named time history (tabular, smooth step or periodic) that scales loads and prescribed displacements or temperatures in explicit and transient heat steps",
+            "model.amplitude.create",
+            r#"{"type": "tabular"}"#,
+        )
+    },
+    soon("model.study.parameter", "Parameter Study", Steps, "Studies", "M22", "Run a model over a range of parameters"),
+    soon("model.study.optimise", "Optimise", Steps, "Studies", "M22", "Optimise parameters against a goal"),
     ready_more(
-        "model.boundary_condition.create",
-        "Boundary Condition",
-        Loads,
-        "Boundary Conditions",
-        "Fixed, displacement, symmetry, frictionless or cylindrical support on a set or reference point, or a remote displacement",
-        &["model.boundary_condition.edit", "model.boundary_condition.delete", "model.boundary_condition.symmetry", "model.boundary_condition.remote"],
-    ),
-    ready_more(
-        "model.load.create",
-        "Load",
-        Loads,
-        "Loads",
-        "Force, moment, pressure, traction, gravity or body force; hydrostatic pressure, bearing and remote loads; initial temperature and residual stress mapped from another analysis",
-        &["model.load.edit", "model.load.delete", "model.initial_field.map", "model.initial_field.delete"],
-    ),
-    ready_more(
-        "model.fluid_domain.create",
-        "Fluid Domain",
-        Loads,
-        "Flow",
-        "The box of fluid cells, its fluid, and the obstacle bodies voxelised from their face-tagged surfaces",
+        "solve.run",
+        "Solve",
+        Steps,
+        "Run",
+        "Solve every step in order and show the results; the drop-down lists every solver, each opening its form",
         &[
-            "model.fluid_domain.edit",
-            "model.fluid_domain.delete",
-            "model.fluid_domain.refine",
-            "model.fluid_region.create",
-            "model.fluid_region.edit",
-            "model.fluid_region.delete",
+            "solve.static",
+            "solve.nonlinear",
+            "solve.buckle",
+            "solve.heat",
+            "solve.static.grid",
+            "solve.frequency",
+            "solve.harmonic",
+            "solve.explicit",
+            "solve.fluid",
+            "solve.settings",
+            "solve.outlet_reflection",
+            "solve.psd",
+            "solve.cavity",
+            "solve.driven",
+            "solve.implicit_dynamic",
+            "solve.magnetostatic",
         ],
     ),
-    ready_more(
-        "model.fluid_domain.boundary",
-        "Inlet & Outlet",
-        Loads,
-        "Flow",
-        "Velocity inlets, pressure outlets, walls, moving and slip walls, symmetry planes, periodic faces; held temperatures, heat fluxes and adiabatic faces; conducting solids' temperature limits",
-        &[
-            "model.fluid_domain.thermal_boundary",
-            "model.fluid_domain.limit",
-            "model.fluid_domain.absorbing_layer",
-            "model.fluid_domain.actuator_disk",
-            "model.fluid_region.boundary",
-            "model.fluid_region.check",
-        ],
-    ),
-    // ---- Interactions ----
-    ready_more(
-        "model.reference_point.create",
-        "Reference Point",
-        Interactions,
-        "Constraints",
-        "A reference point for couplings, loads and boundary conditions",
-        &["model.reference_point.edit", "model.reference_point.delete"],
-    ),
-    ready_more(
-        "model.coupling.create",
-        "Coupling",
-        Interactions,
-        "Constraints",
-        "Kinematic or distributing coupling of a set to a reference point",
-        &["model.coupling.edit", "model.coupling.delete"],
-    ),
-    ready_more(
-        "interaction.tie",
-        "Tie",
-        Interactions,
-        "Constraints",
-        "Tie non-matching meshes together (dual mortar constraints)",
-        &["interaction.tie.edit", "interaction.tie.delete"],
-    ),
-    ready_more(
-        "interaction.contact.general",
-        "General Contact",
-        Interactions,
-        "Contact",
-        "Contact between everything that may touch, or self contact of a surface, with friction (explicit dynamics and nonlinear static steps)",
-        &["interaction.contact.edit", "interaction.contact.delete"],
-    ),
-    // Its edit and delete rows are General Contact's: they act on contacts of either kind.
-    ready(
-        "interaction.contact.pair",
-        "Contact Pair",
-        Interactions,
-        "Contact",
-        "Contact between two surfaces: with friction in explicit dynamics, mortar contact with friction in nonlinear static steps",
-    ),
-    ready(
-        "interaction.contact.find",
-        "Find Contacts",
-        Interactions,
-        "Contact",
-        "Find the parts of the mesh that touch, and make contact pairs of them",
-    ),
-    ready_more(
-        "interaction.rigid_wall",
-        "Rigid Wall",
-        Interactions,
-        "Contact",
-        "A fixed rigid plane a set's nodes cannot pass, with friction, in an explicit dynamics step",
-        &["interaction.rigid_wall.edit", "interaction.rigid_wall.delete"],
-    ),
-    soon("interaction.bolt", "Bolt Load", Interactions, "Connectors", "M7", "Bolt pretension"),
-    ready_more(
-        "model.spring.create",
-        "Spring",
-        Interactions,
-        "Connectors",
-        "Spring or dashpot to the ground or between two points, along a direction or their line",
-        &["model.spring.edit", "model.spring.delete"],
-    ),
-    ready_more(
-        "model.mass.create",
-        "Point Mass",
-        Interactions,
-        "Connectors",
-        "Point mass and rotary inertia at nodes or a reference point",
-        &["model.mass.edit", "model.mass.delete"],
-    ),
-    ready_more(
-        "model.connector.create",
-        "Connector",
-        Interactions,
-        "Connectors",
-        "Mechanical joint, rigid link or 6-DOF bushing between points or to the ground",
-        &["model.connector.edit", "model.connector.delete"],
-    ),
-    soon("interaction.fsi", "FSI Interface", Interactions, "Coupled", "M13", "The fluid–structure interface"),
-    // ---- Solve ----
-    ready("solve.run", "Solve", Solve, "Run", "Solve every step in order and show the results"),
-    ready("model.check", "Check Model", Solve, "Check", "Name every missing or bad definition before writing or solving"),
-    deck("deck.write.abaqus", "Abaqus Input", "abaqus", "Write an Abaqus input file (.inp)"),
-    deck("deck.write.nastran", "Nastran Deck", "nastran", "Write Nastran bulk data (SOL 101, 103)"),
-    deck("deck.write.lsdyna", "LS-DYNA Deck", "lsdyna", "Write an LS-DYNA keyword file"),
-    ready(
-        "deck.openfoam",
-        "OpenFOAM Case",
-        Solve,
-        "Decks",
-        "Write a fluid step as an OpenFOAM case directory, for running it in OpenFOAM (snappyHexMesh, pimpleFoam or, for a gas, rhoCentralFoam, an Allrun script)",
-    ),
-    ready(
-        "deck.read",
-        "Read Deck",
-        Solve,
-        "Decks",
-        "Read an Abaqus input deck's model data and the current writer's linear history: mesh, sets, materials, sections, static/frequency/buckling steps, boundary conditions and concentrated loads; unread keywords are listed, not kept",
-    ),
-    ready_more(
-        "solve.static",
-        "Static",
-        Solve,
-        "Implicit",
-        "Linear static (or coupled temperature–displacement) solve of a step with FieldCraft's own solver; nonlinear static, buckling, heat transfer and the static solve of a body with no mesh in the drop-down",
-        &["solve.nonlinear", "solve.buckle", "solve.heat", "solve.static.grid"],
-    ),
-    ready_more(
-        "solve.frequency",
-        "Frequency",
-        Solve,
-        "Implicit",
-        "Natural frequencies, mode shapes, participation factors and effective masses of a frequency step; the steady-state response of a harmonic step in the drop-down",
-        &["solve.harmonic"],
-    ),
-    ready("solve.psd", "Random PSD", Solve, "Implicit", "Base-excited random vibration (PSD) 1σ/3σ RMS displacement and von Mises stress"),
-    ready("solve.cavity", "Cavity", Solve, "Implicit", "Resonant modes of an electromagnetic cavity step on Nédélec edge elements"),
-    ready(
-        "solve.driven",
-        "Driven",
-        Solve,
-        "Implicit",
-        "S-parameters of an electromagnetic driven step's waveguide ports, or the far field of its sources in open space, over a frequency sweep",
-    ),
-    ready(
-        "solve.implicit_dynamic",
-        "Implicit Dynamic",
-        Solve,
-        "Implicit",
-        "Linear transient response of an implicit dynamic step by Newmark's average acceleration or HHT-α, on one factorization",
-    ),
-    ready(
-        "solve.magnetostatic",
-        "Magnetostatic",
-        Solve,
-        "Implicit",
-        "Linear 2D magnetostatics of a magnetostatic step: nodal A_z, B and Maxwell-stress force per unit depth",
-    ),
-    ready(
-        "solve.explicit",
-        "Explicit",
-        Solve,
-        "Explicit",
-        "Transient dynamics of an explicit step by central differences (contact and erosion coming in M10)",
-    ),
-    soon("solve.blast", "Blast & Impact", Solve, "Explicit", "M14", "EOS-driven fluids with fluid–structure contact (ALE or SPH)"),
-    ready_more(
-        "solve.fluid",
-        "Lattice Boltzmann",
-        Solve,
-        "Fluids",
-        "Lattice Boltzmann flow of a fluid step on the CPU or a GPU, with wall forces, and the heat it carries",
-        &["solve.settings", "solve.outlet_reflection"],
-    ),
-    soon("solve.fsi", "Fluid–Structure", Solve, "Fluids", "M13", "Coupled fluid and structure solve"),
-    // ---- Results ----
-    ready_more("results.deformed", "Deformed", Results, "Display", "The deformed shape of a solved step, to scale", &["results.clear"]),
-    ready_more("results.contour", "Contours", Results, "Display", "Contours of displacement and stress, with a legend", &["results.view.save"]),
-    ready("results.modes", "Mode Shapes", Results, "Display", "Mode shapes and frequencies of a frequency step"),
+    ready("model.check", "Check Model", Steps, "Run", "Name every missing or bad definition before writing or solving").short("Check"),
+    soon("solve.blast", "Blast & Impact", Steps, "Run", "M14", "EOS-driven fluids with fluid–structure contact (ALE or SPH)").row_only(),
+    soon("solve.fsi", "Fluid–Structure", Steps, "Run", "M13", "Coupled fluid and structure solve").row_only(),
+    ready_more("results.deformed", "Deformed", View, "Shape", "The deformed shape of a solved step, to scale", &["results.clear"]),
+    ready("results.modes", "Mode Shapes", View, "Shape", "Mode shapes and frequencies of a frequency step").short("Modes"),
     ready_more(
         "results.animate",
         "Animate",
-        Results,
-        "Display",
+        View,
+        "Shape",
         "Animate the deformed shape, a mode or an explicit step's frames",
         &["results.frame"],
     ),
-    ready_more(
-        "solve.probe",
-        "Probe",
-        Results,
-        "Query",
-        "Displacement, rotation, reaction and stress at nodes, element section forces, a mode shape, or an explicit field frame (or click the model)",
-        &["solve.history"],
-    ),
-    ready_more("results.reactions", "Reactions", Results, "Query", "Reaction force and moment sums per set", &["results.export.csv"]),
-    ready_more(
-        "results.fluid.measure",
-        "Fluid Measurements",
-        Results,
-        "Query",
-        "Saved-frame face averages, flow, heat rates and pressure drop, with CSV",
-        &[],
-    ),
-    ready(
-        "results.fluid.forces",
-        "Forces",
-        Results,
-        "Query",
-        "A finite-volume step's wall forces: C_d and C_l over an averaging window, and the Strouhal number",
-    ),
-    ready(
-        "results.linearize",
-        "Linearize",
-        Results,
-        "Query",
-        "Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A)",
-    ),
-    soon("results.free_body", "Free Body", Results, "Query", "M9", "Free-body forces across a cut"),
-    ready("results.xy", "XY Plot", Results, "Plots", "Plot a quantity against the load factor, time or mode"),
-    ready("results.path", "Path Plot", Results, "Plots", "Interpolate a solid nodal field along a reference-coordinate path, with CSV export"),
-    soon("results.cut", "Cut", Results, "Plots", "M9", "Section cuts through the model"),
-    soon("results.display_group", "Display Group", Results, "Plots", "M9", "Show and hide parts of the model"),
+    ready_more("results.contour", "Contours", View, "Fringes", "Contours of displacement and stress, with a legend", &["results.view.save"]),
+    soon("results.cut", "Cut", View, "Fringes", "M9", "Section cuts through the model"),
+    ready("results.slice", "Flow Slice", View, "Fringes", "A fluid step's velocity, pressure or temperature on a slice"),
+    ready("results.surface", "Flow on Surfaces", View, "Fringes", "Colour a fluid step's obstacles by a field"),
+    soon("results.vectors", "Vectors", View, "Fringes", "M9", "Vector fields as arrows"),
+    soon("results.isosurface", "Iso-surface", View, "Fringes", "M9", "Surfaces of constant value"),
+    soon("results.envelope", "Envelope", View, "Fringes", "M9", "The largest and smallest values over steps and frames"),
+    soon("results.difference", "Difference", View, "Fringes", "M9", "The difference of two results"),
     ready_more(
         "results.streamlines",
         "Streamlines",
-        Results,
-        "Plots",
+        View,
+        "Flow",
         "A fluid step's velocity, pressure or temperature on slices and obstacles, speed or temperature along streamlines, and signed wall heat per area",
-        &["results.slice", "results.surface"],
+        &[],
     ),
+    soon("results.particles", "Particle Traces", View, "Flow", "M12", "Particles carried by a flow"),
+    ready("results.xy", "XY Plot", Graphs, "Plots", "Plot a quantity against the load factor, time or mode").short("XY"),
+    ready("results.path", "Path Plot", Graphs, "Plots", "Interpolate a solid nodal field along a reference-coordinate path, with CSV export").short("Path"),
+    ready("solve.history", "Result Histories", Graphs, "Plots", "Time histories of a solved explicit step: energies, momentum, constraint and contact forces"),
+    soon("results.frequency_response", "Frequency Response", Graphs, "Frequency", "M16", "Response against frequency"),
+    soon("results.spectrum", "Spectrum", Graphs, "Frequency", "M16", "The frequency content of a response"),
+    soon("results.psd_response", "PSD Response", Graphs, "Frequency", "M16", "Random vibration response over frequency"),
+    soon("results.s_parameters", "S-Parameters", Graphs, "Frequency", "M19", "Scattering parameters over frequency"),
+    soon("results.convergence", "Convergence", Graphs, "Studies", "M9", "Mesh convergence studies"),
+    soon("results.mode_participation", "Mode Participation", Graphs, "Studies", "M16", "How much each mode contributes to a response"),
+    ready_more(
+        "solve.probe",
+        "Probe",
+        Evaluate,
+        "Values",
+        "Displacement, rotation, reaction and stress at nodes, element section forces, a mode shape, or an explicit field frame (or click the model)",
+        &[],
+    ),
+    ready_more("results.reactions", "Reactions", Evaluate, "Values", "Reaction force and moment sums per set", &[]),
+    soon("results.free_body", "Free Body", Evaluate, "Values", "M9", "Free-body forces across a cut"),
+    soon("results.extremes", "Max / Min", Evaluate, "Values", "M9", "The largest and smallest values of a field, located"),
+    ready(
+        "results.linearize",
+        "Linearize",
+        Evaluate,
+        "Assess",
+        "Membrane, bending and peak stresses along a path through a wall (ASME VIII-2 Annex 5-A)",
+    ),
+    soon("results.safety_factor", "Safety Factor", Evaluate, "Assess", "M9", "Safety factor against an allowable"),
+    soon("results.fatigue", "Fatigue", Evaluate, "Assess", "M20", "Fatigue life from a stress history"),
+    soon("results.failure_criteria", "Failure Criteria", Evaluate, "Assess", "M18", "Failure indices of composite layups"),
+    soon("results.buckling_factors", "Buckling Factors", Evaluate, "Assess", "M9", "Buckling load factors of a buckling step"),
+    ready_more(
+        "results.fluid.measure",
+        "Fluid Measurements",
+        Evaluate,
+        "Flow",
+        "Saved-frame face averages, flow, heat rates and pressure drop, with CSV",
+        &[],
+    ).short("Measure"),
+    ready(
+        "results.fluid.forces",
+        "Forces",
+        Evaluate,
+        "Flow",
+        "A finite-volume step's wall forces: C_d and C_l over an averaging window, and the Strouhal number",
+    ),
+    soon("results.energy_balance", "Energy Balance", Evaluate, "Flow", "M9", "Energy balance of a transient step"),
     ready_more(
         "results.export.vtu",
         "Export VTU",
-        Results,
+        Export,
         "Files",
         "Write a solved step as VTK unstructured grids for ParaView",
-        &["results.export.animation", "results.render.save", "results.render.delete"],
-    ),
+        &[],
+    ).short("VTU"),
+    ready("results.export.csv", "Export Results (CSV)", Export, "Files", "Write probe or reaction results as a CSV file"),
     ready(
         "results.openfoam",
         "OpenFOAM Results",
-        Results,
+        Export,
         "Files",
         "Read the results of an OpenFOAM case written from a fluid step, as the step's results for viewing",
-    ),
+    ).short("OpenFOAM"),
     ready_more(
         "results.import.vtu",
         "Import VTU",
-        Results,
+        Export,
         "Files",
         "Open an external result grid or PVD time series and keep it with the model",
         &["results.external.view"],
     ),
-    soon("results.convergence", "Convergence", Results, "Files", "M9", "Mesh convergence studies"),
-    // ---- Tools ----
+    ready("view.image.save", "Save Image", Export, "Media", "Write the view as a PNG image"),
+    ready_more(
+        "results.export.animation",
+        "Export Animation",
+        Export,
+        "Media",
+        "Draw a saved render picture by picture into a video",
+        &["results.render.save","results.render.delete"],
+    ),
+    soon("results.report", "Report", Export, "Report", "M9", "A report of the model and its results"),
+    soon("results.compare", "Compare Runs", Export, "Report", "M9", "Compare the results of two runs"),
+    soon("results.library", "Results Library", Export, "Report", "M9", "Keep and reuse results"),
     // Renaming starts from a definition's item menu (Rename…); the search finds it here too.
     ready_more("model.info", "Model Info", Tools, "Model", "Node and element counts and the model summary", &["model.rename"]),
     // New starts from the File menu; the search finds it here too.
@@ -987,6 +1016,26 @@ pub static CATALOGUE: &[Capability] = &[
         "Open a model autosaved by an app that crashed or closed with unsaved changes",
         &["file.recovery.list", "file.recovery.discard"],
     ),
+    deck("deck.write.abaqus", "Abaqus Input", Tools, "File", "abaqus", "Write an Abaqus input file (.inp)").short("Abaqus"),
+    deck("deck.write.nastran", "Nastran Deck", Tools, "File", "nastran", "Write Nastran bulk data (SOL 101, 103)").short("Nastran"),
+    deck("deck.write.lsdyna", "LS-DYNA Deck", Tools, "File", "lsdyna", "Write an LS-DYNA keyword file").short("LS-DYNA"),
+    ready(
+        "deck.openfoam",
+        "OpenFOAM Case",
+        Tools,
+        "File",
+        "Write a fluid step as an OpenFOAM case directory, for running it in OpenFOAM (snappyHexMesh, pimpleFoam or, for a gas, rhoCentralFoam, an Allrun script)",
+    ).short("OpenFOAM"),
+    ready(
+        "deck.read",
+        "Read Deck",
+        Tools,
+        "File",
+        "Read an Abaqus input deck's model data and the current writer's linear history: mesh, sets, materials, sections, static/frequency/buckling steps, boundary conditions and concentrated loads; unread keywords are listed, not kept",
+    ),
+    ready("mesh.export.stl", "Export STL", Tools, "File", "Write the mesh's outer surface (or a set's faces) as binary STL"),
+    ready("mesh.export.vol", "Export Netgen Mesh", Tools, "File", "Write a linear 2D or 3D mesh with named regions and boundaries as Netgen VOL"),
+    ready("model.units", "Units", Tools, "File", "The units the model is shown and typed in"),
     // Hide, show and isolate act on the browser's items, from their eyes and item menus; saved
     // views are also saved and shown from the Results panel's Views row. The 3D mouse settings
     // are Settings › 3D Mouse in the app; the search finds them here too.
@@ -996,7 +1045,6 @@ pub static CATALOGUE: &[Capability] = &[
             "view.restore",
             "view.delete",
             "view.list",
-            "view.image.save",
             "view.spacemouse.settings",
             "view.spacemouse.set",
             "view.spacemouse.button.set",
@@ -1019,6 +1067,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Cut the model by a plane and close the cut: the mesh sliced with its field on the plane, the design's bodies capped in their colours",
         &["view.style"],
     ),
+    soon("results.display_group", "Display Group", Tools, "View", "M9", "Show and hide parts of the model"),
     covering("edit.undo", "Undo", Tools, "History", "Undo the last command that changed the model", &["edit.journal.step", "edit.roll"]),
     ready("edit.redo", "Redo", Tools, "History", "Redo the command undone last"),
     ready_more(
@@ -1104,6 +1153,9 @@ mod tests {
     use super::*;
     use crate::{commands, find_command};
 
+    /// The roadmap's milestones, M1 to M27.
+    const MILESTONES: u32 = 27;
+
     #[test]
     fn every_tab_is_on_a_workspace_and_every_command_has_an_entry() {
         for tab in Tab::ALL {
@@ -1111,7 +1163,7 @@ mod tests {
         }
         assert!(Workspace::ALL.iter().all(|w| w.tabs().contains(&Tab::Tools)));
         assert!(Workspace::ALL.iter().all(|w| find(w.icon()).is_some()));
-        assert_eq!(Workspace::showing(Tab::Results, Workspace::Prepare), Workspace::Results);
+        assert_eq!(Workspace::showing(Tab::View, Workspace::Mesh), Workspace::Results);
         assert_eq!(Workspace::showing(Tab::Tools, Workspace::Model), Workspace::Model);
         for c in commands() {
             assert!(entry_of(c.id).is_some() || UNLISTED.contains(&c.id), "{} has no catalogue entry", c.id);
@@ -1144,11 +1196,11 @@ mod tests {
     #[test]
     fn the_ribbon_follows_each_command_to_its_stage() {
         assert_eq!(stage_tab("mesh.hex.sweep"), Some(Tab::Mesh));
-        assert_eq!(stage_tab("model.material.create"), Some(Tab::Properties));
-        assert_eq!(stage_tab("model.material.edit"), Some(Tab::Properties));
+        assert_eq!(stage_tab("model.material.create"), Some(Tab::Materials));
+        assert_eq!(stage_tab("model.material.edit"), Some(Tab::Materials));
         assert_eq!(stage_tab("model.load.create"), Some(Tab::Loads));
-        assert_eq!(stage_tab("solve.static"), Some(Tab::Solve));
-        assert_eq!(stage_tab("results.contour"), Some(Tab::Results));
+        assert_eq!(stage_tab("solve.static"), Some(Tab::Steps));
+        assert_eq!(stage_tab("results.contour"), Some(Tab::View));
         assert_eq!(stage_tab("edit.undo"), None);
         assert_eq!(stage_tab("file.save"), None);
         assert_eq!(stage_tab("model.info"), None);
@@ -1208,7 +1260,7 @@ mod tests {
             assert!(c.id.split('.').count() >= 2 && c.id.chars().all(|ch| ch.is_ascii_lowercase() || ch == '.' || ch == '_'), "{}", c.id);
             assert!(!c.label.is_empty() && !c.panel.is_empty() && !c.tip.is_empty(), "{}", c.id);
             if let Some(m) = c.milestone() {
-                assert!(m.strip_prefix('M').is_some_and(|n| n.parse::<u32>().is_ok_and(|n| (1..=14).contains(&n))), "{}: {m}", c.id);
+                assert!(m.strip_prefix('M').is_some_and(|n| n.parse::<u32>().is_ok_and(|n| (1..=MILESTONES).contains(&n))), "{}: {m}", c.id);
             }
         }
         ids.sort_unstable();
@@ -1290,7 +1342,7 @@ mod tests {
     fn proposal_and_saved_view_commands_are_ribbon_rows() {
         assert!(find("geometry.defeature").is_some_and(|c| c.more.contains(&"geometry.defeature.propose")));
         let views = find("view.show_all").map(|c| c.more).unwrap_or_default();
-        for id in ["view.save", "view.restore", "view.delete", "view.list", "view.image.save"] {
+        for id in ["view.save", "view.restore", "view.delete", "view.list"] {
             assert!(views.contains(&id), "{id} is a row of Show All's drop-down");
         }
     }
@@ -1309,6 +1361,28 @@ mod tests {
         for id in UNLISTED {
             assert!(find_command(id).is_some(), "{id} is a registered command");
         }
+    }
+
+    /// The ribbon is grouped as the design draws it: placements, and a short button label with the full name in the tooltip.
+    #[test]
+    fn ribbon_follows_the_design() {
+        for (id, tab, panel) in [
+            ("mesh.quality", Tab::Mesh, "Check"),
+            ("mesh.check.duplicates", Tab::Mesh, "Check"),
+            ("model.set.create", Tab::Geometry, "Regions"),
+            ("results.export.csv", Tab::Export, "Files"),
+            ("solve.run", Tab::Steps, "Run"),
+            ("model.check", Tab::Steps, "Run"),
+        ] {
+            let c = find(id).unwrap();
+            assert_eq!((c.tab, c.panel), (tab, panel), "{id}");
+        }
+        assert!(find("solve.run").is_some_and(|c| c.more.contains(&"solve.static")));
+        assert!(entry_of("solve.static").is_some_and(|c| c.id == "solve.run"));
+        assert_eq!(Workspace::Results.tabs(), &[Tab::View, Tab::Graphs, Tab::Evaluate, Tab::Export, Tab::Tools]);
+        let hex = find("mesh.hex.generate").unwrap();
+        assert_eq!(hex.button_label(), "Hex");
+        assert!(hex.tooltip().starts_with("Hex Mesh"));
     }
 
     #[test]

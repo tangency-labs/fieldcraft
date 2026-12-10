@@ -1,10 +1,18 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>solve.explicit</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M19 3 L19 21" fill="none" stroke="#dde2ea" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M6 12 C6 9.791 7.791 8 10 8 C12.209 8 14 9.791 14 12 C14 14.209 12.209 16 10 16 C7.791 16 6 14.209 6 12 Z" fill="#2d4e70" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M2 9 L5 9 M1.5 12 L4.5 12 M2 15 L5 15" fill="none" stroke="#dde2ea" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M15 8 L17 6 M15 16 L17 18" fill="none" stroke="#f0b44a" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M1.85 0 L65.85 0 L65.85 64 L1.85 64 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M51.85 8 L51.85 56" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M51.85 16 L58.85 9 M51.85 24 L58.85 17 M51.85 32 L58.85 25 M51.85 40 L58.85 33 M51.85 48 L58.85 41 M51.85 56 L58.85 49" fill="none" stroke="#34465b" stroke-width="2"/>
+      <path d="M19.85 20 L43.85 20 L48.85 25 L44.85 31 L48.85 37 L43.85 44 L19.85 44 Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M19.85 44 L43.85 44 L48.85 37" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M19.85 20 L19.85 44" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M43.85 20 L48.85 25 L44.85 31 L48.85 37 L43.85 44" fill="none" stroke="#236ead" stroke-width="2.55"/>
+      <path d="M5.85 25 L14.85 25 M8.85 32 L15.85 32 M5.85 39 L14.85 39" fill="none" stroke="#236ead" stroke-width="3.25"/>
+    </g>
   </g>
 </svg>

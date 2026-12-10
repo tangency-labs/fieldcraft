@@ -1,11 +1,25 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>solve.static</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 4 L3 14" fill="none" stroke="#dde2ea" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 5 L1 7 M3 8 L1 10 M3 11 L1 13" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 7 L21 7 L21 11 L3 11" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="1.5 1.5"/>
-    <path d="M3 7 C10 7 16 9 21 13 L21 17 C16 13 10 11 3 11 Z" fill="#2d4e70" stroke="#4f9ce8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M21 15 L21 21 M19.8 18.81 L21 21 L22.2 18.81" fill="none" stroke="#f0b44a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M4.2 2.55 L68.2 2.55 L68.2 66.55 L4.2 66.55 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M27.05 7.64 L31.13 10 L12.74 20.62 L8.65 18.26 Z" fill="#e2e8ef"/>
+      <path d="M8.65 18.26 L12.74 20.62 L12.74 46.58 L8.65 44.22 Z" fill="#b8c3cf"/>
+      <path d="M31.13 10 L12.74 20.62 L12.74 46.58 L31.13 35.96 Z" fill="#8e9faf"/>
+      <path d="M12.74 20.62 L8.65 18.26 M12.74 20.62 L31.13 10 M12.74 20.62 L12.74 46.58" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M27.05 7.64 L31.13 10 L31.13 35.96 L12.74 46.58 L8.65 44.22 L8.65 18.26 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M16.83 22.98 L45.44 39.5 L45.44 48.94 L16.83 32.42 Z" fill="#b8c3cf" opacity="0.6"/>
+      <path d="M16.83 22.98 L45.44 39.5 L45.44 48.94 L16.83 32.42 Z" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.45"/>
+      <path d="M28.205 16.782 C38.894 24.251 47.63 30.541 55.66 41.969 L45.119 46.774 C34.849 32.614 25.274 27.857 17.367 23.29 Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2"/>
+      <path d="M16.742 23.401 C24.648 27.967 35.738 32.888 45.268 46.627 L42.728 56.632 C34.957 43.115 24.648 37.407 16.742 32.841 Z" fill="#328bd3" stroke="#34465b" stroke-width="2"/>
+      <path d="M55.66 41.969 L45.119 46.774 L42.901 56.632 L53.294 51.536 Z" fill="#236ead" stroke="#34465b" stroke-width="2"/>
+      <path d="M27.05 17.08 L55.66 33.6 L45.44 39.5 L16.83 22.98 Z" fill="#e2e8ef" opacity="0.6"/>
+      <path d="M27.05 17.08 L55.66 33.6 L45.44 39.5 L16.83 22.98 Z" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.45"/>
+      <path d="M55.66 33.6 L45.44 39.5 L45.44 48.94 L55.66 43.04 Z" fill="#8e9faf" opacity="0.6"/>
+      <path d="M55.66 33.6 L45.44 39.5 L45.44 48.94 L55.66 43.04 Z" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.45"/>
+    </g>
   </g>
 </svg>

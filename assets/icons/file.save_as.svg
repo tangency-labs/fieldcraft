@@ -1,9 +1,10 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>file.save_as</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 14 L3 20 L21 20 L21 14" fill="none" stroke="#dde2ea" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M9 3 L9 15 M5.8 12 L9 15 L12.2 12" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M14 12 L19.5 6.5 L21.5 8.5 L16 14 L13.5 14.5 Z" fill="#2d4e70" stroke="#f0b44a" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M9.455 7.982 L39.455 7.982 L49.455 17.982 L49.455 51.982 L9.455 51.982 Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M17.455 7.982 L17.455 21.982 L37.455 21.982 L37.455 7.982" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55"/>
+      <circle cx="45.455" cy="46.982" r="9.5" fill="#236ead" stroke="#34465b" stroke-width="1.6"/>
+      <path d="M40.955 46.982 L49.955 46.982 M45.455 42.482 L45.455 51.482" fill="none" stroke="#ffffff" stroke-width="3"/>
+    </g>
   </g>
 </svg>

@@ -54,6 +54,10 @@ pub enum Target {
     },
     /// The viewport where nothing is picked.
     ViewportBackground,
+    /// A part, part instance or assembly row of Geometry: its label, its bodies, the component it
+    /// places (none for a design without instances), and the instance it is (instance rows only:
+    /// a part row acts on its component).
+    Part { label: String, bodies: Vec<String>, component: Option<String>, instance: Option<String> },
 }
 
 impl Target {
@@ -64,7 +68,7 @@ impl Target {
             Item::Geometry(g) => Target::SubGeometry(g.clone()),
             // One pass over the elements, once per menu opening.
             Item::Node(n) => Target::MeshEntity(item.clone(), !model.elements().values().any(|e| e.nodes.contains(n))),
-            Item::Element(_) | Item::Face(_) => Target::MeshEntity(item.clone(), true),
+            Item::Element(_) | Item::Face(_) | Item::Edge(_) => Target::MeshEntity(item.clone(), true),
         }
     }
 
@@ -93,9 +97,18 @@ impl Target {
             | Target::SubGeometry(_)
             | Target::MeshEntity(..)
             | Target::MultiSelection { .. }
-            | Target::ViewportBackground => return None,
+            | Target::ViewportBackground
+            | Target::Part { .. } => return None,
         };
         Some(ViewItem { kind, name: name.clone() })
+    }
+
+    /// The viewport items Hide, Show and Isolate act on: a part's bodies, else the item it is.
+    fn view_items(&self) -> Vec<ViewItem> {
+        match self {
+            Target::Part { bodies, .. } => bodies.iter().map(|b| ViewItem { kind: ItemKind::Body, name: b.clone() }).collect(),
+            _ => self.item().into_iter().collect(),
+        }
     }
 
     /// The item a single picked entity stands for, which the entries that use the selection pick
@@ -157,6 +170,12 @@ pub enum Action {
     CreateDatumPoint,
     /// Write the mesh's surface as STL (`mesh.export.stl`).
     ExportStl,
+    /// Mesh a part (`mesh.tet.generate`'s form on its body or bodies).
+    MeshPart,
+    /// Frame a part's bodies in the viewport.
+    FitPart,
+    /// Select the bodies of every instance of a part's component.
+    SelectInstances,
 }
 
 /// Whether `target` is active in each step (boundary conditions and loads; empty for the rest).
@@ -184,9 +203,11 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         Target::SubGeometry(g) => g.entity.kind().to_string(),
         Target::MeshEntity(Item::Node(_), _) => "node".to_string(),
         Target::MeshEntity(Item::Face(_), _) => "element face".to_string(),
+        Target::MeshEntity(Item::Edge(_), _) => "element edge".to_string(),
         Target::MeshEntity(..) => "element".to_string(),
         Target::MultiSelection { .. } => "selection".to_string(),
         Target::ViewportBackground => "viewport".to_string(),
+        Target::Part { .. } => "part".to_string(),
     };
     let tip = match (action, target) {
         (Action::Edit, Target::Render(_)) => format!("Change this {noun} in its form: saving replaces it"),
@@ -201,6 +222,16 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         (Action::Show, Target::Body(_) | Target::Surface(_) | Target::Def(..)) => format!("Show this {noun} in the viewport"),
         (Action::Isolate, Target::MultiSelection { .. }) => "Show only the bodies of the selection".to_string(),
         (Action::Isolate, Target::Body(_) | Target::Surface(_) | Target::Def(..)) => format!("Show only this {noun}"),
+        (Action::Hide, Target::Part { .. }) => "Hide the bodies of this part in the viewport".to_string(),
+        (Action::Show, Target::Part { .. }) => "Show the bodies of this part in the viewport".to_string(),
+        (Action::Isolate, Target::Part { .. }) => "Show only the bodies of this part".to_string(),
+        (Action::MeshPart, Target::Part { .. }) => "Mesh this part's bodies, in the mesher's form".to_string(),
+        (Action::FitPart, Target::Part { .. }) => "Frame this part's bodies in the viewport".to_string(),
+        (Action::Rename, Target::Part { instance: Some(_), .. }) => "Rename this instance, in its form".to_string(),
+        (Action::Rename, Target::Part { .. }) => "Rename this part on every instance of it, in its form".to_string(),
+        (Action::AssignMaterial, Target::Part { .. }) => "Give this part's bodies a section with a material, in its form".to_string(),
+        (Action::CreateSet, Target::Part { .. }) => "Make a set whose members are this part's bodies".to_string(),
+        (Action::SelectInstances, Target::Part { .. }) => "Select the bodies of every instance of this part".to_string(),
         (Action::ShowAll, _) => "Show everything that is hidden".to_string(),
         (Action::FitView, _) => "Frame everything drawn in the viewport".to_string(),
         (Action::Active { step, .. }, Target::Def(..)) => format!("Apply this {noun} in step {step}, or leave it out of that step"),
@@ -383,6 +414,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
                 push_entry(&mut items, target, true, "transform", "Move Nodes…", Action::Transform);
             }
         }
+        Target::Part { .. } => return part_items(app, target),
         Target::Surface(_) | Target::ViewportBackground => {}
     }
 
@@ -424,6 +456,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             Target::MeshEntity(Item::Node(n), _) => format!("Delete Node {n}"),
             Target::MeshEntity(Item::Element(e), _) => format!("Delete Element {e}"),
             Target::MeshEntity(Item::Face(f), _) => format!("Delete Element {}", f.element),
+            Target::MeshEntity(Item::Edge(e), _) => format!("Delete Element {}", e.element),
             Target::Seed(_) | Target::RigidWall { .. } => "Delete".to_string(),
             _ => "Delete…".to_string(),
         };
@@ -431,6 +464,63 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
     }
     items
 }
+
+/// Whether a part's bodies are shown (any of them): its Hide hides them, else Show shows them.
+pub fn part_shown(app: &ModelApp, bodies: &[String]) -> bool {
+    bodies.iter().any(|b| app.session.shows(ItemKind::Body, b))
+}
+
+/// A part's menu: the view (Hide or Show, Isolate, Zoom to part), what is made of its bodies
+/// (mesh, section, set), its instances and name, then the entries still to come, greyed. The keys
+/// shown (H, I, F, F2) are the ones a focused part row takes ([`crate::browser`]).
+fn part_items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
+    let Target::Part { bodies, component, instance, .. } = target else { return Vec::new() };
+    let mut items = Vec::new();
+    let keyed = |items: &mut Vec<kit::Item>, key: &str| {
+        if let Some(last) = items.last_mut() {
+            last.shortcut = key.to_string();
+        }
+    };
+    if !bodies.is_empty() {
+        if part_shown(app, bodies) {
+            push_entry(&mut items, target, true, "hide", "Hide", Action::Hide);
+        } else {
+            push_entry(&mut items, target, true, "show", "Show", Action::Show);
+        }
+        keyed(&mut items, "H");
+        push_entry(&mut items, target, true, "isolate", "Isolate", Action::Isolate);
+        keyed(&mut items, "I");
+        push_entry(&mut items, target, true, "fit_part", "Zoom to part", Action::FitPart);
+        keyed(&mut items, "F");
+        items.push(kit::Item::sep());
+        if runnable(app, "mesh.tet.generate") {
+            push_entry(&mut items, target, true, "mesh_part", "Mesh this part", Action::MeshPart);
+        }
+        if has_material(app) {
+            push_entry(&mut items, target, true, "assign_material", "Section…", Action::AssignMaterial);
+        }
+        push_entry(&mut items, target, true, "create_set", "Make a set from it", Action::CreateSet);
+    }
+    if component.is_some() {
+        items.push(kit::Item::sep());
+        if instance.is_none() {
+            push_entry(&mut items, target, true, "select_instances", "Select all instances", Action::SelectInstances);
+        }
+        push_entry(&mut items, target, true, "rename", "Rename", Action::Rename);
+        keyed(&mut items, "F2");
+    }
+    items.push(kit::Item::sep());
+    for id in PART_PLANNED {
+        if let Some(c) = fieldcraft_engine::catalogue::find(id) {
+            let tip = format!("{} (planned, {})", c.tip, c.milestone().unwrap_or("later"));
+            items.push(kit::Item { tip: Some(tip), ..kit::Item::action(id, &format!("{}…", c.label), "").on(false) });
+        }
+    }
+    items
+}
+
+/// The part entries still to come, greyed with their milestone (catalogue ids).
+const PART_PLANNED: [&str; 2] = ["assembly.instance.move", "assembly.instance.pattern"];
 
 /// The prefix of an "Active in step" row's id; the step's name follows.
 const ACTIVE: &str = "active:";
@@ -462,6 +552,9 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "transform" => Action::Transform,
         "create_datum_point" => Action::CreateDatumPoint,
         "export_stl" => Action::ExportStl,
+        "mesh_part" => Action::MeshPart,
+        "fit_part" => Action::FitPart,
+        "select_instances" => Action::SelectInstances,
         id => Action::Active { step: id.strip_prefix(ACTIVE)?.to_string(), active: !item.checked? },
     })
 }
@@ -485,12 +578,20 @@ pub fn duplicate_form(app: &ModelApp, def: Def, name: &str) -> Option<(String, V
     Some((create, params))
 }
 
-/// Make the picked entity of `target` the selection (several selected items stay as they are):
-/// the forms that take the selection ([`ModelApp::use_selection_in_dialog`]) read it.
+/// Make the picked entity of `target` (a part: its bodies) the selection (several selected items
+/// stay as they are): the forms that take the selection ([`ModelApp::use_selection_in_dialog`])
+/// read it.
 fn select_target(app: &mut ModelApp, target: &Target) {
-    if let Some(item) = target.picked() {
+    if let Target::Part { bodies, .. } = target {
+        select_bodies(app, bodies.iter().cloned());
+    } else if let Some(item) = target.picked() {
         app.select([item], Mode::Replace);
     }
+}
+
+/// Make these whole bodies the selection.
+pub fn select_bodies(app: &mut ModelApp, bodies: impl IntoIterator<Item = String>) {
+    app.select(bodies.into_iter().map(|body| Item::Geometry(GeometryRef { body, entity: Entity::Body })), Mode::Replace);
 }
 
 /// Open `command`'s form with the selection put in it, as its Use selection button does.
@@ -512,7 +613,7 @@ fn selected_labels(app: &ModelApp, key: &str) -> Vec<Value> {
 
 /// Do what the menu entry chosen asks.
 pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
-    let items = |t: &Target| json!({"items": t.item().into_iter().collect::<Vec<_>>()});
+    let items = |t: &Target| json!({"items": t.view_items()});
     // Errors show in the status bar.
     let _ = match action {
         Action::Edit => {
@@ -555,6 +656,11 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             _ => Ok(Value::Null),
         },
         Action::Rename => {
+            match &target {
+                Target::Part { instance: Some(id), .. } => app.open_form("assembly.instance.rename", json!({"instance": id})),
+                Target::Part { component: Some(c), .. } => app.open_form("assembly.instance.rename", json!({"component": c})),
+                _ => {}
+            }
             if let Target::Def(def, name) = &target
                 && let Some(kind) = def.rename_kind()
             {
@@ -621,6 +727,7 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             let elements = match &target {
                 Target::MeshEntity(Item::Element(e), _) => vec![json!(e)],
                 Target::MeshEntity(Item::Face(f), _) => vec![json!(f.element)],
+                Target::MeshEntity(Item::Edge(e), _) => vec![json!(e.element)],
                 Target::MultiSelection { .. } => selected_labels(app, "elements"),
                 _ => Vec::new(),
             };
@@ -671,6 +778,32 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             app.open_form("mesh.export.stl", json!({}));
             Ok(Value::Null)
         }
+        Action::MeshPart => {
+            if let Target::Part { bodies, .. } = &target {
+                match bodies.as_slice() {
+                    [] => {}
+                    [body] => app.open_form("mesh.tet.generate", json!({"body": body})),
+                    several => app.open_form("mesh.tet.generate", json!({"bodies": several})),
+                }
+            }
+            Ok(Value::Null)
+        }
+        Action::FitPart => {
+            if let Target::Part { bodies, .. } = &target
+                && let Err(e) = app.fit_bodies(bodies)
+            {
+                app.set_status(e, true);
+            }
+            Ok(Value::Null)
+        }
+        Action::SelectInstances => {
+            if let Target::Part { component: Some(c), .. } = &target {
+                let bodies: Vec<String> =
+                    app.session.model.instances().iter().filter(|i| &i.component == c).flat_map(|i| i.bodies.iter().cloned()).collect();
+                select_bodies(app, bodies);
+            }
+            Ok(Value::Null)
+        }
         Action::Active { step, active } => match target {
             Target::Def(def @ (Def::BoundaryCondition | Def::Load), name) => {
                 let key = if def == Def::Load { "loads" } else { "boundary_conditions" };
@@ -697,12 +830,14 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             Target::MeshEntity(Item::Node(n), _) => app.run("mesh.node.remove", json!({"label": n})),
             Target::MeshEntity(Item::Element(e), _) => app.run("mesh.element.remove", json!({"label": e})),
             Target::MeshEntity(Item::Face(f), _) => app.run("mesh.element.remove", json!({"label": f.element})),
+            Target::MeshEntity(Item::Edge(e), _) => app.run("mesh.element.remove", json!({"label": e.element})),
             Target::MeshEntity(Item::Geometry(_), _)
             | Target::Body(_)
             | Target::Surface(_)
             | Target::SubGeometry(_)
             | Target::MultiSelection { .. }
-            | Target::ViewportBackground => Ok(Value::Null),
+            | Target::ViewportBackground
+            | Target::Part { .. } => Ok(Value::Null),
         },
     };
 }
@@ -1174,7 +1309,7 @@ mod tests {
             "Rename this boundary condition: every definition that refers to it follows",
             "Write the series to a CSV file",
             "Streamlines from the inlet",
-            "New Material: Properties › Material",
+            "New Material: Materials › Material",
             "Numbers are shown and typed in these units",
             "Count the commands that scripts, the control channel and AI agents run",
             "At start-up, at most once a day",
@@ -1365,6 +1500,12 @@ mod tests {
         assert_eq!(report.value["stale_sets"], json!(["Inspection"]));
         assert_eq!(report.value["results_cleared"], json!(["Tension"]));
         assert!(app.session.result("Tension").is_none());
+        // Bodies show under their open part rows.
+        for n in crate::browser::parts_of(&app).nodes {
+            if matches!(n.kind, crate::parts::Kind::Part | crate::parts::Kind::Instance) && n.folds {
+                app.tree_open.insert(n.key);
+            }
+        }
         let remaining = labels(&mut app);
         assert!(remaining.contains(&left_mesh) && !remaining.contains(&right_mesh));
         assert!(remaining.contains(&left) && remaining.contains(&right), "both CAD rows remain");
@@ -1515,7 +1656,8 @@ mod tests {
                 | Target::SubGeometry(_)
                 | Target::MeshEntity(..)
                 | Target::MultiSelection { .. }
-                | Target::ViewportBackground => continue,
+                | Target::ViewportBackground
+                | Target::Part { .. } => continue,
             };
             assert!(deleted, "{target:?} is gone: {:?}", app.status);
         }
@@ -1775,6 +1917,106 @@ mod tests {
         apply(&mut app, Target::MeshEntity(Item::Node(node), true), Action::CreateSet);
         assert_eq!(open_form_of(&app).1["nodes"], json!([node]));
         submit(&mut app);
+    }
+
+    /// A part row's menu lists the part's entries (Position and Pattern greyed, planned), and Make
+    /// a set from it makes the set of the part's bodies.
+    #[test]
+    fn a_part_rows_menu_acts_on_its_bodies() {
+        let (mut app, dir) = plate();
+        let body = app.session.design.as_ref().unwrap().bodies[0].name.clone();
+        let place = |id: &str, name: &str, component: &str, parent: Option<&str>, bodies: Vec<String>| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: Vec::new(),
+            name: name.into(),
+            path: String::new(),
+            component: component.into(),
+            parent: parent.map(str::to_string),
+            transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            bodies,
+            visible: true,
+            suppressed: false,
+        };
+        let rig = vec![place("1", "Rig:1", "Rig", None, Vec::new()), place("1/2", "Plate:1", "Plate", Some("1"), vec![body.clone()])];
+        app.session.model.set_instances(rig).unwrap();
+        app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000.0, "poisson": 0.3}})).unwrap();
+        app.tree_open.insert("geometry".into());
+        let ctx = egui::Context::default();
+        hovers_drawn(&mut app, &ctx, &[("browser", "Plate", egui::PointerButton::Secondary)]);
+        let (_, menu) = hover_frame(&mut app, &ctx, Vec::new());
+        let labels: Vec<&str> = menu.iter().map(|(l, _)| l.as_str()).collect();
+        for entry in ["Hide", "Isolate", "Mesh this part", "Section…", "Make a set from it", "Select all instances", "Position…", "Pattern…"] {
+            assert!(labels.contains(&entry), "{entry} in {labels:?}");
+        }
+        let target = Target::Part { label: "Plate".into(), bodies: vec![body.clone()], component: Some("Plate".into()), instance: None };
+        let entries = items(&app, &target);
+        assert!(entries.iter().filter(|i| i.id.starts_with("assembly.instance.")).all(|i| !i.enabled));
+        let at = menu.iter().find(|(l, _)| l == "Make a set from it").unwrap().1;
+        for events in click(at, egui::PointerButton::Primary) {
+            hover_frame(&mut app, &ctx, events);
+        }
+        let (command, params) = open_form_of(&app);
+        assert_eq!(command, "model.set.create");
+        assert_eq!(params["geometry"], json!([{"body": body}]), "{params}");
+        submit(&mut app);
+        let sets = app.session.model.sets();
+        assert!(sets.values().any(|s| s.geometry == [GeometryRef::body(body.as_str()).unwrap()]), "{sets:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Mesh this part on a two-body part opens the mesher's form with both bodies, and Zoom to
+    /// part frames one body: the camera's target moves to it.
+    #[test]
+    fn mesh_this_part_takes_every_body_and_zoom_frames_the_part() {
+        let (mut app, dir) = plate();
+        let bodies: Vec<String> = app.session.design.as_ref().unwrap().bodies.iter().map(|b| b.name.clone()).collect();
+        assert_eq!(bodies.len(), 2, "the partition halves the plate");
+        let part = Target::Part { label: "Plate".into(), bodies: bodies.clone(), component: None, instance: None };
+        assert!(items(&app, &part).iter().any(|i| picked(i) == Some(Action::MeshPart)));
+        apply(&mut app, part, Action::MeshPart);
+        let (command, params) = open_form_of(&app);
+        assert_eq!(command, "mesh.tet.generate");
+        assert_eq!(params["bodies"], json!(bodies), "{params}");
+
+        app.fit_view();
+        let before = app.cam.target;
+        let half = Target::Part { label: "Half".into(), bodies: vec![bodies[1].clone()], component: None, instance: None };
+        let fit = items(&app, &half).into_iter().find(|i| picked(i) == Some(Action::FitPart)).unwrap();
+        assert_eq!(fit.shortcut, "F");
+        apply(&mut app, half, Action::FitPart);
+        assert_ne!(app.cam.target, before, "the view frames the half");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rename on an instance row opens the instance rename form on that instance, on a part row
+    /// on its component.
+    #[test]
+    fn rename_opens_the_instance_or_component_form() {
+        let mut app = ModelApp::new(Session::default());
+        let place = |id: &str, name: &str, component: &str, parent: Option<&str>| fieldcraft_model::PartInstance {
+            id: id.into(),
+            occurrence_path: Vec::new(),
+            name: name.into(),
+            path: String::new(),
+            component: component.into(),
+            parent: parent.map(str::to_string),
+            transform: fieldcraft_model::PartInstance::IDENTITY_TRANSFORM,
+            bodies: Vec::new(),
+            visible: true,
+            suppressed: false,
+        };
+        let jaws = vec![place("1", "Clamp:1", "Clamp", None), place("1/2", "Jaw:1", "Jaw", Some("1")), place("1/3", "Jaw:2", "Jaw", Some("1"))];
+        app.session.model.set_instances(jaws).unwrap();
+        let jaw2 = Target::Part { label: "Jaw:2".into(), bodies: Vec::new(), component: Some("Jaw".into()), instance: Some("1/3".into()) };
+        let rename = items(&app, &jaw2).into_iter().find(|i| picked(i) == Some(Action::Rename)).unwrap();
+        assert_eq!(rename.shortcut, "F2");
+        apply(&mut app, jaw2, Action::Rename);
+        let (command, params) = open_form_of(&app);
+        assert_eq!(command, "assembly.instance.rename");
+        assert_eq!(params["instance"], "1/3", "{params}");
+        let jaw = Target::Part { label: "Jaw".into(), bodies: Vec::new(), component: Some("Jaw".into()), instance: None };
+        apply(&mut app, jaw, Action::Rename);
+        assert_eq!(open_form_of(&app).1["component"], "Jaw");
     }
 
     /// Seed on a face opens Seed Faces, on an edge Seed Edges, each with that entity; it runs.

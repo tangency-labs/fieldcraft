@@ -1,8 +1,16 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.hex.decompose</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 4 L11 4 L11 12 L21 12 L21 20 L3 20 Z" fill="#2d4e70" stroke="#dde2ea" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M11 12 L11 20 M3 12 L11 12" fill="none" stroke="#4f9ce8" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2 2.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g>
+    <g>
+      <path d="M32.005 4.982 L44.125 11.982 L19.885 25.982 L7.755 18.982 Z" fill="#e2e8ef"/>
+      <path d="M7.755 18.982 L19.885 25.982 L19.885 51.982 L7.755 44.982 Z" fill="#b8c3cf"/>
+      <path d="M44.125 11.982 L19.885 25.982 L19.885 51.982 L44.125 37.982 Z" fill="#8e9faf"/>
+      <path d="M19.885 25.982 L7.755 18.982 M19.885 25.982 L44.125 11.982 M19.885 25.982 L19.885 51.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32.005 4.982 L44.125 11.982 L44.125 37.982 L19.885 51.982 L7.755 44.982 L7.755 18.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M44.125 25.982 L56.255 32.982 L32.005 46.982 L19.885 39.982 Z" fill="#b9ddf8"/>
+      <path d="M19.885 39.982 L32.005 46.982 L32.005 58.982 L19.885 51.982 Z" fill="#328bd3"/>
+      <path d="M56.255 32.982 L32.005 46.982 L32.005 58.982 L56.255 44.982 Z" fill="#236ead"/>
+      <path d="M32.005 46.982 L19.885 39.982 M32.005 46.982 L56.255 32.982 M32.005 46.982 L32.005 58.982" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M44.125 25.982 L56.255 32.982 L56.255 44.982 L32.005 58.982 L19.885 51.982 L19.885 39.982 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>

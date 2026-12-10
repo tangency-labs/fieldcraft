@@ -29,9 +29,11 @@
 pub mod appbar;
 pub mod browser;
 pub mod capture;
+pub mod components;
 pub mod context;
 pub mod control;
 pub mod describe;
+pub mod dock;
 mod document;
 pub mod elide;
 mod external_results;
@@ -55,6 +57,7 @@ pub mod node_move;
 pub mod orbit;
 pub mod palette;
 pub mod panels;
+mod parts;
 pub mod path_panel;
 pub mod privacy;
 pub mod reply;
@@ -64,6 +67,7 @@ pub mod results_panel;
 pub mod samples;
 pub mod scene;
 pub mod selection;
+mod set_form;
 pub mod settings;
 mod settings_navigation;
 pub mod shell;
@@ -72,12 +76,14 @@ pub mod spacemouse;
 pub mod spacemouse_settings;
 pub mod start;
 pub mod status_bar;
+pub mod study;
 pub mod theme;
 pub mod timeline;
 pub mod titlebar;
 pub mod toolbar;
 pub mod updates;
 pub mod viewport;
+pub mod workspace_mode;
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -150,9 +156,14 @@ pub struct UiState {
     pub show_timeline: bool,
     /// Where History docks, top or bottom (its grip moves it; remembered per user).
     pub history_dock: shell::HistoryDock,
+    /// History open as the dock's second lane; folded, it is a pill on the Stages lane
+    /// ([`dock`]; folded by default, remembered per user).
+    pub history_open: bool,
     /// Where the results legend sits (the nearest corner and its distance; dragging the legend
     /// sets it; remembered per user).
     pub legend_anchor: shell::LegendAnchor,
+    /// How much of the window is icons and how much is the agent.
+    pub workspace_mode: shell::WorkspaceMode,
     /// The status bar along the window's bottom edge (Settings › General › Window; off by default,
     /// remembered per user).
     pub status_bar: bool,
@@ -169,8 +180,10 @@ pub struct UiState {
     pub tab: Tab,
     /// The command search (S, Cmd/Ctrl+K).
     pub palette: bool,
+    /// The Study panel's chosen tab ([`study::shown_tab`] is the one shown).
+    pub study_tab: study::Tab,
     /// The open menu: `file`, `help`, `workspace`, `view`, or a toolbar panel's drop-down as
-    /// `<tab>/<panel>` (`mesh/Tet`).
+    /// `<tab>/<panel>` (`mesh/Mesh`).
     pub menu: Option<String>,
 }
 
@@ -195,7 +208,9 @@ impl Default for UiState {
             browser_eye_left: false,
             show_timeline: true,
             history_dock: shell::HistoryDock::default(),
+            history_open: false,
             legend_anchor: shell::LegendAnchor::default(),
+            workspace_mode: shell::WorkspaceMode::default(),
             status_bar: false,
             nav_preset: navigation::DEFAULT_PRESET.into(),
             reverse_zoom: false,
@@ -203,6 +218,7 @@ impl Default for UiState {
             workspace: Workspace::default(),
             tab: Tab::default(),
             palette: false,
+            study_tab: study::Tab::default(),
             menu: None,
         }
     }
@@ -212,13 +228,22 @@ impl UiState {
     /// Show `tab`, on the current workspace when it has it, else on the first that does.
     pub fn select_tab(&mut self, tab: Tab) {
         self.tab = tab;
-        self.workspace = Workspace::showing(tab, self.workspace);
+        self.enter(Workspace::showing(tab, self.workspace));
     }
 
     /// Show workspace `w` on its first tab.
     pub fn select_workspace(&mut self, w: Workspace) {
-        self.workspace = w;
+        self.enter(w);
         self.tab = w.tabs().first().copied().unwrap_or(Tab::Tools);
+    }
+
+    /// Show workspace `w`; entering Results turns Study to its Results tab, staying there keeps
+    /// the tab chosen.
+    fn enter(&mut self, w: Workspace) {
+        if w == Workspace::Results && self.workspace != w {
+            self.study_tab = study::Tab::Results;
+        }
+        self.workspace = w;
     }
 
     /// What the viewport shows.
@@ -247,6 +272,9 @@ pub enum NavMode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamsDialog {
     pub command: &'static str,
+    /// The ribbon entry that opened it (a variant's own id, not its command's): the one button
+    /// the ribbon highlights; `None` when opened otherwise, the command's own entry then.
+    pub entry: Option<&'static str>,
     /// The parameters (a JSON object the form's fields edit; never shown as text).
     pub text: String,
     pub error: Option<String>,
@@ -317,8 +345,8 @@ pub struct PickState {
     pub hover: Option<selection::Item>,
     /// The faces of the feature whose row in the Feature Graph is under the pointer.
     feature_hover: Vec<selection::Item>,
-    /// A left drag draws a selection box (nodes, element faces, elements) instead of orbiting.
-    pub box_mode: bool,
+    /// How picks are made and what narrows them (the set form's selector and the Select bar).
+    pub tool: selection::tools::Tool,
     /// The box being dragged (window points).
     pub dragging: Option<(egui::Pos2, egui::Pos2)>,
     /// Where the pointer was when the hover was worked out (window points).
@@ -485,6 +513,10 @@ pub struct ModelApp {
     pub ui: UiState,
     pub cam: Camera,
     pub status: Option<Status>,
+    /// The commands run, for the Study panel's Activity.
+    pub feed: study::Feed,
+    /// The model check's findings for the Study panel's Checks, with the model revision they are of.
+    study_checks: (Option<u64>, Arc<Vec<fieldcraft_model::Diagnostic>>),
     pub dialog: Option<ParamsDialog>,
     /// The datum the open form defines, and the revision, command and form text it is for.
     preview: std::cell::RefCell<DatumPreview>,
@@ -610,6 +642,9 @@ pub struct ModelApp {
     usage: Option<privacy::UsageHost>,
     /// The consent question was asked in this run.
     consent_asked: bool,
+    /// The host asks the first start's workspace mode question (the desktop app; never tests or
+    /// scripts).
+    pub ask_workspace_mode: bool,
     /// Settings (the kit's Preferences window, [`settings`]): open, the page shown, its search and
     /// the snapshot Cancel puts back.
     pub(crate) settings: solidcraft_ui_kit::prefs_window::State<settings::Snapshot>,
@@ -728,6 +763,8 @@ impl ModelApp {
             ui: UiState::default(),
             cam: Camera::default(),
             status: None,
+            feed: study::Feed::default(),
+            study_checks: (None, Arc::default()),
             dialog: None,
             preview: Default::default(),
             merge_preview: Default::default(),
@@ -794,6 +831,7 @@ impl ModelApp {
             prefs_retry: None,
             usage: None,
             consent_asked: false,
+            ask_workspace_mode: false,
             settings: Default::default(),
             settings_edited: Default::default(),
             updates: None,
@@ -857,7 +895,9 @@ impl ModelApp {
         self.ui.browser_eye_left = self.prefs.browser_eye_left;
         self.ui.status_bar = self.prefs.status_bar;
         self.ui.history_dock = self.prefs.history_dock;
+        self.ui.history_open = self.prefs.history_open;
         self.ui.legend_anchor = self.prefs.legend_anchor;
+        self.ui.workspace_mode = self.prefs.workspace_mode.unwrap_or_default();
         // The theme the window opens in; one that follows the system is corrected at the first
         // frame, once the window says how the system is.
         self.appearance = self.prefs.appearance();
@@ -1012,7 +1052,14 @@ impl ModelApp {
             }
             Err(e) => self.set_status(format!("{label}: {}", e.message), true),
         }
+        self.record(id, label, r.is_ok());
         r
+    }
+
+    /// Keep the command that just finished, with the status line it left, in the Study feed.
+    pub(crate) fn record(&mut self, command: &str, label: &str, ok: bool) {
+        let line = self.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        self.feed.push(study::Entry { command: command.into(), label: label.into(), line, ok, at: web_time::Instant::now() });
     }
 
     /// Run a script (a JSON array of `{command, params}`), stopping at the first error. The
@@ -1097,7 +1144,7 @@ impl ModelApp {
         }
         if interactive && spec.id == "results.external.view" {
             self.dialog = None;
-            self.ui.select_tab(Tab::Results);
+            self.ui.select_tab(Tab::View);
             return self.run(spec.id, json!({"show":true})).map(|_| ());
         }
         if self.file_action(spec.id, &preset, interactive) {
@@ -1113,6 +1160,9 @@ impl ModelApp {
             // tab comes up with it, as the command's run would bring it (a ribbon click is on it).
             self.follow_stage(spec.id);
             self.open_form(spec.id, preset);
+            if let Some(d) = self.dialog.as_mut() {
+                d.entry = catalogue::find(id).map(|c| c.id);
+            }
             self.target_selection(spec.id);
             Ok(())
         }
@@ -1202,6 +1252,7 @@ impl ModelApp {
             crate::context::opened(self, crate::context::Opened::Form);
             self.dialog = Some(ParamsDialog {
                 command: spec.id,
+                entry: None,
                 text: params.to_string(),
                 error: None,
                 refused: None,
@@ -1239,6 +1290,7 @@ impl ModelApp {
         crate::context::opened(self, crate::context::Opened::Form);
         self.dialog = Some(ParamsDialog {
             command: spec.id,
+            entry: None,
             text: filled.to_string(),
             error: None,
             refused: None,
@@ -2223,7 +2275,11 @@ impl ModelApp {
             self.pick.hover_key.as_ref().is_some_and(|k| k.0 == Some(at) && k.1 == self.cam && k.2 == self.scene_key() && k.3 == self.pick.filter);
         let item = if current { self.pick.hover.clone() } else { self.pick_at(at) };
         match &item {
-            Some(i) => self.select([i.clone()], mode),
+            Some(i) => {
+                let (tool, filter) = (self.pick.tool.clone(), self.pick.filter);
+                let items = self.with_picker(|p| tool.refine(p, filter, vec![i.clone()]));
+                self.select(items, mode);
+            }
             None if mode == selection::Mode::Replace => self.clear_selection(),
             None => {}
         }
@@ -2236,7 +2292,8 @@ impl ModelApp {
         let (Some(rect), Some(proj)) = (self.viewport.rect, self.projector()) else { return 0 };
         let filter = self.pick.filter;
         let r = [a.x - rect.left(), a.y - rect.top(), b.x - rect.left(), b.y - rect.top()].map(f64::from);
-        let items = self.with_picker(|p| p.pick_box(&proj, r, filter));
+        let tool = self.pick.tool.clone();
+        let items = self.with_picker(|p| tool.refine(p, filter, p.pick_box(&proj, r, filter, tool.through)));
         let n = items.len();
         self.select(items, mode);
         n
@@ -2482,6 +2539,7 @@ impl ModelApp {
             selection::Item::Node(n) => model.node(*n).is_some(),
             selection::Item::Element(e) => model.element(*e).is_some(),
             selection::Item::Face(f) => model.face_nodes(*f).is_some(),
+            selection::Item::Edge(e) => model.edge_nodes(*e).is_some(),
         });
         if self.pick.selection.len() != before {
             self.pick.generation = self.pick.generation.wrapping_add(1);
@@ -2583,6 +2641,16 @@ impl ModelApp {
         let b = self.drawn_bounds();
         let (aspect, free) = self.free_part();
         self.cam.fit_in(&b, aspect, free);
+    }
+
+    /// Frame the bounding box of the design bodies `bodies`, keeping the direction of view (the
+    /// browser's Zoom to part); an unknown body is an error and leaves the camera.
+    pub fn fit_bodies(&mut self, bodies: &[String]) -> Result<(), String> {
+        let mut aim = fieldcraft_engine::view::aim_of(&self.cam, &self.session);
+        aim.at.distance = None;
+        aim.fit = true;
+        aim.target = Some(fieldcraft_engine::view::Target::Bbox(Some(bodies.to_vec())));
+        self.aim_camera(&aim)
     }
 
     /// Select elements `labels` in the viewport and frame them.
@@ -2745,13 +2813,13 @@ impl ModelApp {
             };
             self.reframe = framing::Reframe::merge(self.reframe, fit);
             if fit == framing::Reframe::Fit {
-                self.ui.select_tab(Tab::Results);
+                self.ui.select_tab(Tab::View);
             }
         }
         self.external_fit = external;
         let shown = self.session.results_view.is_some() || self.external_fit.is_some();
         if shown && !self.results_shown {
-            self.ui.select_tab(Tab::Results);
+            self.ui.select_tab(Tab::View);
             self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::IfOffscreen);
         }
         // A one-cell-deep finite-volume result opens looking along its normal, its edges off.
@@ -2765,7 +2833,7 @@ impl ModelApp {
         self.results_shown = shown;
         let monitoring = monitor::active(self);
         if monitoring && !self.monitor_shown {
-            self.ui.select_tab(Tab::Results);
+            self.ui.select_tab(Tab::View);
             if let Some((view, style)) = framing::opening_view(monitor::normal(self)) {
                 self.ui.style = style;
                 self.set_view(view);
@@ -2965,6 +3033,7 @@ impl ModelApp {
             self.shell(ui);
         }
         palette::popup(self, ui.ctx());
+        workspace_mode::first_start(self, ui.ctx());
         files::show(self, ui.ctx());
         report::show(self, ui.ctx());
         self.ask_consent();
@@ -3035,6 +3104,7 @@ impl ModelApp {
             return Err(err);
         }
         self.ui.history_dock = shell::HistoryDock::Bottom;
+        self.ui.history_open = false;
         self.ui.legend_anchor = shell::LegendAnchor::default();
         self.ui.browser_float = false;
         self.ui.show_tree = true;
@@ -3068,7 +3138,9 @@ impl ModelApp {
     fn shell(&mut self, ui: &mut egui::Ui) {
         context::clear_stale_hover(self);
         self.shell.clear(self.ui.history_dock);
-        toolbar::toolbar(self, ui);
+        if self.ui.workspace_mode.ribbon().is_some() {
+            toolbar::toolbar(self, ui);
+        }
         let rest = ui.available_rect_before_wrap();
         let prepared = self.with_panels(|app, panels| panels.prepare(app, ui, rest)).unwrap_or(false);
         let mut over = ui.new_child(egui::UiBuilder::new().id_salt("fc_shell_cards").max_rect(rest));
@@ -3205,7 +3277,9 @@ impl ModelApp {
             || u.browser_eye_left != p.browser_eye_left
             || u.status_bar != p.status_bar
             || u.history_dock != p.history_dock
+            || u.history_open != p.history_open
             || u.legend_anchor != p.legend_anchor
+            || p.workspace_mode.is_some_and(|m| m != u.workspace_mode)
             || (!self.pointer_held && self.appearance != p.appearance());
         if !panel_dirty && !ui_changed {
             self.prefs_retry = None;
@@ -3224,7 +3298,9 @@ impl ModelApp {
         next.browser_eye_left = self.ui.browser_eye_left;
         next.status_bar = self.ui.status_bar;
         next.history_dock = self.ui.history_dock;
+        next.history_open = self.ui.history_open;
         next.legend_anchor = self.ui.legend_anchor;
+        next.workspace_mode = self.prefs.workspace_mode.map(|_| self.ui.workspace_mode);
         if !self.pointer_held {
             next.set_appearance(self.appearance.clone());
         }
@@ -3750,24 +3826,24 @@ mod tests {
     #[test]
     fn the_ribbon_follows_commands_to_their_stage() {
         let mut app = ModelApp::new(Session::default());
-        app.ui.select_tab(Tab::Results);
+        app.ui.select_tab(Tab::View);
         app.run("mesh.node.add", json!({"label": 1, "xyz": [0, 0, 0]})).unwrap();
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Prepare, Tab::Mesh));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Mesh, Tab::Mesh));
         app.run("model.material.create", json!({"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})).unwrap();
-        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Properties));
+        assert_eq!((app.ui.workspace, app.ui.tab), (Workspace::Model, Tab::Materials));
         // A query and a failed command leave it; so does undo (Tools).
         app.run("mesh.quality", json!({})).ok();
         let _ = app.run("model.load.create", json!({"name": "bad"}));
         app.run("edit.undo", json!({})).unwrap();
-        assert_eq!(app.ui.tab, Tab::Properties);
+        assert_eq!(app.ui.tab, Tab::Materials);
         // A script follows its last command with a stage.
         app.run_script(&json!([{"command": "mesh.node.add", "params": {"label": 2, "xyz": [1, 0, 0]}}, {"command": "model.info", "params": {}}]))
             .unwrap();
         assert_eq!(app.ui.tab, Tab::Mesh);
         // The ribbon's own entries never move it.
-        app.ui.select_tab(Tab::Properties);
+        app.ui.select_tab(Tab::Materials);
         app.start("model.units").unwrap();
-        assert_eq!(app.ui.tab, Tab::Properties);
+        assert_eq!(app.ui.tab, Tab::Materials);
     }
 
     /// Two blocks meshed apart: the Merge Nodes form shows the nodes it would merge before OK,
@@ -4237,7 +4313,7 @@ mod tests {
             |app: &ModelApp, id: &str| crate::toolbar::describe(app)["entries"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap().clone();
         let plasticity = entry(&app, "model.material.plasticity");
         assert_eq!(plasticity["enabled"], false);
-        assert_eq!(plasticity["unavailable"]["reason"], "Needs a material — Properties › Material");
+        assert_eq!(plasticity["unavailable"]["reason"], "Needs a material — Materials › Material");
         assert_eq!(plasticity["unavailable"]["missing"][0]["provider"], "model.material.create");
         assert_eq!(entry(&app, "model.material.create")["enabled"], true);
         assert_eq!(entry(&app, "mesh.order.quadratic")["enabled"], false, "coming soon");
@@ -4247,7 +4323,7 @@ mod tests {
         app.run("file.sample", json!({"name": "cantilever"})).unwrap();
         assert_eq!(entry(&app, "model.material.plasticity")["enabled"], true);
         assert!(app.unavailable("solve.run").is_none());
-        assert_eq!(entry(&app, "results.contour")["unavailable"]["reason"], "Needs a solved step — Solve › Solve");
+        assert_eq!(entry(&app, "results.contour")["unavailable"]["reason"], "Needs a solved step — Steps › Solve");
     }
 
     #[test]
@@ -4334,6 +4410,32 @@ mod tests {
         assert_eq!(s.tris.len(), d.surface_tris.len());
         assert!(s.tris.iter().all(|tri| tri.color == theme::rgb(t.geometry)));
         assert!(!d.bounds.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Zoom to part moves the camera to the named body and refuses an unknown one.
+    #[test]
+    fn fit_bodies() {
+        let bytes = fieldcraft_geometry::script_design(
+            &json!({"commands": [
+                {"command": "solid.box", "params": {"length": 40, "width": 20, "height": 10, "body_name": "A"}},
+                {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 60, "body_name": "B", "operation": "new"}},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("fieldcraft-ui-fit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.solidcraft");
+        std::fs::write(&path, bytes).unwrap();
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": path.to_string_lossy()})).unwrap();
+        app.fit_view();
+        let whole = app.cam;
+        assert!(app.fit_bodies(&["Nope".to_string()]).is_err());
+        assert_eq!(app.cam.target, whole.target);
+        app.fit_bodies(&["B".to_string()]).unwrap();
+        assert!(app.cam.target.dist(whole.target) > 1e-4, "{:?}", app.cam);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4433,7 +4535,7 @@ mod tests {
         // A static step first shows its contours on the undeformed shape (#77).
         assert_eq!((view.step.as_str(), view.contour, view.deformed), ("Load", Some(fieldcraft_engine::results::Field::VonMises), false));
         app.logic(&egui::Context::default());
-        assert_eq!(app.ui.tab, Tab::Results);
+        assert_eq!(app.ui.tab, Tab::View);
         app.run("solve.frequency", json!({})).unwrap();
         app.run("results.deformed", json!({"step": "Modes"})).unwrap();
         let view = app.session.results_view.clone().unwrap();
@@ -5151,7 +5253,11 @@ mod tests {
         let (bar, ribbon, browser, view) = (region(&app, "app_bar"), region(&app, "ribbon"), region(&app, "browser"), region(&app, "viewport"));
         let timeline = region(&app, "timeline");
         assert_eq!((bar.top(), bar.height()), (0.0, appbar::HEIGHT));
-        assert!((ribbon.top() - bar.bottom()).abs() < 1.0 && (ribbon.height() - toolbar::HEIGHT).abs() < 1.0, "{ribbon:?}");
+        assert!(
+            (ribbon.top() - bar.bottom()).abs() < 1.0
+                && (ribbon.height() - toolbar::height(app.ui.workspace_mode.ribbon().unwrap_or(true))).abs() < 1.0,
+            "{ribbon:?}"
+        );
         // The browser is a card over the viewport's top left; the viewport fills the window below
         // the app bar (the status bar is off), under the ribbon's cards and History too.
         assert!(browser.left() < 8.0 && (browser.width() - browser::WIDTH).abs() < 0.5, "{browser:?}");
@@ -5167,20 +5273,20 @@ mod tests {
             assert!(r.is_positive(), "{chrome}");
         }
         assert!(view.contains_rect(region(&app, "nav_bar")) && view.contains_rect(region(&app, "axis_view")));
-        // A form brings its card, floating over the viewport's right; the viewport keeps the width.
+        // A form brings its card, floating beside the browser; the viewport keeps the width.
         app.start("model.material.create").unwrap();
         frame(&mut app);
         let context = region(&app, "context:form");
-        assert!(context.right() > 1380.0 && context.width() > 280.0 && view.contains_rect(context), "{context:?}");
+        assert!(context.left() > region(&app, "browser").right() && context.width() > 280.0 && view.contains_rect(context), "{context:?}");
         assert!((region(&app, "viewport").right() - 1400.0).abs() < 1.0);
         // The search and a drop-down are drawn when their state says so.
         app.dialog = None;
         app.ui.palette = true;
-        app.ui.menu = Some("mesh/Tet".into());
+        app.ui.menu = Some("mesh/Mesh".into());
         app.ui.select_tab(Tab::Mesh);
         frame(&mut app);
         assert!(app.layout.contains_key("palette") && app.layout.contains_key("toolbar_dropdown"), "{:?}", app.layout.keys());
-        assert_eq!(app.ui.workspace, Workspace::Prepare);
+        assert_eq!(app.ui.workspace, Workspace::Mesh);
     }
 
     /// A click on the ribbon's closed search field opens the search from the next frame, so the

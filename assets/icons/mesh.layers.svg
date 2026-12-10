@@ -1,9 +1,27 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
-  <title>mesh.layers</title>
-  <g id="Layer_1" data-name="Layer 1">
-    <path d="M3 20 L21 20" fill="none" stroke="#dde2ea" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M3 17.8 L21 17.8 M3 15.3 L21 15.3 M3 12.3 L21 12.3 M3 8.5 L21 8.5 M3 4 L21 4" fill="none" stroke="#4f9ce8" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M9 4 L9 20 M15 4 L15 20" fill="none" stroke="#dde2ea" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <clipPath id="clip-path-1">
+      <path d="M0 1.15 L64 1.15 L64 65.15 L0 65.15 Z"/>
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#clip-path-1)">
+      <path d="M32 19.65 L55.38 33.15 L32 46.65 L8.62 33.15 Z" fill="#e2e8ef"/>
+      <path d="M8.62 33.15 L32 46.65 L32 60.15 L8.62 46.65 Z" fill="#b8c3cf"/>
+      <path d="M55.38 33.15 L32 46.65 L32 60.15 L55.38 46.65 Z" fill="#8e9faf"/>
+      <path d="M32 3.9 L55.38 17.4 L32 30.9 L8.62 17.4 Z" fill="#b9ddf8"/>
+      <path d="M8.62 30.9 L32 44.4 L32 46.65 L8.62 33.15 Z" fill="#b8c3cf"/>
+      <path d="M55.38 30.9 L32 44.4 L32 46.65 L55.38 33.15 Z" fill="#8e9faf"/>
+      <path d="M8.62 28.129 L32 41.03 L32 46.106 L8.62 32.606 Z" fill="#b8c3cf"/>
+      <path d="M55.38 27.53 L32 41.03 L32 46.65 L55.38 33.15 Z" fill="#8e9faf"/>
+      <path d="M8.62 23.03 L32 36.53 L32 41.03 L8.62 27.53 Z" fill="#b8c3cf"/>
+      <path d="M55.38 23.03 L32 36.53 L32 41.03 L55.38 27.53 Z" fill="#8e9faf"/>
+      <path d="M8.62 17.4 L32 30.9 L32 36.53 L8.62 23.03 Z" fill="#b8c3cf"/>
+      <path d="M55.38 17.4 L32 30.9 L32 36.53 L55.38 23.03 Z" fill="#8e9faf"/>
+      <path d="M8.62 27.53 L32 41.03 M55.38 27.53 L32 41.03 M8.62 23.03 L32 36.53 M55.38 23.03 L32 36.53 M16.41 21.9 L16.41 37.65 M47.59 21.9 L47.59 37.65 M39.79 8.4 L16.41 21.9 M24.21 8.4 L47.59 21.9 M24.21 26.4 L24.21 42.15 M39.79 26.4 L39.79 42.15 M47.59 12.9 L24.21 26.4 M16.41 12.9 L39.79 26.4" fill="none" stroke="#236ead" stroke-width="1.5"/>
+      <path d="M8.62 33.15 L32 46.65 M55.38 33.15 L32 46.65" fill="none" stroke="#34465b" stroke-width="1.53"/>
+      <path d="M32 30.9 L8.62 17.4 M32 30.9 L55.38 17.4 M32 30.9 L32 60.15" fill="none" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M32 3.9 L55.38 17.4 L55.38 46.65 L32 60.15 L8.62 46.65 L8.62 17.4 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
+    </g>
   </g>
 </svg>
