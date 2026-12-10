@@ -224,7 +224,7 @@ impl FramePanelContent for FieldCraftFrameContent<'_> {
     ) -> PanelResult<()> {
         if slot == ContentSlot::Title {
             match context.instance.0.as_str() {
-                PANEL_BROWSER => ui.push_id("fc_panel_browser_title", |ui| crate::browser::header_title(self.app, ui)).inner,
+                PANEL_BROWSER => ui.push_id("fc_panel_browser_title", |ui| crate::browser::header_title(ui)).inner,
                 PANEL_STUDY => ui.push_id("fc_panel_study_title", |ui| crate::study::header_title(self.app, ui)).inner,
                 _ => {}
             }

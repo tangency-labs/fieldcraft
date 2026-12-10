@@ -179,28 +179,6 @@ impl Parts {
         Parts { nodes, parts: components.len(), instances, meshed, mesh }
     }
 
-    /// Geometry's note: `1 part`, `3 parts`, `5 parts · 9 instances`; empty without parts.
-    pub fn note(&self) -> String {
-        let parts = crate::feature_graph::plural(self.parts, "part", "parts");
-        match self.parts {
-            0 => String::new(),
-            _ if self.instances > self.parts => format!("{parts} · {} instances", self.instances),
-            _ => parts,
-        }
-    }
-
-    /// Mesh's note: the elements (`160 hex8`) when every part is meshed, else how many parts are
-    /// (`2 of 3 parts`, with the elements when there are some of one kind).
-    pub fn mesh_note(&self) -> Option<String> {
-        let all = self.meshed == self.parts;
-        match (all, self.mesh) {
-            (true, Some(m)) => Some(m.note()),
-            (true, None) => None,
-            (false, Some(m)) if m.kind.is_some() => Some(format!("{} of {} parts · {}", self.meshed, self.parts, m.note())),
-            (false, _) => Some(format!("{} of {} parts", self.meshed, self.parts)),
-        }
-    }
-
     /// The part rows (the rows Mesh lists one each).
     pub fn part_rows(&self) -> impl Iterator<Item = &Node> {
         self.nodes.iter().filter(|n| n.kind == Kind::Part)
@@ -515,8 +493,7 @@ mod tests {
         let p = Parts::build(&Source { name: "Cantilever", bodies: &bodies, instances: &[], meshes: &meshes, loose: None });
         assert_eq!(rows(&p), [(0, "Cantilever", "part · meshed")]);
         assert_eq!(p.nodes.iter().filter(|n| n.kind == Kind::Body).map(|n| (n.depth, n.label.as_str())).collect::<Vec<_>>(), [(1, "Body")]);
-        assert_eq!(p.note(), "1 part");
-        assert_eq!(p.mesh_note().as_deref(), Some("160 hex8"));
+        assert_eq!((p.parts, p.meshed), (1, 1));
         assert!(p.nodes[0].folds && !p.nodes[0].open_default);
     }
 
@@ -527,7 +504,7 @@ mod tests {
         assert_eq!(rows(&p), [(0, "Cantilever", "part · meshed")]);
         assert!(!p.nodes[0].folds && p.nodes[0].bodies.is_empty());
         let empty = Parts::build(&Source { name: "Untitled", bodies: &[], instances: &[], meshes: &BTreeMap::new(), loose: None });
-        assert!(empty.nodes.is_empty() && empty.note().is_empty());
+        assert!(empty.nodes.is_empty() && empty.parts == 0);
     }
 
     /// Three top-level parts are a row each, with their mesh state; Mesh counts the meshed ones.
@@ -538,8 +515,7 @@ mod tests {
         let meshes = BTreeMap::from([("B".to_string(), tet10(2410)), ("P".to_string(), PartMesh { count: 640, kind: Some(ElementKind::Hex8) })]);
         let p = Parts::build(&Source { name: "Bench", bodies: &[], instances: &instances, meshes: &meshes, loose: None });
         assert_eq!(rows(&p), [(0, "Bracket", "meshed"), (0, "Plate", "meshed"), (0, "Bolt", "no mesh")]);
-        assert_eq!(p.note(), "3 parts");
-        assert_eq!(p.mesh_note().as_deref(), Some("2 of 3 parts"));
+        assert_eq!((p.parts, p.meshed), (3, 2));
         assert_eq!(p.part_rows().count(), 3);
     }
 
@@ -581,8 +557,8 @@ mod tests {
                 (2, "Pin", "no mesh"),
             ]
         );
-        assert_eq!(p.note(), "5 parts · 9 instances");
-        assert_eq!(p.mesh_note().as_deref(), Some("3 of 5 parts · 6,840 tet10"));
+        assert_eq!((p.parts, p.instances, p.meshed), (5, 9, 3));
+        assert_eq!(p.mesh.map(|m| m.count), Some(6840));
         let jaw2 = p.nodes.iter().find(|n| n.label == "Jaw:2").unwrap();
         assert_eq!((jaw2.kind, jaw2.parent.as_deref(), jaw2.bodies.as_slice()), (Kind::Instance, Some("Clamp"), &["Jaw2".to_string()][..]));
         let clamp = &p.nodes[0];
