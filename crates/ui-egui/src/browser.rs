@@ -11,18 +11,13 @@
 //! Up and Down move keyboard focus through the expanded tree and scroll the focused row into view.
 //!
 //! The tree lists only what the model has: a node shows once it holds an item ([`holds`]), so an
-//! empty model shows none; the next step to take is the Stages dock's and the Study card's. Each
-//! shown node that is a setup stage carries a mark in one column at the tree's left edge (✓ done,
-//! → the next stage, ⚠ when its command cannot run yet) from the analysis workflow
-//! ([`fieldcraft_engine::progress`], [`reached`]), with the reason and the place in its hover.
-//! Optional stages (seeds and partitions) carry no mark.
+//! empty model shows none; the setup's progress and the next step to take are the Stages dock's
+//! and the Study card's, so the rows carry no status marks. The card is as tall as its rows.
 //!
 //! Rows are the kit's tree rows (`solidcraft_ui_kit::tree_row`), as SolidCraft's browser draws
-//! them; the setup marks' column at their left and the motion arrow on a moving boundary
-//! condition's icon are FieldCraft's own (the kit's rows have no workflow stages).
+//! them; the motion arrow on a moving boundary condition's icon is FieldCraft's own.
 
 use egui::{Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
-use fieldcraft_engine::progress::{Stage, StageState, Status};
 use fieldcraft_engine::schema::Collection;
 use fieldcraft_model::{ElementKind, Model};
 use serde::Serialize;
@@ -36,89 +31,8 @@ use crate::parts::{self, Kind, PartMesh, Parts};
 use crate::theme::Tokens;
 use solidcraft_ui_kit as kit;
 
-/// The state marks' column at the tree's left edge (every row keeps it, so the tree lines up):
-/// the design's 13 pt mark, centred with a 4.5 pt margin each side.
-const MARK_W: f32 = 22.0;
-
-/// The browser's top-level nodes below the model, in order, with the setup stages each shows
-/// (`ui.inspect`'s `browser`). Seeds and partitions ([`Stage::Prepare`]) are optional and sit
-/// under Geometry and Mesh without a mark.
-pub const NODES: [(&str, &[Stage]); 10] = [
-    ("geometry", &[Stage::Geometry]),
-    ("mesh", &[Stage::Mesh]),
-    ("sets", &[Stage::Sets]),
-    ("materials", &[Stage::Material]),
-    ("sections", &[Stage::Section]),
-    ("steps", &[Stage::Step]),
-    ("loads", &[Stage::BoundaryConditions, Stage::Loads]),
-    ("interactions", &[]),
-    ("fluids", &[]),
-    ("results", &[Stage::Solve, Stage::Results]),
-];
-
-fn node_stages(node: &str) -> &'static [Stage] {
-    NODES.iter().find(|(n, _)| *n == node).map_or(&[], |(_, st)| st)
-}
-
-/// A stage's hover: what it needs and where; `None` once done or when optional.
-fn stage_tip(s: &StageState) -> Option<String> {
-    match s.status {
-        Status::Next => Some(format!("Next: {} — {}", s.label, s.place)),
-        Status::Blocked | Status::Outdated => Some(s.detail.clone().unwrap_or_else(|| s.place.clone())),
-        Status::Todo => Some(format!("{} still to do — {}", s.label, s.place)),
-        Status::Done | Status::Optional => None,
-    }
-}
-
-/// A node's state and hover from its stages: the most pressing of them (next, blocked, to do),
-/// else done; `None` for nodes that are no setup stage.
-fn node_state(stages: &[StageState], node: &str) -> Option<(Status, String)> {
-    let own: Vec<&StageState> = stages.iter().filter(|s| node_stages(node).contains(&s.stage)).collect();
-    let status = [Status::Outdated, Status::Next, Status::Blocked, Status::Todo, Status::Done, Status::Optional]
-        .into_iter()
-        .find(|st| own.iter().any(|s| s.status == *st))?;
-    let tip: Vec<String> = own.iter().filter_map(|s| stage_tip(s)).collect();
-    let tip = if tip.is_empty() { "Done".to_string() } else { tip.join("\n") };
-    Some((status, tip))
-}
-
-/// The stages the marks read, in the checklist's order: those the workflow has reached (each
-/// whose earlier stages are done, out of date or optional, up to and including the first one
-/// still to do) and those that already have content ([`has_content`]: done out of order, as a
-/// script may define things in any order, or results kept after an earlier stage was undone). A
-/// stage behind one still to do, with nothing of its own, is ahead of time: it has no mark.
-fn reached(app: &ModelApp, stages: &[StageState]) -> Vec<StageState> {
-    let mut open = true;
-    stages
-        .iter()
-        .filter(|s| {
-            let done = matches!(s.status, Status::Done | Status::Outdated);
-            let keep = open || done || has_content(app, s.stage);
-            open &= done || s.status == Status::Optional;
-            keep
-        })
-        .cloned()
-        .collect()
-}
-
-/// Whether the tree already lists something of `stage`: its node's items of the stage's kind.
-fn has_content(app: &ModelApp, stage: Stage) -> bool {
-    let m = &app.session.model;
-    let listed = |kind: Def| !kind.names(m).is_empty();
-    match stage {
-        Stage::Geometry => holds(app, "geometry"),
-        Stage::Prepare => !m.seeds().is_empty(),
-        Stage::Mesh => holds(app, "mesh"),
-        Stage::Material => listed(Def::Material),
-        Stage::Sets => listed(Def::Set),
-        Stage::Section => listed(Def::Section),
-        Stage::BoundaryConditions => listed(Def::BoundaryCondition),
-        Stage::Loads => listed(Def::Load),
-        Stage::Step => listed(Def::Step),
-        // Imported fields have their own grid and do not advance the native solve workflow.
-        Stage::Solve | Stage::Results => has_native_results(app),
-    }
-}
+/// The browser's top-level nodes below the model, in order (`ui.inspect`'s `browser`).
+pub const NODES: [&str; 10] = ["geometry", "mesh", "sets", "materials", "sections", "steps", "loads", "interactions", "fluids", "results"];
 
 /// Whether `node` holds anything the tree lists under it: the tree draws only such nodes.
 fn holds(app: &ModelApp, node: &str) -> bool {
@@ -137,38 +51,10 @@ fn has_native_results(app: &ModelApp) -> bool {
     app.session.result_steps().next().is_some() || !app.session.view.views.is_empty() || !app.session.view.renders.is_empty()
 }
 
-/// A shown node's mark and hover, from all of its stages (`stages` the whole checklist, `reached`
-/// what [`reached`] keeps of it): the most pressing reached stage still to do; done only when
-/// every stage the model needs is done, so no mark while one is still ahead of time (Loads & BCs
-/// holding a load while its boundary condition waits for the material).
-fn mark(stages: &[StageState], reached: &[StageState], node: &str) -> Option<(Status, String)> {
-    let own = node_stages(node);
-    let state = node_state(reached, node)?;
-    let ahead = stages.iter().any(|s| own.contains(&s.stage) && s.status != Status::Optional && !reached.iter().any(|r| r.stage == s.stage));
-    (!(ahead && matches!(state.0, Status::Done | Status::Optional))).then_some(state)
-}
-
-/// Each top-level node as the tree draws it, for `ui.inspect`: `[{node, shown, state, tip}]`.
-/// `shown` is whether the tree draws the node ([`holds`]); `state` and `tip` are its drawn mark
-/// and hover ([`mark`]: null without a mark, for a node that is no setup stage or not drawn).
+/// Each top-level node as the tree draws it, for `ui.inspect`: `[{node, shown}]`, `shown` whether
+/// the tree draws the node ([`holds`]).
 pub fn describe(app: &mut ModelApp) -> Value {
-    let stages = app.setup_stages();
-    let reached = reached(app, &stages);
-    Value::Array(
-        NODES
-            .iter()
-            .map(|(node, _)| {
-                let shown = holds(app, node);
-                let state = if shown { mark(&stages, &reached, node) } else { None };
-                json!({
-                    "node": node,
-                    "shown": shown,
-                    "state": state.as_ref().map(|(st, _)| st),
-                    "tip": state.map(|(_, tip)| tip),
-                })
-            })
-            .collect(),
-    )
+    Value::Array(NODES.iter().map(|node| json!({"node": node, "shown": holds(app, node)})).collect())
 }
 
 /// A kind of model definition.
@@ -815,10 +701,6 @@ struct Row<'a> {
     dim: bool,
     /// The top-level node the row is (`browser:node:<node>` in the kit's registry).
     node: Option<&'a str>,
-    /// The setup state mark in the left column (top-level nodes; `browser:mark:<node>:<status>`).
-    mark: Option<Status>,
-    /// The hover text (a setup state's reason and place).
-    tip: Option<String>,
 }
 
 /// What happened on a row.
@@ -897,7 +779,7 @@ impl Tree {
     }
 }
 
-/// The setup marks' column, then the kit's tree row.
+/// The kit's tree row.
 fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree: &mut Tree) -> RowResp {
     let t = Tokens::get(app.ui.dark);
     let kit_row = kit::Row {
@@ -910,36 +792,16 @@ fn draw_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, row: &Row, tree
         name: row.name,
         selected: row.selected,
         dim: row.dim,
-        tip: row.tip.as_deref(),
         swatch: if row.icon.is_none() { row.swatch } else { None },
         count: row.note.as_deref().unwrap_or(""),
         ..Default::default()
     };
-    let r = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let (column, _) = ui.allocate_exact_size(vec2(MARK_W, kit::tree_row_rect(ui, &kit_row).height()), Sense::hover());
-            if row.mark == Some(Status::Next) && ui.is_rect_visible(column) {
-                // The next stage's row stands out on the accent's wash, the mark's column included.
-                let whole = Rect::from_min_max(column.min, pos2(ui.max_rect().right(), column.max.y));
-                ui.painter().rect_filled(whole, 0.0, t.accent_soft);
-            }
-            if let Some(status) = row.mark
-                && ui.is_rect_visible(column)
-            {
-                crate::components::status_mark(ui.painter(), column.center(), status, &t);
-                if let Some(node) = row.node {
-                    solidcraft_ui_registry::publish_handle(&format!("browser:mark:{node}:{}", json_name(&status)), column.center());
-                }
-            }
-            if let Some(node) = row.node {
-                solidcraft_ui_registry::publish_handle(&format!("browser:node:{node}"), column.center());
-            }
-            kit::tree_row(ui, id, &kit_row)
-        })
-        .inner;
+    let r = kit::tree_row(ui, id, &kit_row);
     if let Some(rect) = r.rect {
         tree.record_row(ui, id, rect, r.resp.is_none());
+        if let Some(node) = row.node {
+            solidcraft_ui_registry::publish_handle(&format!("browser:node:{node}"), rect.left_center());
+        }
     }
     let Some(resp) = r.resp else { return RowResp::default() };
     if resp.clicked_by(egui::PointerButton::Primary) {
@@ -1065,7 +927,7 @@ fn json_name<T: serde::Serialize>(v: &T) -> String {
 }
 
 /// The browser card's default width (Settings keeps the one the user drags it to).
-pub const WIDTH: f32 = 250.0;
+pub const WIDTH: f32 = 220.0;
 /// How narrow and how wide the card may be dragged (the viewport keeps the rest).
 pub(crate) const MIN_WIDTH: f32 = 170.0;
 pub(crate) const MAX_WIDTH: f32 = 620.0;
@@ -1079,8 +941,9 @@ pub(crate) fn width(remembered: f32) -> f32 {
 }
 
 /// The browser tree body rendered inside the shared `panel_runtime` host card: scrolls its rows
-/// inside the allocated body rect and dispatches browser actions to `ModelApp`.
-pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
+/// inside the allocated body rect and dispatches browser actions to `ModelApp`. Returns the rows'
+/// height, which the card follows.
+pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) -> f32 {
     let mut tree = Tree::default();
     let k = solidcraft_theme::Tokens::get();
     // The card takes drags over all of its body (rows and the space below them), so none reaches
@@ -1088,9 +951,8 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
     ui.interact(ui.max_rect(), egui::Id::unique("fc_browser_body"), Sense::drag());
     egui::ScrollArea::vertical()
         .id_salt("fc_browser_scroll")
-        // The rows fill the card's column whatever their count, so nodes appearing as the
-        // setup is reached never resize the card; more rows than fit scroll. A short
-        // column may leave the rows no height at all.
+        // The card is as tall as its rows (the kit sizes it from the height returned here); more
+        // rows than the column holds scroll. A short column may leave the rows no height at all.
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -1144,6 +1006,9 @@ pub(crate) fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
             }
         }
     }
+    // The rows' own extent: each row allocates its height whether it is in view or not, so the
+    // card's measure never depends on the room the card was given.
+    tree.rows.first().zip(tree.rows.last()).map_or(0.0, |((_, first), (_, last))| last.bottom() - first.top())
 }
 
 /// What the header counts: the parts the view shows, as SolidCraft's header counts the bodies it
@@ -1176,7 +1041,8 @@ pub(crate) fn header_title(app: &ModelApp, ui: &mut egui::Ui) {
     painter.galley(pos2(rect.left(), rect.center().y - title.size().y / 2.0), title, k.form_ink);
     let count_text = header_count(app);
     if !count_text.is_empty() {
-        let count = painter.layout_no_wrap(count_text, FontId::proportional(k.font_body), k.text_dim);
+        // Secondary text beside the title, as the design's header.
+        let count = painter.layout_no_wrap(count_text, FontId::proportional(k.font_small), k.text_dim);
         if title_right + k.space_4 + count.size().x <= rect.right() {
             painter.galley(pos2(rect.right() - count.size().x, rect.center().y - count.size().y / 2.0), count, k.text_dim);
         }
@@ -1551,9 +1417,6 @@ fn part_mesh_row(app: &mut ModelApp, ui: &mut egui::Ui, part: &parts::Node, mesh
 
 fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     let t = Tokens::get(app.ui.dark);
-    let checklist = app.setup_stages();
-    let stages = reached(app, &checklist);
-    let state = |node: &str| mark(&checklist, &stages, node).map_or((None, None), |(st, tip)| (Some(st), Some(tip)));
     let open = |app: &ModelApp, key: &str| app.tree_open.contains(key);
     fresh_mesh_rows(app);
     let parts = parts_of(app);
@@ -1565,7 +1428,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
             (p, n) if p.is_empty() => crate::feature_graph::plural(n, "surface", "surfaces"),
             (p, n) => format!("{p} · {}", crate::feature_graph::plural(n, "surface", "surfaces")),
         };
-        let (mark, tip) = state("geometry");
         let r = draw_row(
             app,
             ui,
@@ -1578,8 +1440,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 label: "Geometry",
                 node: Some("geometry"),
                 note: (!note.is_empty()).then_some(note),
-                mark,
-                tip,
                 ..Default::default()
             },
             tree,
@@ -1603,7 +1463,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
     // Mesh.
     if holds(app, "mesh") {
         let (nodes, elements) = (app.session.model.nodes().len(), app.session.model.elements().len());
-        let (mark, tip) = state("mesh");
         let r = draw_row(
             app,
             ui,
@@ -1616,8 +1475,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 label: "Mesh",
                 node: Some("mesh"),
                 note: Some(parts.mesh_note().unwrap_or_else(|| elements.to_string())),
-                mark,
-                tip,
                 ..Default::default()
             },
             tree,
@@ -1723,7 +1580,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
         let items = group_items(&app.session.model, key, kinds);
         let icon = kinds.first().map(|k| k.icon());
         let eye = eye_flag(&mut app.ui, key).map(|v| *v);
-        let (mark, tip) = state(key);
         let r = draw_row(
             app,
             ui,
@@ -1737,8 +1593,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 node: Some(key),
                 note: Some(format!("{}", items.len())),
                 dim: items.is_empty(),
-                mark,
-                tip,
                 ..Default::default()
             },
             tree,
@@ -1763,7 +1617,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
         let count = steps.len() + usize::from(imported.is_some());
         let external_shown = fieldcraft_engine::external_view::visible(&app.session).is_some();
         let displayed = app.session.results_view.as_ref().filter(|_| !external_shown).map(|v| v.step.clone());
-        let (mark, tip) = state("results");
         let r = draw_row(
             app,
             ui,
@@ -1776,8 +1629,6 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                 node: Some("results"),
                 note: Some(count.to_string()),
                 dim: count == 0,
-                mark,
-                tip,
                 ..Default::default()
             },
             tree,
@@ -1842,7 +1693,6 @@ pub(crate) mod tests {
     use fieldcraft_engine::Session;
 
     use super::*;
-    use Status::*;
 
     /// A fluid region is listed in the Fluid Domains group by its name, counted and edited as its own kind.
     /// Opening a solved finite-volume step's row shows its vorticity contour, a command that runs, never the deformed
@@ -2015,66 +1865,85 @@ pub(crate) mod tests {
         assert_eq!(definition(m, Def::Defeature, "Small").unwrap(), json!({"name": "Small", "features": [3, 7]}));
     }
 
-    /// Each top-level node's state.
-    fn marks(app: &mut ModelApp) -> Vec<(&'static str, Option<Status>)> {
-        let stages = app.setup_stages();
-        NODES.iter().map(|(n, _)| (*n, node_state(&stages, n).map(|(st, _)| st))).collect()
-    }
-
-    fn mark(app: &mut ModelApp, node: &str) -> Option<Status> {
-        marks(app).into_iter().find(|(n, _)| *n == node).and_then(|(_, st)| st)
-    }
-
-    /// The setup's progress on the tree from an empty model to a solved one: one next stage at a
-    /// time, a warning where a command cannot run yet, and no mark on nodes that are no setup
-    /// stage.
-    #[test]
-    fn nodes_mark_the_setup_progress() {
-        let mut app = ModelApp::new(Session::default());
-        let m = marks(&mut app);
-        assert_eq!(m[0], ("geometry", Some(Next)));
-        assert_eq!(m[1], ("mesh", Some(Blocked)));
-        assert_eq!(mark(&mut app, "materials"), Some(Todo));
-        assert_eq!(mark(&mut app, "results"), Some(Blocked));
-        assert_eq!(mark(&mut app, "interactions"), None);
-        assert_eq!(mark(&mut app, "fluids"), None);
-        let tip = node_state(&app.setup_stages(), "mesh").map(|(_, tip)| tip).unwrap_or_default();
-        assert!(tip.starts_with("Needs an open design") && tip.ends_with("— Geometry › Open Design"), "{tip}");
-        let next = |app: &mut ModelApp| marks(app).into_iter().filter(|(_, st)| *st == Some(Next)).map(|(n, _)| n).collect::<Vec<_>>();
-        assert_eq!(next(&mut app), ["geometry"]);
-
-        // A design: meshing is next.
-        let dir = std::env::temp_dir().join(format!("fieldcraft-browser-marks-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let design = dir.join("plate.solidcraft");
-        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
-        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
-        assert_eq!(marks(&mut app)[0], ("geometry", Some(Done)));
-        assert_eq!(next(&mut app), ["mesh"]);
-
-        // Meshed: the material is next; the section waits for it.
-        let body = app.session.design.as_ref().unwrap().bodies[0].name.clone();
-        app.run("mesh.tet.generate", json!({"body": body, "tolerance": 2.0})).unwrap();
-        assert_eq!(mark(&mut app, "mesh"), Some(Done));
-        assert_eq!(next(&mut app), ["materials"]);
-        assert_eq!(mark(&mut app, "sections"), Some(Blocked));
-        let _ = std::fs::remove_dir_all(&dir);
-
-        // Completely defined: solving is next, under Results.
-        let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
-        for (node, st) in marks(&mut app) {
-            match node {
-                "results" => assert_eq!(st, Some(Next)),
-                "interactions" | "fluids" => assert_eq!(st, None),
-                _ => assert_eq!((node, st), (node, Some(Done))),
+    /// The shapes a frame of the whole window at `size` paints, nested ones flattened.
+    fn painted(app: &mut ModelApp, ctx: &egui::Context, size: Vec2) -> Vec<egui::Shape> {
+        fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| flatten(s, out)),
+                other => out.push(other),
             }
         }
-        // Solved: every stage done.
-        app.run("solve.run", json!({})).unwrap();
-        assert!(marks(&mut app).iter().all(|(_, st)| matches!(st, None | Some(Done))), "{:?}", marks(&mut app));
-        let v = describe(&mut app);
-        assert_eq!(v[2], json!({"node": "sets", "shown": true, "state": "done", "tip": "Done"}));
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+        out.textures_delta.clear();
+        let mut shapes = Vec::new();
+        out.shapes.into_iter().for_each(|c| flatten(c.shape, &mut shapes));
+        shapes
+    }
+
+    /// The rows carry no setup status (the Stages dock does): on the defined cantilever, whose
+    /// nodes are all set up, the card paints no done disc and no next ring, and a top-level row
+    /// starts where its child rows' tree does.
+    #[test]
+    fn rows_draw_no_status_mark() {
+        let ctx = egui::Context::default();
+        let size = vec2(1400.0, 1000.0);
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        settle(&mut app, &ctx, size);
+        let card = region(&app, "browser");
+        let t = Tokens::get(app.ui.dark);
+        let marks: Vec<egui::Shape> = painted(&mut app, &ctx, size)
+            .into_iter()
+            .filter(|s| match s {
+                egui::Shape::Circle(c) => card.contains(c.center) && (c.fill == t.ok || c.stroke.color == t.accent),
+                _ => false,
+            })
+            .collect();
+        assert!(marks.is_empty(), "status marks in the browser: {marks:?}");
+        let nodes = solidcraft_ui_registry::handles("browser:node:");
+        assert!(!nodes.is_empty());
+        let inset = nodes.iter().map(|(_, at)| at.x - card.left()).fold(f32::NAN, f32::min);
+        let k = solidcraft_theme::Tokens::get();
+        assert!(inset < 2.0 * k.space_4 + 1.0, "no column before the rows: {inset} {nodes:?}");
+    }
+
+    /// The first frame draws the rows (the card never waits on a measure of itself), and from then
+    /// on the card holds every row: its bottom is below the last row's.
+    #[test]
+    fn the_browser_draws_its_rows_from_the_first_frame() {
+        let ctx = egui::Context::default();
+        let size = vec2(1240.0, 800.0);
+        let mut app = ModelApp::new(Session::default());
+        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        draw(&mut app, &ctx, size, Vec::new());
+        assert!(!solidcraft_ui_registry::handles("browser:node:").is_empty(), "rows on the first frame");
+        settle(&mut app, &ctx, size);
+        let card = region(&app, "browser");
+        let nodes = solidcraft_ui_registry::handles("browser:node:");
+        assert!(nodes.len() >= 3, "{nodes:?}");
+        for (name, at) in &nodes {
+            assert!(card.contains(*at), "{name} at {at:?} outside the card {card:?}");
+        }
+        assert!(card.height() > kit::header_height() + 2.0 * kit::row_height(), "more than the header: {card:?}");
+    }
+
+    /// A browser first drawn empty (the app starts before its model opens) grows its rows when the
+    /// model comes: the header-only card is measured again at the new model.
+    #[test]
+    fn an_empty_browser_grows_its_rows_when_the_model_opens() {
+        let ctx = egui::Context::default();
+        let size = vec2(1240.0, 800.0);
+        let mut app = ModelApp::new(Session::default());
+        settle(&mut app, &ctx, size);
+        let empty = region(&app, "browser");
+        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        settle(&mut app, &ctx, size);
+        let full = region(&app, "browser");
+        assert!(full.height() > empty.height() + 2.0 * kit::row_height(), "{empty:?} → {full:?}");
+        for (name, at) in solidcraft_ui_registry::handles("browser:node:") {
+            assert!(full.contains(at), "{name} at {at:?} outside the card {full:?}");
+        }
     }
 
     /// The nodes `ui.inspect` reports as drawn.
@@ -2100,34 +1969,24 @@ pub(crate) mod tests {
         app.run("mesh.tet.generate", json!({"body": body, "tolerance": 2.0})).unwrap();
     }
 
-    /// What a drawn frame shows of the top-level nodes, as the frame published it in the kit's
-    /// registry: each node drawn (`browser:node:<node>`), with the mark painted beside it
-    /// (`browser:mark:<node>:<status>`), if any.
-    fn drawn_marks(app: &mut ModelApp) -> Vec<(String, Option<String>)> {
+    /// The top-level nodes a drawn frame shows, as it published them in the kit's registry
+    /// (`browser:node:<node>`).
+    fn drawn_nodes(app: &mut ModelApp) -> Vec<String> {
         let ctx = egui::Context::default();
         settle(app, &ctx, vec2(1400.0, 1400.0));
-        let marks = solidcraft_ui_registry::handles("browser:mark:");
         solidcraft_ui_registry::handles("browser:node:")
             .into_iter()
-            .map(|(handle, _)| {
-                let node = handle.trim_start_matches("browser:node:").to_string();
-                let prefix = format!("browser:mark:{node}:");
-                let mark = marks.iter().find_map(|(m, _)| m.strip_prefix(prefix.as_str()).map(str::to_string));
-                (node, mark)
-            })
+            .map(|(handle, _)| handle.trim_start_matches("browser:node:").to_string())
             .collect()
     }
 
-    /// `ui.inspect`'s `browser` reports the tree as the last frame drew it: the nodes drawn and
-    /// the mark beside each; a node not drawn reports no state.
+    /// `ui.inspect`'s `browser` reports the tree as the last frame drew it: the nodes drawn.
     fn inspect_matches_frame(app: &mut ModelApp) {
-        let drawn = drawn_marks(app);
+        let drawn = drawn_nodes(app);
         let v = describe(app);
         for n in v.as_array().into_iter().flatten() {
             let node = n["node"].as_str().unwrap_or_default();
-            let mark = drawn.iter().find(|(d, _)| d == node).map(|(_, m)| m.clone());
-            assert_eq!(n["shown"].as_bool(), Some(mark.is_some()), "{node} drawn: {drawn:?} {n}");
-            assert_eq!(n["state"].as_str().map(str::to_string), mark.flatten(), "{node}'s mark: {drawn:?} {n}");
+            assert_eq!(n["shown"].as_bool(), Some(drawn.iter().any(|d| d == node)), "{node} drawn: {drawn:?} {n}");
         }
     }
 
@@ -2143,7 +2002,7 @@ pub(crate) mod tests {
     fn nodes_appear_as_the_model_gets_them() {
         let mut app = ModelApp::new(Session::default());
         assert!(shown_nodes(&mut app).is_empty());
-        assert!(drawn_marks(&mut app).is_empty());
+        assert!(drawn_nodes(&mut app).is_empty());
         inspect_matches_frame(&mut app);
 
         open_plate(&mut app, "nodes_appear_as_the_model_gets_them");
@@ -2174,11 +2033,10 @@ pub(crate) mod tests {
         assert!(shown_nodes(&mut app).contains(&"results".to_string()));
     }
 
-    /// A stage with content is reached whatever comes before it (review of B1): a solved
-    /// cantilever whose section was deleted after the solve keeps its results, so Results shows
-    /// with its mark while Sections, now empty, is gone.
+    /// A solved cantilever whose section was deleted after the solve keeps its results: Results
+    /// shows while Sections, now empty, is gone.
     #[test]
-    fn a_stage_with_content_is_reached() {
+    fn results_stay_listed_after_their_section_goes() {
         let mut app = ModelApp::new(Session::default());
         app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
         app.run("solve.run", json!({})).unwrap();
@@ -2190,12 +2048,10 @@ pub(crate) mod tests {
         inspect_matches_frame(&mut app);
     }
 
-    /// A node is ✓ only when each of its stages is done (review of B1): the cantilever with its
-    /// load in a step but no material, section or boundary condition holds a load, so Loads & BCs
-    /// shows, but its boundary condition is still ahead of the material: no mark, and
-    /// `ui.inspect` says the same; Materials, empty, is not drawn.
+    /// The cantilever with its load in a step but no material, section or boundary condition
+    /// lists Loads & BCs (it holds the load) and not Materials (empty), and `ui.inspect` says the same.
     #[test]
-    fn a_node_is_done_only_when_all_its_stages_are() {
+    fn a_load_alone_lists_loads_without_materials() {
         let skip = ["model.material.create", "model.section.create", "model.boundary_condition.create", "model.step.create"];
         let mut script: Vec<Value> = fieldcraft_engine::sample::cantilever()
             .as_array()
@@ -2207,14 +2063,8 @@ pub(crate) mod tests {
         script.push(json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "loads": ["Push"]}}));
         let mut app = ModelApp::new(Session::default());
         app.run_script(&Value::Array(script)).unwrap();
-        let stage = |app: &ModelApp, st: Stage| app.session.progress().into_iter().find(|s| s.stage == st).map(|s| s.status);
-        assert_eq!((stage(&app, Stage::BoundaryConditions), stage(&app, Stage::Loads)), (Some(Todo), Some(Done)));
-        let v = describe(&mut app);
-        let loads = v.as_array().into_iter().flatten().find(|n| n["node"] == "loads").cloned().unwrap_or_default();
-        assert_eq!((&loads["shown"], &loads["state"]), (&json!(true), &Value::Null), "{loads}");
-        let marks = drawn_marks(&mut app);
-        assert_eq!(marks.iter().find(|(n, _)| n == "loads"), Some(&("loads".to_string(), None)), "{marks:?}");
-        assert!(!marks.iter().any(|(n, _)| n == "materials"), "{marks:?}");
+        let drawn = drawn_nodes(&mut app);
+        assert!(drawn.iter().any(|n| n == "loads") && !drawn.iter().any(|n| n == "materials"), "{drawn:?}");
         inspect_matches_frame(&mut app);
     }
 
@@ -2522,13 +2372,11 @@ pub(crate) mod tests {
     }
 
     /// The browser is a card at the top left of the viewport, a gap from the ribbon and the
-    /// window's edge, as wide as remembered. It fills its column down to a gap above History
-    /// (owner, 2026-11-15, B1-2), whatever its row count, so nodes appearing as the setup is
-    /// reached never change its size; rows beyond it scroll inside. With History docked at the
-    /// top, the column runs from a gap below History to a gap above the viewport's bottom. The
-    /// viewport is drawn under it and shows beside it.
+    /// window's edge, 220 pt wide by default and as tall as its rows: it grows as nodes appear,
+    /// and the overlays and forms stand beside it. Rows beyond the column scroll, the card stopping
+    /// a gap above History. With History docked at the top, the card starts a gap below it.
     #[test]
-    fn the_card_fills_its_column_above_history() {
+    fn the_card_is_as_tall_as_its_rows() {
         let gap = kit::SHELL_GAP;
         let ctx = egui::Context::default();
         let size = vec2(1400.0, 1400.0);
@@ -2540,25 +2388,24 @@ pub(crate) mod tests {
         let empty = card_at(&mut app);
         let (ribbon, view) = (region(&app, "ribbon"), region(&app, "viewport"));
         assert!((empty.left() - gap).abs() < 0.5 && (empty.top() - (ribbon.bottom() + gap)).abs() < 1.0, "{empty:?} {ribbon:?}");
-        assert!((empty.width() - WIDTH).abs() < 0.5, "{empty:?}");
+        assert!((empty.width() - 220.0).abs() < 0.5, "the default width: {empty:?}");
         let floor = app.shell.bottom_dock_top.unwrap_or(view.bottom());
-        assert!((empty.bottom() - (floor - gap)).abs() < 1.0, "an empty model's card fills its column: {empty:?} {floor}");
+        assert!(empty.bottom() < floor - gap - 1.0, "an empty model's card is its header: {empty:?} {floor}");
         assert!(view.left() <= 0.5 && view.contains_rect(empty), "{view:?} {empty:?}");
-        assert_eq!(app.shell.left_dock_right, Some(empty.right()));
-        // Nodes appearing as the setup is reached leave the card as it is.
-        open_plate(&mut app, "the_card_fills_its_column_above_history");
-        assert_eq!(card_at(&mut app), empty, "after opening a design");
+        assert_eq!(app.shell.left_dock_right, Some(empty.right()), "forms and overlays stand beside the card");
+        // Each node that appears adds its row.
+        open_plate(&mut app, "the_card_is_as_tall_as_its_rows");
+        let design = card_at(&mut app);
         mesh_plate(&mut app);
-        assert_eq!(card_at(&mut app), empty, "after meshing");
-        // History docked at the top: the column runs from below it to the viewport's bottom.
+        let meshed = card_at(&mut app);
+        assert!(empty.height() < design.height() && design.height() < meshed.height(), "{empty:?} {design:?} {meshed:?}");
+        assert_eq!((design.top(), design.width()), (empty.top(), empty.width()));
+        // History docked at the top: the card starts below it.
         app.set_history_dock(crate::shell::HistoryDock::Top);
         let top = card_at(&mut app);
-        let (history, view) = (region(&app, "timeline"), region(&app, "viewport"));
+        let history = region(&app, "timeline");
         assert!((top.top() - (history.bottom() + gap)).abs() < 1.0, "{top:?} {history:?}");
-        assert!((top.bottom() - (view.bottom() - gap)).abs() < 1.0, "{top:?} {view:?}");
-        let mut empty_app = ModelApp::new(Session::default());
-        empty_app.set_history_dock(crate::shell::HistoryDock::Top);
-        assert_eq!(card_at(&mut empty_app), top, "the same column on an empty model");
+        assert!((top.height() - meshed.height()).abs() < 0.5, "the same rows: {top:?} {meshed:?}");
         // More rows than fit a short window: the card stops a gap above History.
         let size = vec2(1400.0, 560.0);
         let mut app = every_kind();

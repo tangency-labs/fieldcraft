@@ -45,20 +45,27 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     // A resize that cuts off a model that was framed frames it again (a model already partly out
     // of view, zoomed in on purpose, is left as it is).
     let resized = app.viewport.rect.is_some_and(|old| (old.size() - rect.size()).length() > 0.5);
-    if resized && app.framed() {
-        app.viewport.recheck = crate::framing::RECHECK_FRAMES;
-    }
     app.viewport.rect = Some(rect);
     app.place("viewport", rect);
     let t = Tokens::get(app.ui.dark);
-    // The view runs under the cards; its overlays keep to the part clear of them.
+    // The view runs under the cards; its overlays keep to the part clear of them. A card that
+    // takes or gives back room (a form docking in the left column) narrows the part as a resize
+    // does, and a model that was framed is framed again if it is now cut off.
     let content = beside_card(app, rect);
+    let narrowed = app.viewport.content.is_some_and(|old| (old.min - content.min).length() > 0.5 || (old.max - content.max).length() > 0.5);
+    app.viewport.content = Some(content);
+    if (resized || narrowed) && app.framed() {
+        app.viewport.recheck = crate::framing::RECHECK_FRAMES;
+    }
     // The selection bar (an area of its own) is laid out before the overlays are measured, so a
     // model framed this frame keeps clear of it from the first frame on.
     let empty = app.display().bounds.is_empty() && app.busy().is_none();
     let external = app.external_drawn().is_some();
     if !empty && !external && app.chrome_drawn() {
-        selection_bar(app, ui, content);
+        match picking_line(app) {
+            Some(line) => picking_bar(app, ui, rect, content, &line),
+            None => selection_bar(app, ui, rect, content),
+        }
     }
     // A clean capture is framed over the whole viewport: its hidden cards reserve nothing.
     app.viewport.overlays = if app.chrome_drawn() { overlays(app, ui, rect, content, &t) } else { Vec::new() };
@@ -164,7 +171,8 @@ fn status_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) {
 }
 
 /// The part of the viewport `rect` clear of the cards over it, a shell gap from each: below the
-/// top cards, between the browser card and the right cards, and clear of History (above it at
+/// top cards, between the left column (the browser, or the form in its place) and the right
+/// cards, and clear of History (above it at
 /// the bottom dock, below it at the top), as SolidCraft's `shell::content`. The overlays (the
 /// legend, the selection bar, the compass, the navigation bar and the sampled-symbols note) keep
 /// to it; all of `rect` without cards.
@@ -180,19 +188,11 @@ pub(crate) fn beside_card(app: &ModelApp, rect: Rect) -> Rect {
     if let Some(bottom) = app.shell.bottom_dock_top {
         content.max.y = kit::within(bottom - gap, content.top(), content.bottom());
     }
-    if let Some(left) = app.shell.left_dock_right {
+    if let Some(left) = app.shell.left_column_right {
         content.min.x = kit::within(left + gap, content.left(), content.right());
     }
     if let Some(right) = app.shell.right_dock_left {
         content.max.x = kit::within(right - gap, content.left(), content.right());
-    }
-    // A transient card (a command's form beside the browser, a refusal) takes the side it sits on.
-    for card in app.shell.transient.iter().filter(|c| c.intersects(rect)) {
-        if card.center().x < rect.center().x {
-            content.min.x = kit::within(card.right() + gap, content.left(), content.right());
-        } else {
-            content.max.x = kit::within(card.left() - gap, content.left(), content.right());
-        }
     }
     content
 }
@@ -452,33 +452,97 @@ const SELECTION_BAR: &str = "fc_selection_bar";
 
 /// Where the selection bar was drawn last: egui keeps an area's rectangle after it stops being
 /// drawn, so a hidden bar (the Start screen) still answers with where it was.
-/// The compass in `content`, below the folded side cards' header strips that stand over its column.
+/// The compass in `content`, below the short side cards ([`crate::shell::State::short`]) over its column.
 pub(crate) fn compass_rect(app: &ModelApp, content: Rect) -> Rect {
     let area = axis_view_rect(content);
     let column = Rect::from_min_max(pos2(area.left(), content.top()), pos2(area.right(), content.bottom()));
-    let top = app.shell.below_folded(column, area.top(), kit::SHELL_GAP);
+    let top = app.shell.below_short(column, area.top(), kit::SHELL_GAP);
     area.translate(vec2(0.0, top - area.top()))
 }
 
-/// What the legend keeps clear of beyond the navigation bar: the selection bar, the folded side
-/// cards' header strips and the compass (when it is drawn in `content`).
+/// What the legend keeps clear of beyond the navigation bar: the selection bar, the short side
+/// cards and the compass (when it is drawn in `content`).
 pub(crate) fn legend_avoid(app: &ModelApp, ctx: &egui::Context, content: Rect) -> Vec<Rect> {
     let compass = Some(compass_rect(app, content)).filter(|c| content.contains_rect(*c));
-    selection_bar_rect(ctx).into_iter().chain(app.shell.folded.iter().copied()).chain(compass).collect()
+    selection_bar_rect(ctx).into_iter().chain(app.shell.short.iter().copied()).chain(compass).collect()
 }
 
 pub(crate) fn selection_bar_rect(ctx: &egui::Context) -> Option<Rect> {
     ctx.memory(|m| m.area_rect(egui::Id::unique(SELECTION_BAR)))
 }
 
+/// What the slim Select bar says while a form that picks is open: the kind, the form, the method
+/// and the count (`Picking faces for New Set · Click · 4 picked`). `None` with no such form.
+pub(crate) fn picking_line(app: &ModelApp) -> Option<String> {
+    if !crate::context::form_picks(app) {
+        return None;
+    }
+    let form = crate::context::form_title(app.dialog.as_ref()?)?;
+    let kind = app.pick.filter.label().to_lowercase();
+    Some(format!("Picking {kind} for {form} · {} · {} picked", app.pick.tool.by.label(), app.pick.selection.len()))
+}
+
+/// What ends the picking, after the slim bar's line.
+const PICKING_ENDS: &str = "Esc ends";
+
+/// The slim Select bar, top centre, while a form that picks is open: one line, `line` then
+/// [`PICKING_ENDS`]. The form holds the choices; both read the one pick state. Centred on the
+/// window's view `view`, it moves only as far as it must to keep a shell gap inside `rect`, the
+/// part clear of the cards, and clear of the compass on its line, and elides `line` to fit, so it
+/// is never cut.
+fn picking_bar(app: &mut ModelApp, ui: &mut egui::Ui, view: Rect, rect: Rect, line: &str) {
+    let k = solidcraft_theme::Tokens::get();
+    let card = kit::Container::new(ui.ctx(), kit::Surface::Navigation);
+    let frame = card
+        .frame(ui.ctx(), k.dialog_body, kit::frame::Side::Left)
+        .corner_radius(k.space_24 as u8)
+        .stroke(Stroke::new(1.0, k.form_primary))
+        .inner_margin(egui::Margin::symmetric(k.space_12 as i8, k.space_3 as i8));
+    let top = rect.top() + 10.0;
+    let height = kit::row_height() + frame.total_margin().sum().y;
+    let compass = compass_rect(app, rect);
+    let right = if rect.contains_rect(compass) && compass.top() < top + height { compass.left() } else { rect.right() };
+    let lane = Rect::from_min_max(pos2(rect.left() + kit::SHELL_GAP, rect.top()), pos2(right - kit::SHELL_GAP, rect.bottom()));
+    let room = (lane.width() - frame.total_margin().sum().x).max(0.0);
+    let area = card
+        .area(egui::Id::unique(SELECTION_BAR))
+        .fixed_pos(pos2(view.center().x, top))
+        .pivot(egui::Align2::CENTER_TOP)
+        .constrain_to(lane)
+        .order(egui::Order::Middle);
+    let shown = area.show(ui.ctx(), |ui| {
+        card.show_frame(ui, frame, rect, |ui| {
+            ui.set_max_width(room);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_height(kit::row_height());
+                let (dot, _) = ui.allocate_exact_size(vec2(k.space_8, k.space_8), Sense::hover());
+                ui.painter().circle_filled(dot.center(), k.space_8 / 2.0, k.form_primary);
+                let ends = ui.painter().layout_no_wrap(PICKING_ENDS.into(), egui::FontId::proportional(k.font_small), k.text_dim);
+                let text_room = (ui.available_width() - ends.size().x - ui.spacing().item_spacing.x).max(0.0);
+                let text = ui
+                    .scope(|ui| {
+                        ui.set_max_width(text_room);
+                        ui.add(egui::Label::new(egui::RichText::new(line).color(k.form_ink)).truncate()).rect
+                    })
+                    .inner;
+                app.place("selection_bar:picking", text);
+                ui.label(egui::RichText::new(PICKING_ENDS).size(k.font_small).color(k.text_dim));
+            });
+        });
+    });
+    app.place("selection_bar", shown.response.rect);
+    shown.response.on_hover_text(crate::set_form::pick_hint(app));
+}
+
 /// The selection bar, top centre: what a pick catches, how (click or box), the filters (the set
-/// form's, one state), and what is selected.
-fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect) {
+/// form's, one state), and what is selected. Centred on the window's view `view`, it moves only as
+/// far as it must to stay inside `rect`, the part clear of the cards.
+fn selection_bar(app: &mut ModelApp, ui: &mut egui::Ui, view: Rect, rect: Rect) {
     let k = solidcraft_theme::Tokens::get();
     let card = kit::Container::new(ui.ctx(), kit::Surface::Navigation);
     let area = card
         .area(egui::Id::unique(SELECTION_BAR))
-        .fixed_pos(pos2(rect.center().x, rect.top() + 10.0))
+        .fixed_pos(pos2(view.center().x, rect.top() + 10.0))
         .pivot(egui::Align2::CENTER_TOP)
         .constrain_to(rect)
         .order(egui::Order::Middle);

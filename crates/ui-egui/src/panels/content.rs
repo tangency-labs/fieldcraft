@@ -5,10 +5,13 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use serde_json::Value;
-use solidcraft_panel_layout::{Availability, ControlId, InstanceId, PanelResult, Point, Rule, error, valid_id};
+use solidcraft_panel_layout::{
+    Availability, ContentMeasureRequest, ControlId, InstanceId, MAX_LOGICAL, PanelResult, PanelSpec, Point, Rule, SideContentMeasure,
+    SideHeightPolicy, error, valid_id,
+};
 use solidcraft_ui_kit::panel_runtime::{
-    ContentCommandSink, ContentOwner, ContentServices, ContentSlot, FramePanelContent, LifecycleEvent, LocalRequest, LocalScope, PanelContext,
-    PanelController, PanelLocalServices, PanelModels, PanelPresentation,
+    ContentCommandSink, ContentOwner, ContentServices, ContentSlot, FramePanelContent, HostContentMetrics, LifecycleEvent, LocalRequest, LocalScope,
+    PanelContext, PanelController, PanelLocalServices, PanelModels, PanelPresentation,
 };
 use solidcraft_ui_text::tr;
 
@@ -37,12 +40,32 @@ impl std::fmt::Debug for PanelCommand {
     }
 }
 
+/// The height a card's body drew its content in, at the card's width then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Extent {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    /// The model revision the content was drawn at: the browser's rows follow the model, and a
+    /// card drawn as its header alone (no rows yet) is not drawn again to see them come.
+    pub(crate) revision: u64,
+}
+
+/// What the content-sized cards drew last frame (`None` until drawn in the window).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Extents {
+    pub(crate) browser: Option<Extent>,
+    pub(crate) study: Option<Extent>,
+}
+
 /// Frame-synchronized snapshot read by `FieldCraftPanelController`s.
 #[derive(Debug, Default)]
 pub(crate) struct PanelSharedState {
     pub(crate) history_available: bool,
     pub(crate) inspector_available: bool,
+    /// A form stands in the left column: the docked browser gives it its place.
+    pub(crate) browser_gives_way: bool,
     pub(crate) inspector_heading: Option<(String, String)>,
+    pub(crate) extents: Extents,
     pub(crate) commands: VecDeque<PanelCommand>,
 }
 
@@ -80,7 +103,8 @@ impl PanelController for FieldCraftPanelController {
     fn availability(&self, _owner: &ContentOwner, _models: &dyn PanelModels) -> Availability {
         let shared = self.shared.borrow();
         let available = match self.id {
-            PANEL_BROWSER | PANEL_STUDY => true,
+            PANEL_BROWSER => !shared.browser_gives_way,
+            PANEL_STUDY => true,
             PANEL_HISTORY => shared.history_available,
             PANEL_INSPECTOR => shared.inspector_available,
             _ => false,
@@ -104,6 +128,21 @@ impl PanelController for FieldCraftPanelController {
             }
             _ => presentation(self.id.into(), "list".into()),
         }
+    }
+
+    /// The browser and Study measure what they drew: the browser's rows are one line each, so
+    /// their height holds at any width; Study's text wraps, so its height holds at the width it
+    /// was drawn at. Before a card has been drawn it takes its registered height, so its body is
+    /// drawn (and measured) from the first frame. The other panels report their registered height,
+    /// as the kit's default does.
+    fn measure(&self, _owner: &ContentOwner, _models: &dyn PanelModels, spec: &PanelSpec) -> PanelResult<std::sync::Arc<dyn HostContentMetrics>> {
+        let extents = self.shared.borrow().extents;
+        let (drawn, any_width) = match self.id {
+            PANEL_BROWSER => (extents.browser, true),
+            PANEL_STUDY => (extents.study, false),
+            _ => (None, false),
+        };
+        Ok(std::sync::Arc::new(Measured { drawn, any_width, otherwise: spec.default_size.height, policy: spec.side_height_policy }))
     }
 
     fn prepare_lifecycle(&self, _event: &LifecycleEvent) -> PanelResult<()> {
@@ -130,6 +169,42 @@ impl PanelController for FieldCraftPanelController {
 
     fn action(&mut self, _owner: &ContentOwner, _action: &ControlId, _services: &mut ContentServices<'_>) -> PanelResult<()> {
         Err(error(Rule::Capability, "FieldCraft panels declare no header actions"))
+    }
+}
+
+/// Two widths this close are the same column's: the drawn card's width comes through rect
+/// arithmetic in `f32`, the request's straight from the layout.
+const SAME_WIDTH: f32 = 0.5;
+
+/// A panel's height for the kit's allocation: what it drew at this width, else `otherwise`.
+#[derive(Debug)]
+struct Measured {
+    drawn: Option<Extent>,
+    /// The drawn height holds at any width (one-line rows).
+    any_width: bool,
+    otherwise: f32,
+    policy: SideHeightPolicy,
+}
+
+impl HostContentMetrics for Measured {
+    fn measure(&self, request: &ContentMeasureRequest) -> PanelResult<SideContentMeasure> {
+        // The card's chrome, the kit's body inset (top and bottom, as SolidCraft's panels
+        // measure) and the content.
+        let inset = solidcraft_theme::Tokens::get().space_2 * 2.0;
+        let height = self
+            .drawn
+            .filter(|e| self.any_width || (e.width - request.width).abs() < SAME_WIDTH)
+            .map_or(self.otherwise, |e| request.chrome_height + inset + e.height);
+        Ok(SideContentMeasure { request: request.clone(), needed_height: height.clamp(request.chrome_height, MAX_LOGICAL), policy: self.policy })
+    }
+
+    fn revision(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.drawn.map(|e| (e.width.to_bits(), e.height.to_bits())).hash(&mut h);
+        (self.any_width, self.otherwise.to_bits()).hash(&mut h);
+        (self.policy == SideHeightPolicy::Fill).hash(&mut h);
+        h.finish()
     }
 }
 
@@ -171,9 +246,11 @@ impl FramePanelContent for FieldCraftFrameContent<'_> {
                 if !context.preview_geometry && context.native_host.is_none() {
                     self.app.place("browser", outer);
                 }
-                ui.push_id("fc_panel_browser", |ui| {
-                    crate::browser::body(self.app, ui);
-                });
+                let rows = ui.push_id("fc_panel_browser", |ui| crate::browser::body(self.app, ui)).inner;
+                if !context.preview_geometry && context.native_host.is_none() {
+                    let drawn = Some(Extent { width: outer.width(), height: rows, revision: self.app.session.revision() });
+                    remember(&mut self.app.panel_extents.browser, drawn, ui.ctx());
+                }
             }
             PANEL_HISTORY => {
                 if !context.preview_geometry && context.native_host.is_none() {
@@ -193,9 +270,11 @@ impl FramePanelContent for FieldCraftFrameContent<'_> {
                         self.app.place("context:results", outer);
                     }
                 }
-                ui.push_id("fc_panel_study", |ui| {
-                    crate::study::body(self.app, ui);
-                });
+                let content = ui.push_id("fc_panel_study", |ui| crate::study::body(self.app, ui)).inner;
+                if !context.preview_geometry && context.native_host.is_none() {
+                    let drawn = Some(Extent { width: outer.width(), height: content, revision: self.app.session.revision() });
+                    remember(&mut self.app.panel_extents.study, drawn, ui.ctx());
+                }
             }
             PANEL_INSPECTOR => {
                 ui.push_id("fc_panel_inspector", |ui| {
@@ -205,6 +284,14 @@ impl FramePanelContent for FieldCraftFrameContent<'_> {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// Keep a card's drawn extent; a change lays the cards out again next frame.
+fn remember(kept: &mut Option<Extent>, drawn: Option<Extent>, ctx: &egui::Context) {
+    if *kept != drawn {
+        *kept = drawn;
+        ctx.request_repaint();
     }
 }
 

@@ -1,9 +1,10 @@
-//! The Study panel (right column): the results while there are any, what the commands did, what
-//! the model still needs and the journal, as the design's Study tabs. Results holds the results
-//! controls and the action that clears them; Activity shows the last command run as an event card
-//! with the next stage's action and the ones before it as command rows; Checks shows the setup's
-//! stages and the model check's findings as check rows; History lists the journal, and a click
-//! rolls the model to a command. Its foot opens the command search.
+//! The Study card (top right, [`WIDTH`] wide, as tall as what it shows; it folds to its header):
+//! the results while there are any, what the commands did, what the model still needs and the
+//! journal, as the design's Study tabs. Results holds the results controls and the action that
+//! clears them; Activity shows the last command run as an event card with the next stage's action
+//! and the ones before it as command rows under it; Checks shows the setup's stages and the model
+//! check's findings as check rows; History lists the journal, and a click rolls the model to a
+//! command. Its foot, the ask box, opens the command search.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -18,6 +19,8 @@ use crate::ModelApp;
 use crate::components::{self, FeedAction, FeedEvent, Tone};
 use crate::theme::Tokens;
 
+/// The card's width (the design's compact Study card).
+pub const WIDTH: f32 = 260.0;
 /// Most commands the feed keeps (the oldest drop first).
 pub const MAX_FEED: usize = 64;
 /// Command rows shown under the latest event (older ones stay in the feed, not on screen).
@@ -120,57 +123,82 @@ fn diagnostics(app: &mut ModelApp) -> Arc<Vec<Diagnostic>> {
 /// The narrowest the header's title slot gets: the panel's name alone.
 pub const HEADER_MIN_WIDTH: f32 = 80.0;
 
-/// The panel header's `ContentSlot::Title`: the panel's name on the left and the tabs right-aligned.
+/// The panel header's `ContentSlot::Title`: the panel's name on the left and its tabs at the
+/// right, as one strip of tight segments so all of them read in full on the compact card. The
+/// name gives way when the header has no room for it beside the tabs.
 pub(crate) fn header_title(app: &mut ModelApp, ui: &mut egui::Ui) {
     let k = solidcraft_theme::Tokens::get();
+    let t = Tokens::get(app.ui.dark);
     let rect = ui.max_rect();
     if !rect.is_positive() {
         return;
     }
-    let painter = ui.painter();
-    let title = painter.layout_no_wrap(solidcraft_ui_text::tr("panel.study").into(), kit::type_face::semibold(k.font_heading), k.form_ink);
-    // The tabs take the room right of the name, so the segments never cover it.
-    let tabs_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + title.size().x + k.space_12, rect.top()), rect.max);
-    painter.galley(egui::pos2(rect.left(), rect.center().y - title.size().y / 2.0), title, k.form_ink);
     let shown = tabs(app);
-    let mut index = shown.iter().position(|s| *s == shown_tab(app)).unwrap_or(0);
-    let labels: Vec<&str> = shown.iter().map(|s| s.label()).collect();
-    let targets: Vec<&str> = shown.iter().map(|s| s.target()).collect();
-    let mut tabs_ui = ui.new_child(egui::UiBuilder::new().max_rect(tabs_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    let picked =
-        kit::segmented(&mut tabs_ui, &mut index, &labels, kit::Segments { targets: &targets, small: true, intrinsic: true, ..Default::default() });
-    if picked && let Some(tab) = shown.get(index) {
-        app.ui.study_tab = *tab;
+    let current = shown_tab(app);
+    let font = egui::FontId::proportional(k.font_small);
+    let labels: Vec<std::sync::Arc<egui::Galley>> =
+        shown.iter().map(|s| ui.painter().layout_no_wrap(s.label().to_owned(), font.clone(), t.text)).collect();
+    let pad = k.space_4;
+    let strip_width: f32 = labels.iter().map(|g| g.size().x + 2.0 * pad).sum();
+    let height = k.control_height - k.space_4;
+    let title = ui.painter().layout_no_wrap(solidcraft_ui_text::tr("panel.study").into(), kit::type_face::semibold(k.font_heading), k.form_ink);
+    if title.size().x + k.space_8 + strip_width <= rect.width() {
+        ui.painter().galley(egui::pos2(rect.left(), rect.center().y - title.size().y / 2.0), title, k.form_ink);
+    }
+    let strip = egui::Rect::from_min_size(egui::pos2(rect.right() - strip_width, rect.center().y - height / 2.0), egui::vec2(strip_width, height));
+    ui.painter().rect_filled(strip, k.control_radius, k.control_fill);
+    let mut x = strip.left();
+    for (tab, galley) in shown.iter().zip(labels) {
+        let cell = egui::Rect::from_min_size(egui::pos2(x, strip.top()), egui::vec2(galley.size().x + 2.0 * pad, height));
+        x = cell.right();
+        let response = ui.interact(cell, egui::Id::unique(("fc_study_tab", tab.target())), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, *tab == current, tab.label()));
+        solidcraft_ui_registry::publish_target(tab.target(), cell);
+        let selected = *tab == current;
+        if selected {
+            ui.painter().rect_filled(cell.shrink(1.0), k.control_radius, t.accent_soft);
+        } else if response.hovered() {
+            ui.painter().rect_filled(cell.shrink(1.0), k.control_radius, t.hover);
+        }
+        let ink = if selected { t.accent_ink } else { t.text };
+        ui.painter().galley_with_override_text_color(egui::pos2(cell.left() + pad, cell.center().y - galley.size().y / 2.0), galley, ink);
+        if response.clicked() {
+            app.ui.study_tab = *tab;
+        }
     }
 }
 
 /// The panel's body: the shown tab's contents and the command field at the foot (the tabs are in
-/// the header, [`header_title`]).
-pub fn body(app: &mut ModelApp, ui: &mut egui::Ui) {
+/// the header, [`header_title`]). Returns the height they need, which the card follows.
+pub fn body(app: &mut ModelApp, ui: &mut egui::Ui) -> f32 {
     let k = solidcraft_theme::Tokens::get();
     let t = Tokens::get(app.ui.dark);
     let margin = crate::context::panel_body_margin(&k);
     let tab = shown_tab(app);
     let foot = k.control_height + f32::from(margin.top) + f32::from(margin.bottom);
     let room = egui::vec2(ui.available_width(), (ui.available_height() - foot).max(0.0));
-    ui.allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_min_size(room);
-        if tab == Tab::Results {
-            results(app, ui, &t, margin);
-            return;
-        }
-        egui::ScrollArea::vertical().id_salt(("fc_study", tab.target())).auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = k.space_8;
-                match tab {
-                    Tab::Activity | Tab::Results => activity(app, ui),
-                    Tab::Checks => checks(app, ui),
-                    Tab::History => history(app, ui),
-                }
-            });
-        });
-    });
+    let shown = ui
+        .allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(room);
+            if tab == Tab::Results {
+                ui.scope(|ui| results(app, ui, &t, margin)).response.rect.height()
+            } else {
+                let scroll = egui::ScrollArea::vertical().id_salt(("fc_study", tab.target())).auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = k.space_8;
+                        match tab {
+                            Tab::Activity | Tab::Results => activity(app, ui),
+                            Tab::Checks => checks(app, ui),
+                            Tab::History => history(app, ui),
+                        }
+                    });
+                });
+                scroll.content_size.y
+            }
+        })
+        .inner;
     egui::Frame::NONE.inner_margin(margin).show(ui, |ui| ask_field(app, ui, &t));
+    shown + foot
 }
 
 /// The foot's field: "Ask, or type a command…" with the search's shortcut; a click opens the
@@ -337,7 +365,9 @@ mod tests {
         for tab in [Tab::Activity, Tab::Checks] {
             app.ui.study_tab = tab;
             for _ in 0..3 {
-                let shapes = frame(&ctx, 320.0, vec![], |ui| body(&mut app, ui));
+                let shapes = frame(&ctx, 320.0, vec![], |ui| {
+                    body(&mut app, ui);
+                });
                 texts_seen = texts(&shapes);
             }
             match tab {
@@ -357,11 +387,15 @@ mod tests {
         for want in ["Study", "Activity", "Checks", "History"] {
             assert!(header.iter().any(|t| t == want), "{want} in {header:?}");
         }
-        let body_texts = texts(&frame(&ctx, 320.0, vec![], |ui| body(&mut app, ui)));
+        let body_texts = texts(&frame(&ctx, 320.0, vec![], |ui| {
+            body(&mut app, ui);
+        }));
         assert!(!body_texts.iter().any(|t| t == "Checks"), "no tabs in the body: {body_texts:?}");
         assert!(body_texts.iter().any(|t| t == ASK) && body_texts.contains(&crate::appbar::shortcut("K")), "{body_texts:?}");
         let ask = app.layout.get("study:ask").copied().expect("the ask field is placed");
-        frame(&ctx, 320.0, click(ask.center()), |ui| body(&mut app, ui));
+        frame(&ctx, 320.0, click(ask.center()), |ui| {
+            body(&mut app, ui);
+        });
         assert!(app.search_opening, "a click opens the command search");
     }
 
@@ -375,12 +409,16 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, true);
         for _ in 0..2 {
-            frame(&ctx, 320.0, vec![], |ui| body(&mut app, ui));
+            frame(&ctx, 320.0, vec![], |ui| {
+                body(&mut app, ui);
+            });
         }
         let (done, depth) = (app.session.journal.len(), app.session.undo_depth());
         assert_eq!(done, 2);
         let first = solidcraft_ui_registry::handle_at("row:study:history:0").expect("the first command's row");
-        frame(&ctx, 320.0, click(first), |ui| body(&mut app, ui));
+        frame(&ctx, 320.0, click(first), |ui| {
+            body(&mut app, ui);
+        });
         assert_eq!(app.session.journal.len(), 1, "the click rolls to just after the first command");
         assert_ne!(app.session.undo_depth(), depth);
     }
