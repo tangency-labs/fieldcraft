@@ -425,9 +425,12 @@ impl Derived {
     }
 }
 
-/// The derived data of the running solve's latest preview; `None` with no preview. Computed once per preview (the node
+/// The derived data of the running solve's latest preview; `None` with no preview or outside the Results workspace. Computed once per preview (the node
 /// list once per label set), whatever the frame rate.
 fn derived(app: &ModelApp) -> Option<Arc<Derived>> {
+    if !app.results_drawn() {
+        return None;
+    }
     let progress = &app.loading.as_ref()?.progress;
     let mut slot = app.preview_cache.0.lock().ok()?;
     let kept = slot.clone();
@@ -755,7 +758,9 @@ mod tests {
     /// The Results panel has content while a fluid solve runs, so its card opens with the monitor.
     #[test]
     fn the_results_panel_is_active_during_a_fluid_solve() {
-        let (mut app, _ctx) = running_fluid_solve();
+        let (mut app, ctx) = running_fluid_solve();
+        // The solve brings the Results workspace up, where its monitor is drawn.
+        app.logic(&ctx);
         assert!(crate::results::panel_active(&app));
         app.cancel_loading();
     }

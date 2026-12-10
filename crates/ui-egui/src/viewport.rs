@@ -56,7 +56,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     // The selection bar (an area of its own) is laid out before the overlays are measured, so a
     // model framed this frame keeps clear of it from the first frame on.
     let empty = app.display().bounds.is_empty() && app.busy().is_none();
-    let external = fieldcraft_engine::external_view::visible(&app.session).is_some();
+    let external = app.external_drawn().is_some();
     if !empty && !external && app.chrome_drawn() {
         selection_bar(app, ui, content);
     }
