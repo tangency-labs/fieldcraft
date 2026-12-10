@@ -179,6 +179,8 @@ pub struct ShellReport {
     pub poor: usize,
     /// Quadrilateral meshes: triangle pairs recombined before the split.
     pub recombined: usize,
+    /// Quadrilateral meshes: node moves made to improve a worst corner outside 30°–150°.
+    pub optimized: usize,
     /// Edges with one triangle (free edges) and with more than two (junctions).
     pub free_edges: usize,
     pub junction_edges: usize,
@@ -200,12 +202,15 @@ pub struct Stopped {
     pub flip: bool,
     /// The closing Delaunay flips: a few triangles may be thinner than they could be.
     pub delaunay: bool,
+    /// Quadrilateral meshes: the moves that improve the worst corners; a few corners may be
+    /// further from square than they could be.
+    pub quality: bool,
 }
 
 impl Stopped {
     /// Whether any cap was reached.
     pub fn any(&self) -> bool {
-        self.split || self.collapse || self.flip || self.delaunay
+        self.split || self.collapse || self.flip || self.delaunay || self.quality
     }
 }
 
