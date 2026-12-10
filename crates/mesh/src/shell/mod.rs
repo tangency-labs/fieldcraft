@@ -50,15 +50,18 @@ pub mod field;
 mod imprint;
 mod measure;
 mod quad;
+mod segments;
 #[cfg(test)]
 mod tests;
 
 pub use imprint::Imprinted;
 pub use measure::{PERCENTILES, ShellQuality, Spread, shell_quality};
 
+use segments::Segments;
+
 use crate::predicates::Sign;
 use crate::surface::weld::weld;
-use crate::tet::geometry::{AnalyticSurface, Tessellation, closest_on_segment};
+use crate::tet::geometry::{AnalyticSurface, Tessellation};
 use crate::vec3::{add, cross, dist, dot, mid, norm, scale, sub};
 use crate::{Error, Result};
 
@@ -347,6 +350,8 @@ struct Work<'a> {
     tris: Vec<[u32; 3]>,
     face: Vec<u32>,
     curves: Vec<Curve>,
+    /// Each curve's segments, indexed for [`Work::on_curve`].
+    segments: Vec<Segments>,
     /// The curves that end at each corner (by vertex), sorted.
     corner_curves: std::collections::BTreeMap<u32, Vec<u32>>,
     target: &'a Tessellation,
@@ -455,6 +460,7 @@ pub fn shell_mesh(input: &ShellInput, options: &ShellOptions) -> Result<ShellMes
         tris,
         face: tface,
         curves: Vec::new(),
+        segments: Vec::new(),
         corner_curves: Default::default(),
         target: &target,
         size: remesh,
@@ -593,7 +599,9 @@ impl Work<'_> {
                     self.corner_curves.entry(v).or_default().push(curve);
                 }
             }
-            self.curves.push(Curve { faces, points, closed });
+            let curve = Curve { faces, points, closed };
+            self.segments.push(Segments::new(&curve));
+            self.curves.push(curve);
         }
         for list in self.corner_curves.values_mut() {
             list.sort_unstable();
@@ -632,19 +640,10 @@ impl Work<'_> {
 
     /// The closest point to `p` on curve `c`.
     fn on_curve(&self, c: u32, p: P) -> P {
-        let Some(curve) = self.curves.get(c as usize) else { return p };
-        let pts = &curve.points;
-        let segs = if curve.closed { pts.len() } else { pts.len().saturating_sub(1) };
-        let mut best = (f64::INFINITY, p);
-        for i in 0..segs {
-            let (Some(&a), Some(&b)) = (pts.get(i), pts.get((i + 1) % pts.len())) else { continue };
-            let q = closest_on_segment(p, a, b);
-            let d = dist(p, q);
-            if d < best.0 {
-                best = (d, q);
-            }
+        match (self.curves.get(c as usize), self.segments.get(c as usize)) {
+            (Some(curve), Some(segments)) => segments.nearest(curve, p),
+            _ => p,
         }
-        best.1
     }
 
     /// `p` put back on the geometry of a vertex placed `place`.

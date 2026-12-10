@@ -353,6 +353,7 @@ fn work<'a>(points: Vec<P>, tris: Vec<[u32; 3]>, target: &'a Tessellation, size:
         face: vec![0; tris.len()],
         tris,
         curves: Vec::new(),
+        segments: Vec::new(),
         corner_curves: Default::default(),
         target,
         size,
@@ -392,6 +393,7 @@ fn a_split_whose_projected_midpoint_would_fold_keeps_it_on_the_chord() {
     let mut w = work(vec![a, b, x], vec![[0, 1, 2]], &target, 1.0);
     w.place[2] = Place::Face(0);
     w.curves = vec![Curve { faces: vec![0], points: vec![a, [1.0, 1.0, 0.0], b], closed: false }];
+    w.segments = w.curves.iter().map(Segments::new).collect();
     w.corner_curves = [(0, vec![0]), (1, vec![0])].into_iter().collect();
     w.split().unwrap();
     assert_eq!(w.report.splits, 1);
