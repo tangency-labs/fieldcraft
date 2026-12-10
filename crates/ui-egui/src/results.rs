@@ -642,7 +642,7 @@ pub(crate) mod tests {
     /// The sample cantilever, solved (static step `Load`, frequency step `Modes`).
     pub(crate) fn solved_cantilever() -> Session {
         let mut s = Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         s.execute("solve.static", &json!({})).unwrap();
         s.execute("solve.frequency", &json!({})).unwrap();
         s
@@ -993,7 +993,7 @@ pub(crate) mod tests {
     #[test]
     fn factor_of_safety_does_not_change_with_deformation_animation() {
         let mut s = Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
         s.execute("model.material.strength", &json!({"name": "Steel", "yield": "235 MPa"})).unwrap();
         s.execute("solve.static", &json!({"step": "Load"})).unwrap();
         s.execute("results.contour", &json!({"step": "Load", "field": "safety_factor"})).unwrap();
@@ -1042,7 +1042,7 @@ pub(crate) mod tests {
     #[test]
     fn a_buckling_mode_swings_and_is_listed_by_its_load_factor() {
         let mut s = Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         s.run_script(&json!([
             {"command": "model.section.edit", "params": {"name": "Beam", "set": "beam", "material": "Steel", "kind": {"type": "solid"}, "formulation": {}}},
             {"command": "model.load.create", "params": {"name": "Squeeze", "type": "force", "target": {"set": "tip"}, "vector": [-1000, 0, 0]}},

@@ -4529,7 +4529,7 @@ mod tests {
     #[test]
     fn setup_symbols_show_with_their_toggles_and_fade_over_results() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let t = theme::Tokens::get(app.ui.dark);
         let count = |app: &mut ModelApp, c: egui::Color32| app.symbols().1.lines.iter().filter(|x| x.color == theme::rgb(c)).count();
         assert!(count(&mut app, t.glyph_constraint) > 0, "the clamp's triangles");
@@ -4565,7 +4565,7 @@ mod tests {
     #[test]
     fn zooming_rebuilds_the_symbols_only_and_keeps_their_size_on_screen() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.set_view(StandardView::Front);
         let h = 600.0;
         // The length of the longest constraint line on screen: a triangle's side, about its
@@ -4606,7 +4606,7 @@ mod tests {
     #[test]
     fn solving_shows_the_result_on_the_results_tab() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.start("solve.static").unwrap();
         app.run_dialog().unwrap();
         let view = app.session.results_view.clone().unwrap();
@@ -4813,8 +4813,13 @@ mod tests {
     #[test]
     fn the_first_step_form_activates_every_bc_and_load() {
         let mut app = ModelApp::new(Session::default());
-        let script: Vec<Value> =
-            fieldcraft_engine::sample::cantilever().as_array().unwrap().iter().filter(|c| c["command"] != "model.step.create").cloned().collect();
+        let script: Vec<Value> = fieldcraft_engine::sample::cantilever_mesh()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["command"] != "model.step.create")
+            .cloned()
+            .collect();
         app.run_script(&Value::Array(script)).unwrap();
         assert!(app.session.model.steps().is_empty() && !app.session.model.loads().is_empty());
         app.start("model.step.create").unwrap();
@@ -5049,7 +5054,7 @@ mod tests {
     #[test]
     fn heat_contours_reuse_the_plot_when_animate_has_nothing_to_change() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.run_script(&json!([
             {"command": "model.material.edit", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3},
                 "density": 7.85e-9, "thermal": {"conductivity": 2, "specific_heat": 3}}},
@@ -5089,7 +5094,7 @@ mod tests {
     #[test]
     fn a_finished_solve_opens_results() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         for _ in 0..2 {
             app.ui.select_workspace(Workspace::Model);
             app.ui.study_tab = study::Tab::Activity;
@@ -5161,7 +5166,7 @@ mod tests {
     #[test]
     fn explicit_frames_are_drawn_and_animated() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::impact()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::impact_mesh()).unwrap();
         app.run("solve.explicit", json!({})).unwrap();
         // The last frame at true scale: the bar has moved back off the wall's side (x < 0 is
         // the wall, so nothing passes it) and carries stress contours.
@@ -5553,7 +5558,7 @@ mod tests {
     #[test]
     fn a_path_job_keeps_the_session() {
         let mut session = Session::default();
-        session.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        session.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         session.execute("solve.static", &json!({"step": "Load"})).unwrap();
         let mut app = ModelApp::new(session);
         app.open_path_plot();

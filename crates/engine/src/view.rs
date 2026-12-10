@@ -1301,7 +1301,7 @@ mod tests {
         let mut s = Session::default();
         let empty = render_png(&s, &iso, 32, 24, &Palette::LIGHT).unwrap();
         assert!(empty.0.starts_with(&[0x89, b'P', b'N', b'G']));
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         let (model, shown) = render_png(&s, &iso, 64, 48, &Palette::LIGHT).unwrap();
         assert_eq!(shown, Shown::default());
         // The clamp's triangles and the push's arrows are drawn in their colours, as wireframes.
@@ -1417,7 +1417,7 @@ mod tests {
     #[test]
     fn a_mode_drawn_at_a_fixed_scale_moves_by_the_shape_shown() {
         let mut s = Session::default();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         s.execute("solve.frequency", &json!({})).unwrap();
         s.execute("results.modes", &json!({"mode": 1})).unwrap();
         s.execute("results.deformed", &json!({"show": true, "scale": 5})).unwrap();
@@ -1598,7 +1598,7 @@ mod tests {
     #[test]
     fn symbols_keep_their_size_in_pictures_at_any_distance() {
         let mut s = Session::default();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         let at = |d: f64| orientation(&json!({"yaw": -45, "pitch": 30, "distance": d})).unwrap();
         let clamp = |d: f64| count_color(&render_png(&s, &at(d), 400, 300, &Palette::LIGHT).unwrap().0, Palette::LIGHT.glyphs.constraint);
         let (near, far) = (clamp(120.0), clamp(1200.0));
@@ -1629,7 +1629,7 @@ mod tests {
         }
         // A picture from a chosen orientation and distance differs from the framed iso one.
         let mut s = Session::default();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         let iso = render_png(&s, &Orientation::of(StandardView::Iso), 64, 48, &Palette::LIGHT).unwrap().0;
         let side = render_png(&s, &orientation(&json!({"yaw": -80, "pitch": 10, "distance": 2000})).unwrap(), 64, 48, &Palette::LIGHT).unwrap().0;
         assert_ne!(iso, side);
@@ -1672,7 +1672,7 @@ mod tests {
     #[test]
     fn a_section_of_a_contour_plot_carries_the_field_onto_the_plane() {
         let mut s = Session::default();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         s.execute("solve.static", &json!({})).unwrap();
         s.execute("view.section", &json!({"plane": "y"})).unwrap();
         let plane = s.section.unwrap();

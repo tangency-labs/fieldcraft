@@ -180,15 +180,15 @@ whole 1500 N and 255 N·m.
 
 ![Von Mises stress on the clamped steel beam under its end load, highest at the clamped root](media/examples/cantilever.png)
 
-A steel beam of 160 hex8 elements, clamped at one end with a load on the other: a static step
-and a frequency step. **Look at:** the bending stress, highest at the clamped root, and the
+A steel bar part swept into 160 hex8 elements, clamped at its end face with a load spread over
+the other end face: a static step and a frequency step. **Look at:** the bending stress, highest at the clamped root, and the
 Modes step's mode shapes.
 
 ## Bar impact (`impact`)
 
 ![Von Mises stress in the steel beam at the end of its impact on the rigid wall](media/examples/impact.png)
 
-The same beam flying onto a rigid wall: an explicit dynamic step of ten frames. **Look at:** the
+The same bar part flying onto a rigid wall: an explicit dynamic step of ten frames. **Look at:** the
 stress wave running back along the bar (Results ▸ Frame) and the energy history in the Results
 panel.
 

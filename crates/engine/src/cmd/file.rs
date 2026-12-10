@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use fieldcraft_geometry::tagged_mesh;
 use fieldcraft_geometry::triangles::read_surfaces;
-use fieldcraft_geometry::{Design, design_file_limit, open_design, open_geometry};
+use fieldcraft_geometry::{Design, design_file_limit, open_geometry};
 use fieldcraft_io::{Geometry, ModelFile, SourceFile};
 use fieldcraft_model::units::Unit;
 use serde_json::{Value, json};
@@ -163,8 +163,7 @@ fn open_sample(s: &mut Session, p: &Value) -> Result<Value> {
     let names = || crate::sample::SAMPLES.iter().map(|x| x.name).collect::<Vec<_>>().join(", ");
     let sample = crate::sample::find(name).ok_or_else(|| EngineError::Params(format!("no sample `{name}` (samples: {})", names())))?;
     let mut opened = Session::default();
-    if let Some(recipe) = sample.design {
-        let design = open_design(&fieldcraft_geometry::script_design(recipe)?)?;
+    if let Some(design) = sample.open_design()? {
         super::instances::sync_model_instances(&mut opened.model, &design, false)?;
         opened.design = Some(Arc::new(design));
     }

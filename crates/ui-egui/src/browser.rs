@@ -1729,7 +1729,7 @@ pub(crate) mod tests {
     /// face split, a stitch, a defeature, a saved view and a render of it.
     pub(crate) fn every_kind() -> ModelApp {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::impact()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::impact_mesh()).unwrap();
         app.run("model.mass.create", json!({"name": "motor", "target": {"set": "tip"}, "mass": 2.5})).unwrap();
         app.run(
             "model.spring.create",
@@ -1889,7 +1889,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let size = vec2(1400.0, 1000.0);
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         settle(&mut app, &ctx, size);
         let card = region(&app, "browser");
         let t = Tokens::get(app.ui.dark);
@@ -1915,7 +1915,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let size = vec2(1240.0, 800.0);
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         draw(&mut app, &ctx, size, Vec::new());
         assert!(!solidcraft_ui_registry::handles("browser:node:").is_empty(), "rows on the first frame");
         settle(&mut app, &ctx, size);
@@ -1937,7 +1937,7 @@ pub(crate) mod tests {
         let mut app = ModelApp::new(Session::default());
         settle(&mut app, &ctx, size);
         let empty = region(&app, "browser");
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         settle(&mut app, &ctx, size);
         let full = region(&app, "browser");
         assert!(full.height() > empty.height() + 2.0 * kit::row_height(), "{empty:?} → {full:?}");
@@ -2024,7 +2024,7 @@ pub(crate) mod tests {
     #[test]
     fn a_sample_shows_only_its_non_empty_nodes() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         assert_eq!(shown_nodes(&mut app), ["geometry", "mesh", "sets", "materials", "sections", "steps", "loads"]);
         inspect_matches_frame(&mut app);
         let rows = row_texts();
@@ -2038,7 +2038,7 @@ pub(crate) mod tests {
     #[test]
     fn results_stay_listed_after_their_section_goes() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.run("solve.run", json!({})).unwrap();
         app.run("results.clear", json!({})).unwrap();
         app.run("model.section.delete", json!({"name": "Beam"})).unwrap();
@@ -2053,7 +2053,7 @@ pub(crate) mod tests {
     #[test]
     fn a_load_alone_lists_loads_without_materials() {
         let skip = ["model.material.create", "model.section.create", "model.boundary_condition.create", "model.step.create"];
-        let mut script: Vec<Value> = fieldcraft_engine::sample::cantilever()
+        let mut script: Vec<Value> = fieldcraft_engine::sample::cantilever_mesh()
             .as_array()
             .unwrap()
             .iter()
@@ -2086,7 +2086,7 @@ pub(crate) mod tests {
     #[test]
     fn ties_are_interactions() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let sets = Def::Set.names(&app.session.model);
         app.run("interaction.tie", json!({"name": "glue", "main": sets[0], "secondary": sets[1]})).unwrap();
         assert_eq!(Def::Tie.names(&app.session.model), ["glue"]);
@@ -2097,7 +2097,7 @@ pub(crate) mod tests {
     #[test]
     fn definitions_read_back_as_their_parameters() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let m = &app.session.model;
         assert_eq!(Def::Step.names(m), ["Load", "Modes"]);
         let steel = definition(m, Def::Material, "Steel").unwrap();
@@ -2149,7 +2149,7 @@ pub(crate) mod tests {
     #[test]
     fn arrows_move_browser_focus_without_activating_rows() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let ctx = egui::Context::default();
         let size = vec2(1400.0, 900.0);
         settle(&mut app, &ctx, size);
@@ -2229,7 +2229,7 @@ pub(crate) mod tests {
         assert_eq!(form.as_ref().map(|(c, p)| (*c, p["instance"].clone())), Some(("assembly.instance.rename", json!("1/3"))), "{form:?}");
     }
 
-    /// The cantilever sample (a mesh without a design) is one meshed part named after it.
+    /// The cantilever sample (a bar part, meshed) is one meshed part named after the sample.
     #[test]
     fn the_cantilever_sample_is_one_meshed_part() {
         let ctx = egui::Context::default();

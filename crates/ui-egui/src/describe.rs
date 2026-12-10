@@ -390,7 +390,7 @@ mod tests {
     #[test]
     fn definitions_read_with_labels_and_units() {
         let mut s = Session::default();
-        s.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        s.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let m = &s.model;
         let mm = DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS);
         let steel = text(&rows(m, Def::Material, "Steel", &mm).unwrap());

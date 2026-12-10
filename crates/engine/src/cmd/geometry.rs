@@ -883,7 +883,7 @@ END-ISO-10303-21;
     }
 
     /// A model that refers to no body is related to a design only when it has nothing to lose or
-    /// its previous design shares a body with it: a sample's untagged mesh is of another part.
+    /// its previous design shares a body with it: the test beam's untagged mesh is of another part.
     #[test]
     fn a_model_without_body_references_is_unrelated_unless_empty_or_the_same_part() {
         let block = |name: &str| {
@@ -899,9 +899,9 @@ END-ISO-10303-21;
         let mut empty = Session::default();
         assert_eq!(related(&mut empty, &base), Some(true), "an empty model has nothing to lose");
 
-        let mut sample = Session::default();
-        sample.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
-        assert_eq!(related(&mut sample, &other), Some(false), "a sample's untagged mesh and label sets");
+        let mut beam = Session::default();
+        beam.run_script(&crate::sample::cantilever_mesh()).unwrap();
+        assert_eq!(related(&mut beam, &other), Some(false), "an untagged mesh and label sets");
 
         let mut defined = Session::default();
         assert_eq!(related(&mut defined, &base), Some(true));

@@ -4526,10 +4526,10 @@ pub(crate) mod tests {
 
     #[test]
     fn transient_heat_probe_flux_follows_the_requested_frame() {
-        // #822: the sample's node 160 heats gradually; each frame must agree with a
+        // #822: the test beam's node 160 heats gradually; each frame must agree with a
         // separate solve ending at that time, not reuse the ten-second flux.
         let mut s = Session::default();
-        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         s.run_script(&json!([
             {"command": "model.material.edit", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "density": 7.85e-9, "thermal": {"conductivity": 50, "specific_heat": 5e8, "expansion": 1e-5}}},
             {"command": "model.boundary_condition.create", "params": {"name": "cold", "type": "temperature", "target": {"set": "root"}, "value": 0}},

@@ -3338,7 +3338,7 @@ pub(crate) mod tests {
     fn a_save_and_a_deck_say_what_they_wrote() {
         let dir = temp("sentences");
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let status = |app: &ModelApp| app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
         let model = dir.join("beam.fieldcraft").to_string_lossy().to_string();
         app.run("file.save_as", serde_json::json!({"path": model})).unwrap();
@@ -3451,7 +3451,7 @@ pub(crate) mod tests {
         let dir = temp("decks");
         let target = dir.join("cantilever").to_string_lossy().to_string();
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let t = target.clone();
         app.services.pick_save = Some(Box::new(move |name: &str, f: &[Filter]| {
             assert_eq!((name, f.first().map(|f| f.extensions.iter().map(String::as_str).collect::<Vec<_>>())), ("Untitled.inp", Some(vec!["inp"])));

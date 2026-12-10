@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn renumbering_keeps_the_solution() {
         let mut s = Session::default();
-        s.run_script(&crate::sample::cantilever()).unwrap();
+        s.run_script(&crate::sample::cantilever_mesh()).unwrap();
         let at = json!([[100.0, 10.0, 10.0], [50.0, 0.0, 20.0], [25.0, 20.0, 0.0]]);
         let probe = |s: &mut Session| {
             s.execute("solve.static", &json!({})).unwrap();

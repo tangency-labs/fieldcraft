@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn the_stages_lane_shows_the_designs_nine() {
         let mut app = ModelApp::new(Session::default());
-        app.run_script(&fieldcraft_engine::sample::cantilever()).unwrap();
+        app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         let ctx = egui::Context::default();
         let texts = settle(&ctx, &mut app);
         let chips = solidcraft_ui_registry::handles("dock:stage:");
