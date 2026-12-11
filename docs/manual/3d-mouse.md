@@ -4,7 +4,23 @@ FieldCraft reads a 3D mouse (a 3Dconnexion SpaceMouse, or another device that de
 HID multi-axis controller) directly, on the desktop app. Plug it in and move the cap: the model
 moves like an object in your hand. Push the cap right and the model moves right, pull it towards
 you and the model comes closer, twist it and the model turns the same way, tilt it forwards and
-the model tips forwards. The view stays upright: FieldCraft's camera does not roll.
+the model tips forwards.
+
+The cap follows the orbit style in Settings › Navigation, like the mouse orbit. With the default
+mapping, **Twist turns the model**:
+
+- **Turntable** (the default) does not roll the view. Twisting turns the model about the
+  vertical and tilting forwards or backwards tips it, short of looking straight down; tilting the
+  cap left or right does nothing. A view already rolled (by a free orbit) stays rolled until Home
+  or a standard view.
+- **Free** turns the model about the screen's own axes, over the top without stopping, and
+  tilting the cap left or right rolls the view about the line of sight. With *Turn around the
+  vertical axis* on, twisting still turns the model about the vertical. Home, the standard
+  views and the 3D mouse's view buttons stand a rolled view upright again.
+
+With the other mapping, **Tilt turns the model**, tilting the cap left or right turns the model
+about the vertical, and twisting the cap rolls the view with Free (and does nothing with
+Turntable).
 
 The cap turns and zooms about the selection, or else the point of the model under the centre of
 the view. It acts only while the FieldCraft window has focus, and a mouse drag that navigates

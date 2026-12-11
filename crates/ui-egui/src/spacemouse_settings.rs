@@ -189,7 +189,8 @@ pub const MOTIONS: [(&str, &str); 6] = [
     ("settings.mouse3d_roll", "settings.mouse3d_roll_hint"),
 ];
 
-/// The roll channel: FieldCraft's camera keeps the scene upright, so it moves nothing yet.
+/// The roll channel: it rolls the view only with Settings › Navigation's Free orbit style; with
+/// the turntable the view stays upright and the row is not shown.
 pub const ROLL: usize = 5;
 
 /// What each motion's meter shows for the device axes `axes` (`[tx, ty, tz, rx, ry, rz]`,
@@ -476,6 +477,11 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut ModelApp) {
     let before = p;
     let axes = app.spacemouse_axes();
     let status = app.spacemouse_status();
+    // The cap rolls the view only with Free orbit (Settings › Navigation).
+    #[cfg(not(target_arch = "wasm32"))]
+    let rolls = crate::spacemouse::Rotation::of(&app.ui.navigation).rolls();
+    #[cfg(target_arch = "wasm32")]
+    let rolls = false;
     let button_list = app.spacemouse_button_rows();
     let mut reset = false;
     #[cfg(windows)]
@@ -539,9 +545,9 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut ModelApp) {
             let (mut invert, mut gain, mut muted) = (p.motion.invert.to_array(), p.motion.gain.to_array(), p.motion.muted.to_array());
             kit::table_fitted(ui, "fc_mouse3d_axes", &columns, "", |ui, table| {
                 table.headers(ui, |_, _| false);
-                // Roll has no row: the camera keeps the view upright, so it would be a control
-                // that does nothing (the note under the table says so).
-                for (c, (label, hint)) in MOTIONS.iter().enumerate().filter(|(c, _)| *c != ROLL) {
+                // Roll has a row only while it rolls the view (Free orbit): with the turntable it
+                // would be a control that does nothing (the note under the table says so).
+                for (c, (label, hint)) in MOTIONS.iter().enumerate().filter(|(c, _)| *c != ROLL || rolls) {
                     let name = tr_by_id(label);
                     ui.push_id(("fc_mouse3d_axis", c), |ui| {
                         table.row(ui, &c.to_string(), false, |row| {
@@ -570,7 +576,8 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut ModelApp) {
             p.motion.invert = fieldcraft_spacemouse::Channels::from_array(invert);
             p.motion.gain = fieldcraft_spacemouse::Channels::from_array(gain);
             p.motion.muted = fieldcraft_spacemouse::Channels::from_array(muted);
-            kit::text(ui, tr("settings.mouse3d_roll_note"), kit::Text::Note("settings.mouse3d_roll_note"));
+            let note = if rolls { "settings.mouse3d_roll_note_free" } else { "settings.mouse3d_roll_note" };
+            kit::text(ui, tr_by_id(note), kit::Text::Note(note));
         });
         kit::settings_section(ui, "response", tr("settings.mouse3d_response"), |ui| {
             let labels = ["settings.mouse3d_curve", "settings.mouse3d_dead_zone"];

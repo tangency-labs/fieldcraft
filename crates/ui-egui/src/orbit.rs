@@ -49,7 +49,8 @@ fn rotated(v: Vec3, axis: Vec3, angle: f64) -> Vec3 {
 
 /// Turn `cam`'s axes by `angle` about the unit `axis`, then keep `pivot` (when there is one) still
 /// on screen. A turn that comes back with an angle that isn't finite leaves the camera as it was.
-fn turn(cam: &mut Camera, axis: Vec3, angle: f64, pivot: Option<Vec3>) {
+/// The 3D mouse's free rotation turns the camera this way too ([`crate::spacemouse::apply_in`]).
+pub(crate) fn turn(cam: &mut Camera, axis: Vec3, angle: f64, pivot: Option<Vec3>) {
     if !(angle.is_finite() && axis.is_finite()) {
         return;
     }
