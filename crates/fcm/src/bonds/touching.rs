@@ -13,6 +13,19 @@
 //! tolerance, up to that measure and to what each solve moves its own surface onto the planes
 //! of its cells; the search reads the triangles as they are given.
 //!
+//! A face that stands on another, the wall of a hole on the face the hole ends at, does not
+//! touch it, though some triangles of a round wall lean towards it. Seen along the other
+//! face's normal the wall is a curve, and a triangle within its body's chordal tolerance c of
+//! the wall lies within c of that curve on either side: it is no wider than 2c. A thin
+//! triangle of a face seen from in front is no wider either, so a triangle is passed over
+//! only where it is none of those: it rises along the normal by more than 2c, which one that
+//! lies flat within c does not, and its own plane stands, seen larger across the normal than
+//! along it, which one that slopes along its length does not. So a pair counts only where
+//! neither triangle is seen edge-on along the other's normal ([`edge_on`]); a bond that names
+//! such a wall is still joined along that strip by the solve. A face steeper than it is flat,
+//! no wider than 2c as it is seen and higher than 2c, has the triangles of a wall that leans
+//! and is passed over with it.
+//!
 //! The triangles of the second body are put in a grid of boxes as large as its triangles are
 //! on average (a few large triangles beside many small ones lie in many boxes, each counted),
 //! and each triangle of the first body that reaches the second body's box looks only at those
@@ -55,18 +68,36 @@ pub struct Touch {
 
 /// Where faces of the bodies `surfaces` touch: every pair of a face of a body and a face of a
 /// later one with some area in common within `tolerance(first, second)` (a length, for the
-/// bodies `first` < `second`), in the order of the bodies and then of the faces. Refused with
-/// [`Error::Limit`] past [`MAX_TOUCH_LOOKS`] looks, [`MAX_BOX_ENTRIES`] triangles in the boxes
-/// of a body or [`MAX_TOUCHES`] pairs.
-pub fn touching(surfaces: &[&BoundarySurface], tolerance: impl Fn(usize, usize) -> f64) -> Result<Vec<Touch>> {
-    touching_within(surfaces, tolerance, MAX_TOUCH_LOOKS)
+/// bodies `first` < `second`), in the order of the bodies and then of the faces. `chordal(body)`
+/// is the chordal tolerance body `body` was triangulated within (a length, or none): a pair
+/// of triangles of which one is seen edge-on within it is passed over ([`edge_on`]). Refused
+/// with [`Error::Limit`] past [`MAX_TOUCH_LOOKS`] looks, [`MAX_BOX_ENTRIES`] triangles in the
+/// boxes of a body or [`MAX_TOUCHES`] pairs.
+pub fn touching(surfaces: &[&BoundarySurface], tolerance: impl Fn(usize, usize) -> f64, chordal: impl Fn(usize) -> f64) -> Result<Vec<Touch>> {
+    touching_within(surfaces, tolerance, chordal, MAX_TOUCH_LOOKS)
 }
 
 /// [`touching`] with at most `looks` looks.
-pub(super) fn touching_within(surfaces: &[&BoundarySurface], tolerance: impl Fn(usize, usize) -> f64, looks: usize) -> Result<Vec<Touch>> {
+pub(super) fn touching_within(
+    surfaces: &[&BoundarySurface],
+    tolerance: impl Fn(usize, usize) -> f64,
+    chordal: impl Fn(usize) -> f64,
+    looks: usize,
+) -> Result<Vec<Touch>> {
     if surfaces.len() > MAX_PARTS {
         return Err(Error::Limit(format!("faces that touch are found among {MAX_PARTS} bodies at most, not {}", surfaces.len())));
     }
+    // The band a triangle of each body lies in where its surface is seen edge-on.
+    let bands = (0..surfaces.len())
+        .map(|body| {
+            let within = chordal(body);
+            if within >= 0.0 && within.is_finite() {
+                Ok(2.0 * within)
+            } else {
+                Err(Error::Invalid(format!("the chordal tolerance {within} of body {body} is not a length")))
+            }
+        })
+        .collect::<Result<Vec<f64>>>()?;
     let mut left = looks;
     let too_many = || {
         Error::Limit(format!(
@@ -83,6 +114,7 @@ pub(super) fn touching_within(surfaces: &[&BoundarySurface], tolerance: impl Fn(
         for (first, ours) in bodies.iter().enumerate().take(second) {
             let tolerance = tolerance(first, second);
             let reach = [first, second].map(|body| reaches.get(body).copied().unwrap_or(0.0)).iter().fold(0.0f64, |a, b| a.max(*b));
+            let [own, their] = [first, second].map(|body| bands.get(body).copied().unwrap_or(0.0));
             if !(tolerance > 0.0 && tolerance.is_finite()) {
                 return Err(Error::Invalid(format!(
                     "the tolerance {tolerance} of where faces of bodies {first} and {second} touch is not a positive length"
@@ -100,7 +132,7 @@ pub(super) fn touching_within(surfaces: &[&BoundarySurface], tolerance: impl Fn(
                         continue;
                     }
                     let doubled = shared(facet, other, tolerance, reach);
-                    if doubled > 0.0 {
+                    if doubled > 0.0 && !edge_on(facet.normal, &other.corners, their) && !edge_on(other.normal, &facet.corners, own) {
                         let key = ((first, facet.face), (second, other.face));
                         if !areas.contains_key(&key) && areas.len() >= MAX_TOUCHES {
                             return Err(Error::Limit(format!("more than {MAX_TOUCHES} pairs of faces touch")));
@@ -121,6 +153,28 @@ fn shared(ours: &Facet, theirs: &Facet, tolerance: f64, reach: f64) -> f64 {
         |a: &Facet, b: &Facet| -> f64 { met(&a.corners, a.normal, &b.corners, b.normal, tolerance, 0.0, reach).iter().map(|(_, d)| d).sum() };
     let measured = doubled(ours, theirs);
     if measured > 0.0 && doubled(theirs, ours) > 0.0 { measured } else { 0.0 }
+}
+
+/// Whether the triangle `corners` is seen edge-on along `normal` (a unit vector), as far as a
+/// `band` tells: it is no higher than the band on its longest side as it is seen, it rises
+/// along the normal by more than the band, and it stands more than it lies, seen larger
+/// across the normal than along it.
+fn edge_on(normal: [f64; 3], corners: &[[f64; 3]; 3], band: f64) -> bool {
+    let [a, b, c] = *corners;
+    let [ab, bc, ca] = [sub(b, a), sub(c, b), sub(a, c)];
+    // The rise, and the square of the longest side as it is seen.
+    let (mut rise, mut longest) = (0.0f64, 0.0f64);
+    for side in [ab, bc, ca] {
+        let along = dot(side, normal);
+        rise = rise.max(along.abs());
+        longest = longest.max(dot(side, side) - along * along);
+    }
+    let doubled = cross(ab, bc);
+    // Twice the area as it is seen is the longest side as it is seen times the height on it.
+    let seen = dot(doubled, normal).abs();
+    // The square of the area is that of what is seen along the normal and that of what is seen across it.
+    let across = dot(doubled, doubled) - seen * seen;
+    rise > band && across > seen * seen && !(seen > band * longest.sqrt())
 }
 
 /// A triangle of a body's surface with its face, unit outward normal and box.
@@ -266,9 +320,96 @@ fn for_each_box(span: &Span, mut f: impl FnMut([i64; 3])) {
 mod tests {
     use super::*;
     use crate::solve::tests::blocks;
+    use fieldcraft_mesh::surface::SurfaceOptions;
 
     fn found(surfaces: &[&BoundarySurface], tolerance: f64) -> Vec<((usize, u32), (usize, u32), f64)> {
-        touching(surfaces, |_, _| tolerance).unwrap().into_iter().map(|t| (t.first, t.second, t.area)).collect()
+        touching(surfaces, |_, _| tolerance, |_| 0.0).unwrap().into_iter().map(|t| (t.first, t.second, t.area)).collect()
+    }
+
+    /// A drum on the plane z = `z`, about the axis through (`x`, `y`): `sides` corners on a
+    /// circle of radius `radius` below and as many `height` above, those above half a side
+    /// further round, as a triangulation of a round wall puts them. Its bottom is face 0, its
+    /// top face 1 and its wall face 2.
+    fn drum([x, y, z]: [f64; 3], radius: f64, height: f64, sides: u32) -> BoundarySurface {
+        let ring = |turn: f64, z: f64| {
+            (0..sides).map(move |i| {
+                let angle = std::f64::consts::TAU * (f64::from(i) + turn) / f64::from(sides);
+                [x + radius * libm::cos(angle), y + radius * libm::sin(angle), z]
+            })
+        };
+        let points: Vec<[f64; 3]> = ring(0.0, z).chain(ring(0.5, z + height)).collect();
+        let (mut triangles, mut tags) = (Vec::new(), Vec::new());
+        for i in 1..sides - 1 {
+            triangles.extend([[0, i + 1, i], [sides, sides + i, sides + i + 1]]);
+            tags.extend([0, 1]);
+        }
+        for i in 0..sides {
+            let next = (i + 1) % sides;
+            triangles.extend([[i, next, sides + i], [next, sides + next, sides + i]]);
+            tags.extend([2, 2]);
+        }
+        BoundarySurface::new(&points, &triangles, &tags, &SurfaceOptions { weld_tolerance: 0.0, ..SurfaceOptions::default() }).unwrap()
+    }
+
+    /// The wall of a round pin that stands on a block does not touch the block's top.
+    #[test]
+    fn a_wall_that_stands_on_a_face_does_not_touch_it() {
+        let block = blocks(&[([0.0; 3], [1.0, 1.0, 1.0])]);
+        let (radius, sides) = (0.25, 24);
+        let pin = drum([0.5, 0.5, 1.0], radius, 0.5, sides);
+        let half = std::f64::consts::PI / f64::from(sides);
+        // The wall's triangles are as far from the round wall as its chords are.
+        let chordal = radius * (1.0 - libm::cos(half));
+        let bottom = 0.5 * f64::from(sides) * radius * radius * libm::sin(2.0 * half);
+        // Read as they are, the triangles that lean towards the block cover a strip of its top
+        // along the pin's edge: all of it within a tolerance above the pin's height.
+        let strip = found(&[&block, &pin], 0.6).iter().find(|t| (t.0, t.1) == ((0, 5), (1, 2))).map(|t| t.2);
+        assert!(strip.is_some_and(|area| (area - f64::from(sides) * radius * libm::sin(half) * chordal).abs() < 1e-12), "{strip:?}");
+        for tolerance in [1e-6, 0.1, 0.6] {
+            for order in [[&block, &pin], [&pin, &block]] {
+                let pairs = touching(&order, |_, _| tolerance, |_| chordal).unwrap();
+                assert_eq!(pairs.len(), 1, "{tolerance}: {pairs:?}");
+                // Faces 5 and 0 in the one order, 0 and 5 in the other.
+                assert_eq!(pairs[0].first.1 + pairs[0].second.1, 5, "{tolerance}: {pairs:?}");
+                assert!((pairs[0].area - bottom).abs() < 1e-12, "{tolerance}: {pairs:?}");
+            }
+        }
+    }
+
+    /// A triangle that leans is seen edge-on within a band; a thin one that lies is not.
+    #[test]
+    fn a_triangle_is_seen_edge_on_within_a_band() {
+        let up = [0.0, 0.0, 1.0];
+        // Leaning: 1 high along z, and 0.01 wide seen from above; seen along y it is 1 wide.
+        let leaning = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.01, 1.0]];
+        assert!(!edge_on(up, &leaning, 0.009) && edge_on(up, &leaning, 0.011));
+        assert!(!edge_on([0.0, 1.0, 0.0], &leaning, 0.9));
+        // Lying flat, 0.01 wide: seen from above it is as thin, and it does not stand.
+        let lying = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.01, 0.0]];
+        assert!(!edge_on(up, &lying, 0.011));
+        // Seen along its own plane it is a line.
+        assert!(edge_on([0.0, 1.0, 0.0], &lying, 0.0) && edge_on([0.0, 1.0, 0.0], &lying, 0.009));
+        // Sloping along its length, 0.001 wide: it rises by 0.1, a hundredth of its length, and
+        // its plane still faces up.
+        let sloping = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.1], [0.0, 0.001, 0.0]];
+        assert!(!edge_on(up, &sloping, 0.002));
+        // As thin and standing: its plane is a wall's, however narrow it is.
+        let standing = [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0], [0.0005, 0.00001, 1.0]];
+        assert!(edge_on(up, &standing, 0.002));
+        // Steep and 0.0015 high: within a band of 0.002 it may lie flat, above one of 0.001 it
+        // is a wall's.
+        let small = [[0.0, 0.0, 0.0], [0.0, 0.001, 0.0], [0.001, 0.0, 0.0015]];
+        assert!(!edge_on(up, &small, 0.002) && edge_on(up, &small, 0.001));
+    }
+
+    /// A chordal tolerance that is no length is refused.
+    #[test]
+    fn a_hostile_chordal_tolerance_is_refused() {
+        let one = blocks(&[([0.0; 3], [1.0; 3])]);
+        let two = blocks(&[([0.0, 0.0, 1.0], [1.0; 3])]);
+        for chordal in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(matches!(touching(&[&one, &two], |_, _| 1e-9, |_| chordal), Err(Error::Invalid(_))), "{chordal}");
+        }
     }
 
     /// Faces touch over the area they share, not along an edge or beyond the tolerance.
@@ -338,12 +479,12 @@ mod tests {
         let one = blocks(&[([0.0; 3], [1.0; 3])]);
         let two = blocks(&[([0.0, 0.0, 1.0], [1.0; 3])]);
         for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert!(matches!(touching(&[&one, &two], |_, _| tolerance), Err(Error::Invalid(_))), "{tolerance}");
+            assert!(matches!(touching(&[&one, &two], |_, _| tolerance, |_| 0.0), Err(Error::Invalid(_))), "{tolerance}");
         }
         let many: Vec<&BoundarySurface> = std::iter::repeat_n(&one, MAX_PARTS + 1).collect();
-        assert!(matches!(touching(&many, |_, _| 1e-9), Err(Error::Limit(_))));
-        assert!(matches!(touching_within(&[&one, &two], |_, _| 1e-9, 20), Err(Error::Limit(_))));
-        assert_eq!(touching_within(&[&one, &two], |_, _| 1e-9, 10_000).map(|t| t.len()).ok(), Some(1));
+        assert!(matches!(touching(&many, |_, _| 1e-9, |_| 0.0), Err(Error::Limit(_))));
+        assert!(matches!(touching_within(&[&one, &two], |_, _| 1e-9, |_| 0.0, 20), Err(Error::Limit(_))));
+        assert_eq!(touching_within(&[&one, &two], |_, _| 1e-9, |_| 0.0, 10_000).map(|t| t.len()).ok(), Some(1));
     }
 
     /// Each pair of bodies is searched within its own tolerance.
@@ -352,7 +493,8 @@ mod tests {
         // Gaps of 2e-6: the first pair is searched within 1e-6, the second within 3e-6.
         let stack = [0.0, 1.0 + 2e-6, 2.0 + 4e-6].map(|z| blocks(&[([0.0, 0.0, z], [1.0, 1.0, 1.0])]));
         let tolerance = |first: usize, second: usize| if (first, second) == (1, 2) { 3e-6 } else { 1e-6 };
-        let pairs: Vec<_> = touching(&[&stack[0], &stack[1], &stack[2]], tolerance).unwrap().into_iter().map(|t| (t.first, t.second)).collect();
+        let pairs: Vec<_> =
+            touching(&[&stack[0], &stack[1], &stack[2]], tolerance, |_| 0.0).unwrap().into_iter().map(|t| (t.first, t.second)).collect();
         assert_eq!(pairs, [((1, 5), (2, 4))]);
     }
 
@@ -375,7 +517,7 @@ mod tests {
         let one = blocks(&[([0.0; 3], [1.0; 3])]);
         let two = blocks(&[([0.0, 0.0, 1.0], [1.0; 3])]);
         // Unclipped, one look would span 800 boxes along each axis.
-        let pairs = touching_within(&[&one, &two], |_, _| 400.0, 10_000).unwrap();
+        let pairs = touching_within(&[&one, &two], |_, _| 400.0, |_| 0.0, 10_000).unwrap();
         assert!(pairs.iter().any(|t| (t.first, t.second) == ((0, 5), (1, 4))), "{pairs:?}");
     }
 
@@ -386,7 +528,7 @@ mod tests {
         let on = blocks(&[([0.0, 0.0, 1.0], [1.0; 3])]);
         // Clipped to the body, one look still spans a thousand boxes along each axis.
         for order in [[&apart, &on], [&on, &apart]] {
-            let pairs = touching_within(&order, |_, _| 400.0, 100_000).unwrap();
+            let pairs = touching_within(&order, |_, _| 400.0, |_| 0.0, 100_000).unwrap();
             assert!(pairs.iter().any(|t| t.first.1 + t.second.1 == 9), "{pairs:?}");
         }
         // Spanning more boxes than a `usize` counts, the look still visits only those that
@@ -394,7 +536,7 @@ mod tests {
         let farther = blocks(&[([0.0, 0.0, 1.0], [1.0; 3]), ([1e7; 3], [1.0; 3])]);
         let under = blocks(&[([0.0; 3], [1.0; 3])]);
         for order in [[&farther, &under], [&under, &farther]] {
-            let pairs = touching_within(&order, |_, _| 2e7, 100_000).unwrap();
+            let pairs = touching_within(&order, |_, _| 2e7, |_| 0.0, 100_000).unwrap();
             assert!(pairs.iter().any(|t| t.first.1 + t.second.1 == 9), "{pairs:?}");
         }
     }
