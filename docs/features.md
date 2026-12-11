@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-128 ready, 49 coming soon.
+127 ready, 49 coming soon.
 
 ## Geometry
 
@@ -43,9 +43,8 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 |---|---|---|---|
 | Mesh | Hex Mesh — Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down) | ready | `mesh.hex.generate`, (`mesh.hex.mapped`) |
 | Mesh | Tet Mesh — Quality tet4 or tet10 mesh of a body to a size: refined, smoothed and improved, boundary on the B-rep faces, faces tagged | ready | `mesh.tet.generate` |
-| Mesh | Shell Mesh — Triangle or quadrilateral shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged | ready | `mesh.shell` |
+| Mesh | Surface Mesh — Triangle or quadrilateral mesh of surfaces (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged; the section decides what the elements are | ready | `mesh.shell`, (`mesh.planar`) |
 | Mesh | Octree Hex — Unstructured all-hex mesh of any part: adaptive grid, boundary layers on every sharp edge, untangled and proven valid | ready | `mesh.hex.octree` |
-| Mesh | 2D Mesh — Quad or triangle mesh of a planar face or polygon in the XY plane for plane stress, plane strain and axisymmetric models; edges tagged | ready | `mesh.planar` |
 | Mesh | Sweep Hex Mesh — Hex mesh limited to the sweeping methods: extrude, sweep or revolve | ready | `mesh.hex.sweep` |
 | Mesh | Revolve Hex — Structured hex mesh of a body revolved about an axis: Hex Mesh with the Revolve method | ready | `mesh.hex.generate {"method":"revolve"}` |
 | Mesh | Loft Hex — Structured hex mesh of a body lofted between unlike cross-sections | coming soon (M5) |  |
