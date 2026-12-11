@@ -143,6 +143,10 @@ impl Session {
             .map(|stage| {
                 let r = stage.requirement();
                 let done = r.met(self) || (stage == Stage::Geometry && analysable);
+                // A design with nothing to size its mesh by (no global size, no seed): Global Size
+                // comes before the mesher, as the mesher forms wait for it.
+                let no_size = stage == Stage::Mesh && !done && self.design.is_some() && m.global_size().is_none() && m.seeds().is_empty();
+                let r = if no_size { Requirement::GlobalSize } else { r };
                 let optional = match stage {
                     Stage::Prepare => true,
                     Stage::Material | Stage::Section => elementless,
@@ -189,6 +193,7 @@ impl Session {
         for (c, _) in self.journal.get(mesher + 1..).unwrap_or_default() {
             let what = match c.as_str() {
                 "mesh.seed.edge" | "mesh.seed.face" | "mesh.seed.clear" => "Seeds",
+                "mesh.size.global" | "mesh.size.global.clear" => "The global size",
                 "geometry.partition" | "geometry.partition.delete" | "geometry.partition.suppress" => "Partitions",
                 "geometry.datum.edit" | "geometry.datum.suppress" => "Datum planes",
                 _ => continue,
@@ -264,6 +269,20 @@ mod tests {
         assert_eq!(status(&s, Stage::Material), Todo);
         assert_eq!(status(&s, Stage::Solve), Blocked);
         assert_eq!(statuses(&s).iter().filter(|(_, st)| *st == Next).count(), 1);
+    }
+
+    /// A design with no global size and no seed is pointed at Global Size before a mesher; once
+    /// set, at the mesher; a global size changed after meshing outdates the mesh.
+    #[test]
+    fn an_unsized_design_asks_for_a_global_size_first() {
+        let (mut s, _) = crate::cmd::datum::tests::plate();
+        let mesh = |s: &Session| s.progress().into_iter().find(|st| st.stage == Stage::Mesh).map(|st| (st.status, st.command));
+        assert_eq!(mesh(&s), Some((Next, "mesh.size.global")));
+        s.execute("mesh.size.global", &json!({"size": 5})).unwrap();
+        assert_eq!(mesh(&s), Some((Next, "mesh.tet.generate")));
+        s.execute("mesh.tet.generate", &json!({"body": "Body1"})).unwrap();
+        s.execute("mesh.size.global", &json!({"size": 4})).unwrap();
+        assert_eq!(status(&s, Stage::Mesh), Outdated);
     }
 
     #[test]

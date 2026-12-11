@@ -41,7 +41,7 @@ fn holds(app: &ModelApp, node: &str) -> bool {
         "geometry" => {
             app.session.design.is_some() || !app.session.surfaces.is_empty() || !geometry_items(m).is_empty() || !parts_of(app).nodes.is_empty()
         }
-        "mesh" => !m.nodes().is_empty() || !m.seeds().is_empty() || !mesh_items(m).is_empty(),
+        "mesh" => !m.nodes().is_empty() || !m.seeds().is_empty() || m.global_size().is_some() || !mesh_items(m).is_empty(),
         "results" => app.session.external_results().is_some() || has_native_results(app),
         key => GROUPS.iter().find(|(k, ..)| *k == key).is_some_and(|(_, _, kinds)| !group_items(m, key, kinds).is_empty()),
     }
@@ -903,7 +903,9 @@ fn item_row(app: &mut ModelApp, ui: &mut egui::Ui, id: egui::Id, mut row: Row, t
         tree.actions.push(Act::Menu(target, if row.eye == Some(true) { Action::Hide } else { Action::Show }));
     } else if r.double && matches!(target, Target::View(_)) {
         tree.actions.push(Act::Menu(target, Action::Restore));
-    } else if r.double && matches!(target, Target::Def(..) | Target::Seed(_) | Target::Render(_) | Target::RigidWall { .. }) {
+    } else if (r.double || (r.clicked && target == Target::GlobalSize))
+        && matches!(target, Target::Def(..) | Target::Seed(_) | Target::GlobalSize | Target::Render(_) | Target::RigidWall { .. })
+    {
         tree.actions.push(Act::Menu(target, Action::Edit));
     } else if r.clicked {
         match target {
@@ -1566,6 +1568,12 @@ fn rows(app: &mut ModelApp, ui: &mut egui::Ui, tree: &mut Tree) {
                         item_row(app, ui, egui::Id::unique(("fc_row_seed", i)), row, Target::Seed(edge), tree);
                     }
                 }
+            }
+            // The global size: a click or its menu's Edit opens its form; Delete clears it.
+            if let Some(size) = app.session.model.global_size() {
+                let note = fieldcraft_model::units::Quantity::Length.format(size, app.session.units()).unwrap_or_default();
+                let row = Row { depth: 2, icon: Some("mesh.size.global"), label: "Global size", note: Some(note), ..Default::default() };
+                item_row(app, ui, egui::Id::unique("fc_row_global_size"), row, Target::GlobalSize, tree);
             }
             for item in mesh_items(&app.session.model) {
                 item.draw(app, ui, 2, tree);

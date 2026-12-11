@@ -59,6 +59,7 @@ pub mod palette;
 pub mod panels;
 mod parts;
 pub mod path_panel;
+mod mesher_form;
 mod pick_form;
 pub mod privacy;
 pub mod reply;
@@ -348,10 +349,17 @@ enum Invocation {
     Once,
 }
 
-/// The form a "Create …" button left, and where the item made goes in it.
+/// The form another form was opened over (a "Create …" button, a mesher's "Change in Seed ›"),
+/// and, for a "Create …", where the item made goes in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Back {
     pub dialog: ParamsDialog,
+    pub fill: Option<Fill>,
+}
+
+/// Where the item a "Create …" form makes goes in the form it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fill {
     pub collection: fieldcraft_engine::schema::Collection,
     /// The reference field's path in its parameters (`a/b`).
     pub path: String,
@@ -1403,8 +1411,31 @@ impl ModelApp {
         let provider = collection.requirement().provider();
         let _ = self.start(provider);
         match self.dialog.as_mut() {
-            Some(d) if d.command == provider && d.back.is_none() => d.back = Some(Box::new(Back { dialog: parent, collection, path, before })),
+            Some(d) if d.command == provider && d.back.is_none() => {
+                d.back = Some(Box::new(Back { dialog: parent, fill: Some(Fill { collection, path, before }) }));
+            }
             _ => self.dialog = Some(parent),
+        }
+    }
+
+    /// Open `command`'s form over the open one, which comes back when it closes or runs (a
+    /// mesher's "Change in Seed ›" opens Global Size).
+    pub fn open_form_over(&mut self, command: &str, params: Value) {
+        let parent = self.dialog.take();
+        self.open_form(command, params);
+        match (self.dialog.as_mut(), parent) {
+            (Some(d), Some(parent)) if d.command == command && d.back.is_none() => d.back = Some(Box::new(Back { dialog: parent, fill: None })),
+            (None, parent) => self.dialog = parent,
+            _ => {}
+        }
+    }
+
+    /// Global Size's form parameters: the model's global size in the display units, when set.
+    pub(crate) fn global_size_params(&self) -> Value {
+        let units = self.session.units();
+        match self.session.model.global_size().and_then(|g| units.express(fieldcraft_model::units::Quantity::Length, g).ok()) {
+            Some(size) => json!({"size": size}),
+            None => json!({}),
         }
     }
 
@@ -1420,8 +1451,9 @@ impl ModelApp {
     /// in the reference field.
     fn dialog_done(&mut self) {
         let Some(back) = self.dialog.take().and_then(|d| d.back) else { return };
-        let Back { mut dialog, collection, path, before } = *back;
-        let made = self.session.names(collection).into_iter().find(|n| !before.contains(n));
+        let Back { mut dialog, fill } = *back;
+        let made = fill.as_ref().and_then(|f| self.session.names(f.collection).into_iter().find(|n| !f.before.contains(n)));
+        let path = fill.map(|f| f.path).unwrap_or_default();
         if let (Some(name), Ok(mut params)) = (made, serde_json::from_str::<Value>(&dialog.text)) {
             let (parent, key) = path.rsplit_once('/').unwrap_or(("", &path));
             let pointer = if parent.is_empty() { String::new() } else { format!("/{parent}") };
@@ -2670,7 +2702,14 @@ impl ModelApp {
             selection::Target::Bodies => {
                 let bodies = selection::bodies(&self.pick.selection).ok_or("no geometry is selected: pick cells with Select: Bodies")?;
                 let mut out = params.as_object().cloned().unwrap_or_default();
-                out.insert("bodies".into(), json!(bodies));
+                // A shell mesh takes one body; the other meshers a list, never beside `body`.
+                if command == "mesh.shell" {
+                    out.remove("bodies");
+                    out.insert("body".into(), json!(bodies.first()));
+                } else {
+                    out.remove("body");
+                    out.insert("bodies".into(), json!(bodies));
+                }
                 Value::Object(out)
             }
             selection::Target::Set | selection::Target::TargetSet => {
@@ -2993,8 +3032,10 @@ impl ModelApp {
             selection::Target::Faces => {
                 out.remove("faces");
             }
-            // An empty list keeps a local size's region on bodies; for cells it is every body.
+            // An empty list keeps a local size's region (and a mesher's Picked) on bodies; for
+            // cells it is every body.
             selection::Target::Bodies => {
+                out.remove("body");
                 out.insert("bodies".into(), json!([]));
             }
             selection::Target::Set | selection::Target::TargetSet => {
@@ -4180,6 +4221,34 @@ mod tests {
         assert!(app.relax_by_faces() && app.relax_preview().is_some());
         app.dialog = None;
         app.run("mesh.node.relax", params).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A mesher's Size box says the global size it will mesh at; Change in Seed opens Global Size
+    /// over the mesher's form, which comes back when Global Size closes or sets.
+    #[test]
+    fn a_mesher_form_opens_global_size_over_itself() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-global-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let line = crate::mesher_form::size_line(&app);
+        assert!(line.global.is_none() && !line.seeded);
+        app.start("mesh.tet.generate").unwrap();
+        let params = app.global_size_params();
+        assert_eq!(params, json!({}));
+        app.open_form_over("mesh.size.global", params);
+        assert!(app.dialog.as_ref().is_some_and(|d| d.command == "mesh.size.global" && d.back.is_some()));
+        app.close_dialog();
+        assert!(app.dialog.as_ref().is_some_and(|d| d.command == "mesh.tet.generate"), "Cancel goes back to the mesher");
+        app.open_form_over("mesh.size.global", json!({"size": 5}));
+        app.submit_dialog();
+        assert!(app.dialog.as_ref().is_some_and(|d| d.command == "mesh.tet.generate"), "Set goes back to the mesher");
+        let line = crate::mesher_form::size_line(&app);
+        assert!(line.global.as_deref().is_some_and(|g| g.starts_with("Global 5")), "{:?}", line.global);
+        assert_eq!(app.global_size_params(), json!({"size": 5.0}));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

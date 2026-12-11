@@ -291,6 +291,8 @@ pub(crate) fn mark_selected(app: &mut ModelApp, selected: Option<(Def, String)>)
 pub(crate) fn action_label(command: &str, editing: bool) -> &'static str {
     if editing || command.ends_with(".edit") {
         "Apply"
+    } else if command == "mesh.size.global" {
+        "Set"
     } else if command.ends_with(".create") {
         "Create"
     } else {
@@ -377,6 +379,9 @@ fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, card: &Info) {
     }
 }
 
+/// What the Global Size form says under its field.
+const GLOBAL_SIZE_NOTE: &str = "Every mesher starts from this size. Edge seeds and local sizes refine it where they are; a size given to a mesher in a script still wins for its run.";
+
 /// What a card's close button does.
 fn close(app: &mut ModelApp, card: &Info) {
     match card {
@@ -406,6 +411,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The picked box's lines, for a form the picks flow into.
     let picked_lines = (!app.pick.selection.is_empty()).then(|| crate::set_form::picked_lines(app));
     let mut clear_picks = false;
+    // A mesher on the ribbon: the size it will use, from Seed › Global Size.
+    let size_line = app.dialog.as_ref().is_some_and(|d| crate::mesher_form::is_mesher(d.command)).then(|| crate::mesher_form::size_line(app));
+    let mut open_global = false;
     let running = app.busy().map(str::to_string);
     let relax_note = app.relax_note().or_else(|| app.node_move_note());
     let fluid_note = app.fluid_note();
@@ -454,10 +462,14 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let no_params = serde_json::Map::new();
     let given = params.as_object().unwrap_or(&no_params);
     let divide = crate::pick_form::divide(ui, form_id, given);
-    let hidden = crate::pick_form::hidden(spec.id, target, given, divide);
+    let mut hidden = crate::pick_form::hidden(spec.id, target, given, divide);
+    if size_line.is_some() {
+        hidden.extend(crate::mesher_form::hidden_main(spec.form.unwrap_or(&[])));
+    }
     let chosen = crate::pick_form::chosen(spec.id, given);
     // Run waits for the picks with a plain hint; the fields the card draws itself say nothing.
-    let waits = crate::pick_form::waits(spec.id, target, given, divide);
+    let waits = crate::pick_form::waits(spec.id, target, given, divide)
+        .or_else(|| size_line.as_ref().and_then(|line| crate::mesher_form::waits(given, line)));
     let others =
         problems.iter().filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden)).map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
     let missing = waits.into_iter().chain((!others.is_empty()).then_some(others.as_str())).collect::<Vec<_>>().join("\n");
@@ -516,8 +528,17 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                 if spec_id == "mesh.size.set" {
                     rows_changed |= crate::pick_form::region_row(ui, &mut obj);
                 }
+                if let Some(line) = &size_line {
+                    open_global |= crate::mesher_form::size_box(ui, line);
+                    rows_changed |= crate::mesher_form::bodies_row(ui, &mut obj);
+                    // The mesher meshes at the global size: a size from an earlier run would win.
+                    rows_changed |= obj.remove("size").is_some();
+                }
                 if picks_shown && let Some(lines) = &picked_lines {
                     clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked", None);
+                }
+                if size_line.is_some() {
+                    rows_changed |= crate::mesher_form::order_row(ui, fields, &mut obj);
                 }
                 if divides {
                     rows_changed |= crate::pick_form::divide_row(ui, form_id, &mut obj, divide);
@@ -582,6 +603,18 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     out.hover_body = out.hover_body.or(more.hover_body);
                     out.touched.extend(more.touched);
                 }
+                // A mesher's tuning fields, under the Advanced fold.
+                if size_line.is_some() && crate::mesher_form::advanced_fold(ui, form_id) {
+                    let tuning = crate::mesher_form::hidden_advanced(fields);
+                    let cx = crate::form::Context { hidden: &tuning, ..cx };
+                    let more = crate::form::show(ui, t, &cx, fields, &mut obj);
+                    out.changed |= more.changed;
+                    out.invalid += more.invalid;
+                    out.create = out.create.or(more.create);
+                    out.browse = out.browse.or(more.browse);
+                    out.hover_body = out.hover_body.or(more.hover_body);
+                    out.touched.extend(more.touched);
+                }
                 invalid = out.invalid;
                 create = out.create;
                 hover_body = out.hover_body;
@@ -613,6 +646,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
             if d.attempted && !others.is_empty() {
                 kit::status_line(ui, &others, kit::StatusTone::Error);
             }
+        }
+        if spec_id == "mesh.size.global" {
+            kit::status_line(ui, GLOBAL_SIZE_NOTE, kit::StatusTone::Dim);
         }
         if let Some(note) = &relax_note {
             kit::status_line(ui, note, kit::StatusTone::Dim);
@@ -678,6 +714,11 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     }
     if clear_picks {
         app.clear_selection();
+    }
+    if open_global {
+        let params = app.global_size_params();
+        app.open_form_over("mesh.size.global", params);
+        return shown.map(|r| r.response.rect);
     }
     if cancel {
         app.close_dialog();

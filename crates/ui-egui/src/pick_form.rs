@@ -80,7 +80,7 @@ pub(crate) fn chosen(id: &str, params: &Map<String, Value>) -> Vec<&'static str>
 
 /// A row of options under its small label: `labels`, the one at `index` highlighted; the one
 /// clicked, if any.
-fn options_row(ui: &mut egui::Ui, label: &str, labels: &[&str], targets: &[&str], index: usize) -> Option<usize> {
+pub(crate) fn options_row(ui: &mut egui::Ui, label: &str, labels: &[&str], targets: &[&str], index: usize) -> Option<usize> {
     crate::set_form::small_label(ui, label);
     let mut chosen = index;
     let enabled = vec![true; labels.len()];
