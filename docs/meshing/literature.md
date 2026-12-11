@@ -1190,6 +1190,25 @@ of 2.5D bodies).**
   fewer free pieces, then less shortfall from 0.9, then fewer pieces. A region's blocks are kept when fair (≥ 0.5) or no worse than its free mesh; cuts never
   end inside a seeded curve.
 
+**B8.6c Automatic 3D decomposition for fillets and rounds (`hex::decompose_fillets`, #1265).** **Verdict: BUILD ON.**
+- **Citations.** C. Ronchi, R. Iacono, P. S. Paolucci, *The "Cubed Sphere": A New Method for the Solution of Partial
+  Differential Equations in Spherical Geometry*, J. Comput. Phys. 124(1):93–114, 1996 (B9, O-grid / pillowed corner
+  topology); J. Gregson, A. Sheffer, E. Zhang, *All-Hex Mesh Generation via Volumetric PolyCube Deformation*, CGF
+  30(5):1407–1416, 2011 (polycube block-structured decomposition); S. A. Mitchell, T. J. Tautges, *Pillowing doublets*,
+  IMR 4, 231–240, 1995 (B9, O-grid sheet insertion); W. J. Gordon, L. C. Thiel, 1982 (B8.7); N. Pietroni et al.,
+  *Hex-Mesh Generation and Processing: a Survey*, ACM TOG 42(2):16, 2022 (§4.7, §5); J. R. Shewchuk, 1997 (A0.1,
+  adaptive-precision `orient3d` for block orientation); P. J. Frey, P.-L. George, 2008 (B8.5, chordal-tolerance size map).
+- **Use.** When no single-direction sweep or mapped cube fits, `hex::decompose_fillets` recognizes two fillets-and-rounds
+  families in arbitrary orthonormal frames and projects a conforming multi-block topology via `project_mesh_with_field`
+  (B9):
+  - *Rounded boxes* (6 orthogonal planar faces, 12 convex cylindrical edge fillets, 8 convex spherical corner blends):
+    an O-grid (pillowed) block topology split at the fillet tangent planes so no hex corner flattens on a blend and
+    curvature-driven refinement stays localized to the fillet and corner strips.
+  - *Filleted L-brackets with transverse through-holes* (8 orthogonal planar faces, 1 concave cylindrical inside fillet,
+    and transverse cylindrical through-holes piercing either or both legs): partitioned into conforming width slabs, a
+    diagonal two-block split across the concave fillet corner, and four-block O-grid rings around each transverse hole;
+    the template requires each hole in a leg to occupy a distinct slab cell.
+
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**
 - **Citation.** W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.*
   Applied Mathematics and Computation 10–11:171–233, 1982.
