@@ -1,6 +1,8 @@
-//! Size controls: `mesh.size.set` asks for elements of a size on faces or bodies, in a box or in
-//! a sphere; `mesh.size.growth` sets how fast the size grows away from them; `mesh.size.clear`
-//! removes controls and `mesh.size.list` lists them with what each covers in the open design.
+//! Size controls: `mesh.size.global` sets the model's element size, the one every mesher starts
+//! from when its own `size` is not given; `mesh.size.set` asks for elements of a size on faces or
+//! bodies, in a box or in a sphere; `mesh.size.growth` sets how fast the size grows away from
+//! them; `mesh.size.clear` removes controls and `mesh.size.list` lists them with what each covers
+//! in the open design.
 //! Controls live in the model (`fieldcraft_model::sizes`), are saved with it, and every mesher
 //! reads them through [`Sizing`]: the tetrahedral mesher bakes them into its graded size field,
 //! the structured hex meshers and the octree take the exact graded field
@@ -25,6 +27,26 @@ const MAX_NAMES: usize = 10_000;
 /// The chordal tolerance of the tessellation a face control is resolved on, relative to the
 /// body's diagonal (as the meshers' default).
 const FACE_TOLERANCE: f64 = 1e-3; // unit-factors: relative to the body's diagonal
+
+pub const SIZE_GLOBAL: CommandSpec = CommandSpec {
+    id: "mesh.size.global",
+    label: "Global Size",
+    params: r#"{"size": 5 (a length)} — the model's element size: every mesher (mesh.tet.generate, mesh.hex.*, mesh.hex.octree, mesh.shell, mesh.cells, mesh.planar) meshes at it when its own `size` is not given, refined by edge seeds and local sizes (mesh.size.set). A mesher's `size` still wins for its run. Saved with the model; mesh.size.global.clear removes it"#,
+    form: Some(super::forms::SIZE_GLOBAL),
+    kind: CommandKind::Model,
+    requires: &[],
+    run: size_global,
+};
+
+pub const SIZE_GLOBAL_CLEAR: CommandSpec = CommandSpec {
+    id: "mesh.size.global.clear",
+    label: "Clear Global Size",
+    params: "{} — removes the model's element size: a mesher run without `size` takes its own default again",
+    form: Some(&[]),
+    kind: CommandKind::Model,
+    requires: &[Requirement::GlobalSize],
+    run: size_global_clear,
+};
 
 pub const SIZE_SET: CommandSpec = CommandSpec {
     id: "mesh.size.set",
@@ -116,6 +138,18 @@ fn size_set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(report(s, &name, &control))
 }
 
+fn size_global(s: &mut Session, p: &Value) -> Result<Value> {
+    let size: f64 = opt(p, "size")?.ok_or_else(|| EngineError::Params("`size` is required: the model's element size".into()))?;
+    s.model.set_global_size(Some(size))?;
+    Ok(json!({"size": size}))
+}
+
+fn size_global_clear(s: &mut Session, _: &Value) -> Result<Value> {
+    // Its requirement has refused a model without one.
+    s.model.set_global_size(None)?;
+    Ok(json!({"cleared": true}))
+}
+
 fn size_growth(s: &mut Session, p: &Value) -> Result<Value> {
     let rate: Option<f64> = opt(p, "rate")?;
     s.model.set_size_growth(rate)?;
@@ -150,7 +184,7 @@ fn size_clear(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn size_list(s: &mut Session, _: &Value) -> Result<Value> {
     let controls: serde_json::Map<String, Value> = s.model.size_controls().iter().map(|(n, c)| (n.clone(), report(s, n, c))).collect();
-    Ok(json!({"controls": controls, "growth": s.model.size_growth()}))
+    Ok(json!({"controls": controls, "growth": s.model.size_growth(), "global": s.model.global_size()}))
 }
 
 /// A control's report: its definition and, for faces and bodies, the names each covers in the
@@ -367,6 +401,32 @@ pub(crate) mod tests {
         assert!(s.execute("mesh.size.clear", &json!({})).is_err(), "nothing to clear");
         s.execute("mesh.size.growth", &json!({})).unwrap();
         assert_eq!(s.model.size_growth(), fieldcraft_model::sizes::DEFAULT_GROWTH);
+    }
+
+    /// The global size is set in the display units and stored in SI, listed, saved, undone and
+    /// cleared; clearing needs one.
+    #[test]
+    fn the_global_size_is_set_listed_saved_and_cleared() {
+        let (mut s, dir) = plate();
+        assert!(s.execute("mesh.size.global.clear", &json!({})).is_err(), "nothing to clear");
+        let r = s.execute("mesh.size.global", &json!({"size": 5})).unwrap();
+        assert_eq!(r["size"], 5.0, "{r}");
+        let mm = s.model.global_size().map(|g| crate::units::to_geometry_length(g));
+        assert!(mm.is_some_and(|g| (g - 5.0).abs() < 1e-9), "{mm:?}");
+        assert_eq!(s.execute("mesh.size.list", &json!({})).unwrap()["global"], 5.0);
+        let file = dir.join("global.fieldcraft");
+        s.execute("file.save", &json!({"path": file.to_str().unwrap()})).unwrap();
+        let mut back = Session::default();
+        back.execute("file.open", &json!({"path": file.to_str().unwrap()})).unwrap();
+        assert_eq!(back.model.global_size(), s.model.global_size());
+        s.execute("mesh.size.global.clear", &json!({})).unwrap();
+        assert_eq!(s.model.global_size(), None);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.model.global_size(), back.model.global_size());
+        for p in [json!({}), json!({"size": 0}), json!({"size": -2}), json!({"size": 1e300}), json!({"size": "big"}), json!({"size": 5, "x": 1})] {
+            assert!(s.execute("mesh.size.global", &p).is_err(), "{p}");
+        }
+        assert_eq!(s.model.global_size(), back.model.global_size(), "a refusal leaves it");
     }
 
     #[test]

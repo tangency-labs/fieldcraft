@@ -271,6 +271,9 @@ pub struct Model {
     /// The size field's growth rate (`mesh.size.growth`); `None`: the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     size_growth: Option<f64>,
+    /// The model's element size (`mesh.size.global`); `None`: not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    global_size: Option<f64>,
     /// Relaxation fields (`mesh.node.relax`), by name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     relaxations: BTreeMap<String, Relaxation>,
@@ -358,6 +361,8 @@ struct ModelData {
     size_controls: BTreeMap<String, SizeControl>,
     #[serde(default)]
     size_growth: Option<f64>,
+    #[serde(default)]
+    global_size: Option<f64>,
     #[serde(default)]
     relaxations: BTreeMap<String, Relaxation>,
     #[serde(default)]
@@ -481,6 +486,7 @@ impl TryFrom<ModelData> for Model {
             m.set_size_control(&n, v)?;
         }
         m.set_size_growth(d.size_growth)?;
+        m.set_global_size(d.global_size)?;
         for (n, v) in d.relaxations {
             m.set_relaxation(&n, v)?;
         }
@@ -647,6 +653,7 @@ impl Model {
             seeds: self.seeds.clone(),
             size_controls: self.size_controls.clone(),
             size_growth: self.size_growth,
+            global_size: self.global_size,
             relaxations: self.relaxations.clone(),
             mesh_plans: self.mesh_plans.clone(),
             face_merges: self.face_merges.clone(),

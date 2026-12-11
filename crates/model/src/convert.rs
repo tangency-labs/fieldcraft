@@ -811,6 +811,7 @@ impl Model {
             seeds,
             size_controls,
             size_growth: _,
+            global_size,
             relaxations,
             mesh_plans,
             face_merges: _,
@@ -856,6 +857,9 @@ impl Model {
         datums.values_mut().for_each(|x| x.quantities(f));
         seeds.iter_mut().for_each(|x| x.quantities(f));
         size_controls.values_mut().for_each(|x| x.quantities(f));
+        if let Some(g) = global_size {
+            f(Q::Length, g);
+        }
         relaxations.values_mut().for_each(|x| x.quantities(f));
         mesh_plans.values_mut().for_each(|x| x.quantities(f));
         for s in stitches {

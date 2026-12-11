@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-127 ready, 50 coming soon.
+128 ready, 49 coming soon.
 
 ## Geometry
 
@@ -61,7 +61,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Mesh | Quadratic — Second-order elements with mid-side nodes on the geometry | coming soon (M2) |  |
 | Seed | Seed Edges — Element counts or sizes per design edge, or on every edge of a face, with bias and an exact, minimum or free constraint; the meshers honour them | ready | `mesh.seed.edge`, `mesh.seed.clear`, `mesh.seed.list` |
 | Seed | Local Size — Element size on faces or bodies, in a box or in a sphere, growing away at a set rate; every mesher honours it | ready | `mesh.size.set`, `mesh.size.clear`, `mesh.size.list` |
-| Seed | Global Size — One element size for the whole part | coming soon (M2) |  |
+| Seed | Global Size — One element size for the whole model; every mesher starts from it | ready | `mesh.size.global`, `mesh.size.global.clear` |
 | Seed | Curvature — Refine by curvature and proximity | coming soon (M2) |  |
 | Seed | Seed Faces — Seed every edge of design faces to a count or size, with bias | ready | `mesh.seed.face` |
 | Seed | Size Growth — The size field's growth rate away from a size control or an edge seed | ready | `mesh.size.growth` |

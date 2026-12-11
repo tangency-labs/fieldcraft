@@ -164,6 +164,8 @@ pub static ALL: &[CommandSpec] = &[
     seeds::SEED_FACE,
     seeds::SEED_CLEAR,
     seeds::SEED_LIST,
+    sizes::SIZE_GLOBAL,
+    sizes::SIZE_GLOBAL_CLEAR,
     sizes::SIZE_SET,
     sizes::SIZE_GROWTH,
     sizes::SIZE_CLEAR,

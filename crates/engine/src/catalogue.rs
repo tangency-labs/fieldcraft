@@ -542,7 +542,8 @@ pub static CATALOGUE: &[Capability] = &[
         "Element size on faces or bodies, in a box or in a sphere, growing away at a set rate; every mesher honours it",
         &["mesh.size.clear", "mesh.size.list"],
     ),
-    soon("mesh.size.global", "Global Size", Mesh, "Seed", "M2", "One element size for the whole part").short("Global"),
+    ready_more("mesh.size.global", "Global Size", Mesh, "Seed", "One element size for the whole model; every mesher starts from it", &["mesh.size.global.clear"])
+        .short("Global"),
     soon("mesh.size.adapt", "Curvature", Mesh, "Seed", "M2", "Refine by curvature and proximity").short("Adapt"),
     ready("mesh.seed.face", "Seed Faces", Mesh, "Seed", "Seed every edge of design faces to a count or size, with bias"),
     ready("mesh.size.growth", "Size Growth", Mesh, "Seed", "The size field's growth rate away from a size control or an edge seed"),
