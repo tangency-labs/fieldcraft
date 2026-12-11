@@ -98,6 +98,14 @@ solidcraft-ui-text = { git = "https://github.com/tangency-labs/solidcraft", tag 
 # Panel placement core used by solidcraft-ui-kit::panel_runtime (MIT OR Apache-2.0): layouts,
 # zones, persistence envelopes, and validation.
 solidcraft-panel-layout = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.61.0" }
+# One Craft app live inside another's window, as its own process (MIT OR Apache-2.0; RFC 0005,
+# docs/adr/0001-libraries.md): FieldCraft runs inside SolidCraft and shows SolidCraft in a panel.
+# Owner exception (jyviko, tangency-labs/fieldcraft#1476, 2026-12-11) to the one-commit rule
+# (docs/architecture.md, "SolidCraft pin"): a bare commit of SolidCraft's `embed` branch, where the
+# protocol is being built, so both apps speak the same protocol version. It shares no types with
+# the other SolidCraft crates (only egui, patched below like theirs, wgpu and platform crates), so
+# its own commit carries no second copy of them. It moves to the release tag once `embed` merges.
+craft-embed = { git = "https://github.com/tangency-labs/solidcraft", rev = "ecae64c40f4c4404f921fcb56f09df4f82ab1c08" }
 # native file pickers (the desktop app only; the UI crate takes them as services)
 rfd = "0.17"
 # The installed fonts, for a character the interface's faces lack (the desktop only, #991; MIT,
