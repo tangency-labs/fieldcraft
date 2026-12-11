@@ -106,11 +106,14 @@ ray–triangle test: the nearest face wins, nodes, vertices and edges are the ne
 within a few pixels that are not hidden, and ties go to the lower index, so the same pick
 gives the same answer every time.
 
-Command forms that apply to part of the model have a Target row with Use selection
-(`ui.dialog {"use_selection": true}`): `model.set.create` and `model.set.edit` take the selection
-as members; `model.boundary_condition.*`, `model.load.*`, `model.section.*` and
-`model.coupling.*` get a set made from it (`model.set.create`, named after the definition:
-`Clamp-set`, then `Clamp-set-2`…) in `target: {"set"}` or `set`. A right click in the viewport
+Command forms that apply to part of the model take the selection as it is made, with no
+button: `model.set.create` and `model.set.edit` as members; edge and face seeds, local sizes,
+cells, Relax Nodes and Extrude Hex as their edges, faces or bodies (clearing the picks takes them
+out); `model.boundary_condition.*`, `model.load.*`, `model.section.*`, `model.coupling.*` and
+`interaction.rigid_wall` get a set made from it on OK (`model.set.create`, named after the
+definition: `Clamp-set`, then `Clamp-set-2`…) in `target: {"set"}` or `set`. Reference and datum
+points are placed at the selection by their Target row's Use selection. `ui.dialog
+{"use_selection": true}` puts the selection in at once. A right click in the viewport
 offers Create set from selection, which opens `model.set.create`'s form filled in.
 
 ```text

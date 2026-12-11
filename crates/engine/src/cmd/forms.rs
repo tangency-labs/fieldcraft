@@ -2314,7 +2314,7 @@ const CELL_METHODS: &[(&str, &str)] = &[
 
 pub const CELLS: &[Field] = &[
     references("bodies", "Cells", C::Body)
-        .help("The cells (bodies) to mesh: tick them, or pick them in the viewport (Select: Bodies) and Use selection. Every body of the design when none is ticked.")
+        .help("The cells (bodies) to mesh: click them in the view. Every body of the design when none is picked.")
         .hint("every body of the design"),
     ref_choices("methods", "Methods", C::Body, CELL_METHODS).help("A meshing method for single cells; the others take Other cells' method."),
     choice(
@@ -2569,11 +2569,11 @@ const fn face_rows(key: &'static str, label: &'static str) -> Field {
 
 pub const HEX_EXTRUDE: &[Field] = &[
     face_rows("source", "Source")
-        .help("The section: faces already meshed (by this body or a neighbour, whose nodes are shared), or one face meshed here (planar or curved). Pick it, then Use as source.")
+        .help("The section: faces already meshed (by this body or a neighbour, whose nodes are shared), or one face meshed here (planar or curved): click it in the view.")
         .hint("pick the source face"),
     reference("source_set", "Source set", C::Set).help("Instead of Source: a set of quadrilaterals (a 2D mesh, or hex element faces)."),
     face_rows("to_surface", "Target surface")
-        .help("The faces the last layer lies on. Pick them, then Use as target surface.")
+        .help("The faces the last layer lies on: click them in the view once the source is picked.")
         .req()
         .hint("pick the target surface"),
     face_rows("sides", "Side faces").help("The faces the section's sides follow (they need not be straight); straight paths when empty.").hint("straight sides"),
@@ -2804,7 +2804,7 @@ pub const NODE_RELAX: &[Field] = &[
         .help("Instead of a centre: a sphere round this element (radius default twice its longest edge).")
         .hint("none"),
     face_rows("faces", "Faces")
-        .help("Instead of a sphere: every node on these CAD faces and the elements touching them, nodes sliding on the faces. Shift-click faces in the view, then Use selection.")
+        .help("Instead of a sphere: every node on these CAD faces and the elements touching them, nodes sliding on the faces. Click the faces in the view.")
         .hint("Shift-click faces"),
     labels("nodes", "Nodes", LabelOf::Node).help("Instead of a sphere: these nodes.").hint("none"),
     labels("elements", "Elements", LabelOf::Element).help("Instead of a sphere: the nodes of these elements.").hint("none"),
@@ -2880,10 +2880,7 @@ const SEED_EDGES: &[Field] = &[
 ];
 
 pub const SEED_EDGE: &[Field] = &[
-    rows("edges", "Edges", SEED_EDGES)
-        .help("The design edges to seed; easiest with Use selection (Select: Edges).")
-        .req()
-        .hint("Use selection with Select: Edges"),
+    rows("edges", "Edges", SEED_EDGES).help("The design edges to seed: click them in the view.").req().hint("click the edges in the view"),
     int("count", "Count", 1, 100_000).help("Number of elements along each edge.").hint("or an element size"),
     positive("size", "Element size", D::Length).help("Element length along the edge, instead of a count.").hint("or a count"),
     group(
@@ -2904,7 +2901,7 @@ pub const SEED_EDGE: &[Field] = &[
 ];
 
 pub const SEED_FACE: &[Field] = &[
-    face_rows("faces", "Faces").help("Faces whose edges to seed. Pick them, then Use as faces.").req().hint("pick the faces"),
+    face_rows("faces", "Faces").help("Faces whose edges to seed: click them in the view.").req().hint("click the faces in the view"),
     int("count", "Count", 1, 100_000).help("Number of elements along each edge of the faces.").hint("or an element size"),
     positive("size", "Element size", D::Length).help("Element length along each edge, instead of a count.").hint("or a count"),
     group(
@@ -2932,7 +2929,7 @@ pub const SEED_CLEAR: &[Field] = &[
 pub const SIZE_SET: &[Field] = &[
     NAME,
     positive("size", "Element size", D::Length).help("The element size in the region.").req(),
-    face_rows("faces", "Faces").help("Faces to refine. Pick them, then Use as faces.").hint("or bodies, a box or a sphere"),
+    face_rows("faces", "Faces").help("Faces to refine: click them in the view.").hint("or bodies, a box or a sphere"),
     references("bodies", "Bodies", C::Body).help("Whole bodies meshed at this size.").hint("or faces, a box or a sphere"),
     group(
         "box",
@@ -3099,7 +3096,7 @@ pub const RIGID_WALL: &[Field] = &[
     reference("step", "Step", C::Step)
         .help("The explicit dynamics step the wall acts in; the model's only one when empty.")
         .hint("the explicit step"),
-    reference("set", "Set", C::Set).help("The nodes the wall stops: pick them and Use selection.").req(),
+    reference("set", "Set", C::Set).help("The nodes the wall stops: pick them in the view, or choose a set.").req(),
     xyz("point", "Point", D::Length).help("A point on the wall.").req().def("[0, 0, 0]"),
     xyz("normal", "Normal", D::None).help("The wall's normal, pointing to the side the nodes stay on.").req().def("[0, 0, 1]"),
     FRICTION,

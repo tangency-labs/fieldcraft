@@ -303,8 +303,8 @@ pub(crate) fn takes_left_column(app: &ModelApp) -> bool {
     app.dialog.is_some()
 }
 
-/// Whether the open form takes the view's selection (a set's members, a Target row): the Select
-/// bar slims to one line while it is open.
+/// Whether the open form takes the view's selection (a set's members, picks that flow into its
+/// parameters, a point's Target row): the Select bar slims to one line while it is open.
 pub(crate) fn form_picks(app: &ModelApp) -> bool {
     app.dialog.as_ref().is_some_and(|d| selection::target(d.command, &serde_json::from_str(&d.text).unwrap_or(Value::Null)).is_some())
 }
@@ -395,13 +395,18 @@ fn close(app: &mut ModelApp, card: &Info) {
 /// in the header, by the kit's Dialog buttons preference). Never JSON, never the command's id: the
 /// parameters' JSON is for scripts, MCP and the control channel. OK runs it; while a job runs (this form's mesher, a solve) OK
 /// waits for it and the card shows it as its compute status.
-/// A command that applies to part of the model (a set, a boundary condition, a load, a section, a
-/// coupling) has a Target row that takes the viewport's selection. Returns where it was drawn.
+/// A command that applies to part of the model (seeds, local sizes, cells, a boundary condition,
+/// a load, a section, a coupling) takes the view's picks as they are made: the card shows them in
+/// a picked box with Clear, and Run waits with a plain hint until it has them. A point (reference
+/// or datum) is placed at the picks by its Target row's button. Returns where it was drawn.
 fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor: egui::Pos2) -> Option<Rect> {
     if app.dialog.as_ref().is_some_and(|d| crate::set_form::is_set_form(d.command)) {
         return crate::set_form::show(app, ui, t, bounds, anchor);
     }
     let selected = (!app.pick.selection.is_empty()).then(|| app.pick.selection.summary());
+    // The picked box's lines, for a form the picks flow into.
+    let picked_lines = (!app.pick.selection.is_empty()).then(|| crate::set_form::picked_lines(app));
+    let mut clear_picks = false;
     let running = app.busy().map(str::to_string);
     let relax_note = app.relax_note().or_else(|| app.node_move_note());
     let fluid_note = app.fluid_note();
@@ -446,7 +451,29 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         (Some(fields), Some(obj)) => crate::form::messages(fields, obj),
         _ => Vec::new(),
     };
-    let missing = problems.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
+    let target = selection::target(spec.id, &params);
+    let no_params = serde_json::Map::new();
+    let given = params.as_object().unwrap_or(&no_params);
+    let divide = crate::pick_form::divide(ui, form_id, given);
+    let hidden = crate::pick_form::hidden(spec.id, target, given, divide);
+    let chosen = crate::pick_form::chosen(spec.id, given);
+    // Run waits for the picks with a plain hint; the fields the card draws itself say nothing.
+    let waits = crate::pick_form::waits(spec.id, target, given, divide);
+    let others =
+        problems.iter().filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden)).map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
+    let missing = waits.into_iter().chain((!others.is_empty()).then_some(others.as_str())).collect::<Vec<_>>().join("\n");
+    let picks_shown = matches!(
+        target,
+        Some(
+            selection::Target::Edges
+                | selection::Target::Faces
+                | selection::Target::Bodies
+                | selection::Target::ExtrudeFaces
+                | selection::Target::Set
+                | selection::Target::TargetSet
+        )
+    );
+    let divides = crate::pick_form::divides(spec.id);
     let (mut invalid, mut create, mut hover_body, mut use_selection, mut switch_step) = (0, None, None, false, None);
     let ctx = ui.ctx().clone();
     let side = kit::frame::Side::Left;
@@ -466,47 +493,37 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         out = card.feature(ui, heading, false, missing.is_empty(), |ui| {
         // The rows lay out within the card's width: a wide row wraps or elides, never widens it.
         ui.set_max_width(inner_width());
-        if let Some(target) = selection::target(spec.id, &params) {
+        if let Some(point @ (selection::Target::Position | selection::Target::DatumPoint)) = target {
             kit::section_heading(ui, "Target");
             ui.vertical(|ui| {
-                let tip = match target {
-                    selection::Target::Members => "The selection becomes the set's members (geometry by name, the mesh by label)",
-                    selection::Target::Set | selection::Target::TargetSet if editing => {
-                        "Names an existing set matching the selection (cannot create a new set while editing a History step)"
-                    }
-                    selection::Target::Set | selection::Target::TargetSet => {
-                        "Names a set of the selection here: an existing set with the same members, or a new one made on OK"
-                    }
-                    selection::Target::Edges => "The selected design edges (Select: Edges) become the edges seeded",
-                    selection::Target::Position => {
-                        "Puts the point at what is selected: a vertex or node, the centre of a hole (its faces or rim), or the centroid of faces and edges"
-                    }
-                    selection::Target::DatumPoint => {
-                        "Puts the point on what is selected: a vertex, an edge's midpoint, a face's centre, or the centre of a hole or of several items"
-                    }
-                    selection::Target::Bodies => "The selected bodies (Select: Bodies), or the bodies of the selected faces, become the cells",
-                    selection::Target::ExtrudeFaces => "Pick the source face and use it, then pick the target surface and use it",
-                    selection::Target::Faces => {
-                        "The selected design faces (Shift-click to pick, Select: Faces) become the form's faces, in place of a sphere"
-                    }
+                let tip = if point == selection::Target::Position {
+                    "Puts the point at what is selected: a vertex or node, the centre of a hole (its faces or rim), or the centroid of faces and edges"
+                } else {
+                    "Puts the point on what is selected: a vertex, an edge's midpoint, a face's centre, or the centre of a hole or of several items"
                 };
-                let button = match target {
-                    selection::Target::ExtrudeFaces if selection::extrude_key(&params) == "source" => "Use as source",
-                    selection::Target::ExtrudeFaces => "Use as target surface",
-                    _ => "Use selection",
-                };
-                use_selection = kit::button(ui, button, kit::Button::Enabled(selected.is_some())).backing_on_hover_text(tip).clicked();
+                use_selection = kit::button(ui, "Use selection", kit::Button::Enabled(selected.is_some())).backing_on_hover_text(tip).clicked();
                 match &selected {
                     Some(text) => ui.add(egui::Label::new(RichText::new(text).color(t.pick_selected)).wrap()),
                     None => ui.add(egui::Label::new(RichText::new("Pick in the viewport, or choose below").color(t.text_dim)).wrap()),
                 };
             });
         }
-        kit::section_heading(ui, "Parameters");
         // The typed fields edit the parameters' object (every command has a form, and the form
         // and the control channel only ever store an object).
         match (spec.form, params.as_object().cloned()) {
             (Some(fields), Some(mut obj)) => {
+                // A one-of choice is a row of options, then the picks, then the fields.
+                let mut rows_changed = false;
+                if spec_id == "mesh.size.set" {
+                    rows_changed |= crate::pick_form::region_row(ui, &mut obj);
+                }
+                if picks_shown && let Some(lines) = &picked_lines {
+                    clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked", None);
+                }
+                if divides {
+                    rows_changed |= crate::pick_form::divide_row(ui, form_id, &mut obj, divide);
+                }
+                kit::section_heading(ui, "Parameters");
                 let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
                 let step = obj.get("step").and_then(Value::as_str);
                 let field_choices = (spec.id == "results.contour")
@@ -545,15 +562,34 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     selection: Some(selection),
                     browse_path,
                     allow_create: !editing,
+                    hidden: &hidden,
+                    chosen: &chosen,
                 };
-                let out = crate::form::show(ui, t, &cx, fields, &mut obj);
+                // An edge seed's Constraint row sits between its division and its bias.
+                let (first, rest) = match fields.iter().position(|f| f.key == "bias").filter(|_| divides) {
+                    Some(i) => fields.split_at(i),
+                    None => (fields, &[][..]),
+                };
+                let mut out = crate::form::show(ui, t, &cx, first, &mut obj);
+                if divides {
+                    rows_changed |= crate::pick_form::constraint_row(ui, fields, &mut obj);
+                }
+                if !rest.is_empty() {
+                    let more = crate::form::show(ui, t, &cx, rest, &mut obj);
+                    out.changed |= more.changed;
+                    out.invalid += more.invalid;
+                    out.create = out.create.or(more.create);
+                    out.browse = out.browse.or(more.browse);
+                    out.hover_body = out.hover_body.or(more.hover_body);
+                    out.touched.extend(more.touched);
+                }
                 invalid = out.invalid;
                 create = out.create;
                 hover_body = out.hover_body;
                 if out.browse.is_some() {
                     browse = true;
                 }
-                if out.changed {
+                if out.changed || rows_changed {
                     // A load's region stays when its type moves the set between target and `set`.
                     let old = serde_json::from_str(&d.text).unwrap_or(Value::Null);
                     d.text = crate::selection::carry_region(d.command, &old, &Value::Object(obj)).to_string();
@@ -563,13 +599,21 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                 d.touched.extend(out.touched);
             }
             _ => {
+                kit::section_heading(ui, "Parameters");
                 kit::status_line(ui, "These parameters do not fit this form: cancel it and start the command again", kit::StatusTone::Error);
             }
         }
         if let Some(e) = &d.error {
             kit::status_line(ui, e, kit::StatusTone::Error);
-        } else if d.attempted && !missing.is_empty() {
-            kit::status_line(ui, &missing, kit::StatusTone::Error);
+        } else {
+            // Run waits with a plain hint: the picks first, then the fields still to fill in.
+            let to_fill = crate::pick_form::to_fill(&problems, given, &hidden);
+            if let Some(hint) = waits.map(str::to_string).or(to_fill) {
+                kit::status_line(ui, &hint, kit::StatusTone::Dim);
+            }
+            if d.attempted && !others.is_empty() {
+                kit::status_line(ui, &others, kit::StatusTone::Error);
+            }
         }
         if let Some(note) = &relax_note {
             kit::status_line(ui, note, kit::StatusTone::Dim);
@@ -632,6 +676,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
             app.set_hover(None);
         }
         None => {}
+    }
+    if clear_picks {
+        app.clear_selection();
     }
     if cancel {
         app.close_dialog();

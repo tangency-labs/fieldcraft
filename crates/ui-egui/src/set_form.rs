@@ -405,41 +405,57 @@ pub(crate) fn pick_hint(app: &ModelApp) -> String {
     format!("{how} Shift adds, Cmd or Ctrl toggles; Esc clears the picks, then closes the form.")
 }
 
-/// The picked box: the count, where and what a remesh does, with Clear. Nothing while no pick is
-/// made: the slim Select bar over the view says what to pick.
-fn picked_box(app: &mut ModelApp, ui: &mut egui::Ui) {
-    if app.pick.selection.is_empty() {
-        return;
+/// The picked box's lines: the count (with the cap when reached) and where the picks are and
+/// what a remesh does to them.
+pub(crate) fn picked_lines(app: &ModelApp) -> (String, String) {
+    let mut count = app.pick.selection.summary();
+    if app.pick.selection.capped() {
+        count.push_str(&format!(" (at most {})", selection::MAX_SELECTION));
     }
+    (count, picked_note(app))
+}
+
+/// The picked box with `lines` ([`picked_lines`]) and any `extra` line, published as `target`;
+/// returns whether its Clear was clicked.
+pub(crate) fn picked_frame(ui: &mut egui::Ui, lines: &(String, String), target: &str, extra: Option<&str>) -> bool {
     let k = solidcraft_theme::Tokens::get();
     let frame = egui::Frame::new()
         .fill(k.selected_bg)
         .stroke(egui::Stroke::new(1.0, k.form_primary))
         .corner_radius(k.radius_md)
         .inner_margin(egui::Margin::same(k.space_8 as i8));
+    let mut clear = false;
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                let mut count = app.pick.selection.summary();
-                if app.pick.selection.capped() {
-                    count.push_str(&format!(" (at most {})", selection::MAX_SELECTION));
-                }
-                ui.label(RichText::new(count).strong().color(k.form_ink));
-                ui.add(egui::Label::new(RichText::new(picked_note(app)).size(k.font_small).color(k.text_dim)).wrap());
-                if app.pick.tool.by == By::Ids && !app.pick.tool.ids_missing.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(missing_line(&app.pick.tool.ids_missing)).size(k.font_small).color(k.text_dim)).wrap());
+                ui.label(RichText::new(&lines.0).strong().color(k.form_ink));
+                ui.add(egui::Label::new(RichText::new(&lines.1).size(k.font_small).color(k.text_dim)).wrap());
+                if let Some(extra) = extra {
+                    ui.add(egui::Label::new(RichText::new(extra).size(k.font_small).color(k.text_dim)).wrap());
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if kit::text_button(ui, "Clear", true).clicked() {
-                    app.clear_selection();
-                }
+                clear = kit::text_button(ui, "Clear", true).clicked();
             });
         });
     });
-    solidcraft_ui_registry::publish_target("set_form:picked", shown.response.rect);
+    solidcraft_ui_registry::publish_target(target, shown.response.rect);
     ui.add_space(k.space_6);
+    clear
+}
+
+/// The picked box: the count, where and what a remesh does, with Clear. Nothing while no pick is
+/// made: the slim Select bar over the view says what to pick.
+fn picked_box(app: &mut ModelApp, ui: &mut egui::Ui) {
+    if app.pick.selection.is_empty() {
+        return;
+    }
+    let lines = picked_lines(app);
+    let missing = (app.pick.tool.by == By::Ids && !app.pick.tool.ids_missing.is_empty()).then(|| missing_line(&app.pick.tool.ids_missing));
+    if picked_frame(ui, &lines, "set_form:picked", missing.as_deref()) {
+        app.clear_selection();
+    }
 }
 
 /// `3 ids not in the mesh: 210, 211, 212`, listing at most [`MISSING_SHOWN`].
@@ -470,7 +486,7 @@ pub(crate) fn offered_filter(app: &mut ModelApp) {
 }
 
 /// A row's small label, on its own line above the row.
-fn small_label(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn small_label(ui: &mut egui::Ui, text: &str) {
     let k = solidcraft_theme::Tokens::get();
     ui.label(RichText::new(text).size(k.font_small).color(k.text_dim));
 }

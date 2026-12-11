@@ -1025,7 +1025,12 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
         "geometry.datum.point" | "geometry.datum.point.edit" => Some(Target::DatumPoint),
         "mesh.cells" => Some(Target::Bodies),
         "mesh.hex.extrude" => Some(Target::ExtrudeFaces),
-        "mesh.node.relax" | "mesh.size.set" | "mesh.seed.face" => Some(Target::Faces),
+        "mesh.node.relax" | "mesh.seed.face" => Some(Target::Faces),
+        "mesh.size.set" => match SizeRegion::of(params) {
+            SizeRegion::Faces => Some(Target::Faces),
+            SizeRegion::Bodies => Some(Target::Bodies),
+            SizeRegion::Box | SizeRegion::Sphere => None,
+        },
         "model.boundary_condition.create" | "model.boundary_condition.edit" => Some(Target::TargetSet),
         "model.section.create" | "model.section.edit" | "model.coupling.create" | "model.coupling.edit" | "interaction.rigid_wall" => {
             Some(Target::Set)
@@ -1038,12 +1043,55 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
     }
 }
 
+/// The one region a local size (`mesh.size.set`) refines, by the key its parameters hold: faces
+/// (also while none is given), bodies, a box or a sphere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeRegion {
+    Faces,
+    Bodies,
+    Box,
+    Sphere,
+}
+
+impl SizeRegion {
+    pub const ALL: [SizeRegion; 4] = [SizeRegion::Faces, SizeRegion::Bodies, SizeRegion::Box, SizeRegion::Sphere];
+
+    /// The parameter that holds this region.
+    pub fn key(self) -> &'static str {
+        match self {
+            SizeRegion::Faces => "faces",
+            SizeRegion::Bodies => "bodies",
+            SizeRegion::Box => "box",
+            SizeRegion::Sphere => "sphere",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SizeRegion::Faces => "Faces",
+            SizeRegion::Bodies => "Bodies",
+            SizeRegion::Box => "Box",
+            SizeRegion::Sphere => "Sphere",
+        }
+    }
+
+    /// The region `params` holds: the first of bodies, box and sphere present, else faces.
+    pub fn of(params: &Value) -> SizeRegion {
+        [SizeRegion::Bodies, SizeRegion::Box, SizeRegion::Sphere]
+            .into_iter()
+            .find(|r| params.get(r.key()).is_some_and(|v| !v.is_null()))
+            .unwrap_or(SizeRegion::Faces)
+    }
+}
+
 /// The filter command `id`'s form picks with, when its target is one kind of entity: edges for
-/// edge seeds, and the vertex, edge or face a datum point is defined on.
+/// edge seeds, faces for face seeds, an extrusion and a local size on faces, bodies for cells and
+/// a local size on bodies, and the vertex, edge or face a datum point is defined on.
 pub fn form_filter(id: &str, params: &Value) -> Option<Filter> {
-    match target(id, params) {
-        Some(Target::Edges) => return Some(Filter::Edges),
-        Some(Target::ExtrudeFaces) => return Some(Filter::Faces),
+    match (target(id, params), id) {
+        (Some(Target::Edges), _) => return Some(Filter::Edges),
+        (Some(Target::ExtrudeFaces), _) | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set") => return Some(Filter::Faces),
+        (Some(Target::Bodies), _) => return Some(Filter::Bodies),
         _ => {}
     }
     match id {
@@ -1055,6 +1103,22 @@ pub fn form_filter(id: &str, params: &Value) -> Option<Filter> {
         },
         _ => None,
     }
+}
+
+/// The picks form parameters `params` already hold for `target`, as items: the design edges,
+/// faces or bodies they name. Empty for a set target (a set is not a pick) and for anything that
+/// does not read as geometry.
+pub fn form_picks(target: Target, params: &Value) -> Vec<Item> {
+    let geometry = match target {
+        Target::Edges => params.get("edges").cloned(),
+        Target::Faces => params.get("faces").cloned(),
+        Target::Bodies => params
+            .get("bodies")
+            .and_then(Value::as_array)
+            .map(|names| Value::Array(names.iter().filter_map(Value::as_str).map(|b| json!({"body": b})).collect())),
+        _ => None,
+    };
+    geometry.and_then(|g| items_from_params(&json!({"geometry": g})).ok()).unwrap_or_default()
 }
 
 /// `params` with the selection's members put in (replacing any members it had).
