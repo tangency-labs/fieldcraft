@@ -133,6 +133,14 @@ impl ModelApp {
             held,
             // Keyed by the document identity it marks.
             imported_document: _,
+            // Window: how the app runs, inside another app or not.
+            embedded: _,
+            #[cfg(not(target_arch = "wasm32"))]
+            host_save: _,
+            #[cfg(not(target_arch = "wasm32"))]
+            host_runs: _,
+            #[cfg(not(target_arch = "wasm32"))]
+            host_design: _,
             custom_titlebar: _,
             integrated_titlebar: _,
             palette_text: _,

@@ -57,6 +57,16 @@ permission covers SolidCraft's masters as they are shipped in `solidcraft-look`;
 modified copies. FieldCraft's owner decided on 2026-12-09 to ship these three under the #872
 permission; their ATTRIBUTION rows name the SolidCraft masters they come from and that licence.
 
+**Embedding: SolidCraft's `craft-embed` crate — accepted.** *Decided 2026-12-11 by the FieldCraft
+maintainer (jyviko) on https://github.com/tangency-labs/fieldcraft/issues/1476 (RFC 0005):* one
+Craft app runs live inside another's window as its own process, the guest drawing into GPU
+textures both processes open (docs/embedding-protocol.md in SolidCraft). `craft-embed` is MIT OR
+Apache-2.0 like the rest of the SolidCraft workspace, so it needs no `deny.toml` exception. The
+desktop app (`apps/fieldcraft`) runs FieldCraft as a guest with it, and `fieldcraft-ui-egui` shows
+SolidCraft in a panel with it; no other crate may use it (`cargo xtask layers`). While the protocol
+is being built it is pinned to one commit of SolidCraft's `embed` branch, so both apps speak the
+same protocol version, and it moves to a release tag once that branch has merged.
+
 **3D mouse input: SolidCraft's shared 3D mouse crate, through the UI kit — accepted.** *Status:
 proposed 2026-11-26; decided by the FieldCraft maintainer (jyviko) on
 https://github.com/tangency-labs/fieldcraft/issues/1143: FieldCraft takes SolidCraft's device code

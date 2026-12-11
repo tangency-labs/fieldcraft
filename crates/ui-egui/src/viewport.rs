@@ -900,6 +900,12 @@ fn gradient(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) 
 }
 
 fn paint_gpu(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::Painter, rect: Rect) {
+    paint_gpu_from(app, ui, painter, rect, None);
+}
+
+/// The 3D picture into `rect`, from FieldCraft's own camera or, inside another app's view (its
+/// `Layer3d`, [`crate::embedded`]), from `frame`, that app's camera.
+pub(crate) fn paint_gpu_from(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::Painter, rect: Rect, frame: Option<Frame>) {
     let ppp = ui.ctx().pixels_per_point();
     // The symbols first: the scene's clipping radius holds them.
     let symbols_key = app.symbols().0;
@@ -933,7 +939,7 @@ fn paint_gpu(app: &mut ModelApp, ui: &egui::Ui, painter: &egui::Painter, rect: R
         symbols_slot: app.viewport.symbols_slot.clone(),
         overlay_key,
         overlay_slot: app.viewport.overlay_slot.clone(),
-        frame: Frame::of(&cam, rect.width() * ppp, rect.height() * ppp, radius),
+        frame: frame.unwrap_or_else(|| Frame::of(&cam, rect.width() * ppp, rect.height() * ppp, radius)),
     };
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, cb));
 }

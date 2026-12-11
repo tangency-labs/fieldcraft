@@ -46,6 +46,8 @@ pub mod form;
 pub mod frame;
 pub mod framing;
 pub mod gpu;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod embedded;
 pub mod i18n;
 pub mod icons;
 pub mod inbox;
@@ -673,6 +675,19 @@ pub struct ModelApp {
     pub held: Option<files::Opened>,
     /// An imported deck's document identity: unsaved model data has no command history.
     imported_document: Option<u64>,
+    /// FieldCraft runs inside another Craft app's window (RFC 0005), which owns the menu: the app
+    /// bar is not drawn, the host chooses the workspace and may show the ribbon in its own, and the
+    /// host's File › Save saves the model too ([`embedded`]).
+    pub embedded: bool,
+    /// The host's save waiting for a Save As chooser, by its serial.
+    #[cfg(not(target_arch = "wasm32"))]
+    host_save: Option<u32>,
+    /// The host's commands whose reply comes later (a job, a screenshot), by serial.
+    #[cfg(not(target_arch = "wasm32"))]
+    host_runs: Vec<(u32, crate::inbox::Inbox<Value>)>,
+    /// The host's design file this model's geometry was opened from.
+    #[cfg(not(target_arch = "wasm32"))]
+    host_design: Option<String>,
     /// The window draws its own title bar and caption buttons (Windows, Linux).
     pub custom_titlebar: bool,
     /// The title bar runs under the macOS traffic lights.
@@ -846,6 +861,13 @@ impl ModelApp {
             last_error: None,
             held: None,
             imported_document: None,
+            embedded: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            host_save: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            host_runs: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            host_design: None,
             custom_titlebar: false,
             integrated_titlebar: false,
             palette_text: String::new(),
@@ -2781,6 +2803,13 @@ impl ModelApp {
     pub fn logic(&mut self, ctx: &egui::Context) {
         let _lang = crate::i18n::scope(&self.prefs.language);
         self.now = ctx.input(|i| i.time);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.embedded {
+            self.take_host_tool_sets(ctx);
+            self.take_host_design(ctx);
+            self.answer_host_saves(ctx);
+            self.run_host_commands(ctx);
+        }
         self.apply_appearance(ctx);
         self.drain_control(ctx);
         // A `view.spacemouse.set` (the control channel, the command search) is kept and applied.
@@ -3012,6 +3041,12 @@ impl ModelApp {
     /// Lay out the whole window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let _lang = crate::i18n::scope(&self.prefs.language);
+        // Inside another app: the 3D layer it lays over its own view, when it shows one.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.embedded {
+            let ctx = ui.ctx().clone();
+            self.host_layer(&ctx);
+        }
         // The kit's widgets publish where they are drawn into its registry every frame; last
         // frame's entries go first (the registry's contract), or they pile up for the session.
         solidcraft_ui_registry::clear_handles();
@@ -3026,7 +3061,10 @@ impl ModelApp {
         let had_dialog = self.dialog.is_some();
         #[cfg(not(target_arch = "wasm32"))]
         let had_refused = self.refused.is_some();
-        appbar::app_bar(self, ui);
+        // Inside another app its own bar is the menu.
+        if !self.embedded {
+            appbar::app_bar(self, ui);
+        }
         status_bar::show(self, ui);
         // The start page takes the workspace's place while it is up.
         if !start::page(self, ui) {
@@ -3348,26 +3386,32 @@ impl ModelApp {
         let Some(rx) = self.control_rx.take() else { return };
         for _ in 0..PER_FRAME {
             let Ok(req) = rx.try_recv() else { break };
-            // The MCP server says so; anything else on the channel is a script.
-            let origin = match req.params.get("client").and_then(Value::as_str) {
-                Some("mcp") => fieldcraft_engine::usage::Origin::Mcp,
-                _ => fieldcraft_engine::usage::Origin::Script,
-            };
-            match self.with_origin(origin, |app| control::handle(app, ctx, &req)) {
-                control::Outcome::Done(v) => {
-                    let _ = req.reply.send(v);
-                }
-                control::Outcome::Pending => {
-                    let _ = req.reply.send(json!({control::PENDING: true}));
-                }
-                control::Outcome::Screenshot { path } => {
-                    let deadline = self.now + SHOT_TIMEOUT;
-                    self.shots.push(Shot { path, reply: req.reply.clone(), frames: 0, image: None, deadline });
-                }
-            }
-            ctx.request_repaint();
+            self.serve_control(ctx, &req);
         }
         self.control_rx = Some(rx);
+    }
+
+    /// Answer one control request: from the control channel, or from the host FieldCraft runs inside
+    /// (craft-embed feature `commands`, [`embedded`]), which takes the same path.
+    pub(crate) fn serve_control(&mut self, ctx: &egui::Context, req: &ControlRequest) {
+        // The MCP server says so; anything else on the channel is a script.
+        let origin = match req.params.get("client").and_then(Value::as_str) {
+            Some("mcp") => fieldcraft_engine::usage::Origin::Mcp,
+            _ => fieldcraft_engine::usage::Origin::Script,
+        };
+        match self.with_origin(origin, |app| control::handle(app, ctx, req)) {
+            control::Outcome::Done(v) => {
+                let _ = req.reply.send(v);
+            }
+            control::Outcome::Pending => {
+                let _ = req.reply.send(json!({control::PENDING: true}));
+            }
+            control::Outcome::Screenshot { path } => {
+                let deadline = self.now + SHOT_TIMEOUT;
+                self.shots.push(Shot { path, reply: req.reply.clone(), frames: 0, image: None, deadline });
+            }
+        }
+        ctx.request_repaint();
     }
 
     /// Ask for pending screenshots once their request's changes are drawn, and save the ones
@@ -3495,6 +3539,10 @@ impl ModelApp {
     /// Whether the ribbon lists `id`: in the Results workspace a command that does not fit the
     /// shown step's kind is left out (scripts still get its refusal).
     pub fn listed(&self, id: &str) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.embedded && embedded::host_owns(id, self.host_design.is_some()) {
+            return false;
+        }
         if self.ui.workspace != Workspace::Results {
             return true;
         }

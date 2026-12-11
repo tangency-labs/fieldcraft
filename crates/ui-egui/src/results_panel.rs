@@ -92,6 +92,16 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, t: &Tokens) {
     }
 }
 
+/// The shown results' legend alone, in `clear` of `rect`: inside another app's view, which lays
+/// FieldCraft's scene, drawn from its own camera, under it ([`crate::embedded`]), so no marker or
+/// probe of FieldCraft's own camera goes with it.
+pub(crate) fn legend_only(app: &mut ModelApp, ui: &egui::Ui, rect: Rect, clear: Rect, t: &Tokens) {
+    let Some(plot) = app.plot() else { return };
+    let painter = ui.painter_at(rect);
+    let layout = legend_layout(&plot, &painter, rect, clear, &[], app.ui.legend_anchor, t);
+    let _ = legend(&plot, &painter, layout, t);
+}
+
 /// Turn the view about node `node` of the plot (keeping the zoom) and probe it; a fluid step's
 /// extreme is a cell, turned about only.
 fn focus_node(app: &mut ModelApp, plot: &Plot, node: u32) {

@@ -119,7 +119,7 @@ pub const SOLIDCRAFT_GATEWAY: &str = "geometry";
 
 /// SolidCraft and its kernel: the crates only [`SOLIDCRAFT_GATEWAY`] may use.
 fn is_solidcraft_crate(name: &str) -> bool {
-    name.starts_with("solidcraft-") || name == "solidcore" || name.starts_with("solidcore-")
+    name.starts_with("solidcraft-") || name == "solidcore" || name.starts_with("solidcore-") || name == SOLIDCRAFT_EMBED.1
 }
 
 /// The one exception to [`SOLIDCRAFT_GATEWAY`] (owner decision, 2026-11-10): the desktop UI draws
@@ -139,13 +139,23 @@ pub const SOLIDCRAFT_UI_KIT: (&str, &[&str]) = (
 /// uses nothing else of SolidCraft's. Short crate name, then the one SolidCraft crate it may use.
 pub const SOLIDCRAFT_SPACE_MOUSE: (&str, &str) = ("spacemouse-hid", "solidcraft-ui-kit");
 
+/// SolidCraft's embedding crate (owner decision on tangency-labs/fieldcraft#1476, RFC 0005,
+/// docs/adr/0001-libraries.md): one Craft app live inside another's window. The desktop app runs
+/// FieldCraft as a guest with it (the app is exempt from these rules) and the UI shows SolidCraft
+/// in a panel with it. Short crate names that may use it, then the crate.
+pub const SOLIDCRAFT_EMBED: (&[&str], &str) = (&["ui-egui"], "craft-embed");
+
 /// SolidCraft's shared 3D mouse crate: reached only through the UI kit (`space_mouse`), never as a
 /// direct dependency of any FieldCraft crate, the geometry gateway and the UI included.
 pub const SOLIDCRAFT_SPACE_MOUSE_CRATE: &str = "solidcraft-space-mouse";
 
 /// Whether `krate` (short name) may depend on the SolidCraft crate `dep`. The ban on
-/// [`SOLIDCRAFT_SPACE_MOUSE_CRATE`] comes before every exemption.
+/// [`SOLIDCRAFT_SPACE_MOUSE_CRATE`] comes before every exemption, and [`SOLIDCRAFT_EMBED`]'s own
+/// list decides its crate, the geometry gateway included.
 fn may_use_solidcraft(krate: &str, dep: &str) -> bool {
+    if dep == SOLIDCRAFT_EMBED.1 {
+        return SOLIDCRAFT_EMBED.0.contains(&krate);
+    }
     dep != SOLIDCRAFT_SPACE_MOUSE_CRATE
         && (krate == SOLIDCRAFT_GATEWAY
             || (krate == SOLIDCRAFT_UI_KIT.0 && SOLIDCRAFT_UI_KIT.1.contains(&dep))
@@ -440,6 +450,17 @@ mod tests {
         }
         let v = check(&[c("fieldcraft-spacemouse", &[("solidcraft-ui-kit", Normal, false)])]);
         assert!(matches!(v[..], [Violation::SolidCraftOutsideGeometry { .. }]));
+    }
+
+    #[test]
+    fn only_the_ui_reaches_the_embedding_crate() {
+        assert!(check(&[c("fieldcraft-ui-egui", &[("craft-embed", Normal, false)])]).is_empty());
+        // The desktop app runs FieldCraft as a guest with it: the app is exempt from these rules.
+        assert!(check(&[c("fieldcraft", &[("craft-embed", Normal, false)])]).is_empty());
+        for krate in ["fieldcraft-engine", "fieldcraft-geometry", "fieldcraft-gpu", "fieldcraft-model"] {
+            let v = check(&[c(krate, &[("craft-embed", Normal, false)])]);
+            assert!(matches!(v[..], [Violation::SolidCraftOutsideGeometry { .. }]), "{krate}");
+        }
     }
 
     #[test]
