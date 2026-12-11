@@ -450,13 +450,14 @@ pub static CATALOGUE: &[Capability] = &[
         "Mesh",
         "Quality tet4 or tet10 mesh of a body to a size: refined, smoothed and improved, boundary on the B-rep faces, faces tagged",
     ).short("Tet"),
-    ready(
+    covering(
         "mesh.shell",
-        "Shell Mesh",
+        "Surface Mesh",
         Mesh,
         "Mesh",
-        "Triangle or quadrilateral shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged",
-    ).short("Shell"),
+        "Triangle or quadrilateral mesh of surfaces (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged; the section decides what the elements are",
+        &["mesh.planar"],
+    ).short("Surface"),
     ready(
         "mesh.hex.octree",
         "Octree Hex",
@@ -464,13 +465,6 @@ pub static CATALOGUE: &[Capability] = &[
         "Mesh",
         "Unstructured all-hex mesh of any part: adaptive grid, boundary layers on every sharp edge, untangled and proven valid",
     ).short("Octree"),
-    ready(
-        "mesh.planar",
-        "2D Mesh",
-        Mesh,
-        "Mesh",
-        "Quad or triangle mesh of a planar face or polygon in the XY plane for plane stress, plane strain and axisymmetric models; edges tagged",
-    ).short("2D"),
     ready("mesh.hex.sweep", "Sweep Hex Mesh", Mesh, "Mesh", "Hex mesh limited to the sweeping methods: extrude, sweep or revolve"),
     variant(
         "mesh.hex.revolve",
