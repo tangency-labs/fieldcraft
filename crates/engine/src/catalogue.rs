@@ -365,7 +365,18 @@ pub static CATALOGUE: &[Capability] = &[
         "Close an imported surface's gaps under a tolerance: open points welded, T-junctions split",
         &["geometry.stitch.delete"],
     ),
-    soon("geometry.midsurface", "Midsurface", Geometry, "Prepare", "M8", "Extract midsurfaces of thin parts for shell meshes"),
+    // Propose lists the walls first, the clear ones and those to decide.
+    Capability {
+        more: &["geometry.midsurface.propose"],
+        ..covering(
+            "geometry.midsurface",
+            "Midsurface",
+            Geometry,
+            "Prepare",
+            "Turn a thin-walled solid into surfaces halfway through its walls for shell meshes, each with its thickness",
+            &["geometry.midsurface.delete"],
+        )
+    },
     // ---- Mesh ----
     soon("mesh.size.global", "Global Size", Mesh, "Size", "M2", "One element size for the whole part"),
     ready_more(

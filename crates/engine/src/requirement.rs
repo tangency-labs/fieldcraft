@@ -40,6 +40,8 @@ pub enum Requirement {
     FaceSplit,
     /// A defeature.
     Defeature,
+    /// A midsurface.
+    Midsurface,
     /// An edge seed.
     Seed,
     /// A size control.
@@ -159,6 +161,7 @@ impl Requirement {
             Requirement::Stitch => !m.stitches().is_empty(),
             Requirement::FaceSplit => !m.face_splits().is_empty(),
             Requirement::Defeature => !m.defeatures().is_empty(),
+            Requirement::Midsurface => !m.midsurfaces().is_empty(),
             Requirement::Seed => !m.seeds().is_empty(),
             Requirement::SizeControl => !m.size_controls().is_empty(),
             Requirement::MeshPlan => !m.mesh_plans().is_empty(),
@@ -231,6 +234,7 @@ impl Requirement {
             Requirement::Stitch => "a stitch",
             Requirement::FaceSplit => "a face split",
             Requirement::Defeature => "a defeature",
+            Requirement::Midsurface => "a midsurface",
             Requirement::Seed => "a seed",
             Requirement::SizeControl => "a local size",
             Requirement::MeshPlan => "a mesh plan",
@@ -300,6 +304,7 @@ impl Requirement {
             Requirement::Stitch => "geometry.stitch",
             Requirement::FaceSplit => "geometry.face.split",
             Requirement::Defeature => "geometry.defeature",
+            Requirement::Midsurface => "geometry.midsurface",
             Requirement::Seed => "mesh.seed.edge",
             Requirement::SizeControl => "mesh.size.set",
             Requirement::MeshPlan => "mesh.plan",
@@ -386,6 +391,7 @@ impl crate::schema::Collection {
             C::FaceSplit => Requirement::FaceSplit,
             C::SizeControl => Requirement::SizeControl,
             C::Defeature => Requirement::Defeature,
+            C::Midsurface => Requirement::Midsurface,
             C::InitialField => Requirement::InitialField,
             C::MeshPlan => Requirement::MeshPlan,
             C::Relaxation => Requirement::Relaxation,
@@ -628,6 +634,7 @@ mod tests {
             C::Stitch,
             C::FaceSplit,
             C::Defeature,
+            C::Midsurface,
         ];
         let empty = Session::default();
         for c in all {

@@ -87,19 +87,12 @@ pub(crate) struct Refused {
 /// The bodies of `design` a reference to `body` reaches: the body, or the cells partitions cut
 /// it into.
 pub(super) fn bodies_for<'a>(design: &'a Design, body: &str) -> Vec<&'a Shape> {
-    design.bodies.iter().filter(|b| b.name == body || (design.source_of(&b.name) == Some(body) && b.name != body)).collect()
-}
-
-/// The original CAD body for a body name or a partition-cell path (`Base/a/b1`).
-pub(super) fn partition_source<'a>(design: &'a Design, name: &str) -> Option<&'a str> {
-    let source = design.source_of(name)?;
-    let path = name.strip_prefix(source)?;
-    path.split('/').skip(1).all(|cell| cell.strip_prefix(['a', 'b']).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))).then_some(source)
+    design.bodies.iter().filter(|b| b.name == body || design.cell_source(&b.name) == Some(body)).collect()
 }
 
 /// Whether this name belongs to an open CAD body's partition tree but names no current cell.
 pub(super) fn missing_partition_cell(design: &Design, body: &str) -> bool {
-    partition_source(design, body).is_some_and(|source| source != body) && bodies_for(design, body).is_empty()
+    design.cell_source(body).is_some_and(|source| source != body) && bodies_for(design, body).is_empty()
 }
 
 /// Whether `name` (with its body and kind taken from `r`) selects `have`.
@@ -172,7 +165,8 @@ impl<'a> Names<'a> {
 
 /// Every definition's use of a name `design` lacks on a body it has, in
 /// [`Model::name_uses`]'s order (a body the design lacks altogether may be an imported surface's,
-/// and is the open's `stale.sets` and `stale.mesh_bodies`).
+/// and is the open's `stale.sets` and `stale.mesh_bodies`; a solid a midsurface stands for comes
+/// back with its faces, so what names it waits).
 pub(crate) fn stale_uses(model: &Model, design: &Design) -> Vec<Stale> {
     let mut known: BTreeMap<GeometryRef, bool> = BTreeMap::new();
     let mut names = Names::new(design);

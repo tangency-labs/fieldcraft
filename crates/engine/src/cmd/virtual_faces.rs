@@ -88,16 +88,21 @@ fn faces_of(p: &Value) -> Result<(String, Vec<String>)> {
     Ok((body, names))
 }
 
-/// The open design's sets that name a face of `body` it no longer has.
+/// The open design's sets that name a face of `body` it no longer has; of a body that is gone
+/// itself, those that name it or a cell of it that is gone too.
 fn stale_sets(s: &Session, body: &str) -> Vec<String> {
-    let Some(shape) = s.design.as_deref().and_then(|d| d.body(body)) else { return Vec::new() };
-    let gone = |r: &GeometryRef| r.body == body && matches!(&r.entity, Entity::Face(f) if shape.faces_named(f).is_empty());
+    let Some(design) = s.design.as_deref() else { return Vec::new() };
+    let shape = design.body(body);
+    let gone = |r: &GeometryRef| match shape {
+        Some(shape) => r.body == body && matches!(&r.entity, Entity::Face(f) if shape.faces_named(f).is_empty()),
+        None => r.body.strip_prefix(body).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) && design.body(&r.body).is_none(),
+    };
     s.model.sets().iter().filter(|(_, set)| set.geometry.iter().any(gone)).map(|(n, _)| n.clone()).collect()
 }
 
-/// Apply the model's partitions, merges and splits to the design again, failing with the error of
-/// one of `features` (`merge <name>`, `split <name>`) when it has one; the meshes of `bodies` go
-/// (their faces changed).
+/// Apply the model's partitions, midsurfaces, merges and splits to the design again, failing with
+/// the error of one of `features` (`merge <name>`, `split <name>`, …) when it has one; the meshes
+/// of `bodies` go (their faces changed).
 pub(super) fn reapply(s: &mut Session, features: &[String], bodies: &[String], reply: Value) -> Result<Value> {
     let mut cleared = super::datum::recut(s)?;
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;

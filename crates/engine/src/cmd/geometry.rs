@@ -150,7 +150,8 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         .chain(fallback_warning)
         .chain(design.errors.iter().map(|e| e.warning()))
         .chain(names.warnings())
-        .chain(surface_bodies.iter().map(|b| surface_body_note(b)))
+        // One a midsurface made is the person's own asking.
+        .chain(surface_bodies.iter().filter(|b| !design.midsurfaces().iter().any(|m| m.body == **b)).map(|b| surface_body_note(b)))
         .collect();
     if let Err(e) = super::instances::sync_model_instances(&mut s.model, &design, true) {
         let _ = s.model.set_instances(Vec::new());

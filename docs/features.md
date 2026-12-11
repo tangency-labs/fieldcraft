@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-121 ready, 23 coming soon.
+122 ready, 22 coming soon.
 
 ## Geometry
 
@@ -28,7 +28,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Prepare | Split Face — Split a face along a datum plane for meshing only: two faces on its surface, the cut an edge between them | ready | `geometry.face.split`, (`geometry.face.split.delete`) |
 | Prepare | Defeature — Take small holes, fillets, chamfers and bosses out for meshing, from a proposal list with each one on or off | ready | `geometry.defeature`, `geometry.defeature.propose`, (`geometry.defeature.delete`) |
 | Prepare | Stitch — Close an imported surface's gaps under a tolerance: open points welded, T-junctions split | ready | `geometry.stitch`, (`geometry.stitch.delete`) |
-| Prepare | Midsurface — Extract midsurfaces of thin parts for shell meshes | coming soon (M8) |  |
+| Prepare | Midsurface — Turn a thin-walled solid into surfaces halfway through its walls for shell meshes, each with its thickness | ready | `geometry.midsurface`, `geometry.midsurface.propose`, (`geometry.midsurface.delete`) |
 
 ## Mesh
 
