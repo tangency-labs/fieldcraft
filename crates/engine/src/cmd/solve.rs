@@ -2537,7 +2537,8 @@ pub(crate) mod tests {
             for entries in [json!(1), json!(0), json!(-1), json!(2.5), json!(null), json!(2_000_000_001u64), json!(u64::MAX)] {
                 let e = s.execute(command, &json!({"step": step, "max_factor_entries": entries})).unwrap_err().to_string();
                 if entries == 1 {
-                    assert!(e.contains("bytes of factor values alone") && e.contains("limit is 1 entries"), "{command}: {e}");
+                    let expected_limit = if command == "solve.nonlinear" { "cached linear stiffness" } else { "bytes of factor values alone" };
+                    assert!(e.contains(expected_limit) && e.contains("limit is 1 entries"), "{command}: {e}");
                 }
                 assert_eq!(s.model, before, "{command}: {entries}");
                 assert_eq!(s.solved_steps().count(), results);

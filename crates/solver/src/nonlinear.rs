@@ -151,7 +151,7 @@ use crate::cholesky::FactorError;
 use crate::constraints::Reduction;
 use crate::contact::{self, ContactResult, Interface};
 use crate::ldlt::{Kind, Symmetric};
-use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block, add_entry};
+use crate::sparse::{Csr, ElementMatrix, NodeGraph, Scatter, add_block, add_dofs};
 use crate::system::{Elem, Mesh, add_element_thermal_loads, loads, temperature_loads, translation_block, translations};
 use crate::{Error, Limits, Result};
 
@@ -407,6 +407,11 @@ struct Problem<'a> {
     followers: Vec<Follower>,
     /// Springs (linear along their fixed directions), on the pattern.
     springs: Option<Csr>,
+    /// Assembled stiffness of all pure linear elastic elements (`kinematics(e).is_none()`), on
+    /// [`Self::pattern`]; `None` when every element requires nonlinear evaluation.
+    linear_stiffness: Option<Csr>,
+    /// Indices of elements evaluated per iteration (`kinematics(e).is_some()`), in label order.
+    nonlinear_elements: Vec<usize>,
     /// Large-deformation kinematics.
     finite: bool,
     /// Each element's global degrees of freedom, in its matrices' order, and the kinds per node.
@@ -419,9 +424,11 @@ struct Problem<'a> {
     /// The step's temperature field at λ = 1, per mesh node (`None` where the field leaves a
     /// node at its material's reference temperature); `None` without one.
     field: Option<Vec<Option<f64>>>,
-    /// The tangent's pattern, zero, and the mesh's node graph it comes from (contact adds the
-    /// blocks of its face pairs to it).
-    pattern: Csr,
+    /// Zero tangent template on the mesh pattern, kept only when [`Self::linear_stiffness`] is
+    /// `None` (otherwise [`Self::linear_stiffness`] seeds the tangent directly so no duplicate
+    /// zero CSR is held), and the mesh's node graph it comes from (contact adds the blocks of its
+    /// face pairs to it).
+    pattern: Option<Csr>,
     graph: NodeGraph,
     /// The contact pairs ([`crate::contact`]).
     contacts: Vec<Interface>,
@@ -492,6 +499,106 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// ½(K + sign Kᵀ) of a row-major m × m matrix: its symmetric (sign 1) or skew (−1) part.
 fn half(k: &[f64], m: usize, sign: f64) -> Vec<f64> {
     (0..m * m).map(|i| 0.5 * (k.get(i).copied().unwrap_or(0.0) + sign * k.get((i % m) * m + i / m).copied().unwrap_or(0.0))).collect()
+}
+
+/// Add `src` into `dst`, whose pattern must be equal to or a superset of `src`'s.
+fn add_csr(dst: &mut Csr, src: &Csr) -> Result<()> {
+    if dst.ptr == src.ptr && dst.idx == src.idx {
+        dst.val.iter_mut().zip(&src.val).for_each(|(x, v)| *x += v);
+        return Ok(());
+    }
+    for r in 0..src.n {
+        let (src_cols, src_vals) = src.row(r);
+        let (da, db) = (dst.ptr.get(r).copied().unwrap_or(0), dst.ptr.get(r + 1).copied().unwrap_or(0));
+        let dst_cols = dst.idx.get(da..db).ok_or_else(|| Error::Internal("pattern".into()))?;
+        let dst_vals = dst.val.get_mut(da..db).ok_or_else(|| Error::Internal("pattern".into()))?;
+        if dst_cols == src_cols {
+            dst_vals.iter_mut().zip(src_vals).for_each(|(x, v)| *x += v);
+            continue;
+        }
+        let mut j = 0;
+        for (&sc, &sv) in src_cols.iter().zip(src_vals) {
+            if sv == 0.0 {
+                continue;
+            }
+            while dst_cols.get(j).is_some_and(|&dc| dc < sc) {
+                j += 1;
+            }
+            if dst_cols.get(j) == Some(&sc) {
+                if let Some(x) = dst_vals.get_mut(j) {
+                    *x += sv;
+                }
+                j += 1;
+            } else {
+                return Err(Error::Internal("entry outside the pattern".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Memory (in 8-byte `f64` units, the unit of [`Limits::max_factor_entries`]) required to hold
+/// the cached linear elastic stiffness CSR on `graph`, or `0` when no element is cached (finite
+/// geometry or all path-dependent materials).
+fn linear_stiffness_budget(mesh: &Mesh, graph: &NodeGraph, finite: bool, materials: &[MaterialModel]) -> usize {
+    if finite || materials.iter().all(MaterialModel::is_path_dependent) {
+        return 0;
+    }
+    graph.matrix_bytes(&mesh.layout).div_ceil(std::mem::size_of::<f64>())
+}
+
+/// Partition elements into constant linear elastic ones (`!finite && !is_path_dependent`) and
+/// those evaluated per iteration. For linear elastic elements (`f_int = K_e u_e`, `tangent = K_e`,
+/// with any thermal strain already carried in the dead load vector), assemble their constant
+/// stiffness matrix once on `graph` in parallel rounds and label order.
+fn assemble_linear_stiffness(
+    mesh: &Mesh,
+    finite: bool,
+    materials: &[MaterialModel],
+    element_dofs: &[Vec<usize>],
+    element_kinds: &[DofSet],
+    graph: &NodeGraph,
+) -> Result<(Option<Csr>, Vec<usize>)> {
+    if finite {
+        return Ok((None, (0..mesh.elements.len()).collect()));
+    }
+    let mut linear_elements = Vec::new();
+    let mut nonlinear_elements = Vec::new();
+    for e in 0..mesh.elements.len() {
+        if materials.get(e).is_some_and(MaterialModel::is_path_dependent) {
+            nonlinear_elements.push(e);
+        } else {
+            linear_elements.push(e);
+        }
+    }
+    if linear_elements.is_empty() {
+        return Ok((None, nonlinear_elements));
+    }
+    let mut k_lin = graph.zero_matrix(&mesh.layout);
+    let layout = &mesh.layout;
+    for round in parallel::blocks(linear_elements.len(), ROUND) {
+        let slice = linear_elements.get(round).unwrap_or_default();
+        let matrices = parallel::map_grained(slice.len(), GRAIN, |i| -> Result<Matrix> {
+            let e = *slice.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
+            let el = mesh.elements.get(e).ok_or_else(|| Error::Internal("element index".into()))?;
+            el.kernel()?.stiffness(&el.d).map_err(|err| Error::element(el.label, err))
+        });
+        for (&e, computed) in slice.iter().zip(matrices) {
+            let ke = computed?;
+            let el = mesh.elements.get(e).ok_or_else(|| Error::Internal("element index".into()))?;
+            match el.reference {
+                Some(_) => {
+                    let dofs = element_dofs.get(e).ok_or_else(|| Error::Internal("element degrees of freedom".into()))?;
+                    add_dofs(&mut k_lin, dofs, &ke.data)?;
+                }
+                None => {
+                    let kinds = element_kinds.get(e).copied().ok_or_else(|| Error::Internal("element kinds".into()))?;
+                    add_block(&mut k_lin, layout, &el.nodes, kinds, &ke.data)?;
+                }
+            }
+        }
+    }
+    Ok((Some(k_lin), nonlinear_elements))
 }
 
 /// T_fᵀ K T_p (s u_p): the free equations' forces of the prescribed motions scaled by `s`.
@@ -631,11 +738,7 @@ impl Problem<'_> {
         let at = |err| Error::element(el.label, err);
         let ue = self.element_vector(e, u);
         let kernel = el.kernel()?;
-        let Some(kin) = self.kinematics(e) else {
-            let k = kernel.stiffness(&el.d).map_err(at)?;
-            let f = k.mul_vec(&ue);
-            return Ok((f, tangent.then_some(k), committed.to_vec()));
-        };
+        let kin = self.kinematics(e).ok_or_else(|| Error::Internal("linear elastic element evaluated outside cached linear stiffness".into()))?;
         let material = self.materials.get(e).ok_or_else(|| Error::Internal("element material".into()))?;
         let mut updated = committed.to_vec();
         let (nodal, reference) = split_reference(el, &ue);
@@ -709,9 +812,10 @@ impl Problem<'_> {
             let empty = contact::Committed::default();
             states.push(c.evaluate(self.mesh, u, reference, contact.get(i).unwrap_or(&empty), band, tangent, &mut internal, &mut blocks)?);
         }
+        let linear_k_seeded = blocks.is_empty() && self.linear_stiffness.is_some();
         let mut k = tangent.then(|| {
             if blocks.is_empty() {
-                self.pattern.clone()
+                self.linear_stiffness.as_ref().or(self.pattern.as_ref()).cloned().unwrap_or_else(|| self.graph.zero_matrix(layout))
             } else {
                 self.graph.with_blocks(blocks.iter().map(|(nodes, _)| nodes.as_slice())).zero_matrix(layout)
             }
@@ -723,69 +827,76 @@ impl Problem<'_> {
                 add_block(k, layout, nodes, kinds, &translation_block(data, nodes.len(), kinds))?;
             }
         }
-        let mut history = Vec::with_capacity(self.mesh.elements.len());
-        let mut scatter = k.as_ref().map(|_| Scatter::new(layout.slots()));
-        for round in parallel::blocks(self.mesh.elements.len(), ROUND) {
-            let start = round.start;
-            let computed: Vec<_> = parallel::map_grained(round.len(), GRAIN, |i| {
-                self.element(start + i, u, lambda, tangent, committed.get(start + i).map(Vec::as_slice).unwrap_or_default())
-            })
-            .into_iter()
-            .collect::<Result<_>>()?;
-            let mut tangents = Vec::with_capacity(if k.is_some() { computed.len() } else { 0 });
-            for (i, (f, ke, updated)) in computed.into_iter().enumerate() {
-                history.push(updated);
-                let e = start + i;
-                if self.mesh.elements.get(e).is_none() {
-                    return Err(Error::Internal("element index".into()));
-                }
-                for (d, v) in self.element_dofs.get(e).into_iter().flatten().zip(&f) {
-                    if let Some(x) = internal.get_mut(*d) {
-                        *x += v;
+        let mut history: Vec<Vec<f64>> = if self.linear_stiffness.is_some() {
+            (0..self.mesh.elements.len())
+                .map(|e| if self.kinematics(e).is_none() { committed.get(e).cloned().unwrap_or_default() } else { Vec::new() })
+                .collect()
+        } else {
+            vec![Vec::new(); self.mesh.elements.len()]
+        };
+        if !self.nonlinear_elements.is_empty() {
+            let mut scatter = k.as_ref().map(|_| Scatter::new(layout.slots()));
+            for round in parallel::blocks(self.nonlinear_elements.len(), ROUND) {
+                let slice = self.nonlinear_elements.get(round).unwrap_or_default();
+                let computed: Vec<_> = parallel::map_grained(slice.len(), GRAIN, |i| {
+                    let e = *slice.get(i).ok_or_else(|| Error::Internal("element index".into()))?;
+                    self.element(e, u, lambda, tangent, committed.get(e).map(Vec::as_slice).unwrap_or_default())
+                })
+                .into_iter()
+                .collect::<Result<_>>()?;
+                let mut tangents = Vec::with_capacity(if k.is_some() { computed.len() } else { 0 });
+                for (&e, (f, ke, updated)) in slice.iter().zip(computed) {
+                    if let Some(slot) = history.get_mut(e) {
+                        *slot = updated;
+                    }
+                    if self.mesh.elements.get(e).is_none() {
+                        return Err(Error::Internal("element index".into()));
+                    }
+                    for (d, v) in self.element_dofs.get(e).into_iter().flatten().zip(&f) {
+                        if let Some(x) = internal.get_mut(*d) {
+                            *x += v;
+                        }
+                    }
+                    if let Some(ke) = ke {
+                        tangents.push((e, ke));
                     }
                 }
-                if let Some(ke) = ke {
-                    tangents.push((e, ke));
+                if let (Some(k), Some(scatter)) = (k.as_mut(), scatter.as_mut()) {
+                    let entries: Vec<ElementMatrix<'_>> = tangents
+                        .iter()
+                        .map(|(e, ke)| {
+                            let el = self.mesh.elements.get(*e).ok_or_else(|| Error::Internal("element index".into()))?;
+                            match el.reference {
+                                Some(_) => {
+                                    let dofs = self.element_dofs.get(*e).ok_or_else(|| Error::Internal("element degrees of freedom".into()))?;
+                                    Ok(ElementMatrix::Dofs { dofs, data: &ke.data })
+                                }
+                                None => {
+                                    let kinds = self.element_kinds.get(*e).copied().ok_or_else(|| Error::Internal("element kinds".into()))?;
+                                    Ok(ElementMatrix::Block { nodes: &el.nodes, kinds, data: &ke.data })
+                                }
+                            }
+                        })
+                        .collect::<Result<_>>()?;
+                    scatter.add(k, layout, &entries)?;
                 }
             }
-            if let (Some(k), Some(scatter)) = (k.as_mut(), scatter.as_mut()) {
-                let entries: Vec<ElementMatrix<'_>> = tangents
-                    .iter()
-                    .map(|(e, ke)| {
-                        let el = self.mesh.elements.get(*e).ok_or_else(|| Error::Internal("element index".into()))?;
-                        match el.reference {
-                            Some(_) => {
-                                let dofs = self.element_dofs.get(*e).ok_or_else(|| Error::Internal("element degrees of freedom".into()))?;
-                                Ok(ElementMatrix::Dofs { dofs, data: &ke.data })
-                            }
-                            None => {
-                                let kinds = self.element_kinds.get(*e).copied().ok_or_else(|| Error::Internal("element kinds".into()))?;
-                                Ok(ElementMatrix::Block { nodes: &el.nodes, kinds, data: &ke.data })
-                            }
-                        }
-                    })
-                    .collect::<Result<_>>()?;
-                scatter.add(k, layout, &entries)?;
+        }
+        // Evaluating `(Σ_e K_e)·u` via CSR `mul_add` changes the floating-point summation order
+        // relative to element-by-element `Σ_e (K_e u_e)` (differing only within summation
+        // rounding), while remaining bit-identical across thread counts because each CSR row sums
+        // in sorted column order.
+        if let Some(k_lin) = &self.linear_stiffness {
+            k_lin.mul_add(u, &mut internal);
+            if !linear_k_seeded && let Some(k) = k.as_mut() {
+                add_csr(k, k_lin)?;
             }
         }
         if let Some(s) = &self.springs {
-            let mut ku = vec![0.0; s.n];
-            s.mul(u.get(..s.n).unwrap_or_default(), &mut ku);
-            for (x, v) in internal.iter_mut().zip(&ku) {
-                *x += v;
-            }
+            s.mul_add(u, &mut internal);
             // On the mesh's pattern, which contact may have extended.
             if let Some(k) = k.as_mut() {
-                if k.ptr == s.ptr && k.idx == s.idx {
-                    k.val.iter_mut().zip(&s.val).for_each(|(x, v)| *x += v);
-                } else {
-                    for r in 0..s.n {
-                        let (cols, vals) = s.row(r);
-                        for (c, v) in cols.iter().zip(vals).filter(|(_, v)| **v != 0.0) {
-                            add_entry(k, r, *c, *v)?;
-                        }
-                    }
-                }
+                add_csr(k, s)?;
             }
         }
         let mut external = self.evaluate_dead(lambda);
@@ -827,7 +938,8 @@ impl Problem<'_> {
             return Ok(None);
         }
         let layout = &self.mesh.layout;
-        let (mut skew, mut whole) = (self.pattern.clone(), self.pattern.clone());
+        let base = self.pattern.as_ref().cloned().unwrap_or_else(|| self.graph.zero_matrix(layout));
+        let (mut skew, mut whole) = (base.clone(), base);
         for f in &self.followers {
             let (_, kl) = self.follower(f, u, lambda)?;
             add_block(&mut skew, layout, &f.nodes, self.mesh.translation_kinds(), &half(&kl, f.dofs.len(), -1.0))?;
@@ -1748,8 +1860,25 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         }
         None => Vec::new(),
     };
+    let materials: Vec<MaterialModel> = mesh
+        .elements
+        .iter()
+        .map(|e| match &e.plastic {
+            Some(j2) => MaterialModel::Plastic(j2.clone()),
+            None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
+        })
+        .collect();
+    let k_lin_entries = linear_stiffness_budget(&mesh, &graph, settings.nonlinear_geometry, &materials);
+    if k_lin_entries > limits.max_factor_entries {
+        let bytes = k_lin_entries as u128 * std::mem::size_of::<f64>() as u128;
+        return Err(Error::Limit(format!(
+            "the cached linear stiffness matrix needs {k_lin_entries} entries ({bytes} bytes); the limit is {} entries (refine less or raise max_factor_entries)",
+            limits.max_factor_entries
+        )));
+    }
+    let remaining_limits = Limits { max_factor_entries: limits.max_factor_entries - k_lin_entries, ..*limits };
     let setup = Setup { model, resolved: &resolved, mesh: &mesh, step };
-    let red = reduction_from(&setup, true, &order, budget(limits, &mesh, &graph, 1), prev_state.map(|_| u0.as_slice()), &mut warnings)?;
+    let red = reduction_from(&setup, true, &order, budget(&remaining_limits, &mesh, &graph, 1), prev_state.map(|_| u0.as_slice()), &mut warnings)?;
     let couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry)?;
     if prev_state.is_some() && !couplings.is_empty() {
         return Err(Error::NotSupported(format!(
@@ -1778,14 +1907,6 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let contacts = Interface::all(model, &resolved, &mesh, settings.nonlinear_geometry, &mut warnings)?;
     let element_kinds = mesh.elements.iter().map(|e| Ok(e.kernel()?.dofs().node)).collect::<Result<Vec<_>>>()?;
     let element_dofs = mesh.elements.iter().zip(&element_kinds).map(|(e, kinds)| e.dofs(&mesh.layout, *kinds)).collect::<Result<Vec<_>>>()?;
-    let materials: Vec<MaterialModel> = mesh
-        .elements
-        .iter()
-        .map(|e| match &e.plastic {
-            Some(j2) => MaterialModel::Plastic(j2.clone()),
-            None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
-        })
-        .collect();
     // Elements on their linear stiffness take the thermal strain as the equivalent nodal
     // forces, a dead load proportional to the load factor like the temperatures.
     if let Some(field) = field.as_ref() {
@@ -1815,6 +1936,9 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         None => Vec::new(),
     };
     let prev_temps = prev_state.and_then(|es| es.temperatures.clone());
+    let (linear_stiffness, nonlinear_elements) =
+        assemble_linear_stiffness(&mesh, settings.nonlinear_geometry, &materials, &element_dofs, &element_kinds, &graph)?;
+    let pattern = linear_stiffness.is_none().then(|| graph.zero_matrix(&mesh.layout));
     let problem = Problem {
         mesh: &mesh,
         red,
@@ -1828,13 +1952,15 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         scheduled,
         followers: follower_loads,
         springs,
+        linear_stiffness,
+        nonlinear_elements,
         finite: settings.nonlinear_geometry,
         element_dofs,
         element_kinds,
         materials,
         prev_temps,
         field,
-        pattern: graph.zero_matrix(&mesh.layout),
+        pattern,
         graph,
         contacts,
     };
@@ -1877,7 +2003,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let mut run = Run {
         problem,
         settings,
-        limits,
+        limits: &remaining_limits,
         force_scale: init_scale,
         force_floor: None,
         moment_scale: init_moment,
@@ -2626,7 +2752,8 @@ mod tests {
     use super::*;
     use crate::analysis::reduction;
     use fieldcraft_model::{
-        Coupling, CouplingKind, Distribution, Dofs, Elastic, ElementKind, Formulation, Material, ReferencePoint, Section, Set, Target,
+        Contact, ContactSurfaces, Coupling, CouplingKind, Directional, Distribution, Dofs, Elastic, ElementFace, ElementKind, Formulation, Hardening,
+        Material, ReferencePoint, Section, Set, Target, Thermal,
     };
 
     fn coupled_cantilever_model(max_iterations: u32, force: [f64; 3], moment: [f64; 3]) -> Model {
@@ -2711,8 +2838,11 @@ mod tests {
         let couplings = FiniteCouplings::new(model, &resolved, &mesh, step, &red, settings.nonlinear_geometry).unwrap();
         let dead = loads(model, &resolved, &mesh, step, &red.active).unwrap();
         let element_kinds: Vec<_> = mesh.elements.iter().map(|e| e.kernel().unwrap().dofs().node).collect();
-        let element_dofs = mesh.elements.iter().zip(&element_kinds).map(|(e, k)| e.dofs(&mesh.layout, *k).unwrap()).collect();
-        let materials = mesh.elements.iter().map(|e| MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref())).collect();
+        let element_dofs: Vec<Vec<usize>> = mesh.elements.iter().zip(&element_kinds).map(|(e, k)| e.dofs(&mesh.layout, *k).unwrap()).collect();
+        let materials: Vec<MaterialModel> = mesh.elements.iter().map(|e| MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref())).collect();
+        let (linear_stiffness, nonlinear_elements) =
+            assemble_linear_stiffness(&mesh, settings.nonlinear_geometry, &materials, &element_dofs, &element_kinds, &graph).unwrap();
+        let pattern = linear_stiffness.is_none().then(|| graph.zero_matrix(&mesh.layout));
         let problem = Problem {
             mesh: &mesh,
             red,
@@ -2726,13 +2856,15 @@ mod tests {
             scheduled: Vec::new(),
             followers: Vec::new(),
             springs: None,
+            linear_stiffness,
+            nonlinear_elements,
             finite: settings.nonlinear_geometry,
             element_dofs,
             element_kinds,
             materials,
             prev_temps: None,
             field: None,
-            pattern: graph.zero_matrix(&mesh.layout),
+            pattern,
             graph,
             contacts: Vec::new(),
         };
@@ -2881,5 +3013,689 @@ mod tests {
             let u_restored = run.problem.expand_state(&c1.state, 0.02);
             assert_eq!(u_restored, run.reference);
         });
+    }
+
+    fn build_hex8_cantilever(
+        nx: u32,
+        ny: u32,
+        nz: u32,
+        size: [f64; 3],
+        plastic_cols: u32,
+        tip_force: [f64; 3],
+        with_thermal: bool,
+        nonlinear_geometry: bool,
+        line_search: bool,
+        increment: f64,
+    ) -> Model {
+        let mut model = Model::default();
+        let node_label = |ix: u32, iy: u32, iz: u32| ix * (ny + 1) * (nz + 1) + iy * (nz + 1) + iz + 1;
+        let mut root_nodes = Vec::new();
+        let mut tip_nodes = Vec::new();
+        let mut hot_nodes = Vec::new();
+        for ix in 0..=nx {
+            for iy in 0..=ny {
+                for iz in 0..=nz {
+                    let label = node_label(ix, iy, iz);
+                    let xyz =
+                        [size[0] * f64::from(ix) / f64::from(nx), size[1] * f64::from(iy) / f64::from(ny), size[2] * f64::from(iz) / f64::from(nz)];
+                    model.set_node(label, xyz).unwrap();
+                    if ix == 0 {
+                        root_nodes.push(label);
+                    }
+                    if ix == nx {
+                        tip_nodes.push(label);
+                    }
+                    if iz == nz {
+                        hot_nodes.push(label);
+                    }
+                }
+            }
+        }
+        let mut plastic_elems = Vec::new();
+        let mut elastic_elems = Vec::new();
+        for ix in 0..nx {
+            for iy in 0..ny {
+                for iz in 0..nz {
+                    let eid = ix * ny * nz + iy * nz + iz + 1;
+                    let nodes = vec![
+                        node_label(ix, iy, iz),
+                        node_label(ix + 1, iy, iz),
+                        node_label(ix + 1, iy + 1, iz),
+                        node_label(ix, iy + 1, iz),
+                        node_label(ix, iy, iz + 1),
+                        node_label(ix + 1, iy, iz + 1),
+                        node_label(ix + 1, iy + 1, iz + 1),
+                        node_label(ix, iy + 1, iz + 1),
+                    ];
+                    model.set_element(eid, ElementKind::Hex8, nodes).unwrap();
+                    if ix < plastic_cols {
+                        plastic_elems.push(eid);
+                    } else {
+                        elastic_elems.push(eid);
+                    }
+                }
+            }
+        }
+        model.add_set("root", Set { nodes: root_nodes, ..Set::default() }).unwrap();
+        model.add_set("tip", Set { nodes: tip_nodes, ..Set::default() }).unwrap();
+        if with_thermal {
+            model.add_set("hot", Set { nodes: hot_nodes, ..Set::default() }).unwrap();
+        }
+        let thermal =
+            with_thermal.then(|| Thermal { expansion: Some(Directional::Isotropic(1.2e-5)), reference_temperature: 20.0, ..Thermal::default() });
+        if !elastic_elems.is_empty() {
+            model.add_set("elastic", Set { elements: elastic_elems, ..Set::default() }).unwrap();
+            model
+                .add_material(
+                    "Elastic",
+                    Material { elastic: Some(Elastic::Isotropic { young: 200_000.0, poisson: 0.3 }), thermal, ..Material::default() },
+                )
+                .unwrap();
+            model
+                .add_section(
+                    "ElasticSolid",
+                    Section {
+                        set: "elastic".into(),
+                        material: "Elastic".into(),
+                        kind: SectionKind::Solid {},
+                        formulation: Formulation::default(),
+                        reference_point: None,
+                    },
+                )
+                .unwrap();
+        }
+        if !plastic_elems.is_empty() {
+            model.add_set("plastic", Set { elements: plastic_elems, ..Set::default() }).unwrap();
+            model
+                .add_material(
+                    "PlasticMat",
+                    Material {
+                        elastic: Some(Elastic::Isotropic { young: 200_000.0, poisson: 0.3 }),
+                        plastic: Some(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 20_000.0, hardening: Hardening::Isotropic }),
+                        thermal,
+                        ..Material::default()
+                    },
+                )
+                .unwrap();
+            model
+                .add_section(
+                    "PlasticSolid",
+                    Section {
+                        set: "plastic".into(),
+                        material: "PlasticMat".into(),
+                        kind: SectionKind::Solid {},
+                        formulation: Formulation::default(),
+                        reference_point: None,
+                    },
+                )
+                .unwrap();
+        }
+        model
+            .add_boundary_condition("Clamp", BoundaryCondition::Displacement { target: Target::Set("root".into()), values: [Some(0.0); 6] })
+            .unwrap();
+        let has_force = tip_force.iter().any(|v| *v != 0.0);
+        if has_force {
+            model
+                .add_load("TipForce", Load::Force { target: Target::Set("tip".into()), vector: tip_force, distribution: Distribution::Total })
+                .unwrap();
+        }
+        if with_thermal {
+            model.add_load("Heat", Load::Temperature { target: Target::Set("hot".into()), value: 220.0 }).unwrap();
+        }
+        model
+            .add_step(
+                Step::new(
+                    "Step",
+                    Procedure::NonlinearStatic(NonlinearStatic {
+                        nonlinear_geometry,
+                        line_search,
+                        initial_increment: increment,
+                        min_increment: 1e-4,
+                        max_increment: increment,
+                        ..NonlinearStatic::default()
+                    }),
+                ),
+                None,
+            )
+            .unwrap();
+        model.set_boundary_condition_active("Step", "Clamp", true).unwrap();
+        if has_force {
+            model.set_load_active("Step", "TipForce", true).unwrap();
+        }
+        if with_thermal {
+            model.set_load_active("Step", "Heat", true).unwrap();
+        }
+        model
+    }
+
+    fn build_elastic_contact_blocks(nx: u32, ny: u32) -> Model {
+        let mut model = Model::default();
+        let per_block_nodes = (nx + 1) * (ny + 1) * 2;
+        let per_block_elems = nx * ny;
+        let node_label = |block: u32, ix: u32, iy: u32, iz: u32| block * per_block_nodes + ix * (ny + 1) * 2 + iy * 2 + iz + 1;
+        let mut base_nodes = Vec::new();
+        let mut upper_nodes = Vec::new();
+        let mut top_nodes = Vec::new();
+        for block in 0..2u32 {
+            for ix in 0..=nx {
+                for iy in 0..=ny {
+                    for iz in 0..=1u32 {
+                        let label = node_label(block, ix, iy, iz);
+                        model.set_node(label, [f64::from(ix), f64::from(iy), f64::from(block + iz)]).unwrap();
+                        if block == 0 && iz == 0 {
+                            base_nodes.push(label);
+                        }
+                        if block == 1 {
+                            upper_nodes.push(label);
+                            if iz == 1 {
+                                top_nodes.push(label);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut all_elems = Vec::new();
+        let mut main_faces = Vec::new();
+        let mut secondary_faces = Vec::new();
+        for block in 0..2u32 {
+            for ix in 0..nx {
+                for iy in 0..ny {
+                    let eid = block * per_block_elems + ix * ny + iy + 1;
+                    let nodes = vec![
+                        node_label(block, ix, iy, 0),
+                        node_label(block, ix + 1, iy, 0),
+                        node_label(block, ix + 1, iy + 1, 0),
+                        node_label(block, ix, iy + 1, 0),
+                        node_label(block, ix, iy, 1),
+                        node_label(block, ix + 1, iy, 1),
+                        node_label(block, ix + 1, iy + 1, 1),
+                        node_label(block, ix, iy + 1, 1),
+                    ];
+                    model.set_element(eid, ElementKind::Hex8, nodes).unwrap();
+                    all_elems.push(eid);
+                    if block == 0 {
+                        main_faces.push(ElementFace { element: eid, face: 2 });
+                    } else {
+                        secondary_faces.push(ElementFace { element: eid, face: 1 });
+                    }
+                }
+            }
+        }
+        model.add_set("all", Set { elements: all_elems, ..Set::default() }).unwrap();
+        model.add_set("base", Set { nodes: base_nodes, ..Set::default() }).unwrap();
+        model.add_set("upper", Set { nodes: upper_nodes, ..Set::default() }).unwrap();
+        model.add_set("top", Set { nodes: top_nodes, ..Set::default() }).unwrap();
+        model.add_set("main", Set { faces: main_faces, ..Set::default() }).unwrap();
+        model.add_set("secondary", Set { faces: secondary_faces, ..Set::default() }).unwrap();
+        model
+            .add_material("Elastic", Material { elastic: Some(Elastic::Isotropic { young: 1000.0, poisson: 0.25 }), ..Material::default() })
+            .unwrap();
+        model
+            .add_section(
+                "Solid",
+                Section {
+                    set: "all".into(),
+                    material: "Elastic".into(),
+                    kind: SectionKind::Solid {},
+                    formulation: Formulation::default(),
+                    reference_point: None,
+                },
+            )
+            .unwrap();
+        model
+            .add_step(
+                Step::new(
+                    "Step",
+                    Procedure::NonlinearStatic(NonlinearStatic {
+                        nonlinear_geometry: false,
+                        initial_increment: 0.5,
+                        max_increment: 0.5,
+                        ..NonlinearStatic::default()
+                    }),
+                ),
+                None,
+            )
+            .unwrap();
+        for (name, values) in [
+            ("base", [Some(0.0), Some(0.0), Some(0.0), None, None, None]),
+            ("upper", [Some(0.0), Some(0.0), None, None, None, None]),
+            ("top", [None, None, Some(-0.02), None, None, None]),
+        ] {
+            model.add_boundary_condition(name, BoundaryCondition::Displacement { target: Target::Set(name.into()), values }).unwrap();
+            model.set_boundary_condition_active("Step", name, true).unwrap();
+        }
+        model.add_contact("Interface", Contact::new(ContactSurfaces::Pair { main: "main".into(), secondary: "secondary".into() })).unwrap();
+        model
+    }
+
+    fn build_test_problem<'a>(model: &Model, resolved: &fieldcraft_model::Resolved, mesh: &'a Mesh, step_name: &str) -> Problem<'a> {
+        let limits = Limits::default();
+        let step = model.step(step_name).unwrap();
+        let Procedure::NonlinearStatic(settings) = &step.procedure else { panic!("expected nonlinear static step") };
+        let (graph, order) = pattern(mesh);
+        let mut warnings = Vec::new();
+        let setup = Setup { model, resolved, mesh, step };
+        let red = reduction(&setup, true, &order, budget(&limits, mesh, &graph, 1), &mut warnings).unwrap();
+        let couplings = FiniteCouplings::new(model, resolved, mesh, step, &red, settings.nonlinear_geometry).unwrap();
+        let mut dead_end = loads(model, resolved, mesh, step, &red.active).unwrap();
+        let field = temperature_loads(model, resolved, mesh, step).unwrap();
+        let contacts = Interface::all(model, resolved, mesh, settings.nonlinear_geometry, &mut warnings).unwrap();
+        let element_kinds: Vec<DofSet> = mesh.elements.iter().map(|e| e.kernel().unwrap().dofs().node).collect();
+        let element_dofs: Vec<Vec<usize>> = mesh.elements.iter().zip(&element_kinds).map(|(e, k)| e.dofs(&mesh.layout, *k).unwrap()).collect();
+        let materials: Vec<MaterialModel> = mesh
+            .elements
+            .iter()
+            .map(|e| match &e.plastic {
+                Some(j2) => MaterialModel::Plastic(j2.clone()),
+                None => MaterialModel::from_elasticity(&e.d, e.hyperelastic.as_ref()),
+            })
+            .collect();
+        if let Some(field) = field.as_ref() {
+            let linear: Vec<bool> = materials.iter().map(|m| !settings.nonlinear_geometry && !m.is_path_dependent()).collect();
+            add_element_thermal_loads(&mut dead_end, mesh, field, &[], |i| linear.get(i).copied().unwrap_or(false)).unwrap();
+        }
+        let committed0: Vec<Vec<f64>> =
+            mesh.elements.iter().zip(&materials).map(|(e, m)| vec![0.0; e.kernel().unwrap().nonlinear_history_len(m)]).collect();
+        let contact0: Vec<contact::Committed> = contacts.iter().map(Interface::committed).collect();
+        let (linear_stiffness, nonlinear_elements) =
+            assemble_linear_stiffness(mesh, settings.nonlinear_geometry, &materials, &element_dofs, &element_kinds, &graph).unwrap();
+        let pattern = linear_stiffness.is_none().then(|| graph.zero_matrix(&mesh.layout));
+        Problem {
+            mesh,
+            red,
+            couplings,
+            u0: Vec::new(),
+            committed0,
+            contact0,
+            dead_start: vec![0.0; mesh.dofs()],
+            dead_end,
+            released_free: Vec::new(),
+            scheduled: Vec::new(),
+            followers: Vec::new(),
+            springs: None,
+            linear_stiffness,
+            nonlinear_elements,
+            finite: settings.nonlinear_geometry,
+            element_dofs,
+            element_kinds,
+            materials,
+            prev_temps: None,
+            field,
+            pattern,
+            graph,
+            contacts,
+        }
+    }
+
+    /// Higham's `γ_n = n u / (1 − n u)` with IEEE-754 binary64 unit roundoff `u = ε / 2`
+    /// (N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM 2002, §3.1).
+    fn higham_gamma(n: usize) -> f64 {
+        let nu = (n as f64) * (0.5 * f64::EPSILON);
+        nu / (1.0 - nu)
+    }
+
+    /// Infinity-norm condition number `κ_∞(K_ff) = ‖K_ff‖_∞ ‖K_ff⁻¹‖_∞` of a small symmetric
+    /// positive-definite reduced stiffness matrix, via its Cholesky factor (`‖K_ff⁻¹‖_∞ = ‖K_ff⁻¹‖_1`
+    /// by symmetry).
+    fn condition_number_inf(kff: &Csr) -> f64 {
+        let k_inf = (0..kff.n).map(|r| kff.row(r).1.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0f64, f64::max);
+        let chol = factor_raw(kff, &Limits::default()).unwrap();
+        let mut inv_inf = 0.0f64;
+        for j in 0..kff.n {
+            let mut col = vec![0.0; kff.n];
+            col[j] = 1.0;
+            chol.solve(&mut col).unwrap();
+            inv_inf = inv_inf.max(col.iter().map(|v| v.abs()).sum::<f64>());
+        }
+        k_inf * inv_inf
+    }
+
+    /// Test-only uncached reference evaluator: evaluates every element individually (using
+    /// `kernel.stiffness` for linear elastic elements and `problem.element` for nonlinear ones)
+    /// without using `problem.linear_stiffness`.
+    fn evaluate_uncached_reference(
+        problem: &Problem<'_>,
+        u: &[f64],
+        lambda: f64,
+        tangent: bool,
+        committed: &[Vec<f64>],
+        contact: &[contact::Committed],
+        reference: &[f64],
+        band: f64,
+    ) -> Evaluation {
+        let layout = &problem.mesh.layout;
+        let n = u.len();
+        let mut internal = vec![0.0; n];
+        let mut blocks = contact::Blocks::new();
+        let mut states = Vec::with_capacity(problem.contacts.len());
+        for (i, c) in problem.contacts.iter().enumerate() {
+            let empty = contact::Committed::default();
+            states.push(c.evaluate(problem.mesh, u, reference, contact.get(i).unwrap_or(&empty), band, tangent, &mut internal, &mut blocks).unwrap());
+        }
+        let mut k = tangent.then(|| {
+            if blocks.is_empty() {
+                problem.graph.zero_matrix(layout)
+            } else {
+                problem.graph.with_blocks(blocks.iter().map(|(nodes, _)| nodes.as_slice())).zero_matrix(layout)
+            }
+        });
+        if let Some(k) = k.as_mut() {
+            let kinds = problem.mesh.translation_kinds();
+            for (nodes, data) in &blocks {
+                add_block(k, layout, nodes, kinds, &translation_block(data, nodes.len(), kinds)).unwrap();
+            }
+        }
+        let mut history = vec![Vec::new(); problem.mesh.elements.len()];
+        for e in 0..problem.mesh.elements.len() {
+            let el = &problem.mesh.elements[e];
+            let (f, ke, updated) = if problem.kinematics(e).is_none() {
+                let ue = problem.element_vector(e, u);
+                let ke = el.kernel().unwrap().stiffness(&el.d).unwrap();
+                let f = ke.mul_vec(&ue);
+                (f, tangent.then_some(ke), committed.get(e).cloned().unwrap_or_default())
+            } else {
+                problem.element(e, u, lambda, tangent, committed.get(e).map(Vec::as_slice).unwrap_or_default()).unwrap()
+            };
+            history[e] = updated;
+            for (d, v) in problem.element_dofs[e].iter().zip(&f) {
+                internal[*d] += *v;
+            }
+            if let (Some(k), Some(ke)) = (k.as_mut(), ke) {
+                match el.reference {
+                    Some(_) => add_dofs(k, &problem.element_dofs[e], &ke.data).unwrap(),
+                    None => add_block(k, layout, &el.nodes, problem.element_kinds[e], &ke.data).unwrap(),
+                }
+            }
+        }
+        let external = problem.evaluate_dead(lambda);
+        Evaluation { internal, external, tangent: k, history, contact: states }
+    }
+
+    fn compare_cached_vs_uncached(model: &Model, step_name: &str, end: &EndState, lambda: f64, expect_contact_extension: bool) -> (bool, usize) {
+        let resolved = model.resolve().unwrap();
+        let mesh = Mesh::new(model, &resolved, Limits::default().max_dofs).unwrap();
+        let cached = build_test_problem(model, &resolved, &mesh, step_name);
+        let zero_ref = vec![0.0; end.u.len()];
+        let n = end.u.len();
+        let k_lin = cached.linear_stiffness.as_ref().expect("expected cached linear stiffness");
+
+        // Componentwise Higham (2002, §3.1) rounding-error bounds comparing cached `(Σ_e K_e)·u`
+        // against uncached `Σ_e (K_e u_e)`, and cached vs uncached tangent assembly.
+        // Per DOF `i`:
+        //   - `lin_valence[i]`: linear elements `v_i` incident on `i`,
+        //   - `nl_valence[i]`: nonlinear elements `w_i` incident on `i`,
+        //   - `lin_max_dofs[i]`: max element DOF width `m_i` among linear elements incident on `i`,
+        //   - `lin_abs_ku[i]`: `S_i = Σ_{e ∈ L} (|K_e| |u_e|)_i` (cancellation-aware condition sum),
+        //   - `other_abs_f[i]`: `|f_contact,i| + Σ_{e ∈ N} |f_{e,i}|`.
+        let mut lin_valence = vec![0usize; n];
+        let mut nl_valence = vec![0usize; n];
+        let mut lin_max_dofs = vec![0usize; n];
+        let mut lin_abs_ku = vec![0.0f64; n];
+        let mut other_abs_f = vec![0.0f64; n];
+        let mut contact_f = vec![0.0f64; n];
+        let mut contact_blocks = contact::Blocks::new();
+        for (i, c) in cached.contacts.iter().enumerate() {
+            let empty = contact::Committed::default();
+            let _ = c
+                .evaluate(cached.mesh, &end.u, &zero_ref, end.contact.get(i).unwrap_or(&empty), 0.0, true, &mut contact_f, &mut contact_blocks)
+                .unwrap();
+        }
+        for i in 0..n {
+            other_abs_f[i] = contact_f[i].abs();
+        }
+
+        let mut linear_ke: Vec<(usize, Matrix)> = Vec::new();
+        let mut nonlinear_ke: Vec<(usize, Matrix)> = Vec::new();
+        for e in 0..mesh.elements.len() {
+            let dofs = &cached.element_dofs[e];
+            if cached.kinematics(e).is_none() {
+                let el = &mesh.elements[e];
+                let ke = el.kernel().unwrap().stiffness(&el.d).unwrap();
+                let m = dofs.len();
+                let ue: Vec<f64> = dofs.iter().map(|&d| end.u[d]).collect();
+                for (r, &gi) in dofs.iter().enumerate() {
+                    lin_valence[gi] += 1;
+                    lin_max_dofs[gi] = lin_max_dofs[gi].max(m);
+                    let abs_dot: f64 = (0..m).map(|c| ke.data[r * m + c].abs() * ue[c].abs()).sum();
+                    lin_abs_ku[gi] += abs_dot;
+                }
+                linear_ke.push((e, ke));
+            } else {
+                let (f, ke, _) = cached.element(e, &end.u, lambda, true, end.committed.get(e).map(Vec::as_slice).unwrap_or_default()).unwrap();
+                for (&gi, &fv) in dofs.iter().zip(&f) {
+                    nl_valence[gi] += 1;
+                    other_abs_f[gi] += fv.abs();
+                }
+                nonlinear_ke.push((e, ke.unwrap()));
+            }
+        }
+
+        for with_tangent in [true, false] {
+            let ec = cached.evaluate(&end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0).unwrap();
+            let eu = evaluate_uncached_reference(&cached, &end.u, lambda, with_tangent, &end.committed, &end.contact, &zero_ref, 0.0);
+            for i in 0..n {
+                let v = lin_valence[i];
+                let w = nl_valence[i];
+                let r = k_lin.row(i).0.len();
+                let m = lin_max_dofs[i];
+                // Cached error ≤ γ_{w+1} · other_abs_f[i] + γ_{r+v} · S_i (assembly γ_{v-1}, SpMV γ_r, final add).
+                // Uncached error ≤ γ_{v+w} · other_abs_f[i] + γ_{m+v+w} · S_i (element matvec γ_m, scatter γ_{v+w}).
+                let bound =
+                    (higham_gamma(w + 1) + higham_gamma(v + w)) * other_abs_f[i] + (higham_gamma(r + v) + higham_gamma(m + v + w)) * lin_abs_ku[i];
+                let err = (ec.internal[i] - eu.internal[i]).abs();
+                assert!(
+                    err <= bound,
+                    "internal force mismatch at dof {i} (tangent={with_tangent}): err={err:.3e} > Higham bound={bound:.3e} (v={v}, w={w}, r={r}, m={m})"
+                );
+            }
+            assert_eq!(ec.external, eu.external);
+            assert_eq!(ec.history, eu.history);
+            if with_tangent {
+                let kc = ec.tangent.as_ref().unwrap();
+                let ku = eu.tangent.as_ref().unwrap();
+                assert_eq!(kc.ptr, ku.ptr);
+                assert_eq!(kc.idx, ku.idx);
+                if expect_contact_extension {
+                    assert!(kc.idx.len() > k_lin.idx.len(), "expected contact blocks to extend tangent CSR pattern");
+                }
+                // Tangent entry bound: each entry `(i, j)` sums the same contact and element
+                // contributions in two different orders, giving
+                // `|K_cached[i,j] − K_uncached[i,j]| ≤ 2 γ_{v_i + w_i} Σ |contrib[i,j]|`.
+                let mut abs_k = Csr { n: kc.n, ptr: kc.ptr.clone(), idx: kc.idx.clone(), val: vec![0.0; kc.val.len()] };
+                let layout = &mesh.layout;
+                let contact_kinds = mesh.translation_kinds();
+                for (nodes, data) in &contact_blocks {
+                    let abs_data: Vec<f64> = translation_block(data, nodes.len(), contact_kinds).into_iter().map(f64::abs).collect();
+                    add_block(&mut abs_k, layout, nodes, contact_kinds, &abs_data).unwrap();
+                }
+                for (e, ke) in linear_ke.iter().chain(&nonlinear_ke) {
+                    let el = &mesh.elements[*e];
+                    let abs_data: Vec<f64> = ke.data.iter().map(|v| v.abs()).collect();
+                    match el.reference {
+                        Some(_) => add_dofs(&mut abs_k, &cached.element_dofs[*e], &abs_data).unwrap(),
+                        None => add_block(&mut abs_k, layout, &el.nodes, cached.element_kinds[*e], &abs_data).unwrap(),
+                    }
+                }
+                for row in 0..kc.n {
+                    let gamma = 2.0 * higham_gamma(lin_valence[row] + nl_valence[row]);
+                    let (_, vc) = kc.row(row);
+                    let (_, vu) = ku.row(row);
+                    let (_, vm) = abs_k.row(row);
+                    for (col_pos, ((&a, &b), &mag)) in vc.iter().zip(vu).zip(vm).enumerate() {
+                        let err = (a - b).abs();
+                        let bound = gamma * mag;
+                        assert!(err <= bound, "tangent mismatch at row {row} entry {col_pos}: err={err:.3e} > Higham bound={bound:.3e}");
+                    }
+                }
+                if contact_blocks.is_empty() && cached.nonlinear_elements.is_empty() {
+                    assert_eq!(kc.val, ku.val, "pure-elastic no-contact tangent must be bit-identical");
+                }
+            }
+        }
+        (cached.linear_stiffness.is_some(), cached.nonlinear_elements.len())
+    }
+
+    fn assert_thread_determinism(model: &Model, step_name: &str) -> StaticResult {
+        let r1 = parallel::with_threads(1, || solve_nonlinear(model, Some(step_name), &Limits::default())).unwrap();
+        let r4 = parallel::with_threads(4, || solve_nonlinear(model, Some(step_name), &Limits::default())).unwrap();
+        assert!(
+            r1.displacement.iter().flatten().zip(r4.displacement.iter().flatten()).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "displacements differ between 1 and 4 threads"
+        );
+        assert!(
+            r1.reaction.iter().flatten().zip(r4.reaction.iter().flatten()).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "reactions differ between 1 and 4 threads"
+        );
+        assert!(
+            r1.stress.iter().flatten().zip(r4.stress.iter().flatten()).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "stresses differ between 1 and 4 threads"
+        );
+        let int1 = &r1.nonlinear.as_ref().unwrap().end_state.internal;
+        let int4 = &r4.nonlinear.as_ref().unwrap().end_state.internal;
+        assert!(int1.iter().zip(int4).all(|(a, b)| a.to_bits() == b.to_bits()), "internal forces differ between 1 and 4 threads");
+        r1
+    }
+
+    #[test]
+    fn linear_stiffness_cache_matches_uncached_within_summation_rounding() {
+        // 1. Pure-elastic small-strain contact: all elements cached, active contact extends CSR pattern.
+        let contact_model = build_elastic_contact_blocks(2, 2);
+        let r_contact = assert_thread_determinism(&contact_model, "Step");
+        assert!(r_contact.contacts.iter().any(|c| c.pressure.iter().any(|p| *p > 0.0)), "expected active contact pressure");
+        let end_contact = &r_contact.nonlinear.as_ref().unwrap().end_state;
+        assert_eq!(compare_cached_vs_uncached(&contact_model, "Step", end_contact, 1.0, true), (true, 0));
+
+        // 2. Mixed elastic + J2 plastic with thermal strain: elastic cached, plastic kept nonlinear.
+        let mixed_model = build_hex8_cantilever(6, 2, 2, [6.0, 1.0, 1.0], 3, [0.0, 0.0, 16.0], true, false, false, 0.25);
+        let r_mixed = assert_thread_determinism(&mixed_model, "Step");
+        assert!(r_mixed.elements.iter().flat_map(|e| &e.plastic_strain).any(|p| *p > 0.0), "expected active plastic yielding");
+        let end_mixed = &r_mixed.nonlinear.as_ref().unwrap().end_state;
+        assert_eq!(compare_cached_vs_uncached(&mixed_model, "Step", end_mixed, 1.0, false), (true, 12));
+
+        // 3. Pure-elastic small-strain thermal bending: matches linear solve_static within
+        // conditioning-scaled Cholesky rounding and matches uncached evaluation within summation
+        // rounding.
+        let mut thermal_model = build_hex8_cantilever(3, 2, 2, [3.0, 1.0, 1.0], 0, [0.0; 3], true, false, false, 0.5);
+        thermal_model.add_step(Step::new("Static", Procedure::Static {}), None).unwrap();
+        thermal_model.set_boundary_condition_active("Static", "Clamp", true).unwrap();
+        thermal_model.set_load_active("Static", "Heat", true).unwrap();
+        let r_nl = assert_thread_determinism(&thermal_model, "Step");
+        let r_lin = crate::analysis::solve_static(&thermal_model, Some("Static"), &Limits::default()).unwrap();
+        let end_thermal = &r_nl.nonlinear.as_ref().unwrap().end_state;
+        assert_eq!(compare_cached_vs_uncached(&thermal_model, "Step", end_thermal, 1.0, false), (true, 0));
+        let resolved = thermal_model.resolve().unwrap();
+        let mesh = Mesh::new(&thermal_model, &resolved, Limits::default().max_dofs).unwrap();
+        let p_thermal = build_test_problem(&thermal_model, &resolved, &mesh, "Step");
+        let [kff] = p_thermal.red.reduce([p_thermal.linear_stiffness.as_ref().unwrap()]).unwrap();
+        let kappa_inf = condition_number_inf(&kff);
+        let u_scale = r_lin.displacement.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs())).max(f64::MIN_POSITIVE);
+        let u_err = r_nl.displacement.iter().flatten().zip(r_lin.displacement.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        // Higham (2002, Theorem 10.4): forward error comparing two Cholesky solves on `kff` is
+        // bounded by `2 κ_∞(K_ff) γ_{neq} ‖u‖_∞`.
+        let u_bound = 2.0 * kappa_inf * higham_gamma(kff.n) * u_scale;
+        assert!(
+            u_err <= u_bound,
+            "thermal displacement mismatch vs solve_static: err={u_err:.3e} > Higham bound={u_bound:.3e} (kappa_inf={kappa_inf:.3e}, neq={}, scale={u_scale:.3e})",
+            kff.n
+        );
+
+        // 4. Finite-strain thermal model: must NOT cache any element stiffness.
+        let finite_model = build_hex8_cantilever(2, 1, 1, [2.0, 1.0, 1.0], 0, [0.0, 0.0, 1.0], true, true, false, 0.5);
+        let resolved = finite_model.resolve().unwrap();
+        let mesh = Mesh::new(&finite_model, &resolved, Limits::default().max_dofs).unwrap();
+        let p_finite = build_test_problem(&finite_model, &resolved, &mesh, "Step");
+        assert!(p_finite.linear_stiffness.is_none());
+        assert_eq!(p_finite.nonlinear_elements.len(), mesh.elements.len());
+    }
+
+    #[test]
+    fn linear_stiffness_cache_counts_against_memory_budget() {
+        // Pure-elastic small-strain cantilever: caches `k_lin` on the mesh pattern.
+        let elastic_model = build_hex8_cantilever(3, 2, 2, [3.0, 1.0, 1.0], 0, [0.0, 0.0, 1.0], false, false, false, 0.5);
+        let resolved = elastic_model.resolve().unwrap();
+        let mesh = Mesh::new(&elastic_model, &resolved, Limits::default().max_dofs).unwrap();
+        let (graph, _) = pattern(&mesh);
+        let k_lin_entries = graph.matrix_bytes(&mesh.layout).div_ceil(std::mem::size_of::<f64>());
+        assert!(k_lin_entries > 0);
+
+        let baseline = solve_nonlinear(&elastic_model, Some("Step"), &Limits::default()).unwrap();
+        let factor_entries = baseline.stats.factor_entries;
+        assert!(factor_entries > 0);
+
+        // 1. Any budget smaller than `k_lin` alone is refused directly (no uncached fallback,
+        // keeping memory enforcement strictly monotonic in `max_factor_entries`).
+        let too_small_for_cache = Limits { max_factor_entries: k_lin_entries - 1, ..Limits::default() };
+        let err = solve_nonlinear(&elastic_model, Some("Step"), &too_small_for_cache).unwrap_err();
+        assert!(matches!(err, Error::Limit(_)), "expected Error::Limit, got {err:?}");
+        assert!(err.to_string().contains("cached linear stiffness"), "{err}");
+
+        let one_entry = Limits { max_factor_entries: 1, ..Limits::default() };
+        let err = solve_nonlinear(&elastic_model, Some("Step"), &one_entry).unwrap_err();
+        assert!(matches!(err, Error::Limit(_)), "expected Error::Limit, got {err:?}");
+        assert!(err.to_string().contains("cached linear stiffness") && err.to_string().contains("limit is 1 entries"), "{err}");
+
+        // 2. Budget equal to `k_lin` alone (0 entries left for factorization) is refused.
+        let k_lin_only = Limits { max_factor_entries: k_lin_entries, ..Limits::default() };
+        let err = solve_nonlinear(&elastic_model, Some("Step"), &k_lin_only).unwrap_err();
+        assert!(matches!(err, Error::Limit(_)), "expected Error::Limit, got {err:?}");
+
+        // 3. Budget large enough for `k_lin` alone, but 1 entry short of `k_lin + factor`, is refused.
+        let one_short = Limits { max_factor_entries: k_lin_entries + factor_entries - 1, ..Limits::default() };
+        let err = solve_nonlinear(&elastic_model, Some("Step"), &one_short).unwrap_err();
+        assert!(matches!(err, Error::Limit(_)), "expected Error::Limit, got {err:?}");
+        assert!(err.to_string().contains("factorization needs"), "{err}");
+
+        // 4. Budget equal to `k_lin + factor` fits both and solves.
+        let exact_fit = Limits { max_factor_entries: k_lin_entries + factor_entries, ..Limits::default() };
+        let solved = solve_nonlinear(&elastic_model, Some("Step"), &exact_fit).unwrap();
+        assert_eq!(solved.stats.factor_entries, factor_entries);
+
+        // 5. With nonlinear geometry (`k_lin` not cached), `factor_entries` alone suffices.
+        let finite_model = build_hex8_cantilever(3, 2, 2, [3.0, 1.0, 1.0], 0, [0.0, 0.0, 1.0], false, true, false, 0.5);
+        let finite_baseline = solve_nonlinear(&finite_model, Some("Step"), &Limits::default()).unwrap();
+        let finite_fit = Limits { max_factor_entries: finite_baseline.stats.factor_entries, ..Limits::default() };
+        assert!(solve_nonlinear(&finite_model, Some("Step"), &finite_fit).is_ok());
+    }
+
+    #[test]
+    #[ignore = "benchmark: run explicitly with -- --ignored --nocapture"]
+    fn bench_nonlinear_linear_stiffness_cache() {
+        // 30 x 8 x 8 = 1,920 Hex8 elements (10% J2 plastic root, 90% linear elastic), line search enabled.
+        let model = build_hex8_cantilever(30, 8, 8, [30.0, 4.0, 4.0], 3, [0.0, 0.0, 220.0], false, false, true, 0.2);
+
+        let t0 = std::time::Instant::now();
+        let result = solve_nonlinear(&model, Some("Step"), &Limits::default()).unwrap();
+        let solve_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let u_norm = result.displacement.iter().flatten().map(|x| x * x).sum::<f64>().sqrt();
+        let nl = result.nonlinear.as_ref().unwrap();
+        assert!(result.elements.iter().flat_map(|e| &e.plastic_strain).any(|p| *p > 0.0), "expected plastic yielding in benchmark");
+
+        // Also time repeated Problem::evaluate calls (20 tangent + 20 residual-only line-search evaluations).
+        let resolved = model.resolve().unwrap();
+        let mesh = Mesh::new(&model, &resolved, Limits::default().max_dofs).unwrap();
+        let problem = build_test_problem(&model, &resolved, &mesh, "Step");
+        let end = &nl.end_state;
+        let zero_ref = vec![0.0; end.u.len()];
+        let t1 = std::time::Instant::now();
+        let mut f_checksum = 0.0f64;
+        for tangent in [true, false].into_iter().cycle().take(40) {
+            let ev = problem.evaluate(&end.u, 1.0, tangent, &end.committed, &end.contact, &zero_ref, 0.0).unwrap();
+            f_checksum += ev.internal.iter().map(|x| x * x).sum::<f64>().sqrt();
+        }
+        let eval_ms = t1.elapsed().as_secs_f64() * 1e3;
+
+        println!(
+            "bench_nonlinear_linear_stiffness_cache: elements={} (linear={}, nonlinear={}) dofs={} iters={} solve_ms={:.3} eval40_ms={:.3} u_norm={:.12e} f_checksum={:.12e}",
+            mesh.elements.len(),
+            mesh.elements.len() - problem.nonlinear_elements.len(),
+            problem.nonlinear_elements.len(),
+            result.stats.dofs,
+            nl.iterations,
+            solve_ms,
+            eval_ms,
+            u_norm,
+            f_checksum
+        );
     }
 }
