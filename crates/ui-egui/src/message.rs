@@ -210,7 +210,8 @@ pub(crate) fn plain(text: &str, word: &dyn Fn(&str) -> Option<String>) -> String
 }
 
 /// A reply's tone: a warning when it says its result is invalid, not closed, stopped early,
-/// refused or skipped part of it, carries warnings, or is a check that found something.
+/// refused or skipped part of it, carries warnings or an import note to check, or is a check
+/// that found something.
 pub(crate) fn tone(command: &str, v: &Value) -> Tone {
     let Some(o) = v.as_object() else { return Tone::Ok };
     let positive = |x: &Value| x.as_u64().is_some_and(|n| n > 0);
@@ -218,7 +219,9 @@ pub(crate) fn tone(command: &str, v: &Value) -> Tone {
     let warns = o.get("valid") == Some(&Value::Bool(false))
         || o.get("open_after").is_some_and(positive)
         || o.get("invalid").is_some_and(|x| positive(x) || x.get("count").is_some_and(positive))
-        || ["refused", "skipped", "warnings", "findings"].into_iter().any(listed)
+        || ["refused", "skipped", "findings"].into_iter().any(listed)
+        || warnings(v).is_some()
+        || crate::reply::import_notes(v).iter().any(|n| n.check)
         || stopped(v, 0)
         || (command == "model.check" && (positive(&v["errors"]) || positive(&v["warnings"])))
         || (command == "mesh.check.duplicates" && v["counts"].as_object().is_some_and(|c| c.values().any(positive)));
@@ -245,9 +248,18 @@ fn stopped(v: &Value, depth: usize) -> bool {
     }
 }
 
-/// The reply's warnings, joined: "cell `B/a` has a boundary no mesher takes (…); …".
+/// The reply's warnings, joined: "cell `B/a` has a boundary no mesher takes (…); …". A CAD
+/// file's import notes are left out: the panel tells them, the line only counts them (#1480).
 pub(crate) fn warnings(v: &Value) -> Option<String> {
-    let w: Vec<&str> = v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let notes = crate::reply::import_notes(v);
+    let w: Vec<&str> = v
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|w| !notes.iter().any(|n| n.text == *w))
+        .collect();
     (!w.is_empty()).then(|| w.join("; "))
 }
 
