@@ -7,6 +7,8 @@
 //! name. The uses: sets, edge and face seeds, size controls, mesh plans, face merges and splits, fluid
 //! domains' obstacle faces and fluid steps' monitors; boundary conditions, loads, contacts and
 //! ties reach geometry through their sets. Defeatures name features by id, which do not change.
+//! Midsurfaces name the faces of a solid they take out of the design, so the opener cannot look
+//! them up there: a wall that is gone is an error of its midsurface, listed with the design's.
 
 use crate::geometry::{Entity, GeometryRef};
 use crate::{Error, FluidBoundary, Model, Procedure, Result, SizeRegion};

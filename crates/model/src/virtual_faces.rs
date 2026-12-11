@@ -8,6 +8,10 @@
 //!
 //! A **stitch** closes an imported surface's gaps under a tolerance for meshing (the geometry
 //! layer welds its open points and splits T-junctions).
+//!
+//! A **midsurface** stands in for a thin-walled solid: the surfaces halfway through the walls it
+//! names, each by the persistent names of its two faces (the geometry layer builds them on the
+//! B-rep).
 
 use serde::{Deserialize, Serialize};
 
@@ -216,6 +220,40 @@ mod tests {
         assert!(m.stitches().is_empty());
     }
 
+    /// Midsurfaces keep their place, are saved and read back, convert their length, and bad
+    /// ones are refused.
+    #[test]
+    fn midsurfaces_are_kept_in_place_converted_and_checked() {
+        let mut m = Model::default();
+        let wall = |a: &str, b: &str| [a.to_string(), b.to_string()];
+        let mid = |n: &str| Midsurface { name: n.into(), body: "Plate".into(), walls: vec![wall("F1:+z", "F1:-z")], max_thickness: 0.004 };
+        m.set_midsurface(mid("Mid")).unwrap();
+        m.set_midsurface(mid("Rib")).unwrap();
+        m.set_midsurface(Midsurface { max_thickness: 0.003, ..mid("Mid") }).unwrap();
+        assert_eq!(m.midsurfaces().iter().map(|x| (x.name.as_str(), x.max_thickness)).collect::<Vec<_>>(), [("Mid", 0.003), ("Rib", 0.004)]);
+        for bad in [
+            mid("9bad"),
+            mid("a"),
+            mid("b12"),
+            Midsurface { body: " ".into(), ..mid("A1") },
+            Midsurface { walls: Vec::new(), ..mid("A1") },
+            Midsurface { walls: vec![wall("F1:+z", "F1:+z")], ..mid("A1") },
+            Midsurface { walls: vec![wall("F1:+z", "")], ..mid("A1") },
+            Midsurface { walls: vec![wall("x", "y"), wall("y", "x")], ..mid("A1") },
+            Midsurface { max_thickness: 0.0, ..mid("A1") },
+            Midsurface { max_thickness: f64::NAN, ..mid("A1") },
+        ] {
+            assert!(m.set_midsurface(bad.clone()).is_err(), "{bad:?}");
+        }
+        assert_eq!(m.definition_counts().iter().find(|(k, _)| *k == "midsurfaces"), Some(&("midsurfaces", 2)));
+        let back: Model = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back.midsurfaces(), m.midsurfaces());
+        let doubled = m.converted(&|q, v| Some(if q == crate::units::Quantity::Length { 2.0 * v } else { v })).unwrap();
+        assert_eq!(doubled.midsurfaces().first().map(|x| x.max_thickness), Some(0.006));
+        assert_eq!(m.remove_midsurface("Mid").unwrap().name, "Mid");
+        assert!(m.remove_midsurface("Mid").is_err());
+    }
+
     /// Merges keep their order, are saved and read back, and bad ones are refused.
     #[test]
     fn merges_are_kept_in_order_and_checked() {
@@ -288,5 +326,86 @@ impl Model {
     pub fn remove_defeature(&mut self, name: &str) -> Result<Defeature> {
         let i = self.defeatures.iter().position(|d| d.name == name).ok_or_else(|| Error::NotFound(format!("defeature `{name}`")))?;
         Ok(self.defeatures.remove(i))
+    }
+}
+
+/// Most midsurfaces a model holds.
+pub const MAX_MIDSURFACES: usize = 1024;
+/// Most walls one midsurface names.
+pub const MAX_MIDSURFACE_WALLS: usize = 4096;
+
+/// The walls of a solid body as surfaces halfway through them, for shell meshes
+/// (`geometry.midsurface`): the surface body `<body>/<name>`, in the solid's place.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Midsurface {
+    pub name: String,
+    /// The solid, by the name the design gives it (before any partition).
+    pub body: String,
+    /// Each wall's two faces, by persistent name.
+    pub walls: Vec<[String; 2]>,
+    /// The thickest wall looked for (a length).
+    pub max_thickness: f64,
+}
+
+/// Whether `name` is one partitions give the cells of a body (`a`, `b1`): `<body>/<name>` is then
+/// a cell of it.
+pub fn cell_like(name: &str) -> bool {
+    name.strip_prefix(['a', 'b']).is_some_and(|rest| rest.bytes().all(|c| c.is_ascii_digit()))
+}
+
+impl Model {
+    /// The midsurfaces, in the order they were made.
+    pub fn midsurfaces(&self) -> &[Midsurface] {
+        &self.midsurfaces
+    }
+
+    /// Add a midsurface, or replace the one of that name (in its place).
+    pub fn set_midsurface(&mut self, midsurface: Midsurface) -> Result<()> {
+        let name = midsurface.name.clone();
+        check_name("midsurface", &name)?;
+        let invalid = |m: String| context("midsurface", &name, Error::Invalid(m));
+        if cell_like(&name) {
+            return Err(invalid("`a`, `b` and a number after them name partition cells: pick another name".into()));
+        }
+        let named = |s: &str| !s.trim().is_empty() && s.len() <= MAX_GEOMETRY_NAME_LEN;
+        if !named(&midsurface.body) {
+            return Err(invalid(format!("the body name is 1 to {MAX_GEOMETRY_NAME_LEN} bytes")));
+        }
+        if !(midsurface.max_thickness > 0.0 && midsurface.max_thickness <= crate::MAX_COORD) {
+            return Err(invalid("the largest thickness must be a positive length".into()));
+        }
+        if midsurface.walls.is_empty() || midsurface.walls.len() > MAX_MIDSURFACE_WALLS {
+            return Err(invalid(format!("1 to {MAX_MIDSURFACE_WALLS} walls")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for [a, b] in &midsurface.walls {
+            if !named(a) || !named(b) {
+                return Err(invalid(format!("face names are 1 to {MAX_GEOMETRY_NAME_LEN} bytes")));
+            }
+            if a == b {
+                return Err(invalid(format!("a wall lies between two faces, not `{a}` and itself")));
+            }
+            if !seen.insert(if a < b { (a, b) } else { (b, a) }) {
+                return Err(invalid(format!("the wall between `{a}` and `{b}` is listed twice")));
+            }
+        }
+        match self.midsurfaces.iter().position(|m| m.name == name) {
+            Some(i) => {
+                if let Some(m) = self.midsurfaces.get_mut(i) {
+                    *m = midsurface;
+                }
+            }
+            None if self.midsurfaces.len() >= MAX_MIDSURFACES => {
+                return Err(Error::Limit(format!("a model holds at most {MAX_MIDSURFACES} midsurfaces")));
+            }
+            None => self.midsurfaces.push(midsurface),
+        }
+        Ok(())
+    }
+
+    pub fn remove_midsurface(&mut self, name: &str) -> Result<Midsurface> {
+        let i = self.midsurfaces.iter().position(|m| m.name == name).ok_or_else(|| Error::NotFound(format!("midsurface `{name}`")))?;
+        Ok(self.midsurfaces.remove(i))
     }
 }
