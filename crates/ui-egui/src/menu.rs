@@ -33,6 +33,8 @@ pub enum Target {
     Def(Def, String),
     /// The seed on a design edge or face.
     Seed(GeometryRef),
+    /// The model's global element size (`mesh.size.global`).
+    GlobalSize,
     /// A saved view (`view.save`).
     View(String),
     /// A saved render (`results.render.save`).
@@ -91,6 +93,7 @@ impl Target {
             Target::Def(def, n) => (def.item_kind()?, n),
             Target::Mesh(_)
             | Target::Seed(_)
+            | Target::GlobalSize
             | Target::View(_)
             | Target::Render(_)
             | Target::RigidWall { .. }
@@ -197,6 +200,7 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         Target::Surface(_) => "surface".to_string(),
         Target::Def(def, _) => def.label().to_lowercase(),
         Target::Seed(_) => "seed".to_string(),
+        Target::GlobalSize => "global size".to_string(),
         Target::View(_) => Saved::View.label().to_lowercase(),
         Target::Render(_) => Saved::Render.label().to_lowercase(),
         Target::RigidWall { .. } => "rigid wall".to_string(),
@@ -211,7 +215,9 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
     };
     let tip = match (action, target) {
         (Action::Edit, Target::Render(_)) => format!("Change this {noun} in its form: saving replaces it"),
-        (Action::Edit, Target::Def(..) | Target::Seed(_) | Target::RigidWall { .. }) => format!("Change this {noun} in its form"),
+        (Action::Edit, Target::Def(..) | Target::Seed(_) | Target::GlobalSize | Target::RigidWall { .. }) => {
+            format!("Change this {noun} in its form")
+        }
         (Action::Apply, Target::Def(..)) => format!("Apply this {noun} to the mesh, in its form"),
         (Action::Rename, Target::Def(..)) => format!("Rename this {noun}: every definition that refers to it follows"),
         (Action::Duplicate, Target::Def(..)) => format!("Make a new {noun} like this one, in its form"),
@@ -239,7 +245,7 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         (Action::Delete, Target::Def(..)) => format!("Delete this {noun}: asks first, listing what uses it (Delete key)"),
         (Action::Delete, Target::View(_) | Target::Render(_)) => format!("Delete this {noun}: asks first"),
         (Action::Delete, Target::MeshEntity(Item::Node(_), false)) => return None,
-        (Action::Delete, Target::Seed(_) | Target::RigidWall { .. } | Target::MeshEntity(..)) => {
+        (Action::Delete, Target::Seed(_) | Target::GlobalSize | Target::RigidWall { .. } | Target::MeshEntity(..)) => {
             format!("Delete this {noun} (undo brings it back)")
         }
         (Action::CheckGeometry, Target::Body(_) | Target::SubGeometry(_)) => "Find short edges, small faces and slivers before meshing".to_string(),
@@ -357,7 +363,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
                 push_entry(&mut items, target, true, "assign_material", "Assign Material…", Action::AssignMaterial);
             }
         }
-        Target::Seed(_) | Target::Render(_) => push_entry(&mut items, target, true, "edit", "Edit…", Action::Edit),
+        Target::Seed(_) | Target::GlobalSize | Target::Render(_) => push_entry(&mut items, target, true, "edit", "Edit…", Action::Edit),
         Target::View(_) => push_entry(&mut items, target, true, "restore", "Restore", Action::Restore),
         Target::RigidWall { step, index } => {
             push_entry(&mut items, target, rigid_wall_params(app, step, *index).is_some(), "edit", "Edit…", Action::Edit);
@@ -457,7 +463,7 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
             Target::MeshEntity(Item::Element(e), _) => format!("Delete Element {e}"),
             Target::MeshEntity(Item::Face(f), _) => format!("Delete Element {}", f.element),
             Target::MeshEntity(Item::Edge(e), _) => format!("Delete Element {}", e.element),
-            Target::Seed(_) | Target::RigidWall { .. } => "Delete".to_string(),
+            Target::Seed(_) | Target::GlobalSize | Target::RigidWall { .. } => "Delete".to_string(),
             _ => "Delete…".to_string(),
         };
         items.push(kit::Item { tip: Some(hover), danger: true, ..kit::Item::action("delete", &label, "") });
@@ -629,6 +635,10 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
                 let command = seed_command(on);
                 app.select_seed(on.clone());
                 app.open_form(command, params);
+            }
+            if target == Target::GlobalSize {
+                let params = app.global_size_params();
+                app.open_form("mesh.size.global", params);
             }
             if let Target::Render(name) = &target
                 && let Some(params) = render_params(app, name)
@@ -818,6 +828,7 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
                 Ok(Value::Null)
             }
             Target::Seed(on) => app.run("mesh.seed.clear", json!({seed_key(&on): [on]})),
+            Target::GlobalSize => app.run("mesh.size.global.clear", json!({})),
             Target::View(name) => {
                 app.ask_delete_saved(Saved::View, &name);
                 Ok(Value::Null)
@@ -1653,6 +1664,7 @@ mod tests {
                 | Target::Mesh(_)
                 | Target::Surface(_)
                 | Target::Seed(_)
+                | Target::GlobalSize
                 | Target::SubGeometry(_)
                 | Target::MeshEntity(..)
                 | Target::MultiSelection { .. }

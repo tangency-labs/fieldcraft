@@ -1031,6 +1031,12 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
             SizeRegion::Bodies => Some(Target::Bodies),
             SizeRegion::Box | SizeRegion::Sphere => None,
         },
+        // A mesher on picked bodies (its Bodies row on Picked); on every body it takes no picks.
+        "mesh.hex.generate" | "mesh.tet.generate" | "mesh.hex.octree" | "mesh.shell"
+            if ["body", "bodies"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) =>
+        {
+            Some(Target::Bodies)
+        }
         "model.boundary_condition.create" | "model.boundary_condition.edit" => Some(Target::TargetSet),
         "model.section.create" | "model.section.edit" | "model.coupling.create" | "model.coupling.edit" | "interaction.rigid_wall" => {
             Some(Target::Set)
@@ -1112,10 +1118,12 @@ pub fn form_picks(target: Target, params: &Value) -> Vec<Item> {
     let geometry = match target {
         Target::Edges => params.get("edges").cloned(),
         Target::Faces => params.get("faces").cloned(),
-        Target::Bodies => params
-            .get("bodies")
-            .and_then(Value::as_array)
-            .map(|names| Value::Array(names.iter().filter_map(Value::as_str).map(|b| json!({"body": b})).collect())),
+        Target::Bodies => {
+            let mut names: Vec<&str> =
+                params.get("bodies").and_then(Value::as_array).map(|n| n.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            names.extend(params.get("body").and_then(Value::as_str));
+            Some(Value::Array(names.into_iter().map(|b| json!({"body": b})).collect()))
+        }
         _ => None,
     };
     geometry.and_then(|g| items_from_params(&json!({"geometry": g})).ok()).unwrap_or_default()
