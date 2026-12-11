@@ -10,7 +10,7 @@
 //! Appearance is the kit's page ([`kit::prefs_appearance_page`]): [`ModelApp`] is its
 //! [`AppearanceHost`], with the settings kept in FieldCraft's preferences under the kit's keys
 //! ([`Prefs::appearance`]). FieldCraft offers what it puts into effect ([`APPEARANCE_OFFERED`]):
-//! the theme (Light and Dark are FieldCraft's teal ones, then SolidCraft's built-in theme files),
+//! the theme (Light and Dark are FieldCraft's own, then SolidCraft's built-in theme files),
 //! the interface scale and colour vision; not the interface font (it has no font
 //! chooser), and no theme file import (it keeps no theme files) or theme options. SolidCraft's
 //! Layout and Graphics pages are CAD pages FieldCraft has no counterpart for.
@@ -907,7 +907,7 @@ fn appearance_defaults(app: &mut ModelApp) {
 /// FieldCraft's side of the kit's Appearance page. The settings are kept in its preferences
 /// ([`Prefs::appearance`]) once no pointer is held, and take effect at the next frame
 /// ([`crate::theme::apply_appearance`]):
-/// FieldCraft's teal Light and Dark, SolidCraft's built-in theme files from its look,
+/// FieldCraft's Light and Dark, SolidCraft's built-in theme files from its look,
 /// colour vision and the interface scale. It keeps no theme files of its own (no Import, Export or
 /// Remove: `theme_files_offered` stays false), edits no theme options (`has_theme_options` stays
 /// false) and has no font chooser (`ui_font` is not offered).

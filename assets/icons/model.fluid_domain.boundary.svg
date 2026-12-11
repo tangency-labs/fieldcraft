@@ -7,7 +7,7 @@
   <g>
     <g clip-path="url(#clip-path-1)">
       <path d="M32 8 L52.78 20 L32 32 L11.22 20 Z" fill="#e2e8ef" opacity="0.35"/>
-      <path d="M11.22 27 C18.14 25 25.07 41 32 39 L32 56 L11.22 44 Z" fill="#c06f00" stroke="#34465b" stroke-width="2.55"/>
+      <path d="M11.22 27 C18.14 25 25.07 41 32 39 L32 56 L11.22 44 Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55"/>
       <path d="M52.78 27 L32 39 L32 56 L52.78 44 Z" fill="#236ead" stroke="#34465b" stroke-width="2.55"/>
       <path d="M32 15 C38.93 13 45.86 29 52.78 27 L32 39 C25.07 41 18.14 25 11.22 27 Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55"/>
       <path d="M11.22 27 L11.22 20 M32 56 L32 32 M52.78 44 L52.78 20 M32 8 L52.78 20 M52.78 20 L32 32 M32 32 L11.22 20 M11.22 20 L32 8" fill="none" stroke="#34465b" stroke-width="1.53" opacity="0.5"/>

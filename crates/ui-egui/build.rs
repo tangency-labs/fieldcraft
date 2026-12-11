@@ -1,5 +1,5 @@
 //! Embeds FieldCraft's icons (`assets/icons/*.svg`) as masters of the UI kit's icon set,
-//! `MASTERS`, sorted by id (`src/icons.rs`). The masters are already in SolidCraft's colour roles
+//! `MASTERS`, sorted by id, each in FieldCraft's icon accent (`MASTER_ACCENTS`, `src/icons.rs`). The masters are already in SolidCraft's colour roles
 //! and on the kit's 64-unit square (`cargo xtask icons --from`).
 
 use std::fmt::Write;
@@ -23,6 +23,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("cargo:rerun-if-changed={}", path.display());
         let master = std::fs::read_to_string(&path)?;
         let _ = writeln!(out, "    ({id:?}, \"\", {master:?}),");
+    }
+    out.push_str("];\n");
+    // Every master takes FieldCraft's icon accent (`src/icons.rs` `ACCENT`), so the set reads as one.
+    out.push_str("/// Every master in FieldCraft's icon accent ([`ACCENT`]).\npub static MASTER_ACCENTS: &[(&str, &str)] = &[\n");
+    for id in &ids {
+        let _ = writeln!(out, "    ({id:?}, ACCENT),");
     }
     out.push_str("];\n");
     std::fs::write(PathBuf::from(std::env::var("OUT_DIR")?).join("icons.rs"), out)?;

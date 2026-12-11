@@ -8,18 +8,18 @@
     <g clip-path="url(#clip-path-1)">
       <path d="M8.62 18.5 L32 32 L32 38.75 L8.62 25.25 Z" fill="#e2e8ef"/>
       <path d="M55.38 18.5 L32 32 L32 38.75 L55.38 25.25 Z" fill="#b9ddf8"/>
-      <path d="M8.62 25.25 L32 38.75 L32 45.5 L8.62 32 Z" fill="#b8c3cf"/>
-      <path d="M55.38 25.25 L32 38.75 L32 45.5 L55.38 32 Z" fill="#8e9faf"/>
-      <path d="M8.62 32 L32 45.5 L32 52.25 L8.62 38.75 Z" fill="#8e9faf"/>
+      <path d="M8.62 25.25 L32 38.75 L32 45.5 L8.62 32 Z" fill="#b9ddf8"/>
+      <path d="M55.38 25.25 L32 38.75 L32 45.5 L55.38 32 Z" fill="#b9ddf8"/>
+      <path d="M8.62 32 L32 45.5 L32 52.25 L8.62 38.75 Z" fill="#328bd3"/>
       <path d="M55.38 32 L32 45.5 L32 52.25 L55.38 38.75 Z" fill="#328bd3"/>
       <path d="M8.62 38.75 L32 52.25 L32 59 L8.62 45.5 Z" fill="#236ead"/>
       <path d="M55.38 38.75 L32 52.25 L32 59 L55.38 45.5 Z" fill="#236ead"/>
       <path d="M32 5 L55.38 18.5 L32 32 L8.62 18.5 Z" fill="#e2e8ef"/>
       <path d="M32 32 L8.62 18.5 M32 32 L55.38 18.5 M32 32 L32 59" fill="none" stroke="#34465b" stroke-width="2.55"/>
       <path d="M32 5 L55.38 18.5 L55.38 45.5 L32 59 L8.62 45.5 L8.62 18.5 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
-      <path d="M14.46 24.12 L26.15 53.38" fill="none" stroke="#c06f00" stroke-width="3.4"/>
-      <circle cx="14.46" cy="24.12" r="3.6" fill="#c06f00" stroke="#ffffff" stroke-width="1.4"/>
-      <circle cx="26.15" cy="53.38" r="3.6" fill="#c06f00" stroke="#ffffff" stroke-width="1.4"/>
+      <path d="M14.46 24.12 L26.15 53.38" fill="none" stroke="#b9ddf8" stroke-width="3.4"/>
+      <circle cx="14.46" cy="24.12" r="3.6" fill="#b9ddf8" stroke="#ffffff" stroke-width="1.4"/>
+      <circle cx="26.15" cy="53.38" r="3.6" fill="#b9ddf8" stroke="#ffffff" stroke-width="1.4"/>
     </g>
   </g>
 </svg>

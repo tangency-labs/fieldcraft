@@ -6,10 +6,10 @@
   </defs>
   <g>
     <g clip-path="url(#clip-path-1)">
-      <path d="M4 10 C20 10 24 5.2 32 5.2 C40 5.2 44 10 60 10" fill="none" stroke="#b8c3cf" stroke-width="3.2"/>
-      <path d="M4 20 C20 20 24 8.8 32 8.8 C40 8.8 44 20 60 20" fill="none" stroke="#8e9faf" stroke-width="3.2"/>
-      <path d="M4 44 C20 44 24 55.2 32 55.2 C40 55.2 44 44 60 44" fill="none" stroke="#8e9faf" stroke-width="3.2"/>
-      <path d="M4 54 C20 54 24 58.8 32 58.8 C40 58.8 44 54 60 54" fill="none" stroke="#b8c3cf" stroke-width="3.2"/>
+      <path d="M4 10 C20 10 24 5.2 32 5.2 C40 5.2 44 10 60 10" fill="none" stroke="#b9ddf8" stroke-width="3.2"/>
+      <path d="M4 20 C20 20 24 8.8 32 8.8 C40 8.8 44 20 60 20" fill="none" stroke="#328bd3" stroke-width="3.2"/>
+      <path d="M4 44 C20 44 24 55.2 32 55.2 C40 55.2 44 44 60 44" fill="none" stroke="#328bd3" stroke-width="3.2"/>
+      <path d="M4 54 C20 54 24 58.8 32 58.8 C40 58.8 44 54 60 54" fill="none" stroke="#b9ddf8" stroke-width="3.2"/>
       <path d="M4 32 L18 32 M46 32 L60 32" fill="none" stroke="#236ead" stroke-width="3.2"/>
       <circle cx="32" cy="32" r="11" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55"/>
     </g>

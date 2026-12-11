@@ -5,8 +5,10 @@
 //! SVG (`vectorcraft-cli info` lists them; `vectorcraft-cli convert LIBRARY DIR/<id>.svg --artboard I`
 //! writes one), and this task rewrites every `DIR/<id>.svg` into `assets/icons/<id>.svg` in the subset
 //! the SolidCraft UI kit's icon parser reads: paths and circles only, one opacity per element, every
-//! colour one of the kit's icon colour roles. A colour that is not a role snaps to the nearest one
-//! by OKLab distance and is listed in the snap table the task prints.
+//! colour one of the kit's icon colour roles. A colour that is not a role snaps to one and is listed
+//! in the snap table the task prints: a coloured one (more chromatic than every neutral role) to
+//! the accent ramp (`active-*`) of the nearest lightness, so every coloured part of an icon takes the
+//! icon's accent and the set reads as one; a neutral one to the nearest neutral role.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -414,16 +416,18 @@ impl Converter {
             return Ok(Some(hex));
         }
         let lab = oklab(&hex);
+        let coloured = chroma(lab) > neutral_chroma();
         let (role, to, distance) = ROLES
             .into_iter()
-            .map(|(name, src)| (name, src, lab_distance(lab, oklab(src))))
+            .filter(|(name, _)| if coloured { name.starts_with("active-") } else { !name.starts_with("active-") && !name.starts_with("component-") })
+            .map(|(name, src)| (name, src, if coloured { (lab[0] - oklab(src)[0]).abs() } else { lab_distance(lab, oklab(src)) }))
             .fold(None, |best: Option<(&'static str, &'static str, f64)>, c| match best {
                 Some(b) if b.2 <= c.2 => Some(b),
                 _ => Some(c),
             })
             .ok_or("no colour roles")?;
         let limit = snap_limit();
-        if distance > limit {
+        if !coloured && distance > limit {
             return Err(format!("colour {hex} is ΔE {distance:.3} from the nearest role ({role}); the palette's widest spacing is {limit:.3}"));
         }
         self.snaps.push(Snap { from: hex, role, to, distance });
@@ -468,6 +472,20 @@ fn oklab(hex: &str) -> [f64; 3] {
 
 /// The palette's widest spacing: the largest distance from a role to its nearest other role. A
 /// colour farther than that from every role is not near any role.
+/// OKLab chroma (distance from the grey axis).
+fn chroma(lab: [f64; 3]) -> f64 {
+    lab[1].hypot(lab[2])
+}
+
+/// The most chromatic neutral role (the greys, ink, guide and the gap): a colour above it is coloured.
+fn neutral_chroma() -> f64 {
+    ROLES
+        .iter()
+        .filter(|(name, _)| !name.starts_with("active-") && !name.starts_with("component-"))
+        .map(|(_, src)| chroma(oklab(src)))
+        .fold(0.0, f64::max)
+}
+
 fn snap_limit() -> f64 {
     ROLES
         .iter()
@@ -536,12 +554,18 @@ mod tests {
     }
 
     #[test]
-    fn colours_snap_to_the_nearest_role() {
+    fn colours_snap_to_the_accent_or_the_nearest_neutral() {
         let m = ok(r##"<circle cx="1" cy="1" r="1" fill="#3D74B8"/>"##);
         assert!(m.svg.contains("fill=\"#236ead\""));
         assert_eq!((m.snaps.len(), m.snaps[0].role), (1, "active-3"));
-        let m = ok(r##"<circle cx="1" cy="1" r="1" fill="#f7931e"/>"##);
-        assert!(m.svg.contains("#c06f00") && m.snaps[0].role == "component-orange-2");
+        // Coloured paints of any hue take the accent ramp, by lightness: an orange, a green.
+        for (hex, role) in [("#f7931e", "active-1"), ("#22b573", "active-2"), ("#008245", "active-3"), ("#a9c8ea", "active-1")] {
+            let m = ok(&format!(r#"<circle cx="1" cy="1" r="1" fill="{hex}"/>"#));
+            assert_eq!(m.snaps.first().map(|s| s.role), Some(role), "{hex}");
+        }
+        // A pale blue-grey is neutral: the nearest neutral role.
+        let m = ok(r##"<circle cx="1" cy="1" r="1" fill="#d6e6f7"/>"##);
+        assert_eq!(m.snaps.first().map(|s| s.role), Some("passive-1"));
         let m = ok(r##"<circle cx="1" cy="1" r="1" fill="#34465b"/>"##);
         assert!(m.svg.contains("#34465b") && m.snaps.is_empty());
         let m = ok(r##"<circle cx="1" cy="1" r="1" fill="#fff"/>"##);
@@ -549,8 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn far_colours_and_foreign_paints_are_refused() {
-        assert!(master(&wrap(r##"<circle cx="1" cy="1" r="1" fill="#ff00ff"/>"##)).is_err());
+    fn foreign_paints_are_refused() {
         assert!(master(&wrap(r##"<circle cx="1" cy="1" r="1" fill="currentColor"/>"##)).is_err());
         assert!(master(&wrap(r##"<circle cx="1" cy="1" r="1" fill="white"/>"##)).is_err());
         assert!(master(&wrap(r##"<mask id="m"><circle cx="1" cy="1" r="1" fill="white"/></mask>"##)).is_ok());
