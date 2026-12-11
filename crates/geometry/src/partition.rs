@@ -89,7 +89,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 /// Centres in x, then y, then z order, on a grid of [`crate::design::GRID`] times `size`: centres
 /// that agree but for round-off go by the next axis, not by the round-off.
-fn lexical(a: &[f64; 3], b: &[f64; 3], size: f64) -> std::cmp::Ordering {
+pub(crate) fn lexical(a: &[f64; 3], b: &[f64; 3], size: f64) -> std::cmp::Ordering {
     let grid = size * crate::design::GRID;
     let key = |c: &[f64; 3]| c.map(|v| (v / grid).round());
     key(a).iter().zip(&key(b)).map(|(x, y)| x.total_cmp(y)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
@@ -207,6 +207,8 @@ impl Design {
             source_instances: std::sync::Arc::clone(&self.source_instances),
             history: self.history.clone(),
             defeat: self.defeat.clone(),
+            mids: Vec::new(),
+            built: std::sync::Arc::clone(&self.built),
         })
     }
 }
@@ -602,6 +604,8 @@ mod tests {
             instance_warnings: Vec::new(),
             history: None,
             defeat: None,
+            mids: Vec::new(),
+            built: Default::default(),
         }
     }
 

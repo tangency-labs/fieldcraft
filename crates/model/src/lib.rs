@@ -125,7 +125,7 @@ pub use steps::{
 };
 pub use tie::Tie;
 pub use units::DisplaySystem;
-pub use virtual_faces::{Defeature, FaceMerge, FaceSplit, Stitch};
+pub use virtual_faces::{Defeature, FaceMerge, FaceSplit, Midsurface, Stitch};
 
 /// The largest node or element label. Nastran's GRID and element ids stop at 99 999 999 (eight
 /// digits in a small field), the tightest of the three formats.
@@ -289,6 +289,9 @@ pub struct Model {
     /// Features of the design taken out for meshing, in the order they were made.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     defeatures: Vec<Defeature>,
+    /// Midsurfaces that stand in for thin-walled solids, in the order they were made.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    midsurfaces: Vec<Midsurface>,
     /// Placed part instances from the design's occurrences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instances: Vec<PartInstance>,
@@ -370,6 +373,8 @@ struct ModelData {
     face_splits: Vec<FaceSplit>,
     #[serde(default)]
     defeatures: Vec<Defeature>,
+    #[serde(default)]
+    midsurfaces: Vec<Midsurface>,
     #[serde(default)]
     instances: Vec<PartInstance>,
 }
@@ -498,6 +503,9 @@ impl TryFrom<ModelData> for Model {
         }
         for v in d.defeatures {
             m.set_defeature(v)?;
+        }
+        for v in d.midsurfaces {
+            m.set_midsurface(v)?;
         }
         if !d.instances.is_empty() {
             m.set_instances(d.instances)?;
@@ -653,6 +661,7 @@ impl Model {
             stitches: self.stitches.clone(),
             face_splits: self.face_splits.clone(),
             defeatures: self.defeatures.clone(),
+            midsurfaces: self.midsurfaces.clone(),
             instances: self.instances.clone(),
         }
     }
@@ -704,7 +713,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 25] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 26] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -731,6 +740,7 @@ impl Model {
             ("stitches", self.stitches.len()),
             ("face_splits", self.face_splits.len()),
             ("defeatures", self.defeatures.len()),
+            ("midsurfaces", self.midsurfaces.len()),
         ]
     }
 }

@@ -164,6 +164,7 @@ fn geometry_and_mesh_replies_name_no_fixed_unit() {
         ("geometry.features", json!({})),
         ("geometry.check", json!({"size": 0.2})),
         ("geometry.defeature.propose", json!({"body": "Plate", "below": {"hole_diameter": 1}})),
+        ("geometry.midsurface.propose", json!({"body": "Plate"})),
         ("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 0.5}})),
         ("mesh.plan", json!({"body": "Plate"})),
         ("mesh.tet.generate", json!({"body": "Plate", "size": 0.2})),
@@ -182,6 +183,9 @@ fn geometry_and_mesh_replies_name_no_fixed_unit() {
         ("mesh.tet.generate", json!({"body": "Plate", "weld_distance": 10})),
         ("mesh.hex.octree", json!({"body": "Plate", "size": 0.01, "max_depth": 1, "max_elements": 10})),
         ("mesh.planar", json!({"polygon": [[0, 0], [2, 0], [1, 1], [2, 2], [0, 2], [1, 1]], "size": 0.1})),
+        // Last: the solid is out of the design from here.
+        ("geometry.midsurface", json!({"name": "Thin", "body": "Plate", "max_thickness": 1e-6})),
+        ("geometry.midsurface", json!({"name": "Sheet", "body": "Plate"})),
     ];
     for (command, params) in runs {
         match s.execute(command, &params) {
@@ -244,6 +248,7 @@ fn geometry_and_mesh_sources_name_no_fixed_unit() {
         "geometry.rs",
         "datum.rs",
         "defeature.rs",
+        "midsurface.rs",
         "stitch.rs",
         "virtual_faces.rs",
         "mesh.rs",

@@ -1226,6 +1226,12 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(EngineError::Params("`plan` must be a saved plan's name or a plan object".into())),
     };
+    let replaced = |b: &&String| s.design.as_deref().is_some_and(|d| d.midsurface_stands_for(b));
+    if let Some(body) = std::iter::once(&plan.body).chain(&plan.copies).find(replaced) {
+        return Err(EngineError::Params(format!(
+            "mesh plan `{name}`: a midsurface stands for body `{body}`: mesh its surfaces (mesh.shell), or delete the midsurface (geometry.midsurface.delete)"
+        )));
+    }
     let symmetry: bool = super::opt(p, "symmetry")?.unwrap_or(true);
     let corners: bool = super::opt(p, "corners")?.unwrap_or(true);
     let symmetric = if symmetry { apply_symmetric(s, &name, &plan, corners)? } else { None };
@@ -1307,7 +1313,7 @@ pub(crate) fn plan_bodies(s: &Session, p: &Value) -> Result<Vec<String>> {
     };
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let sources: Vec<&str> = std::iter::once(plan.body.as_str()).chain(plan.copies.iter().map(String::as_str)).collect();
-    Ok(design.bodies.iter().filter(|b| design.source_of(&b.name).is_some_and(|x| sources.contains(&x))).map(|b| b.name.clone()).collect())
+    Ok(design.bodies.iter().filter(|b| design.cell_source(&b.name).is_some_and(|x| sources.contains(&x))).map(|b| b.name.clone()).collect())
 }
 
 /// Move a mesher's `replaced` and `stale_sets` (replace.rs) into `into`, which reports them once
@@ -1348,7 +1354,8 @@ fn apply_one(s: &mut Session, name: &str, plan: &MeshPlan) -> Result<Value> {
     let cuts: Vec<&PlanCut> = plan.cuts.iter().collect();
     let (cleared, made, skipped) = cut(s, name, &plan.body, &cuts, tolerance)?;
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
-    let cells: Vec<String> = design.bodies.iter().filter(|b| design.source_of(&b.name) == Some(plan.body.as_str())).map(|b| b.name.clone()).collect();
+    let cells: Vec<String> =
+        design.bodies.iter().filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str())).map(|b| b.name.clone()).collect();
     // No fallback to a coarser plan: a cell the hex meshers cannot take is the error, with the
     // cuts that made it, so the plan is edited rather than quietly paved.
     let mesh = if cells.len() > 1 {
@@ -1529,7 +1536,7 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
     let cells: Vec<(String, V3)> = design
         .bodies
         .iter()
-        .filter(|b| design.source_of(&b.name) == Some(plan.body.as_str()))
+        .filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str()))
         .filter_map(|b| b.measure().ok().map(|m| (b.name.clone(), std::array::from_fn(|k| 0.5 * (m.bbox_min[k] + m.bbox_max[k])))))
         .collect();
     let fundamental = cells.iter().find(|(_, mid)| planes.iter().all(|(a, c)| dot(*mid, *a) < *c)).map(|(n, _)| n.clone());
@@ -1556,7 +1563,8 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
     };
     // The cells now (the corner copy cuts the body further).
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
-    let cells: Vec<String> = design.bodies.iter().filter(|b| design.source_of(&b.name) == Some(plan.body.as_str())).map(|b| b.name.clone()).collect();
+    let cells: Vec<String> =
+        design.bodies.iter().filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str())).map(|b| b.name.clone()).collect();
     let meshed_first = meshed.clone();
     for (a, c) in &planes {
         fieldcraft_model::progress::stage("Plan: mirroring the cell", None, "");
@@ -1833,7 +1841,7 @@ fn corner_meshes(
     let fundamental: Vec<(String, f64)> = design
         .bodies
         .iter()
-        .filter(|b| design.source_of(&b.name) == Some(plan.body.as_str()))
+        .filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str()))
         .filter_map(|b| b.measure().ok().map(|m| (b.name.clone(), std::array::from_fn::<f64, 3, _>(|k| 0.5 * (m.bbox_min[k] + m.bbox_max[k])))))
         .filter(|(_, mid)| sym.iter().all(|cut| dot(*mid, cut.normal) < dot(cut.point, cut.normal)))
         .map(|(n, mid)| (n, dot(mid, a)))
@@ -1981,7 +1989,7 @@ fn apply_projection(s: &mut Session, name: &str, plan: &MeshPlan, tolerance: f64
     // Partitions of the user's that cut the body leave cells, each meshed on its own.
     if design.body(&plan.body).is_none() {
         let cells: Vec<&str> =
-            design.bodies.iter().filter(|b| design.source_of(&b.name) == Some(plan.body.as_str())).map(|b| b.name.as_str()).collect();
+            design.bodies.iter().filter(|b| design.cell_source(&b.name) == Some(plan.body.as_str())).map(|b| b.name.as_str()).collect();
         return Err(EngineError::Params(format!(
             "mesh plan `{name}`: body `{}` is cut into the cells {cells:?} by partitions; plan and apply a cell (mesh.plan {{\"body\": \"{}\"}}), or delete the partitions",
             plan.body,
@@ -2082,7 +2090,7 @@ fn cut(
             })
             .collect();
         if failed.is_empty() {
-            let bad = design.bodies.iter().filter(|b| design.source_of(&b.name) == Some(body)).find_map(|cell| {
+            let bad = design.bodies.iter().filter(|b| design.cell_source(&b.name) == Some(body)).find_map(|cell| {
                 let why = super::datum::unmeshable(cell, Some(tolerance), &display).err()?;
                 // The latest of the plan's cuts that bound the cell.
                 let latest = live.iter().rev().find(|n| cell.faces().iter().any(|f| f.name.starts_with(&format!("partition:{n}:"))))?;

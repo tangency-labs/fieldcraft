@@ -3380,6 +3380,27 @@ pub const DEFEATURE: &[Field] = &[
         .req(),
 ];
 pub const DEFEATURE_DELETE: &[Field] = existing!("Defeature", C::Defeature);
+pub const MIDSURFACE: &[Field] = &[
+    NAME,
+    reference("body", "Body", C::Body).help("The thin-walled solid to turn into surfaces.").req(),
+    above_zero("max_thickness", "Largest thickness", D::Length).help("The thickest wall looked for.").hint("what takes in every clear wall"),
+    rows(
+        "walls",
+        "Walls",
+        &[
+            topology("a", "Face", Side3::Face, "body").help("One side of the wall, by persistent name.").req(),
+            topology("b", "Opposite face", Side3::Face, "body").help("The other side of the wall, by persistent name.").req(),
+        ],
+    )
+    .help("The walls to build, each by its two faces, as Propose Midsurface lists them.")
+    .hint("every clear wall"),
+    flag("review", "Walls to decide too").help("Without a list of walls: also build the ones Propose Midsurface says need a decision."),
+];
+pub const MIDSURFACE_DELETE: &[Field] = existing!("Midsurface", C::Midsurface);
+pub const MIDSURFACE_PROPOSE: &[Field] = &[
+    reference("body", "Body", C::Body).help("The solid whose walls to list.").req(),
+    above_zero("max_thickness", "Largest thickness", D::Length).help("The thickest wall looked for.").hint("what takes in every clear wall"),
+];
 pub const DEFEATURE_PROPOSE: &[Field] = &[
     reference("body", "Body", C::Body).help("The body whose holes, fillets, chamfers and bosses to list.").req(),
     group(

@@ -41,6 +41,7 @@ mod fluid_forces;
 mod fluid_measure;
 mod fluid_region;
 mod library;
+mod midsurface;
 mod mirror;
 mod model;
 pub(crate) mod names;
@@ -130,6 +131,9 @@ pub static ALL: &[CommandSpec] = &[
     defeature::DEFEATURE,
     defeature::DEFEATURE_DELETE,
     defeature::DEFEATURE_PROPOSE,
+    midsurface::MIDSURFACE,
+    midsurface::MIDSURFACE_DELETE,
+    midsurface::MIDSURFACE_PROPOSE,
     stitch::STITCH,
     stitch::STITCH_DELETE,
     mesh::NODE_ADD,
