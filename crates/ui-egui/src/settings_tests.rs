@@ -659,6 +659,22 @@ fn a_3d_mouse_setting_that_cannot_be_saved_is_retried_later_and_kept_once_it_can
     assert_eq!(app.prefs.spacemouse.motion.speed, 3.0);
 }
 
+/// The Roll row shows only while the cap can roll the view: with Settings › Navigation's Free
+/// orbit style, not with the turntable.
+#[test]
+fn the_3d_mouse_roll_row_follows_the_orbit_style() {
+    let prefs = Temp::new("mouse3d-roll");
+    let ctx = egui::Context::default();
+    let mut app = ModelApp::new(Session::default()).with_services(Services { prefs: Some(prefs.store()), ..Default::default() });
+    from_control(&mut app, &json!({"page": "mouse3d"})).unwrap();
+    let drawn = frames(&mut app, &ctx, 3);
+    assert!(drawn.iter().any(|d| d.label == "Tilt"), "the motion rows are drawn: {:?}", drawn.iter().map(|d| &d.label).collect::<Vec<_>>());
+    assert!(!drawn.iter().any(|d| d.label == "Roll"), "no Roll row with the turntable");
+    app.ui.navigation.free_orbit = true;
+    let drawn = frames(&mut app, &ctx, 3);
+    assert!(drawn.iter().any(|d| d.label == "Roll"), "the Roll row with Free orbit");
+}
+
 /// The 3D Mouse page drawn without a window (`ui.capture`'s path). With
 /// `FIELDCRAFT_SETTINGS_CAPTURE` naming a PNG file the picture is written there.
 #[test]
