@@ -212,6 +212,25 @@ fn selects(r: &GeometryRef, body: &str, face: &str) -> bool {
     GeometryRef::new(body.to_string(), Entity::Face(face.to_string())).is_ok_and(|g| r.selects(&g))
 }
 
+/// A mesher's parameters `p` with the model's global size as their `size` when they give none:
+/// the size it meshes at, refined by seeds and size controls as a given size is. A `size` given
+/// wins; with neither, `p` is as given and the mesher takes its own default.
+pub(crate) fn sized(s: &Session, p: &Value) -> Value {
+    let mut out = p.clone();
+    if p.get("size").is_none_or(Value::is_null)
+        && let (Some(global), Some(o)) = (s.model.global_size(), out.as_object_mut())
+    {
+        o.insert("size".into(), json!(global));
+    }
+    out
+}
+
+/// Why a mesher that needs a size (the shell and 2D meshers) has none: neither `size` nor a
+/// global size.
+pub(crate) fn no_size() -> EngineError {
+    EngineError::Params("no element size: give `size`, or set the model's global size (Seed › Global Size, mesh.size.global)".into())
+}
+
 /// The model's size controls resolved on the open design, as the meshers take them.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Sizing {
@@ -458,6 +477,23 @@ pub(crate) mod tests {
         }
         assert!(s.execute("mesh.size.clear", &json!({"names": []})).is_err());
         assert!(s.model.size_controls().is_empty());
+    }
+
+    /// A mesher run with no `size` meshes at the global size, and one given wins; a shell mesh
+    /// with neither refuses, naming Global Size.
+    #[test]
+    fn meshers_take_the_global_size_when_no_size_is_given() {
+        let (mut s, _) = plate();
+        s.execute("mesh.size.global", &json!({"size": 2.5})).unwrap();
+        s.execute("mesh.hex.generate", &json!({"body": "Body1"})).unwrap();
+        let at_global = s.model.elements().len();
+        s.execute("mesh.hex.generate", &json!({"body": "Body1", "size": 2.5})).unwrap();
+        assert_eq!(s.model.elements().len(), at_global, "the global size is the size");
+        s.execute("mesh.hex.generate", &json!({"body": "Body1", "size": 5})).unwrap();
+        assert!(s.model.elements().len() < at_global, "a size given wins");
+        s.execute("mesh.size.global.clear", &json!({})).unwrap();
+        let e = s.execute("mesh.shell", &json!({"body": "Body1"})).unwrap_err().to_string();
+        assert!(e.contains("Global Size"), "{e}");
     }
 
     /// A size-3 box in a size-6 mesh makes the tetrahedra inside it those of a size-3 mesh; a

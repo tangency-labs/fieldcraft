@@ -2200,7 +2200,7 @@ pub const TET: &[Field] = &[
     BODIES,
     positive("size", "Element size", D::Length)
         .help("Target element edge length. Several elements through the thinnest wall are needed for accurate stresses.")
-        .hint("1/20 of the diagonal"),
+        .hint("the global size, else 1/20 of the diagonal"),
     choice("order", "Order", &[("linear", "Linear (tet4)"), ("quadratic", "Quadratic (tet10)")])
         .help("Linear (tet4) is fast but stiff in bending; quadratic (tet10) is far more accurate for stress.")
         .def("\"linear\""),
@@ -2220,7 +2220,8 @@ pub const TET: &[Field] = &[
     FEATURE_ANGLE,
 ];
 
-const HEX_SIZE: Field = positive("size", "Element size", D::Length).help("Target element edge length.").hint("1/25 of the diagonal");
+const HEX_SIZE: Field =
+    positive("size", "Element size", D::Length).help("Target element edge length.").hint("the global size, else 1/25 of the diagonal");
 const HEX_ORDER: Field =
     int("order", "Order", 1, 2).help("1: linear hex8. 2: quadratic hex20, more accurate in bending.").def("1").hint("1: hex8, 2: hex20");
 
@@ -2645,7 +2646,7 @@ const PLANAR_HOLES: usize = 10_000;
 const PLANAR_HOLE: Field = table("", "Hole", D::Length, &["x", "y"], PLANAR_POINTS);
 
 pub const PLANAR: &[Field] = &[
-    positive("size", "Element size", D::Length).help("Target element edge length.").req(),
+    positive("size", "Element size", D::Length).help("Target element edge length; required without a global size.").hint("the global size"),
     choice("kind", "Element", &[("quad4", "quad4"), ("quad8", "quad8"), ("tri3", "tri3"), ("tri6", "tri6")])
         .help("The 2D element type.")
         .def("\"quad4\""),
@@ -2661,7 +2662,7 @@ pub const PLANAR: &[Field] = &[
 ];
 
 pub const SHELL: &[Field] = &[
-    positive("size", "Element size", D::Length).help("Target element edge length.").req(),
+    positive("size", "Element size", D::Length).help("Target element edge length; required without a global size.").hint("the global size"),
     choice("kind", "Elements", &[("tri3", "Triangles (tri3)"), ("quad4", "Quadrilaterals (quad4)")])
         .help("Quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once.")
         .def("\"tri3\""),
