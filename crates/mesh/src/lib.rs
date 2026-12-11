@@ -20,6 +20,7 @@ pub mod planar;
 pub mod project;
 pub mod quad;
 pub mod quality;
+pub mod region_surface;
 pub mod relax;
 pub mod seeds;
 pub mod shell;

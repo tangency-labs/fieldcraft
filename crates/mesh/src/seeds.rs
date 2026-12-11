@@ -252,8 +252,54 @@ pub fn node_sizes(seed: &EdgeSeed) -> Vec<(P, f64)> {
         .collect()
 }
 
+/// Mesh nodes within their corresponding Exact seed positions' chordal tolerance.
+pub fn exact_seed_nodes(candidates: &[(u32, P)], seeds: &[EdgeSeed]) -> Result<std::collections::BTreeSet<u32>> {
+    seed_nodes_with_limit(candidates, seeds, crate::surface::MAX_PAIR_TESTS)
+}
+
+fn seed_nodes_with_limit(candidates: &[(u32, P)], seeds: &[EdgeSeed], mut remaining: u64) -> Result<std::collections::BTreeSet<u32>> {
+    use crate::surface::{Box3, bvh};
+    let boxes: Vec<_> = candidates.iter().map(|&(_, p)| Box3 { lo: p, hi: p }).collect();
+    let tree = bvh::build(&boxes);
+    let mut locked = std::collections::BTreeSet::new();
+    for seed in seeds.iter().filter(|s| s.constraint == SeedConstraint::Exact) {
+        fieldcraft_model::progress::check()?;
+        for (p, _) in node_sizes(seed) {
+            let h = seed.tolerance;
+            let query = Box3 { lo: p.map(|x| x - h), hi: p.map(|x| x + h) };
+            tree.query(&boxes, &query, |i| {
+                remaining =
+                    remaining.checked_sub(1).ok_or_else(|| Error::Limit("too many exact seed point matches before reapplying relaxation".into()))?;
+                let &(label, candidate) = candidates.get(i as usize).ok_or_else(|| Error::Failed("missing exact seed candidate".into()))?;
+                if dist(p, candidate) <= h {
+                    locked.insert(label);
+                }
+                Ok(())
+            })?;
+        }
+    }
+    Ok(locked)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_seed_matching_prunes_points_that_only_share_an_x_slab() {
+        let mut candidates: Vec<_> = (1..=25_000).map(|id| (id, [0.0, f64::from(id) + 10., 0.0])).collect();
+        candidates.push((30_000, [0., 0., 0.]));
+        candidates.push((30_001, [0., 0.1, 0.1])); // Within the query box, outside its sphere.
+        let seed = EdgeSeed {
+            name: "Exact".into(),
+            points: vec![[0.; 3], [0., 1., 0.]],
+            count: 1,
+            bias: None,
+            constraint: SeedConstraint::Exact,
+            tolerance: 0.1,
+        };
+        let matching = seed_nodes_with_limit(&candidates, &[seed], 2).unwrap();
+        assert_eq!(matching, std::collections::BTreeSet::from([30_000]));
+    }
+
     use fieldcraft_model::BiasToward;
 
     use super::*;

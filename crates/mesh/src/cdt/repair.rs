@@ -33,14 +33,21 @@ fn needs_repair(points: &[[f64; 3]], t: &[u32; 4]) -> bool {
 }
 
 /// Repair the rounded mesh in place; the number of tetrahedra that needed it.
-pub(super) fn repair(points: &[[f64; 3]], tets: &mut Vec<[u32; 4]>, boundary: &mut Vec<BoundaryFace>, max_tets: usize) -> Result<usize> {
+pub(super) fn repair(
+    points: &[[f64; 3]],
+    tets: &mut Vec<[u32; 4]>,
+    boundary: &mut Vec<BoundaryFace>,
+    max_tets: usize,
+    frozen_facets: &[u32],
+) -> Result<usize> {
     let bad = tets.iter().filter(|t| needs_repair(points, t)).count();
     if bad == 0 {
         return Ok(0);
     }
     let tags: Vec<(u32, usize, u32)> = boundary.iter().map(|b| (b.tet, usize::from(b.opposite), b.triangle)).collect();
     let kinds = vec![VertexKind::Corner; points.len()];
-    let mut cx = TetComplex::with_invalid(points, kinds, tets, &tags, &[], points.len(), max_tets.max(tets.len() * 2))?;
+    let mut cx = TetComplex::with_invalid(points, kinds, tets, &tags, &[], points.len(), max_tets)?;
+    cx.freeze_faces(frozen_facets);
     // The segments: boundary edges between two different input triangles (never by angle).
     // Edges inside one input triangle (between its pieces) may be flipped; the triangle stays
     // covered.

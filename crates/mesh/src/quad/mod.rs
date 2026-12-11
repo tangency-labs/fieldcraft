@@ -195,6 +195,15 @@ pub struct TriMesh {
 /// are exactly the input points. Every triangle is checked counterclockwise with exact
 /// predicates. Loops as for [`free_quad_mesh`], with any number of points (at least 3 each).
 pub fn free_tri_mesh(loops: &[Vec<[f64; 2]>], size: &dyn SizeField, opts: &QuadOptions) -> Result<TriMesh> {
+    free_tri_mesh_with_budget(loops, size, opts, usize::MAX)
+}
+
+pub(crate) fn free_tri_mesh_with_budget(
+    loops: &[Vec<[f64; 2]>],
+    size: &dyn SizeField,
+    opts: &QuadOptions,
+    max_added_points: usize,
+) -> Result<TriMesh> {
     let region = domain::region(loops)?;
     let mut chords = Vec::new();
     for l in &region.loops {
@@ -208,7 +217,7 @@ pub fn free_tri_mesh(loops: &[Vec<[f64; 2]>], size: &dyn SizeField, opts: &QuadO
     }
     let guard = guard::Guard::new(&chords)?;
     let mut cdt = cdt::Cdt::build(&region, opts.max_elements.saturating_add(4 * region.pts.len() + 16))?;
-    cdt.refine(size, 1.0, &|p, h| guard.allows(p, cdt::CLEARANCE * h))?;
+    cdt.refine_with_budget(size, 1.0, &|p, h| guard.allows(p, cdt::CLEARANCE * h), max_added_points)?;
     let tri = cdt.into_triangulation();
     if tri.tris.len() > opts.max_elements {
         return Err(Error::Limit(format!("the mesh would have {} triangles; the limit is {}", tri.tris.len(), opts.max_elements)));
