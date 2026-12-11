@@ -8,7 +8,7 @@
 use solidcraft_doc::{Document, Model, naming};
 use solidcraft_kernel::{KernelError, guard};
 
-use crate::{Face, Result, Shape};
+use crate::{Face, ImportNotes, Result, Shape};
 
 /// The grid centres are matched on, relative to their spread.
 const GRID: f64 = 1e-6; // unit-factors: relative to the spread
@@ -120,13 +120,14 @@ pub fn design_file_limit(path: &str) -> usize {
 
 /// Open a geometry source, including a packed model's in-memory copy. SolidCraft's
 /// import feature carries the exact bodies of each occurrence already placed in world coordinates.
-pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, Vec<String>)> {
+/// What the reader noted comes back as [`ImportNotes`], to explain in the display units.
+pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, ImportNotes)> {
     if crate::formats::source_of(path) == Some(crate::formats::Source::Triangles) {
         let name = std::path::Path::new(path).file_name().map_or_else(|| path.into(), |n| n.to_string_lossy());
         return Err(crate::Error::Invalid(format!("{}; import it with geometry.import.mesh", crate::formats::no_brep(&name))));
     }
     if !is_exchange_file(path) {
-        return open_design(bytes).map(|d| (d, Vec::new()));
+        return open_design(bytes).map(|d| (d, ImportNotes::default()));
     }
     let imported = guard("read CAD exchange", || solidcraft_io::step_import_feature(bytes, path).map_err(|e| KernelError::Invalid(e.to_string())))
         .map_err(|e| crate::Error::Invalid(format!("cannot open `{path}`: {e}")))?;
@@ -141,13 +142,8 @@ pub fn open_geometry(path: &str, bytes: &[u8]) -> Result<(Design, Vec<String>)> 
     if design.bodies.is_empty() {
         return Err(crate::Error::Invalid(format!("no bodies in `{path}`")));
     }
-    let mut warnings = imported.warnings;
-    for (body, hidden) in design.bodies.iter().zip(imported.invisible) {
-        if hidden {
-            warnings.push(format!("Body `{}` is marked invisible in the source and was included in the analysis geometry.", body.name));
-        }
-    }
-    Ok((design, warnings))
+    let hidden = design.bodies.iter().zip(imported.invisible).filter(|(_, hidden)| *hidden).map(|(b, _)| b.name.clone()).collect();
+    Ok((design, ImportNotes { reader: imported.warnings, hidden }))
 }
 
 /// Open a design from its file bytes (a `.solidcraft` container or a JSON design) and rebuild it.

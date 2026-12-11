@@ -77,7 +77,7 @@ pub const NEW: CommandSpec = CommandSpec {
 pub const OPEN: CommandSpec = CommandSpec {
     id: "file.open",
     label: "Open Model",
-    params: r#"{"path": "bracket.fieldcraft"} — opens the model, its mesh and its journal, and opens its design and imported meshes again from their files (one that is missing or changed is listed in `warnings`; the model still opens), shows the saved view it was saved showing (`view`: its name, the camera the hosts aim at, `pending` until its step is solved) and its saved results (`results` lists each step's, `stale` when it was solved from another definition than the model's: kept and shown as stale, with a warning each); unsaved changes of the current model are discarded and the undo history starts empty. A file of an older format is migrated as it is read (`migrated_from` in the reply; what migrating changed in what it means, such as a mesh of the design in a model of metres, leads `warnings`) and nothing is written; a later format is refused. Names the design no longer has (a SolidCraft that names a face otherwise): a face the mesh lies on is found again by where the mesh is, its edges and vertices through their faces, and every definition follows (`renamed`, and a warning each; the model is then changed, to save); what is not found again is listed in `warnings`, to pick again, and in `stale` (as geometry.open's: `mesh_bodies`, `sets`, `seeds` and `references` [{owner, reference, why}]); `mismatched` lists mesh faces that lie on another face of the design than their name's (a name SolidCraft now gives another face)"#,
+    params: r#"{"path": "bracket.fieldcraft"} — opens the model, its mesh and its journal, and opens its design and imported meshes again from their files (one that is missing or changed is listed in `warnings`; the model still opens; what the CAD reader noted comes back in `import_notes` as geometry.open's, each also a warning), shows the saved view it was saved showing (`view`: its name, the camera the hosts aim at, `pending` until its step is solved) and its saved results (`results` lists each step's, `stale` when it was solved from another definition than the model's: kept and shown as stale, with a warning each); unsaved changes of the current model are discarded and the undo history starts empty. A file of an older format is migrated as it is read (`migrated_from` in the reply; what migrating changed in what it means, such as a mesh of the design in a model of metres, leads `warnings`) and nothing is written; a later format is refused. Names the design no longer has (a SolidCraft that names a face otherwise): a face the mesh lies on is found again by where the mesh is, its edges and vertices through their faces, and every definition follows (`renamed`, and a warning each; the model is then changed, to save); what is not found again is listed in `warnings`, to pick again, and in `stale` (as geometry.open's: `mesh_bodies`, `sets`, `seeds` and `references` [{owner, reference, why}]); `mismatched` lists mesh faces that lie on another face of the design than their name's (a name SolidCraft now gives another face)"#,
     form: Some(super::forms::FILE_OPEN),
     kind: CommandKind::Session,
     requires: &[],
@@ -328,8 +328,14 @@ impl Session {
     /// (relative ones against `base`) where `roots` lets it read them; problems with the
     /// geometry come back as warnings. The session's own file access is unconfined.
     /// The model's names are brought to the design's ([`super::names::reconcile`]): what was
-    /// renamed and what is still stale come back in the report, and as warnings.
-    pub(crate) fn from_file(file: ModelFile, base: Option<&Path>, roots: &Roots) -> (Session, Vec<String>, super::names::Report) {
+    /// renamed and what is still stale come back in the report, and as warnings. What the CAD
+    /// reader noted on opening the design again comes back as it said it, to explain in the
+    /// display units of the session it opens in.
+    pub(crate) fn from_file(
+        file: ModelFile,
+        base: Option<&Path>,
+        roots: &Roots,
+    ) -> (Session, Vec<String>, super::names::Report, fieldcraft_geometry::ImportNotes) {
         // What migrating an older file changed in what it means comes first.
         let mut warnings = file.notes.clone();
         // The geometry is in millimetres: it is cut and stitched by the model expressed in them.
@@ -348,6 +354,7 @@ impl Session {
         let packed = file.geometry.design.iter().chain(&file.geometry.meshes).any(|s| s.embedded().is_some());
         let mut model = file.model;
         let mut names = super::names::Report::default();
+        let mut import_notes = fieldcraft_geometry::ImportNotes::default();
         if let Some(stored) = &file.geometry.design {
             let (opened, source) = reopen(
                 "design",
@@ -359,8 +366,8 @@ impl Session {
                 copy(stored),
                 &mut warnings,
             );
-            design = opened.and_then(|(d, import_warnings)| {
-                warnings.extend(import_warnings);
+            design = opened.and_then(|(d, notes)| {
+                import_notes = notes;
                 match super::datum::partitioned(&d, &framed).and_then(|cut| super::names::reconcile(&mut model, Some(&mut framed), &d, cut)) {
                     Ok((cut, report)) => {
                         names = report;
@@ -431,7 +438,7 @@ impl Session {
                 ));
             }
         }
-        (session, warnings, names)
+        (session, warnings, names, import_notes)
     }
 
     /// Replace this session with `opened`, keeping its undo memory limit, its work caps and its
@@ -471,7 +478,7 @@ fn summary(s: &Session, warnings: &[String]) -> Value {
 /// content is an autosave of it). Nothing is written.
 fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Result<Value> {
     let (file, format) = fieldcraft_io::read_versioned(bytes)?;
-    let (mut opened, warnings, names) = Session::from_file(file, path.as_deref().and_then(|p| Path::new(p).parent()), &s.file_access);
+    let (mut opened, warnings, names, import_notes) = Session::from_file(file, path.as_deref().and_then(|p| Path::new(p).parent()), &s.file_access);
     // The format of the file at `path`: the one just read, or (an autosave) the one on disk,
     // read only where the session may read. Only an older one is "migrated from"; a save over a
     // later one keeps a copy all the same (fs::save_model decides from the file itself).
@@ -490,8 +497,11 @@ fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Res
         opened.revision = next_revision();
     }
     s.replace_with(opened);
-    // The view the file was saved showing comes back (once its step is solved, when it is not).
+    // The design's import notes in the units the model now shows (its own, else the session's).
+    let notes = import_notes.explain(s.units());
     let mut warnings = warnings;
+    warnings.extend(notes.iter().map(|n| n.text.clone()));
+    // The view the file was saved showing comes back (once its step is solved, when it is not).
     let shown = match s.view.current.clone() {
         Some(name) => match super::views::show(s, &name) {
             Ok(r) => {
@@ -507,6 +517,7 @@ fn load(s: &mut Session, bytes: &[u8], path: Option<String>, saved: bool) -> Res
     };
     let mut reply = summary(s, &warnings);
     reply["view"] = shown;
+    reply["import_notes"] = json!(notes);
     reply["stale"] = super::geometry::opened_stale(s, &names);
     let names = names.json();
     reply["renamed"] = names["renamed"].clone();
@@ -772,11 +783,15 @@ mod tests {
         let mut s = Session::default();
         let r = s.execute("geometry.open", &json!({"path":path})).unwrap();
         let warnings: Vec<_> = r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
-        assert!(warnings.iter().any(|w| w.contains("defined twice")), "{r}");
+        assert!(warnings.iter().any(|w| w.contains("defines some of its records twice")), "{r}");
         assert_eq!(r["bodies"], json!(["Insert", "Insert (2)"]));
-        for name in ["Insert", "Insert (2)"] {
-            assert!(warnings.iter().any(|w| w.contains(&format!("`{name}` is marked invisible"))), "{r}");
-        }
+        assert!(warnings.iter().any(|w| w.starts_with("2 bodies hidden in the CAD model were included: Insert and Insert (2).")), "{r}");
+        assert_eq!(r["import_notes"].as_array().map(Vec::len), Some(2), "{r}");
+        // Opening the saved model reads the file again and says the same, details and all.
+        let model = d.join("pair.fieldcraft");
+        s.execute("file.save_as", &json!({"path": model})).unwrap();
+        let reopened = Session::default().execute("file.open", &json!({"path": model})).unwrap();
+        assert_eq!(reopened["import_notes"], r["import_notes"], "{reopened}");
         let _ = std::fs::remove_dir_all(d);
     }
 

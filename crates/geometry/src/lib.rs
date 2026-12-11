@@ -24,6 +24,7 @@ mod edges;
 pub mod face_split;
 pub mod features;
 pub mod formats;
+pub mod import_notes;
 pub mod partition;
 pub mod sample;
 #[cfg(feature = "scripts")]
@@ -34,6 +35,7 @@ pub mod virtual_faces;
 pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry};
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
+pub use import_notes::{ImportNotes, Level as ImportLevel, Note as ImportNote};
 pub use partition::{Cut, CutReport};
 pub use virtual_faces::Merge;
 pub mod tagged_mesh;

@@ -25,7 +25,7 @@ const SAME_AXIS: f64 = 1e-6; // unit-factors: relative to the body's size
 pub const OPEN: CommandSpec = CommandSpec {
     id: "geometry.open",
     label: "Open Design",
-    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, and `warnings` says so in one line each. One undo step"#,
+    params: r#"{"path": "part.solidcraft", "model"?: "keep"} — opens a SolidCraft design (.sc, .solidcraft, .solvecraft) or imports a CAD file through SolidCraft as a base feature (STEP .step/.stp, IGES .iges/.igs, and FreeCAD .fcstd and Rhino .3dm in native builds: what SolidCraft's format table reads as B-rep) and makes its placed bodies the geometry; a triangle file is refused (geometry.import.mesh imports it as surfaces, never volume-meshed). `model`: "keep" (default) keeps the mesh and every definition, so opening the same design again after an edit picks up the change and sets follow their persistent face names; "new" starts a new model with the design (no mesh, sets, materials, sections, BCs, loads or steps; the unit system stays; the model is untitled until saved, and undo restores the previous file). The reply's `related` is false when the model (before the open) refers to bodies (mesh tags, set geometry) and the design has none of them, or refers to none but has a mesh or definitions and its design (if any) shares no body with this one, and `stale` lists what no longer resolves: `mesh_bodies` (bodies the mesh is tagged with that the design lacks) `sets` (sets naming a body or face it lacks) and `seeds` (seeds on edges or faces it lacks), and `references` every definition naming a face, edge or vertex of a body the design has but not that entity ({owner, reference, why}). Such a name is first looked for again as file.open does (`renamed`, `mismatched`). `errors` lists the features that failed to rebuild with the `bodies` each may change, and `warnings` says so in one line each. `import_notes` is what the CAD reader noted, grouped by kind across the solids, in plain words and the display units: [{level: "check" (something may be missing or wrong: look before meshing) | "info" (handled: nothing to do), text, solids, details (the reader's own lines)}], the ones to check first; each text is also a warning. One undo step"#,
     form: Some(super::forms::OPEN_DESIGN),
     kind: CommandKind::Model,
     requires: &[],
@@ -106,7 +106,7 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
     // A symlink's name selects the reader, including when the saved model reopens its source.
     let bytes = super::file::read_file(&checked, design_file_limit(path) as u64)?;
     let source = SourceFile::of(super::file::absolute(path), &bytes)?;
-    let (opened, import_warnings) = open_geometry(path, &bytes)?;
+    let (opened, import_notes) = open_geometry(path, &bytes)?;
     // The model's partitions cut the design again (a new model has none), and its names are
     // brought to the design's (#605).
     let (design, names) = if new_model {
@@ -130,13 +130,16 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         fit.sets.clear();
         fit.seeds.clear();
     }
+    // What the reader noted, in plain words and the display units: each also a warning.
+    let notes = import_notes.explain(s.units());
     let out = json!({
         "name": design.name,
         "bodies": design.bodies.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
         "errors": design.errors.iter().map(|e| json!({"feature": e.feature, "message": e.message, "bodies": e.bodies})).collect::<Vec<_>>(),
         // Shown with the open: a body that differs from the design is never silent.
         // So is a definition whose name the design no longer has, or one it now names otherwise.
-        "warnings": import_warnings.into_iter().chain(design.errors.iter().map(|e| e.warning())).chain(names.warnings()).collect::<Vec<_>>(),
+        "warnings": notes.iter().map(|n| n.text.clone()).chain(design.errors.iter().map(|e| e.warning())).chain(names.warnings()).collect::<Vec<_>>(),
+        "import_notes": notes,
         "model": if new_model { "new" } else { "kept" },
         "related": fit.related,
         "renamed": names.json()["renamed"],
