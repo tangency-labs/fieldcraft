@@ -53,6 +53,12 @@ pub struct Context<'a> {
     pub browse_path: Option<bool>,
     /// Whether reference fields with an empty collection may show a "Create …" button.
     pub allow_create: bool,
+    /// Top-level fields the card draws in its own way (the picks, a row of options): the form
+    /// skips them.
+    pub hidden: &'a [&'a str],
+    /// Optional groups a row of options already chose (a local size's Box or Sphere region):
+    /// drawn as their fields alone, without the checkbox that would turn them off.
+    pub chosen: &'a [&'a str],
 }
 
 /// The mesh labels picked in the viewport.
@@ -222,6 +228,11 @@ impl Form<'_> {
         }
     }
 
+    /// Whether `f`, at `prefix`, is a top-level field the card draws itself ([`Context::hidden`]).
+    fn hidden(&self, f: &Field, prefix: &str) -> bool {
+        prefix.is_empty() && self.cx.hidden.contains(&f.key)
+    }
+
     fn touch(&mut self, path: &str) {
         self.out.changed = true;
         self.out.touched.push(path.to_string());
@@ -301,7 +312,7 @@ impl Form<'_> {
                 }
                 continue;
             }
-            if addable(f) && !present(obj, f) {
+            if (addable(f) && !present(obj, f)) || self.hidden(f, prefix) {
                 continue;
             }
             self.field(ui, f, obj, prefix, depth);
@@ -312,7 +323,7 @@ impl Form<'_> {
     /// One "+ Add <word>" link per word of `fields`' absent [`addable`] groups, in schema order:
     /// its kit menu lists them, and the one picked is added prefilled.
     fn add_links(&mut self, ui: &mut Ui, fields: &'static [Field], obj: &mut Map<String, Value>, prefix: &str) {
-        let absent: Vec<&'static Field> = fields.iter().filter(|f| addable(f) && !present(obj, f)).collect();
+        let absent: Vec<&'static Field> = fields.iter().filter(|f| addable(f) && !present(obj, f) && !self.hidden(f, prefix)).collect();
         let mut words: Vec<&'static str> = Vec::new();
         for f in &absent {
             if !words.contains(&f.adds) {
@@ -1319,7 +1330,8 @@ impl Form<'_> {
         let help = f.help_text(self.cx.units);
         let title =
             |ui: &mut Ui| ui.label(RichText::new(f.label).font(crate::theme::label_font(ui.ctx(), solidcraft_theme::Tokens::get().font_label)));
-        let heading = if f.required {
+        let chosen = present && self.cx.chosen.contains(&f.key);
+        let heading = if f.required || chosen {
             title(ui)
         } else if addable(f) {
             ui.horizontal(|ui| {
@@ -1575,6 +1587,8 @@ pub(crate) mod tests {
                         selection: None,
                         browse_path: None,
                         allow_create: true,
+                        hidden: &[],
+                        chosen: &[],
                     };
                     ui.vertical(|ui| {
                         ui.set_max_width(width);
@@ -1856,6 +1870,8 @@ pub(crate) mod tests {
                         selection: None,
                         browse_path: None,
                         allow_create: true,
+                        hidden: &[],
+                        chosen: &[],
                     };
                     ui.vertical(|ui| {
                         ui.set_max_width(crate::context::inner_width());
@@ -1955,6 +1971,8 @@ pub(crate) mod tests {
                         selection: None,
                         browse_path: None,
                         allow_create: true,
+                        hidden: &[],
+                        chosen: &[],
                     };
                     ui.vertical(|ui| {
                         ui.set_max_width(width);
@@ -2064,6 +2082,8 @@ pub(crate) mod tests {
                     selection: None,
                     browse_path: None,
                     allow_create: true,
+                    hidden: &[],
+                    chosen: &[],
                 };
                 show(ui, &Tokens::get(false), &cx, form, &mut params);
             });
@@ -2112,6 +2132,8 @@ pub(crate) mod tests {
                 selection: None,
                 browse_path: None,
                 allow_create: true,
+                hidden: &[],
+                chosen: &[],
             };
             show(ui, &Tokens::get(false), &cx, FORM, &mut params);
         });
@@ -2139,6 +2161,8 @@ pub(crate) mod tests {
             selection: None,
             browse_path: None,
             allow_create: true,
+            hidden: &[],
+            chosen: &[],
         };
         let draw = |params: &mut Map<String, Value>, events| {
             let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
@@ -2188,6 +2212,8 @@ pub(crate) mod tests {
                 selection: None,
                 browse_path: None,
                 allow_create: true,
+                hidden: &[],
+                chosen: &[],
             };
             show(ui, &Tokens::get(false), &cx, form, &mut params);
         });
@@ -2243,6 +2269,8 @@ pub(crate) mod tests {
                     selection: None,
                     browse_path: None,
                     allow_create: true,
+                    hidden: &[],
+                    chosen: &[],
                 };
                 ui.vertical(|ui| {
                     ui.set_max_width(crate::context::inner_width());
@@ -2280,6 +2308,8 @@ pub(crate) mod tests {
                 selection: None,
                 browse_path: None,
                 allow_create: true,
+                hidden: &[],
+                chosen: &[],
             };
             ui.vertical(|ui| {
                 ui.set_max_width(crate::context::inner_width());
@@ -2397,6 +2427,8 @@ pub(crate) mod tests {
                     selection,
                     browse_path: None,
                     allow_create: true,
+                    hidden: &[],
+                    chosen: &[],
                 };
                 ui.vertical(|ui| {
                     ui.set_max_width(crate::context::inner_width());
@@ -2576,6 +2608,8 @@ pub(crate) mod tests {
                     selection: None,
                     browse_path: Some(true),
                     allow_create: true,
+                    hidden: &[],
+                    chosen: &[],
                 };
                 ui.vertical(|ui| {
                     ui.set_max_width(width);
@@ -2620,6 +2654,8 @@ pub(crate) mod tests {
                     selection: None,
                     browse_path: None,
                     allow_create,
+                    hidden: &[],
+                    chosen: &[],
                 };
                 show(ui, &Tokens::get(false), &cx, form, &mut params);
             });
@@ -2669,6 +2705,8 @@ pub(crate) mod tests {
                     selection: None,
                     browse_path: None,
                     allow_create: true,
+                    hidden: &[],
+                    chosen: &[],
                 };
                 ui.vertical(|ui| {
                     ui.set_max_width(crate::context::inner_width());

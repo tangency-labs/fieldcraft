@@ -59,6 +59,7 @@ pub mod palette;
 pub mod panels;
 mod parts;
 pub mod path_panel;
+mod pick_form;
 pub mod privacy;
 pub mod reply;
 pub mod report;
@@ -316,6 +317,9 @@ pub struct ParamsDialog {
     /// The set Use selection made of the selection (`model.set.create`'s parameters): created on
     /// OK when the form still names it, so Cancel leaves the model as it was.
     pub pending_set: Option<Value>,
+    /// The selection generation the form's picks were last taken from ([`ModelApp::follow_form_picks`]);
+    /// `None` until the form has looked at the selection.
+    pub picks_seen: Option<u64>,
     /// When editing a History step in place: its 0-based journal index (`edit.journal.step`).
     pub edit_index: Option<usize>,
     /// Session revision captured when the edit form opened, to reject stale submissions.
@@ -1301,6 +1305,7 @@ impl ModelApp {
                 opening: self.forms_opened,
                 back: None,
                 pending_set: None,
+                picks_seen: None,
                 edit_index: None,
                 edit_revision: None,
                 edit_units: None,
@@ -1339,6 +1344,7 @@ impl ModelApp {
             opening: self.forms_opened,
             back: None,
             pending_set: None,
+            picks_seen: None,
             edit_index: Some(index),
             edit_revision: Some(self.session.revision()),
             edit_units: Some(self.session.units().label()),
@@ -1377,6 +1383,7 @@ impl ModelApp {
         let (base, collection) = match id {
             "geometry.datum" | "geometry.datum.axis" | "geometry.datum.point" => ("Datum", Collection::Datum),
             "geometry.partition" => ("Partition", Collection::Partition),
+            "mesh.size.set" => ("Size", Collection::SizeControl),
             _ => return None,
         };
         let taken = self.session.names(collection);
@@ -2910,6 +2917,7 @@ impl ModelApp {
         self.follow_camera();
         self.check_selection();
         self.follow_form_filter();
+        self.follow_form_picks();
         // A refusal goes once the command can run.
         if self.refused.as_ref().is_some_and(|u| self.unavailable(u.command).is_none()) {
             self.refused = None;
@@ -2925,6 +2933,92 @@ impl ModelApp {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(results::PERIOD / results::FRAMES as f64));
         }
         self.screenshots(ctx);
+    }
+
+    /// An open form that takes the selection follows it: each pick in the view goes into its
+    /// parameters as `use_selection_in_dialog` puts it in, and clearing the picks takes them out.
+    /// On opening, picks the parameters already hold (an edited seed's edges) become the selection,
+    /// and a form opened with nothing of its own takes what is already picked. A form whose
+    /// target is a set leaves a set it opened with until something is picked. New Set follows
+    /// the selection itself ([`set_form::sync`]); a point form places its point with its own
+    /// button.
+    fn follow_form_picks(&mut self) {
+        let Some(d) = self.dialog.as_ref() else { return };
+        if set_form::is_set_form(d.command) {
+            return;
+        }
+        let Ok(params) = serde_json::from_str::<Value>(&d.text) else { return };
+        let Some(target) = selection::target(d.command, &params) else { return };
+        if matches!(target, selection::Target::Members | selection::Target::Position | selection::Target::DatumPoint) {
+            return;
+        }
+        let generation = self.pick.generation;
+        match d.picks_seen {
+            Some(seen) if seen == generation => return,
+            Some(_) => {}
+            None => {
+                let held = selection::form_picks(target, &params);
+                if !held.is_empty() {
+                    self.select(held, selection::Mode::Replace);
+                } else if !self.pick.selection.is_empty() && !matches!(target, selection::Target::Set | selection::Target::TargetSet) {
+                    self.fill_form_picks(target, &params);
+                }
+                let seen = self.pick.generation;
+                if let Some(d) = self.dialog.as_mut() {
+                    d.picks_seen = Some(seen);
+                }
+                return;
+            }
+        }
+        self.fill_form_picks(target, &params);
+        if let Some(d) = self.dialog.as_mut() {
+            d.picks_seen = Some(generation);
+        }
+    }
+
+    /// Put the selection into the open form's `target` (its parameters `params`), or take the
+    /// picks out of it when nothing is selected. A set the form names only because the picks
+    /// made it goes with them.
+    fn fill_form_picks(&mut self, target: selection::Target, params: &Value) {
+        if !self.pick.selection.is_empty() {
+            // A selection the target cannot take (nodes for an edge seed) leaves the form as it is.
+            let _ = self.use_selection_in_dialog();
+            return;
+        }
+        let mut out = params.as_object().cloned().unwrap_or_default();
+        match target {
+            selection::Target::Edges => {
+                out.remove("edges");
+            }
+            selection::Target::Faces => {
+                out.remove("faces");
+            }
+            // An empty list keeps a local size's region on bodies; for cells it is every body.
+            selection::Target::Bodies => {
+                out.insert("bodies".into(), json!([]));
+            }
+            selection::Target::Set | selection::Target::TargetSet => {
+                let Some(d) = self.dialog.as_mut() else { return };
+                let pending = d.pending_set.take().and_then(|s| s.get("name").and_then(Value::as_str).map(str::to_string));
+                if let Some(name) = pending {
+                    if out.get("set").and_then(Value::as_str) == Some(name.as_str()) {
+                        out.remove("set");
+                    }
+                    if out.get("target").and_then(|t| t.get("set")).and_then(Value::as_str) == Some(name.as_str()) {
+                        out.remove("target");
+                    }
+                }
+            }
+            selection::Target::ExtrudeFaces | selection::Target::Members | selection::Target::Position | selection::Target::DatumPoint => {
+                return;
+            }
+        }
+        let filled = Value::Object(out);
+        if let Some(d) = self.dialog.as_mut()
+            && filled != *params
+        {
+            d.text = serde_json::to_string_pretty(&filled).unwrap_or_else(|_| filled.to_string());
+        }
     }
 
     /// A form that picks one kind of entity (Seed Edges: edges) switches the selection filter to
@@ -4086,6 +4180,50 @@ mod tests {
         assert!(app.relax_by_faces() && app.relax_preview().is_some());
         app.dialog = None;
         app.run("mesh.node.relax", params).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Local Size takes the faces picked while it is open, with no button, and lets them go when the
+    /// picks are cleared; Run waits with a plain hint meanwhile, and Bodies takes picked bodies.
+    #[test]
+    fn local_size_takes_the_picks_as_they_are_made() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-size-picks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        let body = app.session.design.as_ref().unwrap().bodies[0].clone();
+        let face = body.faces()[0].name.clone();
+        let ctx = egui::Context::default();
+        let params = |app: &ModelApp| serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap();
+        let waits = |app: &ModelApp| {
+            let p = params(app);
+            crate::pick_form::waits("mesh.size.set", selection::target("mesh.size.set", &p), p.as_object().unwrap(), crate::pick_form::Divide::Count)
+        };
+        app.start("mesh.size.set").unwrap();
+        app.logic(&ctx);
+        assert_eq!(app.pick.filter, selection::Filter::Faces, "the region starts on faces");
+        assert_eq!(waits(&app), Some("Click the faces to refine in the view."));
+        let picked = fieldcraft_model::geometry::GeometryRef::face(body.name.clone(), face.clone()).unwrap();
+        app.select([selection::Item::Geometry(picked)], selection::Mode::Replace);
+        app.logic(&ctx);
+        assert_eq!(params(&app)["faces"], json!([{"body": body.name, "face": face}]));
+        assert_eq!(waits(&app), None);
+        app.clear_selection();
+        app.logic(&ctx);
+        assert!(params(&app).get("faces").is_none(), "{}", params(&app));
+        // Bodies: the filter follows, and a picked body goes into `bodies`.
+        if let Some(d) = app.dialog.as_mut() {
+            d.text = json!({"name": "Size1", "size": 2.0, "bodies": []}).to_string();
+        }
+        app.logic(&ctx);
+        assert_eq!(app.pick.filter, selection::Filter::Bodies);
+        assert_eq!(waits(&app), Some("Click the bodies to refine in the view."));
+        let whole = fieldcraft_model::GeometryRef::body(body.name.clone()).unwrap();
+        app.select([selection::Item::Geometry(whole)], selection::Mode::Replace);
+        app.logic(&ctx);
+        assert_eq!(params(&app)["bodies"], json!([body.name]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
