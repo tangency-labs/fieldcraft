@@ -402,7 +402,7 @@ pub(crate) fn pick_hint(app: &ModelApp) -> String {
         By::Box => format!("Drag a box around {what}."),
         _ => format!("Click {what}."),
     };
-    format!("{how} Shift adds, Cmd or Ctrl toggles, Esc ends.")
+    format!("{how} Shift adds, Cmd or Ctrl toggles; Esc clears the picks, then closes the form.")
 }
 
 /// The picked box: the count, where and what a remesh does, with Clear. Nothing while no pick is

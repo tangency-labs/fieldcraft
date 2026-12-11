@@ -1,5 +1,6 @@
-//! Transient cards in the left column (`app.dialog` command forms and `app.refused` "not yet"
-//! notices) plus Inspector content helpers hosted inside `panel_runtime`.
+//! The command form in the left column (`app.dialog`) plus Inspector content helpers hosted
+//! inside `panel_runtime`. A command that cannot run yet (`app.refused`) is a toast over the view
+//! (`viewport::status_toast`), not a card.
 //!
 //! Persistent contextual panels (`inspector` showing `reply`, `selected`, `selected_seed`,
 //! `selected_mesh`; `results` showing plot controls) live in `panel_runtime`'s `Zone::Right`
@@ -86,7 +87,7 @@ pub(crate) fn clear_inspector_top(app: &mut ModelApp) {
         Some(Info::Seed(_)) => app.selected_seed = None,
         Some(Info::Mesh) => app.selected_mesh = false,
         Some(Info::Part(_)) => app.clear_selection(),
-        Some(Info::Refused) | None => {}
+        None => {}
     }
 }
 
@@ -210,30 +211,13 @@ pub(crate) fn inspector_body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, 
     Some(shown.content_size.y)
 }
 
-/// Whether there is a transient card (`dialog` or `refused`) or persistent inspector item active.
+/// Whether there is a form or a persistent inspector item active.
 pub fn has_context(app: &mut ModelApp) -> bool {
-    app.dialog.is_some() || app.refused.is_some() || inspector_active(app) || app.plot().is_some()
+    app.dialog.is_some() || inspector_active(app) || app.plot().is_some()
 }
 
-/// A transient card shown in the right rail above `panel_runtime`.
-enum Transient {
-    Refused,
-    Form,
-}
-
-impl Transient {
-    fn key(&self) -> &'static str {
-        match self {
-            Transient::Refused => "context:refused",
-            Transient::Form => FORM,
-        }
-    }
-}
-
-/// Card contents shared across Inspector and transient refused notices.
+/// The Inspector's card contents.
 enum Info {
-    /// A command that cannot run yet.
-    Refused,
     Reply,
     /// The definition selected in the browser.
     Properties(Def, String),
@@ -246,7 +230,6 @@ enum Info {
 impl Info {
     fn key(&self) -> &'static str {
         match self {
-            Info::Refused => "context:refused",
             Info::Reply => "context:reply",
             Info::Properties(..) => "context:properties",
             Info::Seed(_) => "context:seed",
@@ -258,9 +241,6 @@ impl Info {
     /// Its header's icon and title.
     fn heading(&self, app: &ModelApp) -> (String, String) {
         match self {
-            Info::Refused => {
-                app.refused.as_ref().map(|u| (u.command.to_string(), format!("{}: not yet", crate::command_label(u.command)))).unwrap_or_default()
-            }
             Info::Reply => app.reply.as_ref().map(|r| (r.command.clone(), r.label.clone())).unwrap_or_default(),
             Info::Properties(kind, name) => (kind.icon().to_string(), format!("{}: {name}", kind.label())),
             Info::Seed(_) => ("mesh.seed.edge".into(), "Seed".into()),
@@ -318,10 +298,9 @@ pub(crate) fn action_label(command: &str, editing: bool) -> &'static str {
     }
 }
 
-/// Whether a transient card (a form, a "not yet" notice) is open: it stands in the left column
-/// and the browser gives it its place.
+/// Whether a form is open: it stands in the left column and the browser gives it its place.
 pub(crate) fn takes_left_column(app: &ModelApp) -> bool {
-    app.dialog.is_some() || app.refused.is_some()
+    app.dialog.is_some()
 }
 
 /// Whether the open form takes the view's selection (a set's members, a Target row): the Select
@@ -347,19 +326,12 @@ fn form_column(space: Rect, gap: f32) -> Rect {
     Rect::from_min_max(min, pos2(kit::within(min.x + FORM_WIDTH, min.x, space.right()), space.bottom()))
 }
 
-/// Draw transient cards (`app.refused` stacked above `app.dialog`) in the left column in Step 4 of
-/// `ModelApp::shell`; the browser has left it this frame ([`takes_left_column`]). The form fills
-/// the column with its buttons at its foot, and the view's content starts beside the column.
+/// Draw the open form (`app.dialog`) in the left column in Step 4 of `ModelApp::shell`; the
+/// browser has left it this frame ([`takes_left_column`]). The form fills the column with its
+/// buttons at its foot, and the view's content starts beside the column.
 pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
     clear_stale_hover(app);
-    let mut shown = Vec::new();
-    if app.refused.is_some() {
-        shown.push(Transient::Refused);
-    }
-    if app.dialog.is_some() {
-        shown.push(Transient::Form);
-    }
-    if shown.is_empty() {
+    if app.dialog.is_none() {
         return;
     }
     let t = Tokens::get(app.ui.dark);
@@ -370,26 +342,10 @@ pub fn panel(app: &mut ModelApp, ui: &mut egui::Ui) {
     // The cards start below a short side card (a folded strip) they would stand over.
     column.min.y = kit::within(app.shell.below_short(column, column.top(), gap), column.top(), column.bottom());
     app.shell.record_form_column(Rect::from_min_max(column.min, pos2(column.right(), column.bottom() - gap)));
-    let mut drawn: Vec<Rect> = Vec::new();
-    for card in &shown {
-        let bounds = match drawn.last() {
-            Some(previous) => kit::Panel::stack_next_bounds(column, *previous),
-            None if shown.len() > 1 => kit::Panel::stack_first_bounds(column),
-            None => column,
-        };
-        let anchor = bounds.left_top();
-        let rect = match card {
-            Transient::Form => form(app, ui, &t, bounds, anchor),
-            Transient::Refused => Some(info_card(app, &ctx, &t, &Info::Refused, bounds, anchor)),
-        };
-        if let Some(rect) = rect {
-            app.place(card.key(), rect);
-            app.shell.add_transient(rect);
-            drawn.push(rect);
-        }
-    }
-    if let Some(all) = drawn.into_iter().reduce(|a, b| a.union(b)) {
-        app.place("context", all);
+    if let Some(rect) = form(app, ui, &t, column, column.left_top()) {
+        app.place(FORM, rect);
+        app.shell.add_transient(rect);
+        app.place("context", rect);
     }
     // A card closed this frame: the browser takes the column back on the next one.
     if !takes_left_column(app) {
@@ -404,40 +360,9 @@ pub(crate) fn inner_width() -> f32 {
     FORM_WIDTH - 2.0 * (t.space_12 + t.primary_border(t.dialog_border).width)
 }
 
-/// A transient info card (`app.refused`) on the kit's floating card (`Order::Middle`), its top
-/// left corner at `anchor` and held to `bounds`. Returns where it was drawn.
-fn info_card(app: &mut ModelApp, ctx: &egui::Context, t: &Tokens, card: &Info, bounds: Rect, anchor: egui::Pos2) -> Rect {
-    let k = solidcraft_theme::Tokens::get();
-    let key = card.key();
-    let side = kit::frame::Side::Left;
-    let frame = kit::Panel::feature_frame(ctx, kit::LayoutMode::current(ctx), side);
-    let panel = kit::Panel::new(key, egui::Id::unique(("fc_card", key)), anchor, bounds, side, frame).width(FORM_WIDTH);
-    let gap = kit::Container::new(ctx, kit::Surface::Feature).gap();
-    let room = (bounds.bottom() - gap - panel.bounded_anchor(ctx).y - panel.positioned_frame(ctx).total_margin().sum().y).max(0.0);
-    let (icon, title) = card.heading(app);
-    let mut closed = false;
-    let shown = panel.window(ctx).show(ctx, |ui| {
-        ui.set_max_height(room);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        kit::panel::header(ui, &icon, &title, || closed = true);
-        egui::ScrollArea::vertical().id_salt(key).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(egui::Margin::same(k.space_12 as i8)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = k.form_gap_y;
-                body(app, ui, t, card);
-            });
-        });
-        kit::Container::finish_content(ui, panel.positioned_frame(ui.ctx()));
-    });
-    if closed {
-        close(app, card);
-    }
-    shown.map_or(Rect::NOTHING, |r| r.response.rect)
-}
-
 /// A card's body.
 fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, card: &Info) {
     match card {
-        Info::Refused => refused(app, ui, t),
         Info::Properties(kind, name) => {
             if let Some(rows) = property_rows(app, *kind, name) {
                 properties(app, ui, *kind, name, &rows);
@@ -456,31 +381,11 @@ fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, card: &Info) {
 /// What a card's close button does.
 fn close(app: &mut ModelApp, card: &Info) {
     match card {
-        Info::Refused => app.refused = None,
         Info::Properties(..) => app.select_definition(None),
         Info::Seed(_) => app.selected_seed = None,
         Info::Mesh => app.selected_mesh = false,
         Info::Part(_) => app.clear_selection(),
         Info::Reply => app.reply = None,
-    }
-}
-
-/// A command that cannot run yet: what it misses, each with a button that starts the command
-/// that provides it (as the browser's ghost rows do).
-fn refused(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
-    let Some(u) = app.refused.clone() else { return };
-    ui.label(RichText::new("It needs:").color(t.text_dim));
-    let mut start = None;
-    for fieldcraft_engine::requirement::Missing(r) in &u.missing {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("• {}", r.what())).color(t.text));
-            if kit::button(ui, format!("{}…", r.place()), kit::Button::Normal).backing_on_hover_text(crate::command_label(r.provider())).clicked() {
-                start = Some(r.provider());
-            }
-        });
-    }
-    if let Some(command) = start {
-        let _ = app.start(command);
     }
 }
 
@@ -1120,8 +1025,8 @@ mod tests {
     }
 
     /// The right cards' regions as `ui.inspect` names them, top down.
-    const CARDS: [&str; 8] =
-        ["context:refused", "context:form", "context:reply", "context:properties", "context:seed", "context:mesh", "context:part", "context:results"];
+    const CARDS: [&str; 7] =
+        ["context:form", "context:reply", "context:properties", "context:seed", "context:mesh", "context:part", "context:results"];
 
     /// The right cards drawn last frame, top down.
     fn drawn(app: &ModelApp) -> Vec<(&'static str, Rect)> {
@@ -1488,18 +1393,19 @@ mod tests {
         assert!(rest.first().is_some_and(|r| report.contains_rect(*r)), "the row shown stays in view: {rest:?} in {report:?}");
     }
 
-    /// The newest card leads: a selection after a "not yet" card takes its place, and the "not
-    /// yet" card closes (review of pr/ux-right-cards 8da16a22: it kept the first place).
+    /// A command that cannot run yet is a toast over the view, not a card; a selection after it
+    /// closes it.
     #[test]
-    fn a_selection_after_a_refused_card_takes_its_place() {
+    fn a_refusal_is_a_toast_and_a_selection_closes_it() {
         let ctx = egui::Context::default();
         let mut app = with_results();
         let refused = fieldcraft_engine::find_command("results.xy").and_then(|spec| fieldcraft_engine::Session::default().availability(spec).err());
         app.refuse(refused.expect("XY Plot cannot run on an empty model"));
-        assert_eq!(shown(&mut app, &ctx), ["context:refused", "context:results"]);
+        assert_eq!(shown(&mut app, &ctx), ["context:results"]);
+        assert!(app.layout.contains_key("toast"), "the refusal's toast");
         app.select_definition(steel());
         assert_eq!(shown(&mut app, &ctx), ["context:properties", "context:results"]);
-        assert!(app.refused.is_none(), "the \"not yet\" card is closed");
+        assert!(app.refused.is_none(), "the refusal is closed");
     }
 
     /// A transient form stays fixed where it opened, and persistent panels restore at identical
@@ -1630,19 +1536,22 @@ mod tests {
         assert!(content.contains_rect(bar) && bar.contains_rect(line), "the slim bar is whole in the view's content: {bar:?} {line:?} {content:?}");
     }
 
-    /// When both `app.refused` and `app.dialog` are active, `app.refused` stacks above `app.dialog`
-    /// without overlapping.
+    /// A refusal while a form is open leaves the form whole in the left column: the refusal is a
+    /// toast, not a card stacked over it.
     #[test]
-    fn dual_refused_and_form_stack_without_overlap() {
+    fn a_refusal_beside_a_form_leaves_the_form_whole() {
         let ctx = egui::Context::default();
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         app.start("model.material.create").unwrap();
+        let before = {
+            frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
+            app.layout["context:form"]
+        };
         let refused = fieldcraft_engine::find_command("results.xy").and_then(|spec| fieldcraft_engine::Session::default().availability(spec).err());
         app.refuse(refused.expect("XY Plot cannot run on an empty model"));
         frames_at(&mut app, &ctx, vec2(1280.0, 800.0), 3);
-        let refused_rect = app.layout["context:refused"];
-        let form_rect = app.layout["context:form"];
-        assert!(refused_rect.bottom() <= form_rect.top(), "refused above form: {refused_rect:?} {form_rect:?}");
+        assert_eq!(app.layout["context:form"], before, "the form keeps its place");
+        assert!(!app.layout.contains_key("context:refused"), "no refusal card");
     }
 
     /// New Load beside Results: its header, OK and Cancel show whole in its card, and its fields

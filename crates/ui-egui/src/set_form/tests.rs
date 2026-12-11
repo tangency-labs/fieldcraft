@@ -290,8 +290,8 @@ fn run_keys(app: &mut ModelApp, ctx: &egui::Context, events: Vec<egui::Event>) -
 }
 
 /// While the set form picks, the Select bar is one line naming the kind, the form, the method and
-/// the count; a pick updates the count in the bar and the form; Esc ends the picking (the form
-/// closes, the picks stay selected) and the full bar is back.
+/// the count; a pick updates the count in the bar and the form; a first Esc drops the picks and
+/// keeps the form, a second closes it and the full bar is back.
 #[test]
 fn the_slim_bar_reads_the_picking_and_esc_brings_the_full_bar_back() {
     let ctx = egui::Context::default();
@@ -302,18 +302,22 @@ fn the_slim_bar_reads_the_picking_and_esc_brings_the_full_bar_back() {
     let texts = run_keys(&mut app, &ctx, vec![]);
     let kind = app.pick.filter.label().to_lowercase();
     assert!(texts.contains(&format!("Picking {kind} for {form} · Click · 0 picked")), "{texts:?}");
-    assert!(texts.iter().any(|t| t == "Esc ends"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Esc closes"), "nothing picked yet: {texts:?}");
     assert!(app.layout.contains_key("selection_bar:picking") && !app.layout.contains_key("selection_bar:label"), "the slim bar, not the full one");
     app.select([Item::Node(1), Item::Node(2)], Mode::Replace);
     let texts = run_keys(&mut app, &ctx, vec![]);
     let kind = app.pick.filter.label().to_lowercase();
     assert!(texts.contains(&format!("Picking {kind} for {form} · Click · 2 picked")), "the bar's count: {texts:?}");
     assert!(texts.contains(&app.pick.selection.summary()), "the form's picked box: {texts:?}");
-    let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-    run_keys(&mut app, &ctx, vec![esc]);
+    assert!(texts.iter().any(|t| t == "Esc clears"), "{texts:?}");
+    let esc = || egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    run_keys(&mut app, &ctx, vec![esc()]);
+    run_keys(&mut app, &ctx, vec![]);
+    assert!(app.dialog.is_some(), "the first Esc keeps the form");
+    assert!(app.pick.selection.is_empty(), "the first Esc drops the picks");
+    run_keys(&mut app, &ctx, vec![esc()]);
     let texts = run_keys(&mut app, &ctx, vec![]);
-    assert!(app.dialog.is_none(), "Esc ends the picking form");
-    assert_eq!(app.pick.selection.len(), 2, "the picks stay selected");
+    assert!(app.dialog.is_none(), "the second Esc closes the form");
     assert!(!texts.iter().any(|t| t.starts_with("Picking ")), "{texts:?}");
     assert!(app.layout.contains_key("selection_bar:label") && !app.layout.contains_key("selection_bar:picking"), "the full bar is back");
 }
