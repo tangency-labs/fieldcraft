@@ -6,7 +6,7 @@ Every entry is a toolbar button. **Ready** entries run their command; **coming s
 shown greyed with the roadmap milestone that brings them (ROADMAP.md). Scripts, the command line,
 the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
-127 ready, 49 coming soon.
+128 ready, 50 coming soon.
 
 ## Geometry
 
@@ -41,23 +41,25 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|
-| Mesh | Hex Mesh — Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down) | ready | `mesh.hex.generate`, (`mesh.hex.mapped`) |
-| Mesh | Tet Mesh — Quality tet4 or tet10 mesh of a body to a size: refined, smoothed and improved, boundary on the B-rep faces, faces tagged | ready | `mesh.tet.generate` |
-| Mesh | Surface Mesh — Triangle or quadrilateral mesh of surfaces (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged; the section decides what the elements are | ready | `mesh.shell`, (`mesh.planar`) |
-| Mesh | Octree Hex — Unstructured all-hex mesh of any part: adaptive grid, boundary layers on every sharp edge, untangled and proven valid | ready | `mesh.hex.octree` |
-| Mesh | Sweep Hex Mesh — Hex mesh limited to the sweeping methods: extrude, sweep or revolve | ready | `mesh.hex.sweep` |
-| Mesh | Revolve Hex — Structured hex mesh of a body revolved about an axis: Hex Mesh with the Revolve method | ready | `mesh.hex.generate {"method":"revolve"}` |
-| Mesh | Loft Hex — Structured hex mesh of a body lofted between unlike cross-sections | coming soon (M5) |  |
-| Mesh | Partitioned Mesh — One mesh of a partitioned part, a method per cell (hex, tet, or all hex as conforming blocks); cells joined across partitions, tet cells to hex cells through conforming pyramids | ready | `mesh.cells`, (`mesh.hex.blocks`) |
-| Mesh | Extrude to Surface — Hex layers from a meshed, planar or curved section up to a curved target surface, following the side faces | ready | `mesh.hex.extrude` |
-| Mesh | Mesh Plan — A hex-meshing plan from the features that built a body (sweeps, blocks, O-grids, layers, imprints, copies); saved, editable, applied with the structured meshers | ready | `mesh.plan`, `mesh.plan.apply`, `mesh.plan.delete` |
-| Mesh | Mesh Block — A mapped block of hex, wedge or quad elements between corner points; projection blocking (a block topology projected onto the part) | ready | `mesh.block`, `mesh.hex.project` |
-| Mesh | Delaunay Points — Delaunay tetrahedralization of a point list (debugging aid) | ready | `mesh.delaunay.points` |
-| Mesh | Quad Faces — All-quad meshes of faces on shared edge nodes | coming soon (M5) |  |
-| Mesh | Decompose — Find sweepable and mappable regions of 3D parts (extruded cross-sections are already cut into blocks by Hex Mesh) | coming soon (M5) |  |
-| Mesh | Hex-Dominant — Hex-dominant mesh by recombining tets | coming soon (M6) |  |
-| Mesh | Polycube — Polycube hex mesh of blocky parts | coming soon (M6) |  |
-| Mesh | Quadratic — Second-order elements with mid-side nodes on the geometry | coming soon (M2) |  |
+| Volume | Hex Mesh — Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down) | ready | `mesh.hex.generate`, (`mesh.hex.mapped`) |
+| Volume | Tet Mesh — Quality tet4 or tet10 mesh of a body: refined, smoothed and improved, boundary on the B-rep faces, faces tagged | ready | `mesh.tet.generate` |
+| Volume | Partitioned Mesh — One mesh of a partitioned part, a method per cell (hex, tet, or all hex as conforming blocks); cells joined across partitions, tet cells to hex cells through conforming pyramids | ready | `mesh.cells`, (`mesh.hex.blocks`) |
+| Volume | Octree Hex — Unstructured all-hex mesh of any part: adaptive grid, boundary layers on every sharp edge, untangled and proven valid | ready | `mesh.hex.octree` |
+| Volume | Sweep Hex Mesh — Hex mesh limited to the sweeping methods: extrude, sweep or revolve | ready | `mesh.hex.sweep` |
+| Volume | Revolve Hex — Structured hex mesh of a body revolved about an axis: Hex Mesh with the Revolve method | ready | `mesh.hex.generate {"method":"revolve"}` |
+| Volume | Extrude to Surface — Hex layers from a meshed, planar or curved section up to a curved target surface, following the side faces | ready | `mesh.hex.extrude` |
+| Volume | Mesh Plan — A hex-meshing plan from the features that built a body (sweeps, blocks, O-grids, layers, imprints, copies); saved, editable, applied with the structured meshers | ready | `mesh.plan`, `mesh.plan.apply`, `mesh.plan.delete` |
+| Volume | Mesh Block — A mapped block of hex, wedge or quad elements between corner points; projection blocking (a block topology projected onto the part) | ready | `mesh.block`, `mesh.hex.project` |
+| Volume | Loft Hex — Structured hex mesh of a body lofted between unlike cross-sections | coming soon (M5) |  |
+| Volume | Decompose — Find sweepable and mappable regions of 3D parts (extruded cross-sections are already cut into blocks by Hex Mesh) | coming soon (M5) |  |
+| Volume | Hex-Dominant — Hex-dominant mesh by recombining tets | coming soon (M6) |  |
+| Volume | Polycube — Polycube hex mesh of blocky parts | coming soon (M6) |  |
+| Volume | Quad Faces — All-quad meshes of faces on shared edge nodes, for the structured hex meshers | coming soon (M5) |  |
+| Volume | Delaunay Points — Delaunay tetrahedralization of a point list (debugging aid) | ready | `mesh.delaunay.points` |
+| Volume | Quadratic — Second-order elements with mid-side nodes on the geometry | coming soon (M2) |  |
+| Surface | Tri Surface Mesh — Triangle (tri3) mesh of surfaces (midsurfaces) or a solid's skin: conforming where bodies share an edge, faces and edges tagged; the section decides what the elements are | ready | `mesh.shell`, (`mesh.planar`) |
+| Surface | Quad Surface Mesh — All-quadrilateral (quad4) mesh of surfaces or a solid's skin: the triangle mesh recombined in pairs and split once, conforming where bodies share an edge | ready | `mesh.shell {"kind":"quad4"}` |
+| Surface | Quad-Dominant Surface Mesh — Mostly quadrilaterals with a few triangles where the surface needs them, aligned to its curves | coming soon (M8) |  |
 | Seed | Seed Edges — Element counts or sizes per design edge, or on every edge of a face, with bias and an exact, minimum or free constraint; the meshers honour them | ready | `mesh.seed.edge`, `mesh.seed.clear`, `mesh.seed.list` |
 | Seed | Local Size — Element size on faces or bodies, in a box or in a sphere, growing away at a set rate; every mesher honours it | ready | `mesh.size.set`, `mesh.size.clear`, `mesh.size.list` |
 | Seed | Global Size — One element size for the whole model; every mesher starts from it | ready | `mesh.size.global`, `mesh.size.global.clear` |

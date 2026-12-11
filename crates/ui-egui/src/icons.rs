@@ -28,7 +28,7 @@ pub const ACCENT: &str = "form";
 
 /// FieldCraft's ids drawn with SolidCraft's artwork: (FieldCraft id, SolidCraft master, accent).
 pub const ALIASES: &[(&str, &str, &str)] = &[
-    ("model.material.strength", "material", ""),
+    ("model.material.strength", "shield", ""),
     ("model.material.library.add", "library", ""),
     ("solve.history", "timeline_1d", ""),
     ("mesh.seed.face", "surface", ""),
@@ -49,7 +49,6 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("geometry.stitch", "stitch", ""),
     ("mesh.mirror", "mirror", ""),
     ("mesh.member.create", "frame_member", ""),
-    ("mesh.shell", "shell", ""),
     ("mesh.node.move", "move", ""),
     ("ui.search", "zoom", ""),
     ("view.show_all", "eye", ""),
@@ -159,7 +158,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
 ];
 
 /// SolidCraft's icons with FieldCraft's masters and aliases over them.
-pub static SET: IconSet = IconSet::extended(solidcraft_look::icons::DATA, IconExtension { masters: MASTERS, aliases: ALIASES, icon_accents: MASTER_ACCENTS });
+pub static SET: IconSet =
+    IconSet::extended(solidcraft_look::icons::DATA, IconExtension { masters: MASTERS, aliases: ALIASES, icon_accents: MASTER_ACCENTS });
 
 /// Make [`SET`] the icons the kit draws (once per process; again does nothing).
 pub fn install() {

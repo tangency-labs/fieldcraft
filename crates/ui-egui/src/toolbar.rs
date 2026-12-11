@@ -737,7 +737,7 @@ mod tests {
     fn a_drop_down_is_the_kits_menu_under_its_panel_label() {
         let mut app = ModelApp::new(fieldcraft_engine::Session::default());
         app.ui.select_tab(Tab::Mesh);
-        let key = panel_key(Tab::Mesh, "Mesh");
+        let key = panel_key(Tab::Mesh, "Volume");
         app.ui.menu = Some(key.clone());
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, true);
@@ -750,10 +750,10 @@ mod tests {
         run(&mut app, Vec::new());
         run(&mut app, Vec::new());
         let menu = app.layout.get("toolbar_dropdown").copied().unwrap_or_else(|| panic!("drop-down not drawn"));
-        let label = app.panel_rects.iter().find(|(k, _)| *k == key).map(|(_, r)| *r).unwrap_or_else(|| panic!("no Mesh label"));
+        let label = app.panel_rects.iter().find(|(k, _)| *k == key).map(|(_, r)| *r).unwrap_or_else(|| panic!("no Volume label"));
         // Within the pixel the area is rounded to.
         assert!((menu.left_top() - label.left_bottom()).length() < 0.5, "menu {menu:?}, label {label:?}");
-        let entries = catalogue::panels(Tab::Mesh).find(|p| p.first().is_some_and(|c| c.panel == "Mesh")).unwrap_or_default();
+        let entries = catalogue::panels(Tab::Mesh).find(|p| p.first().is_some_and(|c| c.panel == "Volume")).unwrap_or_default();
         let rows = rows(&app, entries);
         for c in entries.iter() {
             let row = app.toolbar_rects.iter().rev().find(|(id, _, f)| *id == c.id && *f == Fit::Menu).map(|(_, r, _)| *r);
