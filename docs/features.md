@@ -41,12 +41,6 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|
-| Size | Seed Edges — Element counts or sizes per design edge, or on every edge of a face, with bias and an exact, minimum or free constraint; the meshers honour them | ready | `mesh.seed.edge`, `mesh.seed.clear`, `mesh.seed.list` |
-| Size | Local Size — Element size on faces or bodies, in a box or in a sphere, growing away at a set rate; every mesher honours it | ready | `mesh.size.set`, `mesh.size.clear`, `mesh.size.list` |
-| Size | Global Size — One element size for the whole part | coming soon (M2) |  |
-| Size | Curvature — Refine by curvature and proximity | coming soon (M2) |  |
-| Size | Seed Faces — Seed every edge of design faces to a count or size, with bias | ready | `mesh.seed.face` |
-| Size | Size Growth — The size field's growth rate away from a size control or an edge seed | ready | `mesh.size.growth` |
 | Mesh | Hex Mesh — Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down) | ready | `mesh.hex.generate`, (`mesh.hex.mapped`) |
 | Mesh | Tet Mesh — Quality tet4 or tet10 mesh of a body to a size: refined, smoothed and improved, boundary on the B-rep faces, faces tagged | ready | `mesh.tet.generate` |
 | Mesh | Shell Mesh — Triangle or quadrilateral shell mesh of surface bodies (midsurfaces) or a solid's skin to a size: conforming where bodies share an edge, faces and edges tagged | ready | `mesh.shell` |
@@ -65,6 +59,12 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Mesh | Hex-Dominant — Hex-dominant mesh by recombining tets | coming soon (M6) |  |
 | Mesh | Polycube — Polycube hex mesh of blocky parts | coming soon (M6) |  |
 | Mesh | Quadratic — Second-order elements with mid-side nodes on the geometry | coming soon (M2) |  |
+| Seed | Seed Edges — Element counts or sizes per design edge, or on every edge of a face, with bias and an exact, minimum or free constraint; the meshers honour them | ready | `mesh.seed.edge`, `mesh.seed.clear`, `mesh.seed.list` |
+| Seed | Local Size — Element size on faces or bodies, in a box or in a sphere, growing away at a set rate; every mesher honours it | ready | `mesh.size.set`, `mesh.size.clear`, `mesh.size.list` |
+| Seed | Global Size — One element size for the whole part | coming soon (M2) |  |
+| Seed | Curvature — Refine by curvature and proximity | coming soon (M2) |  |
+| Seed | Seed Faces — Seed every edge of design faces to a count or size, with bias | ready | `mesh.seed.face` |
+| Seed | Size Growth — The size field's growth rate away from a size control or an edge seed | ready | `mesh.size.growth` |
 | Improve | Relax Nodes — Relax the nodes inside a sphere to fix spikes and slivers; surface nodes slide on the geometry; kept as a field to apply again after a remesh | ready | `mesh.node.relax`, `mesh.node.relax.apply`, `mesh.node.relax.delete` |
 | Improve | Move Nodes — Drag nodes of the mesh, the nodes round them following by a falloff or harmonically, on the geometry; the original drawn as a ghost and the elements coloured by how their quality changes | ready | `mesh.node.move` |
 | Improve | Smooth — Smooth node positions, keeping every element valid | coming soon (M6) |  |
