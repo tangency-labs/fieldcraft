@@ -529,7 +529,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     rows_changed |= crate::pick_form::region_row(ui, &mut obj);
                 }
                 if let Some(line) = &size_line {
-                    open_global |= crate::mesher_form::size_box(ui, line);
+                    open_global |= crate::mesher_form::size_box(ui, line, t.accent_ink);
                     rows_changed |= crate::mesher_form::bodies_row(ui, &mut obj);
                     // The mesher meshes at the global size: a size from an earlier run would win.
                     rows_changed |= obj.remove("size").is_some();
@@ -543,7 +543,10 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                 if divides {
                     rows_changed |= crate::pick_form::divide_row(ui, form_id, &mut obj, divide);
                 }
-                kit::section_heading(ui, "Parameters");
+                // A mesher's form and Global Size's are short enough to need no heading.
+                if size_line.is_none() && spec_id != "mesh.size.global" {
+                    kit::section_heading(ui, "Parameters");
+                }
                 let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
                 let step = obj.get("step").and_then(Value::as_str);
                 let field_choices = (spec.id == "results.contour")
@@ -638,13 +641,18 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         if let Some(e) = &d.error {
             kit::status_line(ui, e, kit::StatusTone::Error);
         } else {
-            // Run waits with a plain hint: the picks first, then the fields still to fill in.
-            let to_fill = crate::pick_form::to_fill(&problems, given, &hidden);
+            // Each problem is said once: under its field once it is edited or Run was tried,
+            // else here. Run waits with a plain hint: the picks first, then the fields to fill in.
+            let unshown: Vec<(String, String)> =
+                problems.iter().filter(|(path, _)| path.is_empty() || !(d.attempted || d.touched.contains(path))).cloned().collect();
+            let to_fill = crate::pick_form::to_fill(&unshown, given, &hidden);
             if let Some(hint) = waits.map(str::to_string).or(to_fill) {
                 kit::status_line(ui, &hint, kit::StatusTone::Dim);
             }
-            if d.attempted && !others.is_empty() {
-                kit::status_line(ui, &others, kit::StatusTone::Error);
+            let rest =
+                unshown.iter().filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden)).map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
+            if d.attempted && !rest.is_empty() {
+                kit::status_line(ui, &rest, kit::StatusTone::Error);
             }
         }
         if spec_id == "mesh.size.global" {
@@ -956,7 +964,8 @@ mod tests {
         let cancel = solidcraft_ui_registry::rect_of("dialog:cancel").expect("the kit's Cancel");
         assert!(panel.contains_rect(footer) && footer.contains_rect(ok) && footer.contains_rect(cancel), "{panel:?} {footer:?} {ok:?}");
         assert_eq!(solidcraft_ui_registry::count_of("dialog:ok:enabled"), Some(0.0), "nothing named yet: OK waits");
-        assert!(solidcraft_ui_registry::rects("dialog:status:").is_empty(), "problems wait for an edit or a try");
+        let lines = || solidcraft_ui_registry::rects("dialog:status:").into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert!(lines().iter().all(|k| k.contains("Fill in")), "only the plain hint waits for an edit or a try: {:?}", lines());
         let click = |at: egui::Pos2, app: &mut ModelApp| {
             let button =
                 |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -967,7 +976,7 @@ mod tests {
         };
         click(ok.center(), &mut app);
         assert!(app.dialog.as_ref().is_some_and(|d| d.attempted), "the click on the greyed OK was a try");
-        assert!(!solidcraft_ui_registry::rects("dialog:status:").is_empty(), "what is missing, as the kit's status line");
+        assert!(lines().iter().all(|k| !k.contains(": ")), "each problem is said once, under its field: {:?}", lines());
         let cancel = solidcraft_ui_registry::rect_of("dialog:cancel").expect("the kit's Cancel");
         click(cancel.center(), &mut app);
         assert!(app.dialog.is_none(), "Cancel closes the form");

@@ -65,12 +65,16 @@ pub(crate) fn size_line(app: &ModelApp) -> SizeLine {
     SizeLine { global, refined, seeded: seeds > 0 }
 }
 
-/// The Size box: the size line and its link ("Change in Seed ›", or "Set a global size ›" when
-/// none is set); returns whether the link was clicked.
-pub(crate) fn size_box(ui: &mut egui::Ui, line: &SizeLine) -> bool {
+/// The Size box, bordered: the size line and its link in the `accent` ("Change in Seed ›", or
+/// "Set a global size ›" when none is set); returns whether the link was clicked.
+pub(crate) fn size_box(ui: &mut egui::Ui, line: &SizeLine, accent: egui::Color32) -> bool {
     let k = solidcraft_theme::Tokens::get();
     crate::set_form::small_label(ui, "Size");
-    let frame = egui::Frame::new().fill(k.control_fill).corner_radius(k.radius_md).inner_margin(egui::Margin::same(k.space_8 as i8));
+    let frame = egui::Frame::new()
+        .fill(k.control_fill)
+        .stroke(egui::Stroke::new(1.0, k.control_border))
+        .corner_radius(k.radius_md)
+        .inner_margin(egui::Margin::same(k.space_8 as i8));
     let mut clicked = false;
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -82,7 +86,9 @@ pub(crate) fn size_box(ui: &mut egui::Ui, line: &SizeLine) -> bool {
         if let Some(refined) = &line.refined {
             ui.add(egui::Label::new(RichText::new(refined).size(k.font_small).color(k.text_dim)).wrap());
         }
-        let response = kit::text_button(ui, link, true);
+        let response = ui
+            .add(egui::Label::new(RichText::new(link).size(k.font_small).color(accent)).sense(egui::Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         solidcraft_ui_registry::publish_target("form:size:link", response.rect);
         clicked = response.clicked();
     });
