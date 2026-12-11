@@ -44,6 +44,7 @@ pub mod constraints;
 pub mod contact;
 mod convert;
 pub mod curves;
+pub mod cyclic;
 pub mod datums;
 pub mod discrete;
 pub mod fluid_regions;
@@ -86,6 +87,7 @@ pub use connector::{Connector, ConnectorKind, ResolvedConnector};
 pub use constraints::{Coupling, CouplingKind, ReferencePoint};
 pub use contact::{Contact, ContactSurfaces, Friction, InitialPenetration};
 pub use curves::{TableRange, TemperatureDependent, TemperatureTable};
+pub use cyclic::CyclicSymmetry;
 pub use datums::{Datum, Partition};
 pub use discrete::{Direction, Mass, PointMass, ResolvedDirection, ResolvedMass, ResolvedSpring, Spring};
 pub use fluid_regions::{Depth, FluidRegion, PeriodicPair, RegionBoundary, RegionCondition};
@@ -228,6 +230,8 @@ pub struct Model {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     bonds: BTreeMap<String, Bond>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    cyclic_symmetries: BTreeMap<String, CyclicSymmetry>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     masses: BTreeMap<String, PointMass>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     springs: BTreeMap<String, Spring>,
@@ -322,6 +326,8 @@ struct ModelData {
     ties: BTreeMap<String, Tie>,
     #[serde(default)]
     bonds: BTreeMap<String, Bond>,
+    #[serde(default)]
+    cyclic_symmetries: BTreeMap<String, CyclicSymmetry>,
     #[serde(default)]
     masses: BTreeMap<String, PointMass>,
     #[serde(default)]
@@ -428,6 +434,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (n, v) in d.bonds {
             m.add_bond(&n, v)?;
+        }
+        for (n, v) in d.cyclic_symmetries {
+            m.add_cyclic_symmetry(&n, v)?;
         }
         for (n, v) in d.masses {
             m.add_mass(&n, v)?;
@@ -629,6 +638,7 @@ impl Model {
             contacts: self.contacts.clone(),
             ties: self.ties.clone(),
             bonds: self.bonds.clone(),
+            cyclic_symmetries: self.cyclic_symmetries.clone(),
             masses: self.masses.clone(),
             springs: self.springs.clone(),
             connectors: self.connectors.clone(),
@@ -704,7 +714,7 @@ impl Model {
     }
 
     /// Counts of each kind of definition, for summaries.
-    pub fn definition_counts(&self) -> [(&'static str, usize); 25] {
+    pub fn definition_counts(&self) -> [(&'static str, usize); 26] {
         [
             ("sets", self.sets.len()),
             ("materials", self.materials.len()),
@@ -714,6 +724,7 @@ impl Model {
             ("contacts", self.contacts.len()),
             ("ties", self.ties.len()),
             ("bonds", self.bonds.len()),
+            ("cyclic_symmetries", self.cyclic_symmetries.len()),
             ("masses", self.masses.len()),
             ("springs", self.springs.len()),
             ("connectors", self.connectors.len()),

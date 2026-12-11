@@ -768,6 +768,14 @@ pub static CATALOGUE: &[Capability] = &[
     ),
     ready("interaction.bond.find", "Find Bonds", Interactions, "Constraints", "Find where faces of the design's bodies touch, and bond them"),
     ready_more(
+        "model.cyclic_symmetry.create",
+        "Cyclic Symmetry",
+        Interactions,
+        "Constraints",
+        "Model one sector of a rotationally periodic part: its low and high cuts paired node by node about the axis",
+        &["model.cyclic_symmetry.delete"],
+    ),
+    ready_more(
         "interaction.contact.general",
         "General Contact",
         Interactions,
