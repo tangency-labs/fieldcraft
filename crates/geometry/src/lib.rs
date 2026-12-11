@@ -25,6 +25,7 @@ pub mod face_split;
 pub mod features;
 pub mod formats;
 pub mod instances;
+pub mod midsurface;
 pub mod partition;
 pub mod sample;
 #[cfg(feature = "scripts")]
@@ -37,7 +38,7 @@ pub mod virtual_faces;
 pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry};
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
-pub use fieldcraft_model::PartInstance;
+pub use fieldcraft_model::{Midsurface, PartInstance};
 pub use partition::{Cut, CutReport};
 pub use virtual_faces::Merge;
 pub mod tagged_mesh;
@@ -211,24 +212,28 @@ impl Shape {
     /// to place it (on a curved face the centroid lies off the surface, inside its curvature).
     pub fn face_centre(&self, name: &str) -> Result<[f64; 3]> {
         let face = self.face_index(name).ok_or_else(|| Error::Invalid(format!("body `{}` has no face `{name}`", self.name)))?;
+        let centre = self.face_centres(self.faces.len())?.get(face as usize).copied().flatten();
+        centre.ok_or_else(|| Error::Failed(format!("face `{name}` of body `{}` has no area", self.name)))
+    }
+
+    /// The area centroids of the `count` faces, as [`Shape::face_centre`] finds one (`None` for a
+    /// face without area).
+    pub(crate) fn face_centres(&self, count: usize) -> Result<Vec<Option<[f64; 3]>>> {
         let mesh = self.tessellate((self.size()? * edges::EDGE_TOLERANCE).max(1e-4))?;
-        let (mut sum, mut area) = ([0.0; 3], 0.0);
-        for (t, _) in mesh.triangles.iter().zip(&mesh.tri_face).filter(|(_, f)| **f == face) {
+        let mut sums = vec![([0.0; 3], 0.0); count];
+        for (t, &face) in mesh.triangles.iter().zip(&mesh.tri_face) {
             let corner = |i: u32| mesh.positions.get(i as usize).copied();
             let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else { continue };
+            let Some((sum, area)) = sums.get_mut(face as usize) else { continue };
             let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
             let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
             let w = 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             for (k, s) in sum.iter_mut().enumerate() {
                 *s += w * (a[k] + b[k] + c[k]) / 3.0;
             }
-            area += w;
+            *area += w;
         }
-        if area > 0.0 && area.is_finite() {
-            Ok(sum.map(|s| s / area))
-        } else {
-            Err(Error::Failed(format!("face `{name}` of body `{}` has no area", self.name)))
-        }
+        Ok(sums.into_iter().map(|(sum, area): ([f64; 3], f64)| (area > 0.0 && area.is_finite()).then(|| sum.map(|s| s / area))).collect())
     }
 
     /// The analytic surface each face belongs to, by face index (the [`SurfaceMesh::tri_face`]
