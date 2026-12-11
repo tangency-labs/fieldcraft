@@ -1190,6 +1190,16 @@ of 2.5D bodies).**
   fewer free pieces, then less shortfall from 0.9, then fewer pieces. A region's blocks are kept when fair (≥ 0.5) or no worse than its free mesh; cuts never
   end inside a seeded curve.
 
+**B8.6c Automatic 3D decomposition of crossing and boolean bodies.** **Verdict: BUILD ON (`hex::decompose_3d`, #1265).**
+- **Citations.**
+  - C. Ronchi, R. Iacono, P. S. Paolucci. *The "cubed sphere": a new method for the solution of partial differential equations in spherical geometry.* J. Comput. Phys. 124:93–114, 1996. DOI [10.1006/jcph.1996.0047](https://doi.org/10.1006/jcph.1996.0047).
+  - J. F. Thompson, B. K. Soni, N. P. Weatherill (eds.). *Handbook of Grid Generation.* CRC Press, 1999, ch. 13 (multiblock O-grid / butterfly topologies).
+  - W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.* Applied Mathematics and Computation 10–11:171–233, 1982 (B8.7, trivariate transfinite interpolation inside `crate::project`).
+  - J. R. Shewchuk. *Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates.* Discrete & Computational Geometry 18(3):305–363, 1997 (adaptive `orient3d` block orientation verification in `hex::decompose_common`).
+- **Use.** When no single structured method fits a body under `HexMethod::Auto`, `hex::decompose_3d` recognises specific analytic intersection configurations in the recovered B-rep and builds conforming multi-block topologies projected and elliptically smoothed through `crate::project` (B9), accepting only candidates whose certified minimum scaled Jacobian meets `DEFAULT_MIN_QUALITY` (0.2):
+  - *Crossing orthogonal equal-radius cylinders*: cut along the exact diagonal miter planes into 32 conforming blocks (four arms, each an 8-block butterfly O-grid split symmetrically across its transverse plane so half-disks meet node-for-node on every miter plane and the intersection singular points sit on block vertices).
+  - *Spherical boss on a planar face of a rectangular plate*: cut at the planar circular concave neck into 28 conforming blocks (a 9-block plate with a 5-block butterfly column under the circle joined node-for-node to a 19-block cubed-sphere topology whose inner core is trisected axially and scaled homothetically inside the neck frustum by `sphere_cube_ratio`).
+
 **B8.7 Gordon and Thiel 1982, trivariate transfinite interpolation.** **Verdict: BUILD ON (mapped blocks).**
 - **Citation.** W. J. Gordon, L. C. Thiel. *Transfinite mappings and their application to grid generation.*
   Applied Mathematics and Computation 10–11:171–233, 1982.
