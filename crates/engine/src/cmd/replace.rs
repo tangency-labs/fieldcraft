@@ -220,6 +220,11 @@ pub struct Replacement {
     pub warnings: Vec<String>,
 }
 
+/// Bodies the question names one by one; more are counted.
+const NAMED_BODIES: usize = 10;
+/// Sets the warning about labels names one by one; more are counted.
+const NAMED_SETS: usize = 10;
+
 /// What `command` with `params` would replace: `None` when it is not a mesher, its parameters
 /// do not name bodies, or none of its bodies has a mesh.
 pub fn replacement(s: &Session, command: &str, params: &Value) -> Option<Replacement> {
@@ -227,6 +232,7 @@ pub fn replacement(s: &Session, command: &str, params: &Value) -> Option<Replace
     let bodies = targets(s, params).ok()?;
     let mut meshed = Vec::new();
     let mut removed = BodyMesh::default();
+    let mut all: BTreeMap<ElementKind, usize> = BTreeMap::new();
     for body in bodies.iter().collect::<BTreeSet<_>>() {
         let mesh = s.model.body_mesh(body);
         if mesh.elements.is_empty() {
@@ -235,6 +241,7 @@ pub fn replacement(s: &Session, command: &str, params: &Value) -> Option<Replace
         let mut counts: BTreeMap<ElementKind, usize> = BTreeMap::new();
         for e in mesh.elements.iter().filter_map(|l| s.model.element(*l)) {
             *counts.entry(e.kind).or_default() += 1;
+            *all.entry(e.kind).or_default() += 1;
         }
         let kinds: Vec<String> = ElementKind::ALL.iter().filter_map(|k| counts.get(k).map(|n| format!("{} {}", thousands(*n), k.name()))).collect();
         meshed.push((body.as_str(), kinds.join(", ")));
@@ -244,9 +251,22 @@ pub fn replacement(s: &Session, command: &str, params: &Value) -> Option<Replace
     let question = match meshed.as_slice() {
         [] => return None,
         [(body, counts)] => format!("{body} already has a mesh ({counts}). Replace it?"),
-        many => {
+        many if many.len() <= NAMED_BODIES => {
             let list: Vec<String> = many.iter().map(|(body, counts)| format!("{body} ({counts})")).collect();
             format!("{} already have meshes. Replace them?", list.join(", "))
+        }
+        // Many bodies: how many and their elements in all, then the first few by name, so the
+        // question stays a few lines long whatever the assembly (#1481).
+        many => {
+            let total: Vec<String> = ElementKind::ALL.iter().filter_map(|k| all.get(k).map(|n| format!("{} {}", thousands(*n), k.name()))).collect();
+            let named: Vec<&str> = many.iter().take(NAMED_BODIES).map(|(body, _)| *body).collect();
+            format!(
+                "{} bodies already have meshes ({} in all): {} and {} more. Replace them?",
+                many.len(),
+                total.join(", "),
+                named.join(", "),
+                many.len() - named.len()
+            )
         }
     };
     let mut warnings = Vec::new();
@@ -260,7 +280,9 @@ pub fn replacement(s: &Session, command: &str, params: &Value) -> Option<Replace
     }
     let stale = s.model.sets_using(&removed);
     if !stale.is_empty() {
-        warnings.push(format!("Sets that list its nodes or elements by label ({}) will name labels of the old mesh.", stale.join(", ")));
+        let named: Vec<&str> = stale.iter().take(NAMED_SETS).map(String::as_str).collect();
+        let more = if stale.len() > named.len() { format!(" and {} more", stale.len() - named.len()) } else { String::new() };
+        warnings.push(format!("Sets that list its nodes or elements by label ({}{more}) will name labels of the old mesh.", named.join(", ")));
     }
     let results: Vec<&str> = s.solved_steps().collect();
     if !results.is_empty() {
@@ -439,6 +461,27 @@ mod tests {
         let (_dir2, s2) = two_boxes();
         assert_eq!(replacement(&s2, "mesh.tet.generate", &json!({"body": "Box.1"})), None);
         assert_eq!(replacement(&s, "mesh.block", &json!({"body": "Box.1"})), None, "not a mesher");
+    }
+
+    /// Remeshing a large assembly asks a question a few lines long, not one naming every body
+    /// (#1481).
+    #[test]
+    fn many_meshed_bodies_are_counted_not_listed() {
+        let mut s = Session::default();
+        let corners = |x: usize| json!([[x, 0, 0], [x + 1, 0, 0], [x + 1, 1, 0], [x, 1, 0], [x, 0, 1], [x + 1, 0, 1], [x + 1, 1, 1], [x, 1, 1]]);
+        let mut script = Vec::new();
+        for i in 0..25 {
+            script.push(json!({"command": "mesh.block", "params": {"body": format!("Part{i:02}"), "kind": "hex8", "corners": corners(2 * i), "divisions": [1, 1, 1]}}));
+            script.push(json!({"command": "model.set.create", "params": {"name": format!("by_label{i:02}"), "elements": [i + 1]}}));
+        }
+        s.run_script(&Value::Array(script)).unwrap();
+        let bodies: Vec<String> = (0..25).map(|i| format!("Part{i:02}")).collect();
+        let asked = replacement(&s, "mesh.cells", &json!({"bodies": bodies})).unwrap();
+        assert_eq!(
+            asked.question,
+            "25 bodies already have meshes (25 hex8 in all): Part00, Part01, Part02, Part03, Part04, Part05, Part06, Part07, Part08, Part09 and 15 more. Replace them?"
+        );
+        assert!(asked.warnings.iter().any(|w| w.contains("by_label09 and 15 more)")), "{asked:?}");
     }
 
     #[test]
