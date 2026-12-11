@@ -22,7 +22,9 @@
 //! may be searched, but `create` refuses it: the solve refuses it as well.
 //!
 //! A pair of triangles counts where each meets the other, as seen along its own normal, so the
-//! faces found are those the solve joins from either body.
+//! faces found are those the solve joins from either body. A face that stands on another, as
+//! the wall of a hole on the face the hole ends at, is not found with it, whatever the
+//! tolerance: its triangles are seen edge-on within the chordal tolerance.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,7 +41,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const FIND: CommandSpec = CommandSpec {
     id: "interaction.bond.find",
     label: "Find Bonds",
-    params: r#"{"bodies": ["Shaft", "Hub"] (default: every body of the open design but the cells of a partitioned body; a cell named here is searched, and `create` refuses it, as the grid solve does), "tolerance": 0.01 (a length: how far apart faces may be and still touch; default, for each pair of bodies, the tolerance solve.static.grid left at its defaults gives a bond of the two: twice the larger chordal tolerance it triangulates them at), "create": false (true: add, for each pair of bodies that touch, the sets `bond_N_first` and `bond_N_second` of the faces that touch and a bond `bond_N` between them, N the first number all three names are free at; with a `tolerance` given, the bond's own; a pair with a face a bond already holds to the other body is not bonded again, and `bonded_by` names that bond), "grip": "bonded" | "sliding" (of the created bonds; default bonded)} — the pairs of bodies whose faces touch: faces of the two that face each other and lie within the tolerance of each other, each meeting the other as seen along its own normal, with the area they share (`area`, and per pair of faces under `faces`) and the `tolerance` they were searched within; `tolerance` is the one given (null when none is); `warnings` names each bond created whose tolerance, the one given or the default for its two bodies, is above the smallest cells solve.static.grid left at its defaults gives one of its bodies, a twentieth of its diagonal, divided where its curved faces turn across them (the solve refuses a bond tolerance above the smallest cells of the bodies it joins); nothing is solved"#,
+    params: r#"{"bodies": ["Shaft", "Hub"] (default: every body of the open design but the cells of a partitioned body; a cell named here is searched, and `create` refuses it, as the grid solve does), "tolerance": 0.01 (a length: how far apart faces may be and still touch; default, for each pair of bodies, the tolerance solve.static.grid left at its defaults gives a bond of the two: twice the larger chordal tolerance it triangulates them at), "create": false (true: add, for each pair of bodies that touch, the sets `bond_N_first` and `bond_N_second` of the faces that touch and a bond `bond_N` between them, N the first number all three names are free at; with a `tolerance` given, the bond's own; a pair with a face a bond already holds to the other body is not bonded again, and `bonded_by` names that bond), "grip": "bonded" | "sliding" (of the created bonds; default bonded)} — the pairs of bodies whose faces touch: faces of the two that face each other and lie within the tolerance of each other, each meeting the other as seen along its own normal (a face that stands on the other's, as the wall of a hole on the face the hole ends at, is not found with it), with the area they share (`area`, and per pair of faces under `faces`) and the `tolerance` they were searched within; `tolerance` is the one given (null when none is); `warnings` names each bond created whose tolerance, the one given or the default for its two bodies, is above the smallest cells solve.static.grid left at its defaults gives one of its bodies, a twentieth of its diagonal, divided where its curved faces turn across them (the solve refuses a bond tolerance above the smallest cells of the bodies it joins); nothing is solved"#,
     form: Some(super::forms::BOND_FIND),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -102,7 +104,7 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     let of = |body: usize| chordal.get(body).copied().unwrap_or(0.0);
     let tolerance = |first: usize, second: usize| asked.unwrap_or_else(|| fieldcraft_fcm_step::bond_tolerance(of(first), of(second)));
     let refs: Vec<_> = surfaces.iter().collect();
-    let touches = fieldcraft_fcm::touching(&refs, tolerance).map_err(fieldcraft_fcm_step::Error::from)?;
+    let touches = fieldcraft_fcm::touching(&refs, tolerance, of).map_err(fieldcraft_fcm_step::Error::from)?;
     let mut pairs: BTreeMap<(usize, usize), Pair> = BTreeMap::new();
     for t in touches {
         let pair = pairs.entry((t.first.0, t.second.0)).or_default();
@@ -313,6 +315,28 @@ mod tests {
         // Below the divided cells, nothing is said.
         let r = s.execute("interaction.bond.find", &json!({"tolerance": 0.3, "create": true})).unwrap();
         assert!(r["created"] == json!(["bond_1"]) && r["warnings"] == json!([]), "{r}");
+    }
+
+    /// The wall of a hole is not found with the face the hole ends at, whatever the tolerance.
+    #[test]
+    fn the_wall_of_a_hole_does_not_touch_the_face_it_ends_at() {
+        // A 2 mm plate on a block, with a hole of 4 mm through it.
+        let (_dir, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"length": 20, "width": 10, "height": 10, "body_name": "Base"}},
+            {"command": "solid.box", "params": {"length": 20, "width": 10, "height": 2, "corner": [0, 0, 10], "operation": "new_body", "touching": "separate", "body_name": "Plate"}},
+            {"command": "solid.cylinder", "params": {"diameter": 4, "height": 2, "base": [10, 5, 10], "axis": "Z", "operation": "cut", "targets": ["Plate"]}}
+        ]));
+        // The plate's bottom less the hole, whose facets are inside the circle.
+        let ring = 20.0 * 10.0 - std::f64::consts::PI * 2.0 * 2.0;
+        for params in [json!({}), json!({"tolerance": 0.1}), json!({"tolerance": 0.7}), json!({"tolerance": 1.9})] {
+            let r = s.execute("interaction.bond.find", &params).unwrap();
+            let pairs = r["pairs"].as_array().unwrap();
+            assert_eq!(pairs.len(), 1, "{params}: {r}");
+            let faces = pairs[0]["faces"].as_array().unwrap();
+            assert_eq!(faces.len(), 1, "{params}: {r}");
+            let area = faces[0]["area"].as_f64().unwrap();
+            assert!(area >= ring && area < ring + 0.05, "{params}: {area} mm² against {ring}: {r}");
+        }
     }
 
     /// A bond given no tolerance is warned of where the default for its bodies is too large.
