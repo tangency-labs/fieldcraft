@@ -407,7 +407,7 @@ impl Session {
                 warnings.extend(
                     d.errors
                         .iter()
-                        .filter(|e| e.feature.starts_with("partition ") || e.feature.starts_with("merge "))
+                        .filter(|e| fieldcraft_geometry::virtual_faces::derived(&e.feature))
                         .map(|e| format!("{}: {}", e.feature, e.message)),
                 );
             }

@@ -122,7 +122,7 @@ fn bodies<'a>(s: &'a Session, p: &Value, warnings: &mut Vec<String>) -> Result<V
 /// cut faces join it to the other cells, which a solve of the cell without them leaves free.
 pub(super) fn partition_cell(design: &Design, shapes: &[&Shape]) -> Option<String> {
     shapes.iter().find_map(|shape| {
-        design.source_of(&shape.name).filter(|source| *source != shape.name).map(|source| {
+        design.cell_source(&shape.name).filter(|source| *source != shape.name).map(|source| {
             format!(
                 "body `{}` is a cell of the partitioned body `{}`: its cut faces join it to the other cells, and the grid solves a whole body on its own",
                 short(&shape.name),
