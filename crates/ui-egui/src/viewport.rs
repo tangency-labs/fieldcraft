@@ -139,14 +139,52 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The free part of the view the toasts stand in: `content` above the navigation bar.
+fn toast_room(app: &ModelApp, content: Rect) -> Rect {
+    let k = solidcraft_theme::Tokens::get();
+    let nav = navigation::bar_rect(app.viewport.rect.unwrap_or(content), content);
+    Rect::from_min_max(content.min, pos2(content.right(), nav.top().min(content.bottom()))).shrink(k.space_8)
+}
+
+/// The refusal's toast ([`status_toast`]); `false` when no command is refused.
+fn refusal_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) -> bool {
+    let Some(u) = app.refused.clone() else { return false };
+    let providers: Vec<&'static str> = u.missing.iter().map(|fieldcraft_engine::requirement::Missing(r)| r.provider()).collect();
+    let labels: Vec<String> = providers.iter().map(|id| format!("{}…", crate::command_label(id))).collect();
+    let actions: Vec<(&str, kit::toast::Action)> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| (label.as_str(), if i == 0 { kit::toast::Action::Primary } else { kit::toast::Action::Secondary }))
+        .collect();
+    let extras = kit::toast::Extras { close: Some("toast:status:close"), ..Default::default() };
+    let text = crate::refusal_text(&u);
+    if let Some(toast) = kit::toast::show(ui, toast_room(app, content), kit::toast::Place::Corner, text, kit::toast::Lead::Dot(true), &actions, extras) {
+        app.place("toast", toast.rect);
+        if toast.closed {
+            app.refused = None;
+            app.status = None;
+        } else if let Some(command) = toast.clicked.and_then(|i| providers.get(i)) {
+            app.refused = None;
+            app.status = None;
+            let _ = app.start(command);
+        }
+    }
+    true
+}
+
 /// How long an information message stays in the view (seconds), SolidCraft's six.
 const STATUS_TOAST_SECONDS: f64 = 6.0;
 
 /// The status message as the kit's view toast, above the navigation bar in the view's content, as
 /// SolidCraft's (`viewport.rs` `transient_messages`). Information goes by itself after
 /// [`STATUS_TOAST_SECONDS`], its countdown ring shrinking round the ×; an error stays until its ×
-/// is clicked.
+/// is clicked. A command that cannot run yet ([`ModelApp::refused`]) is this toast too, with a
+/// button for the command that provides each missing piece; it stays until its × or until it can
+/// run.
 fn status_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) {
+    if refusal_toast(app, ui, content) {
+        return;
+    }
     let Some(status) = app.status.clone() else { return };
     let shown_for = app.now - status.at;
     // A clock that went back, or no clock (headless tests), shows it as new.
@@ -155,9 +193,7 @@ fn status_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) {
         app.status = None;
         return;
     }
-    let k = solidcraft_theme::Tokens::get();
-    let nav = navigation::bar_rect(app.viewport.rect.unwrap_or(content), content);
-    let free = Rect::from_min_max(content.min, pos2(content.right(), nav.top().min(content.bottom()))).shrink(k.space_8);
+    let free = toast_room(app, content);
     let countdown = (!status.error).then(|| (kit::toast::countdown_left(0.0, shown_for, STATUS_TOAST_SECONDS), STATUS_TOAST_SECONDS));
     let extras = kit::toast::Extras { close: Some("toast:status:close"), countdown, ..Default::default() };
     let lead = kit::toast::Lead::Dot(status.error);
@@ -485,8 +521,10 @@ pub(crate) fn picking_line(app: &ModelApp) -> Option<String> {
     Some(format!("Picking {kind} for {form} · {} · {} picked", app.pick.tool.by.label(), app.pick.selection.len()))
 }
 
-/// What ends the picking, after the slim bar's line.
-const PICKING_ENDS: &str = "Esc ends";
+/// What Esc does next, after the slim bar's line: drop the picks, or close the form.
+pub(crate) fn picking_esc(app: &ModelApp) -> &'static str {
+    if app.pick.selection.is_empty() { "Esc closes" } else { "Esc clears" }
+}
 
 /// The slim Select bar, top centre, while a form that picks is open: one line, `line` then
 /// [`PICKING_ENDS`]. The form holds the choices; both read the one pick state. Centred on the
@@ -520,7 +558,8 @@ fn picking_bar(app: &mut ModelApp, ui: &mut egui::Ui, view: Rect, rect: Rect, li
                 ui.set_min_height(kit::row_height());
                 let (dot, _) = ui.allocate_exact_size(vec2(k.space_8, k.space_8), Sense::hover());
                 ui.painter().circle_filled(dot.center(), k.space_8 / 2.0, k.form_primary);
-                let ends = ui.painter().layout_no_wrap(PICKING_ENDS.into(), egui::FontId::proportional(k.font_small), k.text_dim);
+                let esc = picking_esc(app);
+                let ends = ui.painter().layout_no_wrap(esc.into(), egui::FontId::proportional(k.font_small), k.text_dim);
                 let text_room = (ui.available_width() - ends.size().x - ui.spacing().item_spacing.x).max(0.0);
                 let text = ui
                     .scope(|ui| {
@@ -529,7 +568,7 @@ fn picking_bar(app: &mut ModelApp, ui: &mut egui::Ui, view: Rect, rect: Rect, li
                     })
                     .inner;
                 app.place("selection_bar:picking", text);
-                ui.label(egui::RichText::new(PICKING_ENDS).size(k.font_small).color(k.text_dim));
+                ui.label(egui::RichText::new(esc).size(k.font_small).color(k.text_dim));
             });
         });
     });

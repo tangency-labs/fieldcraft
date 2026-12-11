@@ -324,6 +324,13 @@ pub struct ParamsDialog {
     pub edit_units: Option<String>,
 }
 
+/// What a command that cannot run yet misses, in a sentence: `XY Plot cannot run yet: it needs a
+/// solved step.`
+pub(crate) fn refusal_text(u: &fieldcraft_engine::requirement::Unavailable) -> String {
+    let needs: Vec<&str> = u.missing.iter().map(|fieldcraft_engine::requirement::Missing(r)| r.what()).collect();
+    format!("{} cannot run yet: it needs {}.", command_label(u.command), needs.join(", "))
+}
+
 /// A command that failed: its message, and the parameter it refused (path, form message).
 struct Failure {
     message: String,
@@ -1357,16 +1364,10 @@ impl ModelApp {
         meshed.then(|| params.clone())
     }
 
-    /// A command that cannot run yet: the status bar says so in short, and the context panel
-    /// lists each missing piece with the command that provides it ([`ModelApp::refused`]).
+    /// A command that cannot run yet: a toast over the view says what it misses, with a button
+    /// for the command that provides each piece ([`ModelApp::refused`], `viewport::status_toast`).
     pub fn refuse(&mut self, u: fieldcraft_engine::requirement::Unavailable) {
-        let label = command_label(u.command);
-        let text = match u.missing.as_slice() {
-            [one] => format!("{label} cannot run yet. {one}"),
-            many => format!("{label} cannot run yet: {} things missing (listed in the panel)", many.len()),
-        };
-        self.set_status(text, true);
-        crate::context::opened(self, crate::context::Opened::Form);
+        self.set_status(refusal_text(&u), true);
         self.refused = Some(u);
     }
 
@@ -2994,11 +2995,9 @@ impl ModelApp {
         if self.node_drag.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.node_move_cancel();
         }
-        // Escape clears the viewport's selection and probe first (a second one cancels an open
-        // form). A form that picks takes it first: Esc ends its picking (the form closes, the
-        // picks stay selected) and the full Select bar comes back.
+        // Escape clears the viewport's selection and probe first; a second one cancels an open
+        // form. A form that picks keeps picking: its picks are dropped, then it closes.
         if (!self.pick.selection.is_empty() || self.shown_probe().is_some())
-            && !context::form_picks(self)
             && self.ui.menu.is_none()
             && !self.ui.palette
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
