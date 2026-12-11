@@ -15,7 +15,7 @@ pub mod zip;
 #[cfg(not(target_arch = "wasm32"))]
 pub use dir::DirStore;
 pub use memory::MemoryStore;
-pub use pack::{PackDigest, pack_digest};
+pub use pack::{PackDigest, pack_digest, pack_digest_borrowed};
 pub use zip::ZipStore;
 
 use std::collections::{BTreeMap, BTreeSet};

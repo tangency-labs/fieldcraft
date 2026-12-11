@@ -1,4 +1,4 @@
-# The `.fieldcraft` file (format `fieldcraft/6`)
+# The `.fieldcraft` file (format `fieldcraft/7`)
 
 A `.fieldcraft` file holds one model: its definition, its mesh, the geometry it is built on, the
 commands that built it and, unless a save leaves them out, its solved results. It is written and read by `fieldcraft-io` (`write`, `read`; bytes in,
@@ -12,13 +12,13 @@ uncompressed (so any unzip tool reads them: `unzip -p bracket.fieldcraft model.j
 
 | Part | Content |
 |---|---|
-| `fieldcraft.json` | Manifest: `format` (`"fieldcraft/6"`, [Versions](#versions-and-migration)), `generator` (`"FieldCraft 0.7.0"`), `geometry`, `view` (left out when empty), `run` (left out when empty), and `parts`: the byte size and SHA-256 of each other part. |
+| `fieldcraft.json` | Manifest: `format` (`"fieldcraft/7"`, [Versions](#versions-and-migration)), `generator` (`"FieldCraft 0.7.0"`), `geometry`, `view` (left out when empty), `run` (left out when empty), and `parts`: the byte size and SHA-256 of each other part, and for `results/` the number of its entries (below). |
 | `model.json` | The model definition, every quantity in SI (docs/units.md): its display units (`display_units`, left out when the model has none of its own), sets, materials, sections, reference points, couplings, boundary conditions, loads, named time amplitudes (`amplitudes`, with the `load_amplitudes` and `boundary_condition_amplitudes` maps that attach them by name; all left out when empty, so a model without amplitudes is unchanged), steps, datum planes, axes and points, and the partitions that cut the geometry (in order; applied again when the design is opened). Pretty-printed JSON with a fixed key order (maps sorted by name), so a change shows as a line diff. Its form is the model's own JSON form, which commands take as parameters. |
 | `mesh.bin` | Nodes, elements and geometry tags, binary (below). |
 | `journal.json` | The commands that built the model, `{"units": system, "commands": [{"command": id, "params": {...}}, ...]}`, one command per line, as they were typed: `units` names the display system their bare numbers are in (a number typed in another system carries its unit, `{"value", "unit"}`); a migrated journal also names `model_units`, the system its model-level numbers were in. It is a script `fieldcraft-cli run` replays (a plain list of commands is a script in the session's units). |
 | `geometry/<file>` | Optional: a copy of a geometry file the model is built on, when the file was saved with its geometry embedded (below). |
 | `external.bin` | Optional imported result frames with their sampling grids and point and cell arrays. Saving with `results: false` omits this part and its display settings. |
-| `results.bin` | Optional: every solved step's latest result, with the hash of the definition it was solved from (below). `file.save` writes it unless given `results: false`. |
+| `results/<key>` | Optional: every solved step's latest result, packed as the entries of a results store (the stored entries of the store, one ZIP entry per key, in key order, stored uncompressed). The manifest's `results/` part gives their count, total size and SHA-256 (the aggregate, `pack_digest`). `file.save` writes them unless given `results: false`. Formats 3 to 6 keep these in `results.bin` (below). |
 
 The same model gives the same bytes on every platform: entry times are fixed (1980-01-01),
 permissions are fixed, and every map is written in sorted order. To diff two versions with git,
@@ -144,9 +144,15 @@ Element kind codes: 1 rod2, 2 beam2, 3 tri3, 4 tri6, 5 quad4, 6 quad8, 7 tet4, 8
 10 hex8, 11 hex20, 12 rod3, 13 pyramid5, 14 beam3, 15 pyramid13. Node order is the model's (Abaqus/VTK). A tag indexes the entity list, which
 lists each geometry entity once. Coordinates keep every bit (signed zero included).
 
-## `results.bin`
+## Packed results (format 7)
 
-The results part keeps what each solved step's solver reported, so a model opens showing its
+The results are a results store ([results.md](results.md)) packed under `results/`: each step is a group
+of arrays, its root index (`results/zarr.json`) lists the steps with their kind, schema and definition hash.
+A step of a kind or schema this FieldCraft does not read opens without its result, with a note naming it.
+
+## `results.bin` (formats 3 to 6)
+
+Formats 3 to 6 keep the results in this part. A format 7 file does not list it. The results part keeps what each solved step's solver reported, so a model opens showing its
 results without solving again (`results.contour`, `results.frame`, `results.slice`,
 `results.streamlines`, `solve.probe` and the rest work at once). Little-endian:
 
@@ -245,16 +251,21 @@ Every file is treated as hostile:
 
 - The file is at most 8 GiB; the manifest, definition and journal parts at most 256 MiB each. No
   allocation is larger than the input.
-- Only the parts the manifest lists, each once: the four, and `results.bin` and `geometry/<file>`
-  parts when they are listed (format 3 and later), and the optional `external.bin` in format 5 and later. Older formats list exactly the four. The ZIP CRC and the manifest's size and
-  SHA-256 are checked for every part.
+- Only the parts the manifest lists, each once: the four, `geometry/<file>` parts when they are listed
+  (format 3 and later), `results.bin` in formats 3 to 6, the optional `external.bin` in format 5 and
+  later, and `results/` in format 7 (its entries are the only names under `results/`). Older formats list
+  exactly the four. The ZIP CRC and the manifest's size and SHA-256 are checked for every part.
+- `results/`: the entries' count, total size and SHA-256 (in key order, each with its key and the SHA-256
+  of its bytes) must match the manifest's aggregate, so a changed, added or missing entry is refused. Each
+  entry is read through a checked store (stored, not compressed, with its CRC-32 checked on every read),
+  and every read is capped at the results' size limit.
 - The `format` is read first, before anything else in the file: a later `fieldcraft/N` is refused
   as a version error naming the program that wrote it, any value that is not `fieldcraft/<N>` as
   not a FieldCraft file. Unknown fields are errors (after migration).
 - `mesh.bin`: counts are capped (50 million nodes and elements, one million entities) and checked
   against the bytes present before anything is read; labels must ascend; unknown kinds and
   trailing bytes are refused.
-- `results.bin`: at most 10 000 steps; every length and count is checked against the bytes left
+- `results.bin` (formats 3 to 6): at most 10 000 steps; every length and count is checked against the bytes left
   before anything is read for it (each element takes at least one byte, so nothing is allocated
   beyond a small multiple of the part); unknown kinds, malformed values and trailing bytes are
   refused; every result is checked before it is used: its step name, ascending node and element
@@ -280,6 +291,7 @@ format.
 | `fieldcraft/4` | FieldCraft after 0.8.1 | an imported mesh's optional `unit` (#1049): the length unit a unitless mesh file (STL, OBJ, PLY) was read in. A format 3 file has none, which means millimetres, so step 3 → 4 changes only the tag. Format 3 was released (0.8.0), so the field comes with a new format: FieldCraft 0.8 refuses a file that may carry it with its "update FieldCraft" message rather than an unknown-field error. |
 | `fieldcraft/5` | FieldCraft with VTU result import | Optional imported frames in `external.bin` and display settings in `external_view`. Format 4 projects open with no imported frames. Step 4 → 5 changes only the tag. Before its first release it also gained three `Load` variants in `model.json` (#981): `hydrostatic_pressure`, `bearing_load` and `remote_load`, each absent in a file without it (so every format 5 file written before them reads as it did). |
 | `fieldcraft/6` | FieldCraft with assembly instances | Optional assembly `instances` metadata on `model.json` (`PartInstance` placements, parent hierarchy, mapped body names, visibility and suppression). Format 5 projects open with empty `instances`. Step 5 → 6 changes only the tag. All new saves use format 6. Older readers report the required format and ask the user to update. |
+| `fieldcraft/7` | FieldCraft with packed results | The results move from `results.bin` into the `results/` entries of a results store, with the aggregate in the manifest's `results/` part (`entries`, `bytes`, `sha256`). Step 6 → 7 changes only the tag. A format 6 file keeps its `results.bin` and reads as it did. A format 7 file listing `results.bin`, or a `results/` part in a file of any other format, is refused. All new saves use format 7. |
 
 The optional parts of format 3 were added before its first release. Earlier format 3
 projects open with the same content they had when saved.

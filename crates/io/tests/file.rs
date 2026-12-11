@@ -1,5 +1,7 @@
 //! `.fieldcraft` files: round trips, stable bytes and hostile files.
 
+mod common;
+
 use std::io::{Cursor, Read, Write};
 
 use fieldcraft_io::{Error, Geometry, Item, ItemKind, ModelFile, SourceFile, View, mesh, read, write};
@@ -374,9 +376,9 @@ fn mesh_pyramid13_round_trips_without_changing_existing_kind_codes() {
 
 #[test]
 fn prior_results_version_is_detected_without_decoding_it() {
-    use fieldcraft_io::results::{self, Decoded};
-    assert_eq!(results::MAGIC, b"MCRSLT15");
-    assert!(matches!(results::decode(b"MCRSLT09").unwrap(), Decoded::OtherVersion(version) if version == "MCRSLT09"));
+    use fieldcraft_io::results::{self, legacy::Decoded};
+    assert_eq!(results::legacy::MAGIC, b"MCRSLT15");
+    assert!(matches!(results::legacy::decode(b"MCRSLT09").unwrap(), Decoded::OtherVersion(version) if version == "MCRSLT09"));
 }
 
 #[test]
@@ -445,10 +447,22 @@ fn with_results(f: &ModelFile, results: &[(&str, fieldcraft_io::results::StoredR
     fieldcraft_io::write_with(&f.model, &f.geometry, &f.journal, &f.journal_header, &f.view, &extras).unwrap()
 }
 
+/// A format 6 file of `f` whose `results.bin` holds `results` in the results encoding current before format 7.
+fn with_legacy_results(f: &ModelFile, results: &[(&str, fieldcraft_io::results::StoredRef<'_>)]) -> Vec<u8> {
+    let legacy = common::legacy::encode(results).unwrap();
+    let mut ps = parts(&with_results(f, &[]));
+    let mut manifest: Value = serde_json::from_slice(&ps[0].1).unwrap();
+    manifest["format"] = json!("fieldcraft/6");
+    manifest["parts"]["results.bin"] = json!({"bytes": legacy.len(), "sha256": fieldcraft_io::sha256_hex(&legacy)});
+    ps[0].1 = serde_json::to_vec(&manifest).unwrap();
+    ps.push(("results.bin".to_string(), legacy));
+    package(&ps)
+}
+
 fn unchecked_heat_results_part(name: &str, definition: [u8; 32], valid: &fieldcraft_solver::HeatResult, payload: &[u8]) -> Vec<u8> {
-    use fieldcraft_io::results::{self, SolvedRef, StoredRef};
+    use fieldcraft_io::results::{SolvedRef, StoredRef};
     let result = fieldcraft_solver::StepResult::Heat(valid.clone());
-    let mut bytes = results::encode(&[(name, StoredRef { definition, result: SolvedRef::Implicit(&result) })]).unwrap();
+    let mut bytes = common::legacy::encode(&[(name, StoredRef { definition, result: SolvedRef::Implicit(&result) })]).unwrap();
     let valid_payload = fieldcraft_io::codec::encode(valid).unwrap();
     let payload_at = bytes.len() - valid_payload.len();
     bytes.truncate(payload_at - 8);
@@ -457,8 +471,21 @@ fn unchecked_heat_results_part(name: &str, definition: [u8; 32], valid: &fieldcr
     bytes
 }
 
+/// Every bit of `results`, as the legacy encoding lays them out (positional, floats as their bits).
+fn bits_of(results: &[fieldcraft_io::results::Stored]) -> Vec<u8> {
+    let refs: Vec<(&str, fieldcraft_io::results::StoredRef<'_>)> = results
+        .iter()
+        .map(|s| (s.result.step(), fieldcraft_io::results::StoredRef { definition: s.definition, result: s.result.as_ref() }))
+        .collect();
+    common::legacy::encode(&refs).unwrap()
+}
+
+/// Saving a file with `result` for `step` is refused, naming the step and `reason`: what reading refuses is not written.
 fn assert_encode_refused(step: &str, result: fieldcraft_io::results::SolvedRef<'_>, reason: &str) {
-    let error = fieldcraft_io::results::encode(&[(step, fieldcraft_io::results::StoredRef { definition: [7; 32], result })]).unwrap_err();
+    let f = sample();
+    let extras =
+        fieldcraft_io::Extras { results: vec![(step, fieldcraft_io::results::StoredRef { definition: [7; 32], result })], ..Default::default() };
+    let error = fieldcraft_io::write_with(&f.model, &f.geometry, &f.journal, &f.journal_header, &f.view, &extras).unwrap_err();
     let Error::Invalid(message) = error else { panic!("expected an invalid result, got {error}") };
     assert!(message.contains(&format!("the result of step `{step}`")), "{message}");
     assert!(message.contains(reason), "{message}");
@@ -472,7 +499,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
     let f = sample();
     let heat = fieldcraft_solver::StepResult::Heat(heat_result());
     let hash = [7u8; 32];
-    let bytes = with_results(&f, &[("Heat", StoredRef { definition: hash, result: SolvedRef::Implicit(&heat) })]);
+    let bytes = with_legacy_results(&f, &[("Heat", StoredRef { definition: hash, result: SolvedRef::Implicit(&heat) })]);
     let back = read(&bytes).unwrap();
     assert_eq!(back.results.len(), 1);
     assert_eq!(back.results[0].definition, hash);
@@ -485,11 +512,12 @@ fn results_round_trip_and_hostile_results_are_refused() {
     let manifest: Value = serde_json::from_slice(&parts(&bytes)[0].1).unwrap();
     let rb = parts(&bytes)[4].1.clone();
     assert_eq!(manifest["parts"]["results.bin"], json!({"bytes": rb.len(), "sha256": fieldcraft_io::sha256_hex(&rb)}));
-    assert_eq!(&rb[..8], results::MAGIC);
-    // The same results, the same bytes.
+    assert_eq!(&rb[..8], results::legacy::MAGIC);
+    // Read back and written again (packed now), the same results.
     let again: Vec<(&str, StoredRef<'_>)> =
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
-    assert_eq!(with_results(&back, &again), bytes);
+    // Compared as the legacy encoding's bytes: every float bit for bit, NaN payloads and signs included.
+    assert_eq!(bits_of(&read(&with_results(&back, &again)).unwrap().results), bits_of(&back.results), "written back packed, the same results");
     // Without results the part is not written.
     assert_eq!(parts(&bytes_of(&f)).len(), 4);
 
@@ -526,7 +554,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
     refused(name, "a step name commands refuse");
     // A result that names another step, and one whose nodes do not ascend.
     let other = fieldcraft_solver::StepResult::Heat(fieldcraft_solver::HeatResult { step: "Other".into(), ..heat_result() });
-    let wrong = results::encode(&[("Other", StoredRef { definition: hash, result: SolvedRef::Implicit(&other) })]).unwrap();
+    let wrong = common::legacy::encode(&[("Other", StoredRef { definition: hash, result: SolvedRef::Implicit(&other) })]).unwrap();
     let mut renamed = wrong.clone();
     renamed[20..25].copy_from_slice(b"Otxer");
     assert!(refused(renamed, "renamed").contains("step `Other`'s"));
@@ -658,7 +686,7 @@ fn results_round_trip_and_hostile_results_are_refused() {
     let frequency_step = fieldcraft_solver::StepResult::Frequency(frequency_result);
     assert_encode_refused("Frequency", SolvedRef::Implicit(&frequency_step), "a mode's shape has 0 values for 1");
     let twice = [("Heat", StoredRef { definition: hash, result: SolvedRef::Implicit(&heat) }); 2];
-    assert!(results::encode(&twice).is_err());
+    assert!(common::legacy::encode(&twice).is_err());
 
     // Another results encoding: the model opens without them, saying why.
     let mut later = rb.clone();
@@ -746,7 +774,7 @@ fn legacy_payload(r: &fieldcraft_solver::BucklingResult, buckling: Option<fieldc
 
 /// A results part of one step whose result of `kind` is `payload`.
 fn results_part(name: &str, kind: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = fieldcraft_io::results::MAGIC.to_vec();
+    let mut out = fieldcraft_io::results::legacy::MAGIC.to_vec();
     out.extend_from_slice(&1u32.to_le_bytes());
     out.extend_from_slice(&(name.len() as u64).to_le_bytes());
     out.extend_from_slice(name.as_bytes());
@@ -762,23 +790,24 @@ fn results_part(name: &str, kind: u8, payload: &[u8]) -> Vec<u8> {
 /// type existed open their buckling steps as buckling results, and frequency results stay frequency.
 #[test]
 fn buckling_results_round_trip_and_old_files_open_as_buckling_results() {
-    use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
+    use fieldcraft_io::results::{self, Solved, SolvedRef, StoredRef, legacy::Decoded};
     use fieldcraft_solver::{FrequencyResult, StepResult};
     let want = buckling_result();
     let result = StepResult::Buckling(want.clone());
     let hash = [3u8; 32];
     let f = sample();
-    // Written and read back as the same type, bit for bit, in the same bytes.
-    let bytes = with_results(&f, &[("Buckle", StoredRef { definition: hash, result: SolvedRef::Implicit(&result) })]);
+    // A format 6 file's buckling result reads back as the same type, bit for bit.
+    let bytes = with_legacy_results(&f, &[("Buckle", StoredRef { definition: hash, result: SolvedRef::Implicit(&result) })]);
     let back = read(&bytes).unwrap();
     assert_eq!(back.results.len(), 1);
     assert_eq!(back.results[0].result, Solved::Implicit(result.clone()));
     let again: Vec<(&str, StoredRef<'_>)> =
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
-    assert_eq!(with_results(&back, &again), bytes);
+    // Compared as the legacy encoding's bytes: every float bit for bit, NaN payloads and signs included.
+    assert_eq!(bits_of(&read(&with_results(&back, &again)).unwrap().results), bits_of(&back.results), "written back packed, the same results");
     // The version of the encoding did not change, and the payload is what older versions wrote.
     let part = parts(&bytes)[4].1.clone();
-    assert_eq!(&part[..8], results::MAGIC);
+    assert_eq!(&part[..8], results::legacy::MAGIC);
     let kind_at = 12 + 8 + "Buckle".len() + 32;
     assert_eq!(part[kind_at], 1, "a buckling result is kind 1");
     let payload = part[kind_at + 9..].to_vec();
@@ -786,7 +815,7 @@ fn buckling_results_round_trip_and_old_files_open_as_buckling_results() {
 
     // A part an older version wrote for a buckling step opens as a buckling result.
     let old = results_part("Buckle", 1, &legacy_payload(&want, Some(want.found.clone()), 0.0));
-    let Decoded::Results(opened) = results::decode(&old).unwrap() else { panic!("results") };
+    let Decoded::Results(opened) = results::legacy::decode(&old).unwrap() else { panic!("results") };
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0].result, Solved::Implicit(result.clone()));
     // With the last field empty it is a frequency result, as before.
@@ -803,40 +832,38 @@ fn buckling_results_round_trip_and_old_files_open_as_buckling_results() {
         total_inertia: [0.0; 3],
     };
     let old = results_part("Buckle", 1, &legacy_payload(&want, None, 7.5));
-    let Decoded::Results(opened) = results::decode(&old).unwrap() else { panic!("results") };
+    let Decoded::Results(opened) = results::legacy::decode(&old).unwrap() else { panic!("results") };
     let frequency = StepResult::Frequency(frequency);
     assert_eq!(opened[0].result, Solved::Implicit(frequency.clone()));
     // ... and a frequency result is still written in the bytes it always had.
-    let written = results::encode(&[("Buckle", StoredRef { definition: [0; 32], result: SolvedRef::Implicit(&frequency) })]).unwrap();
+    let written = common::legacy::encode(&[("Buckle", StoredRef { definition: [0; 32], result: SolvedRef::Implicit(&frequency) })]).unwrap();
     assert_eq!(written, old);
 
     // Hostile: a part cut anywhere is an error; damaged bytes are an error or a result, never a panic.
     let whole = results_part("Buckle", 1, &payload);
     for cut in 0..whole.len() {
-        assert!(results::decode(&whole[..cut]).is_err(), "cut at {cut}");
+        assert!(results::legacy::decode(&whole[..cut]).is_err(), "cut at {cut}");
     }
     for at in 0..payload.len() {
         for byte in [0x00u8, 0x02, 0x7F, 0xFF] {
             let mut damaged = payload.clone();
             damaged[at] = byte;
-            let _ = results::decode(&results_part("Buckle", 1, &damaged));
+            let _ = results::legacy::decode(&results_part("Buckle", 1, &damaged));
         }
     }
     let mut extra = payload.clone();
     extra.push(0);
-    assert!(results::decode(&results_part("Buckle", 1, &extra)).unwrap_err().to_string().contains("damaged"));
+    assert!(results::legacy::decode(&results_part("Buckle", 1, &extra)).unwrap_err().to_string().contains("damaged"));
     // What reading relies on is checked for a buckling result as for a frequency one.
     let mut short = want.clone();
     short.modes[1].shape.pop();
     let short = StepResult::Buckling(short);
     // Refused when written (#1157), as it is when read.
-    let refused = results::encode(&[("Buckle", StoredRef { definition: hash, result: SolvedRef::Implicit(&short) })]).unwrap_err();
-    assert!(refused.to_string().contains("2 values for 3"), "{refused}");
+    assert_encode_refused("Buckle", SolvedRef::Implicit(&short), "2 values for 3");
     let mut unsorted = want.clone();
     unsorted.nodes = vec![3, 2, 1];
     let unsorted = StepResult::Buckling(unsorted);
-    let refused = results::encode(&[("Buckle", StoredRef { definition: hash, result: SolvedRef::Implicit(&unsorted) })]).unwrap_err();
-    assert!(refused.to_string().contains("do not ascend"), "{refused}");
+    assert_encode_refused("Buckle", SolvedRef::Implicit(&unsorted), "do not ascend");
     // In a model file, a damaged buckling result is a refused file, not a panic.
     let mut cut = part.clone();
     cut.truncate(part.len() - 5);
@@ -1055,12 +1082,12 @@ fn harmonic_result() -> fieldcraft_solver::HarmonicResult {
 /// reading relies on is checked when writing.
 #[test]
 fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
-    use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
+    use fieldcraft_io::results::{self, Solved, SolvedRef, StoredRef, legacy::Decoded};
     use fieldcraft_solver::StepResult;
     let want = harmonic_result();
     let result = StepResult::Harmonic(want.clone());
     let f = sample();
-    let bytes = with_results(&f, &[("Shake", StoredRef { definition: [5; 32], result: SolvedRef::Implicit(&result) })]);
+    let bytes = with_legacy_results(&f, &[("Shake", StoredRef { definition: [5; 32], result: SolvedRef::Implicit(&result) })]);
     let back = read(&bytes).unwrap();
     assert_eq!(back.results.len(), 1);
     let Solved::Implicit(StepResult::Harmonic(h)) = &back.results[0].result else { panic!("a harmonic result") };
@@ -1071,10 +1098,11 @@ fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
     assert_eq!((h.frames[1].frequency, &h.reference_points, &h.warnings), (20.0, &want.reference_points, &want.warnings));
     let again: Vec<(&str, StoredRef<'_>)> =
         back.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
-    assert_eq!(with_results(&back, &again), bytes);
+    // Compared as the legacy encoding's bytes: every float bit for bit, NaN payloads and signs included.
+    assert_eq!(bits_of(&read(&with_results(&back, &again)).unwrap().results), bits_of(&back.results), "written back packed, the same results");
     let part = parts(&bytes)[4].1.clone();
     assert_eq!(&part[..8], b"MCRSLT15");
-    assert_eq!(results::MAGIC, b"MCRSLT15");
+    assert_eq!(results::legacy::MAGIC, b"MCRSLT15");
     let kind_at = 12 + 8 + "Shake".len() + 32;
     assert_eq!(part[kind_at], 6, "a harmonic result is kind 6");
 
@@ -1083,26 +1111,26 @@ fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
     for (magic, newer) in [(b"MCRSLT16", true), (b"MCRSLT13", false)] {
         let mut other = part.clone();
         other[..8].copy_from_slice(magic);
-        assert_eq!(results::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));
+        assert_eq!(results::legacy::decode(&other).unwrap(), Decoded::OtherVersion(String::from_utf8_lossy(magic).into_owned()));
         let file = read(&with_part(&bytes, "results.bin", other)).unwrap();
         let note = file.results_note.unwrap_or_default();
         assert!(file.results.is_empty() && note.contains("solve again"), "{note}");
         assert_eq!(note.contains("a newer encoding"), newer, "{note}");
-        assert_eq!(results::is_newer(&String::from_utf8_lossy(magic)), newer);
+        assert_eq!(results::legacy::is_newer(&String::from_utf8_lossy(magic)), newer);
     }
     // A kind this encoding does not know is refused, naming a newer encoding.
     let payload = part[kind_at + 9..].to_vec();
-    let e = results::decode(&results_part("Shake", 9, &payload)).unwrap_err().to_string();
+    let e = results::legacy::decode(&results_part("Shake", 9, &payload)).unwrap_err().to_string();
     assert!(e.contains("unknown kind 9") && e.contains("newer encoding"), "{e}");
     // Hostile: a part cut anywhere is an error, damaged bytes an error or a result, never a panic.
     let whole = results_part("Shake", 6, &payload);
     for cut in 0..whole.len() {
-        assert!(results::decode(&whole[..cut]).is_err(), "cut at {cut}");
+        assert!(results::legacy::decode(&whole[..cut]).is_err(), "cut at {cut}");
     }
     for at in 0..payload.len() {
         let mut damaged = payload.clone();
         damaged[at] ^= 0xFF;
-        let _ = results::decode(&results_part("Shake", 6, &damaged));
+        let _ = results::legacy::decode(&results_part("Shake", 6, &damaged));
     }
 
     // What reading relies on is refused when written: per-node arrays of the nodes' length, real
@@ -1128,7 +1156,7 @@ fn harmonic_results_round_trip_and_other_encodings_open_without_results() {
 /// survive `results.bin` encode/decode bit for bit.
 #[test]
 fn frequency_6dof_participation_round_trips() {
-    use fieldcraft_io::results::{self, Decoded, Solved, SolvedRef, StoredRef};
+    use fieldcraft_io::results::{self, Solved, SolvedRef, StoredRef, legacy::Decoded};
     use fieldcraft_solver::{FrequencyResult, Mode, Stats, StepResult};
     let freq = FrequencyResult {
         step: "Modes".into(),
@@ -1153,8 +1181,29 @@ fn frequency_6dof_participation_round_trips() {
         total_inertia: [0.25, 1.0, 1.25],
     };
     let step_res = StepResult::Frequency(freq.clone());
-    let encoded = results::encode(&[("Modes", StoredRef { definition: [7u8; 32], result: SolvedRef::Implicit(&step_res) })]).unwrap();
-    let Decoded::Results(items) = results::decode(&encoded).unwrap() else { panic!("expected Results") };
+    let encoded = common::legacy::encode(&[("Modes", StoredRef { definition: [7u8; 32], result: SolvedRef::Implicit(&step_res) })]).unwrap();
+    let Decoded::Results(items) = results::legacy::decode(&encoded).unwrap() else { panic!("expected Results") };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].result, Solved::Implicit(StepResult::Frequency(freq)));
+}
+
+/// An old file whose results hold values JSON cannot hold re-saves as format 7 with nothing dropped, bit for bit.
+#[test]
+fn an_old_file_with_non_finite_results_resaves_bit_for_bit() {
+    use fieldcraft_io::results::{SolvedRef, StoredRef};
+    let [payload, signalling, up, down] = common::ODD;
+    let f = sample();
+    let mut heat = heat_result();
+    (heat.applied_total, heat.reaction_total) = (payload, up);
+    heat.loads[0].heat = signalling;
+    heat.frames[1][0] = down;
+    let result = fieldcraft_solver::StepResult::Heat(heat);
+    let six = with_legacy_results(&f, &[("Heat", StoredRef { definition: [5; 32], result: SolvedRef::Implicit(&result) })]);
+    let old = read(&six).unwrap();
+    assert_eq!(old.results.len(), 1, "the old file opens with its results");
+    let refs: Vec<(&str, StoredRef<'_>)> =
+        old.results.iter().map(|s| (s.result.step(), StoredRef { definition: s.definition, result: s.result.as_ref() })).collect();
+    let back = read(&with_results(&old, &refs)).unwrap();
+    assert!(back.results_note.is_none(), "{:?}", back.results_note);
+    assert_eq!(bits_of(&back.results), bits_of(&old.results), "re-saved as format 7, the same results");
 }
