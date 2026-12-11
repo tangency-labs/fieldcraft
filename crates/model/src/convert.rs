@@ -817,6 +817,7 @@ impl Model {
             stitches,
             face_splits: _,
             defeatures: _,
+            midsurfaces,
             instances,
         } = self;
         for n in nodes.values_mut() {
@@ -860,6 +861,9 @@ impl Model {
         mesh_plans.values_mut().for_each(|x| x.quantities(f));
         for s in stitches {
             f(Q::Length, &mut s.tolerance);
+        }
+        for m in midsurfaces {
+            f(Q::Length, &mut m.max_thickness);
         }
         for inst in instances {
             f(Q::Length, &mut inst.transform[3]);
@@ -959,6 +963,7 @@ impl Model {
         keep_map(&self.relaxations, &c.relaxations, &b.relaxations, &mut out.relaxations);
         keep_map(&self.mesh_plans, &c.mesh_plans, &b.mesh_plans, &mut out.mesh_plans);
         keep_list(&self.stitches, &c.stitches, &b.stitches, &mut out.stitches);
+        keep_list(&self.midsurfaces, &c.midsurfaces, &b.midsurfaces, &mut out.midsurfaces);
         keep_by_id(&self.instances, &c.instances, &b.instances, &mut out.instances, |inst| inst.id.as_str());
         Ok(out)
     }
