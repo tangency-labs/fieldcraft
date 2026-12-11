@@ -57,10 +57,10 @@ pub fn merged_face_name(name: &str) -> String {
     format!("merge:{name}")
 }
 
-/// Whether a feature error comes from the model's partitions or merges (applied again from the
-/// design as opened) rather than from the design's own timeline.
-pub(crate) fn derived(feature: &str) -> bool {
-    feature.starts_with("partition ") || feature.starts_with("merge ") || feature.starts_with("split ")
+/// Whether a feature error comes from the model's partitions, midsurfaces or virtual topology
+/// (applied again from the design as opened) rather than from the design's own timeline.
+pub fn derived(feature: &str) -> bool {
+    ["partition ", "midsurface ", "merge ", "split "].iter().any(|kind| feature.starts_with(kind))
 }
 
 impl Design {
@@ -69,7 +69,8 @@ impl Design {
     /// (their pieces included) and that touch there are made one face of that cell ([`cell_merges`]).
     /// A merge that fails on this design (a body or face that is not there, faces that do not
     /// touch, in any cell) is listed in [`Design::errors`] (feature `merge <name>`) and changes
-    /// nothing; the rest still apply. The bodies as opened are merged too
+    /// nothing; the rest still apply. A merge on a solid a midsurface stands for waits for the
+    /// solid to come back. The bodies as opened are merged too
     /// ([`Design::source_body`], the feature graph), whether partitions cut them or not.
     pub fn merged(mut self, merges: &[Merge]) -> Result<Design> {
         if merges.len() > MAX_MERGES {
@@ -77,6 +78,12 @@ impl Design {
         }
         let mut any = false;
         for m in merges {
+            // The solid is out of the design while a midsurface stands for it; the body as opened
+            // has its merges still.
+            if self.midsurface_stands_for(&m.body) {
+                any = true;
+                continue;
+            }
             let feature = format!("merge {}", m.name);
             let fail = |message: String| FeatureError { feature: feature.clone(), message, bodies: vec![m.body.clone()] };
             if let Some(i) = m.into.as_ref().filter(|i| !m.faces.contains(i)) {

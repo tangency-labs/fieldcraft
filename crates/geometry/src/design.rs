@@ -43,6 +43,11 @@ pub struct Design {
     pub(crate) history: Option<std::sync::Arc<crate::features::History>>,
     /// The defeatures applied ([`Design::defeatured`]) and the design as opened before them.
     pub(crate) defeat: Option<std::sync::Arc<crate::defeature::Applied>>,
+    /// What the midsurfaces made ([`Design::midsurfaced`]), in order.
+    pub(crate) mids: Vec<crate::midsurface::MidsurfaceReport>,
+    /// The midsurfaces last built from [`Design::source`], which partitions and merges do not
+    /// change: built once, not at every cut.
+    pub(crate) built: std::sync::Arc<Vec<crate::midsurface::Built>>,
 }
 
 /// A feature of the design that failed to rebuild.
@@ -100,13 +105,22 @@ impl Design {
     }
 
     /// The body of the design as opened that `name` is, or that partitions cut it from
-    /// (`Base` for `Base/a/b1`).
+    /// (`Base` for `Base/a/b1`), or a midsurface stands for (`Base` for `Base/Mid`).
     pub fn source_of(&self, name: &str) -> Option<&str> {
         self.source
             .iter()
             .map(|b| b.name.as_str())
             .filter(|s| name == *s || name.strip_prefix(s).is_some_and(|rest| rest.starts_with('/')))
             .max_by_key(|s| s.len())
+    }
+
+    /// The body of the design as opened that `name` is, or that partitions cut it from; `None`
+    /// for a surface body a midsurface made (which [`Design::source_of`] tells the solid of) and
+    /// for a body the design does not have.
+    pub fn cell_source(&self, name: &str) -> Option<&str> {
+        let source = self.source_of(name)?;
+        let path = name.strip_prefix(source)?;
+        path.split('/').skip(1).all(fieldcraft_model::virtual_faces::cell_like).then_some(source)
     }
 }
 
@@ -293,6 +307,8 @@ fn rebuild_with_body_names(doc: &Document, naming: BodyNames) -> Result<Design> 
         instance_warnings: extracted.warnings,
         history: Some(std::sync::Arc::new(history)),
         defeat: None,
+        mids: Vec::new(),
+        built: Default::default(),
     })
 }
 

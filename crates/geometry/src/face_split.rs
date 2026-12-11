@@ -59,12 +59,17 @@ fn signed(c: &Cut, p: [f64; 3]) -> f64 {
 impl Design {
     /// The design with `splits` applied in order (after its partitions and merges). A split that
     /// fails (a body or face that is not there, a plane that does not cross the face) is listed
-    /// in [`Design::errors`] (feature `split <name>`) and changes nothing.
+    /// in [`Design::errors`] (feature `split <name>`) and changes nothing. A split on a solid a
+    /// midsurface stands for waits for the solid to come back.
     pub fn split(mut self, splits: &[FaceSplit]) -> Result<Design> {
         if splits.len() > MAX_SPLITS {
             return Err(Error::Invalid(format!("a design takes at most {MAX_SPLITS} face splits")));
         }
         for sp in splits {
+            // The solid is out of the design while a midsurface stands for it.
+            if self.midsurface_stands_for(&sp.body) {
+                continue;
+            }
             let feature = format!("split {}", sp.name);
             let Some(body) = self.bodies.iter_mut().find(|b| b.name == sp.body) else {
                 self.errors.push(FeatureError { feature, message: format!("no body `{}`", sp.body), bodies: vec![sp.body.clone()] });
