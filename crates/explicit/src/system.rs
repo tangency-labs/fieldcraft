@@ -1,28 +1,27 @@
 //! From the resolved model to the explicit system: elements (solids, 2D plane stress/strain,
-//! axisymmetric and trusses) with their materials and stable lengths, lumped masses with the point
-//! masses, springs and dashpots ([`crate::discrete`]), prescribed velocities, rigid walls,
-//! initial velocities and the load vector of an explicit dynamic step.
+//! axisymmetric, trusses and beams) with their materials and stable lengths, lumped masses and
+//! rotary inertias with the point masses, springs and dashpots ([`crate::discrete`]), prescribed
+//! velocities, rigid walls, initial velocities and the load vector of an explicit dynamic step.
 
+use fieldcraft_fem::beam::{Beam, BeamSection};
 use fieldcraft_fem::constitutive::MaterialModel;
+use fieldcraft_fem::dense::inverse3;
 use fieldcraft_fem::material::Elasticity;
 use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::plasticity::J2;
+use fieldcraft_fem::rotation::Mat3;
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, modulus_bound, modulus_bound_2d};
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, face};
 use fieldcraft_model::nodal::edge_pressure;
 use fieldcraft_model::{
-    BoundaryCondition, Elastic, ElementKind, ExplicitDynamic, Friction, HourglassKind, Integration, Load, Model, Resolved, SectionKind, Step,
-    StressRate, Target,
+    BeamProfile, BeamTheory, BoundaryCondition, Elastic, ElementKind, ExplicitDynamic, Friction, HourglassKind, Integration, Load, Model, Resolved,
+    SectionKind, Step, StressRate, Target,
 };
 
 use crate::contact::Interface;
 use crate::discrete::{Discrete, Rod};
 use crate::elements::{HexScales, add_at, axisym_frequency_bound, frequency_bound, hex_scales, quad_axisym_scales, quad_scales};
 use crate::{Error, Limits, Result};
-
-/// Degrees of freedom per node: the three translations, node-major (see [`System`]).
-/// In a 2D plane model the out-of-plane translation Z is held at zero.
-pub const NODE_DOFS: usize = 3;
 
 /// Most nodes whose histories a step records.
 pub const MAX_HISTORY_NODES: usize = 1000;
@@ -172,6 +171,32 @@ pub struct Tri {
     pub mass_factor: f64,
 }
 
+/// A two-node structural beam element (3 translations and 3 rotations per node).
+#[derive(Debug, Clone)]
+pub struct BeamElement {
+    pub label: u32,
+    /// Position in [`System::elements`].
+    pub index: usize,
+    /// Position in [`System::beams`] and [`crate::elements::State::beams`].
+    pub beam_index: usize,
+    pub nodes: [usize; 2],
+    /// Global DOF indices `[u_A(3), θ_A(3), u_B(3), θ_B(3)]`.
+    pub dofs: [usize; 12],
+    pub material: usize,
+    pub beam: Beam,
+    /// Lumped translational mass per node (½ ρ A L).
+    pub mass: [f64; 2],
+    /// Lumped local-axis rotary inertias `[i_x, i_y, i_z]` per node: half polar inertia about the
+    /// beam axis `x`, and HRZ bending rotary inertia about the two transverse axes `y` and `z`.
+    pub rotary: [[f64; 3]; 2],
+    /// Density scale factor from mass scaling (1.0 without).
+    pub mass_factor: f64,
+    /// Undeformed length.
+    pub length: f64,
+    /// Undeformed critical circular frequency bound ω² (including rotary inertia & shear).
+    pub omega2: f64,
+}
+
 /// A fixed rigid plane.
 #[derive(Debug, Clone)]
 pub struct Wall {
@@ -182,28 +207,47 @@ pub struct Wall {
     pub friction: Friction,
 }
 
-/// One velocity constraint of the symmetry planes not normal to an axis at a node: c · v = 0
-/// over the node's translations, `q` its part on the components no prescribed velocity holds,
-/// of unit length and perpendicular to the node's other rows' (Gram–Schmidt over the planes that
-/// meet at the node). [`SymmetryRow::project`] removes q (c · v) from the velocity: with the same
-/// lumped mass on a node's three translations this is the mass-weighted closest velocity that
-/// satisfies the planes and the prescribed values (the constrained update of a lumped-mass
-/// central difference scheme), exactly, in one pass over the rows.
+/// One velocity constraint of symmetry planes not normal to an axis at a node: c · v = 0 over
+/// three global DOFs (`dofs`: a node's translations, or its rotations for the two in-plane tangent
+/// axes), `q` its part on the components no prescribed velocity holds, of unit length and
+/// perpendicular to the node's other rows' (Gram–Schmidt over the constraints at the node).
+/// [`SymmetryRow::project`] removes q (c · v) from the velocity: with equal lumped mass (or
+/// isotropic rotary inertia) on those three components this is the mass-weighted closest velocity
+/// that satisfies the constraints and the prescribed values, exactly, in one pass over the rows.
 #[derive(Debug, Clone)]
 pub struct SymmetryRow {
-    pub node: usize,
+    pub dofs: [usize; 3],
     pub q: [f64; 3],
     pub c: [f64; 3],
 }
 
 impl SymmetryRow {
     pub fn project(&self, v: &mut [f64]) {
-        let at = |k: usize| NODE_DOFS * self.node + k;
-        let along: f64 = (0..3).map(|k| self.c[k] * v.get(at(k)).copied().unwrap_or(0.0)).sum();
+        let along: f64 = (0..3).map(|k| self.c[k] * v.get(self.dofs[k]).copied().unwrap_or(0.0)).sum();
         for k in 0..3 {
-            if let Some(x) = v.get_mut(at(k)) {
+            if let Some(x) = v.get_mut(self.dofs[k]) {
                 *x -= along * self.q[k];
             }
+        }
+    }
+}
+
+/// Rotational symmetry constraints at one node: `c · ω = 0` for each row `c` in `rows`, while
+/// components marked `held` stay at their prescribed values. Projected with respect to the node's
+/// 3 × 3 spatial inertia tensor so the constraint reaction does no spurious work on free rotations.
+#[derive(Debug, Clone)]
+pub struct RotSymmetry {
+    pub node: usize,
+    pub roff: usize,
+    pub rows: Vec<[f64; 3]>,
+    pub held: [bool; 3],
+}
+
+/// Add `b` into `a` element-wise.
+fn add_mat3(a: &mut Mat3, b: &Mat3) {
+    for r in 0..3 {
+        for c in 0..3 {
+            a[r][c] += b[r][c];
         }
     }
 }
@@ -218,15 +262,17 @@ const REPEATED: f64 = 1e-10;
 const ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the terms compared
 
 /// The discrete system of an explicit dynamic step.
-///
-/// Its elements are solids, so every node carries the three translations and the layout is
-/// node-major: degree of freedom 3 n + axis, which the integrator's per-node loops rely on
-/// (checked when the system is built).
 #[derive(Debug, Clone)]
 pub struct System {
     /// Node labels with degrees of freedom (those of the elements), sorted.
     pub labels: Vec<u32>,
     pub layout: DofLayout,
+    /// Global index of `Ux` (`layout.range(i).start`) for each node `i`.
+    pub node_offset: Vec<usize>,
+    /// Whether node `i` carries rotational degrees of freedom (`Rx, Ry, Rz` at `node_offset[i] + 3..+6`).
+    pub has_rotations: Vec<bool>,
+    /// Number of active degrees of freedom (excluding planar dummy components `Uz`, `Rx`, `Ry`).
+    pub active_dofs: usize,
     pub xyz: Vec<[f64; 3]>,
     /// Element labels, sorted.
     pub elements: Vec<u32>,
@@ -236,25 +282,33 @@ pub struct System {
     pub quads: Vec<Quad>,
     pub tris: Vec<Tri>,
     pub rods: Vec<Rod>,
-    /// Whether this is a 2D plane or axisymmetric model (Z translation held at zero).
+    pub beams: Vec<BeamElement>,
+    /// Whether this is a 2D plane or axisymmetric model (Z translation and X/Y rotations held at zero).
     pub planar: bool,
     /// Whether this is an axisymmetric continuum model (revolved 2π about Y, x = r ≥ 0).
     pub axisymmetric: bool,
-    /// Row-sum lumped mass per node.
+    /// Row-sum lumped translational mass per node.
     pub mass: Vec<f64>,
+    /// Assembled initial global 3 × 3 symmetric rotary inertia tensor per node (empty when no node
+    /// carries rotational degrees of freedom).
+    pub rotary_inertia: Vec<Mat3>,
     /// Point masses, springs and dashpots.
     pub discrete: Discrete,
     /// The springs' and dashpots' stable increment on the lumped mass, and a link that sets it,
     /// when there are any.
     pub discrete_increment: Option<(f64, String)>,
-    /// What mass scaling added: per node, and per section (in name order).
+    /// What mass scaling added: per node (translational mass, rotational inertia tensor), and per
+    /// section (in name order).
     pub added_mass: Vec<f64>,
+    pub added_rot_inertia: Vec<Mat3>,
     pub mass_scaling: Option<crate::result::MassScalingSummary>,
     /// Prescribed velocity per degree of freedom (`None` = free).
     pub prescribed: Vec<Option<f64>>,
     pub walls: Vec<Wall>,
-    /// The symmetry planes not normal to an axis, per node.
+    /// The translational symmetry planes not normal to an axis, per node.
     pub planes: Vec<SymmetryRow>,
+    /// The rotational symmetry constraints not aligned with a single global axis, per node.
+    pub rot_planes: Vec<RotSymmetry>,
     /// The model's contacts ([`crate::contact`]).
     pub contacts: Vec<Interface>,
     /// Velocity per degree of freedom at the start (prescribed velocities included).
@@ -357,18 +411,24 @@ fn check_formulation(kind: ElementKind, section_name: &str, f: &fieldcraft_model
         ElementKind::Tri3 if f.integration == Integration::Reduced => refuse("reduced integration of tri3 elements"),
         ElementKind::Tri3 => Ok(()),
         ElementKind::Rod2 | ElementKind::Rod3 => Ok(()),
+        ElementKind::Beam2 if f.incompatible_modes || f.integration == Integration::Reduced => refuse(
+            "reduced integration or incompatible modes on explicit beam2 elements (explicit beams use exact interdependent section integration)",
+        ),
+        ElementKind::Beam2 => Ok(()),
+        ElementKind::Beam3 => refuse("3-node beam elements (beam3) in explicit dynamics (use 2-node beam2 elements)"),
         other => refuse(&format!(
-            "{} elements in explicit dynamics (it has one-point hex8, nodal-pressure tet4, 2D plane stress/strain and axisymmetric quad4 and tri3, and trusses so far)",
+            "{} elements in explicit dynamics (it has one-point hex8, nodal-pressure tet4, 2D plane stress/strain and axisymmetric quad4 and tri3, trusses, and 2-node beams so far)",
             other.name()
         )),
     }
 }
 
 #[derive(Debug, Clone, Copy)]
-enum SectionShape {
+enum SectionShape<'a> {
     Solid,
     Rod(f64),
     Plane(Theory, f64),
+    Beam { profile: &'a BeamProfile, orientation: [f64; 3], theory: BeamTheory },
 }
 
 impl System {
@@ -386,28 +446,34 @@ impl System {
 
         // Elements by label, with their section's material.
         let mut materials: Vec<Material> = Vec::new();
-        let mut chosen: Vec<(u32, ElementKind, Vec<u32>, usize, SectionShape)> = Vec::new();
+        let mut chosen: Vec<(u32, ElementKind, Vec<u32>, usize, SectionShape<'_>, &str)> = Vec::new();
+        let mut beam_nodes = std::collections::BTreeSet::new();
         let mut has_solid = false;
         let mut has_plane = false;
         let mut has_axisym = false;
         let mut has_rod = false;
+        let mut has_beam = false;
         for (name, section) in model.sections() {
-            let shape = match section.kind {
+            let shape = match &section.kind {
                 SectionKind::Solid {} => {
                     has_solid = true;
                     SectionShape::Solid
                 }
                 SectionKind::Rod { area } => {
                     has_rod = true;
-                    SectionShape::Rod(area)
+                    SectionShape::Rod(*area)
+                }
+                SectionKind::Beam { profile, orientation } => {
+                    has_beam = true;
+                    SectionShape::Beam { profile, orientation: *orientation, theory: section.formulation.beam_theory }
                 }
                 SectionKind::PlaneStress { thickness } => {
                     has_plane = true;
-                    SectionShape::Plane(Theory::PlaneStress { thickness }, thickness)
+                    SectionShape::Plane(Theory::PlaneStress { thickness: *thickness }, *thickness)
                 }
                 SectionKind::PlaneStrain { thickness } => {
                     has_plane = true;
-                    SectionShape::Plane(Theory::PlaneStrain { thickness }, thickness)
+                    SectionShape::Plane(Theory::PlaneStrain { thickness: *thickness }, *thickness)
                 }
                 SectionKind::Axisymmetric { twist: true } => {
                     return Err(Error::NotSupported(format!("axisymmetric sections with twist (section `{name}`) in explicit dynamics")));
@@ -418,7 +484,7 @@ impl System {
                 }
                 _ => {
                     return Err(Error::NotSupported(format!(
-                        "{} sections (section `{name}`); explicit dynamics has solid, plane stress, plane strain, axisymmetric and truss elements so far",
+                        "{} sections (section `{name}`); explicit dynamics has solid, plane stress, plane strain, axisymmetric, truss and beam elements so far",
                         section.kind.name()
                     )));
                 }
@@ -431,6 +497,9 @@ impl System {
             }
             if has_axisym && has_rod {
                 return Err(invalid("truss and axisymmetric sections cannot be mixed in one model"));
+            }
+            if has_axisym && has_beam {
+                return Err(invalid("beam and axisymmetric sections cannot be mixed in one model"));
             }
             let mi = match materials.iter().position(|m| m.name == section.material) {
                 Some(i) => i,
@@ -445,6 +514,7 @@ impl System {
                 let fits = match shape {
                     SectionShape::Solid => el.kind.dimension() == 3,
                     SectionShape::Rod(_) => matches!(el.kind, ElementKind::Rod2 | ElementKind::Rod3),
+                    SectionShape::Beam { .. } => matches!(el.kind, ElementKind::Beam2 | ElementKind::Beam3),
                     SectionShape::Plane(_, _) => el.kind.dimension() == 2,
                 };
                 if !fits {
@@ -461,7 +531,23 @@ impl System {
                         section.material
                     )));
                 }
-                chosen.push((label, el.kind, el.nodes.clone(), mi, shape));
+                if matches!(shape, SectionShape::Beam { .. }) {
+                    beam_nodes.extend(el.nodes.iter().copied());
+                }
+                chosen.push((label, el.kind, el.nodes.clone(), mi, shape, name.as_str()));
+            }
+        }
+        let planar = has_plane || has_axisym;
+        let axisymmetric = has_axisym;
+        if planar {
+            for (name, section) in model.sections() {
+                if let SectionKind::Beam { orientation, .. } = section.kind
+                    && (orientation[0] != 0.0 || orientation[1] != 0.0)
+                {
+                    return Err(invalid(format!(
+                        "section `{name}`: in a 2D model a beam's orientation vector is along Z (the profile's width out of the plane, its height in it)"
+                    )));
+                }
             }
         }
         chosen.sort_by_key(|e| e.0);
@@ -470,15 +556,21 @@ impl System {
         labels.extend(resolved.discrete_labels().filter(|l| model.node(*l).is_some()));
         labels.sort_unstable();
         labels.dedup();
-        let planar = has_plane || has_axisym;
-        let axisymmetric = has_axisym;
-        let layout = DofLayout::uniform(labels.iter().copied(), DofSet::TRANSLATIONS);
-        let active_dofs = if planar { 2 * labels.len() } else { layout.dofs() };
+        let layout = if beam_nodes.is_empty() {
+            DofLayout::uniform(labels.iter().copied(), DofSet::TRANSLATIONS)
+        } else {
+            let mut b = DofLayout::builder();
+            for &l in &labels {
+                let kinds = if beam_nodes.contains(&l) { DofSet::STRUCTURAL } else { DofSet::TRANSLATIONS };
+                b.node(l, kinds);
+            }
+            b.build()
+        };
+        let node_offset: Vec<usize> = (0..labels.len()).map(|i| layout.range(i).start).collect();
+        let has_rotations: Vec<bool> = (0..labels.len()).map(|i| layout.kinds(i).includes(DofSet::ROTATIONS)).collect();
+        let active_dofs = if planar { has_rotations.iter().map(|&rot| if rot { 3 } else { 2 }).sum() } else { layout.dofs() };
         if active_dofs > max_dofs {
             return Err(Error::Limit(format!("the model has {active_dofs} degrees of freedom; the limit is {max_dofs}")));
-        }
-        if layout.stride() != Some(NODE_DOFS) {
-            return Err(Error::Internal("explicit dynamics needs three translations per node".into()));
         }
         if labels.is_empty() {
             return Err(invalid("the model has no elements or point masses to analyse"));
@@ -499,8 +591,12 @@ impl System {
             }
         }
         let (n, dofs) = (labels.len(), layout.dofs());
+        let has_any_rot = !beam_nodes.is_empty();
         let mut sys = System {
             layout,
+            node_offset,
+            has_rotations,
+            active_dofs,
             elements: chosen.iter().map(|e| e.0).collect(),
             materials,
             hexes: Vec::new(),
@@ -508,16 +604,20 @@ impl System {
             quads: Vec::new(),
             tris: Vec::new(),
             rods: Vec::new(),
+            beams: Vec::new(),
             planar,
             axisymmetric,
             mass: vec![0.0; n],
+            rotary_inertia: if has_any_rot { vec![[[0.0; 3]; 3]; n] } else { Vec::new() },
             added_mass: Vec::new(),
+            added_rot_inertia: Vec::new(),
             mass_scaling: None,
             discrete: Discrete::default(),
             discrete_increment: None,
             prescribed: vec![None; dofs],
             walls: Vec::new(),
             planes: Vec::new(),
+            rot_planes: Vec::new(),
             contacts: Vec::new(),
             initial_velocity: vec![0.0; dofs],
             external: vec![0.0; dofs],
@@ -547,7 +647,7 @@ impl System {
                 ));
             }
         }
-        for (index, (label, kind, nodes, mi, shape)) in chosen.into_iter().enumerate() {
+        for (index, (label, kind, nodes, mi, shape, section_name)) in chosen.into_iter().enumerate() {
             let idx: Vec<usize> = nodes.iter().map(|l| sys.node(*l).ok_or_else(|| Error::Internal(format!("node {l}")))).collect::<Result<_>>()?;
             let mat = sys.materials.get(mi).ok_or_else(|| Error::Internal("material index".into()))?;
             let (rho, c) = (mat.density, mat.wave_speed);
@@ -678,10 +778,70 @@ impl System {
                         fieldcraft_fem::truss::young_modulus(source.elastic.as_ref().ok_or_else(|| Error::Internal("truss material".into()))?)
                             .map_err(|e| invalid(format!("material `{}` of element {label}: {e}", mat.name)))?;
                     let x: Vec<[f64; 3]> = idx.iter().map(|i| sys.xyz.get(*i).copied().unwrap_or_default()).collect();
-                    let rod = Rod::new(label, index, kind, idx.clone(), &x, mi, crate::discrete::RodSection { young, density: rho, area })?;
+                    let rod = Rod::new(
+                        label,
+                        index,
+                        kind,
+                        idx.clone(),
+                        &sys.node_offset,
+                        &x,
+                        mi,
+                        crate::discrete::RodSection { young, density: rho, area },
+                    )?;
                     let mass: Vec<f64> = rod.nodal_volume.iter().map(|v| rho * v).collect();
                     sys.lump(&idx, &mass);
                     sys.rods.push(rod);
+                }
+                (ElementKind::Beam2, SectionShape::Beam { profile, orientation, theory }) => {
+                    let source = model.material(&mat.name).ok_or_else(|| Error::Internal("beam material".into()))?;
+                    if source.erosion.is_some() {
+                        return Err(Error::NotSupported(format!("element erosion on beams (material `{}`, element {label})", mat.name)));
+                    }
+                    if source.plastic.is_some() || source.damage.is_some() {
+                        return Err(Error::NotSupported(format!(
+                            "plastic or damaging materials on beams (material `{}`, element {label}): explicit beams are linear-elastic so far",
+                            mat.name
+                        )));
+                    }
+                    if source.hyperelastic.is_some() {
+                        return Err(Error::NotSupported(format!("hyperelastic materials on beams (material `{}`, element {label})", mat.name)));
+                    }
+                    let elastic = source.elastic.as_ref().ok_or_else(|| Error::Internal("beam material".into()))?;
+                    let section = BeamSection::new(profile, elastic, theory).map_err(|e| match e {
+                        fieldcraft_fem::Error::NotSupported(m) => Error::NotSupported(format!("section `{section_name}`: {m}")),
+                        other => invalid(format!("section `{section_name}`, material `{}`: {other}", mat.name)),
+                    })?;
+                    let nodes: [usize; 2] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 2 nodes")))?;
+                    let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
+                    let beam = Beam::new(&x, orientation, section).map_err(at)?;
+                    let (m_t, m_r) = beam.lumped_mass_components(rho);
+                    let j_glob = beam.global_rotary_inertia(m_r);
+                    sys.lump(&nodes, &[m_t, m_t]);
+                    for &node in &nodes {
+                        if let Some(j) = sys.rotary_inertia.get_mut(node) {
+                            add_mat3(j, &j_glob);
+                        }
+                    }
+                    let o0 = sys.node_offset.get(nodes[0]).copied().ok_or_else(|| Error::Internal(format!("node offset {}", nodes[0])))?;
+                    let o1 = sys.node_offset.get(nodes[1]).copied().ok_or_else(|| Error::Internal(format!("node offset {}", nodes[1])))?;
+                    let dofs = [o0, o0 + 1, o0 + 2, o0 + 3, o0 + 4, o0 + 5, o1, o1 + 1, o1 + 2, o1 + 3, o1 + 4, o1 + 5];
+                    let length = beam.length();
+                    let omega2 = beam.critical_frequency_bound(m_t, m_r, length);
+                    let beam_index = sys.beams.len();
+                    sys.beams.push(BeamElement {
+                        label,
+                        index,
+                        beam_index,
+                        nodes,
+                        dofs,
+                        material: mi,
+                        beam,
+                        mass: [m_t, m_t],
+                        rotary: [m_r, m_r],
+                        mass_factor: 1.0,
+                        length,
+                        omega2,
+                    });
                 }
                 (other, _) => return Err(Error::Internal(format!("{} element kind", other.name()))),
             }
@@ -689,7 +849,7 @@ impl System {
         if let Some(scaling) = &settings.mass_scaling {
             sys.scale_mass(model, resolved, scaling, settings)?;
         }
-        sys.discrete = Discrete::new(resolved, sys.dofs(), &sys.xyz, |l| sys.node(l))?;
+        sys.discrete = Discrete::new(resolved, &sys.layout, &sys.node_offset, &sys.xyz, sys.planar, |l| sys.node(l))?;
         sys.discrete_increment = sys.discrete.critical_increment(&sys.dof_mass(), sys.nonlinear);
         sys.prescribe(model, resolved, step, settings.end_time)?;
         sys.load(model, resolved, step)?;
@@ -715,6 +875,7 @@ impl System {
         };
         let hourglass = fieldcraft_model::Hourglass { kind: settings.hourglass.kind, coefficient: settings.hourglass.coefficient };
         let mut added = vec![0.0; self.labels.len()];
+        let mut added_rot = if self.rotary_inertia.is_empty() { Vec::new() } else { vec![[[0.0; 3]; 3]; self.labels.len()] };
         let mut by_element: Vec<(u32, f64)> = Vec::new();
         for h in self.hexes.iter_mut().filter(|h| wanted(h.label)) {
             let c = self.materials.get(h.material).map_or(f64::INFINITY, |m| m.wave_speed);
@@ -792,8 +953,33 @@ impl System {
             t.mass_factor = f;
             by_element.push((t.label, extra.iter().sum()));
         }
+        for b in self.beams.iter_mut().filter(|b| wanted(b.label)) {
+            let dt = settings.dt_scale * (2.0 / b.omega2.sqrt());
+            let f = if dt > 0.0 && dt < scaling.target_increment { (scaling.target_increment / dt).powi(2) } else { 1.0 };
+            if f == 1.0 {
+                continue;
+            }
+            let extra_t = b.mass.map(|m| m * (f - 1.0));
+            let extra_j = b.beam.global_rotary_inertia(b.rotary[0].map(|m| m * (f - 1.0)));
+            for (n, xt) in b.nodes.iter().zip(extra_t) {
+                if let Some(a) = added.get_mut(*n) {
+                    *a += xt;
+                }
+                if let Some(a) = added_rot.get_mut(*n) {
+                    add_mat3(a, &extra_j);
+                }
+            }
+            b.mass = b.mass.map(|m| m * f);
+            b.rotary = b.rotary.map(|r| r.map(|m| m * f));
+            b.omega2 /= f;
+            b.mass_factor = f;
+            by_element.push((b.label, extra_t.iter().sum()));
+        }
         for (m, a) in self.mass.iter_mut().zip(&added) {
             *m += a;
+        }
+        for (j, a) in self.rotary_inertia.iter_mut().zip(&added_rot) {
+            add_mat3(j, a);
         }
         let total_added: f64 = added.iter().sum();
         let total: f64 = self.mass.iter().sum();
@@ -821,6 +1007,7 @@ impl System {
             sections,
         });
         self.added_mass = added;
+        self.added_rot_inertia = added_rot;
         Ok(())
     }
 
@@ -869,11 +1056,66 @@ impl System {
         self.layout.dofs()
     }
 
-    /// The lumped mass per degree of freedom: the elements' and the point masses'.
+    /// First global DOF index (`Ux`) of `node`.
+    pub fn trans_offset(&self, node: usize) -> usize {
+        self.node_offset.get(node).copied().unwrap_or(0)
+    }
+
+    /// First rotational DOF index (`Rx`) of `node`, when it carries rotations.
+    pub fn rot_offset(&self, node: usize) -> Option<usize> {
+        self.has_rotations.get(node).copied().filter(|&r| r).and_then(|_| self.node_offset.get(node).map(|&o| o + 3))
+    }
+
+    /// Global DOF index of translation `axis` (0–2) at `node`.
+    pub fn trans_dof(&self, node: usize, axis: usize) -> Option<usize> {
+        (axis < 3).then(|| self.node_offset.get(node).map(|&o| o + axis)).flatten()
+    }
+
+    /// Global DOF index of rotation `axis` (0–2) at `node`, when it carries rotations.
+    pub fn rot_dof(&self, node: usize, axis: usize) -> Option<usize> {
+        (axis < 3).then(|| self.rot_offset(node).map(|o| o + axis)).flatten()
+    }
+
+    /// Initial global 3 × 3 symmetric rotary inertia tensor of `node` (beams + point masses),
+    /// when it carries rotational degrees of freedom.
+    pub fn node_rotary_inertia(&self, node: usize) -> Option<Mat3> {
+        let roff = self.rot_offset(node)?;
+        let mut j = self.rotary_inertia.get(node).copied().unwrap_or([[0.0; 3]; 3]);
+        for k in 0..3 {
+            j[k][k] += self.discrete.mass.get(roff + k).copied().unwrap_or(0.0);
+        }
+        Some(j)
+    }
+
+    /// The lumped mass / conservative rotational inertia per degree of freedom: the elements' and
+    /// the point masses'. For rotational DOFs with a 3 × 3 inertia tensor `J`, each axis reports
+    /// `1 / (J⁻¹)_{kk}` (exact for diagonal tensors, conservatively bounded for skewed beams).
     pub fn dof_mass(&self) -> Vec<f64> {
-        (0..self.dofs())
-            .map(|d| self.mass.get(crate::discrete::node_direction(d).0).copied().unwrap_or(0.0) + self.discrete.mass.get(d).copied().unwrap_or(0.0))
-            .collect()
+        let mut out = vec![0.0; self.dofs()];
+        for node in 0..self.labels.len() {
+            let off = self.trans_offset(node);
+            let mt = self.mass.get(node).copied().unwrap_or(0.0);
+            for k in 0..3 {
+                if let Some(x) = out.get_mut(off + k) {
+                    *x = mt + self.discrete.mass.get(off + k).copied().unwrap_or(0.0);
+                }
+            }
+            if let Some(roff) = self.rot_offset(node)
+                && let Some(j0) = self.node_rotary_inertia(node)
+            {
+                let inv = inverse3(&j0).map(|(m, _)| m);
+                for k in 0..3 {
+                    let eff = match inv {
+                        Some(m) if m[k][k] > 0.0 && m[k][k].is_finite() => 1.0 / m[k][k],
+                        _ => j0[k][k],
+                    };
+                    if let Some(x) = out.get_mut(roff + k) {
+                        *x = eff;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Prescribed velocities from the step's boundary conditions: zero for held degrees of
@@ -883,6 +1125,7 @@ impl System {
     /// same).
     fn prescribe(&mut self, model: &Model, resolved: &Resolved, step: &Step, end_time: f64) -> Result<()> {
         let mut normals: std::collections::BTreeMap<usize, Vec<[f64; 3]>> = std::collections::BTreeMap::new();
+        let mut rot_planes: std::collections::BTreeMap<usize, Vec<[f64; 3]>> = std::collections::BTreeMap::new();
         let mut scaled_dofs = std::collections::BTreeSet::new();
         for name in &step.boundary_conditions {
             let bc = model.boundary_condition(name).ok_or_else(|| invalid(format!("boundary condition `{name}` is missing")))?;
@@ -901,16 +1144,28 @@ impl System {
                         "boundary condition `{name}`: a symmetry plane in a 2D plane model must be perpendicular to the XY plane"
                     )));
                 }
+                let in_plane = plane.in_plane();
                 for node in resolved.target_nodes(bc.target()).iter().filter_map(|l| self.node(*l)) {
                     normals.entry(node).or_default().push(normal);
+                    if self.rot_offset(node).is_some()
+                        && let Some([t1, t2]) = in_plane
+                    {
+                        let entry = rot_planes.entry(node).or_default();
+                        entry.push(t1);
+                        entry.push(t2);
+                    }
                 }
                 continue;
             }
             if self.planar
                 && let BoundaryCondition::Displacement { values, .. } = bc
-                && values[2].is_some_and(|v| v != 0.0)
             {
-                return Err(invalid(format!("boundary condition `{name}`: a 2D plane model has no out-of-plane translation Z")));
+                if values[2].is_some_and(|v| v != 0.0) {
+                    return Err(invalid(format!("boundary condition `{name}`: a 2D plane model has no out-of-plane translation Z")));
+                }
+                if values[3].is_some_and(|v| v != 0.0) || values[4].is_some_and(|v| v != 0.0) {
+                    return Err(invalid(format!("boundary condition `{name}`: a 2D plane model has no out-of-plane rotations Rx, Ry")));
+                }
             }
             // A frictionless or cylindrical support holds each node along directions of its own,
             // as an inclined symmetry plane holds its normal; only at zero here.
@@ -937,7 +1192,7 @@ impl System {
             for &label in resolved.target_nodes(bc.target()) {
                 let Some(node) = self.node(label) else { continue };
                 for kind in self.layout.kinds(node).iter() {
-                    if self.planar && kind == DofKind::Uz {
+                    if self.planar && matches!(kind, DofKind::Uz | DofKind::Rx | DofKind::Ry) {
                         continue;
                     }
                     let Some((dof, value)) = kind.number().and_then(|dof| Some((dof, bc.value(dof)?))) else { continue };
@@ -971,8 +1226,13 @@ impl System {
         }
         if self.planar {
             for node in 0..self.labels.len() {
-                if let Some(slot) = self.prescribed.get_mut(NODE_DOFS * node + 2) {
+                if let Some(slot) = self.trans_dof(node, 2).and_then(|d| self.prescribed.get_mut(d)) {
                     *slot = Some(0.0);
+                }
+                for axis in [0, 1] {
+                    if let Some(slot) = self.rot_dof(node, axis).and_then(|d| self.prescribed.get_mut(d)) {
+                        *slot = Some(0.0);
+                    }
                 }
             }
         }
@@ -983,7 +1243,7 @@ impl System {
                     continue;
                 }
                 let label = self.labels.get(node).copied().unwrap_or(0);
-                let index = NODE_DOFS * node;
+                let index = self.trans_offset(node);
                 if let Some(Some(v)) = self.prescribed.get(index)
                     && *v != 0.0
                 {
@@ -1010,9 +1270,18 @@ impl System {
         // A degree of freedom that follows an amplitude is held like a prescribed one, but its
         // velocity is U times that amplitude's rate: a row it fills must be satisfied by each
         // amplitude's share alone (and by the constant velocities), for the rates are free to differ.
-        for (node, rows) in normals {
-            let p = [0, 1, 2].map(|k| self.prescribed.get(NODE_DOFS * node + k).copied().flatten());
-            let scaled = [0, 1, 2].map(|k| self.scaled_prescribed.iter().find(|s| s.0 == NODE_DOFS * node + k).map(|s| (s.1, s.2)));
+        let normal_entries: Vec<_> = normals
+            .into_iter()
+            .map(|(node, rows)| {
+                let off = self.trans_offset(node);
+                (node, [off, off + 1, off + 2], rows)
+            })
+            .collect();
+        let rot_entries: Vec<_> =
+            rot_planes.into_iter().filter_map(|(node, rows)| self.rot_offset(node).map(|roff| (node, [roff, roff + 1, roff + 2], rows))).collect();
+        let mut add_planes = |node: usize, dofs: [usize; 3], rows: Vec<[f64; 3]>, rotational: bool| -> Result<()> {
+            let p = dofs.map(|d| self.prescribed.get(d).copied().flatten());
+            let scaled = dofs.map(|d| self.scaled_prescribed.iter().find(|s| s.0 == d).map(|s| (s.1, s.2)));
             let held = [0, 1, 2].map(|k| p[k].is_some() || scaled[k].is_some());
             let mut done: Vec<SymmetryRow> = Vec::new();
             for n in rows {
@@ -1026,7 +1295,7 @@ impl System {
                 let q = [0, 1, 2].map(|k| if held[k] { 0.0 } else { c[k] });
                 let length = q.iter().map(|x| x * x).sum::<f64>().sqrt();
                 if length > REPEATED {
-                    done.push(SymmetryRow { node, q: q.map(|x| x / length), c: c.map(|x| x / length) });
+                    done.push(SymmetryRow { dofs, q: q.map(|x| x / length), c: c.map(|x| x / length) });
                     continue;
                 }
                 // Nothing free is left: the prescribed velocities must satisfy the row.
@@ -1048,7 +1317,20 @@ impl System {
                     }
                 }
             }
-            self.planes.extend(done);
+            if rotational {
+                if !done.is_empty() {
+                    self.rot_planes.push(RotSymmetry { node, roff: dofs[0], rows: done.into_iter().map(|r| r.c).collect(), held });
+                }
+            } else {
+                self.planes.extend(done);
+            }
+            Ok(())
+        };
+        for (node, dofs, rows) in normal_entries {
+            add_planes(node, dofs, rows, false)?;
+        }
+        for (node, dofs, rows) in rot_entries {
+            add_planes(node, dofs, rows, true)?;
         }
         Ok(())
     }
@@ -1079,6 +1361,9 @@ impl System {
         if !self.rods.is_empty() {
             self.warnings
                 .push("trusses take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
+        }
+        if !self.beams.is_empty() {
+            self.warnings.push("beams take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
         }
         let materials = &self.materials;
         let rate = |nodes: &[usize], material: usize| -> f64 {
@@ -1126,11 +1411,8 @@ impl System {
             };
             let off_mesh = |l: u32| invalid(format!("load `{name}`: node {l} belongs to no element"));
             match load {
-                Load::Force { target: Target::ReferencePoint(rp), .. } => {
+                Load::Force { target: Target::ReferencePoint(rp), .. } | Load::Moment { target: Target::ReferencePoint(rp), .. } => {
                     return Err(Error::NotSupported(format!("loads on reference points (`{name}` on `{rp}`)")));
-                }
-                Load::Moment { .. } => {
-                    return Err(Error::NotSupported(format!("moments (`{name}`): solid nodes have no rotations")));
                 }
                 Load::SurfaceFlux { .. }
                 | Load::Convection { .. }
@@ -1140,7 +1422,7 @@ impl System {
                     return Err(Error::NotSupported(format!("{} loads (`{name}`) in explicit dynamics", load.kind())));
                 }
                 Load::PipePressure { .. } => {
-                    return Err(Error::NotSupported(format!("pipe pressures (`{name}`): explicit dynamics has no beam elements")));
+                    return Err(Error::NotSupported(format!("pipe pressures (`{name}`) in explicit dynamics")));
                 }
                 Load::Dipole { .. } | Load::PlaneWave { .. } => {
                     return Err(invalid(format!("load `{name}` is an electromagnetic source; it drives driven steps only")));
@@ -1148,13 +1430,27 @@ impl System {
                 // Thermal strains, set by `temperatures`.
                 Load::Temperature { .. } => {}
                 Load::Force { .. }
+                | Load::Moment { .. }
                 | Load::Traction { .. }
                 | Load::HydrostaticPressure { .. }
                 | Load::BearingLoad { .. }
                 | Load::RemoteLoad { .. } => {
+                    let rotation = matches!(load, Load::Moment { .. });
                     for (label, v) in resolved.nodal_loads.get(name).map(Vec::as_slice).unwrap_or_default() {
                         let node = self.node(*label).ok_or_else(|| off_mesh(*label))?;
-                        add_at(&mut f, node, v);
+                        if rotation {
+                            let off = self.rot_offset(node).ok_or_else(|| {
+                                Error::NotSupported(format!("moments (`{name}`): node {label} has no rotational degrees of freedom"))
+                            })?;
+                            if self.planar && (v[0] != 0.0 || v[1] != 0.0) {
+                                return Err(invalid(format!(
+                                    "load `{name}`: node {label} of a 2D model takes forces in the XY plane and moments about Z"
+                                )));
+                            }
+                            add_at(&mut f, off, v);
+                        } else {
+                            add_at(&mut f, self.trans_offset(node), v);
+                        }
                     }
                 }
                 Load::Pressure { set, magnitude } if self.planar => {
@@ -1176,7 +1472,7 @@ impl System {
                         let forces = edge_pressure(&xyz, extent, *magnitude)
                             .map_err(|err| Error::element(g.element, fieldcraft_fem::Error::Invalid(err.to_string())))?;
                         for (i, v) in idx.iter().zip(forces) {
-                            add_at(&mut f, *i, &v);
+                            add_at(&mut f, self.trans_offset(*i), &v);
                         }
                     }
                 }
@@ -1189,7 +1485,7 @@ impl System {
                         let xyz: Vec<[f64; 3]> = idx.iter().filter_map(|i| self.xyz.get(*i).copied()).collect();
                         let forces = face::pressure(&xyz, *magnitude).map_err(|e| Error::element(fc.element, e))?;
                         for (i, v) in idx.iter().zip(forces) {
-                            add_at(&mut f, *i, &v);
+                            add_at(&mut f, self.trans_offset(*i), &v);
                         }
                     }
                 }
@@ -1197,13 +1493,18 @@ impl System {
                     let chosen: Option<&[u32]> = set.as_ref().map(|s| resolved.sets.get(s).map(|r| r.elements.as_slice()).unwrap_or_default());
                     self.each_element(chosen, |nodes, weights, rho| {
                         for (node, w) in nodes.iter().zip(weights) {
-                            add_at(&mut f, *node, &acceleration.map(|a| rho * w * a));
+                            add_at(&mut f, self.trans_offset(*node), &acceleration.map(|a| rho * w * a));
                         }
                     });
-                    // Point masses take gravity on the whole model.
+                    // Point masses take gravity on the whole model (translational mass only).
                     if set.is_none() {
-                        for (d, (x, m)) in f.iter_mut().zip(&self.discrete.mass).enumerate() {
-                            *x += m * acceleration.get(crate::discrete::node_direction(d).1).copied().unwrap_or(0.0);
+                        for node in 0..self.labels.len() {
+                            let off = self.trans_offset(node);
+                            for (k, a) in acceleration.iter().enumerate() {
+                                if let (Some(x), Some(m)) = (f.get_mut(off + k), self.discrete.mass.get(off + k)) {
+                                    *x += m * a;
+                                }
+                            }
                         }
                     }
                 }
@@ -1211,7 +1512,7 @@ impl System {
                     let chosen = resolved.sets.get(set).map(|r| r.elements.as_slice()).unwrap_or_default();
                     self.each_element(Some(chosen), |nodes, weights, _| {
                         for (node, w) in nodes.iter().zip(weights) {
-                            add_at(&mut f, *node, &vector.map(|b| w * b));
+                            add_at(&mut f, self.trans_offset(*node), &vector.map(|b| w * b));
                         }
                     });
                 }
@@ -1222,7 +1523,7 @@ impl System {
                         for (node, w) in nodes.iter().zip(weights) {
                             let x = xyz.get(*node).copied().unwrap_or_default();
                             let a = fieldcraft_model::centrifugal_acceleration(*angular_velocity, *point, *axis, x);
-                            add_at(&mut f, *node, &a.map(|c| rho * w * c));
+                            add_at(&mut f, self.trans_offset(*node), &a.map(|c| rho * w * c));
                         }
                     });
                 }
@@ -1294,6 +1595,10 @@ impl System {
         }
         for r in self.rods.iter().filter(|r| wanted(r.label)) {
             visit(&r.nodes, &r.nodal_volume, density(r.material));
+        }
+        for b in self.beams.iter().filter(|b| wanted(b.label)) {
+            let vol = 0.5 * b.beam.section().properties.area * b.length;
+            visit(&b.nodes, &[vol, vol], density(b.material));
         }
     }
 

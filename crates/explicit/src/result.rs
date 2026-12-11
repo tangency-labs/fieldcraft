@@ -56,8 +56,15 @@ impl Energies {
     }
 }
 
+/// End section forces of one beam element at one frame.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BeamFrame {
+    pub label: u32,
+    pub forces: fieldcraft_fem::beam::BeamForces,
+}
+
 /// The fields at one time. Vectors that the step's output does not request are empty.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub time: f64,
     /// Per node in [`ExplicitResult::nodes`] order.
@@ -76,6 +83,18 @@ pub struct Frame {
     pub temperature: Vec<f64>,
     /// Per element, with stress output: whether it has eroded.
     pub failed: Vec<bool>,
+    /// Nodal rotation vectors (principal rotation vector `log_so3(R)` when nonlinear) per node in
+    /// [`ExplicitResult::nodes`] order (empty when no node carries rotations).
+    #[serde(default)]
+    pub rotation: Vec<[f64; 3]>,
+    /// Nodal angular velocities per node in [`ExplicitResult::nodes`] order (empty when no node
+    /// carries rotations).
+    #[serde(default)]
+    pub angular_velocity: Vec<[f64; 3]>,
+    /// End section forces `[N, V_y, V_z, T, M_y, M_z]` per beam element in label order (empty
+    /// without beams or stress output).
+    #[serde(default)]
+    pub beams: Vec<BeamFrame>,
 }
 
 /// An element removed from the analysis.
@@ -106,6 +125,15 @@ pub struct History {
     pub nodes: Vec<u32>,
     pub displacement: Vec<Vec<[f64; 3]>>,
     pub velocity: Vec<Vec<[f64; 3]>>,
+    /// Sum of the reaction moments exerted by rotational boundary conditions (empty without
+    /// rotational DOFs).
+    #[serde(default)]
+    pub constraint_moment: Vec<[f64; 3]>,
+    /// Rotations and angular velocities of `nodes` per sample (empty without rotational DOFs).
+    #[serde(default)]
+    pub rotation: Vec<Vec<[f64; 3]>>,
+    #[serde(default)]
+    pub angular_velocity: Vec<Vec<[f64; 3]>>,
 }
 
 /// What mass scaling added to a run.
