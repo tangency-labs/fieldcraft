@@ -131,7 +131,7 @@ pub(crate) fn stale(model: &Model, design: &fieldcraft_geometry::Design) -> Vec<
         .iter()
         .filter(|g| matches!(g.entity, fieldcraft_model::geometry::Entity::Body))
         .map(|g| g.body.as_str())
-        .filter(|b| design.body(b).is_none() && super::names::partition_source(design, b).is_some())
+        .filter(|b| design.body(b).is_none() && design.cell_source(b).is_some())
         .filter_map(|b| {
             let n = model.body_elements(b).len();
             (n > 0).then(|| (b.to_string(), n))

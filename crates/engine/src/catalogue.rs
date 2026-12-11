@@ -391,7 +391,18 @@ pub static CATALOGUE: &[Capability] = &[
         "Close an imported surface's gaps under a tolerance: open points welded, T-junctions split",
         &["geometry.stitch.delete"],
     ),
-    soon("geometry.midsurface", "Midsurface", Geometry, "Clean up", "M8", "Extract midsurfaces of thin parts for shell meshes"),
+    // Propose lists the walls first, the clear ones and those to decide.
+    Capability {
+        more: &["geometry.midsurface.propose"],
+        ..covering(
+            "geometry.midsurface",
+            "Midsurface",
+            Geometry,
+            "Clean up",
+            "Turn a thin-walled solid into surfaces halfway through its walls for shell meshes, each with its thickness",
+            &["geometry.midsurface.delete"],
+        )
+    },
     covering("assembly.instance", "Instances", Geometry, "Parts", "Part instances placed from SolidCraft occurrences", &["assembly.instance.rename"])
         .short("Instance"),
     ready(

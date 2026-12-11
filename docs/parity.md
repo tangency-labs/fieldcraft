@@ -29,7 +29,7 @@ products are run, no documentation text is copied). Status: **done**, **started*
 | Geometry | Triangle mesh import as surfaces (3MF with face tags, STL, OBJ, PLY, glTF) | M1 | | done |
 | Geometry | Weld, closed/manifold/orientation and self-intersection checks, feature edges | M1 | yes | started |
 | Geometry | Partitions and datums as SolidCraft features (split body/face, construction planes) | M5 | yes | planned |
-| Geometry | Midsurface extraction for shells | M8 | | planned |
+| Geometry | Midsurface extraction for shells | M8 | | done (flat, drafted and cylindrical walls: `geometry.midsurface`) |
 | Mesh | Size field: global, per face and edge seeds, bias, curvature and proximity refinement | M2 | yes | planned |
 | Mesh | Free tet meshing (tet4, tet10 with mid-side nodes on the geometry) | M2 | | started |
 | Mesh | Quality metrics, certified validity, verify per set | M1–M2 | yes | done (metrics, gate) |

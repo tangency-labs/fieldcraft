@@ -221,6 +221,13 @@ Three checks keep the pin current:
    measures the finished mesh (`shell::shell_quality`): quad and triangle counts, the spreads of
    corner angle, scaled Jacobian, warp and η, the share of regular interior vertices (d4) and
    the size efficiency τ, which the shell corpus freezes (Test corpus).
+   A thin-walled solid becomes such a midsurface model with `geometry.midsurface`
+   (`fieldcraft-geometry::midsurface`): SolidCraft pairs the faces of its walls and builds the
+   surfaces halfway between them, joined where walls meet; FieldCraft names each after its wall's
+   two faces (`mid:<a>&<b>`), puts them in the solid's place and reports each wall's thickness.
+   The model keeps the walls by persistent face names, and the surfaces are built again whenever
+   the design is opened, after the defeatures and partitions and before the face merges and
+   splits.
    `shell::field` computes a cross (4-RoSy) orientation field over the whole finished mesh, across
    faces and bodies, for the aligned quad meshers to come (#1353): extrinsic smoothing (Jakob et
    al. 2015) on a multiresolution hierarchy, curve tangents as hard constraints, colour phases

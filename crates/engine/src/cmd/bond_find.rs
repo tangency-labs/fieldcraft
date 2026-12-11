@@ -55,7 +55,7 @@ fn bodies<'a>(design: Option<&'a fieldcraft_geometry::Design>, s: &Session, p: &
     };
     let shapes: Vec<&Shape> = match opt::<Vec<String>>(p, "bodies")? {
         Some(names) => super::static_grid::design_bodies(design, &s.surfaces, "bodies", &names)?,
-        None => design.bodies.iter().filter(|b| design.source_of(&b.name).is_none_or(|source| source == b.name)).collect(),
+        None => design.bodies.iter().filter(|b| design.cell_source(&b.name).is_none_or(|source| source == b.name)).collect(),
     };
     if create && let Some(why) = super::static_grid::partition_cell(design, &shapes) {
         return Err(EngineError::invalid("bodies", format!("{why}; search it without `create`")));
