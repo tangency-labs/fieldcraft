@@ -1,11 +1,13 @@
 //! Field-aligned, quad-dominant shell meshes: option D of #1353 (#1401), `"method": "field"`.
 //!
 //! **Method.** Instant Meshes' fields, then our own exact triangulation and pairing:
-//! 1. The triangle mesh at the size (the curves divided as for tri3; their nodes are kept).
+//! 1. The triangle mesh at the size, then every curve divided into the whole number of equal
+//!    segments nearest the size (the remesher leaves them anywhere from 4/5 to 4/3 of it, which
+//!    rows of the lattice cannot meet one to one); their nodes are kept.
 //! 2. The orientation and position fields over the whole shell ([`super::field::cross_field`],
 //!    [`super::field::position`]: W. Jakob, M. Tarini, D. Panozzo, O. Sorkine-Hornung, *Instant field-aligned
-//!    meshes*, ACM TOG 34(6), 2015, §3.2–3.3), every curve a hard isoline and every corner a
-//!    lattice point, so the lattice's rows run along the curves and on across fillets and blends.
+//!    meshes*, ACM TOG 34(6), 2015, §3.2–3.3), every curve a hard isoline and every corner and curve
+//!    node a lattice point, so the lattice's rows run along the curves and on across fillets and blends.
 //! 3. **Lattice points per face.** In each triangle the field does not turn around, its corners'
 //!    lattice coordinates ([`Fields::triangle_coordinates`]) span a triangle of the plane; the
 //!    integer points in it are lattice points, placed in 3D and in the face's chart by their
@@ -18,7 +20,13 @@
 //!    map of [`crate::quad::curved`] (Lévy, Petitjean, Ray, Maillot, SIGGRAPH 2002), the exact
 //!    constrained Delaunay triangulation of its boundary nodes ([`crate::quad::cdt`]: Shewchuk's
 //!    predicates) with the lattice points inserted, gaps where the lattice has none (around a
-//!    singularity) refined to the size (Ruppert 1995), each new node lifted onto the face.
+//!    singularity) filled by Delaunay refinement (Ruppert 1995) only where a triangle is wider
+//!    than half a cell ([`Cdt::fill_gaps`]), each new node lifted onto the face.
+//!
+//! **Triangles left.** Around a round hole or an edge the rows follow, each ring of the lattice is
+//! longer than the one inside it, and a lattice of one spacing ends rows to keep up: each end is
+//! a triangle (the position field's singularities, Jakob et al. §3.3). A larger size, or a size
+//! that varies, has fewer.
 //! 5. **Pairing** of the triangles into quadrilaterals inside each face: greedy, best first by
 //!    the smallest corner scaled Jacobian about the face normal (Lee and Lo 1994), as `matching::
 //!    greedy` of #1408 does, to be replaced by its optimal `matching::pair` when it lands.
@@ -118,10 +126,13 @@ impl Work<'_> {
         let curve_of = self.curve_of(&edges, &groups);
         let field_curves: Vec<(u32, u32, u32)> = curve_of.iter().map(|(&(a, b), c)| (a, b, c.unwrap_or(u32::MAX))).collect();
         let corners: Vec<u32> = (0..index(self.points.len())?).filter(|&v| self.place_of(v) == Place::Corner).collect();
+        // The curves are divided into segments of about the size, so each of their nodes is a lattice
+        // point: the rows that leave a curve start at its nodes.
+        let nodes: Vec<u32> = (0..index(self.points.len())?).filter(|&v| matches!(self.place_of(v), Place::Curve(_))).collect();
         // The fields count vertices against their cap: the mesh at hand is within the shell's limits
         // already, so its own vertex count is allowed too.
         let options = FieldOptions { max_elements: self.max_elements.max(self.points.len()), ..FieldOptions::default() };
-        let input = FieldInput { points: &self.points, triangles: &self.tris, curve_edges: &field_curves, corners: &corners };
+        let input = FieldInput { points: &self.points, triangles: &self.tris, curve_edges: &field_curves, corners: &corners, nodes: &nodes };
         let f = fields(&input, &options, h)?;
         let mut singular: Vec<bool> = Vec::with_capacity(self.tris.len());
         for (i, &t) in self.tris.iter().enumerate() {
@@ -322,7 +333,7 @@ impl Work<'_> {
                 }
             }
         };
-        let refined = cdt.refine(&size, 1.0, &|_, _| true);
+        let refined = cdt.fill_gaps(&size);
         if let Some(e) = failure.into_inner() {
             soft::<()>(Err(e))?;
             return Ok(None);

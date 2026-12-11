@@ -586,26 +586,35 @@ fn the_field_method_meshes_a_square_plate_as_a_grid() {
     assert_eq!(m.quad_face, vec![0; 64]);
 }
 
+/// 80 × 120 at 2.5: 32 × 48 cells and nothing else. The remesher alone divides the long sides into
+/// 40 segments, which the lattice's 48 rows cannot meet.
+#[test]
+fn a_rectangle_the_size_divides_is_all_quadrilaterals() {
+    let mut s = Soup::default();
+    s.patch([0.0; 3], [80.0, 0.0, 0.0], [0.0, 120.0, 0.0], 1, 1, 0);
+    let m = s.mesh_with(&[None], &field_method(2.5)).unwrap();
+    assert_eq!((m.quads.len(), m.triangles.len(), m.points.len()), (32 * 48, 0, 33 * 49), "{:?}", m.report);
+    assert_eq!(m.report.undivided_curves, 0);
+    assert!(quad_angles(&m).iter().all(|a| (a - 90.0).abs() < 1e-3), "{:?}", m.report);
+}
+
 #[test]
 fn the_field_method_keeps_the_curve_nodes_and_conforms_across_faces() {
     // An L of two faces on a hinge at y = 0, z = 0.
     let mut s = Soup::default();
     s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 3, 3, 0);
     s.patch([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 5, 2, 1);
-    let tri3 = s.mesh(&[None, None], 0.1).unwrap();
     let m = s.mesh_with(&[None, None], &field_method(0.1)).unwrap();
     let l = m.report.lattice.clone().unwrap();
     assert_eq!((l.faces, l.fallback_faces), (2, 0), "{l:?}");
     assert!(m.quads.len() > 2 * m.triangles.len(), "{l:?}");
-    // The curve nodes (on the outline and the hinge) are the tri3 mesh's, exactly.
-    let edge = |x: f64| x.abs() < 1e-12 || (x - 1.0).abs() < 1e-12;
-    let on_curve = |p: &P| (p[2] == 0.0 && (edge(p[0]) || edge(p[1]))) || (p[1] == 0.0 && (edge(p[0]) || edge(p[2])));
-    let order = |x: &P, y: &P| x.iter().zip(y).map(|(u, v)| u.total_cmp(v)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
-    let mut a: Vec<P> = tri3.points.iter().filter(|p| on_curve(p)).copied().collect();
-    let mut b: Vec<P> = m.points.iter().filter(|p| on_curve(p)).copied().collect();
-    a.sort_by(order);
-    b.sort_by(order);
-    assert_eq!(a, b);
+    // Every curve is divided evenly into segments of the size.
+    for &(e, k, _) in &m.curve_edges {
+        let (e, k) = (e as usize, k as usize - 1);
+        let c = m.quads.get(e).map_or_else(|| m.triangles[e - m.quads.len()].to_vec(), |q| q.to_vec());
+        let l = dist(m.points[c[k] as usize], m.points[c[(k + 1) % c.len()] as usize]);
+        assert!((l - 0.1).abs() < 1e-3, "a curve segment of {l}");
+    }
     // Along the hinge every edge has one element of each face; no edge has more than two.
     let uses = element_edge_uses(&m);
     let on_hinge = |a: u32, b: u32| [a, b].iter().all(|&v| m.points[v as usize][1].abs() < 1e-12 && m.points[v as usize][2].abs() < 1e-12);

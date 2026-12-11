@@ -138,6 +138,10 @@ pub struct FieldInput<'a> {
     /// curve starts and ends there), and the position field's lattice has a point there. One on no
     /// curve edge (a vertex two faces share at a point) is a corner too.
     pub corners: &'a [u32],
+    /// Vertices inside curves that are lattice points of the position field, ascending: the nodes
+    /// of curves divided into segments of the lattice's spacing. The orientation field follows
+    /// the curve at them as at any other; one on no curve is left free.
+    pub nodes: &'a [u32],
 }
 
 /// The curve edges of a shell mesh as [`FieldInput::curve_edges`] takes them: each mesh edge on
@@ -783,8 +787,13 @@ fn prepare(input: &FieldInput, options: &FieldOptions) -> Result<Prepared> {
             pins[v] = Pin::Line(pt(v as u32), t);
         }
     }
-    // Every corner holds a point, declared or found, and nothing else does.
+    // Every corner holds a point, declared or found, and so does every curve node given.
     let corners = pins.iter().filter(|p| matches!(p, Pin::Point(_))).count();
+    for &v in input.nodes {
+        if let Some(pin) = pins.get_mut(v as usize).filter(|p| matches!(p, Pin::Line(..))) {
+            *pin = Pin::Point(pt(v));
+        }
+    }
 
     // Unit weights on the mesh's edges.
     let edges: Vec<(u32, u32, f64)> = mesh_edges(input.triangles).into_iter().map(|(a, b)| (a, b, 1.0)).collect();

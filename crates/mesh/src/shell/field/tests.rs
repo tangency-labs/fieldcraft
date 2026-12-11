@@ -23,7 +23,7 @@ pub(super) fn grid(n: usize, m: usize, wrap: bool, at: impl Fn(usize, usize) -> 
 }
 
 fn field_with(points: &[P], triangles: &[[u32; 3]], curve_edges: &[(u32, u32, u32)], options: &FieldOptions) -> Result<CrossField> {
-    cross_field(&FieldInput { points, triangles, curve_edges, corners: &[] }, options)
+    cross_field(&FieldInput { points, triangles, curve_edges, corners: &[], nodes: &[] }, options)
 }
 
 fn field(points: &[P], triangles: &[[u32; 3]], curve_edges: &[(u32, u32, u32)]) -> CrossField {
@@ -274,8 +274,11 @@ fn the_one_corner_of_a_loop_stays_free() {
     };
     let (edges, ends) = (curve_edges(&mesh), corners(&mesh));
     assert_eq!(ends, vec![0]);
-    let free =
-        cross_field(&FieldInput { points: &points, triangles: &triangles, curve_edges: &edges, corners: &ends }, &FieldOptions::default()).unwrap();
+    let free = cross_field(
+        &FieldInput { points: &points, triangles: &triangles, curve_edges: &edges, corners: &ends, nodes: &[] },
+        &FieldOptions::default(),
+    )
+    .unwrap();
     assert!(!free.constrained[0] && free.constrained[1..].iter().all(|c| *c), "{:?}", free.constrained);
     assert_eq!((free.report.corners, free.report.constrained), (1, 3));
     // A smooth closed loop (the cap's rim) declares no corner, and every rim vertex follows it.

@@ -3,7 +3,7 @@ use super::*;
 use crate::shell::field::{GRAIN, cross_field};
 
 fn input<'a>(points: &'a [P], triangles: &'a [[u32; 3]], curve_edges: &'a [(u32, u32, u32)]) -> FieldInput<'a> {
-    FieldInput { points, triangles, curve_edges, corners: &[] }
+    FieldInput { points, triangles, curve_edges, corners: &[], nodes: &[] }
 }
 
 /// How far `x` is from a whole number.
@@ -46,7 +46,7 @@ fn corners_hold_their_point_and_curves_their_line_exactly() {
 fn a_declared_corner_on_no_curve_holds_its_point() {
     let points = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
     // A number past the last vertex is no corner.
-    let input = FieldInput { points: &points, triangles: &[[0, 1, 2]], curve_edges: &[], corners: &[0, 9] };
+    let input = FieldInput { points: &points, triangles: &[[0, 1, 2]], curve_edges: &[], corners: &[0, 9], nodes: &[] };
     for max_sweeps in [0, 100] {
         let f = fields(&input, &FieldOptions { max_sweeps, ..FieldOptions::default() }, 1.0).unwrap();
         assert_eq!(f.position.positions[0], points[0], "{max_sweeps} sweeps");

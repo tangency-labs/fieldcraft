@@ -228,7 +228,7 @@ Three checks keep the pin current:
    `shell::field::position` adds Instant Meshes' position field on the same hierarchy (curves
    as hard isolines, corners as lattice points), and `shell::lattice` turns it into a
    quad-dominant mesh (`"method": "field"`, option D of #1353): the lattice points of each face
-   triangulated exactly in its conformal chart on the face's curve nodes, paired into
+   triangulated exactly in its conformal chart on the face's curve nodes (each curve first divided into equal segments of about the size, its nodes lattice points), paired into
    quadrilaterals and checked exactly; a face with no chart keeps its triangles, paired.
 7. **Quality.** Scaled Jacobian, aspect ratio, dihedral angles; every generated mesh is checked
    for valid Jacobians and conserved volume before it reaches the model. Validity is one

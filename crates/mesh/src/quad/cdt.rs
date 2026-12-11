@@ -81,6 +81,10 @@ const POLL: usize = 1024;
 /// Steiner points keep this fraction of the local size from vertices (and, through the
 /// caller's guard, from the boundary).
 pub(crate) const CLEARANCE: f64 = 0.3;
+/// The circumradius, over the spacing, past which a triangle of a lattice is a gap: a whole cell's
+/// halves have √½, and the four points around a missing one lie on a circle of radius 1; between
+/// them, their geometric mean, 2^(−1/4).
+const GAP: f64 = 0.840_896_415_253_714_5;
 
 /// A constructed point snapped into the predicates' domain, or `None` when it is outside the
 /// model's coordinate range.
@@ -700,6 +704,21 @@ impl Cdt {
     /// for local size `h` is skipped when `allows(p, h)` refuses it (the caller's clearance from
     /// the true boundary) or when it comes closer than [`CLEARANCE`]` × h` to a vertex.
     pub fn refine(&mut self, size: &dyn SizeField, scale: f64, allows: &dyn Fn(&Point2, f64) -> bool) -> Result<()> {
+        self.refine_past(size, scale, allows, 0.75, true)
+    }
+
+    /// Fill the gaps of a lattice of spacing `size` whose points are in the triangulation: a
+    /// Steiner point goes only where a triangle's circumradius is over [`GAP`] of the spacing.
+    /// [`Cdt::refine`]'s limits are for triangles near equilateral (0.58 of the size): a lattice
+    /// cell's halves are at √½ already, and a point in the middle of a cell only a little longer
+    /// breaks a good quadrilateral into four triangles.
+    pub fn fill_gaps(&mut self, size: &dyn SizeField) -> Result<()> {
+        self.refine_past(size, 1.0, &|_, _| true, GAP, false)
+    }
+
+    /// Delaunay refinement where the circumradius is over `largest` of the local size, or with
+    /// `shape` over √2 of the shortest edge (an angle below 20.7°).
+    fn refine_past(&mut self, size: &dyn SizeField, scale: f64, allows: &dyn Fn(&Point2, f64) -> bool, largest: f64, shape: bool) -> Result<()> {
         for _ in 0..MAX_REFINE_PASSES {
             let mut inserted = 0usize;
             let n = self.tris.len();
@@ -720,8 +739,8 @@ impl Cdt {
                 if !r.is_finite() || !(d > 0.0) {
                     continue;
                 }
-                let too_big = r > 0.75 * h;
-                let poor = r > std::f64::consts::SQRT_2 * shortest;
+                let too_big = r > largest * h;
+                let poor = shape && r > std::f64::consts::SQRT_2 * shortest;
                 if !too_big && !poor {
                     continue;
                 }
