@@ -10,7 +10,7 @@
       <path d="M11.22 21 L32 33 L32 55 L11.22 43 Z" fill="#b8c3cf"/>
       <path d="M52.78 21 L32 33 L32 55 L52.78 43 Z" fill="#8e9faf"/>
       <path d="M32 9 L52.78 21 L32 33 L11.22 21 Z" fill="#b9ddf8"/>
-      <path d="M52.78 21 L32 33 L27.67 30.5 L48.45 18.5 Z" fill="#c06f00"/>
+      <path d="M52.78 21 L32 33 L27.67 30.5 L48.45 18.5 Z" fill="#b9ddf8"/>
       <path d="M32 33 L11.22 21 M32 33 L52.78 21 M32 33 L32 55" fill="none" stroke="#34465b" stroke-width="2.55"/>
       <path d="M32 9 L52.78 21 L52.78 43 L32 55 L11.22 43 L11.22 21 Z" fill="none" stroke="#34465b" stroke-width="2.55"/>
     </g>

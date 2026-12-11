@@ -683,10 +683,10 @@ fn texts_in_settings(app: &ModelApp, drawn: Vec<Drawn>) -> Vec<String> {
 
 /// A preferences file from before the Appearance page (FieldCraft 0.9.1's keys, and one it no
 /// longer knows) loads as it did, with the Appearance page's defaults: the window opens in
-/// FieldCraft's teal Dark theme. Appearance values this version cannot read take their defaults
+/// FieldCraft's Dark theme. Appearance values this version cannot read take their defaults
 /// one by one; the readable ones and every other preference are kept.
 #[test]
-fn an_old_preferences_file_keeps_the_teal_dark_theme() {
+fn an_old_preferences_file_keeps_the_dark_theme() {
     let prefs = Temp::new("old-appearance");
     std::fs::write(
         &prefs.0,
@@ -701,7 +701,7 @@ fn an_old_preferences_file_keeps_the_teal_dark_theme() {
     assert!(app.ui.dark, "the window opens dark");
     frames(&mut app, &ctx, 2);
     assert!(app.ui.dark);
-    assert_eq!(solidcraft_theme::Tokens::get().accent, crate::theme::kit(true).accent, "FieldCraft's teal");
+    assert_eq!(solidcraft_theme::Tokens::get().accent, crate::theme::kit(true).accent, "FieldCraft's Dark");
     assert_eq!(crate::theme::Tokens::get(true), crate::theme::Tokens::dark());
 
     std::fs::write(
@@ -841,7 +841,7 @@ fn offers_filtering_hides_the_rows_fieldcraft_does_not_have() {
 
 /// A click on a theme in the kit's browser chooses it at once and keeps it; the window turns
 /// light at the next frame. Colour vision and the scale `ui.settings` sets take effect
-/// too, and Cancel puts the teal Dark theme back, on screen and on disk.
+/// too, and Cancel puts the Dark theme back, on screen and on disk.
 #[test]
 fn appearance_changes_take_effect_and_cancel_puts_them_back() {
     let prefs = Temp::new("appearance-cancel");
@@ -855,7 +855,7 @@ fn appearance_changes_take_effect_and_cancel_puts_them_back() {
     assert_eq!(app.appearance.theme, "light", "the click chooses Light");
     assert_eq!(prefs.saved().theme, "light", "and keeps it");
     assert!(!app.ui.dark, "the window is light");
-    assert_eq!(solidcraft_theme::Tokens::get().accent, crate::theme::kit(false).accent, "FieldCraft's teal Light");
+    assert_eq!(solidcraft_theme::Tokens::get().accent, crate::theme::kit(false).accent, "FieldCraft's Light");
 
     from_control(&mut app, &json!({"set": {"color_vision": "deutan", "ui_scale": 1.25}})).unwrap();
     frames(&mut app, &ctx, 3);
@@ -868,12 +868,12 @@ fn appearance_changes_take_effect_and_cancel_puts_them_back() {
     assert_eq!(Snapshot::of(&app), before, "Cancel puts everything back");
     assert_eq!(prefs.saved().appearance(), AppearanceSettings::default());
     assert!(app.ui.dark);
-    assert_eq!(solidcraft_theme::Tokens::get().accent, crate::theme::kit(true).accent, "FieldCraft's teal Dark again");
+    assert_eq!(solidcraft_theme::Tokens::get().accent, crate::theme::kit(true).accent, "FieldCraft's Dark again");
     assert_eq!(solidcraft_theme::custom(), Some(solidcraft_theme::Custom { dark: true, tokens: crate::theme::kit(true) }));
     assert!((ctx.zoom_factor() - 1.0).abs() < 1e-6);
 }
 
-/// Restore Defaults on Appearance puts back the kit's defaults (FieldCraft's teal Dark).
+/// Restore Defaults on Appearance puts back the kit's defaults (FieldCraft's Dark).
 #[test]
 fn restore_defaults_on_appearance() {
     let prefs = Temp::new("appearance-defaults");

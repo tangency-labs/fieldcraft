@@ -1,4 +1,4 @@
-//! The accent's colour checks: text on it and in it reads (WCAG 2.x contrast), it is teal, and
+//! The accent's colour checks: text on it and in it reads (WCAG 2.x contrast), it is the icons' purple, and
 //! it stays apart from the status colours (ok, warning, error) for normal vision and for the three
 //! dichromacies.
 //!
@@ -196,14 +196,26 @@ fn selected_text_reads() {
     }
 }
 
-/// FieldCraft's accent is teal: neither SolidCraft's blue, a violet nor orange (OKLab hue ~187°; blue is
-/// ~255°, violet ~297°, orange ~55°).
+/// The theme's own colour, within this many degrees of OKLab hue: the accent's shades (its hover,
+/// the start page's rail toward the title bar, the busy mark toward white) keep its hue to a few
+/// degrees.
+const SAME_HUE: f64 = 15.0;
+
+/// Whether hue `h` is within [`SAME_HUE`] of `of`, around the circle.
+fn same_hue(h: f64, of: f64) -> bool {
+    let d = (h - of).rem_euclid(360.0);
+    d.min(360.0 - d) <= SAME_HUE
+}
+
+/// FieldCraft's accent is the purple its icons draw in (the palette's Form ramp): the fill its
+/// strongest shade, the text and the hover on the same hue.
 #[test]
-fn the_accent_is_teal() {
-    for (name, t) in themes() {
-        for c in [t.accent, t.accent_ink, t.accent_hover] {
-            let hue = oklab_hue(c);
-            assert!((175.0..=200.0).contains(&hue), "{name}: {c:?} has hue {hue:.0}°");
+fn the_accent_is_the_icons_purple() {
+    for ((name, t), theme) in themes().into_iter().zip([solidcraft_theme::Tokens::light(), solidcraft_theme::Tokens::dark()]) {
+        let purple = if name == "dark" { theme.form_accent } else { theme.form_fill };
+        assert_eq!(t.accent, purple, "{name}");
+        for c in [t.accent_ink, t.accent_hover] {
+            assert!(same_hue(oklab_hue(c), oklab_hue(purple)), "{name}: {c:?} off the accent's hue");
         }
     }
 }
@@ -221,23 +233,33 @@ fn the_accent_stays_apart_from_status_colours() {
     }
 }
 
-/// The soft accent and the hover tint sit between the panel and the accent, hover the fainter, so
-/// a selected row stays visible under the pointer.
+/// The selection and hover greys sit between the panel and the accent, hover the fainter, so a
+/// selected row stays visible under the pointer; neither carries the accent's hue.
 #[test]
 fn soft_accents_are_ordered() {
     for (name, t) in themes() {
         let d = |c: Color32| de2000(lab(linear_rgb(t.panel)), lab(linear_rgb(c)));
         assert!(d(t.hover) < d(t.accent_soft) && d(t.accent_soft) < d(t.accent), "{name}");
         assert!(d(t.hover) > 2.0, "{name}: hover is invisible on the panel");
+        // A mix of the panel and the text is no more coloured than the more coloured of the two.
+        let chroma = |c: Color32| {
+            let [_, a, b] = lab(linear_rgb(c));
+            a.hypot(b)
+        };
+        let grey = chroma(t.panel).max(chroma(t.text)) + 0.5;
+        for c in [t.hover, t.accent_soft] {
+            assert!(chroma(c) <= grey, "{name}: {c:?} is tinted (chroma {:.1})", chroma(c));
+        }
     }
 }
 
-/// The kit's tokens carry the accent wherever SolidCraft's carry its blue: every accent slot is
-/// teal, so no kit component draws SolidCraft's accent.
+/// Every accent slot of the kit's tokens carries FieldCraft's one purple (SolidCraft's workspaces
+/// each have their own, which FieldCraft's tabs do not have).
 #[test]
 fn the_kit_has_no_other_accent() {
     for (name, dark) in [("light", false), ("dark", true)] {
         let k = super::kit(dark);
+        let accent = oklab_hue(k.accent);
         for c in [
             k.accent,
             k.selected_ink,
@@ -257,7 +279,7 @@ fn the_kit_has_no_other_accent() {
             k.render_accent,
         ] {
             let hue = oklab_hue(c);
-            assert!((175.0..=200.0).contains(&hue), "{name}: {c:?} has hue {hue:.0}°");
+            assert!(same_hue(hue, accent), "{name}: {c:?} has hue {hue:.0}°, the accent {accent:.0}°");
         }
     }
 }
