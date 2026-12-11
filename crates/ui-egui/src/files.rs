@@ -2033,10 +2033,15 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
                 .tone(kit::Tone::Warning)
                 .actions("Replace", "Cancel", None)
                 .show(ctx, true, |ui| {
-                    message(ui, &r.question);
-                    for w in &r.warnings {
-                        note(ui, w);
-                    }
+                    // However long the question, the prompt fits the window and its buttons stay
+                    // on screen: the text scrolls (#1481).
+                    let most = (ctx.content_rect().height() * 0.5).max(120.0);
+                    egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+                        message(ui, &r.question);
+                        for w in &r.warnings {
+                            note(ui, w);
+                        }
+                    });
                 });
             if let Some(replace) = answer(closed, action, true, false, false) {
                 app.answer_replace_mesh(replace);
