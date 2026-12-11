@@ -56,8 +56,21 @@ impl MotionProcessor {
     }
 
     /// The channels the view cannot show: they always come out 0, and the device axes that feed
-    /// them neither move the view nor win the dominant-axis choice over an axis that does.
+    /// them neither move the view nor win the dominant-axis choice over an axis that does. A
+    /// channel the view can show again starts from rest: its filter still holds what the cap did
+    /// while it was dropped, which would otherwise come out as motion nobody made now. The other
+    /// channels keep their smoothing.
     pub fn set_unsupported_channels(&mut self, unsupported: Channels<bool>) {
+        let (was, now) = (self.unsupported.to_array(), unsupported.to_array());
+        // The filters smooth the device axes: reset the axis that feeds each channel switched on.
+        for (c, (axis, _)) in self.settings.mapping.sources().into_iter().enumerate() {
+            if was.get(c).copied().unwrap_or(false)
+                && !now.get(c).copied().unwrap_or(true)
+                && let Some(f) = self.filters.get_mut(axis)
+            {
+                f.reset();
+            }
+        }
         self.unsupported = unsupported;
     }
 
@@ -393,6 +406,29 @@ mod tests {
         // A pure tilt on a view without roll is no motion at all.
         let c = p.process(RawAxes::from_array([0.0, 0.0, 0.0, 0.0, 0.9, 0.0]), DT);
         assert!(c.is_zero());
+    }
+
+    /// A channel the view can show again starts from rest: what the cap did while it was dropped
+    /// does not come out later as motion, and the other channels keep their smoothing.
+    #[test]
+    fn a_channel_switched_back_on_starts_from_rest() {
+        let mut s = Settings::default();
+        s.smoothing.min_cutoff_hz = 0.05;
+        s.smoothing.beta = 0.0;
+        let mut p = MotionProcessor::new(s);
+        p.set_unsupported_channels(Channels { rot_z: true, ..Channels::splat(false) });
+        // Roll (and pan) held, then released: the roll filter is stepped but its output dropped.
+        for _ in 0..60 {
+            p.process(RawAxes::from_array([0.9, 0.0, 0.0, 0.0, 0.9, 0.0]), DT);
+        }
+        for _ in 0..20 {
+            p.process(RawAxes::ZERO, DT);
+        }
+        let pan_before = p.filters[0].clone();
+        p.set_unsupported_channels(Channels::splat(false));
+        assert_eq!(p.filters[0], pan_before, "the pan keeps its smoothing");
+        let c = p.process(RawAxes::ZERO, DT);
+        assert_eq!(c.rot_z, 0.0, "no roll from the time it was dropped: {c:?}");
     }
 
     #[test]

@@ -16,10 +16,12 @@
 //!   under the view centre, else the centre of what is drawn: the mouse orbit's fallbacks) and
 //!   applies the motion before the viewport handles the mouse.
 //!
-//! The camera is FieldCraft's Z-up turntable ([`Camera`]: yaw and pitch, no roll). Version 1
-//! therefore keeps the scene upright: twist turns the model about the vertical, tilt
-//! forward/back pitches it, and the roll channel (tilt left/right in the physical mapping) is
-//! ignored. Free rotation with roll is a follow-up that needs a full-orientation camera.
+//! The cap turns the model the way the mouse orbit does, by Settings › Navigation's orbit style
+//! ([`Rotation`]). The turntable (the default) never rolls the view: twist turns the model about
+//! the vertical, tilt forward/back pitches it, and the roll channel (tilt left/right in the
+//! physical mapping) is ignored; a roll the view already has stays. With Free orbit the cap turns the model about the screen's own
+//! axes, roll included, and over the poles; with *Turn around the vertical axis* the twist still
+//! turns it about the vertical. Home and the standard views stand a rolled view upright again.
 //!
 //! Rates are per second at full deflection and sensitivity 1; they are starting points chosen
 //! here (see each constant) and scaled by the user's speed settings. Pan is a fraction of the visible height, so the model crosses the screen
@@ -109,7 +111,7 @@ pub fn standard_view(a: ButtonAction) -> Option<StandardView> {
 }
 
 /// FieldCraft's action for a job of SolidCraft's measured table. The jobs FieldCraft has no
-/// action for (roll, which the upright camera cannot do, and the keyboard keys Esc, Alt, Shift,
+/// action for (the roll key, and the keyboard keys Esc, Alt, Shift,
 /// Ctrl, Enter, Delete, Tab and Space, which 3Dconnexion's driver types into the application) do
 /// nothing by default.
 fn from_measured(a: buttons::Action) -> ButtonAction {
@@ -156,10 +158,39 @@ pub fn button_name(vendor: u16, product: u16, number: u8) -> ButtonName {
     }
 }
 
+/// How the cap's rotation turns the camera: Settings › Navigation's orbit style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotation {
+    /// Yaw about the vertical and pitch short of the poles; roll is ignored and the view keeps
+    /// whatever roll it has.
+    Turntable,
+    /// About the screen's own axes, roll included, over the poles (Free orbit). With `upright`
+    /// (*Turn around the vertical axis*) the twist turns about the world's vertical instead.
+    Free { upright: bool },
+}
+
+impl Rotation {
+    /// The rotation the navigation settings ask for.
+    pub fn of(nav: &crate::navigation::NavSettings) -> Rotation {
+        if nav.free_orbit { Rotation::Free { upright: nav.free_orbit_upright } } else { Rotation::Turntable }
+    }
+
+    /// Whether the cap's roll channel moves the view.
+    pub fn rolls(self) -> bool {
+        matches!(self, Rotation::Free { .. })
+    }
+}
+
+/// [`apply_in`] with the turntable.
+pub fn apply(cam: &Camera, m: &MotionCommand, pivot: Option<Vec3>) -> Camera {
+    apply_in(cam, m, pivot, Rotation::Turntable)
+}
+
 /// One frame of cap motion applied to `cam` about `pivot`, object mode: the returned camera.
 ///
-/// In order: rotation about the pivot (turntable yaw from `rot_y`, pitch from `rot_x`, roll
-/// ignored), keeping the pivot's view coordinates and so its place on screen; zoom toward the
+/// In order: rotation about the pivot (with [`Rotation::Turntable`] yaw from `rot_y`, pitch from
+/// `rot_x`, roll ignored; with [`Rotation::Free`] the model turns about the screen's axes by
+/// `rot_x`, `rot_y` and `rot_z` as one turn, the camera turning the opposite way about the pivot), keeping the pivot's view coordinates and so its place on screen; zoom toward the
 /// pivot by `exp(-zoom * ZOOM_E_FOLDS_PER_SECOND)` (pull back = larger); pan in the rotated view
 /// plane, `pan_x` moving the model right and `pan_y` up, by the visible height *after* the zoom.
 /// Rotation and zoom about the pivot leave its place on screen (and its depth relative to the
@@ -173,12 +204,48 @@ pub fn button_name(vendor: u16, product: u16, number: u8) -> ButtonName {
 /// Hostile input never makes the camera unusable: a non-finite command leaves the camera as it
 /// is, a non-finite pivot turns about the target, and a result that is not
 /// [`Camera::is_valid`] is dropped for the camera passed in.
-pub fn apply(cam: &Camera, m: &MotionCommand, pivot: Option<Vec3>) -> Camera {
+pub fn apply_in(cam: &Camera, m: &MotionCommand, pivot: Option<Vec3>, rotation: Rotation) -> Camera {
     if !m.to_array().iter().all(|v| v.is_finite()) || !cam.is_valid() {
         return *cam;
     }
     let pivot = pivot.filter(|p| p.is_finite());
     let mut c = *cam;
+    if let Rotation::Free { upright } = rotation {
+        free_turn(&mut c, m, pivot, upright);
+    } else {
+        turntable_turn(&mut c, m, pivot);
+    }
+    // Zoom toward the pivot, then pan by the zoomed view's height.
+    if m.zoom != 0.0 {
+        c.zoom_at((-m.zoom * ZOOM_E_FOLDS_PER_SECOND).exp(), pivot);
+    }
+    if m.pan_x != 0.0 || m.pan_y != 0.0 {
+        let k = 2.0 * c.half_height() * PAN_VIEW_HEIGHTS_PER_SECOND;
+        let (r, u, _) = c.basis();
+        c.target = c.target - r * (m.pan_x * k) - u * (m.pan_y * k);
+    }
+    if c.is_valid() { c } else { *cam }
+}
+
+/// The free rotation: the model turns right-handed about the screen's right, up and back axes by
+/// `rot_x`, `rot_y` and `rot_z` (one turn about their sum, so the frame's split between the axes
+/// doesn't matter), which is the camera turning the opposite way about the pivot. With `upright`
+/// the `rot_y` part turns about the world's vertical axis, first.
+fn free_turn(c: &mut Camera, m: &MotionCommand, pivot: Option<Vec3>, upright: bool) {
+    let k = ROTATE_RADIANS_PER_SECOND;
+    if upright && m.rot_y != 0.0 {
+        crate::orbit::turn(c, Vec3::Z, -m.rot_y * k, pivot);
+    }
+    let (r, u, b) = c.basis();
+    let twist = if upright { 0.0 } else { m.rot_y };
+    let about = r * (m.rot_x * k) + u * (twist * k) + b * (m.rot_z * k);
+    if let Some(axis) = about.normalized() {
+        crate::orbit::turn(c, axis, -about.len(), pivot);
+    }
+}
+
+/// The turntable rotation: yaw from `rot_y`, pitch from `rot_x` short of the poles, about the pivot.
+fn turntable_turn(c: &mut Camera, m: &MotionCommand, pivot: Option<Vec3>) {
     // Rotation. The model turning by +θ about the vertical (counter-clockwise seen from above)
     // is the eye turning by −θ about it, which is a larger yaw (`Camera::back`); the model's top
     // tipping toward the viewer (+ rot_x) is the eye rising, a larger pitch.
@@ -200,16 +267,6 @@ pub fn apply(cam: &Camera, m: &MotionCommand, pivot: Option<Vec3>) -> Camera {
             }
         }
     }
-    // Zoom toward the pivot, then pan by the zoomed view's height.
-    if m.zoom != 0.0 {
-        c.zoom_at((-m.zoom * ZOOM_E_FOLDS_PER_SECOND).exp(), pivot);
-    }
-    if m.pan_x != 0.0 || m.pan_y != 0.0 {
-        let k = 2.0 * c.half_height() * PAN_VIEW_HEIGHTS_PER_SECOND;
-        let (r, u, _) = c.basis();
-        c.target = c.target - r * (m.pan_x * k) - u * (m.pan_y * k);
-    }
-    if c.is_valid() { c } else { *cam }
 }
 
 /// The cap's state across frames: the device, the motion processor, the last sample and the
@@ -235,6 +292,8 @@ pub struct Nav {
     pivot: Option<Vec3>,
     /// Whether the last frame's motion turned the model (the pivot marker shows).
     rotating: bool,
+    /// Whether the roll channel moves the view ([`Rotation::rolls`]); off, the processor drops it.
+    rolls: bool,
     /// When the cap last moved the camera (for [`WHEEL_QUIET`]).
     last_active: Option<Instant>,
     /// The device connected now.
@@ -331,6 +390,15 @@ impl Nav {
         self.set_enabled(prefs.enabled);
     }
 
+    /// Whether the cap's roll moves the view ([`Rotation::rolls`]: Free orbit). Off, the roll
+    /// channel is dropped before the dominant-axis choice, as the turntable cannot show it.
+    pub fn set_rolls(&mut self, rolls: bool) {
+        if self.rolls != rolls {
+            self.rolls = rolls;
+            self.processor.set_unsupported_channels(unsupported(rolls));
+        }
+    }
+
     /// The six device axes as they read now (`[tx, ty, tz, rx, ry, rz]`, 1.0 = a firm push), for
     /// the live meter; all zero at rest, when the reading is stale, or when the device is off.
     pub fn live_axes(&self, now: Instant) -> [f64; 6] {
@@ -354,6 +422,7 @@ impl Nav {
             woke: None,
             pivot: None,
             rotating: false,
+            rolls: false,
             last_active: None,
             connected: None,
             actions: VecDeque::new(),
@@ -550,12 +619,12 @@ impl Nav {
             .last
             .filter(|s| self.focus_since.is_none_or(|since| s.at >= since))
             .map_or(RawAxes::ZERO, |s| RawAxes::from_array(s.normalised_at(now, self.full_scale)));
-        // Roll is not representable on the turntable camera: the processor drops it before the
-        // dominant-axis choice ([`turntable_processor`]), so it neither moves the view, keeps the
+        // Roll the view does not show (the turntable): the processor drops it before the
+        // dominant-axis choice ([`Nav::set_rolls`]), so it neither moves the view, keeps the
         // gesture alive, nor suppresses a motion the view can show.
         let m = self.processor.process(raw, dt);
         self.resting = m.is_zero();
-        self.rotating = m.rot_x != 0.0 || m.rot_y != 0.0;
+        self.rotating = m.rot_x != 0.0 || m.rot_y != 0.0 || m.rot_z != 0.0;
         if self.resting {
             self.pivot = None;
             return None;
@@ -564,13 +633,18 @@ impl Nav {
     }
 }
 
-/// A motion processor for the turntable camera, which has no roll: the roll channel always
+/// A motion processor for the turntable camera, which does not roll: the roll channel always
 /// comes out 0 and its device axis takes no part in the dominant-axis choice (a pure tilt in
 /// Strongest mode would otherwise win and leave nothing to move).
 fn turntable_processor() -> MotionProcessor {
     let mut p = MotionProcessor::default();
-    p.set_unsupported_channels(Channels { rot_z: true, ..Channels::splat(false) });
+    p.set_unsupported_channels(unsupported(false));
     p
+}
+
+/// The channels the processor drops: roll unless the view rolls.
+fn unsupported(rolls: bool) -> Channels<bool> {
+    Channels { rot_z: !rolls, ..Channels::splat(false) }
 }
 
 impl ModelApp {
@@ -702,7 +776,9 @@ impl ModelApp {
     /// [`ModelApp::spacemouse_frame`] without the window: returns whether the cap is moving (the
     /// next frame is needed).
     fn spacemouse_step(&mut self, sample: Option<MotionSample>, now: Instant, focused: bool) -> bool {
+        let rotation = Rotation::of(&self.ui.navigation);
         let Some(nav) = self.spacemouse.as_mut() else { return false };
+        nav.set_rolls(rotation.rolls());
         let Some(m) = nav.step(sample, now, focused) else { return false };
         // A mouse drag that navigates wins; the cap's smoothing runs on so nothing jumps after. A
         // drag that does nothing to the camera (a button the preset leaves free) leaves the cap be.
@@ -728,7 +804,7 @@ impl ModelApp {
         };
         self.reframe = None;
         self.viewport.recheck = 0;
-        self.cam = apply(&self.cam, &m, Some(pivot));
+        self.cam = apply_in(&self.cam, &m, Some(pivot), rotation);
         // Only a cap motion that moved the camera holds off the driver's emulated wheel.
         if let Some(nav) = self.spacemouse.as_mut() {
             nav.last_active = Some(now);
@@ -952,6 +1028,93 @@ mod tests {
         mouse.orbit(0.0, 1e6);
         assert_eq!(mouse.pitch, c.pitch, "the same pole as the mouse orbit");
         assert!(c.is_valid());
+    }
+
+    /// On an upright, level view the free rotation turns the model like the turntable (to first
+    /// order): the same way for each of tilt and twist, and the pivot keeps its place on screen.
+    #[test]
+    fn the_free_rotation_turns_like_the_turntable_on_a_level_view() {
+        let c = Camera { target: Vec3::new(0.2, -0.1, 0.3), yaw: 0.4, pitch: 0.0, distance: 3.0, ..Camera::default() };
+        let pivot = Vec3::new(0.5, 0.2, 0.1);
+        for upright in [false, true] {
+            for i in [3, 4] {
+                for v in [-0.01, 0.01] {
+                    let table = apply(&c, &cmd(i, v), Some(pivot));
+                    let free = apply_in(&c, &cmd(i, v), Some(pivot), Rotation::Free { upright });
+                    assert!((free.back() - table.back()).len() < 1e-3, "{i} {v}: {:?} {:?}", free.back(), table.back());
+                    assert!((free.frame_coords(pivot) - c.frame_coords(pivot)).len() < 1e-9, "the pivot stays");
+                }
+            }
+        }
+    }
+
+    /// With the free rotation the roll channel rolls the view: the model turns counter-clockwise
+    /// on screen for a positive roll (right-handed about the line of sight), about the pivot.
+    #[test]
+    fn the_free_rotation_rolls_the_view() {
+        let c = Camera { distance: 3.0, ..Camera::default() };
+        let pivot = Vec3::new(0.3, 0.1, -0.2);
+        let after = apply_in(&c, &cmd(5, 0.1), Some(pivot), Rotation::Free { upright: false });
+        assert!(after.roll != 0.0, "{after:?}");
+        assert!((after.back() - c.back()).len() < 1e-12, "the line of sight stays");
+        assert!((after.frame_coords(pivot) - c.frame_coords(pivot)).len() < 1e-9, "the pivot stays");
+        // A point to the right of the pivot on screen moves up.
+        let (r, _, _) = c.basis();
+        let p = pivot + r * 0.5;
+        assert!(after.frame_coords(p).y > c.frame_coords(p).y + 1e-3);
+        // The turntable ignores it.
+        assert_eq!(apply(&c, &cmd(5, 0.1), Some(pivot)), c);
+    }
+
+    /// The free rotation goes over the pole, where the turntable stops short of it.
+    #[test]
+    fn the_free_rotation_tips_over_the_pole() {
+        let mut free = Camera { distance: 3.0, ..Camera::default() };
+        let mut table = free;
+        // Half a turn in all (50 × 0.02 × π rad), from the default view's pitch.
+        for _ in 0..50 {
+            free = apply_in(&free, &cmd(3, 0.02), Some(Vec3::ZERO), Rotation::Free { upright: false });
+            table = apply(&table, &cmd(3, 0.02), Some(Vec3::ZERO));
+            assert!(free.is_valid());
+        }
+        assert!(table.pitch < FRAC_PI_2, "the turntable stops at the pole");
+        let (_, up, _) = free.basis();
+        assert!(up.z < 0.0, "past the pole the view is upside down: {free:?}");
+    }
+
+    /// The navigator drops the roll only while the view cannot show it.
+    #[test]
+    fn the_roll_channel_follows_the_orbit_style() {
+        let mut nav = Nav::detached(Arc::new(AtomicBool::new(true)));
+        nav.set_rolls(true);
+        let t0 = Instant::now();
+        let at = t0 + Duration::from_millis(16);
+        let m = nav.step(Some(sample([0, 0, 0, 0, -FULL, 0], at)), at, true).expect("a tilt right rolls");
+        assert!(m.rot_z != 0.0 && m.rot_x == 0.0 && m.rot_y == 0.0, "{m:?}");
+        assert!(nav.rotating, "the pivot marker shows while it rolls");
+        nav.set_rolls(false);
+        let at = at + Duration::from_millis(16);
+        assert!(nav.step(Some(sample([0, 0, 0, 0, -FULL, 0], at)), at, true).is_none_or(|m| m.rot_z == 0.0));
+    }
+
+    /// In the app, Settings › Navigation's Free orbit lets the cap roll the view, and Home stands
+    /// it upright again.
+    #[test]
+    fn with_free_orbit_the_cap_rolls_the_view_and_home_unrolls_it() {
+        let mut app = app_with_block();
+        let t0 = Instant::now();
+        let at = t0 + Duration::from_millis(16);
+        assert!(!app.spacemouse_step(Some(sample([0, 0, 0, 0, -FULL, 0], at)), at, true), "the turntable ignores a pure tilt right");
+        assert_eq!(app.cam.roll, 0.0);
+        app.ui.navigation.free_orbit = true;
+        let mut at = at;
+        for _ in 0..5 {
+            at += Duration::from_millis(16);
+            assert!(app.spacemouse_step(Some(sample([0, 0, 0, 0, -FULL, 0], at)), at, true));
+        }
+        assert!(app.cam.roll.abs() > 1e-3, "rolled: {:?}", app.cam);
+        app.set_view(StandardView::Iso);
+        assert_eq!(app.cam.roll, 0.0, "a standard view stands it upright");
     }
 
     #[test]
