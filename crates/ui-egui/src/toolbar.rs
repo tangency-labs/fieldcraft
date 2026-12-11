@@ -178,6 +178,10 @@ fn state(app: &ModelApp, c: &Capability) -> State {
 
 pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
     let t = Tokens::get(app.ui.dark);
+    #[cfg(not(target_arch = "wasm32"))]
+    if embedded_ribbon(app, ui, &t) {
+        return;
+    }
     let mut start: Option<&'static str> = None;
     // The workspace switcher and the ribbon are two chrome cards over the viewport, as
     // SolidCraft's floating shell lays them out (`toolbar::toolbar`, `ui_kit::Cards`): `ui`'s
@@ -204,7 +208,26 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
     host.area(egui::Id::unique("fc_toolbar")).fixed_pos(cards.ribbon.min).show(ui.ctx(), |ui| {
         ui.set_min_size(cards.ribbon.size());
         host.paint_background(ui.painter(), frame, cards.ribbon);
-        let r = cards.ribbon;
+        start = ribbon_body(app, ui, cards.ribbon, &t, true);
+        for card in [cards.workspace, cards.ribbon] {
+            kit::Container::paint_inset(ui.painter(), frame.widget_rect(card), frame);
+        }
+    });
+    if let Some(id) = start {
+        app.ui.menu = None;
+        // Errors already show in the status bar.
+        let _ = app.start(id);
+    }
+}
+
+/// The ribbon's tabs and panels in `r`: the ribbon card's contents, in FieldCraft's window or, inside
+/// another app that shows FieldCraft's ribbon in its own ([`embedded_ribbon`]), on their own;
+/// `search`: with the command search at the tab row's end (the host's search is the one there).
+/// Returns the command a button started.
+fn ribbon_body(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, t: &Tokens, search: bool) -> Option<&'static str> {
+    let mut start: Option<&'static str> = None;
+    {
+        let host = kit::Container::new(ui.ctx(), kit::Surface::Chrome);
         // Tabs: the kit's tab row, in the main accent, with the command search at its end.
         let search_key = crate::appbar::shortcut("K");
         // A tab none of whose entries applies to the shown step is left out; the active tab moves
@@ -222,7 +245,7 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
             active: app.ui.tab.id(),
             add: None,
             menu_open_from: &|_| false,
-            search_width: kit::CommandSearch::closed_width(ui.ctx(), Some(&search_key)),
+            search_width: if search { kit::CommandSearch::closed_width(ui.ctx(), Some(&search_key)) } else { 0.0 },
             buttons: Vec::new(),
             floating: host.floating(),
             underline: None,
@@ -231,8 +254,10 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
         let row_rect = Rect::from_min_max(r.left_top(), pos2(r.right(), r.top() + TABS_HEIGHT));
         let tabs_out = ribbon::tabs(ui, &row, row_rect);
         // The command search at the tab row's right end, as SolidCraft's (`SearchPlace::Ribbon`).
-        search_field(app, ui, tabs_out.search, &search_key);
-        app.place("ribbon:search", tabs_out.search);
+        if search {
+            search_field(app, ui, tabs_out.search, &search_key);
+            app.place("ribbon:search", tabs_out.search);
+        }
         for action in tabs_out.actions {
             if let ribbon::TabAction::Select { index, .. } = action
                 && let Some(&tab) = tabs.get(index)
@@ -345,7 +370,7 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
             let Some(c) = shown.get(d.group).and_then(|s| s.get(d.index)) else { continue };
             let s = panels.get(d.group).and_then(|p| p.iter().position(|e| e.id == c.id)).and_then(|i| states.get(d.group)?.get(i));
             if let Some(m) = c.milestone() {
-                badge(ui.painter(), &t, d.whole, m);
+                badge(ui.painter(), t, d.whole, m);
             }
             if let Some(s) = s {
                 let _ = d.response.clone().backing_on_hover_text(&s.tip);
@@ -396,15 +421,36 @@ pub fn toolbar(app: &mut ModelApp, ui: &mut egui::Ui) {
                 start = Some(id);
             }
         }
-        for card in [cards.workspace, cards.ribbon] {
-            kit::Container::paint_inset(ui.painter(), frame.widget_rect(card), frame);
-        }
-    });
-    if let Some(id) = start {
-        app.ui.menu = None;
-        // Errors already show in the status bar.
-        let _ = app.start(id);
     }
+    start
+}
+
+/// Inside another Craft app that shows FieldCraft's ribbon in its own ribbon (craft-embed feature
+/// `surfaces`, RFC 0005): the ribbon is drawn on its own, there, and FieldCraft's window shows no
+/// cards: the host's workspace switcher and tabs choose what it shows. Returns false when the host
+/// does not show it, and the window draws its cards as usual.
+#[cfg(not(target_arch = "wasm32"))]
+fn embedded_ribbon(app: &mut ModelApp, ui: &egui::Ui, t: &Tokens) -> bool {
+    if !app.embedded {
+        return false;
+    }
+    let ctx = ui.ctx().clone();
+    let mut start = None;
+    let shown = craft_embed::surfaces::show(&ctx, craft_embed::protocol::Role::Ribbon, |ui| {
+        let r = ui.max_rect();
+        ui.painter().rect_filled(r, 0.0, t.toolbar);
+        start = ribbon_body(app, ui, r, t, false);
+    });
+    if shown {
+        app.shell.cards = Vec::new();
+        app.toolbar_rects.clear();
+        app.panel_rects.clear();
+        if let Some(id) = start {
+            app.ui.menu = None;
+            let _ = app.start(id);
+        }
+    }
+    shown
 }
 
 /// The command search's closed field (the kit's) at `rect`, opening the command palette when
