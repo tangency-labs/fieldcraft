@@ -1204,8 +1204,30 @@ impl ModelApp {
         if self.dialog.as_ref().is_some_and(|d| o.form == Some(d.command)) {
             self.form_done();
         }
-        let warnings: Vec<&str> = o.reply.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        // A CAD file's import notes are told in the panel; the status line only counts them.
+        let notes = crate::reply::import_notes(&o.reply);
+        let warnings: Vec<&str> = o
+            .reply
+            .get("warnings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|w| !notes.iter().any(|n| n.text == *w))
+            .collect();
         let mut done = o.done;
+        if let Some(headline) = crate::reply::import_headline(&notes) {
+            done = format!("{done} — {headline}");
+            crate::context::opened(self, crate::context::Opened::Reply);
+            self.reply = Some(crate::reply::Reply {
+                command: o.command.into(),
+                label: crate::command_label(o.command).into(),
+                // Run again opens the file as it was opened: as a new model when it was one.
+                params: if o.reply["model"] == "new" { json!({"path": o.recent, "model": "new"}) } else { json!({"path": o.recent}) },
+                value: o.reply.clone(),
+            });
+        }
+        let to_check = notes.iter().any(|n| n.check);
         if o.command == "deck.read" {
             self.imported_document = Some(self.session.opened());
             done = format!("Read Abaqus Deck: {} unread keywords (details in the panel)", o.reply["unknown_count"]);
@@ -1221,7 +1243,7 @@ impl ModelApp {
             done.push_str(" — Solve shows its results");
         }
         if warnings.is_empty() {
-            self.set_status(done, false);
+            self.set_status(done, to_check);
         } else {
             self.set_status(format!("{done} — {}", warnings.join("; ")), true);
         }
