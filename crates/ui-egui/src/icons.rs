@@ -117,7 +117,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
 ];
 
 /// SolidCraft's icons with FieldCraft's masters and aliases over them.
-pub static SET: IconSet = IconSet::extended(solidcraft_look::icons::DATA, IconExtension { masters: MASTERS, aliases: ALIASES, icon_accents: MASTER_ACCENTS });
+pub static SET: IconSet =
+    IconSet::extended(solidcraft_look::icons::DATA, IconExtension { masters: MASTERS, aliases: ALIASES, icon_accents: MASTER_ACCENTS });
 
 /// Make [`SET`] the icons the kit draws (once per process; again does nothing).
 pub fn install() {

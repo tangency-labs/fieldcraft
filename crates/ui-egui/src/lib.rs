@@ -5602,7 +5602,7 @@ mod tests {
         // The search and a drop-down are drawn when their state says so.
         app.dialog = None;
         app.ui.palette = true;
-        app.ui.menu = Some("mesh/Mesh".into());
+        app.ui.menu = Some("mesh/Volume".into());
         app.ui.select_tab(Tab::Mesh);
         frame(&mut app);
         assert!(app.layout.contains_key("palette") && app.layout.contains_key("toolbar_dropdown"), "{:?}", app.layout.keys());

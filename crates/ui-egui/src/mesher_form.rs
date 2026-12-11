@@ -20,7 +20,7 @@ pub(crate) fn is_mesher(id: &str) -> bool {
 const OWN: [&str; 4] = ["size", "body", "bodies", "order"];
 
 /// The fields that stay in the form's body: how the mesh is built, not how it is tuned.
-const MAIN: [&str; 2] = ["method", "quality"];
+const MAIN: [&str; 3] = ["method", "quality", "kind"];
 
 /// The tuning fields of `fields`, folded under Advanced.
 fn advanced(fields: &'static [Field]) -> Vec<&'static str> {
