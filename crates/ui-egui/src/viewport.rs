@@ -443,6 +443,12 @@ pub(crate) fn menu_target(app: &mut ModelApp, at: Pos2) -> Option<Target> {
 pub(crate) const CREATE_SET_TIP: &str = "Make a set whose members are the selection";
 
 fn context_menu(app: &mut ModelApp, response: &egui::Response) {
+    // The docked cards are drawn on the view's layer, where the kit's right-click test counts the
+    // view as under the pointer too: a right-click on a card (a browser row's own menu) opens
+    // only the card's. The view's menu opens where nothing covers the view.
+    if !kit::Menu::response_is_open(response) && !response.hovered() {
+        return;
+    }
     if response.secondary_clicked() {
         app.viewport.menu_target = response.interact_pointer_pos().and_then(|at| menu_target(app, at));
     }
