@@ -12,9 +12,22 @@ use crate::{Error, Result};
 /// Largest script read (SolidCraft's design limit is far larger than any recipe needs).
 pub const MAX_SCRIPT_BYTES: usize = 4 << 20;
 
+/// SolidCraft's engine, from 0.61, needs the command families that live in crates of their own
+/// handed over before its first command (`solidcraft_engine_app::install`), or it panics on
+/// purpose. The only one is CAM, in `solidcraft-engine-cam`, which would bring SolidCraft's plugin
+/// host (wasmtime) in through SolidCraft's own workspace dependency on its engine. FieldCraft's
+/// recipes never run a CAM command, so its sessions run without them: the CAM family is handed
+/// over empty, once.
+fn install_solidcraft_families() {
+    static NO_CAM: [solidcraft_engine::CommandSpec; 0] = [];
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| solidcraft_engine::cmd::install(&[("cam", &NO_CAM)]));
+}
+
 /// Run a SolidCraft command script and return the design it builds as `.solidcraft` file bytes.
 /// A command that fails stops the script and is the error.
 pub fn script_design(script: &str) -> Result<Vec<u8>> {
+    install_solidcraft_families();
     if script.len() > MAX_SCRIPT_BYTES {
         return Err(Error::Invalid(format!("script is larger than {MAX_SCRIPT_BYTES} bytes")));
     }
