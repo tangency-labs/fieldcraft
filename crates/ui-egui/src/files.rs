@@ -1974,6 +1974,11 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
+    // However the Replace mesh prompt closed (its buttons, the control channel), its next
+    // opening starts at the top.
+    if !matches!(app.prompt, Some(Prompt::ReplaceMesh(_))) {
+        ctx.data_mut(|d| d.remove::<bool>(egui::Id::unique("fc_replace_mesh_scroll")));
+    }
     match app.prompt.clone() {
         Some(Prompt::Unsaved(next)) => {
             let question = match next {
@@ -2029,14 +2034,30 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
             }
         }
         Some(Prompt::ReplaceMesh(r)) => {
+            // Each time the prompt opens its text starts at the top, whatever an earlier one was
+            // scrolled to.
+            let scroll = egui::Id::unique("fc_replace_mesh_scroll");
+            let fresh = ctx.data(|d| d.get_temp::<bool>(scroll).is_none());
+            if fresh {
+                ctx.data_mut(|d| d.insert_temp(scroll, true));
+            }
             let (closed, action) = kit::Confirm::new(egui::Id::unique("fc_replace_mesh"), "mesh.tet.generate", "Replace mesh")
                 .tone(kit::Tone::Warning)
                 .actions("Replace", "Cancel", None)
                 .show(ctx, true, |ui| {
-                    message(ui, &r.question);
-                    for w in &r.warnings {
-                        note(ui, w);
+                    // However long the question, the prompt fits the window and its buttons stay
+                    // on screen: the text scrolls (#1481).
+                    let most = (ctx.content_rect().height() * 0.5).max(120.0);
+                    let mut area = egui::ScrollArea::vertical().id_salt(scroll).max_height(most).auto_shrink([false, true]);
+                    if fresh {
+                        area = area.vertical_scroll_offset(0.0);
                     }
+                    area.show(ui, |ui| {
+                        message(ui, &r.question);
+                        for w in &r.warnings {
+                            note(ui, w);
+                        }
+                    });
                 });
             if let Some(replace) = answer(closed, action, true, false, false) {
                 app.answer_replace_mesh(replace);
