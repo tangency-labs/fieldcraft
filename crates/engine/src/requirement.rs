@@ -44,6 +44,8 @@ pub enum Requirement {
     Seed,
     /// A size control.
     SizeControl,
+    /// The model's element size (`mesh.size.global`).
+    GlobalSize,
     /// A saved mesh plan.
     MeshPlan,
     /// A relaxation field kept by `mesh.node.relax`.
@@ -161,6 +163,7 @@ impl Requirement {
             Requirement::Defeature => !m.defeatures().is_empty(),
             Requirement::Seed => !m.seeds().is_empty(),
             Requirement::SizeControl => !m.size_controls().is_empty(),
+            Requirement::GlobalSize => m.global_size().is_some(),
             Requirement::MeshPlan => !m.mesh_plans().is_empty(),
             Requirement::Relaxation => !m.relaxations().is_empty(),
             Requirement::Nodes => !m.nodes().is_empty(),
@@ -233,6 +236,7 @@ impl Requirement {
             Requirement::Defeature => "a defeature",
             Requirement::Seed => "a seed",
             Requirement::SizeControl => "a local size",
+            Requirement::GlobalSize => "a global size",
             Requirement::MeshPlan => "a mesh plan",
             Requirement::Relaxation => "a relaxation field",
             Requirement::Nodes => "mesh nodes",
@@ -302,6 +306,7 @@ impl Requirement {
             Requirement::Defeature => "geometry.defeature",
             Requirement::Seed => "mesh.seed.edge",
             Requirement::SizeControl => "mesh.size.set",
+            Requirement::GlobalSize => "mesh.size.global",
             Requirement::MeshPlan => "mesh.plan",
             Requirement::Relaxation => "mesh.node.relax",
             Requirement::Nodes => "mesh.node.add",

@@ -806,6 +806,7 @@ const SIZE_CONTROL: Numbers = &[
     ("/controls/*/region/box/max", Dim::Length),
     ("/controls/*/region/sphere/center", Dim::Length),
     ("/controls/*/region/sphere/radius", Dim::Length),
+    ("/global", Dim::Length),
 ];
 
 /// The replies of the commands that work in the geometry's millimetres ([`Frame::Geometry`]).
@@ -865,6 +866,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ("mesh.seed.edge", &[("/seeds/*/size", Dim::Length), ("/seeds/*/on/*/length", Dim::Length)]),
     ("mesh.seed.face", &[("/seeds/*/size", Dim::Length), ("/seeds/*/on/*/length", Dim::Length)]),
     ("mesh.seed.list", &[("/*/size", Dim::Length), ("/*/on/*/length", Dim::Length)]),
+    ("mesh.size.global", &[("/size", Dim::Length)]),
     ("mesh.size.set", SIZE_CONTROL),
     ("mesh.size.list", SIZE_CONTROL),
     ("mesh.plan", MESH_PLAN),

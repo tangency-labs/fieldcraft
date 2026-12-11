@@ -2951,6 +2951,10 @@ pub const SIZE_SET: &[Field] = &[
     .help("A sphere to refine."),
 ];
 
+pub const SIZE_GLOBAL: &[Field] = &[positive("size", "Element size", D::Length)
+    .help("The model's element size: every mesher starts from it when its own size is not given, refined by edge seeds and local sizes.")
+    .req()];
+
 pub const SIZE_GROWTH: &[Field] =
     &[range("rate", "Growth rate", D::None, 0.05, 2.0).help("The largest change of element size per unit length away from a local size.").def("0.3")];
 
