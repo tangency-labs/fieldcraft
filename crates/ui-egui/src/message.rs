@@ -46,6 +46,10 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
             Some(format!("Local size {} {size} on {}", v.get("name")?.as_str()?, list(&on)))
         }
         "mesh.size.growth" => Some(format!("Size growth {}", quantity(v.get("growth")?.as_f64()?))),
+        "geometry.open" => {
+            let as_new = if v["model"] == "new" { " as a new model" } else { "" };
+            Some(format!("Opened {}{as_new}: {}", v.get("name")?.as_str()?, opened(v)?))
+        }
         "geometry.midsurface" => {
             let thicknesses: Vec<f64> = v["thicknesses"].as_array()?.iter().filter_map(|t| t["thickness"].as_f64()).collect();
             let (lo, hi) = (thicknesses.iter().copied().reduce(f64::min)?, thicknesses.iter().copied().reduce(f64::max)?);
@@ -68,6 +72,14 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+/// What an opened design (`geometry.open`'s reply) holds: "1 body", "2 bodies, 1 feature failed
+/// to rebuild".
+pub(crate) fn opened(v: &Value) -> Option<String> {
+    let failed = v["errors"].as_array().map_or(0, Vec::len) as u64;
+    let failed = if failed > 0 { format!(", {} failed to rebuild", count(failed, "feature")) } else { String::new() };
+    Some(format!("{}{failed}", bodies(v.get("bodies")?.as_array()?.len() as u64)))
 }
 
 /// The sentence the reply's well-known keys make.
@@ -350,6 +362,10 @@ mod tests {
         let cracked = json!({"counts": {"coincident": 2348, "cracks": 3612, "duplicate_elements": 0, "free_edges": 0}});
         assert_eq!(line("mesh.check.duplicates", cracked), "2,348 coincident nodes, 3,612 crack faces");
         assert_eq!(line("mesh.size.global", json!({"size": 5.0, "units": {"length": "mm"}})), "Global size 5 mm");
+        let open = json!({"name": "hollow-box", "bodies": ["Case"], "errors": [], "model": "kept"});
+        assert_eq!(line("geometry.open", open), "Opened hollow-box: 1 body");
+        let failed = json!({"name": "bracket", "bodies": ["A", "B"], "errors": [{"feature": "Fillet1"}], "model": "new"});
+        assert_eq!(line("geometry.open", failed), "Opened bracket as a new model: 2 bodies, 1 feature failed to rebuild");
         let mid = json!({"name": "Mid", "solid": "Case", "body": "Case/Mid", "area": 4768.0, "sheets": vec![json!({}); 6],
             "thicknesses": [{"thickness": 2.0, "geometry": []}], "units": {"length": "mm", "area": "mm²"}});
         assert_eq!(line("geometry.midsurface", mid), "Case › Mid: 6 surfaces, 4,770 mm², 2 mm");
