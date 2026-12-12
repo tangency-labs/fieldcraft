@@ -148,7 +148,7 @@ fn delaunay_points(_: &mut Session, p: &Value) -> Result<Value> {
 pub const SURFACE_CHECK: CommandSpec = CommandSpec {
     id: "mesh.surface.check",
     label: "Check Boundary Surface",
-    params: r#"{"body": "Body1", "tolerance": 0.05} or {"surface": 0}, optional "weld": 1e-9 (0 or 1e-15..=1e-3 of the bounding-box diagonal), "weld_distance": length (default: the surface's own, twice SolidCraft's linear tolerance for a tessellated body, 0 for an imported mesh), "feature_angle": 45 (degrees, (0, 180]) — welds the tessellated body or imported surface and checks it can bound a volume mesh: closed, manifold, outward, no self-intersections; reports shells, genus, volume and feature edges (a design body's faces with exact surfaces have no sharp edges inside), or the located defects; for a design body also `reversed_facets` (per face: `face`, `triangles`, `worst_angle` in degrees, `at`), the faces whose tessellation has triangles facing the other way from the face, a defect of the kernel's tessellation, each also a `warnings` entry (a warning: the surface is still checked)"#,
+    params: r#"{"body": "Body1", "tolerance"?: 0.05 (default 1e-3 of the body's bounding-box diagonal)} or {"surface": 0}, optional "weld": 1e-9 (0 or 1e-15..=1e-3 of the bounding-box diagonal), "weld_distance": length (default: the surface's own, twice SolidCraft's linear tolerance for a tessellated body, 0 for an imported mesh), "feature_angle": 45 (degrees, (0, 180]) — welds the tessellated body or imported surface and checks it can bound a volume mesh: closed, manifold, outward, no self-intersections; reports shells, genus, volume and feature edges (a design body's faces with exact surfaces have no sharp edges inside), or the located defects; for a design body also `reversed_facets` (per face: `face`, `triangles`, `worst_angle` in degrees, `at`), the faces whose tessellation has triangles facing the other way from the face, a defect of the kernel's tessellation, each also a `warnings` entry (a warning: the surface is still checked)"#,
     form: Some(super::forms::SURFACE_CHECK),
     kind: CommandKind::Model,
     requires: &[Requirement::Geometry],
@@ -1525,6 +1525,11 @@ mod tests {
         assert_eq!(r["feature_edges"]["sharp"], 0, "{r}");
         assert_eq!((&r["reversed_facets"], &r["warnings"]), (&json!([]), &json!([])), "{r}");
         assert!(s.journal.is_empty(), "a check changes nothing");
+        // Without a tolerance, the meshers' own: a thousandth of the diagonal.
+        let r = s.execute("mesh.surface.check", &json!({"body": "Body1"})).unwrap();
+        assert_eq!((&r["valid"], &r["faces"]), (&json!(true), &json!(7)), "{r}");
+        assert!(s.execute("geometry.tessellate", &json!({"body": "Body1"})).is_ok());
+        assert!(s.execute("geometry.tessellate", &json!({"body": "Body1", "tolerance": "fine"})).is_err());
 
         // A tagged tetrahedron, and the same with a face missing.
         let p = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];

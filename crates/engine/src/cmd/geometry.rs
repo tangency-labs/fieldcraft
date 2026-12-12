@@ -75,7 +75,7 @@ pub const CHECK: CommandSpec = CommandSpec {
 pub const TESSELLATE: CommandSpec = CommandSpec {
     id: "geometry.tessellate",
     label: "Tessellate Body",
-    params: r#"{"body": "Body1", "tolerance": 0.05} — triangulates the body's boundary within the chordal tolerance; reports triangles per face"#,
+    params: r#"{"body": "Body1", "tolerance"?: 0.05 (default 1e-3 of the body's bounding-box diagonal)} — triangulates the body's boundary within the chordal tolerance; reports triangles per face"#,
     form: Some(super::forms::TESSELLATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -504,10 +504,14 @@ fn body<'a>(s: &'a Session, p: &Value) -> Result<&'a Shape> {
     s.design.as_deref().and_then(|d| d.body(name)).ok_or_else(|| EngineError::Params(format!("no body `{name}` (open a design first)")))
 }
 
-/// The body named by `body`, tessellated within `tolerance`.
+/// The body named by `body`, tessellated within `tolerance` (by default
+/// [`fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE`] of its bounding-box diagonal, as the meshers).
 pub(crate) fn body_mesh<'a>(s: &'a Session, p: &Value) -> Result<(&'a Shape, SurfaceMesh)> {
     let shape = body(s, p)?;
-    let tolerance = p.get("tolerance").and_then(Value::as_f64).ok_or_else(|| EngineError::param("tolerance", ProblemKind::NotANumber))?;
+    let tolerance = match p.get("tolerance").filter(|v| !v.is_null()) {
+        Some(v) => v.as_f64().ok_or_else(|| EngineError::param("tolerance", ProblemKind::NotANumber))?,
+        None => fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * shape.size()?,
+    };
     Ok((shape, shape.tessellate(tolerance)?))
 }
 

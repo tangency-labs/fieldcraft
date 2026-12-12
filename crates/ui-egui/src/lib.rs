@@ -1345,7 +1345,7 @@ impl ModelApp {
                         }
                     }
                 }
-                // A new datum or partition starts with the next free name (Datum-1, …), editable.
+                // A new named item starts with the next free name of its kind (Axis-1, …), editable.
                 if let Some(name) = self.default_name(spec.id)
                     && obj.get("name").and_then(Value::as_str).is_none_or(str::is_empty)
                 {
@@ -1439,13 +1439,22 @@ impl ModelApp {
         self.refused = Some(u);
     }
 
-    /// The name a new item of command `id` starts with: `<Kind>-<n>`, the first not taken; a
-    /// midsurface is `Mid`, then `Mid-2`.
+    /// The name a new item of command `id` starts with: `<Kind>-<n>`, the first not taken among
+    /// its kind (every datum's name is its own); a midsurface is `Mid`, then `Mid-2`.
     fn default_name(&self, id: &str) -> Option<String> {
         use fieldcraft_engine::schema::Collection;
         let (base, collection) = match id {
-            "geometry.datum" | "geometry.datum.axis" | "geometry.datum.point" => ("Datum", Collection::Datum),
+            "geometry.datum" => ("Plane", Collection::Datum),
+            "geometry.datum.axis" => ("Axis", Collection::Datum),
+            "geometry.datum.point" => ("Point", Collection::Datum),
             "geometry.partition" => ("Partition", Collection::Partition),
+            "geometry.faces.merge" => ("Merge", Collection::FaceMerge),
+            // An absorption is a face merge.
+            "geometry.face.absorb" => ("Absorb", Collection::FaceMerge),
+            "geometry.face.split" => ("Split", Collection::FaceSplit),
+            "geometry.stitch" => ("Stitch", Collection::Stitch),
+            "geometry.defeature" => ("Defeature", Collection::Defeature),
+            "model.reference_point.create" => ("RP", Collection::ReferencePoint),
             "mesh.size.set" => ("Size", Collection::SizeControl),
             midsurface_form::COMMAND => ("Mid", Collection::Midsurface),
             _ => return None,
@@ -4658,6 +4667,26 @@ mod tests {
         assert!(line.starts_with("Case › Mid: 6 surfaces, ") && line.ends_with(", 2 mm"), "{line}");
         assert_eq!(app.feed.newest().next().map(|e| e.follow), Some(study::Follow::SurfaceMesh));
         assert_eq!(app.default_name("geometry.midsurface").as_deref(), Some("Mid-2"));
+    }
+
+    /// Each form that makes a named thing starts with the next free name of its kind.
+    #[test]
+    fn named_things_start_with_a_name_of_their_kind() {
+        let mut app = ModelApp::new(Session::default());
+        for (id, name) in [
+            ("geometry.datum", "Plane-1"),
+            ("geometry.datum.axis", "Axis-1"),
+            ("geometry.datum.point", "Point-1"),
+            ("geometry.faces.merge", "Merge-1"),
+            ("geometry.face.absorb", "Absorb-1"),
+            ("geometry.face.split", "Split-1"),
+            ("model.reference_point.create", "RP-1"),
+            ("geometry.midsurface", "Mid"),
+        ] {
+            assert_eq!(app.default_name(id).as_deref(), Some(name), "{id}");
+        }
+        app.run("model.reference_point.create", json!({"name": "RP-1", "xyz": [0, 0, 0]})).unwrap();
+        assert_eq!(app.default_name("model.reference_point.create").as_deref(), Some("RP-2"));
     }
 
     /// Sweep Hex opens the Hex form on Sweep, as Revolve Hex opens it on Revolve.
