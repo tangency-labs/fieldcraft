@@ -172,7 +172,22 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     super::virtual_faces::reapply(s, &[], &[made], reply)
 }
 
+/// What `geometry.midsurface.propose` replies for `params` (typed in the session's input units),
+/// in the display units: read from the design, nothing journalled, undone or reported, for a
+/// form's live display.
+pub fn proposal(s: &Session, params: &Value) -> Result<Value> {
+    let params = crate::units::geometry_params(s, MIDSURFACE_PROPOSE.id, params)?;
+    let mut reply = walls(s, &params)?;
+    crate::units::convert_reply(MIDSURFACE_PROPOSE.id, &mut reply, crate::units::geometry(), s.units())?;
+    Ok(reply)
+}
+
 fn propose(s: &mut Session, p: &Value) -> Result<Value> {
+    walls(s, p)
+}
+
+/// The proposal of `p` (in the geometry's frame).
+fn walls(s: &Session, p: &Value) -> Result<Value> {
     let (solid, max) = asked(s, p)?;
     let found = design(s)?.walls(&solid, max)?;
     let wall = |w: &Wall| {
@@ -474,6 +489,21 @@ mod tests {
         let r = s.execute("geometry.midsurface", &json!({"name": "Mid", "body": "Plate", "max_thickness": 25, "review": true})).unwrap();
         assert!(near(&r["area"], 1200.0) && near(&r["sheets"][0]["thickness"], 20.0), "{r}");
         assert!(r["warnings"][0].as_str().unwrap().contains("chunky"), "{r}");
+    }
+
+    /// The form's quiet proposal is the command's reply in the display units, and leaves no trace.
+    #[test]
+    fn the_quiet_proposal_is_the_commands_reply() {
+        let (_dir, mut s) = scripted(plate(2.0));
+        s.execute("model.units", &json!({"system": "in-lbf-s-psi"})).unwrap();
+        let before = (s.revision(), s.journal.len(), s.undo_depth());
+        let quiet = super::proposal(&s, &json!({"body": "Plate"})).unwrap();
+        assert_eq!(before, (s.revision(), s.journal.len(), s.undo_depth()));
+        let reply = s.execute("geometry.midsurface.propose", &json!({"body": "Plate"})).unwrap();
+        for key in ["walls", "uncovered", "max_thickness", "summary", "units"] {
+            assert_eq!(quiet[key], reply[key], "{key}");
+        }
+        assert!(near(&quiet["walls"][0]["thickness"], 2.0 / 25.4) && quiet["units"]["length"] == "in", "{quiet}");
     }
 
     /// SolidCraft's notes write lengths in the geometry's units: shown in the display's.

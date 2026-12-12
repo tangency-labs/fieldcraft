@@ -152,6 +152,7 @@ pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value
         ("mesh.seed.face", _) if empty("faces") => Some("Click the faces to seed in the view."),
         ("mesh.size.set", Some(Target::Faces)) if empty("faces") => Some("Click the faces to refine in the view."),
         ("mesh.size.set", Some(Target::Bodies)) if empty("bodies") => Some("Click the bodies to refine in the view."),
+        (_, Some(Target::Body)) if empty("body") => Some("Click the solid in the view."),
         (_, Some(Target::Set)) if empty("set") => Some("Click the region in the view, or choose a set."),
         (_, Some(Target::TargetSet)) if params.get("target").is_none_or(Value::is_null) => Some("Click the region in the view, or choose a target."),
         _ => None,

@@ -53,6 +53,7 @@ pub mod links;
 pub mod menu;
 mod mesher_form;
 mod message;
+mod midsurface_form;
 pub mod monitor;
 pub mod navigation;
 pub mod node_move;
@@ -553,6 +554,8 @@ const LIT_ALPHA: f64 = 0.45;
 /// What `mesh.hex.detect` replied for the open Hex form, by model revision, display units and
 /// the query ([`mesher_form::detect_params`]).
 type HexDetect = (Option<(u64, String, String)>, Option<Arc<mesher_form::Detected>>);
+/// The Midsurface form's proposal and what it was asked for: (revision, display units, query).
+type MidPropose = (Option<(u64, String, String)>, Option<Arc<midsurface_form::Proposed>>);
 
 /// A mark of the open Hex form drawn in screen space over the view (`viewport::hex_marks`): the
 /// line from the source to the target, its arrowhead at `to` and its `label` at its middle.
@@ -600,6 +603,7 @@ pub struct ModelApp {
     /// The Hex form's active pick box, chosen for one opening and method: (opening, method, slot).
     hex_slot: Option<(u64, String, selection::Slot)>,
     hex_detect: HexDetect,
+    mid_propose: MidPropose,
     /// The open Hex form's marks drawn in screen space, made with the overlay ([`HexMark`]).
     pub(crate) hex_marks: Vec<HexMark>,
     auto_size: std::cell::RefCell<AutoSize>,
@@ -857,6 +861,7 @@ impl ModelApp {
             face_words: Default::default(),
             hex_slot: None,
             hex_detect: Default::default(),
+            mid_propose: Default::default(),
             hex_marks: Vec::new(),
             auto_size: Default::default(),
             fluid_note: Default::default(),
@@ -1434,17 +1439,22 @@ impl ModelApp {
         self.refused = Some(u);
     }
 
-    /// The name a new item of command `id` starts with: `<Kind>-<n>`, the first not taken.
+    /// The name a new item of command `id` starts with: `<Kind>-<n>`, the first not taken; a
+    /// midsurface is `Mid`, then `Mid-2`.
     fn default_name(&self, id: &str) -> Option<String> {
         use fieldcraft_engine::schema::Collection;
         let (base, collection) = match id {
             "geometry.datum" | "geometry.datum.axis" | "geometry.datum.point" => ("Datum", Collection::Datum),
             "geometry.partition" => ("Partition", Collection::Partition),
             "mesh.size.set" => ("Size", Collection::SizeControl),
+            midsurface_form::COMMAND => ("Mid", Collection::Midsurface),
             _ => return None,
         };
         let taken = self.session.names(collection);
-        (1..=fieldcraft_engine::schema::MAX_NAMES).map(|n| format!("{base}-{n}")).find(|n| !taken.contains(n))
+        let bare = collection == Collection::Midsurface;
+        (1..=fieldcraft_engine::schema::MAX_NAMES)
+            .map(|n| if bare && n == 1 { base.to_string() } else { format!("{base}-{n}") })
+            .find(|n| !taken.contains(n))
     }
 
     /// A reference field's "Create …": open the command that makes an item of `collection` over
@@ -2049,6 +2059,43 @@ impl ModelApp {
             self.hex_detect = (Some(key), Some(Arc::new(found)));
         }
         self.hex_detect.1.clone()
+    }
+
+    /// The walls the open Midsurface form would make surfaces of (`geometry.midsurface.propose`),
+    /// looked up once per model revision, display units and solid and largest thickness; `None`
+    /// for another form, or while it has no solid.
+    pub(crate) fn midsurface_proposal(&mut self) -> Option<Arc<midsurface_form::Proposed>> {
+        let d = self.dialog.as_ref().filter(|d| d.command == midsurface_form::COMMAND)?;
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let query = midsurface_form::query(params.as_object()?)?;
+        let key = (self.session.revision(), self.session.units().label(), query.to_string());
+        if self.mid_propose.0.as_ref() != Some(&key) {
+            // The quiet query, not the command: nothing is journalled, undone or reported.
+            let found = fieldcraft_engine::cmd::midsurface_proposal(&self.session, &query).map_err(|e| e.to_string());
+            self.mid_propose = (Some(key), Some(Arc::new(found)));
+        }
+        self.mid_propose.1.clone()
+    }
+
+    /// The open Midsurface form's walls drawn over the scene: those it builds lit by thickness
+    /// (one thickness in the accent, several along the contour scale), and the faces no surface
+    /// stands for in the warning tint.
+    fn midsurface_overlay(&mut self, s: &mut Scene, t: &theme::Tokens) {
+        let Some(proposed) = self.midsurface_proposal() else { return };
+        let Some(params) = self.dialog.as_ref().and_then(|d| serde_json::from_str::<Value>(&d.text).ok()) else { return };
+        let Some(params) = params.as_object() else { return };
+        let words = self.face_words();
+        let card = midsurface_form::card(Some(&*proposed), params, self.session.units(), &words);
+        let face = |f: &str| fieldcraft_model::GeometryRef::face(card.body.as_str(), f).ok().map(selection::Item::Geometry);
+        let chosen: Vec<&midsurface_form::WallRow> = card.walls.iter().filter(|w| w.chosen).collect();
+        let range = chosen.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), w| (lo.min(w.thickness), hi.max(w.thickness)));
+        for w in chosen {
+            let colour = midsurface_form::thickness_colour(w.thickness, range, &t.contour, t.accent);
+            let items: Vec<selection::Item> = [w.a.as_str(), w.b.as_str()].into_iter().filter_map(face).collect();
+            self.lit(s, &items, colour);
+        }
+        let uncovered: Vec<selection::Item> = card.uncovered.iter().filter_map(|u| face(&u.face)).collect();
+        self.lit(s, &uncovered, t.warm);
     }
 
     /// The open Hex form's method drawn over the scene, on each body: the source faces in the
@@ -2727,9 +2774,10 @@ impl ModelApp {
         let relax_key = self.dialog.as_ref().filter(|d| d.command == "mesh.node.relax").map(|d| d.text.clone());
         let move_key = self.dialog.as_ref().filter(|d| d.command == node_move::COMMAND).map(|d| (d.text.clone(), self.node_move_pending()));
         let hex_key = self.dialog.as_ref().filter(|d| d.command == "mesh.hex.generate").map(|d| d.text.clone());
+        let mid_key = self.dialog.as_ref().filter(|d| d.command == midsurface_form::COMMAND).map(|d| d.text.clone());
         // Over result contours the selection is an outline, as the hover is (#207).
         let fill = self.plot.1.is_none();
-        let selected = hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, fill).hash(h));
+        let selected = hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, &mid_key, fill).hash(h));
         let key = hash(&|h| (selected, self.pick.hover_generation).hash(h));
         if self.pick.overlay.0 == Some(key) {
             return (key, self.pick.overlay.1.clone());
@@ -2780,6 +2828,10 @@ impl ModelApp {
             // What the open Hex form's method uses.
             if fill && hex_key.is_some() {
                 self.hex_overlay(&mut s, &t);
+            }
+            // The walls the open Midsurface form makes surfaces of, and what it cannot cover.
+            if fill && mid_key.is_some() {
+                self.midsurface_overlay(&mut s, &t);
             }
             self.pick.selected_overlay = (Some(selected), Arc::new(s));
         }
@@ -3015,6 +3067,17 @@ impl ModelApp {
                     out.remove("body");
                     out.insert("bodies".into(), json!(bodies));
                 }
+                Value::Object(out)
+            }
+            selection::Target::Body => {
+                let bodies = selection::bodies(&self.pick.selection).ok_or("no geometry is selected: pick the solid with Select: Bodies")?;
+                let mut out = params.as_object().cloned().unwrap_or_default();
+                let body = bodies.into_iter().next_back();
+                // The walls chosen are another solid's faces.
+                if out.get("body").and_then(Value::as_str) != body.as_deref() {
+                    out.remove("walls");
+                }
+                out.insert("body".into(), json!(body));
                 Value::Object(out)
             }
             selection::Target::Set | selection::Target::TargetSet => {
@@ -3361,7 +3424,12 @@ impl ModelApp {
                     }
                 }
             }
-            selection::Target::ExtrudeFaces | selection::Target::Members | selection::Target::Position | selection::Target::DatumPoint => {
+            // The solid stays when the picks are cleared.
+            selection::Target::Body
+            | selection::Target::ExtrudeFaces
+            | selection::Target::Members
+            | selection::Target::Position
+            | selection::Target::DatumPoint => {
                 return;
             }
         }
@@ -4561,6 +4629,57 @@ mod tests {
         let after = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
         assert_eq!(after, before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A design saved by SolidCraft, from the geometry crate's test designs.
+    fn test_design(name: &str) -> String {
+        format!("{}/../geometry/tests/designs/solidcraft-0.57.0/{name}.solidcraft", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// The Midsurface form opens on the hollow box's walls, quietly: its only solid, a given
+    /// name, six clear 2 mm walls lit on the model and nothing uncovered; Run makes six surfaces,
+    /// the feed says so and offers the quad surface mesh.
+    #[test]
+    fn the_midsurface_form_opens_on_the_walls_it_found() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("hollow-box")})).unwrap();
+        app.start("geometry.midsurface").unwrap();
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!((params["name"].as_str(), params["body"].as_str()), (Some("Mid"), Some("Case")), "{params}");
+        let before = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
+        let proposed = app.midsurface_proposal().unwrap();
+        let after = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
+        assert_eq!(after, before, "the proposal leaves no trace");
+        let words = app.face_words();
+        let card = midsurface_form::card(Some(&*proposed), params.as_object().unwrap(), app.session.units(), &words);
+        assert!(card.walls.len() == 6 && card.walls.iter().all(|w| w.chosen && w.clear), "{card:?}");
+        assert!(card.headline.starts_with("6 walls, all 2 mm · "), "{}", card.headline);
+        assert!(card.places.ends_with(": every one clear") && card.uncovered.is_empty(), "{card:?}");
+        assert_eq!(card.run_label.as_deref(), Some("Make 6 surfaces"));
+        let (_, overlay) = app.overlay();
+        assert!(!overlay.tris.is_empty(), "the walls are lit");
+        app.run_dialog().unwrap();
+        let line = app.feed.newest().next().map(|e| e.line.clone()).unwrap_or_default();
+        assert!(line.starts_with("Case › Mid: 6 surfaces, ") && line.ends_with(", 2 mm"), "{line}");
+        assert_eq!(app.feed.newest().next().map(|e| e.follow), Some(study::Follow::SurfaceMesh));
+        assert_eq!(app.default_name("geometry.midsurface").as_deref(), Some("Mid-2"));
+    }
+
+    /// The open tray with a post: five walls, and the post's faces, which no wall stands for, in
+    /// the Not covered box with what to do.
+    #[test]
+    fn the_midsurface_form_says_what_it_cannot_cover() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("open-tray-post")})).unwrap();
+        app.start("geometry.midsurface").unwrap();
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        let proposed = app.midsurface_proposal().unwrap();
+        let words = app.face_words();
+        let card = midsurface_form::card(Some(&*proposed), params.as_object().unwrap(), app.session.units(), &words);
+        assert_eq!(card.walls.iter().filter(|w| w.chosen).count(), 5, "{card:?}");
+        assert!(!card.uncovered.is_empty(), "the post's side faces nothing: {card:?}");
+        assert!(card.advice.is_some() && card.uncovered.iter().all(|u| !u.why.contains('_')), "{card:?}");
+        assert_eq!(card.run_label.as_deref(), Some("Make 5 surfaces"));
     }
 
     /// The Hex form's Extrude draws its grid: the source grid and layer lines over the model, its
