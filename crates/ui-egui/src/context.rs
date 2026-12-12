@@ -640,10 +640,6 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     if divides {
                         rows_changed |= crate::pick_form::divide_row(ui, form_id, &mut obj, divide);
                     }
-                    // A mesher's form and Global Size's are short enough to need no heading.
-                    if size_line.is_none() && !mid && spec_id != "mesh.size.global" {
-                        kit::section_heading(ui, "Parameters");
-                    }
                     let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
                     let step = obj.get("step").and_then(Value::as_str);
                     let field_choices = (spec.id == "results.contour")
@@ -767,7 +763,6 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     d.touched.extend(out.touched);
                 }
                 _ => {
-                    kit::section_heading(ui, "Parameters");
                     kit::status_line(ui, "These parameters do not fit this form: cancel it and start the command again", kit::StatusTone::Error);
                 }
             }
