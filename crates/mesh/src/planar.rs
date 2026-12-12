@@ -14,9 +14,10 @@
 
 use std::collections::BTreeMap;
 
-use fieldcraft_model::ElementKind;
+use fieldcraft_model::{ElementKind, SeedConstraint};
 
 use crate::quad::{QuadOptions, free_quad_mesh, free_tri_mesh};
+use crate::seeds::EdgeSeed;
 use crate::size::{UniformSize, divide_polyline, edge_divisions, even_divisions, ideal_divisions};
 use crate::surface::weld::weld;
 use crate::{Error, Result};
@@ -52,6 +53,23 @@ const CORNER_ANGLE: f64 = std::f64::consts::PI / 6.0;
 /// Mesh the region bounded by `loops` with elements of `kind` (tri3, tri6, quad4 or quad8) of
 /// about `size`.
 pub fn mesh_region(loops: &[Vec<Curve>], kind: ElementKind, size: f64, opts: &QuadOptions) -> Result<PlanarMesh> {
+    mesh_region_seeded(loops, kind, size, &[], 0.0, opts)
+}
+
+/// [`mesh_region`] with the edge seeds `seeds` (their polylines in the region's frame, the plane
+/// at z = 0) on the boundary curves they match within `tol` ([`crate::seeds`]): a seeded curve
+/// takes the seed's count (at least it for `min`) and spacing. A quad mesh needs an even number of
+/// divisions round each loop; an odd sum is made even on a curve whose count may change (unseeded,
+/// or seeded `min` or `free`), and is an error naming the seeds when every curve of the loop is
+/// seeded `exact`.
+pub fn mesh_region_seeded(
+    loops: &[Vec<Curve>],
+    kind: ElementKind,
+    size: f64,
+    seeds: &[EdgeSeed],
+    tol: f64,
+    opts: &QuadOptions,
+) -> Result<PlanarMesh> {
     if kind.dimension() != 2 {
         return Err(Error::Invalid(format!("a planar mesh has tri3, tri6, quad4 or quad8 elements, not {}", kind.name())));
     }
@@ -78,10 +96,34 @@ pub fn mesh_region(loops: &[Vec<Curve>], kind: ElementKind, size: f64, opts: &Qu
                 c.points.iter().chain(next.as_ref()).map(|p| [p[0], p[1], 0.0]).collect()
             })
             .collect();
+        let seeded = crate::seeds::match_curves(seeds, &polylines, tol)?;
+        let seed_of = |c: usize| seeded.get(c).copied().flatten().and_then(|(i, rev)| Some((seeds.get(i)?, rev)));
         let mut counts: Vec<usize> = polylines
             .iter()
-            .map(|p| if quads { ideal_divisions(&field, p).and_then(even_divisions) } else { edge_divisions(&field, p) })
+            .enumerate()
+            .map(|(c, p)| {
+                let own = if quads { ideal_divisions(&field, p).and_then(even_divisions) } else { edge_divisions(&field, p) }?;
+                Ok(match seed_of(c) {
+                    Some((seed, _)) if seed.constraint == SeedConstraint::Min => seed.count.max(1).max(own),
+                    Some((seed, _)) => seed.count.max(1),
+                    None => own,
+                })
+            })
             .collect::<Result<_>>()?;
+        // A curve whose count may change: unseeded, or seeded `min` or `free`.
+        let free = |c: usize| seed_of(c).is_none_or(|(seed, _)| seed.constraint != SeedConstraint::Exact);
+        if quads && counts.iter().sum::<usize>() % 2 == 1 {
+            let Some(c) = (0..counts.len()).filter(|&c| free(c)).max_by(|&a, &b| counts[a].cmp(&counts[b]).then(b.cmp(&a))) else {
+                let named: Vec<String> = (0..counts.len()).filter_map(seed_of).map(|(seed, _)| seed.describe()).collect();
+                return Err(Error::Invalid(format!(
+                    "the edge seeds {} give an odd number of divisions round a loop, and a quad mesh needs an even one: change one seed's count",
+                    named.join(", ")
+                )));
+            };
+            if let Some(n) = counts.get_mut(c) {
+                *n += 1;
+            }
+        }
         // Enough points per loop for the meshers: 3 for triangles; 4 for a lone quad loop, 6 with
         // holes.
         let least = if !quads {
@@ -92,14 +134,25 @@ pub fn mesh_region(loops: &[Vec<Curve>], kind: ElementKind, size: f64, opts: &Qu
             4
         };
         while counts.iter().sum::<usize>() < least {
-            let longest = (0..counts.len()).max_by(|&a, &b| counts[a].cmp(&counts[b]).then(b.cmp(&a))).unwrap_or(0);
+            let pick =
+                |only_free: bool| (0..counts.len()).filter(|&c| !only_free || free(c)).max_by(|&a, &b| counts[a].cmp(&counts[b]).then(b.cmp(&a)));
+            let longest = pick(true).or_else(|| pick(false)).unwrap_or(0);
             if let Some(c) = counts.get_mut(longest) {
                 *c += if quads { 2 } else { 1 };
             }
         }
         let mut pts = Vec::new();
-        for ((poly, n), curve) in polylines.iter().zip(&counts).zip(curves) {
-            let fine = divide_polyline(&field, poly, if quadratic { 2 * n } else { *n })?;
+        for (c, ((poly, n), curve)) in polylines.iter().zip(&counts).zip(curves).enumerate() {
+            let fine = match seed_of(c).filter(|(seed, _)| seed.count == *n) {
+                // The seed's spacing, mid-side points halfway along each division.
+                Some((seed, reversed)) => {
+                    let f = seed.fractions(*n, reversed);
+                    let fractions: Vec<f64> =
+                        if quadratic { f.windows(2).flat_map(|w| [w[0], 0.5 * (w[0] + w[1])]).chain(f.last().copied()).collect() } else { f };
+                    crate::seeds::place(poly, &fractions)?
+                }
+                None => divide_polyline(&field, poly, if quadratic { 2 * n } else { *n })?,
+            };
             let step = if quadratic { 2 } else { 1 };
             if let Some(id) = curve.id {
                 curve_starts.push((boundary.iter().map(Vec::len).sum::<usize>() + pts.len(), id));
