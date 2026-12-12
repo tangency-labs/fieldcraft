@@ -267,7 +267,12 @@ pub fn replacement(s: &Session, command: &str, params: &Value) -> Option<Replace
 
 /// `n` with thousands separators: 7274 → "7,274".
 pub fn thousands(n: usize) -> String {
-    let digits = n.to_string();
+    grouped(&n.to_string())
+}
+
+/// A run of digits with a comma between each group of three from the right: the one thousands
+/// rule of every count and quantity shown ("4,768 mm²", "7,274 hex20").
+pub fn grouped(digits: &str) -> String {
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
@@ -292,6 +297,7 @@ mod tests {
         assert_eq!(thousands(7274), "7,274");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1_000_000), "1,000,000");
+        assert_eq!(grouped("4768"), "4,768");
     }
 
     /// A 20 × 10 × 10 box split at x = 10, opened as `Box.1` (x < 10) and `Box.2`.

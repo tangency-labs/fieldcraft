@@ -454,12 +454,12 @@ mod tests {
     #[test]
     fn the_card_says_the_walls_and_what_it_cannot_cover() {
         let card = card(Some(&proposal()), &params(json!({"name": "Mid", "body": "Case"})), &mm(), &words());
-        assert_eq!(card.headline, "3 walls, all 2 mm · 3\u{2009}000 mm²");
+        assert_eq!(card.headline, "3 walls, all 2 mm · 3,000 mm²");
         assert_eq!(card.places, "bottom, 2 sides; 1 wall needs a decision");
         assert_eq!(card.run_label.as_deref(), Some("Make 3 surfaces"));
         assert_eq!(card.waits, None);
         let lid = &card.walls[3];
-        assert!(!lid.chosen && lid.faces == "Face 6 · top and F12" && lid.detail == "top · 5 mm · 1\u{2009}000 mm²", "{lid:?}");
+        assert!(!lid.chosen && lid.faces == "Face 6 · top and F12" && lid.detail == "top · 5 mm · 1,000 mm²", "{lid:?}");
         assert_eq!(lid.notes, ["Face 6 · top spans about 2.0 times its thickness, below 5.0: chunky"]);
         let why: Vec<(&str, &str)> = card.uncovered.iter().map(|u| (u.word.as_str(), u.why.as_str())).collect();
         assert_eq!(why, [("Face 13 · top", "7 mm thick, more than the largest thickness"), ("Face 14", "faces nothing across the material")]);
@@ -478,7 +478,7 @@ mod tests {
         toggle(&first, 3, &mut p);
         assert_eq!(p["walls"].as_array().map(Vec::len), Some(4));
         let all = card(Some(&proposal()), &p, &mm(), &words());
-        assert_eq!((all.headline.as_str(), all.run_label.as_deref()), ("4 walls, 2–5 mm · 4\u{2009}000 mm²", Some("Make 4 surfaces")));
+        assert_eq!((all.headline.as_str(), all.run_label.as_deref()), ("4 walls, 2–5 mm · 4,000 mm²", Some("Make 4 surfaces")));
         toggle(&all, 3, &mut p);
         assert!(!p.contains_key("walls"), "the clear walls are the command's own default: {p:?}");
         for i in 0..3 {
