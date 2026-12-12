@@ -1,9 +1,10 @@
-//! Structured hexahedral meshing of the open design's bodies or of imported surfaces.
+//! Structured hexahedral meshing of the open design's bodies or of imported surfaces, and
+//! `mesh.hex.detect`, what each structured method would use without meshing.
 
 use crate::schema::ProblemKind;
 
 use fieldcraft_geometry::{FaceSurface, Shape, SurfaceMesh};
-use fieldcraft_mesh::hex::{BoundaryFace, Cell, HexMesh, HexMethod, HexOptions, MAX_CELLS, Surface, hex_mesh, hex_mesh_cells};
+use fieldcraft_mesh::hex::{BoundaryFace, Cell, HexHints, HexMesh, HexMethod, HexOptions, MAX_CELLS, Surface, hex_mesh, hex_mesh_cells, hex_plan};
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::{DEFAULT_RELATIVE_TOLERANCE, MIN_RELATIVE_TOLERANCE};
 use fieldcraft_model::{GeometryRef, Model};
@@ -16,11 +17,21 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.hex.generate",
     label: "Hex Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, each meshed as if named alone, all in one step; default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal)} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts and quality; a body no structured method fits is an error that says why"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, each meshed as if named alone, all in one step; default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), and, for one body, what the method is held to: "source": "F2:top" (the face a sweep starts from; for an extrusion, a planar cap whose normal is the direction), "target": "F2:start" (the face a one-to-one sweep ends on), "direction": an edge name or [x, y, z] (the extrusion direction), "axis": a straight edge's name or a datum axis's (the axis of revolution); a face, direction or axis the method cannot use is an error that says why} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts and quality; a body no structured method fits is an error that says why"#,
     form: Some(super::forms::HEX_GENERATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
     run: hex_generate,
+};
+
+pub const HEX_DETECT: CommandSpec = CommandSpec {
+    id: "mesh.hex.detect",
+    label: "Find Hex Methods",
+    params: r#"the parameters of mesh.hex.generate (the body or bodies, and `source`, `target`, `direction` and `axis` for one body) — meshes nothing: per body, what each structured method would use, in the order Automatic tries them: `extrude` (its `source` and `target` caps, `direction` and the `length` it spans, `levels`), `sweep` (`source`, `target`, `linking` four-sided faces), `revolve` (`axis` {point, direction}, `full_turn`, `levels`), `mapped` (`sides`: six faces, or `sphere`), or for a method that does not fit, `why`; and `automatic`, the method Automatic would use"#,
+    form: Some(super::forms::HEX_GENERATE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Design],
+    run: hex_detect,
 };
 
 /// Bodies at most a command meshes.
@@ -47,6 +58,8 @@ pub(super) struct Input {
     /// design), its edges of one face; 0 for a solid. A closed face's seam also bounds one face,
     /// so the volume tells a solid with seams from a sheet.
     pub(super) sheet: usize,
+    /// What the structured methods are held to ([`hints`]).
+    pub(super) hints: HexHints,
 }
 
 /// The boundary surface a structured hex mesher takes for body `b`: its tessellation welded as
@@ -98,7 +111,7 @@ pub(super) fn shape_input(shape: &Shape, tolerance: Option<f64>) -> Result<Input
     let (mesh, pieces) = shape.tessellate_pieces(tol)?;
     let one_face = mesh.edge_faces.iter().filter(|f| f.len() == 1).count();
     let sheet = if one_face == 0 || encloses_volume(shape, tol) { 0 } else { one_face };
-    Ok(Input { name: shape.name.clone(), mesh, surfaces, face_names, diagonal: diag, seeds: Vec::new(), pieces, sheet })
+    Ok(Input { name: shape.name.clone(), mesh, surfaces, face_names, diagonal: diag, seeds: Vec::new(), pieces, sheet, hints: HexHints::default() })
 }
 
 /// Whether `shape` encloses a volume: its mean thickness (twice its volume over its area, a
@@ -384,7 +397,7 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
             EngineError::Params(format!("`method` must be one of {}", names.join(", ")))
         })?,
     };
-    let bodies = inputs(s, p)?;
+    let bodies = held(s, p, inputs(s, p)?)?;
     let sizing = super::sizes::sizing(s)?;
     let mut meshes: Vec<(Input, HexMesh)> = Vec::with_capacity(bodies.len());
     for b in bodies {
@@ -416,6 +429,136 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
     Ok(cleared.report(s, json!({"bodies": report, "nodes": nodes, "elements": elements})))
 }
 
+/// `bodies` with what `p` holds the structured methods to (`source`, `target`, `direction`,
+/// `axis`), which take one body.
+fn held(s: &Session, p: &Value, mut bodies: Vec<Input>) -> Result<Vec<Input>> {
+    let given = ["source", "target", "direction", "axis"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()));
+    match (given, bodies.as_mut_slice()) {
+        (None, _) => {}
+        (Some(_), [b]) => b.hints = hints(s, p, b)?,
+        (Some(key), _) => return Err(EngineError::invalid(key, "holds the method on one body: name it with `body`")),
+    }
+    Ok(bodies)
+}
+
+/// Most a straight edge's polyline may stray from its chord, relative to the chord's length.
+const STRAIGHT: f64 = 1e-6; // unit-factors: relative to the edge's length
+
+/// The faces, direction and axis `p` holds body `b`'s structured methods to.
+fn hints(s: &Session, p: &Value, b: &Input) -> Result<HexHints> {
+    let face = |key: &str| -> Result<Option<u32>> {
+        let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+        let name = v.as_str().ok_or_else(|| EngineError::param(key, ProblemKind::NotAName))?;
+        let tag = b.face_names.iter().position(|n| n == name).and_then(|i| u32::try_from(i).ok());
+        tag.map(Some).ok_or_else(|| EngineError::invalid(key, format!("body `{}` has no face `{name}` (geometry.bodies lists them)", b.name)))
+    };
+    // A straight edge of the body by name: a point on it and its direction.
+    let edge = |key: &str, name: &str| -> Result<([f64; 3], [f64; 3])> {
+        let shape = s.design.as_deref().and_then(|d| d.body(&b.name)).ok_or_else(|| no_body(s, &b.name))?;
+        let edges = shape.edges()?;
+        let e = edges.iter().find(|e| e.name == name).ok_or_else(|| EngineError::invalid(key, format!("body `{}` has no edge `{name}`", b.name)))?;
+        let (Some(&a), Some(&z)) = (e.points.first(), e.points.last()) else {
+            return Err(EngineError::invalid(key, format!("edge `{name}` has no points")));
+        };
+        let d = [z[0] - a[0], z[1] - a[1], z[2] - a[2]];
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let off = |q: &[f64; 3]| {
+            let w = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
+            let t = (w[0] * d[0] + w[1] * d[1] + w[2] * d[2]) / (length * length);
+            ((w[0] - t * d[0]).powi(2) + (w[1] - t * d[1]).powi(2) + (w[2] - t * d[2]).powi(2)).sqrt()
+        };
+        if !(length > 0.0) || e.points.iter().any(|q| off(q) > STRAIGHT * length) {
+            return Err(EngineError::invalid(key, format!("edge `{name}` is not straight: pick a straight edge")));
+        }
+        Ok((a, d))
+    };
+    let direction = match p.get("direction").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::String(name)) => Some(edge("direction", name)?.1),
+        Some(v) => {
+            let d: [f64; 3] =
+                serde_json::from_value(v.clone()).map_err(|_| EngineError::invalid("direction", "must be an edge name or [x, y, z]"))?;
+            if !d.iter().all(|c| c.is_finite()) || d.iter().all(|c| *c == 0.0) {
+                return Err(EngineError::invalid("direction", "must be a finite vector of some length"));
+            }
+            Some(d)
+        }
+    };
+    let axis = match p.get("axis").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::String(name)) => match s.model.datums().get(name.as_str()).and_then(|d| d.axis()) {
+            Some(axis) => Some(axis),
+            None => Some(edge("axis", name)?),
+        },
+        Some(_) => return Err(EngineError::invalid("axis", "must be a straight edge's name or a datum axis's")),
+    };
+    Ok(HexHints { source: face("source")?, target: face("target")?, direction, axis })
+}
+
+/// What `mesh.hex.detect` replies for `params` (typed in the session's input units), worked out
+/// on a copy of the model in the geometry's frame: nothing is journalled, undone or reported, for
+/// a form's live display.
+pub fn detect(s: &Session, params: &Value) -> Result<Value> {
+    let mut framed = crate::units::geometry_session(s)?;
+    let params = crate::units::geometry_params(s, HEX_DETECT.id, params)?;
+    let mut reply = hex_detect(&mut framed, &params)?;
+    crate::units::convert_reply(HEX_DETECT.id, &mut reply, crate::units::geometry(), s.units())?;
+    Ok(reply)
+}
+
+/// `mesh.hex.detect`: what each structured method would use on each body.
+fn hex_detect(s: &mut Session, p: &Value) -> Result<Value> {
+    let bodies = held(s, p, inputs(s, p)?)?;
+    let sizing = super::sizes::sizing(s)?;
+    let p = &super::sizes::sized(s, p);
+    let size = number(p, "size")?;
+    let mut out = Vec::with_capacity(bodies.len());
+    for b in &bodies {
+        if !(b.diagonal > 0.0 && b.diagonal.is_finite()) {
+            return Err(EngineError::Params(format!("body `{}` has no extent", b.name)));
+        }
+        let surface_options = super::mesh::surface_options(p, &b.mesh)?;
+        let surface = hex_surface(&surface_options, b).map_err(|e| EngineError::context(format!("body `{}`", b.name), e))?;
+        let options = HexOptions { seeds: b.seeds.clone(), hints: b.hints.clone(), ..HexOptions::default() };
+        let field = sizing.field(&b.name, sizing.body_size(&b.name, size.unwrap_or(DEFAULT_RELATIVE_SIZE * b.diagonal)))?;
+        let plans = hex_plan(&surface, &b.surfaces, &field, &options).map_err(|e| EngineError::of_body(&b.name, e))?;
+        let name = |tag: &u32| b.face_names.get(*tag as usize).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| tag.to_string());
+        let names = |tags: &[u32]| tags.iter().map(name).collect::<Vec<_>>();
+        let mut methods = serde_json::Map::new();
+        let mut automatic = Value::Null;
+        for plan in &plans {
+            let v = match &plan.found {
+                Ok(f) => {
+                    if automatic.is_null() {
+                        automatic = json!(plan.method.name());
+                    }
+                    let mut v = json!({"source": names(&f.sources), "target": names(&f.targets), "levels": f.levels});
+                    if let Some((d, length)) = f.direction {
+                        v["direction"] = json!(d);
+                        v["length"] = json!(length);
+                    }
+                    if let Some((point, along, full)) = f.axis {
+                        v["axis"] = json!({"point": point, "direction": along});
+                        v["full_turn"] = json!(full);
+                    }
+                    if plan.method == HexMethod::Sweep {
+                        v["linking"] = json!(f.linking);
+                    }
+                    if plan.method == HexMethod::Mapped {
+                        v["sides"] = json!(names(&f.sides));
+                        v["sphere"] = json!(f.sphere);
+                    }
+                    v
+                }
+                Err(why) => json!({"why": crate::units::mesh_text(s, why)}),
+            };
+            methods.insert(plan.method.name().to_string(), v);
+        }
+        out.push(json!({"body": b.name, "automatic": automatic, "methods": methods}));
+    }
+    Ok(json!({"bodies": out}))
+}
+
 /// Mesh one body with `method` (hex20 when `quadratic`) at `size` (default: from its extent) and
 /// the size controls of `sizing`; the model is not touched. Errors name the body.
 pub(super) fn hex_body(p: &Value, b: &Input, method: HexMethod, quadratic: bool, size: Option<f64>, sizing: &Sizing) -> Result<HexMesh> {
@@ -441,6 +584,7 @@ pub(super) fn hex_body(p: &Value, b: &Input, method: HexMethod, quadratic: bool,
         max_elements: fieldcraft_model::MAX_ELEMENTS / 8,
         seeds: b.seeds.clone(),
         sphere_cube_ratio,
+        hints: b.hints.clone(),
         ..defaults
     };
     let field = sizing.field(&b.name, h)?;
@@ -521,6 +665,54 @@ pub(super) fn tag_faces(
 pub(in crate::cmd) mod tests {
     use super::*;
     use fieldcraft_geometry::sample::Plate;
+
+    /// The plate (a slab with a hole through it) extrudes through its thickness: detection names
+    /// the method Automatic picks, its caps, direction and levels, and why the others do not fit,
+    /// meshing nothing; a source face held to the plate's end, across the hole, says why it fails.
+    #[test]
+    fn detect_names_what_each_method_uses() {
+        let (mut s, _) = super::super::datum::tests::plate();
+        let r = s.execute("mesh.hex.detect", &json!({"body": "Body1"})).unwrap();
+        let before = (s.revision(), s.journal.len());
+        assert_eq!(detect(&s, &json!({"body": "Body1"})).unwrap(), r, "the quiet query replies as the command");
+        assert_eq!((s.revision(), s.journal.len()), before, "and leaves no step");
+        let body = &r["bodies"][0];
+        assert_eq!(body["automatic"], "extrude", "{r}");
+        let extrude = &body["methods"]["extrude"];
+        assert!(extrude["levels"].as_u64().is_some_and(|l| l >= 2), "{r}");
+        assert!(extrude["source"].as_array().is_some_and(|f| !f.is_empty()) && extrude["direction"].is_array(), "{r}");
+        assert!(body["methods"]["mapped"]["why"].is_string(), "a holed plate is no six-sided block: {r}");
+        assert!(s.model.elements().is_empty(), "nothing is meshed");
+        let end = super::super::sizes::tests::face_at_x(&s, 40.0);
+        let r = s.execute("mesh.hex.detect", &json!({"body": "Body1", "source": end})).unwrap();
+        assert!(r["bodies"][0]["methods"]["extrude"]["why"].is_string(), "the hole runs across the end's normal: {r}");
+        let r = s.execute("mesh.hex.detect", &json!({"body": "Body1", "direction": [0, 0, 1]})).unwrap();
+        assert!(r["bodies"][0]["methods"]["extrude"]["levels"].is_number(), "{r}");
+        s.execute("mesh.hex.generate", &json!({"body": "Body1", "size": 5, "method": "extrude", "direction": [0, 0, 1]})).unwrap();
+        assert!(!s.model.elements().is_empty());
+        let e = s.execute("mesh.hex.generate", &json!({"body": "Body1", "size": 5, "method": "extrude", "source": end})).unwrap_err().to_string();
+        assert!(!e.is_empty(), "a source that does not fit is refused");
+    }
+
+    /// Hints that cannot be read are refused, meshing nothing.
+    #[test]
+    fn hostile_hints_never_panic() {
+        let (mut s, _) = super::super::datum::tests::plate();
+        for p in [
+            json!({"body": "Body1", "source": "Nope"}),
+            json!({"body": "Body1", "source": 3}),
+            json!({"body": "Body1", "target": ["F1"]}),
+            json!({"body": "Body1", "direction": [0, 0, 0]}),
+            json!({"body": "Body1", "direction": [0, 0]}),
+            json!({"body": "Body1", "direction": "No|Such"}),
+            json!({"body": "Body1", "axis": [0, 0, 1]}),
+            json!({"body": "Body1", "axis": "No|Such"}),
+        ] {
+            assert!(s.execute("mesh.hex.detect", &p).is_err(), "{p}");
+            assert!(s.execute("mesh.hex.generate", &p).is_err(), "{p}");
+        }
+        assert!(s.model.elements().is_empty());
+    }
 
     fn opened() -> (crate::tests::TempDir, Session) {
         let (dir, path) = crate::tests::sample_design_file(&Plate::default());

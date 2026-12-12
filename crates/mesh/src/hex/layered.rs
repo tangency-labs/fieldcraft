@@ -394,6 +394,30 @@ impl Setup {
     pub(crate) fn level_count(&self) -> usize {
         self.levels.len()
     }
+
+    /// What the frame uses on `brep` (the first body it was made for): the caps at its lowest
+    /// and highest levels, the direction and the length it spans, or the axis and whether the
+    /// body goes all the way round, and the levels.
+    pub(crate) fn found(&self, brep: &Brep) -> super::Found {
+        let roles = self.roles.first().map(Vec::as_slice).unwrap_or_default();
+        let caps: Vec<(f64, u32)> = brep
+            .faces
+            .iter()
+            .zip(roles)
+            .filter(|(_, r)| **r == Role::Cap)
+            .filter_map(|(f, _)| f.vertices.first().map(|&v| (self.frame.coords(brep.point(v)).1, f.id)))
+            .collect();
+        let lo = caps.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+        let hi = caps.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max);
+        let at = |h: f64| caps.iter().filter(|c| (c.0 - h).abs() <= self.h_tol).map(|c| c.1).collect::<Vec<_>>();
+        let (sources, targets) =
+            if caps.is_empty() { (Vec::new(), Vec::new()) } else { (at(lo), if hi - lo > self.h_tol { at(hi) } else { Vec::new() }) };
+        let (direction, axis) = match self.frame {
+            Frame::Translate { d, .. } => (Some((d, if caps.is_empty() { 0.0 } else { hi - lo })), None),
+            Frame::Rotate { o, a, .. } => (None, Some((o, a, caps.is_empty()))),
+        };
+        super::Found { sources, targets, direction, axis, levels: self.levels.len(), ..super::Found::default() }
+    }
 }
 
 /// A size field on the cross-section plane at sweep coordinate `h`.
