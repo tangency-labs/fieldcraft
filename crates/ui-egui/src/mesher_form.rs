@@ -90,19 +90,20 @@ pub(crate) fn size_line(app: &ModelApp) -> SizeLine {
 }
 
 /// What mesher `command` meshes at without a global size, in words, and where that comes from:
-/// the tet mesher's own sizing, else `size` (SI, smallest and largest over the bodies; `None`
-/// when unknown) to three significant figures in the display units, as the panels write lengths.
+/// `size` (SI, smallest and largest over the bodies; `None` when unknown) to three significant
+/// figures in the display units, as the panels write lengths; for the tet mesher, its base size,
+/// which it refines at curves and thin walls.
 fn automatic_text(command: Option<&str>, size: Option<(f64, f64)>, units: &DisplaySystem) -> (String, Option<&'static str>) {
-    if command == Some("mesh.tet.generate") {
-        return ("Automatic: follows curvature and thin walls".into(), None);
-    }
+    let tet = command == Some("mesh.tet.generate");
+    let finer = if tet { ", finer at curves and thin walls" } else { "" };
     let shown = |si: f64| {
         let v = units.express(Quantity::Length, si).ok()?;
         Some(format!("{} {}", crate::describe::quantity(crate::describe::sig3(v)), units.symbol(Quantity::Length)))
     };
     match size.map(|(lo, hi)| (shown(lo), shown(hi))) {
-        Some((Some(lo), Some(hi))) if lo == hi => (format!("Automatic: {lo}"), Some("from the part's size")),
-        Some((Some(lo), Some(hi))) => (format!("Automatic: {lo} to {hi}"), Some("from each part's size")),
+        Some((Some(lo), Some(hi))) if lo == hi => (format!("Automatic: {lo}{finer}"), Some("from the part's size")),
+        Some((Some(lo), Some(hi))) => (format!("Automatic: {lo} to {hi}{finer}"), Some("from each part's size")),
+        _ if tet => ("Automatic: follows curvature and thin walls".into(), None),
         _ => ("Automatic".into(), Some("from the part's size")),
     }
 }
@@ -1126,7 +1127,11 @@ mod tests {
         assert_eq!(text("mesh.hex.generate", Some((0.00409878, 0.00409878))), ("Automatic: 4.1 mm".into(), Some("from the part's size")));
         assert_eq!(text("mesh.hex.octree", Some((0.002, 0.004))), ("Automatic: 2 mm to 4 mm".into(), Some("from each part's size")));
         assert_eq!(text("mesh.shell", None), ("Automatic".into(), Some("from the part's size")));
-        assert_eq!(text("mesh.tet.generate", Some((0.004, 0.004))), ("Automatic: follows curvature and thin walls".into(), None));
+        assert_eq!(
+            text("mesh.tet.generate", Some((0.0051, 0.0051))),
+            ("Automatic: 5.1 mm, finer at curves and thin walls".into(), Some("from the part's size"))
+        );
+        assert_eq!(text("mesh.tet.generate", None), ("Automatic: follows curvature and thin walls".into(), None));
         assert_eq!(count(1, "edge seed"), "1 edge seed");
         assert_eq!(count(3, "local size"), "3 local sizes");
     }

@@ -248,8 +248,9 @@ pub(crate) fn joint_diagonal<'a>(shapes: impl IntoIterator<Item = &'a Shape>) ->
 /// `bodies`, else every body of the open design) when neither its `size` nor the global size is
 /// given: the smallest and largest over the bodies. The structured hex meshers and the shell
 /// mesher take [`DEFAULT_RELATIVE_SIZE`] of the bodies' joint diagonal (one size for the run); the
-/// octree takes it of each body's diagonal. An unknown body, or a command with no automatic size,
-/// is an error.
+/// octree takes it of each body's diagonal; the tetrahedral mesher's base size is each body's
+/// diagonal over [`fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS`], refined below it at curves and
+/// thin walls. An unknown body, or a command with no automatic size, is an error.
 pub fn automatic_size(s: &Session, command: &str, p: &Value) -> Result<(f64, f64)> {
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let names = super::hex::targets(s, p)?;
@@ -260,6 +261,7 @@ pub fn automatic_size(s: &Session, command: &str, p: &Value) -> Result<(f64, f64
             vec![DEFAULT_RELATIVE_SIZE * joint_diagonal(shapes.iter().copied())?]
         }
         "mesh.hex.octree" => each()?.into_iter().map(|d| DEFAULT_RELATIVE_SIZE * d).collect(),
+        "mesh.tet.generate" => each()?.into_iter().map(|d| d / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS).collect(),
         other => return Err(EngineError::Params(format!("`{other}` has no automatic size"))),
     };
     let lo = sizes.iter().copied().fold(f64::INFINITY, f64::min);
@@ -535,6 +537,23 @@ pub(crate) mod tests {
         let given = crate::units::to_geometry_length(lo);
         let at_size = s.execute("mesh.shell", &json!({"body": "Body1", "size": given})).unwrap()["elements"].as_u64().unwrap();
         assert_eq!(automatic, at_size, "the automatic size is the size");
+    }
+
+    /// The tet mesher's automatic size, shown before it runs, is the base size it meshes at:
+    /// a box's diagonal over [`fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS`].
+    #[test]
+    fn the_tet_automatic_size_is_its_base_size() {
+        let (_dir, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"length": 30, "width": 20, "height": 10, "corner": [0, 0, 0], "body_name": "Box"}},
+        ]));
+        let (lo, hi) = automatic_size(&s, "mesh.tet.generate", &json!({})).unwrap();
+        assert_eq!(lo, hi);
+        let want = (30.0f64 * 30.0 + 20.0 * 20.0 + 10.0 * 10.0).sqrt() / fieldcraft_mesh::tet::DEFAULT_ELEMENTS_ACROSS;
+        assert!((crate::units::to_geometry_length(lo) - want).abs() < 1e-9 * want, "{lo}");
+        let r = s.execute("mesh.tet.generate", &json!({"body": "Box"})).unwrap();
+        let meshed = r["bodies"][0]["size"].as_f64().unwrap();
+        assert!((meshed - want).abs() < 1e-9 * want, "{r}");
+        assert!(automatic_size(&s, "mesh.node.move", &json!({})).is_err());
     }
 
     /// A size-3 box in a size-6 mesh makes the tetrahedra inside it those of a size-3 mesh; a
