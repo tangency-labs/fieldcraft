@@ -674,6 +674,30 @@ fn hex_detect(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"bodies": out}))
 }
 
+/// Whether face `face` of design body `body` runs along `d`: it has no area seen along `d` (the sum
+/// of its triangles' areas times |n · d̂| is nil against its area), so no line along `d` meets it.
+fn runs_along(s: &Session, body: &str, face: &str, d: [f64; 3]) -> Result<bool> {
+    let Some(shape) = s.design.as_deref().and_then(|g| g.body(body)) else { return Ok(false) };
+    let Some(tag) = shape.face_index(face) else { return Ok(false) };
+    let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+    if !(length > 0.0 && length.is_finite()) {
+        return Ok(false);
+    }
+    let mesh = shape.tessellate(DEFAULT_RELATIVE_TOLERANCE * shape.size()?)?;
+    let (mut area, mut seen) = (0.0, 0.0);
+    for (t, _) in mesh.triangles.iter().zip(&mesh.tri_face).filter(|(_, f)| **f == tag) {
+        let p = |i: u32| mesh.positions.get(i as usize).copied().unwrap_or_default();
+        let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        // |n| is twice the triangle's area; n · d̂ twice its area seen along d.
+        area += n.iter().map(|c| c * c).sum::<f64>().sqrt();
+        seen += (n[0] * d[0] + n[1] * d[1] + n[2] * d[2]).abs() / length;
+    }
+    // A face along d sees only rounding: relative to its area, below the square root of epsilon.
+    Ok(area > 0.0 && seen <= f64::EPSILON.sqrt() * area)
+}
+
 /// B-rep face `tag` of body `b` by its name, by its index when it has none.
 fn face_name(b: &Input, tag: u32) -> String {
     b.face_names.get(tag as usize).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| tag.to_string())
@@ -687,6 +711,17 @@ fn extrude_grid(s: &Session, p: &Value, b: &Input, found: &fieldcraft_mesh::hex:
     let sources: Vec<String> = found.sources.iter().map(|t| face_name(b, *t)).collect();
     let kept = super::extrude::meshed_quads(&s.model, &b.name, &sources)?;
     let to_surface = p.get("to_surface").filter(|v| !v.is_null());
+    // A target the layers can never reach is refused before the extrusion is tried, in the box
+    // of the pick that caused it.
+    for r in to_surface.and_then(Value::as_array).into_iter().flatten() {
+        let (Some(body), Some(face)) = (r.get("body").and_then(Value::as_str), r.get("face").and_then(Value::as_str)) else { continue };
+        if runs_along(s, body, face, d)? {
+            return Ok(json!({
+                "why": format!("`{face}` runs along the extrusion, so the layers never reach it: pick a face across the direction"),
+                "slot": "to_surface",
+            }));
+        }
+    }
     let (nodes, quads, ends, fractions, hexes, run) = if kept > 0 || to_surface.is_some() {
         let refs = |faces: &[String]| faces.iter().map(|f| json!({"body": b.name, "face": f})).collect::<Vec<_>>();
         let targets: Vec<String> = found.targets.iter().map(|t| face_name(b, *t)).collect();
@@ -861,6 +896,26 @@ pub(super) fn tag_faces(
 pub(in crate::cmd) mod tests {
     use super::*;
     use fieldcraft_geometry::sample::Plate;
+
+    /// A target surface along the extrusion (the plate's sides, its hole) is refused up front in
+    /// the target's words; its caps are across it.
+    #[test]
+    fn a_target_along_the_extrusion_is_refused() {
+        let (s, _) = super::super::datum::tests::plate();
+        let r = detect(&s, &json!({"body": "Body1", "grid": true})).unwrap();
+        let extrude = &r["bodies"][0]["methods"]["extrude"];
+        let d: [f64; 3] = serde_json::from_value(extrude["direction"].clone()).unwrap();
+        let shape = s.design.as_deref().unwrap().body("Body1").unwrap();
+        let along: Vec<String> = shape.faces().iter().map(|f| f.name.clone()).filter(|f| runs_along(&s, "Body1", f, d).unwrap()).collect();
+        assert_eq!(along.len(), shape.faces().len() - 2, "every face but the caps: {along:?}");
+        let target = extrude["target"][0].as_str().unwrap();
+        assert!(!along.iter().any(|f| f == target), "{target}");
+        let side = json!([{"body": "Body1", "face": along[0]}]);
+        let r = detect(&s, &json!({"body": "Body1", "grid": true, "to_surface": side})).unwrap();
+        let grid = &r["bodies"][0]["methods"]["extrude"]["grid"];
+        assert_eq!(grid["slot"], "to_surface", "{grid}");
+        assert!(grid["why"].as_str().unwrap().contains("runs along the extrusion"), "{grid}");
+    }
 
     /// The plate (a slab with a hole through it) extrudes through its thickness: detection names
     /// the method Automatic picks, its caps, direction and levels, and why the others do not fit,
