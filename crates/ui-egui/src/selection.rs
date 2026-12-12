@@ -1140,6 +1140,7 @@ pub fn form_picks(target: Target, params: &Value) -> Vec<Item> {
                 held.extend(["source", "target"].into_iter().filter_map(name).map(|f| json!({"body": b, "face": f})));
                 held.extend(["direction", "axis"].into_iter().filter_map(name).map(|e| json!({"body": b, "edge": e})));
             }
+            held.extend(params.get("to_surface").and_then(Value::as_array).into_iter().flatten().cloned());
             Some(if held.is_empty() { picked_bodies(params) } else { Value::Array(held) })
         }
         _ => None,
@@ -1163,10 +1164,10 @@ pub enum Slot {
     Source,
     /// The face a sweep ends on.
     Target,
-    /// An extrusion's direction, an edge.
-    Direction,
     /// A revolution's axis, a straight edge.
     Axis,
+    /// The surfaces an extrusion ends on instead of its opposite face: faces of any body.
+    Surface,
 }
 
 impl Slot {
@@ -1175,16 +1176,16 @@ impl Slot {
         match self {
             Slot::Source => "source",
             Slot::Target => "target",
-            Slot::Direction => "direction",
             Slot::Axis => "axis",
+            Slot::Surface => "to_surface",
         }
     }
 
-    /// What the view picks for it: faces for a face, edges for a direction or an axis.
+    /// What the view picks for it: faces for a face or a surface, edges for an axis.
     pub fn filter(self) -> Filter {
         match self {
-            Slot::Source | Slot::Target => Filter::Faces,
-            Slot::Direction | Slot::Axis => Filter::Edges,
+            Slot::Source | Slot::Target | Slot::Surface => Filter::Faces,
+            Slot::Axis => Filter::Edges,
         }
     }
 }
@@ -1193,7 +1194,7 @@ impl Slot {
 /// Mapped, which hold to nothing picked.
 pub fn hex_slots(params: &Value) -> &'static [Slot] {
     match params.get("method").and_then(Value::as_str) {
-        Some("extrude") => &[Slot::Source, Slot::Direction],
+        Some("extrude") => &[Slot::Source, Slot::Surface],
         Some("sweep") => &[Slot::Source, Slot::Target],
         Some("revolve") => &[Slot::Axis],
         _ => &[],
@@ -1224,9 +1225,9 @@ pub fn next_slot(params: &Value, filled: Slot) -> Slot {
 
 /// The Hex form's parameters with the selection's pick in the active `slot`, on the picked
 /// entity's body (the old picks go when it is another body): a face for the source or target, an
-/// edge for the direction or axis; the pick not already held there, and never a target that is
-/// the source. Bodies picked alone become `bodies`. `None` when the selection holds nothing the
-/// slot takes.
+/// edge for the axis; the pick not already held there, and never a target that is
+/// the source. An extrusion's target surfaces are the faces picked on any body but the source.
+/// Bodies picked alone become `bodies`. `None` when the selection holds nothing the slot takes.
 pub fn with_hex_picks(params: &Value, selection: &Selection, slot: Slot) -> Option<Value> {
     if hex_slots(params).is_empty() {
         return None;
@@ -1245,10 +1246,20 @@ pub fn with_hex_picks(params: &Value, selection: &Selection, slot: Slot) -> Opti
     let mut out = params.as_object().cloned().unwrap_or_default();
     if faces.is_empty() && edges.is_empty() {
         let bodies = bodies(selection)?;
-        for key in ["body", "source", "target", "direction", "axis"] {
+        for key in ["body", "source", "target", "direction", "axis", "to_surface"] {
             out.remove(key);
         }
         out.insert("bodies".into(), json!(bodies));
+        return Some(Value::Object(out));
+    }
+    if slot == Slot::Surface {
+        let source = out.get("body").and_then(Value::as_str).zip(out.get("source").and_then(Value::as_str));
+        let surfaces: Vec<Value> =
+            faces.iter().filter(|(b, f)| source != Some((b.as_str(), f.as_str()))).map(|(b, f)| json!({"body": b, "face": f})).collect();
+        if surfaces.is_empty() {
+            return None;
+        }
+        out.insert(slot.key().into(), Value::Array(surfaces));
         return Some(Value::Object(out));
     }
     let picks = if slot.filter() == Filter::Faces { faces } else { edges };
@@ -1812,15 +1823,18 @@ pub(crate) mod tests {
         assert_eq!(form_filter(id, &json!({"method": "revolve"}), None), Some(Filter::Edges));
         assert_eq!(form_filter(id, &json!({"method": "sweep", "bodies": []}), None), Some(Filter::Bodies));
         assert_eq!(hex_default_slot(&json!({"method": "sweep", "source": "F1:in"})), Some(Slot::Target));
-        // Under Extrude, Direction active: the view picks edges and an edge lands in `direction`.
-        assert_eq!(form_filter(id, &extrude, Some(Slot::Direction)), Some(Filter::Edges));
+        // Under Extrude, the source, then the target surfaces: faces of any body but the source.
+        assert_eq!(form_filter(id, &extrude, Some(Slot::Surface)), Some(Filter::Faces));
         let mut s = Selection::default();
         s.apply([edge("Rod", "F2:end|F2:side"), face("Rod", "F2:end")], Mode::Replace);
-        let form = with_hex_picks(&extrude, &s, Slot::Direction).unwrap();
-        assert_eq!(form, json!({"method": "extrude", "body": "Rod", "direction": "F2:end|F2:side"}));
-        let form = with_hex_picks(&form, &s, Slot::Source).unwrap();
-        assert_eq!(form["source"], json!("F2:end"));
-        assert_eq!(next_slot(&extrude, Slot::Source), Slot::Direction);
+        let form = with_hex_picks(&extrude, &s, Slot::Source).unwrap();
+        assert_eq!(form, json!({"method": "extrude", "body": "Rod", "source": "F2:end"}));
+        assert_eq!(next_slot(&extrude, Slot::Source), Slot::Surface);
+        assert!(with_hex_picks(&form, &s, Slot::Surface).is_none(), "the source is no target");
+        s.apply([face("Wall", "F7:inner")], Mode::Add);
+        let form = with_hex_picks(&form, &s, Slot::Surface).unwrap();
+        assert_eq!(form, json!({"method": "extrude", "body": "Rod", "source": "F2:end", "to_surface": [{"body": "Wall", "face": "F7:inner"}]}));
+        assert!(form_picks(Target::HexMethod, &form).contains(&face("Wall", "F7:inner")));
         // A sweep: source, then target; the target is never the source.
         let sweep = json!({"method": "sweep", "bodies": []});
         s.apply([face("Pipe", "F1:in")], Mode::Replace);

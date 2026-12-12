@@ -1178,7 +1178,7 @@ impl ModelApp {
             self.submit_journal_edit(edit_index);
             return;
         }
-        let Ok((command, mut params)) = self.dialog_params() else { return };
+        let Ok((command, mut params)) = self.form_command() else { return };
         if command == "deck.read" && self.has_unsaved_work() {
             self.freeze_deck_units(command, &mut params);
             self.prompt = Some(Prompt::Unsaved(Replace::Deck(params)));
@@ -1262,7 +1262,7 @@ impl ModelApp {
             let _ = self.run_dialog();
             return;
         }
-        let Ok((command, params)) = self.dialog_params() else { return };
+        let Ok((command, params)) = self.form_command() else { return };
         self.submit_background(command, params);
     }
 
@@ -1289,11 +1289,12 @@ impl ModelApp {
             }
             _ => (label.clone(), format!("{label} done")),
         };
-        let opening = self.dialog.as_ref().map(|d| d.opening);
+        // The form's own command, which may differ from the one it runs (`ModelApp::routed`).
+        let form = self.dialog.as_ref().map(|d| (d.command, d.opening));
         if self.begin_job(command, params, title, done, path)
             && let Some(l) = self.loading.as_mut()
         {
-            l.form = opening.map(|o| (command, o));
+            l.form = form;
         }
     }
 

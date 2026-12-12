@@ -120,6 +120,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui) {
         paint_cpu(app, ui, &painter, rect);
     }
     if !external {
+        hex_marks(app, &painter, &t);
         sampled_note(app, &painter, content, &t);
         hover_label(app, &painter, &t);
     }
@@ -366,6 +367,35 @@ fn hover(app: &mut ModelApp, response: &egui::Response) {
     app.pick.hover_at = at;
     let item = at.and_then(|p| app.pick_at(p));
     app.set_hover(item);
+}
+
+/// The arrowhead at the target end of the Hex form's line: its length and half-width, and its
+/// outline each side, in points: a constant size on screen, whatever the zoom.
+const ARROW_LENGTH: f32 = 9.0;
+const ARROW_HALF_WIDTH: f32 = 4.0;
+const ARROW_HALO: f32 = 1.5;
+
+/// The open Hex form's marks in screen space ([`crate::HexMark`]): a small arrowhead at the target
+/// end of each line, and its label at the line's middle in the interface's font.
+fn hex_marks(app: &ModelApp, painter: &egui::Painter, t: &Tokens) {
+    if app.dialog.as_ref().is_none_or(|d| d.command != "mesh.hex.generate") {
+        return;
+    }
+    let k = solidcraft_theme::Tokens::get();
+    for m in &app.hex_marks {
+        let (Some(a), Some(b)) = (to_screen(app, m.from), to_screen(app, m.to)) else { continue };
+        let length = (b - a).length();
+        if length > ARROW_LENGTH {
+            let d = (b - a) / length;
+            let (back, side) = (b - d * ARROW_LENGTH, d.rot90() * ARROW_HALF_WIDTH);
+            painter.add(egui::Shape::convex_polygon(vec![b, back + side, back - side], t.accent, Stroke::new(ARROW_HALO, t.on_accent)));
+        }
+        let galley = painter.layout_no_wrap(m.label.clone(), egui::FontId::proportional(k.font_body), t.overlay_text);
+        let pad = vec2(k.space_4, k.space_2);
+        let r = Rect::from_center_size(a + (b - a) * 0.5, galley.size()).expand2(pad);
+        painter.rect_filled(r, k.radius_sm, t.overlay);
+        painter.galley(r.min + pad, galley, t.overlay_text);
+    }
 }
 
 /// The hovered item's name beside the pointer.

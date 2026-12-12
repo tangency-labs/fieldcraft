@@ -7,6 +7,10 @@
 //! The Hex form's methods show what they use before it runs (`mesh.hex.detect`, [`hex_card`]):
 //! a box per thing each method is held to, found from the part or picked in the view, said why
 //! when it does not fit (Run then waits); the same is lit on the model (`ModelApp::hex_overlay`).
+//! Extrude shows the grid it starts from and the layers it stacks (the detection's `grid`): the
+//! Source face, Layers and Target boxes say them, Run says the hexes it makes, and when the
+//! extrusion keeps a 2D mesh on the source or ends on a picked surface it runs as
+//! `mesh.hex.extrude` ([`run_as`]).
 
 use egui::{Color32, Id, RichText};
 use fieldcraft_engine::schema::{Field, Kind};
@@ -26,10 +30,14 @@ pub(crate) fn is_mesher(id: &str) -> bool {
 
 /// The fields the card draws itself: the size (the Size box), the bodies and the order (rows),
 /// what a hex method is held to (its boxes) and a mapped sphere's ratio (Mapped › Sphere).
-const OWN: [&str; 9] = ["size", "body", "bodies", "order", "source", "target", "direction", "axis", "sphere_cube_ratio"];
+const OWN: [&str; 12] =
+    ["size", "body", "bodies", "order", "source", "target", "direction", "axis", "sphere_cube_ratio", "layers", "bias", "to_surface"];
 
-/// What a hex method is held to: what a pick or "Open as" fills in and Clear empties.
-pub(crate) const HELD: [&str; 4] = ["source", "target", "direction", "axis"];
+/// What a hex method is held to by picks: what a pick or "Open as" fills in and Clear empties.
+pub(crate) const HELD: [&str; 5] = ["source", "target", "direction", "axis", "to_surface"];
+
+/// Everything one method takes and another does not: the picks and an extrusion's layers.
+const TAKEN: [&str; 7] = ["source", "target", "direction", "axis", "to_surface", "layers", "bias"];
 
 /// The fields that stay in the form's body: how the mesh is built, not how it is tuned.
 const MAIN: [&str; 3] = ["method", "quality", "kind"];
@@ -224,8 +232,8 @@ pub(crate) fn target_tint(colour: Color32) -> Color32 {
 }
 
 /// The query the Hex form's detection runs: its parameters without what does not change what
-/// the methods find (the method, the order, a sphere's ratio) or is unset; `None` while Picked
-/// has no body yet (Run waits for the picks).
+/// the methods find (the method, the order, a sphere's ratio) or is unset, and under Extrude the
+/// grid it starts from; `None` while Picked has no body yet (Run waits for the picks).
 pub(crate) fn detect_params(params: &Map<String, Value>) -> Option<Map<String, Value>> {
     let no_body = params.get("body").is_none_or(Value::is_null);
     if no_body && params.get("bodies").and_then(Value::as_array).is_some_and(Vec::is_empty) {
@@ -233,6 +241,9 @@ pub(crate) fn detect_params(params: &Map<String, Value>) -> Option<Map<String, V
     }
     let mut out = params.clone();
     out.retain(|k, v| !v.is_null() && !matches!(k.as_str(), "method" | "order" | "sphere_cube_ratio"));
+    if chosen(params) == "extrude" {
+        out.insert("grid".into(), json!(true));
+    }
     Some(out)
 }
 
@@ -297,6 +308,21 @@ pub(crate) struct HexBox {
     pub raw: Option<String>,
     /// The pick box it is: a click on it, or on its hint, makes it the one the view's picks go to.
     pub slot: Option<Slot>,
+    pub extra: Extra,
+}
+
+/// What a box holds beyond its text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Extra {
+    None,
+    /// Clear empties these keys only, not every pick.
+    Clears(&'static [&'static str]),
+    /// Extrude's Layers box: the count and bias held (with their fields in the box and "From the
+    /// size ›"), else the count the size gives ("Set a count ›" starts from it).
+    Layers {
+        held: Option<(u64, f64)>,
+        shown: Option<u64>,
+    },
 }
 
 /// The colour a box's title takes: the one its thing is lit in on the model.
@@ -320,6 +346,8 @@ pub(crate) struct HexCard {
     pub sphere: Option<bool>,
     /// The line Run waits with while the chosen method does not fit.
     pub waits: Option<&'static str>,
+    /// Run's label when it says what it makes ("Mesh 192 hexes").
+    pub run_label: Option<String>,
 }
 
 /// The faces `v` names under `key`: in `word`s, and their persistent names, each joined.
@@ -469,6 +497,7 @@ fn face_box(
                 picked,
                 raw: Some(raw).filter(|r| !r.is_empty()),
                 slot: Some(slot),
+                extra: Extra::None,
             }
         }
         Err(why) => {
@@ -482,14 +511,15 @@ fn face_box(
                 picked,
                 raw: held.map(str::to_string),
                 slot: Some(slot),
+                extra: Extra::None,
             }
         }
     }
 }
 
 /// A box that waits for the source face (a method that does not fit).
-fn waiting(title: &'static str, lit: Lit, slot: Slot) -> HexBox {
-    HexBox { title, lit, value: "Waits for the source face".into(), note: None, hint: None, picked: false, raw: None, slot: Some(slot) }
+fn waiting(title: &'static str, lit: Lit, slot: Option<Slot>) -> HexBox {
+    HexBox { title, lit, value: "Waits for the source face".into(), note: None, hint: None, picked: false, raw: None, slot, extra: Extra::None }
 }
 
 /// Automatic's choice in words: what it is, and what it uses (its faces in `word`s).
@@ -540,27 +570,37 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
     match chosen {
         "extrude" => {
             let f = plan("extrude");
-            card.boxes.push(face_box("Source face", Lit::Accent, Slot::Source, &f, params, &word));
+            let grid = f.as_ref().ok().and_then(|v| v.get("grid"));
+            let mut source = face_box("Source face", Lit::Accent, Slot::Source, &f, params, &word);
+            if let Some(g) = grid {
+                source.note = Some(grid_note(g));
+            }
+            card.boxes.push(source);
             card.boxes.push(match &f {
-                Ok(v) => HexBox {
-                    title: "Direction",
-                    lit: Lit::Dim,
-                    value: direction_line(v, units),
-                    note: Some(if held(params, "direction") { "chosen" } else { "normal to the source face" }.into()),
-                    hint: Some("Pick an edge to change"),
-                    picked: held(params, "direction"),
-                    raw: None,
-                    slot: Some(Slot::Direction),
-                },
-                Err(_) => waiting("Direction", Lit::Dim, Slot::Direction),
+                Ok(v) => layers_box(v, grid, params, units),
+                Err(_) => waiting("Layers", Lit::Dim, None),
             });
-            card.waits = (!fits("extrude")).then_some("Pick the source face, or choose another method.");
+            card.boxes.push(match &f {
+                Ok(v) => target_box(v, params, words, body_name),
+                Err(_) => waiting("Target", Lit::Tint, Some(Slot::Surface)),
+            });
+            card.waits = if !fits("extrude") {
+                Some("Pick the source face, or choose another method.")
+            } else if grid.is_some_and(|g| g.get("why").is_some()) {
+                Some("The extrusion cannot be made as set: the Source face box says why.")
+            } else {
+                None
+            };
+            card.run_label = match detected {
+                Ok(reply) => hexes(reply).map(|n| format!("Mesh {} {}", crate::describe::quantity(n as f64), if n == 1 { "hex" } else { "hexes" })),
+                Err(_) => None,
+            };
         }
         "sweep" => {
             let f = plan("sweep");
             card.boxes.push(face_box("Source face", Lit::Accent, Slot::Source, &f, params, &word));
             card.boxes.push(match &f {
-                Err(_) if !held(params, "source") => waiting("Target face", Lit::Tint, Slot::Target),
+                Err(_) if !held(params, "source") => waiting("Target face", Lit::Tint, Some(Slot::Target)),
                 _ => face_box("Target face", Lit::Tint, Slot::Target, &f, params, &word),
             });
             if let Ok(v) = &f {
@@ -574,6 +614,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                     picked: false,
                     raw: None,
                     slot: None,
+                    extra: Extra::None,
                 });
             }
             card.waits = (!fits("sweep")).then_some("Pick the source face, or choose another method.");
@@ -590,6 +631,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                     picked,
                     raw: None,
                     slot: Some(Slot::Axis),
+                    extra: Extra::None,
                 },
                 Err(why) => HexBox {
                     title: "Axis",
@@ -600,6 +642,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                     picked,
                     raw: None,
                     slot: Some(Slot::Axis),
+                    extra: Extra::None,
                 },
             });
             card.waits = (!fits("revolve")).then_some("Pick the axis, or choose another method.");
@@ -617,6 +660,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                     picked: false,
                     raw: None,
                     slot: None,
+                    extra: Extra::None,
                 },
                 Ok(v) => HexBox {
                     title: "Sides",
@@ -627,6 +671,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                     picked: false,
                     raw: None,
                     slot: None,
+                    extra: Extra::None,
                 },
                 Err(why) => HexBox {
                     title: "Sides",
@@ -637,6 +682,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                     picked: false,
                     raw: None,
                     slot: None,
+                    extra: Extra::None,
                 },
             });
             card.waits = (!fits("mapped")).then_some("Choose another method.");
@@ -659,6 +705,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                         picked: false,
                         raw: Some(raw).filter(|r| !r.is_empty()),
                         slot: None,
+                        extra: Extra::None,
                     }
                 }
                 (None, Err(e)) => HexBox {
@@ -670,6 +717,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                     picked: false,
                     raw: None,
                     slot: None,
+                    extra: Extra::None,
                 },
                 (None, Ok(_)) => HexBox {
                     title: "Will use",
@@ -680,6 +728,7 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                     picked: false,
                     raw: None,
                     slot: None,
+                    extra: Extra::None,
                 },
             };
             card.boxes.push(will);
@@ -701,18 +750,138 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
     card
 }
 
+/// What the extrusion's `grid` says of the source face: its quad grid, kept from a 2D mesh or
+/// from the size (and too fine to draw), or why it cannot be made.
+fn grid_note(g: &Value) -> String {
+    if let Some(why) = g.get("why").and_then(Value::as_str) {
+        return why.to_string();
+    }
+    let quads = count(g.get("quads").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)), "quad");
+    let mut note = match g.get("section").and_then(Value::as_str) {
+        Some("mesh") => format!("your 2D mesh: {quads}, kept"),
+        _ => format!("{quads} from the size · edge seeds change it"),
+    };
+    if g.get("drawn").and_then(Value::as_bool) == Some(false) {
+        note.push_str(" · too fine to draw");
+    }
+    note
+}
+
+/// A length of the reply (in `units`) as the panels write it: "4.1 mm".
+fn length_text(l: f64, units: &DisplaySystem) -> String {
+    format!("{} {}", crate::describe::quantity(crate::describe::sig3(l)), units.symbol(Quantity::Length))
+}
+
+/// Extrude's Layers box: how many layers along which axis and how long (from the size), or the
+/// count and bias held, from the extrusion `v` found and its `grid`.
+fn layers_box(v: &Value, grid: Option<&Value>, params: &Map<String, Value>, units: &DisplaySystem) -> HexBox {
+    let along = vector(v.get("direction")).map_or("—".into(), direction_text);
+    let held_count = params.get("layers").and_then(Value::as_u64);
+    let bias = params.get("bias").and_then(Value::as_f64).filter(|b| *b != 1.0);
+    let number = |key: &str| grid.and_then(|g| g.get(key));
+    let shown = number("layers").and_then(Value::as_u64).or(held_count);
+    let each = number("layer_size").and_then(Value::as_f64);
+    let length = number("length").and_then(Value::as_f64).or_else(|| v.get("length").and_then(Value::as_f64));
+    let value = match (shown, bias, length) {
+        (Some(n), Some(b), _) => format!("{n} along {along} · bias {}", format_number(b)),
+        (Some(n), None, Some(l)) if held_count.is_none() => format!("{n} along {along}, {}", length_text(l, units)),
+        (Some(n), None, _) => format!("{n} along {along}"),
+        (None, ..) => direction_line(v, units),
+    };
+    let note = match (held_count, bias, each) {
+        (_, Some(b), _) => format!("graded: the last layer {} × the first", format_number(b)),
+        (Some(_), None, Some(e)) => format!("a count, {} each", length_text(e, units)),
+        (Some(_), None, None) => "a count".into(),
+        (None, None, Some(e)) => format!("from the size, {} each", length_text(e, units)),
+        (None, None, None) => "from the size".into(),
+    };
+    let held = held_count.map(|n| (n, params.get("bias").and_then(Value::as_f64).unwrap_or(1.0)));
+    HexBox {
+        title: "Layers",
+        lit: Lit::Dim,
+        value,
+        note: Some(note),
+        hint: None,
+        picked: false,
+        raw: None,
+        slot: None,
+        extra: Extra::Layers { held, shown },
+    }
+}
+
+/// Extrude's Target box: the opposite faces the extrusion `v` found on `body`, or the surfaces
+/// picked (`to_surface`, on any body), in `words`.
+fn target_box(v: &Value, params: &Map<String, Value>, words: &FaceWords, body: &str) -> HexBox {
+    let word = |b: &str, f: &str| words.get(&(b.to_string(), f.to_string())).cloned().unwrap_or_else(|| f.to_string());
+    let picked: Vec<(&str, &str)> = params
+        .get("to_surface")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some((r.get("body")?.as_str()?, r.get("face")?.as_str()?)))
+        .collect();
+    if picked.is_empty() {
+        let (value, raw) = faces(v, "target", &|f| word(body, f));
+        return HexBox {
+            title: "Target",
+            lit: Lit::Tint,
+            value,
+            note: Some("the opposite face, found".into()),
+            hint: Some("Click a surface to extrude up to it"),
+            picked: false,
+            raw: Some(raw).filter(|r| !r.is_empty()),
+            slot: Some(Slot::Surface),
+            extra: Extra::None,
+        };
+    }
+    let value = picked.iter().map(|(b, f)| if *b == body { word(b, f) } else { format!("{b}: {}", word(b, f)) }).collect::<Vec<_>>().join(", ");
+    HexBox {
+        title: "Target",
+        lit: Lit::Tint,
+        value,
+        note: Some("picked: every node runs straight to it".into()),
+        hint: Some("Clear to use the opposite face"),
+        picked: true,
+        raw: Some(picked.iter().map(|(b, f)| format!("{b}.{f}")).collect::<Vec<_>>().join(", ")),
+        slot: Some(Slot::Surface),
+        extra: Extra::Clears(&["to_surface"]),
+    }
+}
+
+/// The hexes the extrusion makes on every body of the detection `reply`, when each has its grid.
+fn hexes(reply: &Value) -> Option<u64> {
+    bodies(reply).iter().map(|b| b.pointer("/methods/extrude/grid/hexes").and_then(Value::as_u64)).sum()
+}
+
+/// The command the open Hex form runs instead of `mesh.hex.generate`, and its parameters: under
+/// Extrude, the `mesh.hex.extrude` of the detection's grid when the extrusion keeps a 2D mesh on
+/// its source or ends on a picked surface (one body), with the form's own tolerance.
+pub(crate) fn run_as(detected: &Value, params: &Map<String, Value>) -> Option<(&'static str, Value)> {
+    if chosen(params) != "extrude" {
+        return None;
+    }
+    let [body] = bodies(detected) else { return None };
+    let run = body.pointer("/methods/extrude/grid/run")?;
+    let command = fieldcraft_engine::find_command(run.get("command")?.as_str()?)?.id;
+    let mut out = run.get("params")?.clone();
+    if let (Some(o), Some(t)) = (out.as_object_mut(), params.get("tolerance").filter(|t| !t.is_null())) {
+        o.insert("tolerance".into(), t.clone());
+    }
+    Some((command, out))
+}
+
 /// `params` switched to Automatic's choice `method` with the faces it found filled in (a
 /// sweep's source and target, an extrusion's source), on its body when the part has several.
 pub(crate) fn open_as(detected: &Value, params: &mut Map<String, Value>, method: &str) {
     let all = bodies(detected);
     let Some(body) = all.iter().find(|b| used(b, "auto").is_some_and(|(m, _)| m == method)) else { return };
-    for k in HELD {
+    for k in TAKEN {
         params.remove(k);
     }
     params.insert("method".into(), json!(method));
     let first = |key: &str| found(body, method).ok().and_then(|v| v.get(key)).and_then(Value::as_array).and_then(|a| a.first()).cloned();
-    // The faces it found; an extrusion's direction follows its source.
-    let keys: Vec<&str> = takes(method).iter().copied().filter(|k| *k != "direction").collect();
+    // The faces it found; an extrusion's direction follows its source, its target is the opposite face.
+    let keys: Vec<&str> = takes(method).iter().copied().filter(|k| matches!(*k, "source" | "target")).collect();
     for &key in &keys {
         if let Some(face) = first(key) {
             params.insert(key.into(), face);
@@ -727,7 +896,7 @@ pub(crate) fn open_as(detected: &Value, params: &mut Map<String, Value>, method:
 /// What the Hex form's chosen method is held to: the keys of [`HELD`] it takes.
 fn takes(method: &str) -> &'static [&'static str] {
     match method {
-        "extrude" => &["source", "direction"],
+        "extrude" => &["source", "to_surface", "layers", "bias"],
         "sweep" => &["source", "target"],
         "revolve" => &["axis"],
         _ => &[],
@@ -742,18 +911,22 @@ pub(crate) fn method_changed(params: &mut Map<String, Value>, was: &str) -> bool
         return false;
     }
     let before = params.len();
-    params.retain(|k, _| !HELD.contains(&k.as_str()) || takes(&now).contains(&k.as_str()));
+    params.retain(|k, _| !TAKEN.contains(&k.as_str()) || takes(&now).contains(&k.as_str()));
     params.len() != before
 }
 
 /// The label at the middle of the line the model draws from the source face to the target:
-/// "Extrude · 100 mm · 2 levels" (the length in the display units the reply is in), or "Sweep".
+/// "Extrude · 100 mm · 24 layers" (the length in the display units the reply is in; its levels
+/// without a grid), or "Sweep".
 pub(crate) fn sweep_label(method: &str, v: &Value, units: &DisplaySystem) -> String {
     match (method, v.get("length").and_then(Value::as_f64)) {
         ("extrude", Some(l)) => {
-            let levels = v.get("levels").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
-            let l = crate::describe::quantity(crate::describe::sig3(l));
-            format!("Extrude · {l} {} · {}", units.symbol(Quantity::Length), count(levels, "level"))
+            let whole = |key: &str| v.pointer(key).and_then(Value::as_u64).map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+            let steps = match whole("/grid/layers") {
+                Some(n) => count(n, "layer"),
+                None => count(whole("/levels").unwrap_or(0), "level"),
+            };
+            format!("Extrude · {} · {steps}", length_text(l, units))
         }
         ("extrude", None) => "Extrude".into(),
         _ => "Sweep".into(),
@@ -761,14 +934,89 @@ pub(crate) fn sweep_label(method: &str, v: &Value, units: &DisplaySystem) -> Str
 }
 
 /// What a click on the Hex form's boxes asks for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct HexClicks {
-    /// Clear: what the method is held to goes, back to what the part gives.
-    pub clear: bool,
+    /// Clear: these keys go, back to what the part gives.
+    pub clear: Option<&'static [&'static str]>,
+    /// The Layers box's count or bias changed, or went back to the size.
+    pub layers: Option<LayersEdit>,
     /// "Open as …" was clicked.
     pub open_as: bool,
     /// A pick box (or its link) was clicked: the view's picks go to it.
     pub slot: Option<Slot>,
+}
+
+/// A change in Extrude's Layers box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LayersEdit {
+    /// The count, with the bias held.
+    Held(u64, f64),
+    /// Back to the layers the size gives.
+    FromSize,
+}
+
+impl LayersEdit {
+    /// `params` with the edit made.
+    pub(crate) fn apply(self, params: &mut Map<String, Value>) {
+        match self {
+            LayersEdit::Held(n, bias) => {
+                params.insert("layers".into(), json!(n));
+                if bias == 1.0 {
+                    params.remove("bias");
+                } else {
+                    params.insert("bias".into(), json!(bias));
+                }
+            }
+            LayersEdit::FromSize => {
+                params.remove("layers");
+                params.remove("bias");
+            }
+        }
+    }
+}
+
+/// The bounds the Hex form's schema gives its field `key`.
+fn field_range(key: &str) -> Option<(f64, f64)> {
+    let fields = fieldcraft_engine::find_command("mesh.hex.generate")?.form?;
+    match fields.iter().find(|f| f.key == key)?.kind {
+        Kind::Integer { min, max } => Some((min as f64, max as f64)),
+        Kind::Number { min: Some(lo), max: Some(hi), .. } => Some((lo, hi)),
+        _ => None,
+    }
+}
+
+/// The Layers box's link ("Set a count ›" or "From the size ›") and, while a count is held, its
+/// Count and Bias fields; returns the change made.
+fn layers_controls(ui: &mut egui::Ui, held: Option<(u64, f64)>, shown: Option<u64>, accent_ink: Color32) -> Option<LayersEdit> {
+    let k = solidcraft_theme::Tokens::get();
+    let mut edit = None;
+    if let Some((n, bias)) = held {
+        let (mut count, mut grade) = (n, bias);
+        let (lo, hi) = field_range("layers").unwrap_or((1.0, 1.0));
+        let (bias_lo, bias_hi) = field_range("bias").unwrap_or((1.0, 1.0));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Count").size(k.font_small).color(k.text_dim));
+            if kit::number_field(ui, &mut count, lo as u64..=hi as u64, 1.0, "").changed() {
+                edit = Some(LayersEdit::Held(count, grade));
+            }
+            ui.label(RichText::new("Bias").size(k.font_small).color(k.text_dim));
+            if kit::number_field(ui, &mut grade, bias_lo..=bias_hi, 0.01, "").changed() {
+                edit = Some(LayersEdit::Held(count, grade));
+            }
+        });
+    }
+    let link = if held.is_some() { "From the size ›" } else { "Set a count ›" };
+    let response = ui
+        .add(egui::Label::new(RichText::new(link).size(k.font_small).color(accent_ink)).sense(egui::Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    solidcraft_ui_registry::publish_target("form:hex:layers:link", response.rect);
+    if response.clicked() {
+        edit = Some(match held {
+            Some(_) => LayersEdit::FromSize,
+            None => LayersEdit::Held(shown.unwrap_or(1).max(1), 1.0),
+        });
+    }
+    edit
 }
 
 /// Mapped's Shape row (Six sides or Sphere), when the card has one: the user's choice, kept per
@@ -823,6 +1071,9 @@ pub(crate) fn hex_boxes(ui: &mut egui::Ui, card: &HexCard, active: Option<Slot>,
                     if chose {
                         clicks.slot = b.slot;
                     }
+                    if let Extra::Layers { held, shown } = &b.extra {
+                        clicks.layers = layers_controls(ui, *held, *shown, accent_ink).or(clicks.layers);
+                    }
                     if let Some(m) = &card.open_as {
                         let response = ui
                             .add(
@@ -835,8 +1086,14 @@ pub(crate) fn hex_boxes(ui: &mut egui::Ui, card: &HexCard, active: Option<Slot>,
                     }
                 });
                 if b.picked {
+                    let keys: &'static [&'static str] = match &b.extra {
+                        Extra::Clears(keys) => keys,
+                        _ => &HELD,
+                    };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        clicks.clear |= kit::text_button(ui, "Clear", true).clicked();
+                        if kit::text_button(ui, "Clear", true).clicked() {
+                            clicks.clear = Some(keys);
+                        }
                     });
                 }
             });
@@ -900,7 +1157,7 @@ mod tests {
         assert_eq!((auto.open_as.as_deref(), auto.waits), (Some("extrude"), None));
         let extrude = hex_card(Some(&plate()), &params(json!({"method": "extrude"})), &mm, &none);
         let values: Vec<&str> = extrude.boxes.iter().map(|b| b.value.as_str()).collect();
-        assert_eq!(values, ["F1:bottom", "Along Z, 30 mm, 3 levels"]);
+        assert_eq!(values, ["F1:bottom", "Along Z, 30 mm, 3 levels", "F1:top"]);
         assert_eq!(extrude.boxes[0].note.as_deref(), Some("found from the part"));
         assert!(!extrude.boxes[0].picked && extrude.boxes[0].lit == Lit::Accent);
         let picked = hex_card(Some(&plate()), &params(json!({"method": "extrude", "body": "Plate", "source": "F1:bottom"})), &mm, &none);
@@ -935,6 +1192,62 @@ mod tests {
         let extrusion = &reply["bodies"][0]["methods"]["extrude"];
         assert_eq!(sweep_label("extrude", extrusion, &mm), "Extrude · 30 mm · 3 levels");
         assert_eq!(sweep_label("sweep", &json!({}), &mm), "Sweep");
+    }
+
+    /// Extrude's boxes say the source face's grid, the layers and the target, and Run the hexes it
+    /// makes; a kept 2D mesh or a picked surface runs as mesh.hex.extrude, with the form's tolerance.
+    #[test]
+    fn the_extrude_card_shows_its_grid_layers_and_target() {
+        let mm = DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS);
+        let none = FaceWords::new();
+        let reply = |grid: Value| -> Detected {
+            Ok(json!({"bodies": [{"body": "Beam", "automatic": "extrude", "methods": {"extrude": {
+                "source": ["F6:end"], "target": ["F1:start"], "levels": 2, "direction": [1.0, 0.0, 0.0], "length": 100.0, "grid": grid,
+            }}}]}))
+        };
+        let sized = reply(json!({"section": "size", "quads": 8, "layers": 24, "hexes": 192, "length": 100.0, "layer_size": 4.1, "drawn": true}));
+        let extrude = params(json!({"method": "extrude"}));
+        let card = hex_card(Some(&sized), &extrude, &mm, &none);
+        let text: Vec<(&str, Option<&str>)> = card.boxes.iter().map(|b| (b.value.as_str(), b.note.as_deref())).collect();
+        assert_eq!(
+            text,
+            [
+                ("F6:end", Some("8 quads from the size · edge seeds change it")),
+                ("24 along X, 100 mm", Some("from the size, 4.1 mm each")),
+                ("F1:start", Some("the opposite face, found")),
+            ]
+        );
+        assert_eq!(card.run_label.as_deref(), Some("Mesh 192 hexes"));
+        assert!(matches!(card.boxes[1].extra, Extra::Layers { held: None, shown: Some(24) }));
+        assert_eq!((card.boxes[2].slot, card.boxes[2].hint), (Some(Slot::Surface), Some("Click a surface to extrude up to it")));
+        let Ok(r) = &sized else { panic!("the reply") };
+        assert_eq!(run_as(r, &extrude), None, "the size's grid runs as mesh.hex.generate");
+        let kept = reply(json!({"section": "mesh", "quads": 36, "layers": 10, "hexes": 360, "length": 100.0, "layer_size": 10.0, "drawn": true,
+            "run": {"command": "mesh.hex.extrude", "params": {"source": [{"body": "Beam", "face": "F6:end"}], "layers": 10}}}));
+        let p =
+            params(json!({"method": "extrude", "body": "Beam", "layers": 10, "tolerance": 0.1, "to_surface": [{"body": "Wall", "face": "F9:wall"}]}));
+        let card = hex_card(Some(&kept), &p, &mm, &none);
+        assert_eq!(card.boxes[0].note.as_deref(), Some("your 2D mesh: 36 quads, kept"));
+        assert_eq!((card.boxes[1].value.as_str(), card.boxes[1].note.as_deref()), ("10 along X", Some("a count, 10 mm each")));
+        assert_eq!((card.boxes[2].value.as_str(), card.boxes[2].picked), ("Wall: F9:wall", true));
+        assert_eq!(card.boxes[2].extra, Extra::Clears(&["to_surface"]));
+        let Ok(r) = &kept else { panic!("the reply") };
+        let (command, run) = run_as(r, &p).unwrap();
+        assert_eq!((command, run["tolerance"].clone(), run["layers"].clone()), ("mesh.hex.extrude", json!(0.1), json!(10)));
+        // A count with a bias, then back to the size.
+        let mut p = extrude.clone();
+        LayersEdit::Held(24, 2.0).apply(&mut p);
+        assert_eq!(p, params(json!({"method": "extrude", "layers": 24, "bias": 2.0})));
+        LayersEdit::FromSize.apply(&mut p);
+        assert_eq!(p, extrude);
+        assert_eq!(detect_params(&extrude), Some(params(json!({"grid": true}))));
+        // Too fine to draw; a grid that cannot be made holds Run.
+        let fine = reply(json!({"section": "size", "quads": 30000, "layers": 2, "hexes": 60000, "drawn": false}));
+        let note = hex_card(Some(&fine), &extrude, &mm, &none).boxes[0].note.clone();
+        assert_eq!(note.as_deref(), Some("30000 quads from the size · edge seeds change it · too fine to draw"));
+        let broken = hex_card(Some(&reply(json!({"why": "the path of section node 3 does not reach the target surface"}))), &extrude, &mm, &none);
+        assert!(broken.waits.is_some() && broken.run_label.is_none(), "{broken:?}");
+        assert_eq!(broken.boxes[0].note.as_deref(), Some("the path of section node 3 does not reach the target surface"));
     }
 
     /// The query leaves out what does not change what the methods find, and waits for a picked
