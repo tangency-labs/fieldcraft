@@ -34,6 +34,7 @@ pub use node_move::{
     prepare_capped as node_move_prepare_capped,
 };
 pub use nodes::merge_preview as node_merge_preview;
+pub use octree::estimate as octree_estimate;
 pub use plan::untagged_faces;
 pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as relax_sphere};
 pub use sizes::automatic_size;
