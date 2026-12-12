@@ -1007,6 +1007,9 @@ pub enum Target {
     /// The selected bodies (or the bodies of the selected faces, edges and vertices) as the
     /// `bodies` list (the cells of a partitioned mesh).
     Bodies,
+    /// The one body picked (or the body of a picked face, edge or vertex) as `body`: the solid a
+    /// midsurface is made of. Its form shows the body by its walls, not as a selection.
+    Body,
     /// The selected faces as an extrusion's `source` while it has none, then as its
     /// `to_surface`: pick the source face, then the target surface.
     ExtrudeFaces,
@@ -1028,6 +1031,7 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
         "model.reference_point.create" | "model.reference_point.edit" => Some(Target::Position),
         "geometry.datum.point" | "geometry.datum.point.edit" => Some(Target::DatumPoint),
         "mesh.cells" => Some(Target::Bodies),
+        "geometry.midsurface" => Some(Target::Body),
         "mesh.hex.extrude" => Some(Target::ExtrudeFaces),
         "mesh.node.relax" | "mesh.seed.face" => Some(Target::Faces),
         "mesh.size.set" => match SizeRegion::of(params) {
@@ -1103,7 +1107,7 @@ pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filte
     match (target(id, params), id) {
         (Some(Target::Edges), _) => return Some(Filter::Edges),
         (Some(Target::ExtrudeFaces), _) | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set") => return Some(Filter::Faces),
-        (Some(Target::Bodies), _) => return Some(Filter::Bodies),
+        (Some(Target::Bodies | Target::Body), _) => return Some(Filter::Bodies),
         (Some(Target::HexMethod), _) => {
             let picking_bodies = params.get("bodies").and_then(Value::as_array).is_some_and(Vec::is_empty);
             return match slot.or_else(|| hex_default_slot(params)) {
@@ -1395,6 +1399,7 @@ pub fn with_set(params: &Value, target: Target, set: &str) -> Value {
         | Target::Position
         | Target::DatumPoint
         | Target::Bodies
+        | Target::Body
         | Target::ExtrudeFaces
         | Target::Faces
         | Target::HexMethod => {}

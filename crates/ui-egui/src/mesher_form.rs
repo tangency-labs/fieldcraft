@@ -111,7 +111,14 @@ fn automatic_text(command: Option<&str>, size: Option<(f64, f64)>, units: &Displ
 /// A box as the Size box draws it: `title` above it in `title_ink`, then a bordered frame the
 /// width of the form holding `add`'s rows (its border in `border`, else the controls'),
 /// published as `target`.
-fn bordered<R>(ui: &mut egui::Ui, title: &str, title_ink: Color32, border: Option<Color32>, target: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn bordered<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    title_ink: Color32,
+    border: Option<Color32>,
+    target: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let k = solidcraft_theme::Tokens::get();
     ui.label(RichText::new(title).size(k.font_small).color(title_ink));
     let frame = egui::Frame::new()
@@ -769,7 +776,7 @@ fn grid_note(g: &Value) -> String {
 }
 
 /// A length of the reply (in `units`) as the panels write it: "4.1 mm".
-fn length_text(l: f64, units: &DisplaySystem) -> String {
+pub(crate) fn length_text(l: f64, units: &DisplaySystem) -> String {
     format!("{} {}", crate::describe::quantity(crate::describe::sig3(l)), units.symbol(Quantity::Length))
 }
 

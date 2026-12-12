@@ -170,12 +170,14 @@ impl ModelApp {
             // The Hex form's detect reply is the old model's; the new one's revision may match it.
             hex_slot,
             hex_detect,
+            mid_propose,
             hex_marks,
             face_words,
             auto_size,
         } = self;
         *hex_slot = None;
         *hex_detect = Default::default();
+        *mid_propose = Default::default();
         hex_marks.clear();
         *face_words = Default::default();
         *auto_size = Default::default();

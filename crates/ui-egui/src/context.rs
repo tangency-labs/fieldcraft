@@ -447,7 +447,12 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The Hex form: what each method would use, looked up once per model and form state.
     let hex = app.dialog.as_ref().is_some_and(|d| d.command == "mesh.hex.generate");
     let detected = if hex { app.hex_detect() } else { None };
-    let words = if hex { app.face_words() } else { std::sync::Arc::default() };
+    // The Midsurface form: the walls of its solid, looked up once per model and form state.
+    let mid = app.dialog.as_ref().is_some_and(|d| d.command == crate::midsurface_form::COMMAND);
+    let proposed = if mid { app.midsurface_proposal() } else { None };
+    let words = if hex || mid { app.face_words() } else { std::sync::Arc::default() };
+    let warm = t.warm;
+    let mut show_uncovered = false;
     let active_slot = app.hex_slot();
     let mut chosen_slot = None;
     let session = &app.session;
@@ -482,12 +487,17 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     if size_line.is_some() {
         hidden.extend(crate::mesher_form::hidden_main(spec.form.unwrap_or(&[])));
     }
+    if mid {
+        hidden.extend(crate::midsurface_form::hidden_main());
+    }
     let chosen = crate::pick_form::chosen(spec.id, given);
     let hex_card = hex.then(|| crate::mesher_form::hex_card(detected.as_deref(), given, &units, &words));
+    let mid_card = mid.then(|| crate::midsurface_form::card(proposed.as_deref(), given, &units, &words));
     // Run waits for the picks with a plain hint; the fields the card draws itself say nothing.
     let waits = crate::pick_form::waits(spec.id, target, given, divide)
         .or_else(|| size_line.as_ref().and_then(|_| crate::mesher_form::waits(given)))
-        .or_else(|| hex_card.as_ref().and_then(|c| c.waits));
+        .or_else(|| hex_card.as_ref().and_then(|c| c.waits))
+        .or_else(|| mid_card.as_ref().filter(|_| proposed.is_some()).and_then(|c| c.waits));
     let others =
         problems.iter().filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden)).map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
     let missing = waits.into_iter().chain((!others.is_empty()).then_some(others.as_str())).collect::<Vec<_>>().join("\n");
@@ -513,7 +523,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The card is as tall as its fields and buttons, held to the column: a longer form scrolls its
     // body above the buttons.
     // Run says what it makes when the form knows ("Mesh 192 hexes").
-    let run_label = hex_card.as_ref().and_then(|c| c.run_label.clone()).filter(|_| !editing);
+    let run_label =
+        hex_card.as_ref().and_then(|c| c.run_label.clone()).or_else(|| mid_card.as_ref().and_then(|c| c.run_label.clone())).filter(|_| !editing);
     let card = kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame)
         .width(FORM_WIDTH)
         .actions(run_label.as_deref().unwrap_or(action_label(spec.id, editing)), "Cancel");
@@ -553,6 +564,15 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     // The mesher meshes at the global size: a size from an earlier run would win.
                     rows_changed |= obj.remove("size").is_some();
                 }
+                if let Some(card) = &mid_card {
+                    let body = obj.get("body").and_then(Value::as_str).filter(|b| !b.is_empty());
+                    let clicks = crate::midsurface_form::boxes(ui, card, body, form_id, t.accent_ink, warm);
+                    if let Some(i) = clicks.toggled {
+                        crate::midsurface_form::toggle(card, i, &mut obj);
+                        rows_changed = true;
+                    }
+                    show_uncovered = clicks.show_uncovered;
+                }
                 if picks_shown && let Some(lines) = &picked_lines {
                     clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked", None);
                 }
@@ -563,7 +583,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     rows_changed |= crate::pick_form::divide_row(ui, form_id, &mut obj, divide);
                 }
                 // A mesher's form and Global Size's are short enough to need no heading.
-                if size_line.is_none() && spec_id != "mesh.size.global" {
+                if size_line.is_none() && !mid && spec_id != "mesh.size.global" {
                     kit::section_heading(ui, "Parameters");
                 }
                 let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
@@ -658,7 +678,11 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     open_global |= crate::mesher_form::size_box(ui, line, t.accent_ink);
                 }
                 // A mesher's tuning fields, under the Advanced fold.
-                if size_line.is_some() && crate::mesher_form::advanced_fold(ui, form_id) {
+                if mid && crate::mesher_form::advanced_fold(ui, form_id) {
+                    let tuning = crate::midsurface_form::hidden_advanced(fields);
+                    let cx = crate::form::Context { hidden: &tuning, ..cx };
+                    merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
+                } else if size_line.is_some() && crate::mesher_form::advanced_fold(ui, form_id) {
                     let tuning = crate::mesher_form::hidden_advanced(fields);
                     let cx = crate::form::Context { hidden: &tuning, ..cx };
                     merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
@@ -770,6 +794,22 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     }
     if let Some(slot) = chosen_slot {
         app.set_hex_slot(slot);
+    }
+    // "Show them ›" lights the faces no midsurface stands for as a hover does.
+    if mid {
+        let uncovered = |card: &crate::midsurface_form::MidCard| -> Vec<selection::Item> {
+            card.uncovered
+                .iter()
+                .filter_map(|u| fieldcraft_model::GeometryRef::face(card.body.as_str(), u.face.as_str()).ok())
+                .map(selection::Item::Geometry)
+                .collect()
+        };
+        let items = mid_card.as_ref().map(uncovered).unwrap_or_default();
+        if show_uncovered {
+            app.set_feature_hover(items);
+        } else if !items.is_empty() && app.pick.feature_hover == items {
+            app.set_feature_hover(Vec::new());
+        }
     }
     if open_global {
         let params = app.global_size_params();

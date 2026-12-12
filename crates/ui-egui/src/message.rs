@@ -46,6 +46,22 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
             Some(format!("Local size {} {size} on {}", v.get("name")?.as_str()?, list(&on)))
         }
         "mesh.size.growth" => Some(format!("Size growth {}", quantity(v.get("growth")?.as_f64()?))),
+        "geometry.midsurface" => {
+            let thicknesses: Vec<f64> = v["thicknesses"].as_array()?.iter().filter_map(|t| t["thickness"].as_f64()).collect();
+            let (lo, hi) = (thicknesses.iter().copied().reduce(f64::min)?, thicknesses.iter().copied().reduce(f64::max)?);
+            let (lo, hi) = (quantity(crate::describe::sig3(lo)), quantity(crate::describe::sig3(hi)));
+            let range = if lo == hi { lo } else { format!("{lo}–{hi}") };
+            let thickness = match v.pointer("/units/length").and_then(Value::as_str) {
+                Some(u) => format!("{range} {u}"),
+                None => range,
+            };
+            let area = match v.pointer("/units/area").and_then(Value::as_str) {
+                Some(u) => format!("{} {u}", quantity(crate::describe::sig3(v.get("area")?.as_f64()?))),
+                None => quantity(crate::describe::sig3(v.get("area")?.as_f64()?)),
+            };
+            let surfaces = count(v["sheets"].as_array()?.len() as u64, "surface");
+            Some(format!("{} › {}: {surfaces}, {area}, {thickness}", v.get("solid")?.as_str()?, v.get("name")?.as_str()?))
+        }
         "assembly.instance" => Some(match n("count")? {
             0 => "No assembly instances in the design".to_string(),
             c => format!("{}, {} active", count(c, "instance"), n("active").unwrap_or(0)),
@@ -151,6 +167,12 @@ fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
     let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
     let stopped = if stopped(v, 0) { "; a pass stopped at its cap (mesh again with more passes)" } else { "" };
     Some(format!("{n} {kind} elements{quality}{}{stopped}", octree.unwrap_or_default()))
+}
+
+/// Engine text as a sentence for a person: each name in backticks in the words `word` gives it
+/// ("Face 3 · bottom"), else the name itself.
+pub(crate) fn plain(text: &str, word: &dyn Fn(&str) -> Option<String>) -> String {
+    text.split('`').enumerate().map(|(i, part)| if i % 2 == 1 { word(part).unwrap_or_else(|| part.to_string()) } else { part.to_string() }).collect()
 }
 
 /// A reply's tone: a warning when it says its result is invalid, not closed, stopped early,
@@ -328,6 +350,12 @@ mod tests {
         let cracked = json!({"counts": {"coincident": 2348, "cracks": 3612, "duplicate_elements": 0, "free_edges": 0}});
         assert_eq!(line("mesh.check.duplicates", cracked), "2,348 coincident nodes, 3,612 crack faces");
         assert_eq!(line("mesh.size.global", json!({"size": 5.0, "units": {"length": "mm"}})), "Global size 5 mm");
+        let mid = json!({"name": "Mid", "solid": "Case", "body": "Case/Mid", "area": 4768.0, "sheets": vec![json!({}); 6],
+            "thicknesses": [{"thickness": 2.0, "geometry": []}], "units": {"length": "mm", "area": "mm²"}});
+        assert_eq!(line("geometry.midsurface", mid), "Case › Mid: 6 surfaces, 4\u{2009}770 mm², 2 mm");
+        let beam = json!({"name": "Mid", "solid": "Beam", "area": 13600.0, "sheets": vec![json!({}); 3],
+            "thicknesses": [{"thickness": 3.0}, {"thickness": 4.0}], "units": {"length": "mm", "area": "mm²"}});
+        assert_eq!(line("geometry.midsurface", beam), "Beam › Mid: 3 surfaces, 13\u{2009}600 mm², 3–4 mm");
         assert_eq!(
             line("assembly.instance", json!({"count": 0, "active": 0, "suppressed": 0, "instances": []})),
             "No assembly instances in the design"
@@ -356,6 +384,14 @@ mod tests {
         assert_eq!(tone("mesh.check.duplicates", &json!({"counts": {"coincident": 0, "cracks": 0}})), Tone::Ok);
         assert_eq!(tone("model.check", &json!({"errors": 2, "warnings": 0})), Tone::Warning);
         assert_eq!(tone("geometry.partition", &json!({"cells": [], "warnings": ["the plane lies on a face"]})), Tone::Warning);
+    }
+
+    /// Names in backticks read as their words, or as themselves without the backticks.
+    #[test]
+    fn engine_text_reads_plainly() {
+        let word = |n: &str| (n == "F1:+z").then(|| "Face 1 · top".to_string());
+        assert_eq!(plain("the wall between `F1:+z` and `F2:-z` is chunky", &word), "the wall between Face 1 · top and F2:-z is chunky");
+        assert_eq!(plain("no names here", &word), "no names here");
     }
 
     /// A reply with no well-known key has no headline: the caller says it another way.
