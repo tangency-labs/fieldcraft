@@ -26,7 +26,7 @@ pub mod machine;
 pub use cmd::analytic_surfaces;
 pub use cmd::edit::is_journal_step_editable;
 pub use cmd::file::OpenFileKind;
-pub use cmd::replace::{MESHERS, Replacement, replacement, thousands};
+pub use cmd::replace::{MESHERS, Replacement, grouped, replacement, thousands};
 pub use cmd::spacemouse_driver::use_installed_driver_folder;
 pub use cmd::update::enable_checks as enable_update_checks;
 /// Write an output (a picture, an export) where a user named, never over a model or design.

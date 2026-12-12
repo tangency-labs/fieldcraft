@@ -574,7 +574,7 @@ pub fn number(v: f64) -> String {
     }
     let (sign, digits) = text.strip_prefix('-').map_or(("", text.as_str()), |d| ("-", d));
     let (whole, fraction) = digits.split_once('.').map_or((digits, None), |(w, f)| (w, Some(f)));
-    let grouped = grouped(whole);
+    let grouped = fieldcraft_engine::grouped(whole);
     match fraction {
         Some(f) => format!("{sign}{grouped}.{f}"),
         None => format!("{sign}{grouped}"),
@@ -594,19 +594,7 @@ pub fn number_in(v: f64, scale: f64) -> String {
 
 /// A count with thousands separators: `221,850,309`.
 pub fn count(n: u64) -> String {
-    grouped(&n.to_string())
-}
-
-/// Digits with a comma between each group of three from the right.
-fn grouped(digits: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    fieldcraft_engine::grouped(&n.to_string())
 }
 
 /// A number with its unit: `0.1048 mm` (the number alone without one).

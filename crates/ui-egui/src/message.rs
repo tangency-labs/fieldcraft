@@ -352,10 +352,10 @@ mod tests {
         assert_eq!(line("mesh.size.global", json!({"size": 5.0, "units": {"length": "mm"}})), "Global size 5 mm");
         let mid = json!({"name": "Mid", "solid": "Case", "body": "Case/Mid", "area": 4768.0, "sheets": vec![json!({}); 6],
             "thicknesses": [{"thickness": 2.0, "geometry": []}], "units": {"length": "mm", "area": "mm²"}});
-        assert_eq!(line("geometry.midsurface", mid), "Case › Mid: 6 surfaces, 4\u{2009}770 mm², 2 mm");
+        assert_eq!(line("geometry.midsurface", mid), "Case › Mid: 6 surfaces, 4,770 mm², 2 mm");
         let beam = json!({"name": "Mid", "solid": "Beam", "area": 13600.0, "sheets": vec![json!({}); 3],
             "thicknesses": [{"thickness": 3.0}, {"thickness": 4.0}], "units": {"length": "mm", "area": "mm²"}});
-        assert_eq!(line("geometry.midsurface", beam), "Beam › Mid: 3 surfaces, 13\u{2009}600 mm², 3–4 mm");
+        assert_eq!(line("geometry.midsurface", beam), "Beam › Mid: 3 surfaces, 13,600 mm², 3–4 mm");
         assert_eq!(
             line("assembly.instance", json!({"count": 0, "active": 0, "suppressed": 0, "instances": []})),
             "No assembly instances in the design"
