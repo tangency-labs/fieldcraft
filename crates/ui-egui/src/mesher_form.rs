@@ -580,7 +580,9 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
             let f = plan("extrude");
             let grid = f.as_ref().ok().and_then(|v| v.get("grid"));
             let mut source = face_box("Source face", Lit::Accent, Slot::Source, &f, params, &word);
-            if let Some(g) = grid {
+            // A refusal of the picked target is said in the Target box.
+            let at_target = grid.is_some_and(|g| g.get("slot").and_then(Value::as_str) == Some(Slot::Surface.key()));
+            if let Some(g) = grid.filter(|_| !at_target) {
                 source.note = Some(grid_note(g));
             }
             card.boxes.push(source);
@@ -588,10 +590,14 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
                 Ok(v) => layers_box(v, grid, params, units),
                 Err(_) => waiting("Layers", Lit::Dim, None),
             });
-            card.boxes.push(match &f {
+            let mut target = match &f {
                 Ok(v) => target_box(v, params, words, body_name),
                 Err(_) => waiting("Target", Lit::Tint, Some(Slot::Surface)),
-            });
+            };
+            if let Some(g) = grid.filter(|_| at_target) {
+                target.note = Some(grid_note(g));
+            }
+            card.boxes.push(target);
             card.waits = if !fits("extrude") {
                 Some("Pick the source face, or choose another method.")
             } else if grid.is_some_and(|g| g.get("why").is_some()) {
@@ -746,6 +752,10 @@ pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>,
             };
             card.waits = (!all).then_some("No hex method fits: choose one, and pick what it uses.");
         }
+    }
+    // Engine text reads with the faces in words.
+    for b in &mut card.boxes {
+        b.note = b.note.take().map(|n| crate::message::plain(&n, &|f| words.get(&(body_name.to_string(), f.to_string())).cloned()));
     }
     if several && let Some(name) = body.and_then(|b| b.get("body")).and_then(Value::as_str) {
         for b in &mut card.boxes {
@@ -1257,6 +1267,17 @@ mod tests {
         let fine = reply(json!({"section": "size", "quads": 30000, "layers": 2, "hexes": 60000, "drawn": false}));
         let note = hex_card(Some(&fine), &extrude, &mm, &none).boxes[0].note.clone();
         assert_eq!(note.as_deref(), Some("30000 quads from the size · edge seeds change it · too fine to draw"));
+        let along = reply(
+            json!({"why": "`F2:side` runs along the extrusion, so the layers never reach it: pick a face across the direction", "slot": "to_surface"}),
+        );
+        let words = FaceWords::from([(("Beam".to_string(), "F2:side".to_string()), face_word(1, Some("top")))]);
+        let refused = hex_card(Some(&along), &extrude, &mm, &words);
+        assert_eq!(refused.boxes[0].note.as_deref(), Some("found from the part"), "the source is fine");
+        assert_eq!(
+            refused.boxes[2].note.as_deref(),
+            Some("Face 2 · top runs along the extrusion, so the layers never reach it: pick a face across the direction")
+        );
+        assert!(refused.waits.is_some());
         let broken = hex_card(Some(&reply(json!({"why": "the path of section node 3 does not reach the target surface"}))), &extrude, &mm, &none);
         assert!(broken.waits.is_some() && broken.run_label.is_none(), "{broken:?}");
         assert_eq!(broken.boxes[0].note.as_deref(), Some("the path of section node 3 does not reach the target surface"));

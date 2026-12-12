@@ -230,14 +230,15 @@ fn unit(v: V3) -> Option<V3> {
 }
 
 /// Parallel or opposite, within 1e-6 of a radian.
-fn parallel(a: V3, b: V3) -> bool {
+pub(super) fn parallel(a: V3, b: V3) -> bool {
     match (unit(a), unit(b)) {
         (Some(a), Some(b)) => dot(a, b).abs() > 1.0 - SAME_DIRECTION,
         _ => false,
     }
 }
 
-fn perpendicular(a: V3, b: V3) -> bool {
+/// At right angles, within 1e-6 of a radian.
+pub(super) fn perpendicular(a: V3, b: V3) -> bool {
     match (unit(a), unit(b)) {
         (Some(a), Some(b)) => dot(a, b).abs() < SAME_DIRECTION,
         _ => false,
