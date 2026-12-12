@@ -395,6 +395,16 @@ impl Setup {
         self.levels.len()
     }
 
+    /// How far the sweep reaches, from its lowest level to its highest (a length for an
+    /// extrusion, an angle for a revolution), and the tolerance within which two reaches are one.
+    pub(crate) fn reach(&self) -> (f64, f64) {
+        let reach = match (self.levels.first(), self.levels.last()) {
+            (Some(lo), Some(hi)) => hi - lo,
+            _ => 0.0,
+        };
+        (reach, self.h_tol)
+    }
+
     /// What the frame uses on `brep` (the first body it was made for): the caps at its lowest
     /// and highest levels, the direction and the length it spans, or the axis and whether the
     /// body goes all the way round, and the levels.
