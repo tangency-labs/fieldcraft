@@ -1008,8 +1008,12 @@ pub enum Target {
     /// `bodies` list (the cells of a partitioned mesh).
     Bodies,
     /// The one body picked (or the body of a picked face, edge or vertex) as `body`: the solid a
-    /// midsurface is made of. Its form shows the body by its walls, not as a selection.
+    /// midsurface is made of, the body a surface check checks. Its form shows the body in a box
+    /// of its own, not as a selection.
     Body,
+    /// The face picked as `face: {body, face}` (the face a split cuts, the face an absorption
+    /// takes out); for an absorption, a second face of the same body is the one it goes `into`.
+    Face,
     /// The selected faces as an extrusion's `source` while it has none, then as its
     /// `to_surface`: pick the source face, then the target surface.
     ExtrudeFaces,
@@ -1032,6 +1036,10 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
         "geometry.datum.point" | "geometry.datum.point.edit" => Some(Target::DatumPoint),
         "mesh.cells" => Some(Target::Bodies),
         "geometry.midsurface" => Some(Target::Body),
+        "mesh.surface.check" if params.get("surface").is_none_or(Value::is_null) => Some(Target::Body),
+        "geometry.faces.merge" => Some(Target::Faces),
+        "geometry.face.split" => Some(Target::Face),
+        "geometry.face.absorb" if params.get("from_check") != Some(&Value::Bool(true)) => Some(Target::Face),
         "mesh.hex.extrude" => Some(Target::ExtrudeFaces),
         "mesh.node.relax" | "mesh.seed.face" => Some(Target::Faces),
         "mesh.size.set" => match SizeRegion::of(params) {
@@ -1106,7 +1114,9 @@ impl SizeRegion {
 pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filter> {
     match (target(id, params), id) {
         (Some(Target::Edges), _) => return Some(Filter::Edges),
-        (Some(Target::ExtrudeFaces), _) | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set") => return Some(Filter::Faces),
+        (Some(Target::ExtrudeFaces | Target::Face), _) | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set" | "geometry.faces.merge") => {
+            return Some(Filter::Faces);
+        }
         (Some(Target::Bodies | Target::Body), _) => return Some(Filter::Bodies),
         (Some(Target::HexMethod), _) => {
             let picking_bodies = params.get("bodies").and_then(Value::as_array).is_some_and(Vec::is_empty);
@@ -1136,6 +1146,13 @@ pub fn form_picks(target: Target, params: &Value) -> Vec<Item> {
         Target::Edges => params.get("edges").cloned(),
         Target::Faces => params.get("faces").cloned(),
         Target::Bodies => Some(picked_bodies(params)),
+        Target::Face => {
+            let mut held: Vec<Value> = params.get("face").filter(|f| f.is_object()).cloned().into_iter().collect();
+            if let (Some(body), Some(into)) = (params.pointer("/face/body").and_then(Value::as_str), params.get("into").and_then(Value::as_str)) {
+                held.push(json!({"body": body, "face": into}));
+            }
+            Some(Value::Array(held))
+        }
         Target::HexMethod => {
             let body = params.get("body").and_then(Value::as_str);
             let name = |k: &str| params.get(k).and_then(Value::as_str).filter(|n| !n.is_empty());
@@ -1341,6 +1358,30 @@ pub fn with_faces(params: &Value, selection: &Selection) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+/// `params` with the picked face (one click picks one; of several, the last in the selection's
+/// order) as `face: {body, face}`. With `into` (an absorption), a face
+/// picked while `face` holds another of the same body is the face it goes `into`; otherwise a new
+/// face replaces the old and its `into`. `None` when no face is picked.
+pub fn with_face(params: &Value, selection: &Selection, into: bool) -> Option<Value> {
+    let (body, face) = selection.items().iter().rev().find_map(|i| match i {
+        Item::Geometry(g) if matches!(g.entity, Entity::Face(_)) => g.entity.name().map(|n| (g.body.clone(), n.to_string())),
+        _ => None,
+    })?;
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    let held = |k: &str| params.pointer(&format!("/face/{k}")).and_then(Value::as_str);
+    match (held("body"), held("face")) {
+        (Some(b), Some(f)) if b == body && f == face => {}
+        (Some(b), Some(_)) if into && b == body => {
+            out.insert("into".into(), json!(face));
+        }
+        _ => {
+            out.insert("face".into(), json!({"body": body, "face": face}));
+            out.remove("into");
+        }
+    }
+    Some(Value::Object(out))
+}
+
 /// The one selected design entity of `kind` (`face`, `edge` or `vertex`), of `body` when given,
 /// as its body and persistent name: what a name field's Pick fills in (a face of a set's
 /// geometry row, the face an absorption goes into). `None` when none, or more than one, is
@@ -1400,6 +1441,7 @@ pub fn with_set(params: &Value, target: Target, set: &str) -> Value {
         | Target::DatumPoint
         | Target::Bodies
         | Target::Body
+        | Target::Face
         | Target::ExtrudeFaces
         | Target::Faces
         | Target::HexMethod => {}
@@ -1810,6 +1852,35 @@ pub(crate) mod tests {
         assert_eq!(extrude_key(&json!({"source_set": "Section"})), "to_surface");
         s.apply([Item::Node(4)], Mode::Replace);
         assert!(with_extrude_faces(&form, &s).is_none(), "no face selected");
+    }
+
+    /// The geometry forms take their picks straight in: Merge Faces its faces, Split Face its
+    /// face, Absorb its face then the neighbour it goes into, Check Surface and Midsurface a body.
+    #[test]
+    fn geometry_forms_take_their_picks() {
+        let face = |b: &str, f: &str| Item::Geometry(GeometryRef::face(b, f).unwrap());
+        assert_eq!(target("geometry.faces.merge", &json!({})), Some(Target::Faces));
+        assert_eq!(form_filter("geometry.faces.merge", &json!({}), None), Some(Filter::Faces));
+        assert_eq!(target("geometry.face.split", &json!({})), Some(Target::Face));
+        assert_eq!(target("geometry.face.absorb", &json!({"from_check": true})), None);
+        assert_eq!(target("mesh.surface.check", &json!({})), Some(Target::Body));
+        assert_eq!(target("mesh.surface.check", &json!({"surface": 0})), None);
+        assert_eq!(form_filter("mesh.surface.check", &json!({}), None), Some(Filter::Bodies));
+        let mut s = Selection::default();
+        s.apply([face("Plate", "F3:top")], Mode::Replace);
+        let held = with_face(&json!({"name": "A"}), &s, true).unwrap();
+        assert_eq!(held, json!({"name": "A", "face": {"body": "Plate", "face": "F3:top"}}));
+        s.apply([face("Plate", "F4:side")], Mode::Replace);
+        let into = with_face(&held, &s, true).unwrap();
+        assert_eq!(into["into"], "F4:side", "{into}");
+        assert_eq!(form_picks(Target::Face, &into).len(), 2);
+        let split = with_face(&held, &s, false).unwrap();
+        assert_eq!((split["face"]["face"].as_str(), split.get("into")), (Some("F4:side"), None), "a split takes the new face");
+        s.apply([face("Other", "F1")], Mode::Replace);
+        let moved = with_face(&into, &s, true).unwrap();
+        assert_eq!((moved["face"]["body"].as_str(), moved.get("into")), (Some("Other"), None), "another body starts again");
+        s.apply([Item::Node(1)], Mode::Replace);
+        assert!(with_face(&into, &s, true).is_none());
     }
 
     /// The Hex form's active pick slot decides what the view picks and where a pick lands; the next

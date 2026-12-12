@@ -51,8 +51,21 @@ pub(crate) fn hidden(id: &str, target: Option<Target>, params: &Map<String, Valu
         Some(Target::Edges) => vec!["edges"],
         Some(Target::Faces) => vec!["faces"],
         Some(Target::Bodies) => vec!["bodies"],
+        Some(Target::Body) => vec!["body"],
+        Some(Target::Face) => vec!["face", "into"],
         _ => Vec::new(),
     };
+    match id {
+        // Its row chooses between a face and the check's findings.
+        "geometry.face.absorb" => out.push("from_check"),
+        // A body is picked; an imported surface is chosen by its field.
+        "mesh.surface.check" => out.extend(["body"].into_iter().chain(target.map(|_| "surface"))),
+        _ => {}
+    }
+    // A datum point placed at a pick says where in its At box.
+    if matches!(id, "geometry.datum.point" | "geometry.datum.point.edit") && picked_at(params).is_some() {
+        out.push("by");
+    }
     if id == "mesh.size.set" {
         let region = SizeRegion::of(&Value::Object(params.clone()));
         out.extend(SizeRegion::ALL.into_iter().filter(|r| *r != region || matches!(r, SizeRegion::Faces | SizeRegion::Bodies)).map(SizeRegion::key));
@@ -143,6 +156,72 @@ pub(crate) fn constraint_row(ui: &mut egui::Ui, fields: &[Field], params: &mut M
     true
 }
 
+/// Absorb's row: a picked face, or every small face the last Check Geometry found (`from_check`).
+/// Returns whether `params` changed.
+pub(crate) fn absorb_row(ui: &mut egui::Ui, params: &mut Map<String, Value>) -> bool {
+    let from_check = params.get("from_check") == Some(&Value::Bool(true));
+    let Some(chosen) = options_row(ui, "Absorb", &["A face", "From check"], &["form:absorb:face", "form:absorb:check"], usize::from(from_check))
+    else {
+        return false;
+    };
+    params.remove("face");
+    params.remove("into");
+    if chosen == 1 {
+        params.insert("from_check".into(), json!(true));
+    } else {
+        params.remove("from_check");
+    }
+    true
+}
+
+/// Check Surface's row, when the model has imported surfaces: a picked body, or an imported
+/// surface (the first, until its field says another). Returns whether `params` changed.
+pub(crate) fn surface_row(ui: &mut egui::Ui, params: &mut Map<String, Value>) -> bool {
+    let surface = params.get("surface").is_some_and(|v| !v.is_null());
+    let Some(chosen) = options_row(ui, "Check", &["A body", "Imported surface"], &["form:check:body", "form:check:surface"], usize::from(surface))
+    else {
+        return false;
+    };
+    params.remove("body");
+    params.remove("surface");
+    if chosen == 1 {
+        params.insert("surface".into(), json!(0));
+    }
+    true
+}
+
+/// A datum point's definition at a pick (a vertex, a point along an edge, a face's centre) as
+/// (its kind in words, body, name): what its At box says.
+pub(crate) fn picked_at(params: &Map<String, Value>) -> Option<(&'static str, &str, &str)> {
+    let by = params.get("by")?;
+    let body = by.get("body").and_then(Value::as_str)?;
+    let (kind, key) = match by.get("type").and_then(Value::as_str)? {
+        "vertex" => ("Vertex", "vertex"),
+        "edge" => ("On an edge", "edge"),
+        "face_centre" => ("Face centre", "face"),
+        _ => return None,
+    };
+    Some((kind, body, by.get(key).and_then(Value::as_str)?))
+}
+
+/// A box of what a form holds from the picks: `title`, the `value` in words and a `note`, with
+/// Clear when `clear`; returns whether Clear was clicked.
+pub(crate) fn held_box(ui: &mut egui::Ui, title: &str, value: &str, note: Option<&str>, clear: bool, target: &str) -> bool {
+    let k = solidcraft_theme::Tokens::get();
+    crate::mesher_form::bordered(ui, title, k.text_dim, None, target, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(egui::RichText::new(value).strong().color(k.form_ink)).wrap());
+                if let Some(note) = note {
+                    ui.add(egui::Label::new(egui::RichText::new(note).size(k.font_small).color(k.text_dim)).wrap());
+                }
+            });
+            clear && ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| kit::text_button(ui, "Clear", true).clicked()).inner
+        })
+        .inner
+    })
+}
+
 /// The plain line Run waits with while the form lacks its picks (or, for an edge seed, its count
 /// or size); `None` once it has them.
 pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value>, divide: Divide) -> Option<&'static str> {
@@ -152,7 +231,13 @@ pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value
         ("mesh.seed.face", _) if empty("faces") => Some("Click the faces to seed in the view."),
         ("mesh.size.set", Some(Target::Faces)) if empty("faces") => Some("Click the faces to refine in the view."),
         ("mesh.size.set", Some(Target::Bodies)) if empty("bodies") => Some("Click the bodies to refine in the view."),
-        (_, Some(Target::Body)) if empty("body") => Some("Click the solid in the view."),
+        ("geometry.midsurface", Some(Target::Body)) if empty("body") => Some("Click the solid in the view."),
+        (_, Some(Target::Body)) if empty("body") => Some("Click the body to check in the view."),
+        ("geometry.faces.merge", _) if params.get("faces").and_then(Value::as_array).is_none_or(|f| f.len() < 2) => {
+            Some("Click two or more faces of one body to merge in the view.")
+        }
+        ("geometry.face.split", _) if empty("face") => Some("Click the face to split in the view."),
+        ("geometry.face.absorb", Some(Target::Face)) if empty("face") => Some("Click the face to absorb in the view, or choose From check."),
         (_, Some(Target::Set)) if empty("set") => Some("Click the region in the view, or choose a set."),
         (_, Some(Target::TargetSet)) if params.get("target").is_none_or(Value::is_null) => Some("Click the region in the view, or choose a target."),
         _ => None,
@@ -216,5 +301,24 @@ mod tests {
         let given = json!({"edges": [{"body": "B", "edge": "E1"}]}).as_object().cloned().unwrap_or_default();
         assert_eq!(waits("mesh.seed.edge", Some(Target::Edges), &given, Divide::Size), Some("Give the element size along each edge."));
         assert!(said_by_card("edges/0/edge", &["edges"]) && !said_by_card("size", &["edges"]));
+    }
+
+    /// The geometry forms hide what their picks and rows hold, and Run waits for the picks.
+    #[test]
+    fn geometry_forms_wait_for_their_picks() {
+        let p = |v: Value| v.as_object().cloned().unwrap_or_default();
+        let absorb = p(json!({"name": "Absorb-1"}));
+        assert_eq!(hidden("geometry.face.absorb", Some(Target::Face), &absorb, Divide::Count), ["face", "into", "from_check"]);
+        assert!(waits("geometry.face.absorb", Some(Target::Face), &absorb, Divide::Count).is_some());
+        assert_eq!(waits("geometry.face.absorb", None, &p(json!({"from_check": true})), Divide::Count), None);
+        let merge = p(json!({"faces": [{"body": "B", "face": "F1"}]}));
+        assert!(waits("geometry.faces.merge", Some(Target::Faces), &merge, Divide::Count).is_some(), "two faces at least");
+        let check = hidden("mesh.surface.check", None, &p(json!({"surface": 0})), Divide::Count);
+        assert_eq!(check, ["body"]);
+        assert_eq!(waits("mesh.surface.check", Some(Target::Body), &p(json!({})), Divide::Count), Some("Click the body to check in the view."));
+        let at = p(json!({"by": {"type": "face_centre", "body": "Plate", "face": "F3:top"}}));
+        assert_eq!(picked_at(&at), Some(("Face centre", "Plate", "F3:top")));
+        assert!(hidden("geometry.datum.point", Some(Target::DatumPoint), &at, Divide::Count).contains(&"by"));
+        assert_eq!(picked_at(&p(json!({"by": {"type": "coordinates", "point": [0, 0, 0]}}))), None);
     }
 }

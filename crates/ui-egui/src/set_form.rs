@@ -27,6 +27,8 @@ const FILTERS_MENU: &str = "selection_filters";
 
 /// Most bodies the picked box names.
 const BODIES_SHOWN: usize = 3;
+/// Design faces the picked box names in words before it only counts them.
+const FACES_NAMED: usize = 4;
 
 /// The open set form's members follow the selection: once per opening, members it opened with
 /// (an edited set's, or the selection a "Create set" carried) become the selection; from then on
@@ -383,6 +385,21 @@ fn picked_bodies(app: &ModelApp) -> Vec<String> {
 fn picked_note(app: &ModelApp) -> String {
     let bodies = picked_bodies(app);
     let mut parts = Vec::new();
+    // A few design faces are named in words.
+    let items = app.pick.selection.items();
+    let faces: Vec<(&str, &str)> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Geometry(g) if matches!(g.entity, fieldcraft_model::Entity::Face(_)) => Some((g.body.as_str(), g.entity.name()?)),
+            _ => None,
+        })
+        .collect();
+    if !faces.is_empty() && faces.len() == items.len() && faces.len() <= FACES_NAMED {
+        let words = app.face_words();
+        let named: Vec<String> =
+            faces.iter().map(|(b, f)| words.get(&((*b).to_string(), (*f).to_string())).cloned().unwrap_or_else(|| (*f).to_string())).collect();
+        parts.push(named.join(", "));
+    }
     if !bodies.is_empty() {
         let mut on = bodies.iter().take(BODIES_SHOWN).cloned().collect::<Vec<_>>().join(", ");
         if bodies.len() > BODIES_SHOWN {
