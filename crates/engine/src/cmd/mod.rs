@@ -27,6 +27,7 @@ mod step;
 pub use datum::edit_params as datum_edit_params;
 pub use datum::preview as datum_preview;
 pub use fieldcraft_mesh::relax::{ElementChange, Moved as NodeMoved};
+pub use hex::detect as hex_detect;
 pub use mesh::analytic_surfaces;
 pub use node_move::{
     Capped as NodeMoveCapped, Prepared as NodeMovePrepared, nearest_node as node_move_nearest, prepare as node_move_prepare,
@@ -151,6 +152,7 @@ pub static ALL: &[CommandSpec] = &[
     octree::HEX_OCTREE,
     block::BLOCK,
     hex::HEX_GENERATE,
+    hex::HEX_DETECT,
     hex::HEX_SWEEP,
     hex::HEX_MAPPED,
     hex::HEX_BLOCKS,

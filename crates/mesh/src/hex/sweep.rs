@@ -66,8 +66,9 @@ struct Link {
     left: (usize, bool),
 }
 
-/// The sweep's topology: per source loop, its stages, each a ring of linking faces in loop order.
-struct Topology {
+/// The sweep's topology: its source and target faces and, per source loop, its stages, each a
+/// ring of linking faces in loop order.
+pub(crate) struct Topology {
     source: usize,
     target: usize,
     rings: Vec<Vec<Vec<Link>>>,
@@ -75,7 +76,36 @@ struct Topology {
 
 /// Sweep the body, with the source's curves `2^refine` times finer than the size asks.
 pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<Raw> {
+    build(ctx, &find(ctx)?, refine)
+}
+
+impl Topology {
+    /// What the sweep uses: its source and target faces and the count of linking faces.
+    pub(crate) fn found(&self, brep: &Brep) -> super::Found {
+        super::Found {
+            sources: vec![brep.face_tag(self.source)],
+            targets: vec![brep.face_tag(self.target)],
+            linking: self.rings.iter().flatten().map(Vec::len).sum(),
+            ..super::Found::default()
+        }
+    }
+}
+
+/// The sweep's source, target and linking faces: from the source the hints name (ending on the
+/// target they name, when they name one), else from the first source that fits.
+pub(crate) fn find(ctx: &Ctx) -> Result<Topology> {
     let brep = ctx.brep;
+    let hints = &ctx.opts.hints;
+    let ends_right = |topo: Topology| -> std::result::Result<Topology, String> {
+        match hints.target {
+            Some(t) if brep.face_tag(topo.target) != t => Err(format!("the sweep ends on face {}, not face {t}", brep.face_tag(topo.target))),
+            _ => Ok(topo),
+        }
+    };
+    if let Some(tag) = hints.source {
+        let s = (0..brep.faces.len()).find(|&f| brep.face_tag(f) == tag).ok_or_else(|| Error::Unsupported(format!("the body has no face {tag}")))?;
+        return topology(brep, s).and_then(ends_right).map_err(|e| Error::Unsupported(format!("from face {tag}: {e}")));
+    }
     // Planar sources first, largest first; then curved faces with an exact surface,
     // which sweep along their normals to a target of any shape.
     let area = |f: usize| brep.faces.get(f).map_or(0.0, |x| x.area);
@@ -91,8 +121,8 @@ pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<Raw> {
     }
     let mut reasons = Vec::new();
     for &s in planar.iter().chain(&curved) {
-        match topology(brep, s) {
-            Ok(topo) => return build(ctx, &topo, refine),
+        match topology(brep, s).and_then(ends_right) {
+            Ok(topo) => return Ok(topo),
             Err(e) => reasons.push(format!("from face {}: {e}", brep.face_tag(s))),
         }
     }

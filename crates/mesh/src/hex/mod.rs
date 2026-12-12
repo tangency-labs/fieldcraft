@@ -172,6 +172,81 @@ pub struct HexOptions {
     /// Edge seeds: the B-rep edges they lie on get their counts (exact seeds are held, and a
     /// method that cannot keep them names them) and their spacing.
     pub seeds: Vec<EdgeSeed>,
+    /// What the user holds a method to; unset, the method finds it.
+    pub hints: HexHints,
+}
+
+/// What a structured method is held to: the faces, direction or axis the user chose. A body
+/// meshed alone takes them; several bodies swept together find their own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HexHints {
+    /// The B-rep face tag a sweep starts from; for an extrusion, a cap whose normal is the
+    /// direction.
+    pub source: Option<u32>,
+    /// The B-rep face tag a one-to-one sweep must end on.
+    pub target: Option<u32>,
+    /// The extrusion direction.
+    pub direction: Option<P>,
+    /// The axis of revolution: a point on it and its direction.
+    pub axis: Option<(P, P)>,
+}
+
+/// What a structured method would use on a body ([`hex_plan`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    /// The faces it starts from (an extrusion's lowest caps, a sweep's source), by B-rep face tag.
+    pub sources: Vec<u32>,
+    /// The faces it ends on (an extrusion's highest caps, a sweep's target).
+    pub targets: Vec<u32>,
+    /// An extrusion's direction and the length it spans along it.
+    pub direction: Option<(P, f64)>,
+    /// A revolution's axis (a point and the direction), and whether it turns all the way round.
+    pub axis: Option<(P, P, bool)>,
+    /// The levels a layered method sweeps through.
+    pub levels: usize,
+    /// A one-to-one sweep's linking faces, each four-sided.
+    pub linking: usize,
+    /// A mapped block's six sides, two per logical direction.
+    pub sides: Vec<u32>,
+    /// A mapped body bounded by one spherical face.
+    pub sphere: bool,
+}
+
+/// One structured method's plan: what it would use, or why it does not fit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MethodPlan {
+    pub method: HexMethod,
+    pub found: std::result::Result<Found, Message>,
+}
+
+/// What each structured method (extrude, sweep, revolve, mapped, in the order Automatic tries
+/// them) would use on the body, held to `opts.hints`, without meshing: the recognition each
+/// method runs before it places nodes.
+pub fn hex_plan(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<Vec<MethodPlan>> {
+    if surface.shells().len() != 1 {
+        return Err(Error::Unsupported(format!(
+            "the boundary has {} shells; structured meshing takes one solid without internal voids",
+            surface.shells().len()
+        )));
+    }
+    let brep = Brep::new(surface, faces)?;
+    let tree = TriangleTree::new(surface)?;
+    let ctx = Ctx::new(&brep, &tree, field, opts)?;
+    let mut out = Vec::with_capacity(4);
+    for method in [HexMethod::Extrude, HexMethod::Sweep, HexMethod::Revolve, HexMethod::Mapped] {
+        fieldcraft_model::progress::check()?;
+        let found = match method {
+            HexMethod::Extrude | HexMethod::Revolve => candidate_setups(std::slice::from_ref(&ctx), method)
+                .and_then(|setups| setups.into_iter().next().map(|s| s.found(&brep)).ok_or_else(|| message!["no frame fits"])),
+            HexMethod::Sweep => sweep::find(&ctx).map(|t| t.found(&brep)).map_err(|e| plain(&e)),
+            _ if sphere::recognizes(&ctx) => Ok(Found { sphere: true, ..Found::default() }),
+            _ => mapped::recognize(&brep)
+                .map(|cube| Found { sides: cube.faces.iter().flatten().map(|&f| brep.face_tag(f)).collect(), ..Found::default() })
+                .map_err(|e| plain(&e)),
+        };
+        out.push(MethodPlan { method, found });
+    }
+    Ok(out)
 }
 
 impl Default for HexOptions {
@@ -184,6 +259,7 @@ impl Default for HexOptions {
             max_elements: 5_000_000,
             quad: QuadOptions::default(),
             seeds: Vec::new(),
+            hints: HexHints::default(),
         }
     }
 }
@@ -465,7 +541,11 @@ fn check_estimate(surfaces: &[&BoundarySurface], field: &dyn SizeField, opts: &H
 /// The frames a layered method can try, fewest levels first, or the first reason none fits.
 pub(crate) fn candidate_setups(ctxs: &[Ctx], method: HexMethod) -> std::result::Result<Vec<layered::Setup>, Message> {
     let breps: Vec<&Brep> = ctxs.iter().map(|c| c.brep).collect();
-    let frames = if method == HexMethod::Extrude { layered::translations(&breps) } else { layered::rotations(&breps) };
+    let frames = match hinted_frame(ctxs, method)? {
+        Some(frame) => vec![frame],
+        None if method == HexMethod::Extrude => layered::translations(&breps),
+        None => layered::rotations(&breps),
+    };
     let mut fitting: Vec<(usize, usize, layered::Setup)> = Vec::new();
     let mut first_reason = None;
     for (k, f) in frames.into_iter().enumerate() {
@@ -481,6 +561,36 @@ pub(crate) fn candidate_setups(ctxs: &[Ctx], method: HexMethod) -> std::result::
     }
     fitting.sort_by_key(|x| (x.0, x.1));
     Ok(fitting.into_iter().take(layered::MAX_CANDIDATES).map(|x| x.2).collect())
+}
+
+/// The one frame a body meshed alone is held to by its hints: an extrusion along the given
+/// direction or the source face's normal, a revolution about the given axis; `None` when the
+/// method is free to find its own.
+fn hinted_frame(ctxs: &[Ctx], method: HexMethod) -> std::result::Result<Option<layered::Frame>, Message> {
+    let [ctx] = ctxs else { return Ok(None) };
+    let hints = &ctx.opts.hints;
+    let origin = ctx.brep.point(0);
+    match method {
+        HexMethod::Extrude => {
+            let direction = match (hints.direction, hints.source) {
+                (Some(d), _) => d,
+                (None, Some(tag)) => match ctx.brep.faces.iter().find(|f| f.id == tag) {
+                    Some(f) => f
+                        .plane
+                        .map(|(_, n)| n)
+                        .ok_or_else(|| message![format!("face {tag} is not planar: an extrusion starts from a planar face")])?,
+                    None => return Err(message![format!("the body has no face {tag}")]),
+                },
+                (None, None) => return Ok(None),
+            };
+            layered::Frame::translate(origin, direction).map(Some).ok_or_else(|| message!["the direction has no length"])
+        }
+        HexMethod::Revolve => match hints.axis {
+            Some((point, along)) => layered::Frame::rotate(point, along).map(Some).ok_or_else(|| message!["the axis has no direction"]),
+            None => Ok(None),
+        },
+        _ => Ok(None),
+    }
 }
 
 /// Run a method's mesher and [`finish`], and when that fails (a face mesher on a boundary too

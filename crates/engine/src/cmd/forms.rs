@@ -2229,6 +2229,16 @@ const SPHERE_CUBE_RATIO: Field = positive("sphere_cube_ratio", "Sphere cube rati
     .help("Mapped spheres only. Inner cube corner distance from the centre as a fraction of the sphere radius, strictly between 0 and 1.")
     .hint("0.5");
 
+/// What a structured method is held to, for one body; the method finds it when empty.
+const HEX_SOURCE: Field = topology("source", "Source face", Side3::Face, "body")
+    .help("The face a sweep starts from; for an extrusion, a planar cap whose normal is the direction.")
+    .hint("found by the method");
+const HEX_TARGET: Field =
+    topology("target", "Target face", Side3::Face, "body").help("The face a one-to-one sweep ends on.").hint("found by the method");
+const HEX_DIRECTION: Field =
+    text("direction", "Direction").help("The extrusion direction: a straight edge's name, or [x, y, z] in a script.").hint("found by the method");
+const HEX_AXIS: Field = text("axis", "Axis").help("The axis of revolution: a straight edge's name or a datum axis's.").hint("found by the method");
+
 pub const HEX_GENERATE: &[Field] = &[
     BODY,
     BODIES,
@@ -2246,6 +2256,10 @@ pub const HEX_GENERATE: &[Field] = &[
     .notes(HEX_METHOD_NOTES)
     .def("\"auto\""),
     SPHERE_CUBE_RATIO,
+    HEX_SOURCE,
+    HEX_TARGET,
+    HEX_DIRECTION,
+    HEX_AXIS,
     TOLERANCE,
     WELD,
     WELD_DISTANCE,
@@ -2271,6 +2285,10 @@ pub const HEX_SWEEP: &[Field] = &[
         .help("How to sweep: any sweep, extrusion, sweep along a path or revolution.")
         .notes(HEX_METHOD_NOTES)
         .def("\"swept\""),
+    HEX_SOURCE,
+    HEX_TARGET,
+    HEX_DIRECTION,
+    HEX_AXIS,
     TOLERANCE,
     WELD,
     WELD_DISTANCE,

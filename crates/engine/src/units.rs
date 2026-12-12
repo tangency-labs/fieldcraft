@@ -844,6 +844,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
     ("mesh.tet.generate", MESHED),
     ("mesh.shell", &[("/size", Dim::Length)]),
     ("mesh.hex.generate", MESHED),
+    ("mesh.hex.detect", &[("/bodies/*/methods/extrude/length", Dim::Length), ("/bodies/*/methods/revolve/axis/point", Dim::Length)]),
     ("mesh.hex.sweep", MESHED),
     ("mesh.hex.mapped", MESHED),
     ("mesh.hex.blocks", MESHED),
