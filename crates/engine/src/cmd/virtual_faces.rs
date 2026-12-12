@@ -105,9 +105,13 @@ fn stale_sets(s: &Session, body: &str) -> Vec<String> {
 /// of `bodies` go (their faces changed).
 pub(super) fn reapply(s: &mut Session, features: &[String], bodies: &[String], reply: Value) -> Result<Value> {
     let mut cleared = super::datum::recut(s)?;
-    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
-    let errors: Vec<String> =
-        design.errors.iter().filter(|e| features.contains(&e.feature)).map(|e| format!("{}: {}", e.feature, e.message)).collect();
+    // Without an open design nothing was rebuilt, so no feature can have failed (a delete still
+    // clears the meshes and names the stale sets).
+    let errors: Vec<String> = s
+        .design
+        .as_deref()
+        .map(|d| d.errors.iter().filter(|e| features.contains(&e.feature)).map(|e| format!("{}: {}", e.feature, e.message)).collect())
+        .unwrap_or_default();
     if !errors.is_empty() {
         return Err(EngineError::Params(errors.join("; ")));
     }
