@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::prefs_appearance::{AppearanceSettings, UI_SCALE};
 
+use crate::describe::sig3;
 use crate::inbox::Inbox;
 use crate::{ModelApp, Prebuilt};
 use solidcraft_ui_kit::BackingTooltipExt as _;
@@ -795,15 +796,6 @@ fn finished(command: &str, done: &str, took: &str, reply: &Value, units: &fieldc
         _ if command == "edit.journal.step" || (is_long(command) && !opens(command)) => format!("{done} in {took}"),
         _ => done.to_string(),
     }
-}
-
-/// `v` to three significant digits.
-fn sig3(v: f64) -> f64 {
-    if v == 0.0 || !v.is_finite() {
-        return v;
-    }
-    let scale = 10f64.powi(2 - v.abs().log10().floor() as i32);
-    (v * scale).round() / scale
 }
 
 /// What the window says while a sample opens, and once it has.

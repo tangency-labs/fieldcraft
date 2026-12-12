@@ -52,14 +52,16 @@ pub(crate) fn hidden_advanced(fields: &'static [Field]) -> Vec<&'static str> {
     fields.iter().map(|f| f.key).filter(|k| !tuning.contains(k)).collect()
 }
 
-/// What the Size box says: the global size in the display units, and what refines it.
+/// What the Size box says: the global size in the display units, or the automatic size the
+/// mesher takes without one, and what refines it.
 pub(crate) struct SizeLine {
     /// "Global 5 mm"; `None`: no global size.
     pub global: Option<String>,
+    /// Without a global size, what the mesher meshes at ("Automatic: 4.1 mm") and where it comes
+    /// from ("from the part's size").
+    pub automatic: (String, Option<&'static str>),
     /// "refined by 3 edge seeds and 1 local size", when anything refines it.
     pub refined: Option<String>,
-    /// The model has edge or face seeds (a size for the edges they cover).
-    pub seeded: bool,
 }
 
 /// `n` `thing`s: the plural takes an s.
@@ -74,7 +76,27 @@ pub(crate) fn size_line(app: &ModelApp) -> SizeLine {
     let (seeds, locals) = (m.seeds().len(), m.size_controls().len());
     let parts: Vec<String> = [(seeds, "edge seed"), (locals, "local size")].into_iter().filter(|(n, _)| *n > 0).map(|(n, t)| count(n, t)).collect();
     let refined = (!parts.is_empty()).then(|| format!("refined by {}", parts.join(" and ")));
-    SizeLine { global, refined, seeded: seeds > 0 }
+    let command = app.dialog.as_ref().map(|d| d.command);
+    let automatic = automatic_text(command, if global.is_none() { app.automatic_size() } else { None }, app.session.units());
+    SizeLine { global, automatic, refined }
+}
+
+/// What mesher `command` meshes at without a global size, in words, and where that comes from:
+/// the tet mesher's own sizing, else `size` (SI, smallest and largest over the bodies; `None`
+/// when unknown) to three significant figures in the display units, as the panels write lengths.
+fn automatic_text(command: Option<&str>, size: Option<(f64, f64)>, units: &DisplaySystem) -> (String, Option<&'static str>) {
+    if command == Some("mesh.tet.generate") {
+        return ("Automatic: follows curvature and thin walls".into(), None);
+    }
+    let shown = |si: f64| {
+        let v = units.express(Quantity::Length, si).ok()?;
+        Some(format!("{} {}", crate::describe::quantity(crate::describe::sig3(v)), units.symbol(Quantity::Length)))
+    };
+    match size.map(|(lo, hi)| (shown(lo), shown(hi))) {
+        Some((Some(lo), Some(hi))) if lo == hi => (format!("Automatic: {lo}"), Some("from the part's size")),
+        Some((Some(lo), Some(hi))) => (format!("Automatic: {lo} to {hi}"), Some("from each part's size")),
+        _ => ("Automatic".into(), Some("from the part's size")),
+    }
 }
 
 /// A box as the Size box draws it: `title` above it in `title_ink`, then a bordered frame the
@@ -98,17 +120,17 @@ fn bordered<R>(ui: &mut egui::Ui, title: &str, title_ink: Color32, border: Optio
 }
 
 /// The Size box, bordered: the size line and its link in the `accent` ("Change in Seed ›", or
-/// "Set a global size ›" when none is set); returns whether the link was clicked.
+/// "Set a global size ›" under the automatic size); returns whether the link was clicked.
 pub(crate) fn size_box(ui: &mut egui::Ui, line: &SizeLine, accent: Color32) -> bool {
     let k = solidcraft_theme::Tokens::get();
     bordered(ui, "Size", k.text_dim, None, "form:size", |ui| {
-        let (text, link) = match &line.global {
-            Some(g) => (g.as_str(), "Change in Seed ›"),
-            None => ("Not set", "Set a global size ›"),
+        let (text, from, link) = match &line.global {
+            Some(g) => (g.as_str(), None, "Change in Seed ›"),
+            None => (line.automatic.0.as_str(), line.automatic.1, "Set a global size ›"),
         };
         ui.label(RichText::new(text).strong().color(k.form_ink));
-        if let Some(refined) = &line.refined {
-            ui.add(egui::Label::new(RichText::new(refined).size(k.font_small).color(k.text_dim)).wrap());
+        for dim in from.into_iter().chain(line.refined.as_deref()) {
+            ui.add(egui::Label::new(RichText::new(dim).size(k.font_small).color(k.text_dim)).wrap());
         }
         let response = ui
             .add(egui::Label::new(RichText::new(link).size(k.font_small).color(accent)).sense(egui::Sense::click()))
@@ -179,19 +201,13 @@ pub(crate) fn advanced_fold(ui: &mut egui::Ui, form: Id) -> bool {
     open
 }
 
-/// The plain line Run waits with: the picks while Bodies is on Picked, then a size, when there is
-/// no global size and no seed to size the edges.
-pub(crate) fn waits(params: &Map<String, Value>, line: &SizeLine) -> Option<&'static str> {
+/// The plain line Run waits with: the picks while Bodies is on Picked. Without a global size the
+/// mesher runs at its automatic size.
+pub(crate) fn waits(params: &Map<String, Value>) -> Option<&'static str> {
     let empty =
         |k: &str| params.get(k).is_none_or(|v| v.is_null() || v.as_str().is_some_and(str::is_empty) || v.as_array().is_some_and(Vec::is_empty));
     let picked = ["body", "bodies"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()));
-    if picked && empty("body") && empty("bodies") {
-        Some("Click the bodies to mesh in the view.")
-    } else if line.global.is_none() && !line.seeded {
-        Some("Set a global size in Seed, or seed every edge.")
-    } else {
-        None
-    }
+    (picked && empty("body") && empty("bodies")).then_some("Click the bodies to mesh in the view.")
 }
 
 /// What `mesh.hex.detect` replied for the open Hex form, or why it could not look.
@@ -845,13 +861,15 @@ mod tests {
         }
         assert!(!main.contains(&"quality") && fold.contains(&"quality"));
         assert!(!fold.contains(&"tolerance") && fold.contains(&"size"));
-        let none = SizeLine { global: None, refined: None, seeded: false };
-        let set = SizeLine { global: Some("Global 5 mm".into()), refined: None, seeded: false };
-        let empty = Map::new();
-        assert_eq!(waits(&empty, &none), Some("Set a global size in Seed, or seed every edge."));
-        assert_eq!(waits(&empty, &set), None);
+        assert_eq!(waits(&Map::new()), None, "without a global size the mesher runs at its automatic size");
         let picking = json!({"bodies": []}).as_object().cloned().unwrap_or_default();
-        assert_eq!(waits(&picking, &set), Some("Click the bodies to mesh in the view."));
+        assert_eq!(waits(&picking), Some("Click the bodies to mesh in the view."));
+        let mm = DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS);
+        let text = |c: &str, size| automatic_text(Some(c), size, &mm);
+        assert_eq!(text("mesh.hex.generate", Some((0.00409878, 0.00409878))), ("Automatic: 4.1 mm".into(), Some("from the part's size")));
+        assert_eq!(text("mesh.hex.octree", Some((0.002, 0.004))), ("Automatic: 2 mm to 4 mm".into(), Some("from each part's size")));
+        assert_eq!(text("mesh.shell", None), ("Automatic".into(), Some("from the part's size")));
+        assert_eq!(text("mesh.tet.generate", Some((0.004, 0.004))), ("Automatic: follows curvature and thin walls".into(), None));
         assert_eq!(count(1, "edge seed"), "1 edge seed");
         assert_eq!(count(3, "local size"), "3 local sizes");
     }

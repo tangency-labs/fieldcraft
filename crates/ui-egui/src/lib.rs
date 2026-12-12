@@ -536,6 +536,9 @@ type DatumPreview = (Option<(u64, &'static str, String)>, Option<fieldcraft_mode
 type MergePreview = (Option<(u64, String)>, Arc<Vec<u32>>);
 /// The open Relax Nodes form's preview, by model revision and form text.
 type RelaxPreview = (Option<(u64, String)>, Option<Arc<fieldcraft_engine::cmd::RelaxPreview>>);
+/// The open mesher form's automatic size (SI, smallest and largest over its bodies), by model
+/// revision, command and form text.
+type AutoSize = (Option<(u64, &'static str, String)>, Option<(f64, f64)>);
 /// How opaque the Hex form's source and target faces are over the model: the accent reads, the
 /// model's edges show through.
 const LIT_ALPHA: f64 = 0.45;
@@ -580,6 +583,7 @@ pub struct ModelApp {
     /// The Hex form's active pick box, chosen for one opening and method: (opening, method, slot).
     hex_slot: Option<(u64, String, selection::Slot)>,
     hex_detect: HexDetect,
+    auto_size: std::cell::RefCell<AutoSize>,
     fluid_note: std::cell::RefCell<FluidNote>,
     /// The open Move Nodes form's move, worked out for the view ([`node_move`]).
     node_move: std::cell::RefCell<node_move::Cache>,
@@ -834,6 +838,7 @@ impl ModelApp {
             face_words: Default::default(),
             hex_slot: None,
             hex_detect: Default::default(),
+            auto_size: Default::default(),
             fluid_note: Default::default(),
             node_move: Default::default(),
             node_drag: None,
@@ -1951,6 +1956,22 @@ impl ModelApp {
             *cache = (Some(key), preview.map(Arc::new));
         }
         cache.1.clone()
+    }
+
+    /// The element size, in SI, the open mesher form meshes at without a global size (smallest and
+    /// largest over its bodies; the shell mesher's joint size), worked out once per model revision
+    /// and form text; `None` for the tet mesher (its sizing follows the part) or when its bodies
+    /// are not known yet.
+    pub(crate) fn automatic_size(&self) -> Option<(f64, f64)> {
+        let d = self.dialog.as_ref().filter(|d| matches!(d.command, "mesh.hex.generate" | "mesh.hex.octree" | "mesh.shell"))?;
+        let key = (self.session.revision(), d.command, d.text.clone());
+        let mut cache = self.auto_size.borrow_mut();
+        if cache.0.as_ref() != Some(&key) {
+            let params = serde_json::from_str::<Value>(&d.text).unwrap_or(Value::Null);
+            let size = fieldcraft_engine::cmd::automatic_size(&self.session, &params, d.command == "mesh.shell").ok();
+            *cache = (Some(key), size);
+        }
+        cache.1
     }
 
     /// The Hex form's active pick box: the one chosen for this opening and method, else the
@@ -4458,7 +4479,11 @@ mod tests {
         std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
         app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
         let line = crate::mesher_form::size_line(&app);
-        assert!(line.global.is_none() && !line.seeded);
+        assert!(line.global.is_none());
+        app.start("mesh.hex.generate").unwrap();
+        let line = crate::mesher_form::size_line(&app);
+        assert!(line.automatic.0.starts_with("Automatic: ") && line.automatic.1 == Some("from the part's size"), "{:?}", line.automatic);
+        app.close_dialog();
         app.start("mesh.tet.generate").unwrap();
         let params = app.global_size_params();
         assert_eq!(params, json!({}));
