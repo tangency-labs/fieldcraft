@@ -545,6 +545,15 @@ const LIT_ALPHA: f64 = 0.45;
 /// What `mesh.hex.detect` replied for the open Hex form, by model revision, display units and
 /// the query ([`mesher_form::detect_params`]).
 type HexDetect = (Option<(u64, String, String)>, Option<Arc<mesher_form::Detected>>);
+
+/// A mark of the open Hex form drawn in screen space over the view (`viewport::hex_marks`): the
+/// line from the source to the target, its arrowhead at `to` and its `label` at its middle.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HexMark {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub label: String,
+}
 /// The drawn design faces in words, and the display build they are of.
 type FaceWordsCache = (Option<u64>, Arc<mesher_form::FaceWords>);
 /// The open Solve Fluid form's memory estimate in a line and why the run would be refused (or
@@ -583,6 +592,8 @@ pub struct ModelApp {
     /// The Hex form's active pick box, chosen for one opening and method: (opening, method, slot).
     hex_slot: Option<(u64, String, selection::Slot)>,
     hex_detect: HexDetect,
+    /// The open Hex form's marks drawn in screen space, made with the overlay ([`HexMark`]).
+    pub(crate) hex_marks: Vec<HexMark>,
     auto_size: std::cell::RefCell<AutoSize>,
     fluid_note: std::cell::RefCell<FluidNote>,
     /// The open Move Nodes form's move, worked out for the view ([`node_move`]).
@@ -838,6 +849,7 @@ impl ModelApp {
             face_words: Default::default(),
             hex_slot: None,
             hex_detect: Default::default(),
+            hex_marks: Vec::new(),
             auto_size: Default::default(),
             fluid_note: Default::default(),
             node_move: Default::default(),
@@ -1520,7 +1532,7 @@ impl ModelApp {
                 }
             };
         }
-        let (command, params) = self.dialog_params()?;
+        let (command, params) = self.form_command()?;
         // The set Use selection made, when the form still names it: created first, and taken back
         // if the command then fails.
         let pending = self.dialog.as_ref().and_then(|d| d.pending_set.clone()).filter(|set| {
@@ -1553,6 +1565,13 @@ impl ModelApp {
                 Err(message)
             }
         }
+    }
+
+    /// The command and parameters the open form runs ([`Self::dialog_params`], routed by
+    /// [`Self::routed`]).
+    pub(crate) fn form_command(&mut self) -> Result<(&'static str, Value), String> {
+        let (command, params) = self.dialog_params()?;
+        Ok(self.routed(command, params))
     }
 
     /// The open form's command and parameters; parameters that are not JSON are the form's error.
@@ -2011,9 +2030,11 @@ impl ModelApp {
     }
 
     /// The open Hex form's method drawn over the scene, on each body: the source faces in the
-    /// accent and the targets in its light tint, an extrusion's direction (a sweep's path) as an
-    /// arrow from the source, a revolution's axis as a line across the part, and a mapped
-    /// block's sides each in its own tint, a pair per axis colour.
+    /// accent and the targets in its light tint (an extrusion's picked target surfaces, on any
+    /// body), an extrusion's direction (a sweep's path) as a dashed line from the source with its
+    /// label and arrowhead in screen space ([`HexMark`]), an extrusion's source grid and layer
+    /// lines, a revolution's axis as a line across the part, and a mapped block's sides each in
+    /// its own tint, a pair per axis colour.
     fn hex_overlay(&mut self, s: &mut Scene, t: &theme::Tokens) {
         let Some(detected) = self.hex_detect() else { return };
         let Ok(reply) = detected.as_ref() else { return };
@@ -2066,18 +2087,59 @@ impl ModelApp {
                 }
                 _ => {
                     // The faces over the model, so one on the hidden side still reads, and a dashed
-                    // line from the source's centre to the target's, labelled at its middle.
+                    // line from the source's centre to the target's.
                     let from = self.lit_over(s, &faces("source"), accent);
-                    let to = self.lit_over(s, &faces("target"), tint);
+                    let surfaces: Vec<selection::Item> = params
+                        .get("to_surface")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|_| method == "extrude")
+                        .filter_map(|r| fieldcraft_model::GeometryRef::face(r.get("body")?.as_str()?, r.get("face")?.as_str()?).ok())
+                        .map(selection::Item::Geometry)
+                        .collect();
+                    let targets = if surfaces.is_empty() { faces("target") } else { surfaces };
+                    let to = self.lit_over(s, &targets, tint);
                     let reach = v.get("length").and_then(Value::as_f64);
                     let to = to.or_else(|| Some(from? + Vec3::from(xyz(v.get("direction"))?).normalized()? * length(reach?)?));
+                    if let Some(grid) = v.get("grid") {
+                        let points = |key: &str| -> Vec<Vec3> {
+                            let all = grid.get(key).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+                            all.iter()
+                                .filter_map(|p| xyz(Some(p)).and_then(|p| Some(Vec3::from([length(p[0])?, length(p[1])?, length(p[2])?]))))
+                                .collect()
+                        };
+                        let quads: Vec<[u32; 4]> =
+                            grid.get("quadrilaterals").and_then(|q| serde_json::from_value(q.clone()).ok()).unwrap_or_default();
+                        let fractions: Vec<f64> = grid.get("fractions").and_then(|f| serde_json::from_value(f.clone()).ok()).unwrap_or_default();
+                        let (nodes, ends) = (points("nodes"), points("ends"));
+                        // A node whose coordinates do not convert would shift every index after it.
+                        if nodes.len() == ends.len() && grid.get("nodes").and_then(Value::as_array).is_some_and(|n| n.len() == nodes.len()) {
+                            scene::extrusion_grid(s, &nodes, &ends, &quads, &fractions, theme::rgb(accent));
+                        }
+                    }
                     if let (Some(a), Some(b)) = (from, to) {
-                        scene::dashed_arrow(s, a, b, theme::rgb(accent), halo);
-                        label(&mut *s, a + (b - a) * 0.5, mesher_form::sweep_label(method, v, &units));
+                        scene::dashed_line(s, a, b, theme::rgb(accent), halo);
+                        self.hex_marks.push(HexMark { from: a, to: b, label: mesher_form::sweep_label(method, v, &units) });
                     }
                 }
             }
         }
+    }
+
+    /// `command` and `params` as the open form runs them: the Hex form's extrusion as
+    /// `mesh.hex.extrude` when it keeps a 2D mesh on its source or ends on a picked surface
+    /// ([`mesher_form::run_as`]), any other form as it is.
+    fn routed(&mut self, command: &'static str, params: Value) -> (&'static str, Value) {
+        if command != "mesh.hex.generate" {
+            return (command, params);
+        }
+        let Some(detected) = self.hex_detect() else { return (command, params) };
+        let routed = match (detected.as_ref(), params.as_object()) {
+            (Ok(reply), Some(form)) => mesher_form::run_as(reply, form),
+            _ => None,
+        };
+        routed.unwrap_or((command, params))
     }
 
     /// `items` lit over the scene in `colour`, translucent, with their outline drawn over
@@ -2653,6 +2715,7 @@ impl ModelApp {
         let t = theme::Tokens::get(self.ui.dark);
         // The selection's part is kept while only the hover changes.
         if self.pick.selected_overlay.0 != Some(selected) {
+            self.hex_marks.clear();
             let sel = std::mem::take(&mut self.pick.selection);
             let mut s = self.with_picker(|p| p.overlay(&sel, None, theme::rgb(t.pick_selected), theme::rgb(t.pick_hover)));
             self.pick.selection = sel;
@@ -2914,7 +2977,7 @@ impl ModelApp {
             selection::Target::HexMethod => {
                 let slot = self.hex_slot().ok_or("the method takes no pick")?;
                 let filled = selection::with_hex_picks(&params, &self.pick.selection, slot)
-                    .ok_or("pick a face (Select: Faces) or, for a direction or an axis, a straight edge (Select: Edges)")?;
+                    .ok_or("pick a face (Select: Faces) or, for an axis, a straight edge (Select: Edges)")?;
                 // The next empty box takes the next pick.
                 self.set_hex_slot(selection::next_slot(&filled, slot));
                 filled
@@ -4475,6 +4538,48 @@ mod tests {
         assert!(found.as_ref().is_ok_and(|r| r["bodies"][0]["automatic"] == "extrude"), "{found:?}");
         let after = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
         assert_eq!(after, before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Hex form's Extrude draws its grid: the source grid and layer lines over the model, its
+    /// label and arrowhead in screen space (no scene label), and Run makes the hexes drawn, as
+    /// mesh.hex.extrude once a target surface is picked.
+    #[test]
+    fn the_hex_form_extrude_draws_its_grid_and_makes_it() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-hex-grid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.start("mesh.hex.generate").unwrap();
+        let set_form = |app: &mut ModelApp, p: Value| {
+            if let Some(d) = app.dialog.as_mut() {
+                d.text = p.to_string();
+            }
+        };
+        set_form(&mut app, json!({"method": "extrude"}));
+        let found = app.hex_detect().unwrap();
+        let extrusion = found.as_ref().as_ref().unwrap()["bodies"][0]["methods"]["extrude"].clone();
+        let grid = &extrusion["grid"];
+        assert!(grid["drawn"] == true && grid["hexes"].as_u64().is_some_and(|n| n > 0), "{grid}");
+        let (_, overlay) = app.overlay();
+        assert!(overlay.labels.is_empty(), "the label is drawn in screen space");
+        assert!(overlay.on_top.len() as u64 > grid["quads"].as_u64().unwrap(), "the grid and its layer lines");
+        assert!(app.hex_marks.len() == 1 && app.hex_marks[0].label.starts_with("Extrude · "), "{:?}", app.hex_marks);
+        let (command, params) = app.form_command().unwrap();
+        assert_eq!(command, "mesh.hex.generate");
+        app.run(command, params).unwrap();
+        assert_eq!(app.session.model.elements().len() as u64, grid["hexes"].as_u64().unwrap());
+        // A target surface picked: Run is mesh.hex.extrude, and makes what the grid counts.
+        let top = extrusion["target"][0].clone();
+        set_form(&mut app, json!({"method": "extrude", "body": "Body1", "to_surface": [{"body": "Body1", "face": top}]}));
+        let found = app.hex_detect().unwrap();
+        let grid = found.as_ref().as_ref().unwrap()["bodies"][0]["methods"]["extrude"]["grid"].clone();
+        let (command, params) = app.form_command().unwrap();
+        assert_eq!(command, "mesh.hex.extrude", "{grid}");
+        let r = app.run(command, params).unwrap();
+        assert_eq!(r["elements"], grid["hexes"], "{r}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

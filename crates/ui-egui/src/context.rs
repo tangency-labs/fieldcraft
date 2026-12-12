@@ -513,9 +513,11 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let title = form_title(d).unwrap_or_default();
     // The card is as tall as its fields and buttons, held to the column: a longer form scrolls its
     // body above the buttons.
+    // Run says what it makes when the form knows ("Mesh 192 hexes").
+    let run_label = hex_card.as_ref().and_then(|c| c.run_label.clone()).filter(|_| !editing);
     let card = kit::Panel::new(&title, egui::Id::unique(FORM), anchor, bounds, side, frame)
         .width(FORM_WIDTH)
-        .actions(action_label(spec.id, editing), "Cancel");
+        .actions(run_label.as_deref().unwrap_or(action_label(spec.id, editing)), "Cancel");
     let heading = kit::FeatureOptions { icon: spec.id, title: &title, drag_key: "", moved: Vec2::ZERO, docked: anchor, apply_label: None };
     let mut out = (false, kit::Action::None);
     let mut attempted = false;
@@ -636,11 +638,15 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     }
                     let clicks = crate::mesher_form::hex_boxes(ui, card, active_slot, t.accent, t.accent_ink);
                     chosen_slot = clicks.slot.or(chosen_slot);
-                    if clicks.clear {
-                        for key in crate::mesher_form::HELD {
-                            rows_changed |= obj.remove(key).is_some();
+                    if let Some(keys) = clicks.clear {
+                        for key in keys {
+                            rows_changed |= obj.remove(*key).is_some();
                         }
                         clear_picks = true;
+                    }
+                    if let Some(edit) = clicks.layers {
+                        edit.apply(&mut obj);
+                        rows_changed = true;
                     }
                     if clicks.open_as
                         && let (Some(method), Some(Ok(reply))) = (&card.open_as, detected.as_deref())

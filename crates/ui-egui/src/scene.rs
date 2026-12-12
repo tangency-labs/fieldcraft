@@ -85,10 +85,6 @@ pub fn sphere(s: &mut Scene, c: Vec3, r: f64, color: Rgb) {
     }
 }
 
-/// An overlay arrowhead's length as a fraction of its line's.
-const ARROW_HEAD: f64 = 0.12;
-/// An overlay arrowhead's half-width as a fraction of its length (the symbols' open head).
-const ARROW_SPREAD: f64 = 0.4;
 /// The light outline round an overlay mark, each side, in points: it reads on the accent fill
 /// it crosses.
 const HALO: f64 = 1.5;
@@ -111,18 +107,49 @@ fn dashes(a: Vec3, b: Vec3) -> Vec<(Vec3, Vec3)> {
     (0..DASHES).step_by(2).map(|k| (at(k), at(k + 1))).collect()
 }
 
-/// A dashed line from `from` to `to` with an open arrowhead at `to`, drawn over everything in
-/// `color` with a `halo` outline.
-pub fn dashed_arrow(s: &mut Scene, from: Vec3, to: Vec3, color: Rgb, halo: Rgb) {
-    let len = from.dist(to);
-    let Some(d) = (to - from).normalized().filter(|_| len.is_finite() && from.is_finite()) else { return };
-    let mut lines = dashes(from, to);
-    if let Some(u) = d.cross(Vec3::Z).normalized().or_else(|| d.cross(Vec3::X).normalized()) {
-        let v = d.cross(u);
-        let (head, back) = (ARROW_HEAD * len, to - d * (ARROW_HEAD * len));
-        lines.extend([u, -u, v, -v].map(|e| (to, back + e * (ARROW_SPREAD * head))));
+/// A dashed line from `from` to `to`, drawn over everything in `color` with a `halo` outline (its
+/// arrowhead is drawn in screen space, a constant size: `viewport::hex_marks`).
+pub fn dashed_line(s: &mut Scene, from: Vec3, to: Vec3, color: Rgb, halo: Rgb) {
+    if !(from.is_finite() && to.is_finite()) || from.dist(to) == 0.0 {
+        return;
     }
-    haloed(s, &lines, color, halo);
+    haloed(s, &dashes(from, to), color, halo);
+}
+
+/// An extrusion's grid line, in points: the thinnest the viewport draws, so a fine grid reads as
+/// lines over the face.
+const GRID_WIDTH: f64 = 1.0;
+/// The most outline segments an extrusion's layer lines draw: past it every k-th layer is drawn
+/// (the last always), so the lines stay a picture of the layers and not a fill.
+const MAX_LAYER_SEGMENTS: usize = 200_000;
+
+/// An extrusion's preview drawn over everything in `color`: the source face's quadrilaterals
+/// (`quads`, indices into `nodes`) and, at each layer parameter of `fractions` past the first,
+/// the grid's outline where each node's straight path to its end (`ends`) then is.
+pub fn extrusion_grid(s: &mut Scene, nodes: &[Vec3], ends: &[Vec3], quads: &[[u32; 4]], fractions: &[f64], color: Rgb) {
+    let mut uses: std::collections::BTreeMap<(u32, u32), u32> = std::collections::BTreeMap::new();
+    for q in quads {
+        for m in 0..4 {
+            let (a, b) = (q[m], q[(m + 1) % 4]);
+            *uses.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    let at = |v: u32| nodes.get(v as usize).copied();
+    let line = |a: Vec3, b: Vec3| SceneLine { a, b, color, width: GRID_WIDTH };
+    s.on_top.extend(uses.keys().filter_map(|&(a, b)| Some(line(at(a)?, at(b)?))));
+    let outline: Vec<(u32, u32)> = uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect();
+    let layers = fractions.len().saturating_sub(1);
+    let stride = outline.len().saturating_mul(layers).div_ceil(MAX_LAYER_SEGMENTS).max(1);
+    let along = |v: u32, t: f64| {
+        let p = at(v)?;
+        Some(p + (ends.get(v as usize).copied()? - p) * t)
+    };
+    for (k, &t) in fractions.iter().enumerate().skip(1) {
+        if k % stride != 0 && k != layers {
+            continue;
+        }
+        s.on_top.extend(outline.iter().filter_map(|&(a, b)| Some(line(along(a, t)?, along(b, t)?))));
+    }
 }
 
 /// The line through `point` along `dir` across `bounds` and a little past them (an axis through
