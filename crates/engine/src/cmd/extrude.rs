@@ -20,6 +20,7 @@ use fieldcraft_mesh::tet::geometry::Tessellation;
 use fieldcraft_model::{ElementKind, Entity, GeometryRef, Model};
 use serde_json::{Value, json};
 
+use super::sizes::DEFAULT_RELATIVE_SIZE;
 use crate::requirement::Requirement;
 use crate::schema::ProblemKind;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
@@ -36,8 +37,6 @@ pub const HEX_EXTRUDE: CommandSpec = CommandSpec {
 
 /// Most faces in `source`, `to_surface` or `sides`.
 const MAX_FACES: usize = 1000;
-/// Default layer size and chordal tolerance, relative to the extent.
-const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
 const DEFAULT_RELATIVE_TOLERANCE: f64 = 1e-3; // unit-factors: relative to the extent
 const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
 /// Most quadrilaterals of a section meshed here.

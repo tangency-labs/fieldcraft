@@ -143,10 +143,6 @@ impl Session {
             .map(|stage| {
                 let r = stage.requirement();
                 let done = r.met(self) || (stage == Stage::Geometry && analysable);
-                // A design with nothing to size its mesh by (no global size, no seed): Global Size
-                // comes before the mesher, as the mesher forms wait for it.
-                let no_size = stage == Stage::Mesh && !done && self.design.is_some() && m.global_size().is_none() && m.seeds().is_empty();
-                let r = if no_size { Requirement::GlobalSize } else { r };
                 let optional = match stage {
                     Stage::Prepare => true,
                     Stage::Material | Stage::Section => elementless,
@@ -271,13 +267,13 @@ mod tests {
         assert_eq!(statuses(&s).iter().filter(|(_, st)| *st == Next).count(), 1);
     }
 
-    /// A design with no global size and no seed is pointed at Global Size before a mesher; once
-    /// set, at the mesher; a global size changed after meshing outdates the mesh.
+    /// A design is pointed at the mesher, with or without a global size (the meshers have an
+    /// automatic size); a global size changed after meshing outdates the mesh.
     #[test]
-    fn an_unsized_design_asks_for_a_global_size_first() {
+    fn a_design_asks_for_the_mesher_next() {
         let (mut s, _) = crate::cmd::datum::tests::plate();
         let mesh = |s: &Session| s.progress().into_iter().find(|st| st.stage == Stage::Mesh).map(|st| (st.status, st.command));
-        assert_eq!(mesh(&s), Some((Next, "mesh.size.global")));
+        assert_eq!(mesh(&s), Some((Next, "mesh.tet.generate")));
         s.execute("mesh.size.global", &json!({"size": 5})).unwrap();
         assert_eq!(mesh(&s), Some((Next, "mesh.tet.generate")));
         s.execute("mesh.tet.generate", &json!({"body": "Body1"})).unwrap();

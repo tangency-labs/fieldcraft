@@ -10,7 +10,7 @@ use fieldcraft_mesh::{DEFAULT_RELATIVE_TOLERANCE, MIN_RELATIVE_TOLERANCE};
 use fieldcraft_model::{GeometryRef, Model};
 use serde_json::{Value, json};
 
-use super::sizes::Sizing;
+use super::sizes::{DEFAULT_RELATIVE_SIZE, Sizing};
 use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
@@ -38,8 +38,6 @@ pub const HEX_DETECT: CommandSpec = CommandSpec {
 pub(super) const MAX_BODIES: usize = 1000;
 /// Smallest element size, relative to the bounding-box diagonal.
 const MIN_RELATIVE_SIZE: f64 = 1e-4;
-/// Default element size, relative to the bounding-box diagonal.
-const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
 
 /// One body to mesh (also the input of `mesh.hex.octree`).
 pub(super) struct Input {

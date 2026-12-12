@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::hex::{Input, inputs, number, tag_faces};
 use super::mesh::optional_count;
+use super::sizes::DEFAULT_RELATIVE_SIZE;
 use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
@@ -24,8 +25,6 @@ pub const HEX_OCTREE: CommandSpec = CommandSpec {
 /// Smallest element size, relative to the bounding-box diagonal (the grid's cell count grows
 /// with the cube of its inverse).
 const MIN_RELATIVE_SIZE: f64 = 1e-3; // unit-factors: relative to the bounding-box diagonal
-/// Default element size, relative to the bounding-box diagonal.
-const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
 /// Caps on the options.
 const MAX_DEPTH: u64 = 5;
 const MAX_ATTEMPTS: u64 = 8;

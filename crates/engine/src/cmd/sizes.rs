@@ -225,10 +225,40 @@ pub(crate) fn sized(s: &Session, p: &Value) -> Value {
     out
 }
 
-/// Why a mesher that needs a size (the shell and 2D meshers) has none: neither `size` nor a
-/// global size.
-pub(crate) fn no_size() -> EngineError {
-    EngineError::Params("no element size: give `size`, or set the model's global size (Seed › Global Size, mesh.size.global)".into())
+/// A mesher's element size relative to the bounding-box diagonal of what it meshes, when neither
+/// its `size` nor the global size is given: about 25 elements across the part.
+pub(crate) const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
+
+/// The diagonal of the joint bounding box of `shapes`, in the geometry's units; an error when
+/// they have no extent.
+pub(crate) fn joint_diagonal<'a>(shapes: impl IntoIterator<Item = &'a Shape>) -> Result<f64> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for shape in shapes {
+        let m = shape.measure()?;
+        for k in 0..3 {
+            lo[k] = lo[k].min(m.bbox_min[k]);
+            hi[k] = hi[k].max(m.bbox_max[k]);
+        }
+    }
+    let diagonal = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    if diagonal > 0.0 && diagonal.is_finite() { Ok(diagonal) } else { Err(EngineError::Params("the bodies have no extent".into())) }
+}
+
+/// The element size, in SI, a mesher with mesher parameters `p` meshes its bodies at (`body` or
+/// `bodies`, else every body of the open design) when neither its `size` nor the global size is
+/// given ([`DEFAULT_RELATIVE_SIZE`]): the smallest and largest over the bodies of each one's
+/// diagonal, or with `together` (meshers that mesh the bodies in one piece, mesh.shell) of their
+/// joint diagonal. An unknown body is an error.
+pub fn automatic_size(s: &Session, p: &Value, together: bool) -> Result<(f64, f64)> {
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    let names = super::hex::targets(s, p)?;
+    let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| super::hex::no_body(s, n))).collect::<Result<Vec<&Shape>>>()?;
+    let diagonals =
+        if together { vec![joint_diagonal(shapes.iter().copied())?] } else { shapes.iter().map(|b| Ok(b.size()?)).collect::<Result<Vec<f64>>>()? };
+    let si = |d: f64| crate::units::geometry_length(DEFAULT_RELATIVE_SIZE * d);
+    let lo = diagonals.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = diagonals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if lo > 0.0 && hi.is_finite() { Ok((si(lo), si(hi))) } else { Err(EngineError::Params("the bodies have no extent".into())) }
 }
 
 /// The model's size controls resolved on the open design, as the meshers take them.
@@ -480,7 +510,7 @@ pub(crate) mod tests {
     }
 
     /// A mesher run with no `size` meshes at the global size, and one given wins; a shell mesh
-    /// with neither refuses, naming Global Size.
+    /// with neither meshes at the automatic size, 1/25 of the body's diagonal.
     #[test]
     fn meshers_take_the_global_size_when_no_size_is_given() {
         let (mut s, _) = plate();
@@ -492,8 +522,12 @@ pub(crate) mod tests {
         s.execute("mesh.hex.generate", &json!({"body": "Body1", "size": 5})).unwrap();
         assert!(s.model.elements().len() < at_global, "a size given wins");
         s.execute("mesh.size.global.clear", &json!({})).unwrap();
-        let e = s.execute("mesh.shell", &json!({"body": "Body1"})).unwrap_err().to_string();
-        assert!(e.contains("Global Size"), "{e}");
+        let automatic = s.execute("mesh.shell", &json!({"body": "Body1"})).unwrap()["elements"].as_u64().unwrap();
+        let (lo, hi) = automatic_size(&s, &json!({"body": "Body1"}), true).unwrap();
+        assert_eq!(lo, hi);
+        let given = crate::units::to_geometry_length(lo);
+        let at_size = s.execute("mesh.shell", &json!({"body": "Body1", "size": given})).unwrap()["elements"].as_u64().unwrap();
+        assert_eq!(automatic, at_size, "the automatic size is the size");
     }
 
     /// A size-3 box in a size-6 mesh makes the tetrahedra inside it those of a size-3 mesh; a

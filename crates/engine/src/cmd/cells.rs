@@ -143,25 +143,15 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     // One size and tolerance from the cells' joint extent, as mesh.hex.blocks does.
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let mut shapes = Vec::with_capacity(names.len());
     for (i, n) in names.iter().enumerate() {
         if names.get(..i).is_some_and(|b| b.contains(n)) {
             return Err(EngineError::Params(format!("cell `{n}` is listed twice")));
         }
-        let shape = design.body(n).ok_or_else(|| super::hex::no_body(s, n))?;
-        let m = shape.measure()?;
-        for k in 0..3 {
-            lo[k] = lo[k].min(m.bbox_min[k]);
-            hi[k] = hi[k].max(m.bbox_max[k]);
-        }
-        shapes.push(shape);
+        shapes.push(design.body(n).ok_or_else(|| super::hex::no_body(s, n))?);
     }
-    let diagonal = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
-    if !(diagonal > 0.0 && diagonal.is_finite()) {
-        return Err(EngineError::Params("the cells have no extent".into()));
-    }
-    let size = Some(size.unwrap_or(diagonal / 25.0));
+    let diagonal = super::sizes::joint_diagonal(shapes.iter().copied())?;
+    let size = Some(size.unwrap_or(super::sizes::DEFAULT_RELATIVE_SIZE * diagonal));
     let tolerance = super::hex::number(p, "tolerance")?.unwrap_or(fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * diagonal);
     // The tet mesher's parameters: the same size and tolerance, its own order names.
     let mut tet_params = json!({"size": size, "tolerance": tolerance, "order": if quadratic { "quadratic" } else { "linear" }});
