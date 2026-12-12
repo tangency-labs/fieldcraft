@@ -29,7 +29,6 @@ use serde_json::{Value, json};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::prefs_appearance::{AppearanceSettings, UI_SCALE};
 
-use crate::describe::sig3;
 use crate::inbox::Inbox;
 use crate::{ModelApp, Prebuilt};
 use solidcraft_ui_kit::BackingTooltipExt as _;
@@ -757,44 +756,15 @@ impl Loading {
     }
 }
 
-/// What the status bar says when job `command` finished: its `done` text with the time it took,
-/// and for a mesher the elements made, their worst quality and, for the octree mesher, how deep
-/// it refined and for which wall (lengths in `units`, the reply's).
+/// What the status bar says when job `command` finished: the sentence its reply makes
+/// ([`crate::reply::known`]: a mesher's elements and their worst quality, a file written) with
+/// the time it took, in the reply's units.
 fn finished(command: &str, done: &str, took: &str, reply: &Value, units: &fieldcraft_model::DisplaySystem) -> String {
-    let r = &reply["result"];
-    let bodies = || r["bodies"].as_array().into_iter().flatten();
-    // The element kind: the reply's, else the one its bodies share.
-    let kind = r["kind"].as_str().or_else(|| {
-        let mut kinds = bodies().filter_map(|b| b["kind"].as_str());
-        let first = kinds.next()?;
-        kinds.all(|k| k == first).then_some(first)
-    });
-    match (r["elements"].as_u64(), kind) {
-        (Some(n), Some(kind)) if BACKGROUND.contains(&command) => {
-            let least = |f: &dyn Fn(&Value) -> Option<f64>| bodies().filter_map(f).reduce(f64::min);
-            let mut q = match (least(&|b| b["quality"]["mesh"]["min_dihedral"].as_f64()), least(&|b| b["quality"]["min_scaled_jacobian"].as_f64())) {
-                (Some(d), _) => format!(", smallest dihedral angle {d:.1}°"),
-                (None, Some(j)) => format!(", smallest scaled Jacobian {}", fieldcraft_model::units::format_number(sig3(j))),
-                _ => String::new(),
-            };
-            let levels = bodies().filter_map(|b| b["grid"]["levels"].as_u64()).max();
-            if let Some(levels) = levels {
-                let wall = least(&|b| b["grid"]["thinnest_wall"].as_f64())
-                    .map(|w| {
-                        format!(
-                            " (thinnest wall {} {})",
-                            fieldcraft_model::units::format_number(sig3(w)),
-                            units.symbol(fieldcraft_model::units::Quantity::Length)
-                        )
-                    })
-                    .unwrap_or_default();
-                q.push_str(&format!(", {levels} octree levels{wall}"));
-            }
-            let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
-            format!("{done}: {n} {kind}{q} in {took} — Mesh › Quality checks them")
-        }
-        _ if command == "edit.journal.step" || (is_long(command) && !opens(command)) => format!("{done} in {took}"),
-        _ => done.to_string(),
+    let line = (BACKGROUND.contains(&command) && !opens(command)).then(|| crate::reply::known(command, &reply["result"], units)).flatten();
+    match line {
+        Some(line) => format!("{line} in {took}"),
+        None if command == "edit.journal.step" || (is_long(command) && !opens(command)) => format!("{done} in {took}"),
+        None => done.to_string(),
     }
 }
 
@@ -3250,13 +3220,13 @@ pub(crate) mod tests {
              "grid": {"levels": 4, "thinnest_wall": 2.0}}]}});
         assert_eq!(
             finished("mesh.hex.octree", "Octree Hex Mesh done", "1 min 10 s", &octree, &units),
-            "Octree Hex Mesh done: 154,710 hex8, smallest scaled Jacobian 0.381, 4 octree levels (thinnest wall 2 mm) in 1 min 10 s — Mesh › Quality checks them"
+            "154,710 hex8 elements, quality 0.38, 4 octree levels (thinnest wall 2 mm) in 1 min 10 s"
         );
         let tet =
             serde_json::json!({"ok": true, "result": {"elements": 3125, "kind": "tet4", "bodies": [{"quality": {"mesh": {"min_dihedral": 36.54}}}]}});
         assert_eq!(
             finished("mesh.tet.generate", "Tet Mesh done", "2.2 s", &tet, &units),
-            "Tet Mesh done: 3,125 tet4, smallest dihedral angle 36.5° in 2.2 s — Mesh › Quality checks them"
+            "3,125 tet4 elements, smallest dihedral angle 36.5° in 2.2 s"
         );
     }
 
@@ -3589,10 +3559,10 @@ pub(crate) mod tests {
         assert_eq!(app.busy(), Some("Generate Tet Mesh"), "meshing runs off the window thread");
         app.wait_loaded();
         assert!(app.dialog.is_none(), "the form closes when it succeeded: {:?}", app.status);
-        // The status sums up the mesh made: elements, worst angle, time, where to check it.
+        // The status leads with the mesh made: elements, worst angle, time.
         let status = app.status.clone().unwrap();
         assert!(
-            !status.error && status.text.starts_with("Generate Tet Mesh done: ") && status.text.contains(" tet4, smallest dihedral angle "),
+            !status.error && status.text.contains(" tet4 elements, smallest dihedral angle ") && status.text.contains("° in "),
             "{}",
             status.text
         );
