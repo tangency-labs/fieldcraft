@@ -14,6 +14,7 @@
 
 use egui::{Color32, Id, RichText};
 use fieldcraft_engine::schema::{Field, Kind};
+use fieldcraft_geometry::places::along;
 use fieldcraft_model::DisplaySystem;
 use fieldcraft_model::units::{Quantity, format_number};
 use serde_json::{Map, Value, json};
@@ -370,23 +371,6 @@ fn faces(v: &Value, key: &str, word: &dyn Fn(&str) -> String) -> (String, String
 /// Faces in words by body and persistent name ([`face_word`]).
 pub(crate) type FaceWords = std::collections::BTreeMap<(String, String), String>;
 
-/// Where a planar face square to an axis lies on its body: square to Z, `bottom` when it lies
-/// `below` the body's centre, else `top`; square to the body's `longest` extent (an axis 0..3),
-/// `end`; else `side`. `None` for a curved face. `normal`: the sum of its triangles' normals
-/// times their areas; `area`: their total.
-pub(crate) fn place(normal: [f64; 3], area: f64, longest: usize, below: bool) -> Option<&'static str> {
-    // A planar face's triangles share one normal: the sum is as long as the area.
-    if !(area > 0.0) || 1.0 - norm(normal) / area > off_axis() {
-        return None;
-    }
-    Some(match along(normal)? {
-        (2, _) if below => "bottom",
-        (2, _) => "top",
-        (axis, _) if axis == longest => "end",
-        _ => "side",
-    })
-}
-
 /// A face in words: "Face 3 · bottom" (`index`, 0-based, its place among the body's faces), or
 /// "Face 3" when where it lies says nothing.
 pub(crate) fn face_word(index: usize, place: Option<&str>) -> String {
@@ -396,24 +380,9 @@ pub(crate) fn face_word(index: usize, place: Option<&str>) -> String {
     }
 }
 
-/// A unit vector's off-axis parts below this are taken for zero: it is along that axis.
-fn off_axis() -> f64 {
-    f64::EPSILON.sqrt()
-}
-
 /// The length of `d`.
 fn norm(d: [f64; 3]) -> f64 {
     d.iter().map(|c| c * c).sum::<f64>().sqrt()
-}
-
-/// The axis `d` lies along (0 for X, 1 for Y, 2 for Z), and whether it points the other way.
-fn along(d: [f64; 3]) -> Option<(usize, bool)> {
-    let n = norm(d);
-    if !(n > 0.0 && n.is_finite()) {
-        return None;
-    }
-    let on = |i: usize| d.iter().enumerate().filter(|(j, _)| *j != i).all(|(_, c)| (c / n).abs() <= off_axis());
-    (0..3).find(|&i| on(i)).map(|i| (i, d.get(i).is_some_and(|c| *c < 0.0)))
 }
 
 /// A direction in words: "Z", "−X", else its unit vector "(0.6, 0, 0.8)".
@@ -1204,11 +1173,6 @@ mod tests {
         let words = FaceWords::from([(("Plate".to_string(), "F1:bottom".to_string()), face_word(2, Some("bottom")))]);
         let named = hex_card(Some(&plate()), &params(json!({"method": "extrude"})), &mm, &words);
         assert_eq!((named.boxes[0].value.as_str(), named.boxes[0].raw.as_deref()), ("Face 3 · bottom", Some("F1:bottom")));
-        assert_eq!(place([0.0, 0.0, -4.0], 4.0, 0, true), Some("bottom"));
-        assert_eq!(place([0.0, 0.0, 4.0], 4.0, 0, false), Some("top"));
-        assert_eq!(place([8.0, 0.0, 0.0], 8.0, 0, false), Some("end"));
-        assert_eq!(place([0.0, 8.0, 0.0], 8.0, 0, false), Some("side"));
-        assert_eq!(place([0.0, 0.0, 3.0], 4.0, 2, false), None, "curved: its normals do not add up to its area");
         assert_eq!(face_word(0, None), "Face 1");
         let Ok(reply) = plate() else { panic!("the plate") };
         let extrusion = &reply["bodies"][0]["methods"]["extrude"];

@@ -915,7 +915,12 @@ fn property_rows(app: &mut ModelApp, kind: Def, name: &str) -> Option<std::sync:
     {
         return Some(rows.clone());
     }
-    let rows = crate::describe::rows(&app.session.model, kind, name, app.session.units())?;
+    // A built midsurface reads as what it made; one the design cannot build, as its parameters.
+    let made = (kind == Def::Midsurface).then(|| fieldcraft_engine::cmd::midsurface_summary(&app.session, name).ok()).flatten();
+    let rows = match made {
+        Some(v) => crate::midsurface_form::summary_rows(&v),
+        None => crate::describe::rows(&app.session.model, kind, name, app.session.units())?,
+    };
     let rows = std::sync::Arc::new(rows);
     app.properties = Some((key, rows.clone()));
     Some(rows)

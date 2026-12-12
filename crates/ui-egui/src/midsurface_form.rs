@@ -149,6 +149,27 @@ fn places_line(places: &[&str]) -> String {
     seen.iter().map(|(p, n)| if *n == 1 { (*p).to_string() } else { count(*n, p) }).collect::<Vec<_>>().join(", ")
 }
 
+/// A built midsurface's properties from its summary (`midsurface_summary`, in the display units
+/// it names): its solid, its walls by where they lie, their thickness and their area.
+pub(crate) fn summary_rows(v: &Value) -> Vec<(String, String)> {
+    let unit = |q: &str| v.pointer(&format!("/units/{q}")).and_then(Value::as_str).map(|u| format!(" {u}")).unwrap_or_default();
+    let number = |x: f64| crate::describe::quantity(crate::describe::sig3(x));
+    let sheets = v.get("sheets").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let places: Vec<&str> = sheets.iter().map(|w| w.get("place").and_then(Value::as_str).unwrap_or("round wall")).collect();
+    let thickness: Vec<f64> = sheets.iter().filter_map(|w| w.get("thickness").and_then(Value::as_f64)).collect();
+    let (lo, hi) = (thickness.iter().copied().reduce(f64::min), thickness.iter().copied().reduce(f64::max));
+    let mut rows = vec![("Solid".to_string(), v.get("solid").and_then(Value::as_str).unwrap_or_default().to_string())];
+    rows.push(("Walls".into(), format!("{}: {}", count(sheets.len() as u64, "wall"), places_line(&places))));
+    if let (Some(lo), Some(hi)) = (lo, hi) {
+        let range = if number(lo) == number(hi) { number(lo) } else { format!("{}–{}", number(lo), number(hi)) };
+        rows.push(("Thickness".into(), format!("{range}{}", unit("length"))));
+    }
+    if let Some(a) = v.get("area").and_then(Value::as_f64) {
+        rows.push(("Area".into(), format!("{}{}", number(a), unit("area"))));
+    }
+    rows
+}
+
 /// The form's boxes from the proposal (`None`: none asked yet, as without a solid) for its
 /// parameters, in `units` (the reply's display units), faces in `words` (by body and persistent
 /// name; the persistent name when it has none).
@@ -493,6 +514,17 @@ mod tests {
     }
 
     /// One thickness is lit in the accent; several run along the scale from the thinnest.
+    #[test]
+    fn a_built_midsurface_reads_by_its_walls() {
+        let v = json!({"solid": "Case", "area": 3572.4, "units": {"length": "mm", "area": "mm²"}, "sheets": [
+            {"place": "side", "thickness": 2.0}, {"place": "end", "thickness": 2.0}, {"place": "side", "thickness": 2.0},
+            {"place": "end", "thickness": 2.0}, {"place": "bottom", "thickness": 2.0},
+        ]});
+        let rows = summary_rows(&v);
+        let text: Vec<(&str, &str)> = rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(text, [("Solid", "Case"), ("Walls", "5 walls: 2 sides, 2 ends, bottom"), ("Thickness", "2 mm"), ("Area", "3,570 mm²")]);
+    }
+
     #[test]
     fn walls_are_coloured_by_thickness() {
         let (red, green, blue) = (Color32::RED, Color32::GREEN, Color32::BLUE);

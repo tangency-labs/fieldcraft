@@ -8,8 +8,8 @@
 //! splits, whenever the design is opened or cut again ([`super::datum::partitioned`]), so the
 //! meshers, the viewport and the checks all see the surface body.
 
-use fieldcraft_geometry::Design;
 use fieldcraft_geometry::midsurface::{MidsurfaceReport, Sheet, Uncovered, Wall};
+use fieldcraft_geometry::{Design, Shape};
 use fieldcraft_model::Midsurface;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const MIDSURFACE: CommandSpec = CommandSpec {
     id: "geometry.midsurface",
     label: "Midsurface",
-    params: r#"{"name": "Mid", "body": "Bracket" (a solid), "max_thickness"?: 4 (a length: the thickest wall looked for; default: what takes in every clear wall of the body), "walls"?: [{"a": "F1:+z", "b": "F1:-z"}] (the walls to build, each by its two faces; default: every wall that is clear), "review"?: false (true: the walls that need a decision too)} — turns a thin-walled solid into surfaces for shell meshes: one halfway through each wall, extended or trimmed to meet where walls join, as the surface body `<body>/<name>`. It takes the solid's place in the design (and that of the cells partitions cut the solid into), so mesh.shell, and any command on every body, gets the shells and not the solid too. The walls are flat (parallel or drafted) or cylindrical pairs of faces; geometry.midsurface.propose lists them and says which need a decision. Holes through a wall are kept: take small ones out first with geometry.defeature (one it can only take out virtually stays). Each face is named `mid:<a>&<b>` after its wall's faces (its pieces `…#0`, `…#1`). Kept in the model by persistent face names and built again whenever the design is opened; a wall that is gone, or thicker than `max_thickness`, is listed with the design's errors and the solid stays. The same name again replaces it. The body's mesh goes (`replaced`); sets naming the solid are `stale_sets`; face merges and splits on the solid wait until it is back, and those on the surface body apply (partitions do not cut it: geometry.face.split splits its faces). Replies `body`, `solid`, `area`, `sheets` ([{a, b, faces, thickness, thinnest, thickest, draft in degrees}]), `thicknesses` ([{thickness, geometry}]: the faces of each thickness as model.set.create takes them, one set and shell section each; a drafted wall's is its mean), `uncovered` (the solid's faces no surface stands for: [{face, reason, gap}], as the proposal lists them, or wall_not_chosen, or rim of a wall not built) and `warnings`. One undo step; geometry.midsurface.delete brings the solid back"#,
+    params: r#"{"name": "Mid", "body": "Bracket" (a solid), "max_thickness"?: 4 (a length: the thickest wall looked for; default: what takes in every clear wall of the body), "walls"?: [{"a": "F1:+z", "b": "F1:-z"}] (the walls to build, each by its two faces; default: every wall that is clear), "review"?: false (true: the walls that need a decision too)} — turns a thin-walled solid into surfaces for shell meshes: one halfway through each wall, extended or trimmed to meet where walls join, as the surface body `<body>/<name>`. It takes the solid's place in the design (and that of the cells partitions cut the solid into), so mesh.shell, and any command on every body, gets the shells and not the solid too. The walls are flat (parallel or drafted) or cylindrical pairs of faces; geometry.midsurface.propose lists them and says which need a decision. Holes through a wall are kept: take small ones out first with geometry.defeature (one it can only take out virtually stays). Each face is named `mid:<a>&<b>` after its wall's faces (its pieces `…#0`, `…#1`). Kept in the model by persistent face names and built again whenever the design is opened; a wall that is gone, or thicker than `max_thickness`, is listed with the design's errors and the solid stays. The same name again replaces it. The body's mesh goes (`replaced`); sets naming the solid are `stale_sets`; face merges and splits on the solid wait until it is back, and those on the surface body apply (partitions do not cut it: geometry.face.split splits its faces). Replies `body`, `solid`, `area`, `sheets` ([{a, b, faces, place (where it lies on the surface body: bottom, top, side or end; null when curved), thickness, thinnest, thickest, draft in degrees, filled_over (the area of openings that do not go straight through that it is filled over)}]), `thicknesses` ([{thickness, geometry}]: the faces of each thickness as model.set.create takes them, one set and shell section each; a drafted wall's is its mean), `uncovered` (the solid's faces no surface stands for: [{face, reason, gap}], as the proposal lists them, or wall_not_chosen, or rim of a wall not built) and `warnings`. One undo step; geometry.midsurface.delete brings the solid back"#,
     form: Some(super::forms::MIDSURFACE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -98,14 +98,44 @@ fn by_thickness(r: &MidsurfaceReport) -> Vec<Value> {
     groups.into_iter().map(|(thickness, geometry)| json!({"thickness": thickness, "geometry": geometry})).collect()
 }
 
-/// What the person should know of the surfaces `r` made.
-fn warnings(s: &Session, r: &MidsurfaceReport) -> Vec<String> {
+/// Where each sheet of `r` lies on the surface body `surface` ("bottom", "side"; `None` for a
+/// curved one), by its first face, as the forms name faces.
+fn sheet_places(r: &MidsurfaceReport, surface: &Shape) -> Result<Vec<Option<&'static str>>> {
+    let mesh = surface.tessellate(fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * surface.size()?)?;
+    let places = fieldcraft_geometry::places::face_places(&mesh, surface.faces().len());
+    let place = |sheet: &Sheet| sheet.faces.first().and_then(|f| surface.face_index(f)).and_then(|i| places.get(i as usize).copied().flatten());
+    Ok(r.sheets.iter().map(place).collect())
+}
+
+/// An area (mm²) to [`SIGNIFICANT`] figures, as a message says it.
+fn rounded(mm2: f64) -> f64 {
+    if !(mm2 > 0.0 && mm2.is_finite()) {
+        return mm2;
+    }
+    let scale = 10f64.powi(SIGNIFICANT - 1 - mm2.log10().floor() as i32);
+    (mm2 * scale).round() / scale
+}
+
+/// Significant figures of the areas the warnings give.
+const SIGNIFICANT: i32 = 3;
+
+/// What the person should know of the surfaces `r` made, each sheet's wall by where it lies
+/// (`places`, by sheet).
+fn warnings(s: &Session, r: &MidsurfaceReport, places: &[Option<&str>]) -> Vec<String> {
     let unbuilt = r.unbuilt.iter().map(|([a, b], why)| format!("the wall between `{a}` and `{b}` has no surface of its own: {why}"));
+    let filled =
+        r.sheets.iter().zip(places.iter().chain(std::iter::repeat(&None))).filter(|(sheet, _)| sheet.filled_over > 0.0).map(|(sheet, place)| {
+            let wall = place.map_or_else(|| "a curved wall".to_string(), |p| format!("the {p} wall"));
+            format!(
+                "{wall} was filled over {} of openings that do not go straight through (a boss or pocket stands there): model that part apart",
+                crate::units::shown_area(s, rounded(sheet.filled_over))
+            )
+        });
     let notes = r.sheets.iter().flat_map(|sheet| {
         let [a, b] = &sheet.wall;
         sheet.notes.iter().map(move |n| format!("the surface between `{a}` and `{b}`: {}", crate::units::kernel_text(s, n)))
     });
-    unbuilt.chain(notes).collect()
+    unbuilt.chain(filled).chain(notes).collect()
 }
 
 fn midsurface(s: &mut Session, p: &Value) -> Result<Value> {
@@ -143,24 +173,43 @@ fn midsurface(s: &mut Session, p: &Value) -> Result<Value> {
     let reply = json!({"name": name, "body": made, "solid": solid, "max_thickness": max_thickness});
     let mut reply = super::virtual_faces::reapply(s, &[format!("midsurface {name}")], &changed, reply)?;
     let design = design(s)?;
-    let area = design.body(&made).map(|b| b.measure()).transpose()?.map(|m| m.area);
+    let surface = design.body(&made);
+    let area = surface.map(|b| b.measure()).transpose()?.map(|m| m.area);
     let report = design.midsurfaces().iter().find(|r| r.body == made);
     if let (Some(r), Some(o)) = (report, reply.as_object_mut()) {
-        let sheet = |s: &Sheet| {
+        let places = surface.map(|b| sheet_places(r, b)).transpose()?.unwrap_or_default();
+        let sheet = |(s, place): (&Sheet, Option<&str>)| {
             let [a, b] = &s.wall;
-            json!({"a": a, "b": b, "faces": s.faces, "thickness": s.thickness, "thinnest": s.thinnest, "thickest": s.thickest, "draft": s.draft})
+            json!({"a": a, "b": b, "faces": s.faces, "place": place, "thickness": s.thickness, "thinnest": s.thinnest,
+                "thickest": s.thickest, "draft": s.draft, "filled_over": s.filled_over})
         };
         o.insert("area".into(), json!(area));
-        o.insert("sheets".into(), r.sheets.iter().map(sheet).collect());
+        o.insert("sheets".into(), r.sheets.iter().zip(places.iter().copied().chain(std::iter::repeat(None))).map(sheet).collect());
         o.insert("thicknesses".into(), by_thickness(r).into());
         o.insert("uncovered".into(), uncovered_json(&r.uncovered).into());
-        let said = warnings(s, r);
+        let said = warnings(s, r, &places);
         if !said.is_empty()
             && let Some(w) = o.entry("warnings").or_insert_with(|| json!([])).as_array_mut()
         {
             w.extend(said.into_iter().map(Value::from));
         }
     }
+    Ok(reply)
+}
+
+/// What midsurface `name` made, for its properties: its solid and surface body, each surface's
+/// place and thickness, and their area, in the display units; read from the design.
+pub fn summary(s: &Session, name: &str) -> Result<Value> {
+    let m = s.model.midsurfaces().iter().find(|m| m.name == name).ok_or_else(|| EngineError::Params(format!("no midsurface `{name}`")))?;
+    let made = format!("{}/{name}", m.body);
+    let design = design(s)?;
+    let not_built = || EngineError::Params(format!("midsurface `{name}` is not built: the design's errors say why"));
+    let surface = design.body(&made).ok_or_else(not_built)?;
+    let r = design.midsurfaces().iter().find(|r| r.body == made).ok_or_else(not_built)?;
+    let places = sheet_places(r, surface)?;
+    let sheets: Vec<Value> = r.sheets.iter().zip(places).map(|(sheet, place)| json!({"place": place, "thickness": sheet.thickness})).collect();
+    let mut reply = json!({"solid": m.body, "body": made, "area": surface.measure()?.area, "sheets": sheets});
+    crate::units::convert_reply(MIDSURFACE.id, &mut reply, crate::units::geometry(), s.units())?;
     Ok(reply)
 }
 
@@ -504,6 +553,20 @@ mod tests {
             assert_eq!(quiet[key], reply[key], "{key}");
         }
         assert!(near(&quiet["walls"][0]["thickness"], 2.0 / 25.4) && quiet["units"]["length"] == "in", "{quiet}");
+    }
+
+    /// A built midsurface's summary names each surface by where it lies, with its thickness and
+    /// the area, in the display units.
+    #[test]
+    fn a_midsurface_sums_up_its_surfaces() {
+        let (_dir, mut s) = bracket();
+        s.execute("geometry.midsurface", &json!({"name": "Mid", "body": "Bracket", "max_thickness": 5})).unwrap();
+        let r = super::summary(&s, "Mid").unwrap();
+        assert_eq!((r["solid"].as_str(), r["body"].as_str()), (Some("Bracket"), Some("Bracket/Mid")), "{r}");
+        assert!(near(&r["area"], 1360.0) && r["sheets"].as_array().map(Vec::len) == Some(2), "{r}");
+        assert!(r["sheets"].as_array().unwrap().iter().all(|w| near(&w["thickness"], 2.0) && w["place"].is_string()), "{r}");
+        assert!(super::summary(&s, "Nope").is_err());
+        assert!((super::rounded(28.0412) - 28.0).abs() < 1e-9 && (super::rounded(4768.0) - 4770.0).abs() < 1e-9);
     }
 
     /// SolidCraft's notes write lengths in the geometry's units: shown in the display's.

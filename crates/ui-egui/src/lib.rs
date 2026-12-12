@@ -2277,7 +2277,7 @@ impl ModelApp {
                 let d = extent.max - extent.min;
                 let longest = [d.x, d.y, d.z].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(k, _)| k);
                 let below = area > 0.0 && height / area < extent.center().z;
-                let word = mesher_form::face_word(face as usize, mesher_form::place(sum, area, longest, below));
+                let word = mesher_form::face_word(face as usize, fieldcraft_geometry::places::place(sum, area, longest, below));
                 words.insert((names.name.clone(), name.clone()), word);
             }
             *cache = (key, Arc::new(words));

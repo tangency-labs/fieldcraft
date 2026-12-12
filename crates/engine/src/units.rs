@@ -879,6 +879,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
             ("/sheets/*/thickness", Dim::Length),
             ("/sheets/*/thinnest", Dim::Length),
             ("/sheets/*/thickest", Dim::Length),
+            ("/sheets/*/filled_over", Dim::Area),
             ("/thicknesses/*/thickness", Dim::Length),
             ("/uncovered/*/gap", Dim::Length),
         ],
