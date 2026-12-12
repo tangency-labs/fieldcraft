@@ -1,6 +1,6 @@
 //! Meshing a partitioned part cell by cell (`mesh.cells`): each cell (a body of the open design,
 //! typically made by `geometry.partition`) with its own method, all into one mesh, and the cells
-//! joined across the partitions that divide them.
+//! joined across the partitions that divide them and where they touch.
 //!
 //! **Sweeping together (#288).** The cells of one body of the design whose method may sweep
 //! (`auto`, `hex`, `swept`, `extrude`, `revolve`) are first meshed together
@@ -11,9 +11,11 @@
 //! each cell is meshed alone as below.
 //!
 //! **Joining.** Two cells on either side of a partition `P` meet on faces named
-//! `partition:P:a` and `partition:P:b`. Where the element faces of the two sides match node for
-//! node (the same divisions and kind on both sides, e.g. a mesh and its mirror image) the
-//! coincident nodes are merged and the mesh is conforming there. Elsewhere — a hex cell next to a
+//! `partition:P:a` and `partition:P:b`; cells of different design bodies meet where their faces
+//! touch ([`interfaces`]). Where the element faces of the two sides match node for node (the
+//! same divisions and kind on both sides, e.g. a mesh and its mirror image, or the mesh of a
+//! smaller face part of the larger one's) the coincident nodes are merged and the mesh is
+//! conforming there. Elsewhere — a hex cell next to a
 //! tet cell, or two cells meshed with different divisions — the two surfaces are tied
 //! (`interaction.tie`; dual mortar constraints in the implicit analyses, so a constant stress
 //! crosses the interface exactly). Each tie goes one way, by a fixed order of the cells (hex cells
@@ -29,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fieldcraft_mesh::cdt::CdtOptions;
 use fieldcraft_mesh::hex::{Cell, CellsMesh, HexMesh, HexMethod, HexOptions, hex_mesh_swept_cells};
 use fieldcraft_model::geometry::Entity;
-use fieldcraft_model::{ElementFace, GeometryRef, Model, Set, Tie};
+use fieldcraft_model::{GeometryRef, Model, Set, Tie};
 use serde_json::{Value, json};
 
 use super::hex::{Input, add_cells, add_hex, hex_body};
@@ -40,15 +42,12 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const CELLS: CommandSpec = CommandSpec {
     id: "mesh.cells",
     label: "Partitioned Mesh",
-    params: r#"{"methods": {"Body1/a": "tet", "Body1/b": "swept"} (per cell; default `default`), "default": "auto", "bodies": ["Body1/a", "Body1/b"] (default: every body of the open design), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal of all of them), "order": 1 | 2 (hex8 and tet4, or hex20 and tet10), "tolerance": 0.05 (chordal tolerance, a length), "transition": "pyramid" | "tie" (how a tet cell meets hex cells; default pyramid)} — replaces the cells' meshes (as mesh.tet.generate; other bodies keep theirs) with one mesh of the cells, each with its method: "auto" (structured hex where a method fits, else tet), "hex" (any structured hex method), "swept", "extrude", "sweep", "revolve", "mapped" or "tet"; or "default": "blocks" (with no `methods`): every cell a mapped block, division counts assigned over all cells together, exactly mesh.hex.blocks with the same parameters. Cells on either side of a partition (faces `partition:<name>:a` and `:b`) are joined: where their element faces match node for node the nodes are merged (conforming); between a tet cell and the hex cells across its partitions, with "transition": "pyramid", the tet cell is meshed after them with a pyramid (pyramid5 for order 1, pyramid13 for order 2) on every hex element face of the cut, its tetrahedra sharing the pyramids' sides, so the mesh is conforming there (`joined`: `pyramids`, with their count); where that cannot be built (a cut the hex faces do not cover exactly, an invalid transition, a pyramid that would reach through a thin cell) the cell says why in `no_pyramids` and is tied; otherwise, as between a hex and a tet cell with "transition": "tie", they are tied: each cell's tied cut faces make one tie, `tie_<cell>` (`/` as `_`; sets `<tie>_main`, the facing cells' cut faces, and `<tie>_secondary`, the cell's own), hex cells main to tet cells and otherwise by name, so a node is a secondary node of one such tie only; the ties an earlier run made on these cells are replaced. The cells of one design body that may sweep (auto, hex, swept, extrude, revolve) are swept together first: one cross-section and one set of layers for all of them, so they share their nodes across every cut, T-junctions included, with no edge seeds (`swept_together` names the body; `not_swept_together` says why not, and those cells are meshed one by one). Reports each cell's method (and why auto fell back to tet), its `quality` (volume, smallest and mean scaled Jacobian, largest edge ratio), and each interface: `merged` with the nodes merged or shared, or `tied` (with `why` when both cells are of one design body: the tet cell and why auto fell back, or why the body's cells were not swept together)"#,
+    params: r#"{"methods": {"Body1/a": "tet", "Body1/b": "swept"} (per cell; default `default`), "default": "auto", "bodies": ["Body1/a", "Body1/b"] (default: every body of the open design), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal of all of them), "order": 1 | 2 (hex8 and tet4, or hex20 and tet10), "tolerance": 0.05 (chordal tolerance, a length), "transition": "pyramid" | "tie" (how a tet cell meets hex cells; default pyramid)} — replaces the cells' meshes (as mesh.tet.generate; other bodies keep theirs) with one mesh of the cells, each with its method: "auto" (structured hex where a method fits, else tet), "hex" (any structured hex method), "swept", "extrude", "sweep", "revolve", "mapped" or "tet"; or "default": "blocks" (with no `methods`): every cell a mapped block, division counts assigned over all cells together, exactly mesh.hex.blocks with the same parameters. Cells on either side of a partition (faces `partition:<name>:a` and `:b`), and cells of different design bodies whose faces touch (found on their tessellations, as interaction.bond.find finds them; the interface names the two faces as `contact`), are joined: where their element faces match node for node (or one face's mesh is part of the other's) the nodes are merged (conforming); between a tet cell and the hex cells across its partitions, with "transition": "pyramid", the tet cell is meshed after them with a pyramid (pyramid5 for order 1, pyramid13 for order 2) on every hex element face of the cut, its tetrahedra sharing the pyramids' sides, so the mesh is conforming there (`joined`: `pyramids`, with their count); where that cannot be built (a cut the hex faces do not cover exactly, an invalid transition, a pyramid that would reach through a thin cell) the cell says why in `no_pyramids` and is tied; otherwise, as between a hex and a tet cell with "transition": "tie", they are tied: each cell's tied cut faces make one tie, `tie_<cell>` (`/` as `_`; sets `<tie>_main`, the facing cells' cut faces, and `<tie>_secondary`, the cell's own), hex cells main to tet cells and otherwise by name, so a node is a secondary node of one such tie only; the ties an earlier run made on these cells are replaced. The cells of one design body that may sweep (auto, hex, swept, extrude, revolve) are swept together first: one cross-section and one set of layers for all of them, so they share their nodes across every cut, T-junctions included, with no edge seeds (`swept_together` names the body; `not_swept_together` says why not, and those cells are meshed one by one). Reports each cell's method (and why auto fell back to tet), its `quality` (volume, smallest and mean scaled Jacobian, largest edge ratio), and each interface: `merged` with the nodes merged or shared, or `tied` (with `why` when both cells are of one design body: the tet cell and why auto fell back, or why the body's cells were not swept together)"#,
     form: Some(super::forms::CELLS),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
     run: cells,
 };
-
-/// Distance (relative to the cells' bounding-box diagonal) within which interface nodes coincide.
-const COINCIDENT: f64 = 1e-7;
 
 /// A cell's method.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,6 +77,7 @@ impl Method {
     }
 }
 
+pub(super) mod interfaces;
 mod transition;
 
 /// A meshed cell; tet cells are meshed after the hex cells are in the model, so they can meet
@@ -351,7 +351,7 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
         .collect();
     fieldcraft_model::progress::stage("Cells: joining the cells", None, "");
     fieldcraft_model::progress::check()?;
-    interfaces.extend(join(model, &names, &tet, COINCIDENT * diagonal)?);
+    interfaces.extend(join(model, &design, &shapes, &names, &tet, tolerance, interfaces::COINCIDENT * diagonal)?);
     explain_ties(&design, &report, &mut interfaces);
     let (nodes, elements) = (model.nodes().len(), model.elements().len());
     Ok(cleared.report(s, json!({"cells": report, "interfaces": interfaces, "nodes": nodes, "elements": elements, "size": size})))
@@ -466,109 +466,59 @@ fn cell_quality(model: &Model, body: &str) -> Value {
     json!({"volume": volume, "min_scaled_jacobian": min, "mean_scaled_jacobian": if n > 0 { Some(sum / n as f64) } else { None }, "max_edge_ratio": ratio})
 }
 
-/// One side of an interface: a cell's element faces on one side of a partition.
-struct Side {
-    body: String,
-    /// The face name (`partition:P:a`), which selects its pieces too.
-    face: String,
-    faces: Vec<ElementFace>,
-    nodes: BTreeSet<u32>,
-    lo: [f64; 3],
-    hi: [f64; 3],
-}
-
-/// The element faces of each cell tagged with a partition's cut faces, by partition and side.
-fn sides(model: &Model, cells: &[String]) -> BTreeMap<String, [Vec<Side>; 2]> {
-    let c = model.classification();
-    // Tag → (partition, side), for cut faces of the meshed cells.
-    let mut cut: BTreeMap<u32, (String, usize, String)> = BTreeMap::new();
-    for (t, r) in c.entities().iter().enumerate() {
-        let Entity::Face(name) = &r.entity else { continue };
-        if !cells.contains(&r.body) {
-            continue;
-        }
-        let base = name.split_once('#').map_or(name.as_str(), |(b, _)| b);
-        let Some(rest) = base.strip_prefix("partition:") else { continue };
-        let Some((partition, side)) = rest.rsplit_once(':') else { continue };
-        let side = match side {
-            "a" => 0,
-            "b" => 1,
-            _ => continue,
-        };
-        if let Ok(t) = u32::try_from(t) {
-            cut.insert(t, (partition.to_string(), side, r.body.clone()));
-        }
-    }
-    let mut grouped: BTreeMap<(String, usize, String), Vec<ElementFace>> = BTreeMap::new();
-    for (&element, tags) in c.elements() {
-        for (&face, t) in &tags.faces {
-            if let Some(key) = cut.get(t) {
-                grouped.entry(key.clone()).or_default().push(ElementFace { element, face });
-            }
-        }
-    }
-    let mut out: BTreeMap<String, [Vec<Side>; 2]> = BTreeMap::new();
-    for ((partition, side, body), faces) in grouped {
-        let nodes: BTreeSet<u32> = faces.iter().filter_map(|f| model.face_nodes(*f)).flatten().collect();
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for n in nodes.iter().filter_map(|&n| model.node(n)) {
-            for k in 0..3 {
-                lo[k] = lo[k].min(n.xyz[k]);
-                hi[k] = hi[k].max(n.xyz[k]);
-            }
-        }
-        let face = format!("partition:{partition}:{}", if side == 0 { "a" } else { "b" });
-        if let Some(slot) = out.entry(partition).or_insert_with(|| [Vec::new(), Vec::new()]).get_mut(side) {
-            slot.push(Side { body, face, faces, nodes, lo, hi });
-        }
-    }
-    out
-}
-
-/// Join the cells across every partition: merge where the two sides match node for node, tie
-/// where they do not. Returns the interfaces.
+/// Join the cells across every partition and wherever cells of different design bodies touch
+/// ([`interfaces`]): merge where the two sides match node for node, tie where they do not.
+/// Returns the interfaces. `shapes` are the cells' shapes, tessellated within `chordal` for their
+/// meshes; nodes coincide within `tol`.
 ///
 /// Ties go one way between any two cells, by a fixed order of the cells (hex before tet, then by
 /// name; the earlier one is the main side), so no two ties hold one interface both ways, and
-/// each cell's tied cut faces make one tie, `tie_<cell>` (its secondary surface; the main one is
-/// the facing cells' cut faces), so a node where two of them meet is a secondary node once.
+/// each cell's tied faces make one tie, `tie_<cell>` (its secondary surface; the main one is
+/// the facing cells' faces), so a node where two of them meet is a secondary node once.
 /// The ties of an earlier run on these cells are replaced.
-fn join(model: &mut Model, cells: &[String], tet: &BTreeSet<String>, tol: f64) -> Result<Vec<Value>> {
+fn join(
+    model: &mut Model,
+    design: &fieldcraft_geometry::Design,
+    shapes: &[&fieldcraft_geometry::Shape],
+    cells: &[String],
+    tet: &BTreeSet<String>,
+    chordal: f64,
+    tol: f64,
+) -> Result<Vec<Value>> {
     remove_cut_ties(model, cells)?;
+    // Cells of one design body meet across its partitions only.
+    let one_body = |a: &str, b: &str| design.source_of(a).is_some_and(|s| design.source_of(b) == Some(s));
+    let mut meetings = interfaces::partition_meetings(model, cells, tol);
+    meetings.extend(interfaces::contact_meetings(model, shapes, chordal, one_body)?);
     let rank = |cell: &str| (tet.contains(cell), cell.to_string());
     let mut out = Vec::new();
-    // Per secondary cell: its cut faces and the facing cells' ones, as (body, face).
+    // Per secondary cell: its tied faces and the facing cells' ones, as (body, face).
     let mut tied: BTreeMap<String, (BTreeSet<(String, String)>, BTreeSet<(String, String)>)> = BTreeMap::new();
     let mut tied_pairs: Vec<Value> = Vec::new();
-    for (partition, [a_sides, b_sides]) in sides(model, cells) {
-        for a in &a_sides {
-            for b in &b_sides {
-                // Faces on one plane overlap when their boxes share an area, not just an edge.
-                let shared = (0..3).filter(|&i| a.lo[i].max(b.lo[i]) < a.hi[i].min(b.hi[i]) - tol).count();
-                let touching = (0..3).all(|i| a.lo[i] <= b.hi[i] + tol && b.lo[i] <= a.hi[i] + tol);
-                if !(touching && shared >= 2) {
-                    continue;
-                }
-                if let Some(map) = matching(model, a, b, tol) {
-                    let count = map.len();
-                    model.merge_nodes(&map)?;
-                    out.push(json!({"partition": partition, "cells": [a.body, b.body], "joined": "merged", "nodes": count}));
-                    continue;
-                }
-                let (main, secondary) = if rank(&a.body) <= rank(&b.body) { (a, b) } else { (b, a) };
-                let entry = tied.entry(secondary.body.clone()).or_default();
-                entry.0.insert((secondary.body.clone(), secondary.face.clone()));
-                entry.1.insert((main.body.clone(), main.face.clone()));
-                tied_pairs.push(json!({
-                    "partition": partition,
-                    "cells": [a.body, b.body],
-                    "joined": "tied",
-                    "main": main.body,
-                    "secondary": secondary.body,
-                    "faces": [a.faces.len(), b.faces.len()],
-                }));
-            }
+    for m in &meetings {
+        let (a, b) = (&m.a, &m.b);
+        let mut entry = match &m.partition {
+            Some(p) => json!({"partition": p, "cells": [a.body, b.body]}),
+            None => json!({"contact": [a.face, b.face], "cells": [a.body, b.body]}),
+        };
+        if let Some(count) = interfaces::merge_matching(model, m, tol)? {
+            entry["joined"] = json!("merged");
+            entry["nodes"] = json!(count);
+            out.push(entry);
+            continue;
         }
+        let (main, secondary) = if rank(&a.body) <= rank(&b.body) { (a, b) } else { (b, a) };
+        let held = tied.entry(secondary.body.clone()).or_default();
+        held.0.insert((secondary.body.clone(), secondary.face.clone()));
+        held.1.insert((main.body.clone(), main.face.clone()));
+        entry["joined"] = json!("tied");
+        entry["main"] = json!(main.body);
+        entry["secondary"] = json!(secondary.body);
+        entry["faces"] = json!([a.faces.len(), b.faces.len()]);
+        if m.partition.is_none() {
+            entry["why"] = json!(format!("the element faces of `{}` and `{}` do not match node for node", a.body, b.body));
+        }
+        tied_pairs.push(entry);
     }
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     for (cell, (own, facing)) in tied {
@@ -651,7 +601,7 @@ fn tie_name(cell: &str) -> String {
 }
 
 /// Remove the ties an earlier run of mesh.cells made on `cells` (and their two sets): ties
-/// between sets `<tie>_main` and `<tie>_secondary` that hold only cut faces of these cells.
+/// `tie_…` between sets `<tie>_main` and `<tie>_secondary` that hold only faces of these cells.
 fn remove_cut_ties(model: &mut Model, cells: &[String]) -> Result<()> {
     let cut_faces_of_cells = |set: &str| {
         model.set(set).is_some_and(|s| {
@@ -660,13 +610,13 @@ fn remove_cut_ties(model: &mut Model, cells: &[String]) -> Result<()> {
                 && s.elements.is_empty()
                 && s.faces.is_empty()
                 && s.edges.is_empty()
-                && s.geometry.iter().all(|g| cells.contains(&g.body) && matches!(&g.entity, Entity::Face(f) if f.starts_with("partition:")))
+                && s.geometry.iter().all(|g| cells.contains(&g.body) && matches!(&g.entity, Entity::Face(_)))
         })
     };
     let stale: Vec<(String, String, String)> = model
         .ties()
         .iter()
-        .filter(|(n, t)| t.main == format!("{n}_main") && t.secondary == format!("{n}_secondary"))
+        .filter(|(n, t)| n.starts_with("tie_") && t.main == format!("{n}_main") && t.secondary == format!("{n}_secondary"))
         .filter(|(_, t)| cut_faces_of_cells(&t.main) && cut_faces_of_cells(&t.secondary))
         .map(|(n, t)| (n.clone(), t.main.clone(), t.secondary.clone()))
         .collect();
@@ -681,24 +631,10 @@ fn remove_cut_ties(model: &mut Model, cells: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// When the two sides' nodes coincide one to one (within `tol`) and their faces are the same
-/// in number, the merge: each node of side `b` to the node of side `a` at its place (or the other
-/// way round, so the lower label survives).
-fn matching(model: &Model, a: &Side, b: &Side, tol: f64) -> Option<BTreeMap<u32, u32>> {
-    if a.nodes.len() != b.nodes.len() || a.faces.len() != b.faces.len() {
-        return None;
-    }
-    let both: BTreeSet<u32> = a.nodes.union(&b.nodes).copied().collect();
-    let map = fieldcraft_mesh::join::coincident_nodes(model, Some(&both), tol).ok()?;
-    // Every pair joins one node of each side, and every node of either side is in a pair.
-    let one_to_one = map.len() == a.nodes.len()
-        && map.iter().all(|(from, to)| (a.nodes.contains(from) && b.nodes.contains(to)) || (b.nodes.contains(from) && a.nodes.contains(to)));
-    one_to_one.then_some(map)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fieldcraft_model::ElementFace;
 
     /// The sample plate (40 × 30 × 10, a Ø10 hole at (15, 15)) open and cut at x = 30, right of
     /// the hole: `Body1/a` holds the hole, `Body1/b` is a 10 × 30 × 10 block.
@@ -784,6 +720,20 @@ mod tests {
         let r = s.execute("mesh.cells", &json!({"bodies": ["CrankArm/a"], "default": "extrude", "size": 3})).unwrap();
         assert_eq!(r["cells"][0]["method"], "extrude", "{r}");
         assert_eq!(r["elements"], body["elements"], "{r}");
+    }
+
+    /// Cells that are separate design bodies (a box split in SolidCraft, no partition) join where
+    /// their faces touch: each touching pair merged node for node, with no cracks.
+    #[test]
+    fn touching_design_bodies_are_joined() {
+        let (_dir, mut s) = super::super::hex::tests::split_box(false);
+        let r = s.execute("mesh.cells", &json!({"default": "hex", "size": 2.5})).unwrap();
+        let interfaces = r["interfaces"].as_array().unwrap();
+        assert_eq!(interfaces.len(), 4, "{r}");
+        assert!(interfaces.iter().all(|i| i["joined"] == "merged" && i["contact"].is_array()), "{r}");
+        assert!(s.model.ties().is_empty());
+        let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
+        assert_eq!((d["counts"]["coincident"].as_u64(), d["counts"]["cracks"].as_u64()), (Some(0), Some(0)), "{d}");
     }
 
     #[test]

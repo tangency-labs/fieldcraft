@@ -244,20 +244,27 @@ pub(crate) fn joint_diagonal<'a>(shapes: impl IntoIterator<Item = &'a Shape>) ->
     if diagonal > 0.0 && diagonal.is_finite() { Ok(diagonal) } else { Err(EngineError::Params("the bodies have no extent".into())) }
 }
 
-/// The element size, in SI, a mesher with mesher parameters `p` meshes its bodies at (`body` or
+/// The element size, in SI, mesher `command` with parameters `p` meshes its bodies at (`body` or
 /// `bodies`, else every body of the open design) when neither its `size` nor the global size is
-/// given ([`DEFAULT_RELATIVE_SIZE`]): the smallest and largest over the bodies of each one's
-/// diagonal, or with `together` (meshers that mesh the bodies in one piece, mesh.shell) of their
-/// joint diagonal. An unknown body is an error.
-pub fn automatic_size(s: &Session, p: &Value, together: bool) -> Result<(f64, f64)> {
+/// given: the smallest and largest over the bodies. The structured hex meshers and the shell
+/// mesher take [`DEFAULT_RELATIVE_SIZE`] of the bodies' joint diagonal (one size for the run); the
+/// octree takes it of each body's diagonal. An unknown body, or a command with no automatic size,
+/// is an error.
+pub fn automatic_size(s: &Session, command: &str, p: &Value) -> Result<(f64, f64)> {
     let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
     let names = super::hex::targets(s, p)?;
     let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| super::hex::no_body(s, n))).collect::<Result<Vec<&Shape>>>()?;
-    let diagonals =
-        if together { vec![joint_diagonal(shapes.iter().copied())?] } else { shapes.iter().map(|b| Ok(b.size()?)).collect::<Result<Vec<f64>>>()? };
-    let si = |d: f64| crate::units::geometry_length(DEFAULT_RELATIVE_SIZE * d);
-    let lo = diagonals.iter().copied().fold(f64::INFINITY, f64::min);
-    let hi = diagonals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let each = || shapes.iter().map(|b| Ok(b.size()?)).collect::<Result<Vec<f64>>>();
+    let sizes: Vec<f64> = match command {
+        "mesh.hex.generate" | "mesh.hex.sweep" | "mesh.hex.mapped" | "mesh.shell" => {
+            vec![DEFAULT_RELATIVE_SIZE * joint_diagonal(shapes.iter().copied())?]
+        }
+        "mesh.hex.octree" => each()?.into_iter().map(|d| DEFAULT_RELATIVE_SIZE * d).collect(),
+        other => return Err(EngineError::Params(format!("`{other}` has no automatic size"))),
+    };
+    let lo = sizes.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = sizes.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let si = crate::units::geometry_length;
     if lo > 0.0 && hi.is_finite() { Ok((si(lo), si(hi))) } else { Err(EngineError::Params("the bodies have no extent".into())) }
 }
 
@@ -523,7 +530,7 @@ pub(crate) mod tests {
         assert!(s.model.elements().len() < at_global, "a size given wins");
         s.execute("mesh.size.global.clear", &json!({})).unwrap();
         let automatic = s.execute("mesh.shell", &json!({"body": "Body1"})).unwrap()["elements"].as_u64().unwrap();
-        let (lo, hi) = automatic_size(&s, &json!({"body": "Body1"}), true).unwrap();
+        let (lo, hi) = automatic_size(&s, "mesh.shell", &json!({"body": "Body1"})).unwrap();
         assert_eq!(lo, hi);
         let given = crate::units::to_geometry_length(lo);
         let at_size = s.execute("mesh.shell", &json!({"body": "Body1", "size": given})).unwrap()["elements"].as_u64().unwrap();

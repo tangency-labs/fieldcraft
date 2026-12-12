@@ -59,7 +59,7 @@ pub(super) fn mesh_with_pyramids(
     display: &fieldcraft_model::DisplaySystem,
 ) -> Result<std::result::Result<Pyramids, String>> {
     // The hex element faces across each of the cell's cut faces.
-    let sides = super::sides(model, hex);
+    let sides = super::interfaces::cut_sides(model, hex);
     let mut cut: Vec<u32> = Vec::new();
     let mut quads = Vec::new();
     let mut bases = Vec::new();

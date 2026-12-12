@@ -1978,16 +1978,16 @@ impl ModelApp {
     }
 
     /// The element size, in SI, the open mesher form meshes at without a global size (smallest and
-    /// largest over its bodies; the shell mesher's joint size), worked out once per model revision
-    /// and form text; `None` for the tet mesher (its sizing follows the part) or when its bodies
-    /// are not known yet.
+    /// largest over its bodies; one size for a structured hex or shell run), worked out once per
+    /// model revision and form text; `None` for the tet mesher (its sizing follows the part) or
+    /// when its bodies are not known yet.
     pub(crate) fn automatic_size(&self) -> Option<(f64, f64)> {
         let d = self.dialog.as_ref().filter(|d| matches!(d.command, "mesh.hex.generate" | "mesh.hex.octree" | "mesh.shell"))?;
         let key = (self.session.revision(), d.command, d.text.clone());
         let mut cache = self.auto_size.borrow_mut();
         if cache.0.as_ref() != Some(&key) {
             let params = serde_json::from_str::<Value>(&d.text).unwrap_or(Value::Null);
-            let size = fieldcraft_engine::cmd::automatic_size(&self.session, &params, d.command == "mesh.shell").ok();
+            let size = fieldcraft_engine::cmd::automatic_size(&self.session, d.command, &params).ok();
             *cache = (Some(key), size);
         }
         cache.1

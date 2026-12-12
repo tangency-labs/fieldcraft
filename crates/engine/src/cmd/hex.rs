@@ -20,7 +20,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.hex.generate",
     label: "Hex Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, each meshed as if named alone, all in one step; default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), and, for one body, what the method is held to: "source": "F2:top" (the face a sweep starts from; for an extrusion, a planar cap whose normal is the direction), "target": "F2:start" (the face a one-to-one sweep ends on), "direction": an edge name or [x, y, z] (the extrusion direction), "axis": a straight edge's name or a datum axis's (the axis of revolution), and, with "method": "extrude", "layers": 24 (the layers along the whole sweep, 1 to 10000, split at its levels; default from the size) and "bias": 2.0 (the last layer's thickness over the first's, 0.001 to 1000; default 1); a face, direction, axis or layers the method cannot use is an error that says why} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts and quality; a body no structured method fits is an error that says why"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, all in one step; default: every body of the open design; several bodies are meshed at one size and joined where their faces touch; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the joint bounding-box diagonal of the bodies meshed), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of that diagonal), and, for one body, what the method is held to: "source": "F2:top" (the face a sweep starts from; for an extrusion, a planar cap whose normal is the direction), "target": "F2:start" (the face a one-to-one sweep ends on), "direction": an edge name or [x, y, z] (the extrusion direction), "axis": a straight edge's name or a datum axis's (the axis of revolution), and, with "method": "extrude", "layers": 24 (the layers along the whole sweep, 1 to 10000, split at its levels; default from the size) and "bias": 2.0 (the last layer's thickness over the first's, 0.001 to 1000; default 1); a face, direction, axis or layers the method cannot use is an error that says why} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts, quality and `size`; with several bodies, `interfaces` (each pair of touching faces, found on the tessellations as interaction.bond.find finds them: `merged`, with the nodes merged, where the element faces of one face are element faces of the other node for node; else `not conforming`) and `warnings` (per pair of bodies whose touching faces do not match, so the mesh is cracked there). A body no structured method fits is an error that says why"#,
     form: Some(super::forms::HEX_GENERATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -390,10 +390,11 @@ fn hex_mapped(s: &mut Session, p: &Value) -> Result<Value> {
     generate(s, p, HexMethod::Mapped, &[HexMethod::Mapped])
 }
 
-/// Mesh with `default` or the `method` parameter, which must be one of `allowed`.
+/// Mesh with `default` or the `method` parameter, which must be one of `allowed`. Several bodies
+/// are meshed at one size ([`one_size`]) and joined where their faces touch: merged where their
+/// element faces match node for node, listed as not conforming (and warned of) where they do not.
 fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod]) -> Result<Value> {
     let p = &super::sizes::sized(s, p);
-    let size = number(p, "size")?;
     let quadratic = order(p)?;
     let method = match p.get("method") {
         None => default,
@@ -410,8 +411,15 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
     {
         return Err(EngineError::invalid(key, "holds an extrusion's layers: give \"method\": \"extrude\""));
     }
+    let names = targets(s, p)?;
+    let (p, joint) = one_size(s, p, &names)?;
+    let p = &p;
+    let size = number(p, "size")?;
     let bodies = held(s, p, inputs(s, p)?)?;
-    let sizing = super::sizes::sizing(s)?;
+    let sizing = match joint {
+        Some(_) => super::sizes::sizing(s)?.joint(&names.iter().map(String::as_str).collect::<Vec<_>>()),
+        None => super::sizes::sizing(s)?,
+    };
     let mut meshes: Vec<(Input, HexMesh)> = Vec::with_capacity(bodies.len());
     for b in bodies {
         let mesh = hex_body(p, &b, method, quadratic, size, &sizing)?;
@@ -435,11 +443,81 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
             "quality": {"min_scaled_jacobian": m.report.min_scaled_jacobian, "mean_scaled_jacobian": m.report.mean_scaled_jacobian},
             "volume": m.report.volume,
             "surface_volume": m.report.surface_volume,
+            "size": sizing.body_size(&b.name, size.unwrap_or(DEFAULT_RELATIVE_SIZE * b.diagonal)),
         }));
     }
-    let (nodes, elements) = (model.nodes().len(), model.elements().len());
+    let mut reply = json!({"bodies": report});
+    if let Some(diagonal) = joint {
+        let (interfaces, warnings) = join_bodies(s, &mut model, p, &names, diagonal)?;
+        reply["interfaces"] = json!(interfaces);
+        reply["warnings"] = json!(warnings);
+    }
+    reply["nodes"] = json!(model.nodes().len());
+    reply["elements"] = json!(model.elements().len());
     s.model = model;
-    Ok(cleared.report(s, json!({"bodies": report, "nodes": nodes, "elements": elements})))
+    Ok(cleared.report(s, reply))
+}
+
+/// Several bodies meshed in one run take one size and one tessellation tolerance from their joint
+/// bounding-box diagonal, so the faces they share are divided alike and their meshes can join:
+/// `p` with `size` (the one given or the global size, else [`DEFAULT_RELATIVE_SIZE`] of the
+/// diagonal) and `tolerance` (else [`DEFAULT_RELATIVE_TOLERANCE`] of it), and the diagonal. One
+/// body keeps its own defaults (`None`).
+fn one_size(s: &Session, p: &Value, names: &[String]) -> Result<(Value, Option<f64>)> {
+    if names.len() < 2 {
+        return Ok((p.clone(), None));
+    }
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| no_body(s, n))).collect::<Result<Vec<&Shape>>>()?;
+    let diagonal = super::sizes::joint_diagonal(shapes)?;
+    let mut out = p.clone();
+    if let Some(o) = out.as_object_mut() {
+        for (key, relative) in [("size", DEFAULT_RELATIVE_SIZE), ("tolerance", DEFAULT_RELATIVE_TOLERANCE)] {
+            if p.get(key).is_none_or(Value::is_null) {
+                o.insert(key.into(), json!(relative * diagonal));
+            }
+        }
+    }
+    Ok((out, Some(diagonal)))
+}
+
+/// Join the meshes of the bodies `names` (in `model`, meshed at the tolerance `p` gives) where
+/// their faces touch ([`super::cells::interfaces`]): the interfaces, each merged or not
+/// conforming, and a warning per pair of bodies whose touching faces do not match.
+fn join_bodies(s: &Session, model: &mut Model, p: &Value, names: &[String], diagonal: f64) -> Result<(Vec<Value>, Vec<String>)> {
+    use super::cells::interfaces::{COINCIDENT, contact_meetings, merge_matching};
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    let shapes = names.iter().map(|n| design.body(n).ok_or_else(|| no_body(s, n))).collect::<Result<Vec<&Shape>>>()?;
+    let chordal = number(p, "tolerance")?.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * diagonal);
+    let meetings = contact_meetings(model, &shapes, chordal, |_, _| false)?;
+    let mut interfaces = Vec::with_capacity(meetings.len());
+    // Per pair of bodies, the touching faces that do not match.
+    let mut apart: std::collections::BTreeMap<(String, String), usize> = std::collections::BTreeMap::new();
+    for m in &meetings {
+        let mut entry = json!({"bodies": [m.a.body, m.b.body], "faces": [m.a.face, m.b.face]});
+        match merge_matching(model, m, COINCIDENT * diagonal)? {
+            Some(nodes) => {
+                entry["joined"] = json!("merged");
+                entry["nodes"] = json!(nodes);
+            }
+            None => {
+                entry["joined"] = json!("not conforming");
+                entry["element_faces"] = json!([m.a.faces.len(), m.b.faces.len()]);
+                *apart.entry((m.a.body.clone(), m.b.body.clone())).or_default() += 1;
+            }
+        }
+        interfaces.push(entry);
+    }
+    let warnings = apart
+        .into_iter()
+        .map(|((a, b), n)| {
+            let faces = if n == 1 { "1 touching face".to_string() } else { format!("{n} touching faces") };
+            format!(
+                "{faces} between `{a}` and `{b}` do not match node for node, so the mesh is cracked there: mesh them with Partitioned (mesh.cells), which ties them"
+            )
+        })
+        .collect();
+    Ok((interfaces, warnings))
 }
 
 /// `bodies` with what `p` holds the structured methods to (`source`, `target`, `direction`,
@@ -1215,6 +1293,60 @@ pub(in crate::cmd) mod tests {
         let (_dir, mut s, reply, elements) = wake_blocks(32, 0.195);
         assert_eq!(elements, 25_556);
         check_wake_blocks(&mut s, &reply, elements, 32, 0.195);
+    }
+
+    /// Every body of a run meshes at one size: 1/25 of the bodies' joint diagonal, whatever each
+    /// body's own extent.
+    #[test]
+    fn every_body_meshes_at_one_size() {
+        let (_dir, mut s) = split_box(true);
+        let r = s.execute("mesh.hex.generate", &json!({})).unwrap();
+        let joint = (20.0f64 * 20.0 + 10.0 * 10.0 + 10.0 * 10.0).sqrt() * DEFAULT_RELATIVE_SIZE;
+        let bodies = r["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 3, "{r}");
+        assert!(bodies.iter().all(|b| (b["size"].as_f64().unwrap() - joint).abs() < 1e-9 * joint), "{r}");
+        let (lo, hi) = super::super::sizes::automatic_size(&s, "mesh.hex.generate", &json!({})).unwrap();
+        assert_eq!(lo, hi);
+        assert!((crate::units::to_geometry_length(lo) - joint).abs() < 1e-9 * joint, "{lo}");
+    }
+
+    /// Four cells of a split box meshed by hex every body join node for node across the faces
+    /// they touch on: one conforming mesh, no coincident nodes, no cracks.
+    #[test]
+    fn touching_bodies_meshed_together_conform() {
+        let (_dir, mut s) = split_box(false);
+        let r = s.execute("mesh.hex.generate", &json!({"size": 2.5})).unwrap();
+        let interfaces = r["interfaces"].as_array().unwrap();
+        assert_eq!(interfaces.len(), 4, "{r}");
+        assert!(interfaces.iter().all(|i| i["joined"] == "merged"), "{r}");
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert_eq!(r["elements"], 128, "{r}");
+        assert_eq!(r["nodes"], 9 * 5 * 5, "{r}");
+        let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
+        assert_eq!((d["counts"]["coincident"].as_u64(), d["counts"]["cracks"].as_u64()), (Some(0), Some(0)), "{d}");
+    }
+
+    /// A 10 × 10 × 10 block beside two cells 4 and 6 mm wide: at 2.5 mm the cells' faces on the
+    /// block do not match its nodes, which the reply lists as not conforming and warns of, while
+    /// the two cells join each other.
+    #[test]
+    fn touching_faces_that_do_not_match_are_reported() {
+        let commands = json!({"commands": [
+            {"command": "solid.box", "params": {"length": 20, "width": 10, "height": 10, "body_name": "Box"}},
+            {"command": "solid.split_body", "params": {"body": "Box", "plane": {"origin": [10, 0, 0], "normal": [1, 0, 0]}}},
+            {"command": "solid.split_body", "params": {"body": "Box (1)", "plane": {"origin": [0, 4, 0], "normal": [0, 1, 0]}}},
+        ]});
+        let bytes = fieldcraft_geometry::script_design(&commands.to_string()).unwrap();
+        let (_dir, path) = crate::tests::design_file(&bytes);
+        let mut s = Session::default();
+        s.execute("geometry.open", &json!({"path": path})).unwrap();
+        let r = s.execute("mesh.hex.generate", &json!({"size": 2.5})).unwrap();
+        let interfaces = r["interfaces"].as_array().unwrap();
+        let count = |joined: &str| interfaces.iter().filter(|i| i["joined"] == joined).count();
+        assert_eq!((count("merged"), count("not conforming")), (1, 2), "{r}");
+        let warnings = r["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 2, "{r}");
+        assert!(warnings.iter().all(|w| w.as_str().is_some_and(|w| w.contains("do not match") && w.contains("mesh.cells"))), "{r}");
     }
 
     #[test]
