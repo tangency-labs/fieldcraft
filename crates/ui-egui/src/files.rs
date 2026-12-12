@@ -1426,10 +1426,15 @@ impl ModelApp {
         let title = if spec.id.starts_with("solve.") { "Solving".to_string() } else { label.clone() };
         let steps = self.session.model.steps().len();
         let sample = || params.get("name").and_then(Value::as_str).and_then(fieldcraft_engine::sample::find);
+        // A file opens as a dropped one does ("Opened plate.sc").
+        let file = kind_of_command(spec.id).zip(params.get("path").and_then(Value::as_str)).map(|(kind, path)| {
+            let (doing, done) = verbs(kind);
+            (format!("{doing} {}", file_name(path)), format!("{done} {}", file_name(path)))
+        });
         let (title, done) = match spec.id {
             "file.sample" if let Some(sample) = sample() => sample_job(sample),
             "solve.run" => (title, format!("Solved {steps} step{}", if steps == 1 { "" } else { "s" })),
-            _ => (title, format!("{label} done")),
+            _ => file.unwrap_or_else(|| (title, format!("{label} done"))),
         };
         if !self.begin_job(spec.id, params, title, done, None) {
             return Err(self.busy().map_or_else(|| "busy".to_string(), |b| format!("{b}: wait for it or cancel it")));
@@ -1563,6 +1568,13 @@ impl ModelApp {
         }
         let warnings: Vec<&str> = o.reply.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
         let mut done = o.done;
+        // An opened design says what it holds, then what of the model no longer resolves.
+        if o.command == "geometry.open"
+            && let Some(held) = crate::message::opened(&o.reply)
+        {
+            let stale = o.reply.get("stale").map(stale_note).unwrap_or_default();
+            done = format!("{done}: {held}{stale}");
+        }
         if o.command == "deck.read" {
             self.imported_document = Some(self.session.opened());
             done = format!("Read Abaqus Deck: {} unread keywords (details in the panel)", o.reply["unknown_count"]);
@@ -1598,11 +1610,7 @@ impl ModelApp {
         self.prompt = None;
         let Some(opened) = self.held.take() else { return };
         match answer {
-            DesignAnswer::Keep => {
-                let stale = opened.reply.get("stale").map(stale_note).unwrap_or_default();
-                let done = format!("{}{stale}", opened.done);
-                self.take_opened(Opened { done, ..opened });
-            }
+            DesignAnswer::Keep => self.take_opened(opened),
             DesignAnswer::New => {
                 let name = file_name(&path);
                 self.begin_job(
@@ -3304,7 +3312,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// A file opened from its form reads as a dropped one does: "Opened plate.solidcraft" (A4-6).
+    /// A file opened from its form reads as a dropped one does, with what it holds: "Opened
+    /// plate.solidcraft: 1 body" (A4-6).
     #[test]
     fn a_file_opened_from_its_form_says_which() {
         let dir = temp("form-open");
@@ -3313,7 +3322,7 @@ pub(crate) mod tests {
         let mut app = ModelApp::new(Session::default());
         app.submit_background("geometry.open", serde_json::json!({"path": path}));
         app.wait_loaded();
-        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("Opened plate.solidcraft"));
+        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("Opened plate.solidcraft: 1 body"));
         assert_eq!(app.recent.paths, vec![path.clone()]);
         let _ = std::fs::remove_dir_all(&dir);
     }

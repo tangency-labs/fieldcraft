@@ -1298,7 +1298,7 @@ mod tests {
         assert_eq!(app.busy(), Some("Opening plate.sc"));
         app.wait_loaded();
         assert_eq!(app.session.design.as_ref().map(|d| d.bodies.len()), Some(1));
-        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("Opened plate.sc"));
+        assert_eq!(app.status.as_ref().map(|s| s.text.as_str()), Some("Opened plate.sc: 1 body"));
         for bad in [json!({}), json!({"paths": []}), json!({"paths": [""]}), json!({"paths": [3]}), json!({"paths": vec!["a.solidcraft"; 17]})] {
             assert_eq!(call(&mut app, "ui.drop", bad.clone())["ok"], false, "{bad}");
         }
