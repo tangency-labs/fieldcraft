@@ -1345,6 +1345,25 @@ faces and bodies share an edge.
   [10.1145/1356682.1356683](https://doi.org/10.1145/1356682.1356683); F. Knöppel, K. Crane,
   U. Pinkall, P. Schröder, *Globally optimal direction fields*, ACM TOG 32(4), 2013, DOI
   [10.1145/2461912.2462005](https://doi.org/10.1145/2461912.2462005).
+- **Position field and field-aligned quad-dominant shells** (`shell::field::position`,
+  `shell::lattice`, `"method": "field"`, #1401, option D of #1353). Instant Meshes' extrinsic
+  position field: per vertex a lattice point in its tangent plane, neighbouring lattices
+  compared at the point nearest the edge's middle on both tangent planes, each moved by whole
+  steps to the cell around it and the nearest two of the cells' corners matched; Gauss–Seidel
+  on the orientation field's hierarchy, each point rounded to the lattice point nearest its
+  vertex: W. Jakob, M. Tarini, D. Panozzo, O. Sorkine-Hornung, *Instant field-aligned meshes*,
+  ACM TOG 34(6), 2015, §3.3, DOI [10.1145/2816795.2818078](https://doi.org/10.1145/2816795.2818078).
+  Read: full (the authors' PDF). Implemented from the paper only. Our changes: curves are hard
+  isolines and corners lattice points; the orientation on coarse levels is the mesh's field
+  carried up; the start, the order and the phases are deterministic as for the orientation
+  field; the paper's own extraction (§3.8: by its authors non-manifold at times, soft
+  boundaries, not deterministic) is replaced by the integer points of each triangle's lattice
+  coordinates, an exact constrained Delaunay triangulation per face in its conformal chart on
+  the face's curve nodes (B7.3, Lévy et al. 2002 for the chart), greedy pairing best first by
+  the smallest corner scaled Jacobian (Lee and Lo 1994, B7.2; the optimal matching of #1398 is
+  to replace it), and the exact corner check. The later upgrade with fewer singularities,
+  J. Huang, Y. Zhou, M. Nießner, J. R. Shewchuk, L. J. Guibas, *QuadriFlow*, CGF 37(5):147–160,
+  2018, DOI [10.1111/cgf.13498](https://doi.org/10.1111/cgf.13498), is not in it.
 
 ## Part C: Datasets and benchmarks
 

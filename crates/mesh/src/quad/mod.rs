@@ -67,9 +67,9 @@
 //!   crossing or touching loops, holes outside the outer loop or inside another hole) is an
 //!   [`Error::Invalid`]; size and work limits are [`Error::Limit`].
 
-mod cdt;
+pub(crate) mod cdt;
 pub mod curved;
-mod domain;
+pub(crate) mod domain;
 mod free;
 mod guard;
 pub(crate) mod smooth;
