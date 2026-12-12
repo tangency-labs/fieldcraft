@@ -91,6 +91,20 @@ fn box_extrudes_into_a_grid() {
     assert_eq!(m.boundary.len(), 52);
 }
 
+/// A beam extrudes along its length from an end face, in detection and in the mesh alike.
+#[test]
+fn a_beam_extrudes_along_its_length_from_an_end_face() {
+    // prism(): faces 0 and 1 the bottom and top, then the sides; faces 3 and 5 the ends at x = 40 and x = 0.
+    let s = prism(&[[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [0.0, 10.0]], 0.0, 10.0);
+    let plans = hex_plan(&s, &[], &UniformSize(2.5), &HexOptions::default()).unwrap();
+    let extrude = plans.iter().find(|p| p.method == HexMethod::Extrude).unwrap().found.as_ref().unwrap();
+    let (d, length) = extrude.direction.unwrap();
+    assert!((d[0].abs() - 1.0).abs() < 1e-12 && (length - 40.0).abs() < 1e-9, "{d:?} {length}");
+    assert!(!extrude.sources.is_empty() && extrude.sources.iter().all(|f| [3, 5].contains(f)), "{:?}", extrude.sources);
+    let m = hex_mesh(&s, &[], &UniformSize(2.5), &HexOptions { method: HexMethod::Extrude, ..HexOptions::default() }).unwrap();
+    assert!(m.report.description.to_string().contains("extruded along (1.000000,"), "{}", m.report.description);
+}
+
 #[test]
 fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_faces() {
     let surface = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);

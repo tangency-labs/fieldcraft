@@ -538,7 +538,9 @@ fn check_estimate(surfaces: &[&BoundarySurface], field: &dyn SizeField, opts: &H
     Ok(())
 }
 
-/// The frames a layered method can try, fewest levels first, or the first reason none fits.
+/// The frames a layered method can try, or the first reason none fits. An extrusion tries its
+/// longest sweeps first (the smallest caps become its source: a beam runs along its length), then
+/// fewest levels; a revolution fewest levels first. Ties keep the order the frames were found in.
 pub(crate) fn candidate_setups(ctxs: &[Ctx], method: HexMethod) -> std::result::Result<Vec<layered::Setup>, Message> {
     let breps: Vec<&Brep> = ctxs.iter().map(|c| c.brep).collect();
     let frames = match hinted_frame(ctxs, method)? {
@@ -559,7 +561,13 @@ pub(crate) fn candidate_setups(ctxs: &[Ctx], method: HexMethod) -> std::result::
     if fitting.is_empty() {
         return Err(first_reason.unwrap_or_else(|| message![if method == HexMethod::Extrude { "no direction to try" } else { "no axis to try" }]));
     }
-    fitting.sort_by_key(|x| (x.0, x.1));
+    // The longest reach, and whether each setup reaches it (within the sweep's tolerance).
+    let longest = fitting.iter().map(|x| x.2.reach().0).fold(f64::NEG_INFINITY, f64::max);
+    let short = |s: &layered::Setup| {
+        let (reach, tol) = s.reach();
+        method == HexMethod::Extrude && reach < longest - tol
+    };
+    fitting.sort_by_key(|x| (short(&x.2), x.0, x.1));
     Ok(fitting.into_iter().take(layered::MAX_CANDIDATES).map(|x| x.2).collect())
 }
 
