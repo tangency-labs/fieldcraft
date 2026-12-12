@@ -16,6 +16,7 @@ use crate::results::{Field, Kind, Pick, Quantity, field_values, with_unit};
 use crate::schema::ProblemKind;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session, StepResult};
 use fieldcraft_fv::result::FvResult;
+use fieldcraft_model::DisplaySystem;
 
 pub const XY: CommandSpec = CommandSpec {
     id: "results.xy",
@@ -54,12 +55,12 @@ impl Axis {
         [Axis::LoadFactor, Axis::Time, Axis::Mode, Axis::Frequency].into_iter().find(|a| a.id() == id)
     }
 
-    fn label(self, s: &Session) -> String {
+    fn label(self, units: &DisplaySystem) -> String {
         match self {
             Axis::LoadFactor => "Load factor".into(),
-            Axis::Time => with_unit("Time", crate::results::unit_of(Quantity::Time, s.units()).as_deref()),
+            Axis::Time => with_unit("Time", crate::results::unit_of(Quantity::Time, units).as_deref()),
             Axis::Mode => "Mode".into(),
-            Axis::Frequency => with_unit("Frequency", crate::results::unit_of(Quantity::Frequency, s.units()).as_deref()),
+            Axis::Frequency => with_unit("Frequency", crate::results::unit_of(Quantity::Frequency, units).as_deref()),
         }
     }
 }
@@ -91,9 +92,9 @@ struct Series<'a> {
 /// An SI value as the display system shows it.
 type Shown<'a> = Box<dyn Fn(f64) -> f64 + 'a>;
 
-/// Values of `q` as `s` shows them.
-fn shown_as<'a>(s: &'a Session, q: Quantity) -> Shown<'a> {
-    Box::new(move |v| crate::results::shown(q, v, s.units()))
+/// Values of `q` as `units` shows them.
+fn shown_as<'a>(units: &'a DisplaySystem, q: Quantity) -> Shown<'a> {
+    Box::new(move |v| crate::results::shown(q, v, units))
 }
 
 /// Values without a unit.
@@ -155,16 +156,15 @@ fn ids(list: &[&str]) -> String {
 }
 
 /// The series `y` asks for on step `step`'s result `r`, against `axis`.
-fn series<'a>(s: &'a Session, step: &str, r: &'a StepResult, axis: Axis, y: &Value) -> Result<Series<'a>> {
+fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepResult, axis: Axis, y: &Value) -> Result<Series<'a>> {
     if let StepResult::FluidFv(f) = r {
-        return fv_series(s, step, f.as_ref(), y);
+        return fv_series(units, step, f.as_ref(), y);
     }
-    let x_label = axis.label(s);
-    let units = s.units();
+    let x_label = axis.label(units);
     let unit = |q: Quantity| crate::results::unit_of(q, units);
     let x_shown = || match axis {
-        Axis::Time => shown_as(s, Quantity::Time),
-        Axis::Frequency => shown_as(s, Quantity::Frequency),
+        Axis::Time => shown_as(units, Quantity::Time),
+        Axis::Frequency => shown_as(units, Quantity::Frequency),
         Axis::LoadFactor | Axis::Mode => plain(),
     };
     let not_explicit = || y_error(format!("step `{step}` is not an explicit dynamic step; it has no histories"));
@@ -190,7 +190,7 @@ fn series<'a>(s: &'a Session, step: &str, r: &'a StepResult, axis: Axis, y: &Val
             len: modal.modes.len(),
             point: Box::new(move |i| Ok((i as f64 + 1.0, modal.modes.get(i).map_or(f64::NAN, field)))),
             x_shown: plain(),
-            y_shown: if buckling { plain() } else { shown_as(s, Quantity::Frequency) },
+            y_shown: if buckling { plain() } else { shown_as(units, Quantity::Frequency) },
             frames: false,
         });
     }
@@ -265,7 +265,7 @@ fn series<'a>(s: &'a Session, step: &str, r: &'a StepResult, axis: Axis, y: &Val
             len: frames.len(),
             point: Box::new(point),
             x_shown: plain(),
-            y_shown: shown_as(s, Quantity::Force),
+            y_shown: shown_as(units, Quantity::Force),
             frames: true,
         });
     }
@@ -295,8 +295,8 @@ fn series<'a>(s: &'a Session, step: &str, r: &'a StepResult, axis: Axis, y: &Val
             y_label: with_unit(&label, unit(Quantity::Energy).as_deref()),
             len: h.time.len(),
             point: Box::new(move |i| Ok((time(i), h.energies.get(i).map_or(f64::NAN, pick)))),
-            x_shown: shown_as(s, Quantity::Time),
-            y_shown: shown_as(s, Quantity::Energy),
+            x_shown: shown_as(units, Quantity::Time),
+            y_shown: shown_as(units, Quantity::Energy),
             frames: false,
         });
     }
@@ -333,8 +333,8 @@ fn series<'a>(s: &'a Session, step: &str, r: &'a StepResult, axis: Axis, y: &Val
             y_label,
             len: h.time.len(),
             point: Box::new(move |i| Ok((time(i), value(i)))),
-            x_shown: shown_as(s, Quantity::Time),
-            y_shown: shown_as(s, q),
+            x_shown: shown_as(units, Quantity::Time),
+            y_shown: shown_as(units, q),
             frames: false,
         });
     }
@@ -364,8 +364,8 @@ fn series<'a>(s: &'a Session, step: &str, r: &'a StepResult, axis: Axis, y: &Val
             y_label: format!("{} at node {label}", with_unit(&name, unit(q).as_deref())),
             len: h.time.len(),
             point: Box::new(move |i| Ok((time(i), values.get(i).and_then(|row| row.get(k)).and_then(|v| component(v, &suffix)).unwrap_or(f64::NAN)))),
-            x_shown: shown_as(s, Quantity::Time),
-            y_shown: shown_as(s, q),
+            x_shown: shown_as(units, Quantity::Time),
+            y_shown: shown_as(units, q),
             frames: false,
         });
     }
@@ -454,8 +454,7 @@ fn natural(step: &str, r: &StepResult) -> Result<Axis> {
 
 /// A finite-volume step's series against time: `{"history": "c_d" | "c_l" | "force_x" | "force_y" | "force_z", "wall": group}`
 /// or `{"probe": k, "field": "speed" | "velocity_x" | "velocity_y" | "velocity_z" | "pressure"}`.
-fn fv_series<'a>(s: &'a Session, step: &str, f: &'a FvResult, y: &Value) -> Result<Series<'a>> {
-    let units = s.units();
+fn fv_series<'a>(units: &'a DisplaySystem, step: &str, f: &'a FvResult, y: &Value) -> Result<Series<'a>> {
     let unit = |q: Quantity| crate::results::unit_of(q, units);
     let times = &f.history.times;
     let time = move |i: usize| times.get(i).copied().unwrap_or(f64::NAN);
@@ -483,7 +482,7 @@ fn fv_series<'a>(s: &'a Session, step: &str, f: &'a FvResult, y: &Value) -> Resu
                 let values = group.forces.iter().map(|force| force[k]).collect();
                 let label =
                     with_unit(&format!("Force {} on {wall}", name.trim_start_matches("force_").to_uppercase()), unit(Quantity::Force).as_deref());
-                (label, values, shown_as(s, Quantity::Force))
+                (label, values, shown_as(units, Quantity::Force))
             }
             _ => return Err(y_error("`history` must be one of c_d, c_l, force_x, force_y, force_z")),
         }
@@ -508,16 +507,16 @@ fn fv_series<'a>(s: &'a Session, step: &str, f: &'a FvResult, y: &Value) -> Resu
             "pressure" => ("Pressure", Quantity::Pressure, probe.pressure.iter().map(|p| f64::from(*p)).collect()),
             _ => return Err(y_error("`field` must be speed, velocity_x, velocity_y, velocity_z or pressure")),
         };
-        (with_unit(&format!("{title} at probe {index}"), unit(q).as_deref()), values, shown_as(s, q))
+        (with_unit(&format!("{title} at probe {index}"), unit(q).as_deref()), values, shown_as(units, q))
     } else {
         return Err(y_error("a finite-volume step has `history` (with `wall`) or `probe` (with `field`)"));
     };
     Ok(Series {
-        x_label: Axis::Time.label(s),
+        x_label: Axis::Time.label(units),
         y_label,
         len: times.len(),
         point: Box::new(move |i| Ok((time(i), values.get(i).copied().unwrap_or(f64::NAN)))),
-        x_shown: shown_as(s, Quantity::Time),
+        x_shown: shown_as(units, Quantity::Time),
         y_shown,
         frames: false,
     })
@@ -556,7 +555,8 @@ fn xy(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => Some(super::file_param(s, p, "path", fieldcraft_io::roots::Access::Write)?),
         None => None,
     };
-    let mut series = series(s, &step, r, own, y)?;
+    let units = crate::results::plot_units(r, s.units());
+    let mut series = series(s, &units, &step, r, own, y)?;
     let mut x_axis = own.id();
     if let Some(x) = x_travel {
         let (label, value) = travel(s, &step, r, x)?;
@@ -564,7 +564,8 @@ fn xy(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::invalid("x", "a travel needs a series per frame of the nonlinear static step"));
         }
         let point = series.point;
-        series = Series { x_label: label, point: Box::new(move |i| Ok((value(i), point(i)?.1))), x_shown: shown_as(s, Quantity::Length), ..series };
+        series =
+            Series { x_label: label, point: Box::new(move |i| Ok((value(i), point(i)?.1))), x_shown: shown_as(&units, Quantity::Length), ..series };
         x_axis = "displacement";
     }
     let every = every.unwrap_or_else(|| series.len.div_ceil(MAX_POINTS).max(1));
