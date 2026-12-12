@@ -558,9 +558,29 @@ pub(crate) fn prepare(ctxs: &[Ctx], setup: Setup) -> Result<Prepared> {
     Ok(Prepared { setup, arr, intervals, filled, used, offsets })
 }
 
-/// Mesh the prepared cross-section, with its curves `2^refine` times finer than the size asks;
-/// with the body (index into `ctxs`) of each hexahedron.
-pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Raw, Vec<u32>)> {
+/// The cross-section's quad mesh and the layers a prepared sweep stacks it in ([`layout`]),
+/// before any hexahedron is made.
+pub(crate) struct Layout {
+    /// The cross-section's nodes, and each region's quadrilaterals (indices into them).
+    nodes2: Vec<Q>,
+    region_quads: Vec<Vec<[u32; 4]>>,
+    schemes: Vec<Scheme>,
+    /// The layers of each level interval, and the first of them in `heights`.
+    layers: Vec<usize>,
+    first_layer: Vec<usize>,
+    /// The sweep coordinate of every layer boundary, the first level first.
+    heights: Vec<f64>,
+    /// The hexahedra the mesh has.
+    count: usize,
+    /// A right prism of planar faces: its section's quality carries through the layers.
+    planar_section: bool,
+    improvement: Option<Message>,
+}
+
+/// Lay out the prepared cross-section, with its curves `2^refine` times finer than the size
+/// asks: its quad mesh, each level interval's layers (an extrusion's held count and bias over
+/// them, [`super::HexHints`]), and the hexahedra they make, within the element limit.
+pub(crate) fn layout(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<Layout> {
     let ctx = ctxs.first().ok_or_else(|| Error::Failed("no body to sweep".into()))?;
     let Prepared { setup, arr, intervals, filled, used, .. } = prepared;
     let (frame, levels) = (&setup.frame, &setup.levels);
@@ -630,6 +650,7 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
         }
         layers.push(n);
     }
+    let held = held_layers(ctx, frame, intervals, &seeds, &mut layers)?;
     // The cross-section's nodes (curve interiors projected onto analytic walls) and quadrilaterals.
     let place = |c: usize, n: usize| -> Result<Vec<Q>> {
         let wall = arr
@@ -661,8 +682,9 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     for (k, &(lo, hi)) in intervals.iter().enumerate() {
         first_layer.push(heights.len());
         let n = layers.get(k).copied().unwrap_or(1);
-        let fractions = match seeds.layers.get(k).and_then(Option::as_ref) {
-            Some(l) if l.fractions.len() == n + 1 => l.fractions.clone(),
+        let given = held.get(k).cloned().flatten().or_else(|| seeds.layers.get(k).and_then(Option::as_ref).map(|l| l.fractions.clone()));
+        let fractions = match given {
+            Some(f) if f.len() == n + 1 => f,
             _ => (0..=n).map(|j| j as f64 / n as f64).collect(),
         };
         for f in fractions.iter().take(n) {
@@ -674,7 +696,6 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
     {
         heights.push(hi);
     }
-    let total_layers = heights.len();
     // Element budget.
     let mut count = 0usize;
     for (r, quads) in region_quads.iter().enumerate() {
@@ -699,6 +720,85 @@ pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Ra
             matches!((a, b), (Some((_, n)), Some((_, m))) if !parallel(n, m))
         });
     let improvement = if planar_section && ctx.opts.seeds.is_empty() { section::improve(&mut nodes2, &region_quads)? } else { None };
+    Ok(Layout { nodes2, region_quads, schemes, layers, first_layer, heights, count, planar_section, improvement })
+}
+
+/// The layers an extrusion is held to ([`super::HexHints::layers`] and `bias`), as each level
+/// interval's node fractions, its entry of `layers` set to their count; none held, `None`s. The
+/// count and bias run over the whole sweep and are split at its levels.
+fn held_layers(ctx: &Ctx, frame: &Frame, intervals: &[(f64, f64)], seeds: &Seeds, layers: &mut [usize]) -> Result<Vec<Option<Vec<f64>>>> {
+    let mut held = vec![None; intervals.len()];
+    let hints = &ctx.opts.hints;
+    if !matches!(frame, Frame::Translate { .. }) || (hints.layers.is_none() && hints.bias.is_none()) {
+        return Ok(held);
+    }
+    if let Some(l) = seeds.layers.iter().flatten().find(|l| l.seed.constraint == SeedConstraint::Exact) {
+        return Err(Error::Invalid(format!(
+            "the exact edge seed {} sets the extrusion's layers: give the layers by the seed or by a count, not both",
+            l.seed.describe()
+        )));
+    }
+    let n = hints.layers.unwrap_or_else(|| layers.iter().sum());
+    if !(1..=super::MAX_LAYERS).contains(&n) {
+        return Err(Error::Invalid(format!("{n} layers; an extrusion has 1 to {}", super::MAX_LAYERS)));
+    }
+    let bias = hints.bias.unwrap_or(1.0);
+    if !(1.0 / super::MAX_BIAS..=super::MAX_BIAS).contains(&bias) {
+        return Err(Error::Invalid(format!("the bias must be from {} to {}", 1.0 / super::MAX_BIAS, super::MAX_BIAS)));
+    }
+    let (Some(&(lo, _)), Some(&(_, hi))) = (intervals.first(), intervals.last()) else { return Ok(held) };
+    let span = hi - lo;
+    let mut bounds: Vec<f64> = intervals.iter().map(|&(l, _)| (l - lo) / span).collect();
+    bounds.push(1.0);
+    let parts = split_over(&super::extrude_to::parameters(n, bias), &bounds).ok_or_else(|| {
+        Error::Invalid(format!("{n} layers cannot span the extrusion's {} levels: give at least {}", intervals.len(), intervals.len()))
+    })?;
+    for ((slot, count), part) in held.iter_mut().zip(layers.iter_mut()).zip(parts) {
+        *count = part.len().saturating_sub(1).max(1);
+        *slot = Some(part);
+    }
+    Ok(held)
+}
+
+/// What an extrusion's preview shows ([`super::ExtrudeGrid`]): the quadrilaterals of the regions
+/// it fills from its first level, on that level, and its layer stations.
+pub(crate) fn grid(prepared: &Prepared, layout: &Layout) -> Result<super::ExtrudeGrid> {
+    let frame = prepared.setup.frame;
+    let Frame::Translate { d, .. } = frame else { return Err(Error::Unsupported("a revolution is no extrusion".into())) };
+    let base = layout.heights.first().copied().unwrap_or(0.0);
+    let mut index: HashMap<u32, u32> = HashMap::new();
+    let (mut nodes, mut quads) = (Vec::new(), Vec::new());
+    for (r, region) in layout.region_quads.iter().enumerate() {
+        if prepared.filled.get(r).and_then(|row| row.first()).copied().flatten().is_none() {
+            continue;
+        }
+        for q in region {
+            let mut out = [0u32; 4];
+            for (slot, &v) in out.iter_mut().zip(q) {
+                *slot = match index.get(&v) {
+                    Some(&i) => i,
+                    None => {
+                        let i = u32::try_from(nodes.len()).map_err(|_| Error::Limit("the grid has too many nodes".into()))?;
+                        nodes.push(frame.point(layout.nodes2.get(v as usize).copied().unwrap_or([0.0; 2]), base));
+                        index.insert(v, i);
+                        i
+                    }
+                };
+            }
+            quads.push(out);
+        }
+    }
+    let stations = layout.heights.iter().map(|h| h - base).collect();
+    Ok(super::ExtrudeGrid { nodes, quads, direction: d, stations, hexes: layout.count })
+}
+
+/// Mesh the prepared cross-section, with its curves `2^refine` times finer than the size asks;
+/// with the body (index into `ctxs`) of each hexahedron.
+pub(crate) fn mesh(ctxs: &[Ctx], prepared: &Prepared, refine: u32) -> Result<(Raw, Vec<u32>)> {
+    let Prepared { setup, filled, used, .. } = prepared;
+    let (frame, levels) = (&setup.frame, &setup.levels);
+    let Layout { nodes2, region_quads, schemes, layers, first_layer, heights, count, planar_section, improvement } = layout(ctxs, prepared, refine)?;
+    let total_layers = heights.len();
     // Hexahedra, with nodes made as first used.
     let mut nodes: Vec<P> = Vec::new();
     let mut node_at: HashMap<(u32, usize), u32> = HashMap::new();

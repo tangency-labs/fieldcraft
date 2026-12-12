@@ -4,7 +4,9 @@
 //! The section is, in this order: the quadrilaterals of a set (`source_set`: shell elements or
 //! element faces); the mesh already on the source faces (element faces tagged with them, or the
 //! boundary faces of a neighbouring body's mesh lying on them), whose nodes the extrusion shares
-//! so it conforms with that mesh; or a fresh quad mesh of a planar source face. Target and side
+//! so it conforms with that mesh; the body's own quad shells on them (a 2D mesh of the source,
+//! replaced with the body's mesh: the hexahedra start from its nodes' places); or a fresh quad
+//! mesh of a planar source face. Target and side
 //! faces are projected onto through the trimmed B-rep projection that projection blocking uses
 //! ([`fieldcraft_mesh::tet::geometry::Tessellation::project_trimmed`]): exact on analytic faces,
 //! the tessellation's accuracy on free-form ones.
@@ -12,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_geometry::{FaceSurface, Shape};
-use fieldcraft_mesh::hex::{ExtrudeLayers, ExtrudePath, ExtrudeRole, ExtrudeSpec, MAX_BIAS, MAX_LAYERS, extrude_to_surface};
+use fieldcraft_mesh::hex::{ExtrudeLayers, ExtrudePath, ExtrudeRole, ExtrudeSpec, MAX_BIAS, MAX_LAYERS, extrude_plan, extrude_to_surface};
 use fieldcraft_mesh::planar::{face_boundary, mesh_region};
 use fieldcraft_mesh::project::Geometry;
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
@@ -28,7 +30,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_EXTRUDE: CommandSpec = CommandSpec {
     id: "mesh.hex.extrude",
     label: "Extrude to Surface",
-    params: r#"{"source": [{"body": "Post", "face": "F1"}] (the section: faces already meshed, by this body or a neighbour, or one face meshed here, planar or curved) or "source_set": "Section" (a set of quad shell elements or element faces, such as a 2D mesh), "to_surface": [{"body": "Wall", "face": "F7"}] (the target faces the last layer lies on), "sides": [{"body": "Post", "face": "F3"}, …] (optional: the faces the section's sides follow), "direction": [0, 0, 1] or "normal": true (each node along the section's normal toward the target; the default), "layers": 8 or "size": 2.0 (layer thickness, a length; also the size of a section meshed here; default 1/25 of the paths' extent), "bias": 1.0 (last layer's thickness over the first's, 0.001 to 1000), "body": "Post" (the body the elements fill; default: the first source face's body), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of each body's diagonal)} — replaces `body`'s mesh with hex8 layers stacked on the section, each node along its own straight path, the last layer on the target surface; with `sides`, every layer's boundary nodes lie on the side faces (which need not be straight) and the interior follows them. A section taken from an existing mesh keeps its nodes, so the extrusion conforms with the neighbour across it. Boundary element faces are tagged with `body`'s source, target and side faces. Reports the layers, counts, quality, the target gap and where the section came from; a path that misses the target, or elements that would invert, is an error that says where"#,
+    params: r#"{"source": [{"body": "Post", "face": "F1"}] (the section: faces already meshed, by this body or a neighbour, or one face meshed here, planar or curved) or "source_set": "Section" (a set of quad shell elements or element faces, such as a 2D mesh), "to_surface": [{"body": "Wall", "face": "F7"}] (the target faces the last layer lies on), "sides": [{"body": "Post", "face": "F3"}, …] (optional: the faces the section's sides follow), "direction": [0, 0, 1] or "normal": true (each node along the section's normal toward the target; the default), "layers": 8 or "size": 2.0 (layer thickness, a length; also the size of a section meshed here; default the global size (mesh.size.global), else 1/25 of the body's extent), "bias": 1.0 (last layer's thickness over the first's, 0.001 to 1000), "body": "Post" (the body the elements fill; default: the first source face's body), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of each body's diagonal)} — replaces `body`'s mesh with hex8 layers stacked on the section, each node along its own straight path, the last layer on the target surface; with `sides`, every layer's boundary nodes lie on the side faces (which need not be straight) and the interior follows them. A section taken from an existing mesh keeps its nodes, so the extrusion conforms with the neighbour across it. Boundary element faces are tagged with `body`'s source, target and side faces. Reports the layers, counts, quality, the target gap and where the section came from; a path that misses the target, or elements that would invert, is an error that says where"#,
     form: Some(super::forms::HEX_EXTRUDE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -222,6 +224,20 @@ fn tagged_quads(model: &Model, refs: &[GeometryRef], exclude: &std::collections:
     Ok(out)
 }
 
+/// The body's own quad shell elements (`own`: its elements) filling the faces `refs` names: a 2D
+/// mesh of the source made to be extruded, which the extrusion replaces with its hexahedra.
+fn own_shells(model: &Model, refs: &[GeometryRef], own: &std::collections::BTreeSet<u32>) -> Vec<[u32; 4]> {
+    let c = model.classification();
+    let mut tags: Vec<u32> = refs.iter().flat_map(|r| c.tags_selected_by(r)).collect();
+    tags.sort_unstable();
+    tags.dedup();
+    c.elements()
+        .iter()
+        .filter(|(e, t)| own.contains(*e) && t.region.is_some_and(|r| tags.binary_search(&r).is_ok()))
+        .filter_map(|(&e, _)| quad_shell(model, e))
+        .collect()
+}
+
 /// The boundary faces of other bodies' meshes (tagged faces) that lie on the source faces.
 fn neighbour_quads(model: &Model, geometry: &Faces, source: &[u32], exclude: &std::collections::BTreeSet<u32>) -> Vec<[u32; 4]> {
     let tol = 10.0 * geometry.tolerance.max(crate::units::min_length());
@@ -338,7 +354,69 @@ pub(super) fn extrude_body(_: &Session, p: &Value) -> Result<Vec<String>> {
     Ok(vec![first.body.clone()])
 }
 
+/// The quadrilaterals already meshed on `faces` of `body` (2D elements filling them, or element
+/// faces of other meshes tagged with them): the section `mesh.hex.extrude` keeps.
+pub(super) fn meshed_quads(model: &Model, body: &str, faces: &[String]) -> Result<usize> {
+    let refs = faces.iter().map(|f| GeometryRef::face(body, f.as_str())).collect::<std::result::Result<Vec<_>, _>>()?;
+    let own = body_elements(model, body);
+    Ok(tagged_quads(model, &refs, &own)?.len() + own_shells(model, &refs, &own).len())
+}
+
+/// An extrusion read from its parameters: the body it fills, its faces, its section, its paths
+/// and its layers.
+struct Setup {
+    body: String,
+    faces: Faces,
+    section: Section,
+    source_ids: Vec<u32>,
+    target_ids: Vec<u32>,
+    side_ids: Vec<u32>,
+    path: ExtrudePath,
+    layers: ExtrudeLayers,
+    bias: f64,
+}
+
+impl Setup {
+    fn spec(&self) -> ExtrudeSpec<'_> {
+        ExtrudeSpec {
+            nodes: &self.section.nodes,
+            quads: &self.section.quads,
+            path: self.path,
+            targets: &self.target_ids,
+            sides: &self.side_ids,
+            layers: self.layers,
+            bias: self.bias,
+            tolerance: self.faces.tolerance.max(crate::units::min_length()),
+            max_elements: fieldcraft_model::MAX_ELEMENTS / 8,
+        }
+    }
+}
+
+/// What `mesh.hex.extrude` would stack with `p` (its `size` the global size when unset), without
+/// making it: the section, each node's straight path end on the target, and the layer parameters.
+pub(super) struct Preview {
+    pub(super) nodes: Vec<[f64; 3]>,
+    pub(super) quads: Vec<[u32; 4]>,
+    pub(super) ends: Vec<[f64; 3]>,
+    pub(super) fractions: Vec<f64>,
+}
+
+pub(super) fn preview(s: &Session, p: &Value) -> Result<Preview> {
+    let p = &super::sizes::sized(s, p);
+    let x = setup(s, p)?;
+    let plan = extrude_plan(&x.spec(), &x.faces).map_err(|e| EngineError::of_body(&x.body, e))?;
+    Ok(Preview { nodes: x.section.nodes, quads: x.section.quads, ends: plan.ends, fractions: plan.fractions })
+}
+
 fn hex_extrude(s: &mut Session, p: &Value) -> Result<Value> {
+    let p = &super::sizes::sized(s, p);
+    let x = setup(s, p)?;
+    let m = extrude_to_surface(&x.spec(), &x.faces).map_err(|e| EngineError::of_body(&x.body, e))?;
+    write(s, x, &m)
+}
+
+/// Read an extrusion's parameters `p`: its faces, its section and its layers.
+fn setup(s: &Session, p: &Value) -> Result<Setup> {
     let tolerance = super::hex::number(p, "tolerance")?;
     let size = super::hex::number(p, "size")?;
     let layers = match p.get("layers") {
@@ -382,7 +460,7 @@ fn hex_extrude(s: &mut Session, p: &Value) -> Result<Value> {
     let targets = face_refs(p, "to_surface", true)?;
     let sides = face_refs(p, "sides", false)?;
     let body = extrude_body(s, p)?.into_iter().next().unwrap_or_default();
-    let body_ref = GeometryRef::body(body.as_str())?;
+    GeometryRef::body(body.as_str())?;
     let mut faces = Faces { bodies: Vec::new(), names: Vec::new(), faces: Vec::new(), tolerance: 0.0 };
     let source_ids = faces.add(s, &source, tolerance, "source")?;
     let target_ids = faces.add(s, &targets, tolerance, "to_surface")?;
@@ -421,8 +499,14 @@ fn hex_extrude(s: &mut Session, p: &Value) -> Result<Value> {
                 Section::of_labels(&s.model, &tagged, "mesh")?
             } else {
                 let near = neighbour_quads(&s.model, &faces, &source_ids, &own);
+                let drawn = own_shells(&s.model, &source, &own);
                 if !near.is_empty() {
                     Section::of_labels(&s.model, &near, "neighbour")?
+                } else if !drawn.is_empty() {
+                    // Fresh nodes where the shells' are: the body's mesh, shells too, is replaced.
+                    let mut section = Section::of_labels(&s.model, &drawn, "mesh")?;
+                    section.labels.fill(None);
+                    section
                 } else {
                     let [id] = source_ids.as_slice() else {
                         return Err(EngineError::Params("the source faces are not meshed: give one face to mesh here, or mesh them first".into()));
@@ -446,19 +530,14 @@ fn hex_extrude(s: &mut Session, p: &Value) -> Result<Value> {
             ExtrudeLayers::Size(DEFAULT_RELATIVE_SIZE * extent)
         }
     };
-    let spec = ExtrudeSpec {
-        nodes: &section.nodes,
-        quads: &section.quads,
-        path,
-        targets: &target_ids,
-        sides: &side_ids,
-        layers,
-        bias,
-        tolerance: faces.tolerance.max(crate::units::min_length()),
-        max_elements: fieldcraft_model::MAX_ELEMENTS / 8,
-    };
-    let m = extrude_to_surface(&spec, &faces).map_err(|e| EngineError::of_body(&body, e))?;
+    Ok(Setup { body, faces, section, source_ids, target_ids, side_ids, path, layers, bias })
+}
 
+/// `mesh.hex.extrude`'s mesh `m` of `setup` written into the session's model, replacing the
+/// body's mesh, and its reply.
+fn write(s: &mut Session, setup: Setup, m: &fieldcraft_mesh::hex::Extruded) -> Result<Value> {
+    let Setup { body, faces, section, source_ids, .. } = setup;
+    let body_ref = GeometryRef::body(body.as_str())?;
     // Replace the body's mesh; the section's shared nodes stay.
     let mut model = s.model.clone();
     let cleared = super::replace::clear(&mut model, [body.as_str()]);
