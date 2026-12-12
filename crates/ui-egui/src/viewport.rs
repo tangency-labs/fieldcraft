@@ -190,21 +190,23 @@ fn status_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) {
     let shown_for = app.now - status.at;
     // A clock that went back, or no clock (headless tests), shows it as new.
     let shown_for = if shown_for.is_finite() && shown_for >= 0.0 { shown_for } else { 0.0 };
-    if !status.error && shown_for >= STATUS_TOAST_SECONDS {
+    // An error or a result that needs a look stays until closed, led by the red dot.
+    let stays = status.error || status.warning;
+    if !stays && shown_for >= STATUS_TOAST_SECONDS {
         app.status = None;
         return;
     }
     let free = toast_room(app, content);
-    let countdown = (!status.error).then(|| (kit::toast::countdown_left(0.0, shown_for, STATUS_TOAST_SECONDS), STATUS_TOAST_SECONDS));
+    let countdown = (!stays).then(|| (kit::toast::countdown_left(0.0, shown_for, STATUS_TOAST_SECONDS), STATUS_TOAST_SECONDS));
     let extras = kit::toast::Extras { close: Some("toast:status:close"), countdown, ..Default::default() };
-    let lead = kit::toast::Lead::Dot(status.error);
+    let lead = kit::toast::Lead::Dot(stays);
     if let Some(toast) = kit::toast::show(ui, free, kit::toast::Place::Corner, status.text, lead, &[], extras) {
         app.place("toast", toast.rect);
         if toast.closed {
             app.status = None;
         }
     }
-    if !status.error {
+    if !stays {
         // One frame when it is due to go, not a frame every half second while it shows.
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(STATUS_TOAST_SECONDS - shown_for + 0.01));
     }

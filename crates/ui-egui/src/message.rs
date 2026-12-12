@@ -7,12 +7,15 @@
 
 use serde_json::Value;
 
+use crate::components::Tone;
 use crate::describe::quantity;
 use fieldcraft_model::DisplaySystem;
 use fieldcraft_model::units::Quantity;
 
 /// Bytes in a kilobyte as file browsers count file sizes.
 const KILOBYTE: u64 = 1024;
+/// Nesting searched for a pass that stopped at its cap.
+const MAX_DEPTH: usize = 6;
 
 /// The commands whose reply the general keys cannot say.
 pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
@@ -146,7 +149,50 @@ fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
         format!(", {levels} octree levels{wall}")
     });
     let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
-    Some(format!("{n} {kind} elements{quality}{}", octree.unwrap_or_default()))
+    let stopped = if stopped(v, 0) { "; a pass stopped at its cap (mesh again with more passes)" } else { "" };
+    Some(format!("{n} {kind} elements{quality}{}{stopped}", octree.unwrap_or_default()))
+}
+
+/// A reply's tone: a warning when it says its result is invalid, not closed, stopped early,
+/// refused or skipped part of it, carries warnings, or is a check that found something.
+pub(crate) fn tone(command: &str, v: &Value) -> Tone {
+    let Some(o) = v.as_object() else { return Tone::Ok };
+    let positive = |x: &Value| x.as_u64().is_some_and(|n| n > 0);
+    let listed = |key: &str| o.get(key).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    let warns = o.get("valid") == Some(&Value::Bool(false))
+        || o.get("open_after").is_some_and(positive)
+        || o.get("invalid").is_some_and(|x| positive(x) || x.get("count").is_some_and(positive))
+        || ["refused", "skipped", "warnings", "findings"].into_iter().any(listed)
+        || stopped(v, 0)
+        || (command == "model.check" && (positive(&v["errors"]) || positive(&v["warnings"])))
+        || (command == "mesh.check.duplicates" && v["counts"].as_object().is_some_and(|c| c.values().any(positive)));
+    if warns { Tone::Warning } else { Tone::Ok }
+}
+
+/// Whether a `stopped` key anywhere in `v` says a pass stopped at its cap: `true`, a reason, or
+/// a pass named or flagged (counts of why traced lines ended are not).
+fn stopped(v: &Value, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let early = |x: &Value| match x {
+        Value::Bool(b) => *b,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => a.iter().any(|y| y.as_str().is_some_and(|s| !s.is_empty())),
+        Value::Object(o) => o.values().any(|y| *y == Value::Bool(true)),
+        _ => false,
+    };
+    match v {
+        Value::Object(o) => o.iter().any(|(k, x)| if k == "stopped" { early(x) } else { stopped(x, depth + 1) }),
+        Value::Array(a) => a.iter().any(|x| stopped(x, depth + 1)),
+        _ => false,
+    }
+}
+
+/// The reply's warnings, joined: "the plane lies on face F3; …".
+pub(crate) fn warnings(v: &Value) -> Option<String> {
+    let w: Vec<&str> = v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    (!w.is_empty()).then(|| w.join("; "))
 }
 
 /// A surface check's verdict: closed, or what keeps it from being closed.
@@ -286,6 +332,30 @@ mod tests {
             line("assembly.instance", json!({"count": 0, "active": 0, "suppressed": 0, "instances": []})),
             "No assembly instances in the design"
         );
+    }
+
+    /// An invalid, open, stopped or troubled result is a warning; a clean one is not.
+    #[test]
+    fn troubled_results_are_warnings() {
+        assert_eq!(tone("mesh.surface.check", &json!({"valid": false, "defects": {"count": 8}})), Tone::Warning);
+        assert_eq!(tone("mesh.surface.check", &json!({"valid": true, "shells": []})), Tone::Ok);
+        assert_eq!(tone("geometry.stitch", &json!({"open_before": 8, "open_after": 2})), Tone::Warning);
+        assert_eq!(tone("geometry.stitch", &json!({"open_before": 8, "open_after": 0})), Tone::Ok);
+        let shell = json!({"kind": "tri3", "elements": 994, "stopped": {"split": false, "collapse": false, "flip": true, "delaunay": false}});
+        assert_eq!(tone("mesh.shell", &shell), Tone::Warning);
+        let mesh_units = DisplaySystem::default();
+        assert!(general(&shell, &mesh_units).is_some_and(|l| l.ends_with("a pass stopped at its cap (mesh again with more passes)")));
+        let tet = json!({"kind": "tet4", "elements": 9, "bodies": [{"quality": {"mesh": {"min_dihedral": 30.0}, "stopped": ["improve: pass cap"]}}]});
+        assert_eq!(tone("mesh.tet.generate", &tet), Tone::Warning);
+        let clean_tet = json!({"kind": "tet4", "elements": 9, "bodies": [{"quality": {"stopped": []}}]});
+        assert_eq!(tone("mesh.tet.generate", &clean_tet), Tone::Ok);
+        assert_eq!(tone("results.streamlines", &json!({"traced": {"stopped": {"boundary": 4, "solid": 1}}})), Tone::Ok);
+        assert_eq!(tone("mesh.quality", &json!({"invalid": {"count": 3, "labels": [1, 2, 3]}, "skipped": {}})), Tone::Warning);
+        assert_eq!(tone("mesh.quality", &json!({"invalid": {"count": 0, "labels": []}, "skipped": {}})), Tone::Ok);
+        assert_eq!(tone("mesh.check.duplicates", &json!({"counts": {"coincident": 7, "cracks": 0}})), Tone::Warning);
+        assert_eq!(tone("mesh.check.duplicates", &json!({"counts": {"coincident": 0, "cracks": 0}})), Tone::Ok);
+        assert_eq!(tone("model.check", &json!({"errors": 2, "warnings": 0})), Tone::Warning);
+        assert_eq!(tone("geometry.partition", &json!({"cells": [], "warnings": ["the plane lies on a face"]})), Tone::Warning);
     }
 
     /// A reply with no well-known key has no headline: the caller says it another way.
