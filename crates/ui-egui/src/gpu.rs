@@ -1,5 +1,6 @@
 //! The GPU viewport in the window: an `egui_wgpu` paint callback drawing through
-//! [`fieldcraft_gpu::view`]'s pipelines. Geometry is uploaded when the scene changes; each frame
+//! [`fieldcraft_gpu::view`]'s pipelines, offscreen at the scene's samples and depth before the
+//! window's pass ([`Offscreen`]), which then lays the picture in at one sample with no depth. Geometry is uploaded when the scene changes; each frame
 //! only the camera uniform changes. The setup's symbols are a second scene, uploaded on their
 //! own, so zooming (which resizes them) never uploads the mesh again; the selection highlight is
 //! a third, small scene (the overlay), so a hover change uploads only the overlay. Device errors
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use egui_wgpu::wgpu;
 pub use fieldcraft_gpu::view::{Frame, GpuErrors, GpuScene, GpuTarget};
-use fieldcraft_gpu::view::{Layer, Pipelines};
+use fieldcraft_gpu::view::{Layer, Offscreen, Pipelines};
 
 /// Longest device error message kept for the status bar.
 const MAX_ERROR_LEN: usize = 500;
@@ -56,12 +57,14 @@ impl Keyed {
 
 struct Resources {
     pipelines: Pipelines,
+    offscreen: Offscreen,
     scene: Keyed,
     symbols: Keyed,
     overlay: Keyed,
 }
 
-/// Create the pipelines. Call once with the app's render state and its depth and MSAA settings.
+/// Create the pipelines. Call once with the app's render state and the scene's depth and MSAA
+/// settings; the window's own pass (egui's) draws at one sample with no depth.
 /// Device errors are logged and kept in `errors` for the status bar (`ctx` is repainted so it
 /// shows), replacing wgpu's default handler, which panics.
 pub fn install(rs: &egui_wgpu::RenderState, depth_bits: u8, samples: u32, errors: GpuErrors, ctx: egui::Context) -> GpuTarget {
@@ -73,14 +76,22 @@ pub fn install(rs: &egui_wgpu::RenderState, depth_bits: u8, samples: u32, errors
         }
         ctx.request_repaint();
     }));
-    let t = GpuTarget { format: rs.target_format, depth: egui_wgpu::depth_format_from_bits(depth_bits, 0), samples };
-    rs.renderer.write().callback_resources.insert(Resources::new(&rs.device, t));
-    t
+    let scene = GpuTarget { format: rs.target_format, depth: egui_wgpu::depth_format_from_bits(depth_bits, 0), samples };
+    let window = GpuTarget { format: rs.target_format, depth: None, samples: 1 };
+    rs.renderer.write().callback_resources.insert(Resources::new(&rs.device, scene, window));
+    scene
 }
 
 impl Resources {
-    fn new(device: &wgpu::Device, t: GpuTarget) -> Self {
-        Resources { pipelines: Pipelines::new(device, t), scene: Keyed::default(), symbols: Keyed::default(), overlay: Keyed::default() }
+    /// For a scene drawn to target `scene`, shown in a window pass of target `window`.
+    fn new(device: &wgpu::Device, scene: GpuTarget, window: GpuTarget) -> Self {
+        Resources {
+            pipelines: Pipelines::new(device, scene),
+            offscreen: Offscreen::new(device, scene, window),
+            scene: Keyed::default(),
+            symbols: Keyed::default(),
+            overlay: Keyed::default(),
+        }
     }
 }
 
@@ -90,7 +101,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         _screen: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(res) = resources.get_mut::<Resources>() else { return Vec::new() };
@@ -98,6 +109,10 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         res.symbols.take(device, queue, self.symbols_key, &self.symbols_slot);
         res.overlay.take(device, queue, self.overlay_key, &self.overlay_slot);
         res.pipelines.write_frame(queue, &self.frame);
+        // The picture at the viewport's size in pixels, drawn before the window's pass.
+        let size = [self.frame.size_px[0].round().max(1.0) as u32, self.frame.size_px[1].round().max(1.0) as u32];
+        let Resources { pipelines, offscreen, scene, symbols, overlay } = res;
+        offscreen.draw(device, encoder, size, |pass| pipelines.paint(pass, &scene.layer, &symbols.layer, &overlay.layer));
         Vec::new()
     }
 
@@ -108,7 +123,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             return;
         }
         pass.set_viewport(vp.left_px as f32, vp.top_px as f32, vp.width_px as f32, vp.height_px as f32, 0.0, 1.0);
-        res.pipelines.paint(pass, &res.scene.layer, &res.symbols.layer, &res.overlay.layer);
+        res.offscreen.blit(pass);
     }
 }
 
@@ -123,10 +138,10 @@ mod tests {
     use super::*;
 
     /// The window draws what a headless capture draws, byte for byte: the sample model, its
-    /// symbols and an overlay go through the window's paint callback (slots, `prepare`,
-    /// `paint` with the viewport set) into the capture's offscreen pass, and the pixels equal
-    /// [`Capturer::rgba`]'s. This pins the pipelines the window and the captures share since
-    /// they moved into `fieldcraft-gpu`.
+    /// symbols and an overlay go through the window's paint callback (slots, `prepare` drawing
+    /// the picture offscreen at the capture's samples and depth, `paint` laying it into the
+    /// capture's pass with the viewport set), and the pixels equal [`Capturer::rgba`]'s. This pins
+    /// the pipelines and the offscreen route the window and the captures share.
     #[test]
     fn the_window_draws_what_a_capture_draws() {
         let _turn = crate::gpu_turn();
@@ -147,7 +162,7 @@ mod tests {
 
         let (device, queue, target) = cap.device();
         let mut resources = egui_wgpu::CallbackResources::default();
-        resources.insert(Resources::new(device, target));
+        resources.insert(Resources::new(device, target, target));
         let slot = |s: &fieldcraft_render::Scene| -> SceneSlot { Arc::new(Mutex::new(Some(GpuScene::from_scene(s, 1.0)))) };
         let cb = ViewportCallback {
             key: 1,
@@ -161,6 +176,9 @@ mod tests {
         let mut encoder = device.create_command_encoder(&Default::default());
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
         assert!(cb.prepare(device, queue, &screen, &mut encoder, &mut resources).is_empty());
+        // What `prepare` recorded (the picture drawn offscreen) runs before the window's pass, as
+        // egui-wgpu submits it ahead of its render pass.
+        queue.submit([encoder.finish()]);
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
         let info = egui::PaintCallbackInfo { viewport: rect, clip_rect: rect, pixels_per_point: 1.0, screen_size_px: [w, h] };
         let drawn = cap.offscreen(w, h, |pass| cb.paint(info, pass, &resources)).unwrap();

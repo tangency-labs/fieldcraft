@@ -454,6 +454,180 @@ impl Pipelines {
     }
 }
 
+/// The viewport drawn on its own, as [`crate::capture`] draws it: into a target of the scene's
+/// format, sample count and depth, cleared transparent and resolved into a single-sample texture,
+/// which [`Offscreen::blit`] then lays over the window's pass with premultiplied alpha. The
+/// window's own pass (egui's) then needs neither the scene's samples nor its depth buffer: every
+/// button and line of text drawn at one sample, the 3D view alone at the scene's.
+pub struct Offscreen {
+    scene: GpuTarget,
+    size: [u32; 2],
+    msaa: Option<wgpu::TextureView>,
+    depth: Option<wgpu::TextureView>,
+    /// The resolved picture and the bind group the blit samples it through.
+    resolved: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    blit: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+}
+
+const BLIT_SHADER: &str = r#"
+struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var nearest: sampler;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> Out {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var out: Out;
+    out.pos = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+@fragment fn fs(in: Out) -> @location(0) vec4<f32> { return textureSample(picture, nearest, in.uv); }
+"#;
+
+impl Offscreen {
+    /// For a scene drawn to target `scene`, shown in a pass of target `window`.
+    pub fn new(device: &wgpu::Device, scene: GpuTarget, window: GpuTarget) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fc_viewport_blit"),
+            source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fc_viewport_blit"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("fc_viewport_blit"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        // Over whatever the window's pass holds: a depth buffer, when it has one, is neither tested
+        // nor written.
+        let depth_stencil = window.depth.map(|format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        });
+        let blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fc_viewport_blit"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: window.format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil,
+            multisample: wgpu::MultisampleState { count: window.samples.max(1), ..Default::default() },
+            multiview_mask: None,
+            cache: None,
+        });
+        // One texel per pixel: nearest copies each exactly.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("fc_viewport_blit"), ..Default::default() });
+        Offscreen { scene, size: [0, 0], msaa: None, depth: None, resolved: None, blit, layout, sampler }
+    }
+
+    /// Draw the picture, `size` pixels, with `paint` (the viewport's [`Pipelines::paint`]) into
+    /// the offscreen target, recorded on `encoder` ahead of the window's pass.
+    pub fn draw(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, size: [u32; 2], paint: impl FnOnce(&mut wgpu::RenderPass<'_>)) {
+        let size = [size[0].clamp(1, device.limits().max_texture_dimension_2d), size[1].clamp(1, device.limits().max_texture_dimension_2d)];
+        if self.size != size || self.resolved.is_none() {
+            self.resize(device, size);
+        }
+        let Some((resolved, _)) = &self.resolved else { return };
+        let (view, resolve_target) = match &self.msaa {
+            Some(msaa) => (msaa, Some(resolved)),
+            None => (resolved, None),
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("fc_viewport_offscreen"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    // The multisampled image is only needed until it is resolved.
+                    store: if resolve_target.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                },
+            })],
+            depth_stencil_attachment: self.depth.as_ref().map(|depth| wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        paint(&mut pass);
+    }
+
+    /// Lay the last picture drawn over `pass`, in the viewport the caller set.
+    pub fn blit(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some((_, bind)) = &self.resolved {
+            pass.set_pipeline(&self.blit);
+            pass.set_bind_group(0, bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        let texture = |label: &'static str, format: wgpu::TextureFormat, samples: u32, usage: wgpu::TextureUsages| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let samples = self.scene.samples.max(1);
+        self.msaa = (samples > 1).then(|| texture("fc_viewport_msaa", self.scene.format, samples, wgpu::TextureUsages::RENDER_ATTACHMENT));
+        self.depth = self.scene.depth.map(|format| texture("fc_viewport_depth", format, samples, wgpu::TextureUsages::RENDER_ATTACHMENT));
+        let resolved =
+            texture("fc_viewport_picture", self.scene.format, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fc_viewport_blit"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&resolved) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        self.resolved = Some((resolved, bind));
+        self.size = size;
+    }
+}
+
 /// Byte ranges of `len` bytes of vertex data, `stride` bytes per vertex and `per_primitive`
 /// vertices per primitive, for buffers of at most `max_buffer` bytes (and [`MAX_BATCH_BYTES`]).
 /// Each range holds whole primitives; a trailing partial primitive is dropped. Empty when not
