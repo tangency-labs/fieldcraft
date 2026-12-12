@@ -4665,6 +4665,20 @@ mod tests {
         assert_eq!(app.default_name("geometry.midsurface").as_deref(), Some("Mid-2"));
     }
 
+    /// Sweep Hex opens the Hex form on Sweep, as Revolve Hex opens it on Revolve.
+    #[test]
+    fn sweep_hex_opens_the_hex_form_on_sweep() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("hollow-box")})).unwrap();
+        for (entry, method) in [("mesh.hex.sweep", "sweep"), ("mesh.hex.revolve", "revolve")] {
+            app.start(entry).unwrap();
+            let d = app.dialog.as_ref().unwrap();
+            let params: Value = serde_json::from_str(&d.text).unwrap();
+            assert_eq!((d.command, params["method"].as_str()), ("mesh.hex.generate", Some(method)), "{entry}");
+            app.close_dialog();
+        }
+    }
+
     /// The open tray with a post: five walls, and the post's faces, which no wall stands for, in
     /// the Not covered box with what to do.
     #[test]
