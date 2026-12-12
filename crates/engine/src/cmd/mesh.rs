@@ -466,7 +466,7 @@ pub(super) fn add_tets(model: &mut fieldcraft_model::Model, body: &str, face_nam
 pub const PLANAR: CommandSpec = CommandSpec {
     id: "mesh.planar",
     label: "2D Mesh",
-    params: r#"{"size": 1.0, "kind": "quad4|quad8|tri3|tri6" (default quad4), and either "polygon": [[x, y], ...] with optional "holes": [[[x, y], ...], ...] and "name": "Plane" (the body name its tags use), or "body": "Body1", "face": "F2:top", "tolerance": 0.05 (a planar face of an open design, parallel to XY); optional "max_elements": 1000000 (1..=4000000)} — meshes the planar region with 2D elements in the XY plane (a face at z = c is meshed at z = 0) for plane stress, plane strain or axisymmetric sections (x the radius, Y the axis): free quadrilaterals (or constrained Delaunay triangles) of about `size`, mid-side nodes on the boundary for quadratic kinds. Replaces the body's mesh (as mesh.tet.generate), then adds nodes and elements after the largest existing labels and tags them: the elements with the face (polygon: face `area` of body `name`), the boundary element edges with edges named after the neighbouring face of the body (polygon: `e1`, `e2`, … side by side, the outer loop then each hole, and vertices `v1`, … at the corners), so sets on those edges carry loads and boundary conditions"#,
+    params: r#"{"size": 1.0, "kind": "quad4|quad8|tri3|tri6" (default quad4), and either "polygon": [[x, y], ...] with optional "holes": [[[x, y], ...], ...] and "name": "Plane" (the body name its tags use), or "body": "Body1", "face": "F2:top", "tolerance": 0.05 (a planar face of an open design, parallel to XY); optional "max_elements": 1000000 (1..=4000000)} — meshes the planar region with 2D elements in the XY plane (a face at z = c is meshed at z = 0) for plane stress, plane strain or axisymmetric sections (x the radius, Y the axis): free quadrilaterals (or constrained Delaunay triangles) of about `size`, mid-side nodes on the boundary for quadratic kinds. Replaces the body's mesh (as mesh.tet.generate), then adds nodes and elements after the largest existing labels and tags them: the elements with the face (polygon: face `area` of body `name`), the boundary element edges with edges named after the neighbouring face of the body (polygon: `e1`, `e2`, … side by side, the outer loop then each hole, and vertices `v1`, … at the corners), so sets on those edges carry loads and boundary conditions. Replies `body`, `face`, `kind`, `nodes`, `elements`, `first_node`, `first_element`, `edges` and `greedy_pairing`: null when no pairing cap was reported (the quadrilaterals' pairing completed and is optimal, or no pairing ran, as for tri3 and tri6), else the cap the pairing stopped at, which then is the best found by then or greedy, keeping every boundary fan but not proven the best"#,
     form: Some(super::forms::PLANAR),
     kind: CommandKind::Model,
     requires: &[],
@@ -601,6 +601,7 @@ fn planar(s: &mut Session, p: &Value) -> Result<Value> {
         "first_node": first_node,
         "first_element": first_element,
         "edges": edges,
+        "greedy_pairing": m.greedy_pairing,
     });
     Ok(cleared.report(s, reply))
 }
@@ -1932,6 +1933,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(r["kind"], "quad8");
+        // Well under the matching's caps: optimal, so no greedy reason.
+        assert_eq!(r.get("greedy_pairing"), Some(&serde_json::Value::Null), "{r}");
         let elements = r["elements"].as_u64().unwrap() as usize;
         assert!(elements > 20, "{r}");
         assert!(s.model.elements().values().all(|e| e.kind == fieldcraft_model::ElementKind::Quad8));

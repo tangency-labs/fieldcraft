@@ -43,6 +43,10 @@ pub struct PlanarMesh {
     pub edges: Vec<(usize, u8, u32)>,
     /// The node at the start of each curve with an id: (node, curve id).
     pub corners: Vec<(u32, u32)>,
+    /// The cap a quadrilateral mesh's pairing of its triangles stopped at, when it did
+    /// ([`crate::quad::QuadStats::greedy_pairing`]). `None` when no cap was reported: the pairing
+    /// completed and is optimal, or none ran (triangle kinds, a mapped or single quadrilateral).
+    pub greedy_pairing: Option<String>,
 }
 
 /// Turns sharper than this (radians) start a new curve in [`face_boundary`], so corners stay
@@ -117,12 +121,12 @@ pub fn mesh_region(loops: &[Vec<Curve>], kind: ElementKind, size: f64, opts: &Qu
         }
         boundary.push(pts);
     }
-    let (nodes, corners_of): (Vec<[f64; 2]>, Vec<Vec<u32>>) = if quads {
+    let (nodes, corners_of, greedy_pairing): (Vec<[f64; 2]>, Vec<Vec<u32>>, Option<String>) = if quads {
         let m = free_quad_mesh(&boundary, &field, opts)?;
-        (m.nodes, m.quads.iter().map(|q| q.to_vec()).collect())
+        (m.nodes, m.quads.iter().map(|q| q.to_vec()).collect(), m.stats.greedy_pairing)
     } else {
         let m = free_tri_mesh(&boundary, &field, opts)?;
-        (m.nodes, m.triangles.iter().map(|t| t.to_vec()).collect())
+        (m.nodes, m.triangles.iter().map(|t| t.to_vec()).collect(), None)
     };
     // Boundary segment of a node pair: segment k of loop l joins its points k and k + 1.
     let mut segment: BTreeMap<(u32, u32), usize> = BTreeMap::new();
@@ -176,7 +180,7 @@ pub fn mesh_region(loops: &[Vec<Curve>], kind: ElementKind, size: f64, opts: &Qu
         elements.push(list);
     }
     let corners = curve_starts.into_iter().map(|(n, id)| (n as u32, id)).collect();
-    Ok(PlanarMesh { kind, nodes, elements, edges, corners })
+    Ok(PlanarMesh { kind, nodes, elements, edges, corners, greedy_pairing })
 }
 
 /// The boundary of one planar face of a triangulated body, in the XY plane.

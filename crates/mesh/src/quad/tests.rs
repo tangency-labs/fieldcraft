@@ -637,3 +637,63 @@ fn free_tri_mesh_drops_super_triangle_and_has_no_orphan_nodes() {
     assert!(used.into_iter().all(|u| u), "every node belongs to a triangle");
     assert!(fine.nodes.iter().all(|p| p[0] >= -1e-12 && p[0] <= 10.0 + 1e-12 && p[1] >= -1e-12 && p[1] <= 6.0 + 1e-12));
 }
+
+/// Mean and worst η of a quad mesh, and d4: the share of interior nodes with exactly four
+/// quadrilaterals (Blossom-Quad's measures).
+fn eta_and_d4(m: &QuadMesh) -> (f64, f64, f64) {
+    let eta: Vec<f64> = m.quads.iter().map(|q| crate::matching::eta(super::free::min_scaled_jacobian(q.map(|v| m.nodes[v as usize])))).collect();
+    let mut valence = vec![0usize; m.nodes.len()];
+    m.quads.iter().flatten().for_each(|&v| valence[v as usize] += 1);
+    let interior = &valence[m.boundary_nodes..];
+    let d4 = interior.iter().filter(|&&k| k == 4).count() as f64 / interior.len().max(1) as f64;
+    (eta.iter().sum::<f64>() / eta.len() as f64, eta.iter().copied().fold(1.0, f64::min), d4)
+}
+
+/// Optimal against greedy pairing of the same triangulations: the optimal matching leaves no more
+/// triangles to split (each becomes a valence-3 node) and here far fewer, so more interior nodes
+/// have four quadrilaterals; below the work cap it is never greedy, and past it the pairing is
+/// greedy and says so. The quality figures print for the record (`--nocapture`).
+fn compare_pairings(regions: Vec<(&str, Vec<Vec<[f64; 2]>>, f64)>) {
+    let greedy = QuadOptions { matching: crate::matching::Limits { max_work: 0, ..Default::default() }, ..opts() };
+    let (mut optimal_left, mut greedy_left) = (0, 0);
+    for (name, loops, h) in regions {
+        let a = free_quad_mesh(&loops, &UniformSize(h), &opts()).unwrap();
+        let b = free_quad_mesh(&loops, &UniformSize(h), &greedy).unwrap();
+        check(&a, &loops);
+        check(&b, &loops);
+        assert_eq!(a.stats.greedy_pairing, None, "{name}");
+        assert!(b.stats.greedy_pairing.as_deref().is_some_and(|r| r.contains("steps")), "{name}: {:?}", b.stats);
+        let (qa, qb) = (eta_and_d4(&a), eta_and_d4(&b));
+        println!(
+            "{name}: optimal {} triangles left, (mean η, worst η, d4) {qa:.3?}; greedy {} left, {qb:.3?}",
+            a.stats.leftover_triangles, b.stats.leftover_triangles
+        );
+        assert!(a.stats.leftover_triangles <= b.stats.leftover_triangles, "{name}: {:?} vs {:?}", a.stats, b.stats);
+        assert!(qa.2 >= qb.2, "{name}: d4 {qa:?} vs {qb:?}");
+        optimal_left += a.stats.leftover_triangles;
+        greedy_left += b.stats.leftover_triangles;
+        assert_eq!(free_quad_mesh(&loops, &UniformSize(h), &opts()).unwrap(), a, "{name}: deterministic");
+    }
+    assert!(4 * optimal_left < greedy_left, "{optimal_left} vs {greedy_left}");
+}
+
+#[test]
+fn optimal_pairing_leaves_fewer_triangles_than_greedy() {
+    compare_pairings(vec![
+        ("rectangle", vec![rect(0.0, 0.0, 10.0, 5.0, 20, 10)], 0.5),
+        ("plate with a hole", vec![rect(0.0, 0.0, 20.0, 10.0, 40, 20), circle(10.0, 5.0, 2.5, 32)], 0.5),
+        ("disc", vec![circle(0.0, 0.0, 10.0, 64)], 0.7),
+        ("star with a hole", vec![subdivide(&star(10.0, 4.0), 4), subdivide(&star(2.5, 1.0), 2)], 1.0),
+        ("graded annulus", vec![circle(0.0, 0.0, 10.0, 48), circle(1.0, 0.0, 2.0, 24)], 0.6),
+    ]);
+}
+
+#[test]
+#[ignore = "heavy: cargo xtask test --heavy (CI heavy job)"]
+fn optimal_pairing_on_large_regions() {
+    compare_pairings(vec![
+        ("plate with two holes", vec![rect(0.0, 0.0, 40.0, 20.0, 160, 80), circle(10.0, 10.0, 4.0, 100), circle(28.0, 8.0, 3.0, 76)], 0.25),
+        ("disc", vec![circle(0.0, 0.0, 20.0, 400)], 0.3),
+        ("L", vec![divided(&[[0.0, 0.0], [30.0, 0.0], [30.0, 10.0], [10.0, 10.0], [10.0, 30.0], [0.0, 30.0]], 0.3)], 0.3),
+    ]);
+}
