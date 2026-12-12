@@ -160,10 +160,14 @@ fn analyze(source: &Shape, max_thickness: Option<f64>) -> Result<(mid::Analysis,
     if surface {
         return Err(Error::Invalid(format!("body `{}` is a surface already: mesh.shell meshes it as it is", source.name)));
     }
+    // The probe looks no thinner than the scan below will.
+    let min_thickness = mid::Options::default().min_thickness;
     let limit = match max_thickness {
         Some(t) if t > 0.0 && t.is_finite() => t,
         Some(_) => return Err(Error::Invalid("the largest thickness must be a positive length".into())),
-        None => guard("midsurface", || Ok(kernel(mid::suggested_max_thickness(body))?.unwrap_or_else(|| mid::probe_max_thickness(body))))?,
+        None => guard("midsurface", || {
+            Ok(kernel(mid::suggested_max_thickness(body, min_thickness))?.unwrap_or_else(|| mid::probe_max_thickness(body)))
+        })?,
     };
     fieldcraft_model::progress::check()?;
     let options = mid::Options { max_thickness: limit, ..mid::Options::default() };
