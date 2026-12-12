@@ -1268,6 +1268,19 @@ impl ModelApp {
         }
     }
 
+    /// Run the last mesher again as it ran (the Activity card's Remesh), in the background when
+    /// its form runs it there.
+    pub(crate) fn remesh(&mut self) -> Result<(), String> {
+        let (command, params) = self.session.last_mesher().ok_or_else(|| "no mesher has run yet".to_string())?;
+        let spec = fieldcraft_engine::find_command(&command).ok_or_else(|| format!("unknown command `{command}`"))?;
+        if BACKGROUND.contains(&spec.id) {
+            self.submit_background(spec.id, params);
+            Ok(())
+        } else {
+            self.run(spec.id, params).map(|_| ())
+        }
+    }
+
     /// File > Open: pick a model, design or tagged mesh and open it. `None` asks for any of them.
     /// Without a picker service the command's form opens instead.
     pub fn open_dialog(&mut self, kind: Option<Kind>) {
@@ -1475,7 +1488,7 @@ impl ModelApp {
                 }
                 let done = reply.get("path").and_then(Value::as_str).map_or(l.done, |p| format!("Wrote {}", file_name(p)));
                 self.set_status(done.clone(), false);
-                self.record(l.command, crate::command_label(l.command), done, crate::components::Tone::Ok);
+                self.record(l.command, crate::command_label(l.command), done, crate::components::Tone::Ok, crate::study::Follow::Nothing);
             }
             Some(Ok((reply, Product::Session(session, prebuilt)))) => {
                 let opened = Opened { command: l.command, session, prebuilt, reply, done: l.done, recent: l.recent, form: l.form };
@@ -1496,7 +1509,7 @@ impl ModelApp {
             Some(Err(e)) => {
                 let what = l.recent.as_deref().map_or_else(|| l.title.clone(), file_name);
                 self.set_status(format!("{what}: {e}"), true);
-                self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error);
+                self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error, crate::study::Follow::Nothing);
                 if let Some(d) = self.dialog.as_mut().filter(|d| l.form == Some((d.command, d.opening))) {
                     d.error = Some(e);
                 }
@@ -1504,7 +1517,7 @@ impl ModelApp {
             None => {
                 let line = format!("{}: stopped unexpectedly", l.title);
                 self.set_status(line.clone(), true);
-                self.record(l.command, crate::command_label(l.command), line, crate::components::Tone::Error);
+                self.record(l.command, crate::command_label(l.command), line, crate::components::Tone::Error, crate::study::Follow::Nothing);
             }
         }
         self.open_queued();
@@ -1569,7 +1582,7 @@ impl ModelApp {
             self.set_status(done.clone(), false);
         }
         self.open_solved(o.command, result);
-        self.record(o.command, crate::command_label(o.command), done, tone);
+        self.record(o.command, crate::command_label(o.command), done, tone, crate::study::Follow::Stage);
     }
 
     /// Answer [`Prompt::Design`]: a new model with the design (opened again, in the background),
