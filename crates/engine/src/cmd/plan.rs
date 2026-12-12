@@ -855,6 +855,13 @@ fn plan_shape<'a>(design: &'a Design, body: &str) -> Option<&'a Shape> {
 pub(crate) fn build(design: &Design, body: &str, size: Option<f64>, layers: u32, max_elements: usize, show: Show) -> Result<MeshPlan> {
     let length = |v: f64| show(Quantity::Length, v);
     let shape = plan_shape(design, body).ok_or_else(|| EngineError::Params(format!("no body `{body}` in the design")))?;
+    // Every mesher a plan proposes (sweep, cells, projection blocking) fills one shell.
+    let shells = shape.shells()?;
+    if shells > 1 {
+        return Err(EngineError::Params(format!(
+            "body `{body}` has {shells} shells (a void inside it): a mesh plan sweeps or blocks a body of one shell, and no structured hex mesher fills a void; mesh it with Octree (mesh.hex.octree) or Tet (mesh.tet.generate)"
+        )));
+    }
     let source = design.source_of(body).unwrap_or(body);
     let is_cell = source != body;
     let graph = design.features(Some(source))?;
@@ -2296,6 +2303,19 @@ mod tests {
         assert_eq!(plan["rings"][0]["kind"], "butterfly");
         apply(&mut s, &plan, 0.5);
         volume_matches(&mut s);
+    }
+
+    /// A box with a closed void inside has two shells: the plan says so and proposes no mesher.
+    #[test]
+    fn a_body_with_a_void_has_no_plan() {
+        let (_d, mut s) = open(json!([
+            {"command": "solid.box", "params": {"length": 40, "width": 30, "height": 22, "body_name": "Hollow"}},
+            {"command": "solid.box", "params": {"corner": [5, 5, 5], "length": 30, "width": 20, "height": 12, "operation": "cut", "targets": ["Hollow"]}},
+        ]));
+        assert_eq!(s.design.as_deref().unwrap().body("Hollow").unwrap().shells().unwrap(), 2);
+        let e = s.execute("mesh.plan", &json!({"body": "Hollow"})).unwrap_err().to_string();
+        assert!(e.contains("2 shells") && e.contains("mesh.hex.octree"), "{e}");
+        assert!(s.model.mesh_plans().is_empty());
     }
 
     /// With no `size`, a plan takes the global size as its largest element size.
