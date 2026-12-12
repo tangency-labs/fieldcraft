@@ -452,7 +452,7 @@ pub static CATALOGUE: &[Capability] = &[
         Mesh,
         "Volume",
         "Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down)",
-        &["mesh.hex.mapped", "mesh.hex.detect", "mesh.hex.extrude"],
+        &["mesh.hex.mapped", "mesh.hex.detect", "mesh.hex.extrude", "mesh.hex.sweep"],
     ).short("Hex"),
     ready(
         "mesh.tet.generate",
@@ -478,7 +478,17 @@ pub static CATALOGUE: &[Capability] = &[
     )
     .short("Octree")
     .row_only(),
-    ready("mesh.hex.sweep", "Sweep Hex Mesh", Mesh, "Volume", "Hex mesh limited to the sweeping methods: extrude, sweep or revolve").row_only(),
+    variant(
+        "mesh.hex.sweep",
+        "Sweep Hex",
+        Mesh,
+        "Volume",
+        "Structured hex mesh of a body swept from a source face to a target face: Hex Mesh with the Sweep method",
+        "mesh.hex.generate",
+        r#"{"method": "sweep"}"#,
+    )
+    .short("Sweep")
+    .row_only(),
     variant(
         "mesh.hex.revolve",
         "Revolve Hex",
@@ -1372,6 +1382,17 @@ mod tests {
                 assert!(serde_json::from_str::<serde_json::Value>(preset).is_ok_and(|v| v.as_object().is_some_and(|o| !o.is_empty())), "{}", c.id);
             }
         }
+    }
+
+    /// Sweep Hex and Revolve Hex open the Hex form on their method; `mesh.hex.sweep` stays for
+    /// scripts, claimed by the Hex entry.
+    #[test]
+    fn sweep_and_revolve_open_the_hex_form_on_their_method() {
+        for (id, method) in [("mesh.hex.sweep", "sweep"), ("mesh.hex.revolve", "revolve")] {
+            let c = find(id).unwrap();
+            assert_eq!((c.command(), c.preset()["method"].as_str()), (Some("mesh.hex.generate"), Some(method)), "{id}");
+        }
+        assert_eq!(entry_of("mesh.hex.sweep").map(|c| c.id), Some("mesh.hex.generate"));
     }
 
     /// A1-04, A1-05: Defeature's proposal list and the saved views' list and delete are rows of

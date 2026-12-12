@@ -41,11 +41,11 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|
-| Volume | Hex Mesh — Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down) | ready | `mesh.hex.generate`, (`mesh.hex.mapped`), (`mesh.hex.detect`), (`mesh.hex.extrude`) |
+| Volume | Hex Mesh — Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down) | ready | `mesh.hex.generate`, (`mesh.hex.mapped`), (`mesh.hex.detect`), (`mesh.hex.extrude`), (`mesh.hex.sweep`) |
 | Volume | Tet Mesh — Quality tet4 or tet10 mesh of a body: refined, smoothed and improved, boundary on the B-rep faces, faces tagged | ready | `mesh.tet.generate` |
 | Volume | Partitioned Mesh — One mesh of a partitioned part, a method per cell (hex, tet, or all hex as conforming blocks); cells joined across partitions, tet cells to hex cells through conforming pyramids | ready | `mesh.cells`, (`mesh.hex.blocks`) |
 | Volume | Octree Hex — Unstructured all-hex mesh of any part: adaptive grid, boundary layers on every sharp edge, untangled and proven valid | ready | `mesh.hex.octree` |
-| Volume | Sweep Hex Mesh — Hex mesh limited to the sweeping methods: extrude, sweep or revolve | ready | `mesh.hex.sweep` |
+| Volume | Sweep Hex — Structured hex mesh of a body swept from a source face to a target face: Hex Mesh with the Sweep method | ready | `mesh.hex.generate {"method":"sweep"}` |
 | Volume | Revolve Hex — Structured hex mesh of a body revolved about an axis: Hex Mesh with the Revolve method | ready | `mesh.hex.generate {"method":"revolve"}` |
 | Volume | Mesh Plan — A hex-meshing plan from the features that built a body (sweeps, blocks, O-grids, layers, imprints, copies); saved, editable, applied with the structured meshers | ready | `mesh.plan`, `mesh.plan.apply`, `mesh.plan.delete` |
 | Volume | Mesh Block — A mapped block of hex, wedge or quad elements between corner points; projection blocking (a block topology projected onto the part) | ready | `mesh.block`, `mesh.hex.project` |
