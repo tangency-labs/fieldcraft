@@ -287,6 +287,49 @@ pub fn octree_hex_mesh_exact(
     rebuilt(options.attempts, &cap, &mut |hints, max_leaves| ctx.build(hints, max_leaves))
 }
 
+/// What the octree mesh of a part will be, worked out before meshing it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OctreeEstimate {
+    /// The elements of the planned grid's conforming hexahedra that are not wholly outside the
+    /// part: the core and the cells its two boundary layers take the place of, so about the
+    /// elements of the mesh.
+    pub elements: usize,
+    /// Grid leaves after balance and closure, the root cells' edge, and the deepest level.
+    pub grid_cells: usize,
+    pub root_size: f64,
+    pub levels: u8,
+    /// The thinnest wall and the narrowest patch the grid was planned for (`∞` when none).
+    pub thinnest_wall: f64,
+    pub narrowest_patch: f64,
+}
+
+/// The grid [`octree_hex_mesh_exact`] plans for `surface` and the elements it holds, without
+/// building the mesh: the plan's refinement, balance and closure and the conforming templates,
+/// none of the layers, fitting or gate. A plan past the options' levels or cells is the same
+/// error meshing gives.
+pub fn octree_estimate(
+    surface: &BoundarySurface,
+    exact: Option<&Tessellation>,
+    field: &dyn SizeField,
+    options: &OctreeOptions,
+) -> Result<OctreeEstimate> {
+    check_options(options)?;
+    let g = Geometry::new(surface, options.sharp_angle, options.blade_angle)?.with_exact(exact);
+    let thickness = triangle_thickness(&g, field);
+    let ctx = plan(&g, field, options, &thickness)?;
+    let tree = ctx.closed.borrow_mut().take().ok_or_else(|| Error::Failed("the octree plan kept no grid".into()))?;
+    let lattice = tree.mesh(&|k| ctx.outside(k))?;
+    let levels = tree.level_counts().iter().rposition(|&c| c > 0).and_then(|l| u8::try_from(l).ok()).unwrap_or(0);
+    Ok(OctreeEstimate {
+        elements: lattice.hexes.len(),
+        grid_cells: tree.leaf_count(),
+        root_size: ctx.h,
+        levels,
+        thinnest_wall: ctx.needs.wall,
+        narrowest_patch: ctx.needs.patch,
+    })
+}
+
 /// Run `build` (with the points to refine at and the most grid leaves `cap` allows for the
 /// attempt) up to `attempts` times: again after a failure it names the cure for, and again after
 /// a valid mesh with poor elements while each rebuild raises the smallest scaled Jacobian. Once a
