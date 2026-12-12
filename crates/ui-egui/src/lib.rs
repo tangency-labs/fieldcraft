@@ -536,6 +536,14 @@ type DatumPreview = (Option<(u64, &'static str, String)>, Option<fieldcraft_mode
 type MergePreview = (Option<(u64, String)>, Arc<Vec<u32>>);
 /// The open Relax Nodes form's preview, by model revision and form text.
 type RelaxPreview = (Option<(u64, String)>, Option<Arc<fieldcraft_engine::cmd::RelaxPreview>>);
+/// How opaque the Hex form's source and target faces are over the model: the accent reads, the
+/// model's edges show through.
+const LIT_ALPHA: f64 = 0.45;
+/// What `mesh.hex.detect` replied for the open Hex form, by model revision, display units and
+/// the query ([`mesher_form::detect_params`]).
+type HexDetect = (Option<(u64, String, String)>, Option<Arc<mesher_form::Detected>>);
+/// The drawn design faces in words, and the display build they are of.
+type FaceWordsCache = (Option<u64>, Arc<mesher_form::FaceWords>);
 /// The open Solve Fluid form's memory estimate in a line and why the run would be refused (or
 /// why there is no estimate), by model revision and form text.
 type FluidNote = (Option<(u64, String)>, Option<(String, Option<String>)>);
@@ -568,6 +576,10 @@ pub struct ModelApp {
     preview: std::cell::RefCell<DatumPreview>,
     merge_preview: std::cell::RefCell<MergePreview>,
     relax_preview: std::cell::RefCell<RelaxPreview>,
+    face_words: std::cell::RefCell<FaceWordsCache>,
+    /// The Hex form's active pick box, chosen for one opening and method: (opening, method, slot).
+    hex_slot: Option<(u64, String, selection::Slot)>,
+    hex_detect: HexDetect,
     fluid_note: std::cell::RefCell<FluidNote>,
     /// The open Move Nodes form's move, worked out for the view ([`node_move`]).
     node_move: std::cell::RefCell<node_move::Cache>,
@@ -819,6 +831,9 @@ impl ModelApp {
             preview: Default::default(),
             merge_preview: Default::default(),
             relax_preview: Default::default(),
+            face_words: Default::default(),
+            hex_slot: None,
+            hex_detect: Default::default(),
             fluid_note: Default::default(),
             node_move: Default::default(),
             node_drag: None,
@@ -1938,6 +1953,177 @@ impl ModelApp {
         cache.1.clone()
     }
 
+    /// The Hex form's active pick box: the one chosen for this opening and method, else the
+    /// method's first ([`selection::hex_default_slot`]); `None` for another form, or a method
+    /// that takes no pick.
+    pub(crate) fn hex_slot(&self) -> Option<selection::Slot> {
+        let d = self.dialog.as_ref().filter(|d| d.command == "mesh.hex.generate")?;
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let method = params.get("method").and_then(Value::as_str).unwrap_or("auto");
+        match &self.hex_slot {
+            Some((opening, m, slot)) if *opening == d.opening && m == method && selection::hex_slots(&params).contains(slot) => Some(*slot),
+            _ => selection::hex_default_slot(&params),
+        }
+    }
+
+    /// Make `slot` the Hex form's active pick box, for its opening and method.
+    pub(crate) fn set_hex_slot(&mut self, slot: selection::Slot) {
+        let Some(d) = self.dialog.as_ref() else { return };
+        let method = serde_json::from_str::<Value>(&d.text).ok().and_then(|p| p.get("method").and_then(Value::as_str).map(str::to_string));
+        self.hex_slot = Some((d.opening, method.unwrap_or_else(|| "auto".into()), slot));
+    }
+
+    /// What each hex method would use for the open Hex form (`mesh.hex.detect`), looked up once
+    /// per model revision, display units and the parameters that change what the methods find;
+    /// `None` for another form, or while its Picked row has no body yet.
+    pub(crate) fn hex_detect(&mut self) -> Option<Arc<mesher_form::Detected>> {
+        let d = self.dialog.as_ref().filter(|d| d.command == "mesh.hex.generate")?;
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let query = Value::Object(mesher_form::detect_params(params.as_object()?)?);
+        let key = (self.session.revision(), self.session.units().label(), query.to_string());
+        if self.hex_detect.0.as_ref() != Some(&key) {
+            // The quiet query, not the command: nothing is journalled, undone or reported.
+            let found = fieldcraft_engine::cmd::hex_detect(&self.session, &query).map_err(|e| e.to_string());
+            self.hex_detect = (Some(key), Some(Arc::new(found)));
+        }
+        self.hex_detect.1.clone()
+    }
+
+    /// The open Hex form's method drawn over the scene, on each body: the source faces in the
+    /// accent and the targets in its light tint, an extrusion's direction (a sweep's path) as an
+    /// arrow from the source, a revolution's axis as a line across the part, and a mapped
+    /// block's sides each in its own tint, a pair per axis colour.
+    fn hex_overlay(&mut self, s: &mut Scene, t: &theme::Tokens) {
+        let Some(detected) = self.hex_detect() else { return };
+        let Ok(reply) = detected.as_ref() else { return };
+        let Some(params) = self.dialog.as_ref().and_then(|d| serde_json::from_str::<Value>(&d.text).ok()) else { return };
+        let Some(params) = params.as_object() else { return };
+        let chosen = mesher_form::chosen(params);
+        let units = self.session.units().clone();
+        let bounds = self.display.1.bounds;
+        let (accent, tint) = (t.accent, mesher_form::target_tint(t.accent));
+        // The marks' outline: what reads on an accent fill.
+        let halo = theme::rgb(t.on_accent);
+        let ink = theme::rgb(t.overlay_text);
+        let label = |s: &mut Scene, p: Vec3, text: String| s.labels.push(fieldcraft_render::SceneLabel { p, text, color: ink });
+        let length = |v: f64| units.to_si(fieldcraft_model::units::Quantity::Length, v).ok();
+        let xyz = |v: Option<&Value>| -> Option<[f64; 3]> {
+            match v?.as_array()?.as_slice() {
+                [x, y, z] => Some([x.as_f64()?, y.as_f64()?, z.as_f64()?]),
+                _ => None,
+            }
+        };
+        for body in mesher_form::bodies(reply) {
+            let Some(name) = body.get("body").and_then(Value::as_str) else { continue };
+            let Some((method, v)) = mesher_form::used(body, chosen) else { continue };
+            let faces = |key: &str| -> Vec<selection::Item> {
+                v.get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|f| fieldcraft_model::GeometryRef::face(name, f).ok())
+                    .map(selection::Item::Geometry)
+                    .collect()
+            };
+            match method {
+                "mapped" => {
+                    // The sides come two per logical direction.
+                    let axes = [t.axis_x, t.axis_y, t.axis_z];
+                    for (i, side) in faces("sides").iter().enumerate() {
+                        let Some(&colour) = axes.get(i / 2) else { break };
+                        self.lit(s, std::slice::from_ref(side), if i % 2 == 0 { colour } else { mesher_form::target_tint(colour) });
+                    }
+                }
+                "revolve" => {
+                    let point = xyz(v.pointer("/axis/point")).and_then(|p| Some([length(p[0])?, length(p[1])?, length(p[2])?]));
+                    if let (Some(p), Some(d)) = (point, xyz(v.pointer("/axis/direction")))
+                        && let Some((_, end)) = scene::axis_line(s, Vec3::from(p), Vec3::from(d), &bounds, theme::rgb(accent), halo)
+                    {
+                        label(&mut *s, end, "Axis".into());
+                    }
+                }
+                _ => {
+                    // The faces over the model, so one on the hidden side still reads, and a dashed
+                    // line from the source's centre to the target's, labelled at its middle.
+                    let from = self.lit_over(s, &faces("source"), accent);
+                    let to = self.lit_over(s, &faces("target"), tint);
+                    let reach = v.get("length").and_then(Value::as_f64);
+                    let to = to.or_else(|| Some(from? + Vec3::from(xyz(v.get("direction"))?).normalized()? * length(reach?)?));
+                    if let (Some(a), Some(b)) = (from, to) {
+                        scene::dashed_arrow(s, a, b, theme::rgb(accent), halo);
+                        label(&mut *s, a + (b - a) * 0.5, mesher_form::sweep_label(method, v, &units));
+                    }
+                }
+            }
+        }
+    }
+
+    /// `items` lit over the scene in `colour`, translucent, with their outline drawn over
+    /// everything (a face on the hidden side still reads); returns the centre of the faces lit.
+    fn lit_over(&mut self, s: &mut Scene, items: &[selection::Item], colour: egui::Color32) -> Option<Vec3> {
+        let mut m = Scene::default();
+        let centre = self.lit(&mut m, items, colour);
+        s.fills.extend(m.tris.into_iter().map(|tri| fieldcraft_render::SceneFill { tri, alpha: LIT_ALPHA }));
+        s.on_top.extend(m.lines);
+        centre
+    }
+
+    /// `items` lit over the scene in `colour`, as a selection is drawn; returns the centre of the
+    /// faces lit (their area-weighted centroid).
+    fn lit(&mut self, s: &mut Scene, items: &[selection::Item], colour: egui::Color32) -> Option<Vec3> {
+        if items.is_empty() {
+            return None;
+        }
+        let m = self.with_picker(|p| p.items_overlay(items, theme::rgb(colour)));
+        let (moment, area) = m.tris.iter().fold((Vec3::ZERO, 0.0), |(c, a), t| {
+            let w = 0.5 * (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len();
+            (c + (t.p[0] + t.p[1] + t.p[2]) * (w / 3.0), a + w)
+        });
+        let centre = (area > 0.0).then(|| moment * (1.0 / area));
+        s.tris.extend(m.tris);
+        s.lines.extend(m.lines);
+        centre
+    }
+
+    /// The drawn design faces in words ([`mesher_form::face_word`]: "Face 3 · bottom"), by body and
+    /// persistent name, worked out once per display build from the faces' triangles: where a
+    /// planar face lies comes from its normal and its body's longest extent.
+    pub(crate) fn face_words(&self) -> Arc<mesher_form::FaceWords> {
+        let key = self.display.0;
+        let mut cache = self.face_words.borrow_mut();
+        if cache.0 != key {
+            let mut extents: std::collections::BTreeMap<u32, Aabb3> = std::collections::BTreeMap::new();
+            // Per body and face tag: the sum of the triangles' normals times their areas, their area
+            // and the sum of their heights times their areas.
+            let mut faces: std::collections::BTreeMap<(u32, u32), ([f64; 3], f64, f64)> = std::collections::BTreeMap::new();
+            for t in &self.display.1.surface_tris {
+                let extent = extents.entry(t.body).or_insert(Aabb3::EMPTY);
+                for p in t.p {
+                    extent.add(p);
+                }
+                let area = 0.5 * (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len();
+                let (sum, total, height) = faces.entry((t.body, t.face)).or_insert(([0.0; 3], 0.0, 0.0));
+                *sum = [sum[0] + t.normal.x * area, sum[1] + t.normal.y * area, sum[2] + t.normal.z * area];
+                *total += area;
+                *height += area * (t.p[0].z + t.p[1].z + t.p[2].z) / 3.0;
+            }
+            let mut words = mesher_form::FaceWords::new();
+            for (&(body, face), &(sum, area, height)) in &faces {
+                let Some(names) = self.pick.names.get(body as usize) else { continue };
+                let Some(name) = names.faces.get(face as usize) else { continue };
+                let Some(extent) = extents.get(&body) else { continue };
+                let d = extent.max - extent.min;
+                let longest = [d.x, d.y, d.z].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(k, _)| k);
+                let below = area > 0.0 && height / area < extent.center().z;
+                let word = mesher_form::face_word(face as usize, mesher_form::place(sum, area, longest, below));
+                words.insert((names.name.clone(), name.clone()), word);
+            }
+            *cache = (key, Arc::new(words));
+        }
+        cache.1.clone()
+    }
+
     /// The open Solve Fluid form's memory estimate in a line, and why the run would be refused
     /// before it starts (or why there is no estimate), worked out once per form text and model
     /// revision.
@@ -2435,9 +2621,10 @@ impl ModelApp {
         let merge = self.merge_preview();
         let relax_key = self.dialog.as_ref().filter(|d| d.command == "mesh.node.relax").map(|d| d.text.clone());
         let move_key = self.dialog.as_ref().filter(|d| d.command == node_move::COMMAND).map(|d| (d.text.clone(), self.node_move_pending()));
+        let hex_key = self.dialog.as_ref().filter(|d| d.command == "mesh.hex.generate").map(|d| d.text.clone());
         // Over result contours the selection is an outline, as the hover is (#207).
         let fill = self.plot.1.is_none();
-        let selected = hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, fill).hash(h));
+        let selected = hash(&|h| (scene, self.pick.generation, &set, &cut, &*merge, &relax_key, &move_key, &hex_key, fill).hash(h));
         let key = hash(&|h| (selected, self.pick.hover_generation).hash(h));
         if self.pick.overlay.0 == Some(key) {
             return (key, self.pick.overlay.1.clone());
@@ -2483,6 +2670,10 @@ impl ModelApp {
             // The Move Nodes preview: the ghost, the moved elements and the sphere.
             if move_key.is_some() {
                 self.node_move_overlay(&mut s, &t);
+            }
+            // What the open Hex form's method uses.
+            if fill && hex_key.is_some() {
+                self.hex_overlay(&mut s, &t);
             }
             self.pick.selected_overlay = (Some(selected), Arc::new(s));
         }
@@ -2698,6 +2889,14 @@ impl ModelApp {
                 .ok_or("no face is selected: pick the source face, then the target surface (Select: Faces)")?,
             selection::Target::Faces => {
                 selection::with_faces(&params, &self.pick.selection).ok_or("no face is selected: pick the faces (Select: Faces)")?
+            }
+            selection::Target::HexMethod => {
+                let slot = self.hex_slot().ok_or("the method takes no pick")?;
+                let filled = selection::with_hex_picks(&params, &self.pick.selection, slot)
+                    .ok_or("pick a face (Select: Faces) or, for a direction or an axis, a straight edge (Select: Edges)")?;
+                // The next empty box takes the next pick.
+                self.set_hex_slot(selection::next_slot(&filled, slot));
+                filled
             }
             selection::Target::Bodies => {
                 let bodies = selection::bodies(&self.pick.selection).ok_or("no geometry is selected: pick cells with Select: Bodies")?;
@@ -3032,6 +3231,12 @@ impl ModelApp {
             selection::Target::Faces => {
                 out.remove("faces");
             }
+            // What the hex method was held to goes: it finds its own again.
+            selection::Target::HexMethod => {
+                for key in crate::mesher_form::HELD {
+                    out.remove(key);
+                }
+            }
             // An empty list keeps a local size's region (and a mesher's Picked) on bodies; for
             // cells it is every body.
             selection::Target::Bodies => {
@@ -3066,10 +3271,10 @@ impl ModelApp {
     /// it while open, and the filter goes back when the form closes. A filter the user changes
     /// while the form is open stays until the form wants another kind.
     fn follow_form_filter(&mut self) {
-        let want = self
-            .dialog
-            .as_ref()
-            .and_then(|d| serde_json::from_str::<Value>(&d.text).ok().and_then(|p| selection::form_filter(d.command, &p)).map(|f| (d.opening, f)));
+        let slot = self.hex_slot();
+        let want = self.dialog.as_ref().and_then(|d| {
+            serde_json::from_str::<Value>(&d.text).ok().and_then(|p| selection::form_filter(d.command, &p, slot)).map(|f| (d.opening, f))
+        });
         match (want, self.pick.form_filter) {
             (Some((opening, f)), Some((o, set, _))) if opening == o && f == set => {}
             (Some((opening, f)), previous) => {
@@ -4231,6 +4436,24 @@ mod tests {
         assert!(app.relax_by_faces() && app.relax_preview().is_some());
         app.dialog = None;
         app.run("mesh.node.relax", params).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Hex form's detection is a quiet query: no History step, no journal entry, no feed entry.
+    #[test]
+    fn the_hex_form_detects_without_a_trace() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-hex-detect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.start("mesh.hex.generate").unwrap();
+        let before = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
+        let found = app.hex_detect().unwrap();
+        assert!(found.as_ref().is_ok_and(|r| r["bodies"][0]["automatic"] == "extrude"), "{found:?}");
+        let after = (app.session.revision(), app.session.journal.len(), app.session.undo_depth(), app.feed.newest().count());
+        assert_eq!(after, before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

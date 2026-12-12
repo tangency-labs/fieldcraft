@@ -85,6 +85,58 @@ pub fn sphere(s: &mut Scene, c: Vec3, r: f64, color: Rgb) {
     }
 }
 
+/// An overlay arrowhead's length as a fraction of its line's.
+const ARROW_HEAD: f64 = 0.12;
+/// An overlay arrowhead's half-width as a fraction of its length (the symbols' open head).
+const ARROW_SPREAD: f64 = 0.4;
+/// The light outline round an overlay mark, each side, in points: it reads on the accent fill
+/// it crosses.
+const HALO: f64 = 1.5;
+/// The pieces a dashed overlay line is cut into, odd so it starts and ends on a dash.
+const DASHES: usize = 15;
+/// How far an overlay axis reaches past the part, as a fraction of the part's half diagonal.
+const AXIS_OVERSHOOT: f64 = 0.15;
+
+/// The segments `lines` drawn over everything in `color`, as wide as a selected edge, each first
+/// in a wider `halo` outline.
+fn haloed(s: &mut Scene, lines: &[(Vec3, Vec3)], color: Rgb, halo: Rgb) {
+    let width = crate::selection::EDGE_WIDTH;
+    s.on_top.extend(lines.iter().map(|&(a, b)| SceneLine { a, b, color: halo, width: width + 2.0 * HALO }));
+    s.on_top.extend(lines.iter().map(|&(a, b)| SceneLine { a, b, color, width }));
+}
+
+/// The dashes of the line from `a` to `b`: every other one of [`DASHES`] equal pieces.
+fn dashes(a: Vec3, b: Vec3) -> Vec<(Vec3, Vec3)> {
+    let at = |k: usize| a + (b - a) * (k as f64 / DASHES as f64);
+    (0..DASHES).step_by(2).map(|k| (at(k), at(k + 1))).collect()
+}
+
+/// A dashed line from `from` to `to` with an open arrowhead at `to`, drawn over everything in
+/// `color` with a `halo` outline.
+pub fn dashed_arrow(s: &mut Scene, from: Vec3, to: Vec3, color: Rgb, halo: Rgb) {
+    let len = from.dist(to);
+    let Some(d) = (to - from).normalized().filter(|_| len.is_finite() && from.is_finite()) else { return };
+    let mut lines = dashes(from, to);
+    if let Some(u) = d.cross(Vec3::Z).normalized().or_else(|| d.cross(Vec3::X).normalized()) {
+        let v = d.cross(u);
+        let (head, back) = (ARROW_HEAD * len, to - d * (ARROW_HEAD * len));
+        lines.extend([u, -u, v, -v].map(|e| (to, back + e * (ARROW_SPREAD * head))));
+    }
+    haloed(s, &lines, color, halo);
+}
+
+/// The line through `point` along `dir` across `bounds` and a little past them (an axis through
+/// the part), dashed, drawn over everything in `color` with a `halo` outline; returns its ends.
+pub fn axis_line(s: &mut Scene, point: Vec3, dir: Vec3, bounds: &Aabb3, color: Rgb, halo: Rgb) -> Option<(Vec3, Vec3)> {
+    let d = dir.normalized().filter(|_| point.is_finite() && !bounds.is_empty())?;
+    // The point of the line nearest the part's centre, and past the part's half diagonal each way.
+    let middle = point + d * (bounds.center() - point).dot(d);
+    let reach = 0.5 * bounds.diagonal() * (1.0 + AXIS_OVERSHOOT);
+    let (a, b) = (middle - d * reach, middle + d * reach);
+    haloed(s, &dashes(a, b), color, halo);
+    Some((a, b))
+}
+
 /// The scene for `display` drawn in `style` in the theme's colours: the engine's builder, which
 /// the headless pictures use too.
 pub fn build(display: &DisplayMesh, style: Style, show: Show, t: &Tokens) -> Scene {

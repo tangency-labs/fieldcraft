@@ -1119,7 +1119,9 @@ fn cpu_size(w: usize, h: usize, max_side: usize) -> (usize, usize) {
 fn labels(app: &mut ModelApp, painter: &egui::Painter, t: &Tokens) {
     app.symbols();
     app.scene();
-    let labels: Vec<(Vec3, String)> = app.scene.1.labels.iter().chain(&app.symbols.1.labels).map(|l| (l.p, l.text.clone())).collect();
+    let overlay = app.overlay().1;
+    let labels: Vec<(Vec3, String)> =
+        app.scene.1.labels.iter().chain(&app.symbols.1.labels).chain(&overlay.labels).map(|l| (l.p, l.text.clone())).collect();
     let offset = fieldcraft_render::LABEL_OFFSET as f32;
     let k = solidcraft_theme::Tokens::get();
     for (p, text) in labels {

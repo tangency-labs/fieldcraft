@@ -3,21 +3,33 @@
 //! Bodies row (every body, or the picked ones), an Order row, and an Advanced fold for the tuning
 //! fields. The mesher's `size` is left out, so it meshes at the global size (Seed › Global Size),
 //! refined by seeds and local sizes.
+//!
+//! The Hex form's methods show what they use before it runs (`mesh.hex.detect`, [`hex_card`]):
+//! a box per thing each method is held to, found from the part or picked in the view, said why
+//! when it does not fit (Run then waits); the same is lit on the model (`ModelApp::hex_overlay`).
 
-use egui::{Id, RichText};
+use egui::{Color32, Id, RichText};
 use fieldcraft_engine::schema::{Field, Kind};
+use fieldcraft_model::DisplaySystem;
+use fieldcraft_model::units::{Quantity, format_number};
 use serde_json::{Map, Value, json};
 use solidcraft_ui_kit as kit;
+use solidcraft_ui_kit::BackingTooltipExt as _;
 
 use crate::ModelApp;
+use crate::selection::Slot;
 
 /// Whether command `id` is a mesher whose form this module draws.
 pub(crate) fn is_mesher(id: &str) -> bool {
     matches!(id, "mesh.hex.generate" | "mesh.tet.generate" | "mesh.shell" | "mesh.hex.octree")
 }
 
-/// The fields the card draws itself: the size (the Size box), the bodies and the order (rows).
-const OWN: [&str; 4] = ["size", "body", "bodies", "order"];
+/// The fields the card draws itself: the size (the Size box), the bodies and the order (rows),
+/// what a hex method is held to (its boxes) and a mapped sphere's ratio (Mapped › Sphere).
+const OWN: [&str; 9] = ["size", "body", "bodies", "order", "source", "target", "direction", "axis", "sphere_cube_ratio"];
+
+/// What a hex method is held to: what a pick or "Open as" fills in and Clear empties.
+pub(crate) const HELD: [&str; 4] = ["source", "target", "direction", "axis"];
 
 /// The fields that stay in the form's body: how the mesh is built, not how it is tuned.
 const MAIN: [&str; 3] = ["method", "quality", "kind"];
@@ -65,19 +77,31 @@ pub(crate) fn size_line(app: &ModelApp) -> SizeLine {
     SizeLine { global, refined, seeded: seeds > 0 }
 }
 
-/// The Size box, bordered: the size line and its link in the `accent` ("Change in Seed ›", or
-/// "Set a global size ›" when none is set); returns whether the link was clicked.
-pub(crate) fn size_box(ui: &mut egui::Ui, line: &SizeLine, accent: egui::Color32) -> bool {
+/// A box as the Size box draws it: `title` above it in `title_ink`, then a bordered frame the
+/// width of the form holding `add`'s rows (its border in `border`, else the controls'),
+/// published as `target`.
+fn bordered<R>(ui: &mut egui::Ui, title: &str, title_ink: Color32, border: Option<Color32>, target: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let k = solidcraft_theme::Tokens::get();
-    crate::set_form::small_label(ui, "Size");
+    ui.label(RichText::new(title).size(k.font_small).color(title_ink));
     let frame = egui::Frame::new()
         .fill(k.control_fill)
-        .stroke(egui::Stroke::new(1.0, k.control_border))
+        .stroke(egui::Stroke::new(1.0, border.unwrap_or(k.control_border)))
         .corner_radius(k.radius_md)
         .inner_margin(egui::Margin::same(k.space_8 as i8));
-    let mut clicked = false;
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
+        add(ui)
+    });
+    solidcraft_ui_registry::publish_target(target, shown.response.rect);
+    ui.add_space(k.space_6);
+    shown.inner
+}
+
+/// The Size box, bordered: the size line and its link in the `accent` ("Change in Seed ›", or
+/// "Set a global size ›" when none is set); returns whether the link was clicked.
+pub(crate) fn size_box(ui: &mut egui::Ui, line: &SizeLine, accent: Color32) -> bool {
+    let k = solidcraft_theme::Tokens::get();
+    bordered(ui, "Size", k.text_dim, None, "form:size", |ui| {
         let (text, link) = match &line.global {
             Some(g) => (g.as_str(), "Change in Seed ›"),
             None => ("Not set", "Set a global size ›"),
@@ -90,11 +114,8 @@ pub(crate) fn size_box(ui: &mut egui::Ui, line: &SizeLine, accent: egui::Color32
             .add(egui::Label::new(RichText::new(link).size(k.font_small).color(accent)).sense(egui::Sense::click()))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         solidcraft_ui_registry::publish_target("form:size:link", response.rect);
-        clicked = response.clicked();
-    });
-    solidcraft_ui_registry::publish_target("form:size", shown.response.rect);
-    ui.add_space(k.space_6);
-    clicked
+        response.clicked()
+    })
 }
 
 /// The Bodies row: Every body, or Picked (the picks flow in, `ModelApp::follow_form_picks`).
@@ -173,6 +194,641 @@ pub(crate) fn waits(params: &Map<String, Value>, line: &SizeLine) -> Option<&'st
     }
 }
 
+/// What `mesh.hex.detect` replied for the open Hex form, or why it could not look.
+pub(crate) type Detected = Result<Value, String>;
+
+/// How far the target face's tint moves the accent toward white: the board's target colour
+/// (#A98BE6 over the accent #7349CD) is about 40 % of the way there.
+const TARGET_TINT: f32 = 0.4;
+
+/// The light tint of `colour` a target face (and a mapped block's second side of a pair) is lit
+/// in, beside the source's full colour.
+pub(crate) fn target_tint(colour: Color32) -> Color32 {
+    crate::theme::mix(colour, Color32::WHITE, TARGET_TINT)
+}
+
+/// The query the Hex form's detection runs: its parameters without what does not change what
+/// the methods find (the method, the order, a sphere's ratio) or is unset; `None` while Picked
+/// has no body yet (Run waits for the picks).
+pub(crate) fn detect_params(params: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let no_body = params.get("body").is_none_or(Value::is_null);
+    if no_body && params.get("bodies").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+        return None;
+    }
+    let mut out = params.clone();
+    out.retain(|k, v| !v.is_null() && !matches!(k.as_str(), "method" | "order" | "sphere_cube_ratio"));
+    Some(out)
+}
+
+/// The method the Hex form has chosen: its `method`, Automatic by default.
+pub(crate) fn chosen(params: &Map<String, Value>) -> &str {
+    params.get("method").and_then(Value::as_str).unwrap_or("auto")
+}
+
+/// What `method` found on `body` (a detection reply's body), or why it does not fit.
+fn found<'a>(body: &'a Value, method: &str) -> Result<&'a Value, String> {
+    match body.get("methods").and_then(|m| m.get(method)) {
+        Some(v) => match v.get("why").and_then(Value::as_str) {
+            Some(why) => Err(why.to_string()),
+            None => Ok(v),
+        },
+        None => Err(format!("{method} is not a hex method")),
+    }
+}
+
+/// The method `chosen` uses on `body` and what it found there: itself, or for Automatic (and a
+/// script's Any sweep) the first that fits; `None` when it uses none.
+pub(crate) fn used<'a>(body: &'a Value, chosen: &'a str) -> Option<(&'a str, &'a Value)> {
+    let used = match chosen {
+        "auto" => body.get("automatic").and_then(Value::as_str)?,
+        "swept" => ["extrude", "sweep", "revolve"].into_iter().find(|m| found(body, m).is_ok())?,
+        m => m,
+    };
+    found(body, used).ok().map(|v| (used, v))
+}
+
+/// The reply's bodies.
+pub(crate) fn bodies(reply: &Value) -> &[Value] {
+    reply.get("bodies").and_then(Value::as_array).map_or(&[][..], Vec::as_slice)
+}
+
+/// A method's name in the form.
+fn label(method: &str) -> &str {
+    match method {
+        "extrude" => "Extrude",
+        "sweep" => "Sweep",
+        "revolve" => "Revolve",
+        "mapped" => "Mapped",
+        other => other,
+    }
+}
+
+/// One box of a hex method: what it is held to, as found or picked.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HexBox {
+    pub title: &'static str,
+    /// The title's colour: what it is lit in on the model.
+    pub lit: Lit,
+    /// "F3:bottom", "Along Z, 30 mm, 3 levels", or "Not found".
+    pub value: String,
+    /// Where it came from, or why it does not fit.
+    pub note: Option<String>,
+    /// What a click on the model does, in the accent ("Click a face to change").
+    pub hint: Option<&'static str>,
+    /// Picked in the view: the box offers Clear, back to what the part gives.
+    pub picked: bool,
+    /// The persistent names behind a face's words, for the value's tooltip.
+    pub raw: Option<String>,
+    /// The pick box it is: a click on it, or on its hint, makes it the one the view's picks go to.
+    pub slot: Option<Slot>,
+}
+
+/// The colour a box's title takes: the one its thing is lit in on the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lit {
+    /// Not lit: the dim title.
+    Dim,
+    /// The source face, an axis, a mapped block's sides.
+    Accent,
+    /// The target face.
+    Tint,
+}
+
+/// The Hex form's method boxes, under its Method row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct HexCard {
+    pub boxes: Vec<HexBox>,
+    /// Automatic's choice: "Open as Extrude ›" switches to it with its faces filled in.
+    pub open_as: Option<String>,
+    /// Mapped's Shape row: whether the part is a sphere.
+    pub sphere: Option<bool>,
+    /// The line Run waits with while the chosen method does not fit.
+    pub waits: Option<&'static str>,
+}
+
+/// The faces `v` names under `key`: in `word`s, and their persistent names, each joined.
+fn faces(v: &Value, key: &str, word: &dyn Fn(&str) -> String) -> (String, String) {
+    let names: Vec<&str> = v.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    if names.is_empty() {
+        return ("—".into(), String::new());
+    }
+    (names.iter().map(|n| word(n)).collect::<Vec<_>>().join(", "), names.join(", "))
+}
+
+/// Faces in words by body and persistent name ([`face_word`]).
+pub(crate) type FaceWords = std::collections::BTreeMap<(String, String), String>;
+
+/// Where a planar face square to an axis lies on its body: square to Z, `bottom` when it lies
+/// `below` the body's centre, else `top`; square to the body's `longest` extent (an axis 0..3),
+/// `end`; else `side`. `None` for a curved face. `normal`: the sum of its triangles' normals
+/// times their areas; `area`: their total.
+pub(crate) fn place(normal: [f64; 3], area: f64, longest: usize, below: bool) -> Option<&'static str> {
+    // A planar face's triangles share one normal: the sum is as long as the area.
+    if !(area > 0.0) || 1.0 - norm(normal) / area > off_axis() {
+        return None;
+    }
+    Some(match along(normal)? {
+        (2, _) if below => "bottom",
+        (2, _) => "top",
+        (axis, _) if axis == longest => "end",
+        _ => "side",
+    })
+}
+
+/// A face in words: "Face 3 · bottom" (`index`, 0-based, its place among the body's faces), or
+/// "Face 3" when where it lies says nothing.
+pub(crate) fn face_word(index: usize, place: Option<&str>) -> String {
+    match place {
+        Some(p) => format!("Face {} · {p}", index + 1),
+        None => format!("Face {}", index + 1),
+    }
+}
+
+/// A unit vector's off-axis parts below this are taken for zero: it is along that axis.
+fn off_axis() -> f64 {
+    f64::EPSILON.sqrt()
+}
+
+/// The length of `d`.
+fn norm(d: [f64; 3]) -> f64 {
+    d.iter().map(|c| c * c).sum::<f64>().sqrt()
+}
+
+/// The axis `d` lies along (0 for X, 1 for Y, 2 for Z), and whether it points the other way.
+fn along(d: [f64; 3]) -> Option<(usize, bool)> {
+    let n = norm(d);
+    if !(n > 0.0 && n.is_finite()) {
+        return None;
+    }
+    let on = |i: usize| d.iter().enumerate().filter(|(j, _)| *j != i).all(|(_, c)| (c / n).abs() <= off_axis());
+    (0..3).find(|&i| on(i)).map(|i| (i, d.get(i).is_some_and(|c| *c < 0.0)))
+}
+
+/// A direction in words: "Z", "−X", else its unit vector "(0.6, 0, 0.8)".
+fn direction_text(d: [f64; 3]) -> String {
+    match along(d) {
+        Some((i, flipped)) => format!("{}{}", if flipped { "−" } else { "" }, ["X", "Y", "Z"].get(i).copied().unwrap_or("?")),
+        None => {
+            let n = norm(d);
+            let u: Vec<String> = d.iter().map(|c| format_number(if n > 0.0 { c / n } else { *c })).collect();
+            format!("({})", u.join(", "))
+        }
+    }
+}
+
+/// `[x, y, z]` from a reply.
+fn vector(v: Option<&Value>) -> Option<[f64; 3]> {
+    let a = v?.as_array()?;
+    match a.as_slice() {
+        [x, y, z] => Some([x.as_f64()?, y.as_f64()?, z.as_f64()?]),
+        _ => None,
+    }
+}
+
+/// An extrusion's direction line: "Along Z, 30 mm, 3 levels" (the length in the display units
+/// the reply is in).
+fn direction_line(v: &Value, units: &DisplaySystem) -> String {
+    let mut parts = vec![format!("Along {}", vector(v.get("direction")).map_or("—".into(), direction_text))];
+    if let Some(l) = v.get("length").and_then(Value::as_f64) {
+        parts.push(format!("{} {}", format_number(l), units.symbol(Quantity::Length)));
+    }
+    if let Some(n) = v.get("levels").and_then(Value::as_u64) {
+        parts.push(count(usize::try_from(n).unwrap_or(usize::MAX), "level"));
+    }
+    parts.join(", ")
+}
+
+/// A revolution's axis line: "Z through 0, 0 mm · full turn" (on an axis of the frame, the point's
+/// other two coordinates).
+fn axis_line(v: &Value, units: &DisplaySystem) -> String {
+    let dir = vector(v.pointer("/axis/direction"));
+    let point = vector(v.pointer("/axis/point"));
+    let mut out = dir.map_or("—".into(), direction_text);
+    if let Some(p) = point {
+        let shown: Vec<String> = match dir.and_then(along) {
+            Some((i, _)) => (0..3).filter(|&j| j != i).filter_map(|j| p.get(j)).map(|c| format_number(*c)).collect(),
+            None => p.iter().map(|c| format_number(*c)).collect(),
+        };
+        out.push_str(&format!(" through {} {}", shown.join(", "), units.symbol(Quantity::Length)));
+    }
+    let turn = if v.get("full_turn").and_then(Value::as_bool).unwrap_or(false) { "full turn" } else { "part of a turn" };
+    format!("{out} · {turn}")
+}
+
+/// Whether `params` hold `key` (picked in the view, or filled in by "Open as").
+fn held(params: &Map<String, Value>, key: &str) -> bool {
+    params.get(key).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty()))
+}
+
+/// What `params` hold under `key`, in words.
+fn held_text(params: &Map<String, Value>, key: &str) -> String {
+    match params.get(key) {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => vector(Some(v)).map_or_else(|| v.to_string(), direction_text),
+        None => "—".into(),
+    }
+}
+
+/// A face box (`slot`: the source or the target) for what a method found (or why it does not
+/// fit), the faces in `word`s.
+fn face_box(
+    title: &'static str,
+    lit: Lit,
+    slot: Slot,
+    found: &Result<&Value, String>,
+    params: &Map<String, Value>,
+    word: &dyn Fn(&str) -> String,
+) -> HexBox {
+    let key = slot.key();
+    let picked = held(params, key);
+    match found {
+        Ok(v) => {
+            let (value, raw) = faces(v, key, word);
+            HexBox {
+                title,
+                lit,
+                value,
+                note: Some(if picked { "chosen" } else { "found from the part" }.into()),
+                hint: Some("Click a face to change"),
+                picked,
+                raw: Some(raw).filter(|r| !r.is_empty()),
+                slot: Some(slot),
+            }
+        }
+        Err(why) => {
+            let held = params.get(key).and_then(Value::as_str).filter(|_| picked);
+            HexBox {
+                title,
+                lit,
+                value: held.map_or_else(|| "Not found".into(), word),
+                note: Some(why.clone()),
+                hint: Some(if picked { "Click a face to change" } else { "Click a face to choose" }),
+                picked,
+                raw: held.map(str::to_string),
+                slot: Some(slot),
+            }
+        }
+    }
+}
+
+/// A box that waits for the source face (a method that does not fit).
+fn waiting(title: &'static str, lit: Lit, slot: Slot) -> HexBox {
+    HexBox { title, lit, value: "Waits for the source face".into(), note: None, hint: None, picked: false, raw: None, slot: Some(slot) }
+}
+
+/// Automatic's choice in words: what it is, and what it uses (its faces in `word`s).
+fn will_use(method: &str, v: &Value, units: &DisplaySystem, word: &dyn Fn(&str) -> String) -> (String, String) {
+    let faces = |key: &str| faces(v, key, word).0;
+    let levels = v.get("levels").and_then(Value::as_u64).map(|n| count(usize::try_from(n).unwrap_or(usize::MAX), "level"));
+    match method {
+        "extrude" => {
+            let d = vector(v.get("direction")).map_or("—".into(), direction_text);
+            (format!("Extrude along {d}"), [Some(format!("source {}", faces("source"))), levels].into_iter().flatten().collect::<Vec<_>>().join(", "))
+        }
+        "sweep" => {
+            let linking = v.get("linking").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            (format!("Sweep from {} to {}", faces("source"), faces("target")), count(linking, "linking face"))
+        }
+        "revolve" => (format!("Revolve about {}", axis_line(v, units)), levels.unwrap_or_default()),
+        _ if v.get("sphere").and_then(Value::as_bool).unwrap_or(false) => ("Mapped sphere".into(), "one spherical face".into()),
+        _ => ("Mapped block".into(), "6 sides, 4 edges each".into()),
+    }
+}
+
+/// The Hex form's method boxes from the detection (`None`: none run yet) for its parameters,
+/// in `units` (the reply's display units), faces in `words` (by body and persistent name; the
+/// persistent name when it has none). Several bodies: the first whose method does not fit, else
+/// the first, its name in the boxes' notes.
+pub(crate) fn hex_card(detected: Option<&Detected>, params: &Map<String, Value>, units: &DisplaySystem, words: &FaceWords) -> HexCard {
+    let Some(detected) = detected else { return HexCard::default() };
+    let chosen = chosen(params);
+    let (body, several) = match detected {
+        Ok(reply) => {
+            let all = bodies(reply);
+            (all.iter().find(|b| used(b, chosen).is_none()).or(all.first()), all.len() > 1)
+        }
+        Err(_) => (None, false),
+    };
+    let body_name = body.and_then(|b| b.get("body")).and_then(Value::as_str).unwrap_or_default();
+    let word = |face: &str| words.get(&(body_name.to_string(), face.to_string())).cloned().unwrap_or_else(|| face.to_string());
+    let plan = |method: &str| match (detected, body) {
+        (Ok(_), Some(b)) => found(b, method),
+        (Err(e), _) => Err(e.clone()),
+        (Ok(_), None) => Err(String::from("the part has no body to mesh")),
+    };
+    let fits = |method: &str| match detected {
+        Ok(reply) => bodies(reply).iter().all(|b| found(b, method).is_ok()),
+        Err(_) => false,
+    };
+    let mut card = HexCard::default();
+    match chosen {
+        "extrude" => {
+            let f = plan("extrude");
+            card.boxes.push(face_box("Source face", Lit::Accent, Slot::Source, &f, params, &word));
+            card.boxes.push(match &f {
+                Ok(v) => HexBox {
+                    title: "Direction",
+                    lit: Lit::Dim,
+                    value: direction_line(v, units),
+                    note: Some(if held(params, "direction") { "chosen" } else { "normal to the source face" }.into()),
+                    hint: Some("Pick an edge to change"),
+                    picked: held(params, "direction"),
+                    raw: None,
+                    slot: Some(Slot::Direction),
+                },
+                Err(_) => waiting("Direction", Lit::Dim, Slot::Direction),
+            });
+            card.waits = (!fits("extrude")).then_some("Pick the source face, or choose another method.");
+        }
+        "sweep" => {
+            let f = plan("sweep");
+            card.boxes.push(face_box("Source face", Lit::Accent, Slot::Source, &f, params, &word));
+            card.boxes.push(match &f {
+                Err(_) if !held(params, "source") => waiting("Target face", Lit::Tint, Slot::Target),
+                _ => face_box("Target face", Lit::Tint, Slot::Target, &f, params, &word),
+            });
+            if let Ok(v) = &f {
+                let n = v.get("linking").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+                card.boxes.push(HexBox {
+                    title: "Linking faces",
+                    lit: Lit::Dim,
+                    value: format!("{}, all four-sided ✓", count(n, "face")),
+                    note: None,
+                    hint: None,
+                    picked: false,
+                    raw: None,
+                    slot: None,
+                });
+            }
+            card.waits = (!fits("sweep")).then_some("Pick the source face, or choose another method.");
+        }
+        "revolve" => {
+            let picked = held(params, "axis");
+            card.boxes.push(match plan("revolve") {
+                Ok(v) => HexBox {
+                    title: "Axis",
+                    lit: Lit::Accent,
+                    value: axis_line(v, units),
+                    note: Some(if picked { "chosen" } else { "found from the part" }.into()),
+                    hint: Some("Pick an edge or line to change"),
+                    picked,
+                    raw: None,
+                    slot: Some(Slot::Axis),
+                },
+                Err(why) => HexBox {
+                    title: "Axis",
+                    lit: Lit::Accent,
+                    value: if picked { held_text(params, "axis") } else { "Not found".into() },
+                    note: Some(why),
+                    hint: Some(if picked { "Pick an edge or line to change" } else { "Pick an edge or line to choose" }),
+                    picked,
+                    raw: None,
+                    slot: Some(Slot::Axis),
+                },
+            });
+            card.waits = (!fits("revolve")).then_some("Pick the axis, or choose another method.");
+        }
+        "mapped" => {
+            let f = plan("mapped");
+            card.sphere = Some(f.as_ref().is_ok_and(|v| v.get("sphere").and_then(Value::as_bool).unwrap_or(false)));
+            card.boxes.push(match &f {
+                Ok(_) if card.sphere == Some(true) => HexBox {
+                    title: "Sides",
+                    lit: Lit::Accent,
+                    value: "One spherical face ✓".into(),
+                    note: Some("found from the part".into()),
+                    hint: None,
+                    picked: false,
+                    raw: None,
+                    slot: None,
+                },
+                Ok(v) => HexBox {
+                    title: "Sides",
+                    lit: Lit::Accent,
+                    value: format!("{} sides, 4 edges each ✓", v.get("sides").and_then(Value::as_array).map_or(0, Vec::len)),
+                    note: Some("found from the part".into()),
+                    hint: None,
+                    picked: false,
+                    raw: None,
+                    slot: None,
+                },
+                Err(why) => HexBox {
+                    title: "Sides",
+                    lit: Lit::Accent,
+                    value: "Not found".into(),
+                    note: Some(why.clone()),
+                    hint: None,
+                    picked: false,
+                    raw: None,
+                    slot: None,
+                },
+            });
+            card.waits = (!fits("mapped")).then_some("Choose another method.");
+        }
+        // Automatic, or a script's Any sweep.
+        _ => {
+            let shown = body.and_then(|b| used(b, chosen));
+            card.open_as = shown.map(|(m, _)| m.to_string());
+            let will = match (shown, detected) {
+                (Some((m, v)), _) => {
+                    let (value, note) = will_use(m, v, units, &word);
+                    let raw =
+                        ["source", "target"].map(|k| faces(v, k, &word).1).into_iter().filter(|r| !r.is_empty()).collect::<Vec<_>>().join(" → ");
+                    HexBox {
+                        title: "Will use",
+                        lit: Lit::Dim,
+                        value,
+                        note: Some(note),
+                        hint: None,
+                        picked: false,
+                        raw: Some(raw).filter(|r| !r.is_empty()),
+                        slot: None,
+                    }
+                }
+                (None, Err(e)) => HexBox {
+                    title: "Will use",
+                    lit: Lit::Dim,
+                    value: "Not found".into(),
+                    note: Some(e.clone()),
+                    hint: None,
+                    picked: false,
+                    raw: None,
+                    slot: None,
+                },
+                (None, Ok(_)) => HexBox {
+                    title: "Will use",
+                    lit: Lit::Dim,
+                    value: "Not found".into(),
+                    note: Some("no hex method fits this part: choose one to see why".into()),
+                    hint: None,
+                    picked: false,
+                    raw: None,
+                    slot: None,
+                },
+            };
+            card.boxes.push(will);
+            let all = match detected {
+                Ok(reply) => bodies(reply).iter().all(|b| used(b, chosen).is_some()),
+                Err(_) => false,
+            };
+            card.waits = (!all).then_some("No hex method fits: choose one, and pick what it uses.");
+        }
+    }
+    if several && let Some(name) = body.and_then(|b| b.get("body")).and_then(Value::as_str) {
+        for b in &mut card.boxes {
+            b.note = Some(match b.note.take() {
+                Some(n) => format!("{name}: {n}"),
+                None => name.to_string(),
+            });
+        }
+    }
+    card
+}
+
+/// `params` switched to Automatic's choice `method` with the faces it found filled in (a
+/// sweep's source and target, an extrusion's source), on its body when the part has several.
+pub(crate) fn open_as(detected: &Value, params: &mut Map<String, Value>, method: &str) {
+    let all = bodies(detected);
+    let Some(body) = all.iter().find(|b| used(b, "auto").is_some_and(|(m, _)| m == method)) else { return };
+    for k in HELD {
+        params.remove(k);
+    }
+    params.insert("method".into(), json!(method));
+    let first = |key: &str| found(body, method).ok().and_then(|v| v.get(key)).and_then(Value::as_array).and_then(|a| a.first()).cloned();
+    // The faces it found; an extrusion's direction follows its source.
+    let keys: Vec<&str> = takes(method).iter().copied().filter(|k| *k != "direction").collect();
+    for &key in &keys {
+        if let Some(face) = first(key) {
+            params.insert(key.into(), face);
+        }
+    }
+    if all.len() > 1 && !keys.is_empty() {
+        params.remove("bodies");
+        params.insert("body".into(), body.get("body").cloned().unwrap_or(Value::Null));
+    }
+}
+
+/// What the Hex form's chosen method is held to: the keys of [`HELD`] it takes.
+fn takes(method: &str) -> &'static [&'static str] {
+    match method {
+        "extrude" => &["source", "direction"],
+        "sweep" => &["source", "target"],
+        "revolve" => &["axis"],
+        _ => &[],
+    }
+}
+
+/// `params` without what the method they now choose does not take, after the method changed
+/// from `was`; returns whether anything went.
+pub(crate) fn method_changed(params: &mut Map<String, Value>, was: &str) -> bool {
+    let now = chosen(params).to_string();
+    if now == was {
+        return false;
+    }
+    let before = params.len();
+    params.retain(|k, _| !HELD.contains(&k.as_str()) || takes(&now).contains(&k.as_str()));
+    params.len() != before
+}
+
+/// The label at the middle of the line the model draws from the source face to the target:
+/// "Extrude · 100 mm · 2 levels" (the length in the display units the reply is in), or "Sweep".
+pub(crate) fn sweep_label(method: &str, v: &Value, units: &DisplaySystem) -> String {
+    match (method, v.get("length").and_then(Value::as_f64)) {
+        ("extrude", Some(l)) => {
+            let levels = v.get("levels").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            let l = crate::describe::quantity(crate::describe::sig3(l));
+            format!("Extrude · {l} {} · {}", units.symbol(Quantity::Length), count(levels, "level"))
+        }
+        ("extrude", None) => "Extrude".into(),
+        _ => "Sweep".into(),
+    }
+}
+
+/// What a click on the Hex form's boxes asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HexClicks {
+    /// Clear: what the method is held to goes, back to what the part gives.
+    pub clear: bool,
+    /// "Open as …" was clicked.
+    pub open_as: bool,
+    /// A pick box (or its link) was clicked: the view's picks go to it.
+    pub slot: Option<Slot>,
+}
+
+/// Mapped's Shape row (Six sides or Sphere), when the card has one: the user's choice, kept per
+/// opening `form`, else what the part is. Returns the shape shown (`true`: Sphere, whose ratio
+/// the form draws next) and whether it was just chosen.
+pub(crate) fn shape_row(ui: &mut egui::Ui, card: &HexCard, form: Id) -> Option<(bool, bool)> {
+    let found = card.sphere?;
+    let id = form.with("hex_sphere");
+    let sphere = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(found);
+    match crate::pick_form::options_row(ui, "Shape", &["Six sides", "Sphere"], &["form:shape:sides", "form:shape:sphere"], usize::from(sphere)) {
+        Some(chosen) => {
+            ui.data_mut(|d| d.insert_temp(id, chosen == 1));
+            Some((chosen == 1, true))
+        }
+        None => Some((sphere, false)),
+    }
+}
+
+/// The Hex form's boxes ([`hex_card`]), titles in what they are lit in (`accent`, and its
+/// target tint), links in `accent_ink`; the `active` pick box bordered in the accent.
+pub(crate) fn hex_boxes(ui: &mut egui::Ui, card: &HexCard, active: Option<Slot>, accent: Color32, accent_ink: Color32) -> HexClicks {
+    let k = solidcraft_theme::Tokens::get();
+    let mut clicks = HexClicks::default();
+    for (i, b) in card.boxes.iter().enumerate() {
+        let title_ink = match b.lit {
+            Lit::Dim => k.text_dim,
+            Lit::Accent => accent_ink,
+            Lit::Tint => target_tint(accent),
+        };
+        let target = format!("form:hex:{i}");
+        let border = (b.slot.is_some() && b.slot == active).then_some(accent);
+        // A pick box's text takes a click: it makes the box the one the picks go to.
+        let sense = if b.slot.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+        bordered(ui, b.title, title_ink, border, &target, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    let value = ui.add(egui::Label::new(RichText::new(&b.value).strong().color(k.form_ink)).wrap().sense(sense));
+                    let mut chose = value.clicked();
+                    if let Some(raw) = &b.raw {
+                        value.backing_on_hover_text(raw);
+                    }
+                    if let Some(note) = &b.note {
+                        chose |= ui.add(egui::Label::new(RichText::new(note).size(k.font_small).color(k.text_dim)).wrap().sense(sense)).clicked();
+                    }
+                    if let Some(hint) = b.hint {
+                        let link = ui
+                            .add(egui::Label::new(RichText::new(hint).size(k.font_small).color(accent_ink)).sense(sense))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        solidcraft_ui_registry::publish_target(&format!("{target}:link"), link.rect);
+                        chose |= link.clicked();
+                    }
+                    if chose {
+                        clicks.slot = b.slot;
+                    }
+                    if let Some(m) = &card.open_as {
+                        let response = ui
+                            .add(
+                                egui::Label::new(RichText::new(format!("Open as {} ›", label(m))).size(k.font_small).color(accent_ink))
+                                    .sense(egui::Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        solidcraft_ui_registry::publish_target("form:hex:open_as", response.rect);
+                        clicks.open_as |= response.clicked();
+                    }
+                });
+                if b.picked {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        clicks.clear |= kit::text_button(ui, "Clear", true).clicked();
+                    });
+                }
+            });
+        });
+    }
+    clicks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +854,88 @@ mod tests {
         assert_eq!(waits(&picking, &set), Some("Click the bodies to mesh in the view."));
         assert_eq!(count(1, "edge seed"), "1 edge seed");
         assert_eq!(count(3, "local size"), "3 local sizes");
+    }
+
+    /// A detection reply for one body: the plate extrudes along Z; the others do not fit.
+    fn plate() -> Detected {
+        Ok(json!({"bodies": [{"body": "Plate", "automatic": "extrude", "methods": {
+            "extrude": {"source": ["F1:bottom"], "target": ["F1:top"], "levels": 3, "direction": [0.0, 0.0, 1.0], "length": 30.0},
+            "sweep": {"why": "no two faces are joined by four-sided faces"},
+            "revolve": {"why": "no axis of revolution"},
+            "mapped": {"why": "the hole leaves no six sides"},
+        }}]}))
+    }
+
+    fn params(p: Value) -> Map<String, Value> {
+        p.as_object().cloned().unwrap_or_default()
+    }
+
+    /// Each method's boxes say what it found, from the part or picked, in the board's words;
+    /// one that does not fit says why and Run waits; Automatic names its choice.
+    #[test]
+    fn the_hex_card_says_what_each_method_uses() {
+        let mm = DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS);
+        let none = FaceWords::new();
+        let auto = hex_card(Some(&plate()), &params(json!({})), &mm, &none);
+        assert_eq!(auto.boxes.len(), 1);
+        assert_eq!((auto.boxes[0].value.as_str(), auto.boxes[0].note.as_deref()), ("Extrude along Z", Some("source F1:bottom, 3 levels")));
+        assert_eq!((auto.open_as.as_deref(), auto.waits), (Some("extrude"), None));
+        let extrude = hex_card(Some(&plate()), &params(json!({"method": "extrude"})), &mm, &none);
+        let values: Vec<&str> = extrude.boxes.iter().map(|b| b.value.as_str()).collect();
+        assert_eq!(values, ["F1:bottom", "Along Z, 30 mm, 3 levels"]);
+        assert_eq!(extrude.boxes[0].note.as_deref(), Some("found from the part"));
+        assert!(!extrude.boxes[0].picked && extrude.boxes[0].lit == Lit::Accent);
+        let picked = hex_card(Some(&plate()), &params(json!({"method": "extrude", "body": "Plate", "source": "F1:bottom"})), &mm, &none);
+        assert!(picked.boxes[0].picked && picked.boxes[0].note.as_deref() == Some("chosen"));
+        let sweep = hex_card(Some(&plate()), &params(json!({"method": "sweep"})), &mm, &none);
+        assert_eq!(sweep.boxes[0].value, "Not found");
+        assert_eq!(sweep.boxes[0].note.as_deref(), Some("no two faces are joined by four-sided faces"));
+        assert_eq!((sweep.boxes[0].hint, sweep.boxes[1].value.as_str()), (Some("Click a face to choose"), "Waits for the source face"));
+        assert_eq!(sweep.waits, Some("Pick the source face, or choose another method."));
+        let mapped = hex_card(Some(&plate()), &params(json!({"method": "mapped"})), &mm, &none);
+        assert_eq!((mapped.sphere, mapped.waits), (Some(false), Some("Choose another method.")));
+        let broken = hex_card(
+            Some(&Err("edge `E1` is not straight: pick a straight edge".into())),
+            &params(json!({"method": "revolve", "axis": "E1"})),
+            &mm,
+            &none,
+        );
+        assert_eq!((broken.boxes[0].value.as_str(), broken.boxes[0].picked), ("E1", true));
+        assert!(broken.waits.is_some());
+        assert_eq!(hex_card(None, &params(json!({"bodies": []})), &mm, &none), HexCard::default());
+        // Faces in words, with their persistent names behind them.
+        let words = FaceWords::from([(("Plate".to_string(), "F1:bottom".to_string()), face_word(2, Some("bottom")))]);
+        let named = hex_card(Some(&plate()), &params(json!({"method": "extrude"})), &mm, &words);
+        assert_eq!((named.boxes[0].value.as_str(), named.boxes[0].raw.as_deref()), ("Face 3 · bottom", Some("F1:bottom")));
+        assert_eq!(place([0.0, 0.0, -4.0], 4.0, 0, true), Some("bottom"));
+        assert_eq!(place([0.0, 0.0, 4.0], 4.0, 0, false), Some("top"));
+        assert_eq!(place([8.0, 0.0, 0.0], 8.0, 0, false), Some("end"));
+        assert_eq!(place([0.0, 8.0, 0.0], 8.0, 0, false), Some("side"));
+        assert_eq!(place([0.0, 0.0, 3.0], 4.0, 2, false), None, "curved: its normals do not add up to its area");
+        assert_eq!(face_word(0, None), "Face 1");
+        let Ok(reply) = plate() else { panic!("the plate") };
+        let extrusion = &reply["bodies"][0]["methods"]["extrude"];
+        assert_eq!(sweep_label("extrude", extrusion, &mm), "Extrude · 30 mm · 3 levels");
+        assert_eq!(sweep_label("sweep", &json!({}), &mm), "Sweep");
+    }
+
+    /// The query leaves out what does not change what the methods find, and waits for a picked
+    /// body; "Open as" switches to Automatic's choice with its faces filled in.
+    #[test]
+    fn the_hex_form_queries_once_per_state_and_opens_as_its_choice() {
+        let p = params(json!({"method": "sweep", "order": 2, "sphere_cube_ratio": 0.5, "source": null, "tolerance": 0.1}));
+        assert_eq!(detect_params(&p), Some(params(json!({"tolerance": 0.1}))));
+        assert_eq!(detect_params(&params(json!({"bodies": []}))), None);
+        let Ok(reply) = plate() else { panic!("the plate") };
+        let mut p = params(json!({"method": "auto", "direction": "E1"}));
+        open_as(&reply, &mut p, "extrude");
+        assert_eq!(p, params(json!({"method": "extrude", "source": "F1:bottom"})));
+        p.insert("method".into(), json!("sweep"));
+        assert!(!method_changed(&mut p, "extrude") && p.contains_key("source"), "a sweep takes the source too");
+        p.insert("method".into(), json!("auto"));
+        assert!(method_changed(&mut p, "sweep") && !p.contains_key("source"), "Automatic is held to nothing picked");
+        assert_eq!(direction_text([0.0, -2.0, 0.0]), "−Y");
+        assert_eq!(direction_text([3.0, 0.0, 4.0]), "(0.6, 0, 0.8)");
+        assert_eq!(target_tint(Color32::from_rgb(0x73, 0x49, 0xCD)), Color32::from_rgb(0xAB, 0x92, 0xE1));
     }
 }
