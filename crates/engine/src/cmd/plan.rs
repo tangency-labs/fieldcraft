@@ -184,7 +184,7 @@ fn curvature_size(surfaces: &[Option<FaceSurface>], mesh: &fieldcraft_geometry::
 pub const PLAN: CommandSpec = CommandSpec {
     id: "mesh.plan",
     label: "Mesh Plan",
-    params: r#"{"body": "Base", "name"?: "Plan-Base", "size"?: length (largest element size; default 1/25 of the body's diagonal), "layers"?: 2 (elements through the thinnest wall: a shell's thickness, a plate's; 1..=10), "max_elements"?: 300000 (the size grows past the walls' when more would be needed)} — the body's hex-meshing plan derived from the features that built it (geometry.features), saved in the model under `name` (replacing a plan of that name); nothing is meshed (mesh.plan.apply). The plan: the sweep `direction` (and every direction the mapped features are prismatic along), the element `size`, `tolerance` and `layers`; per mapped feature its `template` (sweep of an extrude's profile along its stored direction, block for a box, butterfly for a cylinder or a circular boss, o_grid for a hole or a circular cut, layers through a shell's thickness, imprint of a join, cut or combine tool's cross-section, copy for a pattern or mirror, partition for a split body) and the `faces` it made (the projection targets); the `rings` round the body's circles (o_grid or butterfly: centre, axis, radius, half-side of the square `frame`, the cylindrical `faces` they project onto); the partition `cuts` the frames and imprints need (each with its feature and reason, never on a face of the body); the `mesher` (cells when there are cuts, else sweep); the `copies` (the other bodies a pattern or mirror made from it); the features it does not map with the reason (`unmapped`: fillets, chamfers, revolves, sweeps and lofts are step 3; a feature not prismatic along the sweep needs projection blocking, #399) and `notes`; with unmapped features that the sweep cannot mesh, a `decomposition` proposal (not saved): the partition `cuts` (point, normal) that box those features' faces into one cell, one element size clear of them, inside the body and clear of its faces (`open_sides` where no such cut fits), the boxed `tet_region`, an upper bound of its share of the volume, and the `commands` that make the cuts and mesh the cells with mesh.cells (the boxed cell tet, joined to the hex cells by pyramids)"#,
+    params: r#"{"body": "Base", "name"?: "Plan-Base", "size"?: length (largest element size; default the global size (mesh.size.global), else 1/25 of the body's diagonal), "layers"?: 2 (elements through the thinnest wall: a shell's thickness, a plate's; 1..=10), "max_elements"?: 300000 (the size grows past the walls' when more would be needed)} — the body's hex-meshing plan derived from the features that built it (geometry.features), saved in the model under `name` (replacing a plan of that name); nothing is meshed (mesh.plan.apply). The plan: the sweep `direction` (and every direction the mapped features are prismatic along), the element `size`, `tolerance` and `layers`; per mapped feature its `template` (sweep of an extrude's profile along its stored direction, block for a box, butterfly for a cylinder or a circular boss, o_grid for a hole or a circular cut, layers through a shell's thickness, imprint of a join, cut or combine tool's cross-section, copy for a pattern or mirror, partition for a split body) and the `faces` it made (the projection targets); the `rings` round the body's circles (o_grid or butterfly: centre, axis, radius, half-side of the square `frame`, the cylindrical `faces` they project onto); the partition `cuts` the frames and imprints need (each with its feature and reason, never on a face of the body); the `mesher` (cells when there are cuts, else sweep); the `copies` (the other bodies a pattern or mirror made from it); the features it does not map with the reason (`unmapped`: fillets, chamfers, revolves, sweeps and lofts are step 3; a feature not prismatic along the sweep needs projection blocking, #399) and `notes`; with unmapped features that the sweep cannot mesh, a `decomposition` proposal (not saved): the partition `cuts` (point, normal) that box those features' faces into one cell, one element size clear of them, inside the body and clear of its faces (`open_sides` where no such cut fits), the boxed `tet_region`, an upper bound of its share of the volume, and the `commands` that make the cuts and mesh the cells with mesh.cells (the boxed cell tet, joined to the hex cells by pyramids)"#,
     form: Some(super::forms::MESH_PLAN),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -1167,6 +1167,7 @@ fn layout_of(design: &Design, plan: &MeshPlan, show: Show) -> Result<Option<std:
 }
 
 fn plan(s: &mut Session, p: &Value) -> Result<Value> {
+    let p = &super::sizes::sized(s, p);
     let body: String = super::req(p, "body")?;
     let size: Option<f64> = super::opt(p, "size")?;
     if size.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
@@ -2295,6 +2296,17 @@ mod tests {
         assert_eq!(plan["rings"][0]["kind"], "butterfly");
         apply(&mut s, &plan, 0.5);
         volume_matches(&mut s);
+    }
+
+    /// With no `size`, a plan takes the global size as its largest element size.
+    #[test]
+    fn a_plan_takes_the_global_size() {
+        let (_d, mut s) = open(json!([{"command": "solid.box", "params": {"length": 40, "width": 30, "height": 20, "body_name": "Block"}}]));
+        s.execute("mesh.size.global", &json!({"size": 2.5})).unwrap();
+        let plan = s.execute("mesh.plan", &json!({"body": "Block"})).unwrap();
+        assert!((plan["size"].as_f64().unwrap() - 2.5).abs() < 1e-9, "{plan}");
+        let plan = s.execute("mesh.plan", &json!({"body": "Block", "size": 4})).unwrap();
+        assert_eq!(plan["size"], 4.0, "a size given wins: {plan}");
     }
 
     #[test]

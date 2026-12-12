@@ -221,3 +221,30 @@ fn hostile_params_are_errors_and_change_nothing() {
     }
     assert!(s.execute("mesh.hex.extrude", &ok).is_ok());
 }
+
+/// With no `size`, the extrusion meshes at the global size: the section the post's bottom face
+/// gets and the layers up to the cylinder; a face seed on the bottom then sets its edges' counts.
+#[test]
+fn the_global_size_and_face_seeds_size_an_extrusion() {
+    let (_d, mut s) = parts();
+    let bottom = faces(&s, "Post", plane([0.0, 0.0, -1.0]));
+    let top = faces(&s, "Post", |f| matches!(f, FaceSurface::Cylinder { .. }));
+    s.execute("mesh.size.global", &json!({"size": 2})).unwrap();
+    let p = json!({"source": bottom, "to_surface": top, "sides": sides(&s, "Post"), "direction": [0, 0, 1]});
+    // The nodes on the bottom face's edge at y = −4.
+    let on_edge = |s: &Session| {
+        s.model
+            .nodes()
+            .values()
+            .map(|n| crate::units::to_geometry_point(n.xyz))
+            .filter(|q| q[2].abs() < 1e-9 && (q[1] + 4.0).abs() < 1e-9 && q[0].abs() <= 4.0 + 1e-9)
+            .count()
+    };
+    let r = s.execute("mesh.hex.extrude", &p).unwrap();
+    // The paths run 10 to 10.4 mm up to the cylinder: five or six layers of about 2 mm.
+    assert!((5..=6).contains(&r["layers"].as_u64().unwrap()), "{r}");
+    assert_eq!(on_edge(&s), 5, "8 mm in divisions of 2 mm: {r}");
+    s.execute("mesh.seed.face", &json!({"faces": bottom, "count": 8})).unwrap();
+    let r = s.execute("mesh.hex.extrude", &p).unwrap();
+    assert_eq!(on_edge(&s), 9, "the face seed's 8 divisions: {r}");
+}

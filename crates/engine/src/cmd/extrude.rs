@@ -15,8 +15,9 @@ use std::collections::BTreeMap;
 
 use fieldcraft_geometry::{FaceSurface, Shape};
 use fieldcraft_mesh::hex::{ExtrudeLayers, ExtrudePath, ExtrudeRole, ExtrudeSpec, MAX_BIAS, MAX_LAYERS, extrude_plan, extrude_to_surface};
-use fieldcraft_mesh::planar::{face_boundary, mesh_region};
+use fieldcraft_mesh::planar::{face_boundary, mesh_region_seeded};
 use fieldcraft_mesh::project::Geometry;
+use fieldcraft_mesh::seeds::EdgeSeed;
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::tet::geometry::Tessellation;
 use fieldcraft_model::{ElementKind, Entity, GeometryRef, Model};
@@ -30,7 +31,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_EXTRUDE: CommandSpec = CommandSpec {
     id: "mesh.hex.extrude",
     label: "Extrude to Surface",
-    params: r#"{"source": [{"body": "Post", "face": "F1"}] (the section: faces already meshed, by this body or a neighbour, or one face meshed here, planar or curved) or "source_set": "Section" (a set of quad shell elements or element faces, such as a 2D mesh), "to_surface": [{"body": "Wall", "face": "F7"}] (the target faces the last layer lies on), "sides": [{"body": "Post", "face": "F3"}, …] (optional: the faces the section's sides follow), "direction": [0, 0, 1] or "normal": true (each node along the section's normal toward the target; the default), "layers": 8 or "size": 2.0 (layer thickness, a length; also the size of a section meshed here; default the global size (mesh.size.global), else 1/25 of the body's extent), "bias": 1.0 (last layer's thickness over the first's, 0.001 to 1000), "body": "Post" (the body the elements fill; default: the first source face's body), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of each body's diagonal)} — replaces `body`'s mesh with hex8 layers stacked on the section, each node along its own straight path, the last layer on the target surface; with `sides`, every layer's boundary nodes lie on the side faces (which need not be straight) and the interior follows them. A section taken from an existing mesh keeps its nodes, so the extrusion conforms with the neighbour across it. Boundary element faces are tagged with `body`'s source, target and side faces. Reports the layers, counts, quality, the target gap and where the section came from; a path that misses the target, or elements that would invert, is an error that says where"#,
+    params: r#"{"source": [{"body": "Post", "face": "F1"}] (the section: faces already meshed, by this body or a neighbour, or one face meshed here, planar or curved) or "source_set": "Section" (a set of quad shell elements or element faces, such as a 2D mesh), "to_surface": [{"body": "Wall", "face": "F7"}] (the target faces the last layer lies on), "sides": [{"body": "Post", "face": "F3"}, …] (optional: the faces the section's sides follow), "direction": [0, 0, 1] or "normal": true (each node along the section's normal toward the target; the default), "layers": 8 or "size": 2.0 (layer thickness, a length; also the size of a section meshed here; default the global size (mesh.size.global), else 1/25 of the body's bounding-box diagonal; a planar section meshed here takes the counts and spacing of the edge and face seeds on its edges, mesh.seed.edge and mesh.seed.face), "bias": 1.0 (last layer's thickness over the first's, 0.001 to 1000), "body": "Post" (the body the elements fill; default: the first source face's body), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of each body's diagonal)} — replaces `body`'s mesh with hex8 layers stacked on the section, each node along its own straight path, the last layer on the target surface; with `sides`, every layer's boundary nodes lie on the side faces (which need not be straight) and the interior follows them. A section taken from an existing mesh keeps its nodes, so the extrusion conforms with the neighbour across it. Boundary element faces are tagged with `body`'s source, target and side faces. Reports the layers, counts, quality, the target gap and where the section came from; a path that misses the target, or elements that would invert, is an error that says where"#,
     form: Some(super::forms::HEX_EXTRUDE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -263,9 +264,10 @@ fn neighbour_quads(model: &Model, geometry: &Faces, source: &[u32], exclude: &st
 }
 
 /// A quad mesh of one face of `shape` of about `size`: planar faces by the planar mesher in the
-/// face's plane, curved ones by the curved-face mesher ([`fieldcraft_mesh::quad::curved`]) with
-/// the nodes on the face's exact surface where it has one.
-fn mesh_source_face(shape: &Shape, face: u32, size: f64, tolerance: f64) -> Result<Section> {
+/// face's plane, with the edge seeds `seeds` on the edges they lie on; curved ones by the
+/// curved-face mesher ([`fieldcraft_mesh::quad::curved`]) with the nodes on the face's exact
+/// surface where it has one, at the size alone.
+fn mesh_source_face(shape: &Shape, face: u32, size: f64, tolerance: f64, seeds: &[EdgeSeed]) -> Result<Section> {
     let surfaces = shape.face_surfaces()?;
     let Some(Some(FaceSurface::Plane { normal, point })) = surfaces.get(face as usize).copied() else {
         return mesh_curved_face(shape, face, surfaces.get(face as usize).copied().flatten(), size, tolerance);
@@ -285,9 +287,25 @@ fn mesh_source_face(shape: &Shape, face: u32, size: f64, tolerance: f64) -> Resu
             [dot(d, u), dot(d, v), dot(d, n)]
         })
         .collect();
-    let boundary = face_boundary(&local, &mesh.triangles, &mesh.tri_face, face, mesh.weld_distance.max(tolerance))?;
+    let weld = mesh.weld_distance.max(tolerance);
+    let boundary = face_boundary(&local, &mesh.triangles, &mesh.tri_face, face, weld)?;
+    // The seeds in the face's frame, as its boundary is.
+    let seeds: Vec<EdgeSeed> = seeds
+        .iter()
+        .map(|seed| EdgeSeed {
+            points: seed
+                .points
+                .iter()
+                .map(|p| {
+                    let d = [p[0] - point[0], p[1] - point[1], p[2] - point[2]];
+                    [dot(d, u), dot(d, v), dot(d, n)]
+                })
+                .collect(),
+            ..seed.clone()
+        })
+        .collect();
     let opts = fieldcraft_mesh::quad::QuadOptions { max_elements: MAX_SECTION_QUADS, ..Default::default() };
-    let m = mesh_region(&boundary.loops, ElementKind::Quad4, size, &opts)?;
+    let m = mesh_region_seeded(&boundary.loops, ElementKind::Quad4, size, &seeds, weld, &opts)?;
     let at = |xy: [f64; 2]| [0, 1, 2].map(|k| point[k] + xy[0] * u[k] + xy[1] * v[k]);
     let nodes: Vec<[f64; 3]> = m.nodes.iter().map(|xy| at(*xy)).collect();
     let quads = m
@@ -516,7 +534,7 @@ fn setup(s: &Session, p: &Value) -> Result<Setup> {
                     let shape = s.design.as_deref().and_then(|d| d.body(&name)).ok_or_else(|| EngineError::Params(format!("no body `{name}`")))?;
                     let extent = shape.size()?;
                     let h = size.unwrap_or(DEFAULT_RELATIVE_SIZE * extent);
-                    mesh_source_face(shape, f, h, tolerance.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * extent))?
+                    mesh_source_face(shape, f, h, tolerance.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * extent), &super::seeds::edge_seeds(s)?)?
                 }
             }
         }
