@@ -235,7 +235,8 @@ struct Params {
     // von Kármán length, the box's shortest extent in cells (z).
     les: vec4<f32>,
     // Whether each axis is periodic (xyz: 1 or 0), for the finite-difference gradient's
-    // neighbours.
+    // neighbours; and with the lagged gradient velocity (w, native.rs `lag_gradient_velocity`) 1 plus the
+    // first word of the half the step reads (the collision writes the other), else 0.
     periodic: vec4<u32>,
     // The Spalart–Allmaras model: each box face's kind for ν̃ (x, 2 bits per face −x, +x, −y, +y,
     // −z, +z: 1 wall, 2 inflow, 3 open), the inflow ν̃ (y, as f32 bits), a fixed sub-step count (z;
@@ -319,8 +320,9 @@ struct Params {
 @group(0) @binding(24) var<storage, read_write> damping: array<f32>;
 // With the hybrid collision or Vreman's model: every cell's velocity before the collision (with
 // the half force, after the wall model's reconstruction; 0 in solid cells), component-major
-// (velocity[a n + cell]), written by `gradient_velocity` for the finite-difference gradient the
-// collision takes of its neighbours (12 bytes per cell).
+// (velocity[a n + cell]), for the finite-difference gradient the collision takes of its neighbours. Two halves of
+// 3 n: without the lag the first, written by `gradient_velocity` each step; with it (params.periodic.w) a step reads
+// one and its collision writes the other (a collision that finds no density writes nothing, and the run stops).
 @group(0) @binding(25) var<storage, read_write> velocity: array<f32>;
 // The flags buffer (`fluid`), writable, for `fan_update` alone.
 @group(0) @binding(26) var<storage, read_write> zones_rw: array<u32>;
@@ -1238,14 +1240,23 @@ fn gradient_velocity(@builtin(local_invocation_index) lid: u32, @builtin(workgro
         }
     }
     let n = params.n;
-    velocity[cell] = u.x;
-    velocity[n + cell] = u.y;
-    velocity[2u * n + cell] = u.z;
+    let b = velocity_base();
+    velocity[b + cell] = u.x;
+    velocity[b + n + cell] = u.y;
+    velocity[b + 2u * n + cell] = u.z;
 }
 
 fn velocity_of(cell: u32) -> vec3<f32> {
     let n = params.n;
-    return vec3<f32>(velocity[cell], velocity[n + cell], velocity[2u * n + cell]);
+    let b = velocity_base();
+    return vec3<f32>(velocity[b + cell], velocity[b + n + cell], velocity[b + 2u * n + cell]);
+}
+
+// The first word of the gradient velocities this step reads: 0, or with the lagged velocity the half the previous
+// step's collision wrote.
+fn velocity_base() -> u32 {
+    let w = params.periodic.w;
+    return select(0u, w - 1u, w != 0u);
 }
 
 // The fluid cell one unit step `d` along an axis from the cell at `p`, or NONE. Each caller
@@ -1568,7 +1579,7 @@ fn sa_face(side: vec2<u32>, v: f32, uc: f32, axis: u32, sign: f32, nu: f32, eta_
     switch side.x {
         case 0u: {
             let vn = nu_tilde[side.y];
-            un = 0.5 * (uc + velocity[axis * params.n + side.y]) * sign;
+            un = 0.5 * (uc + velocity[velocity_base() + axis * params.n + side.y]) * sign;
             d = 0.5 * (eta_c + sa_diffusivity(vn, nu)) / SA_SIGMA;
             slope = vn - v;
             face = vn;
@@ -1767,6 +1778,14 @@ fn collide_cell(cell: u32, lid: u32) {
     let uu = dot(u, u);
     speed[lid] = uu;
     if has_heat() { moments[cell] = vec4<f32>(u, rho); }
+    // The lagged gradient velocity: this cell's velocity for the next step's gradients, in the half this step does
+    // not read (`gradient_velocity` computes the same u).
+    if params.periodic.w != 0u {
+        let b = select(3u * n, 0u, velocity_base() != 0u);
+        velocity[b + cell] = u.x;
+        velocity[b + n + cell] = u.y;
+        velocity[b + 2u * n + cell] = u.z;
+    }
     let uf = dot(u, force);
     let forced = forced();
     // The finite-difference gradient of the neighbours' velocities (zero without the models).

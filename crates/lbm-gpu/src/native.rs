@@ -202,8 +202,12 @@ pub struct GpuFlow {
     /// Whether the Spalart–Allmaras model's own wall law runs on them (`sa_impose`).
     sa_law: bool,
     /// Whether the collision takes the finite-difference velocity gradient (the hybrid collision,
-    /// Vreman's model): `gradient_velocity` runs before it.
+    /// Vreman's model): `gradient_velocity` runs before it, or only once with the lagged velocities (`lag_velocity`).
     gradients: bool,
+    /// With [`GpuFlow::lag_gradient_velocity`]: the collision writes each step's gradient velocities, and whether the
+    /// half the next step reads holds them (no `gradient_velocity` pass needed).
+    lag_velocity: bool,
+    velocity_ready: bool,
     walls: wgpu::Buffer,
     wall_count: usize,
     /// Van Driest's damping, when it has wall cells.
@@ -311,6 +315,8 @@ fn sa_law_re_max() -> f64 {
 /// `params.sa`'s byte offset in the uniforms, and the fixed sub-step count's within it (0: none).
 const SA_PARAMS: u64 = 192;
 const SA_FIXED: u64 = SA_PARAMS + 8;
+/// `params.periodic.w`'s byte offset: with the lagged gradient velocity, 1 plus the first word of the half a step reads.
+const VELOCITY_HALF: u64 = SA_PARAMS - 4;
 /// The words of the `stats` buffer (lbm.wgsl) and, among them, those of ν̃'s sub-stepping.
 const STATS_WORDS: usize = 16;
 const STAT_SA_MOST: usize = 4;
@@ -1335,9 +1341,10 @@ impl GpuFlow {
         let outlet = storage("lbm outlet cells", &bytes_f32(&outlet));
         let moments = empty("lbm moments", 16 * n as u64);
         // With the hybrid collision or Vreman's model, every cell's velocity before the collision
-        // (three f32 per cell) for the finite-difference gradient.
+        // for the finite-difference gradient: two halves of three f32 per cell (the second for the lagged velocity).
         let gradients = hybrid.is_some() || flow.vreman() > 0.0 || sa_faces.is_some();
-        let velocity = empty("lbm gradient velocities", if gradients { 12 * n as u64 } else { 16 });
+        // Two halves: with the lagged velocity a step reads one and its collision writes the other.
+        let velocity = empty("lbm gradient velocities", if gradients { 24 * n as u64 } else { 16 });
         let stats = storage("lbm stats", &bytes_u32([0; STATS_WORDS]));
         let (nu_tilde, sa_rates, sa_cell) = match (flow.spalart_allmaras(), flow.sa_wall_distance()) {
             (Some(field), Some(distance)) if sa_faces.is_some() => {
@@ -1501,6 +1508,8 @@ impl GpuFlow {
             on_node,
             sa_law,
             gradients,
+            lag_velocity: false,
+            velocity_ready: false,
             walls: walls_buf,
             wall_count,
             damping: match damping {
@@ -1612,6 +1621,25 @@ impl GpuFlow {
             sa.budget = on.then_some(SA_MAX_SUBSTEPS);
         }
         self.write_sa_slots();
+        Ok(())
+    }
+
+    /// The finite-difference gradients (the hybrid collision's strain, the subgrid models', ν̃'s advection) from the
+    /// previous step's velocities, which each collision writes, instead of a separate pass over the populations each
+    /// step: about 76 bytes a cell less per step. Not bit for bit: the gradients lag one step, an O(Δt) change, so the
+    /// results differ within the scheme's own time error. Off by default. The buffer always holds both halves (12 bytes
+    /// a cell more than one, also in the slots' state copy), so the switch needs no new buffers or bind groups.
+    pub fn lag_gradient_velocity(&mut self, on: bool) -> Result<()> {
+        if !self.gradients {
+            return Err(Error::Invalid("the flow takes no finite-difference gradients".into()));
+        }
+        self.lag_velocity = on;
+        self.velocity_ready = false;
+        let half = 3 * self.n as u32;
+        for (k, p) in self.params.iter().enumerate() {
+            let word = if on { 1 + if k == 0 { 0 } else { half } } else { 0 };
+            self.compute.queue().write_buffer(p, VELOCITY_HALF, &word.to_le_bytes());
+        }
         Ok(())
     }
 
@@ -1866,7 +1894,7 @@ impl GpuFlow {
         if let (true, true, Some(copy)) = (snapshot, can_stop, &self.snapshot) {
             self.copy_buffers(&self.writable, copy);
         }
-        let (current_at_start, done_at_start) = (self.current, self.steps_done);
+        let (current_at_start, done_at_start, ready_at_start) = (self.current, self.steps_done, self.velocity_ready);
         let sa_slots = self.sa.as_ref().map_or(0, SaDevice::slots);
         self.compute.queue().write_buffer(&self.stats, 0, &bytes_u32([0; STATS_WORDS]));
         let mut commands = Vec::with_capacity(self.dispatches_per_step() * steps as usize + 7);
@@ -1888,9 +1916,11 @@ impl GpuFlow {
             if let Some(groups) = self.wall_groups {
                 commands.push((self.current, if self.wall_bounce || self.on_node { "bounce_sample" } else { "wall_sample" }, Groups::Fixed(groups)));
             }
-            if self.gradients {
+            if self.gradients && !(self.lag_velocity && self.velocity_ready) {
                 commands.push((self.current, "gradient_velocity", Groups::Fixed(self.cells)));
             }
+            // From here the collisions keep the other half current.
+            self.velocity_ready = self.lag_velocity;
             if sa_slots > 0 {
                 commands.push((self.current, "sa_prepare", Groups::Fixed(self.cells)));
                 commands.push((self.current, "sa_begin", Groups::Fixed((1, 1))));
@@ -1983,6 +2013,7 @@ impl GpuFlow {
             self.copy_buffers(snapshot, &self.writable);
             self.current = current_at_start;
             self.steps_done = done_at_start;
+            self.velocity_ready = ready_at_start;
             if let Some(sa) = &mut self.sa {
                 sa.budget = Some(SA_MAX_SUBSTEPS);
             }
