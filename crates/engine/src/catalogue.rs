@@ -441,7 +441,7 @@ pub static CATALOGUE: &[Capability] = &[
         Mesh,
         "Volume",
         "Structured hex mesh of a body: automatic, or extruded, swept, revolved or mapped (the Method drop-down)",
-        &["mesh.hex.mapped", "mesh.hex.detect"],
+        &["mesh.hex.mapped", "mesh.hex.detect", "mesh.hex.extrude"],
     ).short("Hex"),
     ready(
         "mesh.tet.generate",
@@ -478,14 +478,6 @@ pub static CATALOGUE: &[Capability] = &[
         r#"{"method": "revolve"}"#,
     )
     .short("Revolve")
-    .row_only(),
-    ready(
-        "mesh.hex.extrude",
-        "Extrude to Surface",
-        Mesh,
-        "Volume",
-        "Hex layers from a meshed, planar or curved section up to a curved target surface, following the side faces",
-    )
     .row_only(),
     ready_more(
         "mesh.plan",

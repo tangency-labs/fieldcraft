@@ -105,6 +105,38 @@ fn a_beam_extrudes_along_its_length_from_an_end_face() {
     assert!(m.report.description.to_string().contains("extruded along (1.000000,"), "{}", m.report.description);
 }
 
+/// A beam's extrusion preview counts the mesh it makes: the end face's grid on the end, times the
+/// layers; a held count and bias set the layers of both.
+#[test]
+fn an_extrusion_preview_counts_the_mesh_it_makes() {
+    let s = prism(&[[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [0.0, 10.0]], 0.0, 10.0);
+    let size = UniformSize(2.5);
+    let opts = HexOptions { method: HexMethod::Extrude, ..HexOptions::default() };
+    let g = hex_extrude_preview(&s, &[], &size, &opts).unwrap();
+    assert_eq!((g.quads.len(), g.stations.len(), g.hexes), (16, 17, 256), "a 4 × 4 end, 16 layers along 40");
+    assert!((g.direction[0].abs() - 1.0).abs() < 1e-12 && (g.stations[16] - 40.0).abs() < 1e-9, "{g:?}");
+    assert!(g.nodes.iter().all(|p| (p[0] - g.nodes[0][0]).abs() < 1e-9), "the grid lies on the end face");
+    assert_eq!(hex_mesh(&s, &[], &size, &opts).unwrap().element_count(), g.hexes);
+    let held = |layers, bias| HexOptions { hints: HexHints { layers, bias, ..HexHints::default() }, ..opts.clone() };
+    let g = hex_extrude_preview(&s, &[], &size, &held(Some(5), Some(4.0))).unwrap();
+    assert_eq!((g.stations.len(), g.hexes), (6, 80));
+    let t: Vec<f64> = g.stations.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!((t[4] / t[0] - 4.0).abs() < 1e-9 && t.windows(2).all(|w| w[1] > w[0]), "the last layer four times the first: {t:?}");
+    assert_eq!(hex_mesh(&s, &[], &size, &held(Some(5), Some(4.0))).unwrap().element_count(), 80);
+    assert_eq!(hex_extrude_preview(&s, &[], &size, &held(None, Some(0.5))).unwrap().hexes, 256, "a bias alone keeps the size's count");
+    // Held to the end at x = 40 (face 3), the extrusion starts there.
+    let from_end = HexOptions { hints: HexHints { source: Some(3), ..HexHints::default() }, ..opts.clone() };
+    let plans = hex_plan(&s, &[], &size, &from_end).unwrap();
+    let extrude = plans.iter().find(|p| p.method == HexMethod::Extrude).unwrap().found.as_ref().unwrap();
+    assert_eq!(extrude.sources, [3]);
+    let g = hex_extrude_preview(&s, &[], &size, &from_end).unwrap();
+    assert!(g.nodes.iter().all(|p| (p[0] - 40.0).abs() < 1e-9) && (g.direction[0] + 1.0).abs() < 1e-12, "{g:?}");
+    for (layers, bias) in [(Some(0), None), (Some(MAX_LAYERS + 1), None), (None, Some(0.0)), (None, Some(f64::NAN)), (Some(4), Some(1e6))] {
+        assert!(hex_extrude_preview(&s, &[], &size, &held(layers, bias)).is_err(), "{layers:?} {bias:?}");
+        assert!(hex_mesh(&s, &[], &size, &held(layers, bias)).is_err(), "{layers:?} {bias:?}");
+    }
+}
+
 #[test]
 fn structured_quality_raises_the_worst_valid_hexes_and_keeps_the_skin_on_its_faces() {
     let surface = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], 0.0, 1.0);

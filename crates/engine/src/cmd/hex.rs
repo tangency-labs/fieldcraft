@@ -4,7 +4,10 @@
 use crate::schema::ProblemKind;
 
 use fieldcraft_geometry::{FaceSurface, Shape, SurfaceMesh};
-use fieldcraft_mesh::hex::{BoundaryFace, Cell, HexHints, HexMesh, HexMethod, HexOptions, MAX_CELLS, Surface, hex_mesh, hex_mesh_cells, hex_plan};
+use fieldcraft_mesh::hex::{
+    BoundaryFace, Cell, HexHints, HexMesh, HexMethod, HexOptions, MAX_BIAS, MAX_CELLS, MAX_LAYERS, Surface, hex_extrude_preview, hex_mesh,
+    hex_mesh_cells, hex_plan,
+};
 use fieldcraft_mesh::surface::{BoundarySurface, SurfaceOptions};
 use fieldcraft_mesh::{DEFAULT_RELATIVE_TOLERANCE, MIN_RELATIVE_TOLERANCE};
 use fieldcraft_model::{GeometryRef, Model};
@@ -17,7 +20,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.hex.generate",
     label: "Hex Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, each meshed as if named alone, all in one step; default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), and, for one body, what the method is held to: "source": "F2:top" (the face a sweep starts from; for an extrusion, a planar cap whose normal is the direction), "target": "F2:start" (the face a one-to-one sweep ends on), "direction": an edge name or [x, y, z] (the extrusion direction), "axis": a straight edge's name or a datum axis's (the axis of revolution); a face, direction or axis the method cannot use is an error that says why} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts and quality; a body no structured method fits is an error that says why"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both; each listed body once, at most the design's body count, each meshed as if named alone, all in one step; default: every body of the open design; an unknown name fails before anything is meshed; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "order": 1 (hex8) or 2 (hex20, mid-edge nodes on the geometry), "method": "auto" (default) | "swept" (any sweep) | "extrude" | "sweep" | "revolve" | "mapped", "sphere_cube_ratio": 0.5 (inner cube corner distance from centre divided by sphere radius, strictly between 0 and 1, for mapped spheres), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), and, for one body, what the method is held to: "source": "F2:top" (the face a sweep starts from; for an extrusion, a planar cap whose normal is the direction), "target": "F2:start" (the face a one-to-one sweep ends on), "direction": an edge name or [x, y, z] (the extrusion direction), "axis": a straight edge's name or a datum axis's (the axis of revolution), and, with "method": "extrude", "layers": 24 (the layers along the whole sweep, 1 to 10000, split at its levels; default from the size) and "bias": 2.0 (the last layer's thickness over the first's, 0.001 to 1000; default 1); a face, direction, axis or layers the method cannot use is an error that says why} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with structured hexahedra: multi-level sweeps along a direction or around an axis (their cross-section cut into mappable blocks automatically: O-grids round holes, triangle primitives, four-sided blocks; nothing is added to the model), one-to-one sweeps through linking faces, or mapped blocks (including a seven-block mesh on a body bounded by one spherical face). Boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name; `weld`, `weld_distance` and `feature_angle` as in mesh.tet.generate), so sets by geometry resolve. Edge seeds (mesh.seed.edge) set the counts and spacing of their edges: exact seeds are held, and seeds that cannot all hold (opposite sides of a mapped face, the layers between two levels) are an error naming them. Size controls (mesh.size.set) set the division counts and spacing of the other edges through the graded size field (a structured mesh carries a count across its block, so a control refines the whole layer or row it lies in). Reports per body the method, counts and quality; a body no structured method fits is an error that says why"#,
     form: Some(super::forms::HEX_GENERATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -27,12 +30,16 @@ pub const HEX_GENERATE: CommandSpec = CommandSpec {
 pub const HEX_DETECT: CommandSpec = CommandSpec {
     id: "mesh.hex.detect",
     label: "Find Hex Methods",
-    params: r#"the parameters of mesh.hex.generate (the body or bodies, and `source`, `target`, `direction` and `axis` for one body) — meshes nothing: per body, what each structured method would use, in the order Automatic tries them: `extrude` (its `source` and `target` caps, `direction` and the `length` it spans, `levels`), `sweep` (`source`, `target`, `linking` four-sided faces), `revolve` (`axis` {point, direction}, `full_turn`, `levels`), `mapped` (`sides`: six faces, or `sphere`), or for a method that does not fit, `why`; and `automatic`, the method Automatic would use"#,
+    params: r#"the parameters of mesh.hex.generate (the body or bodies, and `source`, `target`, `direction`, `axis`, `layers` and `bias` for one body), with "grid": true (the extrusion's preview below) and, for one body, "to_surface": [{"body", "face"}, …] (the faces an extrusion ends on instead of its opposite caps) — meshes nothing: per body, what each structured method would use, in the order Automatic tries them: `extrude` (its `source` and `target` caps, `direction` and the `length` it spans, `levels`, and with "grid": `grid`: the section's `quads`, the `layers` and the `hexes` the extrusion makes, the mean `length` of its paths and `layer_size`, `section` ("size": meshed from the size, edge seeds and local sizes; "mesh": the 2D mesh already on the source, kept), and, while `drawn` (at most 20000 quads), the section's `nodes` and `quadrilaterals` (node index quadruples), each node's path end `ends` and the layer parameters `fractions` (0 to 1 along every path); `run`, the mesh.hex.extrude command and parameters it runs as when the section is kept or `to_surface` is given (else mesh.hex.generate makes it); or `why` it cannot be made), `sweep` (`source`, `target`, `linking` four-sided faces), `revolve` (`axis` {point, direction}, `full_turn`, `levels`), `mapped` (`sides`: six faces, or `sphere`), or for a method that does not fit, `why`; and `automatic`, the method Automatic would use"#,
     form: Some(super::forms::HEX_GENERATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
     run: hex_detect,
 };
+
+/// The most quadrilaterals an extrusion's preview carries: a finer grid draws its lines closer than
+/// the pixels of a view, and is reported by its counts alone.
+const MAX_PREVIEW_QUADS: usize = 20_000;
 
 /// Bodies at most a command meshes.
 pub(super) const MAX_BODIES: usize = 1000;
@@ -395,6 +402,14 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
             EngineError::Params(format!("`method` must be one of {}", names.join(", ")))
         })?,
     };
+    if p.get("to_surface").is_some_and(|v| !v.is_null()) {
+        return Err(EngineError::invalid("to_surface", "extrudes up to a surface: run mesh.hex.extrude"));
+    }
+    if method != HexMethod::Extrude
+        && let Some(key) = ["layers", "bias"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()))
+    {
+        return Err(EngineError::invalid(key, "holds an extrusion's layers: give \"method\": \"extrude\""));
+    }
     let bodies = held(s, p, inputs(s, p)?)?;
     let sizing = super::sizes::sizing(s)?;
     let mut meshes: Vec<(Input, HexMesh)> = Vec::with_capacity(bodies.len());
@@ -428,9 +443,10 @@ fn generate(s: &mut Session, p: &Value, default: HexMethod, allowed: &[HexMethod
 }
 
 /// `bodies` with what `p` holds the structured methods to (`source`, `target`, `direction`,
-/// `axis`), which take one body.
+/// `axis`, an extrusion's `layers`, `bias` and `to_surface`), which take one body.
 fn held(s: &Session, p: &Value, mut bodies: Vec<Input>) -> Result<Vec<Input>> {
-    let given = ["source", "target", "direction", "axis"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()));
+    let given =
+        ["source", "target", "direction", "axis", "layers", "bias", "to_surface"].into_iter().find(|k| p.get(*k).is_some_and(|v| !v.is_null()));
     match (given, bodies.as_mut_slice()) {
         (None, _) => {}
         (Some(_), [b]) => b.hints = hints(s, p, b)?,
@@ -490,7 +506,24 @@ fn hints(s: &Session, p: &Value, b: &Input) -> Result<HexHints> {
         },
         Some(_) => return Err(EngineError::invalid("axis", "must be a straight edge's name or a datum axis's")),
     };
-    Ok(HexHints { source: face("source")?, target: face("target")?, direction, axis })
+    let layers = match p.get("layers").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| (1..=MAX_LAYERS).contains(n))
+                .ok_or_else(|| EngineError::invalid("layers", format!("a whole number from 1 to {MAX_LAYERS}")))?,
+        ),
+    };
+    let bias = match p.get("bias").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(
+            v.as_f64()
+                .filter(|b| (1.0 / MAX_BIAS..=MAX_BIAS).contains(b))
+                .ok_or_else(|| EngineError::invalid("bias", format!("a number from {} to {MAX_BIAS}", 1.0 / MAX_BIAS)))?,
+        ),
+    };
+    Ok(HexHints { source: face("source")?, target: face("target")?, direction, axis, layers, bias })
 }
 
 /// What `mesh.hex.detect` replies for `params` (typed in the session's input units), worked out
@@ -510,6 +543,10 @@ fn hex_detect(s: &mut Session, p: &Value) -> Result<Value> {
     let sizing = super::sizes::sizing(s)?;
     let p = &super::sizes::sized(s, p);
     let size = number(p, "size")?;
+    let grid = match p.get("grid") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| EngineError::invalid("grid", "true or false"))?,
+    };
     let mut out = Vec::with_capacity(bodies.len());
     for b in &bodies {
         if !(b.diagonal > 0.0 && b.diagonal.is_finite()) {
@@ -520,8 +557,7 @@ fn hex_detect(s: &mut Session, p: &Value) -> Result<Value> {
         let options = HexOptions { seeds: b.seeds.clone(), hints: b.hints.clone(), ..HexOptions::default() };
         let field = sizing.field(&b.name, sizing.body_size(&b.name, size.unwrap_or(DEFAULT_RELATIVE_SIZE * b.diagonal)))?;
         let plans = hex_plan(&surface, &b.surfaces, &field, &options).map_err(|e| EngineError::of_body(&b.name, e))?;
-        let name = |tag: &u32| b.face_names.get(*tag as usize).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| tag.to_string());
-        let names = |tags: &[u32]| tags.iter().map(name).collect::<Vec<_>>();
+        let names = |tags: &[u32]| tags.iter().map(|t| face_name(b, *t)).collect::<Vec<_>>();
         let mut methods = serde_json::Map::new();
         let mut automatic = Value::Null;
         for plan in &plans {
@@ -546,6 +582,9 @@ fn hex_detect(s: &mut Session, p: &Value) -> Result<Value> {
                         v["sides"] = json!(names(&f.sides));
                         v["sphere"] = json!(f.sphere);
                     }
+                    if grid && plan.method == HexMethod::Extrude {
+                        v["grid"] = extrude_grid(s, p, b, f, &sizing, size).unwrap_or_else(|e| json!({"why": e.to_string()}));
+                    }
                     v
                 }
                 Err(why) => json!({"why": crate::units::mesh_text(s, why)}),
@@ -557,9 +596,84 @@ fn hex_detect(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"bodies": out}))
 }
 
-/// Mesh one body with `method` (hex20 when `quadratic`) at `size` (default: from its extent) and
-/// the size controls of `sizing`; the model is not touched. Errors name the body.
-pub(super) fn hex_body(p: &Value, b: &Input, method: HexMethod, quadratic: bool, size: Option<f64>, sizing: &Sizing) -> Result<HexMesh> {
+/// B-rep face `tag` of body `b` by its name, by its index when it has none.
+fn face_name(b: &Input, tag: u32) -> String {
+    b.face_names.get(tag as usize).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| tag.to_string())
+}
+
+/// What an extrusion of body `b` held to what `found` (its plan) uses would make: `mesh.hex.detect`'s
+/// `grid`. It runs as `mesh.hex.extrude` when the source faces carry a 2D mesh (kept as the
+/// section) or `p` gives `to_surface`; else it is the layered extrusion `mesh.hex.generate` makes.
+fn extrude_grid(s: &Session, p: &Value, b: &Input, found: &fieldcraft_mesh::hex::Found, sizing: &Sizing, size: Option<f64>) -> Result<Value> {
+    let (d, _) = found.direction.ok_or_else(|| EngineError::Params("the extrusion has no direction".into()))?;
+    let sources: Vec<String> = found.sources.iter().map(|t| face_name(b, *t)).collect();
+    let kept = super::extrude::meshed_quads(&s.model, &b.name, &sources)?;
+    let to_surface = p.get("to_surface").filter(|v| !v.is_null());
+    let (nodes, quads, ends, fractions, hexes, run) = if kept > 0 || to_surface.is_some() {
+        let refs = |faces: &[String]| faces.iter().map(|f| json!({"body": b.name, "face": f})).collect::<Vec<_>>();
+        let targets: Vec<String> = found.targets.iter().map(|t| face_name(b, *t)).collect();
+        let mut run = json!({"source": refs(&sources), "to_surface": to_surface.cloned().unwrap_or_else(|| json!(refs(&targets))), "direction": d, "body": b.name});
+        if let Some(bias) = b.hints.bias {
+            run["bias"] = json!(bias);
+        }
+        if let Some(n) = b.hints.layers {
+            run["layers"] = json!(n);
+        }
+        // The preview reads the lengths of `p`; the command the form runs takes its own.
+        let mut asked = run.clone();
+        for key in ["size", "tolerance"] {
+            if let Some(v) = p.get(key) {
+                asked[key] = v.clone();
+            }
+        }
+        let x = super::extrude::preview(s, &asked)?;
+        let layers = x.fractions.len().saturating_sub(1);
+        // The count the size gave, held, so the command makes the layers drawn.
+        run["layers"] = json!(layers);
+        let hexes = x.quads.len().saturating_mul(layers);
+        (x.nodes, x.quads, x.ends, x.fractions, hexes, Some(json!({"command": super::extrude::HEX_EXTRUDE.id, "params": run})))
+    } else {
+        let (surface, options, field) = body_setup(p, b, HexMethod::Extrude, false, size, sizing)?;
+        let g = hex_extrude_preview(&surface, &b.surfaces, &field, &options).map_err(|e| EngineError::of_body(&b.name, e))?;
+        let length = g.stations.last().copied().unwrap_or(0.0);
+        let ends = g.nodes.iter().map(|q| [0, 1, 2].map(|k| q[k] + g.direction[k] * length)).collect();
+        let fractions = if length > 0.0 { g.stations.iter().map(|h| h / length).collect() } else { Vec::new() };
+        (g.nodes, g.quads, ends, fractions, g.hexes, None)
+    };
+    let layers = fractions.len().saturating_sub(1);
+    let paths: f64 = nodes.iter().zip(&ends).map(|(a, e)| (0..3).map(|k| (e[k] - a[k]).powi(2)).sum::<f64>().sqrt()).sum();
+    let length = if nodes.is_empty() { 0.0 } else { paths / nodes.len() as f64 };
+    let drawn = quads.len() <= MAX_PREVIEW_QUADS;
+    let mut v = json!({
+        "section": if kept > 0 { "mesh" } else { "size" },
+        "quads": quads.len(),
+        "layers": layers,
+        "hexes": hexes,
+        "length": length,
+        "layer_size": if layers > 0 { length / layers as f64 } else { 0.0 },
+        "drawn": drawn,
+    });
+    if drawn {
+        v["nodes"] = json!(nodes);
+        v["quadrilaterals"] = json!(quads);
+        v["ends"] = json!(ends);
+        v["fractions"] = json!(fractions);
+    }
+    if let Some(run) = run {
+        v["run"] = run;
+    }
+    Ok(v)
+}
+
+/// What [`hex_body`] meshes body `b` with: its boundary surface, the options and the size field.
+fn body_setup(
+    p: &Value,
+    b: &Input,
+    method: HexMethod,
+    quadratic: bool,
+    size: Option<f64>,
+    sizing: &Sizing,
+) -> Result<(BoundarySurface, HexOptions, fieldcraft_mesh::size::RegionSize)> {
     if !(b.diagonal > 0.0 && b.diagonal.is_finite()) {
         return Err(EngineError::Params(format!("body `{}` has no extent", b.name)));
     }
@@ -585,7 +699,13 @@ pub(super) fn hex_body(p: &Value, b: &Input, method: HexMethod, quadratic: bool,
         hints: b.hints.clone(),
         ..defaults
     };
-    let field = sizing.field(&b.name, h)?;
+    Ok((surface, options, sizing.field(&b.name, h)?))
+}
+
+/// Mesh one body with `method` (hex20 when `quadratic`) at `size` (default: from its extent) and
+/// the size controls of `sizing`; the model is not touched. Errors name the body.
+pub(super) fn hex_body(p: &Value, b: &Input, method: HexMethod, quadratic: bool, size: Option<f64>, sizing: &Sizing) -> Result<HexMesh> {
+    let (surface, options, field) = body_setup(p, b, method, quadratic, size, sizing)?;
     hex_mesh(&surface, &b.surfaces, &field, &options).map_err(|e| EngineError::of_body(&b.name, e))
 }
 
@@ -708,6 +828,79 @@ pub(in crate::cmd) mod tests {
         ] {
             assert!(s.execute("mesh.hex.detect", &p).is_err(), "{p}");
             assert!(s.execute("mesh.hex.generate", &p).is_err(), "{p}");
+        }
+        assert!(s.model.elements().is_empty());
+    }
+
+    /// The plate's extrusion grid with `extra` parameters.
+    fn grid(s: &mut Session, extra: Value) -> Value {
+        let mut p = json!({"body": "Body1", "size": 2.5, "grid": true});
+        if let (Some(o), Value::Object(extra)) = (p.as_object_mut(), extra) {
+            o.extend(extra);
+        }
+        let r = s.execute("mesh.hex.detect", &p).unwrap();
+        r["bodies"][0]["methods"]["extrude"]["grid"].clone()
+    }
+
+    /// The extrusion's grid counts the mesh Run makes: the plate's hexes from the size, then held to
+    /// three layers growing to twice as thick; a quad mesh on its source is kept, and the grid
+    /// carries the mesh.hex.extrude command that keeps it.
+    #[test]
+    fn the_extrusion_grid_counts_the_mesh_run_makes() {
+        let (_dir, mut s) = opened();
+        let g = grid(&mut s, json!({}));
+        assert_eq!((g["section"].as_str(), g["drawn"].as_bool(), g["run"].is_null()), (Some("size"), Some(true), true), "{g}");
+        let quads = g["quads"].as_u64().unwrap();
+        assert_eq!(g["quadrilaterals"].as_array().unwrap().len() as u64, quads);
+        assert_eq!(g["nodes"].as_array().unwrap().len(), g["ends"].as_array().unwrap().len());
+        assert_eq!(g["fractions"].as_array().unwrap().len() as u64, g["layers"].as_u64().unwrap() + 1);
+        let made = s.execute("mesh.hex.generate", &json!({"body": "Body1", "size": 2.5, "method": "extrude"})).unwrap();
+        assert_eq!(made["bodies"][0]["elements"], g["hexes"], "{made}");
+        let held = grid(&mut s, json!({"layers": 3, "bias": 2.0}));
+        assert_eq!((held["layers"].as_u64(), held["hexes"].as_u64()), (Some(3), Some(3 * quads)), "{held}");
+        let made = s.execute("mesh.hex.generate", &json!({"body": "Body1", "size": 2.5, "method": "extrude", "layers": 3, "bias": 2.0})).unwrap();
+        assert_eq!(made["bodies"][0]["elements"], held["hexes"], "{made}");
+        s.execute("mesh.shell", &json!({"body": "Body1", "size": 2.5, "kind": "quad4"})).unwrap();
+        let kept = grid(&mut s, json!({"layers": 4}));
+        assert_eq!((kept["section"].as_str(), kept["run"]["command"].as_str()), (Some("mesh"), Some("mesh.hex.extrude")), "{kept}");
+        let r = s.execute("mesh.hex.extrude", &kept["run"]["params"]).unwrap();
+        assert_eq!(r["section"]["from"], "mesh", "{r}");
+        assert_eq!((r["elements"].as_u64(), r["section"]["quadrilaterals"].as_u64()), (kept["hexes"].as_u64(), kept["quads"].as_u64()), "{r}");
+    }
+
+    /// Layers, a bias, a target surface or a grid flag that cannot be read are refused, meshing
+    /// nothing; a target surface that cannot be used says why in the grid.
+    #[test]
+    fn hostile_extrusion_layers_never_panic() {
+        let (_dir, mut s) = opened();
+        for (key, value) in [
+            ("layers", json!(0)),
+            ("layers", json!(10_001)),
+            ("layers", json!(-3)),
+            ("layers", json!(2.5)),
+            ("layers", json!(1e300)),
+            ("layers", json!("many")),
+            ("bias", json!(0)),
+            ("bias", json!(-1)),
+            ("bias", json!(1e9)),
+            ("bias", json!("steep")),
+        ] {
+            let mut p = json!({"body": "Body1", "method": "extrude"});
+            p[key] = value;
+            assert!(s.execute("mesh.hex.detect", &p).is_err(), "{p}");
+            assert!(s.execute("mesh.hex.generate", &p).is_err(), "{p}");
+        }
+        for p in [
+            json!({"body": "Body1", "layers": 3}),
+            json!({"body": "Body1", "method": "sweep", "bias": 2}),
+            json!({"body": "Body1", "method": "extrude", "to_surface": [{"body": "Body1", "face": "F1"}]}),
+        ] {
+            assert!(s.execute("mesh.hex.generate", &p).is_err(), "{p}");
+        }
+        assert!(s.execute("mesh.hex.detect", &json!({"body": "Body1", "grid": "yes"})).is_err());
+        for to_surface in [json!("Wall"), json!([{"body": "Body1", "face": "Nope"}]), json!([{"body": "Nope", "face": "F1"}])] {
+            let g = grid(&mut s, json!({"to_surface": to_surface}));
+            assert!(g["why"].is_string(), "{g}");
         }
         assert!(s.model.elements().is_empty());
     }

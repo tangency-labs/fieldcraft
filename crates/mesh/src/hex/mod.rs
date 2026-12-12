@@ -67,7 +67,10 @@ mod tests;
 use std::collections::HashMap;
 
 pub use cells::{Cell, CellsMesh, GROWTH, MAX_CELLS, hex_mesh_cells, hex_mesh_swept_cells};
-pub use extrude_to::{ExtrudeBoundary, ExtrudeLayers, ExtrudePath, ExtrudeRole, ExtrudeSpec, Extruded, MAX_BIAS, MAX_LAYERS, extrude_to_surface};
+pub use extrude_to::{
+    ExtrudeBoundary, ExtrudeLayers, ExtrudePath, ExtrudePlan, ExtrudeRole, ExtrudeSpec, Extruded, MAX_BIAS, MAX_LAYERS, extrude_plan,
+    extrude_to_surface,
+};
 pub use geom::Surface;
 
 use crate::seeds::EdgeSeed;
@@ -189,6 +192,27 @@ pub struct HexHints {
     pub direction: Option<P>,
     /// The axis of revolution: a point on it and its direction.
     pub axis: Option<(P, P)>,
+    /// An extrusion's layers over its whole sweep, split at its levels: how many (the size's
+    /// when unset), 1 to [`MAX_LAYERS`].
+    pub layers: Option<usize>,
+    /// An extrusion's last layer's thickness over its first's (uniform when unset), within
+    /// [`MAX_BIAS`] either way.
+    pub bias: Option<f64>,
+}
+
+/// What an extrusion would make, before it is made ([`hex_extrude_preview`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExtrudeGrid {
+    /// The quad grid on the source level: its nodes and quadrilaterals (indices into `nodes`).
+    pub nodes: Vec<P>,
+    pub quads: Vec<[u32; 4]>,
+    /// The unit direction the layers stack along.
+    pub direction: P,
+    /// Each layer boundary's distance from the source along `direction`: 0 first, the sweep's
+    /// length last.
+    pub stations: Vec<f64>,
+    /// The hexahedra the mesh has: every region's quadrilaterals times the layers it fills.
+    pub hexes: usize,
 }
 
 /// What a structured method would use on a body ([`hex_plan`]).
@@ -247,6 +271,52 @@ pub fn hex_plan(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
         out.push(MethodPlan { method, found });
     }
     Ok(out)
+}
+
+/// What [`hex_mesh`] would make of the body with the Extrude method, without making it: the frame
+/// and cross-section it meshes first, held to `opts.hints`, the source level's quad grid and the
+/// layer stations. The mesher refines the cross-section of a frame whose first mesh fails the
+/// validity gate; the grid is the first try's.
+pub fn hex_extrude_preview(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dyn SizeField, opts: &HexOptions) -> Result<ExtrudeGrid> {
+    if surface.shells().len() != 1 {
+        return Err(Error::Unsupported(format!(
+            "the boundary has {} shells; structured meshing takes one solid without internal voids",
+            surface.shells().len()
+        )));
+    }
+    check_estimate(&[surface], field, opts)?;
+    let brep = Brep::new(surface, faces)?;
+    let tree = TriangleTree::new(surface)?;
+    let ctx = Ctx::new(&brep, &tree, field, opts)?;
+    let ctxs = std::slice::from_ref(&ctx);
+    let setups = candidate_setups(ctxs, HexMethod::Extrude).map_err(|why| Error::Measured(crate::Kind::Unsupported, why))?;
+    let mut last = Error::Unsupported("no frame fits".into());
+    // The order and the retries of `hex_mesh`'s Extrude: a face mesher that fails retries with the
+    // curves halved; another error moves on to the next frame.
+    for setup in setups {
+        fieldcraft_model::progress::check()?;
+        let prepared = match layered::prepare(ctxs, setup) {
+            Ok(p) => p,
+            Err(e) if stops_dispatch(&e) => return Err(e),
+            Err(e) => {
+                last = e;
+                continue;
+            }
+        };
+        for refine in 0..=MAX_REFINE {
+            fieldcraft_model::progress::check()?;
+            match layered::layout(ctxs, &prepared, refine).and_then(|layout| layered::grid(&prepared, &layout)) {
+                Ok(grid) => return Ok(grid),
+                Err(e) if stops_dispatch(&e) => return Err(e),
+                Err(e) if e.kind() == Some(crate::Kind::Failed) => last = e,
+                Err(e) => {
+                    last = e;
+                    break;
+                }
+            }
+        }
+    }
+    Err(last)
 }
 
 impl Default for HexOptions {
@@ -582,10 +652,12 @@ fn hinted_frame(ctxs: &[Ctx], method: HexMethod) -> std::result::Result<Option<l
         HexMethod::Extrude => {
             let direction = match (hints.direction, hints.source) {
                 (Some(d), _) => d,
+                // Into the body from the source: its outward normal turned round, so the source is
+                // the sweep's first level.
                 (None, Some(tag)) => match ctx.brep.faces.iter().find(|f| f.id == tag) {
                     Some(f) => f
                         .plane
-                        .map(|(_, n)| n)
+                        .map(|(_, n)| scale(n, -1.0))
                         .ok_or_else(|| message![format!("face {tag} is not planar: an extrusion starts from a planar face")])?,
                     None => return Err(message![format!("the body has no face {tag}")]),
                 },
