@@ -2671,6 +2671,10 @@ impl ModelApp {
         if let Some(f) = self.pick.selection.filter() {
             self.pick.filter = f;
         }
+        // A pick into an open form shows in the form.
+        if self.form_takes_picks() {
+            return;
+        }
         let mut text = format!("Selected: {}", self.pick.selection.summary());
         if self.pick.selection.capped() {
             text.push_str(&format!(" (at most {} items)", selection::MAX_SELECTION));
@@ -2682,8 +2686,30 @@ impl ModelApp {
         if !self.pick.selection.is_empty() {
             self.pick.selection.clear();
             self.pick.generation = self.pick.generation.wrapping_add(1);
-            self.set_status("Selection cleared", false);
+            if !self.form_takes_picks() {
+                self.set_status("Selection cleared", false);
+            }
         }
+    }
+
+    /// Whether the open form takes the view's picks (New Set, or a form with a pick target).
+    fn form_takes_picks(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|d| {
+            set_form::is_set_form(d.command) || serde_json::from_str::<Value>(&d.text).is_ok_and(|p| selection::target(d.command, &p).is_some())
+        })
+    }
+
+    /// `item` in words: a design face as the forms name it ("Face 2 · top of Beam"), anything
+    /// else as [`selection::Item::describe`] says it.
+    pub(crate) fn item_words(&self, item: &selection::Item) -> String {
+        if let selection::Item::Geometry(g) = item
+            && matches!(g.entity, fieldcraft_model::Entity::Face(_))
+            && let Some(name) = g.entity.name()
+            && let Some(word) = self.face_words().get(&(g.body.clone(), name.to_string()))
+        {
+            return format!("{word} of {}", g.body);
+        }
+        item.describe()
     }
 
     /// Close the probe (a click on empty space, the probe's close button); true when one was open.
@@ -4667,6 +4693,24 @@ mod tests {
         assert!(line.starts_with("Case › Mid: 6 surfaces, ") && line.ends_with(", 2 mm"), "{line}");
         assert_eq!(app.feed.newest().next().map(|e| e.follow), Some(study::Follow::SurfaceMesh));
         assert_eq!(app.default_name("geometry.midsurface").as_deref(), Some("Mid-2"));
+    }
+
+    /// A hovered design face reads as the forms name it; a pick into an open form makes no toast.
+    #[test]
+    fn faces_read_in_words_and_form_picks_make_no_toast() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("geometry.open", json!({"path": test_design("hollow-box")})).unwrap();
+        let face = app.session.design.as_ref().unwrap().body("Case").unwrap().faces()[0].name.clone();
+        let item = selection::Item::Geometry(fieldcraft_model::GeometryRef::face("Case", face.as_str()).unwrap());
+        let words = app.item_words(&item);
+        assert!(words.starts_with("Face 1") && words.ends_with(" of Case") && !words.contains(&face), "{words}");
+        app.start("geometry.faces.merge").unwrap();
+        app.status = None;
+        app.select([item.clone()], selection::Mode::Replace);
+        assert!(app.status.as_ref().is_none_or(|s| !s.text.starts_with("Selected")), "{:?}", app.status.as_ref().map(|s| &s.text));
+        app.close_dialog();
+        app.select([item], selection::Mode::Replace);
+        assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Selected")));
     }
 
     /// Each form that makes a named thing starts with the next free name of its kind.
