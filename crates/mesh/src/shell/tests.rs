@@ -524,3 +524,52 @@ fn a_reflex_corner_is_measured_inside_the_quadrilateral() {
     assert!((a.mean * 4.0 - 360.0).abs() < 1e-9, "{a:?}");
     assert_eq!(q.eta.unwrap().max, 0.0);
 }
+
+/// A unit square of 2 × 2 quadrilaterals on face 0, its bottom side on curve 0, with the middle
+/// node at `centre` and the bottom side's at `(foot, 0)`; its adjacency as `smooth_quads` makes it.
+struct Grid2 {
+    points: Vec<P>,
+    quads: Vec<[u32; 4]>,
+}
+
+impl Grid2 {
+    fn new(centre: [f64; 2], foot: f64) -> Grid2 {
+        let mut points: Vec<P> = (0..9).map(|i| [0.5 * f64::from(i % 3), 0.5 * f64::from(i / 3), 0.0]).collect();
+        points[4] = [centre[0], centre[1], 0.0];
+        points[1] = [foot, 0.0, 0.0];
+        Grid2 { points, quads: vec![[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]] }
+    }
+
+    /// The worst corners improved above `floor`, the node `free` alone free to move.
+    fn improved(&self, free: u32, floor: f64) -> (Vec<P>, ShellReport) {
+        let corners = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let target = Tessellation::of_faces(corners, vec![[0, 1, 2], [0, 2, 3]], vec![0, 0], vec![None]);
+        let mut w = work(self.points.clone(), Vec::new(), &target, 0.5);
+        w.curves = vec![Curve { faces: vec![0], points: vec![[0.0; 3], [1.0, 0.0, 0.0]], closed: false }];
+        w.place[free as usize] = if free == 1 { Place::Curve(0) } else { Place::Face(0) };
+        let edges = [(0, 1), (1, 2), (3, 4), (4, 5), (6, 7), (7, 8), (0, 3), (3, 6), (1, 4), (4, 7), (2, 5), (5, 8)];
+        let nbr = Rows::build(9, || edges.iter().flat_map(|&(a, b)| [(a, b), (b, a)]));
+        let along = Rows::build(9, || [(1, 0), (1, 2)].into_iter());
+        let around = Rows::build(9, || self.quads.iter().enumerate().flat_map(|(e, q)| q.map(|v| (v, e as u32))));
+        w.improve_worst(&self.quads, &[0; 4], &nbr, &along, &around, 10, floor).unwrap();
+        (w.points, w.report)
+    }
+}
+
+#[test]
+fn a_poor_corner_is_brought_to_the_best_place() {
+    // The middle node towards a corner: at (0.7, 0.7) its patch is valid with a corner of about
+    // 157°, at (0.9, 0.9) one corner is turned over. By symmetry the best place is the middle.
+    for c in [0.7, 0.9] {
+        let (p, r) = Grid2::new([c, c], 0.5).improved(4, 0.5);
+        assert!(dist(p[4], [0.5, 0.5, 0.0]) < 1e-2, "from {c}: {:?}", p[4]);
+        assert!(r.optimized > 0 && !r.stopped.quality, "{r:?}");
+    }
+    // A node on a curve slides along it only.
+    let (p, _) = Grid2::new([0.5, 0.5], 0.9).improved(1, 1.0);
+    assert!((p[1][0] - 0.5).abs() < 1e-2 && p[1][1] == 0.0 && p[1][2] == 0.0, "{:?}", p[1]);
+    // A patch above the floor stays as it is.
+    let g = Grid2::new([0.55, 0.5], 0.5);
+    let (p, r) = g.improved(4, 0.5);
+    assert_eq!((p, r.optimized), (g.points, 0));
+}
