@@ -225,6 +225,14 @@ Three checks keep the pin current:
    faces and bodies, for the aligned quad meshers to come (#1353): extrinsic smoothing (Jakob et
    al. 2015) on a multiresolution hierarchy, curve tangents as hard constraints, colour phases
    through `fieldcraft-parallel`, bit for bit the same on every platform and thread count.
+   `shell::field::position` adds Instant Meshes' position field on the same hierarchy (curves
+   as hard isolines, corners as lattice points), and `shell::lattice` turns it into a
+   quad-dominant mesh (`"method": "field"`, option D of #1353): the lattice points of each face
+   triangulated exactly in its conformal chart on the face's curve nodes (each curve first divided
+   into equal segments of about the size, its nodes lattice points), paired into
+   quadrilaterals and checked exactly; a face with no chart keeps its triangles, paired. The fast
+   method with `"allow_triangles": true` (option B) pairs the triangles at the size and splits
+   nothing, after giving every curve an even number of segments.
 7. **Quality.** Scaled Jacobian, aspect ratio, dihedral angles; every generated mesh is checked
    for valid Jacobians and conserved volume before it reaches the model. Validity is one
    criterion shared with both solvers (`fieldcraft_model::admissible_jacobian`: normalized
