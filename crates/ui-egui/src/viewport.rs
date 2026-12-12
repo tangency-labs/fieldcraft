@@ -407,14 +407,14 @@ fn hex_marks(app: &ModelApp, painter: &egui::Painter, t: &Tokens) {
     }
 }
 
-/// The hovered item's name beside the pointer.
+/// The hovered item's name beside the pointer, a design face in the forms' words.
 fn hover_label(app: &ModelApp, painter: &egui::Painter, t: &Tokens) {
     let (Some(item), Some(at)) = (&app.pick.hover, app.pick.hover_at) else { return };
     if !painter.clip_rect().contains(at) {
         return;
     }
     let k = solidcraft_theme::Tokens::get();
-    let galley = painter.layout_no_wrap(item.describe(), egui::FontId::proportional(k.font_body), t.overlay_text);
+    let galley = painter.layout_no_wrap(app.item_words(item), egui::FontId::proportional(k.font_body), t.overlay_text);
     let pad = vec2(k.space_4, k.space_2);
     let r = Rect::from_min_size(at + vec2(k.space_14, k.space_14), galley.size()).expand2(pad);
     painter.rect_filled(r, k.radius_sm, t.overlay);
