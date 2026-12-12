@@ -380,6 +380,20 @@ fn body(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, card: &Info) {
     }
 }
 
+/// The tuning fields command `id`'s form folds under Advanced (a mesher's and Midsurface's are
+/// their own): the check's fractions, the tessellation's tolerance and weld, the histogram's bins,
+/// a relaxation's reach and passes.
+fn tuning(id: &str) -> &'static [&'static str] {
+    match id {
+        "geometry.check" => &["short_edge", "small_face", "sliver", "gap", "parallel_angle"],
+        "mesh.surface.check" => &["tolerance", "weld", "weld_distance", "feature_angle"],
+        "geometry.tessellate" => &["tolerance"],
+        "mesh.quality" | "mesh.verify" => &["bins"],
+        "mesh.node.relax" => &["below", "reach", "guards", "iterations", "falloff"],
+        _ => &[],
+    }
+}
+
 /// What the Global Size form says under its field.
 const GLOBAL_SIZE_NOTE: &str = "Every mesher starts from this size. Edge seeds and local sizes refine it where they are; a size given to a mesher in a script still wins for its run.";
 
@@ -498,6 +512,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     if mid {
         hidden.extend(crate::midsurface_form::hidden_main());
     }
+    let tuned = tuning(spec.id);
+    hidden.extend(tuned);
     let chosen = crate::pick_form::chosen(spec.id, given);
     let hex_card = hex.then(|| crate::mesher_form::hex_card(detected.as_deref(), given, &units, &words));
     let mid_card = mid.then(|| crate::midsurface_form::card(proposed.as_deref(), given, &units, &words));
@@ -720,14 +736,20 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     if let Some(line) = &size_line {
                         open_global |= crate::mesher_form::size_box(ui, line, t.accent_ink);
                     }
-                    // A mesher's tuning fields, under the Advanced fold.
-                    if mid && crate::mesher_form::advanced_fold(ui, form_id) {
-                        let tuning = crate::midsurface_form::hidden_advanced(fields);
-                        let cx = crate::form::Context { hidden: &tuning, ..cx };
-                        merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
-                    } else if size_line.is_some() && crate::mesher_form::advanced_fold(ui, form_id) {
-                        let tuning = crate::mesher_form::hidden_advanced(fields);
-                        let cx = crate::form::Context { hidden: &tuning, ..cx };
+                    // The tuning fields, under the Advanced fold: what it leaves out.
+                    let folded: Option<Vec<&str>> = if mid {
+                        Some(crate::midsurface_form::hidden_advanced(fields))
+                    } else if size_line.is_some() {
+                        Some(crate::mesher_form::hidden_advanced(fields))
+                    } else if fields.iter().any(|f| tuned.contains(&f.key)) {
+                        Some(fields.iter().map(|f| f.key).filter(|k| !tuned.contains(k)).collect())
+                    } else {
+                        None
+                    };
+                    if let Some(left_out) = folded
+                        && crate::mesher_form::advanced_fold(ui, form_id)
+                    {
+                        let cx = crate::form::Context { hidden: &left_out, ..cx };
                         merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
                     }
                     invalid = out.invalid;
@@ -1070,6 +1092,17 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Every field a form folds under Advanced is one of its command's.
+    #[test]
+    fn folded_tuning_fields_are_the_commands() {
+        for id in ["geometry.check", "mesh.surface.check", "geometry.tessellate", "mesh.quality", "mesh.verify", "mesh.node.relax"] {
+            let fields = fieldcraft_engine::find_command(id).and_then(|c| c.form).unwrap_or_default();
+            for key in tuning(id) {
+                assert!(fields.iter().any(|f| f.key == *key), "{id}: {key}");
+            }
+        }
+    }
 
     /// One frame of a 1280 × 800 window with `events`.
     fn frame(app: &mut ModelApp, ctx: &egui::Context, events: Vec<egui::Event>) {

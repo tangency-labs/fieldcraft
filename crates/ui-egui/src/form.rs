@@ -358,14 +358,42 @@ impl Form<'_> {
         self.touch(path);
     }
 
-    /// A Type row: the variant's drop-down. Returns the tag picked.
+    /// A Type row: the variants as a row of options when they fit, else a drop-down. Returns the
+    /// tag picked.
     fn variant_choice(&mut self, ui: &mut Ui, f: &Field, variants: &[schema::Variant], current: Option<&str>, path: &str) -> Option<String> {
         let selected = variants.iter().find(|v| Some(v.tag) == current).map_or(current.unwrap_or("—"), |v| v.label);
         let labels: Vec<&str> = variants.iter().map(|v| v.label).collect();
-        let id = self.id(path);
-        let help = f.help_text(self.cx.units);
-        let picked = fields::row(ui, &self.style, f.label, f.required, &help, |ui| fields::combo(ui, id, selected, &labels, fill(ui)));
+        let row = labels.iter().position(|l| *l == selected).and_then(|index| options_fit(ui, f.label, &labels, index, path));
+        let picked = match row {
+            Some(picked) => picked,
+            None => {
+                let id = self.id(path);
+                let help = f.help_text(self.cx.units);
+                fields::row(ui, &self.style, f.label, f.required, &help, |ui| fields::combo(ui, id, selected, &labels, fill(ui)))
+            }
+        };
         picked.and_then(|i| variants.get(i)).map(|v| v.tag.to_string()).filter(|t| Some(t.as_str()) != current)
+    }
+
+    /// A one-of choice as a row of options when they fit ([`options_fit`]), and an element order
+    /// (1 or 2) as Linear or Quadratic: `Some` with the value picked, if any; `None` for another
+    /// field, or options too wide for a row (a drop-down then).
+    fn choice_row(&mut self, ui: &mut Ui, f: &Field, value: Option<&Value>, path: &str) -> Option<Option<Value>> {
+        match f.kind {
+            // A result field's choices follow the result: its drop-down.
+            Kind::Choice(options) if f.key != "field" => {
+                let (selected, labels) = choice_rows(f, options, value.and_then(Value::as_str));
+                let index = labels.iter().position(|l| *l == selected)?;
+                let clicked = options_fit(ui, f.label, &labels, index, path)?;
+                Some(clicked.map(|i| options.get(i).map_or(Value::Null, |(v, _)| json!(v))))
+            }
+            Kind::Integer { min: 1, max: 2 } if f.key == "order" => {
+                let index = usize::from(value.and_then(Value::as_i64) == Some(2));
+                let clicked = options_fit(ui, f.label, &["Linear", "Quadratic"], index, path)?;
+                Some(clicked.map(|i| json!(i + 1)))
+            }
+            _ => None,
+        }
     }
 
     fn field(&mut self, ui: &mut Ui, f: &Field, obj: &mut Map<String, Value>, prefix: &str, depth: usize) {
@@ -381,7 +409,10 @@ impl Form<'_> {
                 let value = obj.get(f.key).cloned();
                 let style = self.style;
                 let help = f.help_text(self.cx.units);
-                let new = fields::row(ui, &style, f.label, f.required, &help, |ui| self.scalar(ui, f, value.as_ref(), &path));
+                let new = match self.choice_row(ui, f, value.as_ref(), &path) {
+                    Some(picked) => picked,
+                    None => fields::row(ui, &style, f.label, f.required, &help, |ui| self.scalar(ui, f, value.as_ref(), &path)),
+                };
                 if let Some(new) = new {
                     match new {
                         Value::Null => obj.remove(f.key),
@@ -1546,6 +1577,21 @@ fn preselect_in(fields: &[Field], obj: &mut Map<String, Value>, pick: &dyn Fn(Co
 /// A choice drop-down's label and rows for `options` holding `current`. Unset, a choice with a
 /// default runs with it, so it shows the default and offers no other row; an optional one without
 /// a default offers to be left unset, labelled as unset shows (its hint).
+/// A one-of choice as a row of `labels` under its `label` (the one at `index` lit), published as
+/// `form:<path>:<i>`, when they all fit the width left: `Some` with the one clicked, if any;
+/// `None` when they do not fit.
+fn options_fit(ui: &mut Ui, label: &str, labels: &[&str], index: usize, path: &str) -> Option<Option<usize>> {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let pad = 2.0 * ui.spacing().button_padding.x;
+    let needed: f32 = labels.iter().map(|l| crate::elide::width(ui, l, &font) + pad).sum();
+    if needed > ui.available_width() {
+        return None;
+    }
+    let targets: Vec<String> = (0..labels.len()).map(|i| format!("form:{path}:{i}")).collect();
+    let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+    Some(crate::pick_form::options_row(ui, label, labels, &targets, index))
+}
+
 fn choice_rows<'a>(f: &'a Field, options: &[(&'a str, &'a str)], current: Option<&'a str>) -> (&'a str, Vec<&'a str>) {
     let default = f.default.and_then(|d| serde_json::from_str::<Value>(d).ok());
     let default = options.iter().map(|(v, _)| *v).find(|v| default.as_ref().is_some_and(|d| d == v));
