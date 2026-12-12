@@ -17,12 +17,18 @@
 //! Laplacian and optimization-based mesh smoothing techniques*, AMD 220, ASME 1997). Every corner
 //! of the result is checked to turn left about its face's normal, exactly.
 
+use std::collections::BTreeMap;
+use std::ops::Range;
+
 use super::{Place, Rows, ShellMesh, Work, edge_groups, edge_list, index};
 use crate::predicates::{Sign, corner_turn_sign};
 use crate::vec3::{add, cross, dot, norm, scale, sub};
 use crate::{Error, Result};
 
 type P = [f64; 3];
+
+/// The curve edges of a triangle mesh, keyed `(low, high)`: each with its curve where one is known.
+pub(super) type CurveOf = BTreeMap<(u32, u32), Option<u32>>;
 
 /// One element before the split: its corners (counterclockwise seen from its face's side) and
 /// its face.
@@ -39,7 +45,7 @@ impl Work<'_> {
 
     /// The smallest corner scaled Jacobian of a quadrilateral, each corner about the face
     /// normal there, `n[i]` (negative when a corner turns over).
-    fn quad_quality(&self, q: [u32; 4], n: [P; 4]) -> f64 {
+    pub(super) fn quad_quality(&self, q: [u32; 4], n: [P; 4]) -> f64 {
         let c = q.map(|v| self.pt(v));
         (0..4)
             .map(|i| {
@@ -51,7 +57,7 @@ impl Work<'_> {
 
     /// Whether every corner of `q` turns left about the face normal there, `n[i]`, decided
     /// exactly.
-    fn quad_valid(&self, q: [u32; 4], n: [P; 4]) -> Result<bool> {
+    pub(super) fn quad_valid(&self, q: [u32; 4], n: [P; 4]) -> Result<bool> {
         let c = q.map(|v| self.pt(v));
         for i in 0..4 {
             let (prev, cur, next) = (c[(i + 3) % 4], c[i], c[(i + 1) % 4]);
@@ -64,22 +70,39 @@ impl Work<'_> {
 
     /// The normal of face `f` at each corner of `q` (on a curved face the normal turns across
     /// the element, so each corner is checked against its own).
-    fn quad_normal(&self, q: [u32; 4], f: u32) -> Option<[P; 4]> {
+    pub(super) fn quad_normal(&self, q: [u32; 4], f: u32) -> Option<[P; 4]> {
         let [a, b, c, d] = q.map(|v| self.face_normal_at(f, self.pt(v)));
         Some([a?, b?, c?, d?])
     }
 
-    /// Recombine, split, smooth and check: the all-quad shell mesh.
-    pub(super) fn quadrangulate(mut self, sweeps: usize) -> Result<ShellMesh> {
-        fieldcraft_model::progress::stage("shell: quadrilaterals", None, "");
-        fieldcraft_model::progress::check()?;
-        self.compact()?;
-        let edges = edge_list(&self.tris);
-        let groups = edge_groups(&edges);
+    /// Which triangle edges are curve edges, and on which curve (`None`: a crease between
+    /// corners no one curve joins).
+    pub(super) fn curve_of(&self, edges: &[(u32, u32, u32)], groups: &[(u32, u32, Range<usize>)]) -> CurveOf {
+        let mut curve_of = CurveOf::new();
+        for (a, b, r) in groups {
+            let Some(group) = edges.get(r.clone()) else { continue };
+            if self.is_curve_edge(group) {
+                curve_of.insert((*a, *b), self.edge_curve(*a, *b));
+            }
+        }
+        curve_of
+    }
 
-        // Recombination candidates: an edge inside a face with its two triangles.
+    /// Greedy recombination: every edge inside a face whose two triangles make a quadrilateral
+    /// of quality `keep` accepts and whose corners all turn left exactly, best first (ties by
+    /// edge), each triangle used once. The pairs `(t1, t2, quad)` in the order taken, and which
+    /// triangles they use. `matching::pair` (#1408) replaces the greedy choice.
+    pub(super) fn pair_triangles(
+        &self,
+        edges: &[(u32, u32, u32)],
+        groups: &[(u32, u32, Range<usize>)],
+        keep: impl Fn(f64) -> bool,
+    ) -> Result<(Vec<(u32, u32, [u32; 4])>, Vec<bool>)> {
         let mut candidates: Vec<(f64, u32, u32, u32, u32, [u32; 4])> = Vec::new();
-        for (a, b, r) in &groups {
+        for (i, (a, b, r)) in groups.iter().enumerate() {
+            if i.is_multiple_of(super::GRAIN) {
+                fieldcraft_model::progress::check()?;
+            }
             let Some(group) = edges.get(r.clone()) else { continue };
             if self.is_curve_edge(group) {
                 continue;
@@ -90,19 +113,20 @@ impl Work<'_> {
             // v → u → c2, and the quadrilateral u, c2, v, c1 keeps both orientations.
             let Some(k) = (0..3).find(|&k| (x[k] == *a && x[(k + 1) % 3] == *b) || (x[k] == *b && x[(k + 1) % 3] == *a)) else { continue };
             let (u, v, c1) = (x[k], x[(k + 1) % 3], x[(k + 2) % 3]);
-            let Some(c2) = y.iter().copied().find(|&w| w != u && w != v) else { continue };
+            // Two triangles wound the same way along the edge are no pair: the quadrilateral would
+            // turn the second over.
+            let Some(c2) = (0..3).find(|&k| y[k] == v && y[(k + 1) % 3] == u).map(|k| y[(k + 2) % 3]) else { continue };
             let quad = [u, c2, v, c1];
             let f = self.face.get(t1 as usize).copied().unwrap_or(0);
             let Some(n) = self.quad_normal(quad, f) else { continue };
             let q = self.quad_quality(quad, n);
-            if q > 0.0 && self.quad_valid(quad, n)? {
+            if keep(q) && self.quad_valid(quad, n)? {
                 candidates.push((q, *a, *b, t1, t2, quad));
             }
         }
         candidates.sort_by(|x, y| y.0.total_cmp(&x.0).then((x.1, x.2).cmp(&(y.1, y.2))));
         let mut used = vec![false; self.tris.len()];
-        let mut elements: Vec<Element> = Vec::with_capacity(self.tris.len());
-        let mut recombined = 0usize;
+        let mut pairs = Vec::new();
         for &(_, _, _, t1, t2, quad) in &candidates {
             let (i, j) = (t1 as usize, t2 as usize);
             if used.get(i).copied().unwrap_or(true) || used.get(j).copied().unwrap_or(true) {
@@ -110,11 +134,79 @@ impl Work<'_> {
             }
             used[i] = true;
             used[j] = true;
-            elements.push(Element { corners: quad.to_vec(), face: self.face.get(i).copied().unwrap_or(0) });
-            recombined += 1;
+            pairs.push((t1, t2, quad));
+        }
+        Ok((pairs, used))
+    }
+
+    /// The report's angles (smallest and largest corner angle, elements with one below
+    /// [`super::POOR_ANGLE`]) and edge counts (free, junction) over elements of any corner count.
+    /// A quadrilateral's angles are quality's (a reflex corner reads over 180°), so the report
+    /// agrees with the reply's spread and with mesh.quality.
+    pub(super) fn measure<'a>(&mut self, elements: impl Iterator<Item = &'a [u32]>) -> Result<()> {
+        let (mut lo, mut hi, mut poor) = (360.0f64, 0.0f64, 0usize);
+        let mut keys: Vec<(u32, u32)> = Vec::new();
+        for (e, corners) in elements.enumerate() {
+            if e.is_multiple_of(super::GRAIN) {
+                fieldcraft_model::progress::check()?;
+            }
+            let n = corners.len();
+            let mut x = [[0.0; 3]; 4];
+            for (slot, &v) in x.iter_mut().zip(corners) {
+                *slot = self.pt(v);
+            }
+            let quad = (n == 4).then(|| crate::quality::shape::quad_corner_angles(x));
+            let mut least = 360.0f64;
+            for k in 0..n.min(4) {
+                let (a, b) = (corners[k], corners[(k + 1) % n]);
+                keys.push((a.min(b), a.max(b)));
+                let angle = match quad {
+                    Some(angles) => angles[k],
+                    None => crate::vec3::angle_deg(sub(x[(k + 1) % n], x[k]), sub(x[(k + n - 1) % n], x[k])),
+                };
+                least = least.min(angle);
+                lo = lo.min(angle);
+                hi = hi.max(angle);
+            }
+            if least < super::POOR_ANGLE {
+                poor += 1;
+            }
+        }
+        keys.sort_unstable();
+        let (mut free, mut junction) = (0usize, 0usize);
+        for run in keys.chunk_by(|x, y| x == y) {
+            match run.len() {
+                1 => free += 1,
+                n if n > 2 => junction += 1,
+                _ => {}
+            }
+        }
+        self.report.free_edges = free;
+        self.report.junction_edges = junction;
+        self.report.min_angle = lo;
+        self.report.max_angle = hi;
+        self.report.poor = poor;
+        // The last long step of both quad methods: a cancel during it still stops the mesh.
+        fieldcraft_model::progress::check()?;
+        Ok(())
+    }
+
+    /// Recombine, split, smooth and check: the all-quad shell mesh.
+    pub(super) fn quadrangulate(mut self, sweeps: usize) -> Result<ShellMesh> {
+        fieldcraft_model::progress::stage("shell: quadrilaterals", None, "");
+        fieldcraft_model::progress::check()?;
+        self.compact()?;
+        let edges = edge_list(&self.tris);
+        let groups = edge_groups(&edges);
+
+        let (pairs, used) = self.pair_triangles(&edges, &groups, |q| q > 0.0)?;
+        let mut elements: Vec<Element> = Vec::with_capacity(self.tris.len());
+        let recombined = pairs.len();
+        for &(t1, _, quad) in &pairs {
+            elements.push(Element { corners: quad.to_vec(), face: self.face.get(t1 as usize).copied().unwrap_or(0) });
         }
         for (t, tri) in self.tris.iter().enumerate() {
-            if !used[t] {
+            if !used.get(t).copied().unwrap_or(false) {
                 elements.push(Element { corners: tri.to_vec(), face: self.face.get(t).copied().unwrap_or(0) });
             }
         }
@@ -126,22 +218,18 @@ impl Work<'_> {
             )));
         }
 
-        // Which triangle edges are curve edges, and on which curve.
-        let mut curve_of: std::collections::BTreeMap<(u32, u32), Option<u32>> = std::collections::BTreeMap::new();
-        for (a, b, r) in &groups {
-            let Some(group) = edges.get(r.clone()) else { continue };
-            if self.is_curve_edge(group) {
-                curve_of.insert((*a, *b), self.edge_curve(*a, *b));
-            }
-        }
+        let curve_of = self.curve_of(&edges, &groups);
 
         fieldcraft_model::progress::check()?;
         // The split: one midpoint per edge, one centre per element.
-        let mut mids: std::collections::BTreeMap<(u32, u32), u32> = std::collections::BTreeMap::new();
+        let mut mids: BTreeMap<(u32, u32), u32> = BTreeMap::new();
         let mut quads: Vec<[u32; 4]> = Vec::with_capacity(count);
         let mut quad_face: Vec<u32> = Vec::with_capacity(count);
         let mut curve_edges: Vec<(u32, u8, u32)> = Vec::new();
-        for e in &elements {
+        for (i, e) in elements.iter().enumerate() {
+            if i.is_multiple_of(super::GRAIN) {
+                fieldcraft_model::progress::check()?;
+            }
             let n = e.corners.len();
             let mut m = Vec::with_capacity(n);
             for k in 0..n {
@@ -195,7 +283,10 @@ impl Work<'_> {
         self.smooth_quads(&quads, &quad_face, sweeps)?;
 
         // Every corner turns left about its face's normal, or the mesh is refused.
-        for (q, &f) in quads.iter().zip(&quad_face) {
+        for (i, (q, &f)) in quads.iter().zip(&quad_face).enumerate() {
+            if i.is_multiple_of(super::GRAIN) {
+                fieldcraft_model::progress::check()?;
+            }
             let ok = match self.quad_normal(*q, f) {
                 Some(n) => self.quad_valid(*q, n)?,
                 None => false,
@@ -210,32 +301,8 @@ impl Work<'_> {
             }
         }
 
-        // Quality and edge counts on the final mesh. Corner angles are quality's (a reflex corner
-        // reads over 180°), so the report agrees with the reply's spread and with mesh.quality.
-        let (mut lo, mut hi, mut poor) = (360.0f64, 0.0f64, 0usize);
-        for q in &quads {
-            let mut least = 360.0f64;
-            for a in crate::quality::shape::quad_corner_angles(q.map(|v| self.pt(v))) {
-                least = least.min(a);
-                lo = lo.min(a);
-                hi = hi.max(a);
-            }
-            if least < super::POOR_ANGLE {
-                poor += 1;
-            }
-        }
-        let mut uses: std::collections::BTreeMap<(u32, u32), usize> = std::collections::BTreeMap::new();
-        for q in &quads {
-            for k in 0..4 {
-                let (a, b) = (q[k], q[(k + 1) % 4]);
-                *uses.entry((a.min(b), a.max(b))).or_default() += 1;
-            }
-        }
-        self.report.free_edges = uses.values().filter(|&&n| n == 1).count();
-        self.report.junction_edges = uses.values().filter(|&&n| n > 2).count();
-        self.report.min_angle = lo;
-        self.report.max_angle = hi;
-        self.report.poor = poor;
+        // Quality and edge counts on the final mesh.
+        self.measure(quads.iter().map(|q| q.as_slice()))?;
         self.report.recombined = recombined;
         Ok(ShellMesh {
             points: self.points,

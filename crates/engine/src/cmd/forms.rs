@@ -2652,8 +2652,17 @@ pub const PLANAR: &[Field] = &[
 pub const SHELL: &[Field] = &[
     positive("size", "Element size", D::Length).help("Target element edge length.").req(),
     choice("kind", "Elements", &[("tri3", "Triangles (tri3)"), ("quad4", "Quadrilaterals (quad4)")])
-        .help("Quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once.")
+        .help("The elements to make: triangles, or quadrilaterals as Quad method says.")
         .def("\"tri3\""),
+    choice("method", "Quad method", &[("fast", "Fast: recombine and split"), ("field", "Field-aligned (Instant Meshes)")])
+        .help("Quadrilaterals only. Fast: the triangles remeshed at twice the size, recombined in pairs and split once, so all quadrilaterals. Field-aligned: element rows follow the edges and continue across fillets and blends; needs triangles allowed.")
+        .def("\"fast\""),
+    flag("allow_triangles", "Allow triangles")
+        .help("Field method only, and needed by it for now: keep the triangles that pair into no good quadrilateral (quad-dominant). The fast method splits every element into quadrilaterals either way.")
+        .def("false"),
+    choice("backend", "Field backend", &[("cpu", "CPU"), ("gpu", "GPU")])
+        .help("Field-aligned only: where the fields are smoothed. CPU: the same mesh on every machine. GPU: the one FIELDCRAFT_GPU picks (refused when there is none), in single precision, so the mesh can differ by device; small levels stay on the CPU, so a small mesh may use no GPU. The mesh is checked on the CPU either way.")
+        .def("\"cpu\""),
     BODY,
     TOLERANCE.hint("size/20, at most 1e-3 of the diagonal; at most size/4"),
     range("corner_angle", "Corner angle", D::Degree, 1.0, 180.0)

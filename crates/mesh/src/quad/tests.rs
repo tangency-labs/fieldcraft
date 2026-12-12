@@ -637,3 +637,63 @@ fn free_tri_mesh_drops_super_triangle_and_has_no_orphan_nodes() {
     assert!(used.into_iter().all(|u| u), "every node belongs to a triangle");
     assert!(fine.nodes.iter().all(|p| p[0] >= -1e-12 && p[0] <= 10.0 + 1e-12 && p[1] >= -1e-12 && p[1] <= 6.0 + 1e-12));
 }
+
+/// `insert_point` refuses a point outside the region, even one outside the super-triangle, and
+/// leaves the triangulation as it was; one inside goes in.
+#[test]
+fn insert_point_refuses_points_outside_and_changes_nothing() {
+    let r = domain::region(&[vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]).unwrap();
+    let mut cdt = cdt::Cdt::build(&r, 1000).unwrap();
+    for far in [[100.0, 100.0], [-1e6, 3.0], [2.0, 0.5]] {
+        assert!(!cdt.insert_point(far, 0.0).unwrap(), "{far:?}");
+    }
+    assert!(cdt.insert_point([0.5, 0.5], 0.1).unwrap());
+    let t = cdt.into_triangulation();
+    assert_eq!((t.pts.len(), t.tris.len()), (4 + 1, 4));
+}
+
+#[test]
+fn the_inside_limit_refuses_a_point_and_changes_nothing() {
+    // The square's two triangles fit a limit of 2 (the seven outside it do not count); a point
+    // inside would make four. A point refused for another reason is no overrun.
+    let r = domain::region(&[vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]).unwrap();
+    let mut cdt = cdt::Cdt::build(&r, 1000).unwrap();
+    cdt.limit_inside(2);
+    assert!(!cdt.insert_point([0.5, 0.5], 10.0).unwrap());
+    assert!(matches!(cdt.insert_point([0.5, 0.5], 0.1), Err(Error::Limit(_))));
+    cdt.limit_inside(4);
+    assert!(cdt.insert_point([0.5, 0.5], 0.1).unwrap());
+    assert!(matches!(cdt.insert_point([0.25, 0.5], 0.1), Err(Error::Limit(_))));
+    let t = cdt.into_triangulation();
+    assert_eq!((t.pts.len(), t.tris.len()), (4 + 1, 4));
+}
+
+#[test]
+fn refinement_skips_a_circumcentre_outside_the_super_triangle() {
+    // The flat triangle's circumcentre lies about 500 below it, far outside the super-triangle;
+    // its centroid is too near a vertex, so the triangle stays, and that is no error.
+    let r = domain::region(&[vec![[0.0, 0.0], [2.0, 0.0], [1.0, 0.001]]]).unwrap();
+    let mut cdt = cdt::Cdt::build(&r, 1000).unwrap();
+    cdt.refine(&UniformSize(1.0), 1.0, &|_, _| true).unwrap();
+    assert_eq!(cdt.into_triangulation().tris.len(), 1);
+}
+
+#[test]
+fn a_full_triangulation_refuses_a_point_and_stays_whole() {
+    // The super-triangle and two more per boundary point: seven, all the room there is.
+    let r = domain::region(&[vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]]).unwrap();
+    let mut cdt = cdt::Cdt::build(&r, 7).unwrap();
+    assert!(matches!(cdt.insert_point([0.25, 0.25], 0.0), Err(Error::Limit(_))));
+    assert_eq!(cdt.verify(), Ok(()));
+    let t = cdt.into_triangulation();
+    assert_eq!((t.pts.len(), t.tris.len()), (3, 1));
+}
+
+#[test]
+fn a_cancelled_command_stops_the_triangulation_of_the_boundary() {
+    let r = domain::region(&[vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]]).unwrap();
+    let progress = fieldcraft_model::progress::Progress::new();
+    progress.cancel();
+    let built = fieldcraft_model::progress::scoped(Some(progress), || cdt::Cdt::build(&r, 1000).map(|_| ()));
+    assert!(matches!(built, Err(Error::Model(fieldcraft_model::Error::Cancelled))), "{built:?}");
+}

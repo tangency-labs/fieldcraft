@@ -42,14 +42,13 @@
 //!   vectors), each correctly rounded by IEEE 754, with no maths-library function: the field is
 //!   the same bit for bit on every platform (AGENTS.md, Determinism). This CPU field is the
 //!   reference and the default.
-//! - *Ready for a GPU device.* Each level is flat arrays (normals, fixed directions, and the
-//!   weighted neighbour rows in one compressed array), and a sweep is its colour phases in order,
-//!   each phase a pure function of the directions of other colours (`Level::update`). So a phase
-//!   maps one to one onto a compute dispatch, as `project::device` already does for projection
-//!   smoothing (`fieldcraft-mesh-gpu`). A device would be opt-in (a `backend: "gpu"` beside the
-//!   CPU default), in single precision, deterministic per device, and checked against this field
-//!   within a stated tolerance. The mesh built on its field would still be certified on the CPU
-//!   (#1353's plan).
+//! - *On a GPU, opt-in.* Each level is flat arrays (normals, fixed directions, and the weighted
+//!   neighbour rows in one compressed array), and a sweep is its colour phases in order, each
+//!   phase a pure function of the directions of other colours. So a phase maps one to one onto a
+//!   compute dispatch: [`device`] is the seam and `fieldcraft-mesh-gpu` the device
+//!   ([`FieldBackend::Device`], `mesh.shell`'s `backend: "gpu"`), in single precision,
+//!   deterministic per device, and checked against this field within the tolerance its tests
+//!   state. The mesh built on its field is still certified on the CPU (#1353's plan).
 //! - *Bounded.* Each level sweeps at most [`FieldOptions::max_sweeps`] times and stops sooner when
 //!   the directions turn by less than [`FieldOptions::tolerance`] in a sweep (root mean square,
 //!   so the few vertices by a singularity, which drift slowly over a nearly flat energy, do not
@@ -99,6 +98,12 @@ pub const DEFAULT_TOLERANCE: f64 = 1e-4; // radians
 pub const DEFAULT_MAX_ELEMENTS: usize = super::DEFAULT_MAX_ELEMENTS;
 /// Most sweeps per level [`FieldOptions::max_sweeps`] may ask for.
 pub const MAX_SWEEPS: usize = 10_000;
+/// The default of [`FieldOptions::device_min_vertices`]: below this many vertices a level's
+/// sweeps cost less on CPU threads than a GPU's dispatches and the readback after each sweep
+/// (`fieldcraft-mesh-gpu`'s throughput test measures where). On an AMD Radeon 880M against 16
+/// CPU threads, a 100 000-vertex shell's sweeps were fastest with the device from 1024 vertices:
+/// 15 to 35% slower from 4096, and about the same from 0 (#1463).
+pub const DEFAULT_DEVICE_MIN_VERTICES: usize = 1024;
 /// Vertices updated per parallel task (a constant of the algorithm, so the result does not depend
 /// on the thread count).
 const GRAIN: usize = 1024;
@@ -109,17 +114,39 @@ pub struct FieldOptions {
     /// Most Gauss–Seidel sweeps on each level (0 keeps the start: the coarse level's field carried
     /// down, unsmoothed, and every level with a free vertex counts as stopped).
     pub max_sweeps: usize,
-    /// A level has settled when its directions turn by less than this in a sweep (radians, root
-    /// mean square).
+    /// A level has settled when its directions turn by at most this in a sweep: the root mean
+    /// square of the chords 2 sin(θ/2) of the turns θ, which for small turns is θ in radians.
     pub tolerance: f64,
     /// Most triangles, and most vertices.
     pub max_elements: usize,
+    /// Where the sweeps run.
+    pub backend: FieldBackend,
+    /// With [`FieldBackend::Device`], levels with fewer vertices than this are swept on the CPU.
+    pub device_min_vertices: usize,
 }
 
 impl Default for FieldOptions {
     fn default() -> Self {
-        FieldOptions { max_sweeps: DEFAULT_MAX_SWEEPS, tolerance: DEFAULT_TOLERANCE, max_elements: DEFAULT_MAX_ELEMENTS }
+        FieldOptions {
+            max_sweeps: DEFAULT_MAX_SWEEPS,
+            tolerance: DEFAULT_TOLERANCE,
+            max_elements: DEFAULT_MAX_ELEMENTS,
+            backend: FieldBackend::Cpu,
+            device_min_vertices: DEFAULT_DEVICE_MIN_VERTICES,
+        }
     }
+}
+
+/// Where the fields' sweeps run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FieldBackend {
+    /// CPU threads in double precision: the reference, the same field bit for bit on every
+    /// machine.
+    #[default]
+    Cpu,
+    /// The registered field device ([`device`]), such as a GPU: single precision, deterministic
+    /// per device, within its stated tolerance of the CPU field. An error when none is registered.
+    Device,
 }
 
 /// The mesh the field is made on.
@@ -135,19 +162,24 @@ pub struct FieldInput<'a> {
     pub curve_edges: &'a [(u32, u32, u32)],
     /// Vertices where curves end, ascending ([`corners`] of a shell mesh): corners too, so the
     /// field is free there even with two edges of one curve (the one corner of a loop, whose
-    /// curve starts and ends there).
+    /// curve starts and ends there), and the position field's lattice has a point there. One on no
+    /// curve edge (a vertex two faces share at a point) is a corner too.
     pub corners: &'a [u32],
+    /// Vertices inside curves that are lattice points of the position field, ascending: the nodes
+    /// of curves divided into segments of the lattice's spacing. The orientation field follows
+    /// the curve at them as at any other; one on no curve is left free.
+    pub nodes: &'a [u32],
 }
 
 /// The curve edges of a shell mesh as [`FieldInput::curve_edges`] takes them: each mesh edge on
-/// a curve once, ascending. It reads the triangles of a tri3 mesh only (`ShellMesh::triangles`);
-/// a quad4 mesh's curves are not read until the field takes quadrilaterals.
+/// a curve once, ascending. It reads the triangles only (`ShellMesh::triangles`, numbered after
+/// the quadrilaterals); a quadrilateral's curves are not read until the field takes them.
 pub fn curve_edges(mesh: &ShellMesh) -> Vec<(u32, u32, u32)> {
     let mut out: Vec<(u32, u32, u32)> = mesh
         .curve_edges
         .iter()
         .filter_map(|&(t, k, c)| {
-            let tri = mesh.triangles.get(t as usize)?;
+            let tri = mesh.triangles.get((t as usize).checked_sub(mesh.quads.len())?)?;
             let (a, b) = (*tri.get(usize::from(k).checked_sub(1)?)?, *tri.get(usize::from(k) % 3)?);
             Some((a.min(b), a.max(b), c))
         })
@@ -191,8 +223,16 @@ pub struct FieldReport {
     /// every level with a free vertex): the field is valid, but smoother with more sweeps. A closed surface no curve pins (a whole sphere) may
     /// stop so: turning its whole field barely changes the energy, and the sweeps creep.
     pub stopped: usize,
-    /// The directions' turn (radians, root mean square) in the last sweep on the mesh's own level.
+    /// The directions' turn in the last sweep on the mesh's own level, as
+    /// [`FieldOptions::tolerance`] measures it: the root mean square of the chords 2 sin(θ/2) of
+    /// the turns θ (θ in radians for small turns; 0.765 for 45°, the most a cross can turn).
     pub change: f64,
+    /// The name of the field device opened ([`FieldBackend::Device`]), whether or not it swept a
+    /// level of this field.
+    pub device: Option<String>,
+    /// The levels of the orientation field it swept: 0 when all are smaller than
+    /// [`FieldOptions::device_min_vertices`], which the CPU sweeps.
+    pub device_levels: usize,
 }
 
 /// A cross field: per vertex, a unit normal and one unit tangent of the cross.
@@ -323,6 +363,62 @@ fn carry(o: P, from: P, to: P) -> P {
     unit(v).unwrap_or_else(|| any_tangent(to))
 }
 
+/// Gauss–Seidel sweeps of `state` over `phases` until the mean of the moves `step` reports in a
+/// sweep is at most `tolerance` or `max_sweeps` have run: (sweeps, settled, the last sweep's
+/// mean). `step(v, state)` is vertex `v`'s new value and how far it moved; each phase reads only
+/// other colours, so its steps are independent and run in fixed blocks (the same bits on any
+/// thread count). Cancellable between sweeps and after the last
+/// ([`fieldcraft_model::progress::check`]). The
+/// orientation and the position field both sweep with it.
+fn sweeps(
+    phases: &[Vec<u32>],
+    state: &mut [P],
+    max_sweeps: usize,
+    tolerance: f64,
+    step: impl Fn(u32, &[P]) -> (P, f64) + Sync + Send,
+) -> Result<(usize, bool, f64)> {
+    let free: usize = phases.iter().map(Vec::len).sum();
+    let mut scratch: Vec<(P, f64)> = vec![(X, 0.0); phases.iter().map(Vec::len).max().unwrap_or(0)];
+    settle(free, max_sweeps, tolerance, || {
+        let mut total = 0.0;
+        for phase in phases {
+            let Some(out) = scratch.get_mut(..phase.len()) else { continue };
+            let read: &[P] = state;
+            fieldcraft_parallel::chunks_mut(out, GRAIN, |k, chunk| {
+                for (i, slot) in chunk.iter_mut().enumerate() {
+                    *slot = step(phase.get(k * GRAIN + i).copied().unwrap_or(0), read);
+                }
+            });
+            for (&v, &(x, m)) in phase.iter().zip(out.iter()) {
+                total += m;
+                if let Some(slot) = state.get_mut(v as usize) {
+                    *slot = x;
+                }
+            }
+        }
+        Ok(total)
+    })
+}
+
+/// Sweeps until the mean move over the `free` vertices is at most `tolerance` or `max_sweeps`
+/// have run: (sweeps, settled, the last sweep's mean). `sweep` runs one sweep and returns the sum
+/// of its moves; cancellable between sweeps. The CPU's sweeps and a device's both stop by it.
+fn settle(free: usize, max_sweeps: usize, tolerance: f64, mut sweep: impl FnMut() -> Result<f64>) -> Result<(usize, bool, f64)> {
+    let mut last = 0.0;
+    for k in 0..max_sweeps {
+        fieldcraft_model::progress::check()?;
+        let total = sweep()?;
+        last = if free > 0 { total / free as f64 } else { 0.0 };
+        if last <= tolerance {
+            fieldcraft_model::progress::check()?;
+            return Ok((k + 1, true, last));
+        }
+    }
+    fieldcraft_model::progress::check()?;
+    // No sweep at all leaves a level with free vertices unsmoothed: it has not settled.
+    Ok((max_sweeps, free == 0, last))
+}
+
 /// How far a direction moved, as 1 − cos of the turn (the cross's representatives considered).
 fn moved(old: P, new: P, n: P) -> f64 {
     // Never below 0, though rounding can put a unit vector's dot product above 1.
@@ -340,6 +436,21 @@ fn any_tangent(n: P) -> P {
 /// The fallbacks of lookups that cannot miss (every per-vertex list of a level has its length).
 const X: P = [1.0, 0.0, 0.0];
 const Z: P = [0.0, 0.0, 1.0];
+
+/// The direction of a surface normal or a curve's chord, however short: one whose length squared
+/// would underflow (a triangle with sides near 1e-80) is scaled by its largest component first.
+/// Any other is [`unit`]'s, bit for bit.
+fn direction(v: P) -> Option<P> {
+    let m = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    if m > 0.0 && m * m < f64::MIN_POSITIVE / f64::EPSILON { unit(v.map(|x| x / m)) } else { unit(v) }
+}
+
+/// The weighted mean of points, in their order (the plain mean when the weights add up to
+/// nothing; the origin for no points).
+fn mean(pts: impl Iterator<Item = (P, f64)>) -> P {
+    let (s, w, c, k) = pts.fold(([0.0; 3], 0.0, [0.0; 3], 0usize), |(s, w, c, k), (p, a)| (add(s, scale(p, a)), w + a, add(c, p), k + 1));
+    if w > 0.0 { scale(s, 1.0 / w) } else { scale(c, 1.0 / k.max(1) as f64) }
+}
 
 /// A vertex's place on the next coarser level when it has none (see [`Level::coarsen`]).
 const ISOLATED: u32 = u32::MAX;
@@ -364,13 +475,29 @@ fn graph_edges(g: &Graph, n: usize) -> Vec<(u32, u32, f64)> {
     (0..n as u32).flat_map(|a| g.of(a).iter().filter(move |(b, _)| *b > a).map(move |&(b, w)| (a, b, w))).collect()
 }
 
+/// Where the position field's lattice must pass at a vertex ([`position`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pin {
+    Free,
+    /// A lattice line runs through the point along the unit direction (a curve's tangent).
+    Line(P, P),
+    /// A lattice point lies at the point (a corner).
+    Point(P),
+}
+
 /// One level of the hierarchy.
 struct Level {
     normals: Vec<P>,
     areas: Vec<f64>,
+    /// The vertices' places: the mesh's points, and on a coarser level the area-weighted mean of
+    /// the points it merges, or its pin's point, so that its tangent plane holds the pin (the
+    /// position field's; the orientation field does not read them).
+    points: Vec<P>,
     graph: Graph,
     /// The direction a curve fixes, square to the normal.
     fixed: Vec<Option<P>>,
+    /// The position field's constraints.
+    pins: Vec<Pin>,
 }
 
 impl Level {
@@ -384,6 +511,14 @@ impl Level {
 
     fn area(&self, v: u32) -> f64 {
         self.areas.get(v as usize).copied().unwrap_or(0.0)
+    }
+
+    fn point(&self, v: u32) -> P {
+        self.points.get(v as usize).copied().unwrap_or([0.0; 3])
+    }
+
+    fn pin(&self, v: u32) -> Pin {
+        self.pins.get(v as usize).copied().unwrap_or(Pin::Free)
     }
 
     /// How well `a` and `b` suit merging: normals that agree and areas alike score highest (so
@@ -451,6 +586,7 @@ impl Level {
             }
         }
         let (mut normals, mut areas, mut fixed) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut points, mut pins) = (Vec::new(), Vec::new());
         for list in &members {
             let sum = |f: &dyn Fn(u32) -> P| list.iter().fold([0.0; 3], |s, &x| add(s, f(x)));
             let nc = unit(sum(&|x| scale(self.normal(x), self.area(x)))).or_else(|| unit(sum(&|x| self.normal(x)))).unwrap_or(Z);
@@ -465,9 +601,24 @@ impl Level {
                     }))
                 },
             );
+            let coarse_fixed = average.and_then(|s| tangent(s, nc));
+            // A coarse pin: the first member's corner, else a line along the coarse constraint
+            // through the mean of the members' lines' points.
+            let corner = list.iter().find_map(|&x| if let Pin::Point(p) = self.pin(x) { Some(p) } else { None });
+            let lines: Vec<P> = list.iter().filter_map(|&x| if let Pin::Line(p, _) = self.pin(x) { Some(p) } else { None }).collect();
+            let pin = match (corner, coarse_fixed) {
+                (Some(p), _) => Pin::Point(p),
+                (None, Some(t)) if !lines.is_empty() => Pin::Line(mean(lines.iter().map(|&p| (p, 1.0))), t),
+                _ => Pin::Free,
+            };
+            points.push(match pin {
+                Pin::Point(p) | Pin::Line(p, _) => p,
+                Pin::Free => mean(list.iter().map(|&x| (self.point(x), self.area(x)))),
+            });
+            pins.push(pin);
             normals.push(nc);
             areas.push(list.iter().map(|&x| self.area(x)).sum::<f64>());
-            fixed.push(average.and_then(|s| tangent(s, nc)));
+            fixed.push(coarse_fixed);
         }
         // Coarse edges: the fine edges between different coarse vertices, weights added in the
         // fine edges' order (a stable sort).
@@ -487,12 +638,18 @@ impl Level {
             }
         }
         let graph = graph(normals.len(), &merged);
-        Some((Level { normals, areas, graph, fixed }, up))
+        Some((Level { normals, areas, points, graph, fixed, pins }, up))
     }
 
     /// The colour phases: vertices coloured greedily in index order (each the smallest colour no
     /// smaller neighbour has), the free vertices of each colour ascending.
     fn phases(&self) -> Vec<Vec<u32>> {
+        self.phases_of(|v| self.fixed.get(v).is_some_and(Option::is_none))
+    }
+
+    /// The colours of [`Level::phases`] with the vertices `moves` keeps, each ascending (a colour
+    /// none of whose vertices moves stays, empty).
+    fn phases_of(&self, moves: impl Fn(usize) -> bool) -> Vec<Vec<u32>> {
         let mut colour = vec![0usize; self.len()];
         let mut phases: Vec<Vec<u32>> = Vec::new();
         let mut taken: Vec<bool> = Vec::new();
@@ -511,7 +668,7 @@ impl Level {
             if phases.len() <= c {
                 phases.resize(c + 1, Vec::new());
             }
-            if self.fixed.get(v).is_some_and(Option::is_none) {
+            if moves(v) {
                 phases[c].push(v as u32);
             }
         }
@@ -531,43 +688,6 @@ impl Level {
             q = tangent(next, n).unwrap_or(a);
         }
         q
-    }
-
-    /// Gauss–Seidel sweeps over `phases` until the mean of 1 − cos of the directions' turns in a
-    /// sweep is at most `tolerance` or `max_sweeps` have run: (sweeps, settled, the last sweep's
-    /// mean). Cancellable between sweeps ([`fieldcraft_model::progress::check`]).
-    fn smooth(&self, phases: &[Vec<u32>], dirs: &mut [P], max_sweeps: usize, tolerance: f64) -> Result<(usize, bool, f64)> {
-        let free: usize = phases.iter().map(Vec::len).sum();
-        let mut scratch: Vec<(P, f64)> = vec![(X, 0.0); phases.iter().map(Vec::len).max().unwrap_or(0)];
-        let mut last = 0.0;
-        for sweep in 0..max_sweeps {
-            fieldcraft_model::progress::check()?;
-            let mut total = 0.0;
-            for phase in phases {
-                let Some(out) = scratch.get_mut(..phase.len()) else { continue };
-                // Each phase reads only other colours, so its updates and turns are independent.
-                let read: &[P] = dirs;
-                fieldcraft_parallel::chunks_mut(out, GRAIN, |k, chunk| {
-                    for (i, slot) in chunk.iter_mut().enumerate() {
-                        let v = phase.get(k * GRAIN + i).copied().unwrap_or(0);
-                        let d = self.update(v, read);
-                        *slot = (d, moved(read.get(v as usize).copied().unwrap_or(X), d, self.normal(v)));
-                    }
-                });
-                for (&v, &(d, turned)) in phase.iter().zip(out.iter()) {
-                    total += turned;
-                    if let Some(slot) = dirs.get_mut(v as usize) {
-                        *slot = d;
-                    }
-                }
-            }
-            last = if free > 0 { total / free as f64 } else { 0.0 };
-            if last <= tolerance {
-                return Ok((sweep + 1, true, last));
-            }
-        }
-        // No sweep at all leaves a level with free vertices unsmoothed: it has not settled.
-        Ok((max_sweeps, free == 0, last))
     }
 
     /// The deterministic start on the coarsest level: fixed directions where curves fix them,
@@ -611,6 +731,35 @@ impl Level {
 
 /// The cross field of `input` (see the module docs).
 pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossField> {
+    cross_field_on(input, options, || device::open(options.backend))
+}
+
+/// [`cross_field`] on the device `open` gives (none: the CPU), opened once the input is checked.
+fn cross_field_on(
+    input: &FieldInput,
+    options: &FieldOptions,
+    open: impl FnOnce() -> Result<Option<Box<dyn device::FieldDevice>>>,
+) -> Result<CrossField> {
+    let prepared = prepare(input, options)?;
+    // A cancel while the hierarchy was made comes before a device that cannot open.
+    fieldcraft_model::progress::check()?;
+    let mut dev = open()?;
+    orient(&prepared, options, &mut dev)
+}
+
+/// A mesh's hierarchy with its constraints: what the orientation and the position fields both
+/// smooth on.
+struct Prepared {
+    /// Each level with the map of its vertices to the next coarser level's (empty on the last).
+    levels: Vec<(Level, Vec<u32>)>,
+    surface_normals: Vec<P>,
+    constrained: Vec<bool>,
+    corners: usize,
+}
+
+/// The checked input's normals, constraints and hierarchy.
+fn prepare(input: &FieldInput, options: &FieldOptions) -> Result<Prepared> {
+    fieldcraft_model::progress::check()?;
     if options.max_sweeps > MAX_SWEEPS {
         return Err(Error::Invalid(format!("at most {MAX_SWEEPS} sweeps per level, got {}", options.max_sweeps)));
     }
@@ -645,11 +794,11 @@ pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossFi
         for &v in tri {
             let v = v as usize;
             sums[v] = add(sums[v], c);
-            first[v] = first[v].or(unit(c));
+            first[v] = first[v].or_else(|| direction(c));
             areas[v] += norm(c) / 6.0;
         }
     }
-    let mut normals: Vec<P> = sums.iter().zip(&first).map(|(s, f)| unit(*s).or(*f).unwrap_or(Z)).collect();
+    let mut normals: Vec<P> = sums.iter().zip(&first).map(|(s, f)| direction(*s).or(*f).unwrap_or(Z)).collect();
     let surface_normals = normals.clone();
 
     // Constraints: a vertex with exactly two curve edges, both of one curve, and not a declared
@@ -659,20 +808,35 @@ pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossFi
     ends.sort_unstable();
     ends.dedup();
     let mut fixed: Vec<Option<P>> = vec![None; n];
-    let mut corners = 0;
+    // The position field's: a lattice line along a curve, a lattice point at a corner.
+    let mut pins = vec![Pin::Free; n];
+    for &v in input.corners {
+        if let Some(pin) = pins.get_mut(v as usize) {
+            *pin = Pin::Point(pt(v));
+        }
+    }
     for group in ends.chunk_by(|x, y| x.0 == y.0) {
         let v = group[0].0 as usize;
-        match group {
-            [(_, p, c), (_, q, d)] if c == d && input.corners.binary_search(&(v as u32)).is_err() && unit(sub(pt(*q), pt(*p))).is_some() => {
-                let t = unit(sub(pt(*q), pt(*p))).unwrap_or(X);
-                // The normal turned square to the tangent; the tangent kept exactly. A normal along
-                // the chord leaves only rounding once flattened (relative to its length, below the
-                // √ε that [`transport`] trusts too), whose direction is noise: any tangent then.
-                let f = flat(normals[v], t);
-                normals[v] = if norm(f) > f64::EPSILON.sqrt() * norm(normals[v]) { unit(f) } else { None }.unwrap_or_else(|| any_tangent(t));
-                fixed[v] = Some(t);
-            }
-            _ => corners += 1,
+        pins[v] = Pin::Point(pt(v as u32));
+        let chord = match group {
+            [(_, p, c), (_, q, d)] if c == d && input.corners.binary_search(&(v as u32)).is_err() => direction(sub(pt(*q), pt(*p))),
+            _ => None,
+        };
+        if let Some(t) = chord {
+            // The normal turned square to the tangent; the tangent kept exactly. A normal along
+            // the chord leaves only rounding once flattened (relative to its length, below the
+            // √ε that [`transport`] trusts too), whose direction is noise: any tangent then.
+            let f = flat(normals[v], t);
+            normals[v] = if norm(f) > f64::EPSILON.sqrt() * norm(normals[v]) { unit(f) } else { None }.unwrap_or_else(|| any_tangent(t));
+            fixed[v] = Some(t);
+            pins[v] = Pin::Line(pt(v as u32), t);
+        }
+    }
+    // Every corner holds a point, declared or found, and so does every curve node given.
+    let corners = pins.iter().filter(|p| matches!(p, Pin::Point(_))).count();
+    for &v in input.nodes {
+        if let Some(pin) = pins.get_mut(v as usize).filter(|p| matches!(p, Pin::Line(..))) {
+            *pin = Pin::Point(pt(v));
         }
     }
 
@@ -680,7 +844,7 @@ pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossFi
     let edges: Vec<(u32, u32, f64)> = mesh_edges(input.triangles).into_iter().map(|(a, b)| (a, b, 1.0)).collect();
     let constrained: Vec<bool> = fixed.iter().map(Option::is_some).collect();
     // Each level with the map of its vertices to the next coarser level's (empty on the last).
-    let mut levels = vec![(Level { normals, areas, graph: graph(n, &edges), fixed }, Vec::new())];
+    let mut levels = vec![(Level { normals, areas, points: input.points.to_vec(), graph: graph(n, &edges), fixed, pins }, Vec::new())];
     while levels.len() < MAX_LEVELS {
         let Some((next, up)) = levels.last().and_then(|(l, _)| l.coarsen()) else { break };
         if let Some(last) = levels.last_mut() {
@@ -688,15 +852,31 @@ pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossFi
         }
         levels.push((next, Vec::new()));
     }
+    Ok(Prepared { levels, surface_normals, constrained, corners })
+}
 
+/// The squared half-angle form of a tolerance in radians the sweeps compare with (see
+/// [`orient`]).
+fn sweep_tolerance(tolerance: f64) -> f64 {
+    let s = 0.5 * tolerance.min(std::f64::consts::PI);
+    2.0 * s * s
+}
+
+/// The orientation field on a prepared hierarchy, smoothed coarse to fine (on `dev` where one is
+/// given and a level is large enough).
+fn orient(prepared: &Prepared, options: &FieldOptions, dev: &mut Option<Box<dyn device::FieldDevice>>) -> Result<CrossField> {
+    let Prepared { levels, surface_normals, constrained, corners } = prepared;
     // The sweeps compare the mean of 1 − cos θ = 2 sin²(θ/2) with the tolerance's, taking
     // sin(θ/2) as θ/2 (no maths library: relative error θ²/24, 4·10⁻¹⁰ at the default); the mean
     // of θ²/2 is the root-mean-square turn squared over two.
-    let tolerance = {
-        let s = 0.5 * options.tolerance.min(std::f64::consts::PI);
-        2.0 * s * s
+    let tolerance = sweep_tolerance(options.tolerance);
+    let mut report = FieldReport {
+        levels: levels.len(),
+        constrained: constrained.iter().filter(|c| **c).count(),
+        corners: *corners,
+        device: dev.as_ref().map(|d| d.name()),
+        ..FieldReport::default()
     };
-    let mut report = FieldReport { levels: levels.len(), constrained: constrained.iter().filter(|c| **c).count(), corners, ..FieldReport::default() };
     let mut dirs: Vec<P> = Vec::new();
     let mut coarse: Option<&Level> = None;
     for (k, (level, up)) in levels.iter().enumerate().rev() {
@@ -716,20 +896,20 @@ pub fn cross_field(input: &FieldInput, options: &FieldOptions) -> Result<CrossFi
                 .collect(),
         };
         let phases = level.phases();
-        let (sweeps, settled, change) = level.smooth(&phases, &mut dirs, options.max_sweeps, tolerance)?;
-        report.sweeps += sweeps;
-        if !settled {
-            report.stopped += 1;
-        }
+        let view = device::DeviceLevel::orientation(level, &phases);
+        let swept = device::smooth(dev.as_mut(), options.device_min_vertices, &view, &mut dirs, options.max_sweeps, tolerance)?;
+        report.sweeps += swept.sweeps;
+        report.device_levels += usize::from(swept.on_device);
+        report.stopped += usize::from(!swept.settled);
         if k == 0 {
-            // Back from the mean of 1 − cos θ to the root-mean-square turn the same way.
-            report.change = 2.0 * (0.5 * change).sqrt();
+            // The mean of 1 − cos θ = 2 sin²(θ/2) back to the root mean square of 2 sin(θ/2).
+            report.change = 2.0 * (0.5 * swept.change).sqrt();
             report.colours = phases.len();
         }
         coarse = Some(level);
     }
-    let normals = levels.into_iter().next().map(|(l, _)| l.normals).unwrap_or_default();
-    Ok(CrossField { normals, surface_normals, directions: dirs, constrained, report })
+    let normals = levels.first().map(|(l, _)| l.normals.clone()).unwrap_or_default();
+    Ok(CrossField { normals, surface_normals: surface_normals.clone(), directions: dirs, constrained: constrained.clone(), report })
 }
 
 impl CrossField {
@@ -849,5 +1029,7 @@ impl CrossField {
     }
 }
 
+pub mod device;
+pub mod position;
 #[cfg(test)]
 mod tests;
