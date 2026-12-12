@@ -467,7 +467,7 @@ pub(super) fn add_tets(model: &mut fieldcraft_model::Model, body: &str, face_nam
 pub const PLANAR: CommandSpec = CommandSpec {
     id: "mesh.planar",
     label: "2D Section Mesh",
-    params: r#"{"size": 1.0 (default the global size, mesh.size.global; required without one), "kind": "quad4|quad8|tri3|tri6" (default quad4), and either "polygon": [[x, y], ...] with optional "holes": [[[x, y], ...], ...] and "name": "Plane" (the body name its tags use), or "body": "Body1", "face": "F2:top", "tolerance": 0.05 (a planar face of an open design, parallel to XY); optional "max_elements": 1000000 (1..=4000000)} — meshes the planar region with 2D elements in the XY plane (a face at z = c is meshed at z = 0) for plane stress, plane strain or axisymmetric sections (x the radius, Y the axis): free quadrilaterals (or constrained Delaunay triangles) of about `size`, mid-side nodes on the boundary for quadratic kinds. Replaces the body's mesh (as mesh.tet.generate), then adds nodes and elements after the largest existing labels and tags them: the elements with the face (polygon: face `area` of body `name`), the boundary element edges with edges named after the neighbouring face of the body (polygon: `e1`, `e2`, … side by side, the outer loop then each hole, and vertices `v1`, … at the corners), so sets on those edges carry loads and boundary conditions"#,
+    params: r#"{"size": 1.0 (default the global size, mesh.size.global, else 1/25 of the region's bounding-box diagonal), "kind": "quad4|quad8|tri3|tri6" (default quad4), and either "polygon": [[x, y], ...] with optional "holes": [[[x, y], ...], ...] and "name": "Plane" (the body name its tags use), or "body": "Body1", "face": "F2:top", "tolerance": 0.05 (a planar face of an open design, parallel to XY); optional "max_elements": 1000000 (1..=4000000)} — meshes the planar region with 2D elements in the XY plane (a face at z = c is meshed at z = 0) for plane stress, plane strain or axisymmetric sections (x the radius, Y the axis): free quadrilaterals (or constrained Delaunay triangles) of about `size`, mid-side nodes on the boundary for quadratic kinds. Replaces the body's mesh (as mesh.tet.generate), then adds nodes and elements after the largest existing labels and tags them: the elements with the face (polygon: face `area` of body `name`), the boundary element edges with edges named after the neighbouring face of the body (polygon: `e1`, `e2`, … side by side, the outer loop then each hole, and vertices `v1`, … at the corners), so sets on those edges carry loads and boundary conditions"#,
     form: Some(super::forms::PLANAR),
     kind: CommandKind::Model,
     requires: &[],
@@ -497,14 +497,10 @@ fn planar(s: &mut Session, p: &Value) -> Result<Value> {
     use fieldcraft_model::Entity;
 
     let p = &super::sizes::sized(s, p);
-    if p.get("size").is_none_or(Value::is_null) {
-        return Err(super::sizes::no_size());
-    }
-    let size = p
-        .get("size")
-        .and_then(Value::as_f64)
-        .filter(|v| *v > 0.0 && v.is_finite())
-        .ok_or_else(|| super::wrong(p, "size", ProblemKind::NotPositive))?;
+    let given = match p.get("size").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(v.as_f64().filter(|v| *v > 0.0 && v.is_finite()).ok_or_else(|| super::wrong(p, "size", ProblemKind::NotPositive))?),
+    };
     let kind = match p.get("kind") {
         None => ElementKind::Quad4,
         Some(k) => k
@@ -562,6 +558,10 @@ fn planar(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(EngineError::Params("give either `polygon` (and `holes`) or `body` with `face` and `tolerance`".into())),
     };
+    let size = match given {
+        Some(size) => size,
+        None => super::sizes::DEFAULT_RELATIVE_SIZE * region_diagonal(&loops)?,
+    };
     let m = mesh_region(&loops, kind, size, &opts)?;
 
     // Replace the body's mesh (replace.rs); other bodies and the definitions stay.
@@ -608,6 +608,19 @@ fn planar(s: &mut Session, p: &Value) -> Result<Value> {
         "edges": edges,
     });
     Ok(cleared.report(s, reply))
+}
+
+/// The diagonal of the bounding box of a planar region's loops; an error when it has no extent.
+fn region_diagonal(loops: &[Vec<fieldcraft_mesh::planar::Curve>]) -> Result<f64> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in loops.iter().flatten().flat_map(|c| &c.points) {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let diagonal = (0..2).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    if diagonal > 0.0 && diagonal.is_finite() { Ok(diagonal) } else { Err(EngineError::Params("the region has no extent".into())) }
 }
 
 /// The body `mesh.planar` fills: `body`, or the polygon's `name` (default `Plane`).

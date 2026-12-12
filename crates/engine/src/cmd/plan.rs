@@ -74,6 +74,7 @@ mod blocks;
 mod decompose;
 mod pillow;
 
+use super::sizes::DEFAULT_RELATIVE_SIZE;
 use crate::requirement::Requirement;
 use crate::schema::ProblemKind;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
@@ -102,8 +103,6 @@ fn show_for(s: &Session) -> impl Fn(Quantity, f64) -> String + use<> {
 pub const DEFAULT_MAX_ELEMENTS: usize = 300_000;
 /// The most a plan may aim at.
 const MAX_ELEMENTS: usize = 5_000_000;
-/// Element size by default, as a fraction of the body's bounding-box diagonal (as the meshers).
-const DEFAULT_RELATIVE_SIZE: f64 = 1.0 / 25.0;
 /// The finest tessellation a plan asks for, as a fraction of the diagonal (as the meshers take).
 const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
 /// The share of the body's volume the chords of its curved faces may cost at the plan's size: a

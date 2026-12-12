@@ -2660,7 +2660,7 @@ const PLANAR_HOLES: usize = 10_000;
 const PLANAR_HOLE: Field = table("", "Hole", D::Length, &["x", "y"], PLANAR_POINTS);
 
 pub const PLANAR: &[Field] = &[
-    positive("size", "Element size", D::Length).help("Target element edge length; required without a global size.").hint("the global size"),
+    positive("size", "Element size", D::Length).help("Target element edge length.").hint("the global size, else 1/25 of the region's diagonal"),
     choice("kind", "Element", &[("quad4", "quad4"), ("quad8", "quad8"), ("tri3", "tri3"), ("tri6", "tri6")])
         .help("The 2D element type.")
         .def("\"quad4\""),
@@ -2676,7 +2676,7 @@ pub const PLANAR: &[Field] = &[
 ];
 
 pub const SHELL: &[Field] = &[
-    positive("size", "Element size", D::Length).help("Target element edge length; required without a global size.").hint("the global size"),
+    positive("size", "Element size", D::Length).help("Target element edge length.").hint("the global size, else 1/25 of the bodies' diagonal"),
     choice("kind", "Elements", &[("tri3", "Triangles (tri3)"), ("quad4", "Quadrilaterals (quad4)")])
         .help("Quadrilaterals: the triangles remeshed at twice the size, recombined in pairs and split once.")
         .def("\"tri3\""),
