@@ -3069,6 +3069,8 @@ impl ModelApp {
                 }
                 Value::Object(out)
             }
+            selection::Target::Face => selection::with_face(&params, &self.pick.selection, command == "geometry.face.absorb")
+                .ok_or("no face is selected: pick a face with Select: Faces")?,
             selection::Target::Body => {
                 let bodies = selection::bodies(&self.pick.selection).ok_or("no geometry is selected: pick the solid with Select: Bodies")?;
                 let mut out = params.as_object().cloned().unwrap_or_default();
@@ -3347,8 +3349,7 @@ impl ModelApp {
     /// On opening, picks the parameters already hold (an edited seed's edges) become the selection,
     /// and a form opened with nothing of its own takes what is already picked. A form whose
     /// target is a set leaves a set it opened with until something is picked. New Set follows
-    /// the selection itself ([`set_form::sync`]); a point form places its point with its own
-    /// button.
+    /// the selection itself ([`set_form::sync`]); a point form places its point at each pick.
     fn follow_form_picks(&mut self) {
         let Some(d) = self.dialog.as_ref() else { return };
         if set_form::is_set_form(d.command) {
@@ -3356,7 +3357,7 @@ impl ModelApp {
         }
         let Ok(params) = serde_json::from_str::<Value>(&d.text) else { return };
         let Some(target) = selection::target(d.command, &params) else { return };
-        if matches!(target, selection::Target::Members | selection::Target::Position | selection::Target::DatumPoint) {
+        if target == selection::Target::Members {
             return;
         }
         let generation = self.pick.generation;
@@ -3400,6 +3401,10 @@ impl ModelApp {
             selection::Target::Faces => {
                 out.remove("faces");
             }
+            selection::Target::Face => {
+                out.remove("face");
+                out.remove("into");
+            }
             // What the hex method was held to goes: it finds its own again.
             selection::Target::HexMethod => {
                 for key in crate::mesher_form::HELD {
@@ -3424,7 +3429,7 @@ impl ModelApp {
                     }
                 }
             }
-            // The solid stays when the picks are cleared.
+            // The solid, and a point placed at the picks, stay when the picks are cleared.
             selection::Target::Body
             | selection::Target::ExtrudeFaces
             | selection::Target::Members

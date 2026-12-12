@@ -417,7 +417,6 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     if app.dialog.as_ref().is_some_and(|d| crate::set_form::is_set_form(d.command)) {
         return crate::set_form::show(app, ui, t, bounds, anchor);
     }
-    let selected = (!app.pick.selection.is_empty()).then(|| app.pick.selection.summary());
     // The picked box's lines, for a form the picks flow into.
     let picked_lines = (!app.pick.selection.is_empty()).then(|| crate::set_form::picked_lines(app));
     let mut clear_picks = false;
@@ -450,7 +449,15 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The Midsurface form: the walls of its solid, looked up once per model and form state.
     let mid = app.dialog.as_ref().is_some_and(|d| d.command == crate::midsurface_form::COMMAND);
     let proposed = if mid { app.midsurface_proposal() } else { None };
-    let words = if hex || mid { app.face_words() } else { std::sync::Arc::default() };
+    // Forms that show picked faces name them in words.
+    let named = app.dialog.as_ref().is_some_and(|d| {
+        matches!(
+            d.command,
+            "geometry.faces.merge" | "geometry.face.split" | "geometry.face.absorb" | "geometry.datum.point" | "geometry.datum.point.edit"
+        )
+    });
+    let words = if hex || mid || named { app.face_words() } else { std::sync::Arc::default() };
+    let surfaces = !app.session.surfaces.is_empty();
     let warm = t.warm;
     let mut show_uncovered = false;
     let active_slot = app.hex_slot();
@@ -513,7 +520,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         )
     );
     let divides = crate::pick_form::divides(spec.id);
-    let (mut invalid, mut create, mut hover_body, mut use_selection, mut switch_step) = (0, None, None, false, None);
+    let (mut invalid, mut create, mut hover_body, mut switch_step) = (0, None, None, None);
     let ctx = ui.ctx().clone();
     let side = kit::frame::Side::Left;
     let frame = kit::Panel::feature_frame(&ctx, kit::LayoutMode::current(&ctx), side);
@@ -533,230 +540,273 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let mut attempted = false;
     let shown = docked_card(&ctx, &card, egui::Id::unique(FORM), bounds, |ui| {
         out = card.feature(ui, heading, false, missing.is_empty(), |ui| {
-        // The rows lay out within the card's width: a wide row wraps or elides, never widens it.
-        ui.set_max_width(inner_width());
-        if let Some(point @ (selection::Target::Position | selection::Target::DatumPoint)) = target {
-            kit::section_heading(ui, "Target");
-            ui.vertical(|ui| {
-                let tip = if point == selection::Target::Position {
-                    "Puts the point at what is selected: a vertex or node, the centre of a hole (its faces or rim), or the centroid of faces and edges"
+            // The rows lay out within the card's width: a wide row wraps or elides, never widens it.
+            ui.set_max_width(inner_width());
+            // A point goes where the view's picks are, as they are made.
+            if let Some(point @ (selection::Target::Position | selection::Target::DatumPoint)) = target {
+                let hint = if point == selection::Target::Position {
+                    "Click a vertex, a node, a hole's faces or rim, or faces and edges for their centre."
                 } else {
-                    "Puts the point on what is selected: a vertex, an edge's midpoint, a face's centre, or the centre of a hole or of several items"
+                    "Click a vertex, an edge (its midpoint), a face (its centre) or a hole's rim."
                 };
-                use_selection = kit::button(ui, "Use selection", kit::Button::Enabled(selected.is_some())).backing_on_hover_text(tip).clicked();
-                match &selected {
-                    Some(text) => ui.add(egui::Label::new(RichText::new(text).color(t.pick_selected)).wrap()),
-                    None => ui.add(egui::Label::new(RichText::new("Pick in the viewport, or choose below").color(t.text_dim)).wrap()),
-                };
-            });
-        }
-        // The typed fields edit the parameters' object (every command has a form, and the form
-        // and the control channel only ever store an object).
-        match (spec.form, params.as_object().cloned()) {
-            (Some(fields), Some(mut obj)) => {
-                // A one-of choice is a row of options, then the picks, then the fields.
-                let mut rows_changed = false;
-                if spec_id == "mesh.size.set" {
-                    rows_changed |= crate::pick_form::region_row(ui, &mut obj);
-                }
-                if size_line.is_some() {
-                    rows_changed |= crate::mesher_form::bodies_row(ui, &mut obj);
-                    // The mesher meshes at the global size: a size from an earlier run would win.
-                    rows_changed |= obj.remove("size").is_some();
-                }
-                if let Some(card) = &mid_card {
-                    let body = obj.get("body").and_then(Value::as_str).filter(|b| !b.is_empty());
-                    let clicks = crate::midsurface_form::boxes(ui, card, body, form_id, t.accent_ink, warm);
-                    if let Some(i) = clicks.toggled {
-                        crate::midsurface_form::toggle(card, i, &mut obj);
-                        rows_changed = true;
+                kit::status_line(ui, hint, kit::StatusTone::Dim);
+            }
+            // The typed fields edit the parameters' object (every command has a form, and the form
+            // and the control channel only ever store an object).
+            match (spec.form, params.as_object().cloned()) {
+                (Some(fields), Some(mut obj)) => {
+                    // A one-of choice is a row of options, then the picks, then the fields.
+                    let mut rows_changed = false;
+                    if spec_id == "mesh.size.set" {
+                        rows_changed |= crate::pick_form::region_row(ui, &mut obj);
                     }
-                    show_uncovered = clicks.show_uncovered;
-                }
-                if picks_shown && let Some(lines) = &picked_lines {
-                    clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked", None);
-                }
-                if size_line.is_some() {
-                    rows_changed |= crate::mesher_form::order_row(ui, fields, &mut obj);
-                }
-                if divides {
-                    rows_changed |= crate::pick_form::divide_row(ui, form_id, &mut obj, divide);
-                }
-                // A mesher's form and Global Size's are short enough to need no heading.
-                if size_line.is_none() && !mid && spec_id != "mesh.size.global" {
-                    kit::section_heading(ui, "Parameters");
-                }
-                let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
-                let step = obj.get("step").and_then(Value::as_str);
-                let field_choices = (spec.id == "results.contour")
-                    .then(|| fieldcraft_engine::results::Field::form_choices(session, step))
-                    .flatten()
-                    .map(|(ids, _)| ids.into_iter().map(String::from).collect::<Vec<_>>());
-                ui.data_mut(|d| {
-                    let id = egui::Id::unique(crate::form::FIELD_CHOICES);
-                    match field_choices {
-                        Some(ids) => {
-                            d.insert_temp(id, ids);
-                        }
-                        None => {
-                            d.remove::<Vec<String>>(id);
+                    if spec_id == "geometry.face.absorb" {
+                        rows_changed |= crate::pick_form::absorb_row(ui, &mut obj);
+                    }
+                    if spec_id == "mesh.surface.check" && surfaces {
+                        rows_changed |= crate::pick_form::surface_row(ui, &mut obj);
+                    }
+                    // What the picks put in a one-pick form, in words, with Clear.
+                    let word = |body: &str, face: &str| words.get(&(body.to_string(), face.to_string())).cloned().unwrap_or_else(|| face.to_string());
+                    if target == Some(selection::Target::Face) {
+                        let face = obj.get("face").and_then(|f| Some((f.get("body")?.as_str()?.to_string(), f.get("face")?.as_str()?.to_string())));
+                        let absorb = spec_id == "geometry.face.absorb";
+                        let (value, note) = match &face {
+                            Some((b, f)) => {
+                                let into = obj.get("into").and_then(Value::as_str).map(|i| format!("into {}", word(b, i)));
+                                let note = match (absorb, into) {
+                                    (true, Some(into)) => into,
+                                    (true, None) => "into the neighbour sharing the longest edges; click a neighbour to choose".into(),
+                                    (false, _) => format!("on {b}"),
+                                };
+                                (word(b, f), Some(note))
+                            }
+                            None => ("Not picked".to_string(), Some("Click the face in the view".to_string())),
+                        };
+                        if crate::pick_form::held_box(ui, "Face", &value, note.as_deref(), face.is_some(), "form:face") {
+                            rows_changed |= obj.remove("face").is_some() | obj.remove("into").is_some();
+                            clear_picks = true;
                         }
                     }
-                });
-                let cx = crate::form::Context {
-                    units: &units,
-                    names: &|c| {
-                        let mut names = session.names(c);
-                        if c == fieldcraft_engine::schema::Collection::Set
-                            && let Some(p) = &pending
-                            && !names.contains(p)
+                    if target == Some(selection::Target::Body) && spec_id != crate::midsurface_form::COMMAND {
+                        let body = obj.get("body").and_then(Value::as_str).filter(|b| !b.is_empty());
+                        let note = if body.is_some() { "Click another body to change" } else { "Click the body in the view" };
+                        crate::pick_form::held_box(ui, "Body", body.unwrap_or("Not picked"), Some(note), false, "form:body");
+                    }
+                    if let Some((kind, body, name)) = crate::pick_form::picked_at(&obj).map(|(k, b, n)| (k, b.to_string(), n.to_string())) {
+                        let at = if kind == "Face centre" { format!("Centre of {}", word(&body, &name)) } else { format!("{kind}: {name}") };
+                        if crate::pick_form::held_box(ui, "At", &at, Some(&format!("on {body}")), true, "form:at") {
+                            obj.insert("by".into(), serde_json::json!({"type": "coordinates"}));
+                            rows_changed = true;
+                            clear_picks = true;
+                        }
+                    }
+                    if size_line.is_some() {
+                        rows_changed |= crate::mesher_form::bodies_row(ui, &mut obj);
+                        // The mesher meshes at the global size: a size from an earlier run would win.
+                        rows_changed |= obj.remove("size").is_some();
+                    }
+                    if let Some(card) = &mid_card {
+                        let body = obj.get("body").and_then(Value::as_str).filter(|b| !b.is_empty());
+                        let clicks = crate::midsurface_form::boxes(ui, card, body, form_id, t.accent_ink, warm);
+                        if let Some(i) = clicks.toggled {
+                            crate::midsurface_form::toggle(card, i, &mut obj);
+                            rows_changed = true;
+                        }
+                        show_uncovered = clicks.show_uncovered;
+                    }
+                    if picks_shown && let Some(lines) = &picked_lines {
+                        clear_picks |= crate::set_form::picked_frame(ui, lines, "form:picked", None);
+                    }
+                    if size_line.is_some() {
+                        rows_changed |= crate::mesher_form::order_row(ui, fields, &mut obj);
+                    }
+                    if divides {
+                        rows_changed |= crate::pick_form::divide_row(ui, form_id, &mut obj, divide);
+                    }
+                    // A mesher's form and Global Size's are short enough to need no heading.
+                    if size_line.is_none() && !mid && spec_id != "mesh.size.global" {
+                        kit::section_heading(ui, "Parameters");
+                    }
+                    let refused = d.refused.as_ref().map(|(k, p)| (k.as_str(), p.as_str()));
+                    let step = obj.get("step").and_then(Value::as_str);
+                    let field_choices = (spec.id == "results.contour")
+                        .then(|| fieldcraft_engine::results::Field::form_choices(session, step))
+                        .flatten()
+                        .map(|(ids, _)| ids.into_iter().map(String::from).collect::<Vec<_>>());
+                    ui.data_mut(|d| {
+                        let id = egui::Id::unique(crate::form::FIELD_CHOICES);
+                        match field_choices {
+                            Some(ids) => {
+                                d.insert_temp(id, ids);
+                            }
+                            None => {
+                                d.remove::<Vec<String>>(id);
+                            }
+                        }
+                    });
+                    let cx = crate::form::Context {
+                        units: &units,
+                        names: &|c| {
+                            let mut names = session.names(c);
+                            if c == fieldcraft_engine::schema::Collection::Set
+                                && let Some(p) = &pending
+                                && !names.contains(p)
+                            {
+                                names.push(p.clone());
+                            }
+                            names
+                        },
+                        salt: form_id,
+                        touched: &d.touched,
+                        attempted: d.attempted,
+                        refused,
+                        problems: &problems,
+                        picked: picked.clone(),
+                        selection: Some(selection),
+                        browse_path,
+                        allow_create: !editing,
+                        hidden: &hidden,
+                        chosen: &chosen,
+                    };
+                    // An edge seed's Constraint row sits between its division and its bias.
+                    let (first, rest) = match fields.iter().position(|f| f.key == "bias").filter(|_| divides) {
+                        Some(i) => fields.split_at(i),
+                        None => (fields, &[][..]),
+                    };
+                    let mut out = crate::form::show(ui, t, &cx, first, &mut obj);
+                    if divides {
+                        rows_changed |= crate::pick_form::constraint_row(ui, fields, &mut obj);
+                    }
+                    if !rest.is_empty() {
+                        merge(&mut out, crate::form::show(ui, t, &cx, rest, &mut obj));
+                    }
+                    if hex {
+                        rows_changed |= crate::mesher_form::method_changed(&mut obj, crate::mesher_form::chosen(given));
+                    }
+                    // The Hex form's method: what it uses, under the Method row; Mapped's Shape row
+                    // first, with a sphere's ratio under Sphere.
+                    if let Some(card) = &hex_card {
+                        if let Some((sphere, picked)) = crate::mesher_form::shape_row(ui, card, form_id) {
+                            if picked && !sphere {
+                                rows_changed |= obj.remove("sphere_cube_ratio").is_some();
+                            }
+                            if sphere {
+                                let ratio: Vec<&str> = fields.iter().map(|f| f.key).filter(|k| *k != "sphere_cube_ratio").collect();
+                                let cx = crate::form::Context { hidden: &ratio, picked: cx.picked.clone(), ..cx };
+                                merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
+                            }
+                        }
+                        let clicks = crate::mesher_form::hex_boxes(ui, card, active_slot, t.accent, t.accent_ink);
+                        chosen_slot = clicks.slot.or(chosen_slot);
+                        if let Some(keys) = clicks.clear {
+                            for key in keys {
+                                rows_changed |= obj.remove(*key).is_some();
+                            }
+                            clear_picks = true;
+                        }
+                        if let Some(edit) = clicks.layers {
+                            edit.apply(&mut obj);
+                            rows_changed = true;
+                        }
+                        if clicks.open_as
+                            && let (Some(method), Some(Ok(reply))) = (&card.open_as, detected.as_deref())
                         {
-                            names.push(p.clone());
-                        }
-                        names
-                    },
-                    salt: form_id,
-                    touched: &d.touched,
-                    attempted: d.attempted,
-                    refused,
-                    problems: &problems,
-                    picked: picked.clone(),
-                    selection: Some(selection),
-                    browse_path,
-                    allow_create: !editing,
-                    hidden: &hidden,
-                    chosen: &chosen,
-                };
-                // An edge seed's Constraint row sits between its division and its bias.
-                let (first, rest) = match fields.iter().position(|f| f.key == "bias").filter(|_| divides) {
-                    Some(i) => fields.split_at(i),
-                    None => (fields, &[][..]),
-                };
-                let mut out = crate::form::show(ui, t, &cx, first, &mut obj);
-                if divides {
-                    rows_changed |= crate::pick_form::constraint_row(ui, fields, &mut obj);
-                }
-                if !rest.is_empty() {
-                    merge(&mut out, crate::form::show(ui, t, &cx, rest, &mut obj));
-                }
-                if hex {
-                    rows_changed |= crate::mesher_form::method_changed(&mut obj, crate::mesher_form::chosen(given));
-                }
-                // The Hex form's method: what it uses, under the Method row; Mapped's Shape row
-                // first, with a sphere's ratio under Sphere.
-                if let Some(card) = &hex_card {
-                    if let Some((sphere, picked)) = crate::mesher_form::shape_row(ui, card, form_id) {
-                        if picked && !sphere {
-                            rows_changed |= obj.remove("sphere_cube_ratio").is_some();
-                        }
-                        if sphere {
-                            let ratio: Vec<&str> = fields.iter().map(|f| f.key).filter(|k| *k != "sphere_cube_ratio").collect();
-                            let cx = crate::form::Context { hidden: &ratio, picked: cx.picked.clone(), ..cx };
-                            merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
+                            crate::mesher_form::open_as(reply, &mut obj, method);
+                            rows_changed = true;
                         }
                     }
-                    let clicks = crate::mesher_form::hex_boxes(ui, card, active_slot, t.accent, t.accent_ink);
-                    chosen_slot = clicks.slot.or(chosen_slot);
-                    if let Some(keys) = clicks.clear {
-                        for key in keys {
-                            rows_changed |= obj.remove(*key).is_some();
-                        }
-                        clear_picks = true;
+                    if let Some(line) = &size_line {
+                        open_global |= crate::mesher_form::size_box(ui, line, t.accent_ink);
                     }
-                    if let Some(edit) = clicks.layers {
-                        edit.apply(&mut obj);
-                        rows_changed = true;
+                    // A mesher's tuning fields, under the Advanced fold.
+                    if mid && crate::mesher_form::advanced_fold(ui, form_id) {
+                        let tuning = crate::midsurface_form::hidden_advanced(fields);
+                        let cx = crate::form::Context { hidden: &tuning, ..cx };
+                        merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
+                    } else if size_line.is_some() && crate::mesher_form::advanced_fold(ui, form_id) {
+                        let tuning = crate::mesher_form::hidden_advanced(fields);
+                        let cx = crate::form::Context { hidden: &tuning, ..cx };
+                        merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
                     }
-                    if clicks.open_as
-                        && let (Some(method), Some(Ok(reply))) = (&card.open_as, detected.as_deref())
-                    {
-                        crate::mesher_form::open_as(reply, &mut obj, method);
-                        rows_changed = true;
+                    invalid = out.invalid;
+                    create = out.create;
+                    hover_body = out.hover_body;
+                    if out.browse.is_some() {
+                        browse = true;
                     }
+                    if out.changed || rows_changed {
+                        // A load's region stays when its type moves the set between target and `set`.
+                        let old = serde_json::from_str(&d.text).unwrap_or(Value::Null);
+                        d.text = crate::selection::carry_region(d.command, &old, &Value::Object(obj)).to_string();
+                        d.error = None;
+                        d.refused = None;
+                    }
+                    d.touched.extend(out.touched);
                 }
-                if let Some(line) = &size_line {
-                    open_global |= crate::mesher_form::size_box(ui, line, t.accent_ink);
+                _ => {
+                    kit::section_heading(ui, "Parameters");
+                    kit::status_line(ui, "These parameters do not fit this form: cancel it and start the command again", kit::StatusTone::Error);
                 }
-                // A mesher's tuning fields, under the Advanced fold.
-                if mid && crate::mesher_form::advanced_fold(ui, form_id) {
-                    let tuning = crate::midsurface_form::hidden_advanced(fields);
-                    let cx = crate::form::Context { hidden: &tuning, ..cx };
-                    merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
-                } else if size_line.is_some() && crate::mesher_form::advanced_fold(ui, form_id) {
-                    let tuning = crate::mesher_form::hidden_advanced(fields);
-                    let cx = crate::form::Context { hidden: &tuning, ..cx };
-                    merge(&mut out, crate::form::show(ui, t, &cx, fields, &mut obj));
+            }
+            if let Some(e) = &d.error {
+                kit::status_line(ui, e, kit::StatusTone::Error);
+            } else {
+                // Each problem is said once: under its field once it is edited or Run was tried,
+                // else here. Run waits with a plain hint: the picks first, then the fields to fill in.
+                let unshown: Vec<(String, String)> =
+                    problems.iter().filter(|(path, _)| path.is_empty() || !(d.attempted || d.touched.contains(path))).cloned().collect();
+                let to_fill = crate::pick_form::to_fill(&unshown, given, &hidden);
+                if let Some(hint) = waits.map(str::to_string).or(to_fill) {
+                    kit::status_line(ui, &hint, kit::StatusTone::Dim);
                 }
-                invalid = out.invalid;
-                create = out.create;
-                hover_body = out.hover_body;
-                if out.browse.is_some() {
-                    browse = true;
+                let rest = unshown
+                    .iter()
+                    .filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden))
+                    .map(|(_, m)| m.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if d.attempted && !rest.is_empty() {
+                    kit::status_line(ui, &rest, kit::StatusTone::Error);
                 }
-                if out.changed || rows_changed {
-                    // A load's region stays when its type moves the set between target and `set`.
-                    let old = serde_json::from_str(&d.text).unwrap_or(Value::Null);
-                    d.text = crate::selection::carry_region(d.command, &old, &Value::Object(obj)).to_string();
-                    d.error = None;
-                    d.refused = None;
+            }
+            if spec_id == "mesh.size.global" {
+                kit::status_line(ui, GLOBAL_SIZE_NOTE, kit::StatusTone::Dim);
+            }
+            if let Some(note) = &relax_note {
+                kit::status_line(ui, note, kit::StatusTone::Dim);
+            }
+            if let Some((note, problem)) = &fluid_note {
+                kit::status_line(ui, note, kit::StatusTone::Dim);
+                if let Some(problem) = problem {
+                    kit::status_line(ui, problem, kit::StatusTone::Error);
                 }
-                d.touched.extend(out.touched);
             }
-            _ => {
-                kit::section_heading(ui, "Parameters");
-                kit::status_line(ui, "These parameters do not fit this form: cancel it and start the command again", kit::StatusTone::Error);
+            for step in &contact_linear_steps {
+                let note =
+                    format!("Contact needs a nonlinear static step: change step `{step}`'s procedure (one increment is enough for small sliding).");
+                kit::check_status_line(
+                    ui,
+                    &format!("fc_contact_linear:{step}"),
+                    &format!("Step `{step}` is linear static"),
+                    kit::CheckStatus::Warning,
+                );
+                kit::status_line(ui, &note, kit::StatusTone::Dim);
+                if kit::button(ui, format!("Switch `{step}` to nonlinear static"), kit::Button::Enabled(running.is_none()))
+                    .backing_on_hover_text("Change this step's procedure to nonlinear static (small sliding, one increment)")
+                    .clicked()
+                {
+                    switch_step = Some(step.clone());
+                }
             }
-        }
-        if let Some(e) = &d.error {
-            kit::status_line(ui, e, kit::StatusTone::Error);
-        } else {
-            // Each problem is said once: under its field once it is edited or Run was tried,
-            // else here. Run waits with a plain hint: the picks first, then the fields to fill in.
-            let unshown: Vec<(String, String)> =
-                problems.iter().filter(|(path, _)| path.is_empty() || !(d.attempted || d.touched.contains(path))).cloned().collect();
-            let to_fill = crate::pick_form::to_fill(&unshown, given, &hidden);
-            if let Some(hint) = waits.map(str::to_string).or(to_fill) {
-                kit::status_line(ui, &hint, kit::StatusTone::Dim);
+            // Read after the fields are drawn: a field holding something that is not a value, or
+            // a running job, keeps OK greyed (the kit's `applying`).
+            kit::ComputeStatus {
+                text: running.as_ref().map(|job| format!("{job} is running")),
+                busy: running.is_some(),
+                applying: running.is_some() || invalid > 0,
             }
-            let rest =
-                unshown.iter().filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden)).map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
-            if d.attempted && !rest.is_empty() {
-                kit::status_line(ui, &rest, kit::StatusTone::Error);
-            }
-        }
-        if spec_id == "mesh.size.global" {
-            kit::status_line(ui, GLOBAL_SIZE_NOTE, kit::StatusTone::Dim);
-        }
-        if let Some(note) = &relax_note {
-            kit::status_line(ui, note, kit::StatusTone::Dim);
-        }
-        if let Some((note, problem)) = &fluid_note {
-            kit::status_line(ui, note, kit::StatusTone::Dim);
-            if let Some(problem) = problem {
-                kit::status_line(ui, problem, kit::StatusTone::Error);
-            }
-        }
-        for step in &contact_linear_steps {
-            let note = format!(
-                "Contact needs a nonlinear static step: change step `{step}`'s procedure (one increment is enough for small sliding)."
-            );
-            kit::check_status_line(ui, &format!("fc_contact_linear:{step}"), &format!("Step `{step}` is linear static"), kit::CheckStatus::Warning);
-            kit::status_line(ui, &note, kit::StatusTone::Dim);
-            if kit::button(ui, format!("Switch `{step}` to nonlinear static"), kit::Button::Enabled(running.is_none()))
-                .backing_on_hover_text("Change this step's procedure to nonlinear static (small sliding, one increment)")
-                .clicked()
-            {
-                switch_step = Some(step.clone());
-            }
-        }
-        // Read after the fields are drawn: a field holding something that is not a value, or
-        // a running job, keeps OK greyed (the kit's `applying`).
-        kit::ComputeStatus {
-            text: running.as_ref().map(|job| format!("{job} is running")),
-            busy: running.is_some(),
-            applying: running.is_some() || invalid > 0,
-        }
-    });
+        });
         // The greyed OK says why it waits; a click on it shows every problem, beside its field.
         let ready = invalid == 0 && missing.is_empty() && running.is_none();
         if !ready && let Some(ok) = solidcraft_ui_registry::rect_of("dialog:ok") {
@@ -830,11 +880,6 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         app.create_from_form(collection, path);
     } else if action == kit::Action::Ok && ready {
         app.submit_dialog();
-    } else if use_selection
-        && let Err(e) = app.use_selection_in_dialog()
-        && let Some(d) = app.dialog.as_mut()
-    {
-        d.error = Some(e);
     }
     shown.map(|r| r.response.rect)
 }
