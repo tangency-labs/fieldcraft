@@ -24,6 +24,11 @@
 //! generating all-hex meshes on two-and-one-half dimensional geometries*, Proc. 7th International
 //! Meshing Roundtable, 1998). The last layer is projected onto the target face.
 //!
+//! **Corner-to-smooth transitions.** Between parallel caps, a mapped source corner that meets a
+//! smooth target would put both nearly tangent target edges on one quad. An O-grid collar around
+//! the mapped section gives each of those edges its own quad and adds an inward edge at the
+//! corner. The collar uses the same ring connectivity as the section O-grids in [`region`].
+//!
 //! **Curved sources.** The source is meshed in its least squares conformal flattening
 //! ([`crate::quad::curved`]) by the same schemes, and its nodes are lifted onto it. No affine map
 //! of the plane carries the source ring onto a layer, so each interior node runs on a straight
@@ -38,7 +43,7 @@ use super::geom::{add, scale};
 use super::interval::Intervals;
 use super::layered::Frame;
 use super::region;
-use super::{Ctx, Raw, project_to_face, project_to_faces};
+use super::{Cells, Ctx, HexMesh, HexMethod, Raw, finish, project_to_face, project_to_faces};
 use crate::quad::curved::{Chart, CurvedFace};
 use crate::quad::transfinite_grid;
 use crate::size::SizeField;
@@ -74,7 +79,7 @@ struct Topology {
 }
 
 /// Sweep the body, with the source's curves `2^refine` times finer than the size asks.
-pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<Raw> {
+pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<HexMesh> {
     let brep = ctx.brep;
     // Planar sources first, largest first; then curved faces with an exact surface,
     // which sweep along their normals to a target of any shape.
@@ -92,11 +97,40 @@ pub(crate) fn mesh(ctx: &Ctx, refine: u32) -> Result<Raw> {
     let mut reasons = Vec::new();
     for &s in planar.iter().chain(&curved) {
         match topology(brep, s) {
-            Ok(topo) => return build(ctx, &topo, refine),
+            Ok(topo) => {
+                let attempt = |collar| build(ctx, &topo, refine, collar).and_then(|raw| finish(&Cells::one(ctx), raw, HexMethod::Sweep));
+                if corner_to_smooth(brep, &topo) {
+                    match attempt(true) {
+                        Ok(mesh) => return Ok(mesh),
+                        Err(Error::Model(e)) => return Err(Error::Model(e)),
+                        Err(_) => fieldcraft_model::progress::check()?,
+                    }
+                }
+                return attempt(false);
+            }
             Err(e) => reasons.push(format!("from face {}: {e}", brep.face_tag(s))),
         }
     }
     Err(Error::Unsupported(reasons.into_iter().take(2).collect::<Vec<_>>().join("; ")))
+}
+
+/// A single four-cornered planar source closes on a smooth, parallel cap. Classify each
+/// cap in the same planar frame so the existing angle criteria apply to both.
+fn corner_to_smooth(brep: &Brep, topo: &Topology) -> bool {
+    let (Some(source), Some(target)) = (brep.faces.get(topo.source), brep.faces.get(topo.target)) else { return false };
+    let (Some((point, normal)), Some((_, target_normal))) = (source.plane, target.plane) else { return false };
+    if source.loops.len() != 1 || target.loops.len() != 1 || dot(normal, target_normal).abs() <= 1.0 - SAME_DIRECTION {
+        return false;
+    }
+    let Some(frame) = Frame::translate(point, scale(normal, -1.0)) else { return false };
+    let scheme = |loops: &[Vec<(usize, bool)>]| {
+        let curves = loops
+            .iter()
+            .map(|lp| lp.iter().map(|&(e, f)| brep.edge_points(e, f).iter().map(|p| frame.coords(*p).0).collect()).collect())
+            .collect::<Vec<_>>();
+        region::classify(&curves)
+    };
+    matches!(scheme(&source.loops), region::Scheme::Mapped(_)) && scheme(&target.loops) == region::Scheme::Disk
 }
 
 /// Follow the rings of linking faces from source face `s`.
@@ -263,7 +297,7 @@ fn chain(edge_nodes: &[Vec<u32>], uses: &[(usize, bool)]) -> Vec<u32> {
     out
 }
 
-fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
+fn build(ctx: &Ctx, topo: &Topology, refine: u32, collar: bool) -> Result<Raw> {
     let brep = ctx.brep;
     let source = brep.faces.get(topo.source).ok_or_else(|| Error::Failed("source face".into()))?;
     // The source's plane: its own for a planar source (u × v along the sweep, into the solid),
@@ -440,10 +474,17 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
         other => (other, starts),
     };
     let meshed = region::mesh(&loops2, &starts, scheme, &plane_field, &ctx.opts.quad);
-    if let Some(e) = plane_field.failure.into_inner() {
+    if let Some(e) = plane_field.failure.borrow_mut().take() {
         return Err(e);
     }
-    let (mesh, used_scheme) = meshed?;
+    let (mut mesh, used_scheme) = meshed?;
+    if collar {
+        let [outer] = loops2.as_slice() else { return Err(Error::Failed("an O-grid collar needs one loop".into())) };
+        let max_quads = ctx.opts.quad.max_elements.min(ctx.opts.max_elements / n_layers);
+        if !matches!(used_scheme, region::Scheme::Mapped(_)) || !region::add_outer_ring(&mut mesh, outer, &plane_field, max_quads)? {
+            return Err(Error::Failed("the mapped section could not take an O-grid collar".into()));
+        }
+    }
     let boundary_ids: Vec<u32> = ring0.concat();
     let n_boundary = boundary_ids.len();
     if mesh.boundary_nodes != n_boundary {
@@ -517,6 +558,7 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
         if stages == 1 { "" } else { "s" },
         mesh.quads.len(),
         match used_scheme {
+            region::Scheme::Mapped(_) if collar => "O-grid",
             region::Scheme::Mapped(_) => "mapped",
             region::Scheme::Triangle(_) => "triangle",
             region::Scheme::Annulus => "annulus",
@@ -524,8 +566,6 @@ fn build(ctx: &Ctx, topo: &Topology, refine: u32) -> Result<Raw> {
             region::Scheme::Free => "free",
         }
     )];
-    // General sweeps keep the least-squares placement. The loft corpus case gains
-    // less than 0.001 in minimum scaled Jacobian for about three times the hex time.
     Ok(Raw { nodes: nodes.xyz, hexes, description, optimize_volume: false })
 }
 
@@ -871,7 +911,7 @@ mod tests {
         let outer = (0..brep.faces.len()).find(|&f| brep.faces[f].id == 1).unwrap();
         let topo = topology(&brep, inner).unwrap();
         assert_eq!(topo.target, outer);
-        let raw = build(&ctx, &topo, 0).unwrap();
+        let raw = build(&ctx, &topo, 0, false).unwrap();
         assert!(raw.hexes.len() > 100, "{}", raw.hexes.len());
         assert!(raw.hexes.iter().all(|h| corners_positive(&raw.nodes, h)), "an inverted hex");
         // Every node between the spheres; the volume of the shell sector.

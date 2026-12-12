@@ -413,7 +413,10 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                             continue;
                         }
                     };
-                    match with_refinement(&ctx, method, |refine| layered::mesh(std::slice::from_ref(&ctx), &prepared, refine).map(|m| m.0)) {
+                    match with_refinement(|refine| {
+                        let (raw, _) = layered::mesh(std::slice::from_ref(&ctx), &prepared, refine)?;
+                        finish(&Cells::one(&ctx), raw, method)
+                    }) {
                         Ok(mesh) => return Ok(mesh),
                         Err(e) if stops_dispatch(&e) => {
                             return Err(e);
@@ -422,7 +425,7 @@ pub fn hex_mesh(surface: &BoundarySurface, faces: &[Option<Surface>], field: &dy
                     }
                 }
             }
-            HexMethod::Sweep => match with_refinement(&ctx, method, |refine| sweep::mesh(&ctx, refine)) {
+            HexMethod::Sweep => match with_refinement(|refine| sweep::mesh(&ctx, refine)) {
                 Ok(mesh) => return Ok(mesh),
                 Err(e) if stops_dispatch(&e) => return Err(e),
                 Err(e) => last = Some(e),
@@ -486,11 +489,11 @@ pub(crate) fn candidate_setups(ctxs: &[Ctx], method: HexMethod) -> std::result::
 /// Run a method's mesher and [`finish`], and when that fails (a face mesher on a boundary too
 /// coarse for it, or curved elements the gate rejects) again with the cross-section's curves
 /// halved, up to [`MAX_REFINE`] times. Limits and unsupported shapes end it at once.
-fn with_refinement(ctx: &Ctx, method: HexMethod, run: impl Fn(u32) -> Result<Raw>) -> Result<HexMesh> {
+fn with_refinement(run: impl Fn(u32) -> Result<HexMesh>) -> Result<HexMesh> {
     let mut last = Error::Failed("no attempt".into());
     for refine in 0..=MAX_REFINE {
         fieldcraft_model::progress::check()?;
-        match run(refine).and_then(|raw| finish(&Cells::one(ctx), raw, method)) {
+        match run(refine) {
             Ok(mesh) => return Ok(mesh),
             Err(e) if e.kind() == Some(crate::Kind::Failed) => last = e,
             Err(e) => return Err(e),

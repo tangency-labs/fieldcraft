@@ -34,6 +34,7 @@
 use std::f64::consts::PI;
 
 use super::interval::Intervals;
+use crate::predicates::{Sign, orient2d_finite};
 use crate::quad::{QuadMesh, QuadOptions, QuadStats, free_quad_mesh, mapped_quad_mesh, transfinite_grid};
 use crate::quality::{Validity, planar_quad_validity};
 use crate::size::SizeField;
@@ -427,6 +428,54 @@ fn rings(nodes: &mut Vec<Q>, outer: &[u32], inner: &[u32], m: usize, check: bool
             quads.push(q);
         }
     }
+    Ok(true)
+}
+
+/// Inset a mapped mesh about the mean of its perimeter nodes and connect one row to its
+/// original boundary. For a homothetic inset the perimeter-weighted mean normal gap is the
+/// scale reduction times twice the area over the perimeter. Set that gap to the local size.
+/// The same ring connectivity as the disk O-grid splits each original corner between two quads.
+pub(crate) fn add_outer_ring(mesh: &mut QuadMesh, outer: &[Q], size: &dyn SizeField, max_elements: usize) -> Result<bool> {
+    let n = outer.len();
+    if n < 3 || n.saturating_add(mesh.quads.len()) > max_elements {
+        return Ok(false);
+    }
+    let centre = outer.iter().fold([0.0; 2], |a, p| [a[0] + p[0] / n as f64, a[1] + p[1] / n as f64]);
+    let perimeter: f64 = outer.iter().zip(outer.iter().cycle().skip(1)).map(|(p, q)| libm::hypot(p[0] - q[0], p[1] - q[1])).sum();
+    let area = signed_area(outer).abs();
+    if !area.is_finite() {
+        return Ok(false);
+    }
+    let h = crate::size::checked_size(size, [centre[0], centre[1], 0.0])?;
+    let scale = 1.0 - h * perimeter / (2.0 * area);
+    if !(scale > 0.0 && scale < 1.0) {
+        return Ok(false);
+    }
+    // The turn at the lexicographic minimum of a simple loop gives its winding.
+    let Some((i, &point)) =
+        outer.iter().enumerate().min_by(|(_, a), (_, b)| if a[0] == b[0] { a[1].total_cmp(&b[1]) } else { a[0].total_cmp(&b[0]) })
+    else {
+        return Ok(false);
+    };
+    let (Some(&prev), Some(&next)) = (outer.get((i + n - 1) % n), outer.get((i + 1) % n)) else {
+        return Ok(false);
+    };
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    match orient2d_finite(prev, point, next)? {
+        Sign::Positive => {}
+        Sign::Negative => order.reverse(),
+        Sign::Zero => return Ok(false),
+    }
+    let mut nodes = outer.to_vec();
+    nodes.extend(mesh.nodes.iter().map(|p| std::array::from_fn(|i| centre[i] + scale * (p[i] - centre[i]))));
+    let inner: Vec<u32> = order.iter().map(|id| id + n as u32).collect();
+    let mut quads = Vec::with_capacity(n + mesh.quads.len());
+    if !rings(&mut nodes, &order, &inner, 1, true, &mut quads)? {
+        return Ok(false);
+    }
+    quads.extend(mesh.quads.iter().map(|q| q.map(|id| id + n as u32)));
+    mesh.nodes = nodes;
+    mesh.quads = quads;
     Ok(true)
 }
 
