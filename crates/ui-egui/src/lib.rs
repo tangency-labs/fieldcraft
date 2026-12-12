@@ -100,6 +100,7 @@ use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Scene, StandardView, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::components::Tone;
 pub use control::ControlRequest;
 pub use files::{FilePicker, Filter, Services};
 #[cfg(not(target_arch = "wasm32"))]
@@ -373,6 +374,9 @@ pub struct Fill {
 pub struct Status {
     pub text: String,
     pub error: bool,
+    /// A command that succeeded but whose result needs a look (invalid, open, stopped early): it
+    /// stays until closed, as an error does.
+    pub warning: bool,
     /// The app time (seconds) it was set at: an information toast goes after a while.
     #[serde(skip)]
     pub at: f64,
@@ -1129,18 +1133,26 @@ impl ModelApp {
                         can_rerun: invocation != Invocation::Once && !reply::NO_RERUN.contains(&id),
                     });
                 }
-                self.set_status(line, false)
+                let tone = message::tone(id, v);
+                if tone == Tone::Warning {
+                    self.set_warning(line.clone());
+                } else {
+                    self.set_status(line.clone(), false);
+                }
+                self.record(id, label, line, tone);
             }
-            Err(e) => self.set_status(format!("{label}: {}", e.message), true),
+            Err(e) => {
+                self.set_status(format!("{label}: {}", e.message), true);
+                self.record(id, label, e.message.clone(), Tone::Error);
+            }
         }
-        self.record(id, label, r.is_ok());
         r
     }
 
-    /// Keep the command that just finished, with the status line it left, in the Study feed.
-    pub(crate) fn record(&mut self, command: &str, label: &str, ok: bool) {
-        let line = self.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
-        self.feed.push(study::Entry { command: command.into(), label: label.into(), line, ok, at: web_time::Instant::now() });
+    /// Keep the command that just finished in the Study feed: the line it left (its event card's
+    /// detail, under its label) and its tone.
+    pub(crate) fn record(&mut self, command: &str, label: &str, line: String, tone: Tone) {
+        self.feed.push(study::Entry { command: command.into(), label: label.into(), line, tone, at: web_time::Instant::now() });
     }
 
     /// Run a script (a JSON array of `{command, params}`), stopping at the first error. The
@@ -1629,14 +1641,19 @@ impl ModelApp {
             log::warn!("{text}");
             self.last_error = Some(text.clone());
         }
-        self.status = Some(Status { text, error, at: self.now });
+        self.status = Some(Status { text, error, warning: false, at: self.now });
+    }
+
+    /// Set the status to a result that needs a look ([`Status::warning`]).
+    pub fn set_warning(&mut self, text: impl Into<String>) {
+        self.status = Some(Status { text: text.into(), error: false, warning: true, at: self.now });
     }
 
     /// Move an error the graphics device reported into the status bar.
     fn show_gpu_errors(&mut self) {
         let error = self.viewport.gpu_errors.lock().ok().and_then(|mut e| e.take());
         if let Some(e) = error {
-            self.status = Some(Status { text: format!("Graphics: {e}"), error: true, at: self.now });
+            self.status = Some(Status { text: format!("Graphics: {e}"), error: true, warning: false, at: self.now });
         }
     }
 
@@ -6139,7 +6156,7 @@ mod tests {
             *e = Some("Out of Memory".into());
         }
         app.show_gpu_errors();
-        assert_eq!(app.status, Some(Status { text: "Graphics: Out of Memory".into(), error: true, at: app.now }));
+        assert_eq!(app.status, Some(Status { text: "Graphics: Out of Memory".into(), error: true, warning: false, at: app.now }));
         assert!(app.viewport.gpu_errors.lock().unwrap().is_none(), "each error is shown once");
     }
 

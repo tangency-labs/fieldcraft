@@ -28,13 +28,14 @@ const SHOWN_ROWS: usize = 12;
 /// Check rows shown from the model check before "… n more".
 const SHOWN_CHECKS: usize = 40;
 
-/// One command that finished: its id, label, the status line it left and whether it succeeded.
+/// One command that finished: its id, label, the line it left and its tone (a failure is an
+/// error; a result that needs a look, a warning).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub command: String,
     pub label: String,
     pub line: String,
-    pub ok: bool,
+    pub tone: Tone,
     pub at: Instant,
 }
 
@@ -251,7 +252,7 @@ fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
     let next_label = next.as_ref().map(|s| format!("Next: {} →", s.label));
     let actions: Vec<FeedAction> = next_label.iter().map(|label| FeedAction { label, primary: true }).collect();
     let event = FeedEvent {
-        tone: if latest.ok { Tone::Ok } else { Tone::Error },
+        tone: latest.tone,
         title: &latest.label,
         time: &crate::files::ago(latest.at.elapsed().as_secs()),
         detail: &latest.line,
@@ -260,7 +261,7 @@ fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
     let clicked = components::feed_event(ui, &event);
     let event_rect = ui.min_rect();
     for e in app.feed.newest().skip(1).take(SHOWN_ROWS) {
-        components::command_row(ui, e.ok, &e.label, &crate::files::ago(e.at.elapsed().as_secs()));
+        components::command_row(ui, e.tone, &e.label, &crate::files::ago(e.at.elapsed().as_secs()));
     }
     app.place("study:event", event_rect);
     if clicked == Some(0)
@@ -344,7 +345,7 @@ mod tests {
         let mut feed = Feed::default();
         let at = Instant::now();
         for i in 0..MAX_FEED + 3 {
-            feed.push(Entry { command: format!("c{i}"), label: String::new(), line: String::new(), ok: true, at });
+            feed.push(Entry { command: format!("c{i}"), label: String::new(), line: String::new(), tone: Tone::Ok, at });
         }
         assert_eq!(feed.newest().count(), MAX_FEED);
         assert_eq!(feed.newest().next().map(|e| e.command.as_str()), Some(format!("c{}", MAX_FEED + 2).as_str()));
@@ -358,7 +359,8 @@ mod tests {
         app.run_script(&fieldcraft_engine::sample::cantilever_mesh()).unwrap();
         app.run("model.check", json!({})).unwrap();
         let last = app.feed.newest().next().cloned().unwrap();
-        assert_eq!((last.command.as_str(), last.ok), ("model.check", true));
+        assert_eq!(last.command, "model.check");
+        assert_ne!(last.tone, Tone::Error);
         assert!(!last.line.is_empty());
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, true);

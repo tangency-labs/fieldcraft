@@ -138,8 +138,9 @@ fn cross(p: &Painter, c: Pos2, colour: Color32) {
     p.line_segment([c + vec2(-h, h), c + vec2(h, -h)], s);
 }
 
-/// A command that ran (`ok` or failed), named in words (its label, never its id), and what it gave.
-pub fn command_row(ui: &mut Ui, ok: bool, name: &str, result: &str) -> Response {
+/// A command that ran, in its tone (a tick, a warning dot or a cross), named in words (its label,
+/// never its id), and what it gave.
+pub fn command_row(ui: &mut Ui, tone: Tone, name: &str, result: &str) -> Response {
     let t = Tokens::get(ui.visuals().dark_mode);
     let k = solidcraft_theme::Tokens::get();
     let width = ui.available_width();
@@ -157,10 +158,12 @@ pub fn command_row(ui: &mut Ui, ok: bool, name: &str, result: &str) -> Response 
             p.rect_filled(rect, CornerRadius::same(k.control_radius), t.hover);
         }
         let mark = pos2(rect.left() + k.space_8 + MARK / 2.0, rect.center().y);
-        if ok {
-            tick(p, mark, MARK / 2.0, t.ok, MARK_STROKE);
-        } else {
-            cross(p, mark, t.error);
+        match tone {
+            Tone::Ok => tick(p, mark, MARK / 2.0, t.ok, MARK_STROKE),
+            Tone::Warning => {
+                p.circle_filled(mark, CHECK_DOT, tone.colour(&t));
+            }
+            Tone::Error => cross(p, mark, t.error),
         }
         p.galley(pos2(rect.left() + cmd_x, rect.center().y - cmd.size().y / 2.0), cmd, t.text);
         p.galley(pos2(rect.right() - k.space_8 - res.size().x, rect.center().y - res.size().y / 2.0), res, t.text_dim);
@@ -249,7 +252,7 @@ mod tests {
     fn command_and_check_rows_show_their_values() {
         let ctx = Context::default();
         let shapes = frame(&ctx, 300.0, vec![], |ui| {
-            command_row(ui, true, "Quality", "160 valid");
+            command_row(ui, Tone::Ok, "Quality", "160 valid");
             check_row(ui, Tone::Ok, "Energy balance", "0.06 %");
         });
         let all = texts(&shapes);

@@ -1480,7 +1480,8 @@ impl ModelApp {
                     self.form_done();
                 }
                 let done = reply.get("path").and_then(Value::as_str).map_or(l.done, |p| format!("Wrote {}", file_name(p)));
-                self.set_status(done, false);
+                self.set_status(done.clone(), false);
+                self.record(l.command, crate::command_label(l.command), done, crate::components::Tone::Ok);
             }
             Some(Ok((reply, Product::Session(session, prebuilt)))) => {
                 let opened = Opened { command: l.command, session, prebuilt, reply, done: l.done, recent: l.recent, form: l.form };
@@ -1501,11 +1502,16 @@ impl ModelApp {
             Some(Err(e)) => {
                 let what = l.recent.as_deref().map_or_else(|| l.title.clone(), file_name);
                 self.set_status(format!("{what}: {e}"), true);
+                self.record(l.command, crate::command_label(l.command), e.clone(), crate::components::Tone::Error);
                 if let Some(d) = self.dialog.as_mut().filter(|d| l.form == Some((d.command, d.opening))) {
                     d.error = Some(e);
                 }
             }
-            None => self.set_status(format!("{}: stopped unexpectedly", l.title), true),
+            None => {
+                let line = format!("{}: stopped unexpectedly", l.title);
+                self.set_status(line.clone(), true);
+                self.record(l.command, crate::command_label(l.command), line, crate::components::Tone::Error);
+            }
         }
         self.open_queued();
         self.loading.is_some()
@@ -1559,13 +1565,17 @@ impl ModelApp {
         if o.command == "file.sample" && !self.session.model.steps().is_empty() {
             done.push_str(" — Solve shows its results");
         }
-        if warnings.is_empty() {
-            self.set_status(done, false);
+        let tone = crate::message::tone(o.command, &o.reply);
+        if !warnings.is_empty() {
+            done = format!("{done} — {}", warnings.join("; "));
+        }
+        if tone == crate::components::Tone::Warning {
+            self.set_warning(done.clone());
         } else {
-            self.set_status(format!("{done} — {}", warnings.join("; ")), true);
+            self.set_status(done.clone(), false);
         }
         self.open_solved(o.command, result);
-        self.record(o.command, crate::command_label(o.command), true);
+        self.record(o.command, crate::command_label(o.command), done, tone);
     }
 
     /// Answer [`Prompt::Design`]: a new model with the design (opened again, in the background),

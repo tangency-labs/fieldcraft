@@ -122,13 +122,18 @@ pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> 
 }
 
 /// The line a command run from the window leaves, in `units`: what it shows now, else the
-/// sentence its reply makes, else the definition it added, changed or deleted; a reply that
-/// says none of these points to the `panel` its details open in, or says the command is done.
+/// sentence its reply makes, else the definition it added, changed or deleted, then its
+/// warnings; a reply that says none of these points to the `panel` its details open in, or says
+/// the command is done.
 pub fn line(command: &str, label: &str, params: &Value, v: &Value, units: &DisplaySystem, panel: bool) -> String {
-    displayed(command, params, v, units)
+    let line = displayed(command, params, v, units)
         .or_else(|| known(command, v, units))
         .or_else(|| definition(command, params))
-        .unwrap_or_else(|| if panel { "Details in the panel".to_string() } else { format!("{label} done") })
+        .unwrap_or_else(|| if panel { "Details in the panel".to_string() } else { format!("{label} done") });
+    match crate::message::warnings(v) {
+        Some(w) if !line.contains(&w) => one_line(&format!("{line} — {w}")),
+        _ => line,
+    }
 }
 
 /// The sentence a file or history command finishes with, in place of its reply's fields: "Saved
