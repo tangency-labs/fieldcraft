@@ -30,7 +30,7 @@ pub use datum::preview as datum_preview;
 pub use fieldcraft_mesh::relax::{ElementChange, Moved as NodeMoved};
 pub use hex::detect as hex_detect;
 pub use mesh::analytic_surfaces;
-pub use midsurface::proposal as midsurface_proposal;
+pub use midsurface::{proposal as midsurface_proposal, summary as midsurface_summary};
 pub use node_move::{
     Capped as NodeMoveCapped, Prepared as NodeMovePrepared, nearest_node as node_move_nearest, prepare as node_move_prepare,
     prepare_capped as node_move_prepare_capped,

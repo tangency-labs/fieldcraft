@@ -106,9 +106,17 @@ pub struct Sheet {
     pub thinnest: f64,
     pub thickest: f64,
     pub draft: f64,
-    /// SolidCraft's notes on the wall and its surface, faces by name.
+    /// Area (mm²) of openings in one face only, or closed or narrowing between the faces (a
+    /// boss, rib, pocket or counterbore stands there), that the surface is filled over.
+    pub filled_over: f64,
+    /// SolidCraft's notes on the wall and its surface, faces by name; how much is filled over is
+    /// `filled_over`.
     pub notes: Vec<String>,
 }
+
+/// SolidCraft's note on what a surface is filled over begins so; its area is the pair's
+/// `filled_over`.
+const FILLED_OVER: &str = "filled over";
 
 /// What a midsurface made ([`Design::midsurfaces`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -419,7 +427,8 @@ fn build(source: &Shape, m: &Midsurface, name: &str) -> Result<Built> {
             thinnest: pair.thinnest,
             thickest: pair.thickest,
             draft: pair.draft,
-            notes: notes(pair.notes.iter().chain(&s.notes), source),
+            filled_over: pair.filled_over,
+            notes: notes(pair.notes.iter().chain(&s.notes).filter(|n| !n.starts_with(FILLED_OVER)), source),
         });
     }
     shape.faces = names.into_iter().map(|(name, exact)| Face { name, exact, members: Vec::new(), kept_surface: None }).collect();

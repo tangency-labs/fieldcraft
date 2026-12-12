@@ -27,6 +27,7 @@ pub mod formats;
 pub mod instances;
 pub mod midsurface;
 pub mod partition;
+pub mod places;
 pub mod sample;
 #[cfg(feature = "scripts")]
 mod script;
