@@ -377,6 +377,9 @@ pub struct Status {
     /// A command that succeeded but whose result needs a look (invalid, open, stopped early): it
     /// stays until closed, as an error does.
     pub warning: bool,
+    /// The Study feed entry it is the line of: the Activity card shows it, so its toast does not.
+    #[serde(skip)]
+    pub feed: Option<u64>,
     /// The app time (seconds) it was set at: an information toast goes after a while.
     #[serde(skip)]
     pub at: f64,
@@ -1150,9 +1153,14 @@ impl ModelApp {
     }
 
     /// Keep the command that just finished in the Study feed: the line it left (its event card's
-    /// detail, under its label), its tone and what its card offers next.
+    /// detail, under its label), its tone and what its card offers next. The status just set is
+    /// this entry's line.
     pub(crate) fn record(&mut self, command: &str, label: &str, line: String, tone: Tone, follow: study::Follow) {
-        self.feed.push(study::Entry { command: command.into(), label: label.into(), line, tone, follow, at: web_time::Instant::now() });
+        let entry = study::Entry { command: command.into(), label: label.into(), line, tone, follow, at: web_time::Instant::now(), id: 0 };
+        let id = self.feed.push(entry);
+        if let Some(status) = &mut self.status {
+            status.feed = Some(id);
+        }
     }
 
     /// Run a script (a JSON array of `{command, params}`), stopping at the first error. The
@@ -1641,19 +1649,19 @@ impl ModelApp {
             log::warn!("{text}");
             self.last_error = Some(text.clone());
         }
-        self.status = Some(Status { text, error, warning: false, at: self.now });
+        self.status = Some(Status { text, error, warning: false, feed: None, at: self.now });
     }
 
     /// Set the status to a result that needs a look ([`Status::warning`]).
     pub fn set_warning(&mut self, text: impl Into<String>) {
-        self.status = Some(Status { text: text.into(), error: false, warning: true, at: self.now });
+        self.status = Some(Status { text: text.into(), error: false, warning: true, feed: None, at: self.now });
     }
 
     /// Move an error the graphics device reported into the status bar.
     fn show_gpu_errors(&mut self) {
         let error = self.viewport.gpu_errors.lock().ok().and_then(|mut e| e.take());
         if let Some(e) = error {
-            self.status = Some(Status { text: format!("Graphics: {e}"), error: true, warning: false, at: self.now });
+            self.status = Some(Status { text: format!("Graphics: {e}"), error: true, warning: false, feed: None, at: self.now });
         }
     }
 
@@ -6156,7 +6164,7 @@ mod tests {
             *e = Some("Out of Memory".into());
         }
         app.show_gpu_errors();
-        assert_eq!(app.status, Some(Status { text: "Graphics: Out of Memory".into(), error: true, warning: false, at: app.now }));
+        assert_eq!(app.status, Some(Status { text: "Graphics: Out of Memory".into(), error: true, warning: false, feed: None, at: app.now }));
         assert!(app.viewport.gpu_errors.lock().unwrap().is_none(), "each error is shown once");
     }
 

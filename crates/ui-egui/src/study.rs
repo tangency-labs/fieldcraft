@@ -39,6 +39,8 @@ pub struct Entry {
     pub tone: Tone,
     pub follow: Follow,
     pub at: Instant,
+    /// Its number in the feed, from 1 ([`Feed::push`] gives it).
+    pub id: u64,
 }
 
 /// What the event card offers after a command: nothing after a query or a failure, the next
@@ -104,18 +106,36 @@ fn next(app: &mut ModelApp) -> Option<Next> {
     }
 }
 
-/// The commands run, oldest first, at most [`MAX_FEED`].
+/// The commands run, oldest first, at most [`MAX_FEED`], and when the Activity card last drew
+/// the newest.
 #[derive(Clone, Debug, Default)]
 pub struct Feed {
     entries: VecDeque<Entry>,
+    pushed: u64,
+    card_pass: Option<u64>,
 }
 
 impl Feed {
-    pub fn push(&mut self, entry: Entry) {
+    /// Keep `entry` as the newest, numbered after the one before; its number.
+    pub fn push(&mut self, mut entry: Entry) -> u64 {
+        self.pushed += 1;
+        entry.id = self.pushed;
         if self.entries.len() >= MAX_FEED {
             self.entries.pop_front();
         }
         self.entries.push_back(entry);
+        self.pushed
+    }
+
+    /// The Activity tab drew in UI pass `pass`: its card shows the newest entry.
+    pub fn card_drawn(&mut self, pass: u64) {
+        self.card_pass = Some(pass);
+    }
+
+    /// Whether the Activity card shows entry `id` in UI pass `pass`: it is the newest, and the
+    /// card drew in this pass or the one before (the view, and its toast, draw before the cards).
+    pub fn card_shows(&self, id: u64, pass: u64) -> bool {
+        self.entries.back().is_some_and(|e| e.id == id) && self.card_pass.is_some_and(|p| pass.saturating_sub(p) <= 1)
     }
 
     /// Newest first.
@@ -307,6 +327,8 @@ fn results(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, margin: egui::Marg
 
 /// The latest command as an event with what follows it ([`next`]), then the ones before it.
 fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
+    // Noted before the feed is read: the newest entry, however new, is what the card shows.
+    app.feed.card_drawn(ui.ctx().cumulative_pass_nr());
     let next = next(app);
     let Some(latest) = app.feed.newest().next() else {
         let t = Tokens::get(app.ui.dark);
@@ -411,7 +433,15 @@ mod tests {
         let mut feed = Feed::default();
         let at = Instant::now();
         for i in 0..MAX_FEED + 3 {
-            feed.push(Entry { command: format!("c{i}"), label: String::new(), line: String::new(), tone: Tone::Ok, follow: Follow::Nothing, at });
+            feed.push(Entry {
+                command: format!("c{i}"),
+                label: String::new(),
+                line: String::new(),
+                tone: Tone::Ok,
+                follow: Follow::Nothing,
+                at,
+                id: 0,
+            });
         }
         assert_eq!(feed.newest().count(), MAX_FEED);
         assert_eq!(feed.newest().next().map(|e| e.command.as_str()), Some(format!("c{}", MAX_FEED + 2).as_str()));

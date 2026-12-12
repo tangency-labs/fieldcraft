@@ -181,7 +181,8 @@ const STATUS_TOAST_SECONDS: f64 = 6.0;
 /// The status message as the kit's view toast, above the navigation bar in the view's content, as
 /// SolidCraft's (`viewport.rs` `transient_messages`). Information goes by itself after
 /// [`STATUS_TOAST_SECONDS`], its countdown ring shrinking round the ×; an error stays until its ×
-/// is clicked. A command that cannot run yet ([`ModelApp::refused`]) is this toast too, with a
+/// is clicked. A command's line shows here only while the Study card's Activity event does not
+/// show it. A command that cannot run yet ([`ModelApp::refused`]) is this toast too, with a
 /// button for the command that provides each missing piece; it stays until its × or until it can
 /// run.
 fn status_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) {
@@ -196,6 +197,10 @@ fn status_toast(app: &mut ModelApp, ui: &egui::Ui, content: Rect) {
     let stays = status.error || status.warning;
     if !stays && shown_for >= STATUS_TOAST_SECONDS {
         app.status = None;
+        return;
+    }
+    // The Activity card in view holds this command's line: a toast would repeat it.
+    if status.feed.is_some_and(|id| app.feed.card_shows(id, ui.ctx().cumulative_pass_nr())) {
         return;
     }
     let free = toast_room(app, content);
@@ -1391,6 +1396,33 @@ mod tests {
             true,
         );
         assert_eq!(super::beside_card(&app, view).top(), 40.0);
+    }
+
+    /// A command's line is not toasted while the Activity card shows it; with the card on
+    /// another tab it is, and a message of no command always is.
+    #[test]
+    fn the_toast_does_not_repeat_the_activity_card() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        let draw = |app: &mut ModelApp| {
+            let raw =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        app.run("model.reference_point.create", serde_json::json!({"name": "RP1", "xyz": [0, 0, 1]})).unwrap();
+        draw(&mut app);
+        draw(&mut app);
+        assert!(app.layout.contains_key("study:event"), "the Activity card shows the command");
+        assert!(app.status.is_some() && !app.layout.contains_key("toast"), "its line is not toasted again");
+        app.ui.study_tab = crate::study::Tab::History;
+        draw(&mut app);
+        draw(&mut app);
+        assert!(app.layout.contains_key("toast"), "with the card on History the toast says it");
+        app.ui.study_tab = crate::study::Tab::Activity;
+        app.set_status("Saved", false);
+        draw(&mut app);
+        assert!(app.layout.contains_key("toast"), "a message of no command is toasted");
     }
 
     /// The sampled-symbols note stops short of the navigation bar (#206).
