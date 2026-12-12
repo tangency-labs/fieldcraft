@@ -487,7 +487,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     let hex_card = hex.then(|| crate::mesher_form::hex_card(detected.as_deref(), given, &units, &words));
     // Run waits for the picks with a plain hint; the fields the card draws itself say nothing.
     let waits = crate::pick_form::waits(spec.id, target, given, divide)
-        .or_else(|| size_line.as_ref().and_then(|line| crate::mesher_form::waits(given, line)))
+        .or_else(|| size_line.as_ref().and_then(|_| crate::mesher_form::waits(given)))
         .or_else(|| hex_card.as_ref().and_then(|c| c.waits));
     let others =
         problems.iter().filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden)).map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");

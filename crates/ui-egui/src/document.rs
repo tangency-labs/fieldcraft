@@ -171,10 +171,12 @@ impl ModelApp {
             hex_slot,
             hex_detect,
             face_words,
+            auto_size,
         } = self;
         *hex_slot = None;
         *hex_detect = Default::default();
         *face_words = Default::default();
+        *auto_size = Default::default();
         ui.document_replaced(tab);
         *dialog = None;
         *feed = Default::default();

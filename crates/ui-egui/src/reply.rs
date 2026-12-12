@@ -8,6 +8,7 @@ use egui::{RichText, vec2};
 use serde_json::{Map, Value};
 
 use crate::browser::{self, Def};
+use crate::describe::sig3;
 use crate::results::{components, count, number, with_unit};
 use crate::theme::Tokens;
 use crate::{ModelApp, Tab};
@@ -495,7 +496,7 @@ fn defeature_list(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySyste
                     _ => "",
                 };
                 row.cell(|ui| kit::text(ui, &format!("{}{method}", c["category"].as_str().unwrap_or_default()), kit::Text::Cell));
-                let size = format!("{} {}", crate::describe::quantity(sig(c["size"].as_f64().unwrap_or(0.0))), geometry_unit(units, Q::Length));
+                let size = format!("{} {}", crate::describe::quantity(sig3(c["size"].as_f64().unwrap_or(0.0))), geometry_unit(units, Q::Length));
                 row.cell(|ui| kit::text(ui, &size, kit::Text::Cell));
             });
         }
@@ -697,7 +698,7 @@ fn quality_rows(v: &Value, units: &DisplaySystem) -> Vec<(&'static str, String, 
     if undetermined > 0 {
         rows.push(("Undetermined", count(undetermined), false));
     }
-    let measure = |x: f64, q: Q| format!("{} {}", crate::describe::quantity(sig(x)), units.symbol(q));
+    let measure = |x: f64, q: Q| format!("{} {}", crate::describe::quantity(sig3(x)), units.symbol(q));
     if let Some(vol) = v.get("volume").and_then(Value::as_f64).filter(|x| *x > 0.0) {
         rows.push(("Volume", measure(vol, Q::Volume), false));
     }
@@ -904,7 +905,7 @@ fn bodies(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem, acts:
         let corner = |k: usize| -> Option<[f64; 3]> { serde_json::from_value(b["bbox"][k].clone()).ok() };
         let size = corner(0)
             .zip(corner(1))
-            .map(|(lo, hi)| format!("{} × {} × {} {length}", q(sig(hi[0] - lo[0])), q(sig(hi[1] - lo[1])), q(sig(hi[2] - lo[2]))));
+            .map(|(lo, hi)| format!("{} × {} × {} {length}", q(sig3(hi[0] - lo[0])), q(sig3(hi[1] - lo[1])), q(sig3(hi[2] - lo[2]))));
         let id = egui::Id::unique(("fc_reply_body", i));
         if kit::text_button(ui, name, true).backing_on_hover_text("Pick this body in the viewport").clicked() {
             acts.push(Act::Pick(pick(name, fieldcraft_model::Entity::Body)));
@@ -913,10 +914,10 @@ fn bodies(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: &DisplaySystem, acts:
             kit::row(ui, k, |ui| kit::text(ui, &text, kit::Text::Cell));
         };
         if let Some(v) = b["volume"].as_f64() {
-            row(ui, "Volume", format!("{} {volume}", q(sig(v))));
+            row(ui, "Volume", format!("{} {volume}", q(sig3(v))));
         }
         if let Some(a) = b["area"].as_f64() {
-            row(ui, "Area", format!("{} {area}", q(sig(a))));
+            row(ui, "Area", format!("{} {area}", q(sig3(a))));
         }
         row(ui, "Faces, edges", format!("{}, {}", faces.len(), edges.len()));
         if let Some(size) = size {
@@ -964,21 +965,12 @@ fn body_list(
                     acts.push(Act::Pick(fieldcraft_model::GeometryRef { body: body.to_string(), entity }));
                 }
                 if let Some(l) = length {
-                    ui.label(RichText::new(format!("{} {length_unit}", crate::describe::quantity(sig(l)))).color(t.text_dim));
+                    ui.label(RichText::new(format!("{} {length_unit}", crate::describe::quantity(sig3(l)))).color(t.text_dim));
                 }
             });
         }
         more_than(ui, t, items.len(), MAX_ENTITIES);
     });
-}
-
-/// `v` to 3 significant figures.
-fn sig(v: f64) -> f64 {
-    if v == 0.0 || !v.is_finite() {
-        return v;
-    }
-    let scale = 10f64.powi(2 - v.abs().log10().floor() as i32);
-    (v * scale).round() / scale
 }
 
 fn more_than(ui: &mut egui::Ui, t: &Tokens, n: usize, max: usize) {
