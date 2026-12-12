@@ -1,0 +1,298 @@
+//! What a command did, as one plain sentence that leads with its result ("320 hex8 elements,
+//! quality 1.00", "Closed: 0 open edges", "Wrote 1 body to part.step (9 KB)"), drawn from the
+//! well-known keys of its reply: elements and their kind and quality, a check's verdict, files
+//! written, datums and cells made, faces absorbed or merged, edges stitched and seeded. A few
+//! commands whose reply the general keys cannot say have a sentence of their own ([`own`]);
+//! [`crate::reply::known`] puts them in order. Numbers are the reply's, in the units it names.
+
+use serde_json::Value;
+
+use crate::describe::quantity;
+use fieldcraft_model::DisplaySystem;
+use fieldcraft_model::units::Quantity;
+
+/// Bytes in a kilobyte as file browsers count file sizes.
+const KILOBYTE: u64 = 1024;
+
+/// The commands whose reply the general keys cannot say.
+pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
+    let n = |key: &str| v.get(key).and_then(Value::as_u64);
+    match command {
+        "mesh.mirror" => {
+            let merged = n("on_plane")?;
+            Some(format!("Mirrored: {}, {} merged on the plane", count(n("elements")?, "element"), count(merged, "node")))
+        }
+        "mesh.clear" => Some(format!("Cleared {} and {}", count(n("elements")?, "element"), count(n("nodes")?, "node"))),
+        "mesh.check.duplicates" => {
+            let counts = v.get("counts")?;
+            let found: Vec<String> = [
+                ("coincident", "coincident node"),
+                ("duplicate_elements", "duplicate element group"),
+                ("cracks", "crack face"),
+                ("free_edges", "free edge"),
+            ]
+            .into_iter()
+            .filter_map(|(key, word)| counts.get(key).and_then(Value::as_u64).filter(|c| *c > 0).map(|c| count(c, word)))
+            .collect();
+            Some(if found.is_empty() { "No coincident nodes, duplicate elements, crack faces or free edges".to_string() } else { found.join(", ") })
+        }
+        "mesh.size.global" => Some(format!("Global size {}", length(v, v.get("size")?.as_f64()?))),
+        "mesh.size.set" => {
+            let on: Vec<&str> = v["on"].as_array().into_iter().flatten().filter_map(|o| o["target"].as_str()).collect();
+            let size = length(v, v.get("size")?.as_f64()?);
+            Some(format!("Local size {} {size} on {}", v.get("name")?.as_str()?, list(&on)))
+        }
+        "mesh.size.growth" => Some(format!("Size growth {}", quantity(v.get("growth")?.as_f64()?))),
+        "assembly.instance" => Some(match n("count")? {
+            0 => "No assembly instances in the design".to_string(),
+            c => format!("{}, {} active", count(c, "instance"), n("active").unwrap_or(0)),
+        }),
+        _ => None,
+    }
+}
+
+/// The sentence the reply's well-known keys make.
+pub(crate) fn general(v: &Value, units: &DisplaySystem) -> Option<String> {
+    let o = v.as_object()?;
+    if let Some(line) = elements(v, units) {
+        return Some(line);
+    }
+    if let Some(valid) = o.get("valid").and_then(Value::as_bool) {
+        return Some(verdict(v, valid));
+    }
+    if let (Some(before), Some(after)) = (o.get("open_before").and_then(Value::as_u64), o.get("open_after").and_then(Value::as_u64)) {
+        let stitched = count(before.saturating_sub(after), "open edge");
+        return Some(if after == 0 {
+            format!("{stitched} stitched; the surface is closed")
+        } else {
+            format!("{stitched} of {before} stitched; {after} still open")
+        });
+    }
+    if let Some(absorbed) = o.get("absorbed").and_then(Value::as_array) {
+        let mut into: Vec<&str> = absorbed.iter().filter_map(|a| a["into"].as_str()).collect();
+        into.sort_unstable();
+        into.dedup();
+        let target = if into.len() == 1 { into.join("") } else { "their neighbours".to_string() };
+        let skipped = o.get("skipped").and_then(Value::as_array).map_or(0, Vec::len);
+        let tail = if skipped > 0 { format!("; {skipped} skipped") } else { String::new() };
+        return Some(format!("{} absorbed into {target}{tail}", count(absorbed.len() as u64, "face")));
+    }
+    if let (Some(path), Some(bytes)) = (o.get("path").and_then(Value::as_str), o.get("bytes").and_then(Value::as_u64)) {
+        let what = o.get("bodies").and_then(Value::as_u64).map(|b| format!("{} to ", bodies(b))).unwrap_or_default();
+        return Some(format!("Wrote {what}{} ({})", crate::files::file_name(path), size(bytes)));
+    }
+    if let (Some(kind), Some(name)) = (o.get("type").and_then(Value::as_str), o.get("name").and_then(Value::as_str)) {
+        let at = |key: &str| o.get(key).and_then(Value::as_array).map(|p| point(v, p));
+        let toward = |key: &str| o.get(key).and_then(Value::as_array).map(|d| direction(d));
+        match kind {
+            "axis" => return Some(format!("Datum axis {name} along {}", toward("direction")?)),
+            "plane" => return Some(format!("Datum plane {name} normal to {} through {}", toward("normal")?, at("point")?)),
+            "point" => return Some(format!("Datum point {name} at {}", at("point")?)),
+            _ => {}
+        }
+    }
+    if let (Some(split), Some(cells)) = (o.get("split").and_then(Value::as_array), o.get("cells").and_then(Value::as_array)) {
+        let split: Vec<&str> = split.iter().filter_map(Value::as_str).collect();
+        return Some(format!("Cut {} into {}", list(&split), count(cells.len() as u64, "cell")));
+    }
+    if let (Some(face), Some(faces)) = (o.get("face").and_then(Value::as_str), o.get("brep_faces").and_then(Value::as_u64)) {
+        return Some(format!("{} merged into {face}", count(faces, "face")));
+    }
+    if let Some(seeded) = o.get("seeded").and_then(Value::as_u64) {
+        let seeds = o.get("seeds").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let on = if seeds.iter().any(|s| s.get("face").is_some()) { "face" } else { "edge" };
+        let mut counts: Vec<u64> = seeds.iter().filter_map(|s| s["count"].as_u64()).collect();
+        counts.dedup();
+        let each = match counts.as_slice() {
+            [c] if seeded == 1 && on == "edge" => format!(": {}", count(*c, "element")),
+            [c] => format!(": {} per edge", count(*c, "element")),
+            _ => String::new(),
+        };
+        return Some(format!("Seeded {}{each}", count(seeded, on)));
+    }
+    if let Some(suppressed) = o.get("suppressed").and_then(Value::as_array) {
+        let merged = o.get("virtual").and_then(Value::as_array).map_or(0, Vec::len);
+        let tail = if merged > 0 { format!(", {merged} merged into their neighbours") } else { String::new() };
+        return Some(format!("{} suppressed{tail}", count(suppressed.len() as u64, "feature")));
+    }
+    None
+}
+
+/// A mesher's reply: "320 hex8 elements, quality 1.00", with the worst element's measure and,
+/// for the octree mesher, how deep it refined. `None` without an element count and one kind.
+fn elements(v: &Value, units: &DisplaySystem) -> Option<String> {
+    let n = v.get("elements")?.as_u64()?;
+    let bodies: Vec<&Value> = v.get("bodies").and_then(Value::as_array).map(|b| b.iter().collect()).unwrap_or_default();
+    // The reply's kind, else the one its bodies share.
+    let kind = v.get("kind").and_then(Value::as_str).or_else(|| {
+        let mut kinds = bodies.iter().filter_map(|b| b["kind"].as_str());
+        let first = kinds.next()?;
+        kinds.all(|k| k == first).then_some(first)
+    })?;
+    let least = |path: &str| bodies.iter().chain(std::iter::once(&v)).filter_map(|b| b.pointer(path).and_then(Value::as_f64)).reduce(f64::min);
+    let quality = if let Some(d) = least("/quality/mesh/min_dihedral") {
+        format!(", smallest dihedral angle {d:.1}°")
+    } else if let Some(j) = least("/quality/min_scaled_jacobian").or_else(|| least("/quality/scaled_jacobian/min")) {
+        format!(", quality {j:.2}")
+    } else if let Some(a) = least("/min_angle") {
+        format!(", smallest angle {a:.1}°")
+    } else {
+        String::new()
+    };
+    let octree = bodies.iter().filter_map(|b| b["grid"]["levels"].as_u64()).max().map(|levels| {
+        let wall = bodies.iter().filter_map(|b| b["grid"]["thinnest_wall"].as_f64()).reduce(f64::min);
+        let wall =
+            wall.map(|w| format!(" (thinnest wall {} {})", quantity(crate::describe::sig3(w)), units.symbol(Quantity::Length))).unwrap_or_default();
+        format!(", {levels} octree levels{wall}")
+    });
+    let n = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
+    Some(format!("{n} {kind} elements{quality}{}", octree.unwrap_or_default()))
+}
+
+/// A surface check's verdict: closed, or what keeps it from being closed.
+fn verdict(v: &Value, valid: bool) -> String {
+    if valid {
+        let shells = v.get("shells").and_then(Value::as_array).map_or(0, Vec::len) as u64;
+        return format!("Closed: 0 open edges, {}", count(shells, "shell"));
+    }
+    let defects = &v["defects"];
+    let total = defects["count"].as_u64().unwrap_or(0);
+    let listed: Vec<&str> = defects["listed"].as_array().into_iter().flatten().filter_map(|d| d["kind"].as_str()).collect();
+    let open = listed.iter().all(|k| *k == "open_edge");
+    match (open && listed.len() as u64 == total, total) {
+        (true, t) => format!("Not closed: {}", count(t, "open edge")),
+        (false, 0) => "Not valid".to_string(),
+        (false, t) => format!("Not valid: {}", count(t, "defect")),
+    }
+}
+
+/// `n` and `word`, plural when `n` is not one: "1 face", "8 open edges".
+pub(crate) fn count(n: u64, word: &str) -> String {
+    let n_text = fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX));
+    if n == 1 { format!("1 {word}") } else { format!("{n_text} {word}s") }
+}
+
+fn bodies(n: u64) -> String {
+    if n == 1 { "1 body".to_string() } else { format!("{} bodies", fieldcraft_engine::thousands(usize::try_from(n).unwrap_or(usize::MAX))) }
+}
+
+/// Names joined: "A", "A and B", "A, B and C".
+fn list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// A length of the reply, with the length unit it names.
+fn length(v: &Value, x: f64) -> String {
+    match v.pointer("/units/length").and_then(Value::as_str) {
+        Some(u) => format!("{} {u}", quantity(x)),
+        None => quantity(x),
+    }
+}
+
+/// A point of the reply: "(50, 0, 0) mm".
+fn point(v: &Value, p: &[Value]) -> String {
+    let xyz: Vec<String> = p.iter().map(|x| x.as_f64().map_or_else(|| "—".to_string(), |x| quantity(crate::describe::sig3(x)))).collect();
+    let text = format!("({})", xyz.join(", "));
+    match v.pointer("/units/length").and_then(Value::as_str) {
+        Some(u) => format!("{text} {u}"),
+        None => text,
+    }
+}
+
+/// A unit direction: "Z" or "−X" along a principal axis, else its components.
+fn direction(d: &[Value]) -> String {
+    let c: Vec<f64> = d.iter().filter_map(Value::as_f64).collect();
+    let along: Vec<(&str, f64)> = ["X", "Y", "Z"].into_iter().zip(c.iter().copied()).filter(|(_, x)| *x != 0.0).collect();
+    match (c.len(), along.as_slice()) {
+        (3, [(axis, x)]) => format!("{}{axis}", if *x < 0.0 { "−" } else { "" }),
+        _ => format!("({})", c.iter().map(|x| quantity(crate::describe::sig3(*x))).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// A file size: "9 KB", "318 KB", "2.4 MB".
+fn size(bytes: u64) -> String {
+    let kb = bytes as f64 / KILOBYTE as f64;
+    if bytes < KILOBYTE {
+        count(bytes, "byte")
+    } else if kb < KILOBYTE as f64 {
+        format!("{} KB", kb.round())
+    } else {
+        format!("{} MB", quantity(crate::describe::sig3(kb / KILOBYTE as f64)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn headline(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> {
+        own(command, v).or_else(|| general(v, units))
+    }
+
+    fn line(command: &str, v: Value) -> String {
+        headline(command, &v, &DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS)).unwrap_or_else(|| panic!("no headline for {command}"))
+    }
+
+    /// Each well-known reply reads as one sentence that leads with its result.
+    #[test]
+    fn replies_lead_with_their_result() {
+        let hex = json!({"bodies": [{"body": "Beam", "elements": 240, "kind": "hex8", "quality": {"min_scaled_jacobian": 1.0, "mean_scaled_jacobian": 1.0}}], "elements": 240, "nodes": 525});
+        assert_eq!(line("mesh.hex.generate", hex), "240 hex8 elements, quality 1.00");
+        let tet = json!({"kind": "tet4", "elements": 3125, "bodies": [{"quality": {"mesh": {"min_dihedral": 36.54, "min_scaled_jacobian": 0.38}}}]});
+        assert_eq!(line("mesh.tet.generate", tet), "3,125 tet4 elements, smallest dihedral angle 36.5°");
+        let shell = json!({"kind": "tri3", "elements": 994, "min_angle": 31.67, "quality": {"scaled_jacobian": null}});
+        assert_eq!(line("mesh.shell", shell), "994 tri3 elements, smallest angle 31.7°");
+        let octree = json!({"elements": 154710, "bodies": [{"kind": "hex8", "quality": {"min_scaled_jacobian": 0.3812}, "grid": {"levels": 4, "thinnest_wall": 2.0}}]});
+        assert_eq!(line("mesh.hex.octree", octree), "154,710 hex8 elements, quality 0.38, 4 octree levels (thinnest wall 2 mm)");
+
+        let closed = json!({"valid": true, "shells": [{"genus": 0}], "faces": 6, "feature_corners": 8});
+        assert_eq!(line("mesh.surface.check", closed), "Closed: 0 open edges, 1 shell");
+        let open = json!({"valid": false, "defects": {"count": 8, "listed": vec![json!({"kind": "open_edge"}); 8]}});
+        assert_eq!(line("mesh.surface.check", open), "Not closed: 8 open edges");
+        assert_eq!(line("geometry.stitch", json!({"open_before": 8, "open_after": 0, "merged": 4})), "8 open edges stitched; the surface is closed");
+        assert_eq!(line("geometry.stitch", json!({"open_before": 8, "open_after": 2})), "6 open edges of 8 stitched; 2 still open");
+
+        let absorbed = json!({"absorbed": [{"face": "F4", "into": "F3:bore"}, {"face": "F5", "into": "F3:bore"}], "skipped": []});
+        assert_eq!(line("geometry.face.absorb", absorbed), "2 faces absorbed into F3:bore");
+        let step = json!({"bodies": 30, "bytes": 326200, "path": "/tmp/x/part.step"});
+        assert_eq!(line("geometry.export.step", step), "Wrote 30 bodies to part.step (319 KB)");
+
+        let axis = json!({"type": "axis", "name": "Axis-1", "direction": [0.0, 0.0, 1.0], "point": [0.0, 0.0, 0.0], "units": {"length": "mm"}});
+        assert_eq!(line("geometry.datum.axis", axis), "Datum axis Axis-1 along Z");
+        let plane = json!({"type": "plane", "name": "Mid", "normal": [1.0, 0.0, 0.0], "point": [50.0, 0.0, 0.0], "units": {"length": "mm"}});
+        assert_eq!(line("geometry.datum", plane), "Datum plane Mid normal to X through (50, 0, 0) mm");
+        let partition = json!({"bodies": ["Beam/a", "Beam/b"], "cells": ["Beam/a", "Beam/b"], "split": ["Beam"], "cut_faces": 2, "name": "Half"});
+        assert_eq!(line("geometry.partition", partition), "Cut Beam into 2 cells");
+        assert_eq!(
+            line("geometry.faces.merge", json!({"body": "Beam", "brep_faces": 2, "face": "merge:M", "name": "M"})),
+            "2 faces merged into merge:M"
+        );
+        let seeded = json!({"seeded": 1, "seeds": [{"count": 4, "edge": {"body": "Beam", "edge": "E1"}}], "units": {"length": "mm"}});
+        assert_eq!(line("mesh.seed.edge", seeded), "Seeded 1 edge: 4 elements");
+
+        let mirror = json!({"elements": 320, "nodes": 500, "on_plane": 94, "images": [], "replaced": []});
+        assert_eq!(line("mesh.mirror", mirror), "Mirrored: 320 elements, 94 nodes merged on the plane");
+        let clean = json!({"counts": {"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}, "summary": "0 coincident nodes, …"});
+        assert_eq!(line("mesh.check.duplicates", clean), "No coincident nodes, duplicate elements, crack faces or free edges");
+        let cracked = json!({"counts": {"coincident": 2348, "cracks": 3612, "duplicate_elements": 0, "free_edges": 0}});
+        assert_eq!(line("mesh.check.duplicates", cracked), "2,348 coincident nodes, 3,612 crack faces");
+        assert_eq!(line("mesh.size.global", json!({"size": 5.0, "units": {"length": "mm"}})), "Global size 5 mm");
+        assert_eq!(
+            line("assembly.instance", json!({"count": 0, "active": 0, "suppressed": 0, "instances": []})),
+            "No assembly instances in the design"
+        );
+    }
+
+    /// A reply with no well-known key has no headline: the caller says it another way.
+    #[test]
+    fn unknown_replies_have_no_headline() {
+        let units = DisplaySystem::default();
+        assert_eq!(headline("model.set.create", &json!({"name": "all"}), &units), None);
+        assert_eq!(headline("any", &json!({"faces": 7, "active": 0}), &units), None);
+    }
+}

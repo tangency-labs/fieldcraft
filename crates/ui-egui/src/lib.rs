@@ -51,6 +51,8 @@ pub mod icons;
 pub mod inbox;
 pub mod links;
 pub mod menu;
+mod mesher_form;
+mod message;
 pub mod monitor;
 pub mod navigation;
 pub mod node_move;
@@ -59,7 +61,6 @@ pub mod palette;
 pub mod panels;
 mod parts;
 pub mod path_panel;
-mod mesher_form;
 mod pick_form;
 pub mod privacy;
 pub mod reply;
@@ -1110,17 +1111,13 @@ impl ModelApp {
         }
         self.open_solved(id, result);
         match &r {
-            Ok(v) if v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display => {
-                self.set_status(reply::done(id, label, &params, v, self.session.units()), false)
-            }
-            // Saving and writing a deck say what they wrote, in a sentence (A4-6).
-            Ok(v) if let Some(line) = reply::sentence(id, v) => self.set_status(line, false),
-            // A reply reads as one line; the whole of a rich one shows in the context panel (the
-            // reaction sums have their own place in the results panel).
             Ok(v) => {
-                let mut line = format!("{label}: {}", reply::summary_in(id, v, Some(self.session.units())));
-                if reply::is_rich(v) && !(in_panel && self.plot().is_some()) {
-                    line.push_str(" (details in the panel)");
+                // A rich reply of a query shows whole in the context panel (the reaction sums have
+                // their own place in the results panel); its line leads with the result.
+                let quiet = v.is_null() || (changed && !spec.is_some_and(|c| c.shows_change_report())) || display;
+                let panel = !quiet && reply::sentence(id, v).is_none() && reply::is_rich(v) && !(in_panel && self.plot().is_some());
+                let line = reply::line(id, label, &params, v, self.session.units(), panel);
+                if panel {
                     // Kept with their units: a live reply runs again in whatever units are shown then.
                     let params = self.session.params_with_units(id, &params);
                     crate::context::opened(self, crate::context::Opened::Reply);
@@ -4139,7 +4136,7 @@ mod tests {
         let err = app.run("mesh.node.add", json!({"label": 0, "xyz": [0, 0, 0]})).unwrap_err();
         assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.starts_with("Add Node:")), "{err}");
         app.run("model.info", json!({})).unwrap();
-        assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("Model Info: 1 node, 0 elements")), "{:?}", app.status);
+        assert!(app.status.as_ref().is_some_and(|s| s.text.starts_with("1 node, 0 elements")), "{:?}", app.status);
     }
 
     /// Save View keeps the viewport's camera; showing the view turns the viewport back to it.
@@ -4309,7 +4306,7 @@ mod tests {
         let mut app = ModelApp::new(Session::default());
         app.run("model.check", json!({})).unwrap();
         let status = app.status.clone().unwrap();
-        assert_eq!(status.text, "Check Model: 2 errors, 0 warnings (details in the panel)");
+        assert_eq!(status.text, "2 errors, 0 warnings");
         assert!(app.reply.as_ref().is_some_and(|r| r.command == "model.check"));
         assert!(context::has_context(&mut app));
         let corners = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
@@ -4320,7 +4317,7 @@ mod tests {
         app.open_sample("cantilever");
         app.wait_loaded();
         app.run("model.activity", json!({})).unwrap();
-        assert_eq!(app.status.unwrap().text, "Step Table: 2 steps, 1 boundary condition, 1 load (details in the panel)");
+        assert_eq!(app.status.unwrap().text, "2 steps, 1 boundary condition, 1 load");
     }
 
     /// Commands run from outside the ribbon bring their tab; queries and Tools commands leave it.
@@ -4718,7 +4715,7 @@ mod tests {
         app.run_script(&fieldcraft_engine::sample::script()).unwrap();
         app.run("mesh.quality", json!({})).unwrap();
         let status = app.status.clone().unwrap();
-        assert!(status.text.starts_with("Mesh Quality: 226 elements, all valid; scaled Jacobian min "), "{}", status.text);
+        assert!(status.text.starts_with("226 elements, all valid; scaled Jacobian min "), "{}", status.text);
         assert!(!status.error && !status.text.contains('{'));
     }
 

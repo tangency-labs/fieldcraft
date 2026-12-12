@@ -51,65 +51,84 @@ fn unit(q: Quantity, units: Option<&DisplaySystem>) -> Option<String> {
     units.and_then(|d| fieldcraft_engine::results::unit_of(q, d))
 }
 
-/// One line saying what `command` answered: the reply's own `summary`, a sentence for the
-/// commands with a well-known reply, otherwise its top-level numbers and words. Never JSON.
-pub fn summary(command: &str, v: &Value) -> String {
-    summary_in(command, v, None)
+/// One line saying what `command` answered, in `units`: the sentence its reply makes
+/// ([`known`]), else where its details are. Never JSON, never its keys.
+pub fn summary_in(command: &str, v: &Value, units: &DisplaySystem) -> String {
+    known(command, v, units).unwrap_or_else(|| if is_rich(v) { "Details in the panel" } else { "Nothing to report" }.to_string())
 }
 
-/// [`summary`] with the numbers' units in `units`.
-pub fn summary_in(command: &str, v: &Value, units: Option<&DisplaySystem>) -> String {
+/// [`summary_in`] in the default units.
+pub fn summary(command: &str, v: &Value) -> String {
+    summary_in(command, v, &DisplaySystem::default())
+}
+
+/// The sentence `command`'s reply makes: a file or history sentence, a command's own
+/// ([`crate::message`]), the reply's `summary`, a solve's, a well-known query's, else the
+/// sentence its well-known keys make. `None` when it says nothing well known.
+pub fn known(command: &str, v: &Value, units: &DisplaySystem) -> Option<String> {
+    if let Some(line) = sentence(command, v).or_else(|| crate::message::own(command, v)) {
+        return Some(one_line(&line));
+    }
     if let Some(s) = v.get("summary").and_then(Value::as_str) {
-        return one_line(s);
+        return Some(one_line(s));
     }
     if SOLVES.contains(&command) {
-        return one_line(&solve_line(v, units));
+        return Some(one_line(&solve_line(v, Some(units))));
     }
     let count = |key: &str| v.get(key).map_or(0, |x| x.as_array().map(Vec::len).or_else(|| x.as_object().map(Map::len)).unwrap_or(0));
     let line = match command {
         "model.check" => {
             let (e, w) = (v["errors"].as_u64().unwrap_or(0), v["warnings"].as_u64().unwrap_or(0));
-            if e + w == 0 { "ready to solve, no issues".to_string() } else { format!("{}, {}", plural(e, "error"), plural(w, "warning")) }
+            Some(if e + w == 0 { "ready to solve, no issues".to_string() } else { format!("{}, {}", plural(e, "error"), plural(w, "warning")) })
         }
-        "model.activity" => format!(
+        "model.activity" => Some(format!(
             "{}, {}, {}",
             plural(count("steps") as u64, "step"),
             plural(count("boundary_conditions") as u64, "boundary condition"),
             plural(count("loads") as u64, "load")
-        ),
+        )),
         "geometry.features" => {
             let bodies = v["bodies"].as_array().map(Vec::as_slice).unwrap_or_default();
             let n: usize = bodies.iter().map(|b| b["features"].as_array().map_or(0, Vec::len)).sum();
-            format!(
+            Some(format!(
                 "{} building {}",
                 plural(n as u64, "feature"),
                 if bodies.len() == 1 { "1 body".to_string() } else { format!("{} bodies", bodies.len()) }
-            )
+            ))
         }
-        "geometry.bodies" => match v.as_array().map(Vec::len) {
-            Some(0) => "no bodies (open a design first)".to_string(),
-            Some(n) => plural(n as u64, "body").replace("bodys", "bodies"),
-            None => scalars(v),
-        },
+        "geometry.bodies" => v.as_array().map(Vec::len).map(|n| match n {
+            0 => "no bodies (open a design first)".to_string(),
+            1 => "1 body".to_string(),
+            n => format!("{n} bodies"),
+        }),
         "model.info" => {
             let elements: u64 = v["elements"].as_object().into_iter().flatten().filter_map(|(_, n)| n.as_u64()).sum();
-            format!(
+            Some(format!(
                 "{}, {}, units {}",
                 plural(v["nodes"].as_u64().unwrap_or(0), "node"),
                 plural(elements, "element"),
                 v["display_units"].as_str().unwrap_or("—")
-            )
+            ))
         }
         "interaction.contact.find" => {
-            format!("{} among {}", plural(count("touching") as u64, "touching pair"), plural(v["parts"].as_u64().unwrap_or(0), "part"))
+            Some(format!("{} among {}", plural(count("touching") as u64, "touching pair"), plural(v["parts"].as_u64().unwrap_or(0), "part")))
         }
-        "results.reactions" => match serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone()) {
-            Ok(f) => format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, units).as_deref())),
-            Err(_) => scalars(v),
-        },
-        _ => scalars(v),
+        "results.reactions" => serde_json::from_value::<Vec<f64>>(v["total"]["force"].clone())
+            .ok()
+            .map(|f| format!("total reaction force ({})", with_unit(components(&f, 0.0), unit(Quantity::Force, Some(units)).as_deref()))),
+        _ => None,
     };
-    if line.is_empty() { "done".into() } else { one_line(&line) }
+    line.or_else(|| crate::message::general(v, units)).map(|l| one_line(&l))
+}
+
+/// The line a command run from the window leaves, in `units`: what it shows now, else the
+/// sentence its reply makes, else the definition it added, changed or deleted; a reply that
+/// says none of these points to the `panel` its details open in, or says the command is done.
+pub fn line(command: &str, label: &str, params: &Value, v: &Value, units: &DisplaySystem, panel: bool) -> String {
+    displayed(command, params, v, units)
+        .or_else(|| known(command, v, units))
+        .or_else(|| definition(command, params))
+        .unwrap_or_else(|| if panel { "Details in the panel".to_string() } else { format!("{label} done") })
 }
 
 /// The sentence a file or history command finishes with, in place of its reply's fields: "Saved
@@ -151,13 +170,13 @@ fn forces_sentence(v: &Value) -> Option<String> {
     Some(format!("Forces averaged from t = {}{rule} on {walls} wall{plural}", with_unit(number(from), unit)))
 }
 
-/// The status line after `command` changed the model or the display, written for the person
-/// rather than from the command's label: "Showing Load deformed ×2", "Mode 2: 1637 Hz", "Added
-/// load Push". Commands without a sentence of their own say "<label> done".
-pub fn done(command: &str, label: &str, params: &Value, v: &Value, units: &DisplaySystem) -> String {
+/// What the results display shows after `command`, written for the person rather than from the
+/// command's label: "Showing Load deformed ×2", "Mode 2: 1637 Hz", "Solved Load". `None` for
+/// commands that change no display.
+fn displayed(command: &str, params: &Value, v: &Value, units: &DisplaySystem) -> Option<String> {
     let view = v.get("view").filter(|x| x.is_object());
     let step = view.and_then(|x| x["step"].as_str()).unwrap_or("the step");
-    let line = match command {
+    match command {
         "results.deformed" if view.is_some_and(|x| x["deformed"] == false) => Some(format!("Showing {step} undeformed")),
         "results.deformed" => {
             let scale = view.and_then(|x| x["scale"].as_f64()).map(|f| format!(" ×{}", crate::describe::quantity(f))).unwrap_or_default();
@@ -220,26 +239,21 @@ pub fn done(command: &str, label: &str, params: &Value, v: &Value, units: &Displ
         "edit.undo" | "edit.redo" | "edit.journal.step" => sentence(command, v),
         c if c.starts_with("solve.") => Some(format!("Solved {step}", step = params["step"].as_str().unwrap_or("the step"))),
         _ => None,
-    };
-    if let Some(line) = line {
-        return line;
     }
-    // A definition added, changed or deleted, by its kind and name.
-    let name = params.get("name").and_then(Value::as_str);
-    let def = Def::ALL
+}
+
+/// A definition added, changed or deleted, by its kind and name: "Added load Push".
+fn definition(command: &str, params: &Value) -> Option<String> {
+    let name = params.get("name").and_then(Value::as_str)?;
+    let (kind, verb) = Def::ALL
         .into_iter()
-        .find_map(|kind| ["create", "edit", "delete"].into_iter().find(|verb| kind.command(verb) == command).map(|verb| (kind, verb)));
-    match (def, name) {
-        (Some((kind, verb)), Some(name)) => {
-            let did = match verb {
-                "create" => "Added",
-                "edit" => "Changed",
-                _ => "Deleted",
-            };
-            format!("{did} {} {name}", kind.label().to_lowercase())
-        }
-        _ => format!("{label} done"),
-    }
+        .find_map(|kind| ["create", "edit", "delete"].into_iter().find(|verb| kind.command(verb) == command).map(|verb| (kind, verb)))?;
+    let did = match verb {
+        "create" => "Added",
+        "edit" => "Changed",
+        _ => "Deleted",
+    };
+    Some(format!("{did} {} {name}", kind.label().to_lowercase()))
 }
 
 /// Whether the reply says more than its summary line, so it is worth the panel.
@@ -253,36 +267,6 @@ pub fn is_rich(v: &Value) -> bool {
 
 fn plural(n: u64, word: &str) -> String {
     if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
-}
-
-/// A scalar as short text.
-fn scalar(v: &Value) -> Option<String> {
-    match v {
-        Value::Bool(b) => Some(if *b { "yes" } else { "no" }.into()),
-        Value::Number(n) => Some(
-            n.as_u64().map(|u| u.to_string()).or_else(|| n.as_i64().map(|i| i.to_string())).unwrap_or_else(|| number(n.as_f64().unwrap_or(f64::NAN))),
-        ),
-        Value::String(s) => Some(s.clone()),
-        _ => None,
-    }
-}
-
-/// The top-level scalars as `key value` pairs (lists as their length).
-fn scalars(v: &Value) -> String {
-    match v {
-        Value::Object(m) => {
-            let parts: Vec<String> = m
-                .iter()
-                .filter_map(|(k, x)| match x {
-                    Value::Array(a) => Some(format!("{} {}", k.replace('_', " "), a.len())),
-                    _ => scalar(x).map(|s| format!("{} {s}", k.replace('_', " "))),
-                })
-                .collect();
-            parts.join(", ")
-        }
-        Value::Array(a) => plural(a.len() as u64, "item"),
-        other => scalar(other).unwrap_or_default(),
-    }
 }
 
 /// `s` on one line of at most [`MAX_LINE`] characters.
@@ -338,7 +322,7 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens) {
             acts.push(Act::Rerun);
         }
         ui.add_space(4.0);
-        kit::status_line(ui, &summary_in(&reply.command, &reply.value, Some(app.session.units())), kit::StatusTone::Dim);
+        kit::status_line(ui, &summary_in(&reply.command, &reply.value, app.session.units()), kit::StatusTone::Dim);
         ui.add_space(4.0);
         let units = Some(app.session.units());
         match reply.command.as_str() {
@@ -1175,6 +1159,18 @@ fn value(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, v: &Value, depth: usize) {
     }
 }
 
+/// A scalar as one cell's text: yes or no, a whole or rounded number, or the string.
+fn scalar(v: &Value) -> Option<String> {
+    match v {
+        Value::Bool(b) => Some(if *b { "yes" } else { "no" }.into()),
+        Value::Number(n) => Some(
+            n.as_u64().map(|u| u.to_string()).or_else(|| n.as_i64().map(|i| i.to_string())).unwrap_or_else(|| number(n.as_f64().unwrap_or(f64::NAN))),
+        ),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
 /// A value short enough for one cell: scalars, and lists of up to four scalars.
 fn inline(v: &Value) -> Option<String> {
     match v {
@@ -1287,16 +1283,20 @@ mod tests {
         assert_eq!(sentence("edit.undo", &json!({"undone": "mesh.hex.octree", "undo": 0, "redo": 1})).as_deref(), Some("Undid Octree Hex Mesh"));
         assert_eq!(sentence("edit.redo", &json!({"redone": "mesh.hex.octree", "undo": 1, "redo": 0})).as_deref(), Some("Redid Octree Hex Mesh"));
         assert_eq!(
-            done(
+            line(
                 "results.view.save",
                 "Save View",
                 &json!({}),
                 &json!({"step": "Flow", "vorticity_range": 3.0, "bound": 45.2, "units": {"strain_rate": "1/s"}}),
-                &DisplaySystem::default()
+                &DisplaySystem::default(),
+                false
             ),
             "Saved ±3 U/D = ±45.2 1/s into Flow"
         );
-        assert_eq!(done("edit.undo", "Undo", &json!({}), &json!({"undone": "mesh.hex.octree"}), &DisplaySystem::default()), "Undid Octree Hex Mesh");
+        assert_eq!(
+            line("edit.undo", "Undo", &json!({}), &json!({"undone": "mesh.hex.octree"}), &DisplaySystem::default(), false),
+            "Undid Octree Hex Mesh"
+        );
         assert_eq!(sentence("model.info", &json!({})), None);
     }
 
@@ -1446,15 +1446,15 @@ mod tests {
         assert_eq!(summary("model.activity", &activity), "1 step, 1 boundary condition, 0 loads");
         assert_eq!(summary("geometry.bodies", &json!([])), "no bodies (open a design first)");
         assert_eq!(summary("geometry.bodies", &json!([{}, {}])), "2 bodies");
-        assert_eq!(summary("mesh.info", &json!({"dofs": 945, "modes": [1, 2], "x": {"y": 1}})), "dofs 945, modes 2");
+        assert_eq!(summary("mesh.info", &json!({"dofs": 945, "modes": [1, 2], "x": {"y": 1}})), "Details in the panel");
         let solved = json!({"dofs": 115665, "max_displacement": {"node": 17, "value": 0.0506333}, "max_von_mises": {"node": 3, "value": 1368.07}});
         assert_eq!(
-            summary_in("solve.static", &solved, Some(&DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS))),
+            summary_in("solve.static", &solved, &DisplaySystem::new(fieldcraft_model::units::Preset::MmTonneS)),
             "max |U| 0.05063 mm, max Mises 1,368 MPa, 115,665 DOFs"
         );
         assert_eq!(summary("any", &json!({"summary": "a\nb"})), "a b");
-        assert_eq!(summary("any", &json!({})), "done");
-        assert!(summary("any", &json!({"s": "x".repeat(500)})).chars().count() <= MAX_LINE + 1);
+        assert_eq!(summary("any", &json!({})), "Nothing to report");
+        assert!(summary("any", &json!({"summary": "x".repeat(500)})).chars().count() <= MAX_LINE + 1);
     }
 
     #[test]
