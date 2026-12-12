@@ -1225,7 +1225,10 @@ mod tests {
                         }
                     }
                     let mut replayed = Session::default();
-                    replayed.run_script(&script).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    replayed.run_script(&script).unwrap_or_else(|e| {
+                        let steps: Vec<String> = file.journal.iter().enumerate().map(|(k, (c, p))| format!("{}: {c} {p}", k + 1)).collect();
+                        panic!("{what}: {e}\nits journal:\n{}", steps.join("\n"))
+                    });
                     // Bit for bit, but for coordinates a mesher computed after another one on
                     // the same mesh (a relaxation after a tet mesh): it sees the millimetre image
                     // of the stored metres, within an ulp of what 0.7.0 saw.

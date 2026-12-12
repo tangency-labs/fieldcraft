@@ -855,6 +855,7 @@ fn plan_shape<'a>(design: &'a Design, body: &str) -> Option<&'a Shape> {
 pub(crate) fn build(design: &Design, body: &str, size: Option<f64>, layers: u32, max_elements: usize, show: Show) -> Result<MeshPlan> {
     let length = |v: f64| show(Quantity::Length, v);
     let shape = plan_shape(design, body).ok_or_else(|| EngineError::Params(format!("no body `{body}` in the design")))?;
+    let void = void_note(shape, body)?;
     let source = design.source_of(body).unwrap_or(body);
     let is_cell = source != body;
     let graph = design.features(Some(source))?;
@@ -1130,8 +1131,24 @@ pub(crate) fn build(design: &Design, body: &str, size: Option<f64>, layers: u32,
         }
         None => plan.notes.extend(frame_notes),
     }
+    // A plan is advice: a body with a void is described, its first note saying why no
+    // structured hex mesher fills it and which meshers do.
+    if let Some(note) = void {
+        plan.notes.insert(0, note);
+    }
     plan.check()?;
     Ok(plan)
+}
+
+/// Why a plan of `body` (`shape`) cannot be applied when the body has a void (more than one
+/// shell): every mesher a plan proposes (sweep, cells, projection blocking) fills one shell.
+fn void_note(shape: &Shape, body: &str) -> Result<Option<String>> {
+    let shells = shape.shells()?;
+    Ok((shells > 1).then(|| {
+        format!(
+            "body `{body}` has {shells} shells (a void inside it): a mesh plan sweeps or blocks a body of one shell, and no structured hex mesher fills a void; mesh it with Octree (mesh.hex.octree) or Tet (mesh.tet.generate)"
+        )
+    }))
 }
 
 /// The block layout of `plan` for the projection mesher, when the plan has rings or blends
@@ -1231,6 +1248,10 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Params(format!(
             "mesh plan `{name}`: a midsurface stands for body `{body}`: mesh its surfaces (mesh.shell), or delete the midsurface (geometry.midsurface.delete)"
         )));
+    }
+    let design = s.design.as_deref().ok_or_else(|| EngineError::Params("open a design first".into()))?;
+    if let Some(note) = plan_shape(design, &plan.body).map(|shape| void_note(shape, &plan.body)).transpose()?.flatten() {
+        return Err(EngineError::Params(format!("mesh plan `{name}`: {note}")));
     }
     let symmetry: bool = super::opt(p, "symmetry")?.unwrap_or(true);
     let corners: bool = super::opt(p, "corners")?.unwrap_or(true);
@@ -2296,6 +2317,25 @@ mod tests {
         assert_eq!(plan["rings"][0]["kind"], "butterfly");
         apply(&mut s, &plan, 0.5);
         volume_matches(&mut s);
+    }
+
+    /// A box with a closed void inside has two shells: the plan is made, its first note saying
+    /// why no structured hex mesher fills it and proposing Octree and Tet; applying it refuses.
+    #[test]
+    fn a_body_with_a_void_is_planned_for_octree_or_tet() {
+        let (_d, mut s) = open(json!([
+            {"command": "solid.box", "params": {"length": 40, "width": 30, "height": 22, "body_name": "Hollow"}},
+            {"command": "solid.box", "params": {"corner": [5, 5, 5], "length": 30, "width": 20, "height": 12, "operation": "cut", "targets": ["Hollow"]}},
+        ]));
+        assert_eq!(s.design.as_deref().unwrap().body("Hollow").unwrap().shells().unwrap(), 2);
+        let r = s.execute("mesh.plan", &json!({"body": "Hollow"})).unwrap();
+        let note = r["notes"][0].as_str().unwrap_or_default();
+        assert!(note.contains("2 shells") && note.contains("mesh.hex.octree") && note.contains("mesh.tet.generate"), "{r}");
+        assert_eq!(s.model.mesh_plans().len(), 1, "{r}");
+        let model = s.model.clone();
+        let e = s.execute("mesh.plan.apply", &json!({"plan": r["name"]})).unwrap_err().to_string();
+        assert!(e.contains("2 shells") && e.contains("mesh.hex.octree"), "{e}");
+        assert!(s.model.nodes().is_empty() && s.model == model);
     }
 
     /// With no `size`, a plan takes the global size as its largest element size.
