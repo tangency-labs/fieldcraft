@@ -119,7 +119,11 @@ fn groups(count: usize) -> Result<(u32, u32)> {
 /// `solve.fluid` with `backend: "gpu"` steps on the device `FIELDCRAFT_GPU` picks.
 pub fn register() {
     fieldcraft_lbm::register_backend(
-        Box::new(|flow, _setup| GpuFlow::from_env(flow).map(|g| Box::new(g) as Box<dyn Backend>)),
+        Box::new(|flow, _setup| {
+            let mut g = GpuFlow::from_env(flow)?;
+            g.adapt_sa_slots_if_room();
+            Ok(Box::new(g) as Box<dyn Backend>)
+        }),
         Box::new(buffer_limit),
     );
 }
@@ -254,6 +258,8 @@ pub struct GpuFlow {
     /// The buffers kernels write, and with [`GpuFlow::adapt_sa_slots`] their copies at the current chunk's start.
     writable: Vec<wgpu::Buffer>,
     snapshot: Option<Vec<wgpu::Buffer>>,
+    /// With the Spalart–Allmaras model in a solve: whether the sub-step slots adapt, and why not (in `name`).
+    sa_slots_note: Option<String>,
 }
 
 /// The Spalart–Allmaras model on the device (see `lbm.wgsl`): its ν̃ buffer, the gate of its sub-step passes and
@@ -314,6 +320,10 @@ const STAT_SA_SUBSTEPS: usize = 7;
 const STAT_SA_BOUND: usize = 12;
 /// lbm.wgsl's SA_STOP_BUDGET: a lattice step needed more sub-steps than the slots encoded.
 const SA_STOP_BUDGET: u32 = 4;
+/// The largest state copy a solve takes to adapt the sub-step slots (`adapt_sa_slots_if_room`). wgpu does not report how
+/// much device memory is free, and a copy past it can be paged to host memory and slow every chunk, so larger flows keep
+/// every slot.
+const SNAPSHOT_CAP: u64 = 1 << 30;
 /// The byte offsets of the two gated passes' workgroup counts in `sa_gate` (three u32 each).
 const SA_GATE_RATE: u64 = 0;
 const SA_GATE_UPDATE: u64 = 12;
@@ -1467,6 +1477,7 @@ impl GpuFlow {
         Ok(GpuFlow {
             writable,
             snapshot: None,
+            sa_slots_note: None,
             compute,
             kernel_times: profile.then(Default::default),
             pipeline_seconds,
@@ -1602,6 +1613,24 @@ impl GpuFlow {
         }
         self.write_sa_slots();
         Ok(())
+    }
+
+    /// What a solve does (`register`): adapt the sub-step slots when the state copy is at most [`SNAPSHOT_CAP`], and
+    /// say in the backend's name which it does and why.
+    fn adapt_sa_slots_if_room(&mut self) {
+        if self.sa.is_none() {
+            return;
+        }
+        let bytes: u64 = self.writable.iter().map(|b| b.size()).sum();
+        // Short and the same on every grid: the name reaches the live panel and the solve's statistics.
+        self.sa_slots_note = Some(if bytes > SNAPSHOT_CAP {
+            "ν̃ slots: all (state copy over 1 GiB)".to_string()
+        } else {
+            match self.adapt_sa_slots(true) {
+                Ok(()) => "ν̃ slots adapting".to_string(),
+                Err(_) => "ν̃ slots: all (no room for the state copy)".to_string(),
+            }
+        });
     }
 
     /// The slots encoded per lattice step while adapting (tests: a small one makes a chunk run again).
@@ -2051,7 +2080,11 @@ impl Backend for GpuFlow {
     }
 
     fn name(&self) -> String {
-        format!("gpu: {}, {} streaming", self.adapter, if self.aa { "in-place" } else { "two-buffer" })
+        let streaming = if self.aa { "in-place" } else { "two-buffer" };
+        match &self.sa_slots_note {
+            Some(note) => format!("gpu: {}, {streaming} streaming, {note}", self.adapter),
+            None => format!("gpu: {}, {streaming} streaming", self.adapter),
+        }
     }
 
     fn advance(&mut self, steps: u64) -> Result<()> {
