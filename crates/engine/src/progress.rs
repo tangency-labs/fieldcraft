@@ -183,13 +183,15 @@ impl Session {
     /// by changed after the last mesher ran (the journal says what ran when). `None` when it
     /// matches, or no mesher made it.
     pub fn mesh_outdated(&self) -> Option<String> {
-        let mesher = self.journal.iter().rposition(|(c, _)| crate::MESHERS.iter().any(|(m, _)| m == c))?;
+        let mesher = self.last_mesher_index()?;
         let (command, _) = self.journal.get(mesher)?;
         let mut changed = Vec::new();
         for (c, _) in self.journal.get(mesher + 1..).unwrap_or_default() {
             let what = match c.as_str() {
                 "mesh.seed.edge" | "mesh.seed.face" | "mesh.seed.clear" => "Seeds",
                 "mesh.size.global" | "mesh.size.global.clear" => "The global size",
+                "mesh.size.set" | "mesh.size.clear" => "Local sizes",
+                "mesh.size.growth" => "The size growth",
                 "geometry.partition" | "geometry.partition.delete" | "geometry.partition.suppress" => "Partitions",
                 "geometry.datum.edit" | "geometry.datum.suppress" => "Datum planes",
                 _ => continue,
@@ -205,6 +207,21 @@ impl Session {
             [first @ .., last] => format!("{} and {}", first.join(", "), last.to_lowercase()),
         };
         Some(format!("{what} changed since this mesh was made — {place} to remesh"))
+    }
+
+    /// The last mesher run, as its journal entry with every bare number given the unit the
+    /// journal reads it in, so running it again now means the same; `None` when no mesher ran.
+    pub fn last_mesher(&self) -> Option<(String, Value)> {
+        let (command, params) = self.journal.get(self.last_mesher_index()?)?;
+        let params = match crate::find_command(command).and_then(|spec| spec.form) {
+            Some(form) => crate::units::with_units(form, params, self.journal_reads(command)),
+            None => params.clone(),
+        };
+        Some((command.clone(), params))
+    }
+
+    fn last_mesher_index(&self) -> Option<usize> {
+        self.journal.iter().rposition(|(c, _)| crate::MESHERS.iter().any(|(m, _)| m == c))
     }
 }
 
@@ -352,6 +369,21 @@ mod tests {
         assert!(why.starts_with("Seeds changed since this mesh was made — Mesh › "), "{why}");
         let v = s.execute("model.check", &json!({})).unwrap();
         assert!(v.to_string().contains("Seeds changed since this mesh was made"), "{v}");
+    }
+
+    /// A local size after the mesh marks it outdated too, and the last mesher runs again as it ran.
+    #[test]
+    fn a_local_size_after_the_mesh_marks_it_outdated_and_the_mesher_reruns() {
+        let mut s = Session::default();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        assert!(s.mesh_outdated().is_none());
+        s.execute("mesh.size.set", &json!({"name": "Fine", "size": 2.5, "bodies": ["Beam"]})).unwrap();
+        let why = s.mesh_outdated().unwrap();
+        assert!(why.starts_with("Local sizes changed since this mesh was made"), "{why}");
+        let (command, params) = s.last_mesher().unwrap();
+        assert_eq!(command, "mesh.hex.sweep");
+        s.execute(&command, &params).unwrap();
+        assert!(s.mesh_outdated().is_none());
     }
 
     #[test]

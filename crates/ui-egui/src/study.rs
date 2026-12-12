@@ -9,9 +9,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use fieldcraft_engine::progress::Status;
+use fieldcraft_engine::progress::{Stage, Status};
 use fieldcraft_model::{Diagnostic, Severity};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use solidcraft_ui_kit::{self as kit, BackingTooltipExt as _};
 use web_time::Instant;
 
@@ -36,7 +37,71 @@ pub struct Entry {
     pub label: String,
     pub line: String,
     pub tone: Tone,
+    pub follow: Follow,
     pub at: Instant,
+}
+
+/// What the event card offers after a command: nothing after a query or a failure, the next
+/// stage (Remesh while the mesh is out of date) after a change, Merge Nodes after a duplicate
+/// check found nodes to join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    Nothing,
+    Stage,
+    MergeNodes,
+}
+
+impl Follow {
+    /// What follows `command`'s reply `v`; `changed` when it changed the model.
+    pub fn after(command: &str, v: &Value, changed: bool) -> Follow {
+        let found = |key: &str| v.pointer(&format!("/counts/{key}")).and_then(Value::as_u64).is_some_and(|n| n > 0);
+        if command == MERGE_CHECK && (found("coincident") || found("cracks")) {
+            Follow::MergeNodes
+        } else if changed {
+            Follow::Stage
+        } else {
+            Follow::Nothing
+        }
+    }
+}
+
+/// The check whose findings Merge Nodes joins, and Merge Nodes.
+const MERGE_CHECK: &str = "mesh.check.duplicates";
+const MERGE: &str = "mesh.node.merge";
+
+/// The event card's action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// Start a command (its form, when it has parameters), named by `label`.
+    Start { command: &'static str, label: &'static str },
+    /// Run the last mesher again as it ran.
+    Remesh,
+}
+
+impl Next {
+    fn label(self) -> String {
+        match self {
+            Next::Start { label, .. } => format!("Next: {label} →"),
+            Next::Remesh => "Next: Remesh →".to_string(),
+        }
+    }
+}
+
+/// The latest command's next action ([`Follow`]).
+fn next(app: &mut ModelApp) -> Option<Next> {
+    let follow = app.feed.newest().next()?.follow;
+    match follow {
+        Follow::Nothing => None,
+        Follow::MergeNodes => Some(Next::Start { command: MERGE, label: crate::command_label(MERGE) }),
+        Follow::Stage => {
+            let stages = app.setup_stages();
+            let outdated = stages.iter().any(|s| s.stage == Stage::Mesh && s.status == Status::Outdated);
+            if outdated && app.session.last_mesher().is_some() {
+                return Some(Next::Remesh);
+            }
+            stages.iter().find(|s| s.status == Status::Next).map(|s| Next::Start { command: s.command, label: s.label })
+        }
+    }
 }
 
 /// The commands run, oldest first, at most [`MAX_FEED`].
@@ -240,16 +305,15 @@ fn results(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, margin: egui::Marg
     clear.response.rect.height() + ui.spacing().item_spacing.y + crate::results_panel::body(app, ui, t)
 }
 
-/// The latest command as an event with the next stage's action, then the ones before it.
+/// The latest command as an event with what follows it ([`next`]), then the ones before it.
 fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
-    let stages = app.setup_stages();
-    let next = stages.iter().find(|s| s.status == Status::Next).cloned();
+    let next = next(app);
     let Some(latest) = app.feed.newest().next() else {
         let t = Tokens::get(app.ui.dark);
         ui.label(egui::RichText::new("Nothing run yet: what each command does shows here.").color(t.text_dim));
         return;
     };
-    let next_label = next.as_ref().map(|s| format!("Next: {} →", s.label));
+    let next_label = next.map(Next::label);
     let actions: Vec<FeedAction> = next_label.iter().map(|label| FeedAction { label, primary: true }).collect();
     let event = FeedEvent {
         tone: latest.tone,
@@ -264,10 +328,12 @@ fn activity(app: &mut ModelApp, ui: &mut egui::Ui) {
         components::command_row(ui, e.tone, &e.label, &crate::files::ago(e.at.elapsed().as_secs()));
     }
     app.place("study:event", event_rect);
-    if clicked == Some(0)
-        && let Some(stage) = next
-        && let Err(e) = app.start(stage.command)
-    {
+    let started = match (clicked, next) {
+        (Some(0), Some(Next::Start { command, .. })) => app.start(command),
+        (Some(0), Some(Next::Remesh)) => app.remesh(),
+        _ => Ok(()),
+    };
+    if let Err(e) = started {
         app.set_status(e, true);
     }
 }
@@ -345,7 +411,7 @@ mod tests {
         let mut feed = Feed::default();
         let at = Instant::now();
         for i in 0..MAX_FEED + 3 {
-            feed.push(Entry { command: format!("c{i}"), label: String::new(), line: String::new(), tone: Tone::Ok, at });
+            feed.push(Entry { command: format!("c{i}"), label: String::new(), line: String::new(), tone: Tone::Ok, follow: Follow::Nothing, at });
         }
         assert_eq!(feed.newest().count(), MAX_FEED);
         assert_eq!(feed.newest().next().map(|e| e.command.as_str()), Some(format!("c{}", MAX_FEED + 2).as_str()));
@@ -378,6 +444,30 @@ mod tests {
                 _ => assert!(texts_seen.iter().any(|t| t == "Mesh") && texts_seen.iter().any(|t| t == "done"), "{texts_seen:?}"),
             }
         }
+    }
+
+    /// Next follows what happened: Remesh after a size change with a mesh present, which runs the
+    /// last mesher again; nothing after a query or a failure; Merge Nodes after duplicates are found.
+    #[test]
+    fn next_follows_what_happened() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.open_sample("cantilever");
+        app.wait_loaded();
+        app.run("mesh.size.set", json!({"name": "Fine", "size": 2.5, "bodies": ["Beam"]})).unwrap();
+        assert_eq!(next(&mut app), Some(Next::Remesh));
+        let before = app.session.model.elements().len();
+        app.remesh().unwrap();
+        app.wait_loaded();
+        assert!(app.session.mesh_outdated().is_none() && app.session.model.elements().len() > before, "the remesh honours the finer size");
+        assert_ne!(next(&mut app), Some(Next::Remesh));
+        app.run("mesh.quality", json!({})).unwrap();
+        assert_eq!(next(&mut app), None, "no Next after a query");
+        assert!(app.run("mesh.node.add", json!({"label": 0, "xyz": [0, 0, 0]})).is_err());
+        assert_eq!(next(&mut app), None, "no Next after a failure");
+        let found = json!({"counts": {"coincident": 2, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}});
+        assert_eq!(Follow::after(MERGE_CHECK, &found, false), Follow::MergeNodes);
+        let clean = json!({"counts": {"coincident": 0, "cracks": 0, "duplicate_elements": 0, "free_edges": 0}});
+        assert_eq!(Follow::after(MERGE_CHECK, &clean, false), Follow::Nothing);
     }
 
     /// The header holds the panel's name and its tabs; the foot is the ask field with the search's shortcut.

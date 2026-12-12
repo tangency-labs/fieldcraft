@@ -1139,20 +1139,20 @@ impl ModelApp {
                 } else {
                     self.set_status(line.clone(), false);
                 }
-                self.record(id, label, line, tone);
+                self.record(id, label, line, tone, study::Follow::after(id, v, changed));
             }
             Err(e) => {
                 self.set_status(format!("{label}: {}", e.message), true);
-                self.record(id, label, e.message.clone(), Tone::Error);
+                self.record(id, label, e.message.clone(), Tone::Error, study::Follow::Nothing);
             }
         }
         r
     }
 
     /// Keep the command that just finished in the Study feed: the line it left (its event card's
-    /// detail, under its label) and its tone.
-    pub(crate) fn record(&mut self, command: &str, label: &str, line: String, tone: Tone) {
-        self.feed.push(study::Entry { command: command.into(), label: label.into(), line, tone, at: web_time::Instant::now() });
+    /// detail, under its label), its tone and what its card offers next.
+    pub(crate) fn record(&mut self, command: &str, label: &str, line: String, tone: Tone, follow: study::Follow) {
+        self.feed.push(study::Entry { command: command.into(), label: label.into(), line, tone, follow, at: web_time::Instant::now() });
     }
 
     /// Run a script (a JSON array of `{command, params}`), stopping at the first error. The
