@@ -40,6 +40,15 @@ pub fn quantity(v: f64) -> String {
     out.replace('-', "−")
 }
 
+/// `v` rounded to three significant figures, as the panels write numbers.
+pub(crate) fn sig3(v: f64) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    let scale = 10f64.powi(2 - v.abs().log10().floor() as i32);
+    (v * scale).round() / scale
+}
+
 /// `v` with its unit, when it has one.
 fn with_unit(v: f64, unit: Option<&str>) -> String {
     match unit {

@@ -167,7 +167,14 @@ impl ModelApp {
             spacemouse,
             spacemouse_unsaved: _,
             spacemouse_retry: _,
+            // The Hex form's detect reply is the old model's; the new one's revision may match it.
+            hex_slot,
+            hex_detect,
+            face_words,
         } = self;
+        *hex_slot = None;
+        *hex_detect = Default::default();
+        *face_words = Default::default();
         ui.document_replaced(tab);
         *dialog = None;
         *feed = Default::default();

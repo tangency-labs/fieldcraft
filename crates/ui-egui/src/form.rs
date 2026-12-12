@@ -465,15 +465,7 @@ impl Form<'_> {
                     }
                     None => options,
                 };
-                let selected = options
-                    .iter()
-                    .find(|(v, _)| Some(*v) == current)
-                    .map_or(current.unwrap_or(if f.hint.is_empty() { "—" } else { f.hint }), |(_, l)| *l);
-                let mut labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
-                let optional = !f.required;
-                if optional {
-                    labels.push("(default)");
-                }
+                let (selected, labels) = choice_rows(f, options, current);
                 fields::combo(ui, id, selected, &labels, fill(ui)).map(|i| options.get(i).map_or(Value::Null, |(v, _)| json!(v)))
             }
             Kind::Vector { labels, nullable, .. } => self.vector(ui, id, value, f, labels, nullable, None),
@@ -672,8 +664,9 @@ impl Form<'_> {
         let empty = if hint.is_empty() { "—" } else { hint };
         let selected = current.clone().unwrap_or_else(|| empty.to_string());
         let mut labels: Vec<&str> = names.iter().map(String::as_str).collect();
+        // Left unset, by what unset shows.
         if !required {
-            labels.push("(default)");
+            labels.push(empty);
         }
         fields::combo(ui, id, &selected, &labels, fill(ui)).map(|i| names.get(i).map_or(Value::Null, |n| json!(n)))
     }
@@ -1548,6 +1541,22 @@ fn preselect_in(fields: &[Field], obj: &mut Map<String, Value>, pick: &dyn Fn(Co
         }
     }
     changed
+}
+
+/// A choice drop-down's label and rows for `options` holding `current`. Unset, a choice with a
+/// default runs with it, so it shows the default and offers no other row; an optional one without
+/// a default offers to be left unset, labelled as unset shows (its hint).
+fn choice_rows<'a>(f: &'a Field, options: &[(&'a str, &'a str)], current: Option<&'a str>) -> (&'a str, Vec<&'a str>) {
+    let default = f.default.and_then(|d| serde_json::from_str::<Value>(d).ok());
+    let default = options.iter().map(|(v, _)| *v).find(|v| default.as_ref().is_some_and(|d| d == v));
+    let unset = if f.hint.is_empty() { "—" } else { f.hint };
+    let shown = current.or(default);
+    let selected = options.iter().find(|(v, _)| Some(*v) == shown).map_or(shown.unwrap_or(unset), |(_, l)| *l);
+    let mut labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    if !f.required && default.is_none() {
+        labels.push(unset);
+    }
+    (selected, labels)
 }
 
 #[cfg(test)]
@@ -2783,5 +2792,21 @@ pub(crate) mod tests {
         assert!(texts.iter().any(|t| t == "Extra") && !texts.iter().any(|t| t.starts_with("+ Add")), "{texts:?}");
         let (after, _) = drive(OPTIONAL, json!({}), &["Extra"]);
         assert_eq!(after, json!({"extra": {}}));
+    }
+
+    /// A choice with a default shows it while unset and grows no extra row; an optional one
+    /// without a default offers to be left unset by its hint, never as "(default)".
+    #[test]
+    fn a_choice_grows_no_default_row() {
+        const OPTIONS: &[(&str, &str)] = &[("auto", "Automatic"), ("mapped", "Mapped")];
+        let with = schema::choice("method", "Method", OPTIONS).def("\"auto\"");
+        assert_eq!(choice_rows(&with, OPTIONS, None), ("Automatic", vec!["Automatic", "Mapped"]));
+        assert_eq!(choice_rows(&with, OPTIONS, Some("mapped")), ("Mapped", vec!["Automatic", "Mapped"]));
+        let without = schema::choice("method", "Method", OPTIONS).hint("the part's own");
+        assert_eq!(choice_rows(&without, OPTIONS, None), ("the part's own", vec!["Automatic", "Mapped", "the part's own"]));
+        let hex = fieldcraft_engine::find_command("mesh.hex.generate").and_then(|c| c.form).and_then(|f| f.iter().find(|f| f.key == "method"));
+        let Some(Kind::Choice(options)) = hex.map(|f| f.kind) else { panic!("the hex method") };
+        let (_, rows) = choice_rows(hex.unwrap(), options, None);
+        assert_eq!(rows, ["Automatic", "Extrude", "Sweep", "Revolve", "Mapped"]);
     }
 }

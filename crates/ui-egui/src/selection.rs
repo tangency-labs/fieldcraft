@@ -37,7 +37,7 @@ const EDGE_RADIUS: f64 = 6.0;
 /// The nearest candidates on screen whose visibility is checked with a ray of their own.
 const VISIBILITY_CHECKS: usize = 16;
 /// Width of a highlighted edge and size of a highlighted node (points).
-const EDGE_WIDTH: f64 = 4.0;
+pub(crate) const EDGE_WIDTH: f64 = 4.0;
 const NODE_SIZE: f64 = 9.0;
 /// Width of the outline around highlighted faces (points).
 const OUTLINE_WIDTH: f64 = 2.5;
@@ -1013,6 +1013,10 @@ pub enum Target {
     /// The selected geometry faces as `faces: [{body, face}]`, in place of a sphere or labels
     /// (the faces Relax Nodes relaxes, the faces a local size refines).
     Faces,
+    /// What a hex method is held to ([`with_hex_picks`]): a face as its `source` (a sweep's
+    /// `target` once it has one), an edge as an extrusion's `direction` or a revolution's
+    /// `axis`, all on one `body`; picked bodies alone as `bodies`.
+    HexMethod,
 }
 
 /// Where command `id`'s form takes the selection, if it does. `params` (the form's current
@@ -1031,6 +1035,7 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
             SizeRegion::Bodies => Some(Target::Bodies),
             SizeRegion::Box | SizeRegion::Sphere => None,
         },
+        "mesh.hex.generate" if !hex_slots(params).is_empty() => Some(Target::HexMethod),
         // A mesher on picked bodies (its Bodies row on Picked); on every body it takes no picks.
         "mesh.hex.generate" | "mesh.tet.generate" | "mesh.hex.octree" | "mesh.shell"
             if ["body", "bodies"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) =>
@@ -1092,12 +1097,20 @@ impl SizeRegion {
 
 /// The filter command `id`'s form picks with, when its target is one kind of entity: edges for
 /// edge seeds, faces for face seeds, an extrusion and a local size on faces, bodies for cells and
-/// a local size on bodies, and the vertex, edge or face a datum point is defined on.
-pub fn form_filter(id: &str, params: &Value) -> Option<Filter> {
+/// a local size on bodies, the vertex, edge or face a datum point is defined on, and what the Hex
+/// form's active pick `slot` takes.
+pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filter> {
     match (target(id, params), id) {
         (Some(Target::Edges), _) => return Some(Filter::Edges),
         (Some(Target::ExtrudeFaces), _) | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set") => return Some(Filter::Faces),
         (Some(Target::Bodies), _) => return Some(Filter::Bodies),
+        (Some(Target::HexMethod), _) => {
+            let picking_bodies = params.get("bodies").and_then(Value::as_array).is_some_and(Vec::is_empty);
+            return match slot.or_else(|| hex_default_slot(params)) {
+                _ if picking_bodies => Some(Filter::Bodies),
+                slot => slot.map(Slot::filter),
+            };
+        }
         _ => {}
     }
     match id {
@@ -1118,15 +1131,146 @@ pub fn form_picks(target: Target, params: &Value) -> Vec<Item> {
     let geometry = match target {
         Target::Edges => params.get("edges").cloned(),
         Target::Faces => params.get("faces").cloned(),
-        Target::Bodies => {
-            let mut names: Vec<&str> =
-                params.get("bodies").and_then(Value::as_array).map(|n| n.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-            names.extend(params.get("body").and_then(Value::as_str));
-            Some(Value::Array(names.into_iter().map(|b| json!({"body": b})).collect()))
+        Target::Bodies => Some(picked_bodies(params)),
+        Target::HexMethod => {
+            let body = params.get("body").and_then(Value::as_str);
+            let name = |k: &str| params.get(k).and_then(Value::as_str).filter(|n| !n.is_empty());
+            let mut held: Vec<Value> = Vec::new();
+            if let Some(b) = body {
+                held.extend(["source", "target"].into_iter().filter_map(name).map(|f| json!({"body": b, "face": f})));
+                held.extend(["direction", "axis"].into_iter().filter_map(name).map(|e| json!({"body": b, "edge": e})));
+            }
+            Some(if held.is_empty() { picked_bodies(params) } else { Value::Array(held) })
         }
         _ => None,
     };
     geometry.and_then(|g| items_from_params(&json!({"geometry": g})).ok()).unwrap_or_default()
+}
+
+/// The bodies `params` name (`bodies`, `body`) as geometry.
+fn picked_bodies(params: &Value) -> Value {
+    let mut names: Vec<&str> =
+        params.get("bodies").and_then(Value::as_array).map(|n| n.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    names.extend(params.get("body").and_then(Value::as_str));
+    Value::Array(names.into_iter().map(|b| json!({"body": b})).collect())
+}
+
+/// A box of the Hex form that takes a pick from the view: the active one decides what the view
+/// picks and where a pick goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// The face a sweep or an extrusion starts from.
+    Source,
+    /// The face a sweep ends on.
+    Target,
+    /// An extrusion's direction, an edge.
+    Direction,
+    /// A revolution's axis, a straight edge.
+    Axis,
+}
+
+impl Slot {
+    /// The parameter it fills.
+    pub fn key(self) -> &'static str {
+        match self {
+            Slot::Source => "source",
+            Slot::Target => "target",
+            Slot::Direction => "direction",
+            Slot::Axis => "axis",
+        }
+    }
+
+    /// What the view picks for it: faces for a face, edges for a direction or an axis.
+    pub fn filter(self) -> Filter {
+        match self {
+            Slot::Source | Slot::Target => Filter::Faces,
+            Slot::Direction | Slot::Axis => Filter::Edges,
+        }
+    }
+}
+
+/// The slots of the method the Hex form's `params` choose, in order; none for Automatic and
+/// Mapped, which hold to nothing picked.
+pub fn hex_slots(params: &Value) -> &'static [Slot] {
+    match params.get("method").and_then(Value::as_str) {
+        Some("extrude") => &[Slot::Source, Slot::Direction],
+        Some("sweep") => &[Slot::Source, Slot::Target],
+        Some("revolve") => &[Slot::Axis],
+        _ => &[],
+    }
+}
+
+/// Whether `params` hold something under `slot`.
+fn holds(params: &Value, slot: Slot) -> bool {
+    params.get(slot.key()).is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty()))
+}
+
+/// The slot the method starts on: an extrusion's source, a sweep's source (its target once it
+/// holds a source), a revolution's axis.
+pub fn hex_default_slot(params: &Value) -> Option<Slot> {
+    match hex_slots(params) {
+        [Slot::Source, Slot::Target] if holds(params, Slot::Source) => Some(Slot::Target),
+        slots => slots.first().copied(),
+    }
+}
+
+/// The slot active once `filled` took a pick: the next of the method's slots that holds nothing,
+/// else `filled`.
+pub fn next_slot(params: &Value, filled: Slot) -> Slot {
+    let slots = hex_slots(params);
+    let after = slots.iter().position(|s| *s == filled).map_or(0, |i| i + 1);
+    slots.get(after..).unwrap_or_default().iter().copied().find(|s| !holds(params, *s)).unwrap_or(filled)
+}
+
+/// The Hex form's parameters with the selection's pick in the active `slot`, on the picked
+/// entity's body (the old picks go when it is another body): a face for the source or target, an
+/// edge for the direction or axis; the pick not already held there, and never a target that is
+/// the source. Bodies picked alone become `bodies`. `None` when the selection holds nothing the
+/// slot takes.
+pub fn with_hex_picks(params: &Value, selection: &Selection, slot: Slot) -> Option<Value> {
+    if hex_slots(params).is_empty() {
+        return None;
+    }
+    let named = |kind: &str| -> Vec<(String, String)> {
+        selection
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::Geometry(g) if g.entity.kind() == kind => g.entity.name().map(|n| (g.body.clone(), n.to_string())),
+                _ => None,
+            })
+            .collect()
+    };
+    let (faces, edges) = (named("face"), named("edge"));
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    if faces.is_empty() && edges.is_empty() {
+        let bodies = bodies(selection)?;
+        for key in ["body", "source", "target", "direction", "axis"] {
+            out.remove(key);
+        }
+        out.insert("bodies".into(), json!(bodies));
+        return Some(Value::Object(out));
+    }
+    let picks = if slot.filter() == Filter::Faces { faces } else { edges };
+    let body = picks.first()?.0.clone();
+    if out.get("body").and_then(Value::as_str).is_some_and(|b| b != body) {
+        for key in ["source", "target", "direction", "axis"] {
+            out.remove(key);
+        }
+    }
+    let held = |key: &str| out.get(key).and_then(Value::as_str).map(str::to_string);
+    let (now, source) = (held(slot.key()), held("source"));
+    let taken = |n: &str| Some(n) == now.as_deref() || (slot == Slot::Target && Some(n) == source.as_deref());
+    let on_body: Vec<&str> = picks.iter().filter(|(b, _)| *b == body).map(|(_, n)| n.as_str()).collect();
+    let pick = on_body.iter().find(|n| !taken(**n)).or(on_body.first()).map(|n| n.to_string())?;
+    out.remove("bodies");
+    out.insert("body".into(), json!(body));
+    out.insert(slot.key().into(), json!(pick));
+    // A sweep's target is never its source.
+    if out.get("target").is_some_and(|t| out.get("source") == Some(t)) {
+        out.remove("target");
+    }
+    Some(Value::Object(out))
 }
 
 /// `params` with the selection's members put in (replacing any members it had).
@@ -1235,7 +1379,14 @@ pub fn with_set(params: &Value, target: Target, set: &str) -> Value {
         Target::Set => {
             out.insert("set".into(), json!(set));
         }
-        Target::Members | Target::Edges | Target::Position | Target::DatumPoint | Target::Bodies | Target::ExtrudeFaces | Target::Faces => {}
+        Target::Members
+        | Target::Edges
+        | Target::Position
+        | Target::DatumPoint
+        | Target::Bodies
+        | Target::ExtrudeFaces
+        | Target::Faces
+        | Target::HexMethod => {}
     }
     Value::Object(out)
 }
@@ -1629,7 +1780,7 @@ pub(crate) mod tests {
     #[test]
     fn an_extrusion_takes_its_source_then_its_target_surface() {
         assert_eq!(target("mesh.hex.extrude", &json!({})), Some(Target::ExtrudeFaces));
-        assert_eq!(form_filter("mesh.hex.extrude", &json!({})), Some(Filter::Faces));
+        assert_eq!(form_filter("mesh.hex.extrude", &json!({}), None), Some(Filter::Faces));
         let mut s = Selection::default();
         s.apply([Item::Geometry(GeometryRef::face("Post", "F1:-z").unwrap()), Item::Node(4)], Mode::Replace);
         let form = with_extrude_faces(&json!({"layers": 4, "source": [{"body": "", "face": ""}]}), &s).unwrap();
@@ -1643,6 +1794,52 @@ pub(crate) mod tests {
         assert_eq!(extrude_key(&json!({"source_set": "Section"})), "to_surface");
         s.apply([Item::Node(4)], Mode::Replace);
         assert!(with_extrude_faces(&form, &s).is_none(), "no face selected");
+    }
+
+    /// The Hex form's active pick slot decides what the view picks and where a pick lands; the next
+    /// empty slot becomes active, and a pick on another body starts again on it.
+    #[test]
+    fn a_hex_method_takes_its_picks_into_the_active_slot() {
+        let face = |b: &str, f: &str| Item::Geometry(GeometryRef::face(b, f).unwrap());
+        let edge = |b: &str, e: &str| Item::Geometry(GeometryRef::new(b, Entity::Edge(e.into())).unwrap());
+        let id = "mesh.hex.generate";
+        assert_eq!(target(id, &json!({"method": "auto"})), None);
+        assert_eq!(target(id, &json!({"method": "mapped", "bodies": []})), Some(Target::Bodies));
+        assert_eq!(target(id, &json!({"method": "sweep"})), Some(Target::HexMethod));
+        // Defaults: an extrusion's source, a revolution's axis, a sweep's target once it has a source.
+        let extrude = json!({"method": "extrude"});
+        assert_eq!(form_filter(id, &extrude, None), Some(Filter::Faces));
+        assert_eq!(form_filter(id, &json!({"method": "revolve"}), None), Some(Filter::Edges));
+        assert_eq!(form_filter(id, &json!({"method": "sweep", "bodies": []}), None), Some(Filter::Bodies));
+        assert_eq!(hex_default_slot(&json!({"method": "sweep", "source": "F1:in"})), Some(Slot::Target));
+        // Under Extrude, Direction active: the view picks edges and an edge lands in `direction`.
+        assert_eq!(form_filter(id, &extrude, Some(Slot::Direction)), Some(Filter::Edges));
+        let mut s = Selection::default();
+        s.apply([edge("Rod", "F2:end|F2:side"), face("Rod", "F2:end")], Mode::Replace);
+        let form = with_hex_picks(&extrude, &s, Slot::Direction).unwrap();
+        assert_eq!(form, json!({"method": "extrude", "body": "Rod", "direction": "F2:end|F2:side"}));
+        let form = with_hex_picks(&form, &s, Slot::Source).unwrap();
+        assert_eq!(form["source"], json!("F2:end"));
+        assert_eq!(next_slot(&extrude, Slot::Source), Slot::Direction);
+        // A sweep: source, then target; the target is never the source.
+        let sweep = json!({"method": "sweep", "bodies": []});
+        s.apply([face("Pipe", "F1:in")], Mode::Replace);
+        let form = with_hex_picks(&sweep, &s, Slot::Source).unwrap();
+        assert_eq!(form, json!({"method": "sweep", "body": "Pipe", "source": "F1:in"}));
+        assert_eq!(next_slot(&form, Slot::Source), Slot::Target);
+        s.apply([face("Pipe", "F1:out")], Mode::Add);
+        let form = with_hex_picks(&form, &s, Slot::Target).unwrap();
+        assert_eq!((form["source"].clone(), form["target"].clone()), (json!("F1:in"), json!("F1:out")));
+        // On another body the old picks go.
+        s.apply([face("Rod", "F2:end")], Mode::Replace);
+        assert_eq!(with_hex_picks(&form, &s, Slot::Source).unwrap(), json!({"method": "sweep", "body": "Rod", "source": "F2:end"}));
+        assert!(with_hex_picks(&form, &s, Slot::Axis).is_none(), "an axis takes no face");
+        assert!(with_hex_picks(&json!({"method": "auto"}), &s, Slot::Source).is_none(), "Automatic takes no pick");
+        // Bodies alone go to the Bodies row; the picks the form holds are selected on opening.
+        s.apply([Item::Geometry(GeometryRef::body("Rod").unwrap())], Mode::Replace);
+        assert_eq!(with_hex_picks(&extrude, &s, Slot::Source).unwrap(), json!({"method": "extrude", "bodies": ["Rod"]}));
+        let held = json!({"method": "extrude", "body": "Rod", "source": "F2:end", "direction": "F2:end|F2:side"});
+        assert_eq!(form_picks(Target::HexMethod, &held), vec![face("Rod", "F2:end"), edge("Rod", "F2:end|F2:side")]);
     }
 
     #[test]
@@ -1687,9 +1884,9 @@ pub(crate) mod tests {
         assert_eq!(target("model.section.edit", &json!({})), Some(Target::Set));
         assert_eq!(target("model.coupling.create", &json!({})), Some(Target::Set));
         assert_eq!(target("mesh.node.add", &json!({})), None);
-        assert_eq!(form_filter("mesh.seed.edge", &json!({})), Some(Filter::Edges));
-        assert_eq!(form_filter("geometry.datum.point", &json!({"by": {"type": "vertex"}})), Some(Filter::Vertices));
-        assert_eq!(form_filter("model.load.create", &json!({})), None);
+        assert_eq!(form_filter("mesh.seed.edge", &json!({}), None), Some(Filter::Edges));
+        assert_eq!(form_filter("geometry.datum.point", &json!({"by": {"type": "vertex"}}), None), Some(Filter::Vertices));
+        assert_eq!(form_filter("model.load.create", &json!({}), None), None);
         assert_eq!(with_set(&json!({"name": "fix"}), Target::TargetSet, "fix-set"), json!({"name": "fix", "target": {"set": "fix-set"}}));
         assert_eq!(with_set(&json!({"name": "web"}), Target::Set, "web-set"), json!({"name": "web", "set": "web-set"}));
         let mut m = Model::default();

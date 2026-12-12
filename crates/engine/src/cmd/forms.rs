@@ -2247,12 +2247,9 @@ pub const HEX_GENERATE: &[Field] = &[
     choice(
         "method",
         "Method",
-        &[("auto", "Automatic"), ("swept", "Any sweep"), ("extrude", "Extrude"), ("sweep", "Sweep"), ("revolve", "Revolve"), ("mapped", "Mapped")],
+        &[("auto", "Automatic"), ("extrude", "Extrude"), ("sweep", "Sweep"), ("revolve", "Revolve"), ("mapped", "Mapped")],
     )
-    .help(
-        "How to build the hexes. Automatic tries, in order, an extrusion, a sweep, a revolution and a mapped block, and \
-         uses the first that fits; Any sweep tries the first three.",
-    )
+    .help("How to build the hexes. Automatic tries, in order, an extrusion, a sweep, a revolution and a mapped block, and uses the first that fits.")
     .notes(HEX_METHOD_NOTES)
     .def("\"auto\""),
     SPHERE_CUBE_RATIO,
@@ -2269,7 +2266,6 @@ pub const HEX_GENERATE: &[Field] = &[
 /// What each structured hex method needs of the body, one line each.
 const HEX_METHOD_NOTES: &[(&str, &str)] = &[
     ("auto", "Automatic: the first of Extrude, Sweep, Revolve and Mapped that fits the body."),
-    ("swept", "Any sweep: the first of Extrude, Sweep and Revolve that fits the body."),
     ("extrude", "Extrude: the body must be one cross-section carried along a straight direction (levels allowed)."),
     ("sweep", "Sweep: a source face carried to a target face through four-sided linking faces."),
     ("revolve", "Revolve: the body must be one cross-section turned around an axis."),
