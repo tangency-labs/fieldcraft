@@ -269,8 +269,9 @@ fn start_reporting() -> Vec<crash::Summary> {
     crashed
 }
 
-/// The adapter a window drawn at [`MSAA`] takes: the first by `power`'s order of hardware device
-/// types whose window and depth formats take [`MSAA`] samples. OpenGL is left out, as SolidCraft's
+/// The adapter a viewport drawn at [`MSAA`] takes: the first by `power`'s order of hardware device
+/// types whose window format and the viewport's depth format take [`MSAA`] samples (the viewport
+/// draws offscreen in the window's format, `fieldcraft_ui_egui::gpu`). OpenGL is left out, as SolidCraft's
 /// egui-wgpu did before v0.52 (its multisampling is the driver's). None: [`main`] starts at 1x.
 fn msaa_adapter(power: wgpu::PowerPreference, adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
     use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
@@ -393,20 +394,16 @@ fn main() -> eframe::Result {
 }
 
 /// Started by another app to run inside its window (craft-embed, RFC 0005): the same app as the
-/// window's, drawn into the host's panel with the window's MSAA and depth buffer (the viewport's
-/// paint callbacks are built for them), on the device the window would ask for. The host's GPU is
-/// the window's adapter here; the host already draws on it.
+/// window's, drawn into the host's panel as the window draws (egui at one sample with no depth;
+/// the viewport offscreen at [`MSAA`] with its own depth), on the device the window would ask
+/// for. The host's GPU is the window's adapter here; the host already draws on it.
 fn run_embedded(args: Args, crashed: Vec<crash::Summary>) -> eframe::Result {
     let device = match options(MSAA).wgpu_options.wgpu_setup {
         egui_wgpu::WgpuSetup::CreateNew(create) => Some(create.device_descriptor),
         egui_wgpu::WgpuSetup::Existing(_) => None,
     };
     let guest = craft_embed::eframe_guest::Options {
-        renderer: egui_wgpu::RendererOptions {
-            msaa_samples: u32::from(MSAA),
-            depth_stencil_format: egui_wgpu::depth_format_from_bits(DEPTH_BITS, 0),
-            ..Default::default()
-        },
+        renderer: egui_wgpu::RendererOptions { msaa_samples: 1, depth_stencil_format: None, ..Default::default() },
         device,
         // SolidCraft's File › Save saves the model too, and SolidCraft may show the ribbon in its own
         // (`fieldcraft_ui_egui::embedded`).
@@ -444,8 +441,11 @@ fn options(samples: u16) -> eframe::NativeOptions {
         // and at 125 % a few cascades put the bottom of a 1400 × 900 window under the taskbar,
         // #632), and the fit above needs to know which monitor the window is on.
         centered: true,
-        depth_buffer: DEPTH_BITS,
-        multisampling: samples,
+        // egui's own pass draws at one sample with no depth: the viewport draws offscreen at
+        // `samples` with its own depth buffer (`fieldcraft_ui_egui::gpu`) and is laid in after,
+        // so the buttons and text pay for neither.
+        depth_buffer: 0,
+        multisampling: 1,
         // FieldCraft finds a missing character in the installed fonts itself (`system_fonts`), so
         // eframe's stand-in, which only logs, stays out.
         system_font_fallback: false,
@@ -507,7 +507,7 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16, embedded: boo
         app.custom_titlebar = CUSTOM_TITLEBAR && !embedded;
         app.integrated_titlebar = cfg!(target_os = "macos") && !embedded;
         if let Some(rs) = &cc.wgpu_render_state {
-            // eframe made its render pass at the `multisampling` it was given.
+            // The viewport draws offscreen at `samples` ([`msaa_adapter`] chose an adapter that takes them).
             let samples = u32::from(samples);
             let line = format!("{}, MSAA {samples}x", renderer(&rs.adapter.get_info()));
             log::info!("graphics {line}");
