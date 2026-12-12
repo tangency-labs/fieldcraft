@@ -1013,3 +1013,72 @@ The first cell's y⁺ is the measured Re_τ × 0.5 / N.
 Done for #664: the averaged statistics in the solve reply (`stop.averages`), the stop rule above,
 model-off results unchanged, and Poiseuille and Taylor–Green converging like Δ² with the model on
 (`crates/lbm/tests/turbulence.rs`).
+
+
+## Fracture mechanics (planned — RFC 0002, #1039)
+
+Planned oracle cases for [RFC 0002](rfc/0002-warp3d-fracture.md) (`model.crack.create`, focused crack-tube geometry, native domain-integral J, and subsequent stages). Per RFC 0002 §6.3, every pass/fail target is anchored to published papers, handbooks, or closed-form solutions only; `tests/oracle/` fixtures will be added once each capability lands. See [crack-tube meshing](meshing/crack-tube.md) for the `r_box < a²/c` curvature bound and free-surface boundary layer notes.
+
+### Stage 1: Linear-elastic domain-integral J and K_I (#1039)
+
+- **Method references:** C. F. Shih, B. Moran, T. Nakamura, *Energy release rate along a three-dimensional crack front in a thermally stressed body*, Int. J. Fracture 30:79–102, 1986; B. Moran, C. F. Shih, *A general treatment of crack tip contour integrals*, Int. J. Fracture 35:295–310, 1987.
+- **Semi-elliptical surface crack in a finite plate (tension and bending):** Quarter-symmetric Hex20 plate (`W/c ≥ 8`, `H/c ≥ 8`, `E = 207 GPa`, `ν = 0.3`), evaluated over `5° ≤ φ ≤ 90°` (excluding the Benthem 1977 free-surface vertex layer `φ < 5°`).
+  - Primary FEA reference: I. S. Raju, J. C. Newman, *Stress-intensity factors for a wide range of semi-elliptical surface cracks in finite-thickness plates*, Eng. Fract. Mech. 11(4):817–829, 1979, Table 1 (`< 1.5%`).
+  - Empirical tension and bending equations (`c/W = 0` limit): J. C. Newman, I. S. Raju, *An empirical stress-intensity factor equation for the surface crack*, Eng. Fract. Mech. 15(1–2):185–192, 1981 (`< 3.0%`).
+
+  | Aspect a/c | Depth a/t | Shape factor Q | Tension F_t(90°) (1981 eq.) | Tension F_t(0°) (1981 eq.) | Bending F_b(90°) (1981 eq.) | Bending F_b(0°) (1981 eq.) | Raju–Newman (1979) FEA F_t(90°) |
+  |---|---|---|---|---|---|---|---|
+  | `0.2` | `0.2` | `1.1029` | `1.1784` | `0.5871` | `0.8983` | `0.5446` | `1.173` |
+  | `0.2` | `0.5` | `1.1029` | `1.4951` | `0.7940` | `0.6691` | `0.6503` | — |
+  | `0.2` | `0.8` | `1.1029` | `1.9404` | `1.1489` | `0.3546` | `0.8162` | `1.851` |
+  | `0.4` | `0.2` | `1.3228` | `1.1310` | `0.7969` | `0.8506` | `0.7357` | — |
+  | `0.5` | `0.5` | `1.4665` | `1.2448` | `1.0452` | `0.4767` | `0.8388` | — |
+  | `1.0` | `0.2` | `2.4640` | `1.0479` | `1.1674` | `0.7658` | `1.0623` | `1.049` |
+  | `1.0` | `0.5` | `2.4640` | `1.0838` | `1.2870` | `0.3495` | `0.9974` | — |
+  | `1.0` | `0.8` | `2.4640` | `1.1256` | `1.4903` | `−0.1027` | `0.9538` | `1.112` |
+
+  - *Notes:* At `a/c = 0.2, a/t = 0.8`, the 1981 empirical equation (`1.9404`) overshoots the 1979 FEA value (`1.851`) by `+4.83%`, so that geometry is gated against the 1979 FEA table (`< 1.5%`). At `a/c = 1.0, a/t = 0.8` under pure bending, `F_b(90°) = −0.1027` indicates crack-face closure without contact; pure-bending checks use `a/t ∈ {0.2, 0.5}` or superimposed tension `S_t ≥ S_b`.
+- **CT and SENB specimens:** ASTM E1820 / Tada–Paris–Irwin polynomial `f(a/W)` handbook `K_I` solutions — 1T C(T) (`W = 50 mm, B = 25 mm`, `f(0.50) = 9.6591`, `f(0.625) = 15.1132`) and 1T SE(B) (`W = 50 mm, B = 25 mm, S = 4 W`, `f(0.10) = 0.8470`, `f(0.125) = 0.9351`, `f(0.50) = 2.6625`).
+- **Embedded closed-loop cracks (penny and elliptical):** Sneddon (1946) penny crack (`K_I/(σ √(π a)) = 2/π = 0.63662`) and Irwin (1962) exact elliptical Mode I (`a/c = 0.50`: `0.82573` at `90°`, `0.58388` at `0°`; `a/c = 0.20`: `0.95193` at `90°`, `0.42571` at `0°`).
+- **Code-verification and mesh invariants:**
+  - Outer-ring path independence: Rings 2–5 spread `< 1.0%` over `5° ≤ φ ≤ 90°` (Ring 1 excluded).
+  - Symmetry parity (full vs half vs quarter `< 1e-10`) and `front_average` vs `A_q`-weighted `pointwise` station conservation (`< 0.2%`; Li, Shih & Needleman 1985; Dodds & Vargas 1988).
+  - Free-surface vertex check: `ν = 0` gives flat `J(z)` (`< 0.2%`); `ν = 0.3` reproduces the Nakamura & Parks (1988) free-surface drop.
+  - Analytical Williams snapshot injection (straight and curved fronts, 3D Euler rotation): `< 0.05%` across Rings 2–5, `< 0.01%` rotation sensitivity, `< 1e-11` polynomial gradient extrapolation, 0-ULP determinism.
+  - Spatial mesh convergence: 3-grid Roache GCI (`GCI_fine ≤ 0.3%`, `F_s = 1.25`).
+
+### Later RFC 0002 stages (deferred beyond #1039)
+
+- **Interaction integral (`K_I, K_II, K_III, T_11, T_33`) and crack-face pressure:**
+  - Nakamura & Parks (*IJSS* 29(13):1597–1611, 1992); Gosz, Dolbow & Moran (*IJSS* 35(15):1763–1783, 1998); Gosz & Moran (*EFM* 69(3):299–319, 2002); Walters, Paulino & Dodds (*EFM* 72(11):1635–1663, 2005 — homogeneous curved cracks, distinct from their 2006 FGM paper which omits curvature terms).
+  - Tilted embedded penny crack (Kassir & Sih) normalized peaks `[K_I, K_II,max, K_III,max]/(σ √(π a))`: `[0.31831, 0.36378, 0.27284]` (`β = 45°, ν = 0.25`), `[0.31831, 0.37448, 0.26214]` (`β = 45°, ν = 0.30`), `[0.15915, 0.32431, 0.22702]` (`β = 30°, ν = 0.30`); elliptical shear (He & Hutchinson); exact penny `T_11/σ = −(1 + 2 ν)/2` (Wang 2004: `−0.8000` at `ν = 0.30`, `−0.7500` at `ν = 0.25`).
+  - 3D solid surface-crack T-stress and crack-face pressure: Wang (*EFM* 70(6):731–756, 2003) and Wang & Bell (*EFM* 71(9):1477–1496, 2004, Table 1 `V_i = T/σ_0` for uniform `i = 0`, linear `i = 1`, parabolic `i = 2`, cubic `i = 3` crack-face pressures at `a/c = 0.2`, `w/c = 16`, `h/w = 1`, `ν = 0.3`):
+
+  | a/t | φ | V_0 | V_1 | V_2 | V_3 |
+  |---|---|---|---|---|---|
+  | `0.2` | `90°` | `0.4781` | `0.3261` | `0.2508` | `0.2045` |
+  | `0.2` | `45°` | `0.5030` | `0.3836` | `0.3087` | `0.2582` |
+  | `0.2` | `5°` | `0.7830` | `0.6879` | `0.6241` | `0.5737` |
+  | `0.4` | `90°` | `0.4511` | `0.3118` | `0.2413` | `0.1974` |
+
+  - Superposition check: uniform crack-face pressure `p = σ_0` matches remote tension in `K_I(φ)` within `< 0.5%`, while normalized T-stress shifts by unity (`V_tension = V_face − 1`). Lewis & Wang (2008) used thin shells and applies only as a thin-wall `R/t = 10, 20` mid-thickness `T_11` cross-check, not for 3D solid `T_33`.
+- **Thermal and residual stress (`J_therm, J_init`):**
+  - Shih, Moran & Nakamura (1986); Wu & Carlsson (1991, Table 7.1 SECP weight-function targets for `a/W ∈ {0.1, 0.2, 0.3}`: `Y_th = +0.1326, +0.0950, +0.0665`; `Y_P2 = 0.7955, 0.5700, 0.3992`; `Y_cos = 1.0856, 0.9517, 0.7300`); Lei, O'Dowd & Webster (2000); Lei (2005) non-proportional loading; Gadallah, Osawa & Tanaka (2017). Note that BS 7910 Annex Q / API 579 Annex 9D girth-weld polynomials carry net membrane (`+0.7660 σ_ys`) and bending (`−0.3160 σ_ys`) components and must be stripped to their pure self-equilibrating part before unconstrained Step-0 import.
+- **Elastic–plastic J and FFS Level 2/3:**
+  - Small-strain C(T)/SE(B): Kumar, German & Shih (1981, EPRI NP-1931) plane-strain 1T C(T) `h_1` targets (`a/W = 0.50`: `0.919` for `n = 5`, `0.461` for `n = 10`; `a/W = 0.625`: `0.974`, `0.602`); NUREG/CR-6317 3D SGC (`η_pl ≈ 2.0`, shallow square SE(B) `a/W = 0.1, W/B = 1` anticlastic peak at `x_3/(B/2) = 0.53`).
+  - Finite-strain crack-tip blunting SSY: Dodds & Healy (1991, UIUC SRS-558), far-field (`r > 5 δ_t`) spread `< 1.0%`.
+  - Pressurized cylinder and FFS Level 2/3: API 579-1 (2021) Table 9B.12 (elastic `K_I`), Quest Integrity (2023), and API TR 579-A (May 2025) Level 2/3 `(H, β, F_m)` as a later elastic–plastic target (noting TR 579-A's tables are FEA-derived rather than primary analytical solutions).
+
+### Pre-integration prototype baseline (non-normative)
+
+Measured in the standalone Rust prototype (`ExMonsterJoker/Fracture-Mechanics-in-Rust`) built on FieldCraft's `crates/fem` and `crates/solver`. Only the strictly published-reference, analytical, and mesh-convergence checks are listed below; additional cross-checks in that repository also compared against an external solver and are omitted here per RFC 0002 §6.3. Not an upstream CI gate until PRs 2–4 land.
+
+| Prototype check | Published reference | Re-verified result |
+|---|---|---|
+| Analytical Williams and 3D rotation injection (16 tests) | Closed-form Williams + point-force fields | PASS: `< 0.05%` Rings 2–5, `< 0.01%` rotation sensitivity, `< 1e-11` extrapolation, 0-ULP bit-identical |
+| Embedded penny and elliptical cracks (5 tests + 3-mesh `p_obs`) | Sneddon (1946), Irwin (1962), Kassir–Sih, He & Hutchinson, Wang (2004) | PASS: `< 0.5%` `K_I` and `T_11`, `< 1.0%` mixed-mode; 3-mesh penny `p_obs = 4.325` (`k1 → k2`), `2.674` (`k2 → k3`) |
+| `q`-function, symmetry, and Benthem vertex layer (2 tests) | Li et al. (1985), Dodds & Vargas (1988), Benthem (1977) | PASS: symmetry `< 1e-10`, `front_average` vs `pointwise` `< 0.2%`, `ν = 0` spread `< 0.2%` |
+| Semi-elliptical surface crack (tension, bending, and 3-grid GCI) | Raju & Newman (1979) Table 1, Newman & Raju (1981) | PASS: `< 1.5%` vs 1979 FEA, `< 3.0%` vs 1981 eq., Rings 2–5 `< 1.0%`; 3-grid `a/t = 0.5, a/c = 0.5`: `GCI_fine = 0.0377%` (`p = 1.938`) at `φ = 15°`, `0.0470%` (`p = 3.155`) at `φ = 90°` |
+| Mixed-mode, 3D T-stress, and crack-face pressure (6 tests) | Walters et al. (2005), Gosz & Moran (2002), Wang (2003), Wang & Bell (2004) | PASS: energy consistency and pressure–tension superposition `< 0.5%`, `< 1.0–1.5%` vs published tables, Rings 2–6 `< 1.0%` |
+| Thermal and residual stress (`J_therm`, `J_init`, 4 tests) | Wu & Carlsson (1991) Table 7.1, Lei et al. (2000), Gadallah (2017) | PASS: Step-0 residual `< 1e-8`, `< 1.5%` vs weight functions and superposition, Rings `< 1.0–1.5%` |
+| 1T C(T) EPFM 3-grid convergence (`a/W = 0.50, n = 10, L_r = 1.0`) | Roache 3-grid GCI (`F_s = 1.25`) | PASS: `J = [64.8684, 64.9045, 64.9151]`, `p = 2.480`, `GCI_fine = 0.0196%` |
