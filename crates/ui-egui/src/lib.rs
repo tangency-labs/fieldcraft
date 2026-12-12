@@ -1979,10 +1979,10 @@ impl ModelApp {
 
     /// The element size, in SI, the open mesher form meshes at without a global size (smallest and
     /// largest over its bodies; one size for a structured hex or shell run), worked out once per
-    /// model revision and form text; `None` for the tet mesher (its sizing follows the part) or
-    /// when its bodies are not known yet.
+    /// model revision and form text (the tet mesher's base size, which it refines at curves and
+    /// thin walls); `None` when its bodies are not known yet.
     pub(crate) fn automatic_size(&self) -> Option<(f64, f64)> {
-        let d = self.dialog.as_ref().filter(|d| matches!(d.command, "mesh.hex.generate" | "mesh.hex.octree" | "mesh.shell"))?;
+        let d = self.dialog.as_ref().filter(|d| matches!(d.command, "mesh.hex.generate" | "mesh.hex.octree" | "mesh.shell" | "mesh.tet.generate"))?;
         let key = (self.session.revision(), d.command, d.text.clone());
         let mut cache = self.auto_size.borrow_mut();
         if cache.0.as_ref() != Some(&key) {
