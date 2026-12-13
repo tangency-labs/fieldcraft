@@ -3,37 +3,44 @@
 //! T-junctions of surfaces tessellated apart along edges they share ([`split_t_junctions`]).
 //!
 //! The faces are put together as two open sheets and their free edges (their outlines) imprinted
-//! on each other (the shell mesher's imprinting: the straight walk of Devillers, Pion and Teillaud, its
-//! crossings inserted as Steiner points, as a conforming triangulation inserts a segment). The
+//! on each other (the shell mesher's imprinting: the straight walk of Devillers, Pion and
+//! Teillaud, its crossings inserted as Steiner points, as a conforming triangulation inserts a
+//! segment). The
 //! second face's triangles then fall into regions bounded by edges the first face has too
-//! (flood fill across the others); a region lies on the first face where its largest triangle's
-//! centre is within the reach of it, and the rest is the remainder.
+//! (flood fill across the others); a region lies on the first face where every triangle's centre
+//! is within the reach of it, off it where none is, and the regions off it are the remainder.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{P, imprint::imprint};
 use crate::surface::weld::weld;
 use crate::tet::geometry::closest_on_triangle;
-use crate::vec3::{cross, dist, norm, sub};
+use crate::vec3::{dist, sub};
 use crate::{Error, Result};
 
 /// A point is inside an edge when its parameter is this far from the ends (as stitching takes
 /// it).
 const INSIDE: f64 = 1e-9; // unit-factors: a fraction of the edge
 
+/// What is left of a face off another it overlaps in part ([`remainder`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Remainder {
+    /// Its points and triangles.
+    Part(Vec<P>, Vec<[u32; 3]>),
+    /// No part of it is off the other.
+    Covered,
+    /// The outlines did not separate it: a region of it lies both on and off the other.
+    Unseparated,
+}
+
 /// The triangles of face `g` (points, triangles) outside face `f` once each face's outline is put
-/// into the other within `reach` (points within `weld_distance` are one): the remainder's points
-/// and triangles; `None` when no part of `g` is off `f`. An outline that runs along the other's
-/// (collinear rims) leaves it there and is not followed, which the regions do not need: they are
-/// bounded by the other face's rim there. Where an outline could not be put in, a region spans
-/// both sides of it; the caller's check that each boundary closes finds that.
-pub fn remainder(
-    f: (&[P], &[[u32; 3]]),
-    g: (&[P], &[[u32; 3]]),
-    weld_distance: f64,
-    reach: f64,
-    max_elements: usize,
-) -> Result<Option<(Vec<P>, Vec<[u32; 3]>)>> {
+/// into the other within `reach` (points within `weld_distance` are one). An outline that runs
+/// along the other's (collinear rims) leaves it there and is not followed, which the regions do
+/// not need: they are bounded by the other face's rim there. Where an outline could not be put
+/// in (it crosses one already imprinted, or leaves the face and comes back), a region spans both
+/// sides of it, which is [`Remainder::Unseparated`]: every triangle of a region must lie on `f`
+/// (its centre within `reach`) or every one off it.
+pub fn remainder(f: (&[P], &[[u32; 3]]), g: (&[P], &[[u32; 3]]), weld_distance: f64, reach: f64, max_elements: usize) -> Result<Remainder> {
     let base = u32::try_from(f.0.len()).map_err(|_| Error::Limit("too many points in a face".into()))?;
     let positions: Vec<P> = f.0.iter().chain(g.0).copied().collect();
     let triangles: Vec<[u32; 3]> = f.1.iter().copied().chain(g.1.iter().map(|t| t.map(|v| v + base))).collect();
@@ -61,10 +68,6 @@ pub fn remainder(
     }
     let at = |v: u32| points.get(v as usize).copied().unwrap_or([f64::NAN; 3]);
     let f_tris: Vec<[P; 3]> = tris.iter().zip(&face).filter(|(_, fc)| **fc == 0).map(|(t, _)| t.map(at)).collect();
-    let area = |t: &[u32; 3]| {
-        let [a, b, c] = t.map(at);
-        0.5 * norm(cross(sub(b, a), sub(c, a)))
-    };
     let mut region = vec![usize::MAX; tris.len()];
     let mut outside: Vec<usize> = Vec::new();
     let mut next = 0usize;
@@ -97,17 +100,19 @@ pub fn remainder(
             }
         }
         next += 1;
-        // The region lies on the first face where its largest triangle's centre does.
-        let largest = members.iter().copied().max_by(|&a, &b| {
-            let (x, y) = (tris.get(a).map_or(0.0, area), tris.get(b).map_or(0.0, area));
-            x.total_cmp(&y).then(b.cmp(&a))
-        });
-        let Some(tri) = largest.and_then(|t| tris.get(t)) else { continue };
-        let [a, b, c] = tri.map(at);
-        let centre = [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0);
-        let on_f = f_tris.iter().any(|&[p, q, r]| dist(closest_on_triangle(centre, p, q, r), centre) <= reach);
-        if !on_f {
+        // The region lies on the first face, or off it: all its triangles' centres alike.
+        let on_f = |t: usize| {
+            tris.get(t).is_some_and(|tri| {
+                let [a, b, c] = tri.map(at);
+                let centre = [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0);
+                f_tris.iter().any(|&[p, q, r]| dist(closest_on_triangle(centre, p, q, r), centre) <= reach)
+            })
+        };
+        let on = members.iter().filter(|&&t| on_f(t)).count();
+        if on == 0 {
             outside.extend(members);
+        } else if on != members.len() {
+            return Ok(Remainder::Unseparated);
         }
     }
     outside.sort_unstable();
@@ -126,7 +131,7 @@ pub fn remainder(
         }
         out_tris.push(r);
     }
-    Ok((!out_tris.is_empty()).then_some((out_points, out_tris)))
+    Ok(if out_tris.is_empty() { Remainder::Covered } else { Remainder::Part(out_points, out_tris) })
 }
 
 /// Split every edge of `triangles` (over `points`) through the points of them that lie inside
