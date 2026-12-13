@@ -150,6 +150,47 @@ pub fn layered_grid(s: &mut Scene, nodes: &[Vec3], quads: &[[u32; 4]], boundarie
     }
 }
 
+/// The rotation-minimising frames along `path`: per point, its unit tangent (from its
+/// neighbours, one-sided at the ends) and two unit normals, carried from the first point by the
+/// double-reflection method (W. Wang, B. Jüttler, D. Zheng, Y. Liu, "Computation of rotation
+/// minimizing frames", ACM Transactions on Graphics 27(1), 2008). A straight path keeps one
+/// frame. `None` for fewer than two points, or when two neighbours coincide (no tangent).
+pub fn path_frames(path: &[Vec3]) -> Option<Vec<[Vec3; 3]>> {
+    let n = path.len();
+    if n < 2 {
+        return None;
+    }
+    let tangent = |i: usize| (*path.get((i + 1).min(n - 1))? - *path.get(i.saturating_sub(1))?).normalized();
+    let t0 = tangent(0)?;
+    // Any normal to start from: across the axis the tangent leans least along.
+    let least = [Vec3::X, Vec3::Y, Vec3::Z].into_iter().min_by(|a, b| a.dot(t0).abs().total_cmp(&b.dot(t0).abs()))?;
+    let r0 = t0.cross(least).normalized()?;
+    let mut frames = vec![[t0, r0, t0.cross(r0)]];
+    for i in 1..n {
+        let [t, r, _] = *frames.last()?;
+        let t1 = tangent(i)?;
+        let reflect = |x: Vec3, v: Vec3| {
+            let c = v.dot(v);
+            if c > 0.0 { x - v * (2.0 * v.dot(x) / c) } else { x }
+        };
+        // The first reflection maps point i−1 onto point i, the second the reflected tangent onto t1.
+        let v1 = *path.get(i)? - *path.get(i - 1)?;
+        let (r_l, t_l) = (reflect(r, v1), reflect(t, v1));
+        let r1 = reflect(r_l, t1 - t_l).normalized()?;
+        frames.push([t1, r1, t1.cross(r1)]);
+    }
+    Some(frames)
+}
+
+/// `p`, placed in the frame of `path`'s first point, carried to the frame of point `k`
+/// ([`path_frames`]).
+pub fn along_path(p: Vec3, path: &[Vec3], frames: &[[Vec3; 3]], k: usize) -> Option<Vec3> {
+    let (start, [t0, r0, s0]) = (*path.first()?, *frames.first()?);
+    let (end, [t, r, s]) = (*path.get(k)?, *frames.get(k)?);
+    let d = p - start;
+    Some(end + t * d.dot(t0) + r * d.dot(r0) + s * d.dot(s0))
+}
+
 /// `p` turned by `angle` radians about the axis through `point` along unit `direction`
 /// (Rodrigues' rotation formula).
 pub fn turned(p: Vec3, point: Vec3, direction: Vec3, angle: f64) -> Vec3 {
@@ -599,5 +640,33 @@ mod tests {
         let mut empty = Scene::default();
         sizes(&mut empty, &Model::default(), &[], &DisplayMesh::default(), &units, &Tokens::dark());
         assert!(empty.lines.is_empty() && empty.labels.is_empty());
+    }
+
+    /// A section carried round a quarter bend ends square to the path: in the plane across the
+    /// end tangent, at the distances it started at; a straight path only moves it.
+    #[test]
+    fn a_section_turns_with_a_bent_path() {
+        let steps = 32;
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let path: Vec<Vec3> = (0..=steps)
+            .map(|i| {
+                let a = quarter * i as f64 / steps as f64;
+                Vec3::new(10.0 * a.cos(), 10.0 * a.sin(), 0.0)
+            })
+            .collect();
+        let frames = path_frames(&path).unwrap();
+        // Each end's tangent is taken from one chord, off the bend's by half a step's angle: the
+        // start's tilts the section, the end's the plane it is measured across.
+        let off = (quarter / steps as f64 / 2.0).sin();
+        for p in [Vec3::new(11.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 1.0), Vec3::new(9.0, 0.0, -1.0)] {
+            let q = along_path(p, &path, &frames, steps).unwrap();
+            let (from, to) = (p - path[0], q - path[steps]);
+            assert!((to.len() - from.len()).abs() < 1e-9, "{q:?}");
+            assert!(to.dot(Vec3::new(-1.0, 0.0, 0.0)).abs() <= 2.0 * off * from.len(), "{q:?} leans out of the end section");
+        }
+        let straight = [Vec3::ZERO, Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, 10.0)];
+        let frames = path_frames(&straight).unwrap();
+        let q = along_path(Vec3::new(1.0, 2.0, 0.0), &straight, &frames, 2).unwrap();
+        assert!(q.dist(Vec3::new(1.0, 2.0, 10.0)) < 1e-12, "{q:?}");
     }
 }
