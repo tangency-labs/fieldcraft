@@ -112,6 +112,17 @@ fn host_frame(camera: &craft_embed::protocol::Camera, w: f32, h: f32) -> crate::
     crate::gpu::Frame { view_proj, back, eye: [eye[0], eye[1], eye[2], if perspective { 1.0 } else { 0.0 }], size_px: [w, h] }
 }
 
+/// The workspace grid the host shows (feature `view`): whether it shows, whether it turns upright
+/// when the ground is seen edge-on, the plane it was last drawn on, and the box the host's picture
+/// keeps in view (in the host's unit), whose far plane the grid fades out by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HostGrid {
+    pub(crate) shown: bool,
+    pub(crate) follows_view: bool,
+    pub(crate) plane: solidcraft_viewport::grid::GridPlane,
+    pub(crate) bounds: Option<[[f64; 3]; 2]>,
+}
+
 impl ModelApp {
     /// Draw the 3D layer the host lays over its view, while it shows it: the results, once there
     /// are some, from the host's camera; nothing before, so the host's design stays as it is.
@@ -219,7 +230,7 @@ impl ModelApp {
         self.host_fov = (view.fov > 0.0).then_some(view.fov);
         self.cam.fov = view.fov;
         self.ui.style = style_of(view.style);
-        self.host_grid = Some((view.grid.shown, view.grid.follows_view, grid_plane_of(view.grid.plane)));
+        self.host_grid = Some(HostGrid { shown: view.grid.shown, follows_view: view.grid.follows_view, plane: grid_plane_of(view.grid.plane), bounds: view.grid.bounds });
         // What FieldCraft shows now is the host's view: only a change from it goes back.
         self.host_view = Some(self.view_like(&view));
     }
@@ -241,7 +252,7 @@ impl ModelApp {
         let k = like.unit;
         let style = if style_of(like.style) == self.ui.style { like.style } else { visual_style_of(self.ui.style) };
         let mut grid = like.grid;
-        if let Some((shown, _, plane)) = self.host_grid {
+        if let Some(HostGrid { shown, plane, .. }) = self.host_grid {
             grid.shown = shown;
             grid.plane = match plane {
                 solidcraft_viewport::grid::GridPlane::Ground => GridPlane::Ground,
@@ -266,9 +277,9 @@ impl ModelApp {
     /// The workspace grid the host shows, as FieldCraft draws it in its own viewport: the host's
     /// grid at this view (`solidcraft_viewport::grid`, the rules SolidCraft draws its own with),
     /// laid out in the host's unit and drawn in metres. A key that changes with the drawn lines,
-    /// and each line's ends, colour, strength (0..1) and width in points; `None` when no grid shows.
+    /// and each line's ends, colour, strength (0..1) and width in pixels; `None` when no grid shows.
     pub(crate) fn host_grid_lines(&mut self) -> Option<(u64, Vec<crate::viewport::GridLine>)> {
-        let (shown, follows_view, last) = self.host_grid?;
+        let HostGrid { shown, follows_view, plane: last, bounds } = self.host_grid?;
         let k = self.host_view?.unit;
         if !shown || !(k.is_finite() && k > 0.0) {
             return None;
@@ -284,9 +295,20 @@ impl ModelApp {
         cam.distance = self.cam.distance / k;
         cam.fov = self.cam.fov;
         let plane = if follows_view { solidcraft_viewport::grid::grid_plane(cam.to_frame(cam.back()), last) } else { solidcraft_viewport::grid::GridPlane::Ground };
-        self.host_grid = Some((shown, follows_view, plane));
-        // The picture's far plane, where it cuts the grid: FieldCraft's clipping, in the host's unit.
-        let far = self.cam.clip(self.scene.1.radius).1 / k;
+        self.host_grid = Some(HostGrid { plane, ..self.host_grid? });
+        // The picture's far plane, where it cuts the grid: the host's, from the box its picture keeps
+        // in view, at this camera; FieldCraft's own clipping when the host gave none.
+        let far = match bounds {
+            Some([min, max]) => {
+                let corner = |p: [f64; 3]| {
+                    let mut v = cam.target;
+                    (v.x, v.y, v.z) = (p[0], p[1], p[2]);
+                    v
+                };
+                cam.clip_bounds(&solidcraft_viewport::vec::Bounds { min: corner(min), max: corner(max) }).1
+            }
+            None => self.cam.clip(self.scene.1.radius).1 / k,
+        };
         let layout = solidcraft_viewport::grid::GridLayout::ground(&cam, far, plane);
         let half_height = cam.half_height();
         let tokens = solidcraft_theme::Tokens::get();

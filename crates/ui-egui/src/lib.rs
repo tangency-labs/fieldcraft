@@ -808,10 +808,10 @@ pub struct ModelApp {
     host_view: Option<craft_embed::protocol::ViewState>,
     /// The host's perspective angle (radians), which the view takes instead of FieldCraft's own.
     pub(crate) host_fov: Option<f64>,
-    /// The workspace grid the host shows (feature `view`), and the plane it was last drawn on:
-    /// none on its own, where FieldCraft draws no grid. Shown, follows the view, plane.
+    /// The workspace grid the host shows (feature `view`): none on its own, where FieldCraft
+    /// draws no grid.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) host_grid: Option<(bool, bool, solidcraft_viewport::grid::GridPlane)>,
+    pub(crate) host_grid: Option<embedded::HostGrid>,
     /// The window draws its own title bar and caption buttons (Windows, Linux).
     pub custom_titlebar: bool,
     /// The title bar runs under the macOS traffic lights.
