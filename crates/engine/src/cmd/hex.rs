@@ -1012,7 +1012,7 @@ pub(in crate::cmd) mod tests {
         let body = &r["bodies"][0];
         assert_eq!(body["automatic"], "extrude", "{r}");
         let extrude = &body["methods"]["extrude"];
-        assert!(extrude["levels"].as_u64().is_some_and(|l| l >= 2), "{r}");
+        assert_eq!(extrude["levels"], 1, "one span, the hole through it: {r}");
         assert!(extrude["source"].as_array().is_some_and(|f| !f.is_empty()) && extrude["direction"].is_array(), "{r}");
         assert!(body["methods"]["mapped"]["why"].is_string(), "a holed plate is no six-sided block: {r}");
         assert!(s.model.elements().is_empty(), "nothing is meshed");
