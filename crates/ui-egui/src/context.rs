@@ -504,7 +504,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The form's widgets are its own, keyed by this opening: the keyboard focus and typed text of
     // the form it replaces (egui drops focus from a widget no longer drawn) never land here.
     let form_id = egui::Id::unique(("fc_form", spec.id, d.opening));
-    let params = serde_json::from_str::<Value>(&d.text).unwrap_or(Value::Null);
+    let drawn_text = d.text.clone();
+    let params = serde_json::from_str::<Value>(&drawn_text).unwrap_or(Value::Null);
     // What is missing or wrong, by the fields' labels: OK waits for it.
     let problems = match (spec.form, params.as_object()) {
         (Some(fields), Some(obj)) => crate::form::messages(fields, obj),
@@ -837,22 +838,20 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
             }
         });
         // The greyed OK says why it waits; a click on it shows every problem, beside its field.
-        let ready = invalid == 0 && missing.is_empty() && running.is_none();
-        if !ready && let Some(ok) = solidcraft_ui_registry::rect_of("dialog:ok") {
-            let not_ready = match &running {
-                Some(job) => format!("{job} is running: wait for it or cancel it"),
-                None if invalid > 0 => format!("{missing}\nA field holds something that is not a value").trim().to_string(),
-                None => missing.clone(),
-            };
+        if let Some(not_ready) = not_ready(running.as_deref(), invalid, &missing)
+            && let Some(ok) = solidcraft_ui_registry::rect_of("dialog:ok")
+        {
             let waits = ui.interact(ok, form_id.with("ok_waits"), egui::Sense::click());
             attempted = running.is_none() && waits.clicked();
             waits.backing_on_hover_text(not_ready);
         }
     });
     let (closed, action) = out;
-    let ready = invalid == 0 && missing.is_empty() && running.is_none();
-    if attempted && let Some(d) = app.dialog.as_mut() {
-        d.attempted = true;
+    let waits = not_ready(running.as_deref(), invalid, &missing);
+    let ready = waits.is_none();
+    if let Some(d) = app.dialog.as_mut() {
+        d.attempted |= attempted;
+        d.drawn = Some((drawn_text, waits));
     }
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let cancel = closed || (action == kit::Action::Cancel && !(escape && escape_elsewhere));
@@ -916,6 +915,16 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         app.submit_dialog();
     }
     shown.map(|r| r.response.rect)
+}
+
+/// Why a form's Run is greyed: a `running` job, `invalid` fields that hold no value, or what is
+/// `missing`; `None` when it can run.
+fn not_ready(running: Option<&str>, invalid: usize, missing: &str) -> Option<String> {
+    match running {
+        Some(job) => Some(format!("{job} is running: wait for it or cancel it")),
+        None if invalid > 0 => Some(format!("{missing}\nA field holds something that is not a value").trim().to_string()),
+        None => (!missing.is_empty()).then(|| missing.to_string()),
+    }
 }
 
 /// The selected definition's fields as (label, text) in its form's words and units, read again only

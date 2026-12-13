@@ -330,6 +330,9 @@ pub struct ParamsDialog {
     pub edit_revision: Option<u64>,
     /// Display units label captured when the edit form opened, to prevent unit-mismatch replay.
     pub edit_units: Option<String>,
+    /// The parameters the form was last drawn with, and why its Run was greyed then (`None`:
+    /// ready): what [`ModelApp::run_waits`] reads.
+    pub drawn: Option<(String, Option<String>)>,
 }
 
 /// What a command that cannot run yet misses, in a sentence: `XY Plot cannot run yet: it needs a
@@ -1400,6 +1403,7 @@ impl ModelApp {
                 edit_index: None,
                 edit_revision: None,
                 edit_units: None,
+                drawn: None,
             });
         }
     }
@@ -1439,6 +1443,7 @@ impl ModelApp {
             edit_index: Some(index),
             edit_revision: Some(self.session.revision()),
             edit_units: Some(self.session.units().label()),
+            drawn: None,
         });
         if let Some(kind) = browser::Def::ALL.into_iter().find(|k| k.command("create") == spec.id || k.command("edit") == spec.id)
             && let Some(name) = shown.get("name").and_then(Value::as_str)
@@ -5018,6 +5023,31 @@ mod tests {
         assert_eq!(command, "mesh.hex.extrude", "{grid}");
         let r = app.run(command, params).unwrap();
         assert_eq!(r["elements"], grid["hexes"], "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Hex form's OK with the extrusion's target on its own source face does not run while
+    /// Run is greyed: the form says why, and nothing is meshed.
+    #[test]
+    fn a_greyed_run_never_submits() {
+        let mut app = ModelApp::new(Session::default());
+        let dir = std::env::temp_dir().join(format!("fieldcraft-greyed-run-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let design = dir.join("plate.solidcraft");
+        std::fs::write(&design, fieldcraft_geometry::sample::plate_design(&fieldcraft_geometry::sample::Plate::default()).unwrap()).unwrap();
+        app.run("geometry.open", json!({"path": design.to_string_lossy()})).unwrap();
+        app.start("mesh.hex.generate").unwrap();
+        app.dialog.as_mut().unwrap().text = json!({"method": "extrude"}).to_string();
+        let found = app.hex_detect().unwrap();
+        let source = found.as_ref().as_ref().unwrap()["bodies"][0]["methods"]["extrude"]["source"][0].clone();
+        let onto_source = json!({"method": "extrude", "body": "Body1", "source": source, "to_surface": [{"body": "Body1", "face": source}]});
+        app.dialog.as_mut().unwrap().text = onto_source.to_string();
+        let why = app.run_waits();
+        assert!(why.is_some());
+        app.submit_dialog();
+        app.wait_loaded();
+        assert!(app.session.model.elements().is_empty());
+        assert_eq!(app.dialog.as_ref().and_then(|d| d.error.clone()), why);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
