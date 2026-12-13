@@ -700,7 +700,7 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
         }
         Action::Suppress(on) => match &target {
             Target::Def(def, name) => match suppression(app, *def, name) {
-                Some((command, _)) => app.run(command, json!({"name": name, "suppressed": on})),
+                Some((command, _)) => app.run_or_ask(command, json!({"name": name, "suppressed": on})),
                 None => Ok(Value::Null),
             },
             _ => Ok(Value::Null),
@@ -1436,6 +1436,25 @@ mod tests {
         };
         assert_eq!(drawn(&mut app), ["P"], "the suppressed plane is not drawn");
         assert_eq!(suppression(&app, Def::Set, "x"), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Suppressing a partition whose cell has a mesh asks first, as Partition does; Cancel keeps the
+    /// cells and the mesh, Replace merges them back.
+    #[test]
+    fn suppressing_a_meshed_partition_asks_first() {
+        let (mut app, dir) = plate();
+        let cell = app.session.design.as_ref().unwrap().bodies[0].name.clone();
+        let corners = json!([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0], [0, 0, 2], [2, 0, 2], [2, 2, 2], [0, 2, 2]]);
+        app.run("mesh.block", json!({"body": cell, "kind": "hex8", "corners": corners, "divisions": [2, 2, 2]})).unwrap();
+        apply(&mut app, Target::Def(Def::Partition, "Half".into()), Action::Suppress(true));
+        let Some(crate::files::Prompt::ReplaceMesh(r, Some(_))) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
+        assert_eq!(r.question, format!("{cell} (8 hex8) has a mesh; suppressing Half merges it back into its body to mesh again. Replace it?"));
+        app.answer_replace_mesh(false);
+        assert_eq!((app.session.model.elements().len(), app.session.design.as_ref().unwrap().bodies.len()), (8, 2));
+        apply(&mut app, Target::Def(Def::Partition, "Half".into()), Action::Suppress(true));
+        app.answer_replace_mesh(true);
+        assert_eq!((app.session.model.elements().len(), app.session.design.as_ref().unwrap().bodies.len()), (0, 1));
         let _ = std::fs::remove_dir_all(dir);
     }
 

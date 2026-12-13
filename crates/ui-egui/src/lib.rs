@@ -4857,7 +4857,7 @@ mod tests {
         app.run("mesh.block", json!({"body": "Case", "kind": "hex8", "corners": corners, "divisions": [2, 2, 2]})).unwrap();
         app.start("mesh.shell.quad").unwrap();
         app.submit_dialog();
-        let Some(crate::files::Prompt::ReplaceMesh(r)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
+        let Some(crate::files::Prompt::ReplaceMesh(r, _)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
         assert_eq!(r.question, "Case has a hex mesh (8 hex8). Replace it with a surface mesh?");
         app.answer_replace_mesh(false);
         assert!(app.prompt.is_none() && app.dialog.is_some(), "Cancel leaves the form open");
@@ -4896,7 +4896,7 @@ mod tests {
         app.run("geometry.datum", json!({"name": "Mid", "by": {"type": "offset", "plane": "yz", "offset": 15}})).unwrap();
         app.open_form("geometry.partition", json!({"name": "Half", "datum": "Mid"}));
         app.submit_dialog();
-        let Some(crate::files::Prompt::ReplaceMesh(r)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
+        let Some(crate::files::Prompt::ReplaceMesh(r, _)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
         assert_eq!(r.question, format!("{body} (8 hex8) has a mesh; partitioning cuts it into cells to mesh again. Replace it?"));
         app.answer_replace_mesh(false);
         assert!(app.prompt.is_none() && app.dialog.is_some(), "Cancel leaves the form open");

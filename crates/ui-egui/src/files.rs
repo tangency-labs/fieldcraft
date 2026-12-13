@@ -826,9 +826,10 @@ pub enum Prompt {
     Recover,
     /// The samples to open (`file.sample`).
     Samples,
-    /// A mesher's form would replace the mesh of bodies that have one: Replace runs it, Cancel
-    /// leaves the form open.
-    ReplaceMesh(fieldcraft_engine::Replacement),
+    /// A mesher's form, or a command that cuts the design again, would replace the mesh of bodies
+    /// that have one: Replace runs the command held (`None`: the open form), Cancel leaves the
+    /// form open or runs nothing.
+    ReplaceMesh(fieldcraft_engine::Replacement, Option<(String, Value)>),
     /// A design (its path) has none of the bodies the model's mesh and sets are on: start a new
     /// model with it, or keep the model. The opened session waits in [`ModelApp::held`].
     Design(String),
@@ -881,16 +882,83 @@ fn model_name(session: &Session) -> String {
         .unwrap_or_else(|| "Untitled".to_string())
 }
 
-/// What Partition with `params` would take away, asked as a mesher asks before it replaces a
-/// mesh: the meshes of the bodies it may cut (those it lists, a body earlier partitions cut
-/// standing for its cells, or every body); `None` when none has one.
-fn partition_replacement(session: &Session, params: &Value) -> Option<fieldcraft_engine::Replacement> {
+/// What a command that cuts the design again would take away, asked as a mesher asks before it
+/// replaces a mesh: the meshes of the bodies Partition may cut (those it lists, a body earlier
+/// partitions cut standing for its cells, or every body), of the cells suppressing a partition
+/// (or its datum) merges back, and of the bodies unsuppressing one cuts again. `None` when
+/// `command` is none of these, changes nothing, or no such body has a mesh.
+fn recut_replacement(session: &Session, command: &str, params: &Value) -> Option<fieldcraft_engine::Replacement> {
     use fieldcraft_model::{BodyMesh, ElementKind};
-    let listed: Vec<&str> = params.get("bodies").and_then(Value::as_array).map(|b| b.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    let cuts = |name: &str| listed.is_empty() || listed.iter().any(|b| name == *b || name.strip_prefix(*b).is_some_and(|rest| rest.starts_with('/')));
     let model = &session.model;
+    let design = session.design.as_deref()?;
+    let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+    let suppress = params.get("suppressed").and_then(Value::as_bool).unwrap_or(true);
+    // The bodies a partition listing `listed` may cut (every body when it lists none).
+    let cut_by = |listed: &[String], body: &str| {
+        listed.is_empty() || listed.iter().any(|b| body == b || body.strip_prefix(b.as_str()).is_some_and(|rest| rest.starts_with('/')))
+    };
+    // The cells partition `p` made, which merge back when it stops cutting.
+    let cells_of = |p: &str, body: &str| {
+        design
+            .cuts
+            .iter()
+            .filter(|c| c.name == p)
+            .flat_map(|c| &c.split)
+            .any(|x| body.strip_prefix(x.as_str()).is_some_and(|rest| rest.starts_with('/')))
+    };
+    let partitions = model.partitions();
+    let by_datum = || partitions.iter().filter(|p| p.datum == name && !p.suppressed);
+    // Which bodies lose their meshes, and what the question says of one and of several.
+    let (lost, one, many): (Box<dyn Fn(&str) -> bool + '_>, String, String) = match command {
+        "geometry.partition" => {
+            let listed: Vec<String> = params
+                .get("bodies")
+                .and_then(Value::as_array)
+                .map(|b| b.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            (Box::new(move |b| cut_by(&listed, b)), "partitioning cuts it into cells".into(), "partitioning cuts them into cells".into())
+        }
+        "geometry.partition.suppress" => {
+            let p = partitions.iter().find(|p| p.name == name)?;
+            if p.suppressed == suppress || model.datum_suppressed(&p.datum) {
+                return None;
+            }
+            if suppress {
+                let p = p.name.clone();
+                (
+                    Box::new(move |b| cells_of(&p, b)),
+                    format!("suppressing {name} merges it back into its body"),
+                    format!("suppressing {name} merges them back into their bodies"),
+                )
+            } else {
+                let listed = p.bodies.clone();
+                (Box::new(move |b| cut_by(&listed, b)), format!("{name} cuts it into cells again"), format!("{name} cuts them into cells again"))
+            }
+        }
+        "geometry.datum.suppress" => {
+            if model.datum_suppressed(name) == suppress || by_datum().next().is_none() {
+                return None;
+            }
+            if suppress {
+                let names: Vec<String> = by_datum().map(|p| p.name.clone()).collect();
+                (
+                    Box::new(move |b| names.iter().any(|p| cells_of(p, b))),
+                    format!("suppressing {name} merges it back into its body"),
+                    format!("suppressing {name} merges them back into their bodies"),
+                )
+            } else {
+                let lists: Vec<Vec<String>> = by_datum().map(|p| p.bodies.clone()).collect();
+                (
+                    Box::new(move |b| lists.iter().any(|l| cut_by(l, b))),
+                    format!("{name} cuts it into cells again"),
+                    format!("{name} cuts them into cells again"),
+                )
+            }
+        }
+        _ => return None,
+    };
     let (mut meshed, mut removed) = (Vec::new(), BodyMesh::default());
-    for body in session.design.as_deref()?.bodies.iter().map(|b| b.name.as_str()).filter(|b| cuts(b)) {
+    for body in design.bodies.iter().map(|b| b.name.as_str()).filter(|b| lost(b)) {
         let mesh = model.body_mesh(body);
         let mut counts: std::collections::BTreeMap<ElementKind, usize> = std::collections::BTreeMap::new();
         for e in mesh.elements.iter().filter_map(|l| model.element(*l)) {
@@ -906,8 +974,8 @@ fn partition_replacement(session: &Session, params: &Value) -> Option<fieldcraft
     }
     let question = match meshed.as_slice() {
         [] => return None,
-        [one] => format!("{one} has a mesh; partitioning cuts it into cells to mesh again. Replace it?"),
-        many => format!("{} have meshes; partitioning cuts them into cells to mesh again. Replace them?", many.join(", ")),
+        [body] => format!("{body} has a mesh; {one} to mesh again. Replace it?"),
+        bodies => format!("{} have meshes; {many} to mesh again. Replace them?", bodies.join(", ")),
     };
     let mut warnings = Vec::new();
     let stale = model.sets_using(&removed);
@@ -1194,15 +1262,25 @@ impl ModelApp {
             self.prompt = Some(Prompt::Unsaved(Replace::Deck(params)));
             return;
         }
-        let replaced = match command {
-            "geometry.partition" => partition_replacement(&self.session, &params),
-            _ => fieldcraft_engine::replacement(&self.session, command, &params),
-        };
-        if let Some(r) = replaced {
-            self.prompt = Some(Prompt::ReplaceMesh(r));
+        if let Some(r) = self.replacement(command, &params) {
+            self.prompt = Some(Prompt::ReplaceMesh(r, None));
             return;
         }
         self.submit_now();
+    }
+
+    /// What `command` would take away of the model's meshes, to ask before it runs.
+    fn replacement(&self, command: &str, params: &Value) -> Option<fieldcraft_engine::Replacement> {
+        recut_replacement(&self.session, command, params).or_else(|| fieldcraft_engine::replacement(&self.session, command, params))
+    }
+
+    /// Run `command` from a menu, asking first when it would replace a mesh ([`Prompt::ReplaceMesh`]).
+    pub fn run_or_ask(&mut self, command: &str, params: Value) -> Result<Value, String> {
+        if let Some(r) = self.replacement(command, &params) {
+            self.prompt = Some(Prompt::ReplaceMesh(r, Some((command.to_string(), params))));
+            return Ok(Value::Null);
+        }
+        self.run(command, params)
     }
 
     pub(crate) fn check_journal_edit_fresh(&mut self, index: usize) -> Result<(), String> {
@@ -1258,14 +1336,18 @@ impl ModelApp {
         }
     }
 
-    /// Answer [`Prompt::ReplaceMesh`]: run the form (replacing the mesh), or leave it open.
+    /// Answer [`Prompt::ReplaceMesh`]: run the form or the command held (replacing the mesh), or
+    /// leave the form open.
     pub fn answer_replace_mesh(&mut self, replace: bool) {
-        if !matches!(self.prompt, Some(Prompt::ReplaceMesh(_))) {
-            return;
-        }
-        self.prompt = None;
-        if replace {
-            self.submit_now();
+        let Some(Prompt::ReplaceMesh(_, then)) = self.prompt.take_if(|p| matches!(p, Prompt::ReplaceMesh(..))) else { return };
+        match (replace, then) {
+            (false, _) => {}
+            (true, None) => self.submit_now(),
+            (true, Some((command, params))) => {
+                if let Err(e) = self.run(&command, params) {
+                    self.set_status(e, true);
+                }
+            }
         }
     }
 
@@ -2077,7 +2159,7 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
                 None => {}
             }
         }
-        Some(Prompt::ReplaceMesh(r)) => {
+        Some(Prompt::ReplaceMesh(r, _)) => {
             let (closed, action) = kit::Confirm::new(egui::Id::unique("fc_replace_mesh"), "mesh.tet.generate", "Replace mesh")
                 .tone(kit::Tone::Warning)
                 .actions("Replace", "Cancel", None)
@@ -3649,7 +3731,7 @@ pub(crate) mod tests {
         // Meshing the meshed body again asks first (#267); Cancel keeps the form and the mesh.
         app.start("mesh.tet.generate").unwrap();
         app.submit_dialog();
-        let Some(Prompt::ReplaceMesh(r)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
+        let Some(Prompt::ReplaceMesh(r, _)) = app.prompt.clone() else { panic!("no question: {:?}", app.prompt) };
         let tets = counts.first().map_or(0, |c| c.1);
         assert!(r.question.starts_with("Body1 already has a mesh (") && r.question.ends_with(" tet4). Replace it?"), "{r:?}");
         assert!(tets > 999 && r.question.contains(','), "thousands are separated: {r:?}");
